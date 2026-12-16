@@ -188,8 +188,10 @@ _KEPT = (
         "transfer and early handoff, the decodes' chunked receives; " + _LOOKUP), 8),
     ("routers/http_pd_router.rs", "unbiased select!", OFF_LP, (
         "races P's answer or end against D's in the late-kv dispatch "
-        "(--atom-pd-concurrent) and under early handoff, which only a Mooncake "
-        "prefill offers; a simulated launch passes neither"), 2),
+        "(--atom-pd-concurrent), which a simulated launch does not pass, and "
+        "under early handoff only without the router LP; under it P's end is a "
+        "task of its own, held on the clock (PrefillEnd::new), and D's answer "
+        "is only awaited"), 2),
     ("routers/http_pd_router.rs", "tokio::time", BOUND, (
         "aborts a prefill after 5 wall seconds and drops its load guard, on the "
         "vLLM backend only; pd_sim.sh passes --backend atom"), 1),

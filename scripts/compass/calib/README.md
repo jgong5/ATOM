@@ -4,7 +4,7 @@ A calibration design is a config in this directory, generated into traces by
 `scripts/compass/gen_v1.py`, rehearsed and judged on a law by `scripts/compass/plan_v1.py`
 (both through `scripts/compass/dry_v1.sh`), recorded by `scripts/compass/cal_v1.sh` and
 checked against its plan by `scripts/compass/check_v1.py`. The library is
-`atom/compass/calib/`: `deploy` (the config and the deployment), `design` (the segment
+`compass/pricing/step/calib/`: `deploy` (the config and the deployment), `design` (the segment
 generators), `engine` (the rehearsal), `ident` (identifiability), `columns` (a step's column
 values), `check` and `report`. The method is wuhuikx/LLM-Booster#739 sections 2 to 4.
 
@@ -18,23 +18,25 @@ the steps with their commands, what each dry-run failure asks for, and what neve
 ## 1. Which variables re-key the laws and the readings
 
 Three artifacts depend on the deployment, each through its key
-(`atom/compass/artifacts/keys.py`, `OWN_FIELDS`):
+(`compass/cost/artifacts/keys.py`, `OWN_FIELDS`):
 
 - **The step law** (`Kind.STEP_LINEAR_LAW`) is keyed by the model, an engine config, the ATOM
-  source and the form. The engine config is `atom/compass/run/step_grid.py` `keyed`: the
+  source and the form. The engine config is `compass/engines/atom/run/step_grid.py` `keyed`: the
   speculative method and its draft width (and `DRAFT`, a drafter checkpoint of its own), the
-  capture ladder (`atom/compass/runner/overrides.py` `schedulable_ladder`), each of
+  capture ladder (`compass/engines/atom/runner/overrides.py` `schedulable_ladder`), each of
   `OFF_DEFAULT` off its default (MoE backend, all-to-all backend, EPLB, bounded SWA replay,
-  index cache dtype), `LEVEL`, indexer-only context parallelism, `hf_overrides`, the KV block
-  size and dtype, the quantization, the TP and DP widths, DP attention, expert parallelism,
-  two-batch overlap, and the performance environment (`keyed_env`).
+  index cache dtype), `LEVEL`, indexer-only context parallelism, the decode and prefill
+  context-parallel widths above one, `hf_overrides`, the KV block size and dtype, the
+  quantization, the TP and DP widths, DP attention, expert parallelism, two-batch overlap, and
+  the performance environment (`keyed_env`), which states each variable of `READ_OFF_DEFAULT`
+  set off ATOM's default, the PCP MoE merge (`ATOM_PCP_MOE_MERGE`) among them.
 - **The host laws** (`Kind.HOST_LAWS`) are keyed by the host CPU, the ATOM source, the model
-  and the same engine config (`atom/compass/run/__init__.py` `host_key_of`).
+  and the same engine config (`compass/engines/atom/run/__init__.py` `host_key_of`).
 - **The memory readings** (`Kind.MEMORY_READINGS`) are keyed by the model, the layout
   (`LAYOUT`: the rank widths, `SWITCHES` and `decode_context_parallel_size`) and an engine
-  config that adds to `keyed` the scheduler's bounds (`atom/compass/backends/step_grid_plan.py`
+  config that adds to `keyed` the scheduler's bounds (`compass/pricing/step/step_grid_plan.py`
   `BOUNDS`: max-num-seqs, max-num-batched-tokens, max-model-len) and the KV offload
-  (`atom/compass/run/memory.py` `key_fields`).
+  (`compass/engines/atom/run/memory.py` `key_fields`).
 
 So:
 
@@ -60,7 +62,8 @@ the config field to set by hand when no record states it.
 | Capture sizes (`--cudagraph-capture-sizes`) | `rungs`, from the engine's `ladder` | `deployment.rungs` | One decode vector a rung (`ident.vectors`); every drain dwells at each rung it passes for `acceptance.rung_steps` steps (`design.dwell`); a rung the law lacks is rehearsed on its nearest rung's prices (`engine.proxied`, named in plan.md) | Up with each rung added, down with each removed | Step law, host laws, readings |
 | `--max-num-seqs` | `max_num_seqs` | `deployment.max_num_seqs` | Every `seqs_share` count: a drain's rows, a group's total, a `rows` segment's concurrency (`deploy.count`); the widest rung a drain reaches; the eager rows past the widest rung | Up with more rows to prefill before each drain and with the rungs they reach | Readings (`BOUNDS`); the laws only through the ladder |
 | TP, DP, EP (`-tp`, `--enable-dp-attention`, `--enable-expert-parallel`) | `dp`, `tp` | `deployment.dp`, `deployment.tp` | `"dp": true` counts (group totals) and unpinned lanes, which split over the ranks; a segment whose `min_dp` exceeds `dp` is skipped (`design.skipped`, listed in plan.md); the MoE gather columns (`moe_rows`, `moe_tokens`, `peer_tokens`, `cold_peer_rows`), which read zero at one rank; at one rank `graph_padding` and `row_padding` alias (section 4). TP moves nothing the rehearsal forms: the law prices it | Up with more DP ranks (group segments grow), down to one rank (multi-rank segments skip) | Everything |
-| `--decode-context-parallel-size` | `dcp`, from the serve command line | `deployment.dcp` | The KV pool's sequence tokens: each of the `dcp` GPUs holds a block's tokens of a sequence, so a record's `kv_tokens` is `dcp` times one GPU's blocks times the block (`deploy.pool_tokens`), and every `kv_share` size with it. Otherwise not modelled by the rehearsal. Its per-sequence cost is the decode column `rows` (`columns.PROVISIONAL`), a decode variant the config lists | None from the design | Readings (`LAYOUT`); the law through `keyed`'s indexer-only DCP alone |
+| `--decode-context-parallel-size` | `dcp`, from the serve command line | `deployment.dcp` | The KV pool's sequence tokens: each of the `dcp` GPUs holds a block's tokens of a sequence, so a record's `kv_tokens` is `dcp` times one GPU's blocks times the block (`deploy.pool_tokens`), and every `kv_share` size with it. Otherwise not modelled by the rehearsal. Its per-sequence cost is the decode column `rows` (`columns.PROVISIONAL`), a decode variant the config lists | None from the design | Everything |
+| `--prefill-context-parallel-size`, `ATOM_PCP_MOE_MERGE` | `pcp`, from the serve command line. The merge is not derived: a record's engine `env` (`steps/dp<r>.engine.json`) states `ATOM_PCP_MOE_MERGE` only off ATOM's default | `deployment.pcp` | Nothing: each of the `pcp` GPUs prefills its share of a step's tokens and keeps the whole KV, so the pool (`deploy.pool_tokens`) and every size stay one rank's, and a one-DP-rank config's segments and columns apply (`cellP_v4flash.json`). The law fitted at the width and merge prices them | None from the design; the record holds `tp` x `pcp` GPUs, and runs with `COMPASS_RECORD_TORCH_CAP_HEADROOM_GIB=6` in `cal_v1.sh`'s environment: torch's cache keeps 6 GiB free beside the memory outside it (`compass/engines/atom/parity/torch_cap.py`), which run.json's `env` states and no key takes | Everything (the merge only off its default) |
 | `--max-num-batched-tokens`, `--attn-prefill-chunk-size` | `max_num_batched_tokens`, `chunk` | `deployment.max_num_batched_tokens`, `deployment.chunk` | Every `budget_share` size (quad scales, backlog short prompts, single-row prefills); how long prompts chunk (`engine.Engine._prefill_step`) and how far a drain lags a peer still prefilling (`design.drain`); the levels of `tokens` and `query_square`. The chunk is stated but not modelled | A larger budget means fewer, longer prefill steps | Readings (`BOUNDS`) |
 | KV capacity (`--kv_cache_dtype`, `--gpu-memory-utilization`, `--max-model-len`) | `kv_tokens` (the run's KV blocks times the block, times the DCP width), `max_model_len` | `deployment.kv_tokens` (a number or `{"run_json": PATH}`), `deployment.max_model_len` | Every `kv_share` and `len_share` size: the long-context drain, the anchors, the backlog and trickle histories (`deploy.tokens`); the decode context range the vertices span (`ident.decode_vertices`) | Up with a larger pool (longer contexts prefill longer) | KV dtype: everything. Model length: readings. GPU memory fraction: nothing |
 | `--block-size`, `--state-checkpoint-interval-tokens` | `block_size`; `prefix_unit`, the checkpoint interval for a model with KDA layers, else the block | `deployment.block_size`, `deployment.prefix_unit` | Where a later turn's prefix hit ends (`Deployment.cached`), and with it `query_cached` and `history` | Up with a coarser hit unit (more of each history recomputed) | Block: everything. Interval: nothing |

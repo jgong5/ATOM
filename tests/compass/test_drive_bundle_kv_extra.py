@@ -108,8 +108,9 @@ def test_a_replay_whose_variables_lost_the_chunked_transfer_is_refused(
     tmp_path, monkeypatch, exported
 ):
     """A bundle exported under the settings refuses a replay without them,
-    naming ``kv_chunked``; one exported without them, as every bundle before
-    the key, compares as before."""
+    naming ``kv_chunked``, and ``kv_early_handoff``, which an unchunked
+    prefill answers by ATOM's default; one exported without them, as every
+    bundle before the key, compares as before."""
     args, sides = _deployment(tmp_path, monkeypatch)
     manifest = {
         "configuration": bundle.configuration_digests(_deployed(args, sides, exported))
@@ -118,7 +119,31 @@ def test_a_replay_whose_variables_lost_the_chunked_transfer_is_refused(
     replayed = _deployed(args, sides, {})
 
     if exported:
-        with pytest.raises(ValueError, match="from its export's at kv_chunked$"):
+        with pytest.raises(
+            ValueError, match="from its export's at kv_chunked, kv_early_handoff$"
+        ):
             bundle._compared(tmp_path, replayed, manifest)
     else:
         bundle._compared(tmp_path, replayed, manifest)
+
+
+@pytest.mark.parametrize(("switch", "early"), [(None, True), ("0", False)])
+def test_a_deployment_s_configuration_states_its_prefill_s_early_answer(
+    tmp_path, monkeypatch, switch, early
+):
+    """`deploy.sh`'s run file marks ``kv_early_handoff`` where its prefill
+    answers early, ATOM_PD_EARLY_HANDOFF on unless 0, and so does the
+    configuration a bundle compares: a replay whose variables turn it off is
+    refused, naming the key."""
+    args, sides = _deployment(tmp_path, monkeypatch)
+    env = {} if switch is None else {"ATOM_PD_EARLY_HANDOFF": switch}
+    monkeypatch.delenv("ATOM_PD_EARLY_HANDOFF", raising=False)
+
+    run = _deployed(args, sides, env)
+
+    assert run.get(compass_run.KV_EARLY_HANDOFF, False) is early
+    if early:
+        manifest = {"configuration": bundle.configuration_digests(run)}
+        off = _deployed(args, sides, {"ATOM_PD_EARLY_HANDOFF": "0"})
+        with pytest.raises(ValueError, match="from its export's at kv_early_handoff$"):
+            bundle._compared(tmp_path, off, manifest)

@@ -10,15 +10,13 @@ prefix block carries over. Every server runs with the stream detokenizer's
 audits off: their count is per process, so a fresh server audits its first
 stream update and a later client run's first update need not be.
 
-The tests need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in
-`test_vertical_slice`.
+The tests start each server and skip as `test_vertical_slice`'s do.
 """
 
 import json
 import os
 import re
 import subprocess
-import sys
 import threading
 from pathlib import Path
 
@@ -31,7 +29,8 @@ from test_vertical_slice import (
     WALL_S,
     Traffic,
     _run_file,
-    publish_entry,
+    publish_entry_on_arch,
+    server_command,
 )
 
 from atom.compass import run as compass_run
@@ -68,11 +67,10 @@ def serve(out: Path, prompts) -> list[dict]:
         )
         args = ["--model", MODEL, "--host", "127.0.0.1", "--server-port", str(port)]
         args += ["--enforce-eager", "--max-model-len", "2048"]
-        publish_entry(out / "store", DOCUMENT, args, env)
+        publish_entry_on_arch(out / "store", DOCUMENT, args, env)
         with open(out / "server.log", "w") as log:
             server = subprocess.Popen(
-                [sys.executable, "-m", "atom.entrypoints.openai.api_server", *args]
-                + ["--compass-run", str(run_file)],
+                server_command(args, run_file),
                 cwd=TREE,
                 env=env,
                 stdout=log,

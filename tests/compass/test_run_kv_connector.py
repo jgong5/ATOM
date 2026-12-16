@@ -11,6 +11,7 @@ import json
 import uuid
 
 import pytest
+import zmq
 from conftest import atom_config_double
 from test_kv_simulated_connector import CONFIG_JSON
 from test_memory_readings import DOCUMENT
@@ -22,6 +23,7 @@ from atom.compass.backends import KvGeometry
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.clock_transport import serve
 from atom.compass.kv import WRITE_REQ_KEY, SimulatedKVConnectorScheduler
+from atom.compass.kv.connector import WRITE_DONE_KEY
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.utils import clock
 from atom.utils.distributed import utils as dist_utils
@@ -38,8 +40,9 @@ def hf():
 
 
 @pytest.fixture
-def run_file(tmp_path, monkeypatch):
+def run_file(tmp_path, monkeypatch, request):
     run = {
+        **getattr(request, "param", {}),
         "clock_endpoint": f"inproc:test-run-kv-{uuid.uuid4().hex}",
         "bound_s": 60.0,
         "admission_s": 0.54e-3,
@@ -98,6 +101,36 @@ def test_a_bootstrapped_engine_builds_its_connector_priced_from_the_run_file(
     )
     [sock] = half._socks.values()
     sock.raw.close(linger=0)
+
+
+@pytest.mark.parametrize(
+    "run_file", [{}, {compass_run.KV_EARLY_HANDOFF: True}], indirect=True
+)
+def test_a_prefill_answers_early_only_in_a_run_that_marks_it(run_file, hf, monkeypatch):
+    """ATOM_PD_EARLY_HANDOFF on, as by default: a prefill in a run file that
+    marks ``kv_early_handoff`` drives Mooncake's chunked transfer from its
+    early answers, told on its channel to its frontend; in one that does not,
+    it runs as before."""
+    marked = compass_run.KV_EARLY_HANDOFF in run_file
+    monkeypatch.setenv("ATOM_PD_EARLY_HANDOFF", "1")
+    config = _config(hf, "kv_producer")
+    config.kv_transfer_config[WRITE_DONE_KEY] = f"inproc://done-{uuid.uuid4().hex}"
+    config.num_kvcache_blocks = 1000
+    block = KvGeometry.from_hf_config(hf, block_size=BLOCK_SIZE).bytes_per_block
+    for engine in ("engine-P", "engine-D"):
+        publish(run_file["out_dir"], engine, block)
+    with compass_run.engine(config):
+        half = KVConnectorFactory.create_connector(config, role="scheduler")
+    assert (half._answers is not None, half._chunked) == (marked, marked)
+    assert half._pool_pages == (1000 if marked else 0)
+    if marked:
+        assert half._answers.ch == "engine-P->frontend-P:early_answer#dp0"
+        answers = half._answers.raw.get(zmq.LAST_ENDPOINT).decode()
+        assert answers == compass_run.early_answer_address("frontend-P")
+    for sock in [*half._socks.values(), *half._done_socks.values()]:
+        sock.raw.close(linger=0)
+    if marked:
+        half._answers.raw.close(linger=0)
 
 
 def test_the_co_hosting_frontend_refuses_a_prefill_decode_deployment(run_file, hf):

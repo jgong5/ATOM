@@ -14,7 +14,8 @@ at another build leaves the reused one as it is.
 The 1P1D pair is `test_runfile_stack_aiter`'s, the crs005 DPA8 pair with its
 decode side re-keyed to another aiter build, each law given what the reuse
 check holds it to past its key, a decode vector at every rung its side
-schedules and figures within the gate, so a law found is reused. The store
+schedules, figures within the gate and, on the prefill side, its host laws' relay
+term, so a law found is reused. The store
 cases are `test_advice_reuse`'s deployment, its law and host laws published at
 another aiter build, with or without its readings there, or at the machine's
 beside a stale law file at another build.
@@ -26,6 +27,7 @@ from pathlib import Path
 import platforms
 import pytest
 from test_advice_reuse import (  # noqa: F401  the fixtures
+    RELAY,
     WITHIN,
     advise,
     at_head,
@@ -71,7 +73,8 @@ STATED = "software_stack"
 def pair(tmp_path, monkeypatch, parts: dict, sides=("decode",)) -> dict:
     """The pair as the check's law files, the text of each of `sides` with each
     part `parts` maps replaced by its value; each side's path. The decode law
-    gains its rung 28's vector at each rung its ladder schedules past it."""
+    gains its rung 28's vector at each rung its ladder schedules past it, the
+    prefill law's host laws `RELAY`."""
     monkeypatch.setattr(reuse, "LAWS", tmp_path / "laws")
     (tmp_path / "laws").mkdir()
     files = {}
@@ -81,6 +84,8 @@ def pair(tmp_path, monkeypatch, parts: dict, sides=("decode",)) -> dict:
             source["figures"] = {run: {side: dict(WITHIN)} for run in held["runs"]}
         if side == "decode":
             held["decode"] |= {r: held["decode"]["28"] for r in UNCOVERED.split(", ")}
+        else:
+            held["host"][compass_run.RELAY_TERM] = RELAY
         text = json.dumps(held)
         for part, replaced in parts.items() if side in sides else ():
             text = text.replace(part, replaced)
