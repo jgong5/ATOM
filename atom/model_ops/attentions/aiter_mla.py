@@ -986,7 +986,7 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             # One logits plane for every indexer layer, allocated before the memory
             # profile: decode rows (not DCP's) are cut to it, FP8 prefill rows packed.
             capacity = 0
-            if self._publishes_decode_index_rows():
+            if self._scores_decode_on_plane():
                 capacity = plane_capacity(
                     self.max_bs * max_seqlen_qo, self._index_decode_width()
                 )
@@ -1483,7 +1483,11 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             # The draft's tables and lengths, as `EagleProposer` re-pointed the
             # step's metadata at them before this.
             rows = self._decode_index_rows(
-                get_forward_context().attn_metadata, bs, 1, bs, row_ends=row_ends
+                get_forward_context().attn_metadata,
+                bs,
+                1,
+                self._decode_index_row_count(bs, running_bs),
+                row_ends=row_ends,
             )
             result["index_rows"] = rows
             if self.index_kpool > 1:
@@ -3154,8 +3158,23 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
 
     def _publishes_decode_index_rows(self) -> bool:
         """Whether a decode step publishes its index rows (`IndexRows`): every
-        sparse indexer's but DCP's, whose decode scores in its fused exchange."""
-        return self.is_sparse and self.dcp_world_size == 1
+        sparse indexer's but DCP's, whose decode scores in its fused exchange
+        -- save a pooled indexer's, whose exchange (`glm5_next.indexer`) reads
+        each row's bound and table row off them, a speculative verify's and an
+        MTP draft step's as a plain decode's (`_decode_index_row_count`)."""
+        return self.is_sparse and (self.dcp_world_size == 1 or self.index_kpool > 1)
+
+    def _scores_decode_on_plane(self) -> bool:
+        """Whether a decode's index rows are scored into the shared logits
+        plane (`index_logits_workspace`): not under DCP, whose rows score this
+        rank's share of the keys into a plane of their own."""
+        return self._publishes_decode_index_rows() and self.dcp_world_size == 1
+
+    def _decode_index_row_count(self, scheduled: int, running: int) -> int:
+        """How many rows a decode publishes: the scheduled ones, or under DCP
+        every running row, padding included (a bound of no key), since every
+        rank of the group exchanges the same shape."""
+        return running if self.dcp_world_size > 1 else scheduled
 
     def _index_decode_width(self) -> int:
         """Columns of the indexer's decode plane: every key a request up to the
@@ -3796,7 +3815,10 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             setattr(attn_metadata, name, value)
         self._build_token_block_tables(attn_metadata, running_tokens, max_seqlen_q)
         attn_metadata.index_rows = self._decode_index_rows(
-            attn_metadata, scheduled_bs, max_seqlen_q, batch.total_tokens_num
+            attn_metadata,
+            scheduled_bs,
+            max_seqlen_q,
+            self._decode_index_row_count(batch.total_tokens_num, running_tokens),
         )
         attn_metadata.mtp_index_rows = self._mtp_index_rows(attn_metadata.index_rows)
 

@@ -17,6 +17,7 @@ from atom.distributed.pcp_utils import (
 )
 from atom.model_ops.attentions.backends import PAD_SLOT_ID
 from atom.model_ops.embed_head import empty_token_ids
+from atom.spec_decode.dcp_draft_slots import dcp_draft_slots
 from atom.spec_decode.draft_graph import DraftGraph, StagedInput
 from atom.spec_decode.draft_kv import draft_kv_builder
 from atom.spec_decode.drafter import Drafter
@@ -560,6 +561,15 @@ class EagleProposer(Drafter):
         # never built one, yet steps 1+ still reach the DCP sparse indexer.
         builder._build_token_block_tables(attn_metadata, running_bs, 1)
         attn_metadata.context_lens = var["context_lens"].gpu[:running_bs]
+        if get_dcp_world_size() > 1 and num_reject_tokens is not None:
+            # A verify's `context_lens` runs to its window's end, past the
+            # drafts it rejected. Under DCP the draft steps read their KV
+            # owner, write slot, local lengths and index bounds off it, so it
+            # is backed up to each sequence's last accepted token here, as
+            # `kv_indptr` is below; each step then adds its one token.
+            attn_metadata.context_lens[:scheduled_bs] -= num_reject_tokens.to(
+                attn_metadata.context_lens.dtype
+            )
         if "sparse_kv_indptr" in var:
             attn_metadata.sparse_kv_indptr = var["sparse_kv_indptr"].gpu[
                 : running_bs + 1
@@ -894,24 +904,26 @@ class EagleProposer(Drafter):
                         # `_enter_decode_metadata` installed -- no backend
                         # returns them, so this branch is exactly the case where
                         # `attn_metadata` still holds them.
-                        raw_slots = attn_metadata.kv_indices[
-                            attn_metadata.kv_indptr[1 : running_bs + 1] - 1
-                        ]
                         if getattr(builder, "dcp_world_size", 1) > 1:
-                            # DCP interleave-S: only rank ((ctx-1)//S) % W owns this
-                            # draft token; other ranks' kv_indptr didn't grow, so
-                            # raw_slots would point at a stale slot. Emit -1. S=1 is
-                            # the original round-robin ``(ctx-1) % W``.
-                            S = getattr(builder, "cp_kv_cache_interleave_size", 1)
-                            ctx = attn_metadata.context_lens[:running_bs]
-                            owned = (
-                                ((ctx - 1) // S) % builder.dcp_world_size
-                            ) == builder.dcp_rank
-                            attn_metadata.slot_mapping[:] = torch.where(
-                                owned, raw_slots, -1
+                            # The draft token is its sequence's last, at
+                            # `context_lens - 1`: written by the rank that
+                            # owns that position alone, at its slot in the
+                            # sequence's local blocks. The flat `kv_indices`
+                            # walk grows a token a step on every rank and is
+                            # backed up by the global rejects, so its last
+                            # entry is that slot only by chance.
+                            attn_metadata.slot_mapping[:] = dcp_draft_slots(
+                                attn_metadata.context_lens[:running_bs] - 1,
+                                attn_metadata.block_tables,
+                                self.runner.block_size,
+                                builder.dcp_rank,
+                                builder.dcp_world_size,
+                                getattr(builder, "cp_kv_cache_interleave_size", 1),
                             )
                         else:
-                            attn_metadata.slot_mapping[:] = raw_slots
+                            attn_metadata.slot_mapping[:] = attn_metadata.kv_indices[
+                                attn_metadata.kv_indptr[1 : running_bs + 1] - 1
+                            ]
                     # A pad row's slot is some real sequence's, and the draft
                     # writes KV through it. -1 is this path's existing "skip"
                     # sentinel (the DCP branch above emits it too), and the aiter

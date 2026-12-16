@@ -269,9 +269,10 @@ existing TP ranks, so `world = tp` and `tp` must be divisible by `dcp`.
 > **GLM-5.3-Flash** (hybrid KDA + DSA-MLA whose indexer caches one pooled key
 > per 4 tokens) runs DCP on the ATOM server path too: the pooled keys are
 > sharded a pool per rank in turn, a decode row's local top-k candidates are
-> all-gathered and merged, and a sparse prefill gathers its pools' shards
-> (`atom/model_ops/glm5_next/dcp.py`). Under DCP it refuses speculative
-> decode, `interleave_size > 1` and KV transfer connectors
+> all-gathered and merged -- a speculative verify's query rows and an MTP
+> draft step's alike -- and a sparse prefill gathers its pools' shards
+> (`atom/model_ops/glm5_next/dcp.py`). Under DCP it refuses
+> `interleave_size > 1` and KV transfer connectors
 > (`recipes/GLM-5.3-Flash.md` §9).
 >
 > **DSA + DCP + MTP.** Speculative decode (MTP, `q > 1`) works with sparse
@@ -714,6 +715,14 @@ automatically when DCP is on, `q > 1`, and the decode is causal — that is the
 attention) reaches the same result by a different route and never selects
 `cprr`: MTP verify is flattened to a per-token `q_len = 1` layout over the
 sharded index cache, so there is no intra-block mask to place.
+
+Each draft step after the first writes its token's KV on the rank that owns
+the token's own position, at that position's slot
+(`atom/spec_decode/dcp_draft_slots.py`); `EagleProposer` first backs the
+step's `context_lens` up past the drafts the verify rejected. Before
+2026-12-12 it wrote after the verify window's end, onto a recent token's KV,
+and GLM-5.3-Flash MTP3 at TP4 DCP4 accepted 42-50% of drafts on random
+prompts against 82-85% at DCP1, on its unpooled DSA path too.
 
 **Support matrix:**
 

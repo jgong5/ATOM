@@ -16,7 +16,9 @@ to two layers (a KDA one with the dense FFN, a DSA one with the MoE; its MTP
 layer then layer 2) and its quantization excludes to theirs. It is built at
 TP 4, fp8 KV, MTP3, on `tests/compass/machines/mi355x-gpu40.json`, in a
 process of its own, as `test_run_modules_mtp` builds its models; and at TP 4
-DCP 4 without a drafter, its DSA layer then over the group.
+DCP 4 with MTP3, its DSA layer and its drafter's then over the group, the
+drafter's indexer in every pass (`EagleProposer` shares no selection under
+DCP).
 """
 
 import json
@@ -26,11 +28,12 @@ import subprocess
 import sys
 
 import pytest
-from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, verify
+from test_backend_step_roofline_v4 import _module
+from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, later, verify
 
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.backends.step_roofline import UNCLASSIFIED, StepRooflineBackend
-from atom.compass.backends.work import Work, price
+from atom.compass.backends.work import Work, allgather, price
 from atom.compass.run import NOW_ENV
 from atom.compass.spec import MachineSpec
 
@@ -207,19 +210,16 @@ def test_a_prefill_past_the_top_k_and_a_verify_step_price_with_their_draft(built
 
 @pytest.fixture(scope="module")
 def built_dcp4(tmp_path_factory):
-    """GLM-5.3-Flash's walk at TP 4 DCP 4, fp8 KV, no drafter (ATOM serves no
-    speculative decode under DCP for it), in a process of its own."""
+    """GLM-5.3-Flash's walk at TP 4 DCP 4, fp8 KV, MTP3, in a process of its
+    own."""
     root = tmp_path_factory.mktemp("glm5-next-dcp4")
     (root / "model").mkdir()
     (root / "model" / "config.json").write_text(CONFIG.read_text())
     args = ["--kv_cache_dtype", "fp8", "--decode-context-parallel-size", "4"]
-    build = BUILD.replace(
-        "    type(draft)(config)", "    draft and type(draft)(config)"
-    )
-    assert build != BUILD
+    args += ["--method", "mtp", "--num-speculative-tokens", str(DRAFTS)]
     env = {k: v for k, v in os.environ.items() if k != NOW_ENV}
     done = subprocess.run(
-        [sys.executable, "-c", build, str(root), str(MI355X), str(HERE), str(TP)]
+        [sys.executable, "-c", BUILD, str(root), str(MI355X), str(HERE), str(TP)]
         + args,
         capture_output=True,
         text=True,
@@ -263,3 +263,68 @@ def test_at_dcp4_the_dsa_layer_runs_over_the_group_its_query_gathered(built_dcp4
     for step in (decode, prefill):
         names = {t.name for t in backend.price(step).terms}
         assert {"roofline.mla_attention", "roofline.kpool_index"} <= names
+
+
+def _kpool_dcp4(rows) -> Work:
+    """The k-pool indexer over decode `rows` at DCP 4, by hand: each rank
+    scores its quarter of every query's pools at 32 heads of 128 in fp8,
+    reads every query whole and its quarter of each request's pooled keys,
+    each token's bf16 key and gate, writes its quarter of the pools the step
+    completes; the group all-gathers each query's local top 512 candidates,
+    an fp32 score and an int32 id each."""
+    scored = sum(
+        x // 4
+        for r in rows
+        for x in range(r.context_tokens - r.query_tokens + 1, r.context_tokens + 1)
+    )
+    q = sum(r.query_tokens for r in rows)
+    pools = sum(r.context_tokens // 4 for r in rows)
+    made = sum(
+        r.context_tokens // 4 - (r.context_tokens - r.query_tokens) // 4 for r in rows
+    )
+    moved = q * 2 * 128 * 2 + made / 4 * 128 + q * 32 * 128 + pools / 4 * 128
+    work = Work({"fp8": 2 * 32 * 128 * scored / 4}, moved)
+    return work + allgather(4, 4 * q * 512 * 8)
+
+
+def test_at_dcp4_the_drafter_runs_its_indexer_in_every_pass_over_the_group(
+    built_dcp4,
+):
+    """The named result: GLM-5.3-Flash MTP3 at TP 4 DCP 4 on MI355X. Under DCP
+    `EagleProposer` shares no selection between passes, so the drafter's
+    k-pool indexer runs in each of its 3 passes, its pooled keys sharded over
+    its MLA's group as the target's are, its MLA over the group its query
+    gathered. A decode verifying 3 drafts of 4 requests prices the target's
+    indexer over the 16 verify rows, each scoring its own share of its pools
+    and exchanging its candidates; the drafter's first pass the same rows,
+    its 2 later passes a row a request."""
+    modules = built_dcp4["modules"]
+    drafted = {m.name: m for m in modules if m.passes}
+    index = drafted[DRAFT_INDEXER]
+    attn = drafted["drafter.model.layers.2.mtp_block.self_attn.mla_attn"]
+
+    assert built_dcp4["drafter"] == "Glm5NextMTP"
+    assert (index.kind, index.dims, index.ranks, index.passes) == (
+        "kpool_index",
+        (32, 128, 4, 2048),
+        4,
+        DRAFTS,
+    )
+    assert {m.passes for m in drafted.values()} == {DRAFTS}
+    assert (attn.ranks, attn.gathers) == (4, True)
+
+    step = verify(DRAFTS)
+    cost = built_dcp4["installed"].price(step)
+    target = {t.name: t.seconds for t in cost.terms}
+    drafts = {t.name: t.seconds for t in cost.draft_terms}
+    first = _module(_kpool_dcp4(step.requests), MACHINE)
+    later_pass = _module(_kpool_dcp4(later(step)), MACHINE)
+    print(
+        f"\nGLM-5.3-Flash (2 layers) MTP3 TP4 DCP4 on MI355X, verifying 3 drafts "
+        f"of 4 requests: k-pool indexer {target['roofline.kpool_index'] * 1e6:.2f}"
+        f" us, the drafter's {drafts['draft roofline.kpool_index'] * 1e6:.2f} us"
+    )
+    assert target["roofline.kpool_index"] == pytest.approx(first, rel=1e-12)
+    assert drafts["draft roofline.kpool_index"] == pytest.approx(
+        first + (DRAFTS - 1) * later_pass, rel=1e-12
+    )
