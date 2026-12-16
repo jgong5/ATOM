@@ -10,8 +10,10 @@ Shared by every Mooncake user in ATOM: the KV connector
 
 from __future__ import annotations
 
+import json
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
+from typing import Any
 
 from atom.process_env import scoped_env
 from atom.utils.pci_topology import rail_rdma_device
@@ -124,3 +126,38 @@ def transfer_engine_env(protocol: str) -> AbstractContextManager:
     if protocol.strip().lower() == "tcp":
         return scoped_env(MC_FORCE_TCP="true")
     return nullcontext()
+
+
+def topology_hcas(topology: str | dict) -> set[str]:
+    """Every HCA in a Mooncake engine's local topology
+    (``TransferEngine.get_local_topology``: JSON mapping each CPU or GPU
+    location to its preferred and its other HCAs)."""
+    if isinstance(topology, str):
+        topology = json.loads(topology) if topology.strip() else {}
+    return {hca for lists in topology.values() for hcas in lists for hca in hcas}
+
+
+def refuse_rdma_without_hcas(engine: Any, protocol: str, ib_device: str) -> None:
+    """Refuse an engine initialized for RDMA that opened no HCA.
+
+    Mooncake's ``initialize`` still returns 0 then, and its intra-node HIP
+    transport serves the transfers: its copies into a GPU wait until that GPU
+    idles, so a P/D decode received one request only once the request it ran
+    had finished (#4778). It is what a container whose libibverbs provider
+    cannot open the host's HCAs gets (``ibv_devices`` lists none). An engine
+    whose topology is not Mooncake's JSON (an older build, a test double) is
+    let through.
+    """
+    if protocol.strip().lower() != "rdma":
+        return
+    get_topology = getattr(engine, "get_local_topology", None)
+    topology = get_topology() if callable(get_topology) else None
+    if not isinstance(topology, (str, dict)) or topology_hcas(topology):
+        return
+    raise RuntimeError(
+        f"Mooncake opened no RDMA device for protocol=rdma (ib_device="
+        f"{ib_device!r}), so it would move the data over its intra-node HIP "
+        "copies, which wait until the destination GPU idles. libibverbs here "
+        "opens no HCA (`ibv_devices` lists none): use a verbs provider that "
+        "matches the host's driver (mount the host's), or set protocol tcp."
+    )
