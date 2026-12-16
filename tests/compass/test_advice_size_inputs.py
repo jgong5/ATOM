@@ -102,8 +102,8 @@ def written(at: Path, records, planned) -> Path:
         clock = f"now-engine-{r['side']}-pp{r['stage']}.dp{r['dp_rank']}"
         (at / f"{clock}.{r['tp_rank']}.size.json").write_text(json.dumps(r))
     for stage, (block, slot) in planned.items():
-        clock = at / f"now-engine-P-pp{stage}.dp0.bin"
-        run.publish_transfer(run._block_file(clock), block, 1, slot, slot_after_blocks=True)
+        planned_at = run._block_file(at / f"now-engine-P-pp{stage}.dp0.bin")
+        run.publish_transfer(planned_at, block, 1, slot, slot_after_blocks=True)
     ran = {"machine": spec().echo(), "kv_link": "inter_node"}
     (at / serve.RUN_FILE).write_text(json.dumps(ran))
     return at
@@ -178,9 +178,10 @@ def test_each_side_s_pool_and_prices_carry_their_values_and_sources(tmp_path):
 
 
 def test_a_side_reads_its_slowest_stage_and_dp_rank_and_its_fewest_blocks(tmp_path):
+    none = {"checkpoint_units": 0}
     records = [
-        rank("P", chunks(), checkpoint_units=0),
-        rank("P", chunks(1.5), stage=1, blocks=900, block_bytes=8192, checkpoint_units=0),
+        rank("P", chunks(), **none),
+        rank("P", chunks(1.5), stage=1, blocks=900, block_bytes=8192, **none),
         rank("D", rows(), dp=2),
         rank("D", rows(2.0), dp=2, dp_rank=1),
     ]
