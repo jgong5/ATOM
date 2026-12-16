@@ -26,7 +26,8 @@ serve() {  # OUT: deploy.sh run of the record's deployment, its record-only word
   local out=$1 i=3 router=0 w entry=$1.store_entry.json
   python3 -I -c 'import json, sys
 e = json.load(open(sys.argv[1])); cap = int(open(sys.argv[2]).read())
-e["capacity_bytes"] = cap; e["capacity_by_client_run"] = [cap]
+e["capacity_bytes"] = cap
+if "capacity_by_client_run" in e: e["capacity_by_client_run"] = [cap]
 json.dump(e, open(sys.argv[3], "w"))' "${ENTRY0:-$IN/m3/mooncake_store_entry.json}" "$RUN/store_cap_mounted.txt" "$entry"
   local s=("$T/scripts/compass/deploy.sh" "$out" run --kv-over-network --device mi355x --ptl disabled
     --step-linear "$STEP_P" --step-linear "$STEP_D" --host-laws "$HOST_P" --host-laws "$HOST_D"
