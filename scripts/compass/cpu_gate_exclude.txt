@@ -16,22 +16,104 @@
 # entry without one is indistinguishable from a test somebody found
 # inconvenient.
 # BEGIN GENERATED
-tests/model_ops/test_indexer_packed_concat.py
-tests/model_ops/test_indexer_rows.py
-tests/model_ops/test_indexer_split_gather_gpu.py
-tests/test_deepseek_v41_gfx1250.py
-tests/test_dsa_indexer_opt.py
-tests/test_dspark.py
-tests/test_gdn_flydsl_replayssm.py
+tests/gpu/attentions/deepseek_v41/test_a8w4_attention.py
+tests/gpu/attentions/deepseek_v41/test_cache.py
+tests/gpu/attentions/deepseek_v41/test_contiguous_cache.py
+tests/gpu/attentions/deepseek_v41/test_draft_fp8.py
+tests/gpu/attentions/deepseek_v41/test_metadata.py
+tests/gpu/attentions/deepseek_v41/test_mono_planes.py
+tests/gpu/attentions/deepseek_v41/test_packed_cache.py
+tests/gpu/attentions/deepseek_v41/test_pool_provided_arena.py
+tests/gpu/attentions/deepseek_v41/test_runtime_counts.py
+tests/gpu/attentions/deepseek_v41/test_tbo.py
+tests/gpu/model_ops/test_blockscale_packed.py
+tests/gpu/model_ops/test_csa_translate_pack_stripe.py
+tests/gpu/model_ops/test_draft_prologue.py
+tests/gpu/model_ops/test_fused_dspark_ctx_kv.py
+tests/gpu/model_ops/test_fused_rmsnorm_mxfp8.py
+tests/gpu/model_ops/test_glm5_kpool_kernels.py
+tests/gpu/model_ops/test_indexer_packed_concat.py
+tests/gpu/model_ops/test_indexer_rows.py
+tests/gpu/model_ops/test_kimi_k3_out_gate_e8m0_quant.py
+tests/gpu/model_ops/test_mla_qknorm_e8m0_quant.py
+tests/gpu/model_ops/test_online_mxfp8_linear.py
+tests/gpu/model_ops/test_qsa_quantized_cache.py
+tests/gpu/model_ops/test_v4_fused_decode.py
+tests/gpu/model_ops/test_v4_hca_persist.py
+tests/gpu/models/deepseek_v41/test_accumulation.py
+tests/gpu/models/deepseek_v41/test_attention.py
+tests/gpu/models/deepseek_v41/test_attention_streams.py
+tests/gpu/models/deepseek_v41/test_compilation.py
+tests/gpu/models/deepseek_v41/test_draft_attention.py
+tests/gpu/models/deepseek_v41/test_draft_tail.py
+tests/gpu/models/deepseek_v41/test_dspark_context_norm_quant.py
+tests/gpu/models/deepseek_v41/test_dspark_integration.py
+tests/gpu/models/deepseek_v41/test_ffn_seam_mxfp8.py
+tests/gpu/models/deepseek_v41/test_fused_fp8_attention.py
+tests/gpu/models/deepseek_v41/test_image_routing.py
+tests/gpu/models/deepseek_v41/test_moe_quant_config.py
+tests/gpu/models/deepseek_v41/test_mono_build_plan.py
+tests/gpu/models/deepseek_v41/test_normalization.py
+tests/gpu/models/deepseek_v41/test_rotary.py
+tests/gpu/models/deepseek_v41/test_sparse_attention.py
+tests/gpu/models/deepseek_v41/test_speculative_state.py
+tests/gpu/models/test_glm_moe_router_dtype.py
+tests/gpu/models/test_kimi_k3_mono_aux_taps.py
+tests/gpu/models/test_kimi_k3_mono_k2_handoffs.py
+tests/gpu/models/test_kimi_k3_mono_mla_prep.py
+tests/gpu/models/test_kimi_k3_mono_peer_regions.py
+tests/gpu/models/test_kimi_k3_mono_state_pools.py
+tests/gpu/test_compress_chunk_equivalence.py
+tests/gpu/test_decode_indices_paged.py
+tests/gpu/test_decode_indptr_build.py
+tests/gpu/test_decode_indptr_qlen_invariance.py
+tests/gpu/test_deepseek_v41_gfx1250.py
+tests/gpu/test_deepseek_v41_mono_contract.py
+tests/gpu/test_deepseek_v41_mono_dispatch.py
+tests/gpu/test_deepseek_v41_mono_review_invariants.py
+tests/gpu/test_deepseek_v41_mono_tok_par.py
+tests/gpu/test_deepseek_v4_mono_resources.py
+tests/gpu/test_dsa_indexer_hook.py
+tests/gpu/test_dsa_indexer_opt.py
+tests/gpu/test_dspark.py
+tests/gpu/test_dspark_swa_fp8_2buff.py
+tests/gpu/test_fused_compress_ragged.py
+tests/gpu/test_fused_mtp_prologue.py
+tests/gpu/test_gdn_flydsl_replayssm.py
+tests/gpu/test_gdn_replayssm_checkpoint.py
+tests/gpu/test_glm5_next_kpool_state.py
+tests/gpu/test_merge_attn_states.py
+tests/gpu/test_minimax_m3_draft_ctx_kv.py
+tests/gpu/test_minimax_m3_mono_index_nvfp4.py
+tests/gpu/test_minimax_m3_mono_k1_mxfp8.py
+tests/gpu/test_minimax_m3_mono_k1_nvfp4.py
+tests/gpu/test_minimax_m3_mono_k4_mxfp8.py
+tests/gpu/test_minimax_m3_mono_moe_a4w4_kernel.py
+tests/gpu/test_minimax_m3_mono_split_nvfp4.py
+tests/gpu/test_minimax_m3_sparse_pa_floor.py
+tests/gpu/test_minimax_m3_tp1_prefill.py
+tests/gpu/test_mono_side_launch_gate.py
+tests/gpu/test_nvfp4_loading.py
+tests/gpu/test_prefill_indices_composition.py
+tests/gpu/test_prefill_indices_paged.py
+tests/gpu/test_prefill_indices_swa_floor.py
+tests/gpu/test_prefill_prefix_vs_native.py
+tests/gpu/test_qwen4_exp_mtp.py
+tests/gpu/test_qwen4_exp_offload.py
+tests/gpu/test_qwen4_exp_ple_midstep.py
+tests/gpu/test_qwen4_exp_qsa_flydsl_gate.py
+tests/gpu/test_qwen4_exp_qsa_gfx1250.py
+tests/gpu/test_qwen4_exp_quantization.py
+tests/gpu/test_sparse_attn_prefill_composition.py
+tests/gpu/test_swa_write_ring.py
+tests/gpu/test_v4_checkpoint_slot_copy.py
+tests/gpu/test_v4_decode_output_buffer.py
+tests/gpu/test_v4_hca_persist_dispatch.py
+tests/gpu/test_v4_prefill_asm_decode_dispatch.py
+tests/gpu/test_v4_prefill_output_compat.py
 tests/test_minimax_m3_tp1_prefill.py
-tests/test_mxfp4_triton_moe_decode.py
 # END GENERATED
 # BEGIN MANUAL
-# fails without a driver on nightly 20261026: Triton's arch probe finds `0 active
-# drivers` and aiter's fallback raises `No module named 'jax'`, and one test's
-# blockscale_kernels/quantization.py raises `torch.finfo() requires a floating
-# point input type`; pure upstream e893780f4 + f6a0c132 fails the same, 3d5ad18d6
-tests/attentions/deepseek_v41/test_attend_block_step.py
 # fails at setup or call in aiter chip_info, `No gfx arch found in rocminfo output.` (no driver); new-image CPU container, 12849025b
 tests/attentions/deepseek_v41/test_runtime_contract.py
 # 1 test fails without a driver on nightly_202612080903: blockscale_kernels/
@@ -48,16 +130,6 @@ tests/model_ops/engram/test_host_path.py
 # drivers` and aiter's fallback raises `No module named 'jax'`; pure upstream
 # e893780f4 + f6a0c132 fails the same, 3d5ad18d6
 tests/model_ops/engram/test_staging_capture_fork.py
-# cannot collect alone without a driver on nightly_202611240650: Triton's arch
-# probe finds `0 active drivers` (pure upstream a62134f99 alone: `torch.finfo()`
-# on aiter's unresolved fp8); the gate collects it after another file's import,
-# and its 8 tests fail on a stand-in that lacks `runs_bf16` (#4087), 3f5f624a7
-tests/model_ops/test_native_1x32_scale.py
-# cannot collect alone without a driver on nightly_202611240650: Triton's arch
-# probe finds `0 active drivers`; pure upstream a62134f99 alone fails the same.
-# The gate collects it after another file's import, and there
-# fuses_ptpc_shared_into_online_ptpc answers True, 3f5f624a7
-tests/model_ops/test_shared_expert_dispatch.py
 # test_small_decode_batches_keep_the_native_moe fails without a driver on
 # nightly 202611151511: `No gfx arch found in rocminfo output.`; pure upstream b7b5ec3f2 fails the same, 384375db0
 tests/model_ops/test_sp_mega_moe.py
@@ -68,22 +140,11 @@ tests/models/deepseek_v41/test_config.py
 # fails at setup or call in aiter chip_info, `No gfx arch found in rocminfo output.` (no driver); new-image CPU container, 12849025b
 tests/models/deepseek_v41/test_dspark.py
 # fails at setup or call in aiter chip_info, `No gfx arch found in rocminfo output.` (no driver); new-image CPU container, 12849025b
-tests/models/deepseek_v41/test_linear.py
-# fails at setup or call in aiter chip_info, `No gfx arch found in rocminfo output.` (no driver); new-image CPU container, 12849025b
-tests/models/deepseek_v41/test_moe_streams.py
-# fails at setup or call in aiter chip_info, `No gfx arch found in rocminfo output.` (no driver); new-image CPU container, 12849025b
 tests/models/deepseek_v41/test_weights.py
-# fails without a driver on nightly 20261026: `torch.finfo() requires a
-# floating point input type`, aiter's fp8 dtype unresolved; pure upstream e893780f4 + f6a0c132 fails the same, ca8a54916
-tests/models/glm52/test_fused_indexer_weights.py
 # fails without a driver on nightly 20261026: Triton's arch probe finds `0 active
 # drivers` and aiter's fallback raises `No module named 'jax'`; pure upstream
 # e893780f4 + f6a0c132 fails the same, 3d5ad18d6
 tests/models/glm52/test_indexer_cp_switch.py
-# fails without a driver on nightly 20261026: `HIP error: no ROCm-capable
-# device is detected`; pure upstream e893780f4 + f6a0c132 errors collecting it
-# on `0 active drivers`, ca8a54916
-tests/models/glm52/test_mono_prepare_refusals.py
 # test_forward_pre_o_is_forward_without_o_proj fails without a driver on nightly
 # 20261026: importing atom.models.kimi_k3.model raises `torch.finfo() requires a
 # floating point input type`, aiter's fp8 dtype unresolved; pure upstream
@@ -121,9 +182,6 @@ tests/test_deepseek_v41_mono_hi_gate.py
 # 4 tests error at setup without a driver on nightly 202611151511: `torch.finfo()
 # requires a floating point input type`, aiter's fp8 dtype unresolved; pure upstream b7b5ec3f2 errors the same 4
 tests/test_deepseek_v41_mono_hi_rope.py
-# fails without a driver on nightly 20261026: Triton's arch probe finds `0 active
-# drivers` and aiter's fallback raises `No module named 'jax'`; pure upstream e893780f4 + f6a0c132 fails the same, ca8a54916
-tests/test_deepseek_v4_wo_a_dequant.py
 # 2 tests fail without a driver on nightly_202612080903, on #4598's import:
 # minimax_m3/dspark.py reaches blockscale_kernels/quantization.py, which raises
 # `torch.finfo() requires a floating point input type`. Pure upstream 798e0a571
@@ -133,19 +191,6 @@ tests/test_deepseek_v4_wo_a_dequant.py
 # by tests/compass/test_bench_ops_gdn_state.py's collection, so the import
 # succeeds and the other 8 pass; the GPU gate runs the file, #4598
 tests/test_drafter_weight_sharing.py
-# test_the_hook_serves_a_step_with_the_launcher_and_otherwise_the_own_forward
-# fails without a driver on nightly 20261103: `No HIP GPUs are available` in
-# torch.cuda.current_stream; pure upstream 58ba50180 fails the same, 78f682ef4
-tests/test_dsa_indexer_hook.py
-# fails without a driver on nightly 20261103: `torch.finfo() requires a
-# floating point input type`, aiter's fp8 dtype unresolved; pure upstream
-# 58ba50180 errors collecting it on `0 active drivers`, 78f682ef4
-tests/test_e8m0_online_blockscale.py
-# skips whole alone without a driver on nightly_202611240650: importing aiter_mla
-# reaches aiter's Triton arch probe, `No module named 'jax'`; pure upstream
-# a62134f99 alone skips the same. In the gate another file has imported it, and
-# 12 tests fail `No gfx arch found in rocminfo output.`, 3f5f624a7
-tests/test_fp4_indexer_kv_transfer_gate.py
 # fails without a driver on nightly 20261026: Triton's arch probe finds `0 active
 # drivers` and aiter's fallback raises `No module named 'jax'`; pure upstream
 # e893780f4 + f6a0c132 fails the same, 3d5ad18d6
@@ -159,9 +204,6 @@ tests/test_glm5_next_mtp_routing.py
 # aiter's fp8 dtype unresolved; pure upstream 798e0a571 fails the same, and
 # the GPU gate runs the file, #4598
 tests/test_indexer_cp_gate.py
-# fails on nightly 20261026's aiter: `No module named
-# 'aiter.ops.triton.fused_fp8_quant'`; pure upstream e893780f4 + f6a0c132 fails the same, ca8a54916
-tests/test_iq2r_moe_method.py
 # fails without a driver on nightly 202611151511: `No HIP GPUs are available`, and a
 # stand-in `_UAParams` lacks aiter's two new fields; pure upstream b7b5ec3f2 fails the same, 384375db0
 tests/test_kimi_k3_dspark_gqa.py
@@ -170,11 +212,6 @@ tests/test_kimi_k3_dspark_gqa.py
 # aiter's fp8 dtype unresolved; pure upstream 798e0a571 fails the same, and
 # the GPU gate runs the file, #4598
 tests/test_kv_cache_dtype_config.py
-# skips whole alone without a driver on nightly_202611240650: importing embed_head
-# reaches aiter's Triton arch probe; pure upstream a62134f99 alone skips the same.
-# In the gate another file has imported it, and 2 tests fail: the head passes
-# `out=` to a `tgemm.mm` stand-in that takes none, 3f5f624a7
-tests/test_lm_head_argmax_out.py
 # passes in this gate, but importing lmcache loads prometheus_client before
 # tests/test_scheduler_metrics.py sets PROMETHEUS_MULTIPROC_DIR, and 7 tests
 # there fail; pure upstream e893780f4 + f6a0c132 fails the same 7, 880467c94
@@ -182,50 +219,13 @@ tests/test_lmcache_offload_disk_integration.py
 # test_mega_rejects_the_legacy_shared_expert_fusion fails in one process over
 # the suite on nightly 202611151511: `Current atom config is not set`; pure upstream b7b5ec3f2 fails the same, 384375db0
 tests/test_mega_mxfp4_method.py
-# fails without a driver on nightly 20261026: the layer's weight_loader finds
-# `'FusedMoE' object has no attribute 'quant_method'`; pure upstream e893780f4 + f6a0c132 fails the same, ca8a54916
-tests/test_minimax_m31_shared_fusion.py
-# fails without a driver on nightly 202611151511: its subprocess's aiter import probes the
-# device; pure upstream b7b5ec3f2 fails the same, 384375db0
-tests/test_minimax_m3_flydsl_optional.py
-# 30 tests fail without a driver on nightly_202611240650: FlyDSL raises `Unable to
-# detect a ROCm GPU architecture` unless a file run before it in the process set
-# FlyDSL's arch; pure upstream a62134f99 alone fails the same 30
-tests/test_minimax_m3_mono_build_key.py
-# 4 tests error at setup without a driver on nightly_202611240650, as the file above
-# fails; pure upstream a62134f99 alone errors the same 4
-tests/test_minimax_m3_mono_contract.py
-# fails without a driver on nightly 20261026: `torch.finfo() requires a
-# floating point input type`, aiter's fp8 dtype unresolved; pure upstream e893780f4 + f6a0c132 fails the same, ca8a54916
-tests/test_mla_flydsl_gather_dispatch.py
 # fails at setup or call in aiter chip_info, `No gfx arch found in rocminfo output.` (no driver); nightly 20261013 CPU container, b5452da1a
 tests/test_mla_kv_shuffled.py
-# test_a_failed_megamoe_close_still_releases_everything fails in one process
-# over the suite on nightly 20261103: its runner stand-in has no
-# `structured_compile_executor`, which ModelRunner.exit reads; it passes alone;
-# pure upstream 58ba50180 fails the same in one process, 78f682ef4
-tests/test_model_runner_exit.py
-# test_the_v41_router_does_not_trace_again fails without a driver on
-# nightly_202611240650: it allocates on `cuda`, `No HIP GPUs are available`; pure
-# upstream a62134f99 alone fails the same, 3f5f624a7
-tests/test_mono_compiled_launch.py
-# test_batch_one_asks_for_the_ceiling fails without a driver on nightly
-# 20261026: `No HIP GPUs are available`; pure upstream e893780f4 + f6a0c132 fails the same, ca8a54916
-tests/test_paged_attention_dispatch.py
-# 17 tests fail without a driver on nightly 202611151511: `torch.finfo() requires a
-# floating point input type`, aiter's fp8 dtype unresolved; pure upstream b7b5ec3f2 fails the same 17, 384375db0
-tests/test_pcp_ops.py
-# 2 tests fail without a driver on nightly 202611151511: `No gfx arch found in rocminfo
-# output.`; pure upstream b7b5ec3f2 fails the same 2, 384375db0
-tests/test_pp_aux_relay.py
 # 2 tests fail without a driver on nightly 202611151511: `no ROCm-capable device is
 # detected` and aiter's unresolved fp8 dtype; pure upstream b7b5ec3f2 fails the same 2, 384375db0
 tests/test_qwen38_mono.py
 # fails at setup or call in aiter chip_info, `No gfx arch found in rocminfo output.` (no driver); new-image CPU container, 12849025b
 tests/test_sparse_indexer_fp4.py
-# 17 tests fail without a driver on nightly 202611151511: `No HIP GPUs are available` and
-# aiter's unresolved fp8 dtype; pure upstream b7b5ec3f2 fails the same 17, 384375db0
-tests/test_spec_lossless_staging.py
 # 7 tests fail on nightly 20261103, which lacks google-re2 from ATOM's
 # structured-output extra: `No module named 're2'` in a subprocess; pure
 # upstream 58ba50180 fails the same 7, 78f682ef4
