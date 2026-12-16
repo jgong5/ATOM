@@ -945,7 +945,10 @@ CPU-only path (`08` D43.1).
   refuses the law by name ([#3720](https://github.com/jgong5/ATOM/issues/3720),
   [Ruling on #4626](https://github.com/jgong5/ATOM/issues/4626#issuecomment-7583343818));
   `07` D119's coverage table says how each is fitted. A step grid bundle states neither and
-  refuses both. The step roofline prices PCP's split rows and gathers (`10` D64, D66).
+  refuses both. The step roofline prices PCP's split rows and gathers (`10` D64, D66)
+  only for a model with a PCP form (`run/modules.py::PCP_FORMS`, DeepSeek-V4's), and
+  refuses any other by name, and a context kind whose share it does not price
+  (`CONTEXT_KINDS`) by its kind.
   `03`'s note that `hash_block_size = block_size × dcp_world_size` stands. `17` D100
   describes DCP's correction as an optional recipe of the step fit backend, after v1.
 

@@ -1836,8 +1836,8 @@ class SparseMHAPagedAttentionImpl(PagedAttentionImpl):
         """The rows of ``q`` this prefill's sparse metadata covers: what the selector
         writes and so all attention may read. A prefill padded to a token-graph bucket
         hands ``q`` more: the cache write skips those rows' -1 slots, the selector and
-        the attention keep to the covered ones. A PCP rank's ``q`` is a shard of them
-        (never with an FP4 cache: `minimax_m3.config`)."""
+        the attention keep to the covered ones. A PCP rank's ``q`` would be a shard of
+        them, which `minimax_m3.config` refuses at startup (no M3 split prefill)."""
         if self.index_cache_dtype in FP4_CACHE_DTYPES:
             assert covered <= q.shape[0], (covered, q.shape)
         return min(covered, q.shape[0])

@@ -14,8 +14,10 @@ Each is checked against a count by hand at PCP 2, TP 1 and TP 2, on a machine
 with no kernel floor, once memory-bound and once compute-bound. DeepSeek-V4-
 Flash's meta build at -tp 1 -pcp 2 classifies every module at either merge,
 its gathers at ATOM's formats; the walk names each setting the split is not
-priced under, and leaves a merged MoE it does not price unclassified; and
-`validate.bound` refuses a record of another PCP width.
+priced under, and leaves a merged MoE it does not price unclassified; a model
+with a PCP form refuses each kind that reads a request's context and whose share
+it does not price, by its kind, and splits all but the modules its form runs on
+every row; and `validate.bound` refuses a record of another PCP width.
 """
 
 import collections
@@ -38,6 +40,7 @@ from atom.compass.backends.work import (
     reduce_scatter,
 )
 from atom.compass.bench import ops
+from atom.compass.run import modules
 from atom.compass.run.modules import walk
 from atom.compass.validate import bound
 from atom.distributed import pcp_utils
@@ -321,6 +324,58 @@ def test_a_v4_walk_under_pcp_names_each_setting_its_split_is_not_priced_under(
     ]
     assert [(m.name, m.pcp) for m in modules if m.kind == "gemm"] == [
         ("proj", 1 if named else 2)
+    ]
+
+
+def _split_under_pcp2(monkeypatch, tree, found):
+    """`found`, the walk's modules of `tree`, as `_pcp` lays them out on a rank
+    of a PCP group of 2 with no drafter and no two-batch overlap."""
+    monkeypatch.setattr(pcp_utils, "get_pcp_world_size", lambda: 2)
+    config = SimpleNamespace(speculative_config=None, enable_tbo=False)
+    monkeypatch.setattr(atom.config, "get_current_atom_config", lambda: config)
+    return modules._pcp(tree, found)
+
+
+def test_a_model_with_a_form_refuses_each_context_kind_it_prices_no_share_of(
+    monkeypatch,
+):
+    found = [
+        Module("attn", "sparse_attention", (4, 8, 4, 0, 0, 0, 0)),
+        Module("kda", "kda", (4, 8, 0)),
+        Module("kda2", "kda", (4, 8, 0)),
+        Module("m3", "block_sparse_attention", (4, 8)),
+    ]
+
+    split = _split_under_pcp2(monkeypatch, DeepseekV4ForCausalLM(), found)
+
+    assert [m.name for m in split if m.kind == UNCLASSIFIED] == [
+        f"prefill context parallelism over {kind}, whose share of a split "
+        "prefill is not priced"
+        for kind in ("kda", "block_sparse_attention")
+    ]
+
+
+def test_a_model_s_form_names_its_rows_and_gathers_the_rest_split(monkeypatch):
+    """A form registered for a root: its every-row modules and its gathers, the
+    LM head and `compute_logits` on every row, the rest on the rank's share."""
+    gather = Module("pcp_gather", "pcp_gather", (64,), ranks=2, pcp=2)
+    form = {"torch.nn.modules.container.Sequential": lambda tree, w: ({"0"}, [gather])}
+    monkeypatch.setattr(modules, "PCP_FORMS", modules.PCP_FORMS | form)
+    found = [
+        Module("0", "norm", (16,)),
+        Module("1", "gemm", (32, 16)),
+        Module("head", "lm_head", (64, 16)),
+        Module("final", "norm", (16,), logits=True),
+    ]
+
+    split = _split_under_pcp2(monkeypatch, torch.nn.Sequential(), found)
+
+    assert [(m.name, m.pcp) for m in split] == [
+        ("0", 1),
+        ("1", 2),
+        ("head", 1),
+        ("final", 1),
+        ("pcp_gather", 2),
     ]
 
 

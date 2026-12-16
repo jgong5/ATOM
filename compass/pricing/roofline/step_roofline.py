@@ -199,6 +199,12 @@ SOURCE = "step-roofline"
 ACT = "bf16"
 #: Kinds whose work is one pass over `dims[0]` elements a token.
 PASSES = ("embedding", "norm", "rotary", "conv")
+#: The kinds whose work on a rank of a split prefill `_work` prices at that
+#: rank's share (`Module.pcp`): V4's sparse attention, its queries one in the
+#: group's width of the step's, each over its request's whole context. The walk
+#: refuses a split prefill over any other kind that reads a request's context
+#: (`run.modules.CONTEXT_KINDS`).
+PCP_SHARED = ("sparse_attention",)
 UNCLASSIFIED = "unclassified"
 #: The `draft` of a drafter's module that runs on the target's rows.
 CONTEXT = -1
