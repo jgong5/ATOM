@@ -46,6 +46,9 @@ def main(argv):
             continue
         cell, point, draw, _, *f = line.split("\t")
         graded, real_graded, real_dirs, graded_sim = list(map(float, f[0:3])), list(map(float, f[3:6])), f[6], f[7]
+        if not all((copy(r) / one_real.RECORDS).is_file() for r in real_dirs.split(",")):
+            print(f"{cell}\t{point}\treals not in {reals}")
+            continue
         rv = [values(copy(r), False, summaries) for r in real_dirs.split(",")]
         mean = [sum(v[i] for v in rv) / len(rv) for i in range(3)]
         g = "/".join(pct(x, 1) for x in graded)
