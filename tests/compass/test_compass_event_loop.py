@@ -839,17 +839,17 @@ def test_place_on_loop_takes_lp_place_0_and_names_it_when_unset(run, monkeypatch
     # keeps the former; with it 0 the run starts under the former.
     monkeypatch.delenv(LP_PLACE_ENV, raising=False)
     monkeypatch.setenv(PLACE_ON_LOOP_ENV, "1")
+    _idle_traffic(run)
     loop = CompassEventLoop()
-    try:
-        with pytest.raises(
-            ValueError, match=f"set {LP_PLACE_ENV}=0 to use {PLACE_ON_LOOP_ENV}"
-        ):
-            loop.executor.start_run()
-        monkeypatch.setenv(LP_PLACE_ENV, "0")
+    with pytest.raises(
+        ValueError, match=f"set {LP_PLACE_ENV}=0 to use {PLACE_ON_LOOP_ENV}"
+    ):
         loop.executor.start_run()
-        assert loop.executor.lp == 0 and loop.executor.on_loop
-    finally:
-        loop.close()
+    monkeypatch.setenv(LP_PLACE_ENV, "0")
+    loop.executor.start_run()
+    loop.run_forever()  # until the +inf grant ends the run
+    loop.close()
+    assert loop.executor.lp == 0 and loop.executor.on_loop
 
 
 def test_http_channel_refuses_a_plain_asyncio_loop():
