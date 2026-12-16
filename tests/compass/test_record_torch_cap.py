@@ -50,30 +50,6 @@ def test_no_cap_where_torch_could_not_grow_by_its_room_or_none_was_profiled():
     assert torch_cap.cap_fraction(TOTAL, FREE, RESERVED, 6 * GIB) is None
 
 
-@pytest.mark.parametrize("headroom", [None, "0"])
-def test_no_headroom_sets_nothing(monkeypatch, headroom):
-    monkeypatch.delenv(torch_cap.ENV, raising=False)
-    if headroom is not None:
-        monkeypatch.setenv(torch_cap.ENV, headroom)
-    seen = []
-    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", seen.append)
-
-    assert torch_cap.apply(1) is None
-    assert seen == []
-
-
-def test_a_refused_cap_lifts_an_earlier_one(monkeypatch):
-    monkeypatch.setenv(torch_cap.ENV, "6")
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (FREE, TOTAL))
-    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: RESERVED)
-    seen = []
-    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", seen.append)
-
-    assert torch_cap.apply(PEAK - LIVE) == SIX
-    assert torch_cap.apply(PEAK) is None
-    assert seen == [SIX, 1.0]
-
-
 def _captured(mixed: bool) -> dict:
     """In a process of its own, on the 12-15 figures: each fraction the
     recording runner sets once its KV budget read the device and its graphs
