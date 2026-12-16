@@ -5,21 +5,29 @@ Two API servers of one deployment are built on the same small trained
 tokenizer, each with its own `InputOutputProcessor` and segment tokenizer, as
 two prefill instances are; the run file names an ``out_dir``. What the first
 encodes, the second reads back: same ids, same charges, and its backend sees
-no segment text again.
+no segment text again, nor a whole prompt its tokenizer's ``encode`` took.
 """
 
 import json
+import random
 from pathlib import Path
 
 import pytest
-from test_segment_tokenizer_charge import _config, _preprocess, _prompt, _tokenizer
+from test_segment_tokenizer_charge import (
+    _config,
+    _preprocess,
+    _prompt,
+    _text,
+    _tokenizer,
+)
 from test_served_tokenizer import TERM
-from tokenizers import AddedToken, Encoding
+from tokenizers import AddedToken, Encoding, processors
 
 from atom.compass import run as compass_run
 from atom.compass.clock import LpId, single_engine_table
 from atom.compass.run import token_ids
 from atom.model_engine.llm_engine import InputOutputProcessor
+from atom.model_engine.segment_tokenizer import _MIN_CACHED_CHARS
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
@@ -159,3 +167,112 @@ def test_the_ids_go_under_the_run_s_out_dir_or_where_the_variable_says(
     assert token_ids.directory(run) == tmp_path / "shared"
     monkeypatch.setenv(token_ids.ENV, token_ids.OFF)
     assert token_ids.directory(run) is None
+
+
+def _with_begin():
+    """A tokenizer whose ``encode`` adds a leading special token, as a BOS."""
+    tok = _tokenizer()
+    begin = tok.convert_tokens_to_ids("<|begin|>")
+    tok._tokenizer.post_processor = processors.TemplateProcessing(
+        single="<|begin|> $A", special_tokens=[("<|begin|>", begin)]
+    )
+    return tok
+
+
+def _counted(tok) -> list:
+    """The texts `tok`'s backend is asked to encode, beneath any wrapper."""
+    calls = []
+    raw = tok._tokenizer.encode_batch
+
+    def counted(*args, **kwargs):
+        calls.extend(args[0])
+        return raw(*args, **kwargs)
+
+    tok._tokenizer.encode_batch = counted
+    return calls
+
+
+def _shape(name: str) -> str:
+    rng = random.Random(7)
+    return {
+        "words": _text(rng, 2000),
+        "a conversation": _prompt(6)[:30_000],
+        "non-ASCII and whitespace": ("naïve café 你好 🙂\n\t  " + _text(rng, 5)) * 300,
+        "a prompt the segment tokenizer checks": _prompt(6),
+    }[name]
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "words",
+        "a conversation",
+        "non-ASCII and whitespace",
+        "a prompt the segment tokenizer checks",
+    ],
+)
+def test_a_whole_prompt_another_server_encoded_is_read_back_with_its_own_ids(
+    tmp_path, shape
+):
+    text = _shape(shape)
+    first, second = _with_begin(), _with_begin()
+    token_ids.install_encode(first, tmp_path)
+    token_ids.install_encode(second, tmp_path)
+    calls = _counted(second)
+    cold = first.encode(text)
+    warm = second.encode(text)
+    assert calls == [] and type(warm) is list
+    assert warm == cold == _with_begin().encode(text)
+    assert warm[0] == first.convert_tokens_to_ids("<|begin|>")
+
+
+def test_a_whole_text_s_ids_are_kept_apart_from_its_segment_ids(tmp_path):
+    tok = _with_begin()
+    token_ids.install(tok._tokenizer, tmp_path)
+    token_ids.install_encode(tok, tmp_path)
+    text = _prompt(7)[: token_ids.MIN_CHARS * 2]
+    whole = tok.encode(text)
+    (segment,) = tok._tokenizer.encode_batch([text], add_special_tokens=False)
+    assert whole == [tok.convert_tokens_to_ids("<|begin|>")] + segment.ids
+    assert len({p.parent.parent for p in tmp_path.rglob("*/*/*")}) == 2
+    (again,) = tok._tokenizer.encode_batch([text], add_special_tokens=False)
+    assert tok.encode(text) == whole and list(again.ids) == segment.ids
+
+
+def test_any_other_encode_call_goes_to_the_tokenizer_untouched(tmp_path):
+    tok, plain = _with_begin(), _with_begin()
+    token_ids.install_encode(tok, tmp_path)
+    text = _prompt(8)[: token_ids.MIN_CHARS * 2]
+    short = text[: token_ids.MIN_CHARS - 1]
+    assert tok.encode(short) == plain.encode(short)
+    assert tok.encode(text, add_special_tokens=False) == plain.encode(
+        text, add_special_tokens=False
+    )
+    assert tok.encode(text, None) == plain.encode(text)
+    assert not any(tmp_path.rglob("*"))
+
+
+def test_a_tokenizer_that_splits_special_tokens_keeps_its_ids_apart(tmp_path):
+    keeps, splits = _with_begin(), _with_begin()
+    splits.split_special_tokens = True
+    token_ids.install_encode(keeps, tmp_path)
+    token_ids.install_encode(splits, tmp_path)
+    text = _prompt(9)[: token_ids.MIN_CHARS * 2]
+    kept, split = keeps.encode(text), splits.encode(text)
+    assert split != kept and splits.encode(text) == split
+    assert len({p.parent.parent for p in tmp_path.rglob("*/*/*")}) == 2
+
+
+def test_a_second_server_reads_back_a_prompt_it_does_not_split_at_the_same_charge(
+    rt, out
+):
+    prompt = _prompt(5)[: _MIN_CACHED_CHARS // 2]
+    charged = _preprocess(rt, _server(), prompt)
+    tok, config = _tokenizer(), _config()
+    second = InputOutputProcessor(config, tok, 16)
+    calls = _counted(tok)
+    compass_run.tokenizer(tok, config)
+    assert _preprocess(rt, second, prompt) == charged
+    assert calls == []
+    got = second.preprocess(prompt, SamplingParams()).token_ids
+    assert list(got) == _tokenizer().encode(prompt)

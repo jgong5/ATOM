@@ -7,7 +7,8 @@ between the record's first sample and its last, then the mean of those medians
 over every rank, rounded to 0.1 ms; a DP record holding no such step names it
 unfitted, and a one-rank record states nothing. A run at DP-attention width 2
 or more refuses a law holding neither that term nor a decode vector at the rung
-such a dummy runs at, the capture ladder's smallest or, on an eager runner,
+such a dummy runs at, the capture ladder's smallest or, on an eager runner or a
+P/D producer keeping a drafter whose capture records no query length 1,
 `eager`, and `compass run --check` names it stale, made by the command that
 fitted it.
 """
@@ -30,6 +31,7 @@ from test_fit_steps import (  # noqa: F401  its autouse source roots
 from test_idle_wake_terms import DUMMY, _dp2
 from test_run_lacking import checked, lacked, served
 from test_run_step_grid import NEW_KINDS, deployment
+from test_runner_producer_graphs import DSPARK
 
 from atom.compass import run as compass_run
 from atom.compass.artifacts import Kind
@@ -228,6 +230,82 @@ def test_check_holds_a_producer_s_law_with_either(
 
     assert checked(tmp_path, "--step-linear", entry.key.token()) == 0
     assert NO_TERM.format(rung) not in capsys.readouterr().out
+
+
+def _drafting(tmp_path, q_buckets=""):
+    """`_dpa2` as a P/D producer keeping its DSpark drafter, whose confidence
+    schedule captures `q_buckets`, if any, with the output processor ATOM
+    gives it."""
+    schedule = SimpleNamespace(
+        confidence_schedule=bool(q_buckets), ragged=False, q_buckets=q_buckets
+    )
+    r = _dpa2(
+        tmp_path,
+        kv_transfer_config=PRODUCER,
+        speculative_config=DSPARK,
+        dspark=schedule,
+    )
+    r.tokenID_processor = SimpleNamespace(is_pd_producer=True, is_deferred_out=True)
+    return r
+
+
+def test_the_runner_refuses_a_producer_keeping_its_drafter_a_law_without_eager(
+    tmp_path, monkeypatch
+):
+    """Its dummy, q=1, finds no graph its capture records and runs eagerly, so
+    the law's vectors at rungs 1 and 2 do not price it."""
+    r = _drafting(tmp_path)
+    entry = _published(tmp_path, r, None, EAGER)
+    run = build(tmp_path, "--step-linear", entry.key.token())
+    assert sorted(run[compass_run.STEP_LINEAR]["decode"]) == ["1", "2"]
+
+    with pytest.raises(ValueError, match=NO_TERM.format(EAGER)):
+        install(tmp_path, monkeypatch, run, r)
+
+
+def test_check_names_such_a_producer_s_law_stale_at_eager(
+    tmp_path, monkeypatch, capsys
+):
+    r = _drafting(tmp_path)
+    served(monkeypatch, r.config)
+    entry = _published(tmp_path, r, None, EAGER)
+
+    assert checked(tmp_path, "--step-linear", entry.key.token()) == 1
+
+    out = capsys.readouterr().out
+    assert lacked(out) == ["step linear law: stale"]
+    assert NO_TERM.format(EAGER) in out
+
+
+#: Such a producer's laws pricing its dummy: with the term or an `eager`
+#: vector; or, where its capture records query length 1, by the vector at rung
+#: 1, where its dummy then replays.
+PRICED = pytest.mark.parametrize(
+    "q_buckets, held", [("", "term"), ("", "rung"), ("1,3", None)]
+)
+
+
+@PRICED
+def test_the_runner_takes_such_a_producer_s_law_pricing_its_dummy(
+    tmp_path, monkeypatch, q_buckets, held
+):
+    r = _drafting(tmp_path, q_buckets)
+    entry = _published(tmp_path, r, held, EAGER)
+    run = build(tmp_path, "--step-linear", entry.key.token())
+
+    install(tmp_path, monkeypatch, run, r)
+
+
+@PRICED
+def test_check_holds_such_a_producer_s_law_pricing_its_dummy(
+    tmp_path, monkeypatch, capsys, q_buckets, held
+):
+    r = _drafting(tmp_path, q_buckets)
+    entry = _published(tmp_path, r, held, EAGER)
+    served(monkeypatch, r.config)
+
+    assert checked(tmp_path, "--step-linear", entry.key.token()) == 0
+    assert "holds no decode vector" not in capsys.readouterr().out
 
 
 LAWS = sorted(

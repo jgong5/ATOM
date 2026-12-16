@@ -228,7 +228,7 @@ def test_every_request_meets_every_scenario_check_under_the_step_roofline(
     )
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def test_the_authority_releases_a_write_request_to_its_prefill_rank_only(tmp_path):
