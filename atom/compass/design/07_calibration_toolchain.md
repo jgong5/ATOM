@@ -1249,10 +1249,12 @@ disabled as the law's records did, under the stack the law is keyed to.
    2026-10-29). Every row's ATOM src cell (D43) and every key's `source_root` field read
    `atom/compass/run/__init__.py::atom_digest`: the sha256 of every `atom/**/*.py` file,
    less the Compass code `COMPASS_ONLY` names and the `atom/_version.py` that
-   `pip install -e .` writes, the `atom` value of the host key. It is a
+   `pip install -e .` writes, then of the LP runtime's real-run code outside `atom/`
+   (`compass/core/runtime.py`, less the names `COMPASS_ONLY` gives it), the `atom` value
+   of the host key. It is a
    reading kind of its own, `atom_py`, and a record's value is its `run.json`
    `host_key.atom`. A commit that edits no Python file under `atom/` outside Compass's
-   code, a doc or a test, moves no reading and no key; in the week to `671e2ac9d`, 250 integration commits moved
+   code and none of the runtime's real-run code, a doc or a test, moves no reading and no key; in the week to `671e2ac9d`, 250 integration commits moved
    the tree and 8 moved this digest. Compass's measuring code stays outside it, as it has
    for host laws since [#935](https://github.com/jgong5/ATOM/issues/935): a change to
    what a measurement yields republishes its entries by hand. Provenance keeps the tree,
@@ -1430,8 +1432,9 @@ Consequences worth noting:
   libraries.
 - The ATOM src column reads the host key's `atom` digest, not the git tree (D41 rule 2,
   2026-10-29 on [#2310](https://github.com/jgong5/ATOM/issues/2310#issuecomment-6497009949)):
-  a doc, a test or Compass's own code moves no cell, and any other Python file under
-  `atom/` does.
+  a doc, a test or the Compass code `COMPASS_ONLY` leaves out moves no cell, and any
+  other Python file under `atom/` does, as does the LP runtime's real-run code in
+  `compass/core/runtime.py`.
 - An `op_graph`'s ATOM src cell reads **its files**, not the whole source (#3156): each
   file under ATOM's and aiter's roots its trace's process had imported, whose body ran,
   or opened to read by the time it traced the graph, each with its own digest, ATOM's
@@ -2110,7 +2113,7 @@ The layouts and the step kinds no vector fits:
 | DP dummy forwards, and decodes beside a prefilling peer | no record fits either: a dummy rank gives no row, and a step whose ranks fall to different vectors is cut (`step_linear_fit.py::_groups`); T131 |
 | a pipeline stage | prefill from the record list's trace runs, each stage reduced on its own ([`09` D54.1](09_fitting_and_law_selection.md#d541-a-step-linear-law-of-a-pipeline-stage)); designed load at a stage and a stage's decode, T129 |
 | a 1P1D side | [`19` D123](19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration): IRSW4's designed real 1P1D records of the side pair and its fits, from `scripts/compass/pair/`, not designed load on one server (T121, settled) |
-| context parallel | the law's engine config states each width above one, decode with the DCP knobs and prefill with whether the routed experts shard over its group (`ATOM_PCP_MOE_MERGE`) (`atom/compass/run/step_grid.py::keyed`), so a run at another refuses it (`run/__init__.py::refuse_unfitted_law`). A split prefill is fitted on the step's own columns, its coefficients carrying each rank's round-robin share at that width. `calibrate.sh` makes no PCP law (`drive/lacking.py::calibrate_inputs`): the designed calibration does |
+| context parallel | decode: the law's engine config states the width and the DCP knobs (`atom/compass/run/step_grid.py::keyed`), so a run at another refuses it (`run/__init__.py::refuse_unfitted_law`). Prefill: keyed the same way, by the width and by `ATOM_PCP_MOE_MERGE` where off ATOM's default (`step_grid.py::READ_OFF_DEFAULT`), the width a key as `15` D89 makes every width; every row above as under TP, fitted by this calibration ([#4627](https://github.com/jgong5/ATOM/issues/4627)), the prefill vector's form unchanged because DeepSeek-V4 splits every prefill it runs over the group (`atom/models/deepseek_v4/__init__.py::_pcp_active`); graded only once a real cell runs, a law fitted on a simulated record proving the key, not the price ([Ruling on #4626](https://github.com/jgong5/ATOM/issues/4626#issuecomment-7583343818)). A model that splits only some prefills, as the deepseek_v2 DSA path splits only those it sends to sparse attention (`atom/models/deepseek_v2.py::_pcp_active`), would need a column for the prefills it runs whole |
 
 ### Reason
 
@@ -2380,7 +2383,7 @@ a configuration the GPU plan runs (T125, T133).
 
 **Deliverable.** Laws from designed load beside D113's list, every feature the law fits
 moved apart in each scenario above. **Not in scope:** the printed list (T120); prefill under
-DP (T128); a pipeline stage (T129); a 1P1D side (`19` D123); context parallel; `short_propose`
+DP (T128); a pipeline stage (T129); a 1P1D side (`19` D123); decode context parallel; `short_propose`
 (T130); the validation of decode TBO and of the scenarios cell A does not run (T125, T133).
 
 **Estimate**, derived and unmeasured. On cell A a law takes about 1.4 to 2 h of its four

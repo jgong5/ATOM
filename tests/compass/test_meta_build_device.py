@@ -8,7 +8,8 @@ meta too. A `*_like` or `Tensor.new_*` call keeps the device it names.
 
 The server test runs the slice of `test_vertical_slice` beside the first GPU in
 `HIP_VISIBLE_DEVICES` and reads that GPU's used VRAM with `rocm-smi`, so this
-process never touches the device itself. It skips as the slice does.
+process never touches the device itself. It skips as the slice does, and
+without a driver.
 """
 
 import json
@@ -16,6 +17,7 @@ import os
 import subprocess
 import threading
 
+import pytest
 import torch
 from test_runner_non_allocating import Runner
 from test_vertical_slice import NEEDS_A_RUN, run_slice
@@ -60,6 +62,9 @@ def _used_vram(gpu: str) -> int:
 
 
 @NEEDS_A_RUN
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="it reads a GPU's VRAM, which takes a driver"
+)
 def test_a_simulated_server_leaves_its_gpu_at_idle(tmp_path):
     gpu = smi_gpus((GPU,))
     idle = _used_vram(gpu)

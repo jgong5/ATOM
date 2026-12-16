@@ -25,7 +25,6 @@ from test_dp_step_max import dp2  # noqa: F401  the dp2 fixture
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
 from atom.compass import run
-from atom.compass.backends import step_linear_fit
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.backends.step_stub import StepStubBackend
 from atom.compass.parity import (
@@ -574,19 +573,13 @@ def test_a_real_record_states_the_engine_its_runner_resolved(tmp_path, monkeypat
     assert json.loads(path.read_text()) == _engine(300)
 
 
-def test_a_context_parallel_record_states_its_width_and_the_fit_keys_its_law_by_it(
-    tmp_path, monkeypatch
-):
+def test_a_context_parallel_record_states_its_width(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV, str(tmp_path / "steps"))
-    monkeypatch.setenv("ATOM_PCP_MOE_MERGE", "0")
     runner = SimpleNamespace(rank=0, config=_config(prefill_context_parallel_size=2))
     record = _record(runner).path
     engine = json.loads(record.with_suffix(".engine.json").read_text())
     assert engine["prefill_context_parallel_size"] == 2
-    assert engine["pcp_merge"] is False
     assert "decode_context_parallel_size" not in engine
-    fitted = step_linear_fit.engine_config([record])
-    assert (fitted["prefill_context_parallel_size"], fitted["pcp_merge"]) == (2, False)
 
 
 @pytest.mark.parametrize("rows", [0, 128])

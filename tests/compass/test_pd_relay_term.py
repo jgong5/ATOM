@@ -218,3 +218,79 @@ def test_under_relay_latency_fixed_only_the_fixed_part_is_latency(monkeypatch):
     assert relay_carried(sent)[1] == pytest.approx(
         1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3
     )
+
+
+def early(lines, target, relay=None, request=0):
+    """The stamps `_stamping` asks for and the bodies it sends for an
+    early-handoff answer of NDJSON `lines`, its relay reaching LP `target`,
+    under the relay term `relay` for a request of `request` bytes."""
+    asked, sent = [], []
+
+    def stamp_send(ch, at=None):
+        asked.append(ch)
+        return 2.001, len(asked) - 1
+
+    rt = SimpleNamespace(
+        now=2.0,
+        table=SimpleNamespace(
+            lookahead=lambda ch: 1e-3,
+            channel=lambda ch: SimpleNamespace(target=SimpleNamespace(name=target)),
+        ),
+        stamp_send=stamp_send,
+    )
+
+    async def send(message):
+        sent.append(message)
+
+    async def go():
+        relayed = _stamping(send, rt, RELAY, relay, [request])
+        head = [
+            (b"content-type", b"application/x-ndjson"),
+            (b"x-atom-pd-early-handoff", b"1"),
+        ]
+        await relayed({"type": "http.response.start", "status": 200, "headers": head})
+        for line in lines:
+            await relayed(
+                {"type": "http.response.body", "body": line, "more_body": True}
+            )
+        await relayed({"type": "http.response.body", "body": b"", "more_body": False})
+
+    asyncio.run(go())
+    return asked, [m["body"] for m in sent[1:]]
+
+
+def test_an_early_handoff_stamps_its_answer_and_for_the_router_lp_its_end():
+    """Line 1, prefill's answer, is stamped as a relayed response is; line 2,
+    prefill's end, gets a stamp of its own where the relay reaches LP router,
+    which holds it, and leaves as it is where it goes to decode's frontend."""
+    answer = json.dumps({"kv_transfer_params": {"transfer_id": "early-1"}})
+    done = {"atom_pd_prefill_done": {"ok": True, "finish_reason": "length"}}
+    lines = [answer.encode() + b"\n", json.dumps(done).encode() + b"\n"]
+    asked, (first, second, last) = early(lines, "router")
+    assert asked == [RELAY, RELAY] and last == b""
+    assert first.endswith(b"\n") and second.endswith(b"\n")
+    assert json.loads(first)["kv_transfer_params"] == {
+        "transfer_id": "early-1",
+        "compass": "a:2.001;s:0",
+    }
+    assert json.loads(second) == {
+        **done,
+        "kv_transfer_params": {"compass": "a:2.001;s:1"},
+    }
+    asked, (first, second, _) = early(lines, "frontend-D")
+    assert asked == [RELAY] and second == lines[1]
+
+
+def test_an_early_answer_takes_the_relay_term_as_a_json_response_does():
+    """Line 1 is the relayed response: its relay's time past ``router_s``,
+    over the request's bytes and its own, is its service as a JSON answer's."""
+    answer = json.dumps({"kv_transfer_params": {"transfer_id": "early-1"}}).encode()
+    relay = (1.5e-3, 1e-6, 2e-3)
+    _, (first, _) = early([answer + b"\n"], "router", relay, 4000)
+    _, whole = stamped(answer, relay, 4000)
+    service = relay_carried(first.rstrip(b"\n"))[1]
+    assert (
+        service
+        == relay_carried(whole)[1]
+        == pytest.approx(1.5e-3 + (4000 + len(answer)) * 1e-6 - 2e-3)
+    )

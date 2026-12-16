@@ -939,7 +939,7 @@ calibrates and serves. The CPU gate's scenario case of each cell
 driver and no law; nothing reruns a cell's long jobs at the integration tip.
 
 The ATOM digest moves often. `run.atom_digest` hashes ATOM's Python less Compass's own
-(`run.COMPASS_ONLY`), and every law, record and store entry is keyed to it. From
+(`run.COMPASS_ONLY`), then the LP runtime's real-run code in `compass/core/runtime.py`, and every law, record and store entry is keyed to it. From
 2026-11-02 to 2026-12-02 it moved in 16 first-parent commits of `feature/atomcompass_new`,
 on 13 of 31 days and in each of the five weeks: upstream merges, cherry-picks, and Compass
 changes that reach ATOM's own files. A law refuses at a moved digest (`07` D43), so a

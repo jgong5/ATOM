@@ -514,7 +514,9 @@ def test_the_peer_embedding_binds_over_rows_filled_on_the_device(monkeypatch):
     its two refused as "the measuring process died", before the fill). The
     modules that reach a GPU driver as they import stand in here."""
     from atom import model_loader, model_ops
-    from atom.compass import capture
+    from atom.compass.capture import forward
+
+    capture = sys.modules[forward.__package__]  # driverless sits beside forward
 
     bound, filled = [], []
     driverless = SimpleNamespace(PeerView="every address this rank's")
