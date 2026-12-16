@@ -561,19 +561,19 @@ def _k31_common(tp: int) -> set:
     projections around them, DCP or not: one replicated GEMM of q_a, kv_a,
     the index key and the index heads' weights (1536 + 512 + 64 + 128 + 32
     rows); the two latent norms; the gate and the output projection at the
-    rank's heads, the projection all-reduced over the group but at TP8,
-    where it leaves its partial sum to the MoE layer's row-shardable tail
-    (`kimi_k3_post_attention_forward`), whose reduce the walk does not
-    price; the indexer's replicated `wq_b`, 32 heads of 128 from the q
-    latent. The NoPE key write norms the index keys and the attention's NoPE
-    rotary runs nothing."""
-    heads, reduced = 96 // tp, 1 if tp == 8 else tp
+    rank's heads, the projection all-reduced over the TP group: by itself
+    at TP4, and at TP8, where it leaves its partial sum to the MoE layer's
+    row-shardable tail, by `kimi_k3_post_attention_forward`, DCP or not;
+    the indexer's replicated `wq_b`, 32 heads of 128 from the q latent. The
+    NoPE key write norms the index keys and the attention's NoPE rotary
+    runs nothing."""
+    heads = 96 // tp
     return {
         (".fused_qkv_a_proj", "gemm", (2272, 7168), "bf16", 1, 0, ()),
         (".q_a_layernorm", "norm", (1536,), "bf16", 1, 0, ()),
         (".kv_a_layernorm", "norm", (512,), "bf16", 1, 0, ()),
         (".g_proj", "gemm", (heads * 128, 7168), "bf16", 1, 0, ()),
-        (".o_proj", "gemm", (7168, heads * 128), "bf16", reduced, 0, ()),
+        (".o_proj", "gemm", (7168, heads * 128), "bf16", tp, 0, ()),
         (".indexer.wq_b", "gemm", (32 * 128, 1536), "bf16", 1, 0, ()),
     }
 
