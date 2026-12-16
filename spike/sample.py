@@ -11,8 +11,10 @@ Every INTERVAL_S (default 2) it reads, for every task of every process the conta
 and, at start and end, the busy time of CPUS (e.g. 64-71,104-111) and of SIBLINGS, their hyperthread siblings, from
 /proc/stat, and the container's own CPU time from its cgroup (v2 cpu.stat, else v1 cpuacct.usage), so what ran on the
 set outside the container is their difference; the siblings run nothing of the container's.
-rq_share = run-queue wait / CPU time over the container's tasks: the brief voids a run above 0.05. Every interval also
-appends the cumulative totals to "series" ([t, cpu_s, wait_s, set busy s, container cpu s, sibling busy s]).
+rq_share = run-queue wait / CPU time over the container's tasks; outside_cores = the set's busy time outside the
+container / wall: the brief voids a run whose outside_cores over the aiperf window exceeds 2 and logs rq_share and the
+siblings' load. Every interval also appends the
+cumulative totals to "series" ([t, cpu_s, wait_s, set busy s, container cpu s, sibling busy s]).
 """
 import datetime as dt
 import json
@@ -113,6 +115,7 @@ def main():
                "rq_share": round(wait / cpu, 4) if cpu else None, "tasks": len(tasks),
                "container_cpu_s": round(own, 1), "outside_cpu_s": round(outside, 1),
                "outside_share": round(outside / (wall * len(want)), 4) if wall else None,
+               "outside_cores": round(outside / wall, 2) if wall else None,
                "sibling_cpu_s": round(sib_busy, 1),
                "sibling_share": round(sib_busy / (wall * len(sib)), 4) if wall else None,
                "rss_peak_bytes": rss_peak, "rss_peak_total_bytes": total_peak, "n_cpus": len(want),
@@ -129,6 +132,7 @@ def window(out, start, end):
     d["window"] = {"start": start, "end": end, "span_s": round(t, 1), "cpu_s": round(cpu, 1), "wait_s": round(wait, 1),
                    "rq_share": round(wait / cpu, 4) if cpu else None,
                    "outside_share": round((busy - own) / (t * d["n_cpus"]), 4) if t else None,
+                   "outside_cores": round((busy - own) / t, 2) if t else None,
                    "sibling_share": round(sib / (t * d["n_siblings"]), 4) if t else None}
     json.dump(d, open(out, "w"))
     print(json.dumps(d["window"]))
