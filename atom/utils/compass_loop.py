@@ -255,7 +255,13 @@ GIL_PRUNE_EVERY = 4096
 #: (`HttpChannel`); unset, empty or ``0``: neither, as before.
 ADMIT_ENV = "COMPASS_HTTP_ADMIT"
 #: Where a shipped name's parameters are, ``<name>.json``.
-ADMIT_PARAMS_DIR = Path(__file__).resolve().parents[1] / "compass" / "admit_params"
+ADMIT_PARAMS_DIR = (
+    Path(__file__).resolve().parents[2]
+    / "compass"
+    / "engines"
+    / "atom"
+    / "admit_params"
+)
 
 #: ``1``: the tokenizer station's placements and the output threads' frame
 #: posts take effect only at deterministic points of the loop (module
@@ -3209,6 +3215,11 @@ def _id_count(ids: list) -> int:
     return len(ids)
 
 
+#: The header an early handoff's NDJSON answer carries, the API server's
+#: ``EARLY_HANDOFF_HEADER``.
+EARLY_HANDOFF_HEADER = b"x-atom-pd-early-handoff"
+
+
 def _stamping(
     send, rt, ch: str, relay=None, taken=(0,), relay_b=None, response_loop=None
 ):
@@ -3239,25 +3250,24 @@ def _stamping(
     would wait for a grant the router LP, running and reading this response,
     never gives. wuhuikx/LLM-Booster#752 CAL real records (cal, hi,
     caladdps, addp): the loop thread's CPU past F10's intake price is
-    0.56 ms a response + 66 ns a prompt token (tools fit_loop.py, 2 s windows)."""
+    0.56 ms a response + 66 ns a prompt token (tools fit_loop.py, 2 s windows).
+
+    An early handoff's answer (`EARLY_HANDOFF_HEADER`), two NDJSON lines, is
+    stamped a line at a time as each leaves: its first, prefill's answer, as a
+    JSON response is, its relay terms and loop charge alike; its second,
+    prefill's end, with a stamp of its own on `ch` (in an empty
+    ``kv_transfer_params``) where `ch` reaches LP router, which holds it and
+    releases prefill's load in that turn. Where no router LP is, nothing on the
+    clock reads it, and it leaves unstamped."""
     start, chunks = None, []
+    lines = None  # an early handoff's lines sent so far
     latency = relay_latency()
     fixed_only = latency == "fixed"
 
-    async def stamping(message):
-        nonlocal start
-        if message["type"] == "http.response.start" and (
-            b"content-type",
-            b"application/json",
-        ) in message.get("headers", []):
-            start = message
-            return
-        if start is None:
-            return await send(message)
-        chunks.append(message.get("body", b""))
-        if message.get("more_body", False):
-            return
-        raw, service, late = b"".join(chunks), None, None
+    def stamped(raw: bytes) -> tuple[bytes, float]:
+        """`raw`, a relayed JSON response, stamped for `ch`; and the loop's
+        time to build it, charged once it is sent (`charged`)."""
+        service, late = None, None
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
             n = taken[0] + len(raw) + _inline_extra(raw)
@@ -3290,17 +3300,58 @@ def _stamping(
                 return rt.stamp_send(ch)
             return rt.stamp_send(ch, rt.now + rt.table.lookahead(ch) + delay)
 
-        body = with_relay_stamp(raw, stamp, service)
-        headers = [(k, v) for k, v in start["headers"] if k != b"content-length"]
-        headers.append((b"content-length", str(len(body)).encode()))
-        await send({**start, "headers": headers})
-        await send({"type": "http.response.body", "body": body})
-        if built[0]:
+        return with_relay_stamp(raw, stamp, service), built[0]
+
+    def charged(built: float) -> None:
+        if built:
             # The loop's own time for that build, once the response has left
             # the transport's buffer (`_flush_writes`): the charge may wait
             # for a grant the router LP gives only once it has this response.
             _flush_writes(asyncio.get_running_loop())
-            charge(built[0])
+            charge(built)
+
+    async def early_line(message):
+        """One line of an early handoff's answer, as it leaves."""
+        nonlocal lines
+        raw, built = message.get("body", b""), 0.0
+        if not raw:
+            return await send(message)
+        if lines == 0:
+            line, built = stamped(raw.rstrip(b"\n"))
+            raw = line + b"\n"
+        elif lines == 1 and rt.table.channel(ch).target.name == "router":
+            ended = {**json.loads(raw), "kv_transfer_params": {}}
+            line = with_relay_stamp(
+                json.dumps(ended).encode(), lambda: rt.stamp_send(ch)
+            )
+            raw = line + b"\n"
+        lines += 1
+        await send({**message, "body": raw})
+        charged(built)
+
+    async def stamping(message):
+        nonlocal start, lines
+        if message["type"] == "http.response.start":
+            headers = message.get("headers", [])
+            if (EARLY_HANDOFF_HEADER, b"1") in headers:
+                lines = 0
+                return await send(message)
+            if (b"content-type", b"application/json") in headers:
+                start = message
+                return
+        if lines is not None:
+            return await early_line(message)
+        if start is None:
+            return await send(message)
+        chunks.append(message.get("body", b""))
+        if message.get("more_body", False):
+            return
+        body, built = stamped(b"".join(chunks))
+        headers = [(k, v) for k, v in start["headers"] if k != b"content-length"]
+        headers.append((b"content-length", str(len(body)).encode()))
+        await send({**start, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+        charged(built)
 
     return stamping
 

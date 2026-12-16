@@ -169,7 +169,7 @@ def test_the_manifest_writes_each_path_into_b_or_the_tree_and_no_per_run_flag(
     )
     assert process["AITER_CONFIG_EXPORT_A"] == "inputs/table.csv"
     assert process["AITER_CONFIG_EXPORT_B"] == "inputs/table-1.csv"
-    tree = f"{bundle.IN_TREE}atom/compass/drive/bundle.py"
+    tree = f"{bundle.IN_TREE}compass/engines/atom/drive/bundle.py"
     assert process["AITER_CONFIG_EXPORT_C"] == tree
     assert process["OFFLOAD_LOAD_WORKERS"] == "4"
     assert not {"ATOM_HOST_IP", "ATOM_BASE_IMAGE"} & process.keys()

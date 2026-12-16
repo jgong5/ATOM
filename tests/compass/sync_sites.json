@@ -30,8 +30,8 @@
  "history": "category and why are the first classification, kept as written; rows added since carry none. mechanism and mechanism_why are what a simulated run does at the site: mechanism_why is empty only where the mechanism is the one the row's category named (A K1, B K5, C1 K8, C2 K7, ignore K9) and why already says it.",
  "sites": [
   {
-   "id": "atom/compass/backends/op_work.py::_mori.extract::all_to_all(ranks, tokens * activated_experts(ranks, 1, k) * row)::collective#0",
-   "file": "atom/compass/backends/op_work.py",
+   "id": "compass/pricing/op/op_work.py::_mori.extract::all_to_all(ranks, tokens * activated_experts(ranks, 1, k) * row)::collective#0",
+   "file": "compass/pricing/op/op_work.py",
    "symbol": "_mori.extract",
    "call": "all_to_all",
    "expr": "all_to_all(ranks, tokens * activated_experts(ranks, 1, k) * row)",
@@ -42,8 +42,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/backends/op_work.py::_comm_fused::reduce(args[\"tp\"], nbytes)::collective#0",
-   "file": "atom/compass/backends/op_work.py",
+   "id": "compass/pricing/op/op_work.py::_comm_fused::reduce(args[\"tp\"], nbytes)::collective#0",
+   "file": "compass/pricing/op/op_work.py",
    "symbol": "_comm_fused",
    "call": "reduce",
    "expr": "reduce(args[\"tp\"], nbytes)",
@@ -54,8 +54,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/backends/step_roofline.py::_dcp_merge::all_to_all(dcp, sent)::collective#0",
-   "file": "atom/compass/backends/step_roofline.py",
+   "id": "compass/pricing/roofline/step_roofline.py::_dcp_merge::all_to_all(dcp, sent)::collective#0",
+   "file": "compass/pricing/roofline/step_roofline.py",
    "symbol": "_dcp_merge",
    "call": "all_to_all",
    "expr": "all_to_all(dcp, sent)",
@@ -66,8 +66,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/backends/step_roofline.py::_moe::reduce_scatter(dp, rows * hidden * act)::collective#0",
-   "file": "atom/compass/backends/step_roofline.py",
+   "id": "compass/pricing/roofline/step_roofline.py::_moe::reduce_scatter(dp, rows * hidden * act)::collective#0",
+   "file": "compass/pricing/roofline/step_roofline.py",
    "symbol": "_moe",
    "call": "reduce_scatter",
    "expr": "reduce_scatter(dp, rows * hidden * act)",
@@ -78,8 +78,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/backends/step_roofline.py::_moe::reduce_scatter(width, rows * hidden * act)::collective#0",
-   "file": "atom/compass/backends/step_roofline.py",
+   "id": "compass/pricing/roofline/step_roofline.py::_moe::reduce_scatter(width, rows * hidden * act)::collective#0",
+   "file": "compass/pricing/roofline/step_roofline.py",
    "symbol": "_moe",
    "call": "reduce_scatter",
    "expr": "reduce_scatter(width, rows * hidden * act)",
@@ -90,8 +90,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/backends/step_roofline.py::_moe::all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])::collective#0",
-   "file": "atom/compass/backends/step_roofline.py",
+   "id": "compass/pricing/roofline/step_roofline.py::_moe::all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])::collective#0",
+   "file": "compass/pricing/roofline/step_roofline.py",
    "symbol": "_moe",
    "call": "all_to_all",
    "expr": "all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])",
@@ -102,8 +102,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/backends/step_roofline.py::_moe::all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[1]])::collective#0",
-   "file": "atom/compass/backends/step_roofline.py",
+   "id": "compass/pricing/roofline/step_roofline.py::_moe::all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[1]])::collective#0",
+   "file": "compass/pricing/roofline/step_roofline.py",
    "symbol": "_moe",
    "call": "all_to_all",
    "expr": "all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[1]])",
@@ -114,8 +114,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/backends/step_roofline.py::_work::all_to_all(dp, rows * d[3] * act)::collective#0",
-   "file": "atom/compass/backends/step_roofline.py",
+   "id": "compass/pricing/roofline/step_roofline.py::_work::all_to_all(dp, rows * d[3] * act)::collective#0",
+   "file": "compass/pricing/roofline/step_roofline.py",
    "symbol": "_work",
    "call": "all_to_all",
    "expr": "all_to_all(dp, rows * d[3] * act)",
@@ -126,8 +126,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/backends/flydsl_signature.py::aiter_revision::subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal::subprocess_wait#0",
-   "file": "atom/compass/backends/flydsl_signature.py",
+   "id": "compass/pricing/op/flydsl_signature.py::aiter_revision::subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal::subprocess_wait#0",
+   "file": "compass/pricing/op/flydsl_signature.py",
    "symbol": "aiter_revision",
    "call": "subprocess.run",
    "expr": "subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal",
@@ -138,8 +138,8 @@
    "mechanism_why": "a simulated runner checks it while it is built, before its first forward asks the clock anything, and the fit that states it is a command that is no LP; no simulated time passes in it"
   },
   {
-   "id": "atom/compass/backends/step_roofline.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
-   "file": "atom/compass/backends/step_roofline.py",
+   "id": "compass/pricing/roofline/step_roofline.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
+   "file": "compass/pricing/roofline/step_roofline.py",
    "symbol": "_block_sparse_attention",
    "call": "all_to_all",
    "expr": "all_to_all(cp, scored * tokens * top * 8)",
@@ -150,8 +150,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._send::self._socks[key].send(message, at=a)::p2p#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._send::self._socks[key].send(message, at=a)::p2p#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._send",
    "call": "self._socks[key].send",
    "expr": "self._socks[key].send(message, at=a)",
@@ -162,8 +162,8 @@
    "mechanism_why": "the decode end of the kv_write_req channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._write_requests::sock.poll(0)::poll#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._write_requests::sock.poll(0)::poll#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._write_requests",
    "call": "sock.poll",
    "expr": "sock.poll(0)",
@@ -174,8 +174,8 @@
    "mechanism_why": "the prefill end of the kv_write_req channel, received inline by the clock owner: the poll waits only until every frame already released has physically arrived, and reports one ready once the LP's clock passes its arrival"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._write_requests::sock.recv()::socket_recv#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._write_requests::sock.recv()::socket_recv#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._write_requests",
    "call": "sock.recv",
    "expr": "sock.recv()",
@@ -186,8 +186,8 @@
    "mechanism_why": "the inline receive of the kv_write_req channel on the prefill step loop, where the frame is counted as handled"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._settle_chunked::sock.send(pickle.dumps((transfer_id, at)), at=at)::p2p#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._settle_chunked::sock.send(pickle.dumps((transfer_id, at)), at=at)::p2p#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._settle_chunked",
    "call": "sock.send",
    "expr": "sock.send(pickle.dumps((transfer_id, at)), at=at)",
@@ -198,8 +198,8 @@
    "mechanism_why": "the prefill end of the kv_write_done channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._fail::sock.send(pickle.dumps((transfer_id, at, False)), at=at)::p2p#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._fail::sock.send(pickle.dumps((transfer_id, at, False)), at=at)::p2p#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._fail",
    "call": "sock.send",
    "expr": "sock.send(pickle.dumps((transfer_id, at, False)), at=at)",
@@ -210,8 +210,8 @@
    "mechanism_why": "the prefill end of the kv_write_done channel, as the write-done notice: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, on the clock owner"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.poll(0)::poll#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.poll(0)::poll#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._heard",
    "call": "sock.poll",
    "expr": "sock.poll(0)",
@@ -222,8 +222,8 @@
    "mechanism_why": "the decode end of the kv_write_done channel, received inline by the clock owner: the poll waits only until every frame already released has physically arrived, and reports one ready once the LP's clock passes its arrival"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.recv()::socket_recv#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.recv()::socket_recv#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._heard",
    "call": "sock.recv",
    "expr": "sock.recv()",
@@ -234,8 +234,8 @@
    "mechanism_why": "the inline receive of the kv_write_done channel on the decode step loop, where the frame is counted as handled"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._fabric_write::self._fabric.send((\"writes\", [post]), at=a)::p2p#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._fabric_write::self._fabric.send((\"writes\", [post]), at=a)::p2p#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._fabric_write",
    "call": "self._fabric.send",
    "expr": "self._fabric.send((\"writes\", [post]), at=a)",
@@ -246,8 +246,8 @@
    "mechanism_why": "the engine end of engine->fabric:kv#dpN: the step loop, the clock owner, stamps it as it sends it, at the write's arrival"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._egress_write::self._fabric.send((\"egress\", posts), at=a)::p2p#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._egress_write::self._fabric.send((\"egress\", posts), at=a)::p2p#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._egress_write",
    "call": "self._fabric.send",
    "expr": "self._fabric.send((\"egress\", posts), at=a)",
@@ -258,8 +258,8 @@
    "mechanism_why": "the engine end of engine->fabric:kv#dpN: the step loop, the clock owner, stamps it as it sends it, at the write's arrival"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._post::self._socks[peer, rank].send(pickle.dumps(said), at=a)::p2p#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._post::self._socks[peer, rank].send(pickle.dumps(said), at=a)::p2p#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._post",
    "call": "self._socks[peer, rank].send",
    "expr": "self._socks[peer, rank].send(pickle.dumps(said), at=a)",
@@ -270,8 +270,8 @@
    "mechanism_why": "the decode end of a later stage's kv_write_req channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._serve_decide::sock.send(pickle.dumps((transfer_id, at)), at=at)::p2p#0",
-   "file": "atom/compass/kv/connector.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._serve_decide::sock.send(pickle.dumps((transfer_id, at)), at=at)::p2p#0",
+   "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._serve_decide",
    "call": "sock.send",
    "expr": "sock.send(pickle.dumps((transfer_id, at)), at=at)",
@@ -282,8 +282,20 @@
    "mechanism_why": "the prefill end of the kv_write_done channel: the wrapped socket stamps the send with the arrival it is given, and the stage's clock owner makes it -- at a forward's return or price, at its idle loop's poll, or, under COMPASS_KV_NOTICE_AT_DONE, at the LP runtime's stop inside its own wait"
   },
   {
-   "id": "atom/compass/run/__init__.py::_workers_say::workers.call_func(\"refused_commands\", wait_out=True)::worker_rpc#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler.note_scheduled_tokens::self._answers.send(seq.kv_transfer_params[\"transfer_id\"].encode())::p2p#0",
+   "file": "compass/engines/atom/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler.note_scheduled_tokens",
+   "call": "self._answers.send",
+   "expr": "self._answers.send(seq.kv_transfer_params[\"transfer_id\"].encode())",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "under early handoff the simulated producer tells its frontend to answer the router for a request its scheduler first commits prefill work to, as Mooncake's producer does at schedule",
+   "mechanism": "K4",
+   "mechanism_why": "the prefill engine's end of its early_answer#dp<r> channel: the wrapped socket stamps the send with the LP's time plus the channel's lookahead, on the scheduler, the clock owner"
+  },
+  {
+   "id": "compass/engines/atom/run/__init__.py::_workers_say::workers.call_func(\"refused_commands\", wait_out=True)::worker_rpc#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_workers_say",
    "call": "workers.call_func",
    "expr": "workers.call_func(\"refused_commands\", wait_out=True)",
@@ -294,8 +306,8 @@
    "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; mid-run it is made at a client-run-end grant, which moves no clock, and otherwise after the finish or after the loop raised, where nothing is simulated"
   },
   {
-   "id": "atom/compass/run/__init__.py::_workers_say::workers.call_func(\"priced_steps\", wait_out=True)::worker_rpc#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_workers_say::workers.call_func(\"priced_steps\", wait_out=True)::worker_rpc#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_workers_say",
    "call": "workers.call_func",
    "expr": "workers.call_func(\"priced_steps\", wait_out=True)",
@@ -306,8 +318,8 @@
    "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; mid-run it is made at a client-run-end grant, which moves no clock, and otherwise after the finish or after the loop raised, where nothing is simulated"
   },
   {
-   "id": "atom/compass/run/__init__.py::_workers_say::workers.call_func(\"predicted_memory\", wait_out=True)::worker_rpc#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_workers_say::workers.call_func(\"predicted_memory\", wait_out=True)::worker_rpc#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_workers_say",
    "call": "workers.call_func",
    "expr": "workers.call_func(\"predicted_memory\", wait_out=True)",
@@ -318,8 +330,8 @@
    "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; mid-run it is made at a client-run-end grant, which moves no clock, and otherwise after the finish or after the loop raised, where nothing is simulated"
   },
   {
-   "id": "atom/compass/run/__init__.py::engine_loop::workers.call_func(\"step_grid_bundle\", wait_out=True)::worker_rpc#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::engine_loop::workers.call_func(\"step_grid_bundle\", wait_out=True)::worker_rpc#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "engine_loop",
    "call": "workers.call_func",
    "expr": "workers.call_func(\"step_grid_bundle\", wait_out=True)",
@@ -330,8 +342,8 @@
    "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP, made before the step loop's first clock request, while the LP's clock stands at its start"
   },
   {
-   "id": "atom/compass/run/__init__.py::_stamp_intake.heads.sent::send(message)::p2p#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_stamp_intake.heads.sent::send(message)::p2p#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_stamp_intake.heads.sent",
    "call": "send",
    "expr": "send(message)",
@@ -342,8 +354,8 @@
    "mechanism_why": "installed only by a real run recording its steps (_record_host); a simulated run never installs it, and its streams go through HttpChannel"
   },
   {
-   "id": "atom/compass/run/__init__.py::_stamp_intake.submitted::submit(self, fn, *args, **kwargs)::executor_handoff#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_stamp_intake.submitted::submit(self, fn, *args, **kwargs)::executor_handoff#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_stamp_intake.submitted",
    "call": "submit",
    "expr": "submit(self, fn, *args, **kwargs)",
@@ -354,8 +366,8 @@
    "mechanism_why": "installed only by a real run recording its steps (_record_host); a simulated run never installs it, and its pool jobs go through SimExecutor"
   },
   {
-   "id": "atom/compass/run/__init__.py::engine_loop::ask.join(10.0)::join#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::engine_loop::ask.join(10.0)::join#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "engine_loop",
    "call": "ask.join",
    "expr": "ask.join(10.0)",
@@ -366,8 +378,8 @@
    "mechanism_why": "the run has already ended with the exception being recorded; the wall bound is real on purpose, and nothing simulated waits on it"
   },
   {
-   "id": "atom/compass/run/__init__.py::_until_end::a.done.wait(1.0)::event_wait#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_until_end::a.done.wait(1.0)::event_wait#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_until_end",
    "call": "a.done.wait",
    "expr": "a.done.wait(1.0)",
@@ -378,8 +390,8 @@
    "mechanism_why": "a watcher thread that belongs to no LP: it reads no LP clock and sends on no channel, and its cadence decides only how soon after an early end the summary is written"
   },
   {
-   "id": "atom/compass/run/__init__.py::frontend_done::_early_end.join()::join#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::frontend_done::_early_end.join()::join#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "frontend_done",
    "call": "_early_end.join",
    "expr": "_early_end.join()",
@@ -390,8 +402,8 @@
    "mechanism_why": "after the frontend's loop has left the run, so outside the simulated window"
   },
   {
-   "id": "atom/compass/run/__init__.py::_StoppingClock.end_run::self.conn.recv()::socket_recv#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_StoppingClock.end_run::self.conn.recv()::socket_recv#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_StoppingClock.end_run",
    "call": "self.conn.recv",
    "expr": "self.conn.recv()",
@@ -402,8 +414,8 @@
    "mechanism_why": "the clock protocol itself, on the frontend's clock owner as the stop ends its run: the request ends every LP's run, and nothing simulated waits on it"
   },
   {
-   "id": "atom/compass/run/__init__.py::_read_hand_ins::time.sleep(0.1)::sleep#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_read_hand_ins::time.sleep(0.1)::sleep#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_read_hand_ins",
    "call": "time.sleep",
    "expr": "time.sleep(0.1)",
@@ -414,8 +426,8 @@
    "mechanism_why": "after the finish, so outside the simulated window; the wall bound only turns a missing hand-in into an error naming it"
   },
   {
-   "id": "atom/compass/run/__init__.py::_trace_process::ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)::thread_start#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_trace_process::ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)::thread_start#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_trace_process",
    "call": "ProcessPoolExecutor",
    "expr": "ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)",
@@ -427,8 +439,8 @@
    "mechanism_why": "starting a process cannot park; the process is the engine's own, prices nothing and sends nothing"
   },
   {
-   "id": "atom/compass/run/__init__.py::_op_graphs.lazily::process[0].submit(_trace, root, atom_args, arch, shape, **kwargs)::executor_handoff#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_op_graphs.lazily::process[0].submit(_trace, root, atom_args, arch, shape, **kwargs)::executor_handoff#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_op_graphs.lazily",
    "call": "process[0].submit",
    "expr": "process[0].submit(_trace, root, atom_args, arch, shape, **kwargs)",
@@ -439,8 +451,8 @@
    "mechanism_why": "a hand-off onto the executor's queue cannot park; the wait for its result is `done.result()`'s row"
   },
   {
-   "id": "atom/compass/run/__init__.py::_op_graphs.lazily::done.result()::event_wait#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_op_graphs.lazily::done.result()::event_wait#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_op_graphs.lazily",
    "call": "done.result",
    "expr": "done.result()",
@@ -451,8 +463,8 @@
    "mechanism_why": "a wait inside the engine's LP on the engine's own trace process: never reported to the clock authority and carries no cost; the step is priced from the traced graph, and the run summary reports the wait as lazy_trace_wall_seconds"
   },
   {
-   "id": "atom/compass/run/handoff.py::_submitting._submit_engine_requests::_SUBMITTED.get()::queue_get#0",
-   "file": "atom/compass/run/handoff.py",
+   "id": "compass/engines/atom/run/handoff.py::_submitting._submit_engine_requests::_SUBMITTED.get()::queue_get#0",
+   "file": "compass/engines/atom/run/handoff.py",
    "symbol": "_submitting._submit_engine_requests",
    "call": "_SUBMITTED.get",
    "expr": "_SUBMITTED.get()",
@@ -463,8 +475,8 @@
    "mechanism_why": "a context-variable read, which cannot park"
   },
   {
-   "id": "atom/compass/run/handoff.py::_submitting._submit_engine_requests::submit(seqs)::executor_handoff#0",
-   "file": "atom/compass/run/handoff.py",
+   "id": "compass/engines/atom/run/handoff.py::_submitting._submit_engine_requests::submit(seqs)::executor_handoff#0",
+   "file": "compass/engines/atom/run/handoff.py",
    "symbol": "_submitting._submit_engine_requests",
    "call": "submit",
    "expr": "submit(seqs)",
@@ -475,8 +487,8 @@
    "mechanism_why": "a call of ATOM's _submit_engine_requests, not an executor; the one wait inside it, its asyncio.to_thread, has its own row"
   },
   {
-   "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.receive::receive_event.wait()::event_wait#0",
-   "file": "atom/compass/run/fe_fastpaths.py",
+   "id": "compass/engines/atom/run/fe_fastpaths.py::_memory_stream_paths.receive::receive_event.wait()::event_wait#0",
+   "file": "compass/engines/atom/run/fe_fastpaths.py",
    "symbol": "_memory_stream_paths.receive",
    "call": "receive_event.wait",
    "expr": "receive_event.wait()",
@@ -487,8 +499,8 @@
    "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, and the sending task's own wait for the engine is listed at its site"
   },
   {
-   "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.send::send_event.wait()::event_wait#0",
-   "file": "atom/compass/run/fe_fastpaths.py",
+   "id": "compass/engines/atom/run/fe_fastpaths.py::_memory_stream_paths.send::send_event.wait()::event_wait#0",
+   "file": "compass/engines/atom/run/fe_fastpaths.py",
    "symbol": "_memory_stream_paths.send",
    "call": "send_event.wait",
    "expr": "send_event.wait()",
@@ -499,8 +511,8 @@
    "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, the receiving one among them"
   },
   {
-   "id": "atom/compass/run/fe_fastpaths.py::_with_chunk_fast_path.send_chunk_fast::send(cycle, message)::p2p#0",
-   "file": "atom/compass/run/fe_fastpaths.py",
+   "id": "compass/engines/atom/run/fe_fastpaths.py::_with_chunk_fast_path.send_chunk_fast::send(cycle, message)::p2p#0",
+   "file": "compass/engines/atom/run/fe_fastpaths.py",
    "symbol": "_with_chunk_fast_path.send_chunk_fast",
    "call": "send",
    "expr": "send(cycle, message)",
@@ -511,8 +523,8 @@
    "mechanism_why": "the HTTP write every response already makes inside the web framework, run for its effect; the simulated time a response carries is stamped into it above this call by HttpChannel, a comment line before each SSE event or a held-back JSON body's stamp, not at this call"
   },
   {
-   "id": "atom/compass/runner/overrides.py::gathers_by_shape.by_shape::gather(group, input_, use_custom, dim)::collective#0",
-   "file": "atom/compass/runner/overrides.py",
+   "id": "compass/engines/atom/runner/overrides.py::gathers_by_shape.by_shape::gather(group, input_, use_custom, dim)::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
    "symbol": "gathers_by_shape.by_shape",
    "call": "gather",
    "expr": "gather(group, input_, use_custom, dim)",
@@ -523,8 +535,8 @@
    "mechanism_why": "at startup, inside the worker's model build, before the engine's step loop: outside the simulated window"
   },
   {
-   "id": "atom/compass/runner/overrides.py::_group_step_seconds::torch.distributed.all_gather(rows, mine, group=group)::collective#0",
-   "file": "atom/compass/runner/overrides.py",
+   "id": "compass/engines/atom/runner/overrides.py::_group_step_seconds::torch.distributed.all_gather(rows, mine, group=group)::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
    "symbol": "_group_step_seconds",
    "call": "torch.distributed.all_gather",
    "expr": "torch.distributed.all_gather(rows, mine, group=group)",
@@ -535,8 +547,8 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the gathered targets set the group's rounds, and with no host time a rank with output takes the group's max"
   },
   {
-   "id": "atom/compass/runner/overrides.py::_group_step_seconds.charge::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, group)::collective#0",
-   "file": "atom/compass/runner/overrides.py",
+   "id": "compass/engines/atom/runner/overrides.py::_group_step_seconds.charge::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, group)::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
    "symbol": "_group_step_seconds.charge",
    "call": "torch.distributed.all_reduce",
    "expr": "torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, group)",
@@ -547,8 +559,8 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced device end only sets each rank's own release"
   },
   {
-   "id": "atom/compass/runner/overrides.py::_engine_queue::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())::collective#0",
-   "file": "atom/compass/runner/overrides.py",
+   "id": "compass/engines/atom/runner/overrides.py::_engine_queue::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
    "symbol": "_engine_queue",
    "call": "torch.distributed.all_reduce",
    "expr": "torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())",
@@ -559,8 +571,8 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the summed queue only sets each rank's own host price"
   },
   {
-   "id": "atom/compass/runner/overrides.py::history_phase_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
-   "file": "atom/compass/runner/overrides.py",
+   "id": "compass/engines/atom/runner/overrides.py::history_phase_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
    "symbol": "history_phase_wait",
    "call": "torch.distributed.all_reduce",
    "expr": "torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)",
@@ -571,8 +583,8 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
   },
   {
-   "id": "atom/compass/runner/pp_send.py::StageSends.__call__::self.send(t0 + ready_s, parts)::p2p#0",
-   "file": "atom/compass/runner/pp_send.py",
+   "id": "compass/engines/atom/runner/pp_send.py::StageSends.__call__::self.send(t0 + ready_s, parts)::p2p#0",
+   "file": "compass/engines/atom/runner/pp_send.py",
    "symbol": "StageSends.__call__",
    "call": "self.send",
    "expr": "self.send(t0 + ready_s, parts)",
@@ -583,8 +595,8 @@
    "mechanism_why": "the stage-to-stage pp_data channel: the stage loop, its LP's clock owner, stamps the send at the later of the forward's device end and its previous send's completion; the TP-rank-0 worker posts the frame on the PP CPU group and never waits on it"
   },
   {
-   "id": "atom/compass/runner/pp_send.py::list_requestless.send_metadata::send(batch)::p2p#0",
-   "file": "atom/compass/runner/pp_send.py",
+   "id": "compass/engines/atom/runner/pp_send.py::list_requestless.send_metadata::send(batch)::p2p#0",
+   "file": "compass/engines/atom/runner/pp_send.py",
    "symbol": "list_requestless.send_metadata",
    "call": "send",
    "expr": "send(batch)",
@@ -595,8 +607,8 @@
    "mechanism_why": "a direct send between pipeline stages, made and logged on the head's step loop: PPStageTransport.send_metadata's meta#pp<k> channels, which stamp it"
   },
   {
-   "id": "atom/compass/runner/projection.py::dummy_ranks::torch.distributed.all_reduce(flag, group=group)::collective#0",
-   "file": "atom/compass/runner/projection.py",
+   "id": "compass/engines/atom/runner/projection.py::dummy_ranks::torch.distributed.all_reduce(flag, group=group)::collective#0",
+   "file": "compass/engines/atom/runner/projection.py",
    "symbol": "dummy_ranks",
    "call": "torch.distributed.all_reduce",
    "expr": "torch.distributed.all_reduce(flag, group=group)",
@@ -3268,8 +3280,8 @@
    "mechanism_why": "cannot park"
   },
   {
-   "id": "atom/compass/parity/__init__.py::_window::time.sleep(1e-3)::sleep#0",
-   "file": "atom/compass/parity/__init__.py",
+   "id": "compass/engines/atom/parity/__init__.py::_window::time.sleep(1e-3)::sleep#0",
+   "file": "compass/engines/atom/parity/__init__.py",
    "symbol": "_window",
    "call": "time.sleep",
    "expr": "time.sleep(1e-3)",
@@ -3280,8 +3292,8 @@
    "mechanism_why": "reached only from a real runner's parity recording, StepRecording.step_stamps: a simulated runner's line carries no device window"
   },
   {
-   "id": "atom/compass/parity/traffic.py::real.one::time.sleep(max(0.0, start + k * gap_s - time.monotonic()))::sleep#0",
-   "file": "atom/compass/parity/traffic.py",
+   "id": "compass/engines/atom/parity/traffic.py::real.one::time.sleep(max(0.0, start + k * gap_s - time.monotonic()))::sleep#0",
+   "file": "compass/engines/atom/parity/traffic.py",
    "symbol": "real.one",
    "call": "time.sleep",
    "expr": "time.sleep(max(0.0, start + k * gap_s - time.monotonic()))",
@@ -3292,8 +3304,8 @@
    "mechanism_why": "real() runs only with no simulated run configured; a simulated run's traffic LP sends from Traffic.run on the run's clock"
   },
   {
-   "id": "atom/compass/parity/traffic.py::real.one::admitted[k - 1].wait()::event_wait#0",
-   "file": "atom/compass/parity/traffic.py",
+   "id": "compass/engines/atom/parity/traffic.py::real.one::admitted[k - 1].wait()::event_wait#0",
+   "file": "compass/engines/atom/parity/traffic.py",
    "symbol": "real.one",
    "call": "admitted[k - 1].wait",
    "expr": "admitted[k - 1].wait()",
@@ -3304,8 +3316,8 @@
    "mechanism_why": "real() runs only with no simulated run configured; a simulated run's traffic LP sends from Traffic.run on the run's clock"
   },
   {
-   "id": "atom/compass/parity/traffic.py::Traffic._take::self.cv.wait_for( lambda e=event: e in self.frames or self.errors, WALL_S )::event_wait#0",
-   "file": "atom/compass/parity/traffic.py",
+   "id": "compass/engines/atom/parity/traffic.py::Traffic._take::self.cv.wait_for( lambda e=event: e in self.frames or self.errors, WALL_S )::event_wait#0",
+   "file": "compass/engines/atom/parity/traffic.py",
    "symbol": "Traffic._take",
    "call": "self.cv.wait_for",
    "expr": "self.cv.wait_for( lambda e=event: e in self.frames or self.errors, WALL_S )",
@@ -3652,8 +3664,8 @@
    "mechanism_why": "inside the real forward, which the simulated runner replaces whole"
   },
   {
-   "id": "atom/compass/parity/__init__.py::_window::done.query()::event_poll#0",
-   "file": "atom/compass/parity/__init__.py",
+   "id": "compass/engines/atom/parity/__init__.py::_window::done.query()::event_poll#0",
+   "file": "compass/engines/atom/parity/__init__.py",
    "symbol": "_window",
    "call": "done.query",
    "expr": "done.query()",
@@ -3664,8 +3676,8 @@
    "mechanism_why": "reached only from a real runner's parity recording, StepRecording.step_stamps: a simulated runner's line carries no device window"
   },
   {
-   "id": "atom/compass/parity/traffic.py::real::ThreadPoolExecutor(len(requests))::thread_start#0",
-   "file": "atom/compass/parity/traffic.py",
+   "id": "compass/engines/atom/parity/traffic.py::real::ThreadPoolExecutor(len(requests))::thread_start#0",
+   "file": "compass/engines/atom/parity/traffic.py",
    "symbol": "real",
    "call": "ThreadPoolExecutor",
    "expr": "ThreadPoolExecutor(len(requests))",
@@ -3677,8 +3689,8 @@
    "mechanism_why": "real() runs only with no simulated run configured; a simulated run's traffic LP sends from Traffic.run"
   },
   {
-   "id": "atom/compass/parity/traffic.py::Traffic.run::threading.Thread(target=self._read, args=(body, stamp), daemon=True)::thread_start#0",
-   "file": "atom/compass/parity/traffic.py",
+   "id": "compass/engines/atom/parity/traffic.py::Traffic.run::threading.Thread(target=self._read, args=(body, stamp), daemon=True)::thread_start#0",
+   "file": "compass/engines/atom/parity/traffic.py",
    "symbol": "Traffic.run",
    "call": "threading.Thread",
    "expr": "threading.Thread(target=self._read, args=(body, stamp), daemon=True)",
@@ -3690,8 +3702,8 @@
    "mechanism_why": "starting a thread cannot park; each reader is the traffic LP's transport, and its clock owner takes their frames in Traffic._take"
   },
   {
-   "id": "atom/compass/parity/writes.py::_TakeStamped.wait_for::self._cv.wait_for(predicate, timeout)::event_wait#0",
-   "file": "atom/compass/parity/writes.py",
+   "id": "compass/engines/atom/parity/writes.py::_TakeStamped.wait_for::self._cv.wait_for(predicate, timeout)::event_wait#0",
+   "file": "compass/engines/atom/parity/writes.py",
    "symbol": "_TakeStamped.wait_for",
    "call": "self._cv.wait_for",
    "expr": "self._cv.wait_for(predicate, timeout)",
@@ -3702,8 +3714,8 @@
    "mechanism_why": "installed only in a real record's consumer (parity writes); a simulated run's connector has no write-request thread"
   },
   {
-   "id": "atom/compass/run/__init__.py::_RecordingAuthority.on_request::threading.Thread( target=_write_client_run, args=(self.run, self, len(self.ends) - 1), name=\"compass client run summary\", daemon=True, )::thread_start#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_RecordingAuthority.on_request::threading.Thread( target=_write_client_run, args=(self.run, self, len(self.ends) - 1), name=\"compass client run summary\", daemon=True, )::thread_start#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_RecordingAuthority.on_request",
    "call": "threading.Thread",
    "expr": "threading.Thread( target=_write_client_run, args=(self.run, self, len(self.ends) - 1), name=\"compass client run summary\", daemon=True, )",
@@ -3715,8 +3727,8 @@
    "mechanism_why": "starting a thread cannot park; the writer belongs to the clock authority, which is no LP, and reads only what the ended client run left"
   },
   {
-   "id": "atom/compass/run/__init__.py::frontend::threading.Thread( target=_write_on_early_end, args=(run, authority), name=\"compass early end\" )::thread_start#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::frontend::threading.Thread( target=_write_on_early_end, args=(run, authority), name=\"compass early end\" )::thread_start#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "frontend",
    "call": "threading.Thread",
    "expr": "threading.Thread( target=_write_on_early_end, args=(run, authority), name=\"compass early end\" )",
@@ -3728,8 +3740,8 @@
    "mechanism_why": "starting a thread cannot park; the writer belongs to the clock authority, which is no LP, though it shares the frontend's process"
   },
   {
-   "id": "atom/compass/run/__init__.py::engine_loop::threading.Thread( target=lambda: box.append(_workers_say(engine_core)), daemon=True )::thread_start#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::engine_loop::threading.Thread( target=lambda: box.append(_workers_say(engine_core)), daemon=True )::thread_start#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "engine_loop",
    "call": "threading.Thread",
    "expr": "threading.Thread( target=lambda: box.append(_workers_say(engine_core)), daemon=True )",
@@ -4064,8 +4076,8 @@
    "mechanism_why": "inside the real forward, which the simulated runner replaces whole"
   },
   {
-   "id": "atom/compass/drive/clock_pair.py::main::time.sleep(args.every)::sleep#0",
-   "file": "atom/compass/drive/clock_pair.py",
+   "id": "compass/engines/atom/drive/clock_pair.py::main::time.sleep(args.every)::sleep#0",
+   "file": "compass/engines/atom/drive/clock_pair.py",
    "symbol": "main",
    "call": "time.sleep",
    "expr": "time.sleep(args.every)",
@@ -4076,8 +4088,8 @@
    "mechanism_why": "in clock_pair, which deploy.sh starts beside a real deployment alone (record) to pair another node's CLOCK_MONOTONIC with this one's; a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "atom/compass/drive/clock_pair.py::pair::subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )::thread_start#0",
-   "file": "atom/compass/drive/clock_pair.py",
+   "id": "compass/engines/atom/drive/clock_pair.py::pair::subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )::thread_start#0",
+   "file": "compass/engines/atom/drive/clock_pair.py",
    "symbol": "pair",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )",
@@ -4089,8 +4101,8 @@
    "mechanism_why": "starting a process cannot park; clock_pair is no LP: deploy.sh starts it beside a real deployment alone (record), and a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "atom/compass/drive/clock_pair.py::pair::child.wait(timeout=10)::event_wait#0",
-   "file": "atom/compass/drive/clock_pair.py",
+   "id": "compass/engines/atom/drive/clock_pair.py::pair::child.wait(timeout=10)::event_wait#0",
+   "file": "compass/engines/atom/drive/clock_pair.py",
    "symbol": "pair",
    "call": "child.wait",
    "expr": "child.wait(timeout=10)",
@@ -4101,8 +4113,8 @@
    "mechanism_why": "in clock_pair, which deploy.sh starts beside a real deployment alone (record) to pair another node's CLOCK_MONOTONIC with this one's; a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "atom/compass/drive/clock_pair.py::pair::child.wait()::event_wait#0",
-   "file": "atom/compass/drive/clock_pair.py",
+   "id": "compass/engines/atom/drive/clock_pair.py::pair::child.wait()::event_wait#0",
+   "file": "compass/engines/atom/drive/clock_pair.py",
    "symbol": "pair",
    "call": "child.wait",
    "expr": "child.wait()",
@@ -4113,8 +4125,8 @@
    "mechanism_why": "in clock_pair, which deploy.sh starts beside a real deployment alone (record) to pair another node's CLOCK_MONOTONIC with this one's; a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "atom/compass/drive/device_probe.py::_profiled::torch.cuda.synchronize()::device_sync#0",
-   "file": "atom/compass/drive/device_probe.py",
+   "id": "compass/tools/drive/device_probe.py::_profiled::torch.cuda.synchronize()::device_sync#0",
+   "file": "compass/tools/drive/device_probe.py",
    "symbol": "_profiled",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize()",
@@ -4125,8 +4137,8 @@
    "mechanism_why": "in compass's device probe, a measuring command which is no LP, on idle cards it refuses otherwise; a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/drive/device_probe.py::_timed::end.synchronize()::device_sync#0",
-   "file": "atom/compass/drive/device_probe.py",
+   "id": "compass/tools/drive/device_probe.py::_timed::end.synchronize()::device_sync#0",
+   "file": "compass/tools/drive/device_probe.py",
    "symbol": "_timed",
    "call": "end.synchronize",
    "expr": "end.synchronize()",
@@ -4137,8 +4149,8 @@
    "mechanism_why": "in compass's device probe, a measuring command which is no LP, on idle cards it refuses otherwise; a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/drive/device_probe.py::probe::time.sleep(1)::sleep#0",
-   "file": "atom/compass/drive/device_probe.py",
+   "id": "compass/tools/drive/device_probe.py::probe::time.sleep(1)::sleep#0",
+   "file": "compass/tools/drive/device_probe.py",
    "symbol": "probe",
    "call": "time.sleep",
    "expr": "time.sleep(1)",
@@ -4149,8 +4161,8 @@
    "mechanism_why": "in compass's device probe, a measuring command which is no LP, on idle cards it refuses otherwise; a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/drive/device_probe.py::probe::torch.cuda.synchronize(0)::device_sync#0",
-   "file": "atom/compass/drive/device_probe.py",
+   "id": "compass/tools/drive/device_probe.py::probe::torch.cuda.synchronize(0)::device_sync#0",
+   "file": "compass/tools/drive/device_probe.py",
    "symbol": "probe",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize(0)",
@@ -4161,8 +4173,8 @@
    "mechanism_why": "in compass's device probe, a measuring command which is no LP, on idle cards it refuses otherwise; a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/drive/device_probe.py::probe::torch.cuda.synchronize(1)::device_sync#0",
-   "file": "atom/compass/drive/device_probe.py",
+   "id": "compass/tools/drive/device_probe.py::probe::torch.cuda.synchronize(1)::device_sync#0",
+   "file": "compass/tools/drive/device_probe.py",
    "symbol": "probe",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize(1)",
@@ -4173,8 +4185,8 @@
    "mechanism_why": "in compass's device probe, a measuring command which is no LP, on idle cards it refuses otherwise; a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/drive/device_probe.py::probe::torch.cuda.synchronize(1)::device_sync#1",
-   "file": "atom/compass/drive/device_probe.py",
+   "id": "compass/tools/drive/device_probe.py::probe::torch.cuda.synchronize(1)::device_sync#1",
+   "file": "compass/tools/drive/device_probe.py",
    "symbol": "probe",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize(1)",
@@ -4185,8 +4197,8 @@
    "mechanism_why": "in compass's device probe, a measuring command which is no LP, on idle cards it refuses otherwise; a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/drive/gpu.py::_check::subprocess.Popen( [\"bash\", str(PREFLIGHT)], stdout=f, stderr=subprocess.STDOUT )::thread_start#0",
-   "file": "atom/compass/drive/gpu.py",
+   "id": "compass/engines/atom/drive/gpu.py::_check::subprocess.Popen( [\"bash\", str(PREFLIGHT)], stdout=f, stderr=subprocess.STDOUT )::thread_start#0",
+   "file": "compass/engines/atom/drive/gpu.py",
    "symbol": "_check",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( [\"bash\", str(PREFLIGHT)], stdout=f, stderr=subprocess.STDOUT )",
@@ -4198,8 +4210,8 @@
    "mechanism_why": "starting a process cannot park; the check runs in the measuring command, which is no LP, outside its run, and a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/drive/gpu.py::_check::flight.wait(PREFLIGHT_TIMEOUT_S)::event_wait#0",
-   "file": "atom/compass/drive/gpu.py",
+   "id": "compass/engines/atom/drive/gpu.py::_check::flight.wait(PREFLIGHT_TIMEOUT_S)::event_wait#0",
+   "file": "compass/engines/atom/drive/gpu.py",
    "symbol": "_check",
    "call": "flight.wait",
    "expr": "flight.wait(PREFLIGHT_TIMEOUT_S)",
@@ -4210,8 +4222,8 @@
    "mechanism_why": "in the measuring command, which is no LP, before its run starts or after it stops; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/gpu.py::smi::subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )::subprocess_wait#0",
-   "file": "atom/compass/drive/gpu.py",
+   "id": "compass/engines/atom/drive/gpu.py::smi::subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )::subprocess_wait#0",
+   "file": "compass/engines/atom/drive/gpu.py",
    "symbol": "smi",
    "call": "subprocess.run",
    "expr": "subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )",
@@ -4222,8 +4234,8 @@
    "mechanism_why": "in a GPU command, which is no LP, the record's PTL watch thread included; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/identity.py::ptl_changes::threading.Thread(target=watch, daemon=True)::thread_start#0",
-   "file": "atom/compass/drive/identity.py",
+   "id": "compass/engines/atom/drive/identity.py::ptl_changes::threading.Thread(target=watch, daemon=True)::thread_start#0",
+   "file": "compass/engines/atom/drive/identity.py",
    "symbol": "ptl_changes",
    "call": "threading.Thread",
    "expr": "threading.Thread(target=watch, daemon=True)",
@@ -4235,8 +4247,8 @@
    "mechanism_why": "starting a thread cannot park; in `compass record`, which is no LP: it serves a real server on the GPUs it names and refuses a run file and a clock, so no simulated clock reads this"
   },
   {
-   "id": "atom/compass/drive/identity.py::ptl_changes.watch::stop.wait(PTL_POLL_S)::event_wait#0",
-   "file": "atom/compass/drive/identity.py",
+   "id": "compass/engines/atom/drive/identity.py::ptl_changes.watch::stop.wait(PTL_POLL_S)::event_wait#0",
+   "file": "compass/engines/atom/drive/identity.py",
    "symbol": "ptl_changes.watch",
    "call": "stop.wait",
    "expr": "stop.wait(PTL_POLL_S)",
@@ -4247,8 +4259,8 @@
    "mechanism_why": "in `compass record`, which is no LP: it serves a real server on the GPUs it names and refuses a run file and a clock, so no simulated clock reads this"
   },
   {
-   "id": "atom/compass/drive/identity.py::ptl_changes.watch::stop.wait(PTL_POLL_S)::event_wait#1",
-   "file": "atom/compass/drive/identity.py",
+   "id": "compass/engines/atom/drive/identity.py::ptl_changes.watch::stop.wait(PTL_POLL_S)::event_wait#1",
+   "file": "compass/engines/atom/drive/identity.py",
    "symbol": "ptl_changes.watch",
    "call": "stop.wait",
    "expr": "stop.wait(PTL_POLL_S)",
@@ -4259,8 +4271,8 @@
    "mechanism_why": "in `compass record`, which is no LP: it serves a real server on the GPUs it names and refuses a run file and a clock, so no simulated clock reads this"
   },
   {
-   "id": "atom/compass/drive/identity.py::ptl_changes::thread.join()::join#0",
-   "file": "atom/compass/drive/identity.py",
+   "id": "compass/engines/atom/drive/identity.py::ptl_changes::thread.join()::join#0",
+   "file": "compass/engines/atom/drive/identity.py",
    "symbol": "ptl_changes",
    "call": "thread.join",
    "expr": "thread.join()",
@@ -4271,8 +4283,8 @@
    "mechanism_why": "in `compass record`, which is no LP: it serves a real server on the GPUs it names and refuses a run file and a clock, so no simulated clock reads this"
   },
   {
-   "id": "atom/compass/drive/lacking.py::_token_graphs::ProcessPoolExecutor(1, mp_context=spawn)::thread_start#0",
-   "file": "atom/compass/drive/lacking.py",
+   "id": "compass/engines/atom/drive/lacking.py::_token_graphs::ProcessPoolExecutor(1, mp_context=spawn)::thread_start#0",
+   "file": "compass/engines/atom/drive/lacking.py",
    "symbol": "_token_graphs",
    "call": "ProcessPoolExecutor",
    "expr": "ProcessPoolExecutor(1, mp_context=spawn)",
@@ -4284,8 +4296,8 @@
    "mechanism_why": "starting a process cannot park; the checking command is no LP"
   },
   {
-   "id": "atom/compass/drive/lacking.py::_token_graphs::child.submit(_resolving, _builder_records, family, arch, of)::executor_handoff#0",
-   "file": "atom/compass/drive/lacking.py",
+   "id": "compass/engines/atom/drive/lacking.py::_token_graphs::child.submit(_resolving, _builder_records, family, arch, of)::executor_handoff#0",
+   "file": "compass/engines/atom/drive/lacking.py",
    "symbol": "_token_graphs",
    "call": "child.submit",
    "expr": "child.submit(_resolving, _builder_records, family, arch, of)",
@@ -4296,8 +4308,8 @@
    "mechanism_why": "compass run --check and compass advice's reuse check read the builder before any server starts, and no simulated run reads it"
   },
   {
-   "id": "atom/compass/drive/lacking.py::_token_graphs::read.result(PROBE_SECONDS)::event_wait#0",
-   "file": "atom/compass/drive/lacking.py",
+   "id": "compass/engines/atom/drive/lacking.py::_token_graphs::read.result(PROBE_SECONDS)::event_wait#0",
+   "file": "compass/engines/atom/drive/lacking.py",
    "symbol": "_token_graphs",
    "call": "read.result",
    "expr": "read.result(PROBE_SECONDS)",
@@ -4308,8 +4320,8 @@
    "mechanism_why": "compass run --check and compass advice's reuse check read the builder before any server starts, and no simulated run reads it"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::_polled::event.query()::event_poll#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::_polled::event.query()::event_poll#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "_polled",
    "call": "event.query",
    "expr": "event.query()",
@@ -4320,8 +4332,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe.eager::dist.all_gather_object(both, mine, group=groups[\"gloo\"])::object_collective#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe.eager::dist.all_gather_object(both, mine, group=groups[\"gloo\"])::object_collective#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe.eager",
    "call": "dist.all_gather_object",
    "expr": "dist.all_gather_object(both, mine, group=groups[\"gloo\"])",
@@ -4332,8 +4344,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.all_gather_object(both, stamps, group=groups[\"gloo\"])::object_collective#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.all_gather_object(both, stamps, group=groups[\"gloo\"])::object_collective#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.all_gather_object",
    "expr": "dist.all_gather_object(both, stamps, group=groups[\"gloo\"])",
@@ -4344,8 +4356,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.barrier(groups[\"gloo\"])::barrier#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.barrier(groups[\"gloo\"])::barrier#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.barrier",
    "expr": "dist.barrier(groups[\"gloo\"])",
@@ -4356,8 +4368,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.barrier(groups[\"gloo\"])::barrier#1",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.barrier(groups[\"gloo\"])::barrier#1",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.barrier",
    "expr": "dist.barrier(groups[\"gloo\"])",
@@ -4368,8 +4380,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.barrier(groups[\"gloo\"])::barrier#2",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.barrier(groups[\"gloo\"])::barrier#2",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.barrier",
    "expr": "dist.barrier(groups[\"gloo\"])",
@@ -4380,8 +4392,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.irecv(x, 0, group=groups[\"gloo\"]).wait()::event_wait#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.irecv(x, 0, group=groups[\"gloo\"]).wait()::event_wait#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.irecv(x, 0, group=groups[\"gloo\"]).wait",
    "expr": "dist.irecv(x, 0, group=groups[\"gloo\"]).wait()",
@@ -4392,8 +4404,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.irecv(x, 0, group=groups[\"gloo\"])::p2p#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.irecv(x, 0, group=groups[\"gloo\"])::p2p#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.irecv",
    "expr": "dist.irecv(x, 0, group=groups[\"gloo\"])",
@@ -4404,8 +4416,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.irecv(x, 0, group=groups[c]).wait()::event_wait#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.irecv(x, 0, group=groups[c]).wait()::event_wait#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.irecv(x, 0, group=groups[c]).wait",
    "expr": "dist.irecv(x, 0, group=groups[c]).wait()",
@@ -4416,8 +4428,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.irecv(x, 0, group=groups[c])::p2p#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.irecv(x, 0, group=groups[c])::p2p#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.irecv",
    "expr": "dist.irecv(x, 0, group=groups[c])",
@@ -4428,8 +4440,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.isend(x, 1, group=groups[\"gloo\"]).wait()::event_wait#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.isend(x, 1, group=groups[\"gloo\"]).wait()::event_wait#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.isend(x, 1, group=groups[\"gloo\"]).wait",
    "expr": "dist.isend(x, 1, group=groups[\"gloo\"]).wait()",
@@ -4440,8 +4452,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.isend(x, 1, group=groups[\"gloo\"])::p2p#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.isend(x, 1, group=groups[\"gloo\"])::p2p#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.isend",
    "expr": "dist.isend(x, 1, group=groups[\"gloo\"])",
@@ -4452,8 +4464,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.isend(x, 1, group=groups[c]).wait()::event_wait#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.isend(x, 1, group=groups[c]).wait()::event_wait#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.isend(x, 1, group=groups[c]).wait",
    "expr": "dist.isend(x, 1, group=groups[c]).wait()",
@@ -4464,8 +4476,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::dist.isend(x, 1, group=groups[c])::p2p#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::dist.isend(x, 1, group=groups[c])::p2p#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "dist.isend",
    "expr": "dist.isend(x, 1, group=groups[c])",
@@ -4476,8 +4488,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/pp_probe.py::probe::time.sleep(0 if late else 0.002)::sleep#0",
-   "file": "atom/compass/drive/pp_probe.py",
+   "id": "compass/tools/drive/pp_probe.py::probe::time.sleep(0 if late else 0.002)::sleep#0",
+   "file": "compass/tools/drive/pp_probe.py",
    "symbol": "probe",
    "call": "time.sleep",
    "expr": "time.sleep(0 if late else 0.002)",
@@ -4488,8 +4500,8 @@
    "mechanism_why": "the PP carrier probe times sends between two real devices, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/drive/serve.py::serve::subprocess.Popen( argv, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
-   "file": "atom/compass/drive/serve.py",
+   "id": "compass/engines/atom/drive/serve.py::serve::subprocess.Popen( argv, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
+   "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( argv, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True, )",
@@ -4501,8 +4513,8 @@
    "mechanism_why": "starting a process cannot park; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "atom/compass/drive/serve.py::serve::server.poll()::poll#0",
-   "file": "atom/compass/drive/serve.py",
+   "id": "compass/engines/atom/drive/serve.py::serve::server.poll()::poll#0",
+   "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "server.poll",
    "expr": "server.poll()",
@@ -4513,8 +4525,8 @@
    "mechanism_why": "a process poll returns at once and cannot park; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "atom/compass/drive/serve.py::serve::time.sleep(POLL_S)::sleep#0",
-   "file": "atom/compass/drive/serve.py",
+   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(POLL_S)::sleep#0",
+   "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "time.sleep",
    "expr": "time.sleep(POLL_S)",
@@ -4525,8 +4537,8 @@
    "mechanism_why": "serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP, whose cadence no simulated clock reads"
   },
   {
-   "id": "atom/compass/drive/serve.py::serve::server.poll()::poll#1",
-   "file": "atom/compass/drive/serve.py",
+   "id": "compass/engines/atom/drive/serve.py::serve::server.poll()::poll#1",
+   "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "server.poll",
    "expr": "server.poll()",
@@ -4537,8 +4549,8 @@
    "mechanism_why": "a process poll returns at once and cannot park; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "atom/compass/drive/serve.py::serve::time.sleep(POLL_S)::sleep#1",
-   "file": "atom/compass/drive/serve.py",
+   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(POLL_S)::sleep#1",
+   "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "time.sleep",
    "expr": "time.sleep(POLL_S)",
@@ -4549,8 +4561,8 @@
    "mechanism_why": "serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP, whose cadence no simulated clock reads"
   },
   {
-   "id": "atom/compass/drive/serve.py::serve::server.wait()::event_wait#0",
-   "file": "atom/compass/drive/serve.py",
+   "id": "compass/engines/atom/drive/serve.py::serve::server.wait()::event_wait#0",
+   "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "server.wait",
    "expr": "server.wait()",
@@ -4561,8 +4573,8 @@
    "mechanism_why": "after the server has stopped; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "atom/compass/drive/serve.py::_stop::time.sleep(POLL_S)::sleep#0",
-   "file": "atom/compass/drive/serve.py",
+   "id": "compass/engines/atom/drive/serve.py::_stop::time.sleep(POLL_S)::sleep#0",
+   "file": "compass/engines/atom/drive/serve.py",
    "symbol": "_stop",
    "call": "time.sleep",
    "expr": "time.sleep(POLL_S)",
@@ -4573,8 +4585,8 @@
    "mechanism_why": "the server is stopping; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP, and the bound only decides when SIGTERM gives way to SIGKILL"
   },
   {
-   "id": "atom/compass/drive/record.py::main::busy.reduce(args.out)::collective#0",
-   "file": "atom/compass/drive/record.py",
+   "id": "compass/engines/atom/drive/record.py::main::busy.reduce(args.out)::collective#0",
+   "file": "compass/engines/atom/drive/record.py",
    "symbol": "main",
    "call": "busy.reduce",
    "expr": "busy.reduce(args.out)",
@@ -4585,8 +4597,8 @@
    "mechanism_why": "file arithmetic in the measuring command after its server stopped, which cannot park"
   },
   {
-   "id": "atom/compass/drive/serve.py::serve::server.poll()::poll#2",
-   "file": "atom/compass/drive/serve.py",
+   "id": "compass/engines/atom/drive/serve.py::serve::server.poll()::poll#2",
+   "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "server.poll",
    "expr": "server.poll()",
@@ -4597,8 +4609,8 @@
    "mechanism_why": "a process poll returns at once and cannot park; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "atom/compass/parity/busy.py::events::while True::spin_loop#0",
-   "file": "atom/compass/parity/busy.py",
+   "id": "compass/engines/atom/parity/busy.py::events::while True::spin_loop#0",
+   "file": "compass/engines/atom/parity/busy.py",
    "symbol": "events",
    "call": "while True",
    "expr": "while True",
@@ -4609,8 +4621,8 @@
    "mechanism_why": "a loop over a file in a measuring command, which cannot park"
   },
   {
-   "id": "atom/compass/calib/engine.py::Engine.run_segment::while self._open::spin_loop#0",
-   "file": "atom/compass/calib/engine.py",
+   "id": "compass/pricing/step/calib/engine.py::Engine.run_segment::while self._open::spin_loop#0",
+   "file": "compass/pricing/step/calib/engine.py",
    "symbol": "Engine.run_segment",
    "call": "while self._open",
    "expr": "while self._open",
@@ -4621,8 +4633,8 @@
    "mechanism_why": "a loop of a planning command (plan_v1.py, dry_v1.sh) over its own arithmetic, which cannot park; no server or simulated run starts it"
   },
   {
-   "id": "atom/compass/capture/driverless.py::group.broadcast::functional.broadcast(tensor, src, group or dist.group.WORLD)::collective#0",
-   "file": "atom/compass/capture/driverless.py",
+   "id": "compass/engines/atom/capture/driverless.py::group.broadcast::functional.broadcast(tensor, src, group or dist.group.WORLD)::collective#0",
+   "file": "compass/engines/atom/capture/driverless.py",
    "symbol": "group.broadcast",
    "call": "functional.broadcast",
    "expr": "functional.broadcast(tensor, src, group or dist.group.WORLD)",
@@ -4633,8 +4645,8 @@
    "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and its group has no peer to wait for"
   },
   {
-   "id": "atom/compass/capture/driverless.py::card::subprocess.run([sys.executable, \"-c\", _READ], **run)::subprocess_wait#0",
-   "file": "atom/compass/capture/driverless.py",
+   "id": "compass/engines/atom/capture/driverless.py::card::subprocess.run([sys.executable, \"-c\", _READ], **run)::subprocess_wait#0",
+   "file": "compass/engines/atom/capture/driverless.py",
    "symbol": "card",
    "call": "subprocess.run",
    "expr": "subprocess.run([sys.executable, \"-c\", _READ], **run)",
@@ -4645,8 +4657,8 @@
    "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and it reads the card before it traces any shape"
   },
   {
-   "id": "atom/compass/capture/driverless.py::card::subprocess.run([\"rocminfo\"], **run)::subprocess_wait#0",
-   "file": "atom/compass/capture/driverless.py",
+   "id": "compass/engines/atom/capture/driverless.py::card::subprocess.run([\"rocminfo\"], **run)::subprocess_wait#0",
+   "file": "compass/engines/atom/capture/driverless.py",
    "symbol": "card",
    "call": "subprocess.run",
    "expr": "subprocess.run([\"rocminfo\"], **run)",
@@ -4657,8 +4669,8 @@
    "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and it reads the card before it traces any shape"
   },
   {
-   "id": "atom/compass/capture/forward.py::_Recorder.wait::self.wait(waiter, waited, at, now)::event_wait#0",
-   "file": "atom/compass/capture/forward.py",
+   "id": "compass/engines/atom/capture/forward.py::_Recorder.wait::self.wait(waiter, waited, at, now)::event_wait#0",
+   "file": "compass/engines/atom/capture/forward.py",
    "symbol": "_Recorder.wait",
    "call": "self.wait",
    "expr": "self.wait(waiter, waited, at, now)",
@@ -4669,8 +4681,8 @@
    "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and its streams are fakes with nothing to wait for"
   },
   {
-   "id": "atom/compass/bench/engine.py::Bench.__init__::self.runner_mgr.call_func(\"route_uniformly\", wait_out=True)::worker_rpc#0",
-   "file": "atom/compass/bench/engine.py",
+   "id": "compass/engines/atom/bench/engine.py::Bench.__init__::self.runner_mgr.call_func(\"route_uniformly\", wait_out=True)::worker_rpc#0",
+   "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.__init__",
    "call": "self.runner_mgr.call_func",
    "expr": "self.runner_mgr.call_func(\"route_uniformly\", wait_out=True)",
@@ -4681,8 +4693,8 @@
    "mechanism_why": "startup, before any batch; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/engine.py::Bench.__init__::self.runner_mgr.call_func(\"get_num_blocks\", wait_out=True)::worker_rpc#0",
-   "file": "atom/compass/bench/engine.py",
+   "id": "compass/engines/atom/bench/engine.py::Bench.__init__::self.runner_mgr.call_func(\"get_num_blocks\", wait_out=True)::worker_rpc#0",
+   "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.__init__",
    "call": "self.runner_mgr.call_func",
    "expr": "self.runner_mgr.call_func(\"get_num_blocks\", wait_out=True)",
@@ -4693,8 +4705,8 @@
    "mechanism_why": "startup, before any batch; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/engine.py::Bench.__init__::self.runner_mgr.call_func( \"allocate_kv_cache\", num_blocks, wait_out=True )::worker_rpc#0",
-   "file": "atom/compass/bench/engine.py",
+   "id": "compass/engines/atom/bench/engine.py::Bench.__init__::self.runner_mgr.call_func( \"allocate_kv_cache\", num_blocks, wait_out=True )::worker_rpc#0",
+   "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.__init__",
    "call": "self.runner_mgr.call_func",
    "expr": "self.runner_mgr.call_func( \"allocate_kv_cache\", num_blocks, wait_out=True )",
@@ -4705,8 +4717,8 @@
    "mechanism_why": "startup, before any batch; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/engine.py::Bench.__init__::self.runner_mgr.call_func(\"capture_cudagraph\", wait_out=True)::worker_rpc#0",
-   "file": "atom/compass/bench/engine.py",
+   "id": "compass/engines/atom/bench/engine.py::Bench.__init__::self.runner_mgr.call_func(\"capture_cudagraph\", wait_out=True)::worker_rpc#0",
+   "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.__init__",
    "call": "self.runner_mgr.call_func",
    "expr": "self.runner_mgr.call_func(\"capture_cudagraph\", wait_out=True)",
@@ -4717,8 +4729,8 @@
    "mechanism_why": "startup, before any batch; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/engine.py::Bench.__init__::self.runner_mgr.call_func(\"freeze_gc_heap\", wait_out=True)::worker_rpc#0",
-   "file": "atom/compass/bench/engine.py",
+   "id": "compass/engines/atom/bench/engine.py::Bench.__init__::self.runner_mgr.call_func(\"freeze_gc_heap\", wait_out=True)::worker_rpc#0",
+   "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.__init__",
    "call": "self.runner_mgr.call_func",
    "expr": "self.runner_mgr.call_func(\"freeze_gc_heap\", wait_out=True)",
@@ -4729,8 +4741,8 @@
    "mechanism_why": "startup, before any batch; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/engine.py::Bench.measure::self.runner_mgr.call_func( \"bench_step\", batch, repeats, wait_out=True )::worker_rpc#0",
-   "file": "atom/compass/bench/engine.py",
+   "id": "compass/engines/atom/bench/engine.py::Bench.measure::self.runner_mgr.call_func( \"bench_step\", batch, repeats, wait_out=True )::worker_rpc#0",
+   "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.measure",
    "call": "self.runner_mgr.call_func",
    "expr": "self.runner_mgr.call_func( \"bench_step\", batch, repeats, wait_out=True )",
@@ -4741,8 +4753,8 @@
    "mechanism_why": "the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one, so nothing prices this call"
   },
   {
-   "id": "atom/compass/bench/engine.py::Bench.exit::time.sleep(serve.POLL_S)::sleep#0",
-   "file": "atom/compass/bench/engine.py",
+   "id": "compass/engines/atom/bench/engine.py::Bench.exit::time.sleep(serve.POLL_S)::sleep#0",
+   "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.exit",
    "call": "time.sleep",
    "expr": "time.sleep(serve.POLL_S)",
@@ -4753,8 +4765,8 @@
    "mechanism_why": "the bench is stopping; it measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/runner.py::BenchModelRunner.__init__::end.synchronize()::device_sync#0",
-   "file": "atom/compass/bench/runner.py",
+   "id": "compass/tools/bench/runner.py::BenchModelRunner.__init__::end.synchronize()::device_sync#0",
+   "file": "compass/tools/bench/runner.py",
    "symbol": "BenchModelRunner.__init__",
    "call": "end.synchronize",
    "expr": "end.synchronize()",
@@ -4765,8 +4777,8 @@
    "mechanism_why": "a startup calibration inside the bench's real runner; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/window.py::BenchWindow.bench_step::while len(kept) < repeats::spin_loop#0",
-   "file": "atom/compass/bench/window.py",
+   "id": "compass/engines/atom/bench/window.py::BenchWindow.bench_step::while len(kept) < repeats::spin_loop#0",
+   "file": "compass/engines/atom/bench/window.py",
    "symbol": "BenchWindow.bench_step",
    "call": "while len(kept) < repeats",
    "expr": "while len(kept) < repeats",
@@ -4777,8 +4789,8 @@
    "mechanism_why": "each turn ends with the forward it runs, so it never spins idle; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/window.py::BenchWindow._repeat::dist.all_gather(ranks, mine, group=group)::collective#0",
-   "file": "atom/compass/bench/window.py",
+   "id": "compass/engines/atom/bench/window.py::BenchWindow._repeat::dist.all_gather(ranks, mine, group=group)::collective#0",
+   "file": "compass/engines/atom/bench/window.py",
    "symbol": "BenchWindow._repeat",
    "call": "dist.all_gather",
    "expr": "dist.all_gather(ranks, mine, group=group)",
@@ -4789,8 +4801,8 @@
    "mechanism_why": "the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_replay::end.synchronize()::device_sync#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_replay::end.synchronize()::device_sync#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_replay",
    "call": "end.synchronize",
    "expr": "end.synchronize()",
@@ -4801,8 +4813,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_replay::time.sleep(ms * REST / 1e3)::sleep#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_replay::time.sleep(ms * REST / 1e3)::sleep#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_replay",
    "call": "time.sleep",
    "expr": "time.sleep(ms * REST / 1e3)",
@@ -4813,8 +4825,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_release::time.sleep(0.005)::sleep#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_release::time.sleep(0.005)::sleep#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_release",
    "call": "time.sleep",
    "expr": "time.sleep(0.005)",
@@ -4825,8 +4837,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_kernels::torch.cuda.synchronize()::device_sync#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_kernels::torch.cuda.synchronize()::device_sync#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_kernels",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize()",
@@ -4837,8 +4849,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_kernels::torch.cuda.synchronize()::device_sync#1",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_kernels::torch.cuda.synchronize()::device_sync#1",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_kernels",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize()",
@@ -4849,8 +4861,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_alive::torch.cuda.synchronize(device)::device_sync#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_alive::torch.cuda.synchronize(device)::device_sync#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_alive",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize(device)",
@@ -4861,8 +4873,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_child::ProcessPoolExecutor(1, mp_context=spawn)::thread_start#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_child::ProcessPoolExecutor(1, mp_context=spawn)::thread_start#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_child",
    "call": "ProcessPoolExecutor",
    "expr": "ProcessPoolExecutor(1, mp_context=spawn)",
@@ -4874,8 +4886,8 @@
    "mechanism_why": "starting a process cannot park; the measuring command is no LP, and a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/bench/ops.py::_child::child.submit(fn, *args)::executor_handoff#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_child::child.submit(fn, *args)::executor_handoff#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_child",
    "call": "child.submit",
    "expr": "child.submit(fn, *args)",
@@ -4886,8 +4898,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_child::child.submit(fn, *args).result()::event_wait#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_child::child.submit(fn, *args).result()::event_wait#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_child",
    "call": "child.submit(fn, *args).result",
    "expr": "child.submit(fn, *args).result()",
@@ -4898,8 +4910,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_function::wait(fn(**kwargs))::event_wait#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_function::wait(fn(**kwargs))::event_wait#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_function",
    "call": "wait",
    "expr": "wait(fn(**kwargs))",
@@ -4910,8 +4922,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_together::torch.distributed.all_reduce(flag, group=device)::collective#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_together::torch.distributed.all_reduce(flag, group=device)::collective#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_together",
    "call": "torch.distributed.all_reduce",
    "expr": "torch.distributed.all_reduce(flag, group=device)",
@@ -4922,8 +4934,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ops.py::_together::torch.distributed.barrier(group=group)::barrier#0",
-   "file": "atom/compass/bench/ops.py",
+   "id": "compass/engines/atom/bench/ops.py::_together::torch.distributed.barrier(group=group)::barrier#0",
+   "file": "compass/engines/atom/bench/ops.py",
    "symbol": "_together",
    "call": "torch.distributed.barrier",
    "expr": "torch.distributed.barrier(group=group)",
@@ -4934,8 +4946,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ranks.py::agreed::dist.all_reduce(value, op=op, group=group)::collective#0",
-   "file": "atom/compass/bench/ranks.py",
+   "id": "compass/engines/atom/bench/ranks.py::agreed::dist.all_reduce(value, op=op, group=group)::collective#0",
+   "file": "compass/engines/atom/bench/ranks.py",
    "symbol": "agreed",
    "call": "dist.all_reduce",
    "expr": "dist.all_reduce(value, op=op, group=group)",
@@ -4946,8 +4958,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ranks.py::launch::ProcessPoolExecutor(len(calls), mp_context=spawn)::thread_start#0",
-   "file": "atom/compass/bench/ranks.py",
+   "id": "compass/engines/atom/bench/ranks.py::launch::ProcessPoolExecutor(len(calls), mp_context=spawn)::thread_start#0",
+   "file": "compass/engines/atom/bench/ranks.py",
    "symbol": "launch",
    "call": "ProcessPoolExecutor",
    "expr": "ProcessPoolExecutor(len(calls), mp_context=spawn)",
@@ -4959,8 +4971,8 @@
    "mechanism_why": "starting a process cannot park; the measuring command is no LP, and a GPU command serves no simulated run"
   },
   {
-   "id": "atom/compass/bench/ranks.py::launch::pool.submit(fn, c, *args, rank=tp)::executor_handoff#0",
-   "file": "atom/compass/bench/ranks.py",
+   "id": "compass/engines/atom/bench/ranks.py::launch::pool.submit(fn, c, *args, rank=tp)::executor_handoff#0",
+   "file": "compass/engines/atom/bench/ranks.py",
    "symbol": "launch",
    "call": "pool.submit",
    "expr": "pool.submit(fn, c, *args, rank=tp)",
@@ -4971,8 +4983,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ranks.py::launch::wait(running, return_when=FIRST_EXCEPTION)::event_wait#0",
-   "file": "atom/compass/bench/ranks.py",
+   "id": "compass/engines/atom/bench/ranks.py::launch::wait(running, return_when=FIRST_EXCEPTION)::event_wait#0",
+   "file": "compass/engines/atom/bench/ranks.py",
    "symbol": "launch",
    "call": "wait",
    "expr": "wait(running, return_when=FIRST_EXCEPTION)",
@@ -4983,8 +4995,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ranks.py::launch::r.result()::event_wait#0",
-   "file": "atom/compass/bench/ranks.py",
+   "id": "compass/engines/atom/bench/ranks.py::launch::r.result()::event_wait#0",
+   "file": "compass/engines/atom/bench/ranks.py",
    "symbol": "launch",
    "call": "r.result",
    "expr": "r.result()",
@@ -4995,8 +5007,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/ranks.py::union::dist.all_gather_object(every, todo, group=group)::object_collective#0",
-   "file": "atom/compass/bench/ranks.py",
+   "id": "compass/engines/atom/bench/ranks.py::union::dist.all_gather_object(every, todo, group=group)::object_collective#0",
+   "file": "compass/engines/atom/bench/ranks.py",
    "symbol": "union",
    "call": "dist.all_gather_object",
    "expr": "dist.all_gather_object(every, todo, group=group)",
@@ -5007,8 +5019,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/kv/lmcache_server.py::StationLP._pull::self.sock.recv_multipart(self.zmq.NOBLOCK)::socket_recv#0",
-   "file": "atom/compass/kv/lmcache_server.py",
+   "id": "compass/engines/atom/kv/lmcache_server.py::StationLP._pull::self.sock.recv_multipart(self.zmq.NOBLOCK)::socket_recv#0",
+   "file": "compass/engines/atom/kv/lmcache_server.py",
    "symbol": "StationLP._pull",
    "call": "self.sock.recv_multipart",
    "expr": "self.sock.recv_multipart(self.zmq.NOBLOCK)",
@@ -5019,8 +5031,8 @@
    "mechanism_why": "the server end of its lookup and transfer channels, received inline by the LP's clock owner, which serves each request in (arrival, channel, seq) order once its grant releases it"
   },
   {
-   "id": "atom/compass/kv/lmcache_server.py::StationLP._send::self.sock.send_multipart([identity, pickle.dumps((ch, *stamp)), *rest])::p2p#0",
-   "file": "atom/compass/kv/lmcache_server.py",
+   "id": "compass/engines/atom/kv/lmcache_server.py::StationLP._send::self.sock.send_multipart([identity, pickle.dumps((ch, *stamp)), *rest])::p2p#0",
+   "file": "compass/engines/atom/kv/lmcache_server.py",
    "symbol": "StationLP._send",
    "call": "self.sock.send_multipart",
    "expr": "self.sock.send_multipart([identity, pickle.dumps((ch, *stamp)), *rest])",
@@ -5031,8 +5043,8 @@
    "mechanism_why": "the server end of its reply channels: the clock owner stamps each reply at its job's end; lmcache's reply to a frame sent outside the run goes unstamped"
   },
   {
-   "id": "atom/compass/kv/lmcache_server.py::StationLP._settle::self.sock.poll()::poll#0",
-   "file": "atom/compass/kv/lmcache_server.py",
+   "id": "compass/engines/atom/kv/lmcache_server.py::StationLP._settle::self.sock.poll()::poll#0",
+   "file": "compass/engines/atom/kv/lmcache_server.py",
    "symbol": "StationLP._settle",
    "call": "self.sock.poll",
    "expr": "self.sock.poll()",
@@ -5043,8 +5055,8 @@
    "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames the authority has already released, so it never waits past the LP's clock"
   },
   {
-   "id": "atom/compass/kv/lmcache_server.py::StationLP.serve::poller.poll()::poll#0",
-   "file": "atom/compass/kv/lmcache_server.py",
+   "id": "compass/engines/atom/kv/lmcache_server.py::StationLP.serve::poller.poll()::poll#0",
+   "file": "compass/engines/atom/kv/lmcache_server.py",
    "symbol": "StationLP.serve",
    "call": "poller.poll",
    "expr": "poller.poll()",
@@ -5055,8 +5067,8 @@
    "mechanism_why": "the LP's idle point: it asks NER with t its next job end and its server's next timed event, lmcache's eviction loop or the Mooncake master's eviction round and puts, as a daemon deadline, and the wait ends at the grant"
   },
   {
-   "id": "atom/compass/run/__init__.py::_start_lp::subprocess.Popen( [sys.executable, \"-c\", main, *args], env={**os.environ, \"PYTHONPATH\": os.pathsep.join(filter(None, paths))}, )::thread_start#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_start_lp::subprocess.Popen( [sys.executable, \"-c\", main, *args], env={**os.environ, \"PYTHONPATH\": os.pathsep.join(filter(None, paths))}, )::thread_start#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_start_lp",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( [sys.executable, \"-c\", main, *args], env={**os.environ, \"PYTHONPATH\": os.pathsep.join(filter(None, paths))}, )",
@@ -5129,8 +5141,8 @@
    "mechanism_why": "in a simulated run the future is one the lmcache_mp shell set on the step loop, read only once query() is true, so it never parks"
   },
   {
-   "id": "atom/compass/drive/measure_memory.py::start::subprocess.Popen(shlex.split(beside))::thread_start#0",
-   "file": "atom/compass/drive/measure_memory.py",
+   "id": "compass/engines/atom/drive/measure_memory.py::start::subprocess.Popen(shlex.split(beside))::thread_start#0",
+   "file": "compass/engines/atom/drive/measure_memory.py",
    "symbol": "start",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen(shlex.split(beside))",
@@ -5142,8 +5154,8 @@
    "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/measure_memory.py::main::subprocess.Popen( [sys.executable, \"-c\", code, *atom_args], stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
-   "file": "atom/compass/drive/measure_memory.py",
+   "id": "compass/engines/atom/drive/measure_memory.py::main::subprocess.Popen( [sys.executable, \"-c\", code, *atom_args], stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
+   "file": "compass/engines/atom/drive/measure_memory.py",
    "symbol": "main",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( [sys.executable, \"-c\", code, *atom_args], stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True, )",
@@ -5155,8 +5167,8 @@
    "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/measure_memory.py::main::engine.wait(serve.POLL_S)::event_wait#0",
-   "file": "atom/compass/drive/measure_memory.py",
+   "id": "compass/engines/atom/drive/measure_memory.py::main::engine.wait(serve.POLL_S)::event_wait#0",
+   "file": "compass/engines/atom/drive/measure_memory.py",
    "symbol": "main",
    "call": "engine.wait",
    "expr": "engine.wait(serve.POLL_S)",
@@ -5167,8 +5179,8 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/measure_memory.py::main::engine.wait()::event_wait#0",
-   "file": "atom/compass/drive/measure_memory.py",
+   "id": "compass/engines/atom/drive/measure_memory.py::main::engine.wait()::event_wait#0",
+   "file": "compass/engines/atom/drive/measure_memory.py",
    "symbol": "main",
    "call": "engine.wait",
    "expr": "engine.wait()",
@@ -5179,8 +5191,8 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/measure_device.py::_child::subprocess.Popen( argv, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True )::thread_start#0",
-   "file": "atom/compass/drive/measure_device.py",
+   "id": "compass/tools/drive/measure_device.py::_child::subprocess.Popen( argv, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True )::thread_start#0",
+   "file": "compass/tools/drive/measure_device.py",
    "symbol": "_child",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( argv, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True )",
@@ -5192,8 +5204,8 @@
    "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/measure_device.py::_child::probe.wait()::event_wait#0",
-   "file": "atom/compass/drive/measure_device.py",
+   "id": "compass/tools/drive/measure_device.py::_child::probe.wait()::event_wait#0",
+   "file": "compass/tools/drive/measure_device.py",
    "symbol": "_child",
    "call": "probe.wait",
    "expr": "probe.wait()",
@@ -5204,8 +5216,8 @@
    "mechanism_why": "in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/measure_device.py::_child::probe.poll()::poll#0",
-   "file": "atom/compass/drive/measure_device.py",
+   "id": "compass/tools/drive/measure_device.py::_child::probe.poll()::poll#0",
+   "file": "compass/tools/drive/measure_device.py",
    "symbol": "_child",
    "call": "probe.poll",
    "expr": "probe.poll()",
@@ -5216,8 +5228,8 @@
    "mechanism_why": "a process poll returns at once and cannot park; in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "atom/compass/drive/measure_device.py::_child::time.sleep(serve.POLL_S)::sleep#0",
-   "file": "atom/compass/drive/measure_device.py",
+   "id": "compass/tools/drive/measure_device.py::_child::time.sleep(serve.POLL_S)::sleep#0",
+   "file": "compass/tools/drive/measure_device.py",
    "symbol": "_child",
    "call": "time.sleep",
    "expr": "time.sleep(serve.POLL_S)",
@@ -5228,8 +5240,8 @@
    "mechanism_why": "in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so its cadence no simulated clock reads"
   },
   {
-   "id": "atom/compass/drive/measure_device.py::_freed::time.sleep(serve.POLL_S)::sleep#0",
-   "file": "atom/compass/drive/measure_device.py",
+   "id": "compass/tools/drive/measure_device.py::_freed::time.sleep(serve.POLL_S)::sleep#0",
+   "file": "compass/tools/drive/measure_device.py",
    "symbol": "_freed",
    "call": "time.sleep",
    "expr": "time.sleep(serve.POLL_S)",
@@ -5240,8 +5252,8 @@
    "mechanism_why": "in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so its cadence no simulated clock reads"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::LMCacheMPShell._send::sock.send_multipart([pickle.dumps((ch, *rt.stamp_send(ch))), *frames])::p2p#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::LMCacheMPShell._send::sock.send_multipart([pickle.dumps((ch, *rt.stamp_send(ch))), *frames])::p2p#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "LMCacheMPShell._send",
    "call": "sock.send_multipart",
    "expr": "sock.send_multipart([pickle.dumps((ch, *rt.stamp_send(ch))), *frames])",
@@ -5252,8 +5264,8 @@
    "mechanism_why": "the engine end of transfer#dpN: the step loop stamps the request as it sends it"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::LMCacheMPShell._take::sock.poll()::poll#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::LMCacheMPShell._take::sock.poll()::poll#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "LMCacheMPShell._take",
    "call": "sock.poll",
    "expr": "sock.poll()",
@@ -5264,8 +5276,8 @@
    "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames already released, so never past the LP's clock"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::LMCacheMPShell._take::sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::LMCacheMPShell._take::sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "LMCacheMPShell._take",
    "call": "sock.recv_multipart",
    "expr": "sock.recv_multipart(zmq.NOBLOCK)",
@@ -5276,8 +5288,8 @@
    "mechanism_why": "the engine end of lmcache->engine:transfer#dpN, received inline by the step loop in process_completions"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::clocked_adapter.Future.wait::self.query()::event_poll#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Future.wait::self.query()::event_poll#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.Future.wait",
    "call": "self.query",
    "expr": "self.query()",
@@ -5288,8 +5300,8 @@
    "mechanism_why": "an idle point of the step loop: NER until the reply's arrival, the wait's bound a daemon deadline that keeps no run alive"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::clocked_adapter.Future.wait::super().wait(timeout)::event_wait#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Future.wait::super().wait(timeout)::event_wait#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.Future.wait",
    "call": "super().wait",
    "expr": "super().wait(timeout)",
@@ -5300,8 +5312,8 @@
    "mechanism_why": "outside the run: lmcache's startup and teardown requests travel unstamped before the run starts or after it ends, and no clock times them"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::clocked_adapter.Socket.pull::super().recv_multipart(zmq.NOBLOCK)::socket_recv#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Socket.pull::super().recv_multipart(zmq.NOBLOCK)::socket_recv#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.Socket.pull",
    "call": "super().recv_multipart",
    "expr": "super().recv_multipart(zmq.NOBLOCK)",
@@ -5312,8 +5324,8 @@
    "mechanism_why": "the engine end of lmcache->engine:lookup#dpN, a thread channel: the polling thread hands each reply to lmcache at its release, and the step loop waits until it has"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::clocked_adapter.Socket.recv_multipart::super().recv_multipart(*args, **kw)::socket_recv#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Socket.recv_multipart::super().recv_multipart(*args, **kw)::socket_recv#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.Socket.recv_multipart",
    "call": "super().recv_multipart",
    "expr": "super().recv_multipart(*args, **kw)",
@@ -5324,8 +5336,8 @@
    "mechanism_why": "outside the run: lmcache's startup and teardown requests travel unstamped before the run starts or after it ends, and no clock times them"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::clocked_adapter.Socket.send_multipart::super().send_multipart([pickle.dumps((ch, *stamp)), *frames], *args, **kw)::p2p#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Socket.send_multipart::super().send_multipart([pickle.dumps((ch, *stamp)), *frames], *args, **kw)::p2p#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.Socket.send_multipart",
    "call": "super().send_multipart",
    "expr": "super().send_multipart([pickle.dumps((ch, *stamp)), *frames], *args, **kw)",
@@ -5336,8 +5348,8 @@
    "mechanism_why": "the engine end of engine->lmcache:lookup#dpN, a relay: the step loop stamps the request at its put, and the send carries that stamp"
   },
   {
-   "id": "atom/compass/kv/lmcache_mp.py::clocked_adapter.submit_request::submit(operation, payloads)::executor_handoff#0",
-   "file": "atom/compass/kv/lmcache_mp.py",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.submit_request::submit(operation, payloads)::executor_handoff#0",
+   "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.submit_request",
    "call": "submit",
    "expr": "submit(operation, payloads)",
@@ -5348,8 +5360,8 @@
    "mechanism_why": "the put of a relayed send on engine->lmcache:lookup#dpN: the clock owner stamps it here, as it stamps the engine's output queue"
   },
   {
-   "id": "atom/compass/kv/load_wait.py::_clocked_load_wait.ClockedLoadWait._wait_for_loads::while True::spin_loop#0",
-   "file": "atom/compass/kv/load_wait.py",
+   "id": "compass/engines/atom/kv/load_wait.py::_clocked_load_wait.ClockedLoadWait._wait_for_loads::while True::spin_loop#0",
+   "file": "compass/engines/atom/kv/load_wait.py",
    "symbol": "_clocked_load_wait.ClockedLoadWait._wait_for_loads",
    "call": "while True",
    "expr": "while True",
@@ -5357,11 +5369,11 @@
    "peer": "none",
    "why": "ATOM #3772's hold on a simulated engine on the Mooncake Store: each turn takes a rung doorbell's answer, or idles until the next load lands",
    "mechanism": "K3",
-   "mechanism_why": "a turn with no unread ring is an idle point on the LP clock (ClockedLoadWait._idle, LPRuntime.next_event) to the hold's bound, the next load's priced end or an arrival, whichever is first; under the Store owner model, past that priced end with LP fabric's quiet answer still due, one engine KV poll on; a turn that polls makes progress (a fresh answer reads the ring), and the loop ends once every load landed, at the bound, or when the run ends"
+   "mechanism_why": "a turn with no unread ring is an idle point on the LP clock (ClockedLoadWait._idle, LPRuntime.next_event) to the hold's bound, the next load's priced end or an arrival, whichever is first; under the Store owner model, past that priced end with LP fabric's quiet answer still due, one ANSWER_LOOK_S on; a turn that polls makes progress (a fresh answer reads the ring), and the loop ends once every load landed, at the bound, or when the run ends"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::StoreShell._flush::send()::p2p#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._flush::send()::p2p#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "StoreShell._flush",
    "call": "send",
    "expr": "send()",
@@ -5372,8 +5384,8 @@
    "mechanism_why": "the engine end of lookup#dpN: the clock owner stamps each offered query as it sends it, at its clock then; #3767's LPRuntime.offer takes this over where the runtime has it"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::StoreShell._send::self._socket(ch).send_multipart([header, pickle.dumps(payload)])::p2p#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._send::self._socket(ch).send_multipart([header, pickle.dumps(payload)])::p2p#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "StoreShell._send",
    "call": "self._socket(ch).send_multipart",
    "expr": "self._socket(ch).send_multipart([header, pickle.dumps(payload)])",
@@ -5384,8 +5396,8 @@
    "mechanism_why": "the engine end of lookup#dpN and transfer#dpN: the step loop, the clock owner, stamps each as it sends it; an offer a handler queued is stamped by the owner at its next clock call"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::StoreShell._socket::threading.Event().wait(ENDPOINT_LOOK_S)::event_wait#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._socket::threading.Event().wait(ENDPOINT_LOOK_S)::event_wait#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "StoreShell._socket",
    "call": "threading.Event().wait",
    "expr": "threading.Event().wait(ENDPOINT_LOOK_S)",
@@ -5396,8 +5408,8 @@
    "mechanism_why": "the LP names its endpoint before its first clock call, so before any grant lets a request reach the engine: the wait ends before it is read in a run, reads no clock and moves none; the bound only turns a missing LP into an error naming the file"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::StoreShell._take::sock.poll()::poll#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._take::sock.poll()::poll#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "StoreShell._take",
    "call": "sock.poll",
    "expr": "sock.poll()",
@@ -5408,8 +5420,8 @@
    "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames already released, so never past the LP's clock"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::StoreShell._take::sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._take::sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "StoreShell._take",
    "call": "sock.recv_multipart",
    "expr": "sock.recv_multipart(zmq.NOBLOCK)",
@@ -5420,8 +5432,8 @@
    "mechanism_why": "the engine end of mooncake_store->engine:lookup#dpN, received inline by the step loop at its next poll of the lookup client or in a renewal's wait"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::_Reply.result::super().result(timeout)::event_wait#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::_Reply.result::super().result(timeout)::event_wait#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "_Reply.result",
    "call": "super().result",
    "expr": "super().result(timeout)",
@@ -5432,8 +5444,8 @@
    "mechanism_why": "every Store call is made on the step loop in the run, where the wait above it is the idle point and this reads a done future; a call outside the run is answered at once, as no answer"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::_clocked_lookup.ClockedLookup.poll::super().poll(sid)::poll#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::_clocked_lookup.ClockedLookup.poll::super().poll(sid)::poll#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "_clocked_lookup.ClockedLookup.poll",
    "call": "super().poll",
    "expr": "super().poll(sid)",
@@ -5444,8 +5456,8 @@
    "mechanism_why": "a look at a future the step loop itself sets, inline at this poll; it never parks"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::StoreShell._post_gets::self._getfab.send((\"get\", (job, self._me, self._dp, counts)), at=at)::p2p#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._post_gets::self._getfab.send((\"get\", (job, self._me, self._dp, counts)), at=at)::p2p#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "StoreShell._post_gets",
    "call": "self._getfab.send",
    "expr": "self._getfab.send((\"get\", (job, self._me, self._dp, counts)), at=at)",
@@ -5456,8 +5468,8 @@
    "mechanism_why": "the engine end of engine->fabric:get#dpN: the step loop, the clock owner, stamps it as it sends it, at the load's start"
   },
   {
-   "id": "atom/compass/kv/mooncake_store.py::StoreShell._past_lease_get::lease[\"get\"].result()::event_wait#0",
-   "file": "atom/compass/kv/mooncake_store.py",
+   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._past_lease_get::lease[\"get\"].result()::event_wait#0",
+   "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "StoreShell._past_lease_get",
    "call": "lease[\"get\"].result",
    "expr": "lease[\"get\"].result()",
@@ -5468,8 +5480,8 @@
    "mechanism_why": "a _Reply future: on the step loop in a run the wait is an idle point, NER until the reply is taken; with nothing to get or no run the future is answered at once"
   },
   {
-   "id": "atom/compass/kv/fabric.py::Fluid.advance::while True::spin_loop#0",
-   "file": "atom/compass/kv/fabric.py",
+   "id": "compass/engines/atom/kv/fabric.py::Fluid.advance::while True::spin_loop#0",
+   "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "Fluid.advance",
    "call": "while True",
    "expr": "while True",
@@ -5480,8 +5492,8 @@
    "mechanism_why": "a loop over host arithmetic, which cannot park"
   },
   {
-   "id": "atom/compass/kv/fabric.py::Fluid.advance::while self.pending and self.pending[0][0] <= ev::spin_loop#0",
-   "file": "atom/compass/kv/fabric.py",
+   "id": "compass/engines/atom/kv/fabric.py::Fluid.advance::while self.pending and self.pending[0][0] <= ev::spin_loop#0",
+   "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "Fluid.advance",
    "call": "while self.pending and self.pending[0][0] <= ev",
    "expr": "while self.pending and self.pending[0][0] <= ev",
@@ -5492,8 +5504,8 @@
    "mechanism_why": "a loop over host arithmetic, which cannot park"
   },
   {
-   "id": "atom/compass/kv/fabric.py::FabricLP.make._LP._send_answers::self.sock.send_multipart( [identity, pickle.dumps((back, *stamp)), pickle.dumps(payload)] )::p2p#0",
-   "file": "atom/compass/kv/fabric.py",
+   "id": "compass/engines/atom/kv/fabric.py::FabricLP.make._LP._send_answers::self.sock.send_multipart( [identity, pickle.dumps((back, *stamp)), pickle.dumps(payload)] )::p2p#0",
+   "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "FabricLP.make._LP._send_answers",
    "call": "self.sock.send_multipart",
    "expr": "self.sock.send_multipart( [identity, pickle.dumps((back, *stamp)), pickle.dumps(payload)] )",
@@ -5504,8 +5516,8 @@
    "mechanism_why": "the fabric end of fabric->engine:kv#dpN: LP fabric, its own clock owner, stamps each answer as it sends it"
   },
   {
-   "id": "atom/compass/kv/fabric.py::FabricLP.make._LP._pull::self.sock.recv_multipart( self.zmq.NOBLOCK )::socket_recv#0",
-   "file": "atom/compass/kv/fabric.py",
+   "id": "compass/engines/atom/kv/fabric.py::FabricLP.make._LP._pull::self.sock.recv_multipart( self.zmq.NOBLOCK )::socket_recv#0",
+   "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "FabricLP.make._LP._pull",
    "call": "self.sock.recv_multipart",
    "expr": "self.sock.recv_multipart( self.zmq.NOBLOCK )",
@@ -5516,8 +5528,8 @@
    "mechanism_why": "the fabric end of engine->fabric:kv#dpN, received inline by LP fabric's own loop and taken at its arrival"
   },
   {
-   "id": "atom/compass/kv/fabric.py::FabricClient._socket::threading.Event().wait(ENDPOINT_LOOK_S)::event_wait#0",
-   "file": "atom/compass/kv/fabric.py",
+   "id": "compass/engines/atom/kv/fabric.py::FabricClient._socket::threading.Event().wait(ENDPOINT_LOOK_S)::event_wait#0",
+   "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "FabricClient._socket",
    "call": "threading.Event().wait",
    "expr": "threading.Event().wait(ENDPOINT_LOOK_S)",
@@ -5528,8 +5540,8 @@
    "mechanism_why": "the LP names its endpoint before its first clock call, so before any grant lets a request reach the engine: the wait ends before it is read in a run, reads no clock and moves none; the bound only turns a missing LP into an error naming the file"
   },
   {
-   "id": "atom/compass/kv/fabric.py::FabricClient.send::self._socket().send_multipart([header, pickle.dumps(payload)])::p2p#0",
-   "file": "atom/compass/kv/fabric.py",
+   "id": "compass/engines/atom/kv/fabric.py::FabricClient.send::self._socket().send_multipart([header, pickle.dumps(payload)])::p2p#0",
+   "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "FabricClient.send",
    "call": "self._socket().send_multipart",
    "expr": "self._socket().send_multipart([header, pickle.dumps(payload)])",
@@ -5540,8 +5552,8 @@
    "mechanism_why": "the engine end of engine->fabric:kv#dpN and engine->fabric:get#dpN: the step loop, the clock owner, stamps it as it sends it"
   },
   {
-   "id": "atom/compass/kv/fabric.py::FabricClient.take::self._sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
-   "file": "atom/compass/kv/fabric.py",
+   "id": "compass/engines/atom/kv/fabric.py::FabricClient.take::self._sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
+   "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "FabricClient.take",
    "call": "self._sock.recv_multipart",
    "expr": "self._sock.recv_multipart(zmq.NOBLOCK)",
@@ -5552,8 +5564,8 @@
    "mechanism_why": "the engine end of fabric->engine:kv#dpN and fabric->engine:get#dpN, quiet channels: received inline by the step loop where it polls the completions it would have priced itself"
   },
   {
-   "id": "atom/compass/kv/fabric.py::FabricClient.take::self._sock.poll()::poll#0",
-   "file": "atom/compass/kv/fabric.py",
+   "id": "compass/engines/atom/kv/fabric.py::FabricClient.take::self._sock.poll()::poll#0",
+   "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "FabricClient.take",
    "call": "self._sock.poll",
    "expr": "self._sock.poll()",
@@ -5564,8 +5576,8 @@
    "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames already released, so never past the LP's clock"
   },
   {
-   "id": "atom/compass/kv/stage_stream.py::StreamCopies._start::while queue and not all(busy)::spin_loop#0",
-   "file": "atom/compass/kv/stage_stream.py",
+   "id": "compass/engines/atom/kv/stage_stream.py::StreamCopies._start::while queue and not all(busy)::spin_loop#0",
+   "file": "compass/engines/atom/kv/stage_stream.py",
    "symbol": "StreamCopies._start",
    "call": "while queue and not all(busy)",
    "expr": "while queue and not all(busy)",
@@ -5576,8 +5588,8 @@
    "mechanism_why": "a loop over host arithmetic, which cannot park"
   },
   {
-   "id": "atom/compass/kv/stage_stream.py::StreamCopies.advance::while self._events and self._events[0][0] <= upto::spin_loop#0",
-   "file": "atom/compass/kv/stage_stream.py",
+   "id": "compass/engines/atom/kv/stage_stream.py::StreamCopies.advance::while self._events and self._events[0][0] <= upto::spin_loop#0",
+   "file": "compass/engines/atom/kv/stage_stream.py",
    "symbol": "StreamCopies.advance",
    "call": "while self._events and self._events[0][0] <= upto",
    "expr": "while self._events and self._events[0][0] <= upto",
@@ -5588,8 +5600,8 @@
    "mechanism_why": "a loop over host arithmetic, which cannot park"
   },
   {
-   "id": "atom/compass/kv/stage_stream.py::_install_head.send_metadata::send(batch)::p2p#0",
-   "file": "atom/compass/kv/stage_stream.py",
+   "id": "compass/engines/atom/kv/stage_stream.py::_install_head.send_metadata::send(batch)::p2p#0",
+   "file": "compass/engines/atom/kv/stage_stream.py",
    "symbol": "_install_head.send_metadata",
    "call": "send",
    "expr": "send(batch)",
@@ -5600,8 +5612,8 @@
    "mechanism_why": "ATOM's direct send between pipeline stages (PPStageTransport.send_metadata), made and logged on the head's step loop; the wrapper only reads the clock"
   },
   {
-   "id": "atom/compass/kv/stage_stream.py::_install_stage.call_func::send(StageNote(rank, rt.read_clock(), window=tuple(window)))::p2p#0",
-   "file": "atom/compass/kv/stage_stream.py",
+   "id": "compass/engines/atom/kv/stage_stream.py::_install_stage.call_func::send(StageNote(rank, rt.read_clock(), window=tuple(window)))::p2p#0",
+   "file": "compass/engines/atom/kv/stage_stream.py",
    "symbol": "_install_stage.call_func",
    "call": "send",
    "expr": "send(StageNote(rank, rt.read_clock(), window=tuple(window)))",
@@ -5612,8 +5624,8 @@
    "mechanism_why": "a direct send between pipeline stages on the stage's kv_status channel, made and logged on the stage's step loop"
   },
   {
-   "id": "atom/compass/kv/stage_stream.py::_install_stage.call_func::send(StageNote(rank, t, seq=seq))::p2p#0",
-   "file": "atom/compass/kv/stage_stream.py",
+   "id": "compass/engines/atom/kv/stage_stream.py::_install_stage.call_func::send(StageNote(rank, t, seq=seq))::p2p#0",
+   "file": "compass/engines/atom/kv/stage_stream.py",
    "symbol": "_install_stage.call_func",
    "call": "send",
    "expr": "send(StageNote(rank, t, seq=seq))",
@@ -5624,8 +5636,8 @@
    "mechanism_why": "a direct send between pipeline stages on the stage's kv_status channel, made and logged on the stage's step loop"
   },
   {
-   "id": "atom/compass/kv/stage_stream.py::_install_stage.send::transport._kv_status_send.send(pickle.dumps((rank, note)), copy=False)::p2p#0",
-   "file": "atom/compass/kv/stage_stream.py",
+   "id": "compass/engines/atom/kv/stage_stream.py::_install_stage.send::transport._kv_status_send.send(pickle.dumps((rank, note)), copy=False)::p2p#0",
+   "file": "compass/engines/atom/kv/stage_stream.py",
    "symbol": "_install_stage.send",
    "call": "transport._kv_status_send.send",
    "expr": "transport._kv_status_send.send(pickle.dumps((rank, note)), copy=False)",
@@ -5636,8 +5648,8 @@
    "mechanism_why": "a direct send between pipeline stages, made and logged on the stage's step loop"
   },
   {
-   "id": "atom/compass/kv/stage_stream.py::_install_stage::send(StageNote(rank, rt.read_clock(), window=window_of(reply)))::p2p#0",
-   "file": "atom/compass/kv/stage_stream.py",
+   "id": "compass/engines/atom/kv/stage_stream.py::_install_stage::send(StageNote(rank, rt.read_clock(), window=window_of(reply)))::p2p#0",
+   "file": "compass/engines/atom/kv/stage_stream.py",
    "symbol": "_install_stage",
    "call": "send",
    "expr": "send(StageNote(rank, rt.read_clock(), window=window_of(reply)))",
@@ -5648,8 +5660,8 @@
    "mechanism_why": "a direct send between pipeline stages on the stage's kv_status channel, made on the stage's step loop as it prices the reply, before the clock advances for it"
   },
   {
-   "id": "atom/compass/kv/transfer.py::settle_ps::while True::spin_loop#0",
-   "file": "atom/compass/kv/transfer.py",
+   "id": "compass/engines/atom/kv/transfer.py::settle_ps::while True::spin_loop#0",
+   "file": "compass/engines/atom/kv/transfer.py",
    "symbol": "settle_ps",
    "call": "while True",
    "expr": "while True",
@@ -6153,8 +6165,8 @@
    "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   },
   {
-   "id": "atom/compass/drive/sweep.py::_Wall.send::ThreadPoolExecutor(max(1, size))::thread_start#0",
-   "file": "atom/compass/drive/sweep.py",
+   "id": "compass/engines/atom/drive/sweep.py::_Wall.send::ThreadPoolExecutor(max(1, size))::thread_start#0",
+   "file": "compass/engines/atom/drive/sweep.py",
    "symbol": "_Wall.send",
    "call": "ThreadPoolExecutor",
    "expr": "ThreadPoolExecutor(max(1, size))",
@@ -6166,8 +6178,8 @@
    "mechanism_why": "_Wall sends only to a real server, whose server.json names no run file; a simulated server's sweep sends from _Clocked on the run's clock"
   },
   {
-   "id": "atom/compass/drive/sweep.py::_Wall.send.group::pool.submit(self._read, *r, token)::executor_handoff#0",
-   "file": "atom/compass/drive/sweep.py",
+   "id": "compass/engines/atom/drive/sweep.py::_Wall.send.group::pool.submit(self._read, *r, token)::executor_handoff#0",
+   "file": "compass/engines/atom/drive/sweep.py",
    "symbol": "_Wall.send.group",
    "call": "pool.submit",
    "expr": "pool.submit(self._read, *r, token)",
@@ -6178,8 +6190,8 @@
    "mechanism_why": "_Wall sends only to a real server, whose server.json names no run file; a simulated server's sweep sends from _Clocked on the run's clock"
   },
   {
-   "id": "atom/compass/drive/sweep.py::_Wall.send.group::r.wait()::event_wait#0",
-   "file": "atom/compass/drive/sweep.py",
+   "id": "compass/engines/atom/drive/sweep.py::_Wall.send.group::r.wait()::event_wait#0",
+   "file": "compass/engines/atom/drive/sweep.py",
    "symbol": "_Wall.send.group",
    "call": "r.wait",
    "expr": "r.wait()",
@@ -6190,8 +6202,8 @@
    "mechanism_why": "_Wall sends only to a real server, whose server.json names no run file; a simulated server's sweep sends from _Clocked on the run's clock"
   },
   {
-   "id": "atom/compass/drive/sweep.py::_Wall.send::end.result()::event_wait#0",
-   "file": "atom/compass/drive/sweep.py",
+   "id": "compass/engines/atom/drive/sweep.py::_Wall.send::end.result()::event_wait#0",
+   "file": "compass/engines/atom/drive/sweep.py",
    "symbol": "_Wall.send",
    "call": "end.result",
    "expr": "end.result()",
@@ -6202,8 +6214,8 @@
    "mechanism_why": "_Wall sends only to a real server, whose server.json names no run file; a simulated server's sweep sends from _Clocked on the run's clock"
   },
   {
-   "id": "atom/compass/drive/sweep.py::_Clocked._group::threading.Thread( target=self._read, args=(body, stamp, tokens[-1]), daemon=True )::thread_start#0",
-   "file": "atom/compass/drive/sweep.py",
+   "id": "compass/engines/atom/drive/sweep.py::_Clocked._group::threading.Thread( target=self._read, args=(body, stamp, tokens[-1]), daemon=True )::thread_start#0",
+   "file": "compass/engines/atom/drive/sweep.py",
    "symbol": "_Clocked._group",
    "call": "threading.Thread",
    "expr": "threading.Thread( target=self._read, args=(body, stamp, tokens[-1]), daemon=True )",
@@ -6215,8 +6227,8 @@
    "mechanism_why": "starting a thread cannot park; each reader is the sweep's traffic LP transport, and its clock owner takes their frames in Traffic._take"
   },
   {
-   "id": "atom/compass/drive/sweep.py::send::sender.send(*_requests(list(step), stated, fresh))::p2p#0",
-   "file": "atom/compass/drive/sweep.py",
+   "id": "compass/engines/atom/drive/sweep.py::send::sender.send(*_requests(list(step), stated, fresh))::p2p#0",
+   "file": "compass/engines/atom/drive/sweep.py",
    "symbol": "send",
    "call": "sender.send",
    "expr": "sender.send(*_requests(list(step), stated, fresh))",
@@ -6227,8 +6239,8 @@
    "mechanism_why": "a call into the sweep's sender, not a channel: to a simulated server the sender is _Clocked, the sweep's traffic LP, whose clock owner sends each request as Traffic.run does and waits for their ends in next_event; to a real one it is _Wall, with no run configured"
   },
   {
-   "id": "atom/compass/drive/sweep.py::_prime::sender.send([], [], [[primer(r) for r in range(size)]])::p2p#0",
-   "file": "atom/compass/drive/sweep.py",
+   "id": "compass/engines/atom/drive/sweep.py::_prime::sender.send([], [], [[primer(r) for r in range(size)]])::p2p#0",
+   "file": "compass/engines/atom/drive/sweep.py",
    "symbol": "_prime",
    "call": "sender.send",
    "expr": "sender.send([], [], [[primer(r) for r in range(size)]])",
@@ -6239,8 +6251,8 @@
    "mechanism_why": "a call into the sweep's sender, not a channel: to a simulated server the sender is _Clocked, the sweep's traffic LP, whose clock owner sends each request as Traffic.run does and waits for their ends in next_event; to a real one it is _Wall, with no run configured"
   },
   {
-   "id": "atom/compass/drive/sweep.py::main::send(out, workload)::p2p#0",
-   "file": "atom/compass/drive/sweep.py",
+   "id": "compass/engines/atom/drive/sweep.py::main::send(out, workload)::p2p#0",
+   "file": "compass/engines/atom/drive/sweep.py",
    "symbol": "main",
    "call": "send",
    "expr": "send(out, workload)",
@@ -6251,8 +6263,8 @@
    "mechanism_why": "the command's call into the sweep's round, not a channel: the requests it sends are the rows of send and _prime"
   },
   {
-   "id": "atom/compass/runner/doorbell.py::RingingQueue.enqueue::super().enqueue(obj, timeout)::task_wait#0",
-   "file": "atom/compass/runner/doorbell.py",
+   "id": "compass/engines/atom/runner/doorbell.py::RingingQueue.enqueue::super().enqueue(obj, timeout)::task_wait#0",
+   "file": "compass/engines/atom/runner/doorbell.py",
    "symbol": "RingingQueue.enqueue",
    "call": "super().enqueue",
    "expr": "super().enqueue(obj, timeout)",
@@ -6263,8 +6275,8 @@
    "mechanism_why": "RPC between the engine and its workers inside one tensor-parallel group; the group is one LP, so this is not a wait across LPs"
   },
   {
-   "id": "atom/compass/runner/doorbell.py::Doorbell.spin::self.socket.recv(1)::socket_recv#0",
-   "file": "atom/compass/runner/doorbell.py",
+   "id": "compass/engines/atom/runner/doorbell.py::Doorbell.spin::self.socket.recv(1)::socket_recv#0",
+   "file": "compass/engines/atom/runner/doorbell.py",
    "symbol": "Doorbell.spin",
    "call": "self.socket.recv",
    "expr": "self.socket.recv(1)",
@@ -6275,8 +6287,8 @@
    "mechanism_why": "RPC between the engine and its workers inside one tensor-parallel group; the group is one LP, so this is not a wait across LPs"
   },
   {
-   "id": "atom/compass/runner/shm_collectives.py::_Segment.exchange::time.sleep(1e-4)::sleep#0",
-   "file": "atom/compass/runner/shm_collectives.py",
+   "id": "compass/engines/atom/runner/shm_collectives.py::_Segment.exchange::time.sleep(1e-4)::sleep#0",
+   "file": "compass/engines/atom/runner/shm_collectives.py",
    "symbol": "_Segment.exchange",
    "call": "time.sleep",
    "expr": "time.sleep(1e-4)",
@@ -6287,8 +6299,8 @@
    "mechanism_why": "the DP group's own collective, moved off gloo: a wait inside the data-parallel group's LP, never reported to the clock authority; the engine's clock owner settles its owed group rounds before the call, as before a gloo one"
   },
   {
-   "id": "atom/compass/runner/shm_collectives.py::attach::dist.all_reduce(token, group=group)::collective#0",
-   "file": "atom/compass/runner/shm_collectives.py",
+   "id": "compass/engines/atom/runner/shm_collectives.py::attach::dist.all_reduce(token, group=group)::collective#0",
+   "file": "compass/engines/atom/runner/shm_collectives.py",
    "symbol": "attach",
    "call": "dist.all_reduce",
    "expr": "dist.all_reduce(token, group=group)",
@@ -6299,8 +6311,8 @@
    "mechanism_why": "at startup, while the engine core or its worker is built and before its step loop's first clock request, so outside the simulated window"
   },
   {
-   "id": "atom/compass/runner/shm_collectives.py::attach::dist.all_gather(rows, me, group=group)::collective#0",
-   "file": "atom/compass/runner/shm_collectives.py",
+   "id": "compass/engines/atom/runner/shm_collectives.py::attach::dist.all_gather(rows, me, group=group)::collective#0",
+   "file": "compass/engines/atom/runner/shm_collectives.py",
    "symbol": "attach",
    "call": "dist.all_gather",
    "expr": "dist.all_gather(rows, me, group=group)",
@@ -6311,8 +6323,8 @@
    "mechanism_why": "at startup, while the engine core or its worker is built and before its step loop's first clock request, so outside the simulated window"
   },
   {
-   "id": "atom/compass/runner/shm_collectives.py::install.all_reduce::reduce(*args, **kwargs)::collective#0",
-   "file": "atom/compass/runner/shm_collectives.py",
+   "id": "compass/engines/atom/runner/shm_collectives.py::install.all_reduce::reduce(*args, **kwargs)::collective#0",
+   "file": "compass/engines/atom/runner/shm_collectives.py",
    "symbol": "install.all_reduce",
    "call": "reduce",
    "expr": "reduce(*args, **kwargs)",
@@ -6323,8 +6335,8 @@
    "mechanism_why": "passes its caller's collective on unchanged, so the wait is the caller's, classified at the caller's own site; in a simulated run those are the DP groups' collectives, waits inside the data-parallel group's LP"
   },
   {
-   "id": "atom/compass/runner/shm_collectives.py::install.all_reduce::reduce(*args, **kwargs)::collective#1",
-   "file": "atom/compass/runner/shm_collectives.py",
+   "id": "compass/engines/atom/runner/shm_collectives.py::install.all_reduce::reduce(*args, **kwargs)::collective#1",
+   "file": "compass/engines/atom/runner/shm_collectives.py",
    "symbol": "install.all_reduce",
    "call": "reduce",
    "expr": "reduce(*args, **kwargs)",
@@ -6335,8 +6347,8 @@
    "mechanism_why": "passes its caller's collective on unchanged, so the wait is the caller's, classified at the caller's own site; in a simulated run those are the DP groups' collectives, waits inside the data-parallel group's LP"
   },
   {
-   "id": "atom/compass/runner/shm_collectives.py::install.all_gather::gather(*args, **kwargs)::collective#0",
-   "file": "atom/compass/runner/shm_collectives.py",
+   "id": "compass/engines/atom/runner/shm_collectives.py::install.all_gather::gather(*args, **kwargs)::collective#0",
+   "file": "compass/engines/atom/runner/shm_collectives.py",
    "symbol": "install.all_gather",
    "call": "gather",
    "expr": "gather(*args, **kwargs)",
@@ -6531,7 +6543,7 @@
    "peer": "process",
    "why": "the native-state worker connector submits a STORE or RETRIEVE to the lmcache server",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in atom/compass/kv/lmcache_mp.py); nothing parks"
+   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
   },
   {
    "id": "atom/kv_transfer/offload/mp/transfer_thread.py::_TransferThread.__init__::threading.Thread(target=self._run, name=name, daemon=True)::thread_start#0",
@@ -6596,7 +6608,7 @@
    "peer": "process",
    "why": "the worker connector submits a STORE or RETRIEVE to the lmcache server",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in atom/compass/kv/lmcache_mp.py); nothing parks"
+   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
   },
   {
    "id": "atom/kv_transfer/offload/mp/worker.py::LMCacheMPConnector._submit_save::submit( request_id, op, event, **self._submit_kwargs(), )::executor_handoff#0",
@@ -6608,7 +6620,7 @@
    "peer": "process",
    "why": "the worker connector submits a STORE to the lmcache server",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in atom/compass/kv/lmcache_mp.py); nothing parks"
+   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
   },
   {
    "id": "atom/model_engine/llm_engine.py::LLMEngine.prepare_structured_request::preflight.submit(*key).result()::event_wait#0",
@@ -6827,8 +6839,8 @@
    "why": "the frontend's grammar preflight pool compiles and checks a JSON schema's grammar on the workers"
   },
   {
-   "id": "atom/compass/run/__init__.py::_published_plans::time.sleep(0.1)::sleep#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::_published_plans::time.sleep(0.1)::sleep#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_published_plans",
    "call": "time.sleep",
    "expr": "time.sleep(0.1)",
@@ -6839,8 +6851,8 @@
    "mechanism_why": "the engine waits at startup, while it is built and before its step loop's first clock request, so outside the simulated window; a shared server's LP's first stamped request comes after every engine it serves has published, before it said READY, so its wait cannot park; the wall bound only turns a missing block into an error naming the engine"
   },
   {
-   "id": "atom/compass/run/__init__.py::router_binary::subprocess.run( [exe, \"--version-verbose\"], capture_output=True, text=True, check=True )::subprocess_wait#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::router_binary::subprocess.run( [exe, \"--version-verbose\"], capture_output=True, text=True, check=True )::subprocess_wait#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "router_binary",
    "call": "subprocess.run",
    "expr": "subprocess.run( [exe, \"--version-verbose\"], capture_output=True, text=True, check=True )",
@@ -6851,8 +6863,8 @@
    "mechanism_why": "called before any LP starts, by a launcher writing a run file with a router LP or by the GPU gate checking the router binary its tests start; neither is an LP, so no simulated time passes in it"
   },
   {
-   "id": "atom/compass/run/__init__.py::router_binary::subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", \".\"], capture_output=True, text=True, check=False, )::subprocess_wait#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::router_binary::subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", \".\"], capture_output=True, text=True, check=False, )::subprocess_wait#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "router_binary",
    "call": "subprocess.run",
    "expr": "subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", \".\"], capture_output=True, text=True, check=False, )",
@@ -6863,20 +6875,32 @@
    "mechanism_why": "called before any LP starts, by a launcher writing a run file with a router LP or by the GPU gate checking the router binary its tests start; neither is an LP, so no simulated time passes in it"
   },
   {
-   "id": "atom/compass/run/__init__.py::committed_atom_digest::subprocess.run( [\"git\", \"-C\", str(repo), \"archive\", commit, \"atom\"], capture_output=True, check=False, )::subprocess_wait#0",
-   "file": "atom/compass/run/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::committed_atom_digest::subprocess.run( [\"git\", \"-C\", str(repo), \"ls-tree\", \"--name-only\", commit, \"--\", *outside], capture_output=True, text=True, check=False, )::subprocess_wait#0",
+   "file": "compass/engines/atom/run/__init__.py",
    "symbol": "committed_atom_digest",
    "call": "subprocess.run",
-   "expr": "subprocess.run( [\"git\", \"-C\", str(repo), \"archive\", commit, \"atom\"], capture_output=True, check=False, )",
+   "expr": "subprocess.run( [\"git\", \"-C\", str(repo), \"ls-tree\", \"--name-only\", commit, \"--\", *outside], capture_output=True, text=True, check=False, )",
    "shape": "subprocess_wait",
    "peer": "process",
-   "why": "the reuse check runs `git archive`, with no bound, for the atom/ the head's commit holds, to digest it",
+   "why": "the reuse check runs `git ls-tree`, with no bound, for which runtime files outside atom/ the head's commit holds, to archive them with it",
    "mechanism": "K9",
    "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/capture/__init__.py::_keyed_by_files::ThreadPoolExecutor(16)::thread_start#0",
-   "file": "atom/compass/capture/__init__.py",
+   "id": "compass/engines/atom/run/__init__.py::committed_atom_digest::subprocess.run( [\"git\", \"-C\", str(repo), \"archive\", commit, \"atom\", *held], capture_output=True, check=False, )::subprocess_wait#0",
+   "file": "compass/engines/atom/run/__init__.py",
+   "symbol": "committed_atom_digest",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [\"git\", \"-C\", str(repo), \"archive\", commit, \"atom\", *held], capture_output=True, check=False, )",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "the reuse check runs `git archive`, with no bound, for the atom/ the head's commit holds and the runtime files outside it that `git ls-tree` found, to digest them",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/pricing/op/capture/__init__.py::_keyed_by_files::ThreadPoolExecutor(16)::thread_start#0",
+   "file": "compass/pricing/op/capture/__init__.py",
    "symbol": "_keyed_by_files",
    "call": "ThreadPoolExecutor",
    "expr": "ThreadPoolExecutor(16)",
@@ -6888,8 +6912,8 @@
    "mechanism_why": "the threads only read files and end before the lookup returns; they price nothing and send nothing"
   },
   {
-   "id": "atom/compass/runner/overrides.py::_time_target::metrics.poll()::poll#0",
-   "file": "atom/compass/runner/overrides.py",
+   "id": "compass/engines/atom/runner/overrides.py::_time_target::metrics.poll()::poll#0",
+   "file": "compass/engines/atom/runner/overrides.py",
    "symbol": "_time_target",
    "call": "metrics.poll",
    "expr": "metrics.poll()",
@@ -6900,8 +6924,8 @@
    "mechanism_why": "cannot park: it queries events that are complete, inside the simulated runner's forward"
   },
   {
-   "id": "atom/compass/runner/overrides.py::_group_parked::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())::collective#0",
-   "file": "atom/compass/runner/overrides.py",
+   "id": "compass/engines/atom/runner/overrides.py::_group_parked::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
    "symbol": "_group_parked",
    "call": "torch.distributed.all_reduce",
    "expr": "torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())",
@@ -6912,8 +6936,8 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced tokens only set each rank's own admit price"
   },
   {
-   "id": "atom/compass/advice/check.py::launched::server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())::event_wait#0",
-   "file": "atom/compass/advice/check.py",
+   "id": "compass/engines/atom/advice/check.py::launched::server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
    "symbol": "launched",
    "call": "server.wait",
    "expr": "server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())",
@@ -6924,8 +6948,8 @@
    "mechanism_why": "no client has reached the server yet; the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/advice/check.py::Command.__init__::subprocess.Popen( list(map(str, command)), stdout=written, stderr=subprocess.STDOUT, env=os.environ | env, start_new_session=True, )::thread_start#0",
-   "file": "atom/compass/advice/check.py",
+   "id": "compass/engines/atom/advice/check.py::Command.__init__::subprocess.Popen( list(map(str, command)), stdout=written, stderr=subprocess.STDOUT, env=os.environ | env, start_new_session=True, )::thread_start#0",
+   "file": "compass/engines/atom/advice/check.py",
    "symbol": "Command.__init__",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( list(map(str, command)), stdout=written, stderr=subprocess.STDOUT, env=os.environ | env, start_new_session=True, )",
@@ -6937,8 +6961,8 @@
    "mechanism_why": "starting a process cannot park; the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/advice/check.py::Command.wait::time.sleep(serve.POLL_S)::sleep#0",
-   "file": "atom/compass/advice/check.py",
+   "id": "compass/engines/atom/advice/check.py::Command.wait::time.sleep(serve.POLL_S)::sleep#0",
+   "file": "compass/engines/atom/advice/check.py",
    "symbol": "Command.wait",
    "call": "time.sleep",
    "expr": "time.sleep(serve.POLL_S)",
@@ -6949,8 +6973,8 @@
    "mechanism_why": "the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command; a bound only decides when a server is reported as not answering"
   },
   {
-   "id": "atom/compass/advice/check.py::Command.end::self.wait(int(START_S / serve.POLL_S), lambda: False)::event_wait#0",
-   "file": "atom/compass/advice/check.py",
+   "id": "compass/engines/atom/advice/check.py::Command.end::self.wait(int(START_S / serve.POLL_S), lambda: False)::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
    "symbol": "Command.end",
    "call": "self.wait",
    "expr": "self.wait(int(START_S / serve.POLL_S), lambda: False)",
@@ -6961,8 +6985,8 @@
    "mechanism_why": "the command is stopping; the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/advice/check.py::Command.end::self.wait(None, lambda: False)::event_wait#0",
-   "file": "atom/compass/advice/check.py",
+   "id": "compass/engines/atom/advice/check.py::Command.end::self.wait(None, lambda: False)::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
    "symbol": "Command.end",
    "call": "self.wait",
    "expr": "self.wait(None, lambda: False)",
@@ -6973,8 +6997,8 @@
    "mechanism_why": "the command has been killed; the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/advice/simulate.py::_try::client.wait(None, stopping.is_set)::event_wait#0",
-   "file": "atom/compass/advice/simulate.py",
+   "id": "compass/tools/advice/simulate.py::_try::client.wait(None, stopping.is_set)::event_wait#0",
+   "file": "compass/tools/advice/simulate.py",
    "symbol": "_try",
    "call": "client.wait",
    "expr": "client.wait(None, stopping.is_set)",
@@ -6985,8 +7009,8 @@
    "mechanism_why": "the client run's time is its server's simulated clock; the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/advice/simulate.py::simulate::concurrent.futures.ThreadPoolExecutor(at_once)::thread_start#0",
-   "file": "atom/compass/advice/simulate.py",
+   "id": "compass/tools/advice/simulate.py::simulate::concurrent.futures.ThreadPoolExecutor(at_once)::thread_start#0",
+   "file": "compass/tools/advice/simulate.py",
    "symbol": "simulate",
    "call": "concurrent.futures.ThreadPoolExecutor",
    "expr": "concurrent.futures.ThreadPoolExecutor(at_once)",
@@ -6998,8 +7022,8 @@
    "mechanism_why": "starting a thread cannot park; the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/advice/simulate.py::simulate::concurrent.futures.wait(running, timeout=serve.POLL_S)::event_wait#0",
-   "file": "atom/compass/advice/simulate.py",
+   "id": "compass/tools/advice/simulate.py::simulate::concurrent.futures.wait(running, timeout=serve.POLL_S)::event_wait#0",
+   "file": "compass/tools/advice/simulate.py",
    "symbol": "simulate",
    "call": "concurrent.futures.wait",
    "expr": "concurrent.futures.wait(running, timeout=serve.POLL_S)",
@@ -7010,8 +7034,8 @@
    "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/advice/simulate.py::simulate::f.result()::event_wait#0",
-   "file": "atom/compass/advice/simulate.py",
+   "id": "compass/tools/advice/simulate.py::simulate::f.result()::event_wait#0",
+   "file": "compass/tools/advice/simulate.py",
    "symbol": "simulate",
    "call": "f.result",
    "expr": "f.result()",
@@ -7022,8 +7046,8 @@
    "mechanism_why": "the future has resolved, so the call cannot park; the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/advice/simulate.py::simulate::pool.submit(_simulated, plan, stopping, unset)::executor_handoff#0",
-   "file": "atom/compass/advice/simulate.py",
+   "id": "compass/tools/advice/simulate.py::simulate::pool.submit(_simulated, plan, stopping, unset)::executor_handoff#0",
+   "file": "compass/tools/advice/simulate.py",
    "symbol": "simulate",
    "call": "pool.submit",
    "expr": "pool.submit(_simulated, plan, stopping, unset)",
@@ -7034,8 +7058,8 @@
    "mechanism_why": "a hand-off onto the executor's queue cannot park; the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/report/prometheus.py::_report::subprocess.Popen( [ prometheus, f\"--config.file={work / 'prometheus.yml'}\", f\"--storage.tsdb.path={work / 'data'}\", \"--web.listen-address=127.0.0.1:0\", ], stdou::thread_start#0",
-   "file": "atom/compass/report/prometheus.py",
+   "id": "compass/tools/report/prometheus.py::_report::subprocess.Popen( [ prometheus, f\"--config.file={work / 'prometheus.yml'}\", f\"--storage.tsdb.path={work / 'data'}\", \"--web.listen-address=127.0.0.1:0\", ], stdou::thread_start#0",
+   "file": "compass/tools/report/prometheus.py",
    "symbol": "_report",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( [ prometheus, f\"--config.file={work / 'prometheus.yml'}\", f\"--storage.tsdb.path={work / 'data'}\", \"--web.listen-address=127.0.0.1:0\", ], stdou",
@@ -7047,8 +7071,8 @@
    "mechanism_why": "starting a process cannot park; the report runs once the run has stopped, from client.sh or deploy.sh, and is no LP, so no simulated time passes in it"
   },
   {
-   "id": "atom/compass/report/prometheus.py::_backfill::subprocess.run( [promtool, \"tsdb\", \"create-blocks-from\", \"openmetrics\", text, tsdb], capture_output=True, text=True, check=False, )::subprocess_wait#0",
-   "file": "atom/compass/report/prometheus.py",
+   "id": "compass/tools/report/prometheus.py::_backfill::subprocess.run( [promtool, \"tsdb\", \"create-blocks-from\", \"openmetrics\", text, tsdb], capture_output=True, text=True, check=False, )::subprocess_wait#0",
+   "file": "compass/tools/report/prometheus.py",
    "symbol": "_backfill",
    "call": "subprocess.run",
    "expr": "subprocess.run( [promtool, \"tsdb\", \"create-blocks-from\", \"openmetrics\", text, tsdb], capture_output=True, text=True, check=False, )",
@@ -7623,7 +7647,7 @@
    "peer": "thread",
    "why": "a Store worker's thread waits for free slots in its registered transfer pool; a release or a quarantine wakes it",
    "mechanism": "K9",
-   "mechanism_why": "no TransferSlotPool is built in a simulated run: in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client, whose slots are handed at once; a copy's time is its rank's lane's"
+   "mechanism_why": "no TransferSlotPool is built in a simulated run: in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client, whose slots are handed at once; a copy's time is its rank's lane's"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/scheduler.py::_StoreLookup._exists_on::pool.executor.submit(pool.client.exists, asked)::executor_handoff#0",
@@ -7660,7 +7684,7 @@
    "lp": "engine",
    "why": "a Store worker whose taint marker the Store did not take starts a daemon thread that retries placing it",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no simulated put fails or gives up, so no taint marker is placed"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no simulated put fails or gives up, so no taint marker is placed"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/taint.py::TaintMarker._retry::self._stop.wait(delay)::event_wait#0",
@@ -7672,7 +7696,7 @@
    "peer": "thread",
    "why": "the taint retry thread's backoff between two attempts, 1 s doubling to 30 s, cut short when the worker closes",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no simulated put fails or gives up, so no taint marker is placed"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no simulated put fails or gives up, so no taint marker is placed"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/worker.py::MooncakeStoreOffloadConnector._probe_store::pool.acquire(\"save\", 1)::lock_acquire#0",
@@ -7684,7 +7708,7 @@
    "peer": "thread",
    "why": "the Store worker's startup probe takes a save slot and a load slot from its transfer pool to send one chunk through the Store and back",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client, never registered, so no startup probe runs"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client, never registered, so no startup probe runs"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/worker.py::MooncakeStoreOffloadConnector._probe_store::pool.acquire(\"load\", 1)::lock_acquire#0",
@@ -7696,7 +7720,7 @@
    "peer": "thread",
    "why": "the Store worker's startup probe takes a save slot and a load slot from its transfer pool to send one chunk through the Store and back",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client, never registered, so no startup probe runs"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client, never registered, so no startup probe runs"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/worker.py::KVStoreOffloadConnector._do_save_req::pool.acquire(\"save\", len(segment))::lock_acquire#0",
@@ -7708,7 +7732,7 @@
    "peer": "thread",
    "why": "a save thread takes the slots for one window of chunks from the transfer pool, waiting while other saves hold them",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: ATOM's _do_save_req runs on the step loop at its save lane's priced end, and the stand-in pool hands its slots at once"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: ATOM's _do_save_req runs on the step loop at its save lane's priced end, and the stand-in pool hands its slots at once"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/worker.py::KVStoreOffloadConnector._do_load_req::pool.acquire(\"load\", len(window))::lock_acquire#0",
@@ -7720,7 +7744,7 @@
    "peer": "thread",
    "why": "a load thread takes the slots for one window of chunks from the transfer pool, waiting while other loads hold them",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: ATOM's _do_load_req runs on the step loop at its load lane's priced end, and the stand-in pool hands its slots at once"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: ATOM's _do_load_req runs on the step loop at its load lane's priced end, and the stand-in pool hands its slots at once"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/worker.py::_synchronize::torch.cuda.synchronize(device)::device_sync#0",
@@ -7732,7 +7756,7 @@
    "peer": "none",
    "why": "the Store worker waits for the device around its startup probe's copies, and after a failed copy before it releases the copy's slots",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/chunked_scheduler.py::ChunkedOffloadSchedulerBase._lookup_in_flight::client.poll(sid)::poll#0",
@@ -8147,8 +8171,8 @@
    "mechanism_why": "structured output is not modelled: a simulated run neither prices nor refuses a request with a JSON schema"
   },
   {
-   "id": "atom/compass/artifacts/provenance.py::_run::subprocess.run( list(argv), capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False )::subprocess_wait#0",
-   "file": "atom/compass/artifacts/provenance.py",
+   "id": "compass/cost/artifacts/provenance.py::_run::subprocess.run( list(argv), capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False )::subprocess_wait#0",
+   "file": "compass/cost/artifacts/provenance.py",
    "symbol": "_run",
    "call": "subprocess.run",
    "expr": "subprocess.run( list(argv), capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False )",
@@ -8159,8 +8183,8 @@
    "mechanism_why": "mid-run it is reached only in an op-graph run's lazy-trace process, the engine LP's own, while the worker waits at `done.result()`: part of that wait, never reported to the clock authority; the clock authority reads its tree in its constructor, before its first grant, and every other caller is a command that is no LP"
   },
   {
-   "id": "atom/compass/drive/reuse.py::head.git::subprocess.run( [\"git\", \"-C\", str(TREE), *args], capture_output=True, text=True, check=False, )::subprocess_wait#0",
-   "file": "atom/compass/drive/reuse.py",
+   "id": "compass/engines/atom/drive/reuse.py::head.git::subprocess.run( [\"git\", \"-C\", str(TREE), *args], capture_output=True, text=True, check=False, )::subprocess_wait#0",
+   "file": "compass/engines/atom/drive/reuse.py",
    "symbol": "head.git",
    "call": "subprocess.run",
    "expr": "subprocess.run( [\"git\", \"-C\", str(TREE), *args], capture_output=True, text=True, check=False, )",
@@ -8171,8 +8195,8 @@
    "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "atom/compass/parity/blocked.py::build::subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil::subprocess_wait#0",
-   "file": "atom/compass/parity/blocked.py",
+   "id": "compass/engines/atom/parity/blocked.py::build::subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil::subprocess_wait#0",
+   "file": "compass/engines/atom/parity/blocked.py",
    "symbol": "build",
    "call": "subprocess.run",
    "expr": "subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil",
@@ -8217,7 +8241,7 @@
    "lp": "engine",
    "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS) starts its sender thread, which puts a batch of saved chunks into the Store",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender._run::self.jobs.get()::queue_get#0",
@@ -8229,7 +8253,7 @@
    "peer": "thread",
    "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): its sender thread waits for the next batch a save thread hands it",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.close::self.thread.join()::join#0",
@@ -8241,7 +8265,7 @@
    "peer": "thread",
    "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS) joins its sender thread at close",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.close::time.sleep(0.001)::sleep#0",
@@ -8253,7 +8277,7 @@
    "peer": "none",
    "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS) waits for the batches in flight at close",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.drain_request::self.condition.wait()::event_wait#0",
@@ -8265,7 +8289,7 @@
    "peer": "thread",
    "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): a save thread waits for its request's batches to be put",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.finish_lookup::future.result()::event_wait#0",
@@ -8277,7 +8301,7 @@
    "peer": "thread",
    "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): a save thread waits for the Store's answer on which of its chunks it already holds",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.reserve::self.credits.acquire()::lock_acquire#0",
@@ -8289,7 +8313,7 @@
    "peer": "thread",
    "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): a save thread waits for a free batch credit",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/kv_store/worker.py::KVStoreOffloadConnector._do_save_req::sender.submit(req, segment, keys, slots)::executor_handoff#0",
@@ -8301,7 +8325,7 @@
    "peer": "thread",
    "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): a save thread hands a window of chunks to the sender thread",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (compass/engines/atom/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/async_lookup.py::AsyncStoreLookup.renew_async::self.renew_executor.submit(self._renew_keys, keys)::executor_handoff#0",
@@ -8805,8 +8829,8 @@
    "shape": "queue_get",
    "peer": "process",
    "why": "an early-handoff prefill holds its HTTP answer until P's scheduler schedules it, or the request ends",
-   "mechanism": "K9",
-   "mechanism_why": "P/D early handoff (ATOM_PD_EARLY_HANDOFF) needs a Mooncake producer connector (_early_handoff_endpoint); a simulated P/D run's connector is compass, so no request takes the early path"
+   "mechanism": "K6",
+   "mechanism_why": "a frontend coroutine waiting for data that its own LP delivers: its engine's outputs on the output thread, and its scheduler's early answer on the early-answer listener's thread (kv_early_handoff)"
   },
   {
    "id": "atom/entrypoints/openai/api_server.py::_EarlyPrefill._drain::token_queue.get()::queue_get#0",
@@ -8817,8 +8841,8 @@
    "shape": "queue_get",
    "peer": "process",
    "why": "an early-handoff prefill whose answer has left drains its outputs until the engine ends it, for the answer's second line",
-   "mechanism": "K9",
-   "mechanism_why": "P/D early handoff (ATOM_PD_EARLY_HANDOFF) needs a Mooncake producer connector (_early_handoff_endpoint); a simulated P/D run's connector is compass, so no request takes the early path"
+   "mechanism": "K6",
+   "mechanism_why": "a frontend coroutine waiting for data that its own LP's output thread delivers"
   },
   {
    "id": "atom/entrypoints/openai/api_server.py::lifespan::asyncio.to_thread(_stop_grpc_server)::executor_handoff#0",
@@ -8913,9 +8937,9 @@
    "shape": "thread_start",
    "peer": "none",
    "lp": "frontend",
-   "why": "a Mooncake P's API server starts the listener that takes its schedulers' early answers (ATOM_PD_EARLY_HANDOFF)",
+   "why": "a P's API server starts the listener that takes its schedulers' early answers (ATOM_PD_EARLY_HANDOFF): Mooncake's, or in a simulated run marked kv_early_handoff the compass connector's",
    "mechanism": "K9",
-   "mechanism_why": "inside a transfer backend the simulator replaces; a simulated run refuses any kv_connector but compass"
+   "mechanism_why": "starting a thread cannot park; under kv_early_handoff the thread is the frontend LP's transport for its engine's early_answer channels"
   },
   {
    "id": "atom/kv_transfer/disaggregation/mooncake/early_answer.py::EarlyAnswerListener._run::self._socket.recv_string()::socket_recv#0",
@@ -8926,8 +8950,8 @@
    "shape": "socket_recv",
    "peer": "process",
    "why": "the early-answer listener waits for a P scheduler connector to say an early request was scheduled",
-   "mechanism": "K9",
-   "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
+   "mechanism": "K5",
+   "mechanism_why": "under kv_early_handoff the frontend's end of the early_answer channels: recv_string takes a released frame at the thread's wait point (zmq_shim._ChannelSocket.recv_string)"
   },
   {
    "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnectorScheduler._answer::self._early_answer.send(transfer_id)::p2p#0",
@@ -9317,7 +9341,7 @@
    "peer": "thread",
    "why": "the Store's per-request state tier (Kimi-K3's KDA state): a save or load waits up to LANE_WAIT_S for a free HBM state lane, and fails if none frees",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's and the scheduler half is the Store shell (atom/compass/kv/mooncake_store.py) over MooncakeStoreOffloadScheduler, so none of the state tier's halves is built"
+   "mechanism_why": "in a simulated run the worker half is compass's and the scheduler half is the Store shell (compass/engines/atom/kv/mooncake_store.py) over MooncakeStoreOffloadScheduler, so none of the state tier's halves is built"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/state_tier.py::MooncakeStoreStateConnector._send_touches::self._touch_executor.submit(codec.touch_many, hashes)::executor_handoff#0",
@@ -9329,7 +9353,7 @@
    "peer": "thread",
    "why": "the Store's per-request state tier hands a batch of image touches to its touch worker and returns",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's and the scheduler half is the Store shell (atom/compass/kv/mooncake_store.py) over MooncakeStoreOffloadScheduler, so none of the state tier's halves is built"
+   "mechanism_why": "in a simulated run the worker half is compass's and the scheduler half is the Store shell (compass/engines/atom/kv/mooncake_store.py) over MooncakeStoreOffloadScheduler, so none of the state tier's halves is built"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/state_tier.py::MooncakeStoreStateConnector._emit_touch_verdicts::future.result()::event_wait#0",
@@ -9341,7 +9365,7 @@
    "peer": "thread",
    "why": "the Store's per-request state tier reads a touch batch's verdicts only once its future is done, so it never parks",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the worker half is compass's and the scheduler half is the Store shell (atom/compass/kv/mooncake_store.py) over MooncakeStoreOffloadScheduler, so none of the state tier's halves is built"
+   "mechanism_why": "in a simulated run the worker half is compass's and the scheduler half is the Store shell (compass/engines/atom/kv/mooncake_store.py) over MooncakeStoreOffloadScheduler, so none of the state tier's halves is built"
   },
   {
    "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpL1Pool.fetch_async::self._fetch_executor().submit( self._client.fetch, self.pool_id, keys[:n], dst_slots=ids )::executor_handoff#0",
@@ -9820,8 +9844,20 @@
    "mechanism_why": "a NOBLOCK send, which cannot park"
   },
   {
-   "id": "atom/compass/parity/holds.py::install.stamped::wait(self, loading, deadline)::event_wait#0",
-   "file": "atom/compass/parity/holds.py",
+   "id": "atom/utils/zmq_shim.py::_ChannelSocket.recv_string::self.recv()::socket_recv#0",
+   "file": "atom/utils/zmq_shim.py",
+   "symbol": "_ChannelSocket.recv_string",
+   "call": "self.recv",
+   "expr": "self.recv()",
+   "shape": "socket_recv",
+   "peer": "process",
+   "why": "a channel socket ATOM reads strings from, the early-answer listener's, takes its next frame",
+   "mechanism": "K5",
+   "mechanism_why": "WrappedSocket.recv: the receiving thread's wait point, delivering each frame once the LP's clock passes its arrival"
+  },
+  {
+   "id": "compass/engines/atom/parity/holds.py::install.stamped::wait(self, loading, deadline)::event_wait#0",
+   "file": "compass/engines/atom/parity/holds.py",
    "symbol": "install.stamped",
    "call": "wait",
    "expr": "wait(self, loading, deadline)",

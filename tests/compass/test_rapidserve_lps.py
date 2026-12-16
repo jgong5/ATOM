@@ -6,8 +6,8 @@ engine-core process behind one frontend. Decode sends prefill each request's
 blocks on ``block_assignment``, and prefill sends decode each prefill's end on
 ``prefill_done``; a thread on each side takes them.
 
-The run tests need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in
-`test_vertical_slice`; the rest run anywhere.
+The run tests start the server and skip as `test_vertical_slice`'s do; the
+rest run anywhere.
 """
 
 import pickle
@@ -244,7 +244,7 @@ def test_the_constant_stub_timeline_ends_each_synchronized_forward_at_its_device
     assert expected_timeline(record, 0.5, 0.25, tars) == [(0.0, 0.0), (0.5, 0.5)]
 
 
-# --- with a driver: the run -------------------------------------------------
+# --- the run -----------------------------------------------------------------
 
 
 def _rapidserve_run_file(out, **overrides):

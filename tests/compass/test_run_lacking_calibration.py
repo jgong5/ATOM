@@ -13,9 +13,10 @@ in the stub tree `test_calibrate` runs `calibrate.sh` in. A side of a
 `deploy.sh record` and a fit of that side's records for its step linear law
 and host laws instead. A server that decodes on pipeline stages prints why no
 command serves, as the fit cuts a stage's decode steps; so does a side pair's
-command for a decoder on pipeline stages, where a producer on them takes its
-command. A server over prefill context-parallel ranks prints the designed
-calibration in place of a command.
+command for a decoder on pipeline stages, naming why the other side's records
+need it, where a producer on them takes its command. A server over prefill
+context-parallel ranks prints the designed calibration in place of a command,
+and so does such a side in place of the fit of its records.
 """
 
 import json
@@ -59,17 +60,21 @@ def clients(monkeypatch):
     monkeypatch.setenv("AIPERF_PYTHON", "/real/python")
 
 
-def printed(tmp_path, monkeypatch, capsys, atom_args, *flags, law=None, **config):
+def printed(
+    tmp_path, monkeypatch, capsys, atom_args, *flags, law=None, side=None, **config
+):
     """The deployment's config with `config`, and the step linear law's lack
-    `--check` prints under ATOM's arguments `atom_args` and `flags`, for the
-    law file `law`, else a token the store holds none of: the command that
-    makes it, as printed, and each line printed after it."""
+    `--check` prints under ATOM's arguments `atom_args` and `flags`, of the
+    deployment's `side` when given, for the law file `law`, else a token the
+    store holds none of: the command that makes it, as printed, and each line
+    printed after it."""
     r = deployment(tmp_path, **config)
     served(monkeypatch, r.config)
     at = read_json(law)["platform"] if law else None
     common = platforms.flags(tmp_path / "store", DOCUMENT, tmp_path, at=at)
     common += ["--store", str(tmp_path / "store"), *flags]
-    given = ["--step-linear", str(law or ABSENT), *common, "--check", "--"]
+    checked = ["--check", *([side] if side else []), "--"]
+    given = ["--step-linear", str(law or ABSENT), *common, *checked]
     with pytest.raises(SystemExit):
         drive_run.main([*given, "--model", str(tmp_path), *atom_args])
     out = capsys.readouterr().out
@@ -231,6 +236,36 @@ def test_a_server_over_prefill_context_parallel_ranks_names_the_designed_calibra
     assert after == []
 
 
+@pytest.mark.parametrize("pcp", [1, 2])
+def test_a_prefill_side_over_context_parallel_ranks_names_the_designed_calibration(
+    tmp_path, monkeypatch, capsys, pcp
+):
+    # The side's check sets AITER_LOG_LEVEL, restored after it.
+    monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
+    atom_args = ["-tp", "1", "-pcp", str(pcp)]
+    _, command, after = printed(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        atom_args,
+        side="prefill",
+        prefill_context_parallel_size=pcp,
+    )
+
+    if pcp == 1:
+        assert command == (
+            "deploy.sh OUT record of the deployment, then compass fit steps "
+            "--backend step-linear on each OUT/prefill"
+        )
+    else:
+        assert command == (
+            "no fit of this side's records: it splits each prefill over 2 prefill "
+            "context-parallel ranks, whose step linear law is left to the designed "
+            f"calibration: {lacking.CALIBRATE.parent / 'calib' / 'README.md'}"
+        )
+    assert after == []
+
+
 #: Each 1P1D side's transfer config, by its role.
 ROLES = {
     side: {"kv_role": role, "kv_connector": "compass"}
@@ -262,7 +297,9 @@ def test_on_pipeline_stages_a_side_pair_s_producer_takes_its_command_and_a_decod
     given = "o", "cell", sides, [], 8
 
     if staged == "decode":
-        with pytest.raises(ValueError, match="^the decode side: it decodes on 4 pipe"):
+        why = "^it records both sides together and fits both sides' laws from "
+        why += "those records, and the decode side: it decodes on 4 pipe"
+        with pytest.raises(ValueError, match=why):
             lacking.pair_calibration(*given)
         return
     command, *after = lacking.pair_calibration(*given).split("\n  ")
