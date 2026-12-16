@@ -256,8 +256,9 @@ def test_a_failed_measurement_starts_no_server(tmp_path):
 
 @pytest.mark.parametrize("config", ["tp2", "tp2-plain"])
 def test_lmcache_writes_the_entry_compass_advice_writes(tmp_path, monkeypatch, config):
-    """The server's flags and the declared laws, at DP attention or not, with
-    no writer count and no image read from the real run's log."""
+    """The server's flags, the lookup thread and the declared laws, at DP
+    attention or not, with no writer count and no image read from the real
+    run's log."""
     lm = tmp_path / "lm"
     lm.mkdir()
     (lm / "lmcache").write_text("#!/bin/bash\nexec sleep 60\n")

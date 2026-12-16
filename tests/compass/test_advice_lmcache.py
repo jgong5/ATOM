@@ -297,6 +297,19 @@ def test_the_entry_states_the_lookup_thread_the_offloading_instance_turns(
     launches(entry, env, monkeypatch)
 
 
+def test_the_entry_states_the_lookup_thread_this_process_turns(tmp_path, monkeypatch):
+    """An instance naming no switch runs under the switch of the process that
+    starts it."""
+    monkeypatch.setenv(check.LOOKUP_SWITCH, "1")
+    expansion = expand(tmp_path, a_space())
+
+    command, env = served(expansion, "tp4-on-c1", tmp_path / "at")
+
+    entry = Path(command[command.index("--lmcache") + 1])
+    assert json.loads(entry.read_text())[LOOKUP_THREAD] is True
+    launches(entry, env | {check.LOOKUP_SWITCH: "1"}, monkeypatch)
+
+
 def test_a_1p1d_deployment_s_every_process_takes_the_offloading_side_s_lookup_thread(
     tmp_path, monkeypatch
 ):
