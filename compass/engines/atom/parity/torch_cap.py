@@ -1,16 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""A recording runner's cap on torch's caching allocator, set once its graphs
-are captured (`ENV`, `parity.runner`): ROCm/ATOM#4375's
-`atom/utils/torch_reserved_cap.py`, its formula and its fallback, for Compass's
-recording alone. Drop this module and the runners' calls once #4375 reaches
-this branch, where `ATOM_TORCH_CAP_HEADROOM_GIB` sets the same cap in
-`ModelRunner`.
-
-A long record grows the cache past the memory plan, with prefill temporaries
-the warmup never ran, up to the device's end, where RCCL and ROCr scratch find
-nothing left (jgong5/ATOM#3589). Capped, the allocator frees its unused blocks
-and retries past the cap; live tensors past it raise an out-of-memory error.
-"""
+"""ROCm/ATOM#4375's cap on torch's caching allocator (its
+`atom/utils/torch_reserved_cap.py`, formula and fallback), which Compass's
+recording runners set once their graphs are captured (`parity.runner`): a long
+record's cache otherwise grows to the device's end, where RCCL and ROCr scratch
+find nothing left (jgong5/ATOM#3589). Drop it, and the runners' calls, once
+#4375 reaches this branch."""
 
 import logging
 import os
@@ -24,7 +18,6 @@ GIB = 1 << 30
 
 
 def headroom_gib() -> float:
-    """`ENV`'s headroom, 0 where unset."""
     return float(os.environ.get(ENV, "0"))
 
 
@@ -43,39 +36,28 @@ def cap_fraction(
 
 
 def apply(room: int) -> float | None:
-    """Set the current device's fraction for `ENV`'s headroom, leaving torch
-    `room` bytes to grow by, and return it; None, setting nothing, under no
-    headroom, and None with fraction 1.0 and a warning where no cap fits."""
-    headroom = headroom_gib()
-    if headroom <= 0:
+    """Cap the current device for `ENV`'s headroom, leaving torch `room` bytes
+    to grow by, and return the fraction; where no cap fits, None, with fraction
+    1.0 (a capture run again keeps no earlier cap) and a warning. No headroom
+    sets nothing."""
+    if (headroom := headroom_gib()) <= 0:
         return None
     import torch
 
     free, total = torch.cuda.mem_get_info()
     reserved = torch.cuda.memory_reserved()
     fraction = cap_fraction(total, free, reserved, int(headroom * GIB), room)
+    torch.cuda.set_per_process_memory_fraction(fraction or 1.0)
     if fraction is None:
-        # A capture run again must not keep an earlier cap.
-        torch.cuda.set_per_process_memory_fraction(1.0)
         logger.warning(
-            "%s=%g: no cap (torch reserved %.2f GiB, free %.2f GiB; profiled "
-            "activation peak %.2f GiB, 0 = none profiled)",
-            ENV,
-            headroom,
-            reserved / GIB,
-            free / GIB,
-            room / GIB,
+            f"{ENV}={headroom:g}: no cap (torch reserved {reserved / GIB:.2f} GiB, "
+            f"free {free / GIB:.2f} GiB; profiled activation peak "
+            f"{room / GIB:.2f} GiB, 0 = none profiled)"
         )
-        return None
-    torch.cuda.set_per_process_memory_fraction(fraction)
-    logger.info(
-        "Torch allocator capped at %.2f GiB (%.4f of %.2f GiB): %.2f GiB stays "
-        "free beside the %.2f GiB outside torch (%s)",
-        fraction * total / GIB,
-        fraction,
-        total / GIB,
-        headroom,
-        (total - free - reserved) / GIB,
-        ENV,
-    )
+    else:
+        logger.info(
+            f"Torch allocator capped at {fraction * total / GIB:.2f} GiB "
+            f"({fraction:.4f} of {total / GIB:.2f} GiB): {headroom:g} GiB stays free "
+            f"beside the {(total - free - reserved) / GIB:.2f} GiB outside torch ({ENV})"
+        )
     return fraction
