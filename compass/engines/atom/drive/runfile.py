@@ -67,7 +67,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   chunked transfer (`run.spec`); ``--select-serve``, on unless
   ``--no-select-serve``, which serves the authority's connections on one
   selector thread; ``--rare-full-gc``, off unless given, which raises every
-  simulated process's generation-2 collection threshold (`run.rare_full_gc`).
+  simulated process's generation-2 collection threshold (`run.rare_full_gc`);
+  ``--host-additive``, off unless given, which charges each forward its host
+  segments plus its device time (`run.HOST_ADDITIVE`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -166,6 +168,7 @@ def add_arguments(parser) -> None:
         "--select-serve", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument("--rare-full-gc", action="store_true")
+    parser.add_argument("--host-additive", action="store_true")
 
 
 def spec(args, store: ArtifactStore, across: bool = False):
@@ -327,6 +330,8 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         out[run.STREAM_BYPASS] = True
     if args.decode_lead:  # so is this
         out[run.DECODE_LEAD] = True
+    if args.host_additive:  # and this
+        out[run.HOST_ADDITIVE] = True
     if aiter_by_side(args, store):  # and this
         out[run.AITER_BY_SIDE] = True
     # Read back as the runner reads it, so a spec it would refuse refuses

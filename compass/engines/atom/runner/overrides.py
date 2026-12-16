@@ -473,7 +473,10 @@ class HostDeviceRecurrence:
     `ends[-1]`; a run sets none, so there a busy launch starts its device
     early by that work. With `sync`, every forward leaves no earlier than its
     own device end, as one that synchronizes its stream before it returns
-    does. `ends[-1]` is the last forward's device end. `laws[kind][segment]` are coefficients on `(1,
+    does. `additive`, the run file's ``host_additive``, implies `sync` and
+    starts the device no earlier than the launch's end, so a forward charges
+    its host segments plus its device time; a pipeline stage refuses it. `ends[-1]`
+    is the last forward's device end. `laws[kind][segment]` are coefficients on `(1,
     tokens, seqs)`; `charge` says what an absent one costs. `now` reads the engine LP's clock.
     `segments` holds the seconds the last `charge` charged each segment, 0 for
     one in `skip`. `admit`, coefficients on `admit_x` of a batch's
@@ -547,8 +550,16 @@ class HostDeviceRecurrence:
         launch_pool=None,
         price_ipc_holds=False,
         ipc_kend=False,
+        additive=False,
     ) -> None:
-        self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
+        if additive and stage is not None:
+            raise ValueError(
+                "the run file's host_additive adds a forward's host and device time "
+                f"on a single stage, and this runner is pipeline stage {stage[0]} of "
+                f"{stage[1]}, whose forwards wait on the other stages"
+            )
+        self.laws, self.skip, self.now = laws, frozenset(skip), now
+        self.sync, self.additive = sync or additive, additive
         self.queued = {int(k): float(v) for k, v in (queued or {}).items()}
         self.idle_period = idle_period
         # `pp_send.EVENT_SYNC`: price a forward's interprocess-event synchronize
@@ -673,7 +684,8 @@ class HostDeviceRecurrence:
     ) -> float:
         """The end of the forward's device work, launch included, for `device_s`
         of target device time, starting no earlier than the batch's
-        `compass_pp_release` or `compass_queued_s` after `ends[-1]`, then
+        `compass_pp_release` or `compass_queued_s` after `ends[-1]`, or under
+        `additive` its launch's end, then
         `draft_s` of draft, starting no earlier than the forward's exit, since
         its host queues the draft before it exits; under `sync`, whose exit
         waits for this end, no earlier than its launch's end. `target_end` is
@@ -786,7 +798,9 @@ class HostDeviceRecurrence:
         # `pp_send.HOLD_KEND`: the kernels are launched by here (the launch-pool
         # tail included); the holds below and EV's extension come after them.
         self.kernels_end = launch_end if (self.ipc_kend and hold is not None) else None
-        self.target_end = max(queued_end, host, release) + device_s
+        # Under `additive` the device starts once the launch has ended.
+        ready = launch_end if self.additive else host
+        self.target_end = max(queued_end, ready, release) + device_s
         if hold is not None:
             # ``finish_aux``'s add at the kernels' end (after run_model on the
             # last stage: it holds the exit), then the send's entry reap.
