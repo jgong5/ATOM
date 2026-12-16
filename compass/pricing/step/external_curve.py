@@ -323,7 +323,7 @@ def _curve(raw, where: str) -> Curve:
 def _overlap(a: Curve, b: Curve) -> bool:
     """Whether two curves' hulls can hold one step: on every coordinate both
     bound, their spans meet."""
-    shared = a.hull.keys() & b.hull.keys()
+    shared = sorted(a.hull.keys() & b.hull.keys())
     return all(
         a.hull[k][0] <= b.hull[k][1] and b.hull[k][0] <= a.hull[k][1] for k in shared
     )
