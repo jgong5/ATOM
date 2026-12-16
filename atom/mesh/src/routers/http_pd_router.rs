@@ -373,7 +373,12 @@ impl NdjsonLines {
 
     /// Wait for the prefill's end: Ok once P reports `ok: true` (and its body
     /// ends), Err if it reports a failure or its body ends or fails first.
-    async fn prefill_done(mut self) -> Result<(), String> {
+    /// With `end`, under the router LP, P's end line is held there first and
+    /// releases P's load in its turn.
+    async fn prefill_done(
+        mut self,
+        mut end: Option<(crate::compass_router::PrefillEndAt, Box<dyn std::any::Any + Send>)>,
+    ) -> Result<(), String> {
         loop {
             let line = match self.next_json_line().await {
                 Ok(Some(line)) => line,
@@ -386,16 +391,20 @@ impl NdjsonLines {
                     return Err(format!("prefill stream failed: {e}"));
                 }
             };
-            let done = serde_json::from_slice::<Value>(&line)
+            let parsed = serde_json::from_slice::<Value>(&line)
                 .ok()
-                .and_then(|mut v| v.get_mut("atom_pd_prefill_done").map(Value::take));
-            let Some(done) = done else {
+                .filter(|v| v.get("atom_pd_prefill_done").is_some());
+            let Some(mut parsed) = parsed else {
                 debug!(
                     "ignoring an early-handoff prefill line without atom_pd_prefill_done: {}",
                     String::from_utf8_lossy(&line[..line.len().min(256)])
                 );
                 continue;
             };
+            if let Some((at, load)) = end.take() {
+                at.hold(&parsed, load).await;
+            }
+            let done = parsed["atom_pd_prefill_done"].take();
             if done.get("ok").and_then(Value::as_bool) != Some(true) {
                 self.outcome.finish(false);
                 return Err(format!(
@@ -421,10 +430,35 @@ impl NdjsonLines {
 
 /// The rest of an early-handoff prefill after its line 1: the wait for line 2
 /// (the prefill's end) and P's load guard, held until that end. Dropping it
-/// hangs up on P, which aborts the prefill.
+/// hangs up on P, which aborts the prefill, but under the router LP.
 struct PrefillEnd {
     done: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>,
     guard: Box<dyn std::any::Any + Send>,
+}
+
+impl PrefillEnd {
+    /// P's end after line 1 of `lines`. Under the router LP, a task of its own
+    /// reads line 2 at once, which the clock releases to the router whatever
+    /// became of the request, and releases P's load in its turn; `done` awaits
+    /// that task, and dropping it leaves the task running.
+    fn new(lines: NdjsonLines, guard: Box<dyn std::any::Any + Send>) -> Self {
+        let Some(at) = crate::compass_router::prefill_end_at() else {
+            return Self {
+                done: Box::pin(lines.prefill_done(None)),
+                guard,
+            };
+        };
+        let task = tokio::spawn(crate::observability::route_trace::carry(
+            lines.prefill_done(Some((at, guard))),
+        ));
+        let done = async move {
+            (task.await).unwrap_or_else(|e| Err(format!("prefill end task failed: {e}")))
+        };
+        Self {
+            done: Box::pin(done),
+            guard: Box::new(()),
+        }
+    }
 }
 
 /// A failed prefill leg and the client response it maps to: the one place
@@ -1685,11 +1719,13 @@ impl PDRouter {
                 Err(e) => Err(e.to_string()),
             };
             match parsed {
-                Ok(body) => {
-                    let end = PrefillEnd {
-                        done: Box::pin(lines.prefill_done()),
-                        guard: Box::new(prefill_guard),
-                    };
+                Ok(mut body) => {
+                    let relayed = crate::compass_router::relay(&mut body).await;
+                    let end = PrefillEnd::new(lines, Box::new(prefill_guard));
+                    if relayed.as_ref().is_some_and(|turn| turn.cancelled) {
+                        return Err(error::bad_request("cancelled", "Cancelled before its relay"));
+                    }
+                    drop(relayed);
                     (body, Some(end))
                 }
                 Err(e) => {
@@ -2035,13 +2071,18 @@ impl PDRouter {
     /// the guard and logs a failure (D then fails on its own). If D did not
     /// answer with success, P's still-pending end is handed back: the caller
     /// drops it (P aborts its prefill) or, on the late-kv 404 fallback, keeps
-    /// it for the relay's resend.
+    /// it for the relay's resend. Under the router LP, P's end is its own task
+    /// (`PrefillEnd::new`) and D's answer is only awaited.
     async fn send_decode_during_early_prefill(
         decode_send: impl std::future::Future<Output = Result<WorkerResponse, reqwest::Error>>,
         end: PrefillEnd,
         prefill_url: &str,
         correlation: &str,
     ) -> Result<(Result<WorkerResponse, reqwest::Error>, Option<PrefillEnd>), Response> {
+        if crate::compass_router::active() {
+            drop(end);
+            return Ok((decode_send.await, None));
+        }
         tokio::pin!(decode_send);
         let PrefillEnd { done, guard } = end;
         let mut prefill_end = Some(done);
@@ -4171,7 +4212,7 @@ mod tests {
         let mut lines = response.into_lines();
         assert!(lines.next_json_line().await.unwrap().is_some());
         PrefillEnd {
-            done: Box::pin(lines.prefill_done()),
+            done: Box::pin(lines.prefill_done(None)),
             guard: Box::new(guard),
         }
     }
