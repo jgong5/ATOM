@@ -167,9 +167,9 @@ the sends are the same),
 process of the run, aiperf's in ``compass_harness`` included, raises CPython's
 generation-2 threshold to `RARE_FULL_GC_GEN2`, `rare_full_gc`),
 ``host_additive`` (optional, ``false``, the default, or ``true``, which a
-pipeline stage refuses: each forward's device starts no earlier than its
-launch's end and its exit waits for its device end, so it charges its host
-segments plus its device time, a what-if the graders refuse,
+pipeline stage and a ``replay`` refuse: each forward's device starts no
+earlier than its launch's end and its exit waits for its device end, so it
+charges its host segments plus its device time, a what-if the graders refuse,
 `HostDeviceRecurrence`'s ``additive``),
 ``image_preprocess_s`` (optional: seconds the frontend takes to prepare one
 image of a chat request; without it a request with an image is refused),
@@ -3811,6 +3811,12 @@ def runner(model_runner, tree) -> None:
             raise ValueError(
                 "a run file's replay ends each step where the real one did, in "
                 "place of its host laws, and this one has both"
+            )
+        if run.get(HOST_ADDITIVE):
+            raise ValueError(
+                "a run file's replay ends each step where the real one did, and "
+                f"this one also has {HOST_ADDITIVE}, which adds host and device "
+                "time the replay does not price"
             )
         from compass.engines.atom.parity.replay import ReplayHost
 

@@ -27,6 +27,7 @@ from test_run_step_grid import PLATFORM, deployment, host_laws_key, publish
 
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.engines.atom import run as compass_run
+from compass.engines.atom.parity import ARRIVALS
 from compass.engines.atom.runner.overrides import (
     HOST_SEGMENTS,
     MTP_COPY,
@@ -64,9 +65,11 @@ def _stub(tmp_path) -> tuple:
     return "--step-stub", str(stub)
 
 
-def _install(tmp_path, monkeypatch, r, *flags):
-    """`r` installed from the run file `flags` build; its engine's clock."""
-    (tmp_path / "run_file.json").write_text(json.dumps(build(tmp_path, *flags)))
+def _install(tmp_path, monkeypatch, r, *flags, **keys):
+    """`r` installed from the run file `flags` build, with `keys` added; its
+    engine's clock."""
+    run = build(tmp_path, *flags) | keys
+    (tmp_path / "run_file.json").write_text(json.dumps(run))
     monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run_file.json"))
     monkeypatch.setenv(compass_run.NOW_ENV, str(tmp_path / "now.bin"))
     table = compass_run.channel_table(compass_run.spec())
@@ -149,6 +152,19 @@ def test_a_pipeline_stage_refuses_the_key_at_its_start(tmp_path, monkeypatch):
     r = deployment(tmp_path, pipeline_parallel_size=2, parallel_config=stage)
     with pytest.raises(ValueError, match="this runner is pipeline stage 1 of 2"):
         _install(tmp_path, monkeypatch, r, *_stub(tmp_path), "--host-additive")
+
+
+def test_a_replay_refuses_the_key(tmp_path, monkeypatch):
+    """A replay ends each step where the real one did, so it refuses the key;
+    the one-step record here installs without it."""
+    record = tmp_path / "record"
+    record.mkdir()
+    (record / ARRIVALS).write_text(json.dumps({"sent_ns": [0]}))
+    step = {"named": [], "batch": [], "t_enter_ns": 1, "t_exit_ns": 2}
+    (record / "dp0.jsonl").write_text(json.dumps(step) + "\n")
+    r, flags = deployment(tmp_path), (*_stub(tmp_path), "--host-additive")
+    with pytest.raises(ValueError, match="this one also has host_additive"):
+        _install(tmp_path, monkeypatch, r, *flags, replay=str(record))
 
 
 def test_the_graders_refuse_an_additive_run():
