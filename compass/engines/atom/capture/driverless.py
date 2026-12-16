@@ -334,8 +334,10 @@ def _prebuilt_kept(arch: str) -> None:
     aiter's code for it: a simulated Kimi-K3 lost every rank at its MLA
     builder's first sizing (`get_mla_metadata_info_v1`, `module_mla_metadata`).
     No driver, so none of a module's kernels runs; a start reads only its host
-    functions, which take the arch as an argument, and a HIP host object is
-    one for every offload arch. Each module kept without `arch` code is logged
+    functions, which take the arch as an argument. A HIP host object is one
+    for every offload arch but for the defines aiter's gfx1250 rebuild adds
+    to the whole unit, which touch no host function a start calls (checked
+    for `module_mla_metadata` alone). Each module kept without `arch` code is logged
     once. A module bound by name is swapped too; an aiter without the check
     is left as it is. `answer_as` runs it; so do a capture
     (`forward.Tracer`) and the bound walk (`validate.bound`), once aiter has
