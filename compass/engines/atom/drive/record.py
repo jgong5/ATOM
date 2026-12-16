@@ -10,7 +10,9 @@ reaches, and at its stop writes run.json's identity, unprofiled and with no
 workload.
 Then each DP rank's record, ``steps/dp<r>.jsonl``, gets its cost lines beside
 it (``dp<r>.cost.jsonl``, `step_labels.write_table`; a rank that ran only DP's
-dummy forwards gets the version line alone), and run.json its
+dummy forwards gets the version line alone), and so does each later pipeline
+stage's, ``steps/pp<k>.dp<r>.jsonl``, each labelled at its stage as `compass
+fit steps` labels it, and run.json its
 ``engine`` entry: the engine's bounds as the record's engine files state them,
 the fields `TARGET` names, at the smallest KV block count any rank states, since
 each rank sizes its pool from its own free memory. DP ranks whose engine files
@@ -199,18 +201,40 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def rank_records(steps) -> list[list[Path]]:
+    """Each pipeline stage's rank records in the directory `steps`, in DP rank
+    order: stage 0's ``dp<r>.jsonl``, then stage k's ``pp<k>.dp<r>.jsonl`` for
+    k from 1 while the stage holds one; one list off a pipeline."""
+
+    def ranks(prefix: str) -> list[Path]:
+        return sorted(
+            Path(steps).glob(f"{prefix}dp*[0-9].jsonl"),
+            key=lambda p: int(p.stem.rsplit("dp", 1)[1]),
+        )
+
+    stages = [ranks("")]
+    while more := ranks(f"pp{len(stages)}."):
+        stages.append(more)
+    return stages
+
+
 def write_engine_and_costs(out) -> None:
-    """Write each DP rank's cost lines, cut by the compiles its run.json times
-    (`step_labels.cut_spans`), and run.json's ``engine`` entry into `out`, a
-    stopped server's directory."""
+    """Write each rank record's cost lines, cut by the compiles its run.json
+    times (`step_labels.cut_spans`), and run.json's ``engine`` entry into
+    `out`, a stopped server's directory. A pipeline's stages are labelled each
+    at its own stage (`rank_records`), as `compass fit steps` labels them: a
+    stage's decode steps are cut whole, so a head that decodes, as a standalone
+    pipelined server's does, needs no token read exit. The entry is its DP
+    ranks', stage 0's."""
     out = Path(out)
-    records = sorted(
-        (out / serve.STEPS).glob("dp*[0-9].jsonl"), key=lambda p: int(p.stem[2:])
-    )
+    stages = rank_records(out / serve.STEPS)
     run = json.loads((out / serve.RUN_JSON).read_text())
-    for record, (_, table) in zip(records, label_run(records, spans=cut_spans(run))):
-        write_table(record, table)
-    engines = {}
+    for k, records in enumerate(stages):
+        stage = k if len(stages) > 1 else None
+        labelled = label_run(records, spans=cut_spans(run), stage=stage)
+        for record, (_, table) in zip(records, labelled):
+            write_table(record, table)
+    records, engines = stages[0], {}
     for record in records:
         engine = json.loads(record.with_suffix(".engine.json").read_text())
         engines[record.stem] = {k: engine[k] for k in TARGET}
