@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 # spike/clock_flags/run.sh CELL SETTING OUT: one simulated run of CELL on this tree, every clock flag at this tree's
 # default but SETTING's, from this tree's root in node2's timing container xingjche_s4922_node2 (CPUs 0-15; batch.sh
-# holds the set's lock). Writes OUT/timing.json: wall stamps, exit codes and `measure.py sample`'s figures (run-queue
-# wait, own and outside load on the container's CPUs and on their sibling threads); logs in OUT.logs.
+# holds the set's lock). Writes OUT/timing.json: wall stamps, exit codes and `measure.py sample`'s figures over the
+# whole run (run-queue wait, own and outside load on the container's CPUs and on their sibling threads); logs in
+# OUT.logs, with sample's rows in OUT.logs/load.jsonl.
 #   CELL     x  8P16D C1228, as the sim-speed c1 canonical (x8p16d/b5/tiptree2, its runner b5/tiptree/bin/sim_tip.sh):
 #               4 prefill `-tp 2` DP2 EP and 4 decode `-tp 4` DP4 instances, router LP, Mooncake Store; a rail warmup
 #               client run (c 64, 194 s, OUT/railwarm), then the graded one (c 1228, 900 s)

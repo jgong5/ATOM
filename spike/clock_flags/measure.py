@@ -2,14 +2,16 @@
 """The clock-flag spike's measurements (stdlib only).
 
 measure.py sample OUT STOP: in the timing container, every 2 s until the file STOP exists, each thread's on-CPU and
-    run-queue wait (/proc/*/task/*/schedstat) of every process this PID namespace shows but its own; then OUT, those
-    summed over every thread seen, each at its last reading ("cpu_s", "wait_s", "wait_share"), and the load on the
-    container's CPUs and on their sibling threads over the same span, in busy cores (/proc/stat): "own_cores" the
-    container's (its cpuacct cgroup), "outside_cores" the rest on its CPUs, "sibling_cores" all on the siblings.
+    run-queue wait (/proc/*/task/*/schedstat) of every process this PID namespace shows but its own, and a row of
+    OUT's .jsonl: the wall time, those summed over every thread seen, each at its last reading, the container's CPU
+    time (its cpuacct cgroup), and the busy time of its CPUs and of their sibling threads (/proc/stat). Then OUT, the
+    figures over the whole span (load): "cpu_s", "wait_s", "wait_share", and the load in busy cores, "own_cores" the
+    container's, "outside_cores" the rest on its CPUs, "sibling_cores" all on the siblings.
 measure.py result RUN: RUN/result.json from a finished run.sh RUN, then removes RUN's bulky files:
     window_s   the graded client run's aiperf window, its first "Phase warmup (warmup) started" to its last "Phase
                profiling (profiling) complete" (RUN/artifacts/logs/aiperf.log, wall stamps), as the speed spike
-               #4315 times a run; warmup_s and profiling_s its two parts;
+               #4315 times a run; warmup_s and profiling_s its two parts; window_start and window_end its stamps;
+    window_load  the load figures over that window, from sample's rows (RUN.logs/load.jsonl) interpolated to its ends;
     sim_s, client_wall_s, calls, grants: from the graded client run's summary (RUN/client-<last>/summary.json): its
                simulated span, the authority's wall over it, its clock-authority calls (cost.requests_total) and
                grants (schedule.grants_total);
@@ -17,9 +19,11 @@ measure.py result RUN: RUN/result.json from a finished run.sh RUN, then removes 
                ATOM's per-run request ids renumbered by first appearance, sha256;
     summary    aiperf's profile_export_aiperf.csv, sha256; errors: clock errors and tracebacks in the logs.
 measure.py table RUN...: per run, its raw counters; then per cell and setting, each figure against the cell's default
-    runs. A run whose run-queue wait exceeds 5% of its CPU time is void and left out of the second table.
+    runs. A run whose run-queue wait over the aiperf window exceeds 5% of its CPU time in that window is void and left
+    out of the second table; the load on the sibling threads is logged, not a void rule.
 """
 
+import bisect
 import hashlib
 import json
 import os
@@ -60,9 +64,17 @@ def sample(out, stop):
     mine = cpus(text := open("/sys/fs/cgroup/cpuset/cpuset.cpus").read())
     sib = sorted({s for c in mine for s in cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list")
                                                 .read())} - set(mine))
-    usage = lambda: int(open("/sys/fs/cgroup/cpuacct/cpuacct.usage").read()) / 1e9
-    seen, me = {}, str(os.getpid())
-    t0, b0, u0 = time.time(), busy(), usage()
+    tick, seen, me, rows = os.sysconf("SC_CLK_TCK"), {}, str(os.getpid()), open(Path(out).with_suffix(".jsonl"), "w")
+
+    def row():
+        b = busy()
+        r = [time.time(), *(sum(v[i] for v in seen.values()) / 1e9 for i in (0, 1)),
+             int(open("/sys/fs/cgroup/cpuacct/cpuacct.usage").read()) / 1e9,
+             sum(b[c] for c in mine) / tick, sum(b[c] for c in sib) / tick]
+        print(json.dumps(r), file=rows, flush=True)
+        return r
+
+    first = row()
     while True:
         for pid in filter(str.isdigit, os.listdir("/proc")):
             if pid == me:
@@ -73,17 +85,27 @@ def sample(out, stop):
                     seen[tid] = (int(cpu), int(wait))
             except OSError:
                 pass
+        last = row()
         if os.path.exists(stop):
             break
         time.sleep(2)
-    t1, b1, u1 = time.time(), busy(), usage()
-    wall, own, tick = t1 - t0, u1 - u0, os.sysconf("SC_CLK_TCK")
-    load = lambda cs: sum(b1[c] - b0[c] for c in cs) / tick / wall
-    cpu, wait = (sum(v[i] for v in seen.values()) / 1e9 for i in (0, 1))
-    json.dump({"cpu_s": cpu, "wait_s": wait, "wait_share": wait / cpu if cpu else None, "sampled_s": wall,
-               "cpus": text.strip(), "siblings": ",".join(map(str, sib)),
-               "own_cores": own / wall, "outside_cores": load(mine) - own / wall, "sibling_cores": load(sib)},
-              open(out, "w"))
+    json.dump({**load(first, last), "cpus": text.strip(), "siblings": ",".join(map(str, sib))}, open(out, "w"))
+
+
+def load(a, b):
+    """The figures between two of sample's rows."""
+    wall, cpu, wait, own, mine, sib = (y - x for x, y in zip(a, b))
+    return {"cpu_s": cpu, "wait_s": wait, "wait_share": wait / cpu if cpu else None, "sampled_s": wall,
+            "own_cores": own / wall, "outside_cores": (mine - own) / wall, "sibling_cores": sib / wall}
+
+
+def at(rows, t):
+    """sample's row at wall time t, interpolated between the two rows around it."""
+    i = bisect.bisect([r[0] for r in rows], t)
+    if not 0 < i < len(rows):
+        raise ValueError(f"no sample around {t}")
+    a, b = rows[i - 1], rows[i]
+    return [x + (y - x) * (t - a[0]) / (b[0] - a[0]) for x, y in zip(a, b)]
 
 
 def sha(path, lines=False):
@@ -104,7 +126,7 @@ def window(log):
             if m and text in line and (key == "e" or key not in marks):
                 marks[key] = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S.%f").timestamp()
     return {"window_s": marks["e"] - marks["w"], "warmup_s": marks["p"] - marks["w"],
-            "profiling_s": marks["e"] - marks["p"]}
+            "profiling_s": marks["e"] - marks["p"], "window_start": marks["w"], "window_end": marks["e"]}
 
 
 def steps(run):
@@ -123,7 +145,9 @@ def result(run):
     s = json.load(open(last))
     art = run / "artifacts"
     logs = [p for p in [*run.glob("*.log"), *run.glob("*/*.log"), *Path(f"{run}.logs").glob("*.log")] if p.is_file()]
-    out = {**window(art / "logs" / "aiperf.log"),
+    w = window(art / "logs" / "aiperf.log")
+    rows = [json.loads(line) for line in open(f"{run}.logs/load.jsonl")]
+    out = {**w, "window_load": load(at(rows, w["window_start"]), at(rows, w["window_end"])),
            "sim_s": s["client_run"]["end"] - s["client_run"]["start"], "client_wall_s": s["cost"]["wall_seconds"],
            "calls": s["cost"]["requests_total"], "grants": s["schedule"]["grants_total"],
            "step_table": sha(run / "step_table.txt", lines=True), "steps": steps(run),
@@ -141,15 +165,17 @@ def table(runs):
         if (r / "result.json").is_file():
             rows.append({**json.load(open(r / "timing.json")), **json.load(open(r / "result.json")), "run": r.name})
     print("| Run | Cell | Setting | Head | Window s | Warmup s | Profiling s | Sim span s | Authority wall s | Calls "
-          "| Grants | Step table sha256, rows | Steps sha256 | Summary sha256 | Errors | Run-queue wait / CPU "
-          "| Own, outside, sibling cores |")
+          "| Grants | Step table sha256, rows | Steps sha256 | Summary sha256 | Errors | Run-queue wait / CPU, window "
+          "(whole run) | Own, outside, sibling cores, window |")
     print("|" + "---|" * 17)
     for x in rows:
+        wl = x["window_load"]
         print(f"| {x['run']} | {x['cell']} | {x['setting']} | {x['head'][:10]} | {x['window_s']:,.1f} | "
               f"{x['warmup_s']:,.1f} | {x['profiling_s']:,.1f} | {x['sim_s']:,.1f} | {x['client_wall_s']:,.1f} | "
               f"{x['calls']:,} | {x['grants']:,} | {x['step_table'][0][:12]}, {x['step_table'][1]:,} | "
-              f"{x['steps'][:12]} | {x['summary'][:12]} | {x['errors']} | {x['wait_share']:.2%} | "
-              f"{x['own_cores']:.2f}, {x['outside_cores']:.2f}, {x['sibling_cores']:.2f} |")
+              f"{x['steps'][:12]} | {x['summary'][:12]} | {x['errors']} | {wl['wait_share']:.2%} "
+              f"({x['wait_share']:.2%}) | {wl['own_cores']:.2f}, {wl['outside_cores']:.2f}, "
+              f"{wl['sibling_cores']:.2f} |")
     print()
     print("| Cell | Setting | Runs (void) | Sim wall s, median [min, max] | Change from default | Authority calls "
           "| Grants | Step table identical | Engine steps identical | Client summary identical |")
@@ -158,7 +184,8 @@ def table(runs):
     for x in rows:
         by.setdefault(x["cell"], {}).setdefault(x["setting"], []).append(x)
     for cell, settings in by.items():
-        ok = lambda xs: [x for x in xs if x["wait_share"] <= VOID and x["client_rc"] == 0 and x["server_rc"] == 0]
+        ok = lambda xs: [x for x in xs if x["window_load"]["wait_share"] <= VOID and x["client_rc"] == 0
+                         and x["server_rc"] == 0]
         base = ok(settings.get("default", []))
         ref = statistics.median(x["window_s"] for x in base) if base else None
         for setting, xs in settings.items():

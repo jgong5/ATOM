@@ -3,10 +3,11 @@
 # spike/clock_flags/batch.sh RUNS PLAN: on node2's host, each line "CELL SETTING NAME" of PLAN in order, skipping a NAME
 # whose RUNS/NAME/result.json exists: run.sh in the timing container TIMING (default xingjche_s4922_node2) at nice 0,
 # holding the timing set's lock (flock /tmp/xingjche_spk/cpus0-15.lock) for that run alone; then measure.py result in
-# the work container WORK (default xingjche_t4922_node2) at nice 19. A run whose run-queue wait exceeds 5% of its CPU
-# time is void and runs again, at most twice. An earlier try of NAME is kept as RUNS/NAME.v<k>. A run that fails
-# restarts TIMING, which ends whatever it left there. TREE is this tree, at one path in both containers; DURATION
-# passes through (a smoke). Log: RUNS/batch.log.
+# the work container WORK (default xingjche_t4922_node2) at nice 19. A run whose run-queue wait over the aiperf window
+# exceeds 5% of its CPU time in that window is void and runs again, at most twice; a run that leaves no such figure is
+# not retried. An earlier try of NAME is kept as RUNS/NAME.v<k>. A run that fails restarts TIMING, which ends whatever
+# it left there. TREE is this tree, at one path in both containers; DURATION passes through (a smoke). Log:
+# RUNS/batch.log.
 set -u
 RUNS=${1:?runs} PLAN=${2:?plan}
 TREE=$(cd "$(dirname -- "$0")/../.." && pwd) TIMING=${TIMING:-xingjche_s4922_node2} WORK=${WORK:-xingjche_t4922_node2}
@@ -33,9 +34,10 @@ grep -vE '^\s*(#|$)' "$PLAN" | while read -r cell setting name; do
         docker exec -w / "$WORK" nice -n 19 timeout 1h python3 "$TREE/spike/clock_flags/measure.py" result "$RUNS/$name" \
             </dev/null
         log "result $name: rc $?, $(tr -d ' \n' <"$RUNS/$name/result.json" 2>/dev/null | cut -c1-400)"
-        python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["wait_share"] > 0.05)' \
-            "$RUNS/$name/timing.json" && break
-        log "void $name: run-queue wait over 5% of CPU time"
+        share=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["window_load"]["wait_share"])' \
+            "$RUNS/$name/result.json") || { log "no window figure for $name"; break; }
+        python3 -c 'import sys; sys.exit(float(sys.argv[1]) > 0.05)' "$share" && break
+        log "void $name: run-queue wait over the aiperf window $share of its CPU time, over 5%"
     done
 done
 log "done"
