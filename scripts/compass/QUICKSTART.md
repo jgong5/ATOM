@@ -94,7 +94,7 @@ container, entered with `docker exec -it ${USER}_compass_gpu bash`.
   trees, clear ATOM's compile cache in the container (`rm -rf /root/.cache/atom/*`)
   while no server runs.
 - **The platform** of your node's GPUs: their datasheet, by SKU from
-  `atom/compass/devices/` (`mi308x` on node 18), their PTL state, which
+  `compass/cost/devices/` (`mi308x` on node 18), their PTL state, which
   `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints, and their readings, a
   `platform_readings` entry in the store. Publish the readings once per node and
   stack, on two or more idle cards:
@@ -338,6 +338,16 @@ carries the calibration to a CPU machine
 ([USER_QUICKSTART.md](USER_QUICKSTART.md#carry-a-calibration-to-a-cpu-machine)), or
 prints the export command with what is left to name. Run it again to resume one that
 failed.
+
+A P/D side pair is calibrated by default by IRSW4, PerryZhang01's calibration of a
+side pair: designed real 1P1D records of the pair, fitted by IRSW4's tools
+([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
+[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
+[PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4)
+takes a pair wider than one node by hand. For a pair on one node's cards,
+`compass advice` prints its one [`pair/calibrate.sh`](pair/README.md) command
+(ADVICE.md, step 3); `calibrate.sh`'s 1P1D form is the older route, which it
+prints for no P/D side.
 
 **5. Simulated runs** (CPU, 2 to 4 min per concurrency).
 

@@ -69,6 +69,11 @@ batch's price, which no output batch prices below.
 D6's fan-in subsection states `rdma_link.py nic` as #4449 and #4447 landed it, a replayed
 DeepSeek-V4.1 write paying the link latency once, so X's NIC rate is 9.40 GB/s.
 
+**Revised 2026-12-12 by [#4748](https://github.com/jgong5/ATOM/issues/4748):** under the
+key `store_paired`, D3.7's decision 12 has LP `mooncake_store` answer calls in pairs, so a
+prefill frontend's LBTS holds on the Store only while a call of its own engine is on its
+way or unanswered.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -1857,9 +1862,10 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    Rulings.
 9. **The declarations**, computed in `channels.py::prefill_decode_table` under the key from
    the laws its caller reads in the run file, alike in every process (D3.6 decision 4),
-   never from the environment (the first Ruling's item 4). Decode engines and
-   `mooncake_store` declare nothing. The least intake is the lesser of the decode host
-   entry's `http_intake` `fixed_s` and `idle_s` (`atom.compass.run.http_intake`).
+   never from the environment (the first Ruling's item 4). Decode engines declare nothing,
+   and `mooncake_store` nothing but decision 12's pairs. The least intake is the lesser of
+   the decode host entry's `http_intake` `fixed_s` and `idle_s`
+   (`atom.compass.run.http_intake`).
 
    | LP | provokes, at delay 0 unless named | promise | basis |
    |---|---|---|---|
@@ -1881,6 +1887,29 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
     follow the project's conventions: `13`'s run switches are flat keys, and "needs" is how
     one hangs under another. Rejected: a key per concept, none gaining alone; sub-keys inside
     `wide_local_grants`, giving that switch two shapes.
+12. **The Store answers calls in pairs** ([#4748](https://github.com/jgong5/ATOM/issues/4748)),
+    under the key `store_paired`, which needs `decode_lead` and a `mooncake_store` entry.
+    `mooncake_store` declares (`ChannelTable.mark_paired`) that into it each channel is a
+    class of its own, that a call on `lookup#dpN` (a query, a renewal or a get) provokes only
+    its reverse, at 0, and that a put on `transfer#dpN` provokes nothing; so each reply
+    channel is a group of its own. The authority counts, per reply channel, the calls
+    released on its reverse and not yet answered. A group with none starts only from its
+    call class's earliest unreleased arrival, its own events giving it `+inf`, and the
+    Store's daemon deadline, its put starts and publications and eviction rounds, starts no
+    group, idle or running. A reply with no call unanswered on its channel, an orphan or a
+    second reply to one call, is refused at registration (`ClockAuthority._register`).
+    Basis: code, `MooncakeStoreLP` sends only from `StationLP._at`, one reply per call it
+    takes, on that call's reverse, at its job's end, no sooner than the call's arrival or
+    its NER's target; a put schedules index events only, and its daemon work sends nothing.
+    Without it every prefill frontend waits on the Store's clock, though the Store replies
+    only to the engine whose call it took. It changes how many calls a run makes, not its
+    schedule or its sends, so the key is per-run, and the run commands write it on with
+    the decode lead and a Store entry unless `--no-store-paired`, as the owner's rule for
+    such switches asks ([#4432](https://github.com/jgong5/ATOM/issues/4432)). Measured on
+    paired full windows, client records identical and grants equal: profiling wall per
+    simulated second 7.6% lower on 8P16D C1228 and 7.3% lower on DeepSeek-V4.1 k768 3P2D
+    (#4748). Rejected: pairing every LP that serves calls, as LP `lmcache`'s station
+    allows a job with no reply.
 
 The soundness argument is D3.6's, with two more bounds on a link. A message not yet
 registered into `i` ends a chain of sends that starts at an LP's own event or a registered
@@ -2195,10 +2224,12 @@ stage and per DP rank, with a TP group modelled on its rank 0.
   A forward that schedules a request for the first time also runs its admission
   inside `schedule()`, priced apart by the host laws' `admit` (`09` D54).
 - `W_pre`: prepare (`ModelRunner.prepare_model`), which waits only at its two ends;
-  under MTP, an output forward's prepare up to R1's wait.
+  under MTP, an output forward's prepare up to R1's wait, or to the launch on one that
+  takes its status after it (below).
 - `W_inputs`: under MTP, an output forward's prepare after R1's wait: the input ids,
-  `prepare_inputs` and the drafter's staging. A run without MTP never runs it; an MTP
-  run whose law lacks it is refused by name.
+  `prepare_inputs` and the drafter's staging; 0 on one that takes its status after its
+  launch. A run without MTP never runs it; an MTP run whose law lacks it is refused by
+  name.
 - `W_launch`: the launch (`ModelRunner.run_model`), under MTP `compute_draft_kv`, then
   `ModelRunner.postprocess` up to the token read: the sampler, the TP broadcast of its tokens and the logprobs. A forward
   that reads no tokens ends it at `run_model`'s return.
@@ -2216,7 +2247,8 @@ forward is called (the previous forward's exit, or the grant that ended an idle 
 ```
 entry      = now + E
 h          = max(entry, R4) + W_pre
-h          = max(h, R1) + W_inputs             # MTP only: R1 waits before launch
+h          = max(h, R1) + W_inputs             # MTP only: R1 waits before launch,
+                                               # unless the status is taken after it
 launch_end = max(h, R7 - W_recv) + W_launch    # non-first PP stage: R7, the metadata,
                                                # holds the launch after W_recv
 start      = max(end[n-1], h, R7)
@@ -2275,7 +2307,7 @@ after the real put: the records' `t_put_ns` measure that gap.
 
 | rule | applies to | where | waits for | ATOM site |
 |---|---|---|---|---|
-| R1 | output forward, single stage, on a runner that defers output | after launch; before launch with MTP | the previous output forward's `target_end`; with MTP, then `L_mtp` | `tokenIDProcessor.recv_async_output`, from `prepare_sampled_ids`; with MTP, `tokenIDProcessor.recv_spec_status`, from `prepare_input_ids` in `ModelRunner.prepare_model` |
+| R1 | output forward, single stage, on a runner that defers output | after launch; with MTP also before launch, unless the forward takes its status after its launch | the previous output forward's `target_end`; with MTP before launch, then `L_mtp` | `tokenIDProcessor.recv_async_output`, from `prepare_sampled_ids`; with MTP, `tokenIDProcessor.recv_spec_status`, from `prepare_input_ids` in `ModelRunner.prepare_model`, or after the launch from `take_deferred_spec_status` in `ModelRunner.forward` |
 | R4 | every forward, single stage | forward entry | `end[n-2]` | `ModelRunner._gate_staging_reuse` |
 | R6 | every forward, PP | forward entry | this stage's `end[n-pp]` | `ModelRunner._advance_forward_vars`, the `forward_vars` ring |
 | R7 | non-first PP stage | device start, host launch | the upstream stage's `end`, and its host send | `GroupCoordinator.recv_tensor_dict`, from `recv_intermediate_tensors` (`atom/distributed/pp_comm.py`) in `ModelRunner.run_model`: the metadata on gloo holds the host, the tensors the device |
@@ -2289,6 +2321,20 @@ A host law prices it on the waiting forward's `(1, tokens, seqs)`, fitted beside
 others (`09` D54). The device's first-command dispatch on an idle queue, from the
 launch's host record to its device start, is not modelled; #2080's named result
 measures its share of a decode period.
+
+**A status taken after the launch** (owner Ruling (a) on
+[#4647](https://github.com/jgong5/ATOM/issues/4647#issuecomment-7611002264), 2026-12-11).
+`ModelRunner.prepare_model` builds a step without the previous verify's status and
+takes it after the target's launch (`spec_status_deferred`, then
+`take_deferred_spec_status`) when the step is a prefill with no decode rows, a DP
+dummy at a step its group prefills included, or when its attention builder advances it
+from the previous verdict on the device (`consumes_device_verdict`). Such a forward
+waits for no status before its launch: it launches at its own prepare end, and R1
+holds only its exit, as without MTP. Its `W_inputs` and `L_mtp` labels are 0 (`09`). A
+mixed step and any other decode wait before their launch. A run reads ATOM's condition
+(`runner.overrides.status_deferred`), asking the builder every step, as ATOM does; a
+law's priced check reads it off the record, a status wait begun after the launch's
+start.
 
 The DP barriers are not wait rules: the step-seconds `all_gather` carries each
 member's charge, and the CA's member join grants each member's step end in turn (D3, `15` D90). PD's
@@ -2313,11 +2359,16 @@ it waits for tokens, a later stage once `recv_metadata`'s 100 ms poll times out 
 gate names, per sending stage, the steps where the two disagree (#1532).
 A simulated run prices a speculative step with `D_target` and `D_draft` from the cost
 backend, its `draft_terms` making the latter, and R1 holds its launch with MTP
-([#1090](https://github.com/jgong5/ATOM/issues/1090)). Under DP, each forward's
+([#1090](https://github.com/jgong5/ATOM/issues/1090)), unless it takes its status after
+its launch (#4647). Under DP, each forward's
 `target_end` joins the device end's `all_reduce(MAX)` under MTP, and each rank writes the
 group's latest back as its output end. Its accepted drafts are `14` D83's draw.
 
-**What-ifs.** The run-file key `host.skip` zeroes the named segments. Such a run is a
+**What-ifs.** The run-file key `host.skip` zeroes the named segments, and
+`host_additive` (`13`'s `--host-additive`, refused on a pipeline stage) starts each
+forward's device no earlier than its `launch_end` and holds its exit until its `end`,
+so it charges its host segments plus its device time, where the recurrence above
+overlaps them ([#4920](https://github.com/jgong5/ATOM/issues/4920)). Such a run is a
 what-if: never graded, and refused by the graders.
 
 **Measured, not hooked.** The parity recorder, `RecordingModelRunner`
@@ -2453,6 +2504,7 @@ the right behaviour. Disabling it was a second mechanism for no gain.
 | Atomesh health check + circuit breaker | `--disable-health-check --disable-circuit-breaker` | switched off; the flags are already used in ATOM's own CI launcher |
 | Atomesh fan-out request bound, default 5 s (`request_timeout` in `atom/mesh/src/core/worker_manager.rs`) | `--worker-request-timeout-secs` (#478) | set large |
 | Atomesh request bound, default 1800 s: reqwest's total timeout on each request to a worker, its streamed response included (`AppContextBuilder::with_client` in `atom/mesh/src/app_context.rs`) | `--request-timeout-secs` | set to a year by `deploy.sh` and `pd_sim.sh`; a simulated stream outlasted 1800 wall s at c=256 (#2450) |
+| Atomesh prepare queue, default 10 jobs a prepare thread, the threads half the host's CPUs (`PREPARE_QUEUE_SLOTS_PER_WORKER` in `atom/mesh/src/config/types.rs`); a full queue answers `503 prepare_queue_full` | `--prepare-queue-capacity` | set past any run's requests in flight by `deploy.sh` and `pd_sim.sh` (`COMPASS_SIM_ROUTER_BOUNDS` in `scripts/compass/_lib.sh`), under a recorded router's pool too; in 1P1D the traffic LP's bursts, released faster in wall time than requests arrive, overflowed 60 jobs at c=256, and a refused request, already stamped on both frontends' channels, left frontend-P and frontend-D each waiting on the other (#4541) |
 
 The 30 s `DEFAULT_WORKER_HTTP_TIMEOUT_SECS`
 (`atom/mesh/src/core/worker.rs`) is never reached: it is the default of a client whose
@@ -3587,7 +3639,10 @@ end ATOM's `_do_load_req` runs over stand-ins, all or nothing
 (`MooncakeStoreOffloadConnector._do_load_req` fails a load on any key short of a chunk),
 its client answering each key as the request's last lookup or renewal reply did. A load
 whose lane starts after that reply's lease deadline is refused by name: whether the
-master still held the objects then is what the get would have asked it.
+master still held the objects then is what the get would have asked it. As a load lands
+the shell rings the KV progress doorbell, as the worker's load pool rings at a job's end,
+for ROCm/ATOM #3772's offload load wait, which the engine runs on the LP clock
+(*Interception sites*).
 
 **Interception sites**, classed as D4 names them:
 
@@ -3601,6 +3656,8 @@ master still held the objects then is what the get would have asked it.
 | `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `clock.now(time.monotonic)` |
 | `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on `clock.now`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `clock.now(time.monotonic)`; `lookup_would_defer` reads it since #3759 |
 | `_StoreLookup`'s pool pauses and reconnects, `_build_save_request`'s `dispatched_at`, perf counters, stats and warnings, and everything in `worker.py`, `client.py`, `pool.py`, `taint.py` | K9 | the worker is replaced; no simulated call fails |
+| `load_wait.py::OffloadLoadWait` (#3772), the engine step hook `load_wait_hook` builds where the tier loads early: its hold before `schedule()` for the loads it started, on a `threading.Event` to a bound of one forward's wall time, and its fresh answer after a doorbell ring | K3 (the hold), K5 (the answer) | `kv/load_wait.py::ClockedLoadWait`, ATOM's decisions on the engine LP's clock: the hold is an idle point to its bound, the next load's priced end (`StoreShell.next_load_end`) or an arrival, the doorbell rung as each load lands, the tick the forward's span on the clock. Under the Store owner model a load lands when LP fabric's quiet answer is read, so past its priced end, the answer still due, the hold looks again every `ANSWER_LOOK_S`, never past its bound: it ends at most one look after the answer, where ATOM's hold wakes on the doorbell at the load's end. At DP width above 1 beside the prefill delayer, whose all_reduce in `schedule()` holds the peers outside the clock while a holding member waits for them to park, no hook is built, as with `ATOM_OFFLOAD_LOAD_EVENT_WAIT=0`, and the run states `load-wait hold off: prefill delayer on, #4672`. The run summary states each engine's hold totals over the run (`load_wait`), which ATOM's wall-clock log windows reset. Refused by name: `ATOM_OFFLOAD_MIDFORWARD_LOAD` |
+| `progress_doorbell.serve`, the engine's doorbell channel and its listener | K9 | not opened: a simulated engine's rings are its shell's, on the step loop |
 
 **Calibration.** No new probe, command or store kind. One run-file entry,
 `mooncake_store`, beside `lmcache_offload`'s, by `compass run --mooncake-store FILE`
@@ -3645,7 +3702,7 @@ estimated here.
   masters;
 - a master flag other than those the entry models (`--default_kv_lease_ttl`,
   `--eviction_high_watermark_ratio`, `--eviction_ratio`, `--rpc_thread_num`) or accepts.
-  It accepts as changing nothing a requester is told `--rpc_port`,
+  It accepts as changing nothing a requester is told `--rpc_address`, `--rpc_port`,
   `--enable_http_metadata_server`, `--http_metadata_server_host`,
   `--http_metadata_server_port`, `--metrics_port` and `--client_ttl` (no simulated
   client dies). It accepts `--allocation_strategy` and `--memory_allocator` as not
@@ -4358,7 +4415,7 @@ Ordered by how much they could cost.
 | D3.4 | Wall-clock interleaving may vary between runs; the `(LP, virtual time, event)` sequence may not. Thread scheduling inside an LP is irrelevant only under in-transit counting and TSO delivery; ties break by **(time, LP id, channel, sequence number), never arrival order**; the cost backend is a pure function of its batch view; **no `set` iteration on the simulated path** - string ids are hashed under `PYTHONHASHSEED` randomisation, so a set of request ids iterates differently in every process. Test is a byte-diff of two step tables, CPU-only, in CI. | 2026-09-20; revised 2026-09-28 |
 | D3.5 | The CA owns three outputs: an opt-in timeline log, a stall diagnostic (a stall the CA can see is resolved by deadlock detection and recovery; one it cannot see gets a diagnostic, never an abort), and a run summary written always, an early end included, carrying grants, speed ratio, lazy-trace cost, detector state, the refusals with their reasons, the predicted seconds by method, and `coverage_report` (`08` D50.1). Each quantity is counted in one place, which the summary, the step table and the timeline read; the simulated system's latency and throughput (TTFT, ITL, request counts) stay in the benchmark's output and ATOM's metrics, not the summary. | 2026-09-20; revised 2026-09-28, 2026-10-11 and 2026-10-14 (#952) |
 | D3.6 | On #3968's flag, an LP may declare which outbound channel kinds a message on each inbound kind can provoke; LBTS and the local-grant cycle follow the declarations, and the router declares its own kind, and a cancel's relay; an LP with members takes no ceiling past its rounds, and no round passes without LBTS | 2026-11-25 (#4135) |
-| D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound) |
+| D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound); revised 2026-12-12 (#4748: `store_paired`, the Store's calls in pairs) |
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
 | D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time | 2026-09-28 |

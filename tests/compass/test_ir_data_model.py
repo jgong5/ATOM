@@ -23,7 +23,7 @@ from atom.compass.ir import (
 )
 from atom.compass.ir.shapes import as_dim, as_shape
 
-IR_PACKAGE = Path(__file__).resolve().parents[2] / "atom" / "compass" / "ir"
+IR_PACKAGE = Path(__file__).resolve().parents[2] / "compass" / "pricing" / "op" / "ir"
 ACTIVATION = Tensor((4, 8), "torch.bfloat16", (8, 1), Role.ACTIVATION)
 
 

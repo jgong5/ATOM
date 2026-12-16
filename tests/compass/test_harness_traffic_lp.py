@@ -68,6 +68,7 @@ from aiperf.controller.result_join_coordinator import ResultJoinCoordinator
 from aiperf.controller.system_controller import SystemController
 from aiperf.credit.sticky_router import StickyCreditRouter
 from aiperf.plugin.enums import PluginType, ServiceType
+from compass_harness.aiperf_start import Sent
 from compass_harness.controller import CompassSystemController
 from compass_harness.router import CompassCreditRouter, send_rank
 from compass_harness.scheduler import ClockPacedLoopScheduler
@@ -133,6 +134,25 @@ def _credit(num: int, conversation: str | None = None, turn: int = 0):
 
 def _key(num: int) -> tuple:
     return credit_key(CreditPhase.PROFILING, 0, num)
+
+
+def _turn(num: int, session: str, final: bool = True, turn: int = 0):
+    """Credit `num` sending `turn` of root conversation `session`, with what
+    aiperf's sticky router reads of it."""
+    return SimpleNamespace(
+        **vars(_credit(num, session, turn)),
+        x_correlation_id=session,
+        parent_correlation_id=None,
+        agent_depth=0,
+        is_final_turn=final,
+        has_forks=False,
+    )
+
+
+def _sent(session: str, final: bool = True) -> Sent:
+    """What the pool's copy of aiperf's router reads of a turn of root
+    conversation `session`, with two workers registered."""
+    return Sent(session, None, session, 0, final, False, 2)
 
 
 class Frontend(threading.Thread):
@@ -2492,10 +2512,12 @@ def test_any_other_conn_pool_value_is_refused(monkeypatch, value):
 
 
 def test_a_send_with_no_kept_alive_connection_on_its_worker_is_stamped_new(tmp_path):
-    """Credit 0 goes to worker w at 0 s and ends at 1.0 s (stream seq 0); at
-    2 s credits 1 and 2 go to w and credit 3 to v: 1, first in seq order, takes
-    0's connection; 2 and 3 open new ones, as 0 did. Without a pool no stamp
-    names a connection."""
+    """Credits 0 (session a) and 1 (session b, open throughout) go to workers
+    0 and 1 at 0 s; 0 ends at 1.0 s (stream seq 0), and worker 0 holds the
+    only idle connection. At 2 s credits 3 and 2, new sessions, are sent in
+    that order, and are routed in seq order: 2 goes to the least loaded
+    worker, 0, and takes 0's connection; 3 goes to worker 1 and opens a new
+    one, as 0 and 1 did. Without a pool no stamp names a connection."""
 
     async def main(pooled):
         prefix = str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}")
@@ -2516,34 +2538,34 @@ def test_a_send_with_no_kept_alive_connection_on_its_worker_is_stamped_new(tmp_p
         push = zmq.Context.instance().socket(zmq.PUSH)
         push.connect(addresses(prefix)[1])
         await traffic.subscribed(1)
-        traffic.send(_key(0))
-        traffic.route(_key(0), "w")
-        stamps = [await sub.recv_pyobj()]
+        traffic.send(_key(0), sent=_sent("a"))
+        traffic.send(_key(1), sent=_sent("b"))
+        stamps = [await sub.recv_pyobj() for _ in range(2)]
         push.send_pyobj((_key(0), 0, 1.0, True))
-        await held("w", SimpleNamespace(credit=_credit(0), error=None))
+        await held("worker_0", SimpleNamespace(credit=_credit(0), error=None))
         while traffic.now() < 2.0:
             await traffic.wait(2.0)
-        for num, worker in ((2, "w"), (1, "w"), (3, "v")):
-            traffic.send(_key(num))
-            traffic.route(_key(num), worker)
-        stamps += [await sub.recv_pyobj() for _ in range(3)]
+        traffic.send(_key(3), sent=_sent("d"))
+        traffic.send(_key(2), sent=_sent("c"))
+        stamps += [await sub.recv_pyobj() for _ in range(2)]
         traffic.done.cancel()
         sub.close(linger=0)
         push.close(linger=0)
-        return {key[2]: (seq, *more) for key, _, seq, *more in stamps}
+        stamped = {key[2]: (seq, *more) for key, _, seq, *more in stamps}
+        return stamped, {key[2]: w for key, w in traffic._workers.items()}
 
-    assert _run(main(True)) == {
-        0: (0, "new", True),
-        1: (1,),
-        2: (2, "new", True),
-        3: (3, "new", True),
-    }
-    assert _run(main(False)) == {0: (0,), 1: (1,), 2: (2,), 3: (3,)}
+    assert _run(main(True)) == (
+        {0: (0, "new", True), 1: (1, "new", True), 2: (2,), 3: (3, "new", True)},
+        {1: 1, 2: 0, 3: 1},
+    )
+    assert _run(main(False)) == ({0: (0,), 1: (1,), 2: (2,), 3: (3,)}, {})
 
 
-def test_the_router_hands_the_traffic_lp_each_credit_s_worker(ca, monkeypatch):
-    """With the pool on, the router builds it from aiperf's own keepalive and
-    tells the traffic LP the worker upstream tracks each credit it sends on."""
+def test_the_router_hands_the_pool_each_credit_and_each_child_entry(ca, monkeypatch):
+    """With the pool on, the router builds it from aiperf's own keepalive,
+    hands the traffic LP what the pool's copy of aiperf's router reads of each
+    credit it sends, and moves that copy's sticky entries as aiperf's branch
+    orchestrator moves its own."""
     from aiperf.common.environment import Environment
 
     monkeypatch.setenv(CONN_POOL_ENV, "1")
@@ -2551,35 +2573,96 @@ def test_the_router_hands_the_traffic_lp_each_credit_s_worker(ca, monkeypatch):
     monkeypatch.setattr(
         StickyCreditRouter, "__init__", lambda s, **kw: setattr(s, "comms", comms)
     )
-    tracked = []
     monkeypatch.setattr(
-        StickyCreditRouter,
-        "_track_credit_sent",
-        lambda self, worker_id, credit_id: tracked.append((worker_id, credit_id)),
+        StickyCreditRouter, "register_child_routing", lambda self, parent: None
     )
+    upstream = []
 
-    async def upstream(self, credit):
-        self._track_credit_sent(f"worker_{credit.id % 2}", credit.id)
+    async def send(self, credit):
+        upstream.append(credit.id)
 
-    monkeypatch.setattr(StickyCreditRouter, "send_credit", upstream)
+    monkeypatch.setattr(StickyCreditRouter, "send_credit", send)
 
     async def main():
         router = CompassCreditRouter(run=None, service_id="timing_manager")
-        assert (
-            router.traffic.conn_pool.keepalive_s == Environment.HTTP.KEEPALIVE_TIMEOUT
-        )
-        for num in range(3):
-            await router.send_credit(_credit(num))
-        workers = dict(router.traffic._workers)
+        router._workers = {"worker_0": None, "worker_1": None}
+        pool = router.traffic.conn_pool
+        assert pool.keepalive_s == Environment.HTTP.KEEPALIVE_TIMEOUT
+        await router.send_credit(_turn(0, "a", final=False))
+        await router.send_credit(_turn(1, "b"))
+        pool.router.sticky["a"] = [0, 1, False]
+        router.register_child_routing("a")
         router.traffic.done.cancel()
-        return workers
+        return dict(router.traffic._sent), pool.router.sticky["a"]
 
-    assert _run(main()) == {
-        _key(0): "worker_0",
-        _key(1): "worker_1",
-        _key(2): "worker_0",
-    }
-    assert tracked == [("worker_0", 0), ("worker_1", 1), ("worker_0", 2)]
+    assert _run(main()) == (
+        {_key(0): _sent("a", final=False), _key(1): _sent("b")},
+        [0, 2, False],
+    )
+    assert upstream == [0, 1]
+
+
+@pytest.mark.parametrize("pick", ["worker_0", "worker_1"])
+def test_a_pooled_request_s_connection_follows_no_worker_aiperf_picks(
+    tmp_path, monkeypatch, pick
+):
+    """aiperf's router picks a new session's worker by when, on the wall
+    clock, each return reached it and by the wall time of each worker's last
+    send, so two runs of one configuration see different picks (DEPA2 c64,
+    #4917). The pool routes each request on its own copy of that choice, in
+    seq order on the traffic LP's view, so its stamps are the same whichever
+    worker aiperf picks: credits 0 (session a) and 1 (session b, open
+    throughout) go to workers 0 and 1 at 0 s; 0 ends at 1.0 s; at 2 s credit
+    2 (session c) goes to the least loaded worker, 0, and takes 0's
+    connection."""
+    comms = SimpleNamespace(create_pub_client=lambda address: None)
+    monkeypatch.setattr(
+        StickyCreditRouter, "__init__", lambda s, **kw: setattr(s, "comms", comms)
+    )
+    monkeypatch.setattr(StickyCreditRouter, "_track_credit_sent", lambda *a: None)
+    picks = {0: "worker_0", 1: "worker_1", 2: pick}
+
+    async def upstream(self, credit):  # aiperf tracks its pick before an await
+        self._track_credit_sent(picks[credit.id], credit.id)
+
+    monkeypatch.setattr(StickyCreditRouter, "send_credit", upstream)
+    monkeypatch.setattr(ClockPacedLoopScheduler, "clock", None)
+    monkeypatch.setenv(CONN_POOL_ENV, "1")
+
+    async def main():
+        prefix = str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}")
+        # Stream seq 1, released at 100 s and never reported, holds the
+        # traffic LP there while the stamps are read.
+        traffic = TrafficLP(ScriptedRuntime([(1.0, {0}), (100.0, {1})]), prefix)
+        monkeypatch.setattr(TrafficLP, "from_env", lambda: traffic)
+        router = CompassCreditRouter(run=None, service_id="timing_manager")
+        router._workers = {"worker_0": None, "worker_1": None}
+
+        async def on_return(worker_id, ret):
+            pass
+
+        held = traffic.hold(on_return)
+        sub = zmq.asyncio.Context.instance().socket(zmq.SUB)
+        sub.connect(addresses(prefix)[0])
+        sub.subscribe(b"")
+        push = zmq.Context.instance().socket(zmq.PUSH)
+        push.connect(addresses(prefix)[1])
+        await traffic.subscribed(1)
+        await router.send_credit(_turn(0, "a"))
+        await router.send_credit(_turn(1, "b"))
+        stamps = [await sub.recv_pyobj() for _ in range(2)]
+        push.send_pyobj((_key(0), 0, 1.0, True))
+        await held(picks[0], SimpleNamespace(credit=_credit(0, "a"), error=None))
+        while traffic.now() < 2.0:
+            await traffic.wait(2.0)
+        await router.send_credit(_turn(2, "c"))
+        stamps.append(await sub.recv_pyobj())
+        traffic.done.cancel()
+        sub.close(linger=0)
+        push.close(linger=0)
+        return {key[2]: (seq, *more) for key, _, seq, *more in stamps}
+
+    assert _run(main()) == {0: (0, "new", True), 1: (1, "new", True), 2: (2,)}
 
 
 def test_in_aiperf_order_one_instant_s_turns_take_seqs_as_aiperf_sent_them(tmp_path):
