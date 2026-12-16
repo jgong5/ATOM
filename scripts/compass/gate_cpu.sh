@@ -7,8 +7,8 @@
 # Excluded, and why neither is a judgement call:
 #   tests/plugin/          needs sglang + vllm -- in neither image
 #   tests/gpu/             upstream's GPU suite, which fails without a GPU:
-#                          collected, so its imports are checked, and none of
-#                          it run; gate_gpu.sh runs it
+#                          collected in a process of its own, so its imports
+#                          are checked, and none of it run; gate_gpu.sh runs it
 #   cpu_gate_exclude.txt   files that reach the driver, most at *collection*
 #                          time via rocminfo, the rest on a driver call after
 #                          collecting. That file names which is which and
@@ -261,8 +261,8 @@ if [ -n "$CARGO_BIN" ]; then
         chmod +x "$LOGS/bin/cargo" || finish 96 "cannot write the cargo wrapper; pytest was not run"
     export PATH=$LOGS/bin:$PATH
 fi
-PYTEST=(tests/ "${IGN[@]}" "${ALONE_FILES[@]/#/--ignore=}" "${COMPASS_GPU_DESELECT[@]}" -q --no-header
-    -p no:cacheprovider "${UNSEL[@]/#/--deselect=}")
+PYTEST=(tests/ "${IGN[@]}" "${ALONE_FILES[@]/#/--ignore=}" -q --no-header -p no:cacheprovider
+    "${UNSEL[@]/#/--deselect=}")
 ARGS=("$@")
 own() {
     local a prev=
@@ -327,11 +327,17 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
 done
 COMPILE=
 if [ -d "$COMPASS_COMPILE_SUITE" ]; then
-    COMPILE=1
     own ".compile"
     env "${COMPASS_COMPILE_ENV[@]}" python -m pytest "$COMPASS_COMPILE_SUITE" "${COMPILE_IGN[@]}" -q --no-header \
         -p no:cacheprovider "${UNSEL[@]/#/--deselect=}" "${OWN[@]}" >"$LOGS/c" 2>&1 &
-    PIDS+=($!)
+    COMPILE=$!
+fi
+# tests/gpu: its collection alone, so that its imports are checked.
+GPU_COLLECT=
+if [ -d "$COMPASS_GPU_SUITE" ]; then
+    python -m pytest "$COMPASS_GPU_SUITE" "${GPU_IGN[@]}" --collect-only -q --no-header -p no:cacheprovider \
+        >"$LOGS/g" 2>&1 &
+    GPU_COLLECT=$!
 fi
 others 0 "${RPACK[@]}"
 own ""
@@ -356,10 +362,20 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
     cat "$LOGS/a$a"
 done
 if [ -n "$COMPILE" ]; then
-    wait "${PIDS[-1]}"
+    wait "$COMPILE"
     CODES+=($?)
     printf '\n== %s, apart under %s: rc=%s\n' "$COMPASS_COMPILE_SUITE" "${COMPASS_COMPILE_ENV[*]}" "${CODES[-1]}"
     cat "$LOGS/c"
+fi
+if [ -n "$GPU_COLLECT" ]; then
+    wait "$GPU_COLLECT"
+    G=$?
+    printf '\n== %s, collected only: rc=%s\n' "$COMPASS_GPU_SUITE" "$G"
+    # Its node-ids are not printed: the summary, or its errors when it has any.
+    case $G in
+    0 | 5) tail -n 1 "$LOGS/g" ;;
+    *) sed -n '/^=* ERRORS =*$/,$p' "$LOGS/g"; CODES+=("$G") ;;
+    esac
 fi
 RC=0
 RAN=

@@ -276,16 +276,18 @@ compass_list_paths() {
 }
 
 # ATOM's three unit suites (upstream PR 4514), by directory. tests/gpu needs a
-# GPU and fails, rather than skips, without one: the CPU gates collect it, so
-# its imports are checked, and run none of it (COMPASS_GPU_DESELECT); gate_gpu.sh
-# runs it. tests/compile_only needs the GPU stack and no visible GPU, with the
-# arch and CU count .github/scripts/run_compile_only_unit_tests.sh sets
-# (COMPASS_COMPILE_ENV): the CPU gates run it in a process of its own under that
-# environment, and gate_gpu.sh, with a GPU visible, leaves it out. The rest of
-# tests/ is the CPU suite.
+# GPU and fails, rather than skips, without one: gate_cpu.sh collects it in a
+# process of its own, so its imports are checked, and runs none of it, and
+# gate_gpu.sh runs it. No CPU-suite process collects it, as upstream's CPU
+# runner does not: a file it imports leaves aiter's real modules where a CPU
+# test expects its stand-ins. tests/compile_only needs the GPU stack and no
+# visible GPU, with the arch and CU count
+# .github/scripts/run_compile_only_unit_tests.sh sets (COMPASS_COMPILE_ENV):
+# the CPU gates run it in a process of its own under that environment, and
+# gate_gpu.sh, with a GPU visible, leaves it out. The rest of tests/ is the
+# CPU suite.
 COMPASS_GPU_SUITE=tests/gpu
 COMPASS_COMPILE_SUITE=tests/compile_only
-COMPASS_GPU_DESELECT=(--deselect=$COMPASS_GPU_SUITE/)
 COMPASS_COMPILE_ENV=(HIP_VISIBLE_DEVICES= CUDA_VISIBLE_DEVICES= ARCH=gfx950 FLYDSL_GPU_ARCH=gfx950
     GPU_ARCHS=gfx950 AITER_AOT_REPLAY=1 CU_NUM=256)
 # The multi_gpu(n) tests need n GPUs in one process; gate_gpu.sh runs the rest
@@ -293,16 +295,17 @@ COMPASS_COMPILE_ENV=(HIP_VISIBLE_DEVICES= CUDA_VISIBLE_DEVICES= ARCH=gfx950 FLYD
 COMPASS_GPU_MARKS=(-m "not multi_gpu")
 
 # compass_cpu_ignores ROOT: sets IGN to the --ignore arguments for what the CPU
-# gate's processes leave out, tests/plugin, tests/compile_only (run apart, under
-# COMPASS_COMPILE_ENV) and each file cpu_gate_exclude.txt lists, COMPILE_IGN to
-# the listed files under tests/compile_only, and NEX to how many files the list
-# names; returns as compass_list_paths does.
+# gate's processes leave out, tests/plugin, tests/gpu and tests/compile_only
+# (each apart) and each file cpu_gate_exclude.txt lists, GPU_IGN and COMPILE_IGN
+# to the listed files under tests/gpu and tests/compile_only, and NEX to how
+# many files the list names; returns as compass_list_paths does.
 compass_cpu_ignores() {
     compass_list_paths "$1" cpu_gate_exclude.txt "Re-run regen_cpu_gate_exclude.sh." || return
-    IGN=(--ignore=tests/plugin --ignore=$COMPASS_COMPILE_SUITE "${LISTED[@]/#/--ignore=}")
-    COMPILE_IGN=()
+    IGN=(--ignore=tests/plugin --ignore=$COMPASS_GPU_SUITE --ignore=$COMPASS_COMPILE_SUITE "${LISTED[@]/#/--ignore=}")
+    GPU_IGN=() COMPILE_IGN=()
     local f
     for f in "${LISTED[@]}"; do
+        [[ $f != $COMPASS_GPU_SUITE/* ]] || GPU_IGN+=(--ignore="$f")
         [[ $f != $COMPASS_COMPILE_SUITE/* ]] || COMPILE_IGN+=(--ignore="$f")
     done
     NEX=${#LISTED[@]}
