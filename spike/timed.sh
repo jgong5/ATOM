@@ -5,9 +5,9 @@
 # (the graded client run, ending with the deployment's stop) from POINT, the measured tree T (the one holding this
 # script) and the inputs IN. Writes RUNS/TAG/: sim/ (the run), timed.json (startup: launch to server.json; wall: launch
 # to the deployment's exit), sample.json (spike/sample.py over CPUS, SIBS; its "window" shares over the aiperf window),
-# serve.log, client.log; prints window.py's line. Appends a row to RUNS/results.tsv: tag, cell, point, head, client rc,
-# deploy rc, window s, warmup s, startup s, wall s, and over the window: run-queue share, outside share, sibling share;
-# then peak RSS GiB.
+# serve.log, client.log; prints window.py's line and spike/hits.py's. Appends a row to RUNS/results.tsv: tag, cell, point,
+# head, client rc, deploy rc, window s, warmup s, startup s, wall s, and over the window: run-queue share, outside share,
+# sibling share; then peak RSS GiB, profiled requests and GPU prefix hit rate.
 set -uo pipefail
 CELL=${1:?cell} POINT=${2:?point} TAG=${3:?tag}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -44,19 +44,21 @@ o, t0, t1, t2, c, d = sys.argv[1], *map(float, sys.argv[2:5]), *map(int, sys.arg
 json.dump({"startup_s": round(t1 - t0, 1), "wall_s": round(t2 - t0, 1), "client_rc": c, "deploy_rc": d}, open(o, "w"))
 PY
 w=$(python3 -I "$HERE/window.py" "$OUT")
-echo "$(date -u +%FT%TZ) $TAG: client rc=$crc deploy rc=$drc; $w" | tee -a "$R/timed.log"
+h=$(python3 "$HERE/hits.py" "$OUT" 2>"$R/hits.err" | tail -1)
+echo "$(date -u +%FT%TZ) $TAG: client rc=$crc deploy rc=$drc; $w; ${h:-no hits}" | tee -a "$R/timed.log"
 st=$(echo "$w" | grep -o 'start=[^[:space:]]*' | cut -d= -f2) en=$(echo "$w" | grep -o 'end=[^[:space:]]*' | cut -d= -f2)
 [ -s "$R/sample.json" ] && [ -n "$st" ] && [ -n "$en" ] && python3 -I "$HERE/sample.py" --window "$R/sample.json" "$st" "$en" | sed "s/^/$TAG window shares: /" | tee -a "$R/timed.log"
-python3 -I - "$R" "$CELL" "$POINT" "$(git -C "$T" rev-parse --short=12 HEAD)" "$w" >> "$RUNS/results.tsv" <<'PY'
+python3 -I - "$R" "$CELL" "$POINT" "$(git -C "$T" rev-parse --short=12 HEAD)" "$w" "$h" >> "$RUNS/results.tsv" <<'PY'
 import json, os, sys
-r, cell, point, head, w = sys.argv[1:]
-f = dict(x.split("=", 1) for x in w.split("\t")[1:] if "=" in x)
+r, cell, point, head, w, h = sys.argv[1:]
+f = dict(x.split("=", 1) for x in (w + "\t" + h).split("\t")[1:] if "=" in x)
 t = json.load(open(os.path.join(r, "timed.json")))
 s = json.load(open(os.path.join(r, "sample.json"))) if os.path.isfile(os.path.join(r, "sample.json")) else {}
 rss = max(s.get("rss_peak_bytes", {}).values(), default=None)
 s = {**s, **s.get("window", {})}  # the shares over the aiperf window where it is known
 print("\t".join(map(str, [os.path.basename(r), cell, point, head, t["client_rc"], t["deploy_rc"], f.get("window", "-"),
       f.get("warmup", "-"), t["startup_s"], t["wall_s"], s.get("rq_share", "-"), s.get("outside_share", "-"),
-      s.get("sibling_share", "-"), "-" if rss is None else round(rss / 2**30, 2)])))
+      s.get("sibling_share", "-"), "-" if rss is None else round(rss / 2**30, 2), f.get("requests", "-"),
+      f.get("gpu_hit", "-")])))
 PY
 [ $crc = 0 ] && [ $drc = 0 ]
