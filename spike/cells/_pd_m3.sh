@@ -21,6 +21,9 @@ export COMPASS_HOST_QUEUE=1 COMPASS_DP_DUMMY_NO_DRAFT=1 COMPASS_TOKENIZER_GIL=1 
   COMPASS_COPY_CONTENTION=load COMPASS_LP_PLACE=2 COMPASS_HTTP_ADMIT=dsv41_cal2 COMPASS_HARNESS_AIPERF_START=dsv41_cal2 \
   COMPASS_P_WAKE=dsv41_cal1 COMPASS_TOPOLOGY=$TOPO
 unset COMPASS_HARNESS_SEND_ORDER_SEED
+# Arm c (no host laws): COMPASS_P_WAKE prices a prefill DP member's wake by the host laws' dp_wake_s, and a run without
+# them refuses it, so it leaves with them.
+[ "${ARM-}" = c ] && unset COMPASS_P_WAKE
 eval "REC=($(cat "$RUN/deploy_cmd.txt"))"
 eval "CREC=($(cat "$RUN/client_cmd.txt"))"
 serve() {  # OUT: deploy.sh run of the record's deployment, its record-only words dropped, priced by store R
