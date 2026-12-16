@@ -29,6 +29,9 @@ gfx942 tests/model_ops/test_replayssm_launch_config.py
 gfx942 tests/test_weight_cache.py
 # #4942: on nightly_202612080903 this passes and fails at random between two runs.
 gfx942 tests/test_aiter_flydsl_gdn.py
+# #4984: upstream's copy reads the host's amd-smi and fails while other jobs hold
+# its cards; this tree's stubs it and passes.
+gfx942 tests/test_atomesh_spur_dispatch.py
 # #3940: on nightly_202611151511 these pass and fail at random between two runs.
 gfx950 tests/model_ops/test_indexer_opus.py
 gfx950 tests/test_atomesh_spur_dispatch.py
