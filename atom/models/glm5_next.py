@@ -744,6 +744,8 @@ class Glm5NextIndexer(Indexer):
             state_slot_idx,
             positions - int(self.is_mtp),
             self.sparse_kv_indices_buffer,
+            self.dcp_sparse_kv_indptr_buffer,
+            self.dcp_owned_counts_buffer,
             self.topk_tokens,
             self.index_kpool,
             self.head_dim,

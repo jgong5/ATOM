@@ -41,6 +41,8 @@ def test_glm5_next_allows_mtp_but_rejects_unimplemented_parallel_modes():
         speculative_config=object(),
         prefill_context_parallel_size=1,
         decode_context_parallel_size=1,
+        dcp_config=SimpleNamespace(interleave_size=1),
+        kv_transfer_config={},
         enable_tbo=False,
         enable_tbo_decode=False,
     )
@@ -50,7 +52,41 @@ def test_glm5_next_allows_mtp_but_rejects_unimplemented_parallel_modes():
     config.prefill_context_parallel_size = 2
     config.decode_context_parallel_size = 2
     config.enable_tbo = True
-    assert _glm5_next_unsupported_features(config) == ["PCP", "DCP", "TBO"]
+    assert _glm5_next_unsupported_features(config) == [
+        "PCP",
+        "DCP with speculative decode",
+        "TBO",
+    ]
+
+
+def test_glm5_next_serves_dcp_alone_and_names_what_it_does_not_combine_with():
+    """DCP runs the pooled indexer sharded a pool per rank; a speculative
+    verify, a block-level interleave and a KV transfer connector under it are
+    refused by name, PCP and TBO as before."""
+    config = SimpleNamespace(
+        speculative_config=None,
+        prefill_context_parallel_size=1,
+        decode_context_parallel_size=4,
+        dcp_config=SimpleNamespace(interleave_size=1),
+        kv_transfer_config={},
+        enable_tbo=False,
+        enable_tbo_decode=False,
+    )
+
+    assert _glm5_next_unsupported_features(config) == []
+
+    config.speculative_config = object()
+    config.dcp_config.interleave_size = 4
+    config.kv_transfer_config = {"kv_connector": "mooncake"}
+    assert _glm5_next_unsupported_features(config) == [
+        "DCP with speculative decode",
+        "DCP with dcp_config.interleave_size > 1",
+        "DCP with a KV transfer connector",
+    ]
+
+    # Those three are DCP's alone: without it they pass.
+    config.decode_context_parallel_size = 1
+    assert _glm5_next_unsupported_features(config) == []
 
 
 def test_glm5_next_mtp_remaps_language_model_checkpoint_layer():

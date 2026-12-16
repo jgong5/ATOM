@@ -756,12 +756,24 @@ def glm5_kpool_block_size(index_kpool: int) -> int:
 
 
 def _glm5_next_unsupported_features(config: "Config") -> list[str]:
-    """Return parallel modes that do not yet preserve GLM-5.3 k-pool state."""
+    """Return parallel modes that do not yet preserve GLM-5.3 k-pool state.
+
+    DCP shards the pooled index keys a pool at a time over the group
+    (`atom/model_ops/glm5_next/dcp.py`) on a plain decode and a prefill, at
+    token-level interleave. Not yet under DCP: a speculative verify (its
+    pooled history and selection), a block-level interleave
+    (`dcp_config.interleave_size`), and KV transfer (no P/D or offload
+    connector lays pooled index pages out a pool per rank in turn)."""
     unsupported = []
     if config.prefill_context_parallel_size > 1:
         unsupported.append("PCP")
     if config.decode_context_parallel_size > 1:
-        unsupported.append("DCP")
+        if config.speculative_config is not None:
+            unsupported.append("DCP with speculative decode")
+        if config.dcp_config.interleave_size > 1:
+            unsupported.append("DCP with dcp_config.interleave_size > 1")
+        if config.kv_transfer_config:
+            unsupported.append("DCP with a KV transfer connector")
     if config.enable_tbo or config.enable_tbo_decode:
         unsupported.append("TBO")
     return unsupported

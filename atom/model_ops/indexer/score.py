@@ -346,19 +346,47 @@ def _gather_pass_keys(cache, keys, p):
 
 
 def _gather_concat(query, cache, keys):
-    """The step's requests' committed keys, end to end."""
+    """The step's requests' committed keys, end to end; sharded over a DCP
+    group (`keys.dcp`), every rank's shard gathered at its local offsets,
+    all-gathered in place and put back in key order, as `_gather_pass_keys`
+    does a pass's."""
     k_fp8 = torch.empty(
         (keys.total, query.shape[-1]), device=query.device, dtype=dtypes.fp8
     )
     k_scale = torch.empty((keys.total, 1), device=query.device, dtype=torch.float32)
+    if keys.dcp is None:
+        dst, dst_scales, cu = k_fp8, k_scale, keys.cu_committed
+    else:
+        group = get_dcp_group()
+        rank, world = group.rank_in_group, group.world_size
+        local_total = keys.dcp.local_total
+        shards = torch.empty(
+            (world * local_total, query.shape[-1]),
+            device=query.device,
+            dtype=dtypes.fp8,
+        )
+        shard_scales = torch.empty(
+            (world * local_total, 1), device=query.device, dtype=torch.float32
+        )
+        slot = slice(rank * local_total, (rank + 1) * local_total)
+        dst, dst_scales, cu = shards[slot], shard_scales[slot], keys.dcp.local_cu
     cp_gather_indexer_k_quant_cache(
         cache.values,
-        k_fp8,
-        k_scale.view(dtypes.fp8),  # 4-byte scale rows read as fp8 bytes
+        dst,
+        dst_scales.view(dtypes.fp8),  # 4-byte scale rows read as fp8 bytes
         keys.block_tables,
-        keys.cu_committed,
+        cu,
         preshuffle=True,
     )
+    if keys.dcp is None:
+        return k_fp8, k_scale
+    # fp8 has no collective support; the keys move as bytes.
+    shard_bytes = shards.view(torch.uint8)
+    _all_gather_slot(shard_bytes, local_total, rank, world, group)
+    _all_gather_slot(shard_scales, local_total, rank, world, group)
+    gather_index = keys.dcp.gather_index
+    torch.index_select(shard_bytes, 0, gather_index, out=k_fp8.view(torch.uint8))
+    torch.index_select(shard_scales, 0, gather_index, out=k_scale)
     return k_fp8, k_scale
 
 

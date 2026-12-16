@@ -3,7 +3,8 @@
 sparse MLA, each query on its top k keys, a decode and a prefill past the top
 k on the latent kernel, the prefill's up-projection absorbed as a decode's; a
 prefill at or below the top k dense, as MLA's; the k-pool indexer's scoring
-and pooled keys, a dense prefill's pooled keys alone; and its fp32 router
+and pooled keys, a dense prefill's pooled keys alone, and over a decode
+context-parallel group its shard and candidate exchange; and its fp32 router
 gate.
 
 Each is checked against a count by hand, on a machine with no kernel floor,
@@ -16,7 +17,7 @@ from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
 from atom.compass.backends import BatchView, RequestShape
 from atom.compass.backends.step_roofline import Module
-from atom.compass.backends.work import Work, gemm
+from atom.compass.backends.work import Work, allgather, gemm
 
 #: The top k each query attends, past which a prefill runs sparse.
 TOP = 6
@@ -128,3 +129,35 @@ def test_an_fp32_gate_runs_at_the_bf16_rate_on_fp32_bytes(spec):
     assert _price([gate], view((3, 3, False)), spec)["roofline.gemm"] == pytest.approx(
         _module(by_hand, spec)
     )
+
+
+#: The k-pool indexer over a decode context-parallel group of 2: two heads of
+#: 8, one pooled key a 4 tokens, a top k of 8 (2 pools), at fp8.
+DCP_INDEXER = Module("indexer", "kpool_index", (2, 8, 4, 8), "fp8", 2)
+
+
+@BOUND
+def test_the_k_pool_indexer_over_a_dcp_group_by_hand(spec):
+    # Two decode rows at 9: each rank scores its half of their 4 pooled keys
+    # and reads them, each row's whole fp8 query read; each of the 2 tokens
+    # reads its bf16 key and pooling gate. The group all-gathers each row's
+    # local top 2 candidates, an fp32 score and an int32 id each.
+    decode = view((1, 9, True), (1, 9, True))
+    by_hand = Work({"fp8": 2 * 2 * 8 * 4 / 2}, 2 * 32 + 2 * 16 + 4 / 2 * 8)
+    by_hand += allgather(2, 2 * 2 * 2 * 8)
+    assert _price([DCP_INDEXER], decode, spec)["roofline.kpool_index"] == pytest.approx(
+        _module(by_hand, spec)
+    )
+    # A prefill past the top k: its one completed pool written by its owner
+    # alone; each rank scores its half of the 9 queries' 9 scores against
+    # both pooled keys, read once after each rank's shard is read and copied
+    # out of the cache and the 2 all-gathered; the group all-gathers the
+    # selections, an int32 a selected pool.
+    prefill = view((6, 10, False), (3, 3, False))
+    by_hand = Work({"fp8": 2 * 2 * 8 * 9 / 2}, 9 * 32 + 1 / 2 * 8)
+    by_hand += Work({}, 9 / 2 * 16 + 2 * 8)
+    by_hand += Work({}, 2 * 2 / 2 * 8) + allgather(2, 2 * 8)
+    by_hand += allgather(2, 9 * 2 * 4)
+    assert _price([DCP_INDEXER], prefill, spec)[
+        "roofline.kpool_index"
+    ] == pytest.approx(_module(by_hand, spec))
