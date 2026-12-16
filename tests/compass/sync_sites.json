@@ -3074,19 +3074,6 @@
    "mechanism_why": "the per-step reduction inside one data-parallel group, which is one LP"
   },
   {
-   "id": "atom/model_engine/scheduler.py::Scheduler._schedule::while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and num_seqs_prefill < self.max_num_seqs and num_batched_t::spin_loop#0",
-   "file": "atom/model_engine/scheduler.py",
-   "symbol": "Scheduler._schedule",
-   "call": "while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and num_seqs_prefill < self.max_num_seqs and num_batched_t",
-   "expr": "while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and num_seqs_prefill < self.max_num_seqs and num_batched_t",
-   "shape": "spin_loop",
-   "category": "ignore",
-   "peer": "none",
-   "why": "the admission loop; its one time-dependent term is the delay gate listed separately",
-   "mechanism": "K9",
-   "mechanism_why": ""
-  },
-  {
    "id": "atom/model_engine/scheduler.py::Scheduler._schedule::while not self.block_manager._has_page_units( self.block_manager.append_blocks_needed( seq, num_new_tokens, self.draft_lookahead ) )::spin_loop#0",
    "file": "atom/model_engine/scheduler.py",
    "symbol": "Scheduler._schedule",
@@ -3448,18 +3435,6 @@
    "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
   },
   {
-   "id": "atom/rollout/weight_sync.py::load_weights_via_ipc::torch.cuda.synchronize(i)::device_sync#0",
-   "file": "atom/rollout/weight_sync.py",
-   "symbol": "load_weights_via_ipc",
-   "call": "torch.cuda.synchronize",
-   "expr": "torch.cuda.synchronize(i)",
-   "shape": "device_sync",
-   "peer": "none",
-   "why": "an RL trainer's process synchronizes its device buffers while it pushes weights to the engine over CUDA IPC",
-   "mechanism": "K9",
-   "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
-  },
-  {
    "id": "atom/rollout/weight_sync.py::load_weights_via_ipc::torch.cuda.synchronize(device)::device_sync#1",
    "file": "atom/rollout/weight_sync.py",
    "symbol": "load_weights_via_ipc",
@@ -3472,11 +3447,11 @@
    "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
   },
   {
-   "id": "atom/rollout/weight_sync.py::load_weights_via_ipc::torch.cuda.synchronize(i)::device_sync#1",
+   "id": "atom/rollout/weight_sync.py::_relay_to_every_gpu::stream.synchronize()::device_sync#0",
    "file": "atom/rollout/weight_sync.py",
-   "symbol": "load_weights_via_ipc",
-   "call": "torch.cuda.synchronize",
-   "expr": "torch.cuda.synchronize(i)",
+   "symbol": "_relay_to_every_gpu",
+   "call": "stream.synchronize",
+   "expr": "stream.synchronize()",
    "shape": "device_sync",
    "peer": "none",
    "why": "an RL trainer's process synchronizes its device buffers while it pushes weights to the engine over CUDA IPC",
@@ -3484,28 +3459,16 @@
    "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
   },
   {
-   "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._build_paged_block_metadata::torch.gather(block_tables, 1, page_idx)::collective#0",
-   "file": "atom/spec_decode/dspark_proposer.py",
-   "symbol": "DSparkProposer._build_paged_block_metadata",
-   "call": "torch.gather",
-   "expr": "torch.gather(block_tables, 1, page_idx)",
-   "shape": "collective",
+   "id": "atom/rollout/weight_sync.py::_relay_to_every_gpu::torch.cuda.synchronize(i)::device_sync#0",
+   "file": "atom/rollout/weight_sync.py",
+   "symbol": "_relay_to_every_gpu",
+   "call": "torch.cuda.synchronize",
+   "expr": "torch.cuda.synchronize(i)",
+   "shape": "device_sync",
    "peer": "none",
-   "why": "torch.gather indexes a block table on one device; it is not a collective",
+   "why": "an RL trainer's process synchronizes its device buffers while it pushes weights to the engine over CUDA IPC",
    "mechanism": "K9",
-   "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
-  },
-  {
-   "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._build_paged_block_metadata::torch.gather(block_tables, 1, page_idx)::collective#1",
-   "file": "atom/spec_decode/dspark_proposer.py",
-   "symbol": "DSparkProposer._build_paged_block_metadata",
-   "call": "torch.gather",
-   "expr": "torch.gather(block_tables, 1, page_idx)",
-   "shape": "collective",
-   "peer": "none",
-   "why": "torch.gather indexes a block table on one device; it is not a collective",
-   "mechanism": "K9",
-   "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
+   "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
   },
   {
    "id": "atom/spec_decode/dspark_verify.py::VerifyScheduler._resolve_ell::event.synchronize()::device_sync#0",
@@ -4061,6 +4024,42 @@
    "why": "RapidServe starts its decode engine process, at startup",
    "mechanism": "K9",
    "mechanism_why": "a simulated run refuses RapidServe; the process would be the decode side's engine LP"
+  },
+  {
+   "id": "atom/model_engine/engine_core_mgr.py::CoreManager.broadcast_utility_command_sync::self._dp_sync_lock.acquire(timeout=acquire_timeout)::lock_acquire#0",
+   "file": "atom/model_engine/engine_core_mgr.py",
+   "symbol": "CoreManager.broadcast_utility_command_sync",
+   "call": "self._dp_sync_lock.acquire",
+   "expr": "self._dp_sync_lock.acquire(timeout=acquire_timeout)",
+   "shape": "lock_acquire",
+   "peer": "thread",
+   "why": "a second dp_sync command waits, within its own timeout, for the one before it to end",
+   "mechanism": "K9",
+   "mechanism_why": "a lock between two callers in the front end; the dp_sync command is an out-of-band control command, which produces no simulated event; its bound stays real on purpose"
+  },
+  {
+   "id": "atom/model_engine/engine_core_mgr.py::CoreManager.drained::self._drain_lock.acquire(blocking=False)::lock_acquire#0",
+   "file": "atom/model_engine/engine_core_mgr.py",
+   "symbol": "CoreManager.drained",
+   "call": "self._drain_lock.acquire",
+   "expr": "self._drain_lock.acquire(blocking=False)",
+   "shape": "lock_acquire",
+   "peer": "thread",
+   "why": "a drain refuses at once when another is active: a non-blocking acquire",
+   "mechanism": "K9",
+   "mechanism_why": "a non-blocking acquire, which cannot park"
+  },
+  {
+   "id": "atom/model_engine/engine_core_mgr.py::CoreManager.drained::time.sleep(min(0.05, remaining))::sleep#0",
+   "file": "atom/model_engine/engine_core_mgr.py",
+   "symbol": "CoreManager.drained",
+   "call": "time.sleep",
+   "expr": "time.sleep(min(0.05, remaining))",
+   "shape": "sleep",
+   "peer": "process",
+   "why": "a drain (upstream PR 3961) polls the engines every 50 ms until their running requests finish or its deadline passes",
+   "mechanism": "K8",
+   "mechanism_why": "the drain is an out-of-band control command, which produces no simulated event; its bound stays real on purpose"
   },
   {
    "id": "atom/utils/tbo/ubatch_wrapper.py::UBatchWrapper._ensure_workers::threading.Thread( target=self._worker_loop, args=(i,), daemon=True, name=f\"tbo-ub-{i}\" )::thread_start#0",
@@ -6057,6 +6056,18 @@
    "mechanism_why": "inside the model runner the simulator replaces, which runs no device work"
   },
   {
+   "id": "atom/model_engine/output_transfer.py::D2HQueue.peek::slot.copy_done.synchronize()::device_sync#0",
+   "file": "atom/model_engine/output_transfer.py",
+   "symbol": "D2HQueue.peek",
+   "call": "slot.copy_done.synchronize",
+   "expr": "slot.copy_done.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "waits for a device-to-host copy of a step's output before reading it",
+   "mechanism": "K9",
+   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work"
+  },
+  {
    "id": "atom/model_engine/scheduler.py::Scheduler.add::tracing.enqueue(seq)::task_wait#0",
    "file": "atom/model_engine/scheduler.py",
    "symbol": "Scheduler.add",
@@ -6079,6 +6090,19 @@
    "why": "stamps a request's OpenTelemetry timing as it is queued; an append to the request, not a wait",
    "mechanism": "K9",
    "mechanism_why": "a function call that cannot park"
+  },
+  {
+   "id": "atom/model_engine/scheduler.py::Scheduler._schedule::while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and heads_left > 0 and num_seqs_prefill < self.max_num_seq::spin_loop#0",
+   "file": "atom/model_engine/scheduler.py",
+   "symbol": "Scheduler._schedule",
+   "call": "while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and heads_left > 0 and num_seqs_prefill < self.max_num_seq",
+   "expr": "while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and heads_left > 0 and num_seqs_prefill < self.max_num_seq",
+   "shape": "spin_loop",
+   "category": "ignore",
+   "peer": "none",
+   "why": "the admission loop; its one time-dependent term is the delay gate listed separately",
+   "mechanism": "K9",
+   "mechanism_why": ""
   },
   {
    "id": "atom/model_engine/segment_tokenizer.py::_shared_chars::while i < limit::spin_loop#0",
@@ -6149,6 +6173,18 @@
    "shape": "join",
    "peer": "none",
    "why": "joins a side stream into a token graph's recording; a device stream join, not a thread's",
+   "mechanism": "K9",
+   "mechanism_why": "graph recording, inside the model runner the simulator replaces, which runs no device work"
+  },
+  {
+   "id": "atom/utils/region_graph.py::_capture_whole::torch.cuda.synchronize()::device_sync#0",
+   "file": "atom/utils/region_graph.py",
+   "symbol": "_capture_whole",
+   "call": "torch.cuda.synchronize",
+   "expr": "torch.cuda.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "synchronizes before and after recording a whole-model token graph",
    "mechanism": "K9",
    "mechanism_why": "graph recording, inside the model runner the simulator replaces, which runs no device work"
   },
@@ -8929,6 +8965,18 @@
    "mechanism_why": "an operator endpoint off the serving path a simulated run drives; the frontend LP's executor refuses the job by name"
   },
   {
+   "id": "atom/entrypoints/openai/api_server.py::post_state_checksum::asyncio.to_thread( engine.core_mgr.collective_rpc, \"state_checksum\", kwargs={\"tag\": tag}, timeout=timeout, )::executor_handoff#0",
+   "file": "atom/entrypoints/openai/api_server.py",
+   "symbol": "post_state_checksum",
+   "call": "asyncio.to_thread",
+   "expr": "asyncio.to_thread( engine.core_mgr.collective_rpc, \"state_checksum\", kwargs={\"tag\": tag}, timeout=timeout, )",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "the state_checksum debug endpoint hands its all-rank RPC, which has every runner checksum its loaded state, to a thread",
+   "mechanism": "K9",
+   "mechanism_why": "a debug command sent by hand to diff two real runs; no simulated client sends it and no simulated result reads it"
+  },
+  {
    "id": "atom/kv_transfer/disaggregation/mooncake/early_answer.py::EarlyAnswerListener.__init__::threading.Thread(target=self._run, name=\"pd-early-answer\", daemon=True)::thread_start#0",
    "file": "atom/kv_transfer/disaggregation/mooncake/early_answer.py",
    "symbol": "EarlyAnswerListener.__init__",
@@ -9430,18 +9478,6 @@
    "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
   },
   {
-   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory._report_progress::event.query()::event_poll#0",
-   "file": "atom/kv_transfer/pool/umbp/pool.py",
-   "symbol": "UmbpPoolMemory._report_progress",
-   "call": "event.query",
-   "expr": "event.query()",
-   "shape": "event_poll",
-   "peer": "none",
-   "why": "the UMBP progress thread polls the oldest forward's device event",
-   "mechanism": "K9",
-   "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
-  },
-  {
    "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory._report_progress::time.sleep(0.0005)::sleep#0",
    "file": "atom/kv_transfer/pool/umbp/pool.py",
    "symbol": "UmbpPoolMemory._report_progress",
@@ -9466,11 +9502,35 @@
    "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
   },
   {
-   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory.close::self._watcher.join(timeout=1.0)::join#0",
+   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory._report_progress::issued[0][1].query()::event_poll#1",
+   "file": "atom/kv_transfer/pool/umbp/pool.py",
+   "symbol": "UmbpPoolMemory._report_progress",
+   "call": "issued[0][1].query",
+   "expr": "issued[0][1].query()",
+   "shape": "event_poll",
+   "peer": "none",
+   "why": "the UMBP progress thread takes every completed forward's event before it reports",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory._report_progress::self._stopping.wait(retry_delay)::event_wait#0",
+   "file": "atom/kv_transfer/pool/umbp/pool.py",
+   "symbol": "UmbpPoolMemory._report_progress",
+   "call": "self._stopping.wait",
+   "expr": "self._stopping.wait(retry_delay)",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "the UMBP progress thread waits out its retry delay unless the pool stops",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory.close::self._watcher.join(timeout=None if self._native_memory is not None else 1.0)::join#0",
    "file": "atom/kv_transfer/pool/umbp/pool.py",
    "symbol": "UmbpPoolMemory.close",
    "call": "self._watcher.join",
-   "expr": "self._watcher.join(timeout=1.0)",
+   "expr": "self._watcher.join(timeout=None if self._native_memory is not None else 1.0)",
    "shape": "join",
    "peer": "thread",
    "why": "the runner's UMBP pool memory joins its progress thread at close",
@@ -9663,6 +9723,30 @@
    "mechanism_why": "a real pause between passes that charges nothing; every pass reaches the LP's idle point (`clock.idle`), as the held-work sleep beside it does"
   },
   {
+   "id": "atom/model_engine/engine_core.py::EngineCore.__init__::self.runner_mgr.call_func(\"warmup_kv_cache\", wait_out=True)::worker_rpc#0",
+   "file": "atom/model_engine/engine_core.py",
+   "symbol": "EngineCore.__init__",
+   "call": "self.runner_mgr.call_func",
+   "expr": "self.runner_mgr.call_func(\"warmup_kv_cache\", wait_out=True)",
+   "shape": "worker_rpc",
+   "peer": "process",
+   "why": "an eager deployment's startup call that has the workers prime their allocator once the KV is bound, before any request exists",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window; the simulated runner answers it as a no-op (NonAllocatingRunner.warmup_kv_cache)"
+  },
+  {
+   "id": "atom/model_engine/engine_core.py::flush_owed_output::core.runner_mgr.call_func(\"flush_deferred_output\", wait_out=True)::worker_rpc#0",
+   "file": "atom/model_engine/engine_core.py",
+   "symbol": "flush_owed_output",
+   "call": "core.runner_mgr.call_func",
+   "expr": "core.runner_mgr.call_func(\"flush_deferred_output\", wait_out=True)",
+   "shape": "worker_rpc",
+   "peer": "process",
+   "why": "a step with nothing to forward while a request is held for its in-flight tokens takes the held output from its workers (upstream PR 4289)",
+   "mechanism": "K6",
+   "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; the simulated runner answers from its token stream and launches nothing, so no time passes"
+  },
+  {
    "id": "atom/model_engine/engine_utility.py::EngineUtilityHandler._together_on_every_rank::threading.Thread( target=lambda: replies.append( self._utility_on_every_rank(cmd, method, timeout=timeout) ), daemon=True, )::thread_start#0",
    "file": "atom/model_engine/engine_utility.py",
    "symbol": "EngineUtilityHandler._together_on_every_rank",
@@ -9674,6 +9758,18 @@
    "why": "a weight cache daemon's command starts a thread that runs it on every rank while the engine loop holds rounds",
    "mechanism": "K9",
    "mechanism_why": "starting a thread cannot park; a weight cache daemon's command, whose runner methods the simulated runner refuses by name"
+  },
+  {
+   "id": "atom/model_engine/engine_utility.py::EngineUtilityHandler.process_queue::while True::spin_loop#0",
+   "file": "atom/model_engine/engine_utility.py",
+   "symbol": "EngineUtilityHandler.process_queue",
+   "call": "while True",
+   "expr": "while True",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "the step loop drains its queued utility commands with get_nowait and leaves the loop once the queue is empty",
+   "mechanism": "K9",
+   "mechanism_why": "a drain of a local queue that never waits: it cannot park"
   },
   {
    "id": "atom/model_engine/mixed_profile.py::profile_mixed_memory::torch.cuda.synchronize()::device_sync#0",
@@ -9724,16 +9820,64 @@
    "mechanism_why": "at startup, before the simulated window"
   },
   {
-   "id": "atom/model_engine/mixed_profile.py::profile_mixed_memory::torch.cuda.synchronize()::device_sync#4",
+   "id": "atom/model_engine/mixed_profile.py::_clear_synthetic_state::torch.cuda.synchronize()::device_sync#0",
    "file": "atom/model_engine/mixed_profile.py",
-   "symbol": "profile_mixed_memory",
+   "symbol": "_clear_synthetic_state",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize()",
    "shape": "device_sync",
    "peer": "none",
-   "why": "startup memory profiling of real DeepSeek-V4 attention with a scratch KV pool (enable_mixed_prefill_decode), synchronizing around each sweep shape",
+   "why": "startup priming of the allocator's cache with a synthetic mixed forward after the KV is bound (upstream PR 3881)",
    "mechanism": "K9",
-   "mechanism_why": "at startup, before the simulated window"
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
+  },
+  {
+   "id": "atom/model_engine/mixed_profile.py::_run_synthetic_sequence::torch.cuda.synchronize()::device_sync#0",
+   "file": "atom/model_engine/mixed_profile.py",
+   "symbol": "_run_synthetic_sequence",
+   "call": "torch.cuda.synchronize",
+   "expr": "torch.cuda.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "startup priming of the allocator's cache with a synthetic mixed forward after the KV is bound (upstream PR 3881)",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
+  },
+  {
+   "id": "atom/model_engine/mixed_profile.py::warmup_mixed_cache::cuda.synchronize()::device_sync#0",
+   "file": "atom/model_engine/mixed_profile.py",
+   "symbol": "warmup_mixed_cache",
+   "call": "cuda.synchronize",
+   "expr": "cuda.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "startup priming of the allocator's cache with a synthetic mixed forward after the KV is bound (upstream PR 3881)",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
+  },
+  {
+   "id": "atom/model_engine/mixed_profile.py::warmup_mixed_cache::cuda.synchronize()::device_sync#1",
+   "file": "atom/model_engine/mixed_profile.py",
+   "symbol": "warmup_mixed_cache",
+   "call": "cuda.synchronize",
+   "expr": "cuda.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "startup priming of the allocator's cache with a synthetic mixed forward after the KV is bound (upstream PR 3881)",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
+  },
+  {
+   "id": "atom/model_engine/mixed_profile.py::warmup_mixed_cache::torch.distributed.all_reduce(capacity, op=torch.distributed.ReduceOp.MIN)::collective#0",
+   "file": "atom/model_engine/mixed_profile.py",
+   "symbol": "warmup_mixed_cache",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(capacity, op=torch.distributed.ReduceOp.MIN)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "the ranks of a tensor-parallel group agree on the smallest synthetic batch each can prime the cache with, at startup",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
   },
   {
    "id": "atom/model_engine/model_runner.py::ModelRunner._agree_pipeline_transfer::torch.distributed.all_gather_object(kinds, transfer.kind, group=pp.cpu_group)::object_collective#0",
@@ -9866,6 +10010,66 @@
    "why": "a recorded engine's offload load-wait hold (ATOM's OffloadLoadWait._wait_for_loads), stamped at its start and end",
    "mechanism": "K9",
    "mechanism_why": "installed only on a real recording (compass run.engine's real branch); a simulated engine on the Store runs atom.compass.kv.load_wait.ClockedLoadWait, whose hold is an idle point on the LP clock"
+  },
+  {
+   "id": "atom/kv_transfer/offload/umbp_store/worker.py::UMBPStoreOffloadConnector._probe_store::pool.acquire(\"load\", 1)::lock_acquire#0",
+   "file": "atom/kv_transfer/offload/umbp_store/worker.py",
+   "symbol": "UMBPStoreOffloadConnector._probe_store",
+   "call": "pool.acquire",
+   "expr": "pool.acquire(\"load\", 1)",
+   "shape": "lock_acquire",
+   "peer": "process",
+   "why": "the umbp_store worker takes a client of its UMBP store at startup to probe that the store answers",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_store connector (upstream PR 3194), which needs a running Mori UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/kv_transfer/offload/umbp_store/worker.py::UMBPStoreOffloadConnector._probe_store::pool.acquire(\"save\", 1)::lock_acquire#0",
+   "file": "atom/kv_transfer/offload/umbp_store/worker.py",
+   "symbol": "UMBPStoreOffloadConnector._probe_store",
+   "call": "pool.acquire",
+   "expr": "pool.acquire(\"save\", 1)",
+   "shape": "lock_acquire",
+   "peer": "process",
+   "why": "the umbp_store worker takes a client of its UMBP store at startup to probe that the store answers",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_store connector (upstream PR 3194), which needs a running Mori UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/kv_transfer/offload/umbp_store/worker.py::UMBPStoreOffloadConnector._probe_store::time.sleep(_PROBE_RETRY_INTERVAL_S)::sleep#0",
+   "file": "atom/kv_transfer/offload/umbp_store/worker.py",
+   "symbol": "UMBPStoreOffloadConnector._probe_store",
+   "call": "time.sleep",
+   "expr": "time.sleep(_PROBE_RETRY_INTERVAL_S)",
+   "shape": "sleep",
+   "peer": "process",
+   "why": "the umbp_store worker retries its store probe until the store answers or its startup timeout passes",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_store connector (upstream PR 3194), which needs a running Mori UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._pooled_block_tail::torch.gather(block_tables, 1, page_idx)::collective#0",
+   "file": "atom/spec_decode/dspark_proposer.py",
+   "symbol": "DSparkProposer._pooled_block_tail",
+   "call": "torch.gather",
+   "expr": "torch.gather(block_tables, 1, page_idx)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "torch.gather indexes a block table on one device; it is not a collective",
+   "mechanism": "K9",
+   "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
+  },
+  {
+   "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._pooled_block_tail::torch.gather(block_tables, 1, page_idx)::collective#1",
+   "file": "atom/spec_decode/dspark_proposer.py",
+   "symbol": "DSparkProposer._pooled_block_tail",
+   "call": "torch.gather",
+   "expr": "torch.gather(block_tables, 1, page_idx)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "torch.gather indexes a block table on one device; it is not a collective",
+   "mechanism": "K9",
+   "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
   }
  ],
  "anchors": [

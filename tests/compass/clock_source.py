@@ -230,6 +230,15 @@ _UMBP = (
     "the MORI-UMBP shared KV pool (umbp_pool connector), which Compass does not "
     "model: a simulated run has no mori_umbp_l1 to fetch from or stamp for"
 )
+_UMBP_STORE = (
+    "the Mori UMBP standalone-server KV offload (umbp_store connector, upstream "
+    "PR 3194), which a simulated runner refuses (NonAllocatingRunner."
+    "allocate_kv_cache): it has no UMBP server to look up in or probe"
+)
+_DEBUG_DUMP = (
+    "times the state_checksum debug command's dump of a runner's loaded state, "
+    "sent by hand to diff two real runs; no simulated result reads it"
+)
 _EPLB = "plans and moves expert weights inside the real forward, which a simulated run replaces"
 _CONTROL_DEADLINE = (
     "the reply deadline of an out-of-band control command, which produces no "
@@ -279,6 +288,13 @@ _KEPT_REAL = (
     ("atom/model_engine/engine_core_mgr.py", "_broadcast_and_wait", "time.monotonic",
      "K8", _CONTROL_DEADLINE, 3),
     ("atom/model_engine/engine_core_mgr.py", "_broadcast_and_wait", "time.time",
+     "K8", _CONTROL_DEADLINE, 1),
+    # A dp_sync command's budget and a drain's deadline (upstream PRs 4000, 3961).
+    ("atom/model_engine/engine_core_mgr.py", "broadcast_utility_command_sync",
+     "time.monotonic", "K8", _CONTROL_DEADLINE, 2),
+    ("atom/model_engine/engine_core_mgr.py", "drained", "time.monotonic",
+     "K8", _CONTROL_DEADLINE, 3),
+    ("atom/model_engine/engine_core.py", "_sync_dp_state", "time.time",
      "K8", _CONTROL_DEADLINE, 1),
     ("atom/model_engine/engine_utility.py", "_execute_utility_command", "time.monotonic",
      "K9", _LOG_ONLY, 2),
@@ -420,11 +436,13 @@ _KEPT_REAL = (
                 ("_state_transfer_deadline", "monotonic", 1))),
             ("offload/mooncake_store/scheduler.py", (
                 ("_connect", "monotonic", 1), ("_exists_on", "monotonic", 1),
-                ("lookup", "perf_counter", 2), ("_pause", "monotonic", 1),
-                ("_pools_to_ask", "monotonic", 1), ("_warn", "monotonic", 1))),
+                ("lookup", "perf_counter", 2), ("_pools_to_ask", "monotonic", 1))),
+            # The Store's lookup pause and warning, shared by the stores since
+            # upstream main moved them here from mooncake_store's `_pause`, `_warn`.
             ("offload/kv_store/scheduler.py", (
                 ("_build_save_request", "monotonic", 1), ("_count_lookup", "monotonic", 1),
-                ("__init__", "monotonic", 1))),
+                ("__init__", "monotonic", 1), ("pause_lookups", "monotonic", 1),
+                ("warn", "monotonic", 1))),
             ("offload/kv_store/worker.py", (
                 ("_do_load_req", "perf_counter", 6), ("_do_save_req", "monotonic", 1),
                 ("_do_save_req", "perf_counter", 8), ("_maybe_log_store_stats", "monotonic", 1),
@@ -504,6 +522,29 @@ _KEPT_REAL = (
             ("fetch", "perf_counter", 2), ("fetch_async", "perf_counter", 1),
             ("flush", "monotonic_ns", 1), ("poll_fetches", "perf_counter", 1),
             ("writes_issued", "monotonic_ns", 1))
+    ),
+    *(
+        (f"atom/kv_transfer/offload/umbp_store/{path}", scope, f"time.{call}", "K9",
+         _UMBP_STORE, n)
+        for path, scope, call, n in (
+            ("scheduler.py", "lookup", "perf_counter", 2),
+            ("scheduler.py", "lookup", "monotonic", 2),
+            ("scheduler.py", "_client_to_ask", "monotonic", 2),
+            ("worker.py", "_probe_store", "monotonic", 2))
+    ),
+    *(
+        ("atom/utils/debug_helper/state_checksum.py", scope, "time.perf_counter", "K9",
+         _DEBUG_DUMP, 2)
+        for scope in ("write_state_checksum", "snapshot")
+    ),
+    # The V4.1 standalone indexer's width precompile (upstream PR 4117) and a
+    # mono runner's AOT kernel preload, both where the real runner is built.
+    ("atom/models/deepseek_v41/mono/indexer.py", "_precompile", "time.monotonic",
+     "K9", _REPLACED_RUNNER, 2),
+    *(
+        ("atom/mono/runtime/aot_preload.py", scope, "time.monotonic", "K9",
+         _REPLACED_RUNNER, n)
+        for scope, n in (("_build_one", 2), ("start", 1), ("_work", 2), ("launchers", 1))
     ),
     ("atom/rollout/rdma_weight_receiver.py", "receive_weight_stream", "time.perf_counter",
      "K9", "times the rollout runner's RDMA weight stream, which a simulated runner refuses", 2),
