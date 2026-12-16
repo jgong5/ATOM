@@ -21,6 +21,6 @@ def test_a_simulated_lmcache_tier_loads_nothing_early(monkeypatch, name):
     config = SimpleNamespace(kv_transfer_config={"kv_connector": name})
 
     assert KVConnectorFactory._registry[name]["scheduler_module"].startswith(
-        "atom.compass.kv."
+        "compass.engines.atom.kv."
     )
     assert KVConnectorFactory.loads_early(config) is False
