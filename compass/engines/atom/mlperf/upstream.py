@@ -29,9 +29,8 @@ assume, set `COMMIT`, `DIST_INFO` and `RECORD_SHA256`, and re-run the golden
 tests (``tests/compass/test_mlperf_endpoints.py``).
 
 `install` rebinds ``time`` to `SimTime` in each module of `SIM_TIME`, the
-modules that read the clock, once each has executed: an import hook for the
-ones not imported yet, as compass_harness rebinds aiperf's. Two reads stay
-real and are read by nothing: ``Query.created_at`` and ``EventRecord``'s
+modules that read the clock, each of which reads it only inside its
+functions. Two reads stay real and are read by nothing: ``Query.created_at`` and ``EventRecord``'s
 default ``timestamp_ns``, each a ``default_factory`` bound to the real
 function as ``core.types`` and ``core.record`` execute. Every record the
 plugin's publisher takes must carry the clock's stamp (`records.Records`),
@@ -213,46 +212,12 @@ class SimTime:
         return sim_ns(cls.clock.reading())
 
 
-class _RebindHook:
-    """A meta-path finder that wraps each pending module's loader, so ``time``
-    is rebound once the module has executed; it removes itself once none is
-    pending."""
-
-    def __init__(self, pending: set[str]) -> None:
-        self.pending = pending
-
-    def find_spec(self, name, path=None, target=None):
-        if name not in self.pending:
-            return None
-        self.pending.discard(name)
-        if not self.pending:
-            sys.meta_path.remove(self)
-        spec = importlib.util.find_spec(name)
-        execute = spec.loader.exec_module
-
-        def exec_module(module):
-            execute(module)
-            module.time = SimTime
-
-        spec.loader.exec_module = exec_module
-        return spec
-
-
 def install() -> None:
-    """Check the client against the pin and rebind ``time`` in `SIM_TIME`'s
-    modules; one already imported is rebound now."""
+    """Check the client against the pin, then import each module of
+    `SIM_TIME` and rebind its ``time`` to `SimTime`."""
     check()
-    pending = set()
     for name in SIM_TIME:
-        if name in sys.modules:
-            sys.modules[name].time = SimTime
-        else:
-            pending.add(name)
-    if pending and not any(isinstance(f, _RebindHook) for f in sys.meta_path):
-        sys.meta_path.insert(0, _RebindHook(pending))
-    for name in SIM_TIME:
-        if importlib.import_module(name).time is not SimTime:
-            raise RuntimeError(f"{name} reads the real time")
+        importlib.import_module(name).time = SimTime
 
 
 def full_run_osl():

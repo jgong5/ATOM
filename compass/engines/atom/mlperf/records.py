@@ -319,7 +319,7 @@ def metrics(snapshot: dict, summary: dict, requests, gpus: int | None = None) ->
     from Compass's turn records, ``tps_per_user`` by the rules' formula (1000
     over the p90 TPOT in ms; the client reports the percentiles), and per GPU
     over `gpus` when given."""
-    window = [r for r in requests if r.tracked and r.sent]
+    window = [r for r in requests if r.tracked]
     ok = [r for r in window if r.end is not None and r.error is None]
     tpot = _series(snapshot, "tpot_ns", 1e-9)
     duration = summary.get("duration_ns")
@@ -330,7 +330,7 @@ def metrics(snapshot: dict, summary: dict, requests, gpus: int | None = None) ->
         "window_turns_ended": summary["n_samples_completed"],
         "window_turns_failed": summary["n_samples_failed"],
         "window_turns_unended": summary["n_samples_dropped"],
-        "turns_issued": sum(1 for r in requests if r.sent),
+        "turns_issued": len(requests),
         "duration_s": None if duration is None else duration / 1e9,
         "output_tokens": (summary.get("output_sequence_lengths") or {}).get("total", 0),
         "input_tokens": sum(r.isl or 0 for r in ok),

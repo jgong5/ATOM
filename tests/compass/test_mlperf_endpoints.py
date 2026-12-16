@@ -12,8 +12,8 @@ needs msgspec 0.20.0, which the image ships at another version, so each runs
 in a python whose path starts with the client's site (``COMPASS_MLPERF_SITE``,
 `upstream.site`), and is skipped where no site holds the client. The golden
 test is a small synthetic dataset against a server model: its issue schedule
-and metrics are the ones recorded (DEV_MLPERF_PLUGIN.md: the same as the
-replaced port's on the official dataset).
+and metrics are the ones recorded, which the replaced port's equal on the
+same dataset (jgong5/ATOM#4959, Evidence).
 """
 
 import functools
@@ -622,7 +622,7 @@ def _golden_dataset(tmp_path):
 
 #: The golden points: their settings and what each recorded: false mode with
 #: the 455 stop, false mode played out, and true mode with an issue cap that
-#: binds. Each issue schedule (its digest) is the replaced port's (afd3b5f3d)
+#: binds. Each issue schedule (its digest) is the replaced port's
 #: on the same dataset and server model, and so is each metric, to the
 #: nanosecond, but under the 455 stop: the client's report of a stopped
 #: session is "interrupted", whose percentiles come from its HDR histograms
@@ -822,7 +822,7 @@ def test_the_client_builds_each_turn_and_the_issuer_hands_it_on(tmp_path):
 
 
 @in_site
-def test_the_hook_rebinds_time_and_the_pin_holds():
+def test_install_rebinds_time_and_the_pin_holds():
     upstream.install()
     from inference_endpoint.load_generator import session
 

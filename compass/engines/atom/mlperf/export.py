@@ -43,7 +43,7 @@ SNAPSHOT = "artifacts/final_snapshot.json"
 
 @dataclass
 class Request:
-    """One client turn sent, or failed unsent after its conversation failed."""
+    """One client turn sent."""
 
     id: int
     logical_id: str
@@ -65,8 +65,6 @@ class Request:
     osl_target: int | None = None
     #: The ``id`` of the response's first data chunk.
     response_id: str | None = None
-    #: Whether it was sent; False for a synthetic failure.
-    sent: bool = True
     #: The client's query id, and the server's finish reason.
     query_id: str | None = None
     finish_reason: str | None = None
@@ -133,12 +131,12 @@ def write_artifacts(
     (out / "artifacts").mkdir(exist_ok=True)
     with open(out / RECORDS, "w") as f:
         for r in requests:
-            if r.sent and r.end is not None:
+            if r.end is not None:
                 f.write(json.dumps(record(r)) + "\n")
     named = {
         r.response_id: {"trace": r.source_id, "sampling": sampling}
         for r in requests
-        if r.tracked and r.sent and r.response_id
+        if r.tracked and r.response_id
     }
     unnamed = [
         {
@@ -147,7 +145,7 @@ def write_artifacts(
             "trace": r.source_id,
         }
         for r in requests
-        if r.sent and not r.response_id
+        if not r.response_id
     ]
     export = {
         "requests": named,

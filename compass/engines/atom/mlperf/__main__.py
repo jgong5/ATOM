@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""``python -m compass.engines.atom.mlperf``: run, report, check, synthesize or pin.
+"""``python -m compass.engines.atom.mlperf``: run, stats, synthesize or pin.
 
     run OUT DATASET --concurrency C [--method s8|f] [--trajectories N] [--server DIR] [--after DIR...]
         [--stop-issuing-on-first-user-complete]
         [--no-sigint] [--max-issue-s S] [--seed N|none] [--no-salt] [--no-tool-delay]
         [--preset NAME] [--model PATH] [--osl SPEC] [--tokenizer PATH|none]
         [--session-header NAME]
-    report OUT [--gpus N]
     stats DATASET [--tokenizer PATH]
     synth PATH [--conversations N] [--seed N] [--system-chars N] [--tool-chars N]
         [--reply-chars N] [--user-chars N] [--workflow-turns LO-HI] [--coding-turns LO-HI]
@@ -29,8 +28,9 @@ names the points before it in the export. It writes OUT's
 and ``artifacts/result_summary.json``, and the point's metrics,
 ``artifacts/mlperf.json``. ``--osl`` takes `dataset.OslPolicy.parse`'s specs;
 the default is ``recorded`` scaled to the preset's gate mean, the model's
-per-turn OSL in the client's accuracy table. ``report`` computes the metrics
-again from the records, per GPU with ``--gpus``. ``pin`` prints the
+per-turn OSL in the client's accuracy table; ``python -m
+compass.tools.validate.mlperf OUT`` computes the metrics again from the
+records, beside InferenceX's. ``stats`` describes a dataset. ``pin`` prints the
 installed client's digest, `upstream.RECORD_SHA256` at a new pin, once each
 file of its package is as its ``RECORD`` lists it (`upstream.record_sha256`).
 """
@@ -269,15 +269,6 @@ def run(a) -> int:
     return 0
 
 
-def report(a) -> int:
-    _client()
-    from compass.engines.atom.mlperf import records as rec_mod
-
-    result = rec_mod.recompute(a.out, a.gpus)
-    print(json.dumps(result["metrics"], indent=1))
-    return 0
-
-
 def stats(a) -> int:
     from compass.engines.atom.mlperf.records import lower
 
@@ -375,10 +366,6 @@ def main(argv=None) -> int:
     r.add_argument("--tokenizer")
     r.add_argument("--session-header", default="X-Session-ID")
     r.set_defaults(fn=run)
-    q = sub.add_parser("report")
-    q.add_argument("out")
-    q.add_argument("--gpus", type=int)
-    q.set_defaults(fn=report)
     s = sub.add_parser("stats")
     s.add_argument("dataset")
     s.add_argument("--tokenizer")
