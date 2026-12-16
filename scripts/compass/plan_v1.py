@@ -28,6 +28,13 @@ lines), each vector's error is also reported at that record's GPU-bound
 steps: its mean, the target-weighted I criterion, its 95th percentile and its
 worst, beside the verdict, not gating it. DESIGN/plan.md holds the same as
 tables.
+
+A pipeline's law (its params' ``stages``, a part a stage, as `compass fit
+steps` fits a pipelined record) and its host laws are rehearsed a stage at a
+time, each stage on its own part (`engine.Law`'s ``stage``), and the rehearsal
+lists each stage's under ``stages``: the GPU minutes, segments and
+combinations at its top are the slowest stage's (``slowest``), which paces
+the pipeline, and it passes when every stage does.
 """
 
 import argparse
@@ -79,23 +86,20 @@ def read_law(path: Path) -> dict:
     return doc.get("params", doc)
 
 
-def rehearse(cfg, segments, law_path: Path, host_path: Path | None, targets=()) -> dict:
+def _stage(cfg, segments, law_doc, host_doc, targets, stage) -> dict:
+    """The rehearsal on the law's part at pipeline stage `stage` (None: a law
+    off a pipeline)."""
     law = engine.Law(
-        read_law(law_path),
-        json.loads(Path(host_path).read_text()) if host_path else None,
-        cfg.deployment.dp,
-        cfg.deployment.rungs,
+        law_doc, host_doc, cfg.deployment.dp, cfg.deployment.rungs, stage=stage
     )
-    t0 = time.time()
     got = engine.rehearse(cfg, segments, law)
     aimed = []
     for path in targets:
-        aimed += check.record_steps(path, None, cfg, law, segment=f"target {path}")[0]
+        aimed += check.record_steps(
+            path, None, cfg, law, segment=f"target {path}", stage=stage
+        )[0]
     vectors = ident.vectors(cfg, got.steps, law, aimed)
     return {
-        "law": str(law_path),
-        "host": str(host_path) if host_path else None,
-        "cpu_seconds": round(time.time() - t0, 1),
         "gpu_minutes": round(got.gpu_minutes, 2),
         "wall_s": round(got.wall_s, 1),
         "refused": got.refused,
@@ -103,8 +107,42 @@ def rehearse(cfg, segments, law_path: Path, host_path: Path | None, targets=()) 
         "segments": report.segment_rows(got.steps, got.runs),
         "combos": report.combos(got.steps, cfg.deployment),
         "vectors": vectors,
-        "targets": [str(t) for t in targets],
         "pass": all(v["pass"] for v in vectors),
+    }
+
+
+def rehearse(cfg, segments, law_path: Path, host_path: Path | None, targets=()) -> dict:
+    """The rehearsal of `segments` on the law at `law_path` and the host law at
+    `host_path`. A pipeline's law (`stages`, a part a stage, as `compass fit
+    steps` fits a pipelined record) is rehearsed on each stage's part, each
+    stage's vectors judged on its own steps (``stages``): the design passes
+    when every stage does, and its GPU minutes, segments and combinations are
+    the slowest stage's (``slowest``), which paces a saturated pipeline."""
+    law_doc = read_law(law_path)
+    host_doc = json.loads(Path(host_path).read_text()) if host_path else None
+    t0 = time.time()
+    n = engine.stages(law_doc)
+    if n is None:
+        out = _stage(cfg, segments, law_doc, host_doc, targets, None)
+    else:
+        parts = [
+            {"stage": k} | _stage(cfg, segments, law_doc, host_doc, targets, k)
+            for k in range(n)
+        ]
+        slow = max(range(n), key=lambda k: (parts[k]["wall_s"], -k))
+        out = {k: v for k, v in parts[slow].items() if k != "stage"}
+        out |= {
+            "refused": sum(p["refused"] for p in parts),
+            "pass": all(p["pass"] for p in parts),
+            "slowest": slow,
+            "stages": parts,
+        }
+    return {
+        "law": str(law_path),
+        "host": str(host_path) if host_path else None,
+        "cpu_seconds": round(time.time() - t0, 1),
+        **out,
+        "targets": [str(t) for t in targets],
     }
 
 
@@ -153,6 +191,28 @@ def markdown(cfg, plan: dict) -> str:
         ),
         "",
     ]
+    if r.get("stages"):
+        lines += [
+            (
+                f"A pipeline's law: each of its {len(r['stages'])} stages rehearsed on "
+                f"its own part; the GPU time and the tables below are stage "
+                f"{r['slowest']}'s, the slowest, and the verdict every stage's. A "
+                "stage's decode steps are none GPU-bound (a fit cuts them whole)."
+            ),
+            "",
+            "| stage | GPU min | refused | GPU-bound prefill steps | verdict |",
+            "|--:|--:|--:|--:|---|",
+        ]
+        for p in r["stages"]:
+            # no decode step is GPU-bound on a stage
+            bound = sum(
+                s["prefill"] + s["decode"] - s["not_gpu_bound"] for s in p["segments"]
+            )
+            lines.append(
+                f"| {p['stage']} | {p['gpu_minutes']:.1f} | {p['refused']} | {bound} | "
+                f"{'pass' if p['pass'] else 'fail'} |"
+            )
+        lines.append("")
     if r.get("proxy"):
         near = ", ".join(f"{k} by {v}" for k, v in r["proxy"].items())
         lines += [
@@ -200,13 +260,19 @@ def markdown(cfg, plan: dict) -> str:
         ),
         "",
     ]
-    lines += report.render_vectors(r["vectors"])
+    for p in r.get("stages") or [None]:
+        if p is not None:
+            lines += [f"### Stage {p['stage']}", ""]
+        lines += report.render_vectors((p or r)["vectors"]) + [""]
     lines += [
-        "",
         "VIF per column (the first passing variant; `w`: weighted as the fit weighs steps):",
         "",
     ]
-    lines += report.render_vif(r["vectors"])
+    for p in r.get("stages") or [None]:
+        if p is not None:
+            lines += [f"### Stage {p['stage']}", ""]
+        lines += report.render_vif((p or r)["vectors"]) + [""]
+    lines.pop()
     if r.get("targets"):
         lines += [
             "",

@@ -30,6 +30,10 @@ with. What it holds:
   outlasts the host's step (otherwise its launch is exposed, which a fit
   cuts); a prefill when its device outlasts its host launch by more than
   `step_labels.PACED_S` (otherwise its launch paces it, which a fit cuts).
+- A pipeline's law (`stages`, a part a stage) is rehearsed a stage at a time
+  (`Law`'s `stage`): every stage runs every forward, priced by its own part,
+  and no decode step is GPU-bound there, as a fit cuts a stage's decode steps
+  whole (`step_labels.PIPELINED`).
 
 Not modelled: DP prefill cost balancing (`PrefillDelayer`), which trims a
 long-context rank's chunk; KV eviction (a design stays far below the pool);
@@ -96,19 +100,65 @@ def proxied(params: dict, rungs) -> tuple[dict, dict]:
     return params, proxy
 
 
+def stages(law: dict) -> int | None:
+    """How many pipeline stages' parts the step law `law` (its file or its
+    `params`) holds under ``stages``, as `compass fit steps` fits a pipeline's
+    record; None for a law of one stage."""
+    parts = law.get("params", law).get("stages")
+    return None if parts is None else len(parts)
+
+
+def stage_part(law: dict, stage: int | None, what: str) -> dict:
+    """The params of `law` (a step law's or a host law's, its file or its
+    `params`), named `what`, as pipeline stage `stage` reads them: its part
+    under ``stages`` at that index, beside what the law states once for every
+    stage, as a pipelined `compass run` reads its run file
+    (`run.stage_part`); off a pipeline (`stage` None), the params themselves.
+    A host law with neither laws nor parts prices nothing on any stage and is
+    read as it is. Refused where the stage and the law's parts disagree: a
+    pipeline's law prices one stage at a time, and a stage needs a pipeline's
+    law."""
+    params = law.get("params", law)
+    parts = params.get("stages")
+    if parts is None:
+        if stage is None or "laws" not in params and what == "host law":
+            return params
+        raise ValueError(
+            f"the {what} holds no part per pipeline stage, so it prices no stage "
+            f"{stage}: a pipeline's record fits one part a stage"
+        )
+    if stage is None:
+        raise ValueError(
+            f"the {what} is a pipeline's, {len(parts)} stages' parts under "
+            "`stages`: price it a stage at a time (stage=)"
+        )
+    if not 0 <= stage < len(parts):
+        raise ValueError(f"the {what} holds {len(parts)} stages' parts, no stage {stage}")
+    return {k: v for k, v in params.items() if k != "stages"} | parts[stage]
+
+
 class Law:
     """A step law (`params` of `step_linear_law.json`, or law.json) and a host
     law (`params` of host_laws.json), pricing one rank's view; given the
     deployment's `rungs`, a rung the law holds no vector for is priced by its
-    nearest rung's (`proxied`, named in `proxy`)."""
+    nearest rung's (`proxied`, named in `proxy`). A pipeline's laws (a part a
+    stage, `stages`) price the view at pipeline stage `stage`, each stage
+    running every forward on its own layers (`stage_part`)."""
 
     def __init__(
-        self, step_law: dict, host_law: dict | None, dp: int, rungs=()
+        self,
+        step_law: dict,
+        host_law: dict | None,
+        dp: int,
+        rungs=(),
+        stage: int | None = None,
     ) -> None:
-        params, self.proxy = proxied(step_law.get("params", step_law), rungs)
+        params, self.proxy = proxied(stage_part(step_law, stage, "step law"), rungs)
         self.params = params
+        self.stage = stage
         self.backend = StepLinearBackend(StepLinearLaw(params), dp=dp)
-        self.host = (host_law or {}).get("params", host_law or {}).get("laws", {})
+        host = stage_part(host_law, stage, "host law") if host_law else {}
+        self.host = host.get("laws", {})
         self.refused = 0
 
     def price(self, view: BatchView) -> tuple[float, float]:
@@ -395,6 +445,9 @@ class Engine:
             "decode", sum(r.query_tokens for r in top.requests), len(top.requests)
         )
         wall = max(device, host)
+        # A pipeline stage's decode steps are cut whole (`step_labels.PIPELINED`):
+        # a fit keeps none, so none is GPU-bound there.
+        bound = device >= host and self.law.stage is None
         self._record(
             Step(
                 seg.name,
@@ -404,7 +457,7 @@ class Engine:
                 wall,
                 device,
                 host,
-                device >= host,
+                bound,
                 ranks,
                 priced,
             )
