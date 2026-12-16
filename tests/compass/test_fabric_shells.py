@@ -51,6 +51,36 @@ def test_a_load_starts_as_lanes_starts_it_and_ends_with_its_answer():
     assert ln.copies()["load"]["seconds"] == pytest.approx(priced + 0.0007)
 
 
+def test_the_next_load_end_is_its_priced_end_until_its_answer_moves_it():
+    """What a held step waits for (`StoreShell.next_load_end`): an
+    unanswered load counts at its priced end, a lower bound the clock may pass
+    while the answer is due; the answer moves it by its extra; a handed-back
+    load counts no more. A save's end is `Lanes`' own."""
+    from atom.compass.kv.mooncake_store import StoreShell
+
+    rt, ln = lanes(workers=1)
+    assert ln.next_end("load") == math.inf
+    [(job, start, _, _)] = ln.queue_load(0, req(0), 10, {}, ["k"])
+    priced = start + 0.003 + 0.00035 * 10
+    assert ln.next_end("load") == pytest.approx(priced)
+    rt.now = priced + 0.002  # past it, the answer still due
+    assert ln.next_end("load") == pytest.approx(priced)
+    assert ln.next_end("load") < rt.now
+    ln.resolve(job, 0.004)
+    assert ln.next_end("load") == pytest.approx(priced + 0.004)
+    rt.now = priced + 0.004
+    assert [r.req_id for _, _, r, _ in ln.due()] == ["r0"]
+    assert ln.next_end("load") == math.inf
+    ln.queue(0, "save", req(1), 4)
+    assert ln.next_end("save") == pytest.approx(rt.now + 0.0276 + 0.0011 * 4)
+    assert ln.next_end("load") == math.inf
+    # The Store shell asks its lanes, deferred or not.
+    shell = StoreShell.__new__(StoreShell)
+    shell._lanes = ln
+    ln.queue_load(0, req(2), 3, {}, ["k"])
+    assert shell.next_load_end() == pytest.approx(rt.now + 0.003 + 0.00035 * 3)
+
+
 def test_with_every_extra_zero_the_loads_are_lanes_own():
     """The CAL-anchor identity of the lanes: starts, ends and hand-back order
     of a random stream of loads match `Lanes` exactly, however late each
