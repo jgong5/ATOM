@@ -321,6 +321,25 @@ import compass_harness, aiperf; print(aiperf.__file__, compass_harness.__file__)
     printf 'harness: %s\n' "$WHY"
 }
 
+# compass_mlperf ROOT: when ROOT has the MLPerf Endpoints plugin, checks that
+# the site COMPASS_MLPERF_SITE names (by default /opt/mlperf-endpoints) holds
+# the client at the plugin's pin, so its tests, which run in a python whose
+# path starts with that site, do not skip. Returns 96 with WHY set otherwise.
+#
+# The site holds the client's wheel and cpu_gate_mlperf_deps.txt, installed
+# once per container (scripts/compass/README.md, "The CPU gate container"),
+# never into /opt/venv: the client pins msgspec below the image's.
+compass_mlperf() {
+    [ -r "$1/compass/engines/atom/mlperf/upstream.py" ] || return 0
+    local site=${COMPASS_MLPERF_SITE:-/opt/mlperf-endpoints}
+    WHY=$(cd / && PYTHONPATH=$site:$1 python -c 'from compass.engines.atom.mlperf import upstream
+upstream.site_path(); upstream.check(); print(upstream.root())' 2>&1) || {
+        WHY="the MLPerf Endpoints tests would skip (${WHY##*$'\n'}); install the client's wheel and scripts/compass/cpu_gate_mlperf_deps.txt into $site, see scripts/compass/README.md"
+        return 96
+    }
+    printf 'mlperf: %s\n' "$WHY"
+}
+
 # A SKIPPED line naming one of gate_gpu.sh's driver-run inputs, or the router it
 # puts on PATH: a driver-run test that did not run for want of it. The
 # alternation is tests/compass/driver_run_skips.py's DRIVER_RUN.
