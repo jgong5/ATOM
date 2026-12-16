@@ -1405,7 +1405,9 @@ def _mono(recorder, unpatched):
     the fake mode and the recorder, and agree with this rank, and the peer
     buffer is one of the sizes the runner asks for on the declared device
     (`driverless.PeerBuffer`), as is each uncached scratch a bind or a build
-    takes (`driverless.uncached_bytes`); a peer embedding's every shard address
+    takes, and the V4.1 standalone indexer's workspace, which the model's
+    installation allocates (`IndexerWorkspace`, upstream PR 4117)
+    (`driverless.uncached_bytes`); a peer embedding's every shard address
     is this rank's (`driverless.PeerView`), and a dual area's copy word is
     declared (`driverless.scratch_word`); a step begin's clear is checked but
     for where its every-step ranges lie (`clear_checked`), and V4.1's K2a
@@ -1423,6 +1425,7 @@ def _mono(recorder, unpatched):
 
     from atom.distributed import group_agreement
     from atom.model_ops import peer_embedding
+    from atom.models.deepseek_v41.mono import indexer_workspace
     from atom.models.deepseek_v41.mono.kernels import attn_post as k2a
     from atom.mono.runtime import (
         code_objects,
@@ -1603,6 +1606,7 @@ def _mono(recorder, unpatched):
         (step_kernels.StepKernels, "prepare", built),
         (begin, "check_clear", clear_checked),
         (k2a, "check_kv_planes", lambda args, selects, kv_fp8: None),
+        (indexer_workspace, "uncached_bytes", driverless.uncached_bytes),
     )
 
 
