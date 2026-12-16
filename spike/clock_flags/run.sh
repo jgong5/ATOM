@@ -71,12 +71,14 @@ x)  # sim_tip.sh's deployment, environment (x8p16d/x8.env) and clients
     rail=194; [[ -z ${DURATION:-} ]] || rail=$((DURATION / 5))
     RAIL=(--agentx --concurrency 64 --duration $rail --warmup-per-lane 2)
     CLIENT=(--agentx --concurrency 1228 --duration ${DURATION:-900} --stop) ;;
-p)  # sim_p.sh: the record's variables, switches and deployment
+p)  # sim_p.sh: the record's variables, switches and deployment, less COMPASS_NIC_MODEL: this tree's prefill answers
+    # early by default (ATOM_PD_EARLY_HANDOFF, the run file's kv_early_handoff), under which decode posts no P->D write
+    # for the NIC model to price, and the run refuses the switch (compass/engines/atom/kv/fabric.py)
     S=$IN/p/src/runs/p/p_c256_r2/logs
     while IFS= read -r kv; do export "${kv//eno0/lo}"; done < <(grep -E '^(PREFILL_ENV|DECODE_ENV|MODEL|TRACES|AIPERF_[A-Z_]+|TOKENIZERS_PARALLELISM|ATOM_(MONO_ENABLE|FRONTEND_PREFIX_HASH|DP_SESSION_AFFINITY|USE_CUSTOM_ALL_GATHER|DSPARK_DISABLE_COMPILE|DISABLE_MMAP|DSV41_MOE_FP8_ACTIVATIONS)|AITER_LOG_LEVEL)=' "$S/env.txt")
     export WAIT_S=7200 PREFIX_S=300 COMPASS_HOST_QUEUE=1 COMPASS_DP_DUMMY_NO_DRAFT=1 COMPASS_TOKENIZER_GIL=1 \
         COMPASS_DP_WAKE_ASYM=1 COMPASS_HTTP_INTAKE_UVLOOP=1 COMPASS_ROUTER_POOL=1 COMPASS_ROUTER_SEED_FROM_ORDER=1 \
-        COMPASS_NIC_MODEL=1 COMPASS_STORE_OWNER_MODEL=1 COMPASS_INTAKE_HULL_EXTRAP=1.10 COMPASS_HTTP_INTAKE_ORDER=send \
+        COMPASS_STORE_OWNER_MODEL=1 COMPASS_INTAKE_HULL_EXTRAP=1.10 COMPASS_HTTP_INTAKE_ORDER=send \
         COMPASS_RELAY_LATENCY=fixed COMPASS_COPY_CONTENTION=load COMPASS_LP_PLACE=2 COMPASS_HTTP_ADMIT=dsv41_cal2 \
         COMPASS_HARNESS_AIPERF_START=dsv41_cal2 COMPASS_P_WAKE=dsv41_cal1 \
         COMPASS_TOPOLOGY=$IN/p/src/sims/inputs/dsv41_cal_layoutA.json
