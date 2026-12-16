@@ -10,7 +10,10 @@
 //! channel of its kind (`http`, `relay` or `stream`) to the frontend it goes
 //! to, stamped at its arrival plus that channel's lookahead, from
 //! `ATOM_COMPASS_ROUTER_LOOKAHEADS`
-//! (`{"<channel>": seconds}`); a request is sent on once it is placed. Under a
+//! (`{"<channel>": seconds}`); a request is sent on once it is placed. An
+//! early-handoff prefill's second line, its prefill's end, is held on the
+//! relay hop too, and sends nothing on: its turn drops the prefill's load
+//! ([`PrefillEndAt`]). Under a
 //! stream bypass, which those name as `router->traffic:final`, a decode
 //! stream's events but its last go straight to traffic, each naming its
 //! channel in its stamp (`c=`), and pass as they are; its last is held and
@@ -584,6 +587,17 @@ fn cancel_seq(body: &[u8]) -> Option<u64> {
     seq.parse().ok()
 }
 
+/// The arrival of a stream event that carries its stamp and is no clock
+/// message, `a=<arrival> s=-`; None for any other stamp.
+fn unsent(text: &str) -> Option<f64> {
+    let arrival = text.strip_suffix(" s=-")?.strip_prefix("a=")?;
+    Some(
+        arrival
+            .parse()
+            .unwrap_or_else(|_| fail(format!("malformed compass stamp {text:?}"))),
+    )
+}
+
 /// The channel a stamp names after its seq, `a:<arrival>;s:<seq>;c:<channel>`:
 /// a decode lead's cancel's, which traffic sends on a channel of its own;
 /// None where it names none.
@@ -594,7 +608,7 @@ fn stamp_channel(text: &str) -> Option<&str> {
 /// The (arrival, seq) of a stamp written `a:<arrival>;s:<seq>` or
 /// `a=<arrival> s=<seq>`. A request a send-order seed jitters carries its
 /// intake jitter after the seq, `a:<arrival>;s:<seq>;j:<bytes>`
-/// (`atom/compass/carriers.py`); the router forwards the header unchanged and
+/// (`compass/core/carriers.py`); the router forwards the header unchanged and
 /// takes no jitter of its own, so the seq ends at the next `;`.
 fn stamp(text: &str) -> (f64, u64) {
     let parsed = text
@@ -828,6 +842,36 @@ pub async fn drained(body: &[u8]) -> Option<Turn> {
     Some(turn)
 }
 
+/// Where an early handoff's prefill end is held: the relay hop into the router
+/// from the prefill that the request being handled went to.
+pub struct PrefillEndAt(String);
+
+/// The request being handled's [`PrefillEndAt`]; None without the clock.
+pub fn prefill_end_at() -> Option<PrefillEndAt> {
+    let lp = LP.get()?;
+    let pair = REQUEST.try_with(|h| h.borrow().pair.clone()).ok().flatten();
+    let p = pair.map_or_else(|| lp.frontend(None, "frontend-P"), |(p, _)| p);
+    Some(PrefillEndAt(format!("{p}->router:relay")))
+}
+
+impl PrefillEndAt {
+    /// Hold an early handoff's prefill end, its line 2 `line`, until it is
+    /// released, and drop `load`, the prefill's, in that turn, which sends
+    /// nothing on.
+    pub async fn hold<G>(&self, line: &Value, load: G) {
+        let lp = LP.get().expect("a prefill end is held under the clock");
+        let entry = (line.get("kv_transfer_params"))
+            .and_then(|params| params.get("compass"))
+            .and_then(Value::as_str);
+        let Some(entry) = entry else {
+            fail(format!("an early handoff's prefill end on {} carries no stamp", self.0));
+        };
+        let turn = lp.hold(&self.0, stamp(entry).1).await;
+        drop(load);
+        drop(turn);
+    }
+}
+
 /// The decode stream, each event held until it is released and restamped for
 /// traffic. The terminal event drops `guard`, the decode load, before it
 /// counts as handled. A task of its own reads it to its end, so a client
@@ -915,7 +959,21 @@ impl Lp {
         if memmem::find(text, b" c=").is_some() {
             return event;
         }
-        let seq = stamp(&String::from_utf8_lossy(text)).1;
+        let text = String::from_utf8_lossy(text);
+        if let Some(arrival) = unsent(&text) {
+            // No clock message: restamped at the arrival plus the lookahead, as
+            // a held one is, and not held.
+            if memmem::find(&event, b"data: [DONE]").is_some() {
+                fail(format!("a stream's [DONE] event from {from} is no clock message"));
+            }
+            let Some(lookahead) = self.lookaheads.get("router->traffic:stream") else {
+                fail("no outbound channel router->traffic:stream");
+            };
+            let mut out = format!(": compass a={:?} s=-", arrival + lookahead).into_bytes();
+            out.extend_from_slice(&event[line.len()..]);
+            return out;
+        }
+        let seq = stamp(&text).1;
         let mut turn = self.hold(from, seq).await;
         let (arrival, seq) =
             turn.send_after(&format!("router->traffic:{}", kind(from)), Some(Job::Event));

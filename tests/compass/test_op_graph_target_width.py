@@ -36,10 +36,13 @@ from atom.compass.runner import projection
 from atom.compass.validate import bound
 from atom.compass.validate.cost import cost_accuracy
 
-EMBED = "aten.embedding.default"
+#: A rank's lookup in the whole table it holds, a draft's -1 sentinel masked.
+EMBED = "aiter.replicated_embedding.default"
 MOE = "aiter.fused_moe_.default"
 GEMM = "aiter.gemm_a16w16.default"
 ARGMAX = "aiter.ops.flydsl.topk.topk_per_row_argmax:topk_per_row_argmax"
+#: The sampler at temperature 1, no row greedy, so no greedy argmax (#3839).
+SAMPLE = "aiter.mixed_sample_outer_exponential.default"
 MUL = "aten.mul.Tensor"
 #: DeepSeek-V4-Pro's vocabulary, its LM head's rows at TP1.
 VOCAB = 129280
@@ -125,11 +128,11 @@ def test_a_capture_runs_a_padded_target_at_its_width_and_samples_its_rows(tmp_pa
         return [o["args"][arg]["shape"][0] for o in graphs[shape] if o["op"] == op]
 
     # The decode's model takes 4 rows, its MoE 4 from each of 8 ranks.
-    assert rows("decode B=3 W=4", EMBED, "indices") == [4]
+    assert rows("decode B=3 W=4", EMBED, "x") == [4]
     assert set(rows("decode B=3 W=4", MOE, "hidden_states")) == {32}
     # The prefill's model takes its 192 tokens, its LM head its 3 requests'
     # last tokens.
-    assert rows("prefill T=192 B=3 W=4", EMBED, "indices") == [192]
+    assert rows("prefill T=192 B=3 W=4", EMBED, "x") == [192]
     head = [
         o["args"]["A"]["shape"][0]
         for o in graphs["prefill T=192 B=3 W=4"]
@@ -138,7 +141,7 @@ def test_a_capture_runs_a_padded_target_at_its_width_and_samples_its_rows(tmp_pa
     assert head == [3]
     # Each samples its 3 rows.
     for shape in graphs:
-        assert rows(shape, ARGMAX, "scores") == [3]
+        assert rows(shape, SAMPLE, "input") == [3]
 
 
 def test_a_capture_keeps_an_eager_decode_s_drafter_only_from_its_own_shape(tmp_path):

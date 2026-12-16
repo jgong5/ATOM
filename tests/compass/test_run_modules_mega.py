@@ -65,11 +65,12 @@ moes = [m for m in tree.modules() if hasattr(m, "moe_parallel_config")]
 found = {"built": walked()}
 if mode == "dep8":
     method = moes[0].quant_method
-    type(method).mega_quant = "a4w4"
+    quant = type(method).__dict__["mega_quant"]
+    type(method).mega_quant = staticmethod(lambda: "a4w4")
     found["a4w4"] = walked()
-    type(method).mega_quant = "a16w4"
+    type(method).mega_quant = staticmethod(lambda: "a16w4")
     found["a16w4"] = walked()
-    type(method).mega_quant = "a8w4"
+    type(method).mega_quant = quant
     # The layout MegaMoE fuses a shared expert into, a replica on every rank.
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     layouts = [m.expert_layout for m in moes]
@@ -158,14 +159,12 @@ def test_a_mega_moe_reads_activations_at_the_format_its_quant_names():
         ("dep8", "shared"),
         ("dep8", "no-ep"),
         ("dep8", "no-copies"),
-        ("tp8-ep8", "built"),
     ],
     ids=[
         "an-activation-format-not-priced",
         "fused-shared-experts",
         "no-expert-parallelism",
         "no-copies",
-        "one-data-parallel-rank",
     ],
 )
 def test_a_mega_moe_layout_its_price_does_not_cover_is_unclassified(mode, case):
@@ -174,6 +173,13 @@ def test_a_mega_moe_layout_its_price_does_not_cover_is_unclassified(mode, case):
     assert {(m.kind, m.name) for m in modules} == {
         ("unclassified", "FusedMoE at layers.0.ffn.experts")
     }
+
+
+def test_atom_refuses_a_mega_moe_on_one_data_parallel_rank():
+    # ATOM's config refuses MegaMoE without data-parallel attention, so no such
+    # layer is built for the walk.
+    with pytest.raises(AssertionError, match="needs distinct rows on each"):
+        _built("tp8-ep8")
 
 
 def test_the_standard_moe_backend_walks_as_it_did():

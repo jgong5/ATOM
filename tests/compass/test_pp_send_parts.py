@@ -30,11 +30,11 @@ from atom.compass.drive.on_arch import declare
 declare("gfx950")
 from atom.model_ops.attention_residual import AttnRes
 block, layers = map(int, sys.argv[1:])
-window, depth = torch.zeros(1, 0, 8), [0]
+bank, depth = torch.full((1, -(-layers // block), 8), float("nan")), [0]
 for layer in range(layers):
     site = AttnRes(torch.nn.Identity(), torch.nn.Identity(), block_size=block, layer_idx=layer)
-    window, _ = site.maybe_close_block(torch.zeros(1, 8), window)
-    depth.append(window.shape[1])
+    site.maybe_close_block(torch.zeros(1, 8), bank)
+    depth.append(int((~bank[0].isnan().any(-1)).cumprod(0).sum()))
 print(json.dumps(depth))
 """
 
@@ -110,7 +110,8 @@ def _kimi(monkeypatch, pp=2, rank=0, block=BLOCK):
 @pytest.fixture(scope="module")
 def banked():
     """By layer, the depth of the window Kimi-K3's AttnRes sites have banked
-    over the layers below it."""
+    over the layers below it: the leading slots of the bank, allocated once a
+    forward (#3577), that they have written."""
     done = subprocess.run(
         [sys.executable, "-c", BANK, str(BLOCK), str(LAYERS)],
         capture_output=True,

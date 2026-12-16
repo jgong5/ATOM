@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`atom/compass/backends/step_grid_plan.py`: the step grid's points planned
+"""`compass/pricing/step/step_grid_plan.py`: the step grid's points planned
 from batch shapes, and steps checked for coverage against a loaded backend.
 
 Steps are ATOM's `Scheduler`'s, recorded through the parity step record by

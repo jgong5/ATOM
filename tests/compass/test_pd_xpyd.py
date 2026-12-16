@@ -5,14 +5,15 @@ Each deployment is its own frontend and engine LP pair, the router chooses
 among them on its own clock, and decode sends each write request to the
 prefill deployment the relayed engine id names.
 
-Without a driver: the channel table and the refusals; the connector's choice
-of deployment; atomesh, built from this tree, between scripted frontends as in
+Without a run: the channel table and the refusals; the connector's choice of
+deployment; atomesh, built from this tree, between scripted frontends as in
 `test_router_lp_acceptance`, twice, under two hash seeds and random host delays.
-With one, `pd_sim.sh` runs 2P2D at TP1 under a constant stub, twice, and
-`check_run` holds the runs to the scenario checks and each engine LP's rows to
-the timeline the stub implies. With `ATOM_COMPASS_DSPARK_MODEL` and atomesh,
-and no driver, it runs DeepSeek-V4.1-Flash's 2P2D at DP 2 behind the 6P16D
-share-cache recipe's router (`RECIPE`, --dp-aware) the same way.
+With the inputs `test_pd_slice`'s runs take, `pd_sim.sh` runs 2P2D at TP1 under
+a constant stub, twice, and `check_run` holds the runs to the scenario checks
+and each engine LP's rows to the timeline the stub implies. With
+`ATOM_COMPASS_DSPARK_MODEL` and atomesh, it runs DeepSeek-V4.1-Flash's 2P2D at
+DP 2 behind the 6P16D share-cache recipe's router (`RECIPE`, --dp-aware) the
+same way. No run needs a driver.
 """
 
 import json
@@ -34,7 +35,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_dp_slice
-from capabilities import capability
+from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
 from test_dp_slice import DP_MACHINE, MAX_TOKENS
 from test_kv_remote_prefill import Script, connector
 from test_kv_simulated_connector import PEAKS, geometry, model_for  # noqa: F401
@@ -266,6 +267,7 @@ class InstanceFrontend(Frontend):
 
     def __init__(self, run: dict, side: str, delay, lp: str, http) -> None:
         self.run, self.side, self.delay, self.lp = run, side, delay, LpId(lp)
+        self.model = "m"  # the model discovery answers, which its traffic names
         self.cv = threading.Condition()
         self.bodies, self.replies, self.ranks, self.errors = {}, {}, {}, []
         self.http, self.url = http, f"http://127.0.0.1:{http.server_port}"
@@ -435,7 +437,7 @@ def test_each_request_takes_the_least_load_deployment_and_rank_under_any_delay(
     assert list(scripted_runs.values()) == [want, want]
 
 
-# --- with a driver: pd_sim.sh at 2P2D ------------------------------------------
+# --- pd_sim.sh at 2P2D --------------------------------------------------------
 
 #: Each port name pd_sim.sh reads, by its offset in a block of held ports; a
 #: server k of a side takes its port plus k and its DP port plus 16k.
@@ -462,9 +464,9 @@ def run_xpyd(
     cell=None,
     publish=publish_entry,
 ) -> dict:
-    """One 2P2D run under `pd_sim.sh`, round robin on each side, or with the
-    run file keys `run` and the environment `cell` over those, its readings
-    published by `publish`."""
+    """One 2P2D run under `pd_sim.sh`, round robin on each side, under a
+    constant stub, or with the run file keys `run` and the environment `cell`
+    over those, its readings published by `publish`."""
     out.mkdir()
     run, cell = run or {}, cell or {}
     with held_ports(1, lambda q: range(q[0] + 1, q[0] + 72)) as [base]:
@@ -472,10 +474,7 @@ def run_xpyd(
         run_file = _run_file(
             out,
             clock_endpoint=f"tcp://127.0.0.1:{ports['CLOCK_PORT']}",
-            step_stub=CONSTANT,
-            **XPYD,
-            **PD,
-            **run,
+            **{"step_stub": CONSTANT, **XPYD, **PD, **run},
         )
         env = (
             dict(
@@ -531,9 +530,11 @@ def xpyd_runs(tmp_path_factory):
     return [run_xpyd(root / f"seed{s}", s) for s in ("1", "2")]
 
 
-def _every_check_with_requests_on_every_deployment(runs) -> list[str]:
-    """Both seeds' `runs` meet every scenario check, each request's KV moving
-    once, every deployment of each side taking one; the transfers' channels."""
+def _every_check_with_requests_on_every_deployment(runs, timeline=True) -> list[str]:
+    """Both seeds' `runs` meet every scenario check, the hand-computed timeline
+    only with `timeline`, which only a constant stub's run has, each request's
+    KV moving once, every deployment of each side taking one; the transfers'
+    channels."""
     run = runs[0]
     rows = [r.split() for r in run["table"].splitlines()[1:]]
     channels = [r[4] for r in rows if r[3] == "release" and ":kv_write_req" in r[4]]
@@ -551,7 +552,7 @@ def _every_check_with_requests_on_every_deployment(runs) -> list[str]:
         [r["out"] for r in runs],
         MAX_TOKENS,
         [line for _, line in run["events"]],
-        records,
+        records if timeline else None,
     )
     assert not failed, "\n".join(failed)
     assert sum(pairs.values()) == len(MAX_TOKENS)
@@ -569,7 +570,27 @@ def test_2p2d_meets_every_scenario_check_with_requests_on_every_deployment(
     _every_check_with_requests_on_every_deployment(xpyd_runs)
 
 
-# --- the share-cache recipe's router, at DP 2, with no driver ------------------
+@pytest.fixture(scope="module")
+def xpyd_roofline_runs(tmp_path_factory):
+    root = tmp_path_factory.mktemp("xpyd_roofline")
+    run = cost_overrides(ROOFLINE, ROOFLINE_MACHINE)
+    return [run_xpyd(root / f"seed{s}", s, run=run) for s in ("1", "2")]
+
+
+@NEEDS_A_PD_RUN
+@capability("pd_xpyd", 1)
+def test_2p2d_meets_every_scenario_check_under_the_step_roofline(xpyd_roofline_runs):
+    """The level-0 case's checks but one: the hand-computed timelines, which
+    `check_run` computes only for a constant step stub. Round robin places
+    each request by its order, whatever the step cost."""
+    summary = json.loads(
+        (xpyd_roofline_runs[0]["out"] / compass_run.SUMMARY_FILE).read_text()
+    )
+    print(f"\n{summary['schedule']['seconds_by_method']}")
+    _every_check_with_requests_on_every_deployment(xpyd_roofline_runs, timeline=False)
+
+
+# --- the share-cache recipe's router, at DP 2 ---------------------------------
 
 #: DeepSeek-V4.1-Flash's config and tokenizer, as `test_spec_scenario` takes it.
 DSV41 = os.environ.get("ATOM_COMPASS_DSPARK_MODEL")

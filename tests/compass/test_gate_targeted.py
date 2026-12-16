@@ -5,7 +5,8 @@
 Each case runs the real script over a throwaway tree, built as
 `test_gate_cpu_verdict_through_pipe.py` builds its own, with a test file that
 passes, one that fails, one the exclusion list names, one under tests/plugin,
-and one whose test skips for want of a driver-run input. Nothing needs a driver.
+and one whose test skips for want of a driver-run input. Its torch is a stub
+that finds no driver, or the GPU target a case names. Nothing needs a driver.
 """
 
 import os
@@ -15,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_gate_gpu_driver_run import ROUTER
 from test_gate_gpu_verdict_through_pipe import _torch
 
 REPO = Path(__file__).resolve().parents[2]
@@ -32,6 +34,11 @@ FILES = {
     "tests/test_slice.py": "import pytest\n\n\ndef test_run():\n"
     "    pytest.skip('needs a driver and ATOM_COMPASS_SLICE_MODEL')\n",
 }
+#: A torch that finds no driver, as in the CPU container.
+NO_DRIVER = (
+    "class cuda:\n    def get_device_properties(i):\n"
+    "        raise RuntimeError('No HIP GPUs are available')\n"
+)
 
 
 def _tree(root):
@@ -47,6 +54,8 @@ def _tree(root):
     (root / "scripts" / "compass" / "cpu_gate_alone.txt").write_text("")
     (root / "atom").mkdir()
     (root / "atom" / "__init__.py").write_text("")
+    (root / "torch").mkdir()
+    (root / "torch" / "__init__.py").write_text(NO_DRIVER)
     for name, text in FILES.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
@@ -57,7 +66,7 @@ def _run(root, *args, **env):
     clean = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("COMPASS_", "ATOM_COMPASS_"))
+        if not k.startswith(("COMPASS_", "ATOM_COMPASS_")) and k != "ATOMESH"
     }
     clean["PATH"] = os.path.dirname(sys.executable) + os.pathsep + clean["PATH"]
     # A checkout above the temp dir must not make the bare tree look like git.
@@ -74,6 +83,11 @@ def _run(root, *args, **env):
     keyed = [ln for ln in out.stdout.splitlines() if "GATE_TARGETED_RC=" in ln]
     assert len(keyed) == 1 and out.stdout.splitlines()[-1] == keyed[0], out.stdout
     return out
+
+
+def _gpu(root, arch="gfx950"):
+    """Make `root`'s torch read `arch` for the first card, as in a GPU container."""
+    (root / "torch" / "__init__.py").write_text(_torch(arch))
 
 
 def _changed(root, *names):
@@ -136,15 +150,25 @@ def test_a_file_cpu_gate_alone_lists_runs_in_a_process_that_collects_it_alone(tr
 
 
 def test_the_gpu_container_runs_the_excluded_file_and_fails_a_driver_run_skip(tree):
+    _gpu(tree)
     lst = _changed(tree, "tests/test_kernel.py")
     out = _run(tree, COMPASS_CHANGED_FILES=lst, ATOM_COMPASS_SLICE_MODEL="/m")
     assert out.returncode == 0 and "1 passed" in out.stdout, out.stdout + out.stderr
     lst = _changed(tree, "tests/test_slice.py")
     out = _run(tree, COMPASS_CHANGED_FILES=lst, ATOM_COMPASS_SLICE_MODEL="/m")
     assert out.returncode == 92, out.stdout + out.stderr
-    assert "skipped with ATOM_COMPASS_SLICE_MODEL set: tests/test_slice.py" in (
+    assert "skipped in the GPU container: tests/test_slice.py" in (
         out.stdout.splitlines()[-1]
     )
+
+
+def test_a_slice_model_without_a_driver_is_the_cpu_container(tree):
+    lst = _changed(tree, "tests/test_kernel.py", "tests/test_ok.py")
+    out = _run(tree, COMPASS_CHANGED_FILES=lst, ATOM_COMPASS_SLICE_MODEL="/m")
+    print(out.stdout.splitlines()[-1])
+    assert out.returncode == 98, out.stdout + out.stderr
+    assert "gpu:" not in out.stdout and "1 passed" in out.stdout
+    assert "tests/test_kernel.py: cpu_gate_exclude.txt leaves it out" in out.stderr
 
 
 def _git(root, *args):
@@ -216,8 +240,7 @@ def test_another_checkouts_copy_is_refused(tree, tmp_path):
 
 
 def test_the_gpu_container_follows_gpu_gate_skip_for_the_first_cards_target(tree):
-    (tree / "torch").mkdir()
-    (tree / "torch" / "__init__.py").write_text(_torch("gfx942"))
+    _gpu(tree, "gfx942")
     (tree / "scripts" / "compass" / "gpu_gate_skip.txt").write_text(
         "gfx950 tests/test_kernel.py\ngfx942 tests/test_ok.py\ngfx942 driver-run\n"
     )
@@ -239,6 +262,7 @@ SMOKE = "tests/compass/test_cctraces_sim_smoke.py"
 
 
 def test_the_gpu_container_runs_the_smoke_alone_with_its_own_model(tree):
+    _gpu(tree)
     (tree / "tests" / "compass").mkdir()
     (tree / SMOKE).write_text(
         "import os\n\n\ndef test_smoke():\n"
@@ -268,13 +292,13 @@ def test_a_selected_file_holding_no_test_passes_saying_so(tree):
 # A module-level skip runs at collection, so a file the change did not select
 # still prints its skip line.
 @pytest.mark.parametrize(
-    "selected, env",
-    [
-        ("tests/test_empty.py", {}),
-        ("tests/test_ok.py", {"ATOM_COMPASS_SLICE_MODEL": "/m"}),
-    ],
+    "selected, gpu",
+    [("tests/test_empty.py", False), ("tests/test_ok.py", True)],
 )
-def test_only_a_selected_files_driver_run_skip_counts(tree, selected, env):
+def test_only_a_selected_files_driver_run_skip_counts(tree, selected, gpu):
+    env = {"ATOM_COMPASS_SLICE_MODEL": "/m"} if gpu else {}
+    if gpu:
+        _gpu(tree)
     (tree / "tests" / "test_empty.py").write_text("")
     (tree / "tests" / "test_module_skip.py").write_text(
         "import pytest\n\npytest.skip('needs ATOM_COMPASS_SLICE_MODEL', "
@@ -286,8 +310,11 @@ def test_only_a_selected_files_driver_run_skip_counts(tree, selected, env):
     assert out.stdout.splitlines()[-1] == "GATE_TARGETED_RC=0 PASSED"
 
 
-@pytest.mark.parametrize("env", [{}, {"ATOM_COMPASS_SLICE_MODEL": "/m"}])
-def test_a_selected_files_cargo_skip_refuses_with_96(tree, env):
+@pytest.mark.parametrize("gpu", [False, True])
+def test_a_selected_files_cargo_skip_refuses_with_96(tree, gpu):
+    env = {"ATOM_COMPASS_SLICE_MODEL": "/m"} if gpu else {}
+    if gpu:
+        _gpu(tree)
     (tree / "tests" / "test_mesh.py").write_text(
         "import pytest\n\n\ndef test_router():\n"
         '    pytest.skip("cargo cannot resolve atomesh\'s dependencies here")\n'
@@ -328,3 +355,58 @@ def test_a_cargo_skip_through_another_file_refuses_with_96(tree, fixture, named)
     assert out.stdout.splitlines()[-1].startswith(
         f"GATE_TARGETED_RC=96 NOT PASSED -- {named} skipped, cargo"
     )
+
+
+INPUT = f"ATOM_COMPASS_SLICE_MODEL org/tiny {'0' * 40} config.json"
+SKIP = "import pytest\n\n\ndef test_skip():\n    pytest.skip('needs {}')\n"
+
+
+def _inputs(tree):
+    """Stand-ins in `tree` for the inputs' check, router_binary and its atomesh
+    build, and the directory of the input its gate_inputs.txt lists, built."""
+    files = {
+        "scripts/compass/gate_inputs.txt": INPUT + "\n",
+        "atom/compass/__init__.py": "",
+        "atom/compass/drive/__init__.py": "",
+        "atom/compass/drive/shard_headers.py": "def missing(model):\n    return []\n",
+        "atom/compass/run.py": ROUTER,
+        "atom/mesh/target/release/atomesh": "#!/bin/sh\n",
+        "tests/test_inputs.py": "import os\nimport shutil\n\n\ndef test_inputs():\n"
+        "    assert os.environ['ATOM_COMPASS_SLICE_MODEL'].endswith('/org/tiny')\n"
+        "    assert shutil.which('atomesh') == os.environ['ATOMESH']\n",
+        "tests/test_image.py": SKIP.format("ATOM_COMPASS_IMAGE_MODEL"),
+        "tests/test_mesh.py": SKIP.format("atomesh on PATH"),
+    }
+    for name, text in files.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text)
+    (tree / "atom/mesh/target/release/atomesh").chmod(0o755)
+    model = tree.parent / "inputs" / "org" / "tiny"
+    model.mkdir(parents=True)
+    (model / "config.json").write_text("{}")
+    (model / ".compass-input").write_text(INPUT + "\n")
+    return str(tree.parent / "inputs")
+
+
+# In the CPU container, a skip naming only inputs the run set fails it; one
+# naming an input it did not set leaves its file not run here.
+@pytest.mark.parametrize(
+    "name, rc, verdict",
+    [
+        ("tests/test_inputs.py", 0, "PASSED"),
+        ("tests/test_slice.py", 92, "tests/test_slice.py skipped with the inputs"),
+        ("tests/test_mesh.py", 92, "tests/test_mesh.py skipped with the inputs"),
+        ("tests/test_image.py", 98, "not run here: tests/test_image.py"),
+    ],
+)
+def test_the_cpu_container_exports_the_inputs_and_fails_a_skip_for_them(
+    tree, name, rc, verdict
+):
+    inputs = _inputs(tree)
+    lst = _changed(tree, name)
+    out = _run(tree, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_INPUTS=inputs)
+    print(out.stdout.splitlines()[-1])
+    assert out.returncode == rc, out.stdout + out.stderr
+    assert verdict in out.stdout.splitlines()[-1]
+    assert f"input:  ATOM_COMPASS_SLICE_MODEL={inputs}/org/tiny\n" in out.stdout
+    assert f"input:  ATOMESH={tree}/atom/mesh/target/release/atomesh\n" in out.stdout

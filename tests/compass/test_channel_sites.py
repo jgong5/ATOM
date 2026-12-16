@@ -141,19 +141,31 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     # query or renewal leaves through the Store shell's sends in place of
     # AsyncStoreLookup's workers, and the shell names each channel it stamps.
     # LP fabric's loop and its engine clients read and name each channel from
-    # the table and each frame's header.
+    # the table and each frame's header. The Store's stage stream sends its
+    # notes, and the head its metadata, on the pipeline transport's own
+    # kv_status and metadata sockets; it names no address of its own.
     own_files = (
-        "atom/compass/kv/connector.py",
-        "atom/compass/kv/fabric.py",
-        "atom/compass/kv/lmcache_mp.py",
-        "atom/compass/kv/lmcache_server.py",
-        "atom/compass/kv/mooncake_store.py",
-        "atom/compass/runner/pp_send.py",
+        "compass/engines/atom/kv/connector.py",
+        "compass/engines/atom/kv/fabric.py",
+        "compass/engines/atom/kv/lmcache_mp.py",
+        "compass/engines/atom/kv/lmcache_server.py",
+        "compass/engines/atom/kv/mooncake_store.py",
+        "compass/engines/atom/kv/stage_stream.py",
+        "compass/engines/atom/runner/pp_send.py",
         "atom/kv_transfer/offload/chunked_scheduler.py",
         "atom/kv_transfer/offload/mooncake_store/async_lookup.py",
     )
     own = [r for r in rows if r["file"] in own_files]
-    rows = [r for r in rows if r not in acks + own]
+    # Under kv_early_handoff the early-answer listener ATOM's API server
+    # starts receives on the address Compass names for the frontend
+    # (`compass_run.early_answer_address`), through the shim's
+    # `recv_string`; no ATOM wiring names it.
+    answers = [
+        r
+        for r in rows
+        if r["symbol"] in ("EarlyAnswerListener._run", "_ChannelSocket.recv_string")
+    ]
+    rows = [r for r in rows if r not in acks + own + answers]
     root = sync_scan.repo_root_from_here()
     trees = {f: ast.parse((root / f).read_text()) for f in {r["file"] for r in rows}}
     naming = _Naming()
@@ -163,7 +175,7 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     full = _kinds_named(monkeypatch, _config(["a:m"], "a:t", "a:k", "a:p", "a:d"))
     for r in rows:
         print(r["mechanism"], r["id"], "->", *SITES.get(r["symbol"], ("?",))[0])
-    assert rows and acks and own
+    assert rows and acks and own and answers
     assert sorted({r["symbol"] for r in rows}) == sorted(SITES), "unmapped or stale"
     passed = {
         fn: {k.arg: ast.unparse(k.value) for k in c.keywords}
@@ -356,7 +368,7 @@ def test_the_engine_input_thread_takes_a_request_sent_by_the_frontend(
     clock.name_endpoints(0, *addrs, "")
     engine = EngineCore.__new__(EngineCore)
     engine.label, engine.input_queue = "engine", queue.Queue()
-    engine._kv_progress_event = threading.Event()
+    engine._wake_event = threading.Event()
     thread = threading.Thread(
         target=engine.process_input_sockets, args=addrs, daemon=True
     )

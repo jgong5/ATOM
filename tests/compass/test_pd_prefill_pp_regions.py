@@ -78,14 +78,15 @@ driverless.on_wait = recorder.wait
 with forward._patches(recorder):
     runner = forward._build_runner(config, fake)
     # This stage stands for every stage: its block count is their least, its
-    # state checkpoints' layout theirs, and there is no other stage to wait
-    # for. Its plan still runs under PP's initialized groups, as ATOM's
-    # PAGE-backed checkpoints require.
+    # state checkpoints' layout and its state transfer's kind theirs, and
+    # there is no other stage to wait for. Its plan still runs under PP's
+    # initialized groups, as ATOM's PAGE-backed checkpoints require.
     from atom.model_engine import model_runner as mr
     agree = mr.agree_kv_budget
     mr.agree_kv_budget = lambda free, budget, kept, groups: agree(free, budget, kept, ())
     mr.kv_blocks_differ_across_ranks = lambda config: False
     runner._agree_pipeline_checkpoint_spec = lambda spec: spec
+    runner._agree_pipeline_transfer = lambda transfer: None
     try:
         with fake, torch.inference_mode():
             runner.get_num_blocks()
