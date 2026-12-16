@@ -834,8 +834,7 @@ def _moe(
     `ranks`, 1 where its block leaves that to the next norm, or where the
     forward shards its rows over `share` ranks (`_token_share`)
     reduce-scattered to their shares, every rank's padded alike. Over a
-    group, the
-    hidden states and router logits are gathered and the output scattered
+    group, the hidden states and router logits are gathered and the output scattered
     back; under expert parallelism MoRI sends each of this rank's real tokens
     once to every rank holding one of its experts, and back: a pad row routes
     to no expert, so it goes to no rank. Merged over a prefill context-parallel
