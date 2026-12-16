@@ -608,7 +608,7 @@ Today's two builders outside `backends/` become registered ones: `run/step_grid.
 read (`keyed`, `keyed_of`), and `run/__init__.py` `op_graph` the `op_graph` builder in
 `compass/pricing/op/`; what each reads of ATOM (the driverless arch install, the config)
 reaches it through `Deployment`. Every construction site then calls `build_backend`:
-`run/__init__.py` `runner` and `least_output_step`; `drive/run.py` `check`;
+`run/__init__.py` `runner`; `topology.py` `least_output_step`; `drive/run.py` `check`;
 `drive/lacking.py` `lacking`; `validate/__main__.py` `_op_graph` and `_grid`;
 `validate/bound.py` `backends`; `calib/columns.py`; `calib/engine.py`;
 `parity/recurrence.py` `priced`; `backends/accuracy.py` `run_accuracy`. A plugin imports

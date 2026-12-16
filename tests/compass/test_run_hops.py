@@ -5,7 +5,7 @@ prefill-decode run from its own entry, and the floor where none is stated,
 which the run summary names.
 
 Each run file is built from the flags `compass run` and `deploy.sh run` take
-and read back through `run.channel_table`, as the traffic LP reads it.
+and read back through `topology.channel_table`, as the traffic LP reads it.
 """
 
 import argparse

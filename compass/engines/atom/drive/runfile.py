@@ -59,7 +59,7 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``router``; ``--decode-lead``, off unless given, which declares the decode
   lead's delays and promises (`topology.DECODE_LEAD`); ``--store-paired``, on
   with the decode lead and ``--mooncake-store`` unless ``--no-store-paired``,
-  which declares the Store's calls answered in pairs (`run.STORE_PAIRED`);
+  which declares the Store's calls answered in pairs (`topology.STORE_PAIRED`);
   ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
@@ -432,7 +432,7 @@ def prefill_decode(
     """The run file `build` builds from `args` for one prefill and one decode
     instance, started with ATOM's arguments `prefill_args` and `decode_args`:
     each side's DP width read from its own, the prefill side's pipeline width
-    above one as `run.PREFILL_PP`, the router's per-request forward
+    above one as `topology.PREFILL_PP`, the router's per-request forward
     cost the prefill side's host entry's ``router_s`` hop, None for the floor
     where it states none, and the KV transfers priced on the spec's
     `kv_link`, ``intra_node`` for two instances on one node whose KV moves

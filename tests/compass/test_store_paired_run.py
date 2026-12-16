@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The run file's ``store_paired`` (`atom.compass.run.STORE_PAIRED`), and LP
+"""The run file's ``store_paired`` (`compass.engines.atom.topology.STORE_PAIRED`), and LP
 mooncake_store answering its calls under it.
 
 What each group defends:

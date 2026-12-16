@@ -7,8 +7,8 @@ and ``router_in_s`` half of it, each path through the router keeping the whole
 lookahead it has when the router is no LP; a run file stating ``router_s``
 keeps ``router_in_s`` at the ``ipc_s`` hop.
 
-Each run file is read back through `run.channel_table`, as the traffic LP reads
-it.
+Each run file is read back through `topology.channel_table`, as the traffic LP
+reads it.
 """
 
 import argparse

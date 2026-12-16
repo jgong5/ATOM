@@ -2396,7 +2396,7 @@ one smaller than the answer 4P2D, is simulated only by bracketing the answer.
 D123; `compass/tools/advice/space.py::_candidate` and `SHAPE`;
 `compass/engines/atom/runner/overrides.py` (`kv_pool_sizing`, `publish_planned_transfer`);
 `compass/engines/atom/run/__init__.py::runner` (the readings and the backend installed
-before ATOM sizes the pool) and `::least_output_step` (a step roofline is priced only from
+before ATOM sizes the pool); `compass/engines/atom/topology.py::least_output_step` (a step roofline is priced only from
 a meta build); `compass/engines/atom/advice/check.py::serving` (`fabric.TOPOLOGY_ENV` handed
 to a start); `compass/engines/atom/kv/transfer.py`; `atom/mesh/src/policies/cache_aware.rs`;
 `atom/kv_transfer/disaggregation/pd_admission.py`; `scripts/compass/client.sh`'s agentx
