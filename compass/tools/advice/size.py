@@ -38,9 +38,29 @@ each round: the first, the stable deployments at N* and their neighbours one
 instance smaller and larger; each later one, from stated outcomes, the
 answer's one-smaller deployments not yet simulated, its bracket, and once a
 search the step up; at most `POINTS` in all. It reads nothing of ATOM.
+
+`main`, the backtest, holds the estimate to recorded step-roofline grid
+points, importing the ATOM part, `size_inputs`, when it runs:
+
+    python -m compass.tools.advice.size --backtest DIR... --points FILE \
+        --store GRID TASK [--store GRID TASK]... --out OUT
+
+DIR holds a grid's summaries, a JSON row a point; FILE lists the points
+counted, ``{model: {shape pair: [tag, ...]}}``, each rebuilt as it ran
+(`configuration`); each shape pair starts once from the copy ``--store``
+names of its grid's store (`_pair`). It prints the points called right and
+the (model, concurrency) groups whose smallest stable GPU count matches, each
+over its total, then each wrong point with its checks and the rows not
+counted; OUT gets the starts and ``backtest.json``.
 """
 
+import argparse
 import heapq
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -467,3 +487,401 @@ def lines(record):
             + edge
         )
     return out
+
+
+#: A grid point is stable when its TTFT p90 is at most this, in seconds.
+STABLE_TTFT_S = 5.0
+#: The run flags a point's configuration reads, and those that set only how
+#: its simulation ran, which no sizing input reads; any other set refuses it.
+READ = ("device", "ptl", "stack", "network", "store", "step_roofline")
+READ += ("mooncake_store", "kv_over_network")
+RAN = ("on_refusal", "local_grants", "wide_local_grants", "ids_by_ref")
+RAN += ("stream_bypass", "decode_lead", "store_paired", "select_serve", "rare_full_gc")
+#: Prints, as one JSON line, the variables bash holds and the words given it.
+DUMP = """"$0" -c 'import json, os, sys
+print(json.dumps([dict(os.environ), sys.argv[1:]]))'"""
+#: ``simR.sh``'s composition of a DeepSeek-V4.1 grid point, case ``$2`` at
+#: concurrency ``$3``, from the ``envR.sh`` ``$1``: its P record's network,
+#: keyed variables and Store entry, sized to the concurrency into ``$4``;
+#: each side's variables and instances; and the recipe's router words, of
+#: which a sizing input reads the policies alone. ``$0`` is Python; ``w`` the
+#: words.
+COMPOSED = r"""
+source "$1" >/dev/null 2>&1
+set -f
+read NP P_TP ND D_ROLE D_TP <<< "$(case_of "$2")"
+FP=$DATA/fitsL/$(p_fit $P_TP)
+eval "$(source $FP/laws.env; echo "ENTRY=$ENTRY LINK=$LINK IDLE=$IDLE")"
+"$0" - "$ENTRY" "$4" $(( ($(store_gib $3) << 30) >> 21 << 21 )) <<'EOF'
+import json, sys
+e = json.load(open(sys.argv[1])); cap = int(sys.argv[3])
+e["capacity_bytes"] = cap; e.pop("clear_between_client_runs", None); e.pop("capacity_by_client_run", None)
+json.dump(e, open(sys.argv[2], "w"), indent=1)
+EOF
+KP=$(cat "$FP/keyed-prefill.env")
+for kv in $KP; do export "$kv"; done
+export PREFILL_ENV=$(echo $COMMON $KP COMPASS_EXPERIMENT_SIDE_AITER=$(p_aiter $P_TP))
+export DECODE_ENV=$(echo $COMMON $(d_env $D_ROLE) $KP COMPASS_EXPERIMENT_SIDE_AITER=$D_AITER)
+export COMPASS_IDLE_DP_GROUP_S=${IDLE:-0} WAIT_S=3600 ATOMESH TRACES
+read SM SMETA OWN <<< "$("$0" -c 'import json, sys; a = json.load(open(sys.argv[1]))
+print(a["master"], a["metadata"], a["owner"])' "$FP/store_addr.json")"
+x=$(printf '{"mooncake_store.local_hostname":"%s","mooncake_store.protocol":"rdma","mooncake_store.master":"%s","mooncake_store.metadata":"%s","mooncake_store.owner_rdma_devices":"%s"}' "${SM%%:*}" "$SM" "$SMETA" "$OWN")
+p=(--env ATOM_KV_OFFLOAD=mooncake_store --env "ATOM_KV_OFFLOAD_EXTRA_CONFIG=$x")
+for v in $(p_only $P_TP); do p+=(--env "$v"); done
+STACK="rocm 7.2.4 / aiter $D_AITER / rccl 2.27.7 / torch 2.10.0+rocm7.2.4.git3d3aa833"
+w=(--kv-over-network --network "$LINK" --step-roofline $P_DEV --store "$LAWS")
+w+=(--mooncake-store "$4" --stack "$STACK")
+for ((k = 0; k < NP; k++)); do w+=(--prefill "${p[@]}" -- $(argsR P $P_TP)); done
+for ((k = 0; k < ND; k++)); do w+=(--decode -- $(argsR $D_ROLE $D_TP)); done
+w+=(--router -- $ROUTER_ARGS)
+"""
+
+
+class Point(NamedTuple):
+    """A grid point as it ran: its tag, concurrency, instances a side and the
+    GPUs its summary states; its machine, grid store, Store entry file, each
+    side's instance (``args``, ``env``), router words and traces."""
+
+    tag: str
+    concurrency: int
+    counts: dict
+    gpus: int
+    machine: dict
+    store: str
+    entry: str | None
+    instances: dict
+    router: list
+    traces: str
+
+    @property
+    def shape(self):
+        return self.machine, self.store, self.instances, self.traces
+
+
+def _ran(script: str, *args) -> tuple[dict, list]:
+    """The variables bash's run of `script` with `args` exports between its
+    first `DUMP` and its last, in an environment holding only ``PATH``, Python
+    as ``$0``; and the words its last `DUMP` printed."""
+    # The `:` keeps bash from running the last dump in its own place, which
+    # would lower that dump's SHLVL.
+    done = subprocess.run(
+        ["env", "-i", f"PATH={os.environ['PATH']}", "bash", "-c", f"{script}\n:"]
+        + [sys.executable, *map(str, args)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    dumps = done.stdout.splitlines()
+    if done.returncode or len(dumps) < 2:
+        why = done.stderr.strip()[-300:]
+        raise ValueError(f"bash on {args[0]} exited {done.returncode}: {why}")
+    (before, _), (after, words) = json.loads(dumps[0]), json.loads(dumps[-1])
+    return {k: v for k, v in after.items() if before.get(k) != v}, words
+
+
+def _variables(exported: dict, side: str, on: str, own: list) -> dict:
+    """An instance's variables as `deploy.sh` starts it: those `exported`, as
+    its ``--on`` prefix `on`, an ``env`` one, leaves them, then its side's
+    (``PREFILL_ENV`` or ``DECODE_ENV``), then its own ``--env`` words `own`."""
+    env, words = dict(exported), on.split()
+    if words and words[0] != "env":
+        raise ValueError(f"--on {on}: the backtest reads an env prefix alone")
+    given, sets = iter(words[1:]), []
+    for word in given:
+        if word == "-u":
+            env.pop(next(given), None)
+        elif "=" in word:
+            sets.append(word)
+        else:
+            raise ValueError(f"--on {on}: {word} is no -u or NAME=VALUE")
+    for word in sets + exported.get(f"{side.upper()}_ENV", "").split() + own:
+        name, _, value = word.partition("=")
+        env[name] = value
+    return env
+
+
+def _deployment(words: list, exported: dict) -> tuple:
+    """The run flags of `deploy.sh run`'s `words`, each side's instance and
+    its count, and the router's words. Refused: a run flag set that a point's
+    configuration neither reads nor ran by (`READ`, `RAN`), no
+    ``--step-roofline``, and a side whose instances run apart."""
+    from compass.engines.atom.drive import runfile
+    from compass.engines.atom.drive.bundle import MARKERS
+
+    parser = runfile.deployment_parser()
+    parser.add_argument("--kv-over-network", action="store_true")
+    at = next(k for k, word in enumerate(words) if word in MARKERS)
+    flags, rest = parser.parse_known_args(words[:at])
+    rest += [
+        "--" + k.replace("_", "-")
+        for k, v in vars(flags).items()
+        if k not in READ + RAN and v != parser.get_default(k)
+    ]
+    if rest or not flags.step_roofline:
+        raise ValueError(
+            f"run flags {' '.join(rest) or 'without --step-roofline'}: a sizing"
+            " start, on the step roofline alone, runs with none of them"
+        )
+    sides = {"prefill": [], "decode": []}
+    while at < len(words) and words[at] != "--router":
+        side, own, on = words[at].removeprefix("--"), [], ""
+        at += 1
+        while words[at] != "--":
+            if words[at] == "--env":
+                own.append(words[at + 1])
+            elif words[at] == "--on":
+                on = words[at + 1]
+            else:
+                raise ValueError(
+                    f"{words[at]}: an instance's words read are --env, --on"
+                )
+            at += 2
+        end = next((k for k in range(at, len(words)) if words[k] in MARKERS), None)
+        env = _variables(exported, side, on, own)
+        sides[side].append({"args": words[at + 1 : end], "env": env})
+        at = end or len(words)
+    for side, each in sides.items():
+        if not each or any(one != each[0] for one in each):
+            raise ValueError(f"the {side} instances: a shape pair runs one a side")
+    counts = {side: len(each) for side, each in sides.items()}
+    return flags, {s: each[0] for s, each in sides.items()}, counts, words[at + 2 :]
+
+
+def configuration(row: dict, summaries: Path, out: Path) -> Point:
+    """`row`'s point, a row of the summaries in `summaries`, as it ran: its
+    ``../results/<tag>/run.json`` command under the variables the grid's
+    ``../bin/env_<model>.sh`` exports, or, for a grid that kept no run files,
+    the command and variables `COMPOSED` gives from the ``../envR.sh`` beside
+    its summaries; the Store entry it ran with written into
+    ``OUT/entries/<tag>.json``."""
+    tag, grid = row["tag"], summaries.parent
+    entry = out / "entries" / f"{tag}.json"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    ran, composer = grid / "results" / tag / "run.json", grid / "envR.sh"
+    if ran.is_file():
+        recorded = json.loads(ran.read_text())
+        script = f'{DUMP}\nsource "$1" >/dev/null 2>&1\n{DUMP}'
+        exported, _ = _ran(script, grid / "bin" / f"env_{row['model']}.sh")
+        words = recorded["command"][recorded["command"].index("run") + 1 :]
+        if "mooncake_store" in recorded["run_file"]:
+            entry.write_text(json.dumps(recorded["run_file"]["mooncake_store"]))
+    elif composer.is_file():
+        script = f'{DUMP}\n{COMPOSED}\n{DUMP} "${{w[@]}}"'
+        exported, words = _ran(script, composer, row["case"], row["conc"], entry)
+    else:
+        raise ValueError(f"{tag}: no {ran}, and no {composer} beside its summary")
+    if "TRACES" not in exported:
+        raise ValueError(f"{tag}: its grid's variables name no TRACES")
+    flags, instances, counts, router = _deployment(words, exported)
+    machine = {"device": flags.device, "ptl": flags.ptl, "network": flags.network}
+    if flags.stack:
+        machine["stack"] = flags.stack
+    return Point(
+        tag,
+        row["conc"],
+        counts,
+        row["gpus"],
+        machine,
+        flags.store,
+        str(entry) if flags.mooncake_store else None,
+        instances,
+        router,
+        exported["TRACES"],
+    )
+
+
+def _candidate(point: Point) -> dict:
+    """`point`'s candidate, a 1P1D one naming its Store entry, where it ran
+    one."""
+    named = {"mooncake_store": point.entry} if point.entry else {}
+    return {"name": point.tag, "deployment": "1p1d"} | named
+
+
+def _inputs(got: dict, point: Point, lanes) -> Inputs:
+    """`size_inputs.inputs`' `got`, as the estimate takes them at `point`'s
+    concurrency, where the replay gives `lanes`."""
+
+    def side(name):
+        return Side(*(Given(*got[f"{name}.{k}"]) for k in Side._fields))
+
+    at = str(point.concurrency)
+    return Inputs(
+        side("prefill"),
+        side("decode"),
+        *(Given(got[k].value[at], got[k].source) for k in ("mu", "itl")),
+        *(Given(*got[k]) for k in Inputs._fields[4:-1]),
+        Given(lanes, f"the replay of {point.traces}, seed {lanes.seed}"),
+    )
+
+
+def _pair(points: list, stores: dict, out: Path, corpora: dict) -> list:
+    """Each of `points`' `Row` and its search's record: their shape pair
+    started once at 1P1D into ``OUT/starts/<first tag>``, from the copy of its
+    grid store `stores` names, under a probe file of the replay's lanes at
+    each point's concurrency; each point judged at its counts. `corpora`
+    keeps each traces file's chains and its lanes by concurrency."""
+    from compass.engines.atom.advice import size_inputs
+
+    first = points[0]
+    if other := next((p.tag for p in points if p.shape != first.shape), None):
+        raise ValueError(f"{other} runs another shape pair than {first.tag}")
+    if first.store not in stores:
+        raise ValueError(f"--store names no copy of {first.store}")
+    if first.traces not in corpora:
+        corpora[first.traces] = replay.chains(first.traces), {}
+    chains, lanes = corpora[first.traces]
+    concurrencies = {p.concurrency for p in points}
+    for c in concurrencies - lanes.keys():
+        lanes[c] = replay.lanes(chains, c)
+    at = out / "starts" / first.tag
+    probed = at.with_name(at.name + ".probe.json")
+    probed.parent.mkdir(parents=True, exist_ok=True)
+    probed.write_text(json.dumps(probe(*(lanes[c] for c in concurrencies))))
+    one = {"name": first.tag, "candidate": first.tag, "instances": first.instances}
+    one["counts"] = {"prefill": 1, "decode": 1}
+    store = stores[first.store]
+    size_inputs.start(first.machine, _candidate(first), one, store, probed, at)
+    judged = []
+    for p in points:
+        got = size_inputs.inputs(at, p.machine, _candidate(p), one, p.router)
+        search = Search(_inputs(got, p, lanes[p.concurrency]))
+        row = search.row(p.counts["prefill"], p.counts["decode"])
+        if row.gpus != p.gpus:
+            raise ValueError(f"{p.tag} ran {p.gpus} GPUs; its sides count {row.gpus}")
+        judged.append((row, search.record()))
+    return judged
+
+
+class Call(NamedTuple):
+    """A counted point: its model, its summary row, and its `Row` and its
+    search's record, or why its pair was refused."""
+
+    model: str
+    summary: dict
+    row: Row | None
+    record: dict | None
+    refused: str | None
+
+    @property
+    def stable(self):
+        return self.summary["ttft_ms"][2] / 1e3 <= STABLE_TTFT_S
+
+    @property
+    def called(self):
+        return self.row is not None and self.row.stable
+
+    @property
+    def right(self):
+        return self.row is not None and self.called == self.stable
+
+
+def backtest(dirs: list, pairs: dict, stores: dict, out: Path) -> list[str]:
+    """The backtest's lines, over the summaries in `dirs`, of the points
+    `pairs` lists, ``{model: {shape pair: [tag, ...]}}``, each pair started
+    from the copy `stores` names of its grid's store, into `out`."""
+    rows = {}
+    for summaries in map(Path, dirs):
+        for path in sorted(summaries.glob("*.jsonl")):
+            for line in path.read_text().splitlines():
+                row = json.loads(line)
+                if row["tag"] in rows:
+                    raise ValueError(f"{path}: tag {row['tag']} is another row's")
+                rows[row["tag"]] = row, summaries
+    listed = [t for shapes in pairs.values() for tags in shapes.values() for t in tags]
+    if unknown := sorted(set(listed) - rows.keys()):
+        raise ValueError(f"no summary row is {', '.join(unknown)}")
+    if twice := sorted({t for t in listed if listed.count(t) > 1}):
+        raise ValueError(f"listed twice: {', '.join(twice)}")
+    calls, corpora = [], {}
+    for model, shapes in pairs.items():
+        for name, tags in shapes.items():
+            try:
+                points = [configuration(*rows[t], out) for t in tags]
+                said = [(*one, None) for one in _pair(points, stores, out, corpora)]
+            except ValueError as refused:
+                said = [(None, None, str(refused))] * len(tags)
+            calls += [Call(model, rows[t][0], *one) for t, one in zip(tags, said)]
+            right = sum(c.right for c in calls[-len(tags) :])
+            print(f"{model} {name}: {right} of {len(tags)} called right", flush=True)
+    held = [
+        {"model": c.model, "tag": c.summary["tag"], "stable": c.stable}
+        | (c.record or {"refused": c.refused})
+        for c in calls
+    ]
+    (out / "backtest.json").write_text(json.dumps(held, indent=1))
+    return _said(calls, sorted(rows.keys() - set(listed)))
+
+
+def _said(calls: list, apart: list) -> list[str]:
+    """The counts over `calls`, each wrong point with its checks, each group
+    whose smallest stable GPU count differs, and the rows `apart`."""
+    groups = {}
+    for c in calls:
+        groups.setdefault((c.model, c.summary["conc"]), []).append(c)
+    differ = []
+    for (model, concurrency), each in groups.items():
+        stable, called = (
+            min((c.summary["gpus"] for c in each if getattr(c, k)), default=None)
+            for k in ("stable", "called")
+        )
+        if stable != called or any(c.row is None for c in each):
+            differ.append(
+                f"  {model} c{concurrency}: smallest stable {stable or 'none'},"
+                f" called {called or 'none'}"
+            )
+    said = [
+        f"points called right: {sum(c.right for c in calls)} of {len(calls)}",
+        (
+            "(model, concurrency) groups whose smallest stable GPU count matches:"
+            f" {len(groups) - len(differ)} of {len(groups)}"
+        ),
+        "wrong points:",
+    ]
+    for c in (c for c in calls if not c.right):
+        s = c.summary
+        head = (
+            f"  {c.model} {s['tag']}, c{s['conc']}, {s['gpus']} GPUs,"
+            f" TTFT p90 {s['ttft_ms'][2] / 1e3:.2f} s"
+        )
+        if c.row is None:
+            said.append(f"{head}: refused: {c.refused}")
+            continue
+        checks = ", ".join(f"{k} {v:.2f}" for k, v in c.row.ratios.items())
+        call = "stable" if c.called else "unstable"
+        said.append(
+            f"{head}: {_name(c.row[:2])} called {call}; {checks}; {c.row.binds} binds"
+        )
+    said += ["groups whose smallest stable GPU count differs:", *differ]
+    return said + [f"not counted: {', '.join(apart)}"]
+
+
+def main(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="python -m compass.tools.advice.size")
+    parser.add_argument(
+        "--backtest", nargs="+", required=True, metavar="DIR", help="grid summaries"
+    )
+    parser.add_argument(
+        "--points",
+        type=Path,
+        required=True,
+        help="the points counted: {model: {shape pair: [tag, ...]}}",
+    )
+    parser.add_argument(
+        "--store",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("GRID", "TASK"),
+        help="a grid's store and the copy of it the starts read",
+    )
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    pairs = json.loads(args.points.read_text())
+    out = args.out.resolve()
+    print("\n".join(backtest(args.backtest, pairs, dict(args.store), out)))
+
+
+if __name__ == "__main__":
+    from compass.tools.cli import refusing
+
+    refusing("python -m compass.tools.advice.size", main, sys.argv[1:])
