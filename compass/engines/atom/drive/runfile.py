@@ -44,7 +44,7 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
 - ``--external-curves FILE``, a document of published step curves
   (`pricing.step.external_curve`), read and checked here, at
   `run.EXTERNAL_CURVES`; only beside ``--step-roofline`` alone. A prototype
-  for LLM-Booster #953 item 2; without it the run file holds no such key.
+  for wuhuikx/LLM-Booster#953 item 2; without it the run file holds no such key.
 - ``--lmcache-offload FILE``, the ``lmcache_offload`` entry
   `step_linear_fit`'s offload form writes, at that key; ``--lmcache FILE``,
   the ``lmcache`` entry of a deployment offloading to an lmcache server, as

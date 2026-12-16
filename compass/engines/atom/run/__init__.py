@@ -111,7 +111,7 @@ or none of them and ``step_roofline`` alone;
 the four, every step, as the run's only backend; from the
 modules `run.modules.walk` reads off the meta build and its block drafter's,
 `run.modules.drafter`), ``external_curves`` (optional, a prototype for
-LLM-Booster #953 item 2: a document of published step curves, each declared,
+wuhuikx/LLM-Booster#953 item 2: a document of published step curves, each declared,
 which beside ``step_roofline`` alone price the steps inside their hulls on the
 process each states it is for, the roofline the rest; absent, nothing changes;
 see `run.external_curves`), ``padding`` (optional:
@@ -630,7 +630,8 @@ STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
 STEP_ROOFLINE = "step_roofline"
 OP_GRAPH, PRICE_LIST = "op_graph", "price_list"
 #: The run-file key of published step curves over the step roofline
-#: (`compass.pricing.step.external_curve.KEY`, a prototype for #953 item 2).
+#: (`compass.pricing.step.external_curve.KEY`, a prototype for
+#: wuhuikx/LLM-Booster#953 item 2).
 EXTERNAL_CURVES = "external_curves"
 #: The run-file key of ATOM's arguments an op graph run's server was started with.
 ATOM_ARGS = "atom_args"
