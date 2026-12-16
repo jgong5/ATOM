@@ -15,8 +15,9 @@ measure.py result RUN: RUN/result.json from a finished run.sh RUN, then removes 
     sim_s, client_wall_s, calls, grants: from the graded client run's summary (RUN/client-<last>/summary.json): its
                simulated span, the authority's wall over it, its clock-authority calls (cost.requests_total) and
                grants (schedule.grants_total);
-    step_table the authority's step_table.txt, sha256 and lines; steps: every engine's step records (steps/*.jsonl),
-               ATOM's per-run request ids renumbered by first appearance, sha256;
+    step_table the authority's step_table.txt, sha256 and lines; steps: each engine step record file (steps/*.jsonl),
+               its sha256, the per-run request ids and early-handoff transfer ids (uuid4) ATOM gives renumbered by
+               first appearance over all of them;
     summary    aiperf's profile_export_aiperf.csv, sha256; errors: clock errors and tracebacks in the logs.
 measure.py table RUN...: per run, its raw counters; then per cell and setting, each figure against the cell's default
     runs. A run whose run-queue wait over the aiperf window exceeds 5% of its CPU time in that window is void and left
@@ -35,7 +36,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-ID = re.compile(rb"chatcmpl-[0-9a-f]{32}")
+ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}")
 ERROR = re.compile(r"BackdatedEvent|Straggler|ClockAbort|ServeError|Traceback")
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) - ")
 VOID = 0.05
@@ -130,13 +131,14 @@ def window(log):
 
 
 def steps(run):
-    ids, h = {}, hashlib.sha256()
+    ids, out = {}, {}
     for f in sorted(run.glob("**/steps/*.jsonl")):
-        h.update(str(f.relative_to(run)).encode() + b"\0")
+        h = hashlib.sha256()
         with open(f, "rb") as lines:
             for line in lines:
                 h.update(ID.sub(lambda m: b"R%d" % ids.setdefault(m[0], len(ids)), line))
-    return h.hexdigest()
+        out[str(f.relative_to(run))] = h.hexdigest()
+    return out
 
 
 def result(run):
@@ -169,11 +171,11 @@ def table(runs):
           "(whole run) | Own, outside, sibling cores, window |")
     print("|" + "---|" * 17)
     for x in rows:
-        wl = x["window_load"]
+        wl, st = x["window_load"], hashlib.sha256(json.dumps(x["steps"], sort_keys=True).encode()).hexdigest()
         print(f"| {x['run']} | {x['cell']} | {x['setting']} | {x['head'][:10]} | {x['window_s']:,.1f} | "
               f"{x['warmup_s']:,.1f} | {x['profiling_s']:,.1f} | {x['sim_s']:,.1f} | {x['client_wall_s']:,.1f} | "
               f"{x['calls']:,} | {x['grants']:,} | {x['step_table'][0][:12]}, {x['step_table'][1]:,} | "
-              f"{x['steps'][:12]} | {x['summary'][:12]} | {x['errors']} | {wl['wait_share']:.2%} "
+              f"{st[:12]} | {x['summary'][:12]} | {x['errors']} | {wl['wait_share']:.2%} "
               f"({x['wait_share']:.2%}) | {wl['own_cores']:.2f}, {wl['outside_cores']:.2f}, "
               f"{wl['sibling_cores']:.2f} |")
     print()
