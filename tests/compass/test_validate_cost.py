@@ -29,6 +29,7 @@ from atom.compass.backends.step_grid_residual import Residual
 from atom.compass.backends.step_roofline import StepFallbackBackend
 from atom.compass.drive.aiter_jit import BUILDS
 from atom.compass.validate.cost import _text, cost_accuracy, declined_text, main
+from compass.pricing.step.step_labels import digest
 
 # Prefill hull: tokens 100-1000, Sum N_Q^2 1e4-1e6, Sum N_Q (N_KV - N_Q) 0-1e7.
 BOX = [[-1, 0, 0, 100], [1, 0, 0, -1000], [0, -1, 0, 1e4], [0, 1, 0, -1e6]]
@@ -287,6 +288,73 @@ def test_a_record_the_law_prices_low_throughout_leads_no_warm_step(tmp_path):
     lead = dict.fromkeys(decodes, 1.08) | {decodes[0]: 1.3}
     record = _record(tmp_path / "lead", steps, lead)
     assert [w["step"] for w in cost_accuracy(record, law)["warm"]] == decodes[:1]
+
+
+def _fitted_on(record, law):
+    """`law` as a fit on some of `record`'s steps writes it: its ``runs`` names
+    the record, its decode vectors fitted on a 1% scatter about 0."""
+    law = json.loads(json.dumps(law))
+    law["runs"] = [digest(record / "dp0.jsonl")]
+    for vector in law["decode"].values():
+        vector["fit"] = {"centre": 0.0, "mad": 0.01}
+    return law
+
+
+def test_a_vector_priced_low_on_every_step_held_out_of_its_fit_is_graded(tmp_path):
+    # A law fitted on some of this record's steps, graded on its decode steps,
+    # each of which ran 1 / 0.6 times its price. About the fit's centre each
+    # one is slow; slow throughout is a price off, no warm-up, and before it
+    # was the whole rung was set aside as warm and graded none.
+    steps = _steps()
+    decodes = [i for i, (rows, _) in enumerate(steps) if rows[0][2]]
+    record = _record(tmp_path / "steps", steps, dict.fromkeys(decodes, 1 / 0.6))
+    report = cost_accuracy(record, _fitted_on(record, LAW), set(decodes))
+
+    assert report["warm"] == [] and report["set_aside"] == {}
+    graded = report["graded"]["decode"]
+    assert (graded["steps"], graded["set_aside"]) == (len(decodes), 0)
+    assert graded["on_totals"] == pytest.approx(-0.4, rel=1e-6)
+
+
+def test_steps_held_out_of_a_fit_on_their_record_lead_warm_about_their_median(
+    tmp_path,
+):
+    # The same, but the first decode step 1.3 times slower again, a warm-up,
+    # and the fifth at its price. Read as fitted on (its `runs` names the
+    # record), the four before the fifth lead slow; held out (`fitted` False),
+    # about their own median, only the warm-up does.
+    steps = _steps()
+    decodes = [i for i, (rows, _) in enumerate(steps) if rows[0][2]]
+    stretch = dict.fromkeys(decodes, 1 / 0.6) | {decodes[0]: 1.3 / 0.6, decodes[4]: 1}
+    record = _record(tmp_path / "steps", steps, stretch)
+    law = _fitted_on(record, LAW)
+
+    read = cost_accuracy(record, law, set(decodes))
+    assert [w["step"] for w in read["warm"]] == decodes[:4]
+    held = cost_accuracy(record, law, set(decodes), fitted=False)
+    assert [w["step"] for w in held["warm"]] == decodes[:1]
+    graded = held["graded"]["decode"]
+    assert (graded["steps"], graded["set_aside"]) == (9, 1)
+    assert held["set_aside"] == {
+        group: {"decode": 1} for group in ("graded", "priced", "validated")
+    }
+
+
+def test_each_graded_kind_prints_its_steps_graded_of_its_total(tmp_path):
+    # Prefill steps 0 and 1 lead slow; every decode step ran 6 times its price.
+    stretch = {0: 2.0, 1: 2.0} | {i: 6.0 for i in range(10, 20)}
+    report = cost_accuracy(_record(tmp_path / "steps", _steps(), stretch), LAW)
+    lines = _text(report).splitlines()
+
+    assert report["graded"]["prefill"]["set_aside"] == 2
+    assert "decode" not in report["graded"]
+    assert report["set_aside"]["graded"] == {"prefill": 2, "decode": 10}
+    assert "  graded 8 of 10 steps, 2 set aside as warm" in lines
+    at = lines.index(next(x for x in lines if x.startswith("decode  0 steps")))
+    assert lines[at + 1 : at + 3] == [
+        "  on totals              -",
+        "  graded 0 of 10 steps, 10 set aside as warm",
+    ]
 
 
 def _grid(wrapped):
