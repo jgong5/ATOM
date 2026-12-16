@@ -18,15 +18,15 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from atom.model_engine.engine_stats import EngineStats
-from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
-from atom.model_engine.sequence import Sequence, SequenceType
-from atom.sampling_params import SamplingParams
 from conftest import MockConfig
 from test_drive_run import unstarted
 from test_run_measured_acceptance import mtp, recorded, started
 from test_run_speculative_summary import _stated
 
+from atom.model_engine.engine_stats import EngineStats
+from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
+from atom.model_engine.sequence import Sequence, SequenceType
+from atom.sampling_params import SamplingParams
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import serve
 from compass.engines.atom.runner import acceptance_curve as ac
