@@ -3318,9 +3318,10 @@ whether LP `lmcache` runs, the decode side, an entry without `server`, `lookup_s
 `request_s`, a server flag the stand-in does not model, a chunk size that is not a
 multiple of `kv_cache_block_size`, as ATOM's workers refuse it, and an entry that states
 `writers` or `state_bytes`, which nothing reads any more. `compass advice` writes the
-entry it writes today, the server's flags and the request loop's declared laws
-(`advice/check.py::_lmcache`); `scripts/compass/parity_one_node.sh` writes the same entry,
-with no image read from the real run's log.
+entry it writes today, the server's flags and the request loop's declared laws, and
+`lookup_thread` as its instances turn `OFFLOAD_MP_LOOKUP_THREAD`
+(`compass/engines/atom/advice/check.py::_lmcache`); `scripts/compass/parity_one_node.sh`
+writes the same entry, with no image read from the real run's log.
 
 #3641 builds the sizing: the image published where saves carry one and the block file of
 an `lmcache_mp` deployment, the plan read shared with `_planned_transfer`, LP `lmcache`

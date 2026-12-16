@@ -36,6 +36,8 @@ from atom.compass.clock import LpId
 from atom.compass.drive import measure_memory, runfile
 from atom.compass.kv.lmcache_server import DECLARED_LAWS, parse_server_flags
 from atom.model_engine.arg_utils import kv_offload_connector_config
+from compass.core.runfile import ENV
+from compass.engines.atom.topology import LOOKUP_THREAD
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "scripts/compass/spaces/deepseek-v4-pro-mi355x-crs005.json"
@@ -197,6 +199,7 @@ def test_each_template_s5_point_reaches_its_own_server(tmp_path):
                 "--port",
                 str(port),
             ],
+            "lookup_thread": False,
             **DECLARED_LAWS,
         }
         # The stand-in takes every flag of the recipe's server.
@@ -263,6 +266,71 @@ def test_a_1p1d_start_reaches_the_server_from_its_offloading_side_alone(tmp_path
     assert command[command.index("--decode") + 1] == "--"
     assert env == {}
     assert command[command.index("--router") :] == ["--router", "--", *check.ROUTER]
+
+
+def launches(entry: Path, variables: dict, monkeypatch) -> None:
+    """`run.spec` in a process of a run whose lmcache entry is `entry`, under
+    `variables` alone of the lookup thread's."""
+    run = entry.with_name("run.json")
+    run.write_text(
+        json.dumps({"bound_s": 10.0, "lmcache": json.loads(entry.read_text())})
+    )
+    monkeypatch.setenv(ENV, str(run))
+    monkeypatch.delenv(check.LOOKUP_SWITCH, raising=False)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    compass_run.spec()
+
+
+@pytest.mark.parametrize("switch", ["1", "0", None])
+def test_the_entry_states_the_lookup_thread_the_offloading_instance_turns(
+    tmp_path, monkeypatch, switch
+):
+    monkeypatch.delenv(check.LOOKUP_SWITCH, raising=False)
+    turned = {} if switch is None else {check.LOOKUP_SWITCH: switch}
+    expansion = expand(tmp_path, a_space(env=OFFLOAD | turned))
+
+    command, env = served(expansion, "tp4-on-c1", tmp_path / "at")
+
+    entry = Path(command[command.index("--lmcache") + 1])
+    assert json.loads(entry.read_text())[LOOKUP_THREAD] is (switch == "1")
+    launches(entry, env, monkeypatch)
+
+
+def test_a_1p1d_deployment_s_every_process_takes_the_offloading_side_s_lookup_thread(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv(check.LOOKUP_SWITCH, raising=False)
+    given = a_space()
+    given["dimensions"]["lm"]["on"] = {
+        "deployment": "1p1d",
+        "prefill": {"env": OFFLOAD | {check.LOOKUP_SWITCH: "true"}},
+        "lmcache_server": SERVER,
+    }
+    expansion = expand(tmp_path, given)
+
+    command, env = served(expansion, "tp4-on-c1", tmp_path / "at")
+
+    entry = Path(command[command.index("--lmcache") + 1])
+    assert json.loads(entry.read_text())[LOOKUP_THREAD] is True
+    # The decode side and the router run under the deployment's variables alone.
+    assert env[check.LOOKUP_SWITCH] == "1"
+    launches(entry, env, monkeypatch)
+
+
+def test_instances_turning_the_lookup_thread_apart_are_refused(tmp_path, monkeypatch):
+    monkeypatch.delenv(check.LOOKUP_SWITCH, raising=False)
+    given = a_space()
+    given["dimensions"]["lm"]["on"] = {
+        "deployment": "1p1d",
+        "prefill": {"env": OFFLOAD | {check.LOOKUP_SWITCH: "1"}},
+        "decode": {"env": {check.LOOKUP_SWITCH: "0"}},
+        "lmcache_server": SERVER,
+    }
+    expansion = expand(tmp_path, given)
+
+    with pytest.raises(ValueError, match="prefill on, decode off"):
+        served(expansion, "tp4-on-c1", tmp_path / "at")
 
 
 @pytest.mark.parametrize("dp_attention", [True, False], ids=["dpa", "tp8"])
