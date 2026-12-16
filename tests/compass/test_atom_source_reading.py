@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """ATOM's source, as every artifact reads it, is the digest of ATOM's Python
-modules less Compass's own code, the host key's ``atom``: not the git tree.
+modules less Compass's own code, then of the LP runtime's real-run code in
+``compass/core/runtime.py``, the host key's ``atom``: not the git tree.
 
-A commit that edits a design doc, a test or Compass code moves no reading and
+A commit that edits a design doc, a test or other Compass code moves no reading and
 no key, so memory readings and a step grid bundle published before it load
 after it; one that edits ATOM's scheduler refuses both, naming `ATOM src`. A
 `git archive` copy of a commit reads what its checkout reads, even once
@@ -42,7 +43,7 @@ from atom.compass.spec import MachineSpec
 FILES = {
     "atom/__init__.py": "",
     "atom/model_engine/scheduler.py": "BUDGET = 1\n",
-    "atom/compass/bench.py": "REPEATS = 3\n",
+    "compass/bench.py": "REPEATS = 3\n",
     "atom/compass/design/07.md": "# Design\n",
     "tests/test_scheduler.py": "def test_budget():\n    pass\n",
 }
@@ -94,7 +95,7 @@ def load_bundle(tmp_path, r):
     [
         {"atom/compass/design/07.md": "# Design, revised\n"},
         {"tests/test_scheduler.py": "def test_budget():\n    assert True\n"},
-        {"atom/compass/bench.py": "REPEATS = 5\n"},
+        {"compass/bench.py": "REPEATS = 5\n"},
     ],
     ids=["design doc", "test", "compass code"],
 )

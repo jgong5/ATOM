@@ -193,11 +193,12 @@ def fake_tree(tmp_path: Path) -> Path:
     """A tree whose `compass` CLI (the script and atom.compass.cli) records its argv and COMPASS_ environment and
     publishes token abc123, or fails a fit of the kind FAKE_FAIL names."""
     t = tmp_path / "tree" / "ATOM"
-    (t / "atom/compass/run").mkdir(parents=True)
+    (t / "atom/compass").mkdir(parents=True)
+    (t / "compass/engines/atom/run").mkdir(parents=True)
     (t / "scripts/compass").mkdir(parents=True)
     (t / "atom/__init__.py").write_text("")
     (t / "atom/compass/__init__.py").write_text("")
-    (t / "atom/compass/run/__init__.py").write_text("COMPASS_ONLY = {}\n")
+    (t / "compass/engines/atom/run/__init__.py").write_text("COMPASS_ONLY = {}\n")
     cli = (
         "import json, os, sys\n"
         "def main(argv):\n"
@@ -227,7 +228,7 @@ def recorded(tmp_path: Path) -> tuple[Path, Path]:
         sys.executable,
         PAIR / "digest.py",
         "atom",
-        "atom/compass/run/__init__.py",
+        "compass/engines/atom/run/__init__.py",
         cwd=tree,
     )
     run_json = json.dumps({"host_key": {"atom": got.stdout.strip()}})
@@ -284,6 +285,42 @@ def test_a_point_whose_jit_gate_names_a_file_is_left_out_of_every_fit(tmp_path):
         argv = given(out, name)["argv"]
         assert str(out / "cal/b40/artifacts/client_run.json") not in argv, name
         assert argv.count("--client-run") == 10, name
+
+
+def test_a_record_whose_every_client_run_is_gated_is_named_by_no_fit(tmp_path):
+    tree, out = recorded(tmp_path)
+    for p in json.loads(CONFIG.read_text())["records"]["points"]["hi"]:
+        (out / f"hi/jit_{p['point']}.txt").write_text("a.so\n")
+    p = run(PAIR / "fit.sh", out, CONFIG, tree)
+    assert p.returncode == 0, p.stderr
+    for name in FITS:
+        argv = given(out, name)["argv"]
+        assert not [w for w in argv if w.startswith(str(out / "hi"))], name
+        assert str(out / "cal/real" / name.split("/")[0]) in argv, name
+
+
+def test_a_gated_record_stays_the_server_of_its_ungated_ladder_run(tmp_path):
+    tree, out = recorded(tmp_path)
+    fits = json.loads(CONFIG.read_text())["fits"]
+    for p in [*fits["prefill"]["steps"]["client_runs"]["cal"], "ldl"]:
+        (out / f"cal/jit_{p}.txt").write_text("a.so\n")
+    p = run(PAIR / "fit.sh", out, CONFIG, tree)
+    assert p.returncode == 0, p.stderr
+    for name in FITS:
+        side, kind = name.split("/")
+        argv, cal = given(out, name)["argv"], str(out / "cal/real" / side)
+        if kind == "steps":
+            i = argv.index("--ladder-run")
+            assert argv[i + 1 : i + 3] == [
+                cal,
+                str(out / "cal/ldl2/artifacts/client_run.json"),
+            ], name
+            assert (
+                argv.count("--ladder-run") == 1
+                and cal in argv[: argv.index("--client-run")]
+            ), name
+        else:
+            assert cal not in argv, name
 
 
 def test_fit_sh_stops_at_the_first_fit_that_fails(tmp_path):

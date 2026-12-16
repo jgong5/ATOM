@@ -8,7 +8,8 @@ sampling, before `forward_done_event`: a step that samples is three graphs,
 the target's, the pass's and the drafter's propose, and the pass prices among
 the target's terms, the propose as draft terms. A middle chunk is cut where
 the pass starts, so the pass is its drafter's. A DP rank's drafter samples
-its block over the whole vocabulary, not a shard of it.
+its block off its shard of the vocabulary wherever ATOM shards the draft's
+head, and over the whole vocabulary where it does not.
 """
 
 import json
@@ -27,7 +28,7 @@ from atom.compass.backends import BatchView, CostRefused, RequestShape
 from atom.compass.backends.cost import fold_seconds
 from atom.compass.backends.op_graph import DRAFT, DRAFT_KV, KV, OpGraphBackend
 from atom.compass.backends.op_work import work
-from atom.compass.backends.work import price
+from atom.compass.backends.work import gemm, price
 from atom.compass.capture import forward
 from atom.compass.run.mono_plan import RESOLVED_ARCH
 
@@ -53,11 +54,18 @@ SAMPLER = {
 }
 #: A decode row verifies its 5 drafts and one over 1024 tokens of context.
 VERIFY = BatchView((RequestShape(6, 1024, True),) * 16, produces_output=True)
-#: Under DP attention a rank's LM head is whole: its drafter samples each
-#: drafted position over the whole vocabulary, launching the Markov kernel
-#: from its eager draft head (`dspark_markov_argmax_into`, #4104) at vocab
-#: offset 0 rather than through aiter's op.
+#: Under DP attention a rank's LM head is whole. A greedy draft of at most
+#: `ATOM_DP_DRAFT_ARGMAX_MAX_ROWS` rows, 256 by default, shards its read over
+#: the group (upstream PR 3939): the ranks gather their rows, each multiplies
+#: them all by its slice of the head, and each drafted position is picked over
+#: the group, the ranks exchanging their bests. A width of 4 drafts 20 rows,
+#: sharded; a width of 64 drafts 320, past the bound, and keeps the whole head.
 DP = DSPARK + " --enable-dp-attention"
+#: The propose's bf16 GEMMs, the block's MoE routers' and then its head's; the
+#: DP group's all-gather; the pick of each position off the gathered bests.
+GEMM = "aiter.gemm_a16w16.default"
+GATHER = "_c10d_functional.all_gather_into_tensor.default"
+PICK = "atom.model_ops.dspark_markov_argmax:argmax_gather"
 #: A DP4 decode of 4 rows a rank, every rank alike: the MoE gathers 96 rows.
 DP_VERIFY = BatchView(
     (RequestShape(6, 1024, True),) * 4,
@@ -151,12 +159,12 @@ def _run(root, graphs):
     return compass_run.op_graph(store, config, MI455, ep=TP)
 
 
-def _terms(graph, prefix, step) -> dict:
+def _terms(graph, prefix, step, tp=TP) -> dict:
     """Each op kind of `graph` as `prefix` names its term, its leaves priced
-    at `step` and folded in run order."""
+    at `step` on a TP group of `tp` and folded in run order."""
     flat: dict = {}
     for op in _ops(graph["region"]):
-        if (w := work(op, step, TP, "bf16", TP)) is not None:
+        if (w := work(op, step, tp, "bf16", TP)) is not None:
             flat.setdefault(f"{prefix}op.{op['op']}", []).append(price(w, MI455))
     return {name: fold_seconds(s) for name, s in flat.items()}
 
@@ -185,26 +193,83 @@ def test_a_run_prices_a_middle_chunk_s_draft_kv_pass_as_its_draft(captured):
     )
 
 
-def test_a_dp_rank_s_drafter_samples_its_block_over_the_whole_vocabulary(tmp_path):
-    graphs = _capture(tmp_path, "--width 4" + DP)
-    config = forward._config(str(tmp_path / "model"), TP, DP.split()[1:])
+@pytest.fixture(scope="module")
+def dp_captured(tmp_path_factory):
+    """A DP4 capture's directory and graphs (`_capture`), at a width whose
+    draft ATOM shards over the group and at one whose draft it does not."""
+    root = tmp_path_factory.mktemp("dspark_dp")
+    return root, _capture(root, "--width 4 --width 64" + DP)
+
+
+def _draft_head(ops) -> tuple:
+    """A propose's head GEMM, the last of its bf16 GEMMs, its Markov launches,
+    and the vocabulary and hidden width they read."""
+    head = [op for op in ops if op["op"] == GEMM][-1]
+    sampled = [op for op in ops if op["op"] == MARKOV]
+    vocab = sampled[0]["args"]["markov_w1"]["shape"][0]
+    return head, sampled, vocab, head["args"]["A"]["shape"][1]
+
+
+def test_a_dp_rank_s_drafter_samples_its_block_off_its_vocabulary_shard(dp_captured):
+    root, graphs = dp_captured
+    config = forward._config(str(root / "model"), TP, DP.split()[1:])
     config = _resolved(config, graphs, "decode B=4")
-    store = {"store": str(tmp_path / "store")}
+    store = {"store": str(root / "store")}
     cost = compass_run.op_graph(store, config, MI455, ep=TP).price(DP_VERIFY)
 
     propose = graphs["draft", "decode B=4"]
-    sampled = [op for op in _ops(propose["region"]) if op["op"] == MARKOV]
-    # One sampling of the block per drafted token, none off a vocabulary shard.
+    ops = _ops(propose["region"])
+    head, sampled, vocab, dim = _draft_head(ops)
+    # The 4 ranks gather their 20 rows and a row of anchors, and each
+    # multiplies the 80 rows by its quarter of the head.
+    gathered = [op["args"]["input"]["shape"] for op in ops if op["op"] == GATHER]
+    assert gathered == [[21, dim]] + [[16, 2]] * 5
+    assert head["args"]["A"]["shape"] == [80, dim]
+    assert head["args"]["B"]["shape"] == [vocab // 4, dim]
+    # One pick of the block per drafted token, off the slice: each launch
+    # packs each of the 16 rows' best in the slice, the group gathers them,
+    # and the best of the bests is the pick.
     assert len(sampled) == 5
     for op in sampled:
-        args = op["args"]
-        vocab = args["markov_w1"]["shape"][0]
-        assert (args["vocab_offset"], args["packed"]) == (0, None)
-        assert args["base_logits"]["shape"][-1] == vocab
+        assert op["args"]["base_logits"]["shape"] == [16, vocab // 4]
+        assert op["args"]["packed"]["shape"] == [16, 2]
+    assert sum(op["op"] == PICK for op in ops) == 5
+    # The run prices each of them, the head reading a quarter of its table.
+    # The routers' GEMMs price inside their MoE's resource-bound regions, so
+    # the bf16 GEMM term is the head's alone.
+    sliced = gemm(80, vocab // 4, dim)
+    assert work(head, DP_VERIFY, 1, "bf16", TP) == sliced
     drafted = {t.name: t.seconds for t in cost.draft_terms}
-    each = [price(work(op, DP_VERIFY, 1, "bf16", TP), MI455) for op in sampled]
-    assert drafted[f"{DRAFT}op.{MARKOV}"] == fold_seconds(each) > 0
+    assert drafted[f"{DRAFT}op.{GEMM}"] == price(sliced, MI455)
+    priced = _terms(propose, DRAFT, DP_VERIFY, tp=1)
+    for kind in (GATHER, MARKOV, PICK):
+        assert drafted[f"{DRAFT}op.{kind}"] == priced[f"{DRAFT}op.{kind}"] > 0
     assert 0 < cost.draft_seconds < cost.target_seconds
+
+
+def test_a_dp_rank_s_drafter_keeps_its_whole_head_where_atom_does_not_shard_it(
+    dp_captured, tmp_path, monkeypatch
+):
+    _, graphs = dp_captured
+    monkeypatch.setenv("ATOM_DP_DRAFT_ARGMAX", "0")
+    off = _capture(tmp_path, "--width 4" + DP)
+
+    # Past `ATOM_DP_DRAFT_ARGMAX_MAX_ROWS` draft rows, and with the sharded
+    # draft argmax off, each rank multiplies its own rows by the whole head and
+    # picks each position alone.
+    for graph, rows in (
+        (graphs["draft", "decode B=64"], 64),
+        (off["draft", "decode B=4"], 4),
+    ):
+        ops = _ops(graph["region"])
+        head, sampled, vocab, dim = _draft_head(ops)
+        assert head["args"]["A"]["shape"] == [rows * 5, dim]
+        assert head["args"]["B"]["shape"] == [vocab, dim]
+        assert not {GATHER, PICK} & {op["op"] for op in ops}
+        assert len(sampled) == 5
+        for op in sampled:
+            assert op["args"]["base_logits"]["shape"] == [rows, vocab]
+            assert op["args"]["packed"] is None
 
 
 def test_a_block_drafter_s_sampling_step_with_no_draft_kv_graph_is_refused():

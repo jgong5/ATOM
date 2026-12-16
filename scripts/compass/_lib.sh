@@ -324,7 +324,47 @@ import compass_harness, aiperf; print(aiperf.__file__, compass_harness.__file__)
 # A SKIPPED line naming one of gate_gpu.sh's driver-run inputs, or the router it
 # puts on PATH: a driver-run test that did not run for want of it. The
 # alternation is tests/compass/driver_run_skips.py's DRIVER_RUN.
-COMPASS_DRIVER_RUN_SKIP='^SKIPPED .*(ATOM_COMPASS_(SLICE|IMAGE|MTP|DSPARK|M3|CCTRACES)|COMPASS_(HARNESS|AIPERF)_PYTHON|ATOMESH|needs atomesh|atomesh on PATH)'
+COMPASS_DRIVER_RUN_SKIP='^SKIPPED .*(ATOM_COMPASS_(SLICE|IMAGE|MTP|DSPARK|M3|MOE|V4_FLASH|R1|CCTRACES)|COMPASS_(HARNESS|AIPERF)_PYTHON|ATOMESH|needs atomesh|atomesh on PATH)'
+
+# compass_atomesh ROOT: exports ATOMESH, by default ROOT's release build, and
+# puts its directory first on PATH. The router-LP forms refuse a router not
+# built at this tree's commit, so a snapshot needs one built (cargo build
+# --release in atom/mesh) in a git checkout of it. Returns 92 with WHY set to
+# router_binary's refusal when it refuses ATOMESH.
+compass_atomesh() {
+    local out
+    export ATOMESH=${ATOMESH:-$1/atom/mesh/target/release/atomesh}
+    export PATH=$(dirname -- "$ATOMESH"):$PATH
+    out=$(python -c 'import sys; from atom.compass.run import router_binary; router_binary(sys.argv[1])' \
+        "$ATOMESH" 2>&1) || { WHY="ATOMESH, ${out##*$'\n'}"; return 92; }
+}
+
+# compass_gate_inputs ROOT: with COMPASS_GATE_INPUTS set, exports each input
+# ROOT's gate_inputs.txt lists from that directory, as `gate_inputs.sh check`
+# prints them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names
+# exported. Returns 92 with WHY set when the check refuses the directory or
+# router_binary refuses ATOMESH. Unset, exports nothing.
+compass_gate_inputs() {
+    local root=$1 err out line
+    GATE_INPUTS=()
+    [ -n "${COMPASS_GATE_INPUTS:-}" ] || return 0
+    err=$(mktemp) || { WHY="mktemp failed"; return 96; }
+    out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err") || {
+        cat "$err" >&2
+        WHY="COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')"
+        rm -f "$err"
+        return 92
+    }
+    rm -f "$err"
+    while IFS= read -r line; do
+        export "$line"
+        GATE_INPUTS+=("${line%%=*}")
+        printf 'input:  %s\n' "$line"
+    done <<<"$out"
+    compass_atomesh "$root" || return 92
+    GATE_INPUTS+=(ATOMESH)
+    printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+}
 
 # A SKIPPED line from a test that cargo-builds atomesh, taken where `cargo
 # metadata` cannot resolve atomesh's crates: no driver-run input would run it,
@@ -603,7 +643,7 @@ compass_sim_router_refusal() {
 
 # compass_on_arch RUN_FILE: the words ahead of `-m MODULE` that start a simulated
 # server under on_arch on RUN_FILE's machine's arch, as `compass run` starts its
-# own (atom/compass/drive/serve.py); none when RUN_FILE names no machine.
+# own (compass/engines/atom/drive/serve.py); none when RUN_FILE names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
 from atom.compass.drive.serve import ON_ARCH
@@ -612,12 +652,15 @@ run = json.load(open(sys.argv[1]))
 "machine" in run and print(*ON_ARCH, _machine(run).value("device.arch"))' "$1"
 }
 
-# compass_wait_up WHAT PID URL: return once URL answers; exit 1 if PID exits
-# first or WAIT_S seconds pass.
+# compass_wait_up WHAT PID URL [CHECK...]: return once URL answers; exit 1 if
+# PID exits first, WAIT_S seconds pass, or CHECK, run before each try, prints
+# why the wait is over, which the exit says.
 compass_wait_up() {
-    local deadline=$((SECONDS + WAIT_S)) me
+    local deadline=$((SECONDS + WAIT_S)) me why
     me=$(basename -- "$0" .sh)
     until curl -sf --max-time 10 "$3" >/dev/null; do
+        why=$("${@:4}")
+        [ -z "$why" ] || { echo "$me: $why" >&2; exit 1; }
         kill -0 "$2" 2>/dev/null || { echo "$me: $1 exited before it answered" >&2; exit 1; }
         ((SECONDS < deadline)) || { echo "$me: no $1 after $WAIT_S s" >&2; exit 1; }
         sleep 1
@@ -626,7 +669,7 @@ compass_wait_up() {
 
 # compass_gpus hip|smi LIST: the comma-separated GPUs LIST names, as HIP's
 # ordinals (`hip`, LIST in rocm-smi's indexes) or as rocm-smi's indexes (`smi`,
-# LIST in HIP's ordinals), mapped by `atom/compass/drive/gpu.py`'s
+# LIST in HIP's ordinals), mapped by `compass/engines/atom/drive/gpu.py`'s
 # `hip_visible` and `smi_gpus`, which read ROCR_VISIBLE_DEVICES. A GPU they
 # cannot map, or one the mask hides from HIP, fails, naming why. Runs this
 # tree's atom from /, so neither the caller's directory nor its PYTHONPATH
