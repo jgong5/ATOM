@@ -16,7 +16,8 @@ bf16 index keys and 64-token blocks on
 `test_run_modules_mtp` builds its models: every module of the target and the
 drafter is classified, and a decode and a prefill price their QSA and stream
 terms as counted by hand from the config. Above TP 1, where ATOM shards a
-large forward's tokens over the ranks, the model is refused by name.
+large forward's tokens over the ranks, `test_backend_step_roofline_qwen38_tp`
+prices it (#4557).
 """
 
 import dataclasses
@@ -25,14 +26,11 @@ import os
 import pickle
 import subprocess
 import sys
-from types import SimpleNamespace
 
 import pytest
-import torch
 from test_backend_step_roofline_v4 import BOUND, _module, view
 from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, later, serial, verify
 
-from atom.compass.backends.resolver import CostRefused
 from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
 from atom.compass.backends.step_roofline import (
     UNCLASSIFIED,
@@ -293,61 +291,3 @@ def test_qsa_under_a_cache_format_no_class_prices_is_refused_by_name():
     attention = type("Qwen4ExpAttention", (), {})()
     attention.kv_format, attention.index_format = "fp8", "fp4"
     assert "fp4 index-key cache" in _qsa(attention, "model.layers.3.self_attn")
-
-
-def _stub(qualname, module, **attrs):
-    """An instance of a module class named as ATOM's `module`.`qualname`."""
-    found = type(qualname, (torch.nn.Module,), {"__module__": module})()
-    for k, v in attrs.items():
-        setattr(found, k, v)
-    return found
-
-
-@pytest.mark.parametrize(
-    "tp, least, refused", [(2, "1024", True), (2, "0", False), (1, "1024", False)]
-)
-def test_above_tp_1_a_model_that_shards_its_tokens_is_refused_by_name(
-    monkeypatch, tp, least, refused
-):
-    """At TP 2 ATOM runs the streams of a forward of at least
-    `ATOM_QWEN4_EXP_SP_MIN_TOKENS` tokens on each rank's share of them, the
-    target's and the drafter's, which nothing prices: every step is refused,
-    naming it. With the sharding off, or at TP 1, the model prices."""
-    from atom.compass.run import modules
-
-    monkeypatch.setattr(modules, "_tp_width", lambda: tp)
-    monkeypatch.setenv("ATOM_QWEN4_EXP_SP_MIN_TOKENS", least)
-    hf = text()
-    h, c = hf["hidden_size"], hf["hc_count"]
-    model = _stub(
-        "Qwen4ExpModel",
-        "atom.models.qwen4_exp",
-        config=SimpleNamespace(hidden_size=h),
-        hc_count=c,
-        sp_start_layer=2,
-        end_layer=hf["num_hidden_layers"],
-    )
-    predictor = _stub(
-        "Qwen4ExpMultiTokenPredictor",
-        "atom.models.qwen4_exp_mtp",
-        hc_count=c,
-        hidden_size=h,
-    )
-    found = modules.walk(model)
-    drafted = modules._qwen(predictor, "drafter.model", None, None)
-    step = BatchView((RequestShape(2048, 2048, False),), produces_output=True)
-    if not refused:
-        assert [(m.name, m.kind) for m in found] == [(".streams", "hc_mix")]
-        assert drafted[0].dims == (c * h + h, c * h)
-        assert StepRooflineBackend(MACHINE, found).price(step).target_seconds > 0
-        return
-    why = (
-        f"each TP rank's share of a forward of {least} tokens or more "
-        "(ATOM_QWEN4_EXP_SP_MIN_TOKENS), which no roofline class prices"
-    )
-    assert [(m.name, m.kind) for m in found] == [
-        (f"Qwen4ExpModel at the root ({why})", UNCLASSIFIED)
-    ]
-    assert drafted == why
-    with pytest.raises(CostRefused, match=r"unclassified modules: Qwen4ExpModel"):
-        StepRooflineBackend(MACHINE, found).price(step)
