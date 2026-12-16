@@ -13,7 +13,7 @@ each holds its own layers, the first the embedding too and the last the LM head,
 so `measure memory` checks each stage's ranks apart.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from .fields import Field, Kind, check
 from .rules import Rule, SpecRefusal
@@ -22,9 +22,12 @@ from .rules import Rule, SpecRefusal
 SPREAD_LIMIT = 0.25
 
 
-def across_ranks(name: str, readings: Mapping[str, float]) -> None:
+def across_ranks(name: str, readings: Mapping[str, float] | Sequence[float]) -> None:
     """Refuse readings no spec could hold, or a spread above `SPREAD_LIMIT`
-    across `readings`, one symmetric group's ranks each by its name."""
+    across `readings`, one symmetric group's ranks each by its name; a
+    sequence's ranks are named by their index (``rank 0``, ...)."""
+    if not isinstance(readings, Mapping):
+        readings = {f"rank {k}": reading for k, reading in enumerate(readings)}
     for rank, reading in readings.items():
         check(Field(name, Kind.QUANTITY), reading, f"{name}[{rank}]")
     low, high = (pick(readings, key=readings.get) for pick in (min, max))
