@@ -287,7 +287,7 @@ def built_by(runner: str) -> tuple:
     from atom.compass.runner import overrides
 
     overrides.drafts_on_meta = lambda: None  # the stand-in drafts itself
-    spec = SimpleNamespace(synthetic_acceptance_rates=[1.0])
+    spec = SimpleNamespace(synthetic_acceptance_rates=[1.0], num_speculative_tokens=1)
     config = SimpleNamespace(speculative_config=spec, quant_config=Quant())
     unbuilt = quantization(config)
     atom = types.ModuleType("atom.model_engine.model_runner")

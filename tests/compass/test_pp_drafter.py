@@ -127,7 +127,7 @@ def test_a_stage_builds_its_drafter_on_meta_only_on_a_declared_acceptance(
 
     monkeypatch.setattr(overrides, "drafts_on_meta", built)
     stage = NonAllocatingRunner()
-    spec = SimpleNamespace(synthetic_acceptance_rates=rates)
+    spec = SimpleNamespace(synthetic_acceptance_rates=rates, num_speculative_tokens=1)
     stage.config = MockConfig(pipeline_parallel_size=2, speculative_config=spec)
     with pytest.raises(RunnerRefusal if rates is None else Built) as raised:
         stage._build_and_load_model(stage.config, object, None)
