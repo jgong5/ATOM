@@ -531,8 +531,11 @@ impl SessionAffinityPolicy {
         let sweeper = {
             let table = Arc::clone(&table);
             let max_entries = settings.max_entries;
+            // On the clock the table stamps its accesses with, so a sweep
+            // expires a session after `ttl` of that clock, the router LP's
+            // under a simulated launch.
             PeriodicTask::spawn(interval, "session-affinity-sweeper", move || {
-                table.maintain(Instant::now(), max_entries);
+                table.maintain(crate::determinism::now(), max_entries);
             })
         };
         Self {
