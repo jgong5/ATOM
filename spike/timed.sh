@@ -4,7 +4,10 @@
 # once around all of them. spike/cells/CELL.sh defines serve OUT (the deployment, in the foreground) and client OUT
 # (the graded client run, ending with the deployment's stop) from POINT, the measured tree T (the one holding this
 # script) and the inputs IN. Writes RUNS/TAG/: sim/ (the run), timed.json (startup: launch to server.json; wall: launch
-# to the deployment's exit), sample.json (spike/sample.py over CPUS, SIBS), serve.log, client.log; prints window.py's line.
+# to the deployment's exit), sample.json (spike/sample.py over CPUS, SIBS; its "window" shares over the aiperf window),
+# serve.log, client.log; prints window.py's line. Appends a row to RUNS/results.tsv: tag, cell, point, head, client rc,
+# deploy rc, window s, warmup s, startup s, wall s, and over the window: run-queue share, outside share, sibling share;
+# then peak RSS GiB.
 set -uo pipefail
 CELL=${1:?cell} POINT=${2:?point} TAG=${3:?tag}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -15,6 +18,7 @@ R=$RUNS/$TAG OUT=$RUNS/$TAG/sim
 mkdir -p "$R"
 export SPIKE_TAG=$TAG PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$T GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 export ATOMESH=${ATOMESH:-$IN/atomesh} AITER_LOG_LEVEL=WARNING
+mkdir -p "${HOME:-/tmp/home}"
 ulimit -n 1048576 2>/dev/null || ulimit -n 65536
 cd /
 [ "$(python3 -c 'import atom; print(atom.__file__)')" = "$T/atom/__init__.py" ] || { echo "refused: atom does not resolve under $T"; exit 1; }
@@ -41,6 +45,8 @@ json.dump({"startup_s": round(t1 - t0, 1), "wall_s": round(t2 - t0, 1), "client_
 PY
 w=$(python3 -I "$HERE/window.py" "$OUT")
 echo "$(date -u +%FT%TZ) $TAG: client rc=$crc deploy rc=$drc; $w" | tee -a "$R/timed.log"
+st=$(echo "$w" | grep -o 'start=[^[:space:]]*' | cut -d= -f2) en=$(echo "$w" | grep -o 'end=[^[:space:]]*' | cut -d= -f2)
+[ -s "$R/sample.json" ] && [ -n "$st" ] && [ -n "$en" ] && python3 -I "$HERE/sample.py" --window "$R/sample.json" "$st" "$en" | sed "s/^/$TAG window shares: /" | tee -a "$R/timed.log"
 python3 -I - "$R" "$CELL" "$POINT" "$(git -C "$T" rev-parse --short=12 HEAD)" "$w" >> "$RUNS/results.tsv" <<'PY'
 import json, os, sys
 r, cell, point, head, w = sys.argv[1:]
@@ -48,6 +54,7 @@ f = dict(x.split("=", 1) for x in w.split("\t")[1:] if "=" in x)
 t = json.load(open(os.path.join(r, "timed.json")))
 s = json.load(open(os.path.join(r, "sample.json"))) if os.path.isfile(os.path.join(r, "sample.json")) else {}
 rss = max(s.get("rss_peak_bytes", {}).values(), default=None)
+s = {**s, **s.get("window", {})}  # the shares over the aiperf window where it is known
 print("\t".join(map(str, [os.path.basename(r), cell, point, head, t["client_rc"], t["deploy_rc"], f.get("window", "-"),
       f.get("warmup", "-"), t["startup_s"], t["wall_s"], s.get("rq_share", "-"), s.get("outside_share", "-"),
       s.get("sibling_share", "-"), "-" if rss is None else round(rss / 2**30, 2)])))
