@@ -1,0 +1,14 @@
+# batch.sh's plan for the Qwen cell, CELL SETTING NAME: three rounds of its settings. --decode-lead is not one: the
+# head refuses it without the router LP, which a single-node run has none of.
+q default q_default_1
+q no-local-grants q_no-local-grants_1
+q no-wide-local-grants q_no-wide-local-grants_1
+q no-select-serve q_no-select-serve_1
+q default q_default_2
+q no-local-grants q_no-local-grants_2
+q no-wide-local-grants q_no-wide-local-grants_2
+q no-select-serve q_no-select-serve_2
+q default q_default_3
+q no-local-grants q_no-local-grants_3
+q no-wide-local-grants q_no-wide-local-grants_3
+q no-select-serve q_no-select-serve_3
