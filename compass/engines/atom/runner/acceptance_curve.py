@@ -264,7 +264,7 @@ def verify_rows(steps_dir) -> tuple[dict, dict]:
                         rows[path.stem, req].append(context)
                     elif (path.stem, req) in rows:
                         preempted.add((path.stem, req))
-    for key in preempted:
+    for key in sorted(preempted):
         rows.pop(key, None)
     return rows, {"preempted": len(preempted)}
 
