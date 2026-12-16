@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2024-2026, Advanced Micro Devices, Inc. All rights reserved.
 
-"""What `Config` refuses for TBO: a linear-attention hybrid, whose state
-metadata a micro-batch does not get; under PCP, decode TBO and speculation; and
-for decode TBO speculation on a sparse MLA model or under DCP, whose verify
-runs per-token metadata a decode micro-batch does not build."""
+"""What `Config` refuses for TBO: a GDN linear-attention hybrid, whose state
+metadata a micro-batch does not get, and a KDA + MLA hybrid's decode split and
+Kimi-K3's prefill split (its midstep checkpoints are not cut), GLM-5.3-Flash's
+prefill split allowed; under PCP, decode TBO and speculation; and for decode
+TBO speculation on a sparse MLA model or under DCP, whose verify runs
+per-token metadata a decode micro-batch does not build."""
 
 from types import SimpleNamespace
 
@@ -54,18 +56,37 @@ def test_speculation_on_a_sparse_mla_model_refuses_decode_tbo():
         _check(SPARSE_MLA)
 
 
+GLM53 = SimpleNamespace(model_type="glm5_next_text", kv_lora_rank=512, index_topk=2048)
+KIMI_K3 = SimpleNamespace(model_type="kimi_linear", kv_lora_rank=512)
+
+
 @pytest.mark.parametrize(
     "hf_config",
     [
         SimpleNamespace(model_type="qwen3_next"),
         SimpleNamespace(model_type="qwen4_exp_text"),
-        SimpleNamespace(model_type="kimi_linear", kv_lora_rank=512),
     ],
 )
 @pytest.mark.parametrize("tbo_decode", [False, True])
-def test_a_linear_attention_hybrid_refuses_tbo(hf_config, tbo_decode):
+def test_a_gdn_hybrid_refuses_tbo(hf_config, tbo_decode):
     with pytest.raises(ValueError, match="linear-attention"):
         _check(hf_config, tbo_decode=tbo_decode, spec=False)
+
+
+@pytest.mark.parametrize("hf_config", [GLM53, KIMI_K3])
+def test_a_kda_hybrid_refuses_decode_tbo(hf_config):
+    with pytest.raises(ValueError, match="KDA hybrid"):
+        _check(hf_config, spec=False)
+
+
+def test_kimi_k3_refuses_prefill_tbo_its_midstep_checkpoints_uncut():
+    with pytest.raises(ValueError, match="midstep state checkpoints"):
+        _check(KIMI_K3, tbo_decode=False, spec=False)
+
+
+@pytest.mark.parametrize("spec", [False, True])
+def test_glm53_splits_a_prefill(spec):
+    _check(GLM53, tbo_decode=False, spec=spec)
 
 
 def test_speculation_under_dcp_refuses_decode_tbo():

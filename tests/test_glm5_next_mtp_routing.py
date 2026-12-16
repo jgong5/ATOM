@@ -49,8 +49,9 @@ def test_glm5_next_allows_mtp_but_rejects_unimplemented_parallel_modes():
 
     config.prefill_context_parallel_size = 2
     config.decode_context_parallel_size = 2
+    # TBO is `Config._check_tbo_support`'s (`test_tbo_decode_config_refusal`).
     config.enable_tbo = True
-    assert _glm5_next_unsupported_features(config) == ["PCP", "DCP", "TBO"]
+    assert _glm5_next_unsupported_features(config) == ["PCP", "DCP"]
 
 
 def test_glm5_next_mtp_remaps_language_model_checkpoint_layer():

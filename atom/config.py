@@ -756,15 +756,35 @@ def glm5_kpool_block_size(index_kpool: int) -> int:
 
 
 def _glm5_next_unsupported_features(config: "Config") -> list[str]:
-    """Return parallel modes that do not yet preserve GLM-5.3 k-pool state."""
+    """Return parallel modes that do not yet preserve GLM-5.3 k-pool state.
+    TBO is `Config._check_tbo_support`'s: a prefill splits, a decode does not."""
     unsupported = []
     if config.prefill_context_parallel_size > 1:
         unsupported.append("PCP")
     if config.decode_context_parallel_size > 1:
         unsupported.append("DCP")
-    if config.enable_tbo or config.enable_tbo_decode:
-        unsupported.append("TBO")
     return unsupported
+
+
+def _check_kda_hybrid_tbo(hf_text, enable_tbo_decode: bool) -> None:
+    """A KDA + MLA hybrid splits a prefill: each micro-batch gets its
+    requests' share of the step's KDA state metadata
+    (`GDNStateMixin.finish_ubatch_prefill`). Refused: a decode split, whose
+    micro-batches get no KDA state metadata, and Kimi-K3's (`kimi_linear`)
+    prefill, whose forward writes midstep state checkpoints
+    (`_KimiMLAGDNCommon._reads_midstep`) that are not cut per micro-batch."""
+    if enable_tbo_decode:
+        raise ValueError(
+            "Decode TBO (--enable-tbo all) is not supported on a KDA hybrid "
+            f"({hf_text.model_type}): its decode micro-batches get no "
+            "linear-attention state metadata. Use --enable-tbo (prefill only)."
+        )
+    if hf_text.model_type == "kimi_linear":
+        raise ValueError(
+            "TBO (--enable-tbo) is not supported on Kimi-K3: its prefill "
+            "writes midstep state checkpoints inside the forward, and they "
+            "are not cut per micro-batch."
+        )
 
 
 _CONFIG_REGISTRY: dict[str, str] = {
@@ -3855,9 +3875,10 @@ class Config:
         self.max_num_seqs = even
 
     def _check_tbo_support(self) -> None:
-        """Refuse TBO on a linear-attention hybrid (GDN / KDA), whose state
-        metadata a micro-batch does not get; under PCP, decode TBO and
-        speculation; and decode TBO under speculation
+        """Refuse TBO on a GDN linear-attention hybrid, whose state metadata a
+        micro-batch does not get, and on a KDA + MLA hybrid all but a prefill
+        split without midstep checkpoints (`_check_kda_hybrid_tbo`); under
+        PCP, decode TBO and speculation; and decode TBO under speculation
         on a sparse MLA model or under DCP: a verify's sparse layers run on
         per-token persistent metadata (`sparse_mtp_*`, a per-token
         `sparse_kv_indptr`), and the DCP indexer indexes its work buffers by
@@ -3867,12 +3888,14 @@ class Config:
             return
         hf_text = get_hf_text_config(self.hf_config)
         family = attn_family(hf_text)
-        if family in (Family.GDN, Family.QSA_GDN, Family.KIMI_MLA):
+        if family in (Family.GDN, Family.QSA_GDN):
             raise ValueError(
                 f"TBO (--enable-tbo) is not supported on a {family} model: its "
                 "linear-attention layers' state metadata is built for the whole "
                 "step, not for each micro-batch."
             )
+        if family == Family.KIMI_MLA:
+            _check_kda_hybrid_tbo(hf_text, self.enable_tbo_decode)
         if self.prefill_context_parallel_size > 1:
             if self.enable_tbo_decode:
                 raise ValueError(

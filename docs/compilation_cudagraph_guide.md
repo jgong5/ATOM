@@ -181,8 +181,9 @@ its work buffers included, is built with the step's before the replay
 addresses. A split decode no recording
 serves -- off the ladder, under `--enforce-eager`, or under TR_HYBRID, whose
 token graphs have no split recording -- runs eagerly, cut the same way.
-TBO is refused at startup on a linear-attention hybrid (GDN / KDA), whose state
-metadata a microbatch does not get, and decode TBO with speculative decoding on a
+TBO is refused at startup on a GDN linear-attention hybrid and on Kimi-K3, and
+decode TBO on a KDA hybrid (GLM-5.3-Flash splits a prefill alone), whose state
+metadata a decode microbatch does not get, and decode TBO with speculative decoding on a
 sparse MLA model or under DCP, whose verify runs per-token metadata a
 microbatch does not build (`Config._check_tbo_support`).
 
