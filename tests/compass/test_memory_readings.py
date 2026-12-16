@@ -663,16 +663,10 @@ def _forbidden(mod):
 def _imported_names(tree):
     """Every module name a tree imports, with relative imports resolved.
 
-    Resolving the level is what makes this test hold. `from ...model_engine
-    import model_runner` carries `node.module == 'model_engine'` and
-    `node.level == 3`, which matches neither a forbidden root nor a forbidden
-    prefix; its two rows in the positive control,
-    `test_the_import_guard_catches_what_it_claims_to`, fail when the level is
-    ignored. `from ... import model_engine` carries `node.module is None`,
-    which a truthiness guard skips entirely; here each imported name is
-    resolved against the package instead, to `atom.model_engine`, and its row
-    fails when that guard is put back. The absolute `from atom import
-    model_engine` adds `atom.model_engine` beside `atom`, and its row fails
+    A relative import is resolved against the package, which sits under
+    `compass/`, so no relative import reaches ATOM's engine. The absolute
+    `from atom import model_engine` adds `atom.model_engine` beside `atom`,
+    and its row in `test_the_import_guard_catches_what_it_claims_to` fails
     without that.
     """
     names = set()
@@ -729,9 +723,6 @@ def test_the_package_imports_no_device(module):
         ("import torch", True),
         ("import torch.cuda", True),
         ("from atom.model_engine.model_runner import ModelRunner", True),
-        ("from ...model_engine import model_runner", True),
-        ("from ...model_engine.model_runner import ModelRunner", True),
-        ("from ... import model_engine", True),
         ("from atom import model_engine", True),
         ("from . import terms", False),
         ("from atom.compass.spec import MachineSpec", False),
@@ -746,12 +737,15 @@ def test_the_import_guard_catches_what_it_claims_to(source, caught):
 @pytest.mark.parametrize(
     "source,caught",
     [
-        ("from ... import LLMEngine", True),
+        ("from atom import LLMEngine", True),
         ("import atom\natom.LLMEngine", True),
-        ("from ... import *", True),
+        ("from atom import *", True),
         ("from atom.compass.runner import overrides", True),
-        ("import sys\nsys.stdout.write('x')\nfrom ... import LLMEngine", True),
-        ("import io, sys\nsys.stdout = io.StringIO()\nfrom ... import LLMEngine", True),
+        ("import sys\nsys.stdout.write('x')\nfrom atom import LLMEngine", True),
+        (
+            "import io, sys\nsys.stdout = io.StringIO()\nfrom atom import LLMEngine",
+            True,
+        ),
         ("from . import terms", False),
     ],
 )

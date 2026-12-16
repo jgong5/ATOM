@@ -34,7 +34,7 @@ KV_LAW = (2e-5, 1e-6)
 
 def _waited(late=(), n=8):
     """`n` MTP decodes of one request written by the wait rules: 1 ms per host
-    segment, 10 ms of target, `KV` of draft-KV pass, then 0.5 of draft. Each
+    segment, 10 ms of target, `KV` of draft-KV pass, then 0.5 of propose. Each
     status wait returns `COPY` after the previous target and draft-KV pass,
     unless its forward entered 20 ms late (`late`) and found it done."""
     steps, exit_, end, done = [], -1.0, None, None
@@ -53,6 +53,7 @@ def _waited(late=(), n=8):
         s["t_exit_ns"] = exit_ * MS
         s["d_busy_ns"] = (10.5 + KV) * MS
         s["d_target_ns"], s["d_draft_kv_ns"] = 10 * MS, KV * MS
+        s["d_propose_ns"] = 0.5 * MS
         if end is not None:
             s["d_gap_ns"] = (start - end) * MS
         done, end = start + 10 + KV, start + 10.5 + KV
@@ -131,6 +132,7 @@ def test_a_decode_s_draft_kv_pass_fits_the_draft_law_and_prices_as_target(tmp_pa
     for s in lines:
         if s["rows"][0][2]:
             kv = round((KV_LAW[0] + KV_LAW[1] * len(s["rows"])) * 1e9)
+            s["d_propose_ns"] = s["d_busy_ns"] - s["d_target_ns"]
             s["d_draft_kv_ns"] = kv
             s["d_busy_ns"] += kv
     record.write_text("".join(json.dumps(x) + "\n" for x in lines))
@@ -235,6 +237,7 @@ def _late_prefills(launches, n=16):
         s["t_exit_ns"] = exit_ * MS
         s["d_busy_ns"] = (10.5 + KV) * MS
         s["d_target_ns"], s["d_draft_kv_ns"] = 10 * MS, KV * MS
+        s["d_propose_ns"] = 0.5 * MS
         if end is not None:
             s["d_gap_ns"] = (start - end) * MS
         done, end = start + 10 + KV, start + 10.5 + KV

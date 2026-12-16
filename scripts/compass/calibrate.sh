@@ -13,7 +13,7 @@
 # runs alone: with none, the law's `unfitted` names prefill. `compass fit host`
 # leaves them out, since a trace run's host segments ran under the profiler.
 # Every server but a trace run's starts with the blocking-call tool, which it
-# builds into OUT/tool (atom/compass/parity/README.md).
+# builds into OUT/tool (compass/engines/atom/parity/README.md).
 #
 # Usage: calibrate.sh OUT RECORD...
 #   OUT             an absent or empty directory, or one an earlier run given
@@ -106,7 +106,7 @@
 # fit's key names no record, so the store refuses that fit again, and the
 # calibration needs a new OUT.
 # Once the laws are fitted, step bundle exports OUT/bundle, which carries the
-# calibration to a machine with no GPU (atom/compass/drive/bundle.py): `compass
+# calibration to a machine with no GPU (compass/engines/atom/drive/bundle.py): `compass
 # run --export` of the run the law prices, or on 1P1D `deploy.sh export` of the
 # deployment recorded, each side's tokens, its PREFILL_ENV or DECODE_ENV and
 # its PREFILL_KV_EXTRA or DECODE_KV_EXTRA, each set before the printed command,

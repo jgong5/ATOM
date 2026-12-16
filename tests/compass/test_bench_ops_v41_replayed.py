@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """DeepSeek-V4.1's leaves of a replayed prefill under `compass measure ops`:
-layer 39's query rotation and its output's inverse take the positions its
-decoder plan gathers for its queries, and its DSpark drafter's draft-KV tail
-the step's at the tail's rows; with no plan they refuse by name.
+layer 39's query rotation and its output's inverse, or gfx950's fused attention
+doing both, take the positions its decoder plan gathers for its queries, and
+its DSpark drafter's draft-KV tail the step's at the tail's rows; with no plan
+they refuse by name.
 """
 
 import pytest
@@ -15,6 +16,7 @@ from atom.utils import forward_context as fctx
 ROPE = "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window"
 INVERSE = "aiter._inverse_rope_group_quant_kernel.default"
 TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
+FUSED = "aiter._fused_norm_rope_attn_rope_cast_fwd.default"
 
 
 @pytest.mark.parametrize("published", [True, False], ids=["replayed", "no_plan"])
@@ -49,7 +51,7 @@ def test_a_replayed_prefill_s_leaves_take_the_positions_its_plan_gathers(
     def leaf(op, rows):
         return _leaf(op, ("positions", _t([rows], "activation", dtype="torch.int64")))
 
-    leaves = leaf(ROPE, 2), leaf(INVERSE, 2), leaf(TAIL, 8)
+    leaves = leaf(ROPE, 2), leaf(INVERSE, 2), leaf(FUSED, 2), leaf(TAIL, 8)
     found = ops.leaves(_graph(*leaves, layers=1)["region"])
     for op, _ in found.values():
         op["drafted"] = op["op"] == TAIL
@@ -64,6 +66,6 @@ def test_a_replayed_prefill_s_leaves_take_the_positions_its_plan_gathers(
     }
     queries = "plan.queries.positions", [105, 0]
     drafted = "plan.tail_rows.positions", [102, 103, 104, 105, 105, 105, 105, 105]
-    want = {ROPE: queries, INVERSE: queries, TAIL: drafted}
+    want = {ROPE: queries, INVERSE: queries, FUSED: queries, TAIL: drafted}
     why = "no replayed prefill here gathers its positions", None
     assert got == (want if published else dict.fromkeys(want, why))
