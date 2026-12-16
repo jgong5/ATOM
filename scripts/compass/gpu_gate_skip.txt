@@ -12,23 +12,23 @@
 # gate_gpu.sh sets none there, needs one card and accepts a driver-run skip.
 
 # #2441: stalls at a device sync after a TBO forward.
-gfx942 tests/attentions/deepseek_v41/test_tbo.py
+gfx942 tests/gpu/attentions/deepseek_v41/test_tbo.py
 # #2631: the V4 paged-decode kernel returns a different output on each call at head dim 96.
-gfx942 tests/model_ops/test_v4_fused_decode.py
+gfx942 tests/gpu/model_ops/test_v4_fused_decode.py
 # #3940: on nightly_202611151511 these pass and fail at random between two runs.
-gfx950 tests/model_ops/test_indexer_opus.py
+gfx950 tests/gpu/model_ops/test_indexer_opus.py
 gfx950 tests/test_atomesh_spur_dispatch.py
-gfx950 tests/test_indexer_topk_row_window.py
-gfx950 tests/test_ratio_verify.py
-gfx950 tests/test_upload_numpy.py
+gfx950 tests/gpu/test_indexer_topk_row_window.py
+gfx950 tests/gpu/test_ratio_verify.py
+gfx950 tests/gpu/test_upload_numpy.py
 # #4076: aborts the pytest process on gfx950 under nightly_202611240650.
 gfx950 tests/test_deepseek_v41_gfx1250.py
 # #4087: every test errors at setup; the test's stand-in lacks runs_bf16.
-gfx950 tests/model_ops/test_native_1x32_scale.py
+gfx950 tests/gpu/model_ops/test_native_1x32_scale.py
 # #4104: on nightly_202611240650 these pass and fail, or hang, at random between two runs.
 gfx950 tests/test_gc_utils.py
 gfx950 tests/test_rdma_weight_stream_multiprocess.py
-gfx950 tests/test_triton_inductor_pairing.py
+gfx950 tests/gpu/test_triton_inductor_pairing.py
 # UPSYNC follow-up (issue filed with the ROCm/ATOM 798e0a571 merge): under
 # nightly_202612080903 each test that patches get_gfx errors at teardown,
 # the stubbed module's attribute already gone (48 errors, the CPU gate's too).
@@ -38,13 +38,14 @@ gfx950 tests/model_ops/test_replayssm_launch_config.py
 # passes and fails at random between runs (3 of 6).
 gfx950 tests/test_weight_cache.py
 # #2914: FlyDSL 0.4.0's compile aborts the process on gfx1250.
-gfx1250 tests/models/deepseek_v41/test_index_fp4.py
+gfx1250 tests/gpu/models/deepseek_v41/test_index_fp4.py
 gfx1250 tests/models/glm52/kernels/test_glm5_tp4_index_fp8.py
 # #2915: aiter's pa_fwd_asm aborts the process on gfx1250.
 gfx1250 tests/test_model_runner_decode_padding.py
 # #2916: every test errors at setup, FlyDSL's s_waitcnt has no gfx1250.
-gfx1250 tests/test_deepseek_v41_mono_contract.py
-gfx1250 tests/test_minimax_m3_mono_contract.py
+gfx1250 tests/gpu/test_deepseek_v41_mono_contract.py
+# tests/test_minimax_m3_mono_contract.py, the other #2916 file, is under
+# tests/compile_only/ since upstream PR 4514, which gate_gpu.sh does not run.
 # #2921: the MI455 image imports torch in every Python process, so these
 # tests' no-tensor-import assertions fail there.
 gfx1250 tests/compass/test_gate_gpu_aiter_version.py

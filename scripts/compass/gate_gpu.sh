@@ -3,7 +3,9 @@
 #
 # Per-wave test gate: tests/ outside tests/plugin with a driver, of tests/compass
 # only the driver-run files by default, or all of it, the superset of what
-# gate_cpu.sh runs, with COMPASS_GPU_GATE_SCOPE=all. Judged as a DELTA, not as green -- the baseline carries failures. A report
+# gate_cpu.sh runs, with COMPASS_GPU_GATE_SCOPE=all. tests/compile_only, which
+# fails with a GPU visible, is gate_cpu.sh's, and the multi_gpu(n) tests, which
+# need n GPUs in one process, are left out (_lib.sh). Judged as a DELTA, not as green -- the baseline carries failures. A report
 # that says "green" has not read it.
 #
 # The delta is judged on the failing node-IDS, not only on their count:
@@ -371,6 +373,7 @@ printf '\n'
 OUT=$(mktemp)
 # -rfE, after "$@" so it wins even if a -r form slips past the refusal above.
 HIP_VISIBLE_DEVICES=${GPUS%%,*} python -m pytest tests/ --ignore=tests/plugin --ignore=tests/compass \
+    --ignore=$COMPASS_COMPILE_SUITE "${COMPASS_GPU_MARKS[@]}" \
     "${SKIP_ARGS[@]}" -q --no-header -p no:cacheprovider "$@" -rfE 2>&1 | tee "$OUT"
 PYRC=${PIPESTATUS[0]}
 compass_pytest_counts "$OUT"

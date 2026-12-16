@@ -13,6 +13,7 @@
 # that collects all of tests/ already holds aiter_mla imported against the
 # image's aiter by an earlier upstream file's collection:
 # tests/test_dcp_sparse_filter.py, and with it ignored tests/test_dcp_topk.py or
-# tests/test_gdn_state_relocation.py. Alone, 111 pass and 13 skip, as at pure
+# tests/test_gdn_state_relocation.py (the first two are under tests/gpu/ since
+# upstream PR 4514, and the gate still collects them). Alone, 111 pass and 13 skip, as at pure
 # upstream a62134f99, nightly_202611240650, 3f5f624a7
 tests/test_dcp_sparse_prefill_kv.py

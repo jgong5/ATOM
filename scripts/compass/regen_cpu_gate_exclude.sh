@@ -65,9 +65,17 @@ for pass in $(seq 1 15); do
     while read -r f; do [ -n "$f" ] && IGN+=(--ignore="$f"); done <"$WORK"
     while read -r f; do [ -n "$f" ] && IGN+=(--ignore="$f"); done <<<"$MAN_FILES"
     LOG=$(mktemp)
-    python -m pytest tests/ "${IGN[@]}" -q --no-header -p no:cacheprovider \
+    python -m pytest tests/ --ignore=$COMPASS_COMPILE_SUITE "${IGN[@]}" -q --no-header -p no:cacheprovider \
         --collect-only >"$LOG" 2>&1
     rc=$?
+    # tests/compile_only collects as gate_cpu.sh runs it, apart under its env;
+    # 5, nothing left to collect there, is not an error.
+    if [ -d "$COMPASS_COMPILE_SUITE" ]; then
+        env "${COMPASS_COMPILE_ENV[@]}" python -m pytest "$COMPASS_COMPILE_SUITE" "${IGN[@]}" -q --no-header \
+            -p no:cacheprovider --collect-only >>"$LOG" 2>&1
+        c=$?
+        [ "$c" -eq 5 ] || [ "$rc" -ne 0 ] || rc=$c
+    fi
     new=$(grep '^ERROR ' "$LOG" | awk '{print $2}' | grep -v '^tests/plugin/' | sort -u)
     printf 'pass %s: rc=%s new=%s total=%s\n' \
         "$pass" "$rc" "$(printf '%s' "$new" | grep -c .)" "$(grep -c . "$WORK")"
