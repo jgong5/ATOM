@@ -25,5 +25,18 @@ for set in "$@"; do case $set in
     rm -rf /tmp/storeR
     read -r _ a b c d < <(grep '^TOKENS' "$IN/laws/R.rekey.log")
     echo "STORE=$IN/laws/R STEP_P=$a STEP_D=$b HOST_P=$c HOST_D=$d" > "$IN/laws/R.env" ;;
+  DPA4)  # DPA4: Perry's Cell A v2 law hcT6PF_hkbc (step dcef599e3ea7, host 480610071d0b), its JIT library left out
+    rekey DPA4 "$IN/src/DPA4" 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' dcef599e3ea7 -- 480610071d0b
+    read -r _ a b < <(grep '^TOKENS' "$IN/laws/DPA4.rekey.log")
+    echo "STORE=$IN/laws/DPA4 STEP=$a HOST=$b" > "$IN/laws/DPA4.env" ;;
+  M31)  # M3.1_TP4: Perry's law v2MFS_hkbx (step a1b0b95d1bb2, host 26c996789c36), its JIT library left out
+    rekey M31 "$IN/src/M31" 'rocm 7.2.4 / aiter c2f06e016 / rccl 2.27.7' a1b0b95d1bb2 -- 26c996789c36
+    read -r _ a b < <(grep '^TOKENS' "$IN/laws/M31.rekey.log")
+    echo "STORE=$IN/laws/M31 STEP=$a HOST=$b" > "$IN/laws/M31.env" ;;
+  Q38)  # Qwen3.8_TP1: Perry's store_q38a1r_sldsrpt (step 4a28b3f1de5b, the law file the graded runs named; host
+        # 186996e32206), its JIT library left out
+    rekey Q38 "$IN/src/Q38" 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 4a28b3f1de5b -- 186996e32206
+    read -r _ a b < <(grep '^TOKENS' "$IN/laws/Q38.rekey.log")
+    echo "STORE=$IN/laws/Q38 STEP=$a HOST=$b" > "$IN/laws/Q38.env" ;;
   *) echo "laws.sh: no set $set"; exit 2 ;;
 esac; cat "$IN/laws/$set.env"; done

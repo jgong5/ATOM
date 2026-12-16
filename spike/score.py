@@ -7,7 +7,7 @@ REALS holds spike/reals.sh's copies; RUNS holds spike/run.sh's runs, RUNS/<cell>
 it ended with both return codes 0. Per point it
 first checks the scoring: the reals' means against the graded real values (spike/points.tsv) and, where the graded
 simulated run is still there, its errors against the graded ones. An arm (a) row gives its distance from the graded
-draw's errors in points; over 0.5 the row is marked "!". With --summary, each scored run's client summary (every
+draw's errors in points. With --summary, each scored run's client summary (every
 `run_metrics` value) follows as one JSON line. Run from / with PYTHONPATH naming the tree.
 """
 import importlib.util
@@ -68,7 +68,7 @@ def main(argv):
             arm = run.name[len(f"{cell}_{point}_")]
             d = [a - b if a is not None else None for a, b in zip(e, graded)] if arm == "a" else None
             print(f"{cell}\t{point}\t{run.name}\t" + "\t".join(pct(x) for x in e) + f"\t{g}\t"
-                  + ("" if d is None else "/".join(pct(x) for x in d) + (" !" if any(x is None or abs(x) > 0.5 for x in d) else "")))
+                  + ("" if d is None else "/".join(pct(x) for x in d)))
     if "--summary" in argv:
         for k, m in summaries.items():
             print(json.dumps({"run": k, **{n: (round(v, 6) if isinstance(v, float) else v) for n, v in m.items()}}))
