@@ -157,6 +157,9 @@ RPC_SURFACE: dict[str, bool] = {
     "allocate_kv_cache": True,  # EngineCore.__init__ asserts the reply
     "capture_cudagraph": True,  # EngineCore.__init__ unpacks three values
     "forward": True,  # Scheduler.postprocess reads its attributes
+    # flush_owed_output hands the reply to Scheduler.postprocess (upstream PR 4289).
+    "flush_deferred_output": True,
+    "warmup_kv_cache": True,  # EngineCore.__init__ waits, on an eager deployment
     # Answered by ATOM's own, which needs neither weights nor a device for them.
     "dummy_execution": True,  # DPEngineCoreProc._execute_dummy_batch returns it
     "exit": False,  # EngineCore.exit, the last call of the process's life
@@ -2739,6 +2742,17 @@ class NonAllocatingRunner(
             buckets,
         )
         return 0.0, [], 0
+
+    def warmup_kv_cache(self) -> bool:
+        """Prime nothing: False, ATOM's "a completed no-op".
+
+        ATOM's own runs a mixed forward on the device after the KV is bound,
+        to fill the allocator's cache (`warmup_mixed_cache`, upstream PR 3881).
+        `EngineCore.__init__` sends it on an eager deployment, where no capture
+        primes first, and waits for the reply. This runner binds no KV, holds
+        no weights and runs no forward, so there is no cache to fill, and the
+        base's forward would reach a model that is not there."""
+        return False
 
     @_says_why
     @torch.inference_mode()
