@@ -29,6 +29,8 @@ MACHINE = {"device": "mi355x", "ptl": "disabled", "network": str(NETWORK)}
 PREFILL = ["-tp", "2", "--model", "/m", "--state-checkpoint-interval-tokens", "64"]
 DECODE = ["-tp", "2", "--model", "/m", "--method", "mtp"]
 ACCEPTED = ["--spec-decode-acceptance-length", "1.5"]
+PIPELINED = ["-pp", "2", "--model", "/m"]
+DP2 = ["-dp", "2", "--model", "/m", "--method", "mtp"]
 #: The decode's kv settings, as deploy.sh merges them into its kv config.
 ADMITS = {"DECODE_KV_EXTRA": json.dumps({"pd_admission": {"enabled": True}})}
 #: Two chunks of a 20-token prompt, and a decode's steps of 1 to 4 rows.
@@ -37,16 +39,17 @@ ROWS = [0.01 * b for b in range(1, 5)]
 DEFAULT = "atomesh's default (atom/mesh/src/cliargs.rs::CliArgs)"
 
 
-def point(prefill_env=None, decode=DECODE + ACCEPTED, decode_env=ADMITS):
+def point(prefill_env=None, decode=DECODE + ACCEPTED, decode_env=ADMITS, **more):
+    prefill = more.pop("prefill", PREFILL)
     return {
         "name": "pd-c8",
         "candidate": "pd",
         "counts": {"prefill": 1, "decode": 1},
         "instances": {
-            "prefill": {"args": PREFILL, "env": prefill_env or {}},
+            "prefill": {"args": prefill, "env": prefill_env or {}},
             "decode": {"args": decode, "env": decode_env},
         },
-    }
+    } | more
 
 
 def spec():
@@ -59,48 +62,67 @@ def step(rows, query, seconds):
     return {"rows": rows, "query": query, "context": 30, "seconds": seconds}
 
 
-def started(at: Path, refused=None, dp=1) -> Path:
-    """A 1P1D start's directory, each side TP2, 1000 blocks of 16 tokens a
-    rank and a 2-block state checkpoint, as its ranks write it."""
+def chunks(scale=1.0):
+    return [step(1, q, s * scale) for q, s in CHUNKS]
+
+
+def rows(scale=1.0):
+    return [step(b, 2, s * scale) for b, s in enumerate(ROWS, 1)]
+
+
+def rank(side, steps=None, stage=0, dp_rank=0, tp_rank=0, dp=1, **more):
+    """A rank's size record: 1000 blocks of 16 tokens, 4096 bytes each, a
+    2-block state checkpoint, eight slots; its designed steps priced, as TP
+    rank 0 prices them, where `steps` is given."""
+    record = {
+        "side": side,
+        "dp_rank": dp_rank,
+        "tp_rank": tp_rank,
+        "stage": stage,
+        "blocks": 1000,
+        "block_size": 16,
+        "block_bytes": 4096,
+        "pool_entries": {"kv": 1000, "state": 8},
+        "pool_entry_bytes": {"kv": 4096, "state": 512},
+        "pool_entries_per_req": {"state": 1},
+        "checkpoint_units": 2,
+        "dp": dp,
+        "dcp": 1,
+        "max_num_seqs": 8,
+    } | more
+    return record | ({"steps": {"8": steps}} if steps is not None else {})
+
+
+def written(at: Path, records, planned) -> Path:
+    """A start's directory as its ranks write it: each record beside its
+    engine's clock file, each prefill stage's planned block and slot
+    (`planned`, by stage) beside its TP rank 0's, and the run file."""
     at.mkdir()
-    for side in ("P", "D"):
-        for rank in range(2):
-            record = {
-                "side": side,
-                "dp_rank": 0,
-                "tp_rank": rank,
-                "stage": 0,
-                "blocks": 1000,
-                "block_size": 16,
-                "block_bytes": 4096,
-                "pool_entries": {"kv": 1000, "state": 8},
-                "pool_entry_bytes": {"kv": 4096, "state": 512},
-                "pool_entries_per_req": {"state": 1},
-                "checkpoint_units": 2,
-                "dp": dp if side == "D" else 1,
-                "dcp": 1,
-                "max_num_seqs": 8,
-            }
-            if rank == 0:
-                steps = (
-                    [step(1, q, s) for q, s in CHUNKS]
-                    if side == "P"
-                    else [step(b, 2, s) for b, s in enumerate(ROWS, 1)]
-                )
-                if refused and side == "D":
-                    steps[2] = {
-                        "rows": 3,
-                        "query": 2,
-                        "context": 30,
-                        "refused": refused,
-                    }
-                record["steps"] = {"8": steps}
-            (at / f"now-engine-{side}.{rank}.size.json").write_text(json.dumps(record))
-    block = run._block_file(at / "now-engine-P.bin")
-    run.publish_transfer(block, 4096, 2, 512, slot_after_blocks=True)
+    for r in records:
+        clock = f"now-engine-{r['side']}-pp{r['stage']}.dp{r['dp_rank']}"
+        (at / f"{clock}.{r['tp_rank']}.size.json").write_text(json.dumps(r))
+    for stage, (block, slot) in planned.items():
+        clock = at / f"now-engine-P-pp{stage}.dp0.bin"
+        run.publish_transfer(run._block_file(clock), block, 1, slot, slot_after_blocks=True)
     ran = {"machine": spec().echo(), "kv_link": "inter_node"}
     (at / serve.RUN_FILE).write_text(json.dumps(ran))
     return at
+
+
+def started(at: Path, refused=None, dp=1, more=()) -> Path:
+    """A 1P1D start's directory, each side TP2 and the decode at DP `dp`, its
+    third decode step refused with `refused` where given."""
+    decode = rows()
+    if refused:
+        decode[2] = {"rows": 3, "query": 2, "context": 30, "refused": refused}
+    records = [
+        rank("P", chunks()),
+        rank("P", tp_rank=1),
+        rank("D", decode, dp=dp),
+        rank("D", tp_rank=1, dp=dp),
+        *more,
+    ]
+    return written(at, records, {0: (4096, 512)})
 
 
 def test_a_start_serves_its_point_on_the_roofline_under_the_probe_till_each_rank_writes(
@@ -115,7 +137,7 @@ def test_a_start_serves_its_point_on_the_roofline_under_the_probe_till_each_rank
     def launched(command, env, at, until):
         seen.update(command=command, env=env)
         at.mkdir()
-        for name in ("P.0", "P.1", "D.0", "D.1"):
+        for name in ("P0.0", "P0.1", "P1.0", "P1.1", "D.0", "D.1"):
             assert not until()
             (at / f"now-engine-{name}.size.json").write_text("{}")
         assert until()
@@ -124,9 +146,11 @@ def test_a_start_serves_its_point_on_the_roofline_under_the_probe_till_each_rank
     monkeypatch.setattr(check, "launched", launched)
     at, probe = tmp_path / "start", tmp_path / "probe.json"
     candidate = {"name": "pd", "deployment": "pd"}
-    start(MACHINE, candidate, point(), "/store", probe, at)
+    two = point(counts={"prefill": 2, "decode": 1})
+    start(MACHINE, candidate, two, "/store", probe, at)
     command = seen["command"]
     assert command[:3] == [check.DEPLOY, at, "run"]
+    assert command.count("--prefill") == 2 and command.count("--decode") == 1
     assert "--step-roofline" in command and "--step-linear" not in command
     assert command[command.index("--network") + 1] == str(NETWORK)
     assert command[command.index("--router") + 2 :] == list(check.ROUTER)
@@ -151,6 +175,28 @@ def test_each_side_s_pool_and_prices_carry_their_values_and_sources(tmp_path):
     assert "--spec-decode-acceptance-length 1.5" in got["itl"].source
     # ATOM's controller's own default: 0.15 of the pool, no reserve.
     assert got["admission"].value == (pytest.approx(0.15), 0)
+
+
+def test_a_side_reads_its_slowest_stage_and_dp_rank_and_its_fewest_blocks(tmp_path):
+    records = [
+        rank("P", chunks(), checkpoint_units=0),
+        rank("P", chunks(1.5), stage=1, blocks=900, block_bytes=8192, checkpoint_units=0),
+        rank("D", rows(), dp=2),
+        rank("D", rows(2.0), dp=2, dp_rank=1),
+    ]
+    at = written(tmp_path / "s", records, {0: (4096, 0), 1: (8192, 0)})
+    pd = point(prefill=PIPELINED, decode=DP2 + ACCEPTED)
+    got = inputs(at, MACHINE, {}, pd, [])
+    assert got["prefill.kv"].value == 900 * 16
+    assert [got[f"decode.{k}"].value for k in ("kv", "slots", "dp")] == [32000, 16, 2]
+    assert got["prefill.gpus"].value == got["decode.gpus"].value == 2
+    # Stage 1 and DP rank 1 are the slower ones.
+    assert got["mu"].value == {"8": pytest.approx(20 / (1.5 * 0.12))}
+    assert got["itl"].value == {"8": pytest.approx([2 * s / 1.5 for s in ROWS])}
+    fixed, a_token = got["transfer"].value
+    model = TransferModel.from_spec(spec(), 8192, Scope.INTER_NODE)
+    for blocks in (1, 10, 1000):
+        assert fixed + blocks * 16 * a_token == pytest.approx(model.duration_s(blocks))
 
 
 def test_the_router_s_words_name_its_policies_and_atomesh_s_defaults_the_rest(tmp_path):
@@ -187,21 +233,32 @@ def test_a_transfer_is_priced_as_the_simulated_connector_prices_one_on_the_netwo
 
 
 def test_the_store_and_a_cpu_tier_are_read_in_tokens(tmp_path):
-    at = started(tmp_path / "s")
+    # A DP-2 prefill of two TP ranks a DP rank.
+    prefill = [
+        rank("P", chunks() if tp == 0 else None, dp_rank=r, tp_rank=tp, dp=2)
+        for r in (0, 1)
+        for tp in (0, 1)
+    ]
+    records = [*prefill, rank("D", rows()), rank("D", tp_rank=1)]
+    at = written(tmp_path / "s", records, {0: (4096, 512)})
     master = ["--rpc_thread_num=4", "--eviction_high_watermark_ratio=0.5"]
-    (tmp_path / "store.json").write_text(
-        json.dumps(_pp_entry(capacity_bytes=1400, master=master))
-    )
+    for name, capacity in (("one", 1400), ("pooled", [1400, 1400, 1400, 700])):
+        entry = _pp_entry(capacity_bytes=capacity, master=master)
+        (tmp_path / f"{name}.json").write_text(json.dumps(entry))
     candidate = {
-        "mooncake_store": str(tmp_path / "store.json"),
+        "mooncake_store": str(tmp_path / "one.json"),
         "lmcache_server": ["--l1-size-gb", "1", "--eviction-policy", "LRU"],
     }
     got = inputs(at, MACHINE, candidate, point({"ATOM_KV_OFFLOAD": "lmcache_mp"}), [])
     # Four stages' chunks of 3, 3, 3 and 5 bytes, each of 256 tokens.
     assert got["store"].value == pytest.approx(1400 * 0.5 / (14 / 256))
-    # Two TP ranks' 4096-byte blocks of 16 tokens.
+    # One DP rank's two TP ranks, each a 4096-byte block of 16 tokens.
     assert got["tier"].value == 2**30 / (2 * 4096 / 16)
     assert inputs(at, MACHINE, {}, point(), [])["tier"].value == 0
+    # A pool a writer rank: the last rank's pool holds the fewest tokens.
+    pooled = {"mooncake_store": str(tmp_path / "pooled.json")}
+    got = inputs(at, MACHINE, pooled, point(), [])
+    assert got["store"].value == pytest.approx(700 * 0.5 / (5 / 256))
 
 
 def test_with_no_pd_admission_the_decode_admits_freely_and_needs_no_network(tmp_path):
@@ -219,6 +276,7 @@ def test_with_no_pd_admission_the_decode_admits_freely_and_needs_no_network(tmp_
         ("no network", "decode", "transfer price: pd_admission holds a credit"),
         ("no capacity", "prefill", "CPU tier: lmcache server flags: the following"),
         ("affinity", "decode", "DP load balance: ATOM_DP_SESSION_AFFINITY keeps"),
+        ("pipelined", "decode", "ITL: a pipelined decode's step is no one rank's"),
     ],
 )
 def test_each_missing_input_is_refused_naming_its_side_arguments_and_input(
@@ -229,7 +287,8 @@ def test_each_missing_input_is_refused_naming_its_side_arguments_and_input(
         at.mkdir()
     else:
         refused = "cost:x" if case == "refused" else None
-        started(at, refused, dp=2 if case == "affinity" else 1)
+        stage = [rank("D", rows(), stage=1)] if case == "pipelined" else []
+        started(at, refused, dp=2 if case == "affinity" else 1, more=stage)
     if case == "no acceptance":
         pd = point(decode=DECODE)
     if case == "no network":

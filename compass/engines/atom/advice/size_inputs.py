@@ -16,8 +16,9 @@ with the point's instances, its candidate and the router's words:
 - per side, an instance's KV tokens: its blocks times block size times DP
   ranks times DCP width; on the prefill side less the units each PAGE-backed
   state checkpoint takes from the paged pool every checkpoint interval
-  (GLM-5.3-Flash's), which a decode, taking a received request's state whole
-  from its prefill, does not write. Its slots, `max_num_seqs` times DP ranks;
+  (GLM-5.3-Flash's). A decode writes none for the context it receives, taking
+  a request's state whole from its prefill, and those its output crosses are
+  left out. Its slots, `max_num_seqs` times DP ranks;
   its DP width; its GPUs, as `runfile.gpus` counts its arguments;
 - ``mu``, by the probe's concurrency: the prefill instance's tokens a second,
   its prompt over the summed price of its designed chunks on the slowest
@@ -98,7 +99,7 @@ def start(
     both sides has written its size record; then stop it. A ValueError is
     `check.serving`'s refusal of the point."""
     command, env = check.serving(machine, candidate, point, ROOFLINE, store, at)
-    ranks = sum(runfile.gpus(one["args"]) for one in point["instances"].values())
+    ranks = check.ranks(point)
     env |= {SIZE_PROBE: str(probe)}
     server = check.launched(command, env, at, lambda: len(_records(at)) >= ranks)
     server.end()
