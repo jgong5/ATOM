@@ -59,6 +59,7 @@ its header.
 | `gpu_gate_baselines/<target>/gpu_gate_known_failures.txt` | — | The known-failing GPU node-ids at the `BASE_COMMIT` of the `gpu_gate_baseline.env` beside it, verbatim, written by `regen_gpu_gate_baseline.sh`. Its line count and `BASE_FAILED` are two statements of one fact; `gate_gpu.sh` refuses to run if they disagree. |
 | `gpu_gate_baselines/<target>/gpu_gate_tree_tests.txt` | — | Hand-written: the node-ids of this tree's tests outside `tests/compass` and `tests/plugin` that the `BASE_COMMIT` beside it lacks, one line per collected test. `gate_gpu.sh` adds their count to the passes it expects and holds the sum to equality, so an unlisted test there leaves the count over and a listed one that does not pass is caught. Every change that adds a test outside `tests/compass` adds its node-ids here, reviewed, as the known failures are kept; a re-measured baseline drops those its `BASE_COMMIT` holds. A pair without the file lists none. |
 | `cpu_gate_aiperf_deps.txt` | — | The packages both gate containers, CPU and GPU, install without their dependencies: for the `aiperf` wheel `COMPASS_AGENTX_HARNESS` names, and import-linter with grimp for `tests/compass/test_layers.py`; "The CPU gate container" below. |
+| `cpu_gate_mlperf_deps.txt` | — | The packages the MLPerf Endpoints client wheel needs beside it, installed with it, without their dependencies, into its own directory `COMPASS_MLPERF_SITE` (`/opt/mlperf-endpoints`), never into `/opt/venv`; "The CPU gate container" below. |
 | `gpu_gate_skip.txt` | — | Hand-written `<target> <test file>` lines, read when torch names that GPU target for the first card: files whose result there the target's pair cannot record, the kinds listed in its header. `gate_gpu.sh` leaves each out, a suite file's collected tests coming off the expected passes and a `tests/compass` file only leaving its run; `regen_gpu_gate_baseline.sh` leaves a suite file out the same way and records the count as `BASE_LEFT_OUT`, which goes back on. A `<target> driver-run` line says that target's nodes hold no driver-run inputs (below). Each line goes when the issue or Ruling above it closes. |
 | `gpu_gate_driver_run.txt` | — | Hand-written: the `tests/compass` files that skip in the CPU gate for want of a driver-run input (below), which `gate_gpu.sh` runs of `tests/compass` by default. `tests/compass/driver_run_skips.py`, which `tests/conftest.py` loads, fails such a skip in a file it does not list, so the CPU gate holds the list complete. |
 | `gate_inputs.sh` | CPU container; `build` where the Hugging Face Hub answers | `scripts/compass/gate_inputs.sh build DIR` writes each input `gate_inputs.txt` lists under `DIR/<repository>`; `check DIR` prints each input's variable and directory, or refuses. See "The scenario inputs in the CPU gates" below. |
@@ -240,6 +241,8 @@ docker exec <user>_gate bash -c 'tar -C <tree> --exclude=atom/mesh/target -cf - 
   cargo fetch && cp Cargo.lock /app/ATOM/atom/mesh/Cargo.lock'
 docker exec <user>_gate git config --global --add safe.directory '*'
 docker exec <user>_gate python3 -m pip install --no-deps -r <tree>/scripts/compass/cpu_gate_aiperf_deps.txt
+docker exec <user>_gate python3 -m pip install --no-deps --target /opt/mlperf-endpoints \
+  <dir>/inference_endpoint-0.1.0-py3-none-any.whl -r <tree>/scripts/compass/cpu_gate_mlperf_deps.txt
 ```
 
 "atomesh's cargo tests run offline" below says why `cargo fetch` runs once. The
@@ -258,6 +261,21 @@ The image installs no `aiperf` in `/opt/venv` (agentx-harness has its own
 wheel's dependencies come from `cpu_gate_aiperf_deps.txt`, installed without
 theirs so that no package the image ships changes version. Its mooncake
 extension imports; nightly 20261103's did not until moved aside.
+
+The last line installs the MLPerf Endpoints client, whose own code
+`client.sh --mlperf-endpoints` runs (`compass/engines/atom/mlperf/upstream.py`),
+into a directory of its own: the wheel `pip wheel --no-deps` builds from
+`inference-endpoint @ git+https://github.com/mlcommons/endpoints@4b385eb53cac362e47d3fb14a78a566ebf181e7d`
+(`inference_endpoint-0.1.0-py3-none-any.whl`; build it where `pip` can fetch
+`uv_build`), and `cpu_gate_mlperf_deps.txt`. The client
+pins msgspec 0.20.0, and its event record does not build on the image's
+0.23.0, so the directory leads `PYTHONPATH` in the client's processes alone
+(`client.sh`, the tests' `in_site`); nothing in `/opt/venv` changes. Another
+directory is named by `COMPASS_MLPERF_SITE`. The gates refuse a run, 96, whose
+MLPerf tests would skip for want of it (`_lib.sh`, `compass_mlperf`), and the
+plugin refuses a client whose package holds a file its `RECORD` does not list,
+or lists with another sha256, or whose `RECORD` is not the pinned one
+(`upstream.check`).
 
 On a host with GPUs, also mount an empty directory over `/sys/class/kfd`
 (`-v <empty dir>:/sys/class/kfd:ro`). Without `/dev/kfd` the container has no

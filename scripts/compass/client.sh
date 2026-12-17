@@ -9,6 +9,10 @@
 #        client.sh OUT --agentx --concurrency C [--duration S] [--after DIR]... [--stop]
 #        client.sh OUT --recipe --concurrency C [--duration S] [--after DIR]... [--stop]
 #        client.sh OUT --sweep --traces A-B --stop
+#        client.sh OUT --mlperf-endpoints DATASET --concurrency C [--trajectories N]
+#            [--method s8|f] [--stop-issuing] [--max-issue-s S] [--after DIR]... [--stop]
+#        client.sh OUT --mlperf-endpoints DATASET --points C:N[,C:N]... [--method s8|f]
+#            [--stop-issuing] [--max-issue-s S] [--after DIR]... [--stop]
 #   OUT              the server's --out, whose server.json names its URL and,
 #                    for a simulated server, its run file; a deploy.sh OUT's
 #                    prefill/server.json names its prefill instance's URL, as
@@ -64,6 +68,42 @@
 #                    fails no stop, then the run's report, OUT/report.html
 #                    (compass/tools/report/html.py), all of which deploy.sh
 #                    writes for a deployment as it stops
+#   --mlperf-endpoints DATASET
+#                    in place of aiperf, the MLPerf Endpoints v1.0 agentic
+#                    client's own code (mlcommons/endpoints 4b385eb, installed
+#                    in COMPASS_MLPERF_SITE, by default /opt/mlperf-endpoints,
+#                    which leads PYTHONPATH in its processes) over DATASET, the
+#                    official agentic JSONL or one of its format, against a
+#                    simulated server alone: C users, --trajectories N of
+#                    them (default 613; official runs a multiple of 613),
+#                    salted, with the dataset's tool delays, the seeded order
+#                    (seed 42), stop_issuing_on_first_user_complete false
+#                    (--stop-issuing: true) and the 455 line's stop once every
+#                    window turn has ended; --max-issue-s S stops issuing S
+#                    simulated seconds in, as max_issue_duration_ms, the
+#                    DeepSeek-V4.1-Flash PD line's 600 s window. It writes
+#                    OUT/client/events.jsonl (the client's records) and
+#                    mlperf_turns.jsonl, OUT/artifacts' profile_export.jsonl,
+#                    client_run.json, workload.json, the client's
+#                    final_snapshot.json and result_summary.json, and
+#                    mlperf.json, the client's window metrics next to
+#                    InferenceX's from the same turns (compass/engines/atom/
+#                    mlperf, compass/tools/validate/mlperf.py); with --stop,
+#                    no request split or HTML report, which read aiperf's raw
+#                    records. MLPERF_EXTRA_ARGS adds `python -m
+#                    compass.engines.atom.mlperf run` options (--preset,
+#                    --osl, --tokenizer, --seed, --no-sigint, ...). --method s8
+#                    or f takes that 455 method's stop rules, preset, output
+#                    lengths and, without --trajectories, the budget its table
+#                    states for C (compass/engines/atom/mlperf/__init__.py,
+#                    METHODS); a flag given wins
+#   --points C:N,... in place of --concurrency, one point after another on the
+#                    one server, as the 455 line's 12-02 sweep ran c512, c1024
+#                    and c2560: point k at concurrency C with N trajectories
+#                    into OUT/mlperf/<k>-c<C>/ (its turns, artifacts and
+#                    metrics, each naming the points before it, its sides
+#                    linked to OUT's), each reading the cache the points
+#                    before it left (the salt repeats across points)
 #   --sweep          in place of aiperf, send the JIT sweep of the cell the
 #                    server's engine and traces A to B make, then after the
 #                    stop keep the points its record covers in the server's
@@ -112,15 +152,27 @@
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
-USAGE="usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop] | OUT --agentx|--recipe --concurrency C [--duration S] [--warmup-per-lane N] [--after DIR]... [--stop] | OUT --sweep --traces A-B --stop"
+USAGE="usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop] | OUT --agentx|--recipe --concurrency C [--duration S] [--warmup-per-lane N] [--after DIR]... [--stop] | OUT --sweep --traces A-B --stop | OUT --mlperf-endpoints DATASET --concurrency C [--trajectories N] | --points C:N[,C:N]... [--method s8|f] [--stop-issuing] [--max-issue-s S] [--after DIR]... [--stop]"
 bad() { echo "client: $1; $USAGE" >&2; exit 2; }
 fail() { echo "client: $1" >&2; exit 1; }
 ROOT=$(compass_tree_root) || exit $?
 (($#)) && [[ $1 != -* ]] || bad "no OUT"
-OUT=$1 stop=0 sweep=0 agentx=0 recipe=0 after=()
+OUT=$1 stop=0 sweep=0 agentx=0 recipe=0 after=() mlperf="" mlperf_args=() points=""
 shift
 while (($#)); do
     case $1 in
+    --mlperf-endpoints)
+        [[ -s ${2-} ]] || bad "--mlperf-endpoints takes the dataset, a JSONL file"
+        mlperf=$(realpath "$2")
+        shift ;;
+    --trajectories) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || bad "--trajectories takes a positive integer"; mlperf_args+=(--trajectories "$2"); shift ;;
+    --stop-issuing) mlperf_args+=(--stop-issuing-on-first-user-complete) ;;
+    --max-issue-s) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || bad "--max-issue-s takes whole seconds"; mlperf_args+=(--max-issue-s "$2"); shift ;;
+    --method) [[ ${2-} =~ ^(s8|f)$ ]] || bad "--method takes s8 or f"; mlperf_args+=(--method "$2"); shift ;;
+    --points)
+        [[ ${2-} =~ ^[1-9][0-9]*:[1-9][0-9]*(,[1-9][0-9]*:[1-9][0-9]*)*$ ]] || bad "--points takes C:N[,C:N]..., each a concurrency and its trajectories"
+        points=$2
+        shift ;;
     --traces)
         [[ ${2-} =~ ^(0|[1-9][0-9]*)-(0|[1-9][0-9]*)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) ||
             bad "--traces takes A-B, A at most B"
@@ -142,7 +194,19 @@ while (($#)); do
     shift
 done
 [[ -z ${warmup-} ]] || ((agentx)) || bad "--warmup-per-lane is the agentx scenario's warmup, and takes --agentx"
-if ((agentx)); then
+[[ -n $mlperf || (${#mlperf_args[@]} -eq 0 && -z $points) ]] ||
+    bad "--trajectories, --method, --points, --stop-issuing and --max-issue-s take --mlperf-endpoints"
+if [[ -n $mlperf ]]; then
+    ((!agentx && !sweep)) && [[ -z ${first-} && -z ${duration-} ]] ||
+        bad "--mlperf-endpoints takes its dataset's trajectories, and none of --traces, --agentx, --recipe, --sweep or --duration"
+    if [[ -n $points ]]; then
+        [[ -z ${c-} && " ${mlperf_args[*]} " != *" --trajectories "* ]] ||
+            bad "--points states each point's concurrency and trajectories, in place of --concurrency and --trajectories"
+    else
+        [[ -n ${c-} ]] || bad "--concurrency is required"
+    fi
+    need=(MODEL)
+elif ((agentx)); then
     ((!sweep)) && [[ -z ${first-} ]] || bad "$mode takes every trace, and neither --traces nor --sweep"
     [[ -n ${c-} ]] || bad "--concurrency is required"
     need=(MODEL TRACES HARNESS_PYTHON)
@@ -223,6 +287,77 @@ if ((sweep)); then
     stop_server
     (cd / && python3 -m atom.compass.drive.sweep cover "$OUT") ||
         fail "sweep: atom.compass.drive.sweep cover exited $?"
+    exit 0
+fi
+# The MLPerf client is the run's traffic LP itself (compass/engines/atom/mlperf):
+# no aiperf, no compass-harness. The session header is aiperf's, as below.
+if [[ -n $mlperf ]]; then
+    [[ -n $run_file ]] ||
+        fail "server: --mlperf-endpoints drives a simulated server; against a real one run mlcommons/endpoints 4b385eb itself"
+    export ATOM_COMPASS_RUN=$run_file
+    read -rd '' -a mlperf_extra <<<"${MLPERF_EXTRA_ARGS-}" || :
+    header=$(compass_dynamo_header)
+    # The client and the packages it pins, ahead of the image's (compass/engines/atom/mlperf/upstream.py).
+    site=${COMPASS_MLPERF_SITE:-/opt/mlperf-endpoints}
+    [[ -d $site/inference_endpoint ]] ||
+        fail "mlperf: no MLPerf Endpoints client in $site (COMPASS_MLPERF_SITE); see scripts/compass/README.md"
+    # Each point: its directory, concurrency and trajectories (empty: --trajectories
+    # or the method's table, in mlperf_args). One point runs in OUT itself.
+    dirs=() concs=() budgets=()
+    if [[ -n $points ]]; then
+        [[ ! -e $OUT/mlperf ]] || fail "out: $OUT/mlperf exists; one client run per server --out"
+        IFS=, read -ra plist <<<"$points"
+        for k in "${!plist[@]}"; do
+            concs+=("${plist[k]%%:*}") budgets+=("${plist[k]#*:}")
+            dirs+=("$OUT/mlperf/$k-c${plist[k]%%:*}")
+        done
+        mkdir "$OUT/mlperf"
+    else
+        dirs=("$OUT") concs=("$c") budgets=("")
+    fi
+    trap 'set +e; kill -TERM $(jobs -p) 2>/dev/null; wait' EXIT
+    earlier=("${after[@]}")
+    for k in "${!dirs[@]}"; do
+        dir=${dirs[k]} log=${dirs[k]}.log point=(--concurrency "${concs[k]}")
+        [[ $dir != "$OUT" ]] || log=$OUT/mlperf.log
+        [[ -z ${budgets[k]} ]] || point+=(--trajectories "${budgets[k]}")
+        [[ $dir == "$OUT" ]] || point+=(--server "$OUT")
+        ((${#earlier[@]} == 0)) || point+=(--after "${earlier[@]}")
+        (cd / && PYTHONPATH=$site${PYTHONPATH:+:$PYTHONPATH} exec python3 -m compass.engines.atom.mlperf run "$dir" "$mlperf" "${point[@]}" \
+            --model "$MODEL" --session-header "${header:-X-Session-ID}" "${mlperf_args[@]}" "${mlperf_extra[@]}") \
+            >"$log" 2>&1 &
+        wait $! || {
+            rc=$?
+            ((stop)) && (stop_server)
+            fail "mlperf: point $k (c${concs[k]}) exited $rc; see $log"
+        }
+        # A point's sides are the deployment's, so its GPUs are read from them.
+        if [[ $dir != "$OUT" ]]; then
+            for side in "$OUT"/prefill* "$OUT"/decode*; do
+                if [[ -d $side ]]; then ln -s "$side" "$dir/${side##*/}"; fi
+            done
+        fi
+        earlier+=("$dir")
+    done
+    trap - EXIT
+    if ((stop)); then
+        stop_server
+        # No later client run reached the server than the last point.
+        python3 - "${dirs[-1]}/artifacts/client_run.json" <<'EOF' || fail "stop: cannot mark ${dirs[-1]}/artifacts/client_run.json"
+import json, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+path.write_text(json.dumps(json.loads(path.read_text()) | {"server_stopped": True}, sort_keys=True))
+EOF
+        (cd / && python3 -m atom.compass.report.prometheus "$OUT") ||
+            echo "client: prometheus: atom.compass.report.prometheus exited $?" >&2
+        echo "client: no request split or report.html for an MLPerf run: they read aiperf's raw records"
+    fi
+    for dir in "${dirs[@]}"; do
+        (cd / && PYTHONPATH=$site${PYTHONPATH:+:$PYTHONPATH} python3 -m compass.tools.validate.mlperf "$dir") ||
+            fail "mlperf: compass.tools.validate.mlperf exited $? on $dir"
+    done
     exit 0
 fi
 # Importing compass_harness also checks the aiperf it would run against.
