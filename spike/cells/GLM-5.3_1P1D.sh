@@ -4,10 +4,11 @@
 # its host laws and memory readings), re-keyed to this tree by spike/lawfile_rekey.py into IN/glmB/rekeyed/ (the Ruling
 # of 2026-12-16 06:39 UTC), and Cell A's store re-keyed to this tree (IN/laws/GLM.env).
 # Switches no artifact records: COMPASS_PREFILL_WAITS_PREVIOUS=1, under which calv2a12345 was fitted; ATOM_PD_EARLY_HANDOFF=0,
-# as the reals' ATOM (6eccd5dd4) had no early handoff. Client as GLM-5.3_TP4's but c128's 5 warmup requests a lane.
+# as the reals' ATOM (6eccd5dd4) had no early handoff. Client as GLM-5.3_TP4's (c512: grace 3600 s) but c128's 5 warmup
+# requests a lane.
 # POINT: c1 ... c512.
 LAWS=$IN/laws/GLM.env MODEL=$IN/models/glm53 LAWFILES=$IN/glmB/rekeyed RUN_SWITCHES="COMPASS_PREFILL_WAITS_PREVIOUS=1 ATOM_PD_EARLY_HANDOFF=0"
-case $POINT in c128) WARMUP=5 ;; c256) WARMUP=3 ;; c512) WARMUP=1 ;; esac
+case $POINT in c128) WARMUP=5 ;; c256) WARMUP=3 ;; c512) WARMUP=1 GRACE=3600 ;; esac
 . "$(dirname "${BASH_SOURCE[0]}")/_perry.sh"
 serve() {  # OUT: the graded sims' deploy.sh command, at this tree
   local m=(--model "$MODEL" --trust-remote-code -tp 4 --kv_cache_dtype fp8 --enable_prefix_caching --max-model-len 1048576

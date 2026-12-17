@@ -14,8 +14,15 @@ rekey() {  # SET SRC STACK STEP... -- HOST...: SRC re-keyed into IN/laws/SET; EN
   rm -rf "$IN/laws/$set" "/tmp/rekey_$set"; mkdir -p "$IN/laws"; cp -a "$src" "/tmp/rekey_$set"
   # a link the copy cannot follow here (#4682's store links its JIT library, real servers' kernel cache, off the node)
   find "/tmp/rekey_$set" -xtype l -print -delete | sed 's/^/dropped dangling link: /'
+  local g x; for g in ${LEAVE_OUT:-}; do for x in "/tmp/rekey_$set"/$g; do
+    [ -e "$x" ] && echo "left out: ${x#/tmp/rekey_$set/}" && rm -rf "$x"; done; done
   (cd / && python3 "$T/scripts/compass/pair/rekey.py" "/tmp/rekey_$set" "$IN/laws/$set" "$D" "$stack" "$@") | tee "$IN/laws/$set.rekey.log"
   rm -rf "/tmp/rekey_$set"
+}
+single() {  # SET STACK STEP HOST: a one-server cell's store IN/src/SET re-keyed; IN/laws/SET.env names STORE, STEP, HOST
+  rekey "$1" "$IN/src/$1" "$2" "$3" -- "$4"
+  read -r _ a b < <(grep '^TOKENS' "$IN/laws/$1.rekey.log")
+  echo "STORE=$IN/laws/$1 STEP=$a HOST=$b" > "$IN/laws/$1.env"
 }
 for set in "$@"; do case $set in
   R)  # #4315's P and X: store R (IRSW4 laws v2gA_h0bsq_r3kpsC as #4571 re-keyed them), prefill DP2 EP + Store: mono 16
@@ -38,5 +45,15 @@ for set in "$@"; do case $set in
     rekey GLM "$IN/src/GLM" 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 395cd2754d0f -- cb465e90afd5
     read -r _ a b < <(grep '^TOKENS' "$IN/laws/GLM.rekey.log")
     echo "STORE=$IN/laws/GLM STEP=$a HOST=$b" > "$IN/laws/GLM.env" ;;
+  # Perry's Cell A stores as their graded sims read them, copied from g08 with the owner's authorization (JIT library
+  # left out, md5 checked) to /share_nfs/xingjche/agent_team/perry_stores/SET, then to IN/src/SET
+  DPA4) single DPA4 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' dcef599e3ea7 480610071d0b ;;  # hcT6PF_hkbc
+  DEPA2) single DEPA2 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 1ef15307edea a5c20afd8f67 ;;  # de2PbPMf1_hkb
+  M31)  # v2MFS_hkbx. Its store also holds g08's aiter 95d211284 platform readings and probe record, which its graded
+        # runs did not read (their run.json: stack aiter c2f06e016, machine "mi355x at 094ac3d2784b") and which re-keyed
+        # to one stack would take the same key as the ones they read: left out of the copy
+    LEAVE_OUT='platform_readings/*-aiter-95d211284-* probe_record/*-aiter-95d211284-*' \
+      single M31 'rocm 7.2.4 / aiter c2f06e016 / rccl 2.27.7' a1b0b95d1bb2 26c996789c36 ;;
+  Q38) single Q38 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 4a28b3f1de5b 186996e32206 ;;  # q38a1r_sldsrpt
   *) echo "laws.sh: no set $set"; exit 2 ;;
 esac; cat "$IN/laws/$set.env"; done
