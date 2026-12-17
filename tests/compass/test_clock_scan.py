@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""`python -m compass.tools.clock_scan`: over a fixture tree with one read of
+each kind, it prints exactly the reads `compass.core.hooks.install` leaves on
+the real clock, and their count."""
+
+import importlib
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from compass.core import hooks, runtime
+from compass.core.runfile import ENV
+from compass.tools import clock_scan
+
+#: A listed module: the reads in the defs named in HOOKED take the run's clock
+#: once its `time`, `monotonic` and `now` are rebound; every other read stays
+#: on the machine's.
+HOOKED_MODULE = """\
+import functools
+import time
+import time as wall
+from time import monotonic, perf_counter
+
+STARTED = time.time()
+now = time.perf_counter
+later = time.monotonic
+
+
+class Window:
+    clock = time.monotonic
+
+    def __init__(self):
+        self._clock = time.time
+
+    def read(self):
+        return self._clock()
+
+
+def step(wall_clock=time.monotonic):
+    return wall_clock()
+
+
+TICK = functools.partial(time.monotonic)
+
+
+def module_attribute():
+    return time.time()
+
+
+def from_import():
+    return monotonic()
+
+
+def unlisted_name():
+    return perf_counter()
+
+
+def listed_alias():
+    return now()
+
+
+def alias_at_import():
+    return later()
+
+
+def other_clock():
+    return time.time_ns()
+
+
+def second_import():
+    return wall.monotonic()
+"""
+LISTED = {"scanned.hooked": ("time", "monotonic", "now")}
+HOOKED = {"read", "module_attribute", "from_import", "listed_alias"}
+
+#: An unlisted module: one read the adapter keeps by site, one it does not.
+PLAIN_MODULE = """\
+import time
+
+
+def f():
+    return time.monotonic()
+
+
+def g():
+    return time.time()
+"""
+ALLOW_FILES = {"scanned/kept.py": "a tool's provenance stamp, outside any run"}
+ALLOW_SITES = {("scanned/plain.py", "g", "time.time"): ("a kept read", 1)}
+
+#: The unhooked reads, as (module, the line's text, call, scope).
+UNHOOKED = [
+    ("hooked", "STARTED = time.time()", "time.time", "<module>"),
+    ("hooked", "    clock = time.monotonic", "time.monotonic", "Window"),
+    ("hooked", "def step(wall_clock=time.monotonic):", "time.monotonic", "step"),
+    (
+        "hooked",
+        "TICK = functools.partial(time.monotonic)",
+        "time.monotonic",
+        "<module>",
+    ),
+    ("hooked", "    return perf_counter()", "time.perf_counter", "unlisted_name"),
+    ("hooked", "    return later()", "time.monotonic", "alias_at_import"),
+    ("hooked", "    return time.time_ns()", "time.time_ns", "other_clock"),
+    ("hooked", "    return wall.monotonic()", "time.monotonic", "second_import"),
+    ("plain", "    return time.monotonic()", "time.monotonic", "f"),
+]
+LP_NOW = 42.0
+
+
+@pytest.fixture
+def tree(tmp_path):
+    package = tmp_path / "scanned"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "hooked.py").write_text(HOOKED_MODULE)
+    (package / "plain.py").write_text(PLAIN_MODULE)
+    (package / "kept.py").write_text("import time\n\nSTAMP = time.time()\n")
+    return package
+
+
+@pytest.fixture
+def adapter(monkeypatch):
+    """`--adapter fixture` names these lists."""
+    declared = SimpleNamespace(
+        CLOCK_MODULES=LISTED, ALLOW_FILES=ALLOW_FILES, ALLOW_SITES=ALLOW_SITES
+    )
+    monkeypatch.setitem(sys.modules, "compass.engines.fixture.clock_modules", declared)
+
+
+def _line(text: str, line: str) -> int:
+    return text.splitlines().index(line) + 1
+
+
+def test_the_scan_prints_exactly_the_unhooked_reads_and_their_count(
+    tree, adapter, capsys
+):
+    assert clock_scan.main([str(tree), "--adapter", "fixture"]) == 1
+    sources = {"hooked": HOOKED_MODULE, "plain": PLAIN_MODULE}
+    reads = [
+        f"  {tree / f'{module}.py'}:{_line(sources[module], line)}  {call}  in {scope}"
+        for module, line, call, scope in UNHOOKED
+    ]
+    printed = capsys.readouterr().out.splitlines()
+    assert (
+        printed[0]
+        == f"clock-source lint: {len(UNHOOKED)} real-clock read(s) on the simulated path:"
+    )
+    assert printed[1 : 1 + len(reads)] == reads
+    assert printed[-1] == f"UNHOOKED_TIME_READS={len(UNHOOKED)}"
+
+
+#: Each read of the listed module, by the line holding it, and how a test
+#: takes it from the imported module.
+READS = {
+    "read": ("        return self._clock()", lambda m: m.Window().read()),
+    "class": ("    clock = time.monotonic", lambda m: m.Window.clock()),
+    "step": ("def step(wall_clock=time.monotonic):", lambda m: m.step()),
+    "tick": ("TICK = functools.partial(time.monotonic)", lambda m: m.TICK()),
+    "started": ("STARTED = time.time()", lambda m: m.STARTED),
+    **{
+        name: (line, lambda m, name=name: getattr(m, name)())
+        for name, line in (
+            ("module_attribute", "    return time.time()"),
+            ("from_import", "    return monotonic()"),
+            ("unlisted_name", "    return perf_counter()"),
+            ("listed_alias", "    return now()"),
+            ("alias_at_import", "    return later()"),
+            ("second_import", "    return wall.monotonic()"),
+        )
+    },
+}
+
+
+def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkeypatch):
+    """The fixture module imported under a run after `install`: the reads the
+    scan does not report read the LP clock, every one it reports does not."""
+    reported = {
+        read.line
+        for read in clock_scan.ClockScan(LISTED).scan_source(
+            HOOKED_MODULE, str(tree / "hooked.py")
+        )
+    }
+    passed = {
+        name
+        for name, (line, _) in READS.items()
+        if _line(HOOKED_MODULE, line) not in reported
+    }
+    monkeypatch.setenv(ENV, "run.json")
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    monkeypatch.syspath_prepend(str(tree.parent))
+    hooks.install(LISTED)
+    module = importlib.import_module("scanned.hooked")
+    runtime.install(SimpleNamespace(read_clock=lambda: LP_NOW))
+    try:
+        on_lp_clock = {
+            name for name, (_, read) in READS.items() if read(module) == LP_NOW
+        }
+        with pytest.raises(AttributeError):
+            module.other_clock()
+    finally:
+        runtime.install(None)
+        sys.modules.pop("scanned.hooked", None)
+        sys.modules.pop("scanned", None)
+    assert on_lp_clock == passed == HOOKED
+
+
+def test_a_tree_with_only_hooked_reads_prints_zero(tmp_path, adapter, capsys):
+    package = tmp_path / "scanned"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "hooked.py").write_text(
+        "import time\n\n\ndef f():\n    return time.time()\n"
+    )
+    assert clock_scan.main([str(package), "--adapter", "fixture"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "clock-source lint: clean over 2 module(s), 0 file(s) allow-listed",
+        "UNHOOKED_TIME_READS=0",
+    ]
+
+
+def test_a_tree_holding_no_module_prints_no_count(tmp_path, adapter, capsys):
+    assert clock_scan.main([str(tmp_path), "--adapter", "fixture"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        f"clock-source lint: no module under {tmp_path}, nothing checked"
+    ]

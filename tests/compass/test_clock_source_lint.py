@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The clock-source lint: clean over `compass`, and fired by a seeded read."""
+"""The clock scan over ATOM: clean over `compass`, and fired by a seeded read."""
 
 import os
 
@@ -7,6 +7,7 @@ import pytest
 
 import atom.compass
 import atom.utils.clock
+from compass.tools.clock_scan import ClockScan
 from tests.compass.clock_source import (
     CORE_ALLOW_LIST,
     DEFAULT_ALLOW_LIST,
@@ -123,6 +124,22 @@ CLOCK_READS_THAT_FIRE = {
         ),
         "engine.py:6  time.monotonic  in f",
     ),
+    "parameter-default": (
+        "import time\n\n\ndef f(clock=time.monotonic):\n    return clock()\n",
+        "engine.py:4  time.monotonic  in f",
+    ),
+    "class-attribute": (
+        "from time import perf_counter\n\n\nclass A:\n    clock = perf_counter\n",
+        "engine.py:5  time.perf_counter  in A",
+    ),
+    "functools-partial": (
+        "import functools\nimport time\n\nnow = functools.partial(time.time)\n",
+        "engine.py:4  time.time  in <module>",
+    ),
+    "partial-imported": (
+        "from functools import partial\nfrom time import monotonic\n\nnow = partial(monotonic)\n",
+        "engine.py:4  time.monotonic  in <module>",
+    ),
 }
 
 #: Calls whose name ends in a listed one and which are not it. Each is a
@@ -173,7 +190,7 @@ class TestTheClockSourceLint:
         (tmp_path / "backends").mkdir()
         module = tmp_path / "backends" / "step.py"
         module.write_text(SIMULATED_PATH_WITH_A_REAL_READ, encoding="utf-8")
-        code, report = ClockSourceLint().check(str(tmp_path))
+        code, report = ClockScan().check(str(tmp_path))
         assert code == 1
         assert report == "\n".join(
             [
@@ -184,8 +201,9 @@ class TestTheClockSourceLint:
                     "A run charges simulated seconds for the work it models. A "
                     "real read puts machine seconds into the same record, and the "
                     "mixture is reported as one modelled number. Take the time "
-                    "from the run's clock, or add the file to the allow-list with "
-                    "the reason it stays real."
+                    "from the run's clock, list the module with the name that "
+                    "binds the clock, or allow-list the read with the reason it "
+                    "stays real."
                 ),
             ]
         )
@@ -194,7 +212,7 @@ class TestTheClockSourceLint:
         """A docs directory or a mistyped root would otherwise report clean."""
         (tmp_path / "README.md").write_text("# docs\n")
         root = str(tmp_path)
-        assert ClockSourceLint().check(root) == (
+        assert ClockScan().check(root) == (
             1,
             f"clock-source lint: no module under {root}, nothing checked",
         )
@@ -202,7 +220,7 @@ class TestTheClockSourceLint:
     def test_an_asyncio_timer_is_not_a_read(self):
         """A simulated run's event loop keeps virtual time, so its timers do too."""
         source = "import asyncio\n\n\nasync def f():\n    await asyncio.sleep(1)\n"
-        assert ClockSourceLint().scan_source(source, "engine.py") == ()
+        assert ClockScan().scan_source(source, "engine.py") == ()
 
     def test_the_clean_line_counts_what_this_scan_skipped(self, tmp_path):
         """A tree holding none of the listed files is a tree with no exemptions.
@@ -211,7 +229,7 @@ class TestTheClockSourceLint:
         """
         module = tmp_path / "step.py"
         module.write_text("x = 1\n", encoding="utf-8")
-        lint = ClockSourceLint(allow_list={"detect/sampler.py": "the sampler"})
+        lint = ClockScan(allow_list={"detect/sampler.py": "the sampler"})
         code, report = lint.check(str(module))
         assert code == 0
         assert report == (
@@ -230,21 +248,21 @@ class TestHowFarOneAllowListEntryReaches:
         that has been moved or deleted excuses nothing while still reading as a
         recorded decision.
         """
-        modules = ClockSourceLint.modules(SIMULATED_PATH)
+        modules = ClockScan.modules(SIMULATED_PATH)
         for entry, reason in DEFAULT_ALLOW_LIST.items():
-            alone = ClockSourceLint(allow_list={entry: reason})
+            alone = ClockScan(allow_list={entry: reason})
             matched = [path for path in modules if alone.allowed(path) is not None]
             assert len(matched) == 1, f"{entry} matches {len(matched)} module(s)"
 
     def test_two_files_sharing_a_whole_tail_are_both_excused(self, tmp_path):
         """The gap the guard above looks for: multiplicity, not anchoring."""
-        lint = ClockSourceLint(allow_list={"detect/sampler.py": "the sampler"})
+        lint = ClockScan(allow_list={"detect/sampler.py": "the sampler"})
         assert lint.allowed("/one/compass/tools/detect/sampler.py")
         assert lint.allowed("/another/vendored/detect/sampler.py")
 
     def test_a_directory_merely_ending_in_the_entry_is_not_excused(self):
         """Counting how many modules an entry stands for needs a segment boundary."""
-        lint = ClockSourceLint(allow_list={"detect/sampler.py": "the sampler"})
+        lint = ClockScan(allow_list={"detect/sampler.py": "the sampler"})
         assert lint.allowed("detect/sampler.py")
         assert lint.allowed("/one/compass/NOTdetect/sampler.py") is None
 
@@ -258,7 +276,7 @@ class TestWhatCountsAsAClockRead:
         ids=CLOCK_READS_THAT_FIRE.keys(),
     )
     def test_every_spelling_of_a_real_read_is_found(self, source, expected):
-        reads = ClockSourceLint().scan_source(source, "engine.py")
+        reads = ClockScan().scan_source(source, "engine.py")
         assert [str(read) for read in reads] == [expected]
 
     @pytest.mark.parametrize(
@@ -266,4 +284,4 @@ class TestWhatCountsAsAClockRead:
     )
     def test_a_name_merely_ending_in_a_listed_one_is_not_a_read(self, source):
         """A false positive here is a red gate on code that is doing nothing wrong."""
-        assert ClockSourceLint().scan_source(source, "engine.py") == ()
+        assert ClockScan().scan_source(source, "engine.py") == ()
