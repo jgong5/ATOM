@@ -1468,14 +1468,16 @@ def derive(files, title="", raw_diff=""):
         hit("stateful-prefix-cache", "I1")
 
     # process-env-write -- J1, the iron rule (user, 2026-12-01): product code under atom/
-    # must not leave the process environment changed. Anchored on hi_contract.py's check(),
+    # and compass/ must not leave the process environment changed. Anchored on hi_contract.py's check(),
     # whose unrestored os.environ.setdefault("FLYDSL_GPU_ARCH", ...) leaked into the M3 mono
     # tests that ran after it in one process; 34 failed once pytest-xdist split them apart.
     # atom/process_env.py is exempt: scoped_env(), the entrypoint setups and the one named
     # exception, the forms the rule allows, are the only writes that belong there. atom/plugin/ is out of
-    # scope: it runs inside a host engine's process, which ATOM does not own.
+    # scope: it runs inside a host engine's process, which ATOM does not own. A compass/ write
+    # still derives J1 when its function is one tests/compass/process_env_writes.py lists: a
+    # diff carries no function name, so the reviewer reads the list.
     if any(process_env_writes(f["add"]) for p, f in files.items()
-           if p.startswith("atom/") and p != PROCESS_ENV_MODULE
+           if p.startswith(("atom/", "compass/")) and p != PROCESS_ENV_MODULE
            and not p.startswith(PLUGIN_PREFIX)):
         hit("process-env-write", "J1")
 
