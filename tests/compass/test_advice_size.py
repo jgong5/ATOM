@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""The sizing estimate over the replay's caches: each deployment's checks,
-N*, and the rounds of simulations near it."""
+"""The sizing estimate over the replay's caches: each deployment's fixed
+point and checks."""
 
 import json
-import random
 import subprocess
 import sys
 
@@ -127,85 +126,15 @@ def m31(monkeypatch):
     )
 
 
-def _names(points):
-    return ["{}P{}D".format(*p.deployment) for p in points]
-
-
 def test_minimax_m31_c256_judges_each_deployment_as_its_computation(m31):
-    assert m31.nstar() == 20
     for (x, y), want in TABLE.items():
         row = m31.row(x, y)
         assert list(row.ratios.values()) == pytest.approx(want, rel=0.05), (x, y)
         assert row.binds == list(size.BOUNDS)[want.index(max(want))]
         assert row.stable == (max(want) <= 1)
-    assert _names(m31.plan()) == ["4P1D", "3P1D", "5P1D", "4P2D"]
-
-
-def test_stated_outcomes_bracket_the_answer_and_step_up_once(m31):
-    m31.plan()
-    met = {(4, 1): False, (3, 1): False, (5, 1): False, (4, 2): True}
-    assert _names(m31.plan(met, (4, 2))) == ["3P2D", "5P2D", "4P3D"]
-    met |= {(3, 2): True, (5, 2): True, (4, 3): False}
-    assert _names(m31.plan(met, (3, 2))) == ["2P2D"]
-    met[(2, 2)] = False
-    assert m31.plan(met, (3, 2)) == ()
-    assert (m31.bracket(met, (3, 2)), m31.edge(met, (3, 2))) == ([], False)
-    record = json.loads(json.dumps(m31.record(met | {(2, 2): True}, (2, 2))))
-    shown = size.lines(record)
-    assert "  mu: 185,000 (test)" in shown
-    assert shown[-5:] == [
-        "N* 20 GPUs",
-        (
-            "round 1: 4P1D (stable at N*), 3P1D (one smaller), 5P1D (one larger),"
-            " 4P2D (one larger)"
-        ),
-        "round 2: 3P2D (bracket), 5P2D (step up), 4P3D (step up)",
-        "round 3: 2P2D (bracket)",
-        "answer 2P2D: not bracketed: 1P2D not simulated; 2P1D not simulated",
-    ]
-
-
-def test_with_no_point_met_the_step_up_starts_from_the_largest_once(m31):
-    m31.plan()
-    met = dict.fromkeys([(4, 1), (3, 1), (5, 1), (4, 2)], False)
-    assert _names(m31.plan(met, None)) == ["6P1D", "5P2D", "4P3D"]
-    met |= {(6, 1): False, (5, 2): True, (4, 3): False}
-    assert m31.plan(met, (5, 2)) == ()
-    assert m31.edge(met, (5, 2))
-
-
-def test_the_first_round_takes_the_stable_at_nstar_furthest_below_first(monkeypatch):
-    # Each prefill count's hit shortens TTFT0 and with it the admission hold:
-    # 2P2D, 3P1D and 1P3D are stable at four GPUs, and none below.
-    hits = {1: (0, 1000), 2: (0.5, 1000), 3: (0.7, 1000), 4: (0.75, 1000)}
-    held = dict.fromkeys(range(1, 5), 0)
-    monkeypatch.setattr(replay, "caches", _given(1e9, hits, held))
-    search = size.Search(
-        _inputs(
-            replay.Lanes(42, 10, (), 10.0, 1000.0, 1.0, 0.0),
-            prefill=_side(kv=1e9),
-            decode=_side(kv=1000),
-            mu=5000,
-            admission=(0.1, 0),
-        )
-    )
-    assert search.nstar() == 4
-    first = ["2P2D", "3P1D", "1P3D", "1P2D", "2P1D", "3P2D", "2P3D", "4P1D"]
-    assert _names(search.plan()) == first
-    met = {p.deployment: p.deployment == (4, 1) for p in search.rounds[0]}
-    assert search.plan(met, (4, 1)) == ()
-    assert search.edge(met, (4, 1))
-
-
-def test_no_plan_passes_eight_points_or_repeats_one(m31):
-    for seed in range(200):
-        rng, search = random.Random(seed), size.Search(m31.inputs)
-        met, answer = {}, None
-        while planned := search.plan(met, answer):
-            met |= {p.deployment: rng.random() < 0.5 for p in planned}
-            answer = rng.choice([d for d, ok in met.items() if ok] or [None])
-        every = [p.deployment for r in search.rounds for p in r]
-        assert len(every) == len(set(every)) <= size.POINTS, seed
+    record = json.loads(json.dumps(m31.record()))
+    assert [r["deployment"] for r in record["rows"]][:3] == ["1P1D", "1P2D", "2P1D"]
+    assert (len(record["rows"]), record["inputs"]["mu"]["value"]) == (len(TABLE), 185e3)
 
 
 def test_the_rate_is_the_fixed_point_with_itl_linear_between_rows(tmp_path):
@@ -299,13 +228,6 @@ def test_a_decode_balance_the_estimate_cannot_place_is_refused_by_name(tmp_path)
     )
     with pytest.raises(ValueError, match="decode --dp-load-balance prefix_spread: "):
         size.Search(inputs).row(1, 1)
-
-
-def test_a_point_with_no_stable_deployment_is_refused_naming_what_binds(tmp_path):
-    lanes = _lanes(tmp_path, 2)
-    refusal = "no deployment of at most 2 instances a side is stable at c2: at 2P2D"
-    with pytest.raises(ValueError, match=f"{refusal} the prefill load binds"):
-        size.Search(_inputs(lanes, mu=1e-3)).nstar()
 
 
 def test_the_probe_holds_each_concurrency_s_prompt_and_decode_context(tmp_path):
