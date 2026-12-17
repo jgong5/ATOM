@@ -217,8 +217,15 @@ def _gather_prefix(
         value = tl.where(fp8[:, None], swa, main)
     else:
         value = load_mixed_rows(pool, row, tl.arange(0, D), valid, D)
+    # Element offsets in int64: the scratch holds a prefill tile's 32 queries
+    # (or a decode's every query) times each one's CSR capacity, and at D 512
+    # an int32 `i * D` wraps from row 2**31 // 512 = 4,194,304 on -- 32 queries
+    # of 131,072 rows, a ratio-1 layer over a 128K prompt -- writing below `out`.
+    out_rows = i.to(tl.int64)
     tl.store(
-        out + i[:, None] * D + tl.arange(0, D)[None, :], value, i[:, None] < CAPACITY
+        out + out_rows[:, None] * D + tl.arange(0, D)[None, :],
+        value,
+        i[:, None] < CAPACITY,
     )
 
 
