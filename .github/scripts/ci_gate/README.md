@@ -70,9 +70,9 @@ Defined once and used everywhere:
   run may execute (`RUN_AREAS`: the packaging files, `scripts/`, `docker/`, the
   CI's scripts, actions and data) and its workflow. The plugin and ATOMesh
   suites run only for their own code and their own workflow: the rest of
-  the product code, what they share with ATOM Test and their own CI files are left to
-  ATOM Test, the runs on `main` and a suite's label. Other workflows, CPU unit
-  tests, docs, tools, recipes and `atomrl/` start no suite.
+  the product code, what they share with ATOM Test and their own CI files are
+  left to ATOM Test, the runs on `main` and a suite's label. Other workflows,
+  CPU unit tests, docs, tools, recipes and `atomrl/` start no suite.
 - **A suite's run definition** (`ci_definition_globs`) is everything its run
   executes or reads besides the product code: `RUN_AREAS` and its workflows,
   for every suite, whether or not a change there asks for the suite. A PR that
@@ -163,10 +163,10 @@ else can write:
 What the gate does not decide, on purpose:
 
 - The plugin and ATOMesh suites run for their own code (`atom/plugin/**`,
-  `atom/mesh/**`) and workflow only: a change to the rest of the product code, to how
-  ATOM is installed or to the CI files they share or use (their test scripts,
-  `plugin_ci/`, their Dockerfiles) is ATOM Test's and the runs on `main`'s;
-  their label asks for them. The product code does not import the plugins
+  `atom/mesh/**`) and workflow only: a change to the rest of the product
+  code, to how ATOM is installed or to the CI files they share or use (their
+  test scripts, `plugin_ci/`, their Dockerfiles) is ATOM Test's and the runs
+  on `main`'s; their label asks for them. The product code does not import the plugins
   (where it does, that import is the defect).
 - Runs are matched to a PR by commit: another PR with the same head commit,
   based on a branch whose CI definition was changed, produces runs that count
