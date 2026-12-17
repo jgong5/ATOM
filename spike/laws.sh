@@ -16,6 +16,7 @@ rekey() {  # SET SRC STACK STEP... -- HOST...: SRC re-keyed into IN/laws/SET; EN
   find "/tmp/rekey_$set" -xtype l -print -delete | sed 's/^/dropped dangling link: /'
   local g x; for g in ${LEAVE_OUT:-}; do for x in "/tmp/rekey_$set"/$g; do
     [ -e "$x" ] && echo "left out: ${x#/tmp/rekey_$set/}" && rm -rf "$x"; done; done
+  [ -z "${NO_BUCKETS:-}" ] || python3 -I "$HERE/nobuckets.py" "/tmp/rekey_$set"
   (cd / && python3 "$T/scripts/compass/pair/rekey.py" "/tmp/rekey_$set" "$IN/laws/$set" "$D" "$stack" "$@") | tee "$IN/laws/$set.rekey.log"
   rm -rf "/tmp/rekey_$set"
 }
@@ -55,8 +56,10 @@ for set in "$@"; do case $set in
       single DEPA2 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 1ef15307edea a5c20afd8f67 ;;
   M31)  # v2MFS_hkbx. Its store also holds g08's aiter 95d211284 platform readings and probe record, which its graded
         # runs did not read (their run.json: stack aiter c2f06e016, machine "mi355x at 094ac3d2784b") and which re-keyed
-        # to one stack would take the same key as the ones they read: left out of the copy
-    LEAVE_OUT='platform_readings/*-aiter-95d211284-* probe_record/*-aiter-95d211284-*' \
+        # to one stack would take the same key as the ones they read: left out of the copy. Its runs predate the
+        # prefill token-graph buckets (#2904): spike/nobuckets.py states them empty in the copy's engine configs, as
+        # the cell runs (the Ruling on #4921, 2026-12-17 03:44 UTC)
+    NO_BUCKETS=1 LEAVE_OUT='platform_readings/*-aiter-95d211284-* probe_record/*-aiter-95d211284-*' \
       single M31 'rocm 7.2.4 / aiter c2f06e016 / rccl 2.27.7' a1b0b95d1bb2 26c996789c36 ;;
   Q38) single Q38 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 4a28b3f1de5b 186996e32206 ;;  # q38a1r_sldsrpt
   *) echo "laws.sh: no set $set"; exit 2 ;;
