@@ -40,11 +40,11 @@ from atom.compass.clock import (
     LpId,
     LpRegistry,
     TimelineLog,
-    single_engine_table,
 )
 from atom.compass.clock import authority as authority_module
 from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import kind_of
+from compass.engines.atom.topology import single_engine_table
 
 A, B = LpId("a"), LpId("b")
 INF = math.inf

@@ -57,7 +57,7 @@ from atom.compass import run as compass_run
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.clock_transport import connect, serve
 from atom.compass.drive.gpu import smi_gpus
-from atom.compass.kv import WRITE_REQ_KEY, SimulatedKVConnector
+from atom.compass.kv.connector import WRITE_REQ_KEY, SimulatedKVConnector
 from atom.compass.kv.lmcache_mp import LMCacheMPShell
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory

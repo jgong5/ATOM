@@ -30,7 +30,7 @@ stand-in, `StandInClient`, whose ``exists`` answers as the master's reply did.
   the clock owner stamps a send in a run. It is handed to the owner, through
   #3767's `LPRuntime.offer` where the runtime has it, and made there
   (`StoreShell._send_lookup`). The engine's request channels are offering
-  (`add_mooncake_store`), so under #3767 (b) an arrival inside a forward is
+  (`topology.add_mooncake_store`), so under #3767 (b) an arrival inside a forward is
   granted first and its lookup stamped at that arrival.
 
 Each writer rank (``world`` of them, ATOM's replica world) keeps an ATOM
@@ -996,7 +996,7 @@ class StoreShell:
         - with #3767's `LPRuntime.offer`, the owner makes it once the handler
           is back at its wait point, stamped at that arrival, before it
           releases the next message; as the engine's request channels are
-          offering (`add_mooncake_store`), (b) grants an arrival inside a
+          offering (`topology.add_mooncake_store`), (b) grants an arrival inside a
           forward's TAR first, so it is stamped there too;
         - on a runtime without it (a tree before #3767's base), the shell
           queues it and the owner makes it at its next clock

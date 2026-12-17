@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""No clock call is made while holding a lock, read lexically over `atom/`.
+"""No clock call is made while holding a lock, read lexically over `atom/` and
+`compass/`.
 
 A clock owner parked in `advance_to` or `next_event` waits for its own LP's
 receiving threads to hand over what the grant released. If it holds a lock one
@@ -113,7 +114,9 @@ def check(path: str, source: str) -> tuple[list[str], list[str], list[str]]:
 
 def _check_tree():
     sites, inside, refused = [], [], []
-    for p in sorted((ROOT / "atom").rglob("*.py")):
+    for p in sorted(
+        p for top in ("atom", "compass") for p in (ROOT / top).rglob("*.py")
+    ):
         rel = str(p.relative_to(ROOT))
         s, i, r = check(rel, p.read_text(encoding="utf-8"))
         sites += s
@@ -122,7 +125,7 @@ def _check_tree():
     return sites, inside, refused
 
 
-def test_no_clock_call_in_atom_holds_a_lock():
+def test_no_clock_call_in_atom_or_compass_holds_a_lock():
     sites, inside, refused = _check_tree()
     print("clock call sites checked:\n" + "\n".join(sites))
     assert sites, "the guard found no clock call to check"
@@ -156,19 +159,19 @@ POLL = "def poll(self, timeout_ms: int | None = None) -> bool:"
 
 def test_an_acquire_in_a_function_that_asks_for_time_is_refused():
     line, (_, _, refused) = _seeded(
-        "atom/utils/clock.py", POLL, "self.rt.lock.acquire()"
+        "compass/core/runtime.py", POLL, "self.rt.lock.acquire()"
     )
     assert refused == [
-        f"atom/utils/clock.py:{line}: acquire() in a function that asks for time"
+        f"compass/core/runtime.py:{line}: acquire() in a function that asks for time"
     ]
 
 
 def test_a_with_item_bound_to_nothing_is_refused():
     line, (_, _, refused) = _seeded(
-        "atom/utils/clock.py", POLL, "with self.rt.gate: pass"
+        "compass/core/runtime.py", POLL, "with self.rt.gate: pass"
     )
     assert refused == [
-        f"atom/utils/clock.py:{line}: cannot classify with item self.rt.gate"
+        f"compass/core/runtime.py:{line}: cannot classify with item self.rt.gate"
     ]
 
 
@@ -213,8 +216,8 @@ def test_a_lock_imported_under_another_name_is_read_as_a_lock():
 
 def test_a_clock_call_through_an_alias_is_refused():
     line, (_, _, refused) = _seeded(
-        "atom/utils/clock.py", POLL, "ask = self.rt.next_event"
+        "compass/core/runtime.py", POLL, "ask = self.rt.next_event"
     )
     assert refused == [
-        f"atom/utils/clock.py:{line}: a clock call reached through an alias"
+        f"compass/core/runtime.py:{line}: a clock call reached through an alias"
     ]

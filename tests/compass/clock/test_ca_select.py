@@ -25,13 +25,7 @@ import time
 
 import pytest
 
-from atom.compass.clock import (
-    NER,
-    TAR,
-    ClockAuthority,
-    LpId,
-    prefill_decode_table,
-)
+from atom.compass.clock import NER, TAR, ClockAuthority, LpId
 from atom.compass.clock_transport import MalformedMessage, connect, serve, service
 from atom.compass.clock_transport.stream import _framed, _receive, _SelectServer
 from atom.compass.clock_transport.wire import (
@@ -42,6 +36,7 @@ from atom.compass.clock_transport.wire import (
     decode,
     encode,
 )
+from compass.engines.atom.topology import prefill_decode_table
 
 from . import test_grant_rule as generated
 from .test_clock_transport import AB, A, B, _ask, _later, _result, _table

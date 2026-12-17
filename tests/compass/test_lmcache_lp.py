@@ -34,6 +34,7 @@ from atom.compass.kv.lmcache_server import LMCacheLP
 from atom.compass.spec.rules import SpecRefusal
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom import topology
 from tests.compass.held_ports import held_ports
 
 IPC = 2.0**-10
@@ -145,7 +146,7 @@ def test_the_rows_join_each_dp_rank_to_lmcache(tmp_path, stated):
         assert c.receive is (ReceiveMode.THREAD if thread else ReceiveMode.INLINE)
     assert table.distance(engine, lm) + table.distance(lm, engine) == 2 * lookahead
     # Every channel is owned by the member of the DP rank it names.
-    members = compass_run._members(table, 2)
+    members = topology._members(table, 2)
     ClockAuthority(table, members=members)
     assert "lmcache->engine:transfer#dp1" in members[engine]["dp1"]
     assert "engine->lmcache:transfer#dp0" in members[engine]["dp0"]

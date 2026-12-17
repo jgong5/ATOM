@@ -21,11 +21,12 @@ from starlette.responses import StreamingResponse
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.carriers import sse_stamp
-from atom.compass.clock import NER, ClockAuthority, LpId, prefill_decode_table
+from atom.compass.clock import NER, ClockAuthority, LpId
 from atom.entrypoints.openai import api_server
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import CompassEventLoop, HttpChannel, SimExecutor
+from compass.engines.atom.topology import prefill_decode_table
 
 PER_EVENT = 1e-3
 STREAM = "frontend-D->router:stream"

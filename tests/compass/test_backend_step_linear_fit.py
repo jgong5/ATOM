@@ -942,14 +942,11 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
             shutil.copy(src / name, tree / name)
 
     body = "\n    edited = 1\n"
-    assert (
-        edited("utils/clock.py", "class LPRuntime:\n", "class LPRuntime:" + body) == key
-    )
+    assert edited("utils/clock.py", "\n", "\nedited = 1\n") == key
     assert (
         edited("utils/zmq_shim.py", "class _Socket:\n", "class _Socket:" + body) == key
     )
     assert edited("utils/compass_loop.py", "\n", "\nedited = 1\n") == key
-    assert edited("utils/clock.py", "\ndef now(", "\nedited = 1\ndef now(") != key
     assert edited("utils/zmq_shim.py", "def __getattr__", "def _getattr") != key
     assert edited("model_engine/scheduler.py", "\n", "\nedited = 1\n") != key
 
@@ -962,10 +959,13 @@ def test_the_host_key_hashes_clock_code_by_whether_a_real_run_reaches_it(
 
     import atom
     from atom.compass.run import host_key
+    from compass.core import runtime
 
-    src, tree = Path(atom.__file__).parent, tmp_path / "atom"
-    (tree / "utils").mkdir(parents=True)
-    shutil.copy(src / "utils/clock.py", tree / "utils/clock.py")
+    src, tree = Path(runtime.__file__), tmp_path / "atom"
+    moved = tmp_path / "compass/core/runtime.py"
+    tree.mkdir()
+    moved.parent.mkdir(parents=True)
+    shutil.copy(src, moved)
     monkeypatch.setattr(atom, "__file__", str(tree / "__init__.py"))
     config = SimpleNamespace(
         model=str(tmp_path / "model"),
@@ -980,11 +980,11 @@ def test_the_host_key_hashes_clock_code_by_whether_a_real_run_reaches_it(
         enable_tbo=False,
         enable_tbo_decode=False,
     )
-    text = (src / "utils/clock.py").read_text()
+    text = src.read_text()
 
     def key(old="", new=""):
         assert old in text
-        (tree / "utils/clock.py").write_text(text.replace(old, new, 1))
+        moved.write_text(text.replace(old, new, 1))
         return host_key(config)["atom"]
 
     base = key()
@@ -993,8 +993,11 @@ def test_the_host_key_hashes_clock_code_by_whether_a_real_run_reaches_it(
     assert key("#: The `torch.distributed` collectives", "\n\n#: The ones") == base
     assert key("return True\n\n\ndef settle", "return False\n\n\ndef settle") == base
     assert key("REPLY_WAIT_S = 10.0", "REPLY_WAIT_S = 20.0") == base
+    assert key('STEP = "step"', 'STEP = "steps"') == base
     assert key(" or (reply.predicted_s,)", "") != base
     assert key('_installed: "LPRuntime | None" = None', "_installed = None") != base
+    assert key("\ndef now(", "\nedited = 1\ndef now(") != base
+    assert key("rt.notify(STEP)", "rt.notify(STEP)\n        rt.notify(STEP)") != base
 
 
 def test_the_host_key_leaves_out_a_listed_files_module_docstring(tmp_path, monkeypatch):
@@ -1019,16 +1022,16 @@ def test_the_host_key_leaves_out_a_listed_files_module_docstring(tmp_path, monke
     )
 
     def key(name, doc, now=0):
-        body = f"class LPRuntime:\n    x = 1\n\ndef now():\n    return {now}\n"
+        body = f"class _Socket:\n    x = 1\n\ndef now():\n    return {now}\n"
         (tree / "utils" / name).write_text(f'"""{doc}"""\n\n{body}')
         try:
             return host_key(config)["atom"]
         finally:
             (tree / "utils" / name).unlink()
 
-    base = key("clock.py", "One.")
-    assert key("clock.py", "One,\nthen\ntwo.") == base
-    assert key("clock.py", "One.", now=1) != base
+    base = key("zmq_shim.py", "One.")
+    assert key("zmq_shim.py", "One,\nthen\ntwo.") == base
+    assert key("zmq_shim.py", "One.", now=1) != base
     assert key("other.py", "One.") != key("other.py", "Two.")
 
 

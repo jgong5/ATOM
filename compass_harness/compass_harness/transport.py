@@ -13,7 +13,7 @@ final and with the channel a stamp names when it names one (a stream bypass),
 and rewrites the record's times from the stamps, so aiperf's TTFT, ITL
 and latency read simulated time measured from the send: the request's arrival,
 or behind an encoding ingress the start its stamp names, its arrival at the
-ingress. When the run file states an ingress (`atom.compass.ingress`), the
+ingress. When the run file states an ingress (`compass.pricing.step.ingress`), the
 worker first reports the size of the body it is about to send, which the
 traffic LP prices the ingress's hop on before it stamps the request; under
 ``COMPASS_HARNESS_AIPERF_START`` it does so for the traffic LP's start model.
@@ -22,7 +22,7 @@ When the traffic LP closes a request aiperf is cancelling, it publishes a
 stamp for the cancel; the worker that sent the request POSTs it to the
 request's URL, or on the request's path to the URL the stamp names, with the
 request's own seq in its body and, under a decode lead, the channel it was
-stamped on in its ``tracestate`` entry (`atom.compass.carriers`), reports it
+stamped on in its ``tracestate`` entry (`compass.core.carriers`), reports it
 written, and reads the frontend's answer before it stops.
 
 The two sockets live under the path prefix in ``COMPASS_HARNESS_IPC``.
@@ -39,13 +39,13 @@ from aiperf.common.hooks import on_init, on_stop
 from aiperf.common.models import ErrorDetails
 from aiperf.transports.aiohttp_transport import AioHttpTransport
 
-from atom.compass import ingress
-from atom.compass.carriers import (
+from compass.core.carriers import (
     cancel_body,
     sse_channel,
     sse_stamp,
     tracestate_with,
 )
+from compass.pricing.step import ingress
 from compass_harness import ADDRESS_ENV, aiperf_start
 from compass_harness.timesource import sim_ns as _ns
 
