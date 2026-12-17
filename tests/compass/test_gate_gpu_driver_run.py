@@ -598,6 +598,9 @@ MARKED_PARAM = (
 )
 def test_a_capability_marked_case_that_skips_fails(tmp_path, listed, text, summary):
     out = _pytest(tmp_path, listed, text)
-    assert f"{summary} in" in out, out[-3000:]
+    # The last line's counts, which the throwaway tree's unregistered mark
+    # joins with a warning.
+    counts = out.strip().splitlines()[-1].split(" in ")[0].split(", ")
+    assert summary in counts, out[-3000:]
     if summary in ("1 error", "1 failed"):
         assert "is a capability-marked scenario case, which may not skip" in out
