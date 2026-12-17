@@ -559,9 +559,10 @@ def _pair(points: list, stores: dict, out: Path, corpora: dict) -> list:
     if first.traces not in corpora:
         corpora[first.traces] = replay.chains(first.traces), {}
     chains, lanes = corpora[first.traces]
-    concurrencies = {p.concurrency for p in points}
-    for c in concurrencies - lanes.keys():
-        lanes[c] = replay.lanes(chains, c)
+    concurrencies = sorted({p.concurrency for p in points})
+    for c in concurrencies:
+        if c not in lanes:
+            lanes[c] = replay.lanes(chains, c)
     at = out / "starts" / first.tag
     probed = at.with_name(at.name + ".probe.json")
     probed.parent.mkdir(parents=True, exist_ok=True)

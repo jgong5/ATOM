@@ -7071,6 +7071,18 @@
    "mechanism_why": "the report runs once the run has stopped, from client.sh or deploy.sh, and is no LP, so no simulated time passes in it"
   },
   {
+   "id": "compass/tools/advice/size.py::_ran::subprocess.run( [\"env\", \"-i\", f\"PATH={os.environ['PATH']}\", \"bash\", \"-c\", f\"{script}\\n:\"] + [sys.executable, *map(str, args)], capture_output=True, text=True, c::subprocess_wait#0",
+   "file": "compass/tools/advice/size.py",
+   "symbol": "_ran",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [\"env\", \"-i\", f\"PATH={os.environ['PATH']}\", \"bash\", \"-c\", f\"{script}\\n:\"] + [sys.executable, *map(str, args)], capture_output=True, text=True, c",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "the sizing backtest has bash source a grid's env script, or compose a DeepSeek-V4.1 point from its envR.sh, and waits, with no bound, for the variables and words it prints",
+   "mechanism": "K9",
+   "mechanism_why": "the backtest reads each point's configuration before any start, in a command that is no LP, so no simulated time passes in it"
+  },
+  {
    "id": "atom/distributed/comm_utils.py::gather_rows::gather( [t.view(torch.uint8) if t.element_size() == 1 else t for t in rows] )::collective#0",
    "file": "atom/distributed/comm_utils.py",
    "symbol": "gather_rows",
