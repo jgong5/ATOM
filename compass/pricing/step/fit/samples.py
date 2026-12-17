@@ -255,7 +255,7 @@ def _record(
     engine = level | keyed_of(json.loads(own.read_text()))
     if stated is not None:
         engine, buckets = _stated(own, level | held, buckets, stated)
-    stages, heads, samples = _stages(steps, engine), {}, []
+    stages, heads, samples = stage_records(steps, engine), {}, []
     for k, files in enumerate(stages):
         stage = k if len(stages) > 1 else None
         name = ", ".join(map(digest, files))
@@ -295,7 +295,7 @@ def _record(
     }
 
 
-def _stages(steps: Path, engine: dict) -> list[list[Path]]:
+def stage_records(steps: Path, engine: dict) -> list[list[Path]]:
     """Each pipeline stage's rank records in `steps`, in rank order: stage 0's
     `dp<r>.jsonl`, stage k's `pp<k>.dp<r>.jsonl`, for the stages `engine`, the
     record's `keyed` engine config, states. Records of other stages refuse: a
