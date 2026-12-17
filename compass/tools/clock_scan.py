@@ -55,7 +55,10 @@ because a check whose limits are unstated gets read as a guarantee:
 * a clock handed around as a value other than the three forms above: a walrus,
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
-* a def a listed module calls at import, whose reads run before the hook.
+* a def a listed module calls at import, whose reads run before the hook;
+* a module's name is taken from its path, up through the directories holding
+  an `__init__.py`, so a module in a namespace package is named from below
+  it, matches no listed name, and its reads all count as unhooked.
 
 The list is what has been tried against it, not an enumeration of what Python
 allows.
@@ -129,7 +132,7 @@ def _names(path: str, entry: str) -> bool:
 
 @dataclass(frozen=True)
 class ClockRead:
-    """One call to a real clock: where it is, what it calls, and inside what."""
+    """One real-clock read: where it is, what it reads, and inside what."""
 
     path: str
     line: int
