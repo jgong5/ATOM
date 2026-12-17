@@ -65,9 +65,9 @@ def test_suite_matches_its_workflow(suite):
 SUITE = {s.key: s for s in SUITES}
 ATOM_TEST = SUITE["atom-test"]
 
-# The code each suite's PR run tests. Every PR run installs the whole `atom`
-# package; the plugin and ATOMesh suites leave the rest of it to ATOM Test and
-# the runs on main.
+# The code each suite's PR run tests. Every PR run installs every package of
+# the product; the plugin and ATOMesh suites leave the rest of it to ATOM Test
+# and the runs on main.
 OWN_CODE = {
     "atom-test": [f"{package}/__init__.py" for package in installed_package_dirs()],
     "atom-sglang-test": ["atom/plugin/x.py", "atom/plugin/sglang/x.py"],

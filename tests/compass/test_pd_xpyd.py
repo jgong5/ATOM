@@ -62,10 +62,11 @@ from test_vertical_slice import (
 )
 
 from atom.compass import run as compass_run
-from atom.compass.clock import LpId, prefill_decode_table
+from atom.compass.clock import LpId
 from atom.compass.detect.scenario import check_run
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.held_ports import held_ports
 
 XPYD = {"prefill_instances": 2, "decode_instances": 2}

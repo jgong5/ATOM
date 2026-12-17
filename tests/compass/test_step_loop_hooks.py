@@ -19,12 +19,13 @@ from types import SimpleNamespace
 import pytest
 from aiter_stub import stubbed_aiter
 
-from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock import LpId
 from atom.model_engine.block_table_codec import BlockTableDeltaEncoder
 from atom.model_engine.scheduler import ScheduledBatchOutput
 from atom.model_engine.sequence import SequenceStatus
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import single_engine_table
 from tests.compass.clock.test_lp_runtime import _owner
 
 with stubbed_aiter():

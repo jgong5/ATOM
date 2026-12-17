@@ -14,8 +14,9 @@ import zmq
 from torch.distributed import TCPStore
 
 from atom.compass import clock_transport
-from atom.compass.clock import ClockAuthority, single_engine_table
+from atom.compass.clock import ClockAuthority
 from atom.compass.drive import serve
+from compass.engines.atom.topology import single_engine_table
 from tests.compass.held_ports import held_ports
 
 #: Another process: a listener on each port it is given, on every address and

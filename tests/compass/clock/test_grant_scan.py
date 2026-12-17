@@ -33,7 +33,8 @@ import pytest
 
 from atom.compass.clock import NER, TAR, ClockAbort, ClockAuthority, TimelineLog
 from atom.compass.clock.authority import RUNNING
-from atom.compass.clock.channels import ANY, DecodeLead, prefill_decode_table
+from atom.compass.clock.channels import ANY, DecodeLead
+from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.clock import test_decode_lead as promising
 from tests.compass.clock import test_grant_rule as generated
 

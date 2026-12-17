@@ -30,6 +30,7 @@ from atom.model_engine.engine_core import DPEngineCoreProc
 from atom.utils import clock
 from atom.utils.clock import LPRuntime, WrappedSocket
 from atom.utils.distributed import utils
+from compass.engines.atom import topology
 
 INF = math.inf
 ENGINE, FRONTEND, TRAFFIC = compass_run.ENGINE, compass_run.FRONTEND, LpId("traffic")
@@ -186,7 +187,7 @@ def _thread(target):
 def test_an_idle_step_that_waits_alone_parks_and_releases_its_peer_at_its_now(dp2):
     endpoint, table = dp2["clock_endpoint"], compass_run.channel_table(dp2)
     server = clock_transport.serve(
-        ClockAuthority(table, members=compass_run._members(table, 2)), endpoint
+        ClockAuthority(table, members=topology._members(table, 2)), endpoint
     )
     traffic = clock_transport.connect(TRAFFIC, endpoint)
     traffic.send((NER, INF, [], INF))

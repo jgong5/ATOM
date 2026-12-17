@@ -22,8 +22,11 @@ from atom.compass import run as compass_run
 from atom.compass.backends import KvGeometry
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.clock_transport import serve
-from atom.compass.kv import WRITE_REQ_KEY, SimulatedKVConnectorScheduler
-from atom.compass.kv.connector import WRITE_DONE_KEY
+from atom.compass.kv.connector import (
+    WRITE_DONE_KEY,
+    WRITE_REQ_KEY,
+    SimulatedKVConnectorScheduler,
+)
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.utils import clock
 from atom.utils.distributed import utils as dist_utils

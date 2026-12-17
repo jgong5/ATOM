@@ -762,7 +762,10 @@ once on one host each reach their own server: `compass advice` writes it, with h
 a block's value of it that names either, and hands the
 point's `compass run` or `deploy.sh run` the run file's `lmcache` entry, those flags with
 the request loop's declared laws (`atom/compass/kv/lmcache_server.py::DECLARED_LAWS`,
-`01` D6.1), through `--lmcache FILE` (`13` D80). Each point of a candidate naming a
+`01` D6.1) and `lookup_thread` as the point's instances turn `OFFLOAD_MP_LOOKUP_THREAD`,
+refusing instances that turn it apart, through `--lmcache FILE` (`13` D80); on xPyD the
+deployment's variables carry the switch when on, so each of its processes matches the
+entry. Each point of a candidate naming a
 Store's entry hands its `compass run` or `deploy.sh run` that file through
 `--mooncake-store FILE` (`13` D80), the same file for every point: each point's
 deployment starts its own LP `mooncake_store`, which binds a random port and names it in
@@ -2405,7 +2408,7 @@ one smaller than the answer 4P2D, is simulated only by bracketing the answer.
 D123; `compass/tools/advice/space.py::_candidate` and `SHAPE`;
 `compass/engines/atom/runner/overrides.py` (`kv_pool_sizing`, `publish_planned_transfer`);
 `compass/engines/atom/run/__init__.py::runner` (the readings and the backend installed
-before ATOM sizes the pool) and `::least_output_step` (a step roofline is priced only from
+before ATOM sizes the pool); `compass/engines/atom/topology.py::least_output_step` (a step roofline is priced only from
 a meta build); `compass/engines/atom/advice/check.py::serving` (`fabric.TOPOLOGY_ENV` handed
 to a start); `compass/engines/atom/kv/transfer.py`; `atom/mesh/src/policies/cache_aware.rs`;
 `atom/kv_transfer/disaggregation/pd_admission.py`; `scripts/compass/client.sh`'s agentx

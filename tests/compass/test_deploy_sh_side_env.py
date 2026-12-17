@@ -32,8 +32,8 @@ from test_memory_readings import DOCUMENT
 from test_run_check_side import PAIR, SHARED_ENV, SIDES
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
 from atom.compass.backends.json_file import read_json
+from compass.engines.atom import topology
 
 #: The variables the prefill entry is keyed to, as NAME=VALUE words.
 OWN = [f"{k}={v}" for k, v in SIDES["prefill"][1].items()]
@@ -98,7 +98,7 @@ def test_prefill_env_keys_the_prefill_hops_of_instances_apart_in_no_keyed_variab
 
     assert run["prefill_instances"] == 2
     assert {k: run[k] for k in hops["prefill"]} == hops["prefill"]
-    assert run[compass_run.DECODE_HOPS] == hops["decode"] != hops["prefill"]
+    assert run[topology.DECODE_HOPS] == hops["decode"] != hops["prefill"]
 
 
 def test_two_prefill_instances_whose_env_pick_other_entries_refuse_before_any_process(
@@ -142,5 +142,5 @@ def test_an_on_instance_picks_under_the_environment_its_prefix_starts_it_in(
     run = served(tmp_path, words, env)
 
     assert {k: run[k] for k in hops["prefill"]} == hops["prefill"]
-    assert run[compass_run.DECODE_HOPS] == hops["decode"]
+    assert run[topology.DECODE_HOPS] == hops["decode"]
     assert run["kv_link"] == "inter_node"

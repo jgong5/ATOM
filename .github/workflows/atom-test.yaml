@@ -93,6 +93,7 @@ jobs:
           # tests/test_ci_gate_suites.py keeps this equal to ci_gate/suites.py.
           CI_GATE_PATHS_INCLUDE: |
             atom/**
+            compass/**
             setup.py
             pyproject.toml
             MANIFEST.in

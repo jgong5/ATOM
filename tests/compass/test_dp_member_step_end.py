@@ -26,12 +26,14 @@ from test_vertical_slice import _run_file
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.clock import NER, ClockAuthority, LpId, single_engine_table
+from atom.compass.clock import NER, ClockAuthority, LpId
 from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.runner.overrides import HostDeviceRecurrence
 from atom.utils import clock
 from atom.utils.clock import LPRuntime, WrappedSocket
 from atom.utils.distributed import utils
+from compass.engines.atom import topology
+from compass.engines.atom.topology import single_engine_table
 from tests.compass import sync_scan
 
 TABLE = single_engine_table(
@@ -78,7 +80,7 @@ def test_the_early_member_takes_in_only_what_arrived_by_its_own_step_end(
 ):
     endpoint = f"inproc:test-dp-member-{uuid.uuid4().hex}"
     server = clock_transport.serve(
-        ClockAuthority(TABLE, members=compass_run._members(TABLE, 2)), endpoint
+        ClockAuthority(TABLE, members=topology._members(TABLE, 2)), endpoint
     )
     clock_transport.connect(LpId("traffic"), endpoint).send(
         (NER, math.inf, [], math.inf)
@@ -274,7 +276,7 @@ def test_a_member_returns_at_its_own_pull_with_what_arrived_before_it(
     sends = (0.05, 0.1)
     endpoint = f"inproc:test-dp-pull-{uuid.uuid4().hex}"
     server = clock_transport.serve(
-        ClockAuthority(TABLE, members=compass_run._members(TABLE, 2)), endpoint
+        ClockAuthority(TABLE, members=topology._members(TABLE, 2)), endpoint
     )
     clock_transport.connect(LpId("traffic"), endpoint).send(
         (NER, math.inf, [], math.inf)
@@ -340,7 +342,7 @@ def test_a_member_steps_through_rounds_granted_ahead_at_its_collective(
     targets = (0.0625, 0.0625 + 2.0**-15)
     pulls = (targets[0] + 2.0**-16, targets[1] + 2.0**-16)
     endpoint = f"inproc:test-dp-ahead-{uuid.uuid4().hex}"
-    members = compass_run._members(TABLE, 2)
+    members = topology._members(TABLE, 2)
     authority = ClockAuthority(TABLE, members=members, ceilings=True)
     server = clock_transport.serve(authority, endpoint)
     clock_transport.connect(LpId("traffic"), endpoint).send(

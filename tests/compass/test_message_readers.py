@@ -18,13 +18,18 @@ import msgspec
 import pytest
 import zmq
 
-from atom.compass.clock import LpId, single_engine_table
-from atom.compass.clock.channels import ReceiveMode, add_lmcache, add_mooncake_store
+from atom.compass.clock import LpId
+from atom.compass.clock.channels import ReceiveMode
 from atom.compass.kv.lmcache_mp import LMCacheMPShell
 from atom.compass.kv.lmcache_server import StationLP
 from atom.compass.kv.mooncake_store import StoreShell
 from atom.compass.parity import traffic
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import (
+    add_lmcache,
+    add_mooncake_store,
+    single_engine_table,
+)
 
 ENGINE, LMCACHE, TRAFFIC = LpId("engine"), LpId("lmcache"), LpId("traffic")
 REQ = "frontend->engine:request#dp0"  # a thread channel

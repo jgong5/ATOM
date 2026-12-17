@@ -41,7 +41,7 @@ from compass_harness import fingerprint, session_ids
 # threshold as `atom.compass.run.rare_full_gc` has the run's other processes
 # do, each name here that module's. Not by importing that module: it is heavy,
 # and discovery runs in every aiperf process.
-_run_file = os.environ.get("ATOM_COMPASS_RUN")  # `atom.compass.run.ENV`
+_run_file = os.environ.get("ATOM_COMPASS_RUN")  # `compass.core.runfile.ENV`
 if _run_file and json.loads(Path(_run_file).read_text()).get("rare_full_gc") is True:
     _t0, _t1, _ = gc.get_threshold()
     gc.set_threshold(_t0, _t1, 1_000_000)  # `atom.compass.run.RARE_FULL_GC_GEN2`

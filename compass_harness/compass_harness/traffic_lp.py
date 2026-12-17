@@ -72,7 +72,7 @@ together with an ingress or ``CLIENT_CREDIT_ENV``, which price the same span,
 with ``SEND_ORDER_ENV``, which orders the same sends, and with
 ``CONN_POOL_ENV``, whose new-connection marks it does not stamp.
 
-A run file that states an encoding ingress (``ingress``, `atom.compass.ingress`)
+A run file that states an encoding ingress (``ingress``, `compass.pricing.step.ingress`)
 puts it in front of the HTTP channel's receiver, and the traffic LP prices its
 hop: each worker reports its request's body size before the request is sent,
 the hold stamps no request before its size is in, and `Ingress.admit` gives
@@ -97,7 +97,7 @@ made, the oldest idle one first, kept alive for aiperf's
 gives its connection back to at its final event's arrival; a cancelled
 request's connection is closed. A request with no idle connection left opens a
 new one, and its stamp ends ``"new", True``, which its worker writes into its
-``tracestate`` (`atom.compass.carriers`): the frontend takes new connections
+``tracestate`` (`compass.core.carriers`): the frontend takes new connections
 in one at a time, in their seqs' order, and only kept-alive ones' bodies at
 once (`atom.utils.compass_loop.HttpChannel`). #752 DeepSeek-V4.1 Cell A v2:
 replayed on the records' own client timelines, each request on the aiperf
@@ -160,11 +160,11 @@ from statistics import NormalDist
 import zmq
 import zmq.asyncio
 
-from atom.compass import clock_transport
-from atom.compass import ingress as compass_ingress
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.utils.clock import DIAG_S, LPRuntime
+from compass import engines
+from compass.core import clock_transport, runfile
+from compass.core.clock import LpId
+from compass.core.runtime import DIAG_S, LPRuntime
+from compass.pricing.step import ingress as compass_ingress
 from compass_harness import ADDRESS_ENV, aiperf_start
 from compass_harness.transport import addresses, credit_key
 
@@ -422,14 +422,14 @@ class TrafficLP:
     def from_env(cls) -> "TrafficLP":
         """Join the run the deployment's run file describes: its Clock Authority
         at ``clock_endpoint`` and its channel table."""
-        run = compass_run.spec()
+        run = runfile.spec()
         if run is None:
             raise RuntimeError(
-                f"{compass_run.ENV} is not set: the traffic LP has no run file naming "
+                f"{runfile.ENV} is not set: the traffic LP has no run file naming "
                 "the Clock Authority and the channel table."
             )
         conn = clock_transport.connect(TRAFFIC, run["clock_endpoint"])
-        table = compass_run.channel_table(run)
+        table, _ = engines.topology(run)
         # One channel each way: into the frontend (frontend-P, or the router
         # LP, behind a PD router) and back from the one that streams
         # (frontend-D, or the router LP). Under a chunked transfer the router

@@ -34,10 +34,11 @@ from test_pd_slice import NEEDS_A_PD_RUN, PD, PORTS, PdTraffic, publish_pd_entri
 from test_vertical_slice import CONSTANT, MODEL, TREE, WALL_S, _run_file
 
 from atom.compass import run as compass_run
-from atom.compass.clock import NER, ClockAbort, LpId, prefill_decode_table
+from atom.compass.clock import NER, ClockAbort, LpId
 from atom.compass.detect.scenario import check_run
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.held_ports import held_ports
 
 DP = 2
