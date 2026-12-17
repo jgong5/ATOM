@@ -626,13 +626,27 @@ No skew input and no expert-popularity model.
    production c2560 run used image `-20261213`, and the S8 tree is built on `cb4a48b99`,
    the ATOM of image `-20261215`. Before S8's round, its snapshot is pinned and the tree
    is built or checked at that snapshot's ATOM.
-6. **A wait is priced where its cause is.** On the V4.1 lane tree an output prefill that
-   follows a DP-attention dummy forward waits about 100 ms before its launch (B-WPRE).
-   `fit host` takes it as a constant `W_pre` on every output prefill, which no record
-   supports. A wait the simulated run makes itself, on the device or on a peer, leaves
-   the `W_pre` label, as the R1 wait leaves `W_launch` (`09` D54). A host wait is a
-   host-law term on an output prefill after a dummy forward, held in the law, so no run
-   switch carries it. The cause, read before S8's round, picks the branch (T13).
+6. **The idle flush's wait is the simulated run's own, on a peer** (B-WPRE). On the V4.1
+   lane tree an output prefill can wait about 100 ms before its launch. The cause is
+   ROCm/ATOM#4289, the lane's base. A request whose last token is in flight after its
+   output prefill is held. A rank with nothing to schedule then calls
+   `flush_owed_output`, whose `flush_deferred_output` blocks until that prefill's device
+   end. Only then does the rank run its DP dummy, whose `ForwardMode.decide` collective
+   holds every peer with a real forward. `fit host` took that peer wait as a 28.48 ms
+   constant `W_pre` on every output prefill. So:
+   - **Fit.** A DP-attention host fit sets `COMPASS_FIT_DP_PEER_CUT=1`, the existing
+     fit-time switch, so each peer's `W_pre` leaves out its wait at the forward's DP
+     collective (`step_labels.dp_peer_cuts`). It is no run switch (`RUN_SWITCHES`), and
+     the fit's report records it.
+   - **Run.** `NonAllocatingRunner.flush_deferred_output`, the override of mainsync's
+     `c1e9ac1e6`, prices the flush as local host time: the rank's clock moves to the held
+     forward's device end, plus about 0.6 ms. The next host collective makes the peers
+     wait, as on the GPU. Its `tests/compass/sync_sites.json` row moves from K6 to K1.
+   - **Record.** The recorder stamps the idle flush, as it stamps `flush_pp_send`'s
+     `t_flush_ns`, so the 0.6 ms is fitted from records.
+
+   A replay of the lane's calibration with the cut checks it: TTFT p90 within 10% of the
+   lane's real run. It is running on MI355X.
 
 ### Basis
 
@@ -651,12 +665,30 @@ No skew input and no expert-popularity model.
   about +6% on the deep and symmetric prefill segments, and +0.5% on decode. The lane
   runs MegaMoE as a8w4 and this tree as a4w4, so a law never prices another tree's run
   (item 1).
-- measured, item 6: 351 of 1,537 calibration output prefills (22.8%) wait over 20 ms
-  before launch, 340 of them after a dummy forward; on this tree 4 of 1,533 (0.3%).
-  `fit host` takes a 28.48 ms constant `W_pre`, against the real run's 1.50 ms median,
-  the likely source of the +11.1%, read from the stamps and not yet replayed. A refit with
-  `COMPASS_PREFILL_WAITS_PREVIOUS` left it at 28.48 ms, and `--export` refused the run
-  switch, which no artifact records.
+- measured, item 6 (R_LANEV41): 351 of 1,537 calibration output prefills (22.8%) wait
+  over 20 ms before launch; on this tree 4 of 1,533. `fit host` takes a 28.48 ms
+  constant `W_pre`, against the real run's 1.50 ms median.
+- code, item 6 (B_WPRE): ROCm/ATOM#4289 adds the hold (`_settle_deferred_holds` in
+  `scheduler.py`) and the idle flush (`engine_core.flush_owed_output`), which blocks in
+  `tokenIDProcessor.recv_async_output` on the D2H copy's event. The peers wait in
+  `ForwardMode.decide`'s `sync_dp_metadata`. This tree's calibration commit `6057cfe13`
+  predates #4289 and holds nothing. `i953-mainsync` at `61df0f709` carries it, so this
+  tree meets the same wait once the sync lands.
+- measured, item 6: all 351 long waits sit on flush steps. Each prefill launches about
+  1.6 ms after its last peer enters. That peer is a dummy right after its own output
+  prefill in 351 of 351, entering 0.58 ms (p50) after that prefill's device end. The
+  flush step's device gap is 2.23 ms (p50) against 0.13 ms elsewhere, so a flush costs
+  about 2.1 ms, not 100 ms.
+- measured, item 6: the peer cut applied offline takes the output prefill's `W_pre`
+  label from a 26.72 ms mean to 1.90 ms (this tree: 1.79 ms); the lane's middle and
+  dummy labels fall likewise.
+- code, item 6: the lane's simulated run drops the hold at zero time, since
+  `NonAllocatingRunner` has no `flush_deferred_output`; mainsync's `c1e9ac1e6` returns
+  the held tokens but prices nothing (`sync_sites.json` K6).
+- code and measured, item 6: in production the P/D producer caps each handoff request
+  at `max_tokens=1`, so every P request is held. The flush fires at about one queued
+  request a rank: P-backlog 81 of 123 output prefills, P-rows-b 230 of 320, P-deep and
+  P-rows-a none. D rarely meets it.
 - principle: high cohesion: Compass's code has one home, the integration branch. Two
   hunks were lost to merges between branch copies while that tree was built, the drift a
   second home makes.
@@ -671,8 +703,17 @@ No skew input and no expert-popularity model.
 - Porting the lanes' switches here: M3.1's NVFP4 alone is 33 files, and the result is
   still not the lane's engine. A Compass-only flag accepting NVFP4 on a simulated gfx1250
   (#4947 E1 (c)): a simulated start a real one refuses.
+- Item 6 as a host-law term on an output prefill whose peer flushes: the wait is the
+  peer's remaining device time, 20 to 200 ms, not this rank's host work, and knowing
+  when a peer flushes needs the simulated flush anyway.
+- Item 6 by leaving the flush steps out of the fit: it removes the bias but drops valid
+  prefill samples, prices none of the 2.1 ms, and this tree meets the same steps after
+  the sync.
 - Item 6 by a store edit, this tree's `W_pre` in the lane's law: a handed-off entry is
   immutable (`07` D41), and the value would come from another tree's record.
+- Item 6 by a refit with `COMPASS_PREFILL_WAITS_PREVIOUS`: it acts on an output prefill's
+  `W_inputs`, after the MTP status wait, not on the collective before it. It left
+  `W_pre` at 28.48 ms, and `--export` refuses that run switch, which no artifact records.
 
 ---
 
@@ -723,7 +764,7 @@ departure stated on the cell.
 
 | Cell | Tier | Still needed | Departures today |
 |---|---|---|---|
-| S8 c2560 | graded | round snapshot pinned; P DEP4 records and readings; D records and readings across four hosts (D142); D's acceptance curve (D145); laws after the rebalance (D149); K workers (D147); the prefill wait after a dummy forward (D150 item 6); D's `measure memory` on B0 clear of V9b; three fresh-server rounds | none once D142, D145, D147, D149 and D150 item 6 land |
+| S8 c2560 | graded | round snapshot pinned; P DEP4 records and readings; D records and readings across four hosts (D142); D's acceptance curve (D145); laws after the rebalance (D149); K workers (D147); the idle flush cut, priced and stamped (D150 item 6); D's `measure memory` on B0 clear of V9b; three fresh-server rounds | none once D142, D145, D147, D149 and D150 item 6 land |
 | S7 c64 | graded | round snapshot with ROCm/aiter#9471; one c128-ladder record and its readings; three 3,600 s rounds | none |
 | S8 c16 to c1024 | reported | the roofline on the S8 tree; the c1024 EPLB-off point (8,207.98 tok/s/GPU) is a reported check | one front end until D147 |
 | S7 c4, c8, c128 | reported | the S7 record serves them | none |
@@ -773,11 +814,14 @@ O2 (`--check` runs the start-time offload refusals), B2 (`ATOM_MLA_ABSORB_BF16` 
 (K3's readings derived on the MoRI v2 build), CD2 (`-1` read as the block), B7 (a
 simulated start refuses lossless beside a forced rate, as a GPU start does), B10 and B11,
 the dp-aware P/D simulated hang (R_WARM, off S8's path), and the grader that hides dropped
-bands (R_GRID). From R_LANEV41: B-CLK (`report/split.py` refuses the lane's real records,
-its first token 0.72 s before its hand-over, so the lane has no per-request TTFT split),
-VIF (`check_v1` fails S8's P design on `query_square`, VIF 12.2, on both trees, a
-collinearity of the design), and K4 (prewarm leaves 3 aiter builds and 6 compiles in the
-calibration). Already ruled: CD3 (#4736 (a)) and N3 (#4718 Key 3). Reported to ATOM:
+bands (R_GRID). From R_LANEV41: B-CLK, VIF (`check_v1` fails S8's P design on
+`query_square`, VIF 12.2, on both trees, a collinearity of the design), and K4 (prewarm
+leaves 3 aiter builds and 6 compiles in the calibration). B-CLK is no clock fault:
+`report/split.py` takes a request's hand-over at its rank's next forward that produces
+output, a rule older than ROCm/ATOM#4289. Since #4289 a middle chunk with `flush_prev`,
+or an idle flush, hands the tokens over earlier: 32 of the lane's 773 real requests
+break the rule (0 on this tree), and the split refuses the record. Already ruled: CD3
+(#4736 (a)) and N3 (#4718 Key 3). Reported to ATOM:
 B4 (#4933), B5 (#4745), B6 (#4936), B8.
 
 ---
@@ -827,19 +871,20 @@ NVFP4 port for M3.1 alone (D150).
 
 ## Low confidence
 
-None. Every decision rests on code, a reference or a principle. Three facts are checked
+None. Every decision rests on code, a reference or a principle. Two facts are checked
 before S8's round, not decided here: the ATOM inside image `-20261213` against the S8
-tree's base (D150 item 5), which memory term carries D's 2.60M to 2.78M block spread
-across ranks (D142), and the cause of the lane's prefill wait after a dummy forward,
-which picks D150 item 6's branch. A read of that cause in the lane's ATOM is running.
+tree's base (D150 item 5), and which memory term carries D's 2.60M to 2.78M block
+spread across ranks (D142). D150 item 6's replay is a check of a decided branch, not a
+choice.
 
 ## Dependencies
 
-No spike and no sync issue. The lanes' engine code is not on ROCm/ATOM's main, so no
+No spike and no new sync issue. The lanes' engine code is not on ROCm/ATOM's main, so no
 sync brings it here; the lane trees carry it (D150). External: a B0 node probe
 ([#2438](https://github.com/jgong5/ATOM/issues/2438)), until which every B0 value stays
 assumed; V9b's runs on B0 (D152); the S8 and S7 lanes' calibration rounds and real
-rounds on B0.
+rounds on B0. T13 waits for the ROCm/ATOM main sync already under way (`i953-mainsync`),
+which brings ROCm/ATOM#4289 and the flush override `c1e9ac1e6` here.
 
 ---
 
@@ -890,7 +935,7 @@ Estimates are `line_count.py` code / test lines.
 | T10 | Assumed memory readings and offload provenance | `compass/cost/memory/readings.py`, `compass/engines/atom/drive/measure_memory.py`, tests | 250 / 200 | A2 | this design |
 | T11 | Front-end workers refused by name in `--check` and run | `compass/engines/atom/drive/{run,serve}.py`, tests | 40 / 60 | A3 | this design |
 | T12 | Front-end workers run and recorded | `compass/engines/atom/drive/{record,serve}.py`, `compass/engines/atom/run/__init__.py`, the worker hooks, tests | 600 / 300 | A1 | T11 |
-| T13 | The prefill wait after a dummy forward, on the branch its cause picks | `compass/pricing/step/step_labels.py`, `compass/pricing/step/fit/host.py`, `compass/pricing/step/calib/engine.py`, tests | 150 / 150 | A1 | the read |
+| T13 | The idle flush: priced to the held forward's device end, stamped by the recorder, its peer wait cut in DP-attention fits | `compass/engines/atom/runner/{overrides,step_output}.py`, `tests/compass/sync_sites.json`, `compass/engines/atom/parity/__init__.py`, `compass/pricing/step/fit/host.py` (the flush's host time from the stamp), tests | 160 / 220 | A1 | the `i953-mainsync` landing (`c1e9ac1e6`) |
 
 T1 to T6 and T10 to T11 serve the reported cells and run in parallel; T7, T8, T9, T12 and T13
 serve S8's graded point. The MoRIIO record and transfer slots (D144 item 4) and the pair
@@ -912,7 +957,7 @@ probe (D141 item 5) wait for their triggers. Each finding in D153 is its own iss
 | D147 | Several front ends run as ATOM's hub and K workers, recorded and simulated; refused by name until built. | 2026-12-17 (#5002) |
 | D148 | MegaMoE over MoRI v2 classified from its wire settings, which key a law apart. | 2026-12-17 (#5002) |
 | D149 | EPLB priced as uniform routing over physical experts; laws fitted after the one rebalance; EPLB settings keyed. | 2026-12-17 (#5002) |
-| D150 | One lane tree per lane at its round's snapshot, Compass code flowing one way; engine paths from the lane trees; a wait is priced where its cause is, on the simulated clocks or as a host term after a dummy forward. | 2026-12-17 (#5002) |
+| D150 | One lane tree per lane at its round's snapshot, Compass code flowing one way; engine paths from the lane trees; ROCm/ATOM#4289's idle flush is the run's own wait: DP-attention fits cut it at the collective, the run prices it to the held forward's device end, the recorder stamps it. | 2026-12-17 (#5002) |
 | D151 | B0's datasheet `intra_domain` rate, sourced assumed values, and S8's NIC network file. | 2026-12-17 (#5002) |
 | D152 | The item 2 cells registered in `08` D50 from the lanes' scripts, each with what it still needs. | 2026-12-17 (#5002) |
 | D153 | What is dropped and where each item went. | 2026-12-17 (#5002) |
