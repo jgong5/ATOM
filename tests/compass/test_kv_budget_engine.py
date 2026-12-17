@@ -160,6 +160,7 @@ def _runner(spec, qwen, tp_width, *, utilisation=GPU_MEMORY_UTILIZATION, free=No
         max_num_seqs=MAX_NUM_SEQS,
         max_model_len=MAX_MODEL_LEN,
         pipeline_parallel_size=1,
+        is_multinode_tp=False,
         decode_context_parallel_size=1,
         enforce_eager=False,
         enable_rapidserve=False,
