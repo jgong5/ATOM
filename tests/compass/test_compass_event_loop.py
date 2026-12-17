@@ -30,14 +30,7 @@ import pytest
 import uvicorn
 
 from atom.compass import carriers, clock_transport
-from atom.compass.clock import (
-    NER,
-    ClockAuthority,
-    LpId,
-    Released,
-    prefill_decode_table,
-    single_engine_table,
-)
+from atom.compass.clock import NER, ClockAuthority, LpId, Released
 from atom.entrypoints.openai import api_server
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
@@ -54,6 +47,7 @@ from atom.utils.compass_loop import (
     wrap_decode,
     wrap_encode,
 )
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 TABLE = single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002)
 TRAFFIC, FRONTEND, ENGINE = LpId("traffic"), LpId("frontend"), LpId("engine")

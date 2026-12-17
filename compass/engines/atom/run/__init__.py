@@ -7,7 +7,7 @@ deployment reads; spawned processes inherit it. The API server's
 and ATOM runs as it always does.
 
 One engine LP at one stage, one frontend LP, and the traffic LP the harness
-drives, over `single_engine_table`. At data-parallel width above one, each DP
+drives, over `topology.single_engine_table`. At data-parallel width above one, each DP
 rank's engine process is a member ``dp<rank>`` of the one engine LP and owns
 its rank's channels. Each pipeline stage's engine process is an engine LP of
 its own, ``engine-pp<stage>``, and each stage's forward waits for the stage
@@ -134,7 +134,7 @@ reactions the table declares, LP ``router``'s in a prefill-decode run,
 `ClockAuthority`'s ``wide_ceilings``),
 ``stream_bypass`` (optional, ``false``, the default, or ``true``, which needs
 LP ``router``: a decode stream's events but its last go straight to traffic,
-and its last through the router, `prefill_decode_table`; each event arrives
+and its last through the router, `topology.prefill_decode_table`; each event arrives
 at the path's lookahead, within a rounding of the router's two hops, and the
 channel table, and so the step table, differ, so the key is part of the
 configuration),
@@ -142,10 +142,10 @@ configuration),
 wide local grants and LP ``router``: traffic's cancels and a prefill engine's
 finishing outputs take channels of their own, and traffic, the router, the
 frontends and the prefill engines declare delays and promises, from a prefill
-engine's least output step, `least_output_step`, and a decode frontend's least
-intake, `least_intake`, which LBTS and the local-grant cycle follow; a decode
+engine's least output step, `topology.least_output_step`, and a decode frontend's least
+intake, `topology.least_intake`, which LBTS and the local-grant cycle follow; a decode
 frontend takes a relayed cancel after its least intake, which ATOM does not,
-`prefill_decode_table`; the channel table differs, so the key is part of the
+`topology.prefill_decode_table`; the channel table differs, so the key is part of the
 configuration),
 ``store_paired`` (optional, ``false``, the default, or ``true``, which needs
 the decode lead and a ``mooncake_store`` entry: LP mooncake_store answers calls
@@ -166,6 +166,11 @@ the sends are the same),
 ``rare_full_gc`` (optional, ``false``, the default, or ``true``: every
 process of the run, aiperf's in ``compass_harness`` included, raises CPython's
 generation-2 threshold to `RARE_FULL_GC_GEN2`, `rare_full_gc`),
+``host_additive`` (optional, ``false``, the default, or ``true``, which a
+pipeline stage and a ``replay`` refuse: each forward's device starts no
+earlier than its launch's end and its exit waits for its device end, so it
+charges its host segments plus its device time, a what-if the graders refuse,
+`HostDeviceRecurrence`'s ``additive``),
 ``image_preprocess_s`` (optional: seconds the frontend takes to prepare one
 image of a chat request; without it a request with an image is refused),
 ``host`` (optional: ``laws``, per forward kind and host segment, coefficients
@@ -254,7 +259,7 @@ naming its name now.
 
 A run file that also has ``router_s``, the router's per-request forward or
 null where no entry states it, describes a prefill-decode run over
-`prefill_decode_table`: its hops are prefill's, ``router_s`` among them, its
+`topology.prefill_decode_table`: its hops are prefill's, ``router_s`` among them, its
 ``decode_hops`` decode's ``ipc_s``, ``ipc_out_s`` and ``stream_s``, and
 ``kv_link`` (``intra_node``
 or ``inter_node``) names the link its KV transfers are priced on. An optional
@@ -295,16 +300,19 @@ file with one needs such a deployment. `frontend(config)` then starts LP
 process of its own, given the deployment's KV block tokens, of which the
 server's chunk must be a whole number. The entry holds ``server``, the
 ``lmcache server`` flags; the request loop's laws, ``lookup_s`` (``[fixed, per
-prompt chunk]``) and ``request_s``; and optional ``copy_width``, 1 when absent.
+prompt chunk]``) and ``request_s``; optional ``copy_width``, 1 when absent; and
+optional ``lookup_thread``, false when absent, whether ATOM's lookup driver
+thread runs, which `spec` refuses where ``OFFLOAD_MP_LOOKUP_THREAD`` says
+otherwise.
 It states no ``writers`` or ``state_bytes``, which the launch refuses: every
 writer rank of a DP rank shares that rank's one transfer channel, and at its
 first stamped request LP ``lmcache`` sizes a chunk and a rank's state image
 from what each member of the engine it serves planned (`_lmcache_plan`), as a
 prefill-decode connector prices its transfer. The copy engine
 prices on the machine's ``interconnect.host_link``. Its channels' lookahead is
-``lmcache_ipc_s``, the run's ``ipc_s`` when absent (`add_lmcache`); with
-``OFFLOAD_MP_LOOKUP_THREAD`` set, in the authority's process as in each
-engine's, the channels whose handlers offer a lookup are offering. `engine(config)`
+``lmcache_ipc_s``, the run's ``ipc_s`` when absent (`topology.add_lmcache`); with
+``lookup_thread``, in every LP's table alike, the channels whose handlers offer
+a lookup are offering. `engine(config)`
 has the connector factory build ``lmcache_mp`` as Compass's
 (`atom.compass.kv.lmcache_mp`), whose scheduler half sends each transfer to LP
 ``lmcache`` from the step loop.
@@ -318,7 +326,7 @@ deployment's, starts LP ``mooncake_store`` (`mooncake_store`) in a process of
 its own. Its channels to each DP rank of each engine it serves take half the
 entry's fixed lookup term, and each such engine's request channels are
 offering, as its input thread offers an arrival's lookup
-(`add_mooncake_store`); the run file alone sets both, so the authority's
+(`topology.add_mooncake_store`); the run file alone sets both, so the authority's
 process marks them as each engine's does. Each such engine has the
 connector factory build ``mooncake_store`` as Compass's
 (`atom.compass.kv.mooncake_store`), whose scheduler half sends the Store's
@@ -390,7 +398,8 @@ from pathlib import Path
 import numpy as np
 
 import atom
-from atom.utils import clock, envs
+import compass.engines
+from atom.utils import clock
 from compass.core.clock import (
     TAR,
     ClockAbort,
@@ -398,19 +407,18 @@ from compass.core.clock import (
     LpId,
     RefusalTally,
     RunSummary,
-    prefill_decode_table,
-    single_engine_table,
 )
 from compass.core.clock.authority import (
     NER_WIDE,
-    PATH_SLACK_S,
     PP_QUIET,
     ROUTER_CAUSE,
     TAR_CUT,
     Released,
 )
-from compass.core.clock.channels import EARLY_ANSWER, add_lmcache, add_mooncake_store
+from compass.core.clock.channels import EARLY_ANSWER
 from compass.core.clock_transport import connect, connect_here, serve
+from compass.core.runfile import CLOCK_ENV, ENV
+from compass.core.runfile import spec as read_run_file
 from compass.core.switches import switch_on
 from compass.cost.artifacts import Reading, provenance
 from compass.engines.atom.detect.determinism import StepTable
@@ -418,12 +426,34 @@ from compass.engines.atom.runner import (
     COMPASS_RAPIDSERVE_QUALNAME,
     COMPASS_RUNNER_QUALNAME,
 )
+from compass.engines.atom.topology import (
+    DP_WIDTHS,
+    HOPS,
+    INSTANCES,
+    KV_CHUNKED,
+    KV_EARLY_HANDOFF,
+    KV_SERVE,
+    LOCAL_GRANTS,
+    LOOKUP_THREAD,
+    PREFILL_PP,
+    RAPIDSERVE,
+    STEP_GRID,
+    STEP_LINEAR,
+    STEP_STUB,
+    STORE_PAIRED,
+    WIDE_LOCAL_GRANTS,
+    _dp,
+    _lmcache_engine,
+    _pp,
+    channel_table,
+    hop,
+    hops,
+    lookup_thread,
+)
 from compass.pricing.step.ingress import KEY as INGRESS
 from compass.pricing.step.ingress import check as check_ingress
 from compass.pricing.step.ingress import stated as stated_ingress
 
-ENV = "ATOM_COMPASS_RUN"
-CLOCK_ENV = "ATOM_COMPASS_CLOCK_ENDPOINT"
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.
 NOW_ENV, NOW_FILE = "ATOM_COMPASS_NOW", "now-{}.bin"
@@ -434,43 +464,10 @@ MOONCAKE_STORE = LpId("mooncake_store")
 FABRIC = LpId("fabric")
 #: The run-file key, and the connector name, of a shared Mooncake Store.
 ENTRY_STORE = MOONCAKE_STORE.name
-#: Run-file keys for how many deployments of each prefill-decode side run.
-INSTANCES = {"P": "prefill_instances", "D": "decode_instances"}
-#: Run-file keys for each prefill-decode side's DP width.
-DP_WIDTHS = {"P": "prefill_data_parallel_size", "D": "decode_data_parallel_size"}
-#: The run-file key of a prefill-decode run's prefill pipeline width.
-PREFILL_PP = "prefill_pipeline_parallel_size"
-#: The run-file key that a prefill-decode run transfers its KV chunked
-#: (Mooncake's ``enable_chunked_transfer`` on the prefill side, which
-#: `deploy.sh run` sets from PREFILL_KV_EXTRA): `prefill_decode_table`'s
-#: `chunked`.
-KV_CHUNKED = "kv_chunked"
-#: The run-file key that each stage of a pipelined prefill serves its own KV
-#: writes (opt-in, `kv_serves`: the KV link states a stage's serving,
-#: `kv.transfer.ServeModel`; `deploy.sh run` sets it from the network file):
-#: `prefill_decode_table`'s `serve`.
-KV_SERVE = "kv_serve"
-#: The run-file key that a prefill-decode run's prefill answers early, as ATOM
-#: reads ``ATOM_PD_EARLY_HANDOFF`` on the prefill side (`deploy.sh run` sets
-#: it): `prefill_decode_table`'s `early_handoff`. A run file without it runs
-#: no early handoff, whatever the variable says (`answers_early`).
-KV_EARLY_HANDOFF = "kv_early_handoff"
 #: The kv_transfer_config key a deployment names its index among them by.
 INSTANCE_KEY = "compass_instance"
 #: The run-file key of each side's worker order in the router, a per-run outcome.
 WORKER_ORDER = "worker_order"
-#: The run-file key that gives grants their ceilings.
-LOCAL_GRANTS = "local_grants"
-#: The run-file key that widens those ceilings.
-WIDE_LOCAL_GRANTS = "wide_local_grants"
-#: The run-file key that takes a decode stream's events but its last past LP
-#: ``router``.
-STREAM_BYPASS = "stream_bypass"
-#: The run-file key of the decode lead's declarations and promises.
-DECODE_LEAD = "decode_lead"
-#: The run-file key that declares LP mooncake_store's calls answered in pairs
-#: (`channels.ChannelTable.mark_paired`); it rides the decode lead.
-STORE_PAIRED = "store_paired"
 #: The run-file key that hands a prompt's ids from prefill to decode by reference.
 IDS_BY_REF = "ids_by_ref"
 #: The run-file key that makes CPython's full collections rare in every
@@ -481,10 +478,10 @@ RARE_FULL_GC, RARE_FULL_GC_GEN2 = "rare_full_gc", 1_000_000
 IDS_ROOT = "/dev/shm"
 #: The run-file key that serves the authority's connections on one thread.
 SELECT_SERVE = "select_serve"
+#: The run-file key that charges each forward its host segments plus its device time.
+HOST_ADDITIVE = "host_additive"
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
-#: The run-file key that says the deployment runs RapidServe.
-RAPIDSERVE = "rapidserve"
 #: Keys that differ between two runs of one configuration, kept out of its name.
 #: The store is a place: the memory readings a run reads from it are keyed by
 #: the configuration and the machine spec, which the name holds. Local grants
@@ -581,15 +578,6 @@ KNOT_KEYS = ("knot_bytes", "per_byte_hi_s")
 STREAM_TERM = "http_stream"
 #: The kinds of call a ``tokenizer`` term prices, each 0 s where it is absent.
 TOKENIZER_KINDS = ("encode", "encode_batch", "decode", "segment")
-#: A ``host`` entry's ``hops``, each optional and the run-file key of its name:
-#: the lookaheads of the traffic's request, an engine's ZMQ message in, its
-#: output, the stream back, and a prefill-decode run's write request and router
-#: forward. Such a run states its decode side's under `DECODE_HOPS`.
-HOPS = ("admission_s", "ipc_s", "ipc_out_s", "stream_s", "kv_write_req_s", "router_s")
-DECODE_HOPS = "decode_hops"
-#: A hop's lookahead where the run file states none: not 0 s, which puts a
-#: serving run on deadlock recovery.
-HOP_FLOOR_S = 2.0**-14
 #: Compass source the host-law key leaves out, by path under the package: all
 #: of it (None), or the top-level names (def, class or assigned) only a simulated
 #: run reaches, with the comments above each and the module docstring. A path
@@ -621,8 +609,6 @@ _PARALLEL_TOKENIZER = {"TOKENIZERS_PARALLELISM": "true"}
 #: The module `pip install -e .` writes (setuptools_scm) and git ignores: no
 #: commit holds it, so the host-law key leaves it out.
 INSTALL_WRITTEN = Path("_version.py")
-#: The run-file key of each backend a flag names (`atom.compass.drive.runfile`).
-STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
 STEP_ROOFLINE = "step_roofline"
 OP_GRAPH, PRICE_LIST = "op_graph", "price_list"
 #: The run-file key of ATOM's arguments an op graph run's server was started with.
@@ -1048,33 +1034,12 @@ if os.environ.get(ENV):
 
 
 def spec() -> dict | None:
-    """The run file's mapping, or None on a real run."""
-    path = os.environ.get(ENV)
-    if not path:
+    """The run file's mapping, or None on a real run: `read_run_file`'s, with
+    ATOM's own keys checked."""
+    run = read_run_file()
+    if run is None:
         return None
-    run = json.loads(Path(path).read_text())
-    bound = run.get("bound_s")
-    if not isinstance(bound, (int, float)) or not math.isfinite(bound):
-        raise ValueError(
-            f"{path}: bound_s is {bound!r}; a run needs a finite simulated-time "
-            "bound, or a timer nobody declared daemon keeps it alive forever"
-        )
-    if bound > 2.0**24:
-        raise ValueError(
-            f"{path}: bound_s is {bound!r}; past 2**24 s, a sum of lookaheads "
-            "can round by more than the clock's PATH_SLACK_S"
-        )
-    if run.get("on_refusal", "mark") not in ("mark", "abort"):
-        raise ValueError(
-            f"{path}: on_refusal is {run['on_refusal']!r}; a step no cost source "
-            "answers is marked and the run continues (mark), or ends it (abort)"
-        )
-    count = run.get("client_runs", 1)
-    if count is not None and (type(count) is not int or count < 1):
-        raise ValueError(
-            f"{path}: client_runs is {count!r}; a server serves a positive number "
-            "of client runs, or null for no limit"
-        )
+    path = os.environ[ENV]
     by_ref = run.get(IDS_BY_REF, False)
     if type(by_ref) is not bool or (
         by_ref and ("router_s" not in run or run.get(KV_CHUNKED, False))
@@ -1088,10 +1053,22 @@ def spec() -> dict | None:
         )
     if type(rare := run.get(RARE_FULL_GC, False)) is not bool:
         raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
+    if type(add := run.get(HOST_ADDITIVE, False)) is not bool:
+        raise ValueError(f"{path}: {HOST_ADDITIVE} is {add!r}; it is true or false")
+    if "lmcache" in run:
+        from atom.utils import envs
+
+        if lookup_thread(run) != envs.OFFLOAD_MP_LOOKUP_THREAD:
+            raise ValueError(
+                f"{path}: the lmcache entry's {LOOKUP_THREAD} is "
+                f"{lookup_thread(run)!r} and OFFLOAD_MP_LOOKUP_THREAD is "
+                f"{'on' if envs.OFFLOAD_MP_LOOKUP_THREAD else 'off'}; every LP's "
+                "channel table reads the lookup thread from the run file, so the "
+                "engine runs it exactly when the run file says"
+            )
     for host in entries(run, "host"):
         _check_host(path, host)
     stated_ingress(run)
-    run["clock_endpoint"] = os.environ.get(CLOCK_ENV, run.get("clock_endpoint"))
     return run
 
 
@@ -1378,12 +1355,6 @@ def _seconds(term, required: set, optional: set = frozenset()) -> bool:
     )
 
 
-def _dp(run: dict, side: str | None = None) -> int:
-    """The DP width of `side`'s deployments, ``P`` or ``D``, else the run's."""
-    width = run.get("data_parallel_size", 1)
-    return run.get(DP_WIDTHS[side], width) if side else width
-
-
 def worker_order(run: dict) -> dict:
     """Each side's (instance, DP rank) pairs, ``P`` then ``D``, in the order
     the router LP lists that side's workers: the run file's ``worker_order``
@@ -1403,260 +1374,6 @@ def worker_order(run: dict) -> dict:
                 "each of its deployments' (instance, DP rank) pairs once"
             )
     return order | named
-
-
-def _widths(run: dict) -> int | tuple[int, int]:
-    """The run's DP width, or a prefill-decode run's (prefill, decode) widths."""
-    if "router_s" in run:
-        return _dp(run, "P"), _dp(run, "D")
-    if named := [k for k in DP_WIDTHS.values() if k in run]:
-        raise ValueError(
-            f"the run file names {', '.join(named)}, and only a prefill-decode "
-            "run has a prefill and a decode side"
-        )
-    return _dp(run)
-
-
-def _pp(run: dict, side: str | None = None) -> int:
-    """The pipeline width of `side`'s deployments, ``P`` or ``D``, else the
-    run's. A prefill-decode run states its prefill side's as `PREFILL_PP`, and
-    its decode side runs one stage."""
-    pd = "router_s" in run
-    if (named := "pipeline_parallel_size" if pd else PREFILL_PP) in run:
-        raise ValueError(
-            f"the run file names {named}: a prefill-decode run states its prefill "
-            f"side's pipeline width as {PREFILL_PP}, and any other run its own as "
-            "pipeline_parallel_size"
-        )
-    if not pd:
-        return run.get("pipeline_parallel_size", 1)
-    return run.get(PREFILL_PP, 1) if side == "P" else 1
-
-
-def channel_table(run: dict):
-    from compass.engines.atom.kv import mooncake_store_server as store
-
-    pd = "router_s" in run
-    if "lmcache" in run and _pp(run, "P") > 1:
-        raise ValueError(
-            "the run file's lmcache entry and a pipeline above one stage: ATOM's "
-            "lmcache_mp does not run under PP"
-        )
-    table = _engines_table(run)
-    if "lmcache" in run:
-        add_lmcache(
-            table,
-            _lmcache_engine(run),
-            run.get("lmcache_ipc_s", hop(run, "ipc_s")),
-            _dp(run, "P" if pd else None),
-            envs.OFFLOAD_MP_LOOKUP_THREAD,
-        )
-    paired = _store_paired(run)
-    if store.ENTRY in run:
-        # Every engine LP of the prefill side, or the run's one engine; of a
-        # pipeline, its head stage, the one that schedules.
-        names = [lp.name for lp in table.registry.ids()]
-        engines = [n for n in names if re.fullmatch(r"engine(-P\d*)?(-pp0)?", n)]
-        store.check_entry(run[store.ENTRY])
-        rpc_s = store.store_rpc_s(run[store.ENTRY])
-        add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None), paired)
-    elif paired:
-        raise ValueError(
-            f"the run file's {STORE_PAIRED} declares LP mooncake_store's calls, "
-            "and the run file holds no mooncake_store entry"
-        )
-    _add_fabric(run, table)
-    for lp in table.registry.ids():
-        for c in table.channels_from(lp):
-            if c.lookahead_s < 2 * PATH_SLACK_S:
-                raise ValueError(
-                    f"the lookahead of {c.name} is {c.lookahead_s!r} s; every "
-                    "LBTS term leaves off PATH_SLACK_S, and a hop takes twice that"
-                )
-    return table
-
-
-def _add_fabric(run: dict, table) -> None:
-    """LP ``fabric`` and its channels, where the run file's ``fabric`` entry
-    has a term move anything (`atom.compass.kv.fabric.add_fabric`). Refused on
-    a run that is not prefill-decode: both terms price bytes between
-    deployments."""
-    from compass.engines.atom.kv import fabric
-
-    entry = fabric.check_entry(run)
-    if entry is None:
-        return
-    if "router_s" not in run:
-        raise fabric.FabricRefusal(
-            f"the run file's {fabric.ENTRY} entry prices bytes between a prefill "
-            "and a decode deployment, and this run is not prefill-decode"
-        )
-    fabric.add_fabric(
-        table,
-        entry,
-        _dp(run, "P"),
-        _dp(run, "D"),
-        hop(run, "kv_write_req_s"),
-        _pp(run, "P"),
-    )
-
-
-def _lmcache_engine(run: dict) -> str:
-    """The engine LP that LP `lmcache` serves: a prefill-decode run's prefill
-    side, else the run's one engine."""
-    return "engine-P" if "router_s" in run else ENGINE.name
-
-
-def _engines_table(run: dict):
-    bypass = run.get(STREAM_BYPASS, False)
-    if not isinstance(bypass, bool):
-        raise TypeError(
-            f"the run file's {STREAM_BYPASS} is {bypass!r}; it is true or false"
-        )
-    lead = _decode_lead(run)
-    common = {k: hop(run, k) for k in HOPS[:3]}
-    pp, links = _pp(run, "P"), ()
-    if pp > 1:
-        from compass.engines.atom.runner.pp_send import carrier_models, lookaheads
-
-        links = lookaheads(carrier_models(_machine(run)))
-    if "router_s" in run:
-        return prefill_decode_table(
-            **common,
-            stream_s=hop(run, f"{DECODE_HOPS}.stream_s"),
-            decode_ipc=tuple(hop(run, f"{DECODE_HOPS}.{k}") for k in HOPS[1:3]),
-            router_s=hop(run, "router_s"),
-            kv_write_req_s=hop(run, "kv_write_req_s"),
-            dp=_widths(run),
-            router_in_s=run.get("router_in_s"),
-            prefill=run.get(INSTANCES["P"], 1),
-            decode=run.get(INSTANCES["D"], 1),
-            prefill_pp=pp,
-            pp_links=links,
-            chunked=run.get(KV_CHUNKED, False),
-            stream_bypass=bypass,
-            decode_lead=lead,
-            serve=run.get(KV_SERVE, False),
-            early_handoff=run.get(KV_EARLY_HANDOFF, False),
-        )
-    if bypass:
-        raise ValueError(
-            f"the run file's {STREAM_BYPASS} takes a decode stream past LP router, "
-            "and a run of one deployment has none"
-        )
-    return single_engine_table(
-        **common,
-        stream_s=hop(run, "stream_s"),
-        dp=_widths(run),
-        pp=pp,
-        pp_links=links,
-        rapidserve=run.get(RAPIDSERVE, False),
-    )
-
-
-def _store_paired(run: dict) -> bool:
-    """Whether the run file's `STORE_PAIRED` declares LP mooncake_store's
-    calls answered in pairs; it needs the decode lead."""
-    paired = run.get(STORE_PAIRED, False)
-    if not isinstance(paired, bool):
-        raise TypeError(
-            f"the run file's {STORE_PAIRED} is {paired!r}; it is true or false"
-        )
-    if paired and _decode_lead(run) is None:
-        raise ValueError(
-            f"the run file's {STORE_PAIRED} rides its {DECODE_LEAD}, which is off"
-        )
-    return paired
-
-
-def _decode_lead(run: dict):
-    """The decode lead the run file's `DECODE_LEAD` asks for
-    (`channels.DecodeLead`), or None: it needs wide local grants and LP
-    ``router``."""
-    from compass.core.clock.channels import DecodeLead
-
-    lead = run.get(DECODE_LEAD, False)
-    if not isinstance(lead, bool):
-        raise TypeError(
-            f"the run file's {DECODE_LEAD} is {lead!r}; it is true or false"
-        )
-    if not lead:
-        return None
-    if "router_s" not in run or run.get("router_in_s") is None:
-        raise ValueError(
-            f"the run file's {DECODE_LEAD} takes traffic's cancels to LP router, "
-            "and a run with no router_in_s has none"
-        )
-    if not (run.get(LOCAL_GRANTS, True) and run.get(WIDE_LOCAL_GRANTS, False)):
-        raise ValueError(
-            f"the run file's {DECODE_LEAD} declares what LBTS and the cycle of "
-            f"wide local grants follow, and {WIDE_LOCAL_GRANTS} is off"
-        )
-    return DecodeLead(least_output_step(run), least_intake(run))
-
-
-def least_output_step(run: dict) -> float:
-    """The least device seconds the run file's prefill cost backend charges a
-    step that produces output (`CostBackend.least_output_step_s`), alike in
-    every process: a step linear law's, the least over its laws that hold a
-    prefill vector; 0 s under ``step_roofline``, whose roofline only an
-    engine's meta build can price, under any other backend, and on a
-    pipelined prefill side, whose stages promise nothing."""
-    from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
-
-    if run.get("step_roofline") or STEP_LINEAR not in run or _pp(run, "P") > 1:
-        return 0.0
-    laws = (
-        run[STEP_LINEAR] if isinstance(run[STEP_LINEAR], list) else [run[STEP_LINEAR]]
-    )
-    return min(
-        (
-            StepLinearBackend(StepLinearLaw(law)).least_output_step_s()
-            for law in laws
-            if law.get("prefill")
-        ),
-        default=0.0,
-    )
-
-
-def least_intake(run: dict) -> float:
-    """The least seconds a decode frontend's loop charges a relayed request's
-    intake (`http_intake`): the lesser of its ``fixed_s`` and ``idle_s``, the
-    least over the run file's host entries whose engine config states the
-    decode side's DP width, or over every entry where none or all do; 0 s
-    where such an entry states no term, or one whose ``per_byte_s`` is
-    negative."""
-    host = run.get("host")
-    entries = host if isinstance(host, list) else [host] if host else []
-    width = run.get(DP_WIDTHS["D"])
-    decode = [
-        e
-        for e in entries
-        if (e.get("key", {}).get("engine") or {}).get("data_parallel_size") == width
-    ]
-    terms = [e.get("http_intake") for e in decode or entries]
-    if not terms or any(t is None or t["per_byte_s"] < 0.0 for t in terms):
-        return 0.0
-    return min(min(t["fixed_s"], t.get("idle_s", t["fixed_s"])) for t in terms)
-
-
-def hops(run: dict) -> dict:
-    """Each hop `run`'s channel table reads, by name: a prefill-decode run's
-    prefill side's, and its decode side's ``ipc_s``, ``ipc_out_s`` and
-    ``stream_s`` as ``decode_hops.<name>``; the run file's value, None where it
-    states none."""
-    if "router_s" not in run:
-        return {k: run.get(k) for k in HOPS[:4]}
-    decode = run.get(DECODE_HOPS, {})
-    return {k: run.get(k) for k in HOPS if k != "stream_s"} | {
-        f"{DECODE_HOPS}.{k}": decode.get(k) for k in HOPS[1:4]
-    }
-
-
-def hop(run: dict, name: str) -> float:
-    """The hop `name` of `hops`, `HOP_FLOOR_S` where the run file states none."""
-    value = hops(run)[name]
-    return HOP_FLOOR_S if value is None else value
 
 
 #: Set by `runfile.build` when a prefill and a decode ran different aiter
@@ -1716,37 +1433,6 @@ def kv_serves(run: dict) -> bool:
             "stage: a stage's serving prices a pipelined prefill's writes"
         )
     return True
-
-
-def _members(table, dp: int | tuple[int, int]) -> dict | None:
-    """Each engine LP's members at its DP width above one: rank ``dp<r>`` owns
-    the channels whose ``#`` tag names it at that LP's end, ``#dp<r>`` or, on a
-    channel between two engine LPs, ``#dp<sender rank>.dp<receiver rank>``. A
-    tag's parts other than ``dp<r>`` name no member.
-    `dp` is every engine LP's width, or ``(prefill, decode)`` by side."""
-
-    def rank(c, lp):
-        tags = [t for t in c.name.rpartition("#")[2].split(".") if t.startswith("dp")]
-        return tags[0] if c.source == lp else tags[-1]
-
-    def width(lp):
-        if isinstance(dp, int):
-            return dp
-        return dp[1] if lp.name.startswith(f"{ENGINE.name}-D") else dp[0]
-
-    members = {
-        lp: {
-            f"dp{r}": [
-                c.name
-                for c in table.channels_into(lp) + table.channels_from(lp)
-                if rank(c, lp) == f"dp{r}"
-            ]
-            for r in range(width(lp))
-        }
-        for lp in table.registry.ids()
-        if lp.name.startswith(ENGINE.name) and width(lp) > 1
-    }
-    return members or None
 
 
 def _pd_kv(config) -> dict | None:
@@ -1841,7 +1527,7 @@ def _bind_transfer(config, run: dict) -> None:
     and the paged KV blocks and state slots the run's engines planned, read as
     it is built (`_planned_transfer`): after this engine's runner has planned
     its pool."""
-    from compass.engines.atom.kv import TRANSFER_KEY
+    from compass.engines.atom.kv.connector import TRANSFER_KEY
 
     _pd_kv(config)[TRANSFER_KEY] = functools.partial(_planned_transfer, config)
 
@@ -1948,7 +1634,7 @@ def _planned_transfer(config) -> tuple:
     from atom.kv_transfer.disaggregation.staging_config import (
         minimax_landing_admitted,
     )
-    from compass.engines.atom.kv import Scope, TransferModel
+    from compass.engines.atom.kv.transfer import Scope, TransferModel
 
     run = spec()
     if not _block_file(Path(os.environ[NOW_ENV])).exists():
@@ -2176,8 +1862,8 @@ def lmcache(block_tokens: int) -> None:
     engine's model with them."""
     import zmq
 
-    from compass.engines.atom.kv import TransferModel
     from compass.engines.atom.kv.lmcache_server import LMCacheLP, LMCacheServer
+    from compass.engines.atom.kv.transfer import TransferModel
 
     _outlive_the_group_stop()
     run = spec()
@@ -2534,7 +2220,7 @@ def _servers(run: dict) -> list[str]:
 def _hand_ins(run: dict) -> list[str]:
     """The name each server LP hands its refusals in under: ``<lp>.<member>`` for
     each member of an LP declared with members, else the LP's name."""
-    members = _members(channel_table(run), _widths(run)) or {}
+    members = compass.engines.topology(run)[1] or {}
     return [
         f"{lp}.{m}" if m else lp
         for lp in _servers(run)
@@ -2585,7 +2271,7 @@ class _RecordingAuthority(ClockAuthority):
                 f.unlink()
         for d in out.glob(CLIENT_DIR.format("*")):
             shutil.rmtree(d)
-        table = channel_table(run)
+        table, members = compass.engines.topology(run)
         count = run.get("client_runs", 1)
         local = run.get(LOCAL_GRANTS, True)
         wide = run.get(WIDE_LOCAL_GRANTS, False)
@@ -2602,7 +2288,7 @@ class _RecordingAuthority(ClockAuthority):
         super().__init__(
             table,
             timeline=self,
-            members=_members(table, _widths(run)),
+            members=members,
             bound_s=run["bound_s"],
             client=TRAFFIC,
             client_runs=math.inf if count is None else count,
@@ -2756,7 +2442,8 @@ def _runtime(
 ) -> clock.LPRuntime:
     """`lp`'s runtime on the run's clock; `here` when this process serves it."""
     reach = connect_here if here else connect
-    rt = cls(lp, channel_table(run), reach(lp, run["clock_endpoint"], member))
+    table, _ = compass.engines.topology(run)
+    rt = cls(lp, table, reach(lp, run["clock_endpoint"], member))
     clock.install(rt)
     return rt
 
@@ -3803,6 +3490,12 @@ def runner(model_runner, tree) -> None:
                 "a run file's replay ends each step where the real one did, in "
                 "place of its host laws, and this one has both"
             )
+        if run.get(HOST_ADDITIVE):
+            raise ValueError(
+                "a run file's replay ends each step where the real one did, and "
+                f"this one also has {HOST_ADDITIVE}, which adds host and device "
+                "time the replay does not price"
+            )
         from compass.engines.atom.parity.replay import ReplayHost
 
         dp_rank = config.parallel_config.data_parallel_rank
@@ -3958,6 +3651,7 @@ def runner(model_runner, tree) -> None:
             stage,
             mtp=mtp,
             sync=rapid and not config.disagg_is_decode,
+            additive=run.get(HOST_ADDITIVE, False),
             admit=host.get("admit", ADMISSION_IN_E),
             columns=host.get("columns"),
             launch=launch,

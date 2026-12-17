@@ -43,7 +43,6 @@ from types import SimpleNamespace
 import pytest
 import zmq
 
-from atom.compass import run as compass_run
 from atom.compass.clock import (
     NER,
     PARK,
@@ -58,10 +57,12 @@ from atom.compass.clock import (
     Released,
 )
 from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import DecodeLead, kind_of, prefill_decode_table
+from atom.compass.clock.channels import DecodeLead, kind_of
 from atom.compass.clock_transport import decode, encode
 from atom.utils import clock
 from atom.utils.clock import LPRuntime, RelayQueue, WrappedSocket, socket_channels
+from compass.engines.atom import topology
+from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.clock import test_grant_rule as generated
 
 INF = math.inf
@@ -400,7 +401,7 @@ def test_a_member_parked_in_a_joined_ner_keeps_its_engine_s_finishes_at_n():
     that N plus a finish's relay, not the request plus the least output step,
     so engine-D0 is not granted TAR(0.03), which engine-D1's term allows."""
     table = _table()
-    members = {EP: compass_run._members(table, (2, 4))[EP]}
+    members = {EP: topology._members(table, (2, 4))[EP]}
     ca = ClockAuthority(table, members=members, ceilings=True, wide_ceilings=True)
     _idle(ca, EP, ED, FP, ED1)
     assert ca.on_request(EP, PARK, INF, [], member="dp0") == []

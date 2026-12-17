@@ -28,7 +28,7 @@ fitted on its real runs; [ADVICE.md](ADVICE.md) is the reference of `compass adv
   Nothing is fitted, and a module it has no form for is refused by name.
 - **No host time.** A run with no host laws charges 0 s to the scheduler, input
   preparation, launches, the tokenizer, HTTP intake and the relay, and each hop between
-  two processes takes its floor, 2^-14 s (`compass/engines/atom/run/__init__.py::HOP_FLOOR_S`).
+  two processes takes its floor, 2^-14 s (`compass/engines/atom/topology.py::HOP_FLOOR_S`).
   The run summary names them under `uncharged_host_terms` and `unmeasured_hops`.
 - **A bound, not a prediction.** The roofline is smooth through GEMM tile cliffs and
   attention plateaus

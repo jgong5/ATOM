@@ -142,7 +142,8 @@ which starts at an LP's own event or at a registered message, each later
 link a send its sender's declaration allows in reaction to the one before,
 so it arrives at or past that term.
 
-Under a table's decode lead (`channels.mark_decode_lead`), which needs
+Under a table's decode lead
+(`compass.engines.atom.topology.mark_decode_lead`), which needs
 `wide_ceilings`, a declaration states each provoked send's least delay, which
 ``reach`` adds at each intermediate receiver, and a sender may promise, per
 channel the table marks promising, no send there before a time: the promise
@@ -253,7 +254,8 @@ PP_QUIET = "COMPASS_PP_QUIET"
 
 def downstream_stage(name: str) -> bool:
     """An LP named as a pipelined engine's stage past the head,
-    ``engine<...>-pp<k>`` with ``k >= 1`` (`channels._pipeline`)."""
+    ``engine<...>-pp<k>`` with ``k >= 1``
+    (`compass.engines.atom.topology._pipeline`)."""
     head, sep, k = name.rpartition("-pp")
     return bool(sep) and head.startswith("engine") and k.isdigit() and int(k) >= 1
 

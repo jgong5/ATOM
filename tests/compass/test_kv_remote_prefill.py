@@ -38,16 +38,16 @@ from test_spec_schema import DOCUMENT
 from transformers import PretrainedConfig
 
 from atom.compass.backends import KvGeometry
-from atom.compass.clock import LpId, prefill_decode_table
-from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY, Scope, TransferModel
+from atom.compass.clock import LpId
 from atom.compass.kv import connector as connector_module
-from atom.compass.kv.connector import SimulatedKVConnector
+from atom.compass.kv.connector import TRANSFER_KEY, WRITE_REQ_KEY, SimulatedKVConnector
 from atom.compass.kv.handoff import (
     SIMULATED_ENGINE_ID,
     SIMULATED_HOST,
     SIMULATED_PORT,
     transfer_params,
 )
+from atom.compass.kv.transfer import Scope, TransferModel
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.compass.spec import MachineSpec
 from atom.kv_transfer import disaggregation
@@ -58,6 +58,7 @@ from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from atom.utils import clock, forward_context
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 
 #: The backend whose blob shape the router and the consumer were built around.
 MOONCAKE_SOURCE = (

@@ -56,7 +56,7 @@ import os
 
 #: The run-file key and the ``host`` entry's term.
 KEY = "ingress"
-#: The variable naming a simulated run's run file (`atom.compass.run.ENV`).
+#: The variable naming a simulated run's run file (`compass.core.runfile.ENV`).
 RUN_ENV = "ATOM_COMPASS_RUN"
 #: The terms an ``ingress`` entry requires, and those it may state.
 REQUIRED = ("fixed_s", "per_byte_s", "workers")

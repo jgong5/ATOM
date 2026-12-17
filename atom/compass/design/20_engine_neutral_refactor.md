@@ -463,7 +463,7 @@ outside the contracts; W4 removes its `atom` imports (D127).
 | the engine-neutral part of `atom/utils/compass_loop.py` (`CompassEventLoop`, `HttpChannel`) | `compass/core/loop.py` |
 | its ATOM parts (front-end fast paths, the intake and relay terms it reads from `run`, `stamp_router_conn`, the handoff references, `engine_core_mgr`, parity) | `compass/engines/atom/loop.py`, registered with the loop |
 | `atom/utils/time_shim.py`, `atom/utils/zmq_shim.py` | `compass/core/time_shim.py`, `compass/core/zmq_shim.py` (D128) |
-| `run.spec`, `run.ENV`, `run.CLOCK_ENV` (`atom/compass/run/__init__.py`) | `compass/core/runfile.py` |
+| `run.spec` (its checks of the keys every engine reads; ATOM's keys stay checked in `run.spec`), `run.ENV`, `run.CLOCK_ENV` (`atom/compass/run/__init__.py`) | `compass/core/runfile.py` |
 
 `atom/utils/clock.py` imports only `atom.compass.clock` today, and `compass_harness`
 needs exactly the runtime, the transport, the carriers and the run file (its
@@ -525,7 +525,7 @@ existing run file keeps working) and calls that adapter's `topology` module, whi
 imports no engine. It gives the channel table and its members, the DP ranks the table's
 `#dp<r>` tags name (`run/__init__.py`'s `_members`, which moves with the builders), which
 the recording authority reads (D126). Every LP builds its table this way, the traffic LP
-in `compass_harness` included (today `compass_run.channel_table(run)`). The harness then
+in `compass_harness` included. The harness then
 imports only `compass` and `aiperf`, and its `pyproject.toml` depends on `compass`; the
 encoding ingress it prices (`ingress.py`) is a fitted law and sits in
 `compass/pricing/step/`.
@@ -608,7 +608,7 @@ Today's two builders outside `backends/` become registered ones: `run/step_grid.
 read (`keyed`, `keyed_of`), and `run/__init__.py` `op_graph` the `op_graph` builder in
 `compass/pricing/op/`; what each reads of ATOM (the driverless arch install, the config)
 reaches it through `Deployment`. Every construction site then calls `build_backend`:
-`run/__init__.py` `runner` and `least_output_step`; `drive/run.py` `check`;
+`run/__init__.py` `runner`; `topology.py` `least_output_step`; `drive/run.py` `check`;
 `drive/lacking.py` `lacking`; `validate/__main__.py` `_op_graph` and `_grid`;
 `validate/bound.py` `backends`; `calib/columns.py`; `calib/engine.py`;
 `parity/recurrence.py` `priced`; `backends/accuracy.py` `run_accuracy`. A plugin imports

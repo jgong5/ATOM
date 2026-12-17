@@ -67,6 +67,7 @@ from atom.model_engine.sequence import SequenceStatus
 from atom.utils import clock, forward_context
 from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils as dist_utils
+from compass.engines.atom import topology
 
 BLOCK, CHUNK = 4, 8  # tokens per KV block, per Store chunk
 CHUNKS = 4  # whole chunks of a prompt
@@ -210,7 +211,7 @@ class Engine:
             **run,
         }
         table = compass_run.channel_table(run)
-        members = compass_run._members(table, dp) if dp > 1 else None
+        members = topology._members(table, dp) if dp > 1 else None
         self.served = serve(
             ClockAuthority(table, bound_s=run["bound_s"], members=members),
             run["clock_endpoint"],

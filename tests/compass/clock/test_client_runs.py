@@ -16,10 +16,11 @@ import math
 
 import pytest
 
-from atom.compass import run as compass_run
-from atom.compass.clock import NER, TAR, ClockAuthority, LpId, single_engine_table
+from atom.compass.clock import NER, TAR, ClockAuthority, LpId
 from atom.compass.clock_transport import connect, serve
 from atom.utils.clock import LPRuntime
+from compass.engines.atom import topology
+from compass.engines.atom.topology import single_engine_table
 
 from .deployments import DEPLOYMENTS, IPC_S, STREAM_S
 from .harness import SyntheticRun, _Counted
@@ -234,7 +235,7 @@ def test_every_member_of_an_lp_is_marked_with_the_client_run():
     table = _single(dp=2)
     engine, frontend = LpId("engine"), LpId("frontend")
     ca = ClockAuthority(
-        table, members=compass_run._members(table, 2), client=TRAFFIC, client_runs=2
+        table, members=topology._members(table, 2), client=TRAFFIC, client_runs=2
     )
     assert ca.on_request(frontend, NER, INF, []) == []
     assert ca.on_request(engine, NER, INF, [], INF, "dp0") == []
