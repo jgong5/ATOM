@@ -136,6 +136,16 @@ extractors; aiter's experts still read the width from `expert_mask` and MORI's
 exchanges from `num_ep_ranks`, until
 [#1889](https://github.com/jgong5/ATOM/issues/1889) passes it to them.
 
+**Revised 2026-12-17 by [`21`](21_mi455x_b0_simulation.md) D148 and D149
+([#5002](https://github.com/jgong5/ATOM/issues/5002)).** Under EPLB the experts are the
+placement's physical ones, logical plus redundant slots, routed uniformly over them: the
+least the busiest rank can carry, so the price stays at most measured on every placement,
+and the roofline no longer refuses EPLB. MegaMoE over MoRI v2 (`ATOM_MORI_V2=1`) is
+classified from the wire settings ATOM reads, as MegaMoE is: the exchange inside the
+kernel when stage 1 is fused; dispatch and the experts at `MEGA_DISPATCH_WIRE`; combine at
+`ATOM_MEGA_COMBINE_WIRE` on a step where the group prefills, else BF16 unless
+`ATOM_MEGA_DECODE_COMBINE_QUANT`.
+
 **Graph padding** is priced as executed, at the rows `capture_rung` pads to; a run option
 prices the real rows instead.
 
@@ -288,6 +298,20 @@ them can beat. Open item T36, which asked the spec to name the algorithm per cod
 withdrawn. This replaces the two-regime `max` form, with an algorithm-dependent message
 size, first written here. A group rides `intra_node` while it fits in
 `intra_node.domain_devices` (`05` D25), whatever `count_per_node` is.
+
+**Revised 2026-12-17 by [`21`](21_mi455x_b0_simulation.md) D141
+([#5002](https://github.com/jgong5/ATOM/issues/5002)):** where the spec states
+`intra_domain`, the hop between nodes of one domain, a group rides by where its ranks sit,
+as ATOM lays them out, TP innermost in contiguous blocks. A group inside one node rides
+`intra_node`. A group of whole nodes takes the bound in two levels: one latency, the
+cross-node hop's, paid once; of the least bytes, the share that must leave a node,
+(G-1)/(N-1) for all-reduce, all-gather and reduce-scatter and (N-L)/(N-1) for all-to-all,
+over G nodes of L ranks, crosses on `intra_domain` through the rank's one port, and the
+rest moves on `intra_node`, after the crossing on a switched node and beside it on a fully
+connected one. MoE dispatch and combine are an all-to-all of the per-rank copies. A group
+that straddles a node boundary unevenly, or a collective with no kind, sends every byte
+over `intra_domain`; a strided group spanning nodes is refused by name. A spec without
+`intra_domain` prices as before.
 
 A bound sits below every algorithm, so its distance from the measured time is the
 diagnostic of D68, per op kind. Collectives are ~6.6% of kernel time at TP=2, 10.4% at
@@ -508,6 +532,16 @@ Mitigations, none of which removes the caveat:
    Qwen3.8-27B, is reported against real MI355X runs; on MI455, the same stage-4 records
    are bounded at the frozen spec and at the probed spec (`08` D50.2).
 
+**Revised 2026-12-17 by [`21`](21_mi455x_b0_simulation.md) D143 and D151
+([#5002](https://github.com/jgong5/ATOM/issues/5002)):** a device's own measurements,
+taken outside Compass and sourced, may replace a carried value, still assumed (`05` D25).
+MI455X B0's are listed in `21` D151. A pipeline boundary prices on a probed carrier only
+where the readings state one; elsewhere it prices as a plain transfer on its link, latency
+plus bytes at the attainable rate, and no carrier constant is carried from another device,
+whose software on its own fabric can price above the device's own link and so break D67.1's
+bound. On a hop whose measured latency lies inside the band, the band's upper side can sit
+above a measured collective; the report states it as a sensitivity, not a bound.
+
 ---
 
 ## D70. Expected accuracy, stated in advance
@@ -534,13 +568,13 @@ claimed. That is what the empirical op-level backend exists for.
 | # | Decision | Date |
 |---|---|---|
 | D63 | Three classes: A exact from geometry, B device-parameterised, C policy-determined. An analytical law works where the quantity is a pure function of stated geometry and fails where a runtime or library policy decides it. `analytical` is #952's method: a form from first principles over geometry, deployment config and datasheet or probed device parameters; an assumed parameter makes a term declared. Class B prices at attainable peaks probed on the device. | 2026-09-19; revised 2026-10-14 (#952) and 2026-10-17 (#1392) |
-| D64 | One pricing unit costs `max(t0, F/peak_c, M/BW(M), t_comm)` at attainable peaks probed on the device: one rate per format, the wider format's for a mixed pair, a bandwidth curve, an empty-kernel floor and link alpha-beta. Work comes from the contract only; MoE in expectation under uniform routing, the EP width reaching MoE extractors from the backend as `tp` does; graph padding as executed. Op level: the captured IR, an extractor registry by op kind, refused by name without one, composed by the IR's joins. Step level: module extractors over the meta build, one `max` and one `t0` per module, summed; refused by name for an unclassified module. Every analytical law prices device time only; the host floor's `max` lives in `01` D4's recurrence, with the launch time from the measured `W_launch` law. The step roofline's method counts the inputs it reads; it has no host bound; the run-file key `step_roofline` turns it on, and named with no other backend, it prices every step. Replaces the derated leaf model first stated here. | 2026-09-19; revised 2026-10-11 (#815), 2026-10-15 (#1011), 2026-10-15 (#1047), 2026-10-17 (#1392), 2026-10-20 (#1811) and 2026-11-03 (#2712) |
+| D64 | One pricing unit costs `max(t0, F/peak_c, M/BW(M), t_comm)` at attainable peaks probed on the device: one rate per format, the wider format's for a mixed pair, a bandwidth curve, an empty-kernel floor and link alpha-beta. Work comes from the contract only; MoE in expectation under uniform routing, the EP width reaching MoE extractors from the backend as `tp` does; graph padding as executed. Op level: the captured IR, an extractor registry by op kind, refused by name without one, composed by the IR's joins. Step level: module extractors over the meta build, one `max` and one `t0` per module, summed; refused by name for an unclassified module. Every analytical law prices device time only; the host floor's `max` lives in `01` D4's recurrence, with the launch time from the measured `W_launch` law. The step roofline's method counts the inputs it reads; it has no host bound; the run-file key `step_roofline` turns it on, and named with no other backend, it prices every step. Replaces the derated leaf model first stated here. Revised: EPLB routes uniformly over the physical experts; MegaMoE over MoRI v2 is classified from its wire settings. | 2026-09-19; revised 2026-10-11 (#815), 2026-10-15 (#1011), 2026-10-15 (#1047), 2026-10-17 (#1392), 2026-10-20 (#1811), 2026-11-03 (#2712) and 2026-12-17 (#5002, `21` D148, D149) |
 | D65 | An analytical law is a smooth bound and says so: the known discontinuities are where the measured time sits furthest above it, shown by the measured-over-analytical report. A pricing unit has one price; the band first required here is withdrawn. | 2026-09-19; revised 2026-10-14 (#952) and 2026-10-17 (#1392) |
-| D66 | A collective takes an algorithm-free alpha-beta lower bound: one hop of link latency plus the minimum bytes any algorithm must send, over the link bandwidth. The spec names no algorithm (T36 withdrawn). Textbook ring/log models are refuted on this fabric as predictions. Replaces the two-regime form first stated here. | 2026-09-19; revised 2026-10-17 (#1392) |
+| D66 | A collective takes an algorithm-free alpha-beta lower bound: one hop of link latency plus the minimum bytes any algorithm must send, over the link bandwidth. The spec names no algorithm (T36 withdrawn). Textbook ring/log models are refuted on this fabric as predictions. Replaces the two-regime form first stated here. Revised: with an `intra_domain` link, a group inside a node rides `intra_node`, a group of whole nodes the bound in two levels, a straddling or kindless one `intra_domain` alone; a strided group across nodes refuses. | 2026-09-19; revised 2026-10-17 (#1392) and 2026-12-17 (#5002, `21` D141) |
 | D67.1 | The gate is the bound: on every measured step, at both granularities, analytical is at most measured. Reported, not gated: configuration ranking (top-1, top-3) over the four P/D cells, measured over analytical per op kind and per phase, and the method error: MI308X to MI355X, and on MI455 the same A0 records bounded at the frozen spec and at A0's probed spec. Memory goals: ≤5% on weights and on KV capacity/block count (the empirical gate for KV, tighter than it for weights), ≤25% each other non-KV memory term, no false "fits". The step and end-to-end latency goals and ranking as the primary gate, first stated here, are withdrawn. | 2026-09-19; revised 2026-10-14 (#952), 2026-10-17 (#1392), 2026-10-25 (#2138) and 2026-10-28 (#2141) |
 | D67 | Analytical memory is the existing memory model with the activation coefficient derived rather than walked. Weights and KV exact; scratch stays a stated constant, and `non_torch` and load residue come from a `memory_readings` entry, marked assumed for a device never run. Revised: the coefficient is measured on one real run per model and width, with the scratch inside it rather than a stated constant; no geometry form stands in for it (T34, 2026-10-16, #965). Each term carries a method, and a declared one cannot pass its gate. | 2026-09-19; revised 2026-10-10, 2026-10-14 (#937) and 2026-10-14 (#952) |
 | D68 | Implementation efficiency, measured over analytical, is a diagnostic reported per op kind and per phase as a distribution, with no threshold yet; it is never a projection input. The analytical method is on M2's critical path for the MI455 projection of DeepSeek-V4-Pro's families (`16` D95). An op-level backend answers an unpriced leaf by its analytical law, and as an empirical backend's fallback the method answers its own price, reported apart; no law moves ahead of a measurement. Replaces the efficiency first stated here as a calibration self-check, carried declared to another device. | 2026-09-19; revised 2026-10-10, 2026-10-14 (#952) and 2026-10-17 (#1392) |
-| D69 | Peaks are probed on the device; a device with no hardware takes its datasheet times the ratio probed on a device that was run, so its terms are declared, as the frozen stage-3c projection took MI355X's for MI455 and MI455's B0 spec takes them until a B0 node is probed; since stage 4, MI455's A0 samples are probed on their node, and what they measure keys to A0. Report each carried ratio with a ±20% sensitivity band; carry the kernel floor and link latencies as they stand, banded at ±20% and the latencies also at 2 and 4 times, uncapped, each cell's seconds reported by roofline part; prefer ranking claims to absolute ones; measure the method from MI308X to MI355X, and on MI455 from the frozen spec to A0's probed one. Replaces the assumed derate first stated here. | 2026-09-19; revised 2026-10-17 (#1392), 2026-10-25 (#2073), 2026-10-25 (#2138) and 2026-10-28 (#2141) |
+| D69 | Peaks are probed on the device; a device with no hardware takes its datasheet times the ratio probed on a device that was run, so its terms are declared, as the frozen stage-3c projection took MI355X's for MI455 and MI455's B0 spec takes them until a B0 node is probed; since stage 4, MI455's A0 samples are probed on their node, and what they measure keys to A0. Report each carried ratio with a ±20% sensitivity band; carry the kernel floor and link latencies as they stand, banded at ±20% and the latencies also at 2 and 4 times, uncapped, each cell's seconds reported by roofline part; prefer ranking claims to absolute ones; measure the method from MI308X to MI355X, and on MI455 from the frozen spec to A0's probed one. Replaces the assumed derate first stated here. Revised: a device's own sourced measurements may replace carried values, still assumed; a pipeline boundary with no probed carrier prices as a transfer on its link, with no carried carrier. | 2026-09-19; revised 2026-10-17 (#1392), 2026-10-25 (#2073), 2026-10-25 (#2138), 2026-10-28 (#2141) and 2026-12-17 (#5002, `21` D143, D151) |
 | D70 | Expected accuracy is stated in advance, per use: below the measured time on a measured device, MI455's A0 samples included since stage 4; declared in the frozen MI455 projection, and on MI455 B0 until a B0 node is probed. Single-digit latency error is not a target for the analytical method. | 2026-09-19; revised 2026-10-17 (#1392), 2026-10-25 (#2138) and 2026-10-28 (#2141) |
 
 ---

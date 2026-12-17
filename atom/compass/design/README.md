@@ -249,11 +249,12 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L0 | Artifact store, keys, invalidation | [`07`](07_calibration_toolchain.md) | D41, D43 |
 | — | Validation protocol (judges all of it) | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3, D50.4), D120 |
 | L5 | Configuration surface: flags, precedence, the `compass` commands with their inputs and outputs | [`13_configuration_surface.md`](13_configuration_surface.md) | D78–D81 |
-| L2/L3 | Speculative decoding and MTP | [`14_speculative_decoding.md`](14_speculative_decoding.md) | D82–D87 (+ D87.1, D87.2) |
+| L2/L3 | Speculative decoding and MTP | [`14_speculative_decoding.md`](14_speculative_decoding.md) | D82–D87 (+ D84.1, D87.1, D87.2) |
 | L1/L3 | Parallelism: TP, DP, PP, EP | [`15_parallelism_support.md`](15_parallelism_support.md) | D88–D94 (+ D90.1, D92.1) |
 | — | Open items, assumptions, gaps | [`12_open_items.md`](12_open_items.md) | — |
 | — | How it gets built: tasks, waves, gates, GPU queue | [`16_execution_plan.md`](16_execution_plan.md) | — |
 | all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the split of the tool modules that run ATOM, the vLLM/SGLang MVP and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D138 |
+| all | MI455X B0 for item 2 of LLM-Booster #953: the graded and reported cells, a scale-up domain over nodes, records across hosts, KV over a fabric, acceptance by context, assumed inputs, front-end workers, MoRI v2 and EPLB; lane trees and B0's values | [`21_mi455x_b0_simulation.md`](21_mi455x_b0_simulation.md) | D140–D153 |
 
 ### B. A simulated step, end to end
 
@@ -615,6 +616,12 @@ The documents use these precisely; a reader will bounce off without them.
 |---|---|---|
 | [`20`](20_engine_neutral_refactor.md) | An Engine-Neutral Core, its Engine Adapters and the Upstream RFC | Compass moves to a top-level `compass/` package of five layers (core, cost, pricing, engines, tools) and its own distribution, checked by import-linter; `atom.compass` stays an alias. One registry builds every backend; step features come from per-engine providers; LP lifecycle observers replace direct metrics calls. The tool modules that run ATOM go to its adapter and split there: what is ATOM's stays, the rest leaves for the tools or the cost layer. Each engine supplies one adapter: LP topology, clock hooks installed at run time from a declared module list and checked by a scan, runner replacement, `BatchView` projection, a model walker by layer type. Devices name their vendor. vLLM and SGLang prove the adapter at TP1, TP2 and DP2; the RFC takes stage 1 upstream. |
 
+### Part X — A platform no Compass probe has run on
+
+| Doc | Title | What it settles |
+|---|---|---|
+| [`21`](21_mi455x_b0_simulation.md) | Simulating MI455X B0 for Item 2 of LLM-Booster #953 | Two graded points, S8 c2560 and S7 c64, each on its client's metrics at its round's snapshot; every other cell reported by the step roofline. General: a scale-up domain over nodes with a two-level bound, one instance recorded across hosts, KV over a fabric, acceptance by context band, non-Compass measurements as assumed inputs, ATOM's front-end workers, MegaMoE over MoRI v2, EPLB as uniform routing over physical experts. MI455X's own: one lane tree per lane, B0's sourced values, the cell set. |
+
 ---
 
 ## Decision map
@@ -633,13 +640,14 @@ The documents use these precisely; a reader will bounce off without them.
 | D63 – D70 (+ D67.1) | `10` Analytical Laws |
 | D71 – D77 | `11` Engine Metrics under Virtual Time |
 | D78 – D81 | `13` The Configuration Surface |
-| D82 – D87 (+ D87.1, D87.2) | `14` Speculative Decoding and MTP |
+| D82 – D87 (+ D84.1, D87.1, D87.2) | `14` Speculative Decoding and MTP |
 | D88 – D94 (+ D90.1, D92.1) | `15` Parallelism Support (TP, DP, PP, EP) |
 | D95 (+ D95.1, D95.2, D95.3) | `16` The Execution Plan |
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
 | D108 – D117, D122, D123, D139 | `19` Adoption |
 | D124 – D138 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
+| D140 – D153 | `21` Simulating MI455X B0 for Item 2 of LLM-Booster #953 |
 
 ### Headline decisions
 
