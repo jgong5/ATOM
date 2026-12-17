@@ -338,7 +338,17 @@ compass_tests() {
 if [ ! -d "$ROOT/tests/compass" ]; then
     printf 'tests/compass: absent on this tree, so it contributes no tests.\n'
 elif [ "$SCOPE" = all ]; then
+    # The compass_harness tests import the tree's own compass_harness, which
+    # gate_cpu.sh installs the same way; the rest of the suite runs without it,
+    # as the baseline was measured.
+    SUITE_PATH=$PYTHONPATH
+    compass_harness "$ROOT" || {
+        rc=$?
+        rm -f "$COUT"
+        finish "$rc" "$WHY; nothing was run"
+    }
     compass_tests tests/compass tests/compass ${SMOKE:+--ignore="$SMOKE"} "${COMPASS_LEFT[@]/#/--ignore=}"
+    export PYTHONPATH=$SUITE_PATH
 else
     # pytest collects a file named on its command line whatever --ignore says,
     # so the smoke, which runs apart, and the files left out are dropped here.

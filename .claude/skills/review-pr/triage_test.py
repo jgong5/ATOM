@@ -591,6 +591,7 @@ def test_every_review_md_check_is_asked_of_a_pr_with_code(tmp_path, path):
     "path, line, j1",
     [
         ("atom/config.py", "x = 1", True),
+        ("compass/engines/atom/bench/measure.py", 'os.environ["X"] = "1"', True),
         ("atom/plugin/vllm/x.py", 'os.environ["X"] = "1"', False),
         ("atom/process_env.py", 'os.environ["X"] = "1"', False),
         ("tests/test_x.py", 'os.environ["X"] = "1"', False),
@@ -600,7 +601,7 @@ def test_every_review_md_check_is_asked_of_a_pr_with_code(tmp_path, path):
 )
 def test_j1_is_derived_from_the_path_alone(tmp_path, path, line, j1):
     """J1 asks the reviewer about every product file under atom/ but process_env.py
-    and atom/plugin/; no reading of the added lines decides it."""
+    and atom/plugin/, and under compass/; no reading of the added lines decides it."""
     facts = facts_of(tmp_path, {path: "a\n"}, {path: line + "\n"})
     assert ("J1" in facts["rules"]) is j1
 
@@ -646,6 +647,7 @@ def test_derive_emits_the_table_rows_in_order():
         "atom/models/a.py",
         "atom/models/b.py",
         "atom/models/c.py",
+        "compass/x.py",
         "run.sh",
         "docs/x.md",
     )

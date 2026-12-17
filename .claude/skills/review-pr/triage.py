@@ -300,6 +300,17 @@ FAMILIES = (
         why="J1's allowed forms are `atom/process_env.py`'s, for the process ATOM's "
         "engine owns; atom/plugin/ runs in a host engine's process",
     ),
+    # J1 under compass/ too (jgong5/ATOM#4999): Compass's package runs in the processes
+    # ATOM's engine owns. A path names no function, so a write `COMPASS_WRITES` lists
+    # derives J1 too; the reviewer reads the list.
+    Family(
+        "compass-process-code",
+        "J1",
+        "compass",
+        PRODUCT,
+        why="Compass's package runs in the processes ATOM's engine owns; a write in a "
+        "function `COMPASS_WRITES` (tests/compass/process_env_writes.py) lists is allowed",
+    ),
     # N1 (ATOM#2535): an engine tunable read outside atom/utils/envs.py.
     Family("atom-env-var-outside-registry", "N1", "engine"),
     # N2 (ATOM#741): a new switch in the registry that defaults off.

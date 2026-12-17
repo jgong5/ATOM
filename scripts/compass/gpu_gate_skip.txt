@@ -15,6 +15,24 @@
 gfx942 tests/gpu/attentions/deepseek_v41/test_tbo.py
 # #2631: the V4 paged-decode kernel returns a different output on each call at head dim 96.
 gfx942 tests/gpu/model_ops/test_v4_fused_decode.py
+# #4929: on nightly_202612080903 these compile a gfx950-only kernel and abort the process.
+gfx942 tests/gpu/models/deepseek_v41/test_index_fp4.py
+gfx942 tests/gpu/models/glm52/kernels/test_glm5_tp4_index_fp8.py
+gfx942 tests/gpu/test_deepseek_v41_mono_contract.py
+gfx942 tests/gpu/test_mono_head_sums4.py
+gfx942 tests/gpu/test_mono_lane_max.py
+gfx942 tests/gpu/test_qwen38_mono.py
+# tests/test_deepseek_v41_mono_build_key.py, the other #4929 file, is under
+# tests/compile_only/ since upstream PR 4514, which gate_gpu.sh does not run.
+# #4599: under nightly_202612080903 each test that patches get_gfx errors at teardown.
+gfx942 tests/model_ops/test_replayssm_launch_config.py
+# #4941: its weight-cache server logs into the rest of the run, so two runs' FAILED lines differ.
+gfx942 tests/test_weight_cache.py
+# #4942: on nightly_202612080903 this passes and fails at random between two runs.
+gfx942 tests/gpu/test_aiter_flydsl_gdn.py
+# #4984: upstream's copy reads the host's amd-smi and fails while other jobs hold
+# its cards; this tree's stubs it and passes.
+gfx942 tests/test_atomesh_spur_dispatch.py
 # #3940: on nightly_202611151511 these pass and fail at random between two runs.
 gfx950 tests/gpu/model_ops/test_indexer_opus.py
 gfx950 tests/test_atomesh_spur_dispatch.py
@@ -45,7 +63,7 @@ gfx950 tests/test_weight_cache.py
 gfx950 tests/benchmarks/results/test_client_lifecycle.py
 # #2914: FlyDSL 0.4.0's compile aborts the process on gfx1250.
 gfx1250 tests/gpu/models/deepseek_v41/test_index_fp4.py
-gfx1250 tests/models/glm52/kernels/test_glm5_tp4_index_fp8.py
+gfx1250 tests/gpu/models/glm52/kernels/test_glm5_tp4_index_fp8.py
 # #2915: aiter's pa_fwd_asm aborts the process on gfx1250.
 gfx1250 tests/test_model_runner_decode_padding.py
 # #2916: every test errors at setup, FlyDSL's s_waitcnt has no gfx1250.

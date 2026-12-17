@@ -266,11 +266,12 @@ def _gather_prefix(
         value = tl.where(fp8[:, None], swa, main)
     else:
         value = load_mixed_rows(pool, row, dims, valid, D)
-    # int64 output rows only for `decode_rows`; the tagged form stores as main
-    if TAGGED:
-        out_rows = i
-    else:
-        out_rows = i.to(tl.int64)
+    # Element offsets in int64, in both forms: the scratch holds a prefill tile's
+    # 32 queries (or a decode's every query) times each one's CSR capacity, and at
+    # D 512 an int32 `i * D` wraps from row 2**31 // 512 = 4,194,304 on -- 32
+    # queries of 131,072 rows, a ratio-1 layer over a 128K prompt -- writing below
+    # `out`.
+    out_rows = i.to(tl.int64)
     tl.store(
         out + out_rows[:, None] * D + dims[None, :],
         value,

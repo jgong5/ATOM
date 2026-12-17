@@ -166,6 +166,8 @@ AREAS = (
     # by not being Python (deep_reasons).
     ("kernel", ("atom/*/kernels/*", "atom/*_kernels/*")),
     ("process-env-module", ("atom/process_env.py",)),
+    # Compass's top-level package, held to J1 as atom/ is.
+    ("compass", ("compass/*",)),
     ("python", ("*.py",)),
     # The validation target's tree (ATOM's tests live under tests/), and benchmarks in it.
     ("tests-tree", ("tests/*",)),

@@ -127,6 +127,7 @@ AREAS = [
         },
     ),
     ("atom/csrc/k.cu", {"atom"}),
+    ("compass/engines/atom/x.py", {"compass", "python"}),
     ("runperf_x", set()),
     ("docs/a.md", set()),
     ("tests/test_a.py", {"tests-tree", "test-module", "python"}),
