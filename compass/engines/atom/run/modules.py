@@ -7,7 +7,9 @@ back one `Module` per module that works on a step, its dims read off the
 module's own per-rank parameter shapes and attributes:
 
 - a linear class (`LinearBase`, `torch.nn.Linear`): a GEMM of its weight,
-  joining an all-reduce over its TP group when it reduces its result, its
+  joining an all-reduce over its TP group when it reduces its result, or
+  when the Kimi-K3 layer around it all-reduces its partial sum right after
+  it (`_reduced_after`), its
   input width counting both elements of each byte an fp4 weight packs. A
   weight that is not a matrix is the kernel of a depthwise causal convolution
   (GDN keeps its `conv1d` in a column-parallel linear): one pass over its
@@ -52,30 +54,34 @@ module's own per-rank parameter shapes and attributes:
   projection (`Module.qrep`) at the group's heads on a decode row and this
   rank's on a prefill one. Sparse MLA in its model's own attention
   (DeepSeek-V3.2's and GLM-5.3's `DeepseekV2MLAAttention`, GLM-5-Next's
-  `Glm5NextMLAAttention`) carries the top k each query attends, its
-  up-projection too, and under that group the bound on a prefill's "kv"
-  transport (`_sparse`). Dense MLA runs its prefill attention in fp8 where
-  `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` asks for FlyDSL's fp8 kernel and it
-  serves the layer (`_fp8_prefill`), bf16 where ATOM falls back; its chunked
-  context path's gather then writes K and V in fp8 where FlyDSL's gather
-  serves it (`_kv_out`). MLA under a decode context-parallel group in any
-  other form; sparse MLA in any other attention (Kimi-K3.1's DSA layers'),
-  under prefill context parallelism, over the Triton decode or the shuffled
-  cache, with its prefill query replicated (`ATOM_DCP_PREFILL_QREP`), or with
-  that fp8 prefill asked for; and the fp4 form `ATOM_USE_TRITON_MXFP4_BMM`
-  switches on, are unclassified.
-- DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too), priced and
-  then gone into: its scoring and top k, at its heads, head dim and top k,
-  its index cache's format and the decode context-parallel group that cache
-  is sharded over. Its key norm and rotary run inside its key write where
-  that write is fused (`_inside`, GLM-5.3's default), else as a norm and a
-  rotary; its cache prices nothing, as GLM-5-Next's below. One whose layer
-  reuses an earlier layer's
-  selection (`skip_topk`) runs nothing; one under prefill context
-  parallelism, or in another model's attention (Kimi-K3.1's DSA layers'), is
-  unclassified. An MTP drafter's runs in its first pass alone where the
-  later passes share its selection (`_mtp_shares_selection`), GLM-5-Next's
-  too.
+  `Glm5NextMLAAttention`, Kimi-K3.1's DSA layers' `KimiFullAttention`)
+  carries the top k each query attends, its up-projection too, and under
+  that group the bound on a prefill's "kv" transport (`_sparse`), which a
+  bf16 cache, Kimi-K3.1's, never takes. Dense MLA runs its prefill
+  attention in fp8 where `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` asks for
+  FlyDSL's fp8 kernel and it serves the layer (`_fp8_prefill`), bf16 where
+  ATOM falls back; its chunked context path's gather then writes K and V
+  in fp8 where FlyDSL's gather serves it (`_kv_out`). MLA under a decode
+  context-parallel group in any other form; sparse MLA in any other
+  attention, under prefill context parallelism, over the Triton decode or
+  the shuffled cache, with its prefill query replicated
+  (`ATOM_DCP_PREFILL_QREP`), or with that fp8 prefill asked for; and the
+  fp4 form `ATOM_USE_TRITON_MXFP4_BMM` switches on, are unclassified.
+- DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too) and in
+  Kimi-K3.1's DSA layers, priced and then gone into: its scoring, at its
+  heads, head dim and top k, its index cache's format and the decode
+  context-parallel group that cache is sharded over, and its top k, a
+  kernel of its own (`dsa_topk`). Its key norm
+  and rotary run inside its key write where that write is fused
+  (`_inside`: GLM-5.3's default, and Kimi-K3.1's NoPE write, which has no
+  rotary), else as a norm and a rotary; its cache prices nothing, as
+  GLM-5-Next's below. Kimi-K3.1's projects its key and head weights in its
+  attention's fused q_a projection (`external_k_weights`), priced as that
+  linear, and runs on every DSA layer. One whose layer reuses an earlier
+  layer's selection (`skip_topk`) runs nothing; one under prefill context
+  parallelism, or in any other attention, is unclassified. An MTP
+  drafter's runs in its first pass alone where the later passes share its
+  selection (`_mtp_shares_selection`), GLM-5-Next's too.
 - `SiluAndMul`, Kimi-K3's `SituAndMul`: the input width of the one
   row-parallel linear beside it.
 - Kimi-K3's `KimiKDAAttention` (GLM-5.3-Flash's too), priced and then gone
@@ -136,7 +142,9 @@ DeepSeek-V4's modules, each priced and then gone into:
   expert-parallel MoE over a data-parallel group whose exchange is not MoRI's
   (`--all2all-backend rccl` or `none`, `ATOM_DISABLE_MORI_EP`), one over such
   a group that fuses its shared experts, MegaMoE on one data-parallel rank,
-  and experts picked by phase, are unclassified.
+  and experts picked by phase, are unclassified. So is any expert-parallel
+  MoE under EPLB (`--eplb-enable`): its logical-to-physical remap and load
+  record each step and its expert migrations are priced nowhere.
 
 DeepSeek-V4.1's, each priced and then gone into, the KV and index caches at
 the formats ATOM's config states; its attention under a KV cache other than
@@ -342,6 +350,13 @@ first of each class comes back as an `unclassified` module named by class
 and path, which the backend refuses. Each module carries the index of the
 decoder layer it sits in, read off its path.
 
+A MiniMax-M3 model built for its sequence-parallel prefill
+(`ATOM_M3_SP_PREFILL`, `MiniMaxM3Model.sp_state`) is unclassified, and not
+gone into: a prefill of `ATOM_M3_SP_MIN_TOKENS` tokens or more runs its
+layers on each TP rank's share of the tokens, its two all-reduces an
+all-to-all and a reduce-scatter with all-gathers, through each attention's
+unsharded `o_proj` copy (`_sp_prefill`).
+
 Under prefill context parallelism (`_pcp`), DeepSeek-V4's split prefill: each
 module carries the group's width (`Module.pcp`) but those that run on every
 row, the compressors' pooling (their norms), and after the last gather the
@@ -495,6 +510,9 @@ LISTS = (torch.nn.ModuleList, torch.nn.ModuleDict)
 K3 = "atom.models.kimi_k3."
 #: Kimi-K3's KDA attention, its gated output norm and its activation.
 KDA, GATED_NORM = K3 + "model.KimiKDAAttention", K3 + "model.KimiRMSNormGated"
+#: Kimi-K3's decoder layer and MoE block, which reduce partial sums their
+#: linears leave (`_reduced_after`).
+K3_LAYER, K3_MOE = K3 + "model.KimiDecoderLayer", K3 + "model.KimiSparseMoeBlock"
 ACTS = (OPS + "activation.SiluAndMul", K3 + "model.SituAndMul")
 #: Kimi-K3's merged MoE front, priced as the linears it merges.
 K3_FRONT = K3 + "model.MergedBF16Linears"
@@ -516,8 +534,12 @@ GLM_MLP = GLM + "Glm5NextMLP"
 #: indexer by its own class: GLM-5-Next's derives from it and pools keys.
 DSA_ATTENTION = "atom.models.deepseek_v2.DeepseekV2MLAAttention"
 DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
-#: The attentions whose sparse MLA is priced: DeepSeek-V3.2's and GLM-5-Next's.
-DSA = (DSA_ATTENTION, GLM_MLA)
+#: Kimi-K3's MLA attention, whose DSA layers (Kimi-K3.1's) build that indexer
+#: and run their sparse MLA in it.
+K3_MLA = K3 + "model.KimiFullAttention"
+#: The attentions whose sparse MLA is priced: DeepSeek-V3.2's, GLM-5-Next's
+#: and Kimi-K3.1's.
+DSA = (DSA_ATTENTION, GLM_MLA, K3_MLA)
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 #: The module a walk under prefill context parallelism holds, unclassified,
 #: for a model whose split prefill is not priced.
@@ -542,6 +564,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     found: list[Module] = []
     seen: set[type] = set()
     replay = _replay(tree)
+    reduced = _reduced_after(tree)
 
     def visit(module, name, parent, draft, passes=0):
         m = _eagle3(module, name, parent) or _classify(module, name, parent)
@@ -551,8 +574,9 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         layer = LAYER.search(name)
         layer = int(layer.group(1)) if layer else -1
         for p in priced:
+            ranks = reduced.get(id(module), p.ranks)
             p = dataclasses.replace(
-                p, layer=layer, draft=p.draft or draft, passes=passes
+                p, layer=layer, draft=p.draft or draft, passes=passes, ranks=ranks
             )
             rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
             if p.draft == CONTEXT and replay:
@@ -906,6 +930,35 @@ def _replayed(replay, layer: int, name: str, kind: str) -> int:
     return window if layer > start or layer == start and not compresses else 0
 
 
+def _reduced_after(tree) -> dict[int, int]:
+    """The linears of `tree` built not to reduce their result whose Kimi-K3
+    layer all-reduces their partial sum right after them, by `id`, each to
+    its TP width: an MoE layer's attention output projection at TP8, handed
+    to `kimi_k3_post_attention_forward` (`KimiDecoderLayer.post_attention_op`,
+    a KDA layer's and an MLA layer's alike, DCP or not), and a latent MoE's
+    shared experts' down projection (`KimiSparseMoeBlock.split_moe_forward`,
+    the dual-stream form's on its side stream). A prefill the TP8 tail
+    row-shards (`takes_row_tail`, 4096 tokens or more) reduce-scatters each
+    and all-gathers what follows it, the attention's into the MoE input, the
+    shared experts' into the layer's output: the all-reduce's bytes in one
+    link hop more, which this lower bound leaves out. That tail also
+    reduce-scatters the routed experts' partial where `moe` prices an
+    all-reduce, and runs the routed norm and up projection and the residual
+    mix on a rank's eighth of the rows, which are priced on every row: an
+    over-count on those steps, not priced apart here."""
+    found = {}
+    for module in tree.modules():
+        if _is(module, K3_LAYER) and getattr(module, "post_attention_op", False):
+            o_proj = module.self_attn.o_proj
+            found[id(o_proj)] = o_proj.tp_size
+        shared = getattr(module, "shared_experts", None)
+        if _is(module, K3_MOE) and module.use_latent_moe and shared is not None:
+            down = shared.down_proj
+            if not down.reduce_results:
+                found[id(down)] = down.tp_size
+    return found
+
+
 def _drafts_kv(module, parent) -> bool:
     """Whether `module` runs in its drafter's pass over the target's rows: a
     V4.1 or V4 stage's `main_proj` and `main_norm`, a standalone draft's
@@ -942,7 +995,7 @@ def _mtp_shares_selection(attention) -> bool:
     spec = get_current_atom_config().speculative_config
     draft = spec.draft_model_hf_config
     shares = getattr(draft, "index_share_for_mtp_iteration", False)
-    one = _dcp(attention.mla_attn.impl) == 1 and not pcp_is_enabled()
+    one = _dcp(_dsa_mla(attention).impl) == 1 and not pcp_is_enabled()
     return spec.method == "mtp" and shares and hasattr(draft, "index_topk") and one
 
 
@@ -996,6 +1049,28 @@ def _m3_reduces(module, name, parent) -> bool:
     return module is parent.post_attention_layernorm
 
 
+def _sp_prefill(model) -> str | None:
+    """Why a MiniMax-M3 model is refused where ATOM built it for its
+    sequence-parallel prefill (`sp_state.supported`, `ATOM_M3_SP_PREFILL` under
+    pure TP, `minimax_m3/sp_prefill.py`): a prefill of `ATOM_M3_SP_MIN_TOKENS`
+    tokens or more, each two-batch-overlap micro-batch of
+    `ATOM_M3_SP_MIN_UBATCH_TOKENS` or more, runs its layers on each TP rank's
+    share of the tokens, its two all-reduces an all-to-all and a reduce-scatter
+    with all-gathers, through each attention's unsharded `o_proj` copy, which
+    no roofline class prices. None where ATOM built it without."""
+    if not getattr(getattr(model, "sp_state", None), "supported", False):
+        return None
+    from atom.utils import envs
+
+    least = envs.ATOM_M3_SP_MIN_TOKENS
+    return (
+        f"each TP rank's share of a prefill of {least} tokens or more "
+        "(ATOM_M3_SP_PREFILL, ATOM_M3_SP_MIN_TOKENS), its all-reduces an "
+        "all-to-all, a reduce-scatter and all-gathers, which no roofline class "
+        "prices"
+    )
+
+
 def _tp_width() -> int:
     """The TP group's width."""
     from aiter.dist.parallel_state import get_tensor_model_parallel_world_size
@@ -1046,12 +1121,13 @@ def _classify(module, name, parent):
     if _is(module, GLM_MLP):
         return Module(name, "act", (_in_width(module.down_proj),)), DESCEND
     if _exactly(module, DSA_INDEXER):
-        if not _is(parent, DSA_ATTENTION):
-            return None  # another attention's (Kimi-K3.1's DSA layer's)
-        if parent.skip_topk:
+        if not _is(parent, DSA_ATTENTION, K3_MLA):
+            return None  # another attention's
+        # Kimi-K3.1's runs on every DSA layer (`KimiFullAttention._gated_core`).
+        if _is(parent, DSA_ATTENTION) and parent.skip_topk:
             return NOTHING
         found = _dsa_index(module, name, parent)
-        return found and (found, DESCEND)
+        return found and (*found, DESCEND)
     weight = getattr(module, "weight", None)
     fmt = FORMATS.get(getattr(weight, "dtype", None))
     if (qwen := _qwen(module, name, parent, fmt)) is not None:
@@ -1084,6 +1160,8 @@ def _classify(module, name, parent):
         return (*_v4_stage(module, name), DESCEND)
     if _is(module, M3_MLP):
         return Module(name, "act", (_in_width(module.down_proj),)), DESCEND
+    if _is(module, M3 + "MiniMaxM3Model") and (why := _sp_prefill(module)):
+        return why
     if _is(module, V4 + "DeepseekV4Attention"):
         ix = module.indexer
         dims = (module.n_local_heads, module.head_dim, module.window_size)
@@ -1517,11 +1595,11 @@ def _mla(impl, name, kv, dsa=False):
     """MLA attention's `Module` from its `MLAAttention` impl, or None where it
     runs sparse with FlyDSL's fp8 prefill attention asked for
     (`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`); sparse outside a DSA attention
-    priced here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's) or in a
-    form `_sparse` does not price; or its KV sharded over a decode
-    context-parallel group in a form other than Kimi-K3's: the decode's query
-    replicated (`_qrep_width`), the output projected before the merge
-    (`pbm_enabled`) and the partials merged by one all-to-all
+    priced here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's,
+    Kimi-K3.1's) or in a form `_sparse` does not price; or its KV sharded
+    over a decode context-parallel group in a form other than Kimi-K3's: the
+    decode's query replicated (`_qrep_width`), the output projected before
+    the merge (`pbm_enabled`) and the partials merged by one all-to-all
     (`dcp_comm_backend` ``a2a``). Under that group its `ranks` are the group
     and its dims go on with the heads its decode kernel runs
     (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers
@@ -1684,17 +1762,26 @@ def _kv_bound(impl) -> tuple[int, int, int]:
 
 
 def _dsa_index(indexer, name, attention):
-    """A DSA indexer's `Module` (`sparse_attn_indexer`), at its heads, head dim
-    and top k, its index cache's format and the decode context-parallel group
-    of its `attention`'s MLA; None under prefill context parallelism, whose
-    indexer gathers its keys in a form not priced here."""
+    """A DSA indexer's `Module`s (`sparse_attn_indexer`): its scoring, at its
+    heads, head dim and top k, its index cache's format and the decode
+    context-parallel group of its `attention`'s MLA (`_dsa_mla`), and its top
+    k; None under prefill context parallelism, whose indexer gathers its keys
+    in a form not priced here."""
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
         return None
     dims = (indexer.n_head, indexer.head_dim, indexer.topk_tokens)
-    fmt = "fp4" if indexer._indexer_fp4 else "fp8"
-    return Module(name, "dsa_index", dims, fmt, _dcp(attention.mla_attn.impl))
+    fmt, dcp = "fp4" if indexer._indexer_fp4 else "fp8", _dcp(_dsa_mla(attention).impl)
+    top = (indexer.topk_tokens, dcp)
+    scores = Module(name, "dsa_index", dims, fmt, dcp)
+    return scores, Module(f"{name}.topk", "dsa_topk", top)
+
+
+def _dsa_mla(attention):
+    """The MLA `Attention` a DSA attention runs its sparse MLA in:
+    DeepSeek-V3.2's and GLM-5's `mla_attn`, Kimi-K3.1's `attn`."""
+    return attention.attn if _is(attention, K3_MLA) else attention.mla_attn
 
 
 def _dcp(impl) -> int:
@@ -1785,6 +1872,26 @@ MEGA = OPS + "moe.MegaMxfp4MoEMethod"
 MEGA_HELD = ("_mega_w1", "_mega_w1_scale", "_mega_w2", "_mega_w2_scale")
 #: The activations a MegaMoE instance's products read, by its `mega_quant()`.
 MEGA_ACTS = {"a4w4": "fp4", "a8w4": "fp8"}
+#: Why an expert-parallel MoE under EPLB is refused: ATOM routes its every step
+#: through EPLB (`model_ops/eplb.py`), which the roofline does not price.
+EPLB = (
+    "EPLB (--eplb-enable): its logical-to-physical expert remap and load "
+    "record each step, and the experts it migrates between ranks every "
+    "rebalance_interval forwards, which no roofline class prices"
+)
+
+
+def _eplb_on():
+    """The run's `--eplb-enable`, read off as when ATOM built the MoE; a walk
+    with no ATOM config set, a module built and walked outside a run, reads
+    it as off rather than asserting on every expert-parallel MoE."""
+    from atom.config import get_current_atom_config
+
+    try:
+        config = get_current_atom_config()
+    except AssertionError:
+        return False
+    return bool(getattr(config, "eplb_enable", False))
 
 
 def _mega(module, name, parent):
@@ -1849,7 +1956,8 @@ def _moe(module, name, parent):
     parallelism in any other layout are unclassified. So is a merged MoE on
     MegaMoE, or whose method sends its routed rows in a wire of its own
     (`routed_rows_wire`), and Ulysses SP's fold of its group, whose every
-    pass splits. MegaMoE's other layers are `_mega`'s.
+    pass splits. MegaMoE's other layers are `_mega`'s. Under expert
+    parallelism with EPLB on it is refused (`EPLB`).
     """
     from atom.distributed.pcp_utils import get_pcp_world_size, pcp_is_enabled
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
@@ -1861,6 +1969,8 @@ def _moe(module, name, parent):
     sends = getattr(method, "routed_rows_wire", None)
     if merge > 1 and (_is(method, MEGA) or sends or not pcp_is_enabled()):
         return None
+    if config.use_ep and _eplb_on():
+        return EPLB
     if _is(method, MEGA):
         return _mega(module, name, parent)
     act = getattr(getattr(method, "act_quant", None), "value", None)

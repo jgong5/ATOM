@@ -744,3 +744,11 @@ spec.loader.exec_module(ids)
 ids.bind_by_fork()
 from aiperf.cli import app
 app()'
+
+# engine_raised LOG: ATOM's server log LOG holds its engine core's raise at
+# start. Such a core leaves its API server waiting for the core's READY for
+# ever, so ATOM's line for the raise, `run_engine failed`, stands for the
+# server's failure in pd_sim.sh and deploy.sh: a stopgap until #4873 ends that
+# wait in ATOM. test_pd_slice's "engine" start failure and
+# test_deploy_sh_start_failure fail if ATOM rewords the line.
+engine_raised() { grep -qs "run_engine failed" "$1"; }

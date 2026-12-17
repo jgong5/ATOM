@@ -209,18 +209,15 @@ until (exec 3<>"/dev/tcp/127.0.0.1/$CLOCK_PORT") 2>/dev/null; do
 done
 
 # failed: the first server, by its log's name, that failed before it answered,
-# and how. An engine core that raises at start leaves its API server waiting
-# for that core's READY for ever, so ATOM's line for the raise, `run_engine
-# failed`, in the server's log stands for the server's failure: a stopgap until
-# #4873 ends that wait in ATOM. test_pd_slice's "engine" start failure fails if
-# ATOM rewords the line.
+# and how: exited, or its engine raised (`engine_raised`, _lib.sh's stopgap for
+# #4873, read in the server's log).
 failed() {
     local i log
     for i in "${!servers[@]}"; do
         log=$OUT/${names[$i]}.log
         kill -0 "${servers[$i]}" 2>/dev/null ||
             { echo "${names[$i]} failed at start: its server exited; see $log"; return; }
-        ! grep -qs "run_engine failed" "$log" ||
+        ! engine_raised "$log" ||
             { echo "${names[$i]} failed at start: its engine raised; see $log"; return; }
     done
 }

@@ -2084,6 +2084,11 @@ class Tracer:
         self.reads = watch_reads()
         self.declared = driverless.install(tmpdir, arch, read)
         self.config = _config(model, tp, atom_args, real_kv=True)
+        # A capture runs no kernel either: as in a simulated server
+        # (`driverless.answer_as`), aiter's MLA planner reads the declared arch,
+        # not a device's, and aiter loads its image's modules.
+        driverless._mla_arch_as(self.declared["arch"])
+        driverless._prebuilt_kept(self.declared["arch"])
         self.stack, self.runner, self.blocks = contextlib.ExitStack(), None, 0
 
     def close(self):
