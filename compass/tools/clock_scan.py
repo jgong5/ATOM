@@ -32,12 +32,12 @@ unhooked: the other clocks, which the shim does not expose; a read that runs
 at import, before the post-import hook rebinds; an alias such as
 `now = time.monotonic` at module level, which keeps the real clock unless
 `now` itself is listed; a name imported inside a def, which is local and never
-rebound; a clock read off a listed module into an alias inside a def
-(`self._clock = time.time` in `__init__`), which keeps the real clock when the
-def ran before the run's clock was installed; and the clock bound as a value
-where the installer cannot reach it -- a parameter default
-(`def step(clock=time.monotonic)`), a class attribute and the callable of a
-`functools.partial`.
+rebound, and any alias taken off it; a clock read off a listed module into
+an alias inside a def (`self._clock = time.time` in `__init__`), which keeps
+the real clock when the def ran before the run's clock was installed; and the
+clock bound as a value where the installer cannot reach it -- a parameter
+default (`def step(clock=time.monotonic)`), a class attribute and the callable
+of a `functools.partial`.
 
 Reads are found by parsing rather than by matching text, because the forms that
 matter are not all spelled the same. `from time import monotonic` followed by a
@@ -56,9 +56,8 @@ because a check whose limits are unstated gets read as a guarantee:
 * a name bound to the result of a call rather than to a name, since only a
   dotted name on the right of an assignment is followed;
 * scope: a name bound anywhere in the file is treated as bound everywhere in
-  it, so a local alias in one function is resolved in another; and a name
-  imported in a nested def is taken as local to the def holding it too, so
-  the outer def's reads through that name count as unhooked;
+  it, so a local alias in one function is resolved in another; and an import
+  in a class body inside a def is followed nowhere;
 * a clock handed around as a value other than the three forms above: a walrus,
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
@@ -188,8 +187,8 @@ class ClockScan:
             return ()
         tree = ast.parse(source, filename=path)
         deferred = _deferred(tree)
-        origins, imported, at_import = _origins(tree, deferred)
         in_def = _imported_in_defs(tree)
+        origins, imported, at_import = _origins(tree, deferred, in_def)
         listed = set(self.hooked.get(_module_name(path), ())) if self.hooked else set()
 
         def resolve(node):
@@ -360,9 +359,10 @@ def _dotted(node) -> str | None:
     return ".".join(reversed(parts))
 
 
-def _origins(tree, deferred) -> tuple[dict[str, str], set[str], set[str]]:
+def _origins(tree, deferred, in_def) -> tuple[dict[str, str], set[str], set[str]]:
     """Local name -> the dotted name it stands for: imports outside every def,
-    and aliases of them;
+    and aliases of them, an alias of a name its def imports taken as what
+    that import stands for;
     the local names whose origin is an import; and the aliases bound at import,
     outside every def.
 
@@ -388,10 +388,16 @@ def _origins(tree, deferred) -> tuple[dict[str, str], set[str], set[str]]:
             source = _dotted(node.value)
             if source is None:
                 continue
+            local = in_def.get(id(node), {})
+            head, dot, rest = source.partition(".")
+            if head in local:
+                source = local[head] + dot + rest
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 name = _dotted(target)
                 if name is not None and name != source:
+                    if name not in origins and head in local:
+                        imported.add(name)
                     origins.setdefault(name, source)
                     if id(node) not in deferred:
                         at_import.add(name)
@@ -410,17 +416,17 @@ def _bindings(node):
 
 
 def _imported_in_defs(tree) -> dict[int, dict[str, str]]:
-    """Node id -> the names imported inside a def holding it, with what each
-    stands for. Such a name is local to the def, which `install` never
-    rebinds. A def's names are those imported anywhere in its body, a nested
-    def's included, which errs toward reporting a read."""
+    """Node id -> the names imported by the defs whose scope holds it, with
+    what each stands for. Such a name is local to its def, which `install`
+    never rebinds. A def's names come from its own body, not from the defs
+    and classes in it, and reach the defs it holds by closure."""
     found: dict[int, dict[str, str]] = {}
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         inside = [inner for statement in node.body for inner in ast.walk(statement)]
         names = {}
-        for inner in inside:
+        for inner in _own_nodes(node.body):
             if isinstance(inner, (ast.Import, ast.ImportFrom)):
                 for name, origin in _bindings(inner):
                     names.setdefault(name, origin)
@@ -428,6 +434,16 @@ def _imported_in_defs(tree) -> dict[int, dict[str, str]]:
             # `ast.walk` reaches an outer def first, so an inner def's import wins.
             found[id(inner)] = found.get(id(inner), {}) | names
     return found
+
+
+def _own_nodes(statements):
+    """The nodes of `statements` outside the defs and classes they hold."""
+    stack = list(statements)
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(node))
 
 
 def _hooked(chain, listed: set[str], at_import: set[str], called: bool) -> bool:
