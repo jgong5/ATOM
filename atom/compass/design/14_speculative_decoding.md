@@ -310,6 +310,31 @@ stated AL is evidence.
 
 ---
 
+## D84.1. Acceptance by context
+
+Decided 2026-12-17 by [`21`](21_mi455x_b0_simulation.md) D145
+([#5002](https://github.com/jgong5/ATOM/issues/5002)).
+
+**Problem.** One set of per-position rates serves every context a request reaches, and
+acceptance moves with context in both directions: Kimi-K3's released draft falls from 4.0
+to 1.3 tokens a forward past 128K ([LLM-Booster 878](https://github.com/wuhuikx/LLM-Booster/issues/878)),
+and DeepSeek-V4.1's lossless acceptance length rises, 3.23 below 32K, 3.43 at 32K to 160K
+and 3.67 past 160K, on MI355X over AgentX traces. A mean matched over one run's context
+mix is D84's trap again, at every other mix.
+
+**Decision.** The rates gain a context axis: each verify row draws from the rates of the
+context band its request is in, and a constant is the case of one band.
+`compass run` and `deploy.sh run` take `--acceptance-curve FILE`, per-position rates by
+band with each band's edges stated and the last band open; the run file holds the curve
+whole, and `--acceptance-record` reads one off a record by the same bands. The curve
+replaces the forced rates in `DeferredTokenStream`'s draw. ATOM's forced flag stays
+required, so a constant run and a curve run share one config key, and the summary states
+the curve, its method and that it replaces the flag's value. A curve read off a record is
+`measured`; a stated one is `declared`, its values' origin `assumed` with sources in the
+file. No ATOM flag is added: no real run is forced by context.
+
+---
+
 ## D85. Cost: no new form is needed
 
 ### Why the existing form already covers it
@@ -396,6 +421,15 @@ Concretely, for acceptance cells:
    keeps an acceptance level of its own on either side, and per-request acceptance needs
    no model; D84's contract 3 stays unbuilt
    ([Ruling](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716)).
+
+   **Revised 2026-12-17 by [`21`](21_mi455x_b0_simulation.md) D145
+   ([#5002](https://github.com/jgong5/ATOM/issues/5002)), for a lossless decode.** ATOM
+   refuses a forced rate beside lossless sampling, so a graded cell whose real decode runs
+   lossless, as MI455X's S8 does, cannot fix its acceptance on the real side. It pairs
+   through the curve read off that real decode's own record by context band (D84.1),
+   `measured`. Requests keep their own acceptance on the real side only, and the cell's
+   report states that residual. Should this amendment be refused, the fallback is item 1
+   as written: the graded real decode runs forced at the lane's measured rates.
 2. Run both sides. Each real record keeps every DP rank's `EngineStats.distribution`
    (`steps/dp<r>.acceptance.json`); each simulated engine's summary names its input
    `declared`, with the value its flag stated (`run._acceptance`).
@@ -619,9 +653,10 @@ DSv41-DPEP stage (`16` D95.2), whose arms serve DeepSeek-V4.1-Flash with `--meth
 | D82 | Spec decode changes four things; three are routine and acceptance is different in kind, because it is a behaviour Compass cannot compute. | 2026-09-19 |
 | D83 | Acceptance is a **stated input**, carrying a method, supplied through ATOM's existing `--spec-decode-acceptance-*` flags. The sampler splits: its **cost** is traced and priced like any op, its **value** (`num_bonus_tokens`) needs a ~15-line device-free host draw, because the synthetic sampler is a Triton kernel and no kernel runs. Compass builds no acceptance *model*. | 2026-09-19 |
 | D84 | Feed the **measured per-position distribution**, not the mean - the minimum-variance schedule matches an aggregate and not a schedule. Contracts 1 and 2 (stated or measured statistical rates) are the design; contract 3 (per-request per-token lists) is recorded and not built. Transport for a list needed an ATOM flag (T63), built by #1523 (`e49d9c42c`). Three acceptance inputs, measured, estimated and declared; the summary reports the method, which propagates into no cost term; input 3 is not acceptance evidence unless the real run states the same AL. Contract 3 stays unbuilt after #2574 measured the per-request gap; stage 4's exit cells state AL 3 on both runs instead. #1499's MTP cells, fed measured rates against unforced real runs, met the same gap; graded speculative cells now state their acceptance on both runs (D87). | 2026-09-19; revised 2026-10-14 (#952), 2026-11-02 (#2683), 2026-11-29 (#4296) |
+| D84.1 | Acceptance rates by context band, from `--acceptance-curve` or a record's measured curve; the curve replaces the forced rates in the draw and the forced flag stays required; `measured` for a record's curve, `declared` for a stated one; no ATOM flag. | 2026-12-17 (#5002, `21` D145) |
 | D85 | No new cost form. Drop the separate decode form and price every step with the general one; non-speculative decode is the `N_Q = 1` case. | 2026-09-19 |
 | D86 | Draft weights are Class A; draft KV comes from ATOM's own pool declarations (`ModelRunner._sub_pool_specs`), and its layer count is never re-derived. | 2026-09-19; revised 2026-10-29 (#2437) |
-| D87 | A speculative throughput result is **conditional on its acceptance input**, and the run summary names its method. Mean AL and the accepted-count histogram are checked by tests of the plumbing, not graded per cell; per-step realisation and within-sequence correlation are **not reproduced and not claimed**. Schedule agreement is graded more loosely for speculative cells. Predicting acceptance itself is explicitly not attempted. A cell whose two runs state the same acceptance is acceptance evidence, and every graded speculative cell fixes its acceptance on both runs, the same length or rates on each side; per-request acceptance then needs no model. #1499's MTP cells, which ran unforced, keep the per-request acceptance gap as their TPOT residual and are superseded by #4296's forced reruns in M3: DPA MTP1 at `0.75`, TP MTP3 at `0.73,0.42,0.17`. | 2026-09-19; revised 2026-11-02 (#2683), 2026-11-13 (#3345), 2026-11-29 (#4296) |
+| D87 | A speculative throughput result is **conditional on its acceptance input**, and the run summary names its method. Mean AL and the accepted-count histogram are checked by tests of the plumbing, not graded per cell; per-step realisation and within-sequence correlation are **not reproduced and not claimed**. Schedule agreement is graded more loosely for speculative cells. Predicting acceptance itself is explicitly not attempted. A cell whose two runs state the same acceptance is acceptance evidence, and every graded speculative cell fixes its acceptance on both runs, the same length or rates on each side; per-request acceptance then needs no model. #1499's MTP cells, which ran unforced, keep the per-request acceptance gap as their TPOT residual and are superseded by #4296's forced reruns in M3: DPA MTP1 at `0.75`, TP MTP3 at `0.73,0.42,0.17`. Revised: a graded cell whose real decode runs lossless pairs through that decode's measured curve by context band, its per-request residual stated; the fallback is a forced real decode. | 2026-09-19; revised 2026-11-02 (#2683), 2026-11-13 (#3345), 2026-11-29 (#4296), 2026-12-17 (#5002, `21` D145) |
 | D87.1 | MiniMax-M3's EAGLE3, ruled by the owner: a Llama draft stack with its own draft KV pool, declared by `draft_kv_builder`; priced at step level from records by the drafter's own vectors, a draft forward per serial pass, propose and draft KV; acceptance forced through `--spec-decode-acceptance-length` on both runs; at level 0 by scenario, closing #2672's Eagle case. | 2026-11-12 (#3257) |
 | D87.2 | DSpark5 under DP attention, ruled by the owner for the DSv41-DPEP stage: one draft pass a step on every rank, padded to the group with no gather of its own; priced at step level from records by the draft law's own vectors, each fitted as a DP vector on the rank's own rows; its routed experts in the arm's layout; its KV in the target's MXFP8 pool; acceptance forced at 3.51 on both runs. | 2026-11-14 (#3423) |
 

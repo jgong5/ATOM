@@ -438,6 +438,14 @@ the M3-Agentic stage (D95.1).
   P/D deployment end to end ([#2665](https://github.com/jgong5/ATOM/issues/2665), held
   by #2713's ruling) and on A0's readings in a store
   ([#3943](https://github.com/jgong5/ATOM/issues/3943)).
+
+  **Revised 2026-12-17 by [`21`](21_mi455x_b0_simulation.md) D140, D150
+  ([#5002](https://github.com/jgong5/ATOM/issues/5002)).** Item 2 of LLM-Booster #953
+  grades two B0 points, S8 c2560 and S7 c64, and reports its other cells. Each of those
+  cells binds to its lane tree at its model's calibration snapshot: one image, one ATOM
+  sha and one aiter sha. Its graded real rounds run that same snapshot, and its laws key
+  to that snapshot's ATOM digest. A later code change opens a new round only when the
+  owner asks for one. MI1 above stays as stated for cells X and P.
 - **Not in the graded set**, reported where they exist: single-node DP attention with EP
   (#3720's cell A, `752/dev`'s DEPA2), the DSv41-DPEP stage's points (D95.2, in the
   backlog), the other models of #4012, MiniMax-M3.1's 1P2D recipe, and MiniMax-M3's
