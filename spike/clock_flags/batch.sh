@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# spike/clock_flags/batch.sh RUNS PLAN: on node2's host, each line "CELL SETTING NAME" of PLAN in order, skipping a NAME
+# spike/clock_flags/batch.sh RUNS PLAN...: on node2's host, each line "CELL SETTING NAME" of the PLANs in order, one
+# queue on the shared set (#4921's lane takes its turns between runs), skipping a NAME
 # whose RUNS/NAME/result.json exists: run.sh in the timing container TIMING (default xingjche_s4922_node2) at nice 0
 # for at most 10 h (an X run on node2 may take 5),
 # holding the timing set's lock (flock /tmp/xingjche_spk/cpus0-15.lock) for that run alone; then measure.py result in
@@ -9,12 +10,14 @@
 # An earlier try of NAME is kept as RUNS/NAME.v<k>. A run that fails restarts TIMING, which ends whatever it left there.
 # TREE is this tree, at one path in both containers; DURATION passes through (a smoke). Log: RUNS/batch.log.
 set -u
-RUNS=${1:?runs} PLAN=${2:?plan}
+RUNS=${1:?runs}
+shift
+(($#)) || { echo "batch: no plan" >&2; exit 2; }
 TREE=$(cd "$(dirname -- "$0")/../.." && pwd) TIMING=${TIMING:-xingjche_s4922_node2} WORK=${WORK:-xingjche_t4922_node2}
 LOCK=/tmp/xingjche_spk/cpus0-15.lock
 log() { echo "$(date -u +%FT%TZ) $*" >>"$RUNS/batch.log"; }
 mkdir -p "$RUNS" /tmp/xingjche_spk
-grep -vE '^\s*(#|$)' "$PLAN" | while read -r cell setting name; do
+grep -hvE '^\s*(#|$)' "$@" | while read -r cell setting name; do
     [[ ! -s $RUNS/$name/result.json ]] || continue
     for try in 0 1 2; do
         k=1

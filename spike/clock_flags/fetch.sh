@@ -8,8 +8,8 @@
 #      (unpacked on node2 into B/in/x/tok)
 #   p  cell P's store R, link, topology and Store entry (agent_team/m3cells/sims/inputs), p_c256_r2's record logs
 #   q  Qwen3.8-Flash-Next Cell A's graded run's traces, on pit2-p03-g08 (perzhang's q38 tree)
-#   qstore  that cell's store, there: its entries are root's, so it is read in the work container xingjche_t4922_g08,
-#      which mounts it at /srcro/q38
+#   qstore  that cell's store, store_q38a1r_sldsrpt, from the copy agent_team/perry_stores/Q38 (its Q38.source names
+#      the store there, Q38.md5 lists the copy's checksums and matches Q38.src.md5, the source's)
 #   traces  the agentx corpus both DSv4.1 cells read (x8p16d/inputs/cc, sha256 29b6a19e...)
 #   wheel   the aiperf wheel the client's venv installs (prep.sh venv)
 set -euo pipefail
@@ -47,7 +47,9 @@ for cell; do
     q)
         "${SSH[@]}" pit2-p03-g08 tar -C /var/tmp/perzhang_compass/q38/a_c64/a1sldsrpt_s0/client -cf - traces | put in/q/src
         model /share_nfs/models/Qwen/Qwen3.8-Flash-Next-FP8 Qwen3.8-Flash-Next-FP8 q ;;
-    qstore) "${SSH[@]}" pit2-p03-g08 docker exec xingjche_t4922_g08 tar -C /srcro/q38 -cf - store_q38a1r_sldsrpt | put in/q/src ;;
+    qstore)
+        (cd $NFS/agent_team/perry_stores/Q38 && md5sum -c --quiet ../Q38.md5)
+        tar -C $NFS/agent_team/perry_stores -cf - --transform 's,^Q38,store_q38a1r_sldsrpt,' Q38 | put in/q/src ;;
     traces) tar -C $NFS/x8p16d/inputs/cc -cf - traces.jsonl | put in ;;
     wheel) tar -C $NFS/agent_team/wheels -cf - aiperf-0.12.0-py3-none-any.whl | put src ;;
     *) echo "fetch: unknown cell $cell" >&2; exit 2 ;;

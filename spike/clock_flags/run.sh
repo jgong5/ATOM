@@ -102,8 +102,11 @@ p)  # sim_p.sh: the record's variables, switches and deployment, less COMPASS_NI
     done
     SERVER+=(--disable-health-check --disable-retries)
     CLIENT=(--agentx --concurrency 256 --duration ${DURATION:-900} --stop) ;;
-q)  # the graded run's own command (its run.json argv) and client (its client_run.json), its engine's recorded env
-    export MODEL=/share_nfs/models/Qwen/Qwen3.8-Flash-Next-FP8 TRACES=$IN/q/traces.jsonl ATOM_MONO_ENABLE=1
+q)  # the graded run's own command (its run.json argv) and client (its client_run.json), its engine's recorded env;
+    # its host law prices the prefill launch's short_log2 column, which this tree prices only under
+    # COMPASS_HOST_SHORT_LAUNCH=1 (compass/engines/atom/launch_features.py) and refuses otherwise
+    export MODEL=/share_nfs/models/Qwen/Qwen3.8-Flash-Next-FP8 TRACES=$IN/q/traces.jsonl ATOM_MONO_ENABLE=1 \
+        COMPASS_HOST_SHORT_LAUNCH=1
     SERVER=("$T/scripts/compass/compass" run --step-linear "$STEP" --host-laws "$HOST" "${LAWS[@]}" "${FLAGS[@]}"
         --out "$OUT" -- --model "$MODEL" --trust-remote-code -tp 1 --kv_cache_dtype fp8 --index-cache-dtype bf16
         --block-size 64 --enable_prefix_caching --max-model-len 262144 --max-num-seqs 256 --max-num-batched-tokens 16384
