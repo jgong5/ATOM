@@ -626,6 +626,12 @@ No skew input and no expert-popularity model.
    production c2560 run used image `-20261213`, and the S8 tree is built on `cb4a48b99`,
    the ATOM of image `-20261215`. Before S8's round, its snapshot is pinned and the tree
    is built or checked at that snapshot's ATOM.
+6. **A host law states the condition of each wait it fits.** On the V4.1 lane tree an
+   output prefill that follows a DP-attention dummy forward waits about 100 ms before its
+   launch (B-WPRE). Before S8's round, the simulated run reproduces that wait where
+   ATOM's own code causes it. Otherwise the host law fits it as a term on an output
+   prefill after a dummy forward, held in the law, so no run switch carries it. It is
+   never a constant on every output prefill.
 
 ### Basis
 
@@ -634,8 +640,22 @@ No skew input and no expert-popularity model.
   cannot be rerun here.
 - reference: the lane tree `i953/lane-v41-cb4a48b99` @ `b1b11f11f` was built this way
   (`cb4a48b99`, paths from `dc60bf56c`, 54 hook files ported, 10 conflicts). On S8 c16 its
-  roofline differs from this tree's by -0.02%, so the tree matters for grading, not for
-  pricing.
+  roofline differs from this tree's by -0.02%, so the tree matters for laws and grading,
+  not for the roofline.
+- measured on MI355X (R_LANEV41), S8's P DEP4 on that lane tree at AgentX c16, simulated
+  against its own real run: throughput per GPU +0.1%, median TPOT -0.4%, hit rate +0.1 pp,
+  and two simulated runs byte-identical. TTFT p90 is +11.1% (six send orders: +4.4% to
+  +19.7%) against -25% on this tree, so TTFT stays unvalidated.
+- measured, the same steps priced by each tree's law: the lane's law is +3.6% on prefill,
+  about +6% on the deep and symmetric prefill segments, and +0.5% on decode. The lane
+  runs MegaMoE as a8w4 and this tree as a4w4, so a law never prices another tree's run
+  (item 1).
+- measured, item 6: 351 of 1,537 calibration output prefills (22.8%) wait over 20 ms
+  before launch, 340 of them after a dummy forward; on this tree 4 of 1,533 (0.3%).
+  `fit host` takes a 28.48 ms constant `W_pre`, against the real run's 1.50 ms median,
+  the likely source of the +11.1%, read from the stamps and not yet replayed. A refit with
+  `COMPASS_PREFILL_WAITS_PREVIOUS` left it at 28.48 ms, and `--export` refused the run
+  switch, which no artifact records.
 - principle: high cohesion: Compass's code has one home, the integration branch. Two
   hunks were lost to merges between branch copies while that tree was built, the drift a
   second home makes.
@@ -650,6 +670,8 @@ No skew input and no expert-popularity model.
 - Porting the lanes' switches here: M3.1's NVFP4 alone is 33 files, and the result is
   still not the lane's engine. A Compass-only flag accepting NVFP4 on a simulated gfx1250
   (#4947 E1 (c)): a simulated start a real one refuses.
+- Item 6 by a store edit, this tree's `W_pre` in the lane's law: a handed-off entry is
+  immutable (`07` D41), and the value would come from another tree's record.
 
 ---
 
@@ -700,7 +722,7 @@ departure stated on the cell.
 
 | Cell | Tier | Still needed | Departures today |
 |---|---|---|---|
-| S8 c2560 | graded | round snapshot pinned; P DEP4 records and readings; D records and readings across four hosts (D142); D's acceptance curve (D145); laws after the rebalance (D149); K workers (D147); three fresh-server rounds | none once D142, D145, D147 and D149 land |
+| S8 c2560 | graded | round snapshot pinned; P DEP4 records and readings; D records and readings across four hosts (D142); D's acceptance curve (D145); laws after the rebalance (D149); K workers (D147); the prefill wait after a dummy forward (D150 item 6); D's `measure memory` on B0 clear of V9b; three fresh-server rounds | none once D142, D145, D147, D149 and D150 item 6 land |
 | S7 c64 | graded | round snapshot with ROCm/aiter#9471; one c128-ladder record and its readings; three 3,600 s rounds | none |
 | S8 c16 to c1024 | reported | the roofline on the S8 tree; the c1024 EPLB-off point (8,207.98 tok/s/GPU) is a reported check | one front end until D147 |
 | S7 c4, c8, c128 | reported | the S7 record serves them | none |
@@ -716,6 +738,9 @@ departure stated on the cell.
 - reference: S8's deployment was corrected twice in one day once the production scripts
   were read (no Store, Mooncake RDMA, 4 and 16 front ends), so the scripts, not notes
   about them, define the cells.
+- reference: V9b, D DEP4's `measure memory` with the decoder's bounded SWA replay, fails
+  with `hipErrorInvalidValue` on B0. It passes on gfx950 on both trees (R_V9B,
+  R_LANEV41), so only a B0 run can find its cause.
 
 ### Rejected
 
@@ -734,7 +759,7 @@ files on `feature/atomcompass_new`: that tree cannot run the lanes' switches (D1
 | M6 | a band for the cross-tray hop | already `10` D69 item 1 (D151) |
 | M11 | MI355X's in-tray PP carrier on B0 | replaced by D143 |
 | X2 to X11 (#4956) | the lanes' step curves as a backend | the requirement owner wants no interim numbers; `10` D68 forbids efficiency as a projection input |
-| #4981 | a step-law column for V4.1's decoder tail beside a decoding peer | S8's P and D never mix phases; its own issue, with R_V41TTFT's evidence |
+| #4981 | a step-law column for V4.1's decoder tail beside a decoding peer | S8's P and D never mix phases; its own issue, with R_V41TTFT's evidence. Its law under-prices those prefills by a median 23% on the lane tree and 26% on this one (R_LANEV41), so the tree is not the cause |
 | CD1 | fewer steps a calibration rung | a calibration change argued against `07` D118 in its own issue, with R_GRID's evidence |
 | width transfer | a law moved between widths (R_XFER) | `08` D50 keeps it off the acceptance path; D142 records each width |
 | O1, E5 | K3.1's Store KDA state leg and draft window ring | model capabilities, their own issues, needed when an S1 to S3 cell is graded |
@@ -747,7 +772,11 @@ O2 (`--check` runs the start-time offload refusals), B2 (`ATOM_MLA_ABSORB_BF16` 
 (K3's readings derived on the MoRI v2 build), CD2 (`-1` read as the block), B7 (a
 simulated start refuses lossless beside a forced rate, as a GPU start does), B10 and B11,
 the dp-aware P/D simulated hang (R_WARM, off S8's path), and the grader that hides dropped
-bands (R_GRID). Already ruled: CD3 (#4736 (a)) and N3 (#4718 Key 3). Reported to ATOM:
+bands (R_GRID). From R_LANEV41: B-CLK (`report/split.py` refuses the lane's real records,
+its first token 0.72 s before its hand-over, so the lane has no per-request TTFT split),
+VIF (`check_v1` fails S8's P design on `query_square`, VIF 12.2, on both trees, a
+collinearity of the design), and K4 (prewarm leaves 3 aiter builds and 6 compiles in the
+calibration). Already ruled: CD3 (#4736 (a)) and N3 (#4718 Key 3). Reported to ATOM:
 B4 (#4933), B5 (#4745), B6 (#4936), B8.
 
 ---
@@ -797,17 +826,25 @@ NVFP4 port for M3.1 alone (D150).
 
 ## Low confidence
 
-None. Every decision rests on code, a reference or a principle. Two facts are checked
+D150 item 6, which form the prefill wait after a dummy forward takes. Its cause is not
+yet read: the lane real run's median `W_pre` equals this tree's, and nothing names the
+wait. A root-cause read of the lane's ATOM is running. It settles the form: the
+simulated run reproduces a wait ATOM's own code makes, or the law fits it as its own
+term. Until it reports, the term is the default.
+
+Every other decision rests on code, a reference or a principle. Two facts are checked
 before S8's round, not decided here: the ATOM inside image `-20261213` against the S8
 tree's base (D150 item 5), and which memory term carries D's 2.60M to 2.78M block spread
 across ranks (D142).
 
 ## Dependencies
 
-No spike and no sync issue. The lanes' engine code is not on ROCm/ATOM's main, so no
-sync brings it here; the lane trees carry it (D150). External: a B0 node probe
+No sync issue. The lanes' engine code is not on ROCm/ATOM's main, so no sync brings it
+here; the lane trees carry it (D150). The spike for D150 item 6 is the root-cause read
+of B-WPRE, already running. External: a B0 node probe
 ([#2438](https://github.com/jgong5/ATOM/issues/2438)), until which every B0 value stays
-assumed; the S8 and S7 lanes' calibration rounds and real rounds on B0.
+assumed; V9b's runs on B0 (D152); the S8 and S7 lanes' calibration rounds and real
+rounds on B0.
 
 ---
 
@@ -858,8 +895,9 @@ Estimates are `line_count.py` code / test lines.
 | T10 | Assumed memory readings and offload provenance | `compass/cost/memory/readings.py`, `compass/engines/atom/drive/measure_memory.py`, tests | 250 / 200 | A2 | this design |
 | T11 | Front-end workers refused by name in `--check` and run | `compass/engines/atom/drive/{run,serve}.py`, tests | 40 / 60 | A3 | this design |
 | T12 | Front-end workers run and recorded | `compass/engines/atom/drive/{record,serve}.py`, `compass/engines/atom/run/__init__.py`, the worker hooks, tests | 600 / 300 | A1 | T11 |
+| T13 | The prefill wait after a dummy forward, in the form the root-cause read settles | `compass/pricing/step/step_labels.py`, `compass/pricing/step/fit/host.py`, `compass/pricing/step/calib/engine.py`, tests | 150 / 150 | A1 | the read |
 
-T1 to T6 and T10 to T11 serve the reported cells and run in parallel; T7, T8, T9 and T12
+T1 to T6 and T10 to T11 serve the reported cells and run in parallel; T7, T8, T9, T12 and T13
 serve S8's graded point. The MoRIIO record and transfer slots (D144 item 4) and the pair
 probe (D141 item 5) wait for their triggers. Each finding in D153 is its own issue.
 
@@ -879,7 +917,7 @@ probe (D141 item 5) wait for their triggers. Each finding in D153 is its own iss
 | D147 | Several front ends run as ATOM's hub and K workers, recorded and simulated; refused by name until built. | 2026-12-17 (#5002) |
 | D148 | MegaMoE over MoRI v2 classified from its wire settings, which key a law apart. | 2026-12-17 (#5002) |
 | D149 | EPLB priced as uniform routing over physical experts; laws fitted after the one rebalance; EPLB settings keyed. | 2026-12-17 (#5002) |
-| D150 | One lane tree per lane at its round's snapshot, Compass code flowing one way; engine paths from the lane trees. | 2026-12-17 (#5002) |
+| D150 | One lane tree per lane at its round's snapshot, Compass code flowing one way; engine paths from the lane trees; a host law states the condition of each wait it fits, the prefill wait after a dummy forward first. | 2026-12-17 (#5002) |
 | D151 | B0's datasheet `intra_domain` rate, sourced assumed values, and S8's NIC network file. | 2026-12-17 (#5002) |
 | D152 | The item 2 cells registered in `08` D50 from the lanes' scripts, each with what it still needs. | 2026-12-17 (#5002) |
 | D153 | What is dropped and where each item went. | 2026-12-17 (#5002) |
