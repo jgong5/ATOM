@@ -381,7 +381,7 @@ def keep_zmq_shim_choosing():
     """Fail the test that leaves `zmq_shim` a fixed `Context`, `Poller` or
     `Socket`, and undo it.
 
-    `atom.utils.zmq_shim` picks each of the three on every read, through a
+    `compass.core.zmq_shim` picks each of the three on every read, through a
     module-level `__getattr__`: pyzmq's with no LP runtime installed, the
     runtime's own with one. `monkeypatch.setattr` on the shim restores by
     `setattr`, so the pyzmq class it read stays in the module dict, and a later
@@ -394,7 +394,7 @@ def keep_zmq_shim_choosing():
     after monkeypatch's undo.
     """
     yield
-    shim = sys.modules.get("atom.utils.zmq_shim")
+    shim = sys.modules.get("compass.core.zmq_shim")
     fixed = [n for n in _SHIM_SWAPPED if shim is not None and n in vars(shim)]
     for name in fixed:
         delattr(shim, name)

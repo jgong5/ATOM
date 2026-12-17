@@ -1215,7 +1215,7 @@ class RelayQueue:
         return stamp
 
 
-# ---- channel endpoints: named by ATOM's wiring, read by `atom.utils.zmq_shim` ----
+# ---- channel endpoints: named by ATOM's wiring, read by `compass.core.zmq_shim` ----
 
 
 def _of_kind(rt: LPRuntime, kind: str) -> list[str]:

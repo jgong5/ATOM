@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""The clock hooks a simulated run installs into an engine's modules.
+
+An engine's adapter declares the modules whose clock reads, sockets and event
+loop take the simulated run's, each with the names of its globals that bind
+them. `install` rebinds each such global by what it is bound to:
+
+- the `time` module: `compass.core.time_shim`;
+- `time.time`, `time.monotonic`, `time.perf_counter` (as `from time import
+  monotonic` binds them): the shim's `read_time`, `read_monotonic`,
+  `read_perf_counter`;
+- the `zmq` module: `compass.core.zmq_shim`;
+- an asyncio loop factory (`asyncio.new_event_loop`, `uvloop.new_event_loop`
+  or an event loop class): `compass.core.loop.CompassEventLoop`.
+
+Each shim takes the standard library's or pyzmq's own while no LP runtime is
+installed. Only the listed modules' globals change: `sys.modules["time"]` and
+every other module keep the real clock.
+"""
+
+import asyncio
+import os
+import sys
+import time
+from collections.abc import Mapping
+
+from compass.core.runfile import ENV
+
+
+def install(modules: Mapping[str, tuple[str, ...]]) -> None:
+    """Rebind, in each module `modules` names, the globals it lists: now in a
+    module already imported, else right after the module's import. Without a
+    run (`ENV` unset) it does nothing. A listed name the module does not bind,
+    or binds to anything but a clock, `zmq` or a loop factory, refuses."""
+    if not os.environ.get(ENV):
+        return
+    finder = _PostImport(dict(modules))
+    sys.meta_path.insert(0, finder)
+    for name, names in modules.items():
+        if name in sys.modules:
+            _rebind(sys.modules[name], names)
+
+
+def _rebind(module, names: tuple[str, ...]) -> None:
+    hooks = _hooks()
+    for name in names:
+        held = vars(module).get(name)
+        if isinstance(held, type) and issubclass(held, asyncio.AbstractEventLoop):
+            held = asyncio.new_event_loop
+        if id(held) not in hooks:
+            raise ValueError(
+                f"{module.__name__}.{name} binds {held!r}: install hooks the time "
+                "module and its time, monotonic and perf_counter, the zmq "
+                "module and an asyncio loop factory"
+            )
+        setattr(module, name, hooks[id(held)])
+
+
+def _hooks() -> dict[int, object]:
+    """What each hooked object is rebound to, by its id: a shim's or the loop's
+    own maps to itself, so a module installed twice keeps its hooks."""
+    import zmq
+
+    from compass.core import time_shim, zmq_shim
+    from compass.core.loop import CompassEventLoop
+
+    hooks = {
+        time: time_shim,
+        time.time: time_shim.read_time,
+        time.monotonic: time_shim.read_monotonic,
+        time.perf_counter: time_shim.read_perf_counter,
+        zmq: zmq_shim,
+        asyncio.new_event_loop: CompassEventLoop,
+    }
+    uvloop = sys.modules.get("uvloop")
+    if uvloop is not None:
+        hooks[uvloop.new_event_loop] = CompassEventLoop
+    return {id(k): v for k, v in hooks.items()} | {id(v): v for v in hooks.values()}
+
+
+class _PostImport:
+    """A meta path finder that rebinds a listed module's names right after its
+    import, through the loader the rest of `sys.meta_path` finds for it."""
+
+    def __init__(self, modules: dict[str, tuple[str, ...]]) -> None:
+        self.modules = modules
+
+    def find_spec(self, name, path, target=None):
+        names = self.modules.get(name)
+        if names is None:
+            return None
+        for finder in sys.meta_path:
+            find = getattr(finder, "find_spec", None)
+            if finder is self or find is None:
+                continue
+            spec = find(name, path, target)
+            if spec is not None:
+                if spec.loader is not None:
+                    spec.loader = _Rebinding(spec.loader, names)
+                return spec
+        return None
+
+
+class _Rebinding:
+    """A module's own loader, rebinding its listed names once it has run."""
+
+    def __init__(self, loader, names: tuple[str, ...]) -> None:
+        self.loader, self.names = loader, names
+
+    def __getattr__(self, name: str):
+        return getattr(self.loader, name)
+
+    def create_module(self, spec):
+        return self.loader.create_module(spec)
+
+    def exec_module(self, module) -> None:
+        self.loader.exec_module(module)
+        _rebind(module, self.names)

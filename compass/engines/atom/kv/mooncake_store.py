@@ -382,7 +382,7 @@ ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
 #: clock read of ATOM's kv_store scheduler (`atom.kv_transfer.offload.kv_store.
 #: scheduler`: its lookup stats cadence, its save backoff and the dispatch
 #: stamp a load's or save's deadline counts from) takes the LP clock
-#: (`atom.utils.time_shim`), so they move with the simulated run, not with the
+#: (`compass.core.time_shim`), so they move with the simulated run, not with the
 #: wall time its process happens to take. Unset, its stats cadence and dispatch
 #: stamp read the host's clock, and its save backoff the LP clock, through
 #: `atom.utils.clock.now`.
@@ -391,8 +391,8 @@ LP_CLOCK = "COMPASS_STORE_LP_CLOCK"
 
 def _clock_kv_store_scheduler() -> None:
     """Under `LP_CLOCK`, the kv_store scheduler's clock reads take the LP
-    clock (`atom.utils.time_shim`)."""
-    import atom.utils.time_shim as shim
+    clock (`compass.core.time_shim`)."""
+    import compass.core.time_shim as shim
     from atom.kv_transfer.offload.kv_store import scheduler
 
     scheduler.time = shim
