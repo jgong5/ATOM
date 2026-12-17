@@ -882,7 +882,7 @@ printed from pytest's collection:
 
 ```bash
 python3 scripts/compass/capability_table.py                    # every collected case counts
-scripts/compass/gate_cpu.sh -v 2>&1 | tee gate_cpu.log
+scripts/compass/gate_cpu.sh -vv 2>&1 | tee gate_cpu.log     # its pytest runs -q
 python3 scripts/compass/capability_table.py --log gate_cpu.log # only a case it reports PASSED counts
 ```
 
