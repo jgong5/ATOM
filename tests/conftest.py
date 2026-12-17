@@ -59,7 +59,9 @@ kfd_pid()
 
 from atom import quant_spec
 from atom.config import Config
+from atom.metrics.exporter import AtomMetricsExporter
 from atom.model_engine.block_manager import BlockManager
+from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
@@ -382,6 +384,26 @@ def keep_envs_lazy():
     for name in list(vars(envs)):
         if name in envs.environment_variables:
             delattr(envs, name)
+
+
+_SAMPLED = ((AtomMetricsExporter, "update"), (EngineUtilityHandler, "push_metrics"))
+
+
+@pytest.fixture(autouse=True)
+def keep_metrics_unsampled():
+    """Undo the metrics samplers a simulated LP started in this process leaves.
+
+    A frontend or engine LP started in-process (`run.frontend`, `run.engine`)
+    wraps `AtomMetricsExporter.update` or `EngineUtilityHandler.push_metrics`
+    with its sampler for the rest of the process, as a real run needs. A later
+    test that pushes metrics through its own doubles then runs that sampler and
+    fails, files away from the test that started the LP; every test that starts
+    one would otherwise have to put both back itself.
+    """
+    held = [(cls, name, vars(cls)[name]) for cls, name in _SAMPLED]
+    yield
+    for cls, name, own in held:
+        setattr(cls, name, own)
 
 
 _SHIM_SWAPPED = ("Context", "Poller", "Socket")
