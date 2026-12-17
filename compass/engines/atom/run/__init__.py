@@ -46,7 +46,7 @@ member, the frontend's included, connects to.
   signal would, so the engines leave and the server exits on the refusal.
   On a real run recording its steps it records each such call, and stamps
   each HTTP request's intake, beside the step record instead.
-- `http_intake()` is what `atom.utils.compass_loop.HttpChannel` charges the
+- `http_intake()` is what `compass.core.loop.HttpChannel` charges the
   frontend's event loop for each request it takes in, from the ``host``
   entry's ``http_intake`` term; `http_stream()`, for each SSE event a
   streamed response sends, from its ``http_stream`` term.
@@ -54,7 +54,7 @@ member, the frontend's included, connects to.
   finish, each handing in its LP's refusals; the frontend's, when it co-hosts
   the authority, then writes the step table and the run summary. A SIGINT or
   SIGTERM that stopped the frontend's event loop
-  (`atom.utils.compass_loop.CompassEventLoop.stopped`) is a stop: the
+  (`compass.core.loop.CompassEventLoop.stopped`) is a stop: the
   frontend's runtime first ends every LP's run through the authority, so each
   engine leaves its loop at its ``+inf`` grant and hands in, and a client
   still bound gets ``+inf`` too, each grant releasing every message sent its
@@ -2657,7 +2657,7 @@ def _price_images(price: float | None) -> None:
     sees them (`images.load_chat_images`), so its download refuses too."""
     from atom.entrypoints.openai import images
     from atom.multimodal.media import MediaLoader
-    from atom.utils.compass_loop import Refused, charge
+    from compass.core.loop import Refused, charge
 
     download = images._download
 
@@ -4126,7 +4126,7 @@ def tokenizer(tok, config) -> None:
     _stamp_sim_intake()
     from tokenizers import Tokenizer
 
-    from atom.utils.compass_loop import wrap_decode, wrap_encode, wrap_encode_batch
+    from compass.core.loop import wrap_decode, wrap_encode, wrap_encode_batch
     from compass.cost.spec.rules import FingerprintMismatch
 
     try:
@@ -4167,7 +4167,7 @@ def tokenizer(tok, config) -> None:
         )
     if "segment" in term:
         from atom.model_engine.segment_tokenizer import SegmentTokenizer
-        from atom.utils.compass_loop import charge, wrap_segment
+        from compass.core.loop import charge, wrap_segment
 
         SegmentTokenizer._encode_cached = wrap_segment(
             SegmentTokenizer._encode_cached, term["segment"]
@@ -4233,7 +4233,7 @@ _sim_intake = None
 
 def stamp_router_conn(arrival: float, new: bool, conn: int) -> None:
     """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, stamp a request's router
-    connection (``COMPASS_ROUTER_POOL=1``, `atom.utils.compass_loop.RouterPool`)
+    connection (``COMPASS_ROUTER_POOL=1``, `compass.core.loop.RouterPool`)
     into the intake stamps: ``<LP ns> <thread> conn <its arrival ns> <1 new, 0
     established> 0 <connection id>``. Writes a line only."""
     if _sim_intake is None:
@@ -4465,8 +4465,8 @@ def _recorded(call, kind: str, out: _LineFile, count):
     and ``items`` as `count(args, result)` gives them, with the fields of any
     mapping it gives after them, its ``thread`` id and its
     start and end on the monotonic clock in ns; a call made inside a recorded
-    ``encode`` call is that call's, as `compass_loop.wrap_encode_batch` charges
-    it."""
+    ``encode`` call is that call's, as
+    `compass.core.loop.wrap_encode_batch` charges it."""
 
     def timed(*args, **kwargs):
         if getattr(_in_encode, "on", False):
@@ -4535,7 +4535,7 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
             return got
 
         # A simulated frontend's executor sorts its jobs by qualified name
-        # (`compass_loop.classify`): the wrapped call keeps the call's.
+        # (`compass.core.loop.classify`): the wrapped call keeps the call's.
         return functools.wraps(call)(timed) if sim else timed
 
     read, handle = Request.body, Starlette.__call__
@@ -4694,7 +4694,7 @@ def relay() -> tuple[float, float, float] | None:
     term of its ``host`` entry, the one `tokenizer` resolved among several,
     and the lookahead of the relay's path through the router, which the
     channels price already; None on a real run or with no term.
-    `atom.utils.compass_loop.HttpChannel` writes ``fixed_s + n x per_byte_s -
+    `compass.core.loop.HttpChannel` writes ``fixed_s + n x per_byte_s -
     router_s``, where that is positive, on a relayed response of `n` bytes as
     its relay's service time, and decode's `HttpChannel` charges it on its
     loop at the request's turn, queued with the relays and intakes in flight
@@ -4741,7 +4741,7 @@ def http_stream() -> float | None:
     """``per_event_s``: the frontend loop's time to send one SSE event of a
     streamed response, from the ``http_stream`` term of this server's ``host``
     entry, the one `tokenizer` resolved among several; None on a real run or
-    with no term. `atom.utils.compass_loop.HttpChannel` charges it on the loop
+    with no term. `compass.core.loop.HttpChannel` charges it on the loop
     before it stamps each event, queued with the requests it takes in, as a
     decode server's loop at c=256 (#3720, r256) spends ~50 us an event, a
     fifth of its wall time."""
