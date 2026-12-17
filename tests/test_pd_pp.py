@@ -2283,6 +2283,7 @@ def test_pp_head_idle_dispatch_shares_the_drain_throttle(monkeypatch):
     # the clock so this tests the throttle rather than the runner's speed.
     now = 100.0
     monkeypatch.setattr(engine_core, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(engine_core, "monotonic", lambda: now)
     head = _fake_head(None)
     head._dispatch_idle_offload_work.assert_called_once()
     assert head._next_idle_kv_drain == now + engine_core.KV_IDLE_DRAIN_INTERVAL_S

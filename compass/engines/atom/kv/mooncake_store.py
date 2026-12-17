@@ -384,8 +384,8 @@ ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
 #: stamp a load's or save's deadline counts from) takes the LP clock
 #: (`compass.core.time_shim`), so they move with the simulated run, not with the
 #: wall time its process happens to take. Unset, its stats cadence and dispatch
-#: stamp read the host's clock, and its save backoff the LP clock, through
-#: `atom.utils.clock.now`.
+#: stamp read the host's clock, and its save backoff the LP clock, through the
+#: `monotonic` the clock hooks rebind (`compass.engines.atom.clock_modules`).
 LP_CLOCK = "COMPASS_STORE_LP_CLOCK"
 
 

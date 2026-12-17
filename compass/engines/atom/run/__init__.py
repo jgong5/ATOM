@@ -400,6 +400,7 @@ import numpy as np
 import atom
 import compass.engines
 from atom.utils import clock
+from compass.core import hooks
 from compass.core.clock import (
     TAR,
     ClockAbort,
@@ -421,6 +422,7 @@ from compass.core.runfile import CLOCK_ENV, ENV
 from compass.core.runfile import spec as read_run_file
 from compass.core.switches import switch_on
 from compass.cost.artifacts import Reading, provenance
+from compass.engines.atom.clock_modules import CLOCK_MODULES
 from compass.engines.atom.detect.determinism import StepTable
 from compass.engines.atom.runner import (
     COMPASS_RAPIDSERVE_QUALNAME,
@@ -2476,6 +2478,7 @@ def frontend(config):
                 )
             config.runner_qualname = recording[config.runner_qualname]
         return contextlib.nullcontext()
+    hooks.install(CLOCK_MODULES)
     rare_full_gc(run)
     _refuse_unserved()
     # Read with a default: bare stand-in configs reach this too.
@@ -2789,6 +2792,7 @@ def engine(config):
 
             holds.install(record / f"dp{rank}{holds.SUFFIX}")
         return contextlib.nullcontext()
+    hooks.install(CLOCK_MODULES)
     from compass.engines.atom.kv.connector import serial_slots_on
     from compass.engines.atom.kv.stage_stream import note_at_price
 
@@ -4124,6 +4128,7 @@ def tokenizer(tok, config) -> None:
         if record := os.environ.get(parity.ENV):
             _record_host(tok, Path(record))
         return
+    hooks.install(CLOCK_MODULES)
     # Read by the tokenizers library at each call, so it holds from here on.
     os.environ.update(_PARALLEL_TOKENIZER)
     _stamp_sim_intake()

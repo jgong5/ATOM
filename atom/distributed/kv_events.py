@@ -11,6 +11,7 @@ import itertools
 import logging
 import queue
 import threading
+import time
 from abc import ABC, abstractmethod
 from array import array
 from collections import deque
@@ -19,8 +20,6 @@ from typing import Any, Final
 
 import msgspec
 import numpy as np
-
-from atom.utils import time_shim as time
 
 logger = logging.getLogger("atom")
 

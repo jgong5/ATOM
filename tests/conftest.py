@@ -22,6 +22,7 @@ import types
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import NonCallableMock
 
 import pytest
@@ -63,12 +64,22 @@ from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils.region_graph import ReqGraph
+from compass.core import hooks
+from compass.core.runfile import ENV
 from compass.engines.atom import loop as atom_loop
+from compass.engines.atom.clock_modules import CLOCK_MODULES
 
 # A simulated frontend's `run.frontend` registers ATOM's parts with the event
 # loop before its API server makes the loop; a test that makes one directly
 # gets the same parts.
 atom_loop.register()
+
+# A simulated run's process entries (`run.frontend`, `engine`, `tokenizer`)
+# install ATOM's clock hooks; a test that runs ATOM's modules under an LP
+# runtime in this process gets the same hooks. They read the standard
+# library's clock and pyzmq's sockets while no runtime is installed.
+with mock.patch.dict(os.environ, {ENV: "tests/conftest.py"}):
+    hooks.install(CLOCK_MODULES)
 
 
 def pytest_configure(config):

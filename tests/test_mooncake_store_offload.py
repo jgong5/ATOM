@@ -611,7 +611,8 @@ def slow_calls(monkeypatch):
 
 @pytest.fixture
 def scheduler_clock(monkeypatch):
-    """The scheduler module's monotonic clock, advanced by hand.
+    """The scheduler modules' monotonic clock, `time.monotonic` and `monotonic`,
+    advanced by hand.
 
     It starts at the real clock's reading, floored to a whole second: the
     workers compare a save's dispatch stamp with their own
@@ -629,6 +630,7 @@ def scheduler_clock(monkeypatch):
                 monotonic=lambda: clock.now, perf_counter=time.perf_counter
             ),
         )
+        monkeypatch.setattr(module, "monotonic", lambda: clock.now)
     return clock
 
 
