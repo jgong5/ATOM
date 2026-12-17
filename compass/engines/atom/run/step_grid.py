@@ -41,6 +41,8 @@ context-parallel width above one, the model config's
 variable of `READ_OFF_DEFAULT` in it when ATOM reads it off its default too,
 each of MiniMax-M3.1's amd-kernels switches (`KERNEL_SWITCHES`) set off ATOM's
 default, each aiter tuned-table variable (`TABLES`) by its file's content,
+``ATOM_EXTENSIONS`` where it names any, and then each extension it loads by
+name, distribution, version and the digest of its sources (`EXTENSIONS`),
 and, under speculation, its method and draft width, and the digest of the
 draft's config.json where it is not the target's. Loading refuses, naming
 what differs:
@@ -251,6 +253,20 @@ DCP_KNOBS = (
     "enable_project_before_merge",
     "comm_backend",
 )
+#: The variable that names the extensions ATOM's model runners load
+#: (`atom.extensions`), keyed where it names any, so keys of servers that load
+#: none do not move.
+EXTENSIONS_ENV = "ATOM_EXTENSIONS"
+#: Beside it, each extension it loads, in ATOM's load order: its entry point's
+#: name, its distribution's name and version, and ``sources``, the digest of the
+#: Python files of the distribution's top-level packages, ``sha256:`` and 16 hex
+#: digits. An extension's kernels and hooks run inside the step a law prices, and
+#: a development tree installed in place keeps its version while its code moves,
+#: so the version alone does not name the code. The factors an extension supplies
+#: from its ``load()`` (`atom.extensions.set_compile_cache_factor`) are not keyed:
+#: they exist only in a process that loaded it, a model runner, and a key is read
+#: in processes that load none (``--check``, a fit, a grade).
+EXTENSIONS = "extensions"
 
 
 def keyed(config, ladder: bool = True) -> dict:
@@ -265,7 +281,8 @@ def keyed(config, ladder: bool = True) -> dict:
     each stage's layer span as ATOM's `get_pp_indices` gives it; at one stage,
     neither. Where DeepSeek-V4.1's mono decode serves the deployment, `MONO`
     states what its plans read beyond this key, its poll spacing among them
-    (`mono_plan.keyed_entry`); else nothing."""
+    (`mono_plan.keyed_entry`); else nothing. Where ``ATOM_EXTENSIONS`` loads any,
+    `EXTENSIONS` states each (`extensions`)."""
     from atom.config import Config, DCPConfig
     from atom.model_engine.arg_utils import EngineArgs
 
@@ -305,6 +322,8 @@ def keyed(config, ladder: bool = True) -> dict:
     # DeepSeek-V4.1's mono decode where it serves: what its plans read.
     if (mono := keyed_entry(config)) is not None:
         drafts[MONO] = mono
+    if loaded := extensions():
+        drafts[EXTENSIONS] = loaded
     return drafts | {
         "kv_cache_block_size": config.kv_cache_block_size,
         "kv_cache_dtype": config.kv_cache_dtype,
@@ -421,14 +440,109 @@ def keyed_env() -> dict:
     """This process's performance environment as `keyed` states it: less the
     client's variables and the device selection, each of `READ_OFF_DEFAULT` in
     it only where ATOM reads it off its default, each of `KERNEL_SWITCHES` only
-    where set off its default (`_switches`), and each `TABLES` variable by its
-    file's content (`_tables`)."""
+    where set off its default (`_switches`), each `TABLES` variable by its
+    file's content (`_tables`), and `EXTENSIONS_ENV` where it names any."""
     held = performance_env() | _off_default() | _switches() | _tables()
+    if raw := os.environ.get(EXTENSIONS_ENV, "").strip():
+        held[EXTENSIONS_ENV] = raw
     return {
         k: v
         for k, v in sorted(held.items())
         if not (k.startswith("AIPERF_") or k.endswith("_VISIBLE_DEVICES"))
     }
+
+
+def extensions() -> list[dict]:
+    """`EXTENSIONS`: each extension ``ATOM_EXTENSIONS`` loads, resolved as
+    `atom.extensions.load_extensions` resolves it, without loading one: the
+    names in order, ``*`` or ``all`` adding every other installed one by name.
+    Empty where it names none. Refused, as ATOM refuses the start, where it names
+    one no installed package provides or one two provide apart."""
+    raw = os.environ.get(EXTENSIONS_ENV, "").strip()
+    if not raw:
+        return []
+    from importlib import metadata
+
+    from atom.extensions import ENTRY_POINT_GROUP
+
+    names = list(dict.fromkeys(n.strip() for n in raw.split(",") if n.strip()))
+    points: dict[str, list] = {}
+    for point in metadata.entry_points(group=ENTRY_POINT_GROUP):
+        points.setdefault(point.name, []).append(point)
+    if missing := [n for n in names if n not in ("*", "all") and n not in points]:
+        raise ValueError(
+            f"{EXTENSIONS_ENV}={raw} names {missing}, which no installed package "
+            f"provides in {ENTRY_POINT_GROUP!r} (installed: {sorted(points)}); "
+            "ATOM refuses to start without it"
+        )
+    if any(n in ("*", "all") for n in names):
+        named = [n for n in names if n not in ("*", "all")]
+        names = named + [n for n in sorted(points) if n not in named]
+    held = []
+    for name in names:
+        if len({p.value for p in points[name]}) > 1:
+            raise ValueError(
+                f"extension {name!r} is provided by several packages: "
+                f"{sorted(p.value for p in points[name])}; ATOM refuses to start"
+            )
+        point = points[name][0]
+        dist = point.dist
+        held.append(
+            {
+                "name": name,
+                "distribution": dist.metadata["Name"] if dist else None,
+                "version": dist.version if dist else None,
+                "sources": _sources(point),
+            }
+        )
+    return held
+
+
+def _sources(point) -> str:
+    """The digest of the Python files of the packages `point`'s distribution
+    installs at the top level, as they import here, the entry point's own among
+    them: each file by its path under its package's parent, then its bytes, in
+    path order, ``__pycache__`` left out; ``sha256:`` and 16 hex digits. Where
+    the package is installed in place (editable), its source tree's files.
+    Refused where the entry point's own package does not import."""
+    from pathlib import Path, PurePath
+
+    own = point.value.split(":")[0].split(".")[0].strip()
+    tops = {own}
+    if (dist := point.dist) is not None:
+        tops |= set((dist.read_text("top_level.txt") or "").split())
+        for file in dist.files or ():
+            head = PurePath(file).parts[0] if PurePath(file).parts else ""
+            if head and not (
+                head.endswith((".dist-info", ".egg-info", ".pth"))
+                or head.startswith(("__editable__", "..", "__pycache__"))
+            ):
+                tops.add(head.removesuffix(".py"))
+    files: dict[str, Path] = {}
+    for top in sorted(tops):
+        try:
+            spec = importlib.util.find_spec(top)
+        except (ImportError, ValueError):
+            spec = None
+        if spec is None:
+            if top == own:
+                raise ValueError(
+                    f"extension {point.name!r}: its package {own!r} does not import "
+                    "here, so ATOM would not load it"
+                )
+            continue
+        for location in spec.submodule_search_locations or ():
+            root = Path(location)
+            for path in root.rglob("*.py"):
+                if "__pycache__" not in path.parts:
+                    relative = PurePath(root.name) / path.relative_to(root)
+                    files[relative.as_posix()] = path
+        if not spec.submodule_search_locations and str(spec.origin).endswith(".py"):
+            files[Path(spec.origin).name] = Path(spec.origin)
+    digest = hashlib.sha256()
+    for relative in sorted(files):
+        digest.update(f"{relative}\0".encode() + files[relative].read_bytes())
+    return f"sha256:{digest.hexdigest()[:16]}"
 
 
 def _switches() -> dict:
