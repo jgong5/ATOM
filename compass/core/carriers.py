@@ -9,7 +9,7 @@ body is read as if it were longer, ``compass=a:<arrival>;s:<seq>;j:<bytes>``
 (`compass_harness.traffic_lp`). A request the traffic LP's connection pool
 (``COMPASS_HARNESS_CONN_POOL``) sends on a new connection ends its entry in
 ``;n:1``, and the frontend takes it in as one
-(`atom.utils.compass_loop.HttpChannel`). A streamed response carries one
+(`compass.core.loop.HttpChannel`). A streamed response carries one
 comment line before each SSE event, ``: compass a=<arrival> s=<seq>``, which
 names the event's channel, ``c=<channel>``, after the seq where a stream bypass
 takes it past the router (`stamp_split_events`); SSE clients skip lines that
@@ -19,7 +19,7 @@ the ``compass`` field of its ``kv_transfer_params``, ``a:<arrival>;s:<seq>``,
 which the router copies onto the decode request. The arrival is written as
 ``repr(float)``, so it parses back exactly. Beside it, ``compass_relay_s``
 holds the seconds the relay serves the response on decode's API server loop
-(`RELAY_SERVICE`, `atom.utils.compass_loop.HttpChannel`), where prefill's host
+(`RELAY_SERVICE`, `compass.core.loop.HttpChannel`), where prefill's host
 entry prices a relay; the router restamps only ``compass`` and copies the rest
 of the object, so the seconds reach decode as prefill wrote them.
 
@@ -245,7 +245,7 @@ _ENCODE = msgspec.json.Encoder()
 #: body with it, and a simulated decode frontend's ``Request.json`` every body
 #: (`atom.compass.run.handoff`), so a decoding handed on is the app's own.
 JSON_DECODER = msgspec.json.Decoder()
-#: The ASGI scope key under which `atom.utils.compass_loop.HttpChannel` hands a
+#: The ASGI scope key under which `compass.core.loop.HttpChannel` hands a
 #: relayed request's body and its `decode_relayed` decoding on to the app's
 #: ``Request.json``, as ``(body, decoding)``.
 RELAYED_JSON = "compass.relayed_json"

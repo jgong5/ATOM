@@ -821,7 +821,7 @@ them off; [#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes ra
   a TAR's ceiling. The owner releases each in the own step that reaches it
   (`LPRuntime._own_step`), and a frontend's event loop, which asks its NER without
   waiting on the reply, walks messages sent ahead by its own NER step instead
-  (`compass_loop.py::CompassSelector.select`). A grant that sends messages ahead has its
+  (`compass/core/loop.py::CompassSelector.select`). A grant that sends messages ahead has its
   ceiling at or below the LP's earliest unreleased arrival on an offering channel, so no
   such message goes ahead: a TAR past a message sent ahead is granted its target, and an
   arrival there would have its offered sends registered only at the LP's next call,
@@ -1340,7 +1340,7 @@ runs.
 | **`dict` iteration** over request or block ids | **yes** | insertion-ordered since Python 3.7, and insertion order is the schedule's order, which is itself deterministic |
 | **`set` iteration** | **NO — and this is the trap** | see below |
 | **Thread scheduling inside an LP** | irrelevant **only under D3's delivery rules** | without in-transit counting and TSO delivery (D3 grant rule), a race inside the LP decides which drain sees a message and at what logical time a handler thread runs; with them, a handler runs only on a released message, at its timestamp, while the owner waits |
-| **Timers due at one instant on the frontend's event loop** (D5.1) | **not by default** — asyncio's timer heap compares deadlines only, so equal ones fire in an order the heap's history decides, which a timer that changes nothing else, such as a cancelled keep-alive timeout, can change (#1338) | **They fire in the order they were set.** `CompassEventLoop.call_at` (`atom/utils/compass_loop.py`) pushes each timer as a `_Timer`, ordered by deadline, then by a counter it takes when set; `call_later` and `asyncio.sleep` go through it. A tokenizer result is one such timer (`06` D33). |
+| **Timers due at one instant on the frontend's event loop** (D5.1) | **not by default** — asyncio's timer heap compares deadlines only, so equal ones fire in an order the heap's history decides, which a timer that changes nothing else, such as a cancelled keep-alive timeout, can change (#1338) | **They fire in the order they were set.** `CompassEventLoop.call_at` (`compass/core/loop.py`) pushes each timer as a `_Timer`, ordered by deadline, then by a counter it takes when set; `call_later` and `asyncio.sleep` go through it. A tokenizer result is one such timer (`06` D33). |
 | **Deliberately-real clock reads** (transport; bounds the CA cannot reach) | irrelevant | they never enter the virtual schedule. Metrics are not in this row (D1 detector (3)) |
 
 ### `set` is the trap, and it is worse than "unordered"
@@ -1778,7 +1778,7 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    - running or in TAR, `N[j]` if an own event woke it since its last NER or a kind released
      to it since then provokes `c`; the later of `N[j]` and that NER's `min(t_j, t_daemon_j)`,
      a timer set before it went idle, which fires once a TAR moves its clock past it
-     (`compass_loop.py::CompassSelector.select`); and per kind its earliest unreleased
+     (`compass/core/loop.py::CompassSelector.select`); and per kind its earliest unreleased
      arrival plus its delay to `c`; the least of these, no sooner than `N[j]`. Running, an
      unreleased message arrives at or past its clock (*Invariants*, safety); in TAR, the
      grant releases it, and an arrival on an offering channel lowers `N[j]` itself.
@@ -1958,7 +1958,7 @@ per-request cancels, a ceiling for an LP with members, input points, every per-s
   declarations in `prefill_decode_table`.
 - `clock/authority.py`: decision 3's term, the cycle, promises and their checks.
 - `atom/utils/clock.py`: a promise and its refusal in `stamp_send`, the step and idle
-  promises, `finish` in `RelayQueue.put`; `compass_loop.py`: `HttpChannel`'s relayed cancel.
+  promises, `finish` in `RelayQueue.put`; `compass/core/loop.py`: `HttpChannel`'s relayed cancel.
 - `backends/base.py`, `step_linear.py`, `step_roofline.py`: the least output step, and the
   roofline's property test.
 - `compass_harness/compass_harness/transport.py`: the cancel channel.
@@ -2542,7 +2542,7 @@ The pacing timers are local next events the clock owner hands to
 - uvicorn's server tick, a 0.1 s `asyncio.sleep` in `Server.main_loop`, and its
   keep-alive timeout are daemon deadlines too. They are uvicorn's code, not ATOM's, so the
   sync inventory (`tests/compass/sync_sites.json`) has no row for them; the frontend
-  declares them with the refresh loop in `DAEMON_TIMERS` (`atom/utils/compass_loop.py`).
+  declares them with the refresh loop in `DAEMON_TIMERS` (`compass/core/loop.py`).
 
 ### Must read the LP clock — these three change scheduling (K2)
 

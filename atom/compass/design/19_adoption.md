@@ -1780,7 +1780,7 @@ grades reopen it.
   the idle group's dummies replay, and none was fitted on an offloading DP member's records
   (no law file names `lmcache_mp` or `mooncake_store`). The other switches a run reads from
   its environment, `COMPASS_HOST_QUEUE`, `COMPASS_PREFILL_PHASE_MAX` and the rest, are
-  listed in one tuple, those `atom/utils/compass_loop.py` reads among them; export refuses
+  listed in one tuple, those `compass/core/loop.py` reads among them; export refuses
   while one is set, naming it: a bundle carries no environment level (T139).
 
 **The r8 manifest.** The 8P16D calibration of the C1228 recipe, in the store
@@ -2027,7 +2027,7 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
   calibration below. That calibration's prefill host laws hold the term, fitted from each
   record's `prefill/` beside its `decode/` (`atom/compass/fit/host.py::host_laws`), and a
   run reads it under IRSW4's `COMPASS_RELAY_LATENCY=fixed` too
-  (`atom/utils/compass_loop.py::_stamping`), so the requirement still holds: a prefill law
+  (`compass/core/loop.py::_stamping`), so the requirement still holds: a prefill law
   fitted on one server, or a law file, lacks it. The fourth requirement, as the
   [Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973)
   amends it, holds a side pair's laws to IRSW4's Cell C validation in place of the 5% gate
@@ -2102,7 +2102,7 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
     `derive_common.py`'s helpers (`c2common.py`). `fit_loop.py` reads the intake term from the prefill host laws `fit.sh`
     published, and `pwfit.py` the Store's lookup from the Store's entry, where IRSW4's
     held constants. They are written into `OUT/params/`, and `COMPASS_P_WAKE` takes a JSON
-    file, as the other two take one (`atom/utils/compass_loop.py::http_admit`).
+    file, as the other two take one (`compass/core/loop.py::http_admit`).
   - **`calibrate.sh OUT CONFIG`** is the one command: each side's memory readings under
     its connector, as `scripts/compass/calibrate.sh` measures a 1P1D side's; the designs;
     each record; the fits; the params; and its `pair.json`, written into the store it
