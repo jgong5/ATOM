@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A CPU rehearsal of a design: the steps a DP engine forms from its
-segments, priced by a step law and a host law (#739 section 2.4, rules 1-3).
+segments, priced by a step law and a host law.
 
 The engine is a simplified ATOM scheduler, deterministic and fast (seconds a
 design), not `compass run`: it is what a design is checked against before a
@@ -33,7 +33,8 @@ with. What it holds:
 - A pipeline's law (`stages`, a part a stage) is rehearsed a stage at a time
   (`Law`'s `stage`): every stage runs every forward, priced by its own part,
   and no decode step is GPU-bound there, as a fit cuts a stage's decode steps
-  whole (`step_labels.PIPELINED`).
+  whole (`step_labels.PIPELINED`), so a stage is judged on its prefill vector
+  alone (`ident.vectors`).
 
 Not modelled: DP prefill cost balancing (`PrefillDelayer`), which trims a
 long-context rank's chunk; KV eviction (a design stays far below the pool);
@@ -51,6 +52,7 @@ from dataclasses import dataclass, field, replace
 
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
+from compass.pricing.step import stage_parts
 from compass.pricing.step.calib.deploy import Config
 from compass.pricing.step.calib.design import Lane, Segment, Session
 from compass.pricing.step.step_labels import PACED_S
@@ -108,42 +110,17 @@ def stages(law: dict) -> int | None:
     return None if parts is None else len(parts)
 
 
-def stage_part(law: dict, stage: int | None, what: str) -> dict:
-    """The params of `law` (a step law's or a host law's, its file or its
-    `params`), named `what`, as pipeline stage `stage` reads them: its part
-    under ``stages`` at that index, beside what the law states once for every
-    stage, as a pipelined `compass run` reads its run file
-    (`run.stage_part`); off a pipeline (`stage` None), the params themselves.
-    A host law with neither laws nor parts prices nothing on any stage and is
-    read as it is. Refused where the stage and the law's parts disagree: a
-    pipeline's law prices one stage at a time, and a stage needs a pipeline's
-    law."""
-    params = law.get("params", law)
-    parts = params.get("stages")
-    if parts is None:
-        if stage is None or "laws" not in params and what == "host law":
-            return params
-        raise ValueError(
-            f"the {what} holds no part per pipeline stage, so it prices no stage "
-            f"{stage}: a pipeline's record fits one part a stage"
-        )
-    if stage is None:
-        raise ValueError(
-            f"the {what} is a pipeline's, {len(parts)} stages' parts under "
-            "`stages`: price it a stage at a time (stage=)"
-        )
-    if not 0 <= stage < len(parts):
-        raise ValueError(f"the {what} holds {len(parts)} stages' parts, no stage {stage}")
-    return {k: v for k, v in params.items() if k != "stages"} | parts[stage]
-
-
 class Law:
     """A step law (`params` of `step_linear_law.json`, or law.json) and a host
     law (`params` of host_laws.json), pricing one rank's view; given the
     deployment's `rungs`, a rung the law holds no vector for is priced by its
-    nearest rung's (`proxied`, named in `proxy`). A pipeline's laws (a part a
-    stage, `stages`) price the view at pipeline stage `stage`, each stage
-    running every forward on its own layers (`stage_part`)."""
+    nearest rung's (`proxied`, named in `proxy`). A pipeline's step law (a
+    part a stage, `stages`) prices the view at pipeline stage `stage`, each
+    stage running every forward on its own layers; its parts' count is the
+    pipeline's, which the host laws' must match, read by the rule `compass
+    run` reads them by (`stage_parts`). Refused where the step law and
+    `stage` disagree: a pipeline's law prices one stage at a time, and a stage
+    needs a pipeline's law."""
 
     def __init__(
         self,
@@ -153,12 +130,25 @@ class Law:
         rungs=(),
         stage: int | None = None,
     ) -> None:
-        params, self.proxy = proxied(stage_part(step_law, stage, "step law"), rungs)
+        step = step_law.get("params", step_law)
+        n = stages(step)
+        if n is not None and stage is None:
+            raise ValueError(
+                f"the step law is a pipeline's, {n} stages' parts under `stages`: "
+                "price it a stage at a time (stage=)"
+            )
+        if stage is not None and not 0 <= stage < (n or 0):
+            held = "no part per stage" if n is None else f"{n} stages' parts"
+            raise ValueError(f"the step law holds {held}, so no pipeline stage {stage}")
+        n, at = n or 1, stage or 0
+        params, self.proxy = proxied(
+            stage_parts.stage_part(step, n, at, "step law"), rungs
+        )
         self.params = params
         self.stage = stage
         self.backend = StepLinearBackend(StepLinearLaw(params), dp=dp)
-        host = stage_part(host_law, stage, "host law") if host_law else {}
-        self.host = host.get("laws", {})
+        host = host_law.get("params", host_law) if host_law else {}
+        self.host = stage_parts.host_part(host, n, at, "host laws").get("laws", {})
         self.refused = 0
 
     def price(self, view: BatchView) -> tuple[float, float]:

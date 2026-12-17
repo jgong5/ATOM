@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""A calibration record against its plan (#739 section 4): per segment the
-combinations it produced against the planned ones, and its identifiability.
+"""A calibration record against its plan: per segment the combinations it
+produced against the planned ones, and its identifiability.
 
     PYTHONPATH=$T python3 scripts/compass/check_v1.py DESIGN RECORD --law LAW [--host HOST]
 
@@ -30,8 +30,9 @@ would hold no GPU-bound prefill step. check.json states the labelling under
 A pipeline's law (its params' ``stages``, a part a stage) checks a pipeline's
 record a stage at a time: each stage's step lines (stage 0's ``dp<r>.jsonl``,
 stage k's ``pp<k>.dp<r>.jsonl``), labelled at that stage as its fit labels
-them (no decode step is GPU-bound there), priced by the stage's part and
-compared with the stage's planned combinations (`plan_v1.py`'s ``stages``).
+them (no decode step is GPU-bound there, so its prefill vector alone is
+judged), priced by the stage's part and compared with the stage's planned
+combinations (`plan_v1.py`'s ``stages``).
 check.json then lists each stage's check under ``stages``; the record passes
 when every stage does.
 """

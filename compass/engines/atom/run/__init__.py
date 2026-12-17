@@ -450,6 +450,7 @@ from compass.engines.atom.topology import (
     hops,
     lookup_thread,
 )
+from compass.pricing.step import stage_parts
 from compass.pricing.step.ingress import KEY as INGRESS
 from compass.pricing.step.ingress import check as check_ingress
 from compass.pricing.step.ingress import stated as stated_ingress
@@ -693,33 +694,24 @@ def pick_fitted(run: dict, name: str, config) -> None:
     run[name] = _fitted_here(run[name], keyed(config), engines[name], name)
 
 
+def _pipeline(config) -> tuple[int, int]:
+    """`config`'s pipeline stage count and its stage's rank (0 on one stage)."""
+    pp = getattr(config, "pipeline_parallel_size", 1)
+    return pp, config.parallel_config.pipeline_parallel_rank if pp > 1 else 0
+
+
 def stage_part(entry: dict, config, what: str) -> dict:
     """The run file's step linear law or host laws `entry`, named `what`, as
-    `config`'s pipeline stage reads them: above one stage, its part under
-    ``stages`` at the stage's rank, beside what the entry states once for
-    every stage; on one stage, `entry` itself. Refused where its parts are not
-    one per stage of `config`'s pipeline."""
-    pp = getattr(config, "pipeline_parallel_size", 1)
-    parts = entry.get("stages")
-    if parts is None and pp == 1:
-        return entry
-    if parts is None or len(parts) != pp:
-        held = "no part per stage" if parts is None else f"{len(parts)} stages' parts"
-        raise ValueError(
-            f"the run file's {what} holds {held}, and this run has {pp} pipeline "
-            f"stage{'s' * (pp > 1)}, each priced by its own part of one entry, as "
-            "compass fit steps and fit host fit a pipeline"
-        )
-    rank = config.parallel_config.pipeline_parallel_rank
-    return {k: v for k, v in entry.items() if k != "stages"} | parts[rank]
+    `config`'s pipeline stage reads them (`stage_parts.stage_part`): above one
+    stage, its part at the stage's rank; refused where its parts are not one
+    per stage of `config`'s pipeline."""
+    return stage_parts.stage_part(entry, *_pipeline(config), f"run file's {what}")
 
 
 def host_part(host: dict, config) -> dict:
-    """`stage_part` of the run file's host entry `host`; an entry with neither
-    laws nor parts prices no forward on any stage, and is read as it is."""
-    if "laws" not in host and "stages" not in host:
-        return host
-    return stage_part(host, config, "host laws")
+    """The run file's host entry `host` as `config`'s pipeline stage reads it
+    (`stage_parts.host_part`)."""
+    return stage_parts.host_part(host, *_pipeline(config), "run file's host laws")
 
 
 def stage_vectors(entry: dict) -> bool:

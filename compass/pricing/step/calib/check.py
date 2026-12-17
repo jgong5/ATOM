@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""After a record (#739 section 4): its steps per segment, each segment's
-actual combinations against the plan's, and the design's identifiability on
-the record's own steps.
+"""After a record: its steps per segment, each segment's actual combinations
+against the plan's, and the design's identifiability on the record's own
+steps.
 
 A record is `cal_v1.sh`'s: one server's `real/steps/` (`dp<r>.jsonl`), and per
 segment and lane a client run whose export (`<segment>/<lane>/artifacts/

@@ -646,25 +646,35 @@ def test_a_pipelined_law_is_priced_a_stage_at_a_time():
     rungs, law = cfg.deployment.rungs, _pipelined(cfg.deployment.rungs, 2)
     with pytest.raises(ValueError, match="a stage at a time"):
         engine.Law(law, PIPE_HOST, 2, rungs)
-    with pytest.raises(ValueError, match="no stage 2"):
+    with pytest.raises(ValueError, match="2 stages' parts, so no pipeline stage 2"):
         engine.Law(law, PIPE_HOST, 2, rungs, stage=2)
-    with pytest.raises(ValueError, match="no part per pipeline stage"):
+    with pytest.raises(ValueError, match="no part per stage, so no pipeline stage 0"):
         engine.Law(_law(rungs, 2), HOST, 2, rungs, stage=0)
+    # the host laws' parts are the step law's count, refused as `compass run`
+    # refuses the pair (`stage_parts`)
+    three = {"params": {"stages": [HOST["params"]] * 3}}
+    for host, held in ((three, "3 stages' parts"), (HOST, "no part per stage")):
+        with pytest.raises(ValueError, match=f"host laws holds {held}, and this run"):
+            engine.Law(law, host, 2, rungs, stage=0)
     assert engine.stages(law) == 2 and engine.stages(_law(rungs, 2)) is None
     segments = design.generate(cfg)
-    got = [
-        engine.rehearse(cfg, segments, engine.Law(law, PIPE_HOST, 2, rungs, stage=k))
-        for k in (0, 1)
-    ]
+    laws = [engine.Law(law, PIPE_HOST, 2, rungs, stage=k) for k in (0, 1)]
+    got = [engine.rehearse(cfg, segments, x) for x in laws]
     # each stage on its own part: stage 1's vectors price twice stage 0's
     assert got[1].wall_s > got[0].wall_s
-    # a stage's decode steps are cut whole by its fit: none is GPU-bound
+    # a stage's decode steps are cut whole by its fit: none is GPU-bound, and
+    # a stage is judged on its prefill vector alone
     assert not any(s.gpu_bound for g in got for s in g.steps if s.kind == "decode")
     assert any(s.gpu_bound for s in got[0].steps if s.kind == "prefill")
+    for g, x in zip(got, laws):
+        assert [v["vector"] for v in ident.vectors(cfg, g.steps, x)] == ["prefill"]
 
 
 def test_dry_v1_rehearses_a_pipelined_law_per_stage(tmp_path):
-    (tmp_path / "cfg.json").write_text(json.dumps(_config()))
+    # the tiny design's prefill vector held to bounds it meets (its G 28% at
+    # stage 0 and 18% at stage 1, its VIF 15): judged on it, each stage passes
+    loose = {"rung_steps": 12, "vif": 20.0, "g": {"prefill": 0.3}}
+    (tmp_path / "cfg.json").write_text(json.dumps(_config(acceptance=loose)))
     law_dir = tmp_path / "law"
     (law_dir / "host").mkdir(parents=True)
     (law_dir / "law.json").write_text(json.dumps(_pipelined(DEPLOYMENT["rungs"], 2)))
@@ -685,8 +695,9 @@ def test_dry_v1_rehearses_a_pipelined_law_per_stage(tmp_path):
     assert r["gpu_minutes"] == r["stages"][1]["gpu_minutes"]
     assert r["stages"][1]["gpu_minutes"] > r["stages"][0]["gpu_minutes"]
     assert r["combos"] == r["stages"][1]["combos"]
-    assert r["pass"] == all(p["pass"] for p in r["stages"])
-    assert got.returncode == (0 if r["pass"] else 1)
+    assert all([v["vector"] for v in p["vectors"]] == ["prefill"] for p in r["stages"])
+    assert all(p["pass"] for p in r["stages"]) and r["pass"]
+    assert got.returncode == 0, got.stdout
     planned = [k for p in r["stages"] for c in p["combos"].values() for k in c]
     assert planned and not any(k.startswith("decode") for k in planned)
     text = (out / "design" / "plan.md").read_text()
@@ -699,10 +710,14 @@ def test_check_reads_a_pipelined_record_a_stage_at_a_time(tmp_path):
     rec = _record(tmp_path, cfg, doc)
     sdir = rec / "real" / "steps"
     for r in (0, 1):  # stage 1 runs the head's steps, its device twice as long
-        lines = [json.loads(x) for x in (sdir / f"dp{r}.jsonl").read_text().splitlines()]
+        lines = [
+            json.loads(x) for x in (sdir / f"dp{r}.jsonl").read_text().splitlines()
+        ]
         for x in lines:
             x["d_target_ns"] *= 2
-        (sdir / f"pp1.dp{r}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        (sdir / f"pp1.dp{r}.jsonl").write_text(
+            "".join(json.dumps(x) + "\n" for x in lines)
+        )
     law_doc = _pipelined(cfg.deployment.rungs, 2)
     for k in (0, 1):
         law = engine.Law(law_doc, PIPE_HOST, 2, stage=k)
@@ -734,6 +749,10 @@ def test_check_reads_a_pipelined_record_a_stage_at_a_time(tmp_path):
     out = json.loads((rec / "check.json").read_text())
     assert [p["stage"] for p in out["stages"]] == [0, 1]
     assert all(p["steps"] == 30 for p in out["stages"])
+    # each stage judged on its prefill vector alone (this record has no prefill)
+    assert all(
+        [v["vector"] for v in p["vectors"]] == ["prefill"] for p in out["stages"]
+    )
     assert out["pass"] == all(p["pass"] for p in out["stages"])
     assert "## Stage 1" in (rec / "check.md").read_text()
 

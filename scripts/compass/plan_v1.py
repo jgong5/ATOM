@@ -6,8 +6,8 @@
 
 DESIGN is `gen_v1.py`'s OUT. Writes DESIGN/plan.json, which `cal_v1.sh` runs:
 the segments in config order, each started by an event, never by a predicted
-time (#739 2.4 rule 1): the server's start for the first; for each later one,
-every lane of the one before has exited and the server holds no request
+time: the server's start for the first; for each later one, every lane of
+the one before has exited and the server holds no request
 (`atom:requests_running` plus `atom:requests_waiting` at 0). A segment's lanes
 start together, each a client run of its own: its trace file, concurrency,
 aiperf seed and, for a pinned lane, `--extra-inputs data_parallel_rank:R`.
@@ -34,7 +34,9 @@ steps` fits a pipelined record) and its host laws are rehearsed a stage at a
 time, each stage on its own part (`engine.Law`'s ``stage``), and the rehearsal
 lists each stage's under ``stages``: the GPU minutes, segments and
 combinations at its top are the slowest stage's (``slowest``), which paces
-the pipeline, and it passes when every stage does.
+the pipeline, and it passes when every stage does. A stage is judged on its
+prefill vector alone: its fit cuts its decode steps whole and holds no decode
+vector.
 """
 
 import argparse
@@ -115,7 +117,7 @@ def rehearse(cfg, segments, law_path: Path, host_path: Path | None, targets=()) 
     """The rehearsal of `segments` on the law at `law_path` and the host law at
     `host_path`. A pipeline's law (`stages`, a part a stage, as `compass fit
     steps` fits a pipelined record) is rehearsed on each stage's part, each
-    stage's vectors judged on its own steps (``stages``): the design passes
+    stage judged on its own steps' prefill vector (``stages``): the design passes
     when every stage does, and its GPU minutes, segments and combinations are
     the slowest stage's (``slowest``), which paces a saturated pipeline."""
     law_doc = read_law(law_path)
@@ -197,7 +199,8 @@ def markdown(cfg, plan: dict) -> str:
                 f"A pipeline's law: each of its {len(r['stages'])} stages rehearsed on "
                 f"its own part; the GPU time and the tables below are stage "
                 f"{r['slowest']}'s, the slowest, and the verdict every stage's. A "
-                "stage's decode steps are none GPU-bound (a fit cuts them whole)."
+                "stage's decode steps are none GPU-bound (a fit cuts them whole), so "
+                "a stage is judged on its prefill vector alone."
             ),
             "",
             "| stage | GPU min | refused | GPU-bound prefill steps | verdict |",
