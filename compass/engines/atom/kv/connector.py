@@ -1610,7 +1610,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         the pool, and a request with per-request state finds a state slot. It
         also keeps room for the largest router-chunked request waiting to
         allocate; a simulated producer that answers early serves none
-        (`prefill_decode_table` refuses both), so that room is nothing here."""
+        (`topology.prefill_decode_table` refuses both), so that room is nothing here."""
         if seq.has_per_req_cache and (
             (len(self._state_pins) + 1) * self._state_slots_per_req > self._state_slots
         ):

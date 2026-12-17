@@ -5,10 +5,11 @@
 context-parallel group, as Kimi-K3 runs it at TP8 DCP8: query replication,
 the projection before the merge and the all-to-all merge. Any other DCP form
 stays unclassified; and Kimi-K3's meta build at TP8 DCP8 classifies every
-module, its MLA over the group. Under `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`, as
-Kimi-K3's recipe runs it, a dense MLA's prefill attention runs in FlyDSL's
-fp8 kernel, alone and over the group, its chunked context gather writing fp8
-where FlyDSL's gather serves the layer.
+module, its MLA over the group and its TP reduces as without DCP. Under
+`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`, as Kimi-K3's recipe runs it, a dense
+MLA's prefill attention runs in FlyDSL's fp8 kernel, alone and over the
+group, its chunked context gather writing fp8 where FlyDSL's gather serves
+the layer.
 
 Each price is checked against a count by hand, on a machine with no kernel
 floor, once memory-bound and once compute-bound. The builds own their
@@ -22,6 +23,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -224,6 +226,14 @@ def test_kimi_k3_at_tp8_dcp8_classifies_every_module_its_mla_over_the_group():
         ("q_b_proj", "gemm", (96 * 192, 1536), "bf16", 1, 8): 24,
     }
     assert {"roofline.mla_attention", "roofline.mla_up"} <= {t.name for t in terms}
+    # DCP leaves the TP reduces as they are: every layer's attention output,
+    # the 92 MoE layers' in `kimi_k3_post_attention_forward`, and each MoE's
+    # shared experts' output all-reduced over TP8.
+    reduced = ("self_attn.o_proj", "shared_experts.down_proj")
+    groups = Counter(
+        (m.name.rsplit(".", 2)[-2], m.ranks) for m in walked if m.name.endswith(reduced)
+    )
+    assert groups == {("self_attn", 8): 93, ("shared_experts", 8): 92}
 
 
 def test_kimi_k3_at_tp8_dcp8_without_the_projection_before_the_merge_is_refused():

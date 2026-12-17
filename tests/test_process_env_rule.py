@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""No process-environment write in ``atom/`` outside ``atom/process_env.py``
-(its ``scoped_env``, the entrypoints' ``setup_*`` functions and the one named
-exception, ``set_compile_cache_dirs``), read
-statically; and ``scoped_env`` itself.
+"""No process-environment write in ``atom/`` or ``compass/`` outside
+``atom/process_env.py`` (its ``scoped_env``, the entrypoints' ``setup_*``
+functions and the one named exception, ``set_compile_cache_dirs``) and the
+functions ``COMPASS_WRITES`` lists (``tests/compass/process_env_writes.py``),
+read statically; and ``scoped_env`` itself.
 
 ``atom/plugin/`` is not scanned: plugin code runs inside a host engine's
 process (vLLM, SGLang), which ATOM does not own and has no entrypoint in, so

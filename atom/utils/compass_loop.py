@@ -161,9 +161,11 @@ serves and raises a caught one again once it has shut down, raises it into that
 handler, so ``uvicorn.run`` returns. Closing the loop puts back the handlers it
 found.
 `HttpChannel` is the inline receive of HTTP requests.
-Building the loop installs `atom.compass.run.fe_fastpaths`: anyio's memory
-streams and uvicorn's h11 body send with the same awaits and bytes, at less
-CPU per streamed message.
+Building the loop installs the engine's front-end fast paths (`PARTS`), such
+as anyio's memory streams and uvicorn's h11 body send with the same awaits and
+bytes, at less CPU per streamed message.
+The loop calls the engine under simulation only through the parts its adapter
+registers (`register`).
 """
 
 import array
@@ -186,9 +188,11 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 from atom.compass.carriers import (
     RELAYED_JSON,
@@ -205,6 +209,73 @@ from atom.utils import clock
 from atom.utils.clock import DIAG_S, job
 
 logger = logging.getLogger("atom")
+
+#: The parts of the engine under simulation the loop calls, by name, which the
+#: engine's adapter registers, all of them, before a loop is made (`register`):
+#: ``fast_paths()`` installs the front end's fast paths, once a process;
+#: ``record_dir()`` is the directory a recording run writes to, or None;
+#: ``intake_terms()`` is the `IntakeTerms` an `HttpChannel` charges;
+#: ``stamp_router_conn(arrival, new, conn)`` stamps a request's router connection;
+#: ``inline_extra(body)`` is the bytes the ids a body's hand-off reference
+#: stands for would add to it inline, less its own;
+#: ``id_count(ids)`` is the ids a ``prompt_token_ids`` list holds, those a
+#: hand-off reference stands for counted;
+#: ``settle_at_send()`` has the engine's request sends settle their triggers
+#: (`settle_trigger`), once a process.
+PARTS = (
+    "fast_paths",
+    "record_dir",
+    "intake_terms",
+    "stamp_router_conn",
+    "inline_extra",
+    "id_count",
+    "settle_at_send",
+)
+_parts: dict[str, Callable] = {}
+
+
+class IntakeTerms(NamedTuple):
+    """The terms an `HttpChannel` charges, each None where the run states none."""
+
+    #: ``(fixed_s, per_byte_s, idle_s)``: taking in one HTTP request.
+    intake: tuple[float, float, float] | None
+    #: The body bytes ``(lo, hi)`` the intake term was fitted over.
+    hull: tuple[float, float] | None
+    #: The factor above the hull's top a body is still charged at.
+    extrap: float | None
+    #: Hands in an intake charged above the hull.
+    extrapolated: Callable
+    #: The intake term's bytes part, a function of n bytes.
+    intake_bytes: Callable | None
+    #: ``(fixed_s, per_byte_s, router_s)``: relaying one response to decode.
+    relay: tuple[float, float, float] | None
+    #: The relay term's bytes part, a function of n bytes.
+    relay_bytes: Callable | None
+    #: ``per_event_s``: sending one SSE event of a streamed response.
+    stream: float | None
+    #: Whether the intake term states a knot in its bytes part.
+    knot: bool
+
+
+def register(**parts: Callable) -> None:
+    """Register the engine's `PARTS` with the loop, all of them at once."""
+    if parts.keys() != set(PARTS):
+        raise ValueError(
+            f"the event loop calls the parts {', '.join(PARTS)}; "
+            f"registered {', '.join(sorted(parts)) or 'none'}"
+        )
+    _parts.update(parts)
+
+
+def part(name: str) -> Callable:
+    """The engine's part `name` (`PARTS`), registered with `register`."""
+    try:
+        return _parts[name]
+    except KeyError:
+        raise LookupError(
+            f"the event loop's part {name!r} is not registered: the engine's "
+            "adapter registers its parts (register) before a loop is made"
+        ) from None
 
 
 #: ``1``: a station keeps one interpreter lock (`Station`'s ``gil``); unset,
@@ -618,7 +689,7 @@ class Station:
 
 
 #: Service jobs by function name: a request's tokenization, a chat request's
-#: media preparation (`atom.compass.run` prices its images), a `/metrics`
+#: media preparation (the run file prices its images), a `/metrics`
 #: scrape's render, which charges nothing, and a chat request's template render
 #: (``apply_chat_template``, or ``_prepare_prompt``'s render and tokenize for
 #: ``/v1/messages`` and ``/v1/responses``), which the API server hands to a
@@ -728,15 +799,13 @@ class SimExecutor(ThreadPoolExecutor):
                 f"{LP_PLACE_ENV} and {PLACE_ON_LOOP_ENV} each place a station job "
                 "at a loop point of their own; set one"
             )
-        if (os.environ.get(STATION_TRACE_ENV) or "0") == "1":
-            from atom.compass import parity
-
-            if record := os.environ.get(parity.ENV):
-                Path(record).mkdir(parents=True, exist_ok=True)
-                trace = Path(record) / "station.trace"
-                self.trace = open(  # noqa: SIM115 - open for the loop's life
-                    trace, "a", buffering=1
-                )
+        on = (os.environ.get(STATION_TRACE_ENV) or "0") == "1"
+        if on and (record := part("record_dir")()):
+            Path(record).mkdir(parents=True, exist_ok=True)
+            trace = Path(record) / "station.trace"
+            self.trace = open(  # noqa: SIM115 - open for the loop's life
+                trace, "a", buffering=1
+            )
 
     def note(self, kind: str, *fields) -> None:
         """One `STATION_TRACE_ENV` line: LP ns, kind, fields; nothing when off. Past the run's +inf grant (teardown) the LP time
@@ -1186,9 +1255,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         super().__init__(CompassSelector(self))
         self.executor = SimExecutor(self)
         self.set_default_executor(self.executor)
-        from atom.compass.run import fe_fastpaths
-
-        fe_fastpaths.install()
+        part("fast_paths")()
         self.rt.loop = self
         # Trigger messages released whose sends to the engine may still come:
         # a request's, until it reaches the engine or its handler ends; a
@@ -1198,7 +1265,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         if send_floor_on():
             self.rt.on_trigger = lambda ch, seq: self.unsettled.add((ch, seq))
             self.rt.floor_fn = self.send_floor
-            settle_at_engine_send()
+            part("settle_at_send")()
         self.stopped = None  # the signal that stopped the run, by name
         # After the run's end: uvicorn's server it asked to exit, and what a
         # stop signal then did, ``{"signal", "cancelled"}`` (`stop_run`).
@@ -1768,7 +1835,7 @@ def intake_read() -> str:
 #: ``1``: each HTTP channel a router feeds keeps that router's connection pool
 #: to this instance (`RouterPool`) on the LP clock and marks each stamped
 #: request as sent on a new or an established connection (`HttpChannel`), in
-#: the simulated intake stamps as ``conn`` (`atom.compass.run.stamp_router_conn`).
+#: the simulated intake stamps as ``conn`` (the ``stamp_router_conn`` part).
 #: A diagnostic until the frontend loop's accept model reads the marks: it
 #: charges nothing, and unset nothing changes.
 ROUTER_POOL_ENV = "COMPASS_ROUTER_POOL"
@@ -2025,7 +2092,7 @@ def _shared_reads(starts, works) -> list:
     return end
 
 
-#: ``1``: a prefill-decode relay's time past ``router_s`` (`atom.compass.run.relay`)
+#: ``1``: a prefill-decode relay's time past ``router_s`` (`IntakeTerms.relay`)
 #: is its latency (``fixed``: its fixed part only, its per-byte part staying
 #: decode's loop's service), by which its send arrives after the channel's lookahead,
 #: and not service decode's API loop serves it with before its intake
@@ -2269,7 +2336,7 @@ class HttpChannel:
     decode lead a relayed cancel, which its turn takes only after the request
     it names, first charges the loop the least intake the LP declares from
     its ``relay`` to the ``control`` it then sends its engine
-    (`atom.compass.clock.channels.mark_decode_lead`), every cancel there
+    (`compass.engines.atom.topology.mark_decode_lead`), every cancel there
     being one traffic promised: a stated departure from ATOM's decode
     frontend, which aborts at once.
 
@@ -2277,10 +2344,10 @@ class HttpChannel:
     a cancel's too, from its body's ``kv_transfer_params`` instead, decoding
     the body once (`atom.compass.carriers.decode_relayed`): the app's
     ``Request.json`` takes that decoding of the same bytes
-    (`atom.compass.run.handoff`), handed on in the scope. An LP that
+    (`atom.compass.carriers.RELAYED_JSON`), handed on in the scope. An LP that
     sends on one stamps a send on it for each JSON response whose
     ``kv_transfer_params`` is an object, and writes the stamp there; with a
-    ``relay`` term in its host entry (`atom.compass.run.relay`), it also writes
+    ``relay`` term in its host entry (`IntakeTerms.relay`), it also writes
     there the relay's service time (`carriers.RELAY_SERVICE`): that term's
     time, less ``router_s``, where that is positive, for the bytes of
     decode's request, which the router builds from the client's request and
@@ -2296,7 +2363,7 @@ class HttpChannel:
     Each count of a body's bytes, for its relay's service, its intake and its
     place in the order, includes the prompt token ids a hand-off reference in
     it stands for, as if they were inline
-    (`atom.compass.run.handoff.inline_extra`).
+    (the ``inline_extra`` part).
 
     During the run, each event of a ``text/event-stream`` response body leaves
     with a comment line carrying its stamp on the LP's stream channel, looked
@@ -2305,7 +2372,7 @@ class HttpChannel:
     (`atom.compass.carriers.stream_channels`). Each body
     message is one frame the app's stream yielded, so it must end in a blank
     line. With an
-    ``http_stream`` term in its host entry (`atom.compass.run.http_stream`),
+    ``http_stream`` term in its host entry (`IntakeTerms.stream`),
     the loop is charged ``per_event_s`` for each event but a ``[DONE]`` before
     it stamps them: a real decode server's loop spends ~50 us of CPU an
     event, a fifth of its wall time at c=256 (r256, #3720), and the relays
@@ -2313,7 +2380,7 @@ class HttpChannel:
 
     Taking in a stamped request other than a cancel costs the event loop its
     relay's service time, if it came on a relay that states one, then
-    ``fixed_s + body bytes x per_byte_s`` (`atom.compass.run.http_intake`),
+    ``fixed_s + body bytes x per_byte_s`` (`IntakeTerms.intake`),
     charged on the loop at its turn, once the loop is idle at that instant,
     every tokenizer station job placed and all else due by then run
     (`SimExecutor.placed`), so a burst reaches the app one request at a time:
@@ -2325,12 +2392,12 @@ class HttpChannel:
     A request that arrives once the last intake has ended is charged ``idle_s``
     in place of ``fixed_s``. A ``host`` entry with no ``http_intake`` charges nothing.
     A body outside the bytes the term was fitted over
-    (`atom.compass.run.http_intake_hull`) is charged nothing and is a run-summary
+    (`IntakeTerms.hull`) is charged nothing and is a run-summary
     reason ``http:intake ...`` naming that hull. Under
-    ``COMPASS_INTAKE_HULL_EXTRAP=<factor>`` (`atom.compass.run.http_intake_extrap`)
+    ``COMPASS_INTAKE_HULL_EXTRAP=<factor>`` (`IntakeTerms.extrap`)
     a body above the hull's top and at most the factor times it is charged the
     term, as one inside, and handed in as extrapolated
-    (`atom.compass.run.intake_extrapolated`), not refused.
+    (`IntakeTerms.extrapolated`), not refused.
 
     With ``COMPASS_HTTP_INTAKE_UVLOOP=1`` (`INTAKE_UVLOOP_ENV`) a request that
     comes on an HTTP channel takes no turn: the loop's intake follows a uvloop
@@ -2394,26 +2461,15 @@ class HttpChannel:
     """
 
     def __init__(self, app, stamp) -> None:
-        from atom.compass.run import (
-            http_intake,
-            http_intake_bytes,
-            http_intake_extrap,
-            http_intake_hull,
-            http_intake_knot,
-            http_stream,
-            intake_extrapolated,
-            relay,
-            relay_bytes,
-        )
-
+        terms = part("intake_terms")()
         self.app, self.stamp = app, stamp
-        self.intake, self.hull = http_intake(), http_intake_hull()
-        self.extrap, self.extrapolated = http_intake_extrap(), intake_extrapolated
-        # The terms' bytes parts (`atom.compass.run.per_bytes`).
-        self.intake_b, self.relay_b = http_intake_bytes(), relay_bytes()
+        self.intake, self.hull = terms.intake, terms.hull
+        self.extrap, self.extrapolated = terms.extrap, terms.extrapolated
+        # The terms' bytes parts.
+        self.intake_b, self.relay_b = terms.intake_bytes, terms.relay_bytes
         # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
         self.by_body = intake_order() in ("body", "lock")
-        self.relay, self.per_event = relay(), http_stream()
+        self.relay, self.per_event = terms.relay, terms.stream
         self.intake_end = -math.inf  # the LP time the last intake ended
         # New connections (`_accept`): when the last one taken in had its body
         # in, and each one read or reading, (channel, seq) -> [arrival, relay
@@ -2426,7 +2482,7 @@ class HttpChannel:
         # COMPASS_HTTP_INTAKE_UVLOOP (`UvRead`, `_uv_charge`): an HTTP request's
         # reads follow the loop's poll phases; it supersedes the ps read.
         self.uvloop = intake_uvloop()
-        if self.uvloop and http_intake_knot():
+        if self.uvloop and terms.knot:
             raise ValueError(
                 f"{INTAKE_UVLOOP_ENV}=1 charges each read per_byte_s a byte, and the "
                 "http_intake term states a knot (knot_bytes, per_byte_hi_s)"
@@ -2501,7 +2557,7 @@ class HttpChannel:
             decoded, got, service = decode_relayed(body)
             if decoded is not None:
                 scope[RELAYED_JSON] = (body, decoded)
-            extra = _inline_extra(body)
+            extra = part("inline_extra")(body)
         else:
             got = self.stamp(scope) if scope["type"] == "http" else None
         if (
@@ -2782,8 +2838,7 @@ class HttpChannel:
         `CompassEventLoop.hand_over` wakes them together: the releases applied
         before each request are then those up to its arrival, never one that
         came later and went first because its body came late on the wall."""
-        from atom.compass.run import stamp_router_conn
-
+        stamp_router_conn = part("stamp_router_conn")
         rt = loop.rt
         with rt.lock:
             ready = [
@@ -2888,7 +2943,7 @@ class HttpChannel:
         ``(arrival, seq)`` order, up to the first whose body is not read yet:
         each one's body is in at ``max(arrival + service, the previous one's) +
         fixed_s`` plus the term's bytes part over its body
-        (`atom.compass.run.per_bytes`), which depends on nothing the wall
+        (`IntakeTerms.intake_bytes`), which depends on nothing the wall
         decides."""
         rt = loop.rt
         with rt.lock:
@@ -2937,7 +2992,7 @@ class HttpChannel:
         ``max(its arrival plus its relay's service, the previous head)``; from
         its head on, a body is read together with every other body being read,
         the loop's time shared equally (`_shared_reads`), each body's read the
-        term's bytes part over it (`atom.compass.run.per_bytes`). Depends on
+        term's bytes part over it (`IntakeTerms.intake_bytes`). Depends on
         nothing the wall decides."""
         rt = loop.rt
         with rt.lock:
@@ -3009,7 +3064,7 @@ def _one_message(body: list[dict]) -> list[dict]:
 
 
 #: ``1`` states a send floor (`CompassEventLoop.send_floor`), a request's
-#: trigger settled once the request reaches its engine (`settle_at_engine_send`);
+#: trigger settled once the request reaches its engine (the ``settle_at_send`` part);
 #: unset or ``0``, none (opt-in, M3.1 kit word).
 SEND_FLOOR_ENV = "COMPASS_SEND_FLOOR"
 #: ``1``: a station job is placed on the loop's own turns only, by a charge or
@@ -3040,34 +3095,6 @@ def settle_trigger() -> None:
     if key is not None and rt is not None and rt.loop is not None:
         if threading.current_thread() is rt.owner:
             rt.loop.settle(key)
-
-
-#: The attribute marking an ``add_request`` that `settle_at_engine_send` wrapped.
-_SETTLES = "compass_settles_trigger"
-
-
-def settle_at_engine_send() -> None:
-    """Have every engine manager's ``add_request`` in this process settle the
-    trigger of the request it sends to its engine (`settle_trigger`), once a
-    process: under the send floor, a trigger is unsettled until then."""
-    from atom.model_engine import engine_core_mgr
-
-    for cls in vars(engine_core_mgr).values():
-        add_request = vars(cls).get("add_request") if isinstance(cls, type) else None
-        if add_request is not None and not getattr(add_request, _SETTLES, False):
-            cls.add_request = _settling(add_request)
-
-
-def _settling(add_request):
-    """`add_request`, which settles the trigger of the request it sends."""
-
-    def added(self, *args, **kwargs):
-        out = add_request(self, *args, **kwargs)
-        settle_trigger()
-        return out
-
-    setattr(added, _SETTLES, True)
-    return added
 
 
 def _intake_jitter(scope) -> float:
@@ -3135,7 +3162,7 @@ async def _read_body(receive):
 
 def _stamping_events(send, rt, per_event=None):
     """`send`, stamping each event of an SSE response body sent during the run,
-    with `per_event`, `atom.compass.run.http_stream`'s seconds, first charged
+    with `per_event`, `IntakeTerms.stream`'s seconds, first charged
     on the loop for each event of the frame but a ``[DONE]``.
 
     The body message that ends in the ``[DONE]`` event ends the response too,
@@ -3174,19 +3201,11 @@ def _stamping_events(send, rt, per_event=None):
     return stamping
 
 
-def _inline_extra(body: bytes) -> int:
-    """`atom.compass.run.handoff.inline_extra`: the bytes the ids `body`'s
-    hand-off reference stands for would add to it inline, less its own."""
-    from atom.compass.run.handoff import inline_extra
-
-    return inline_extra(body)
-
-
 def _prompt_token_count(raw: bytes) -> int:
     """The number of prompt token ids a JSON response `raw` carries (prefill's
     response to the router: ``prompt_token_ids`` at its top level or in the
     first item of one of its lists), those a hand-off reference stands for
-    (`atom.compass.run.handoff`) counted as inline; 0 for none or a body that
+    (the ``id_count`` part) counted as inline; 0 for none or a body that
     is not JSON."""
     try:
         doc = json.loads(raw)
@@ -3196,23 +3215,13 @@ def _prompt_token_count(raw: bytes) -> int:
         return 0
     ids = doc.get("prompt_token_ids")
     if isinstance(ids, list):
-        return _id_count(ids)
+        return part("id_count")(ids)
     for v in doc.values():
         if isinstance(v, list) and v and isinstance(v[0], dict):
             ids = v[0].get("prompt_token_ids")
             if isinstance(ids, list):
-                return _id_count(ids)
+                return part("id_count")(ids)
     return 0
-
-
-def _id_count(ids: list) -> int:
-    """The ids a ``prompt_token_ids`` list holds: its length, or those a
-    hand-off reference stands for (`atom.compass.run.handoff.reference_ids`)."""
-    from atom.compass.run.handoff import REF, reference_ids
-
-    if ids and ids[0] == REF:
-        return reference_ids(ids)
-    return len(ids)
 
 
 #: The header an early handoff's NDJSON answer carries, the API server's
@@ -3225,7 +3234,7 @@ def _stamping(
 ):
     """`send`, holding a JSON response back until its body is whole, to stamp it
     for `ch`, arriving at the channel's lookahead; with `relay`,
-    `atom.compass.run.relay`'s ``(fixed_s, per_byte_s, router_s)``, carrying
+    `IntakeTerms.relay`'s ``(fixed_s, per_byte_s, router_s)``, carrying
     ``fixed_s + bytes x per_byte_s - router_s`` where that is positive as the
     relay's service time (`carriers.RELAY_SERVICE`), which the receiving
     `HttpChannel` charges on its loop. ``bytes`` are those of the request the
@@ -3270,8 +3279,8 @@ def _stamping(
         service, late = None, None
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
-            n = taken[0] + len(raw) + _inline_extra(raw)
-            # The term's bytes part (`relay_b`, `atom.compass.run.relay_bytes`).
+            n = taken[0] + len(raw) + part("inline_extra")(raw)
+            # The term's bytes part (`relay_b`, `IntakeTerms.relay_bytes`).
             extra = fixed_s + (relay_b(n) if relay_b else n * per_byte_s) - router_s
             if fixed_only:
                 # The fixed part past router_s is the relay's latency; its

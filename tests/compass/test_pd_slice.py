@@ -58,18 +58,13 @@ from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.artifacts import Kind
 from atom.compass.artifacts.store import ENTRY_FILE
-from atom.compass.clock import (
-    NER,
-    ClockAuthority,
-    LpId,
-    prefill_decode_table,
-    single_engine_table,
-)
+from atom.compass.clock import NER, ClockAuthority, LpId
 from atom.compass.detect.scenario import check_run
 from atom.compass.run import mono_plan
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 from tests.compass.held_ports import held_ports
 
 NEEDS_A_PD_RUN = pytest.mark.skipif(

@@ -47,6 +47,7 @@ from atom.compass.kv.mooncake_store_server import (
 )
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom import topology
 
 HOP = 2.0**-12  # store_rpc_s
 PER_KEY = 2.0**-14
@@ -673,7 +674,7 @@ def test_deploy_sh_s_run_file_for_the_recipe_s_3p4d_has_17_lps_and_18_store_chan
     assert {c.source.name for c in table.channels_into(ms)} == {
         f"engine-P{k}" for k in range(3)
     }
-    members = compass_run._members(table, (2, 4))[LpId("engine-P2")]["dp1"]
+    members = topology._members(table, (2, 4))[LpId("engine-P2")]["dp1"]
     assert {
         "engine-P2->mooncake_store:lookup#dp1",
         "mooncake_store->engine-P2:lookup#dp1",

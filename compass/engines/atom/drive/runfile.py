@@ -30,7 +30,7 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
 - ``--host-laws KEY``, a `host_laws` entry's params, as ``host``, and its
   ``hops``, each at the run-file key of its name, ``router_s`` only in a
   prefill-decode run's; without it the run charges no host time and each hop
-  its floor (`run.HOP_FLOOR_S`). The entry's ``ingress`` term, the encoding
+  its floor (`topology.HOP_FLOOR_S`). The entry's ``ingress`` term, the encoding
   ingress in front of the deployment (`atom.compass.ingress`), goes to the run
   file's ``ingress``, a prefill-decode run's from its prefill side's entry,
   refused where it was fitted behind another form of prompt ids than this
@@ -57,9 +57,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``--no-wide-local-grants``, which widens them; ``--stream-bypass``, off
   unless given, which takes a decode stream's events but its last past LP
   ``router``; ``--decode-lead``, off unless given, which declares the decode
-  lead's delays and promises (`run.DECODE_LEAD`); ``--store-paired``, on
+  lead's delays and promises (`topology.DECODE_LEAD`); ``--store-paired``, on
   with the decode lead and ``--mooncake-store`` unless ``--no-store-paired``,
-  which declares the Store's calls answered in pairs (`run.STORE_PAIRED`);
+  which declares the Store's calls answered in pairs (`topology.STORE_PAIRED`);
   ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
@@ -67,7 +67,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   chunked transfer (`run.spec`); ``--select-serve``, on unless
   ``--no-select-serve``, which serves the authority's connections on one
   selector thread; ``--rare-full-gc``, off unless given, which raises every
-  simulated process's generation-2 collection threshold (`run.rare_full_gc`).
+  simulated process's generation-2 collection threshold (`run.rare_full_gc`);
+  ``--host-additive``, off unless given, which charges each forward its host
+  segments plus its device time (`run.HOST_ADDITIVE`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -98,7 +100,7 @@ from compass.cost.artifacts import (
 from compass.cost.json_file import copy_token, read_json
 from compass.cost.spec.fit_device import compose
 from compass.cost.spec.layers import stack_of
-from compass.engines.atom import run
+from compass.engines.atom import run, topology
 from compass.engines.atom.drive import shard_headers
 from compass.engines.atom.run import memory
 from compass.engines.atom.run.step_grid import readings
@@ -166,6 +168,7 @@ def add_arguments(parser) -> None:
         "--select-serve", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument("--rare-full-gc", action="store_true")
+    parser.add_argument("--host-additive", action="store_true")
 
 
 def spec(args, store: ArtifactStore, across: bool = False):
@@ -324,9 +327,11 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         run.RARE_FULL_GC: args.rare_full_gc,
     }
     if args.stream_bypass:  # part of the configuration, so written only when on
-        out[run.STREAM_BYPASS] = True
+        out[topology.STREAM_BYPASS] = True
     if args.decode_lead:  # so is this
-        out[run.DECODE_LEAD] = True
+        out[topology.DECODE_LEAD] = True
+    if args.host_additive:  # and this
+        out[run.HOST_ADDITIVE] = True
     if aiter_by_side(args, store):  # and this
         out[run.AITER_BY_SIDE] = True
     # Read back as the runner reads it, so a spec it would refuse refuses
@@ -432,7 +437,7 @@ def prefill_decode(
     """The run file `build` builds from `args` for one prefill and one decode
     instance, started with ATOM's arguments `prefill_args` and `decode_args`:
     each side's DP width read from its own, the prefill side's pipeline width
-    above one as `run.PREFILL_PP`, the router's per-request forward
+    above one as `topology.PREFILL_PP`, the router's per-request forward
     cost the prefill side's host entry's ``router_s`` hop, None for the floor
     where it states none, and the KV transfers priced on the spec's
     `kv_link`, ``intra_node`` for two instances on one node whose KV moves
@@ -481,7 +486,7 @@ def prefill_decode(
     if hosts := run.entries(out, "host"):
         arch = run._machine(out).value("device.arch")
         decoding = _picked(hosts, decode_args, arch, instances.get("decode"))
-        out[run.DECODE_HOPS] = decoding.get("hops", {})
+        out[topology.DECODE_HOPS] = decoding.get("hops", {})
     if record := getattr(args, "acceptance_record", None):
         out[run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
         for side, atom_args in (("D", decode_args), ("P", prefill_args)):
@@ -511,7 +516,7 @@ def deployment(
     and ``router_in_s`` where the router, given the arguments `router`, runs
     as LP ``router``: with ``--dp-aware``, or choosing among a side's
     instances. It is ``ipc_s``'s hop where the run file states ``router_s``,
-    else half the floor (`run.HOP_FLOOR_S`): ``router_s`` is then the floor,
+    else half the floor (`topology.HOP_FLOOR_S`): ``router_s`` is then the floor,
     as ``ipc_s`` is with no host laws, and a hop into LP ``router`` must lie
     below it, the router's whole hop still the floor."""
     out = prefill_decode(args, prefill_args, decode_args, kv_link, instances, one_host)
@@ -521,7 +526,7 @@ def deployment(
             out[side] = count
     if "--dp-aware" in router or max(counts) > 1:
         stated = out["router_s"] is not None
-        hop_in = run.hop(out, "ipc_s") if stated else run.HOP_FLOOR_S / 2
+        hop_in = topology.hop(out, "ipc_s") if stated else topology.HOP_FLOOR_S / 2
         out.setdefault("router_in_s", hop_in)
     return out
 

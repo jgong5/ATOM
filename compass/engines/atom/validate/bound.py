@@ -411,6 +411,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
 
     driverless.install(tmpdir, arch)
     driverless._mla_arch_as(arch)
+    driverless._prebuilt_kept(arch)
     config = _config(model, tp, atom_args)
     config.parallel_config.pipeline_parallel_rank = stage
     driverless.group(

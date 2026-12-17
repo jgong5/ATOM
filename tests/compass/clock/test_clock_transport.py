@@ -28,7 +28,6 @@ from atom.compass.clock import (
     LpId,
     LpRegistry,
     Released,
-    single_engine_table,
 )
 from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock_transport import (
@@ -39,6 +38,7 @@ from atom.compass.clock_transport import (
     serve,
     service,
 )
+from compass.engines.atom.topology import single_engine_table
 
 from .test_member_join import (
     ENGINE,

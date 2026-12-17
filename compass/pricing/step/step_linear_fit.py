@@ -2352,7 +2352,7 @@ def fit_stream(paths) -> tuple[dict, dict]:
     return {"per_event_s": coef[1]}, report
 
 
-#: The host entry's ``hops`` `fit_hops` fits (`atom.compass.run.HOPS`).
+#: The host entry's ``hops`` `fit_hops` fits (`compass.engines.atom.topology.HOPS`).
 HOPS = ("admission_s", "ipc_s", "ipc_out_s", "stream_s")
 
 
@@ -4653,13 +4653,14 @@ def _figures(ranks, law: dict, vectors=None) -> dict:
     and under `prefill` and `decode`, as `refused`, the steps of the kind `law`
     refused, a kind with none graded stating 0 steps and no other figure; with
     `vectors`, only the steps a vector it names prices (`_vector_of`), each
-    with its draft."""
+    with its draft. `law` was fitted on other runs (`_fold_laws`): their
+    steps are held out of it."""
     from compass.pricing.step.accuracy import run_accuracy
 
     steps = None
     if vectors is not None:
         steps = {s.step for r in ranks for s in r if _vector_of(s.view, law) in vectors}
-    report = run_accuracy(ranks, law, steps)
+    report = run_accuracy(ranks, law, steps, fitted=False)
     figures = {k: {f: g[f] for f in FIGURES} for k, g in report["graded"].items()}
     refused = dict.fromkeys(("prefill", "decode"), 0)
     # A band names its kind first: "prefill tokens ..." or "decode rung ...".

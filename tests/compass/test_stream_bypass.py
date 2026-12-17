@@ -47,11 +47,13 @@ from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.carriers import sse_channel, sse_stamp
-from atom.compass.clock import ClockAuthority, LpId, prefill_decode_table
+from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.detect.scenario import check_run
 from atom.compass.parity import traffic
 from atom.utils import compass_loop
 from atom.utils.clock import LPRuntime
+from compass.engines.atom import topology
+from compass.engines.atom.topology import prefill_decode_table
 
 HOPS = {
     "admission_s": 1e-5,
@@ -110,8 +112,8 @@ def test_the_bypass_is_off_unless_the_command_turns_it_on(tmp_path, flags, on):
 
     run = build(tmp_path, "--step-stub", str(stub), *flags)
 
-    assert run.get(compass_run.STREAM_BYPASS) is (True if on else None)
-    assert (compass_run.STREAM_BYPASS in compass_run.configuration(run)) is on
+    assert run.get(topology.STREAM_BYPASS) is (True if on else None)
+    assert (topology.STREAM_BYPASS in compass_run.configuration(run)) is on
 
 
 class _Frontend:

@@ -39,19 +39,12 @@ from test_vertical_slice import _run_file
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import (
-    NER,
-    TAR,
-    ClockAuthority,
-    LpId,
-    TimelineLog,
-    single_engine_table,
-)
+from atom.compass.clock import NER, TAR, ClockAuthority, LpId, TimelineLog
 from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import add_lmcache
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import CompassEventLoop
+from compass.engines.atom.topology import add_lmcache, single_engine_table
 from tests.compass.clock import test_grant_rule as generated
 
 INF = math.inf

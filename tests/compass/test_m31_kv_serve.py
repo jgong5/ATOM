@@ -41,9 +41,9 @@ from test_kv_remote_prefill import L, Script, runtime
 from test_kv_remote_prefill import connector as built_half
 from test_spec_schema import DOCUMENT
 
-from atom.compass.clock import LpId, prefill_decode_table, single_engine_table
-from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY, connector, mooncake_store, stage_stream, transfer
-from atom.compass.kv.connector import WRITE_DONE_KEY
+from atom.compass.clock import LpId
+from atom.compass.kv import connector, mooncake_store, stage_stream, transfer
+from atom.compass.kv.connector import TRANSFER_KEY, WRITE_DONE_KEY, WRITE_REQ_KEY
 from atom.compass.kv.helper_host import HELPER_HOST, HelperHost, helper_host_on
 from atom.compass.kv.stage_stream import Copy, StageTimeline, StreamCopies
 from atom.compass.kv.transfer import (
@@ -66,6 +66,7 @@ from atom.compass.kv.transfer import (
 from atom.compass.spec import MachineSpec
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 INF = math.inf
 # one call a write of <= 4 bytes, moved in 2 s after 0.1 s; a write's first call gathers 0.5 s first
