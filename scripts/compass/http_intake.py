@@ -193,16 +193,13 @@ def install(stamps: str, local: str | None = None) -> None:
 
     def outputs(module) -> None:
         cls, releasing = module.CoreManager, threading.local()
-        mark = cls._mark_seq_prefill_complete
-        release = getattr(cls, "_release_terminal_seq", None)
+        mark, release = cls._mark_seq_prefill_complete, cls._release_terminal_seq
         stamped(
             "CoreManager",
             add_request="send",
             _mark_seq_prefill_complete="out",
             _deliver_terminal_output="out",
         )(module)
-        if release is None:
-            return
         marked = cls._mark_seq_prefill_complete
 
         # A finished sequence's release calls `_mark_seq_prefill_complete`
