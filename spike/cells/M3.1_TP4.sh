@@ -2,11 +2,13 @@
 # (step a1b0b95d1bb2, host 26c996789c36; IN/laws/M31.env), graded at d8275e336 + its host-label fix, under the engine
 # environment the law keys: aiter's two tuned tables, keyed by their content (compass/engines/atom/run/step_grid.py,
 # TABLES), from IN/tables as the graded tree holds them (`git show d8275e336:recipe/configs/<file>`; this image's aiter
-# refuses a value naming no file). c256 was graded on draws s5 and s10: send-order seed 5 there.
+# refuses a value naming no file), and ATOM_TOKEN_GRAPH_SIZES empty: the graded runs' runner (before #2904) recorded no
+# prefill token graphs, and the re-keyed store states the empty value (spike/laws.sh M31; the Ruling on #4923).
+# c256 was graded on draws s5 and s10: send-order seed 5 there.
 # POINT: c1, c8, c32, c64, c128 or c256.
 LAWS=$IN/laws/M31.env MODEL=$IN/models/m31 RUN_SWITCHES=
 ENGINE_ENV="AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE=$IN/tables/mx8_tuned_gemm_m31.csv
-  AITER_CONFIG_GEMM_BF16=$IN/tables/bf16_tuned_gemm_m31.csv
+  AITER_CONFIG_GEMM_BF16=$IN/tables/bf16_tuned_gemm_m31.csv ATOM_TOKEN_GRAPH_SIZES=
   ATOM_AK_MXFP8_GEMM=1 ATOM_DG_LMHEAD_AK=1 ATOM_FORCE_ATTN_TRITON=1 ATOM_M3_AK_DECODE=1 ATOM_M3_AK_DECODE_QOUT=1
   ATOM_M3_AK_INSERT=1 ATOM_M3_AK_MOE=1 ATOM_M3_AK_MOE_MAX=2048 ATOM_M3_DRAFT_AK_AR_NORM=1 ATOM_M3_DRAFT_FUSED_CTX_ROPE=1
   ATOM_M3_DRAFT_MARKOV_WIDE=1 ATOM_M3_DRAFT_POS_MAJOR=1 ATOM_M3_FUSED_DECODE=1 ATOM_M3_VERIFY_HEAD_CHUNK_TUNED=1
