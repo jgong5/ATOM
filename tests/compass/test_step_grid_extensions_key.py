@@ -13,6 +13,7 @@ move.
 """
 
 import pytest
+from test_run_step_grid import deployment
 
 from compass.engines.atom.run import step_grid
 
@@ -68,6 +69,26 @@ def test_a_named_extension_is_keyed_by_its_code(site, monkeypatch):
     (package / "__pycache__").mkdir()
     (package / "__pycache__" / "kernels.cpython-312.pyc").write_bytes(b"\0")
     assert step_grid.extensions() == [moved]
+
+
+def test_the_law_key_moves_with_the_extension_and_its_code(site, monkeypatch):
+    package = _install(site, "m31f-fake", "m31f_fake_pkg", "m31f_fake")
+    (site / "model").mkdir()
+    config = deployment(site / "model").config
+    plain = step_grid.keyed(config)
+    monkeypatch.setenv(step_grid.EXTENSIONS_ENV, "m31f_fake")
+    loaded, held = step_grid.keyed(config), step_grid.extensions()
+    (package / "kernels.py").write_text("WIDTH = 16\n")
+    moved = step_grid.keyed(config)
+    assert step_grid.EXTENSIONS not in plain
+    # Loading an extension adds the variable and the extension, nothing else.
+    assert loaded == plain | {
+        step_grid.EXTENSIONS: held,
+        "env": plain["env"] | {step_grid.EXTENSIONS_ENV: "m31f_fake"},
+    }
+    # Another revision of its code is another key.
+    assert moved != loaded
+    assert moved == loaded | {step_grid.EXTENSIONS: step_grid.extensions()}
 
 
 def test_every_installed_one_follows_the_named_ones(site, monkeypatch):
