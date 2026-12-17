@@ -619,18 +619,22 @@ def recipe_runs(tmp_path_factory):
     """Cell X (#4311) at 2P2D: each deployment on the flags, switches and Store
     its registration on #4309 states, as `test_cell_p_scenario` serves its
     sides, behind the recipe's router, under a stub that prices a draft. The
-    cell runs four deployments a side, its decode at DP 4; here each side runs
-    two at DP 2. A gfx950 machine: each server starts under on_arch."""
+    cell is 4P8D (#4311's Ruling of 2026-12-12): two deployments a side, its
+    prefills at TP 2 and DP 2, its decodes at TP 4 and DP 4. Here the decodes
+    run at TP 2 and DP 2, and the Store keeps cell P's 393.5 GiB, where the
+    cell mounts 787 GiB. A gfx950 machine: each server starts under on_arch."""
     # test_cell_p_scenario imports this module: read once both have loaded.
     import test_cell_p_scenario as cell
 
+    decode = cell.DECODE_ARGS.replace("-tp 4", "-tp 2")
+    assert decode != cell.DECODE_ARGS, f"the decode is not at TP 4: {decode}"
     root = tmp_path_factory.mktemp("xpyd_recipe")
     run = {"data_parallel_size": 2, "machine": DP_MACHINE, "step_stub": STUB}
     run[store.ENTRY] = cell.ENTRY
     sides = cell.SWITCHES | {
         "MODEL": DSV41,
         "PREFILL_ARGS": cell.PREFILL_ARGS,
-        "DECODE_ARGS": cell.DECODE_ARGS.replace("-tp 4", "-tp 2"),
+        "DECODE_ARGS": decode,
         "PREFILL_ENV": " ".join(f"{k}={v}" for k, v in cell.PREFILL_ENV.items()),
         "ROUTER_ARGS": f"{RECIPE} --dp-aware --model-path {DSV41}",
     }
