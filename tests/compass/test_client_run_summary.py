@@ -28,6 +28,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import torch
 from test_dp_slice import _deployment
 from test_report_extrapolation import DP2, plant
 
@@ -35,7 +36,11 @@ from atom.compass import run as compass_run
 from atom.compass.clock import ClientRun
 from atom.compass.clock_transport import connect
 from atom.compass.report import extrapolation
+from atom.metrics.exporter import AtomMetricsExporter
+from atom.model_engine.engine_core_mgr import CoreManager
 from atom.model_engine.engine_stats import EngineStats
+from atom.model_engine.engine_utility import EngineUtilityHandler
+from atom.multimodal.media import MediaLoader
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils
@@ -98,6 +103,17 @@ def _serve(monkeypatch, out: Path, client_runs, served, stop=None, record=None) 
         (utils, "LP_OF_RANK"),
     ]:
         monkeypatch.setattr(module, name, None)
+    # The frontend and engine started below wrap these for the whole process;
+    # each is ATOM's own again after the test.
+    for name in clock.COLLECTIVES:
+        monkeypatch.setattr(torch.distributed, name, getattr(torch.distributed, name))
+    for cls, name in [
+        (AtomMetricsExporter, "update"),
+        (EngineUtilityHandler, "push_metrics"),
+        (CoreManager, "broadcast_utility_command_sync"),
+        (MediaLoader, "load_image"),
+    ]:
+        monkeypatch.setattr(cls, name, getattr(cls, name))
     table = compass_run.channel_table(run)
     with compass_run.frontend(_deployment()):
         pass
