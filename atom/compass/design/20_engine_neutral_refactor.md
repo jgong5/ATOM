@@ -461,7 +461,7 @@ outside the contracts; W4 removes its `atom` imports (D127).
 |---|---|
 | `atom/utils/clock.py` (`LPRuntime`, the wrapped sockets and queues) | `compass/core/runtime.py` |
 | the engine-neutral part of `atom/utils/compass_loop.py` (`CompassEventLoop`, `HttpChannel`) | `compass/core/loop.py` |
-| its ATOM parts (front-end fast paths, the intake and relay terms it reads from `run`, `stamp_router_conn`, the handoff references, `engine_core_mgr`, parity) | `compass/engines/atom/loop.py`, registered with the loop |
+| its ATOM parts (front-end fast paths, the intake and relay terms it reads from `run`, `stamp_router_conn`, the handoff references, `engine_core_mgr`, parity, the API server's executor job names and periodic timers, the shipped admit parameters' directory, `--timeout-keep-alive` and its default, the early-handoff header) | `compass/engines/atom/loop.py`, registered with the loop; an engine without an early handoff registers no header. L0 logs to its own `compass` logger, which ATOM's registration hangs under ATOM's `atom` logger |
 | `atom/utils/time_shim.py`, `atom/utils/zmq_shim.py` | `compass/core/time_shim.py`, `compass/core/zmq_shim.py` (D128) |
 | `run.spec` (its checks of the keys every engine reads; ATOM's keys stay checked in `run.spec`), `run.ENV`, `run.CLOCK_ENV` (`atom/compass/run/__init__.py`) | `compass/core/runfile.py` |
 

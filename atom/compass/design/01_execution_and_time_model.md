@@ -2542,7 +2542,8 @@ The pacing timers are local next events the clock owner hands to
 - uvicorn's server tick, a 0.1 s `asyncio.sleep` in `Server.main_loop`, and its
   keep-alive timeout are daemon deadlines too. They are uvicorn's code, not ATOM's, so the
   sync inventory (`tests/compass/sync_sites.json`) has no row for them; the frontend
-  declares them with the refresh loop in `DAEMON_TIMERS` (`compass/core/loop.py`).
+  declares them in `DAEMON_TIMERS` (`compass/core/loop.py`), and ATOM's adapter the
+  refresh loop in the loop's `daemon_timers` part (`compass/engines/atom/loop.py`).
 
 ### Must read the LP clock — these three change scheduling (K2)
 
