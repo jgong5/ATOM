@@ -16,8 +16,9 @@ from compass.tools.advice import size
 P_ARGS = ["-tp", "2", "--model", "/m"]
 D_ARGS = ["-tp", "4", "--model", "/m", "--method", "mtp"]
 #: A roof4 grid's variables: deploy.sh's process ones and the prefill side's.
-ENV_SCRIPT = "export A=1 B=2 PREFILL_ENV='C=3'\nLOCAL=4\nexport TRACES={traces}\n"
-EXPORTED = {"A": "1", "B": "2", "PREFILL_ENV": "C=3"}
+ENV_SCRIPT = "export A=1 B=2 PREFILL_ENV='C=3' DECODE_ENV='E=6'\nLOCAL=4\n"
+ENV_SCRIPT += "export TRACES={traces}\n"
+EXPORTED = {"A": "1", "B": "2", "PREFILL_ENV": "C=3", "DECODE_ENV": "E=6"}
 #: A DeepSeek-V4.1 grid's envR.sh: case 2 is 2P1D, a P DEP4 and a D TP8.
 ENVR = """
 DATA={root}/c512 LAWS={root}/store ATOMESH=/atomesh D_AITER=d0
@@ -84,7 +85,8 @@ def test_a_roof4_point_rebuilds_from_its_run_file_and_starts_as_it_ran(tmp_path)
     row = json.loads((summaries / "g.jsonl").read_text())
     point = size.configuration(row, summaries, tmp_path / "out")
     p_env = EXPORTED | {"TRACES": str(traces), "C": "3", "D": "4"}
-    d_env = EXPORTED | {"TRACES": str(traces), "E": "5"}
+    # The decode's --on prefix sets E=5; its side's DECODE_ENV, applied after, wins.
+    d_env = EXPORTED | {"TRACES": str(traces), "E": "6"}
     del d_env["A"]
     entry = tmp_path / "out" / "entries" / "m_c8.json"
     assert point == size.Point(
@@ -192,8 +194,8 @@ def _inputs(mu):
     got |= {
         "prefill.gpus": 2,
         "decode.gpus": 4,
-        "mu": {"8": mu},
-        "itl": {"8": [0.01] * 64},
+        "mu": {"8": mu, "16": mu},
+        "itl": {"8": [0.01] * 64, "16": [0.01] * 64},
     }
     got |= {
         "prefill_policy": "cache_aware",
@@ -215,15 +217,15 @@ def test_a_run_prints_both_counts_each_wrong_point_and_each_refusal(
         tmp_path,
         (_row("m_1p_c8", gpus=6), [], 1),
         (_row("m_2p_c8", gpus=8, ttft_s=9.0), [], 2),
-        (_row("m_offload_c8"), ["--lmcache-offload", "/l.json"], 1),
+        (_row("m_1p_c16", conc=16, ttft_s=9.0), [], 1),
+        (_row("m_offload_c16", conc=16, ttft_s=9.0), ["--lmcache-offload", "/l"], 1),
+        (_row("m_7_gpus_c8", gpus=7), [], 1),
         (_row("m_apart_c8"), [], 1),
     )
+    pairs = {"P TP2, D TP4": ["m_1p_c8", "m_2p_c8", "m_1p_c16"]}
+    pairs |= {"offload": ["m_offload_c16"], "miscounted": ["m_7_gpus_c8"]}
     points = tmp_path / "points.json"
-    points.write_text(
-        json.dumps(
-            {"M": {"P TP2, D TP4": ["m_1p_c8", "m_2p_c8"], "offload": ["m_offload_c8"]}}
-        )
-    )
+    points.write_text(json.dumps({"M": pairs}))
     out = tmp_path / "out"
     size.main(
         [
@@ -239,10 +241,10 @@ def test_a_run_prints_both_counts_each_wrong_point_and_each_refusal(
         ]
     )
     said = capsys.readouterr().out.splitlines()
-    assert len(starts) == 1 and starts[0]["counts"] == {"prefill": 1, "decode": 1}
-    assert "points called right: 1 of 3" in said
+    assert len(starts) == 2 and starts[0]["counts"] == {"prefill": 1, "decode": 1}
+    assert "points called right: 2 of 5" in said
     assert (
-        "(model, concurrency) groups whose smallest stable GPU count matches: 0 of 1"
+        "(model, concurrency) groups whose smallest stable GPU count matches: 0 of 2"
         in said
     )
     wrong = [
@@ -253,16 +255,15 @@ def test_a_run_prints_both_counts_each_wrong_point_and_each_refusal(
         )
     ]
     assert len(wrong) == 1 and "prefill load" in wrong[0] and wrong[0].endswith("binds")
-    assert any(
-        line.startswith(
-            "  M m_offload_c8, c8, 6 GPUs, TTFT p90 1.00 s: refused: run flags --lmcache-offload"
-        )
-        for line in said
-    )
+    refused = [line.split(": refused: ")[1] for line in said if ": refused: " in line]
+    assert refused[0].startswith("run flags --lmcache-offload")
+    assert refused[1] == "m_7_gpus_c8 ran 7 GPUs; its sides count 6"
     assert "  M c8: smallest stable 6, called none" in said
+    # c16's one called point matches, and its refused one leaves the group unmatched.
+    assert "  M c16: smallest stable none, called none" in said
     assert said[-1] == "not counted: m_apart_c8"
     held = json.loads((out / "backtest.json").read_text())
-    assert [h["tag"] for h in held] == ["m_1p_c8", "m_2p_c8", "m_offload_c8"]
+    assert [h["tag"] for h in held] == [t for tags in pairs.values() for t in tags]
     assert held[0]["inputs"]["mu"] == {"value": 10.0, "source": "stated"}
 
 
