@@ -11,8 +11,9 @@ workload.
 Then each DP rank's record, ``steps/dp<r>.jsonl``, gets its cost lines beside
 it (``dp<r>.cost.jsonl``, `step_labels.write_table`; a rank that ran only DP's
 dummy forwards gets the version line alone), and so does each later pipeline
-stage's, ``steps/pp<k>.dp<r>.jsonl``, each labelled at its stage as `compass
-fit steps` labels it, and run.json its
+stage's, ``steps/pp<k>.dp<r>.jsonl``, for the stages its engine file states,
+each labelled at its stage as `compass fit steps` reads and labels it, and
+run.json its
 ``engine`` entry: the engine's bounds as the record's engine files state them,
 the fields `TARGET` names, at the smallest KV block count any rank states, since
 each rank sizes its pool from its own free memory. DP ranks whose engine files
@@ -94,7 +95,8 @@ from compass.engines.atom.drive.identity import PTL_CHANGES, ptl_changes
 from compass.engines.atom.drive.sweep import pacing
 from compass.engines.atom.parity import WRITE_THROUGH, busy, torch_cap
 from compass.engines.atom.run import _write_whole
-from compass.pricing.step.step_grid_plan import TARGET
+from compass.pricing.step.fit.samples import stage_records
+from compass.pricing.step.step_grid_plan import TARGET, keyed_of
 from compass.pricing.step.step_labels import CLOCK, cut_spans, label_run, write_table
 from compass.tools.cli import OPS
 
@@ -201,33 +203,19 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def rank_records(steps) -> list[list[Path]]:
-    """Each pipeline stage's rank records in the directory `steps`, in DP rank
-    order: stage 0's ``dp<r>.jsonl``, then stage k's ``pp<k>.dp<r>.jsonl`` for
-    k from 1 while the stage holds one; one list off a pipeline."""
-
-    def ranks(prefix: str) -> list[Path]:
-        return sorted(
-            Path(steps).glob(f"{prefix}dp*[0-9].jsonl"),
-            key=lambda p: int(p.stem.rsplit("dp", 1)[1]),
-        )
-
-    stages = [ranks("")]
-    while more := ranks(f"pp{len(stages)}."):
-        stages.append(more)
-    return stages
-
-
 def write_engine_and_costs(out) -> None:
     """Write each rank record's cost lines, cut by the compiles its run.json
     times (`step_labels.cut_spans`), and run.json's ``engine`` entry into
-    `out`, a stopped server's directory. A pipeline's stages are labelled each
-    at its own stage (`rank_records`), as `compass fit steps` labels them: a
+    `out`, a stopped server's directory. A pipeline's stages, as many as stage
+    0's engine file states, are read and labelled each at its own stage as
+    `compass fit steps` reads and labels them (`samples.stage_records`): a
     stage's decode steps are cut whole, so a head that decodes, as a standalone
     pipelined server's does, needs no token read exit. The entry is its DP
     ranks', stage 0's."""
     out = Path(out)
-    stages = rank_records(out / serve.STEPS)
+    steps = out / serve.STEPS
+    engine = keyed_of(json.loads((steps / "dp0.engine.json").read_text()))
+    stages = stage_records(steps, engine)
     run = json.loads((out / serve.RUN_JSON).read_text())
     for k, records in enumerate(stages):
         stage = k if len(stages) > 1 else None

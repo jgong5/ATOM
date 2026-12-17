@@ -712,12 +712,14 @@ def test_a_pipeline_whose_stages_ran_other_forwards_refuses(tmp_path):
 def _producer(out) -> list[dict]:
     """`pp2`'s record as a stopped producer server's directory `out`: stage
     0's `dp0.jsonl`, every forward a prefill and none reading a token, with its
-    engine file, and an empty run.json. Returns stage 0's lines."""
+    engine file, stating its two stages as `run.step_grid.keyed` does, and an
+    empty run.json. Returns stage 0's lines."""
     from test_drive_record import ENGINE
 
     (out / "steps").mkdir()
     head, _ = pp2(out / "steps", 19)
-    (out / "steps/dp0.engine.json").write_text(json.dumps(ENGINE))
+    engine = ENGINE | {"pipeline_parallel_size": 2}
+    (out / "steps/dp0.engine.json").write_text(json.dumps(engine))
     (out / "run.json").write_text("{}")
     return head
 
@@ -791,15 +793,36 @@ def test_a_head_off_a_pipeline_with_a_decode_step_and_no_token_read_exit_refuses
     host clock, which only a token read exit places: a record with no later
     stage whose decode step has none refuses, writing no cost lines and no
     `engine` entry."""
+    from test_drive_record import ENGINE
+
     from atom.compass.drive.record import write_engine_and_costs
 
     head = _producer(tmp_path)
     head[5] |= {"rows": [[1, 4096, True]], "batch": [[0, 1, 4096]]}
     _rewrite(tmp_path / "steps/dp0.jsonl", head)
     (tmp_path / "steps/pp1.dp0.jsonl").unlink()
+    (tmp_path / "steps/dp0.engine.json").write_text(json.dumps(ENGINE))
 
     refusal = "no token read exit (`t_recv_ns` or `t_read_ns`) ties the record's"
     with pytest.raises(ValueError, match=re.escape(refusal)):
+        write_engine_and_costs(tmp_path)
+    assert not (tmp_path / "steps/dp0.cost.jsonl").exists()
+    assert json.loads((tmp_path / "run.json").read_text()) == {}
+
+
+def test_a_record_holding_other_stages_than_its_engine_file_states_refuses(tmp_path):
+    """The stages are the engine file's, as `compass fit steps` reads them
+    (`samples.stage_records`): a later stage's records it does not state
+    refuse, writing no cost lines and no `engine` entry."""
+    from test_drive_record import ENGINE
+
+    from atom.compass.drive.record import write_engine_and_costs
+
+    _producer(tmp_path)
+    (tmp_path / "steps/dp0.engine.json").write_text(json.dumps(ENGINE))
+
+    named = "holds the rank records of pipeline stages [0, 1], and its engine file"
+    with pytest.raises(ValueError, match=re.escape(named)):
         write_engine_and_costs(tmp_path)
     assert not (tmp_path / "steps/dp0.cost.jsonl").exists()
     assert json.loads((tmp_path / "run.json").read_text()) == {}
