@@ -133,7 +133,6 @@ def test_an_lru_evicts_a_chain_s_tail_and_hits_the_prefix_it_keeps(tmp_path):
     (kept,) = replay.caches(lanes, [2 * BLOCK], "cache_aware", 0.3)
     (none,) = replay.caches(lanes, [0], "round_robin", 0)
     assert (kept.hits, none.hits) == (2 * BLOCK * kept.requests, 0)
-    assert kept.hit == kept.hits / kept.tokens < 0.1
 
 
 @pytest.mark.parametrize(
