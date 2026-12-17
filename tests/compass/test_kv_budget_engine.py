@@ -164,6 +164,7 @@ def _runner(spec, qwen, tp_width, *, utilisation=GPU_MEMORY_UTILIZATION, free=No
         enforce_eager=False,
         enable_rapidserve=False,
         disagg_is_decode=False,
+        enable_mixed_prefill_decode=False,
     )
     install_device_readings(runner, readings)
     return runner
