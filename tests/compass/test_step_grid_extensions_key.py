@@ -118,7 +118,9 @@ def test_a_package_that_does_not_import_refuses(site, monkeypatch):
     info = site / "ghost-0.1.dist-info"
     info.mkdir()
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: ghost\nVersion: 0.1\n")
-    (info / "entry_points.txt").write_text(f"[{GROUP}]\nghost = ghost_pkg_absent:load\n")
+    (info / "entry_points.txt").write_text(
+        f"[{GROUP}]\nghost = ghost_pkg_absent:load\n"
+    )
     monkeypatch.setenv(step_grid.EXTENSIONS_ENV, "ghost")
     with pytest.raises(ValueError, match="does not import"):
         step_grid.extensions()

@@ -513,9 +513,11 @@ def _sources(point) -> str:
         tops |= set((dist.read_text("top_level.txt") or "").split())
         for file in dist.files or ():
             head = PurePath(file).parts[0] if PurePath(file).parts else ""
-            if head and not head.endswith((".dist-info", ".egg-info", ".pth")):
-                if not head.startswith(("__editable__", "..", "__pycache__")):
-                    tops.add(head.removesuffix(".py"))
+            if head and not (
+                head.endswith((".dist-info", ".egg-info", ".pth"))
+                or head.startswith(("__editable__", "..", "__pycache__"))
+            ):
+                tops.add(head.removesuffix(".py"))
     files: dict[str, Path] = {}
     for top in sorted(tops):
         try:
@@ -533,7 +535,8 @@ def _sources(point) -> str:
             root = Path(location)
             for path in root.rglob("*.py"):
                 if "__pycache__" not in path.parts:
-                    files[(PurePath(root.name) / path.relative_to(root)).as_posix()] = path
+                    relative = PurePath(root.name) / path.relative_to(root)
+                    files[relative.as_posix()] = path
         if not spec.submodule_search_locations and str(spec.origin).endswith(".py"):
             files[Path(spec.origin).name] = Path(spec.origin)
     digest = hashlib.sha256()
