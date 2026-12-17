@@ -4473,8 +4473,8 @@ def _recorded(call, kind: str, out: _LineFile, count):
     and ``items`` as `count(args, result)` gives them, with the fields of any
     mapping it gives after them, its ``thread`` id and its
     start and end on the monotonic clock in ns; a call made inside a recorded
-    ``encode`` call is that call's, as `compass_loop.wrap_encode_batch` charges
-    it."""
+    ``encode`` call is that call's, as
+    `compass.core.loop.wrap_encode_batch` charges it."""
 
     def timed(*args, **kwargs):
         if getattr(_in_encode, "on", False):
@@ -4543,7 +4543,7 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
             return got
 
         # A simulated frontend's executor sorts its jobs by qualified name
-        # (`compass_loop.classify`): the wrapped call keeps the call's.
+        # (`compass.core.loop.classify`): the wrapped call keeps the call's.
         return functools.wraps(call)(timed) if sim else timed
 
     read, handle = Request.body, Starlette.__call__
