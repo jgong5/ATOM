@@ -54,6 +54,20 @@ and reduce-scatters the output back. On any other step each rank runs them on
 every row and all-reduces the output over the group
 (`FusedMoE._run_experts`). The TP all-reduce follows either way.
 
+Token sharding. A module with `shards` runs in a forward that shards its rows
+over the TP group from its least rows on, on a step that replays no graph:
+Kimi-K3's row-sharded MoE tail (`KimiDecoderLayer.post_attention_forward`),
+which no recording takes (`takes_row_tail`). A decode with a `capture_rung`
+replays one, and so does a step some rank prefills that one of `buckets`, the
+prefill token-graph buckets the run records, holds (`token_bucket`), unless
+the group runs it eagerly.
+There it runs on this rank's share of the rows: the forward's rows padded to
+a multiple of the width, then divided (`TpRowShard`). A `moe` with `shards`
+runs its experts on every row, its input gathered, and reduce-scatters their
+output to the shares in place of its all-reduce. ponytail: the tail's fp32
+sum of a share's residual and its two branches, and the zeros it hands the
+next layer for them, are left out of this lower bound.
+
 A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
 only each other as their window; on none when the step samples nothing. A view
@@ -172,6 +186,7 @@ from compass.cost.shape import (
     RequestShape,
     sum_context,
     sum_tokens,
+    token_bucket,
 )
 from compass.cost.work import (
     COMM,
@@ -285,7 +300,10 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too. An unclassified module's `name` says what it is.
+    too; `shards` the TP width over which the forward it runs in shards its
+    rows, and the least rows it shards from (Token sharding, above), () for
+    one whose forward never shards. An unclassified module's `name` says what
+    it is.
     """
 
     name: str
@@ -311,16 +329,35 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
+    shards: tuple[int, int] = ()
 
 
-def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
+def _token_share(m: Module, view: BatchView, tokens: int, buckets=()) -> int:
+    """The TP width over which the forward `m` runs in shards its `tokens`
+    rows (`shards`): from its least rows on, on a step that replays no graph,
+    neither a decode's rung nor the prefill token graph of `buckets` a step
+    some rank prefills replays (`token_bucket`); 1 where every rank runs
+    every row."""
+    graphed = (view.prefill or view.group_prefills) and token_bucket(view, buckets)
+    if not m.shards or view.capture_rung or graphed:
+        return 1
+    width, least = m.shards
+    return width if tokens >= least else 1
+
+
+def _work(
+    m: Module, view: BatchView, tokens: int, sampled: int, share: int = 1
+) -> Work | None:
     """`m`'s work on a step of `tokens` executed tokens whose LM head runs on
-    `sampled` rows; None if it runs none."""
+    `sampled` rows, sharded over `share` ranks (`_token_share`); None if it
+    runs none."""
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
         return None
     if m.head:
         tokens = sampled
+    # This rank's share of a sharded forward's rows, every rank's padded alike.
+    tokens = -(-tokens // share)
     if m.kind == "gemm" and m.qrep:
         # MLA's query projection under query replication: a decode row's query
         # at the group's heads (`_q_proj_and_k_up_proj(group=True)`), a prefill
@@ -814,7 +851,9 @@ def routing_rows(view: BatchView, rows: int) -> tuple[int, int]:
     return min(rows, view.moe_tokens), min(rows, view.moe_tokens - dummies)
 
 
-def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
+def _moe(
+    m: Module, view: BatchView, tokens: int, share: int = 1
+) -> tuple[Work, Work, Work]:
     """The exchange before the routed experts, the experts, and the exchange
     after, routing uniform and independent.
 
@@ -824,8 +863,10 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     of the rows' input, output, top-k ids and weights; the gate-up output
     never leaves it.
     On one data-parallel rank the output is all-reduced over the module's
-    `ranks`, 1 where its block leaves that to the next norm. Over a group, the
-    hidden states and router logits are gathered and the output scattered
+    `ranks`, 1 where its block leaves that to the next norm, or where the
+    forward shards its rows over `share` ranks (`_token_share`)
+    reduce-scattered to their shares, every rank's padded alike. Over a
+    group, the hidden states and router logits are gathered and the output scattered
     back; under expert parallelism MoRI sends each of this rank's real tokens
     once to every rank holding one of its experts, and back: a pad row routes
     to no expert, so it goes to no rank. Merged over a prefill context-parallel
@@ -857,6 +898,8 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     work = Work(flops.flops_by_format, groups * held + routed / k * row)
     if dp == 1:
         out = allreduce(m.ranks, tokens * hidden * act)
+        if share > 1:  # to each rank's share of a sharded forward's rows
+            out = reduce_scatter(m.ranks, -(-tokens // share) * share * hidden * act)
         if width > 1:
             gather = allgather(width, rows * (hidden * act + ids))
             return gather, work, reduce_scatter(width, rows * hidden * act) + out
@@ -1226,7 +1269,10 @@ class StepRooflineBackend(CostBackend):
     `stage_share` is a pipeline stage's (layer, paged layer) share of the
     stack, None for the whole stack; `tp` and `hidden` the TP group a stage
     all-gathers each sharded tensor it receives over, and that tensor's
-    elements a row (`all_gather_s`)."""
+    elements a row (`all_gather_s`); `buckets` the prefill token-graph
+    buckets the run records (Token sharding), which a simulated runner states
+    at capture (`NonAllocatingRunner.capture_cudagraph`), none where it runs
+    every prefill eagerly."""
 
     def __init__(
         self,
@@ -1238,11 +1284,13 @@ class StepRooflineBackend(CostBackend):
         tp: int = 1,
         hidden: int = 0,
         idle_group: int | None = None,
+        buckets: tuple[int, ...] = (),
     ) -> None:
         self.machine = machine
         self.padded = padded
         self.stage_share = stage_share
         self.tp, self.hidden = tp, hidden
+        self.buckets = tuple(buckets)
         #: Alone on a P/D producer of a data-parallel group this wide: its
         #: idle group's dummies carry `IDLE_DP_GROUP` (`_idle`).
         self.idle_group = idle_group
@@ -1284,10 +1332,11 @@ class StepRooflineBackend(CostBackend):
         a refusal's text, or None if `m` runs nothing on this step."""
         if m.kind == "moe" and m.dims[6] > 1 and view.moe_rows is None:
             return f"a MoE over {m.dims[6]} data-parallel ranks, and no moe_rows"
+        share = _token_share(m, view, tokens, self.buckets)
         if m.kind == "moe":
-            pieces = _moe(m, view, tokens)
+            pieces = _moe(m, view, tokens, share)
         else:
-            pieces = (Work(), _work(m, view, tokens, sampled), Work())
+            pieces = (Work(), _work(m, view, tokens, sampled, share), Work())
             if pieces[1] is None:
                 return None
         work = sum(pieces, Work())

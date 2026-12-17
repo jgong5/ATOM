@@ -3,6 +3,7 @@
 records, recording none, and ATOM's scheduler, prefill delayer and dummy
 forward act on them as on a real capture's: a DP rank with no prefill of its
 own runs the group's dummy prefill beside a peer's prefill, not a dummy decode.
+The step roofline holds them too.
 
 ATOM's `prefill_token_graphs`, `warmup_max_tokens` and `dummy_execution` run
 from its source, as `test_dp_step_max.py` runs `dummy_execution`.
@@ -18,6 +19,10 @@ from test_dp_step_max import Recording, dp2  # noqa: F401
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 
 from atom.compass.backends.shape import RequestShape
+from atom.compass.backends.step_roofline import (
+    StepFallbackBackend,
+    StepRooflineBackend,
+)
 from atom.compass.runner import projection
 from atom.compass.runner.overrides import NonAllocatingRunner, install_cost_backend
 from atom.compass.runner.step_output import DeferredTokenStream
@@ -104,6 +109,20 @@ def test_capture_states_the_buckets_atom_records(
     assert TokenGraph.captured_sizes("prefill") == stated
     assert TokenGraph.captured_sizes("decode") == ()
     assert r.prefill_token_graphs() is bool(stated)
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below-a-backend"])
+def test_capture_hands_the_step_roofline_the_buckets(monkeypatch, below):
+    """The step roofline, alone or below another backend, holds the buckets
+    capture states: a prefill one holds replays its recording, which runs
+    Kimi-K3's row tail on every row (`StepRooflineBackend.buckets`)."""
+    monkeypatch.setenv("ATOM_TOKEN_GRAPH_SIZES", "256,512,1024,2048")
+    r = runner()
+    roofline = StepRooflineBackend(SimpleNamespace(values={}), [])
+    above = StepFallbackBackend(Recording(), roofline) if below else roofline
+    install_cost_backend(r, above)
+    r.capture_cudagraph()
+    assert roofline.buckets == (256, 512, 1024)
 
 
 @pytest.mark.parametrize("eager", [False, True], ids=["graphs", "eager"])

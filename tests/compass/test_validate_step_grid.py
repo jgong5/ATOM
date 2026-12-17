@@ -82,14 +82,19 @@ def _spec(assumed=()):
     return document
 
 
+#: The prefill token-graph buckets `_planted`'s builds record.
+RECORDED = (256, 512, 1024)
+
+
 def _planted(monkeypatch) -> list:
-    """Plant `STACK` as the modules of every meta build grading asks for, and
-    return the ATOM arguments each build is asked for."""
+    """Plant `STACK` as the modules of every meta build grading asks for, with
+    `RECORDED` its prefill token-graph buckets, and return the ATOM arguments
+    each build is asked for."""
     asked = []
 
     def planted(args, machine):
         asked.append(args)
-        return STACK
+        return STACK, RECORDED
 
     monkeypatch.setattr(validate_main, "_modules", planted, raising=False)
     return asked
@@ -284,6 +289,23 @@ def test_a_cctraces_sim_cell_prices_a_declined_step_from_its_run_jsons_argv(
 
     assert rows["cost real0", "decode graded"][0].startswith("10 steps")
     assert asked == [argv[1:]]
+
+
+def test_the_roofline_below_the_grid_holds_the_buckets_its_build_records(
+    capsys, tmp_path, monkeypatch
+):
+    _rows(capsys, tmp_path)
+    _as_recorded(tmp_path / "c4")
+    _as_grid(tmp_path, monkeypatch, machine=_spec())
+    _planted(monkeypatch)
+    sim = tmp_path / "c4" / "step_grid"
+    run, summary = (
+        json.loads((sim / name).read_text()) for name in ("run.json", "summary.json")
+    )
+
+    below = validate_main._grid(sim, run, summary).roofline.built
+
+    assert below.buckets == RECORDED
 
 
 def test_a_step_the_grid_declines_in_a_cell_naming_no_atom_arguments_refuses_it(

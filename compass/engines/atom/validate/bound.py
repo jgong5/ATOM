@@ -69,6 +69,7 @@ the op graphs under its own.
 """
 
 import argparse
+import copy
 import json
 import re
 import tempfile
@@ -442,12 +443,14 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     return config, tree
 
 
-def walked(atom_args, arch: str, stage: int = 0) -> list:
+def walked(atom_args, arch: str, stage: int = 0, buckets: bool = False):
     """The modules `run.modules.walk` reads off the model a server's ATOM
     arguments `atom_args` build, `arch` declared, and off its block drafter
     (`run.modules.drafter`), as a simulated run walks them; above one pipeline
-    stage, stage `stage`'s, built at its own stage rank (`_build`). It declares
-    a device process-wide, so it runs in a process of its own."""
+    stage, stage `stage`'s, built at its own stage rank (`_build`). With
+    `buckets`, `(modules, buckets)`, the server's prefill token-graph buckets
+    too (`_buckets`). It declares a device process-wide, so it runs in a
+    process of its own."""
     from compass.engines.atom.drive import runfile
     from compass.engines.atom.run.modules import drafter, walk
 
@@ -457,7 +460,20 @@ def walked(atom_args, arch: str, stage: int = 0) -> list:
             engine.model, engine.tensor_parallel_size, kept, arch, tmpdir, stage
         )
         drafted = drafter(config)
-    return walk(tree, drafted)
+        held = _buckets(config, engine.enforce_eager, arch) if buckets else None
+    modules = walk(tree, drafted)
+    return (modules, held) if buckets else modules
+
+
+def _buckets(config, eager: bool, arch: str) -> tuple[int, ...]:
+    """The prefill token-graph buckets a server records whose config `_build`
+    built here, eager whatever the server ran, and whose arguments say
+    `eager` (`lacking.recorded_buckets`, on the built model)."""
+    from compass.engines.atom.drive import lacking
+
+    ran = copy.copy(config)
+    ran.enforce_eager = eager
+    return lacking.recorded_buckets(ran, arch, built=True)
 
 
 def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=None):
@@ -467,14 +483,17 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
     its arch. Refused: a record, or the `measure ops` run
     `ops`, that ran under another engine or other performance variables than
     this process's; two-batch overlap of decode steps."""
+    from compass.engines.atom.drive import runfile
     from compass.engines.atom.run import CONTEXT_PARALLEL, ep_width, op_graph, step_grid
     from compass.engines.atom.run.modules import drafter, walk
     from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
     arch = machine.value("device.arch")
+    eager = runfile._engine_args(atom_args).enforce_eager
     with tempfile.TemporaryDirectory(prefix="compass-bound-") as tmpdir:
         config, tree = _build(model, tp, atom_args, arch, tmpdir)
         drafted = drafter(config)
+        buckets = _buckets(config, eager, arch)
     if config.enable_tbo_decode:
         raise ValueError(
             "two-batch overlap of decode steps: no step line states its split, "
@@ -515,7 +534,7 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
         config,
         ep,
         {
-            "step": StepRooflineBackend(machine, walk(tree, drafted)),
+            "step": StepRooflineBackend(machine, walk(tree, drafted), buckets=buckets),
             "op": op_graph({"store": store}, config, machine, ep),
         },
     )

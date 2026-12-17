@@ -346,6 +346,7 @@ from compass.cost.shape import (
     sum_query_cached,
     sum_query_square,
     sum_tokens,
+    token_bucket,
 )
 from compass.cost.work import activated_experts
 from compass.engines.atom import mono
@@ -657,22 +658,6 @@ def moe_column(
         # one or more, nothing changes.
         return activated_experts(*routing, max(reached, 1 if tokens or dummies else 0))
     return float(tokens)
-
-
-def token_bucket(view: BatchView, buckets: tuple[int, ...]) -> int | None:
-    """The prefill token-graph bucket `view`'s step replays: the smallest of
-    `buckets`, ascending, that holds its group's `group_max_tokens` (on one
-    rank its own tokens); 0 past the largest, on a step the group split for
-    two-batch overlap and on one an attention backend refuses a graph for
-    (`group_needs_eager`), all of which ATOM runs eagerly
-    (`ForwardMode._pad_to_token_graph`). None for a data-parallel view
-    stating no `group_max_tokens`."""
-    if view.tbo_tokens or view.group_needs_eager:
-        return 0
-    peak = sum_tokens(view.requests) if view.moe_rows is None else view.group_max_tokens
-    if peak is None:
-        return None
-    return next((b for b in buckets if b >= peak), 0)
 
 
 def token_padding(view: BatchView, buckets: tuple[int, ...]) -> int | None:

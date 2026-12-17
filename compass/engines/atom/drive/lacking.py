@@ -434,12 +434,13 @@ def _reads_page_bound(config) -> bool:
     return attn_family(get_hf_text_config(config.hf_config)) is Family.CSA2
 
 
-def recorded_buckets(config, arch: str) -> tuple[int, ...]:
+def recorded_buckets(config, arch: str, built: bool = False) -> tuple[int, ...]:
     """The prefill token-graph buckets a run of `config` on a device of `arch`
     records at capture (`state_prefill_buckets`): `ATOM_TOKEN_GRAPH_SIZES` up to
     `ModelRunner.warmup_max_tokens` where ATOM's attention builder for its model
     records token graphs; none if eager or under RapidServe, whose prefill is eager.
-    Where the builder cannot be read (`_token_graphs`), a value error says why."""
+    Where the builder cannot be read (`_token_graphs`), a value error says why.
+    `built` says this process built `config`'s model (`_deployment_records`)."""
     from atom.utils import envs, get_hf_text_config
     from atom.utils.selector import attn_family
 
@@ -453,7 +454,7 @@ def recorded_buckets(config, arch: str) -> tuple[int, ...]:
     if isinstance(records, str):
         raise ValueError(records)  # noqa: TRY004 - why, not a wrong type
     if isinstance(records, tuple):  # the builder decides per deployment
-        records = _deployment_records(records[1], config)
+        records = _deployment_records(records[1], config, built)
     return tuple(sizes) if records else ()
 
 
@@ -465,14 +466,15 @@ AITER_BUILDER = (
 )
 
 
-def _deployment_records(builder: str, config) -> bool:
+def _deployment_records(builder: str, config, built: bool = False) -> bool:
     """Whether `builder`, whose `supports_token_graph` is a property, records
     prefill token graphs under `config`, by what that property reads. Neither
     records under DP. Aiter's records for a MiniMax-M3 config with its sparse
     attention (the builder's `_has_sparse_attention`, set from the config
     alone) without SP or PCP. Any other such builder reads the model it builds
-    (Kimi-K3's, its MLA layers' prefill split), which a check does not build:
-    a value error says so."""
+    (Kimi-K3's, its MLA layers' prefill split): where this process `built` it,
+    its property reads `config`'s forward context, which that build filled;
+    else, as a check builds none, a value error says so."""
     from atom.config import _is_minimax_m3_config
 
     if config.parallel_config.data_parallel_size != 1:
@@ -486,6 +488,14 @@ def _deployment_records(builder: str, config) -> bool:
             and config.sequence_parallel_size == 1
             and config.prefill_context_parallel_size == 1
         )
+    if built:
+        from types import SimpleNamespace
+
+        from atom.utils import resolve_obj_by_qualname
+
+        reads = vars(resolve_obj_by_qualname(builder))["supports_token_graph"]
+        runner = SimpleNamespace(config=config)
+        return bool(reads.fget(SimpleNamespace(model_runner=runner)))
     raise ValueError(
         f"{builder} decides from the model it builds whether a prefill records "
         "token graphs, so the prefill token-graph buckets this run records "

@@ -255,6 +255,7 @@ def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE
     moe = SimpleNamespace(moe_parallel_config=SimpleNamespace(ep_size=ep))
     tree = SimpleNamespace(modules=lambda: [SimpleNamespace(), moe])
     monkeypatch.setattr(bound, "_build", lambda *a: (config, tree))
+    monkeypatch.setattr(bound, "_buckets", lambda *a: ())
     monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
     monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
     store = tmp_path / "store"
@@ -509,15 +510,18 @@ DRAFTER = [
     Module("drafter.head", "gemm", (4096, 4096), draft=6),
     Module("drafter.kv", "gemm", (4096, 4096), draft=CONTEXT),
 ]
+#: The prefill token-graph buckets `_backends`' stubbed build records.
+RECORDED = (256, 512, 1024)
 
 
 def _backends(monkeypatch, tmp_path, config, modules=STACK, lookup=graph, ep=1):
-    """`bound.backends` for `config` at EP width `ep`, its build, walk and
-    store stubbed, a block drafter's modules `DRAFTER`."""
+    """`bound.backends` for `config` at EP width `ep`, its build, buckets
+    (`RECORDED`), walk and store stubbed, a block drafter's modules `DRAFTER`."""
     moe = SimpleNamespace(moe_parallel_config=SimpleNamespace(ep_size=ep))
     tree = SimpleNamespace(modules=lambda: [moe])
     spec = config.speculative_config
     monkeypatch.setattr(bound, "_build", lambda *a: (config, tree))
+    monkeypatch.setattr(bound, "_buckets", lambda *a: RECORDED)
     monkeypatch.setattr("atom.compass.run.modules.drafter", lambda c: spec)
     monkeypatch.setattr(
         "atom.compass.run.modules.walk",
@@ -530,6 +534,10 @@ def _backends(monkeypatch, tmp_path, config, modules=STACK, lookup=graph, ep=1):
 def drafted(*shape, draft=False):
     """A target's graph, and a drafter's that costs far more."""
     return {"seq": [g(shape[1], 8192, 8192)]} if draft else graph(*shape)
+
+
+def test_the_step_roofline_holds_the_buckets_its_build_records(monkeypatch, tmp_path):
+    assert _backends(monkeypatch, tmp_path, _config())["step"].buckets == RECORDED
 
 
 @pytest.mark.parametrize("drafts,block", [(1, False), (3, False), (5, True)])

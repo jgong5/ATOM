@@ -314,12 +314,13 @@ def _atom_args(where: Path, run: dict, why: str) -> list[str]:
     return argv[argv.index("--") + 1 :]
 
 
-def _modules(atom_args: list[str], machine) -> list:
-    """`bound.walked` of `atom_args` on `machine`'s arch, in a process of its own."""
+def _modules(atom_args: list[str], machine) -> tuple[list, tuple[int, ...]]:
+    """`bound.walked` of `atom_args` on `machine`'s arch, with the server's
+    prefill token-graph buckets, in a process of its own."""
     from compass.engines.atom.bench.ops import _child
     from compass.engines.atom.validate.bound import walked
 
-    return _child(walked, atom_args, machine.value("device.arch"))
+    return _child(walked, atom_args, machine.value("device.arch"), 0, True)
 
 
 class _Roofline(CostBackend):
@@ -360,9 +361,9 @@ def _grid(sim: Path, run: dict, summary: dict):
     def roofline():
         machine = _machine(run_file)
         why = "the step roofline below the grid is built from the ones its server ran"
-        modules = _modules(_atom_args(sim, run, why), machine)
+        modules, buckets = _modules(_atom_args(sim, run, why), machine)
         padded = run_file.get("padding") != "none"
-        return StepRooflineBackend(machine, modules, padded=padded)
+        return StepRooflineBackend(machine, modules, padded=padded, buckets=buckets)
 
     return StepFallbackBackend(read(run_file[STEP_GRID], *digests), _Roofline(roofline))
 
