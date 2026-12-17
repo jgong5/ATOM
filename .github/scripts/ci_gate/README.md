@@ -166,8 +166,8 @@ What the gate does not decide, on purpose:
   `atom/mesh/**`) and workflow only: a change to the rest of the product
   code, to how ATOM is installed or to the CI files they share or use (their
   test scripts, `plugin_ci/`, their Dockerfiles) is ATOM Test's and the runs
-  on `main`'s; their label asks for them. The product code does not import the plugins
-  (where it does, that import is the defect).
+  on `main`'s; their label asks for them. The product code does not import
+  the plugins (where it does, that import is the defect).
 - Runs are matched to a PR by commit: another PR with the same head commit,
   based on a branch whose CI definition was changed, produces runs that count
   for this one (GitHub does not say which PR a fork's run belongs to, nor list
