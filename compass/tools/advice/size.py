@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The sizing estimate: whether a P/D deployment of one shape pair stays
-stable on an AgentX workload at one concurrency, the smallest stable GPU
-count N*, and the deployments each round of simulations takes near it.
+stable on an AgentX workload at one concurrency.
 
 The inputs (`Inputs`) are plain values, each with its source (`Given`). A
 deployment of x prefill and y decode instances (`Search.row`) sends the
@@ -32,12 +31,7 @@ a deployment is stable when no ratio passes 1.
   its requests as its ``--dp-load-balance`` does, at random under a
   `BALANCED` strategy, any other refused by name.
 
-N* is the first GPU count holding a stable deployment, in order of GPUs, ties
-by fewer prefill instances, at most C instances a side. `Search.plan` gives
-each round: the first, the stable deployments at N* and their neighbours one
-instance smaller and larger; each later one, from stated outcomes, the
-answer's one-smaller deployments not yet simulated, its bracket, and once a
-search the step up; at most `POINTS` in all. It reads nothing of ATOM.
+It reads nothing of ATOM.
 
 `main`, the backtest, holds the estimate to recorded step-roofline grid
 points, importing the ATOM part, `size_inputs`, when it runs:
@@ -55,7 +49,6 @@ counted; OUT gets the starts and ``backtest.json``.
 """
 
 import argparse
-import heapq
 import json
 import os
 import subprocess
@@ -79,10 +72,6 @@ BOUNDS = {
 #: A CPU tier counts as cache only where the working set it serves is at most
 #: this share of its capacity.
 TIER_SHARE = 0.5
-#: The stable deployments at N* the first round takes, the points a shape
-#: pair and concurrency simulates at most.
-AT_NSTAR = 3
-POINTS = 8
 #: ATOM's ``--dp-load-balance`` strategies that pick a DP rank by load
 #: alone, so an instance's ranks take its sessions' requests at random.
 BALANCED = ("round_robin", "least_requests", "least_tokens")
@@ -160,17 +149,6 @@ class Row(NamedTuple):
         return self.ratios[self.binds] <= 1
 
 
-class Planned(NamedTuple):
-    """A deployment a round takes, ``(prefill, decode)``, and why."""
-
-    deployment: tuple
-    why: str
-
-
-def _name(deployment):
-    return "{}P{}D".format(*deployment)
-
-
 def probe(*lanes):
     """The size probe's workload values, by concurrency: the mean first-turn
     prompt, and each decode row's context, the lanes' mean ISL plus half
@@ -182,15 +160,14 @@ def probe(*lanes):
 
 
 class Search:
-    """One shape pair's search at one concurrency: each deployment judged,
-    N*, and the rounds planned so far."""
+    """One shape pair at one concurrency: each deployment judged, the
+    replay's caches run once a count of instances."""
 
     def __init__(self, inputs: Inputs):
         self.inputs = inputs
         self.concurrency = inputs.lanes.value.concurrency
         self.rows = {}
-        self.rounds = []
-        self._prefill, self._held, self._nstar = {}, {}, None
+        self._prefill, self._held = {}, {}
 
     def _gpus(self, x, y):
         return x * self.inputs.prefill.gpus.value + y * self.inputs.decode.gpus.value
@@ -200,92 +177,9 @@ class Search:
             self.rows[(x, y)] = self._judge(x, y)
         return self.rows[(x, y)]
 
-    def nstar(self) -> int:
-        """The first GPU count with a stable deployment, judging every one up
-        to it. With none of at most C instances a side, refused, naming the
-        check that binds at C of each."""
-        if self._nstar is None:
-            c, heap = self.concurrency, [(self._gpus(1, 1), 1, 1)]
-            while heap and not (self._nstar and heap[0][0] > self._nstar):
-                g, x, y = heapq.heappop(heap)
-                if self.row(x, y).stable and not self._nstar:
-                    self._nstar = g
-                for d in ((x + 1, y), (x, y + 1)) if x == 1 else [(x + 1, y)]:
-                    if max(d) <= c:
-                        heapq.heappush(heap, (self._gpus(*d), *d))
-            if not self._nstar:
-                top = self.row(c, c)
-                raise ValueError(
-                    f"no deployment of at most {c} instances a side is stable"
-                    f" at c{c}: at {_name((c, c))} the {top.binds} binds at"
-                    f" {top.ratios[top.binds]:.2f}"
-                )
-        return self._nstar
-
-    def plan(self, met=None, answer=None) -> tuple:
-        """The next round, empty once the search ends. The first takes no
-        outcomes; each later one takes `met`, each simulated deployment's
-        ``(prefill, decode)`` and whether it met the SLO, and `answer`, the
-        one recommended among them, or None."""
-        met = met or {}
-        planned = [p.deployment for r in self.rounds for p in r]
-        if not set(met) <= set(planned) or (answer and not met.get(answer)):
-            raise ValueError(
-                f"outcomes {sorted(met)} and answer {answer}: each outcome names a"
-                " planned deployment, and the answer one that met the SLO"
-            )
-        if not self.rounds:
-            n = self.nstar()
-            at = [r for r in self.rows.values() if r.gpus == n and r.stable]
-            at = sorted(at, key=lambda r: max(r.ratios.values()))[:AT_NSTAR]
-            at = [(r.prefill, r.decode) for r in at]
-            new = [(d, "stable at N*") for d in at]
-            new += [(s, "one smaller") for d in at for s in self._smaller(*d)]
-            new += [(s, "one larger") for d in at for s in self._larger(*d)]
-        else:
-            new = [(s, "bracket") for s in self._smaller(*answer)] if answer else []
-            if self._steps(met, answer):
-                top = max(self._gpus(*d) for d in met)
-                tops = (
-                    [answer]
-                    if answer
-                    else [d for d in planned if d in met and self._gpus(*d) == top]
-                )
-                new += [(s, "step up") for d in tops for s in self._larger(*d)]
-        taken = []
-        for d, why in new:
-            if (
-                len(planned) + len(taken) < POINTS
-                and d not in planned
-                and d not in [t.deployment for t in taken]
-            ):
-                self.row(*d)
-                taken.append(Planned(d, why))
-        if taken:
-            self.rounds.append(tuple(taken))
-        return tuple(taken)
-
-    def bracket(self, met, answer):
-        """Each one-smaller deployment of `answer` not simulated, or which met
-        the SLO, and why; none when the answer is bracketed."""
-        return [
-            (d, "met the SLO" if d in met else "not simulated")
-            for d in self._smaller(*answer)
-            if met.get(d, True)
-        ]
-
-    def edge(self, met, answer):
-        """Whether `answer` is at the top edge: among the simulated points
-        with the most GPUs, and no step up left."""
-        if answer is None:
-            return False
-        left = POINTS - sum(len(r) for r in self.rounds)
-        top = max(self._gpus(*d) for d in met)
-        return self._gpus(*answer) == top and (self._stepped() or not left)
-
-    def record(self, met=None, answer=None) -> dict:
-        """The search as ``sizing.json`` holds it, each value plain."""
-        met = met or {}
+    def record(self) -> dict:
+        """Each input's value and source and each judged deployment's row,
+        each value plain."""
         given = {}
         for field, value in self.inputs._asdict().items():
             if isinstance(value, Side):
@@ -300,41 +194,18 @@ class Search:
             else:
                 given[field] = value
         rows = sorted(self.rows.values(), key=lambda r: (r.gpus, r.prefill))
-        answered = {"answer": None}
-        if answer:
-            answered = {
-                "answer": _name(answer),
-                "bracket": [[_name(d), why] for d, why in self.bracket(met, answer)],
-                "edge": self.edge(met, answer),
-            }
         return {
             "concurrency": self.concurrency,
             "inputs": {k: {"value": v, "source": s} for k, (v, s) in given.items()},
             "rows": [
-                {"deployment": _name(r[:2]), **r._asdict(), "stable": r.stable}
+                {
+                    "deployment": f"{r.prefill}P{r.decode}D",
+                    **r._asdict(),
+                    "stable": r.stable,
+                }
                 for r in rows
             ],
-            "nstar": self._nstar,
-            "rounds": [[[_name(p.deployment), p.why] for p in r] for r in self.rounds],
-            **answered,
         }
-
-    def _smaller(self, x, y):
-        return [d for d in ((x - 1, y), (x, y - 1)) if min(d) >= 1]
-
-    def _larger(self, x, y):
-        return [d for d in ((x + 1, y), (x, y + 1)) if max(d) <= self.concurrency]
-
-    def _stepped(self):
-        return any(p.why == "step up" for r in self.rounds for p in r)
-
-    def _steps(self, met, answer):
-        """Whether this round takes the step up: the first time the answer is
-        among the simulated points with the most GPUs, or none met the SLO."""
-        if self._stepped() or not met:
-            return False
-        top = max(self._gpus(*d) for d in met)
-        return answer is None or self._gpus(*answer) == top
 
     def _caches(self, x):
         """The prefill side's caches at x instances, their capacities, and
@@ -445,48 +316,6 @@ class Search:
             if abs(decoding - last) <= TOLERANCE * decoding:
                 break
         return rate, decoding
-
-
-def _shown(value):
-    if value is None:
-        return "none"
-    if isinstance(value, (bool, str)):
-        return str(value)
-    if isinstance(value, (int, float)):
-        return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:.4g}"
-    if len(value) > 4:
-        return f"{len(value)} values, {_shown(value[0])} to {_shown(value[-1])}"
-    return ", ".join(_shown(v) for v in value)
-
-
-def lines(record):
-    """`Search.record`'s lines: each input's value and source, each judged
-    deployment's checks, N*, each round's points and why, and the answer's
-    bracket and edge."""
-    out = [f"c{record['concurrency']} inputs:"]
-    out += [
-        f"  {k}: {_shown(v['value'])} ({v['source']})"
-        for k, v in record["inputs"].items()
-    ]
-    for r in record["rows"]:
-        checks = ", ".join(f"{k} {v:.2f}" for k, v in r["ratios"].items())
-        call = "stable" if r["stable"] else "unstable"
-        out.append(
-            f"  {r['deployment']}, {r['gpus']} GPUs: hit {r['hit']:.1%},"
-            f" {r['rate']:.2f} req/s; {checks}; {r['binds']} binds, {call}"
-        )
-    out.append(f"N* {record['nstar']} GPUs")
-    for k, r in enumerate(record["rounds"], 1):
-        out.append(f"round {k}: " + ", ".join(f"{d} ({why})" for d, why in r))
-    if record["answer"]:
-        missed = "; ".join(f"{d} {why}" for d, why in record["bracket"])
-        edge = ", at the top edge" if record["edge"] else ""
-        out.append(
-            f"answer {record['answer']}: "
-            + (f"not bracketed: {missed}" if missed else "bracketed")
-            + edge
-        )
-    return out
 
 
 #: A grid point is stable when its TTFT p90 is at most this, in seconds.
@@ -849,7 +678,7 @@ def _said(calls: list, apart: list) -> list[str]:
         checks = ", ".join(f"{k} {v:.2f}" for k, v in c.row.ratios.items())
         call = "stable" if c.called else "unstable"
         said.append(
-            f"{head}: {_name(c.row[:2])} called {call}; {checks}; {c.row.binds} binds"
+            f"{head}: {c.row.prefill}P{c.row.decode}D called {call}; {checks}; {c.row.binds} binds"
         )
     said += ["groups whose smallest stable GPU count differs:", *differ]
     return said + [f"not counted: {', '.join(apart)}"]
