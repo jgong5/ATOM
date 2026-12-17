@@ -28,3 +28,14 @@ tests/test_dcp_sparse_prefill_kv.py
 # in pure upstream cb55b491b's CPU suite run as one process;
 # nightly_202612151512, dd45f3429
 tests/test_dcp_merge_ops.py
+# 8 tests (test_deferred_free_counts_shared_blocks_once,
+# test_cache_tiers_preserve_admitted_reuse_through_snapshots and the 6
+# test_large_batch_contexts_have_finite_buckets_through_exposition cases) fail
+# in a gate process with "Set PROMETHEUS_MULTIPROC_DIR before importing
+# prometheus_client": upstream's tests/test_lmcache_raw_bytes_lifecycle.py
+# imports the image's LMCache, whose observability module sets
+# PROMETHEUS_MULTIPROC_DIR=/tmp/lmcache_prometheus for the process after the
+# collection imported prometheus_client single-process. Pure upstream cb55b491b's
+# CPU suite run as one process fails the same 8. Alone, 43 pass;
+# nightly_202612151512, 6fa25ae6b
+tests/test_scheduler_metrics.py
