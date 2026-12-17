@@ -196,7 +196,7 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
-from compass.core import runtime
+from compass.core import runtime as clock
 from compass.core.carriers import (
     RELAYED_JSON,
     cancel_seq,
@@ -670,7 +670,7 @@ class Station:
                     self.final,
                     self.diag_s,
                 )
-                if (rt := runtime.installed()) is not None:
+                if (rt := clock.installed()) is not None:
                     rt.diagnostics += 1
                 self.cv.wait_for(lambda: self.final >= k)
             s = self.jobs[k][3]
@@ -813,7 +813,7 @@ class SimExecutor(ThreadPoolExecutor):
         """One `STATION_TRACE_ENV` line: LP ns, kind, fields; nothing when off. Past the run's +inf grant (teardown) the LP time
         is not finite: written as "inf"."""
         if self.trace is not None:
-            rt = runtime.installed()
+            rt = clock.installed()
             now = rt.now if rt is not None else 0.0
             t = round(now * 1e9) if math.isfinite(now) else "inf"
             self.trace.write(
@@ -888,7 +888,7 @@ class SimExecutor(ThreadPoolExecutor):
                     self.station.final,
                     self.station.diag_s,
                 )
-                runtime.installed().diagnostics += 1
+                clock.installed().diagnostics += 1
                 k, settle = self.done.get()
             self.settle[k] = settle
             for j in self.station.finish(k):
@@ -980,7 +980,7 @@ def charge(d: float, gil: bool = False) -> None:
     if cur is not None:
         cur[0].charge(cur[1], d, gil)
         return
-    rt = runtime.installed()
+    rt = clock.installed()
     if rt is not None and rt.in_run:
         loop = rt.loop if threading.current_thread() is rt.owner else None
         station = loop.executor.station if loop is not None else None
@@ -1114,7 +1114,7 @@ def wrap_decode(decode, rate):
     def charged(ids, *args, **kwargs):
         if lo <= len(ids) <= hi:
             charge(_price(rate, len(ids)))
-        elif (rt := runtime.installed()) is not None:
+        elif (rt := clock.installed()) is not None:
             rt.refusals.append(
                 f"tokenizer:decode of {len(ids)} tokens, outside the {lo} to "
                 f"{hi} tokens its decode was fitted on"
@@ -1205,7 +1205,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
     """The frontend's event loop on its LP clock; uvicorn's ``loop`` in a simulated run."""
 
     def __init__(self) -> None:
-        self.rt = runtime.installed()
+        self.rt = clock.installed()
         if self.rt is None:
             raise RuntimeError(
                 "CompassEventLoop runs on an LP clock; install the frontend's "
@@ -2534,7 +2534,7 @@ class HttpChannel:
         self.pool_marks: dict[tuple[str, int], tuple[bool, int]] = {}
 
     async def __call__(self, scope, receive, send):
-        rt = runtime.installed()
+        rt = clock.installed()
         relay_in = relay_out = hangup = None
         uv = False  # COMPASS_HTTP_INTAKE_UVLOOP: an HTTP request's reads, not a turn
         taken = [0]  # the request's body bytes, once taken in
@@ -3092,7 +3092,7 @@ _TRIGGER = contextvars.ContextVar("compass_trigger", default=None)
 
 def settle_trigger() -> None:
     """The request this task serves has reached its engine: its trigger is settled."""
-    rt = runtime.installed()
+    rt = clock.installed()
     key = _TRIGGER.get()
     if key is not None and rt is not None and rt.loop is not None:
         if threading.current_thread() is rt.owner:
@@ -3416,6 +3416,6 @@ def _flush_writes(loop, diag_s: float = DIAG_S) -> None:
                 len(writers),
                 diag_s,
             )
-            if (rt := runtime.installed()) is not None:
+            if (rt := clock.installed()) is not None:
                 rt.diagnostics += 1
             warn_at = None
