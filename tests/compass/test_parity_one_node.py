@@ -256,8 +256,9 @@ def test_a_failed_measurement_starts_no_server(tmp_path):
 
 @pytest.mark.parametrize("config", ["tp2", "tp2-plain"])
 def test_lmcache_writes_the_entry_compass_advice_writes(tmp_path, monkeypatch, config):
-    """The server's flags and the declared laws, at DP attention or not, with
-    no writer count and no image read from the real run's log."""
+    """The server's flags, the lookup thread and the declared laws, at DP
+    attention or not, with no writer count and no image read from the real
+    run's log."""
     lm = tmp_path / "lm"
     lm.mkdir()
     (lm / "lmcache").write_text("#!/bin/bash\nexec sleep 60\n")
@@ -266,7 +267,18 @@ def test_lmcache_writes_the_entry_compass_advice_writes(tmp_path, monkeypatch, c
     r, _, run = _parity(tmp_path, CONFIG=config, LMCACHE="1")
     assert r.returncode == 0, r.stderr
     entry = json.loads(run.read_text())["lmcache"]
-    assert entry == {"server": entry["server"], **DECLARED_LAWS}
+    assert entry == {"server": entry["server"], "lookup_thread": False, **DECLARED_LAWS}
+
+
+def test_lmcache_states_the_lookup_thread_both_runs_take(tmp_path, monkeypatch):
+    lm = tmp_path / "lm"
+    lm.mkdir()
+    (lm / "lmcache").write_text("#!/bin/bash\nexec sleep 60\n")
+    (lm / "lmcache").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{lm}:{os.environ['PATH']}")
+    r, _, run = _parity(tmp_path, LMCACHE="1", OFFLOAD_MP_LOOKUP_THREAD="true")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(run.read_text())["lmcache"]["lookup_thread"] is True
 
 
 def test_under_lmcache_the_measurement_offloads_to_a_server_of_its_own(

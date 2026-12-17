@@ -13,7 +13,7 @@ import random
 
 import pytest
 
-from atom.compass.clock import LpId, prefill_decode_table
+from atom.compass.clock import LpId
 from atom.compass.kv import fabric
 from atom.compass.kv.fabric import (
     Fabric,
@@ -24,6 +24,7 @@ from atom.compass.kv.fabric import (
     Topology,
     owner_of,
 )
+from compass.engines.atom.topology import prefill_decode_table
 
 PARAMS_DOC = json.loads(fabric.PARAMS_FILE.read_text())
 PARAMS = Params.from_mapping(PARAMS_DOC)

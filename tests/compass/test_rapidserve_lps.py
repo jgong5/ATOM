@@ -22,7 +22,7 @@ from test_vertical_slice import NEEDS_A_RUN, _run_file
 from atom import config as config_module
 from atom.compass import parity
 from atom.compass import run as compass_run
-from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock import LpId
 from atom.compass.detect.scenario import check_run, expected_timeline
 from atom.compass.runner import COMPASS_RAPIDSERVE_QUALNAME
 from atom.compass.runner.overrides import (
@@ -33,6 +33,7 @@ from atom.compass.runner.overrides import (
 from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import single_engine_table
 
 IPC = 2.0**-14
 P, D = LpId("engine-P"), LpId("engine-D")

@@ -32,8 +32,6 @@ from atom.compass.clock import (
     LpRegistry,
     Released,
     TimelineLog,
-    prefill_decode_table,
-    single_engine_table,
 )
 from atom.compass.clock.authority import (
     PATH_SLACK_S,
@@ -43,6 +41,7 @@ from atom.compass.clock.authority import (
 )
 from atom.compass.clock_transport import wire
 from atom.compass.runner import pp_send
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 from .test_grant_rule import AB, BA, B, _ceilinged, _first_grant
 

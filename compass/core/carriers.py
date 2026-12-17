@@ -174,7 +174,7 @@ def stamp_split_events(
     Each event is one send on `ch`, the runtime's stream channel, to the
     traffic LP or to the router LP in front of it. With `final`, the channel
     a stream bypass takes a stream's last event on through the router
-    (`atom.compass.clock.prefill_decode_table`), a ``[DONE]`` is sent on
+    (`compass.engines.atom.topology.prefill_decode_table`), a ``[DONE]`` is sent on
     `final` and every other event names `ch` in its stamp, which the router
     passes on as it is.
     A write must end its last frame in a blank line: a `tail` is refused,

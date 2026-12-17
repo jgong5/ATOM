@@ -244,10 +244,12 @@ if sides != ".":
     spec["rapidserve"] = True
 if lmcache:
     from atom.compass.kv.lmcache_server import DECLARED_LAWS as laws
+    from atom.utils import envs
 
-    # The entry `compass advice` writes; LP lmcache sizes a rank's state
-    # image from the simulated engine's plan.
-    spec["lmcache"] = {"server": lmcache.split(), **laws}
+    # The entry `compass advice` writes, the lookup thread as both runs turn
+    # it; LP lmcache sizes a rank's state image from the simulated engine's plan.
+    thread = envs.OFFLOAD_MP_LOOKUP_THREAD
+    spec["lmcache"] = {"server": lmcache.split(), "lookup_thread": thread, **laws}
 Path(run).write_text(json.dumps(spec))
 EOF
 CLOCK=()
