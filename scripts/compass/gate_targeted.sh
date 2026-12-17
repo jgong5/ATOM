@@ -92,6 +92,10 @@ if grep -qE '^(compass/|pyproject\.toml$)' <<<"$CHANGED" && ! grep -qxF "$LAYERS
     SEL+=("$LAYERS")
 fi
 [ "${#SEL[@]}" -gt 0 ] || { printf 'select: none (%s)\n' "$CHANGED_SRC"; finish 0; }
+# The MLPerf Endpoints client's tests run, or the gate refuses (_lib.sh, compass_mlperf).
+if printf '%s\n' "${SEL[@]}" | grep -qx tests/compass/test_mlperf_endpoints.py; then
+    compass_mlperf "$ROOT" || finish $? "$WHY; nothing was run"
+fi
 
 NO_DRIVER_RUN=
 ALONE_FILES=()

@@ -3328,6 +3328,42 @@
    "mechanism_why": "the reader thread is the traffic LP's own transport and the frame has already arrived, so the wait is inside one LP; the real bound is a failure detector on that transport, which never fires on a frame that arrived"
   },
   {
+   "id": "compass/engines/atom/mlperf/traffic.py::LpTransport._take::self.cv.wait_for( lambda e=event: e in self.frames or self.errors, WALL_S )::event_wait#0",
+   "file": "compass/engines/atom/mlperf/traffic.py",
+   "symbol": "LpTransport._take",
+   "call": "self.cv.wait_for",
+   "expr": "self.cv.wait_for( lambda e=event: e in self.frames or self.errors, WALL_S )",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "the MLPerf client's traffic LP clock owner waits for its reader thread to have read a stream frame the clock authority already released to it, up to a real bound that reports a frame never read",
+   "mechanism": "K6",
+   "mechanism_why": "the reader thread is the traffic LP's own transport and the frame has already arrived, so the wait is inside one LP; the real bound is a failure detector on that transport, which never fires on a frame that arrived"
+  },
+  {
+   "id": "compass/engines/atom/mlperf/traffic.py::SimIssuer.issue::self.transport.send(request, self.body(request, data), dict(query.headers))::p2p#0",
+   "file": "compass/engines/atom/mlperf/traffic.py",
+   "symbol": "SimIssuer.issue",
+   "call": "self.transport.send",
+   "expr": "self.transport.send(request, self.body(request, data), dict(query.headers))",
+   "shape": "p2p",
+   "peer": "deployment",
+   "why": "the MLPerf client's sample issuer hands each query its session issues to the traffic LP, which stamps the request on the HTTP channel into the simulated server and posts it from a reader thread",
+   "mechanism": "K4",
+   "mechanism_why": "LpTransport.send stamps the request on the traffic LP's channel at the clock's time, on the clock owner, the thread the session's event loop runs on; the post itself is the reader thread's and parks nothing here"
+  },
+  {
+   "id": "compass/engines/atom/mlperf/traffic.py::SimIssuer.recv::self.queue.get()::queue_get#0",
+   "file": "compass/engines/atom/mlperf/traffic.py",
+   "symbol": "SimIssuer.recv",
+   "call": "self.queue.get",
+   "expr": "self.queue.get()",
+   "shape": "queue_get",
+   "peer": "thread",
+   "why": "the MLPerf client session's receive coroutine waits for the next response the sample issuer hands it, a stream event the traffic LP took at its arrival",
+   "mechanism": "K6",
+   "mechanism_why": "an asyncio queue on the clock owner's own event loop: the coroutine parks no thread, and the events are put there by the same thread after its clock call, the loop's idle point (clock.ClockLoop), where the traffic LP waits for its next event"
+  },
+  {
    "id": "atom/metrics/exporter.py::AtomMetricsExporter.stream_silence::self._render_silence.get()::queue_get#0",
    "file": "atom/metrics/exporter.py",
    "symbol": "AtomMetricsExporter.stream_silence",
@@ -3700,6 +3736,19 @@
    "why": "the traffic LP starts one reader thread per request it sends, which posts the request and reads its stream frames",
    "mechanism": "K9",
    "mechanism_why": "starting a thread cannot park; each reader is the traffic LP's transport, and its clock owner takes their frames in Traffic._take"
+  },
+  {
+   "id": "compass/engines/atom/mlperf/traffic.py::LpTransport.send::threading.Thread( target=self._read, args=(request, body, headers, stamp), daemon=True )::thread_start#0",
+   "file": "compass/engines/atom/mlperf/traffic.py",
+   "symbol": "LpTransport.send",
+   "call": "threading.Thread",
+   "expr": "threading.Thread( target=self._read, args=(request, body, headers, stamp), daemon=True )",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "traffic",
+   "why": "the MLPerf client's traffic LP starts one reader thread per request it sends, which posts the request and reads its stream frames",
+   "mechanism": "K9",
+   "mechanism_why": "starting a thread cannot park; each reader is the traffic LP's transport, and its clock owner takes their frames in LpTransport._take"
   },
   {
    "id": "compass/engines/atom/parity/writes.py::_TakeStamped.wait_for::self._cv.wait_for(predicate, timeout)::event_wait#0",
