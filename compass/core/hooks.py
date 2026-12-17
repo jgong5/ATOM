@@ -36,8 +36,13 @@ def install(modules: Mapping[str, tuple[str, ...]]) -> None:
     or binds to anything but a clock, `zmq` or a loop factory, refuses."""
     if not os.environ.get(ENV):
         return
-    finder = _PostImport(dict(modules))
-    sys.meta_path.insert(0, finder)
+    finder = next((f for f in sys.meta_path if isinstance(f, _PostImport)), None)
+    if finder is None:
+        finder = _PostImport()
+        sys.meta_path.insert(0, finder)
+    for name, names in modules.items():
+        held = finder.modules.get(name, ())
+        finder.modules[name] = held + tuple(n for n in names if n not in held)
     for name, names in modules.items():
         if name in sys.modules:
             _rebind(sys.modules[name], names)
@@ -81,11 +86,13 @@ def _hooks() -> dict[int, object]:
 
 
 class _PostImport:
-    """A meta path finder that rebinds a listed module's names right after its
-    import, through the loader the rest of `sys.meta_path` finds for it."""
+    """The one meta path finder that rebinds a listed module's names right
+    after its import, through the loader the rest of `sys.meta_path` finds for
+    it. Each `install` merges its names into this one: two such finders would
+    each ask the other and recurse."""
 
-    def __init__(self, modules: dict[str, tuple[str, ...]]) -> None:
-        self.modules = modules
+    def __init__(self) -> None:
+        self.modules: dict[str, tuple[str, ...]] = {}
 
     def find_spec(self, name, path, target=None):
         names = self.modules.get(name)
@@ -111,9 +118,6 @@ class _Rebinding:
 
     def __getattr__(self, name: str):
         return getattr(self.loader, name)
-
-    def create_module(self, spec):
-        return self.loader.create_module(spec)
 
     def exec_module(self, module) -> None:
         self.loader.exec_module(module)

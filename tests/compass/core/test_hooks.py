@@ -131,6 +131,20 @@ def test_installing_twice_keeps_the_hooks(modules, run):
     )
 
 
+def test_installing_twice_before_the_import_hooks_both_calls_names(modules, run):
+    modules("hooked_before", CLOCK + "import zmq\n")
+    hooks.install({"hooked_before": ("time", "monotonic")})
+    hooks.install({"hooked_before": ("monotonic", "zmq")})
+    module = importlib.import_module("hooked_before")
+
+    assert (module.time, module.monotonic, module.zmq) == (
+        time_shim,
+        time_shim.read_monotonic,
+        zmq_shim,
+    )
+    assert module.perf_counter is time.perf_counter
+
+
 @pytest.mark.parametrize("name", ["x", "absent"])
 def test_a_listed_name_install_cannot_hook_refuses(modules, run, name):
     modules("hooked_other", "x = 1\n")
