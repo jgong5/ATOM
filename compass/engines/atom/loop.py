@@ -8,7 +8,6 @@ on a simulated run, before the API server makes its loop.
 Each function part reads ATOM's module at its call, so a test that replaces
 a function of `compass.engines.atom.run` reaches the loop as well."""
 
-import logging
 import os
 import sys
 from pathlib import Path
@@ -17,8 +16,7 @@ from compass.core import loop as compass_loop
 
 
 def register() -> None:
-    """Register ATOM's parts with the event loop, and have the lines the
-    engine-neutral modules log print as ATOM's own do."""
+    """Register ATOM's parts with the event loop."""
     compass_loop.register(
         fast_paths=fast_paths,
         record_dir=record_dir,
@@ -35,8 +33,6 @@ def register() -> None:
         server_keep_alive=server_keep_alive,
         early_handoff_header=early_handoff_header,
     )
-    # ATOM's logger holds the process's level and console handler.
-    logging.getLogger("compass").parent = logging.getLogger("atom")
 
 
 #: Service jobs by function name: a request's tokenization, a chat request's
