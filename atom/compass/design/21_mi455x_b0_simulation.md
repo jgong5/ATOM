@@ -626,12 +626,13 @@ No skew input and no expert-popularity model.
    production c2560 run used image `-20261213`, and the S8 tree is built on `cb4a48b99`,
    the ATOM of image `-20261215`. Before S8's round, its snapshot is pinned and the tree
    is built or checked at that snapshot's ATOM.
-6. **A host law states the condition of each wait it fits.** On the V4.1 lane tree an
-   output prefill that follows a DP-attention dummy forward waits about 100 ms before its
-   launch (B-WPRE). Before S8's round, the simulated run reproduces that wait where
-   ATOM's own code causes it. Otherwise the host law fits it as a term on an output
-   prefill after a dummy forward, held in the law, so no run switch carries it. It is
-   never a constant on every output prefill.
+6. **A wait is priced where its cause is.** On the V4.1 lane tree an output prefill that
+   follows a DP-attention dummy forward waits about 100 ms before its launch (B-WPRE).
+   `fit host` takes it as a constant `W_pre` on every output prefill, which no record
+   supports. A wait the simulated run makes itself, on the device or on a peer, leaves
+   the `W_pre` label, as the R1 wait leaves `W_launch` (`09` D54). A host wait is a
+   host-law term on an output prefill after a dummy forward, held in the law, so no run
+   switch carries it. The cause, read before S8's round, picks the branch (T13).
 
 ### Basis
 
@@ -826,22 +827,16 @@ NVFP4 port for M3.1 alone (D150).
 
 ## Low confidence
 
-D150 item 6, which form the prefill wait after a dummy forward takes. Its cause is not
-yet read: the lane real run's median `W_pre` equals this tree's, and nothing names the
-wait. A root-cause read of the lane's ATOM is running. It settles the form: the
-simulated run reproduces a wait ATOM's own code makes, or the law fits it as its own
-term. Until it reports, the term is the default.
-
-Every other decision rests on code, a reference or a principle. Two facts are checked
+None. Every decision rests on code, a reference or a principle. Three facts are checked
 before S8's round, not decided here: the ATOM inside image `-20261213` against the S8
-tree's base (D150 item 5), and which memory term carries D's 2.60M to 2.78M block spread
-across ranks (D142).
+tree's base (D150 item 5), which memory term carries D's 2.60M to 2.78M block spread
+across ranks (D142), and the cause of the lane's prefill wait after a dummy forward,
+which picks D150 item 6's branch. A read of that cause in the lane's ATOM is running.
 
 ## Dependencies
 
-No sync issue. The lanes' engine code is not on ROCm/ATOM's main, so no sync brings it
-here; the lane trees carry it (D150). The spike for D150 item 6 is the root-cause read
-of B-WPRE, already running. External: a B0 node probe
+No spike and no sync issue. The lanes' engine code is not on ROCm/ATOM's main, so no
+sync brings it here; the lane trees carry it (D150). External: a B0 node probe
 ([#2438](https://github.com/jgong5/ATOM/issues/2438)), until which every B0 value stays
 assumed; V9b's runs on B0 (D152); the S8 and S7 lanes' calibration rounds and real
 rounds on B0.
@@ -895,7 +890,7 @@ Estimates are `line_count.py` code / test lines.
 | T10 | Assumed memory readings and offload provenance | `compass/cost/memory/readings.py`, `compass/engines/atom/drive/measure_memory.py`, tests | 250 / 200 | A2 | this design |
 | T11 | Front-end workers refused by name in `--check` and run | `compass/engines/atom/drive/{run,serve}.py`, tests | 40 / 60 | A3 | this design |
 | T12 | Front-end workers run and recorded | `compass/engines/atom/drive/{record,serve}.py`, `compass/engines/atom/run/__init__.py`, the worker hooks, tests | 600 / 300 | A1 | T11 |
-| T13 | The prefill wait after a dummy forward, in the form the root-cause read settles | `compass/pricing/step/step_labels.py`, `compass/pricing/step/fit/host.py`, `compass/pricing/step/calib/engine.py`, tests | 150 / 150 | A1 | the read |
+| T13 | The prefill wait after a dummy forward, on the branch its cause picks | `compass/pricing/step/step_labels.py`, `compass/pricing/step/fit/host.py`, `compass/pricing/step/calib/engine.py`, tests | 150 / 150 | A1 | the read |
 
 T1 to T6 and T10 to T11 serve the reported cells and run in parallel; T7, T8, T9, T12 and T13
 serve S8's graded point. The MoRIIO record and transfer slots (D144 item 4) and the pair
@@ -917,7 +912,7 @@ probe (D141 item 5) wait for their triggers. Each finding in D153 is its own iss
 | D147 | Several front ends run as ATOM's hub and K workers, recorded and simulated; refused by name until built. | 2026-12-17 (#5002) |
 | D148 | MegaMoE over MoRI v2 classified from its wire settings, which key a law apart. | 2026-12-17 (#5002) |
 | D149 | EPLB priced as uniform routing over physical experts; laws fitted after the one rebalance; EPLB settings keyed. | 2026-12-17 (#5002) |
-| D150 | One lane tree per lane at its round's snapshot, Compass code flowing one way; engine paths from the lane trees; a host law states the condition of each wait it fits, the prefill wait after a dummy forward first. | 2026-12-17 (#5002) |
+| D150 | One lane tree per lane at its round's snapshot, Compass code flowing one way; engine paths from the lane trees; a wait is priced where its cause is, on the simulated clocks or as a host term after a dummy forward. | 2026-12-17 (#5002) |
 | D151 | B0's datasheet `intra_domain` rate, sourced assumed values, and S8's NIC network file. | 2026-12-17 (#5002) |
 | D152 | The item 2 cells registered in `08` D50 from the lanes' scripts, each with what it still needs. | 2026-12-17 (#5002) |
 | D153 | What is dropped and where each item went. | 2026-12-17 (#5002) |
