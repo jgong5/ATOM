@@ -14,6 +14,8 @@ rekey() {  # SET SRC STACK STEP... -- HOST...: SRC re-keyed into IN/laws/SET; EN
   rm -rf "$IN/laws/$set" "/tmp/rekey_$set"; mkdir -p "$IN/laws"; cp -a "$src" "/tmp/rekey_$set"
   # a link the copy cannot follow here (#4682's store links its JIT library, real servers' kernel cache, off the node)
   find "/tmp/rekey_$set" -xtype l -print -delete | sed 's/^/dropped dangling link: /'
+  # entries the caller names in OTHER (paths under the store): of another stack, which the set's laws do not key
+  for o in ${OTHER-}; do rm -r "/tmp/rekey_$set/$o"; echo "left out: $o"; done
   (cd / && python3 "$T/scripts/compass/pair/rekey.py" "/tmp/rekey_$set" "$IN/laws/$set" "$D" "$stack" "$@") | tee "$IN/laws/$set.rekey.log"
   rm -rf "/tmp/rekey_$set"
 }
@@ -30,7 +32,11 @@ for set in "$@"; do case $set in
     read -r _ a b < <(grep '^TOKENS' "$IN/laws/DPA4.rekey.log")
     echo "STORE=$IN/laws/DPA4 STEP=$a HOST=$b" > "$IN/laws/DPA4.env" ;;
   M31)  # M3.1_TP4: Perry's law v2MFS_hkbx (step a1b0b95d1bb2, host 26c996789c36), its JIT library left out
-    rekey M31 "$IN/src/M31" 'rocm 7.2.4 / aiter c2f06e016 / rccl 2.27.7' a1b0b95d1bb2 -- 26c996789c36
+    # The store also holds DSv4.1's aiter 95d211284 device fit and its g08 probe, which M3.1's laws (all at c2f06e016)
+    # do not key: rekey.py would move them onto c2f06e016, where that fit meets M3.1's own and the publish refuses.
+    OTHER="platform_readings/MI355X-gfx950-rocm-7-2-4-aiter-95d211284-rccl-2-27-7-disabled-2-985e66dc3873
+      probe_record/pit2-p03-g08-MI355X-gfx950-rocm-7-2-4-aiter-95d211284-rccl-2-27-bf15784f949d" \
+      rekey M31 "$IN/src/M31" 'rocm 7.2.4 / aiter c2f06e016 / rccl 2.27.7' a1b0b95d1bb2 -- 26c996789c36
     read -r _ a b < <(grep '^TOKENS' "$IN/laws/M31.rekey.log")
     echo "STORE=$IN/laws/M31 STEP=$a HOST=$b" > "$IN/laws/M31.env" ;;
   Q38)  # Qwen3.8_TP1: Perry's store_q38a1r_sldsrpt (step 4a28b3f1de5b, the law file the graded runs named; host
