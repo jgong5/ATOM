@@ -9,7 +9,7 @@
 
 - **只给前向计价。** ATOM 的调度器、前缀缓存、KV 池、API server 和路由都作为真实代码跑在仿真时钟上，和所有 Compass 运行一样（[设计文档](../../atom/compass/design/README.md)）。
 - **一步是各模块 roofline 之和。** 一个 rank 的每个模块从 ATOM 在 meta 设备上构建的模型中读出，耗时为 `max(t0, F / peak, M / BW(M))` 加上它参与的集合通信，峰值取卡上可达的峰值：在卡上探测的平台读数，没有则取 datasheet（[10_analytical_laws.md，D64](../../atom/compass/design/10_analytical_laws.md#d64-the-attainable-peak-roofline-at-step-and-op-level)）。不拟合任何东西；没有计价公式的模块按名字拒绝。
-- **不计 host 时间。** 没有 host law 的运行把调度、输入准备、kernel 发射、tokenizer、HTTP 接收和转发都记为 0 s，进程之间的每一跳取下限 2^-14 s（`atom/compass/run/__init__.py::HOP_FLOOR_S`）。运行摘要在 `uncharged_host_terms` 和 `unmeasured_hops` 下列出它们。
+- **不计 host 时间。** 没有 host law 的运行把调度、输入准备、kernel 发射、tokenizer、HTTP 接收和转发都记为 0 s，进程之间的每一跳取下限 2^-14 s（`compass/engines/atom/topology.py::HOP_FLOOR_S`）。运行摘要在 `uncharged_host_terms` 和 `unmeasured_hops` 下列出它们。
 - **是下界，不是预测。** roofline 对 GEMM 的 tile 跳变和 attention 的平台段是平滑的（[D65](../../atom/compass/design/10_analytical_laws.md#d65-four-places-roofline-is-known-to-be-wrong-with-numbers)），它自己的门槛是计价不超过实测时间（[D67.1](../../atom/compass/design/10_analytical_laws.md#d671-the-accuracy-goal-for-the-analytical-method)）。所以结果用来在形状之间排序，不拿去和真实运行对比打分。在 2026-12-04 的实验里（[下文](#与-2026-12-04-实验对照)），recipe 的 c512 2P1D 在 roofline 下 P90 交互性为 413 tok/s/user，用真实录制拟合的 step linear law 为 230，真实运行为 225；两种仿真都把一个 D DEP8 排在两个 D DEP4 之前。
 - **显存来自真实启动。** 每一侧的 KV 池按该侧配置真实启动一次时取得的显存读数确定大小，和用 law 时一样。
 
@@ -18,7 +18,7 @@
 | 输入 | 运行从哪里读 | 由什么生成 |
 |---|---|---|
 | 模型的配置、tokenizer、index 和每个分片的 safetensors 头 | `--model` | `hf download` 和 `shard_headers`（[第 0 步](#0-准备)） |
-| 卡的 datasheet；跨节点的 KV 链路 | `--device`，在 `atom/compass/devices/` 下；`--network`，在 `atom/compass/networks/` 下 | 树里自带 |
+| 卡的 datasheet；跨节点的 KV 链路 | `--device`，在 `compass/cost/devices/` 下；`--network`，在 `compass/cost/networks/` 下 | 树里自带 |
 | 卡的平台读数 | store，没有则用 [laws/platform_readings/](laws/platform_readings/) 下提交的副本 | 在两张卡上跑 `compass measure device` 和 `compass fit device`，做法见 QUICKSTART 的 [Environment](QUICKSTART.md#environment) |
 | 每种实例配置的显存读数 | `--store` 指定的 store | 在它的卡上跑 `compass measure memory`（[第 1 步](#1-显存读数)） |
 | prefill 卸载到 Mooncake Store 时，Store 的计价条目 | `--mooncake-store` | 拟合自这一对的 1P1D 录制，[PD_CONFIG_SEARCH_zh.md 第 3 步](PD_CONFIG_SEARCH_zh.md#3-用-irsw4-校准每一对-pd-两侧) 在这一对的 IRSW4 校准（这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合）之外拟合它 |
@@ -220,7 +220,7 @@ unmeasured hops: ['admission_s', 'decode_hops.ipc_out_s', 'decode_hops.ipc_s', '
 
 - **主要指标**：每卡吞吐统计输入和输出 token，含缓存命中，分母是整个部署的 GPU，1P1D 为 12 张，2P1D 为 16 张。第二个 prefill 把 P90 TTFT 从 0.423 s 降到 0.286 s，代价是每卡吞吐少四分之一；P90 交互性由同一个 decode 决定，只变了 1.3%。
 - **两个点都偏高。** roofline 给每一步的 device 时间计的是下界，且不计 host 时间（[10_analytical_laws.md，D67.1](../../atom/compass/design/10_analytical_laws.md#d671-the-accuracy-goal-for-the-analytical-method)），所以吞吐和交互性都高于这两种形状实际能达到的值。两个点之间互相比较，不要和真实运行比较。
-- **`seconds by method`**：`analytical` 来自 datasheet 和探测到的峰值；`declared` 是 MoE 和 LM head 的项，它们的集合通信要读 datasheet 里假设的节点内拓扑（`atom/compass/devices/mi355x.json`）。没有任何一步被拒绝，所以两次运行都不是覆盖报告。
+- **`seconds by method`**：`analytical` 来自 datasheet 和探测到的峰值；`declared` 是 MoE 和 LM head 的项，它们的集合通信要读 datasheet 里假设的节点内拓扑（`compass/cost/devices/mi355x.json`）。没有任何一步被拒绝，所以两次运行都不是覆盖报告。
 - **`treatments`**：空闲的 prefill 组跑 dummy 前向的那些步（[#4501](https://github.com/jgong5/ATOM/issues/4501)）。
 - **显存。** 每个引擎的 `$OUT/lp-engine-<P 或 D>.dp<rank>.json` 里有它的显存项。在 `memory.readings` 下，权重和 buffer 是 `analytical`，来自模型构建；读数给出的每一项都是 `declared`，带着它们的 `assumed` 说明，见第 1 步。
 
@@ -294,7 +294,7 @@ Laws: none; the step roofline alone priced every step.
 
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
-| 检查打印 `the step roofline refuses each step it is asked for, leaving these modules unclassified: <class> at <module> (<why>)` | roofline 没有该模块的计价公式（`atom/compass/run/modules.py`），运行会拒绝每一步，成为一份覆盖报告 | 按类名查它的 issue：`gh issue list --repo jgong5/ATOM --state all --search '<class> unclassified'`，或查标题范围为 `compass(run.modules)` 的 issue：已关闭的会写明给它计价的提交，换用包含该提交的树；未关闭的是正在做的工作；查不到就新开一个，附上这一行、模型和参数 |
+| 检查打印 `the step roofline refuses each step it is asked for, leaving these modules unclassified: <class> at <module> (<why>)` | roofline 没有该模块的计价公式（`compass/engines/atom/run/modules.py`），运行会拒绝每一步，成为一份覆盖报告 | 按类名查它的 issue：`gh issue list --repo jgong5/ATOM --state all --search '<class> unclassified'`，或查标题范围为 `compass(run.modules)` 的 issue：已关闭的会写明给它计价的提交，换用包含该提交的树；未关闭的是正在做的工作；查不到就新开一个，附上这一行、模型和参数 |
 | 检查打印 `lacking memory readings: stale (ATOM src)`，`recorded '<digest>', this run reads '<digest>'` | store 里的读数是另一棵 ATOM 树启动时取的，显存预留可能不同 | 在这棵树上重新取，放进它的 `made by:` 行给出的新 store，即当前目录下的 `cal@<digest>/store`，并在 `RUN` 里指定这个 store |
 | 2P1D 或 1P2D 启动时拒绝：`router_in_s is 6.103515625e-05 and router_s 6.103515625e-05; each hop through the router LP needs a positive lookahead, so 0 < router_in_s < router_s` | 树早于 [#4540](https://github.com/jgong5/ATOM/issues/4540)：没有 host law 时，进入 LP `router` 的一跳占满了路由的整个下限 | 换用包含 #4540 的树 |
 | `deploy: the prefill instance exited before it answered`，其 `server.log` 以 `this deployment offloads no KV to a Mooncake Store and the run file has a mooncake_store entry` 结尾 | `PREFILL_ENV` 写成了多行，`deploy.sh` 只读第一行（[#4587](https://github.com/jgong5/ATOM/issues/4587)），`ATOM_KV_OFFLOAD` 没传到 prefill | 把 `PREFILL_ENV` 写在一行里，如第 0 步 |

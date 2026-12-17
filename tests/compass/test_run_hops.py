@@ -5,7 +5,7 @@ prefill-decode run from its own entry, and the floor where none is stated,
 which the run summary names.
 
 Each run file is built from the flags `compass run` and `deploy.sh run` take
-and read back through `run.channel_table`, as the traffic LP reads it.
+and read back through `topology.channel_table`, as the traffic LP reads it.
 """
 
 import argparse
@@ -33,11 +33,12 @@ from atom.compass.drive import runfile
 from atom.compass.run.step_grid import keyed
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom import topology
 
 LAWS = REPO / "scripts/compass/laws"
 #: The node-18 TP1 law file, which a TP1 1P1D cell runs.
 TP1 = LAWS / "qwen3.8-27b-tp1-mi308x-ptl-disabled-661ef7661.json.xz"
-FLOOR = compass_run.HOP_FLOOR_S
+FLOOR = topology.HOP_FLOOR_S
 #: Each channel's lookahead before the hops left the code and the spec: the
 #: serving path's HTTP transport, the ZMQ request and output and the SSE stream
 #: as node-18 medians, the write request as a node-18 p10, and the router's
@@ -195,7 +196,7 @@ def test_each_side_of_a_prefill_decode_run_takes_the_hops_fitted_under_its_confi
         got = lookaheads(run)
 
         assert {k: run[k] for k in hops_p} == hops_p
-        assert run[compass_run.DECODE_HOPS] == hops_d
+        assert run[topology.DECODE_HOPS] == hops_d
         assert got["traffic->frontend-P:http"] == pytest.approx(1e-3 + 2e-3)
         assert got["frontend-D->traffic:stream"] == pytest.approx(7e-4 + 2e-3)
         assert got["frontend-P->frontend-D:relay"] == 2e-3
@@ -239,7 +240,7 @@ def test_each_side_of_a_v4_pro_pair_picks_its_hops_under_the_kv_role_deploy_sh_a
     run = runfile.prefill_decode(parsed(tmp_path, *flags), *sides, "intra_node")
 
     assert {k: run[k] for k in hops["prefill"]} == hops["prefill"]
-    assert run[compass_run.DECODE_HOPS] == hops["decode"] != hops["prefill"]
+    assert run[topology.DECODE_HOPS] == hops["decode"] != hops["prefill"]
 
 
 def test_an_entry_with_no_router_hop_charges_its_floor_and_lists_it(tmp_path):

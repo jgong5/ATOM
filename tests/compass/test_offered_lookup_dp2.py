@@ -23,24 +23,18 @@ from types import SimpleNamespace
 import zmq
 
 from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.clock import (
-    ARRIVAL,
-    NER,
-    TAR,
-    ClockAuthority,
-    LpId,
-    single_engine_table,
-)
-from atom.compass.clock.channels import (
-    add_lmcache,
-    add_mooncake_store,
-    prefill_decode_table,
-)
+from atom.compass.clock import ARRIVAL, NER, TAR, ClockAuthority, LpId
 from atom.compass.kv import mooncake_store as store_shell
 from atom.compass.kv.lmcache_mp import _OwnedDriver
 from atom.model_engine.engine_core import EngineCore
 from atom.utils.clock import LPRuntime, WrappedSocket
+from compass.engines.atom import topology
+from compass.engines.atom.topology import (
+    add_lmcache,
+    add_mooncake_store,
+    prefill_decode_table,
+    single_engine_table,
+)
 
 INF = math.inf
 IPC = 2.0**-10
@@ -96,7 +90,7 @@ def _add_inside_the_forward(table, server, offer_lookups_on):
     thread saw, each member's clock and calls after the forward, and the
     runtimes."""
     timeline, endpoint = _Timeline(), f"inproc:3767b-{uuid.uuid4().hex}"
-    members = compass_run._members(table, 2)
+    members = topology._members(table, 2)
     server_sock = clock_transport.serve(
         ClockAuthority(table, timeline=timeline, members=members), endpoint
     )

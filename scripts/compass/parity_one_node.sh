@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 #
-# The scheduling-parity test on one node: one workload (atom/compass/parity/
+# The scheduling-parity test on one node: one workload (compass/engines/atom/parity/
 # traffic.py) at one configuration on the real engine, recording
 # each step, then on the simulated runner replaying the real steps' times
-# (atom/compass/parity/replay.py), and the two records compared per DP rank.
+# (compass/engines/atom/parity/replay.py), and the two records compared per DP rank.
 #
 # Usage: parity_one_node.sh OUT_DIR
 #   CONFIG           tp2: -tp 2 --enable-dp-attention (default). tp2-plain: tp2
@@ -58,7 +58,7 @@
 #                    tokens; the real run to a real `lmcache server` started
 #                    beside it with LMCACHE_FLAGS, the simulated one to LP lmcache
 #                    with the same flags, its request loop on the declared laws
-#                    of atom/compass/kv/lmcache_server.py (DECLARED_LAWS) and its
+#                    of compass/engines/atom/kv/lmcache_server.py (DECLARED_LAWS) and its
 #                    copies on the readings' interconnect.host_link,
 #                    which they then hold. Every request starts with PREFIX_WORDS
 #                    shared words (default 600). Default 0.
@@ -244,10 +244,12 @@ if sides != ".":
     spec["rapidserve"] = True
 if lmcache:
     from atom.compass.kv.lmcache_server import DECLARED_LAWS as laws
+    from atom.utils import envs
 
-    # The entry `compass advice` writes; LP lmcache sizes a rank's state
-    # image from the simulated engine's plan.
-    spec["lmcache"] = {"server": lmcache.split(), **laws}
+    # The entry `compass advice` writes, the lookup thread as both runs turn
+    # it; LP lmcache sizes a rank's state image from the simulated engine's plan.
+    thread = envs.OFFLOAD_MP_LOOKUP_THREAD
+    spec["lmcache"] = {"server": lmcache.split(), "lookup_thread": thread, **laws}
 Path(run).write_text(json.dumps(spec))
 EOF
 CLOCK=()

@@ -35,7 +35,7 @@
 #   ATOMESH             the router binary (default: atomesh)
 #   ATOM_COMPASS_PARITY_RECORD
 #                       when set, each server records its steps
-#                       (atom/compass/parity) under it, in prefill/ and decode/,
+#                       (compass/engines/atom/parity) under it, in prefill/ and decode/,
 #                       or prefill<k>/ and decode<k>/ above one server of a side
 #   BENCHMARK_KIND ROUTER_POLICY ATOM_PD_RANK_MAPPING_POLICY
 #                       as `start_router` in .github/scripts/atomesh/pd_server_atom.sh
@@ -56,17 +56,18 @@
 # move, which makes it LP `router` of the run, and RUN_FILE gains `router_in_s`
 # unless it has one already, at `ipc_s`, borrowed: Atomesh logs no receipt to
 # measure its own from; and `router`, the binary that runs it, refused unless built from this tree's
-# atom/mesh (`router_binary` in atom/compass/run). Several servers of a side
+# atom/mesh (`router_binary` in compass/engines/atom/run). Several servers of a side
 # make it LP `router` too, as it chooses among them. As LP `router` it lists
 # each side's workers in RUN_FILE's `worker_order`, else by server, then DP
-# rank (`worker_order` in atom/compass/run). Otherwise
+# rank (`worker_order` in compass/engines/atom/run). Otherwise
 # the router has one worker per side, and ATOM's own DP dispatch picks the rank.
 #
 # It runs its own tree, as the gates do. Logs go beside RUN_FILE. It prints
 # `pd_sim: ready` once the router answers, and, --dp-aware, once it has counted
-# every DP rank of RUN_FILE's servers (atom/compass/drive/router_workers.py);
+# every DP rank of RUN_FILE's servers (compass/tools/drive/router_workers.py);
 # start the traffic LP then. Short of that count it exits 1, naming the
-# router's. It exits once every server has, 0 when each exited 0.
+# router's. A server that fails before it answers ends the run at once, exit 1,
+# naming it (`failed`). It exits once every server has, 0 when each exited 0.
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
@@ -108,6 +109,7 @@ server() { # role port kv_role dp_port instance count [exec]
     # Above one server of a side each is named, and names itself, by its index.
     local name=$1 kv="\"kv_role\":\"$3\",\"kv_connector\":\"compass\",\"compass_kv_write_req\":\"$KV_WRITE_REQ\""
     (($6 > 1)) && name=$1$5 kv+=",\"compass_instance\":$5"
+    names+=("$name")
     # uvicorn's keep-alive timeout runs on the LP clock, the router drops idle
     # connections on the wall clock: which comes first, and with it whether the
     # timeout takes a grant, would differ between runs. Only the router closes.
@@ -206,7 +208,21 @@ until (exec 3<>"/dev/tcp/127.0.0.1/$CLOCK_PORT") 2>/dev/null; do
     sleep 0.2
 done
 
-servers=() urls=()
+# failed: the first server, by its log's name, that failed before it answered,
+# and how: exited, or its engine raised (`engine_raised`, _lib.sh's stopgap for
+# #4873, read in the server's log).
+failed() {
+    local i log
+    for i in "${!servers[@]}"; do
+        log=$OUT/${names[$i]}.log
+        kill -0 "${servers[$i]}" 2>/dev/null ||
+            { echo "${names[$i]} failed at start: its server exited; see $log"; return; }
+        ! engine_raised "$log" ||
+            { echo "${names[$i]} failed at start: its engine raised; see $log"; return; }
+    done
+}
+
+servers=() urls=() names=()
 for spec in "${specs[@]}"; do
     read -r role port kv_role dp_port k n <<<"$spec"
     exec_prefix=()
@@ -217,7 +233,7 @@ for spec in "${specs[@]}"; do
 done
 for i in "${!specs[@]}"; do
     read -r role port _ <<<"${specs[$i]}"
-    compass_wait_up "$role" "${servers[$i]}" "http://127.0.0.1:$port/health"
+    compass_wait_up "$role" "${servers[$i]}" "http://127.0.0.1:$port/health" failed
 done
 
 launch=("$ATOMESH" launch --host 127.0.0.1 --port "$ROUTER_PORT" --pd-disaggregation
@@ -225,7 +241,7 @@ launch=("$ATOMESH" launch --host 127.0.0.1 --port "$ROUTER_PORT" --pd-disaggrega
     --prometheus-port "$PROMETHEUS_PORT")
 echo "pd_sim: router ${launch[*]}"
 env "${router_env[@]}" "${launch[@]}" >"$OUT/router.log" 2>&1 &
-compass_wait_up router $! "http://127.0.0.1:$ROUTER_PORT/v1/models"
+compass_wait_up router $! "http://127.0.0.1:$ROUTER_PORT/v1/models" failed
 # As deploy.sh serves it: a --dp-aware router that counted every worker.
 if ((${#dp_aware[@]})); then
     why=$(python3 -m atom.compass.drive.router_workers "$RUN_FILE" "$OUT/router.log" 2>&1) || {

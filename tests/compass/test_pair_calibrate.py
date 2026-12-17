@@ -185,9 +185,13 @@ def _setup(tmp_path, **more) -> dict:
         (tree / "atom" / name).write_text(text)
     for name in ("rules.py", "provenance.py"):
         shutil.copy(
-            ROOT / "atom/compass/artifacts" / name, tree / "atom/compass/artifacts"
+            ROOT / "compass/cost/artifacts" / name, tree / "atom/compass/artifacts"
         )
     (tree / ".compass-commit").write_text("cafe\n")
+    # The ATOM digest reads Compass's run package by its path.
+    run_init = tree / "compass/engines/atom/run/__init__.py"
+    run_init.parent.mkdir(parents=True)
+    run_init.write_text(ATOM["compass/run/__init__.py"])
     for path, text in (
         (tree / "scripts/compass/deploy.sh", DEPLOY),
         (tree / "scripts/compass/client.sh", CLIENT),
@@ -202,7 +206,7 @@ def _setup(tmp_path, **more) -> dict:
         sys.executable,
         PAIR / "digest.py",
         "atom",
-        "atom/compass/run/__init__.py",
+        "compass/engines/atom/run/__init__.py",
     ]
     digest = subprocess.run(
         digest, cwd=tree, capture_output=True, text=True, check=True

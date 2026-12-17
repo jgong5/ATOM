@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The run file's ``store_paired`` (`atom.compass.run.STORE_PAIRED`), and LP
+"""The run file's ``store_paired`` (`compass.engines.atom.topology.STORE_PAIRED`), and LP
 mooncake_store answering its calls under it.
 
 What each group defends:
@@ -28,6 +28,7 @@ from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.kv import mooncake_store_server as store
+from compass.engines.atom import topology
 
 STORE = LpId("mooncake_store")
 
@@ -51,7 +52,7 @@ def test_the_key_marks_the_store_as_answering_in_pairs():
     [
         ({compass_run.STORE_PAIRED: 1}, TypeError, "store_paired is 1"),
         (
-            {compass_run.STORE_PAIRED: True, compass_run.DECODE_LEAD: False},
+            {compass_run.STORE_PAIRED: True, topology.DECODE_LEAD: False},
             ValueError,
             "rides its decode_lead",
         ),

@@ -36,6 +36,7 @@ from atom.model_engine.arg_utils import (
     compose_kv_offload_config,
     kv_offload_connector_config,
 )
+from compass.engines.atom import topology
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/deploy.sh"
@@ -256,7 +257,7 @@ def test_a_deployment_joins_both_instances_to_its_authority_behind_the_router(
     lps = {lp.name for lp in compass_run.channel_table(run).registry.ids()}
     assert lps == {"traffic", "frontend-P", "engine-P", "frontend-D", "engine-D"}
     assert run["out_dir"] == str(d) and run["client_runs"] is None
-    assert compass_run._widths(run) == (2, 1)
+    assert topology._widths(run) == (2, 1)
     authority = json.loads((d / "authority.argv.json").read_text())
     clock = run["clock_endpoint"]
     assert authority[2:] == [
@@ -485,7 +486,7 @@ def test_a_record_pairs_the_clock_of_each_other_node_it_starts_an_instance_on(
     assert (d / "run.json").exists()
     ran = (tmp_path / "on.log").read_text().splitlines()
     assert ran[0] == f"bash {d}/prefill1.sh"
-    serve = f"python3 -I -u {TREE}/atom/compass/drive/clock_pair.py serve"
+    serve = f"python3 -I -u {TREE}/compass/engines/atom/drive/clock_pair.py serve"
     paired = d / "clock_pairs.jsonl"
     if node is None:
         assert not paired.exists() and serve not in ran
@@ -554,7 +555,7 @@ def test_a_node_whose_prefix_carries_no_stdin_is_paired_through_its_override(
 
     assert script.returncode == 0, err
     assert (d / "run.json").exists()
-    serve = f"python3 -I -u {TREE}/atom/compass/drive/clock_pair.py serve"
+    serve = f"python3 -I -u {TREE}/compass/engines/atom/drive/clock_pair.py serve"
     relayed = (tmp_path / "on.log").read_text().splitlines()
     assert relayed[0] == f"bash {d}/prefill1.sh"
     paired = d / "clock_pairs.jsonl"

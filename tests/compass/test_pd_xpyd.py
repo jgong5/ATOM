@@ -5,14 +5,15 @@ Each deployment is its own frontend and engine LP pair, the router chooses
 among them on its own clock, and decode sends each write request to the
 prefill deployment the relayed engine id names.
 
-Without a driver: the channel table and the refusals; the connector's choice
-of deployment; atomesh, built from this tree, between scripted frontends as in
+Without a run: the channel table and the refusals; the connector's choice of
+deployment; atomesh, built from this tree, between scripted frontends as in
 `test_router_lp_acceptance`, twice, under two hash seeds and random host delays.
-With one, `pd_sim.sh` runs 2P2D at TP1 under a constant stub, twice, and
-`check_run` holds the runs to the scenario checks and each engine LP's rows to
-the timeline the stub implies. With `ATOM_COMPASS_DSPARK_MODEL` and atomesh,
-and no driver, it runs DeepSeek-V4.1-Flash's 2P2D at DP 2 behind the 6P16D
-share-cache recipe's router (`RECIPE`, --dp-aware) the same way.
+With the inputs `test_pd_slice`'s runs take, `pd_sim.sh` runs 2P2D at TP1 under
+a constant stub, twice, and `check_run` holds the runs to the scenario checks
+and each engine LP's rows to the timeline the stub implies. With
+`ATOM_COMPASS_DSPARK_MODEL` and atomesh, it runs DeepSeek-V4.1-Flash's 2P2D at
+DP 2 behind the 6P16D share-cache recipe's router (`RECIPE`, --dp-aware) the
+same way. No run needs a driver.
 """
 
 import json
@@ -61,10 +62,11 @@ from test_vertical_slice import (
 )
 
 from atom.compass import run as compass_run
-from atom.compass.clock import LpId, prefill_decode_table
+from atom.compass.clock import LpId
 from atom.compass.detect.scenario import check_run
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.held_ports import held_ports
 
 XPYD = {"prefill_instances": 2, "decode_instances": 2}
@@ -436,7 +438,7 @@ def test_each_request_takes_the_least_load_deployment_and_rank_under_any_delay(
     assert list(scripted_runs.values()) == [want, want]
 
 
-# --- with a driver: pd_sim.sh at 2P2D ------------------------------------------
+# --- pd_sim.sh at 2P2D --------------------------------------------------------
 
 #: Each port name pd_sim.sh reads, by its offset in a block of held ports; a
 #: server k of a side takes its port plus k and its DP port plus 16k.
@@ -589,7 +591,7 @@ def test_2p2d_meets_every_scenario_check_under_the_step_roofline(xpyd_roofline_r
     _every_check_with_requests_on_every_deployment(xpyd_roofline_runs, timeline=False)
 
 
-# --- the share-cache recipe's router, at DP 2, with no driver ------------------
+# --- the share-cache recipe's router, at DP 2 ---------------------------------
 
 #: DeepSeek-V4.1-Flash's config and tokenizer, as `test_spec_scenario` takes it.
 DSV41 = os.environ.get("ATOM_COMPASS_DSPARK_MODEL")

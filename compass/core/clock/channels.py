@@ -1,0 +1,370 @@
+# SPDX-License-Identifier: MIT
+"""The channels between logical processes, and how far apart that puts them.
+
+A channel is one real communication path from a sending endpoint to a
+receiving endpoint, named ``src->dst:kind#inst``. Its lookahead is a floor on
+the delay any message on it suffers before it takes effect on the receiver,
+and its receive mode says who takes a message off it: ``thread`` when a
+transport or handler thread receives and the clock owner releases each message
+and waits for it to be handled, ``inline`` when the owner receives it itself.
+
+Lookahead is per channel, not per pair of processes: a frontend and an engine
+are joined by several channels, and two processes with no channel between them
+have no lookahead at all -- declaring one would describe a path that does not
+exist. What a grant needs is the distance ``D(j->i)``: the least summed
+lookahead over every channel path from *j* to *i*, infinite when there is none.
+Lookahead is static, so the distances are computed once, by Floyd-Warshall,
+and again only if a channel is declared afterwards.
+
+A channel into an LP may be marked *offering*: its handler, or a thread its
+handler wakes, offers a send that the clock owner makes at the message's
+arrival (`atom.utils.clock.LPRuntime.offer`), so the authority grants an LP
+waiting in TAR such a message's arrival first (`ClockAuthority`, #3767).
+
+A channel may instead be marked *quiet*: its messages are read at the
+receiver's own next look, never acted on at their arrival, so an LP idling in
+NER is not granted a quiet message's arrival: the message is released with the
+grant that reaches past it (an LP with nothing else to wait for is still woken
+by it). LP fabric's answers are quiet (`atom.compass.kv.fabric`): an engine
+polls them where it polls the completions it would have priced itself.
+
+An LP may declare its reactions (`ChannelTable.mark_reactions`): per kind of
+channel into it, the kinds of channel out of it a message there can provoke,
+each with its least delay from the message's arrival to the send; ``*``
+stands for every kind not named. A kind it does not list is never provoked,
+and an inbound kind it leaves out provokes every kind at 0. `reach` and
+`reaction_distance` follow the declarations, `reach` adding each intermediate
+receiver's delay. A channel out of an LP may be marked
+*promising*: its sender may promise no send on it before a time
+(`ClockAuthority`).
+"""
+
+import heapq
+import math
+from dataclasses import dataclass
+from enum import StrEnum
+
+from .identity import LpId
+from .registry import LpRegistry
+
+
+class ReceiveMode(StrEnum):
+    THREAD = "thread"
+    INLINE = "inline"
+
+
+@dataclass(frozen=True, slots=True)
+class Channel:
+    """One declared channel. Frozen: the accessors hand it out."""
+
+    name: str
+    source: LpId
+    target: LpId
+    lookahead_s: float
+    receive: ReceiveMode
+
+
+class ChannelTable:
+    """The channel list of a run, addressed by channel name."""
+
+    def __init__(self, registry: LpRegistry) -> None:
+        self.registry = registry
+        self._channels: dict[str, Channel] = {}
+        self._distances: dict[tuple[LpId, LpId], float] | None = None
+        # Each LP's channels out and in, by name; a declare empties both.
+        self._from: dict[LpId, tuple[Channel, ...]] = {}
+        self._into: dict[LpId, tuple[Channel, ...]] = {}
+        # The offering channels' names, an ordered set; the quiet ones too.
+        self._offering: dict[str, None] = {}
+        self._quiet: dict[str, None] = {}
+        # LP -> inbound channel kind, or ANY -> outbound kind, or ANY -> the
+        # least delay from a message there to a send it provokes there; an LP
+        # not here reacts on every outbound channel at once.
+        self._reactions: dict[LpId, dict[str, dict[str, float]]] = {}
+        # target LP -> channel name -> reach(name, target)
+        self._reach: dict[LpId, dict[str, float]] = {}
+        # The promising channels' names, an ordered set.
+        self._promising: dict[str, None] = {}
+        # Whether its LPs' declarations are a decode lead's (ATOM's adapter's
+        # `compass.engines.atom.topology.mark_decode_lead`), whose terms follow
+        # them in every state (`ClockAuthority`).
+        self.decode_lead = False
+        # The LPs that answer calls in pairs (`mark_paired`), an ordered set.
+        self._paired: dict[LpId, None] = {}
+
+    def declare(
+        self,
+        name: str,
+        source: LpId,
+        target: LpId,
+        lookahead_s: float,
+        receive: str,
+    ) -> Channel:
+        """Declare one channel. A zero lookahead is accepted; it serializes the two ends."""
+        self.registry.require(source)
+        self.registry.require(target)
+        if source == target:
+            raise ValueError(
+                f"{name!r} joins {source} to itself; a channel crosses two logical processes"
+            )
+        if name in self._channels:
+            raise ValueError(f"{name!r} is already declared as {self._channels[name]}")
+        lookahead = float(lookahead_s)
+        if not math.isfinite(lookahead) or lookahead < 0.0:
+            raise ValueError(
+                f"the lookahead of {name!r} must be a finite number of seconds and "
+                f"not negative, got {lookahead_s!r}"
+            )
+        if receive not in tuple(ReceiveMode):
+            raise ValueError(
+                f"the receive mode of {name!r} must be one of "
+                f"{', '.join(ReceiveMode)}, got {receive!r}"
+            )
+        channel = Channel(name, source, target, lookahead, ReceiveMode(receive))
+        self._channels[name] = channel
+        self._distances = None
+        self._reach.clear()
+        self._from.clear()
+        self._into.clear()
+        return channel
+
+    def channel(self, name: str) -> Channel:
+        """The channel called `name`, or a refusal listing every declared name."""
+        found = self._channels.get(name)
+        if found is None:
+            declared = ", ".join(sorted(self._channels)) or "<none>"
+            raise KeyError(f"{name!r} is not a declared channel; declared: {declared}")
+        return found
+
+    def channels_into(self, lp: LpId) -> tuple[Channel, ...]:
+        """Every channel whose receiver is `lp`, by name."""
+        self.registry.require(lp)
+        if lp not in self._into:
+            self._into[lp] = tuple(
+                c for _, c in sorted(self._channels.items()) if c.target == lp
+            )
+        return self._into[lp]
+
+    def channels_from(self, lp: LpId) -> tuple[Channel, ...]:
+        """Every channel whose sender is `lp`, by name."""
+        self.registry.require(lp)
+        if lp not in self._from:
+            self._from[lp] = tuple(
+                c for _, c in sorted(self._channels.items()) if c.source == lp
+            )
+        return self._from[lp]
+
+    def mark_offering(self, *names: str) -> None:
+        """Mark each channel named as offering: its handler may offer a send."""
+        for name in names:
+            self.channel(name)
+        self._offering.update(dict.fromkeys(names))
+
+    def offering(self, name: str) -> bool:
+        """Whether the handler of a message on `name` may offer a send."""
+        return name in self._offering
+
+    def mark_quiet(self, *names: str) -> None:
+        """Mark each channel named as quiet: its messages are read at the
+        receiver's next look, so none ends an idle receiver's grant. A channel
+        is offering or quiet, not both."""
+        for name in names:
+            self.channel(name)
+            if name in self._offering:
+                raise ValueError(
+                    f"{name!r} is offering; a quiet channel offers nothing"
+                )
+        self._quiet.update(dict.fromkeys(names))
+
+    def quiet(self, name: str) -> bool:
+        """Whether a message on `name` is read at its receiver's next look."""
+        return name in self._quiet
+
+    def mark_reactions(self, lp: LpId, reactions: dict) -> None:
+        """Declare, for each kind of channel into `lp`, the kinds of channel out
+        of it that a message there can provoke: a sequence of kinds, each at
+        delay 0, or a mapping of each kind to its least delay, in seconds,
+        from the message's arrival to the send. `ANY` names every kind not
+        named, inbound or outbound. An inbound kind left out can provoke a
+        send on every channel out of `lp` at once."""
+        self.registry.require(lp)
+        declared = {}
+        for into, provoked in reactions.items():
+            if not isinstance(provoked, dict):
+                provoked = dict.fromkeys(provoked, 0.0)
+            for out, delay in provoked.items():
+                if not (math.isfinite(delay) and delay >= 0.0):
+                    raise ValueError(
+                        f"{lp}'s delay from {into} to {out} is {delay!r}; it is "
+                        "a finite number of seconds and not negative"
+                    )
+            declared[into] = {out: float(d) for out, d in provoked.items()}
+        self._reactions[lp] = declared
+        self._reach.clear()
+
+    def declares(self, lp: LpId) -> bool:
+        """Whether `lp` declared its reactions."""
+        return lp in self._reactions
+
+    def mark_paired(self, lp: LpId) -> None:
+        """Declare that `lp` answers calls in pairs. A message on a channel
+        ``X->lp:k`` provokes only ``lp->X:k``, its reverse, where the table
+        declares it, no sooner than its arrival, and a channel in with no
+        reverse provokes nothing; `lp` sends on a reverse only to answer a
+        call released to it there, one reply a call; and its daemon deadline
+        sends nothing. `ClockAuthority` counts each reverse's unanswered
+        calls, starts a reverse with none from the next call's arrival, and
+        refuses a reply with none (an orphan reply)."""
+        self.registry.require(lp)
+        self._paired[lp] = None
+        self._reactions[lp] = {}
+        self._reach.clear()
+
+    def paired(self, lp: LpId) -> bool:
+        """Whether `lp` answers calls in pairs (`mark_paired`)."""
+        return lp in self._paired
+
+    def reverse(self, name: str) -> str | None:
+        """``Y->X:k`` of channel ``X->Y:k``, where the table declares it,
+        else None."""
+        c = self.channel(name)
+        back = f"{c.target.name}->{c.source.name}:{name.rpartition(':')[2]}"
+        return back if back in self._channels else None
+
+    def reacts(self, into: str, out: str) -> bool:
+        """Whether a message on `into` can provoke its receiver's send on `out`."""
+        return self.reaction_delay(into, out) < math.inf
+
+    def reaction_delay(self, into: str, out: str) -> float:
+        """The least seconds from a message on `into` to the send on `out` it
+        provokes at its receiver: 0 where the receiver declares none, and
+        ``+inf`` where its declaration says it provokes none."""
+        target = self.channel(into).target
+        if target in self._paired:  # a call provokes its reverse alone
+            return 0.0 if out == self.reverse(into) else math.inf
+        declared = self._reactions.get(target)
+        if declared is None:
+            return 0.0
+        k_in = kind_of(into)
+        provoked = declared.get(k_in, declared.get(ANY))
+        if provoked is None:
+            return 0.0
+        return provoked.get(kind_of(out), provoked.get(ANY, math.inf))
+
+    def mark_promising(self, *names: str) -> None:
+        """Mark each channel named as promising: its sender may promise no send
+        on it before a time."""
+        for name in names:
+            self.channel(name)
+        self._promising.update(dict.fromkeys(names))
+
+    def promising(self, name: str) -> bool:
+        """Whether the sender on `name` may promise no send on it before a time."""
+        return name in self._promising
+
+    def reach(self, name: str, target: LpId) -> float:
+        """The least lookahead from a message on `name`, at its receiver, to a
+        message arriving at `target`, over the sends each receiver's reactions
+        allow: zero when `name` goes into `target`."""
+        self.registry.require(target)
+        if target not in self._reach:
+            self._reach[target] = self._reach_into(target)
+        return self._reach[target].get(self.channel(name).name, math.inf)
+
+    def reaction_distance(self, source: LpId, target: LpId) -> float:
+        """``D(source->target)`` over the reactions: the least lookahead of a
+        channel out of `source` plus its reach; zero to itself."""
+        if source == target:
+            return 0.0
+        return min(
+            (
+                c.lookahead_s + self.reach(c.name, target)
+                for c in self.channels_from(source)
+            ),
+            default=math.inf,
+        )
+
+    def _reach_into(self, target: LpId) -> dict[str, float]:
+        dist = {c.name: 0.0 for c in self._channels.values() if c.target == target}
+        heap = [(0.0, name) for name in sorted(dist)]
+        while heap:
+            d, out = heapq.heappop(heap)
+            if d > dist[out]:
+                continue
+            via = d + self._channels[out].lookahead_s
+            for into in self.channels_into(self._channels[out].source):
+                if into.target == target:
+                    continue
+                # The receiver of `into` sends on `out` its delay later.
+                at = via + self.reaction_delay(into.name, out)
+                if at < dist.get(into.name, math.inf):
+                    dist[into.name] = at
+                    heapq.heappush(heap, (at, into.name))
+        return dist
+
+    def lookahead(self, name: str) -> float:
+        return self.channel(name).lookahead_s
+
+    def recv_mode(self, name: str) -> ReceiveMode:
+        return self.channel(name).receive
+
+    def distance(self, source: LpId, target: LpId) -> float:
+        """``D(source->target)``: zero to itself, infinite with no channel path."""
+        self.registry.require(source)
+        self.registry.require(target)
+        if source == target:
+            return 0.0
+        if self._distances is None:
+            self._distances = self._floyd_warshall()
+        return self._distances.get((source, target), math.inf)
+
+    def _floyd_warshall(self) -> dict[tuple[LpId, LpId], float]:
+        # Absent pairs are infinite. Diagonal entries are never read.
+        d: dict[tuple[LpId, LpId], float] = {}
+        for c in self._channels.values():
+            d[c.source, c.target] = min(
+                d.get((c.source, c.target), math.inf), c.lookahead_s
+            )
+        ids = self.registry.ids()
+        for k in ids:
+            for j in ids:
+                for i in ids:
+                    via = d.get((j, k), math.inf) + d.get((k, i), math.inf)
+                    if via < d.get((j, i), math.inf):
+                        d[j, i] = via
+        return d
+
+
+#: In a declaration (`ChannelTable.mark_reactions`), every kind it does not name.
+ANY = "*"
+
+
+def kind_of(name: str) -> str:
+    """A channel name's kind: ``http`` of ``traffic->router:http``, ``request``
+    of ``frontend->engine:request#dp0``."""
+    return name.rpartition(":")[2].partition("#")[0]
+
+
+#: The kind of a prefill engine's channel to its frontend under early handoff:
+#: when its scheduler first schedules a request, the frontend answers the router.
+EARLY_ANSWER = "early_answer"
+
+
+@dataclass(frozen=True, slots=True)
+class DecodeLead:
+    """What a decode lead's declarations come from, in seconds: the
+    least device time a prefill engine's cost backend charges an output step,
+    and the least intake a decode frontend charges a relayed request, the
+    lesser of its ``http_intake`` term's ``fixed_s`` and ``idle_s``."""
+
+    step_s: float
+    intake_s: float
+
+    def __post_init__(self) -> None:
+        for name in ("step_s", "intake_s"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise ValueError(
+                    f"a decode lead's {name} is {value!r}; it is a finite number "
+                    "of seconds and not negative"
+                )

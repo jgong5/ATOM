@@ -12,10 +12,10 @@ unprefetched and look up blocking, and with ``OFFLOAD_LOOKUP_DEFER_S=0`` the
 prefetched one is deferred once, then looks up blocking too: a lookup job is
 priced above a step, so its reply is not in by the next pass.
 
-The same runs under the step roofline alone, on the level-1 machine at the
-cards' platform, meet the same checks, and a request whose prefix a load
-brought back prefills on fewer uncached tokens than the first request's whole
-first pass: a load reaches the price only as cached tokens.
+The same runs under the step roofline alone, on the level-1 machine, meet the
+same checks, and a request whose prefix a load brought back prefills on fewer
+uncached tokens than the first request's whole first pass: a load reaches the
+price only as cached tokens.
 
 Two more runs serve DeepSeek-V4.1-Flash as the prefill instance of ROCm/ATOM's
 6P16D C1228 share-cache recipe (`P_INSTANCE`), routed by ``--dp-load-balance
@@ -25,8 +25,9 @@ goes to both ranks, the other one loading the prefix from the server. They
 need `ATOM_COMPASS_DSPARK_MODEL`, as `test_spec_scenario` does, read readings
 published for them, as its DSpark run does, and no driver.
 
-The runs need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in
-`test_vertical_slice`, and as many GPUs in ``HIP_VISIBLE_DEVICES`` as DP ranks.
+The one-deployment and two-rank runs need `ATOM_COMPASS_SLICE_MODEL`, as in
+`test_vertical_slice`, and no driver: each reads readings published for it on
+the machine it prices, `CRS005`, or the level-1 machine under the roofline.
 """
 
 import copy
@@ -35,7 +36,6 @@ import json
 import math
 import os
 import re
-import shlex
 import subprocess
 import sys
 import threading
@@ -45,7 +45,6 @@ from pathlib import Path
 import pytest
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
 from test_lmcache_lp import lmcache_port  # noqa: F401  the lmcache_port fixture
-from test_lmcache_mp_engine import named_gpus, on_cards
 from test_parity_record import _config as _parity_config
 from test_parity_record import _key
 from test_parity_record import _Runner as _SimRunner
@@ -98,7 +97,8 @@ OFFLOAD_ENV = {
 ATOM_ARGS = ["--model", MODEL, "--enforce-eager", "--max-model-len", "2048"]
 DP2 = ["-tp", "2", "--enable-dp-attention", "--enable-expert-parallel"]
 CHUNK = 256  # the server's chunk, which `share_cache` needs ATOM to state too
-#: The machine the recipe's prefill instance runs on: one MI355X node.
+#: The machine the recipe's prefill instance runs on, one MI355X node, and the
+#: one the level-0 runs price on.
 CRS005 = TREE / "tests/compass/machines/mi355x-crs005.json"
 #: DeepSeek-V4.1-Flash's model directory, a config and a tokenizer, as
 #: `test_spec_scenario` takes it; no weight is read.
@@ -160,19 +160,6 @@ def _offload(port: int) -> dict[str, str]:
     }
 
 
-def _measure(out: Path, machine: Path, width: list, port: int) -> None:
-    """The readings, taken with a real lmcache server beside the engine."""
-    from atom.compass import cli
-
-    beside = shlex.join(["lmcache", "server", *_server(port)])
-    cli.main(
-        ["measure", "memory", "--gpu", named_gpus()]
-        + ["--beside", beside]
-        + ["--store", str(out / "store"), "--out", str(out / "measure")]
-        + ["--", *ATOM_ARGS, *width]
-    )
-
-
 def run_scenario(
     root: Path,
     seed: str,
@@ -182,12 +169,11 @@ def run_scenario(
     argv: list,
     named: tuple = (),
     backend=CONSTANT,
-    store=None,
 ) -> dict:
     """One run in its own process tree of a server of flags `argv`, priced by
     `backend` (`cost_overrides`) on ``root/machine.json``, reading the readings
-    in `store`, by default ``root/store``, its clock and server on `ports`;
-    with `named`, request k names DP rank ``named[k]``."""
+    in ``root/store``, its clock and server on `ports`; with `named`, request k
+    names DP rank ``named[k]``."""
     out = root / f"seed{seed}"
     out.mkdir()
     (clock_port, port), flags = ports, _server(server_port)
@@ -196,7 +182,7 @@ def run_scenario(
         out,
         clock_endpoint=f"tcp://127.0.0.1:{clock_port}",
         **cost_overrides(backend, machine),
-        store=str(store or root / "store"),
+        store=str(root / "store"),
         data_parallel_size=dp,
         bound_s=60.0,
         lmcache={"server": flags, "lookup_s": [STATION_S, 0.0], "request_s": STATION_S},
@@ -260,29 +246,29 @@ def _priced_machine(root: Path, machine: dict) -> dict:
     return machine
 
 
-def _cards() -> str:
-    return named_gpus()
+def _publish(root: Path, machine: dict, argv: list, port: int) -> None:
+    """`_priced_machine(root, machine)`, and in ``root/store`` the readings of
+    a server of flags `argv` offloading to the server on `port`, published for
+    it on that machine, as `compass measure memory` leaves them."""
+    spec = _priced_machine(root, machine)
+    env = dict(os.environ, **_offload(port), AITER_LOG_LEVEL="WARNING")
+    publish_entry_on_arch(root / "store", spec, argv, env)
 
 
 @pytest.fixture(scope="module", params=[1, 2], ids=["dp1", "dp2"])
-def measured(request, tmp_path_factory, lmcache_port):  # noqa: F811
+def published(request, tmp_path_factory, lmcache_port):  # noqa: F811
     """A server's flags at DP width 1 or 2, and the root whose store holds the
-    readings taken for them on this host's cards."""
+    readings published for them on `CRS005`."""
     dp = request.param
     root = tmp_path_factory.mktemp(f"lmcache_dp{dp}")
-    _priced_machine(root, on_cards(_cards()))
-    width = DP2 if dp > 1 else []
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("AITER_LOG_LEVEL", "WARNING")  # the readings are keyed by it
-        for name, value in _offload(lmcache_port).items():
-            mp.setenv(name, value)
-        _measure(root, root / "machine.json", width, lmcache_port)
-    return dp, root, [*ATOM_ARGS, *width, "--no-enable_prefix_caching"]
+    argv = [*ATOM_ARGS, *(DP2 if dp > 1 else []), "--no-enable_prefix_caching"]
+    _publish(root, json.loads(CRS005.read_text()), argv, lmcache_port)
+    return dp, root, argv
 
 
 @pytest.fixture(scope="module")
-def runs(measured, lmcache_port):  # noqa: F811
-    dp, root, argv = measured
+def runs(published, lmcache_port):  # noqa: F811
+    dp, root, argv = published
     # The run file names the lmcache port, so both runs share it.
     with held_ports(4) as ports:
         return dp, [
@@ -292,17 +278,13 @@ def runs(measured, lmcache_port):  # noqa: F811
 
 
 @pytest.fixture(scope="module")
-def roofline_runs(measured, lmcache_port):  # noqa: F811
-    """`runs` under the step roofline alone, on `ROOFLINE_MACHINE` at the
-    cards' platform, which the readings were taken on."""
-    dp, root, argv = measured
+def roofline_runs(published, lmcache_port):  # noqa: F811
+    """`runs` under the step roofline alone, on `ROOFLINE_MACHINE`, with the
+    readings published for it."""
+    dp, root, argv = published
     priced = root / "roofline"
     priced.mkdir()
-    machine = copy.deepcopy(ROOFLINE_MACHINE)
-    cards = on_cards(_cards())["device"]
-    for field in ("name", "arch", "ptl", "software_pinned_to"):
-        machine["device"][field] = cards[field]
-    _priced_machine(priced, machine)
+    _publish(priced, copy.deepcopy(ROOFLINE_MACHINE), argv, lmcache_port)
     with held_ports(4) as ports:
         return dp, [
             run_scenario(
@@ -313,7 +295,6 @@ def roofline_runs(measured, lmcache_port):  # noqa: F811
                 ports[2 * i : 2 * i + 2],
                 argv,
                 backend=ROOFLINE,
-                store=root / "store",
             )
             for i, seed in enumerate(("1", "2"))
         ]
@@ -325,9 +306,7 @@ def _p_instance_runs(root: Path, port: int, named: tuple = ()) -> list[dict]:
     DSpark run does. They need no driver."""
     if not DSV41:
         pytest.skip("a run needs ATOM_COMPASS_DSPARK_MODEL")
-    spec = _priced_machine(root, json.loads(CRS005.read_text()))
-    env = dict(os.environ, **_offload(port), AITER_LOG_LEVEL="WARNING")
-    publish_entry_on_arch(root / "store", spec, P_INSTANCE, env)
+    _publish(root, json.loads(CRS005.read_text()), P_INSTANCE, port)
     with held_ports(4) as ports, pytest.MonkeyPatch.context() as mp:
         mp.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", str(METRICS_S))
         return [

@@ -13,7 +13,7 @@
 # generation config, the tokenizer and its chat template, processor configs,
 # and the shard index, where the checkpoint has one. ATOM's quantization
 # config reads the header of each shard that index names, so the build writes
-# each shard as its header alone (atom/compass/drive/shard_headers.py).
+# each shard as its header alone (compass/engines/atom/drive/shard_headers.py).
 #
 # `gate_inputs.sh build DIR` writes each input under DIR/<repository>, and the
 # gates take DIR as COMPASS_GATE_INPUTS (scripts/compass/README.md).

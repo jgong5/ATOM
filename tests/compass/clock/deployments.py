@@ -10,7 +10,7 @@ forward cost is part of the lookahead of the channels that cross it.
 
 import functools
 
-from atom.compass.clock import prefill_decode_table, single_engine_table
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 from .participants import Engine, Frontend, Traffic
 

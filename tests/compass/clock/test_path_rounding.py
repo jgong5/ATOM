@@ -43,13 +43,9 @@ import pytest
 from atom.compass import run as compass_run
 from atom.compass.clock import NER, TAR, ClockAuthority, LpId
 from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import (
-    ANY,
-    ChannelTable,
-    DecodeLead,
-    prefill_decode_table,
-)
+from atom.compass.clock.channels import ANY, ChannelTable, DecodeLead
 from atom.compass.clock.registry import LpRegistry
+from compass.engines.atom.topology import prefill_decode_table
 
 INF = math.inf
 #: g1280_3P1D's run file: prefill's ipc_s and the router's hop in, the
