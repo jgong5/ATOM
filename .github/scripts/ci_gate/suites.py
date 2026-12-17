@@ -52,7 +52,7 @@ class Suite:
 
 
 # What the repository ships: the packages pyproject.toml declares.
-PRODUCT_DIRS = ("atom/",)
+PRODUCT_DIRS = ("atom/", "compass/")
 
 # Where, besides the product code, a suite's PR run may execute or read
 # something: how the product is installed, the CI's scripts, actions, data and
@@ -119,7 +119,7 @@ SUITES: tuple[Suite, ...] = (
         "ATOM Test",
         "ATOM Test",
         ("ci:full", "ci:atom"),
-        own_code=("atom/**",),
+        own_code=tuple(f"{d}**" for d in PRODUCT_DIRS),
         runs_for_run_areas=True,
         ignore=(_PRODUCT_DOCS, "atom/plugin/**", "atom/mesh/**"),
         smoke_job="Offline inference smoke test",

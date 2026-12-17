@@ -9,6 +9,9 @@ server this way, so the server resolves its config, an FP8 quantization's dtype
 among it, as on its machine's device. On a host with no driver, `torch.cuda`'s
 device queries answer as that device too (`driverless.answer_as`): a simulated
 runner asks them as it builds, its model and its attention metadata builder.
+There aiter also loads the JIT modules its image prebuilt, whatever arch their
+device code is for: none of their kernels runs, and a start reads their host
+functions, which take the arch as an argument (`driverless._prebuilt_kept`).
 
 Every process the server spawns, and each one those spawn, declares ARCH too,
 as the first step of its spawn command line: before it imports its parent's

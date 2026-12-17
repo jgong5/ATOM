@@ -43,10 +43,12 @@ from atom.compass.carriers import (
     tracestate_with,
 )
 from atom.compass.clock import NER, ClockAuthority, LpId
-from atom.compass.clock.channels import DecodeLead, prefill_decode_table
+from atom.compass.clock.channels import DecodeLead
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import CompassEventLoop, HttpChannel
+from compass.engines.atom import topology
+from compass.engines.atom.topology import prefill_decode_table
 
 STEP = 0.023 + SEQS + OUT
 INTAKE_P = {"fixed_s": 0.00234, "per_byte_s": 6e-9, "idle_s": 0.00234}
@@ -68,30 +70,30 @@ def _run(**more):
         "prefill_data_parallel_size": 2,
         "decode_data_parallel_size": 4,
         compass_run.WIDE_LOCAL_GRANTS: True,
-        compass_run.DECODE_LEAD: True,
+        topology.DECODE_LEAD: True,
         compass_run.STEP_LINEAR: [decode_law, _output_law()],
         "host": [_host(2, INTAKE_P), _host(4, INTAKE_D)],
     } | more
 
 
 def test_the_least_output_step_is_the_prefill_law_s():
-    assert compass_run.least_output_step(_run()) == pytest.approx(STEP)
+    assert topology.least_output_step(_run()) == pytest.approx(STEP)
     for zero in (
         _run(step_roofline=True),
         _run(prefill_pipeline_parallel_size=2, prefill_data_parallel_size=1),
         {k: v for k, v in _run().items() if k != compass_run.STEP_LINEAR},
     ):
-        assert compass_run.least_output_step(zero) == 0.0
+        assert topology.least_output_step(zero) == 0.0
 
 
 def test_the_least_intake_is_the_decode_entry_s_lesser_of_fixed_and_idle():
-    assert compass_run.least_intake(_run()) == 0.0018
+    assert topology.least_intake(_run()) == 0.0018
     idle_less = INTAKE_D | {"idle_s": 0.0012}
-    assert compass_run.least_intake(_run(host=[_host(4, idle_less)])) == 0.0012
-    assert compass_run.least_intake(_run(host=_host(4, INTAKE_P))) == 0.00234
+    assert topology.least_intake(_run(host=[_host(4, idle_less)])) == 0.0012
+    assert topology.least_intake(_run(host=_host(4, INTAKE_P))) == 0.00234
     # No entry states the decode width: the least of every entry's.
     assert (
-        compass_run.least_intake(_run(host=[_host(1, INTAKE_P), _host(8, INTAKE_D)]))
+        topology.least_intake(_run(host=[_host(1, INTAKE_P), _host(8, INTAKE_D)]))
         == 0.0018
     )
     for zero in (
@@ -99,7 +101,7 @@ def test_the_least_intake_is_the_decode_entry_s_lesser_of_fixed_and_idle():
         _run(host=_host(4, INTAKE_D | {"per_byte_s": -1e-9})),
         {k: v for k, v in _run().items() if k != "host"},
     ):
-        assert compass_run.least_intake(zero) == 0.0
+        assert topology.least_intake(zero) == 0.0
 
 
 def test_the_key_builds_the_lead_s_table_from_the_laws():
@@ -111,14 +113,14 @@ def test_the_key_builds_the_lead_s_table_from_the_laws():
     assert table.reaction_delay(
         "router->frontend-D:relay", "frontend-D->engine-D:control#dp3"
     ) == pytest.approx(0.0018)
-    off = compass_run.channel_table(_run(**{compass_run.DECODE_LEAD: False}))
+    off = compass_run.channel_table(_run(**{topology.DECODE_LEAD: False}))
     assert not off.decode_lead and "traffic->router:cancel" not in off._channels
 
 
 @pytest.mark.parametrize(
     "more, error, named",
     [
-        ({compass_run.DECODE_LEAD: "yes"}, TypeError, "decode_lead is 'yes'"),
+        ({topology.DECODE_LEAD: "yes"}, TypeError, "decode_lead is 'yes'"),
         ({compass_run.WIDE_LOCAL_GRANTS: False}, ValueError, "wide_local_grants"),
         ({compass_run.LOCAL_GRANTS: False}, ValueError, "wide_local_grants"),
         ({"router_in_s": None}, ValueError, "router_in_s"),
@@ -135,8 +137,8 @@ def test_the_lead_is_off_unless_the_command_turns_it_on(tmp_path, flags, on):
     stub = tmp_path / "stub.json"
     stub.write_text(json.dumps(dataclasses.asdict(Coefficients())))
     run = build(tmp_path, "--step-stub", str(stub), *flags)
-    assert run.get(compass_run.DECODE_LEAD) is (True if on else None)
-    assert (compass_run.DECODE_LEAD in compass_run.configuration(run)) is on
+    assert run.get(topology.DECODE_LEAD) is (True if on else None)
+    assert (topology.DECODE_LEAD in compass_run.configuration(run)) is on
 
 
 class _Conn:
@@ -146,7 +148,7 @@ class _Conn:
 
 @pytest.mark.parametrize("lead", [True, False])
 def test_a_relayed_cancel_charges_the_least_intake_the_frontend_declares(lead):
-    table = compass_run.channel_table(_run(**{compass_run.DECODE_LEAD: lead}))
+    table = compass_run.channel_table(_run(**{topology.DECODE_LEAD: lead}))
     rt = LPRuntime(LpId("frontend-D"), table, _Conn())
     channel = HttpChannel(None, None)
     least = channel._cancel_s(rt, "router->frontend-D:relay")

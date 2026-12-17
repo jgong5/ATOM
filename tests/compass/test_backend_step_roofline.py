@@ -22,10 +22,14 @@ from test_memory_readings import DOCUMENT
 from atom.compass.backends import (
     BatchView,
     CostRefused,
+    CostTerm,
     Granularity,
     Method,
+    Provenance,
     ProvenanceMix,
+    Refusal,
     RequestShape,
+    StepCost,
     StepLinearBackend,
 )
 from atom.compass.backends.step_roofline import (
@@ -401,6 +405,63 @@ def test_a_fallback_across_granularities_is_refused():
 
     with pytest.raises(ValueError, match="inside one granularity"):
         StepFallbackBackend(OpLevel(backend().law), roofline())
+
+
+#: What `Declines` states for every step.
+DECLINED = (Refusal("first", "declines every step"),)
+
+
+class Declines(StepLinearBackend):
+    """A first backend that declines every step."""
+
+    def price(self, batch_view):
+        raise CostRefused(batch_view, DECLINED)
+
+
+class PricesNothing(StepRooflineBackend):
+    """A roofline stand-in pricing every part of a step at 0 s."""
+
+    def price(self, batch_view):
+        p = Provenance(Method.ANALYTICAL, "stand-in")
+        return StepCost(
+            (CostTerm("roofline.t", 0.0, p),),
+            draft_terms=(CostTerm("roofline.markov", 0.0, p),),
+        )
+
+
+def test_a_declined_step_states_its_decline_on_the_terms_that_carry_seconds():
+    """The step roofline prices a drafter's kind at 0 s on a step it runs
+    nothing on, a middle prefill chunk, which samples nothing. A declined such
+    step is the roofline's, fallen back, the decline stated on each term that
+    carries seconds and the 0-second part keeping the roofline's provenance: a
+    decline stated there reads as a refusal priced at nothing, which ended a
+    DSpark MiniMax-M3.1 run's engine (#4934)."""
+    drafted = [
+        Module("layers.0.proj", "gemm", (4096, 4096)),
+        Module("draft.markov", "markov", (1024, 64, 8), draft=8),
+    ]
+    floor = StepRooflineBackend(MACHINE, drafted)
+    middle = BatchView((RequestShape(512, 512, False),), produces_output=False)
+    cost = floor.price(middle)
+    assert [t.seconds for t in cost.draft_terms] == [0.0]
+
+    priced = StepFallbackBackend(Declines(backend().law), floor).price(middle)
+
+    assert priced.seconds == cost.seconds and priced.fell_back
+    assert [t.refusals for t in priced.terms] == [DECLINED] * len(cost.terms)
+    assert [t.refusals for t in priced.draft_terms] == [()]
+
+
+def test_a_declined_step_the_roofline_prices_at_nothing_still_raises():
+    """A step whose every term is 0 s keeps the decline on each, which
+    `CostTerm` refuses: a fallback priced at nothing would drop the step from
+    the schedule while reporting it priced."""
+    fallback = StepFallbackBackend(
+        Declines(backend().law), PricesNothing(MACHINE, STACK)
+    )
+
+    with pytest.raises(ValueError, match="a refusal was priced at 0.0 s"):
+        fallback.price(view((1, 10, True), rung=4))
 
 
 def test_a_runner_whose_law_lacks_its_rung_prices_the_step_by_the_roofline():

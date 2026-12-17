@@ -22,10 +22,11 @@ from atom.compass.carriers import (
     relay_carried,
     with_relay_stamp,
 )
-from atom.compass.clock import LpId, prefill_decode_table
+from atom.compass.clock import LpId
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
+from compass.engines.atom.topology import prefill_decode_table
 
 RELAY = "frontend-P->router:relay"
 IDS = [0, 7, 129279, 42] * 2500

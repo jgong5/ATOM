@@ -2352,7 +2352,7 @@ def fit_stream(paths) -> tuple[dict, dict]:
     return {"per_event_s": coef[1]}, report
 
 
-#: The host entry's ``hops`` `fit_hops` fits (`atom.compass.run.HOPS`).
+#: The host entry's ``hops`` `fit_hops` fits (`compass.engines.atom.topology.HOPS`).
 HOPS = ("admission_s", "ipc_s", "ipc_out_s", "stream_s")
 
 

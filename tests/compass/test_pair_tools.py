@@ -711,7 +711,7 @@ def old_entry(store: Path, kind: str, name: str, key: dict, params: dict):
     cells = {
         f: {"kind": "stated", "value": v}
         for f, v in key.items()
-        if f not in ("atom_src", "source_root", "form")
+        if f not in ("atom_src", "source_root", "form") and isinstance(v, str)
     }
     cells["atom_src"] = {"kind": "atom_py", "value": ATOM_OLD}
     root = {
@@ -1259,3 +1259,52 @@ def test_rekey_engine_terms_give_the_named_entries_the_head_s_key_field(tmp_path
     )
     p = rekeyed("held", {"1ef15307edea": {"data_parallel_size": 4}}, check=False)
     assert p.returncode and "data_parallel_size is 2, not 4" in p.stderr
+
+
+def test_rekey_states_memory_readings_assumed(tmp_path):
+    """rekey.py writes `assumed` into each member of a memory_readings entry, naming the ATOM digest and stack it was
+    measured at, after any note the member states already, so each term read off it is declared: readings re-keyed
+    without a re-measure serve as declared, never as measured. A platform_readings member is written unchanged.
+    """
+    from atom.compass.artifacts.keys import LAYOUT, SWITCHES
+    from atom.compass.backends.provenance import Method
+    from atom.compass.memory.readings import ASSUMED, ENTRY_FIELDS, MemoryReadings
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    member = "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json"
+    reading = {f: 1 << 30 for f in ENTRY_FIELDS} | {"record": "sha256:" + "1" * 64}
+    platform = {"device": "MI355X gfx950", "ptl": "disabled", "torch": "2.10.0"}
+    platform["software_stack"] = STACK_OLD
+    layout = {f: 1 for f in LAYOUT} | dict.fromkeys(SWITCHES, False)
+    copied = "copied from another platform's entry"
+    entries = {
+        "memory_readings/sha256-8-11ef15307edea": reading,
+        "memory_readings/sha256-8-29d1144915c99": reading | {ASSUMED: copied},
+        "platform_readings/MI355X-78e61d86647c": {"hbm_bytes_s": 8.0e12},
+    }
+    for path, body in entries.items():
+        kind, name = path.split("/")
+        key = platform | layout | {"model": "sha256:" + "8" * 64, "engine_config": name}
+        old_entry(old, kind, name, key if kind == "memory_readings" else platform, body)
+        (old / path / PARAMS).rename(old / path / member)
+    py("rekey.py", old, new, "a" * 64, STACK_OLD, "--", env=HEAD)
+
+    at = f"ATOM digest {ATOM_OLD} and software stack {STACK_OLD}"
+    to = f"to ATOM digest {'a' * 64} without a re-measure"
+    notes = []
+    for d in sorted((new / "memory_readings").iterdir()):
+        held = json.loads((d / member).read_text())
+        assert {k: v for k, v in held.items() if k != ASSUMED} == reading
+        read = MemoryReadings.from_member(held, d.name)
+        terms = read.term("capacity", "capacity_bytes"), read.activations()
+        assert all(
+            t.method is Method.DECLARED and read.assumed in t.note for t in terms
+        )
+        notes.append(held[ASSUMED])
+    assert sorted(notes) == [
+        f"{copied}; re-keyed from {at} {to}",
+        f"measured at {at}, re-keyed {to}",
+    ]
+    (d,) = (new / "platform_readings").iterdir()
+    platform_member = old / "platform_readings/MI355X-78e61d86647c" / member
+    assert (d / member).read_bytes() == platform_member.read_bytes()

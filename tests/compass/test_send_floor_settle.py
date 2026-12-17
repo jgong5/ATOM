@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock import LpId
 from atom.model_engine import engine_core_mgr
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import SEND_FLOOR_ENV, CompassEventLoop
+from compass.engines.atom.topology import single_engine_table
 
 TABLE = single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002)
 FRONTEND = LpId("frontend")

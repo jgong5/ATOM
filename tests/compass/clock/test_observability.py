@@ -35,11 +35,11 @@ from atom.compass.clock import (
     RunSummary,
     TimelineLog,
     lp_table_dump,
-    single_engine_table,
 )
 from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock_transport import connect, service
 from atom.utils.compass_loop import Station
+from compass.engines.atom.topology import single_engine_table
 from tests.compass.clock.test_grant_rule import (
     PICKS,
     SEEDS,

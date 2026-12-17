@@ -9,7 +9,7 @@
 
 - **只给前向计价。** ATOM 的调度器、前缀缓存、KV 池、API server 和路由都作为真实代码跑在仿真时钟上，和所有 Compass 运行一样（[设计文档](../../atom/compass/design/README.md)）。
 - **一步是各模块 roofline 之和。** 一个 rank 的每个模块从 ATOM 在 meta 设备上构建的模型中读出，耗时为 `max(t0, F / peak, M / BW(M))` 加上它参与的集合通信，峰值取卡上可达的峰值：在卡上探测的平台读数，没有则取 datasheet（[10_analytical_laws.md，D64](../../atom/compass/design/10_analytical_laws.md#d64-the-attainable-peak-roofline-at-step-and-op-level)）。不拟合任何东西；没有计价公式的模块按名字拒绝。
-- **不计 host 时间。** 没有 host law 的运行把调度、输入准备、kernel 发射、tokenizer、HTTP 接收和转发都记为 0 s，进程之间的每一跳取下限 2^-14 s（`compass/engines/atom/run/__init__.py::HOP_FLOOR_S`）。运行摘要在 `uncharged_host_terms` 和 `unmeasured_hops` 下列出它们。
+- **不计 host 时间。** 没有 host law 的运行把调度、输入准备、kernel 发射、tokenizer、HTTP 接收和转发都记为 0 s，进程之间的每一跳取下限 2^-14 s（`compass/engines/atom/topology.py::HOP_FLOOR_S`）。运行摘要在 `uncharged_host_terms` 和 `unmeasured_hops` 下列出它们。
 - **是下界，不是预测。** roofline 对 GEMM 的 tile 跳变和 attention 的平台段是平滑的（[D65](../../atom/compass/design/10_analytical_laws.md#d65-four-places-roofline-is-known-to-be-wrong-with-numbers)），它自己的门槛是计价不超过实测时间（[D67.1](../../atom/compass/design/10_analytical_laws.md#d671-the-accuracy-goal-for-the-analytical-method)）。所以结果用来在形状之间排序，不拿去和真实运行对比打分。在 2026-12-04 的实验里（[下文](#与-2026-12-04-实验对照)），recipe 的 c512 2P1D 在 roofline 下 P90 交互性为 413 tok/s/user，用真实录制拟合的 step linear law 为 230，真实运行为 225；两种仿真都把一个 D DEP8 排在两个 D DEP4 之前。
 - **显存来自真实启动。** 每一侧的 KV 池按该侧配置真实启动一次时取得的显存读数确定大小，和用 law 时一样。
 

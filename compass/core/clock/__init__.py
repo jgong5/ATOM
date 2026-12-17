@@ -34,12 +34,7 @@ from .authority import (
     LpRow,
     Released,
 )
-from .channels import (
-    Channel,
-    ChannelTable,
-    prefill_decode_table,
-    single_engine_table,
-)
+from .channels import Channel, ChannelTable
 from .identity import LpId
 from .observability import (
     SPEED_TARGET_RATIO,
@@ -76,6 +71,4 @@ __all__ = [
     "TimelineLog",
     "TimelineRecord",
     "lp_table_dump",
-    "prefill_decode_table",
-    "single_engine_table",
 ]
