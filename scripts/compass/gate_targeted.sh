@@ -25,8 +25,10 @@
 # tree with the scenario tests refuses to run there without COMPASS_GATE_INPUTS
 # and ATOMESH, as gate_cpu.sh does, and a skip whose reason names only inputs
 # the run set fails it with 92: that test had them and still did not run. In the
-# GPU container every selected file runs but those under tests/plugin/ and those
-# gpu_gate_skip.txt leaves out on the target (98 again), the cc-traces smoke
+# GPU container every selected file runs but those under tests/plugin/, those
+# gpu_gate_skip.txt leaves out on the target, and, where it says the target's
+# nodes hold no driver-run inputs, those with a capability-marked case, which
+# gate_gpu.sh leaves out there too (98 again), the cc-traces smoke
 # apart, with its own model as its slice model, as in gate_gpu.sh; a driver-run
 # skip fails the run with 92, unless gpu_gate_skip.txt says the target's nodes
 # hold no driver-run inputs. A selected file that collects no test passes. A
@@ -98,7 +100,7 @@ if printf '%s\n' "${SEL[@]}" | grep -qx tests/compass/test_mlperf_endpoints.py; 
 fi
 
 NO_DRIVER_RUN=
-ALONE_FILES=()
+ALONE_FILES=() MARKED=()
 if [ -n "$GPU" ]; then
     printf 'gpu:    %s, card %s\n' "$ARCH" "${CARD%%,*}"
     IGN=(--ignore=tests/plugin)
@@ -107,6 +109,12 @@ if [ -n "$GPU" ]; then
         [ "$f" = driver-run ] && NO_DRIVER_RUN=1 || IGN+=(--ignore="$f")
     done < <(compass_gpu_skip_lines "$ARCH")
     LEFT="gpu_gate_skip.txt leaves it out on $ARCH"
+    # On a target whose nodes hold no driver-run inputs, a selected file with a
+    # capability-marked case is left out too, as gate_gpu.sh leaves it out there.
+    if [ -n "$NO_DRIVER_RUN" ]; then
+        mapfile -t COMPASS_SEL < <(printf '%s\n' "${SEL[@]}" | grep '^tests/compass/')
+        [ "${#COMPASS_SEL[@]}" -eq 0 ] || mapfile -t MARKED < <(compass_marked_files "$ROOT" "${COMPASS_SEL[@]}")
+    fi
 else
     compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
     compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"
@@ -121,6 +129,9 @@ for f in "${SEL[@]}"; do
         why=$LEFT
         [ "$i" != tests/plugin ] || why="tests/plugin needs sglang and vllm, in no image"
     done
+    if [ -z "$why" ] && printf '%s\n' "${MARKED[@]}" | grep -qxF -- "$f"; then
+        why="$ARCH's nodes hold no driver-run inputs, so the CPU container runs this scenario file"
+    fi
     [ -z "$why" ] && RUN+=("$f") || NEED+=("$f: $why")
 done
 printf 'select: %s file(s) (%s), %s run here\n' "${#SEL[@]}" "$CHANGED_SRC" "${#RUN[@]}"

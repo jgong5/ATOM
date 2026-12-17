@@ -258,6 +258,41 @@ def test_the_gpu_container_follows_gpu_gate_skip_for_the_first_cards_target(tree
     assert "driver-run: skips accepted on gfx942" in out.stdout
 
 
+# Where the target's nodes hold no driver-run inputs, a selected file with a
+# capability-marked case is not run, as gate_gpu.sh's scope all leaves it out
+# there: the case would skip, and a marked case that skips fails. Where they
+# hold them, it runs.
+@pytest.mark.parametrize("held", [False, True], ids=["no-inputs", "inputs"])
+def test_the_gpu_container_leaves_out_a_marked_file_where_no_input_is_held(tree, held):
+    _gpu(tree, "gfx1250")
+    skips = "" if held else "gfx1250 driver-run\n"
+    (tree / "scripts" / "compass" / "gpu_gate_skip.txt").write_text(skips)
+    marked, plain = "tests/compass/test_marked.py", "tests/compass/test_plain.py"
+    (tree / "tests" / "compass").mkdir()
+    (tree / marked).write_text(
+        "import pytest\n\n\n@pytest.mark.capability('tp1', 0)\ndef test_m():\n"
+        "    pytest.skip('needs ATOM_COMPASS_SLICE_MODEL')\n"
+    )
+    (tree / plain).write_text(SKIP.format("ATOM_COMPASS_SLICE_MODEL"))
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, marked, plain))
+    print(out.stdout.splitlines()[-1])
+    if held:
+        assert out.returncode == 92, out.stdout + out.stderr
+        assert "2 skipped" in out.stdout
+        assert f"skipped in the GPU container: {marked} {plain};" in out.stdout
+        return
+    assert out.returncode == 98, out.stdout + out.stderr
+    assert "1 skipped" in out.stdout
+    assert "driver-run: skips accepted on gfx1250" in out.stdout
+    assert (
+        f"{marked}: gfx1250's nodes hold no driver-run inputs, "
+        "so the CPU container runs this scenario file"
+    ) in out.stderr
+    assert out.stdout.splitlines()[-1].endswith(
+        f"not run here: {marked}; see 'not run here' above"
+    )
+
+
 SMOKE = "tests/compass/test_cctraces_sim_smoke.py"
 
 

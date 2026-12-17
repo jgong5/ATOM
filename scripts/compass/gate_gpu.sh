@@ -309,12 +309,11 @@ if [ -z "$NO_DRIVER_RUN" ] && compass_scenario_tree "$ROOT"; then
         "$ATOM_COMPASS_CCTRACES_MODEL" "$ATOM_COMPASS_CCTRACES" "$COMPASS_HARNESS_PYTHON" "$COMPASS_AIPERF_PYTHON"
 elif [ "$SCOPE" = all ] && [ -d "$ROOT/tests/compass" ]; then
     # Where no input is set, scope all leaves out each file of a capability-marked
-    # case: it would skip, and such a case that skips fails (driver_run_skips.py).
+    # case, as gate_targeted.sh does (_lib.sh, compass_marked_files).
     while IFS= read -r file; do
         printf 'left out on %s: %s, a scenario file the CPU gate runs\n' "$ARCH" "$file"
         COMPASS_LEFT+=("$file")
-    done < <(python -m pytest tests/compass --collect-only -q -p no:cacheprovider --rootdir "$ROOT" -m capability 2>/dev/null |
-        sed -n 's/::.*//p' | sort -u)
+    done < <(compass_marked_files "$ROOT" tests/compass)
 fi
 
 # tests/compass runs once, on every card named, and the rest of the suite on the

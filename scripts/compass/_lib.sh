@@ -538,6 +538,18 @@ compass_gpu_skips() {
     done < <(compass_gpu_skip_lines "$1")
 }
 
+# compass_marked_files ROOT PATH...: the test files under PATH..., relative to
+# the tree ROOT, that hold a capability-marked case, one a line. Where a GPU
+# target's nodes hold no driver-run inputs, such a case would skip, and a marked
+# case that skips fails (tests/compass/driver_run_skips.py), so gate_gpu.sh and
+# gate_targeted.sh leave these files out there: the CPU gate runs them.
+compass_marked_files() {
+    local root=$1
+    shift
+    (cd "$root" && python -m pytest "$@" --collect-only -q -p no:cacheprovider --rootdir "$root" -m capability 2>/dev/null) |
+        sed -n 's/::.*//p' | sort -u
+}
+
 # compass_cargo_lock MESH: copies into atomesh's directory MESH, unless it has
 # one, the lockfile the image built atomesh with (COMPASS_CARGO_LOCK, default
 # /app/ATOM/atom/mesh/Cargo.lock). The tree ignores Cargo.lock, and offline
