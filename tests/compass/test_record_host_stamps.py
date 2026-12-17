@@ -15,6 +15,7 @@ import importlib.util
 import json
 import pathlib
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -68,6 +69,7 @@ def patched(monkeypatch):
         (DisaggCoreManager, "add_request"),
         (CoreManager, "_mark_seq_prefill_complete"),
         (CoreManager, "_deliver_terminal_output"),
+        (CoreManager, "_release_terminal_seq"),
         (ThreadPoolExecutor, "submit"),
         (segment_tokenizer.SegmentTokenizer, "_encode_cached"),
         (segment_tokenizer, "_shared_chars"),
@@ -318,6 +320,28 @@ def test_a_recorded_server_stamps_each_output_row_taken_in_and_each_stream_head(
     # The head is stamped from its send call's start, not its return.
     head = next(r for r in rows if r[2] == "head")
     assert int(head[0]) - int(head[3]) >= send_s * 1e9
+
+
+def test_a_recorded_server_stamps_a_finished_sequence_s_row_once(record, tok):
+    compass_run.tokenizer(tok, None)
+    manager = CoreManager.__new__(CoreManager)
+    manager._seq_load, manager._seq_id_to_callback = {}, {}
+    manager._prefix_router = manager._backlog = manager._dp_policy = None
+    manager._dp_session_affinity_enabled = False
+    manager._lb_lock = threading.Lock()
+    # The output thread, as ATOM's: a streamed row (its first token), then the
+    # finished sequence the engine puts after it, its terminal output and its
+    # release, which marks its prefill complete again.
+    manager._mark_seq_prefill_complete(1)
+    seq = SimpleNamespace(id=1, prefill_completed=True)
+    manager._deliver_terminal_output(seq)
+    manager._release_terminal_seq(seq)
+    compass_run._move_line_files()  # as the server exits
+    rows = [
+        line.split() for line in (record / "intake.stamps").read_text().splitlines()
+    ]
+    # Two rows, as the engine's queue handoff counts them (`fit_hops`).
+    assert [r[2] for r in rows] == ["out", "out"]
 
 
 def test_a_recorded_server_s_engine_send_keeps_its_caller_s_response_id(record, tok):

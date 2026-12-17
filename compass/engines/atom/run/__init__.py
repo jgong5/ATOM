@@ -4617,9 +4617,35 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
     for cls in (CoreManager, DisaggCoreManager):
         cls.add_request = sent(cls.add_request)
     # Each called once per row of an output, as the queue handoff counts them
-    # (`clock.PullStamps`): a streamed one's, and a finished sequence's.
-    for name in ("_mark_seq_prefill_complete", "_deliver_terminal_output"):
-        setattr(CoreManager, name, timed(getattr(CoreManager, name), "out"))
+    # (`clock.PullStamps`): a streamed one's, and a finished sequence's. A
+    # finished sequence's release (`_release_terminal_seq`) calls
+    # `_mark_seq_prefill_complete` again, for the row `_deliver_terminal_output`
+    # stamped: that call stamps nothing, or each finished sequence's row would
+    # count twice against the handoff's rows (`fit_hops`'s ``ipc_out_s``).
+    releasing = threading.local()
+    mark, release = (
+        CoreManager._mark_seq_prefill_complete,
+        CoreManager._release_terminal_seq,
+    )
+    marked = timed(mark, "out")
+
+    @functools.wraps(mark)
+    def mark_row(self, seq_id):
+        return (mark if getattr(releasing, "on", False) else marked)(self, seq_id)
+
+    @functools.wraps(release)
+    def release_row(self, seq):
+        releasing.on = True
+        try:
+            return release(self, seq)
+        finally:
+            releasing.on = False
+
+    CoreManager._mark_seq_prefill_complete = mark_row
+    CoreManager._release_terminal_seq = release_row
+    CoreManager._deliver_terminal_output = timed(
+        CoreManager._deliver_terminal_output, "out"
+    )
 
     class Resumed(asyncio.Future):
         def __await__(self):
