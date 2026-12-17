@@ -727,6 +727,16 @@ simulation of that point meets as the grid's did, D111 taking the 6-GPU one inst
 if it meets too. By ratio alone the three at 1.03 would come first and the 8-GPU point
 fourth.
 
+### 23. A space that lists shapes or counts
+
+```
+ SPACE: no budget; dimensions as before D140, each candidate single, <x>p<y>d or pd
+   |
+   v
+ compass advice SPACE OUT: D109 to D111, D123 and D139 as they are; no layouts.json
+ and no cell; --layouts refused, the space generating no layouts
+```
+
 ### 24. A2's reference: DeepSeek-V4.1-Flash, 12 GPUs
 
 ```
@@ -743,16 +753,6 @@ fourth.
    v
  at each concurrency, D111's best point meeting the SLO: A2's bar is 98% of its
  throughput per GPU; with none meeting, the cell meets the SLO or reports none
-```
-
-### 23. A space that lists shapes or counts
-
-```
- SPACE: no budget; dimensions as before D140, each candidate single, <x>p<y>d or pd
-   |
-   v
- compass advice SPACE OUT: D109 to D111, D123 and D139 as they are; no layouts.json
- and no cell; --layouts refused, the space generating no layouts
 ```
 
 ---
@@ -2698,13 +2698,15 @@ ranking (D111) and the cap of 12 points; this decision fixes how Compass builds 
   its arguments under its variables (`check._resolved`), a refusal verbatim; layouts ATOM
   resolves alike, by their readings key less its variables
   (`compass/engines/atom/run/memory.py::key_fields`), are one, the first by name, each
-  other listed as the same as it; the readings verdict, `measure` with the `compass
-  measure memory` command where the store holds none at the key; then, only where the
-  readings are at their key, under step linear laws their verdicts (D112), a lacking law
-  with its command, and under the step roofline the meta build's classification
-  (`check._classified`). `check._judged` classifies before it reads the readings; phase
-  one reads them first, so no layout lacking readings is built on the meta device. A
-  layout is searchable when nothing refuses it and its readings are at their key.
+  other listed as the same as it. Under step linear laws, the law's verdict (D112), a
+  lacking law with its command, then the readings verdict, as `check._judged` takes them:
+  the readings are judged at the law's aiter build (`runfile.at_own_aiter`) and may be
+  those a reused law carries (`reuse.readings`). Under the step roofline, the readings
+  verdict first, `measure` with the `compass measure memory` command where the store
+  holds none at the key, and the meta build's classification (`check._classified`) only
+  where they are at their key: `check._judged` classifies first, and phase one reverses
+  that so no layout lacking readings is built on the meta device. A layout is searchable
+  when nothing refuses it and its readings are at their key.
   Resolution is batched, many layouts a child, each under its own variables.
 - **Phase two: the pairs.** Each searchable prefill layout with each searchable decode
   layout whose 1P1D fits the budget is a `pd` candidate, which the check judges and starts
@@ -2731,8 +2733,9 @@ ranking (D111) and the cap of 12 points; this decision fixes how Compass builds 
     simulated, its bracket; a bracket point that meets the SLO is the new answer and brings
     its own.
   - With no stable deployment within the budget, round 1 takes three from its frontier,
-    the deployments no other within the budget beats on both the binding check's ratio
-    and the estimated throughput per GPU: the nearest to stable first, a tie to the higher
+    the deployments no other within the budget beats, one beating another when it is no
+    worse on both the binding check's ratio and the estimated throughput per GPU and ahead
+    on one: the nearest to stable first, a tie to the higher
     estimated throughput, then fewer GPUs, then fewer prefill instances. One that meets the
     SLO makes the answer, with its bracket; else the cell has none within the budget.
   - A round is cut at what is left of 12 points; the search ends when a round adds
@@ -2790,8 +2793,9 @@ a GPU at 8 GPUs, 186.4K to 192.4K at 10, 153.2K to 161.7K at 12,
 stops at the first that meets the SLO; within a level the estimate's throughput orders the
 layouts as their simulations did (scenario 20), A2's bar being 2%; and a step up has to
 reach other pairs, which D139's inside one pair cannot. Where nothing within the budget is
-stable, the estimate still orders two deployments when one is both nearer to stable and
-higher in throughput, so the frontier keeps the cell's best bets (scenario 22). The budget
+stable, the estimate still orders two deployments when one is no farther from stable and
+no lower in throughput, and ahead on one, so the frontier keeps the cell's best bets
+(scenario 22). The budget
 states GPUs and nodes alone, so any placement within them counts, and it is a ceiling, so
 no deployment has to fill it (the requirement's grill, Q2).
 
