@@ -103,25 +103,25 @@ def qwen():
     )
 
 
-class _Builder:
-    """The one declaration `get_num_blocks` asks a builder for, plus its state.
+def _builder(entry_bytes):
+    """ATOM's base attention builder, declaring one PAGE class of `entry_bytes`.
 
     A real builder is attached to a constructed engine and reads its weights'
-    dtype off a loaded model. This declares the same thing -- one PAGE class at
-    the entry size this model's KV costs -- and no state transfer, which is the
-    case every deployment but PAGE-backed checkpointing is in.
+    dtype off a loaded model. This one declares the same thing -- one PAGE
+    class at the entry size this model's KV costs -- and keeps every other
+    answer `get_num_blocks` asks a builder for at the base class's default: no
+    per-request state and no state transfer, the case every deployment but
+    PAGE-backed checkpointing is in. The sizing builds no metadata, so the
+    abstract metadata methods stay unwritten.
     """
+    from atom.model_ops.attentions.backends import AttentionMetadataBuilder
 
-    def __init__(self, entry_bytes):
-        self._entry_bytes = entry_bytes
+    class Builder(AttentionMetadataBuilder):
+        def sub_pool_specs(self):
+            return [page_pool(entry_bytes)]
 
-    def sub_pool_specs(self):
-        return [page_pool(self._entry_bytes)]
-
-    def state_transfer(self):
-        from atom.model_engine.state_runtime import StateTransfer
-
-        return StateTransfer.none()
+    Builder.__abstractmethods__ = frozenset()
+    return object.__new__(Builder)
 
 
 def _runner(spec, qwen, tp_width, *, utilisation=GPU_MEMORY_UTILIZATION, free=None):
@@ -153,7 +153,7 @@ def _runner(spec, qwen, tp_width, *, utilisation=GPU_MEMORY_UTILIZATION, free=No
     runner = object.__new__(CompassModelRunner)
     runner.device = torch.device("cuda", 0)
     runner.block_size = BLOCK_SIZE
-    runner.attn_metadata_builder = _Builder(geometry.bytes_per_block)
+    runner.attn_metadata_builder = _builder(geometry.bytes_per_block)
     runner.config = SimpleNamespace(
         hf_config=qwen,
         gpu_memory_utilization=utilisation,
@@ -166,6 +166,7 @@ def _runner(spec, qwen, tp_width, *, utilisation=GPU_MEMORY_UTILIZATION, free=No
         enable_rapidserve=False,
         disagg_is_decode=False,
         enable_mixed_prefill_decode=False,
+        kv_transfer_config={},
     )
     install_device_readings(runner, readings)
     return runner
@@ -178,7 +179,7 @@ def _runner(spec, qwen, tp_width, *, utilisation=GPU_MEMORY_UTILIZATION, free=No
 def test_the_pool_is_sized_by_atoms_arithmetic_with_the_card_unread(
     spec, qwen, tp_width, capsys
 ):
-    """The block count, its four keys, and the record it carries.
+    """The block count, the reply's keys, and the record it carries.
 
     `state_runtime` is put back through `StateRuntime.from_wire`, which is what
     `EngineCore.__init__` does with it and which raises unless its key set is
@@ -193,8 +194,11 @@ def test_the_pool_is_sized_by_atoms_arithmetic_with_the_card_unread(
     assert set(reply) == {
         "num_kvcache_blocks",
         "pool_entries",
+        "pool_entry_bytes",
         "pool_entries_per_req",
+        "state_transfer_slots",
         "state_runtime",
+        "keeps_request_state",
     }
     assert reply["num_kvcache_blocks"] == EXPECTED_BLOCKS[tp_width]
     assert reply["num_kvcache_blocks"] > 0
