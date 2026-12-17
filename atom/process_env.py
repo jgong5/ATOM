@@ -15,8 +15,10 @@ its interpreter starts, the spawn runs inside ``scoped_env``. One write is
 neither: ``set_compile_cache_dirs``, mid-compile, because torch takes its
 cache dirs only from the environment (its docstring has the evidence).
 ``tests/test_process_env_rule.py`` refuses an environment write anywhere else
-in ``atom/`` but ``atom/plugin/``: plugin code runs inside a host engine's
-process (vLLM, SGLang), which ATOM does not own and has no entrypoint in, so
+in ``atom/`` or ``compass/`` but ``atom/plugin/`` and the Compass functions
+``COMPASS_WRITES`` lists (``tests/compass/process_env_writes.py``): plugin
+code runs inside a host engine's process (vLLM, SGLang), which ATOM does not
+own and has no entrypoint in, so
 the rule does not reach it (``setup_sglang_plugin_process`` is here all the
 same: the plugin's entry point is the nearest thing to one).
 
