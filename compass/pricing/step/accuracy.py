@@ -64,9 +64,7 @@ def _leading_slow(
     its own record: about the fitted centre a record the law prices off
     throughout leads slow throughout, and grades none of its steps (#3720's
     r256: store_bL's rung 32, fitted MAD 0.8%, priced every step 7.5% low, and
-    each one was named warm). A vector whose every row is slow leads none: slow
-    throughout is a price off, and a warm-up leads and then ends (a rung of a
-    held-out segment priced 40% low was set aside whole)."""
+    each one was named warm)."""
     out = set()
     for key in sorted({p[0] for p in priced}):
         mine = [p for p in priced if p[0] == key]
@@ -84,8 +82,6 @@ def _leading_slow(
         if "mad" in fit and (fitted or abs(centre - fit["centre"]) <= bound):
             centre = fit["centre"]
         slow = (error < 0) & (np.abs(error - centre) > bound)
-        if slow.all():
-            continue
         for p, s in zip(mine, slow):
             if not s:
                 break

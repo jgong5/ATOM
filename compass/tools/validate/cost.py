@@ -43,8 +43,7 @@ errors here if the law records no `fit.mad` or the backend is an op graph. Slowe
 about the fit's centre; on a record the law was not fitted on, about the median
 of that vector's errors here where that median is itself that far from it: a
 record the law prices off throughout would lead slow throughout, which is no
-warm-up. A vector whose every step is slow so leads none, about either
-centre. A caller grading steps held out of a law fitted on others of the same
+warm-up. A caller grading steps held out of a law fitted on others of the same
 record, whose ``runs`` names the record, says so (`cost_accuracy`'s `fitted`).
 Each graded kind prints how many of its steps were graded of how many, the
 rest set aside as warm (``set_aside``). A step

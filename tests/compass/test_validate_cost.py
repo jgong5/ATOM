@@ -10,8 +10,11 @@ import json
 import re
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
-from test_backend_step_linear_fit import traced
+from test_backend_step_linear_fit import _fit, traced
+from test_backend_step_linear_fit import _record as _fit_record
+from test_backend_step_linear_fit import _steps as _fit_steps
 from test_op_graph import g
 from test_work import SPEC
 
@@ -302,14 +305,19 @@ def _fitted_on(record, law):
 
 def test_a_vector_priced_low_on_every_step_held_out_of_its_fit_is_graded(tmp_path):
     # A law fitted on some of this record's steps, graded on its decode steps,
-    # each of which ran 1 / 0.6 times its price. About the fit's centre each
-    # one is slow; slow throughout is a price off, no warm-up, and before it
-    # was the whole rung was set aside as warm and graded none.
+    # each of which ran 1 / 0.6 times its price. Read as fitted on (its `runs`
+    # names the record), each one leads slow about the fit's centre, and the
+    # rung is set aside as warm and counted; held out (`fitted` False), about
+    # their own median none is, and the rung is graded.
     steps = _steps()
     decodes = [i for i, (rows, _) in enumerate(steps) if rows[0][2]]
     record = _record(tmp_path / "steps", steps, dict.fromkeys(decodes, 1 / 0.6))
-    report = cost_accuracy(record, _fitted_on(record, LAW), set(decodes))
+    law = _fitted_on(record, LAW)
 
+    read = cost_accuracy(record, law, set(decodes))
+    assert [w["step"] for w in read["warm"]] == decodes
+    assert read["set_aside"]["graded"] == {"decode": len(decodes)}
+    report = cost_accuracy(record, law, set(decodes), fitted=False)
     assert report["warm"] == [] and report["set_aside"] == {}
     graded = report["graded"]["decode"]
     assert (graded["steps"], graded["set_aside"]) == (len(decodes), 0)
@@ -338,6 +346,35 @@ def test_steps_held_out_of_a_fit_on_their_record_lead_warm_about_their_median(
     assert held["set_aside"] == {
         group: {"decode": 1} for group in ("graded", "priced", "validated")
     }
+
+
+@pytest.mark.parametrize("planted", ["a first touch", "slow throughout"])
+def test_a_record_its_law_was_fitted_on_leads_warm_where_the_fit_named_it(
+    tmp_path, planted
+):
+    # A law fitted on two records, graded on the second, which its `runs`
+    # names. Rung 4 is reached once, at 1.5 times its price on that first
+    # touch, or runs at 1.3 times its price on every step: the grade sets aside
+    # as warm exactly the steps the fit named warm there.
+    rng = np.random.default_rng(12)
+    narrow = {i: 1 + rng.uniform(-0.01, 0.01) for i in range(400)}
+    steps = _fit_steps(13, n=120)
+    if planted == "a first touch":
+        first = next(i for i, s in enumerate(steps) if s[1] == 4)
+        steps = [s for i, s in enumerate(steps) if s[1] != 4 or i == first]
+        stretch = {next(i for i, s in enumerate(steps) if s[1] == 4): 1.5}
+    else:
+        stretch = {i: 1.3 for i, s in enumerate(steps) if s[1] == 4}
+    (tmp_path / "few").mkdir()
+    law = _fit(
+        [
+            _fit_record(tmp_path / "narrow.jsonl", _fit_steps(12, n=400), narrow),
+            _fit_record(tmp_path / "few" / "dp0.jsonl", steps, stretch),
+        ]
+    )
+
+    named = sorted(w["step"] for w in cost_accuracy(tmp_path / "few", law)["warm"])
+    assert named == sorted(law["warm_steps"][1]) == sorted(stretch)
 
 
 def test_each_graded_kind_prints_its_steps_graded_of_its_total(tmp_path):
