@@ -25,13 +25,19 @@ exits 1 when `n` is not 0 or `TREE` holds no module.
 **Which reads the installer reaches.** A read is hooked when its module is
 listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` (the
 shim's three), it runs only when a def is called, and the chain of names it is
-called through reaches a listed name before an alias bound at import. Anything
-else is unhooked: the other clocks, which the shim does not expose; a read
-that runs at import, before the post-import hook rebinds; an alias such as
+called through reaches a listed name before an alias bound at import. A listed
+module hands out whichever clock is current when the attribute is read, so a
+clock read off it counts only when it is read at the call. Anything else is
+unhooked: the other clocks, which the shim does not expose; a read that runs
+at import, before the post-import hook rebinds; an alias such as
 `now = time.monotonic` at module level, which keeps the real clock unless
-`now` itself is listed; and the clock bound as a value where the installer
-cannot reach it -- a parameter default (`def step(clock=time.monotonic)`), a
-class attribute and the callable of a `functools.partial`.
+`now` itself is listed; a name imported inside a def, which is local and never
+rebound; a clock read off a listed module into an alias inside a def
+(`self._clock = time.time` in `__init__`), which keeps the real clock when the
+def ran before the run's clock was installed; and the clock bound as a value
+where the installer cannot reach it -- a parameter default
+(`def step(clock=time.monotonic)`), a class attribute and the callable of a
+`functools.partial`.
 
 Reads are found by parsing rather than by matching text, because the forms that
 matter are not all spelled the same. `from time import monotonic` followed by a
@@ -50,8 +56,9 @@ because a check whose limits are unstated gets read as a guarantee:
 * a name bound to the result of a call rather than to a name, since only a
   dotted name on the right of an assignment is followed;
 * scope: a name bound anywhere in the file is treated as bound everywhere in
-  it, so a local alias in one function is resolved in another, and a local
-  `import time` in a def reads as the global the installer rebinds;
+  it, so a local alias in one function is resolved in another; and a name
+  imported in a nested def is taken as local to the def holding it too, so
+  the outer def's reads through that name count as unhooked;
 * a clock handed around as a value other than the three forms above: a walrus,
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
@@ -182,17 +189,27 @@ class ClockScan:
         tree = ast.parse(source, filename=path)
         deferred = _deferred(tree)
         origins, imported, at_import = _origins(tree, deferred)
+        in_def = _imported_in_defs(tree)
         listed = set(self.hooked.get(_module_name(path), ())) if self.hooked else set()
+
+        def resolve(node):
+            local = in_def.get(id(node), {})
+            return _resolve(_dotted(node), origins | local, imported | set(local))
+
         spans = scopes(tree)
         found = []
-        for node in _clock_values(tree, origins, imported):
-            call, chain = _resolve(_dotted(node), origins, imported)
+        for node, called in _clock_values(tree, resolve):
+            call, chain = resolve(node)
             if call not in CLOCK_READS:
                 continue
-            if call in HOOKED_READS and id(node) in deferred:
-                first = next((n for n in chain if n in listed or n in at_import), None)
-                if first in listed:
-                    continue
+            if (
+                call in HOOKED_READS
+                and id(node) in deferred
+                and _hooked(
+                    chain, listed - set(in_def.get(id(node), {})), at_import, called
+                )
+            ):
+                continue
             found.append(
                 ClockRead(path, node.lineno, call, scope_at(spans, node.lineno))
             )
@@ -309,26 +326,26 @@ def _deferred(tree) -> set[int]:
     return found
 
 
-def _clock_values(tree, origins, imported):
+def _clock_values(tree, resolve):
     """The expressions that may stand for a clock read: every call's target,
     and the clock bound as a value where it is kept -- a parameter default, a
-    class attribute and the callable of a `functools.partial`."""
+    class attribute and the callable of a `functools.partial` -- each beside
+    whether it is called where it stands."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            yield node.func
-            partial = _resolve(_dotted(node.func), origins, imported)[0]
-            if node.args and partial == "functools.partial":
-                yield node.args[0]
+            yield node.func, True
+            if node.args and resolve(node.func)[0] == "functools.partial":
+                yield node.args[0], False
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            yield from node.args.defaults
-            yield from (value for value in node.args.kw_defaults if value is not None)
+            values = node.args.defaults + node.args.kw_defaults
+            yield from ((value, False) for value in values if value is not None)
         elif isinstance(node, ast.ClassDef):
             for statement in node.body:
                 if (
                     isinstance(statement, (ast.Assign, ast.AnnAssign))
                     and statement.value
                 ):
-                    yield statement.value
+                    yield statement.value, False
 
 
 def _dotted(node) -> str | None:
@@ -344,7 +361,8 @@ def _dotted(node) -> str | None:
 
 
 def _origins(tree, deferred) -> tuple[dict[str, str], set[str], set[str]]:
-    """Local name -> the dotted name it stands for: imports, and aliases of them;
+    """Local name -> the dotted name it stands for: imports outside every def,
+    and aliases of them;
     the local names whose origin is an import; and the aliases bound at import,
     outside every def.
 
@@ -361,18 +379,10 @@ def _origins(tree, deferred) -> tuple[dict[str, str], set[str], set[str]]:
     imported: set[str] = set()
     at_import: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                name = alias.asname or alias.name.split(".")[0]
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for name, origin in _bindings(node) if id(node) not in deferred else ():
                 if name not in origins:
-                    origins[name] = alias.name
-                    imported.add(name)
-        elif isinstance(node, ast.ImportFrom):
-            package = "." * node.level + (f"{node.module}." if node.module else "")
-            for alias in node.names:
-                name = alias.asname or alias.name
-                if name not in origins:
-                    origins[name] = package + alias.name
+                    origins[name] = origin
                     imported.add(name)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             source = _dotted(node.value)
@@ -388,11 +398,65 @@ def _origins(tree, deferred) -> tuple[dict[str, str], set[str], set[str]]:
     return origins, imported, at_import
 
 
+def _bindings(node):
+    """(local name, the dotted name it stands for) for each name an import binds."""
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            yield alias.asname or alias.name.split(".")[0], alias.name
+    else:
+        package = "." * node.level + (f"{node.module}." if node.module else "")
+        for alias in node.names:
+            yield alias.asname or alias.name, package + alias.name
+
+
+def _imported_in_defs(tree) -> dict[int, dict[str, str]]:
+    """Node id -> the names imported inside a def holding it, with what each
+    stands for. Such a name is local to the def, which `install` never
+    rebinds. A def's names are those imported anywhere in its body, a nested
+    def's included, which errs toward reporting a read."""
+    found: dict[int, dict[str, str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        inside = [inner for statement in node.body for inner in ast.walk(statement)]
+        names = {}
+        for inner in inside:
+            if isinstance(inner, (ast.Import, ast.ImportFrom)):
+                for name, origin in _bindings(inner):
+                    names.setdefault(name, origin)
+        for inner in inside if names else ():
+            # `ast.walk` reaches an outer def first, so an inner def's import wins.
+            found[id(inner)] = found.get(id(inner), {}) | names
+    return found
+
+
+def _hooked(chain, listed: set[str], at_import: set[str], called: bool) -> bool:
+    """Does the installer reach a read through `chain`, what `_resolve` returns?
+
+    The first listed name must come before any alias bound at import. A listed
+    name standing for the clock itself is rebound to a shim read that takes
+    the run's clock on each call. A listed module hands out whichever clock is
+    current when an attribute is read off it, so its clock is the run's only
+    when that read happens at the call itself: not through an alias bound
+    beforehand (`self._clock = time.time`, run before the runtime is
+    installed), and not where the value is kept rather than called.
+    """
+    taken = False
+    for name, whole in chain:
+        if name in listed:
+            return whole or (called and not taken)
+        if name in at_import:
+            return False
+        taken = taken or whole
+    return False
+
+
 def _resolve(
     call: str | None, origins: dict[str, str], imported: set[str]
-) -> tuple[str | None, tuple[str, ...]]:
+) -> tuple[str | None, tuple[tuple[str, bool], ...]]:
     """Rewrite a call's head through the imports and aliases that introduced it,
-    beside the names it was rewritten through, in order.
+    beside the names it was rewritten through, in order, each with whether the
+    whole name was rewritten rather than its head.
 
     An alias can stand on an alias, and `ast.walk` does not visit the bindings
     in the order they were written, so the chain is followed rather than
@@ -409,23 +473,26 @@ def _resolve(
     if call is None:
         return None, ()
     expanded: list[str] = []
+    whole: list[bool] = []
     while True:
         origin = origins.get(call)
         if origin is not None:
             if call in expanded:
-                return call, tuple(expanded)
+                return call, tuple(zip(expanded, whole))
             expanded.append(call)
+            whole.append(True)
             final = call in imported
         else:
             head, _, rest = call.partition(".")
             head_origin = origins.get(head)
             if head_origin is None or head in expanded:
-                return call, tuple(expanded)
+                return call, tuple(zip(expanded, whole))
             expanded.append(head)
+            whole.append(False)
             origin = f"{head_origin}.{rest}" if rest else head_origin
             final = head in imported
         if origin == call or final:
-            return origin, tuple(expanded)
+            return origin, tuple(zip(expanded, whole))
         call = origin
 
 
