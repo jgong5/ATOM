@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""After a record (#739 section 4): its steps per segment, each segment's
-actual combinations against the plan's, and the design's identifiability on
-the record's own steps.
+"""After a record: its steps per segment, each segment's actual combinations
+against the plan's, and the design's identifiability on the record's own
+steps.
 
 A record is `cal_v1.sh`'s: one server's `real/steps/` (`dp<r>.jsonl`), and per
 segment and lane a client run whose export (`<segment>/<lane>/artifacts/
@@ -42,11 +42,12 @@ def exports(record: Path, design: dict) -> list[tuple[str, str, Path]]:
     return out
 
 
-def _labels(paths) -> dict | None:
+def _labels(paths, stage: int | None = None) -> dict | None:
     """{(rank, step): device label or None where cut} from the record's own
-    device windows; None for a record without them."""
+    device windows, labelled at pipeline stage `stage` as the fit labels a
+    pipeline's (`step_labels.label_run`); None for a record without them."""
     try:
-        got = step_labels.label_run([str(p) for p in paths])
+        got = step_labels.label_run([str(p) for p in paths], stage=stage)
     except (KeyError, ValueError, TypeError, OSError):  # no device windows, no host key
         return None
     out = {}
@@ -66,7 +67,23 @@ def steps_dir(record) -> Path:
     raise FileNotFoundError(f"no dp0.jsonl under {record}")
 
 
-def record_steps(record: Path, design: dict | None, cfg, law: Law, segment=None):
+def stage_paths(sdir: Path, stage: int | None = None) -> list[Path]:
+    """Pipeline stage `stage`'s rank records in the step directory `sdir`, in
+    DP rank order: ``pp<k>.dp<r>.jsonl`` for a later stage, ``dp<r>.jsonl`` for
+    stage 0 or a record off a pipeline (`stage` None)."""
+    prefix = f"pp{stage}." if stage else ""
+    paths = sorted(
+        Path(sdir).glob(f"{prefix}dp*[0-9].jsonl"),
+        key=lambda p: int(p.stem.rsplit("dp", 1)[1]),
+    )
+    if not paths:
+        raise FileNotFoundError(f"no {prefix}dp0.jsonl under {sdir}: no stage {stage}")
+    return paths
+
+
+def record_steps(
+    record: Path, design: dict | None, cfg, law: Law, segment=None, stage=None
+):
     """The record's steps as `engine.Step`s, each under its segment, and
     per step its measured device seconds at the priced rank (None where none).
     A step is its segment's where every real rank's rows belong to client runs
@@ -74,10 +91,13 @@ def record_steps(record: Path, design: dict | None, cfg, law: Law, segment=None)
     a lane of their own); a step whose rows no client run or two segments
     claim is left out. With `segment`, every step of the record is that
     segment's and no client run is read: a target workload's record
-    (`ident.vectors`' `target`)."""
+    (`ident.vectors`' `target`). With `stage`, a pipeline's record is read at
+    that stage (`stage_paths`), labelled there as the fit labels it, and priced
+    by `law`, that stage's part: a later stage runs the head's steps, by step
+    number, so a step's client runs are the ones the head's rows name."""
     dep = cfg.deployment
     sdir = steps_dir(record)
-    paths = sorted(sdir.glob("dp*[0-9].jsonl"), key=lambda p: int(p.stem[2:]))
+    paths = stage_paths(sdir, stage)
     lanes = [] if segment else exports(Path(record), design)
     owner = {} if segment else served(sdir, [p for *_, p in lanes])
     seg_of = {k: lanes[k][0] for k in range(len(lanes))}
@@ -92,7 +112,7 @@ def record_steps(record: Path, design: dict | None, cfg, law: Law, segment=None)
     whose = {
         (r, s["step"]): s["client_run"] for r, lines in owner.items() for s in lines
     }
-    labels = _labels(paths)
+    labels = _labels(paths, stage)
     dp = dep.dp > 1
     out, measured = [], []
     for n in sorted(set().union(*at)):
@@ -154,8 +174,10 @@ def record_steps(record: Path, design: dict | None, cfg, law: Law, segment=None)
                 "decode" if decode else ("prefill" if top.produces_output else "middle")
             )
             tokens = sum(r.query_tokens for r in top.requests)
-            if decode:
-                bound = law_device >= law.host_s(kind, tokens, len(top.requests))
+            if decode:  # none GPU-bound on a pipeline stage, as `engine` judges
+                bound = stage is None and law_device >= law.host_s(
+                    kind, tokens, len(top.requests)
+                )
             else:
                 launch = law.host_s(kind, tokens, len(top.requests), ("W_launch",))
                 bound = law_device > launch + PACED_S
