@@ -422,8 +422,10 @@ def test_the_cpu_container_exports_the_inputs_and_fails_a_skip_for_them(
             False,
             "/x/atomesh-old",
             92,
-            "-- ATOMESH, ValueError: router binary /x/atomesh-old names no commit; "
-            "COMPASS_GATE_INPUTS is unset;",
+            (
+                "-- ATOMESH, ValueError: router binary /x/atomesh-old "
+                "names no commit; COMPASS_GATE_INPUTS is unset;"
+            ),
         ),
         (True, None, 0, "GATE_TARGETED_RC=0 PASSED"),
     ],

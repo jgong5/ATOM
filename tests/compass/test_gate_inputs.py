@@ -266,7 +266,9 @@ def test_a_cpu_gate_refuses_a_refused_input_or_atomesh_before_pytest(
     assert out.returncode == 92, out.stdout + out.stderr
     assert "input:  ATOM_COMPASS_SLICE_MODEL=" in out.stdout
     assert "-- ATOMESH, ValueError: router binary" in verdict
-    assert verdict.endswith("was built from an uncommitted tree; rebuild it; nothing was run")
+    assert verdict.endswith(
+        "was built from an uncommitted tree; rebuild it; nothing was run"
+    )
     (tmp_path / "inputs/org/tiny/config.json").unlink()
     out = _run(root, f"scripts/compass/{gate}", **env)
     verdict = out.stdout.splitlines()[-1]
