@@ -39,7 +39,7 @@ from atom.compass.backends.step_linear_fit import (
     mark_held_out,
 )
 from atom.compass.parity import recurrence
-from atom.compass.validate.cost import cost_accuracy
+from atom.compass.validate.cost import _text, cost_accuracy
 
 #: Each forward's draft, as a share of its target.
 SHARE = 0.1
@@ -159,6 +159,26 @@ def test_cost_accuracy_grades_an_unvalidated_draft(tmp_path):
     report = cost_accuracy(*_drafted(tmp_path))
     assert report["graded"]["draft"]["steps"] > 0
     assert report["graded"]["draft"] == report["unvalidated"]["draft"]
+
+
+def test_a_warm_step_s_draft_is_set_aside_with_it_and_counted(tmp_path):
+    # Step 1 of the graded record, target and draft, ran 6 times its price:
+    # a warm step, whose draft label leaves the draft's grade with it, counted
+    # under the draft kind's `set_aside` and printed under its figures.
+    record, law = _drafted(tmp_path)
+    steps = _steps(5)
+    rows, rung, seconds = steps[1]
+    steps[1] = (rows, rung, 6 * seconds)
+    _mtp_record(record / "dp0.jsonl", steps)
+    report = cost_accuracy(record, law)
+
+    assert [w["step"] for w in report["warm"]] == [1]
+    n = report["graded"]["draft"]["steps"]
+    assert report["graded"]["draft"]["set_aside"] == 1
+    assert report["set_aside"]["unvalidated"]["draft"] == 1
+    lines = _text(report).splitlines()
+    at = lines.index(next(x for x in lines if x.startswith(f"draft  {n} steps")))
+    assert f"  graded {n} of {n + 1} steps, 1 set aside as warm" in lines[at : at + 4]
 
 
 class _DeclaredDraft:
