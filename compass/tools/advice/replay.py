@@ -111,10 +111,6 @@ class Cache(NamedTuple):
     hits: int
 
     @property
-    def hit(self):
-        return self.hits / self.tokens if self.tokens else None
-
-    @property
     def isl(self):
         return self.tokens / self.requests if self.requests else None
 
