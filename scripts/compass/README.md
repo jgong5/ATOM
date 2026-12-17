@@ -326,12 +326,15 @@ order. `/opt/venv` holds versions of
 `/opt/agentx-venv` meets. compass-harness imports `compass`, from the tree on
 `PYTHONPATH`, and no `atom`: importing its modules loads nothing from
 `/opt/venv`. Without `/opt/agentx-venv`, each `test_cctraces_sim_smoke.py` cell waits
-out its deployment for an `aiperf` service that died at import. `test_dp_slice.py`'s DP servers draw no master port of their
-own and take ATOM's default, 29500, so a gate needs that port free; another
-job's DP group on the host fails them. Setting `ATOM_DP_MASTER_PORT` does not
-help: it overrides the `--data-parallel-master-port` that `pd_sim.sh` gives
-each server, so the DP instances of one run, as the Store scenario's two
-prefills and its decode, all start on that one port.
+out its deployment for an `aiperf` service that died at import. The single
+DP servers of `test_dp_slice.py` (and of `test_moe_scenario.py`, through its
+`run_dp_slice`) and of `test_lmcache_mp_scenario.py` each hold a master port of
+their own and pass it as that server's `ATOM_DP_MASTER_PORT`, so a DP group
+elsewhere on the host, on ATOM's default 29500, does not fail them. Setting
+`ATOM_DP_MASTER_PORT` for a whole gate would not help: it overrides the
+`--data-parallel-master-port` that `pd_sim.sh` gives each server, so the DP
+instances of one run, as the Store scenario's two prefills and its decode, would
+all start on that one port.
 
 ## The compass_harness tests need an agentx-harness wheel
 
