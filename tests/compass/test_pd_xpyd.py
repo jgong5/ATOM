@@ -11,9 +11,9 @@ deployment; atomesh, built from this tree, between scripted frontends as in
 With the inputs `test_pd_slice`'s runs take, `pd_sim.sh` runs 2P2D at TP1 under
 a constant stub, twice, and `check_run` holds the runs to the scenario checks
 and each engine LP's rows to the timeline the stub implies. With
-`ATOM_COMPASS_DSPARK_MODEL` and atomesh, it runs DeepSeek-V4.1-Flash's 2P2D at
-DP 2 behind the 6P16D share-cache recipe's router (`RECIPE`, --dp-aware) the
-same way. No run needs a driver.
+`ATOM_COMPASS_DSPARK_MODEL` and atomesh, it runs cell X (#4311), the C1228
+recipe's DeepSeek-V4.1-Flash sides, Store and router (`RECIPE`, --dp-aware),
+at 2P2D and DP 2 the same way. No run needs a driver.
 """
 
 import json
@@ -34,7 +34,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import test_dp_slice
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
 from test_dp_slice import DP_MACHINE, MAX_TOKENS
 from test_kv_remote_prefill import Script, connector
@@ -50,6 +49,7 @@ from test_router_lp_acceptance import (
     _launch,
     atomesh,  # noqa: F401
 )
+from test_spec_scenario import STUB
 from test_vertical_slice import (
     CONSTANT,
     DOCUMENT,
@@ -58,12 +58,13 @@ from test_vertical_slice import (
     _retry,
     _run_file,
     publish_entry,
-    publish_entry_on_arch,
 )
 
 from atom.compass import run as compass_run
 from atom.compass.clock import LpId, prefill_decode_table
 from atom.compass.detect.scenario import check_run
+from atom.compass.kv import mooncake_store_server as store
+from atom.compass.parity.traffic import bodies
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.utils.clock import LPRuntime
 from tests.compass.held_ports import held_ports
@@ -463,10 +464,13 @@ def run_xpyd(
     run: dict | None = None,
     cell=None,
     publish=publish_entry,
+    requests: list[dict] | None = None,
 ) -> dict:
     """One 2P2D run under `pd_sim.sh`, round robin on each side, under a
     constant stub, or with the run file keys `run` and the environment `cell`
-    over those, its readings published by `publish`."""
+    over those, its readings published by `publish`. The router LP takes
+    `MAX_TOKENS`'s requests at once, or the first of `requests`, then the rest
+    at once after it (`test_cell_p_scenario.RouterLpWorkload`)."""
     out.mkdir()
     run, cell = run or {}, cell or {}
     with held_ports(1, lambda q: range(q[0] + 1, q[0] + 72)) as [base]:
@@ -509,7 +513,13 @@ def run_xpyd(
                 assert time.monotonic() < deadline, "no router in time"
                 time.sleep(0.5)
             run = json.loads(run_file.read_text())
-            traffic = RouterLpRequests(run, ports["ROUTER_PORT"], sim)
+            if requests is None:
+                traffic = RouterLpRequests(run, ports["ROUTER_PORT"], sim)
+            else:
+                # test_cell_p_scenario imports this module: read once both have loaded.
+                from test_cell_p_scenario import RouterLpWorkload
+
+                traffic = RouterLpWorkload(requests, run, ports["ROUTER_PORT"], sim)
             traffic.run()
             code = sim.wait(timeout=120)
         finally:
@@ -517,10 +527,12 @@ def run_xpyd(
             if sim.poll() is None:
                 os.killpg(sim.pid, signal.SIGKILL)
     assert code == 0, f"pd_sim.sh exited {code}:\n{log.read_text()[-4000:]}"
+    sent = MAX_TOKENS if requests is None else [r["max_tokens"] for r in requests]
     return {
         "out": out,
         "table": (out / compass_run.STEP_TABLE_FILE).read_text(),
         "events": traffic.events,
+        "sent": list(sent),
     }
 
 
@@ -550,12 +562,12 @@ def _every_check_with_requests_on_every_deployment(runs, timeline=True) -> list[
     }
     failed = check_run(
         [r["out"] for r in runs],
-        MAX_TOKENS,
+        run["sent"],
         [line for _, line in run["events"]],
         records if timeline else None,
     )
     assert not failed, "\n".join(failed)
-    assert sum(pairs.values()) == len(MAX_TOKENS)
+    assert sum(pairs.values()) == len(run["sent"])
     ends = [p.split("->") for p in pairs]
     assert {d for d, _ in ends} == {"engine-D0", "engine-D1"}
     assert {p for _, p in ends} == {"engine-P0", "engine-P1"}
@@ -590,36 +602,44 @@ def test_2p2d_meets_every_scenario_check_under_the_step_roofline(xpyd_roofline_r
     _every_check_with_requests_on_every_deployment(xpyd_roofline_runs, timeline=False)
 
 
-# --- the share-cache recipe's router, at DP 2 ---------------------------------
+# --- cell X: the C1228 recipe at 2P2D, DP 2 -----------------------------------
 
 #: DeepSeek-V4.1-Flash's config and tokenizer, as `test_spec_scenario` takes it.
 DSV41 = os.environ.get("ATOM_COMPASS_DSPARK_MODEL")
-#: Each server at DP 2, eager, on the recipe's KV and index dtypes, block size
-#: and MoE path. No side here has a tier every DP rank shares, which
-#: `share_cache` needs, so the prefill side keeps its default policy: under the
-#: recipe's --dp-aware router, which names each request's rank, it chooses none.
-DSV41_ARGS = "--trust-remote-code -tp 2 --enable-dp-attention --enforce-eager"
-DSV41_ARGS += " --max-model-len 2048 --kv_cache_dtype bf16 --index-cache-dtype fp8"
-DSV41_ARGS += " --block-size 128 --moe-backend standard --all2all-backend none"
 NEEDS_A_RECIPE_RUN = pytest.mark.skipif(
     not (DSV41 and shutil.which("atomesh")),
     reason="a run needs ATOM_COMPASS_DSPARK_MODEL and atomesh on PATH",
 )
+#: The prompt's sends: once, then, after it, once for each prefill rank.
+SENDS = 5
 
 
 @pytest.fixture(scope="module")
 def recipe_runs(tmp_path_factory):
-    """2P2D at DP 2 behind the recipe's router, on a gfx950 machine, so each
-    server starts under on_arch and needs no driver."""
+    """Cell X (#4311) at 2P2D: each deployment on the flags, switches and Store
+    its registration on #4309 states, as `test_cell_p_scenario` serves its
+    sides, behind the recipe's router, under a stub that prices a draft. The
+    cell runs four deployments a side, its decode at DP 4; here each side runs
+    two at DP 2. A gfx950 machine: each server starts under on_arch."""
+    # test_cell_p_scenario imports this module: read once both have loaded.
+    import test_cell_p_scenario as cell
+
     root = tmp_path_factory.mktemp("xpyd_recipe")
-    run = {"data_parallel_size": 2, "machine": DP_MACHINE}
-    router = f"{RECIPE} --dp-aware --model-path {DSV41}"
-    cell = {"MODEL": DSV41, "SERVER_ARGS": DSV41_ARGS, "ROUTER_ARGS": router}
+    run = {"data_parallel_size": 2, "machine": DP_MACHINE, "step_stub": STUB}
+    run[store.ENTRY] = cell.ENTRY
+    sides = cell.SWITCHES | {
+        "MODEL": DSV41,
+        "PREFILL_ARGS": cell.PREFILL_ARGS,
+        "DECODE_ARGS": cell.DECODE_ARGS.replace("-tp 4", "-tp 2"),
+        "PREFILL_ENV": " ".join(f"{k}={v}" for k, v in cell.PREFILL_ENV.items()),
+        "ROUTER_ARGS": f"{RECIPE} --dp-aware --model-path {DSV41}",
+    }
+    requests = bodies(DSV41, 1, cell.PROMPT_WORDS) * SENDS
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(test_dp_slice, "MODEL", DSV41)  # the traffic's model
+        mp.delenv("ATOM_DISABLE_MORI_EP", raising=False)  # the recipe runs MoRI
         return [
             run_xpyd(
-                root / f"seed{s}", s, DP2_OFFSETS, run, cell, publish_entry_on_arch
+                root / f"seed{s}", s, DP2_OFFSETS, run, sides, cell._publish, requests
             )
             for s in ("1", "2")
         ]
@@ -627,13 +647,18 @@ def recipe_runs(tmp_path_factory):
 
 @NEEDS_A_RECIPE_RUN
 @capability("pd_xpyd")
-def test_2p2d_at_dp2_behind_the_recipe_s_router_meets_every_scenario_check(
+@capability("ep_dp")
+@capability("dspark")
+@capability("mooncake_store")
+@capability("router_cache_aware")
+def test_cell_x_at_2p2d_meets_every_scenario_check_both_prefills_loading_the_store(
     recipe_runs,
 ):
     """The recipe's router chooses each request's deployment and DP rank on
     the run's clock: both seeds' runs meet every scenario check with requests
     on every deployment and both ranks of each side, and the router ran on
-    the recipe's flags, its wall-clock bounds a year, refusing no request."""
+    the recipe's flags, its wall-clock bounds a year, refusing no request.
+    Ranks of both prefill deployments load the prompt from the Store."""
     channels = _every_check_with_requests_on_every_deployment(recipe_runs)
     ranks = [c.rpartition("#")[2].split(".") for c in channels]
     assert {d for d, _ in ranks} == {p for _, p in ranks} == {"dp0", "dp1"}
@@ -644,3 +669,10 @@ def test_2p2d_at_dp2_behind_the_recipe_s_router_meets_every_scenario_check(
         assert all(word in said.split() for word in [*RECIPE.split(), "--dp-aware"])
         router = (run["out"] / "router.log").read_text()
         assert "prepare_timeout" not in router and "prepare_queue_timeout" not in router
+        summary = json.loads((run["out"] / compass_run.SUMMARY_FILE).read_text())
+        offload = {lp: c["connector"] for lp, c in summary["offload"].items()}
+        print(json.dumps(offload))
+        loaded = {
+            lp.partition(".")[0] for lp, c in offload.items() if c["loaded_tokens"]
+        }
+        assert loaded == {"engine-P0", "engine-P1"}, offload
