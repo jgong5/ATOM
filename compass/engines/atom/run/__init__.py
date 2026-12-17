@@ -2557,9 +2557,11 @@ def frontend(config):
         return contextlib.nullcontext()
     _refuse_sync_utility_commands()
     _price_images(run.get(IMAGE_PREPROCESS))
+    from compass.engines.atom import loop
     from compass.engines.atom.run import handoff
 
     handoff.install(side, ids_dir(run))
+    loop.register()
     lp = _frontend_lp(config, run)
     authority = None
     if not standalone:
