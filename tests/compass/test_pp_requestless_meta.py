@@ -38,7 +38,7 @@ from test_pp_stages import (
 
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock import LpId
 from atom.compass.detect import scenario
 from atom.compass.detect.determinism import StepTable
 from atom.compass.detect.scenario import pipeline_timeline, stage_timelines
@@ -48,6 +48,7 @@ from atom.model_engine.scheduler import ScheduledBatch
 from atom.model_engine.sequence import Sequence, SequenceType
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import single_engine_table
 
 
 def test_the_pipeline_check_skips_the_head_s_sends_that_hold_no_request():

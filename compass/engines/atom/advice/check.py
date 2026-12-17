@@ -127,6 +127,7 @@ import time
 import traceback
 from pathlib import Path
 
+from atom.utils import envs
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -145,6 +146,7 @@ from compass.engines.atom.kv import fabric
 from compass.engines.atom.kv.lmcache_server import DECLARED_LAWS
 from compass.engines.atom.run import memory
 from compass.engines.atom.run.step_grid import keyed
+from compass.engines.atom.topology import LOOKUP_THREAD
 
 #: The verdicts, in OUT.
 REUSE = "reuse.json"
@@ -237,6 +239,9 @@ ROUTER = (
 #: The variable ATOM reads its KV offload connector's extra config from, which
 #: names the lmcache server an offloading point reaches.
 EXTRA = "ATOM_KV_OFFLOAD_EXTRA_CONFIG"
+#: The variable that runs ATOM's lmcache lookup driver in a thread of its own,
+#: which every process of a deployment checks against the run file.
+LOOKUP_SWITCH = "OFFLOAD_MP_LOOKUP_THREAD"
 #: Where a point's verdicts on the step roofline go, in place of law verdicts,
 #: when SPACE names it the backend; and why one serves.
 ROOFLINE = "roofline"
@@ -481,7 +486,8 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     its instance's ``--env`` words, as ``--env`` adds a
     variable and unsets none, and its KV priced on `machine`'s network with
     both sides on this node (``--kv-over-network``) where it names one, under
-    its side pair's run switches (`switches`) and its candidate's topology as
+    its side pair's run switches (`switches`), `LOOKUP_SWITCH` where its
+    lmcache entry states the lookup thread, and its candidate's topology as
     `fabric.TOPOLOGY_ENV`; a ValueError refuses a point whose switches turn on
     a term pricing its placement, `fabric.NIC_ENV` or `fabric.STORE_ENV`, where
     its candidate names no topology. A
@@ -505,9 +511,9 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
             flags += [flag, value]
     if "mooncake_store" in candidate:
         flags += ["--mooncake-store", candidate["mooncake_store"]]
-    sides = point["instances"]
+    sides, driven = point["instances"], False
     if "lmcache_port" in point:
-        entry, sides = _lmcache(candidate, point, at)
+        entry, sides, driven = _lmcache(candidate, point, at)
         flags += ["--lmcache", entry]
     if candidate["deployment"] == "single":
         (one,) = sides.values()
@@ -521,6 +527,8 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
         command += block * point["counts"][side]
     kv = {n: sides[s]["env"][n] for s, n in KV_EXTRAS.items() if n in sides[s]["env"]}
     switched = switches(candidate, verdicts)
+    if driven:
+        switched[LOOKUP_SWITCH] = "1"
     placing = (fabric.NIC_ENV, fabric.STORE_ENV)
     if "topology" in candidate:
         switched[fabric.TOPOLOGY_ENV] = candidate["topology"]
@@ -569,16 +577,44 @@ def ranks(point: dict) -> int:
     )
 
 
-def _lmcache(candidate: dict, point: dict, at: Path) -> tuple[Path, dict]:
+def _lmcache(candidate: dict, point: dict, at: Path) -> tuple[Path, dict, bool]:
     """The run file's ``lmcache`` entry of `point` of `candidate`, written
-    beside `at` in ``<at>.lmcache.json``: its lmcache server's flags and the
-    request loop's declared laws; and the point's instances, each reaching
-    that server (`_reaching`)."""
+    beside `at` in ``<at>.lmcache.json``: its lmcache server's flags, whether
+    the lookup driver runs in a thread (`lookup_thread`) and the request
+    loop's declared laws; the point's instances, each reaching that server
+    (`_reaching`); and that lookup thread, which on xPyD the deployment's
+    variables carry to its every process."""
     server, sides = _reaching(candidate, point)
+    driven = lookup_thread(sides)
     entry = at.with_name(at.name + ".lmcache.json")
     entry.parent.mkdir(parents=True, exist_ok=True)
-    entry.write_text(json.dumps({"server": server, **DECLARED_LAWS}))
-    return entry, sides
+    entry.write_text(
+        json.dumps({"server": server, LOOKUP_THREAD: driven, **DECLARED_LAWS})
+    )
+    return entry, sides, driven
+
+
+def lookup_thread(sides: dict) -> bool:
+    """Whether ATOM's lmcache lookup driver runs in a thread of its own in a
+    deployment of `sides`: `LOOKUP_SWITCH` as ATOM reads it under this
+    process's environment and each instance's own, of each instance offloading
+    through ``lmcache_mp`` or naming the switch. A ValueError refuses
+    instances that read it apart, as one run file states it for them all."""
+    read = {}
+    for side, one in sides.items():
+        if (
+            one["env"].get("ATOM_KV_OFFLOAD") == "lmcache_mp"
+            or LOOKUP_SWITCH in one["env"]
+        ):
+            with _env(one["env"]):
+                read[side] = envs.OFFLOAD_MP_LOOKUP_THREAD
+    if len(set(read.values())) > 1:
+        each = ", ".join(f"{s} {'on' if on else 'off'}" for s, on in read.items())
+        raise ValueError(
+            f"its instances turn {LOOKUP_SWITCH} {each}; the run file's lmcache "
+            "entry states one lookup thread for every process of the deployment"
+        )
+    return any(read.values())
 
 
 def _reaching(candidate: dict, point: dict) -> tuple[list, dict]:

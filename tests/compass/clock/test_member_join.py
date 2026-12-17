@@ -43,9 +43,9 @@ from atom.compass.clock import (
     LpId,
     LpRegistry,
     TimelineLog,
-    single_engine_table,
 )
 from atom.compass.clock.authority import PATH_SLACK_S
+from compass.engines.atom.topology import single_engine_table
 
 INF = math.inf
 ENGINE, FRONTEND = LpId("engine"), LpId("frontend")

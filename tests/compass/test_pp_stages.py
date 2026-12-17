@@ -38,7 +38,7 @@ from test_vertical_slice import CONSTANT, MODEL, NEEDS_A_RUN, _run_file
 from atom.compass import run as compass_run
 from atom.compass.backends.json_file import read_jsonl
 from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock import LpId
 from atom.compass.detect.determinism import StepTable
 from atom.compass.detect.scenario import check_run, pipeline_timeline, stage_timelines
 from atom.compass.runner import pp_send
@@ -47,6 +47,7 @@ from atom.compass.spec import MachineSpec, SpecRefusal
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils
+from compass.engines.atom.topology import single_engine_table
 
 IPC = 2.0**-14
 L_DATA, L_ACK = pp_send.lookaheads(

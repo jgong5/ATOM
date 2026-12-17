@@ -147,6 +147,8 @@ HEAD_SHA=$(compass_head_sha "$ROOT") || HEAD_SHA=UNKNOWN
 
 # The compass_harness tests run, or the gate refuses (_lib.sh, compass_harness).
 compass_harness "$ROOT" || finish $? "$WHY; nothing was run"
+# So do the MLPerf Endpoints client's (_lib.sh, compass_mlperf).
+compass_mlperf "$ROOT" || finish $? "$WHY; nothing was run"
 
 # atomesh's unit tests and every Compass cargo target (tests/compass_*.rs) run
 # here, offline, since the gate has no network: from the container's crate

@@ -75,8 +75,9 @@ from atom.compass.carriers import (
     tracestate_jitter,
     tracestate_stamp,
 )
-from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock import LpId
 from atom.compass.ingress import RUN_ENV
+from compass.engines.atom.topology import single_engine_table
 from compass_harness import fingerprint
 
 # Per request: its send stamp, then the arrival of each token event; [DONE]

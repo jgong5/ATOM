@@ -36,6 +36,7 @@ from atom.model_engine.arg_utils import (
     compose_kv_offload_config,
     kv_offload_connector_config,
 )
+from compass.engines.atom import topology
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/deploy.sh"
@@ -256,7 +257,7 @@ def test_a_deployment_joins_both_instances_to_its_authority_behind_the_router(
     lps = {lp.name for lp in compass_run.channel_table(run).registry.ids()}
     assert lps == {"traffic", "frontend-P", "engine-P", "frontend-D", "engine-D"}
     assert run["out_dir"] == str(d) and run["client_runs"] is None
-    assert compass_run._widths(run) == (2, 1)
+    assert topology._widths(run) == (2, 1)
     authority = json.loads((d / "authority.argv.json").read_text())
     clock = run["clock_endpoint"]
     assert authority[2:] == [

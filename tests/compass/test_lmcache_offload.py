@@ -37,7 +37,7 @@ from atom.compass.backends.step_linear_fit import fit_offload
 from atom.compass.clock import ClockAuthority
 from atom.compass.clock_transport import connect, serve
 from atom.compass.drive import runfile
-from atom.compass.kv import SimulatedKVConnector
+from atom.compass.kv.connector import SimulatedKVConnector
 from atom.compass.kv.lmcache_offload import (
     ENTRY,
     STATE_COUNTS,

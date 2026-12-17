@@ -14,15 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.clock import (
-    ChannelTable,
-    LpId,
-    LpRegistry,
-    prefill_decode_table,
-    single_engine_table,
-)
+from atom.compass.clock import ChannelTable, LpId, LpRegistry
 from atom.compass.clock.channels import ReceiveMode
 from atom.utils.clock import LPRuntime, channel_of
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 T, FP, EP, FD, ED = (
     LpId(n) for n in ("traffic", "frontend-P", "engine-P", "frontend-D", "engine-D")
@@ -517,10 +512,11 @@ def test_an_engine_output_to_its_frontend_takes_ipc_out_s_and_other_zmq_ipc_s(fo
 
 def test_a_run_files_ipc_out_s_reaches_the_output_channel():
     from atom.compass import run as compass_run
+    from compass.engines.atom import topology
 
     run = {"ipc_s": IPC, "stream_s": STREAM}
     output = "engine->frontend:output#dp0"
-    floor = compass_run.HOP_FLOOR_S
+    floor = topology.HOP_FLOOR_S
     assert compass_run.channel_table(run).lookahead(output) == floor
     table = compass_run.channel_table(run | {"ipc_out_s": OUT})
     assert table.lookahead(output) == OUT

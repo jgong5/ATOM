@@ -70,7 +70,11 @@ engine's RPCs to its own workers for its hand-ins (K6), and the joins and
 waits that close a run (K9). Reading the whole tree brought in the rest of
 `atom/utils/`, `atom/metrics/`, `atom/spec_decode/`, `atom/rollout/`,
 `atom/config.py` and Compass's parity tools, among them the parity traffic LP's
-wait for its own reader thread (K6). The `/metrics` render the frontend hands
+wait for its own reader thread (K6). The MLPerf client's traffic LP
+(`compass/engines/atom/mlperf/traffic.py`) has the same reader threads (K9) and
+wait (K6), its sample issuer's hand-off of a query to the LP (K4), and its
+session's receive coroutine, an await on the clock owner's own event loop (K6),
+whose idle point is the clock call. The `/metrics` render the frontend hands
 to `asyncio.to_thread` is K1, a job on the frontend's executor station charged
 no service time. Narrowing the offload exclusion to the backends a simulated run refuses
 brought in `lmcache_mp` and the chunked offload scheduler it builds on: the

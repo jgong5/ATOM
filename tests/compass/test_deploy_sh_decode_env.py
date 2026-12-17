@@ -23,8 +23,8 @@ from test_memory_readings import DOCUMENT
 from test_run_check_side import PAIR, SHARED_ENV, SIDES
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
 from atom.compass.backends.json_file import read_json
+from compass.engines.atom import topology
 
 #: The README's local prefix, which starts the decode without the prefill
 #: side's own variables.
@@ -78,7 +78,7 @@ def test_each_side_of_the_crs005_pair_takes_the_hops_fitted_under_its_own_enviro
     run = json.loads((d / "run_file.json").read_text())
 
     assert {k: run[k] for k in hops["prefill"]} == hops["prefill"]
-    assert run[compass_run.DECODE_HOPS] == hops["decode"] != hops["prefill"]
+    assert run[topology.DECODE_HOPS] == hops["decode"] != hops["prefill"]
     assert run["kv_link"] == "inter_node"
 
     script.send_signal(signal.SIGTERM)

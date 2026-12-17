@@ -170,6 +170,37 @@ def test_packed_decode_reuses_v4_with_ragged_rows(batch, planar):
     assert scratch[selected.numel() :].count_nonzero() == 0
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="ROCm GPU required")
+def test_gather_prefix_stores_rows_past_the_int32_element_offset():
+    """A scratch of more than 2**31 elements -- at D 512, past row 4,194,304:
+    32 prefill queries of a 131,072-row CSR capacity -- takes every row at its
+    own place and writes nothing below `out`. An int32 offset wrapped those
+    rows 4 GiB below it (a D DEP4 record at c448 / c640, 286,720 x 16 rows)."""
+    from atom.model_ops.attentions.deepseek_v41.packed_rows import gather_prefix_rows
+    from atom.model_ops.blockscale import quantize_fp8
+
+    dim, wrap = 512, 2**31 // 512
+    rows = wrap + 48
+    if torch.cuda.mem_get_info()[0] < 3 * rows * dim * 2:
+        pytest.skip("needs two scratch-sized buffers free (~9 GB)")
+    torch.manual_seed(31)
+    x = torch.randn(1, dim, device="cuda", dtype=torch.bfloat16)
+    pool = pack_rows(*quantize_fp8(x)).flatten()
+    ref = quantize_fp8(x, dequantize=True)
+    # Every address names row 0 of the pool, as an FP8 (tagged) window row.
+    addresses = torch.ones(rows, dtype=torch.int64, device="cuda")
+    ptr = torch.tensor([0, rows], dtype=torch.int32, device="cuda")
+    # `out` sits a wrap above the start of its backing, so a wrapped store
+    # lands inside the guard rather than outside the allocation.
+    backing = torch.full((wrap + rows, dim), 7, dtype=torch.bfloat16, device="cuda")
+    out = backing[wrap:]
+    gather_prefix_rows(pool, addresses, ptr, out, 0, 1)
+    torch.cuda.synchronize()
+    assert torch.all(backing[:wrap] == 7), "a row was stored below `out`"
+    torch.testing.assert_close(out[wrap - 16 :], ref.expand(64, dim), rtol=0, atol=0)
+    torch.testing.assert_close(out[:16], ref.expand(16, dim), rtol=0, atol=0)
+
+
 def _compress_inputs(ratio, rows):
     """A compressor, its projections and a step whose `rows` plan slots (each
     `(request, compressed row)` or `(-1, -1)`) each pool `ratio` fresh rows."""
