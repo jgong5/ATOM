@@ -1,10 +1,13 @@
 # M3.1_TP4: MiniMax-M3.1-Flash (Quark MXFP4) one node -tp 4 with its DSpark drafter (7 tokens), Perry's law v2MFS_hkbx
 # (step a1b0b95d1bb2, host 26c996789c36; IN/laws/M31.env), graded at d8275e336 + its host-label fix, under the engine
-# environment the law keys: aiter's two tuned tables by the digests the law holds (a value no file answers is keyed as
-# it stands: compass/engines/atom/run/step_grid.py, TABLES). c256 was graded on draws s5 and s10: send-order seed 5 there.
+# environment the law keys: aiter's two tuned tables, whose digests the law holds, the graded runs' files (Perry's
+# m31v2/prep/hostfix/ATOM/recipe/configs on g08, copied to IN/m31/configs; the engine reads them, and
+# compass/engines/atom/run/step_grid.py's TABLES keys each by its file's digest). c256 was graded on draws s5 and s10:
+# send-order seed 5 there.
 # POINT: c1, c8, c32, c64, c128 or c256.
 LAWS=$IN/laws/M31.env MODEL=$IN/models/m31 RUN_SWITCHES=
-ENGINE_ENV="AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE=sha256:f8532aa236863644 AITER_CONFIG_GEMM_BF16=sha256:70210474485a6a11
+ENGINE_ENV="AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE=$IN/m31/configs/mx8_tuned_gemm_m31.csv
+  AITER_CONFIG_GEMM_BF16=$IN/m31/configs/bf16_tuned_gemm_m31.csv
   ATOM_AK_MXFP8_GEMM=1 ATOM_DG_LMHEAD_AK=1 ATOM_FORCE_ATTN_TRITON=1 ATOM_M3_AK_DECODE=1 ATOM_M3_AK_DECODE_QOUT=1
   ATOM_M3_AK_INSERT=1 ATOM_M3_AK_MOE=1 ATOM_M3_AK_MOE_MAX=2048 ATOM_M3_DRAFT_AK_AR_NORM=1 ATOM_M3_DRAFT_FUSED_CTX_ROPE=1
   ATOM_M3_DRAFT_MARKOV_WIDE=1 ATOM_M3_DRAFT_POS_MAJOR=1 ATOM_M3_FUSED_DECODE=1 ATOM_M3_VERIFY_HEAD_CHUNK_TUNED=1

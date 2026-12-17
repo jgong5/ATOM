@@ -48,7 +48,11 @@ for set in "$@"; do case $set in
   # Perry's Cell A stores as their graded sims read them, copied from g08 with the owner's authorization (JIT library
   # left out, md5 checked) to /share_nfs/xingjche/agent_team/perry_stores/SET, then to IN/src/SET
   DPA4) single DPA4 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' dcef599e3ea7 480610071d0b ;;  # hcT6PF_hkbc
-  DEPA2) single DEPA2 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 1ef15307edea a5c20afd8f67 ;;  # de2PbPMf1_hkb
+  DEPA2)  # de2PbPMf1_hkb. The tree keys mono decode's plan, which serves this config at poll_sleep_units 4 (its
+          # refusal: "mono None in the law and {'poll_sleep_units': 4} here"): step, host and memory readings take it
+    ENGINE_TERMS='{"1ef15307edea": {"mono": {"poll_sleep_units": 4}}, "a5c20afd8f67": {"mono": {"poll_sleep_units": 4}},
+      "4ab0e55a2c1d": {"mono": {"poll_sleep_units": 4}}}' \
+      single DEPA2 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 1ef15307edea a5c20afd8f67 ;;
   M31)  # v2MFS_hkbx. Its store also holds g08's aiter 95d211284 platform readings and probe record, which its graded
         # runs did not read (their run.json: stack aiter c2f06e016, machine "mi355x at 094ac3d2784b") and which re-keyed
         # to one stack would take the same key as the ones they read: left out of the copy
