@@ -13,8 +13,9 @@
 # baseline whose BASE_COMMIT holds a listed test drops it. Blank lines and #
 # comments are ignored.
 #
-# At 798e0a571 these 14 are the tests the integration tree adds to upstream's
+# At 798e0a571 these are the tests the integration tree adds to upstream's
 # suite (no test or case of upstream's is removed); each passes on gfx942.
+tests/attentions/deepseek_v41/test_packed_cache.py::test_gather_prefix_stores_rows_past_the_int32_element_offset
 tests/model_ops/test_prewarm_native_a8.py::test_each_shape_once_at_each_tuned_m_up_to_the_budget
 tests/model_ops/test_prewarm_native_a8.py::test_an_unshuffled_weight_takes_the_ladder
 tests/model_ops/test_v41_router_compiled.py::test_router_logits_goes_through_run_compiled
