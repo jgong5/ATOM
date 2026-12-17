@@ -36,7 +36,7 @@ of the seed and the rank instead: each seed is one draw of that order, the
 same in every run, so the router's placements can be sampled on purpose.
 
 The frontend hands one instant's requests on in the order their bodies are
-in, smallest first (`atom.utils.compass_loop.HttpChannel`), so seqs only break
+in, smallest first (`compass.core.loop.HttpChannel`), so seqs only break
 its ties. A seed therefore also gives each request an intake jitter (`jitter`),
 which its stamp carries to the frontend: its body is ordered as if it were that
 many bytes longer. It stands for the real client's wall spread of one
@@ -47,7 +47,7 @@ turn, log-normal with median ``INTAKE_JITTER_ENV`` bytes (by default
 send offsets. With no seed, or a median of 0, no request carries one and the
 frontend takes the exact intake order. A frontend under
 ``COMPASS_HTTP_INTAKE_ORDER=send`` takes one instant's requests in seq order,
-its bodies and their jitters ordering nothing (`atom.utils.compass_loop`).
+its bodies and their jitters ordering nothing (`compass.core.loop`).
 
 With ``CLIENT_CREDIT_ENV`` set to ``s`` (``COMPASS_CLIENT_CREDIT_S=0.00046``,
 bench 3 E5, wuhuikx/LLM-Booster#752), aiperf's credit issue is serial: each request the hold
@@ -99,7 +99,7 @@ request's connection is closed. A request with no idle connection left opens a
 new one, and its stamp ends ``"new", True``, which its worker writes into its
 ``tracestate`` (`compass.core.carriers`): the frontend takes new connections
 in one at a time, in their seqs' order, and only kept-alive ones' bodies at
-once (`atom.utils.compass_loop.HttpChannel`). #752 DeepSeek-V4.1 Cell A v2:
+once (`compass.core.loop.HttpChannel`). #752 DeepSeek-V4.1 Cell A v2:
 replayed on the records' own client timelines, each request on the aiperf
 worker its record names, this pool gives aiperf's own reuse of every request
 in 99.6-100% of the 16 target records' requests, at c1-c512 in both configs;

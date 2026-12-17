@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""ATOM's parts of the frontend's event loop (`atom.utils.compass_loop.PARTS`),
+"""ATOM's parts of the frontend's event loop (`compass.core.loop.PARTS`),
 which `register` hands the loop and `compass.engines.atom.run.frontend` calls
 on a simulated run, before the API server makes its loop.
 
@@ -10,7 +10,7 @@ of `compass.engines.atom.run` reaches the loop as well."""
 
 import os
 
-from atom.utils import compass_loop
+from compass.core import loop as compass_loop
 
 
 def register() -> None:
@@ -89,7 +89,7 @@ _SETTLES = "compass_settles_trigger"
 def settle_at_send() -> None:
     """Have every engine manager's ``add_request`` in this process settle the
     trigger of the request it sends to its engine
-    (`atom.utils.compass_loop.settle_trigger`), once a process: under the send
+    (`compass.core.loop.settle_trigger`), once a process: under the send
     floor, a trigger is unsettled until then."""
     from atom.model_engine import engine_core_mgr
 
