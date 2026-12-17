@@ -389,6 +389,42 @@ def keep_zmq_shim_choosing():
     )
 
 
+#: The ATOM methods Compass's metrics observer wraps at an LP runtime's start.
+_SAMPLED = (
+    ("atom.model_engine.engine_utility", "EngineUtilityHandler", "push_metrics"),
+    ("atom.metrics.exporter", "AtomMetricsExporter", "update"),
+)
+
+
+@pytest.fixture(autouse=True)
+def keep_compass_samplers_in_their_run():
+    """Undo the samplers an in-process Compass engine or frontend left on
+    ATOM's metrics classes.
+
+    At its LP runtime's start, `compass.engines.atom.run.metrics.observe` wraps
+    `EngineUtilityHandler.push_metrics` (an engine) or
+    `AtomMetricsExporter.update` (a frontend) to sample beside each call, for
+    the life of the process, which in a deployment is the run's. A test that
+    enters `compass_run.engine(...)` in-process leaves the wrap on, and a later
+    test's `push_metrics` reads its handler's `runner_mgr.procs`, which
+    tests/test_gpu_metrics.py's doubles do not have. After each test, each of
+    the observer's wraps is undone, down to the method it wrapped.
+    """
+    yield
+    metrics = sys.modules.get("compass.engines.atom.run.metrics")
+    if metrics is None:
+        return
+    for module, cls, name in _SAMPLED:
+        owner = getattr(sys.modules.get(module), cls, None)
+        method = inner = getattr(owner, name, None)
+        while getattr(getattr(inner, "__code__", None), "co_filename", None) == (
+            metrics.__file__
+        ):
+            inner = inner.__wrapped__
+        if inner is not method:
+            setattr(owner, name, inner)
+
+
 @pytest.fixture
 def seq_factory():
     """Factory for creating Sequence objects with sensible defaults."""
