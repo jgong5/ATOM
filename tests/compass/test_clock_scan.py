@@ -19,6 +19,7 @@ from compass.tools import clock_scan
 #: once its `time`, `monotonic` and `now` are rebound; every other read stays
 #: on the machine's.
 HOOKED_MODULE = """\
+import datetime
 import functools
 import time
 import time as wall
@@ -34,9 +35,23 @@ class Window:
 
     def __init__(self):
         self._clock = time.time
+        self._mono = monotonic
 
     def read(self):
         return self._clock()
+
+    def mono(self):
+        return self._mono()
+
+
+class Box:
+    def __init__(self):
+        from time import monotonic
+
+        self._c = monotonic
+
+    def read(self):
+        return self._c()
 
 
 def step(wall_clock=time.monotonic):
@@ -72,11 +87,26 @@ def other_clock():
 
 def second_import():
     return wall.monotonic()
+
+
+def local_import():
+    import time
+
+    return time.monotonic()
+
+
+def nested_datetime():
+    def inner():
+        from datetime import datetime
+
+        return datetime
+
+    return datetime.datetime.now(), inner
 """
 LISTED = {"scanned.hooked": ("time", "monotonic", "now")}
-HOOKED = {"read", "module_attribute", "from_import", "listed_alias"}
+HOOKED = {"mono", "module_attribute", "from_import", "listed_alias"}
 
-#: An unlisted module: one read the adapter keeps by site, one it does not.
+#: An unlisted module: one read the adapter keeps by site, the others not.
 PLAIN_MODULE = """\
 import time
 
@@ -87,6 +117,15 @@ def f():
 
 def g():
     return time.time()
+
+
+def nested_import():
+    def inner():
+        import numpy as time
+
+        return time
+
+    return time.monotonic(), inner
 """
 ALLOW_FILES = {"scanned/kept.py": "a tool's provenance stamp, outside any run"}
 ALLOW_SITES = {("scanned/plain.py", "g", "time.time"): ("a kept read", 1)}
@@ -95,6 +134,8 @@ ALLOW_SITES = {("scanned/plain.py", "g", "time.time"): ("a kept read", 1)}
 UNHOOKED = [
     ("hooked", "STARTED = time.time()", "time.time", "<module>"),
     ("hooked", "    clock = time.monotonic", "time.monotonic", "Window"),
+    ("hooked", "        return self._clock()", "time.time", "read"),
+    ("hooked", "        return self._c()", "time.monotonic", "read"),
     ("hooked", "def step(wall_clock=time.monotonic):", "time.monotonic", "step"),
     (
         "hooked",
@@ -106,7 +147,15 @@ UNHOOKED = [
     ("hooked", "    return later()", "time.monotonic", "alias_at_import"),
     ("hooked", "    return time.time_ns()", "time.time_ns", "other_clock"),
     ("hooked", "    return wall.monotonic()", "time.monotonic", "second_import"),
+    ("hooked", "    return time.monotonic()", "time.monotonic", "local_import"),
+    (
+        "hooked",
+        "    return datetime.datetime.now(), inner",
+        "datetime.datetime.now",
+        "nested_datetime",
+    ),
     ("plain", "    return time.monotonic()", "time.monotonic", "f"),
+    ("plain", "    return time.monotonic(), inner", "time.monotonic", "nested_import"),
 ]
 LP_NOW = 42.0
 
@@ -154,15 +203,22 @@ def test_the_scan_prints_exactly_the_unhooked_reads_and_their_count(
 
 
 #: Each read of the listed module, by the line holding it, and how a test
-#: takes it from the imported module.
+#: takes it from the imported module, a `Window` built before the run's
+#: clock is installed and a `Box` built after.
 READS = {
-    "read": ("        return self._clock()", lambda m: m.Window().read()),
-    "class": ("    clock = time.monotonic", lambda m: m.Window.clock()),
-    "step": ("def step(wall_clock=time.monotonic):", lambda m: m.step()),
-    "tick": ("TICK = functools.partial(time.monotonic)", lambda m: m.TICK()),
-    "started": ("STARTED = time.time()", lambda m: m.STARTED),
+    "read": ("        return self._clock()", lambda m, w: w.read()),
+    "mono": ("        return self._mono()", lambda m, w: w.mono()),
+    "box": ("        return self._c()", lambda m, w: m.Box().read()),
+    "nested_datetime": (
+        "    return datetime.datetime.now(), inner",
+        lambda m, w: m.nested_datetime()[0],
+    ),
+    "class": ("    clock = time.monotonic", lambda m, w: m.Window.clock()),
+    "step": ("def step(wall_clock=time.monotonic):", lambda m, w: m.step()),
+    "tick": ("TICK = functools.partial(time.monotonic)", lambda m, w: m.TICK()),
+    "started": ("STARTED = time.time()", lambda m, w: m.STARTED),
     **{
-        name: (line, lambda m, name=name: getattr(m, name)())
+        name: (line, lambda m, w, name=name: getattr(m, name)())
         for name, line in (
             ("module_attribute", "    return time.time()"),
             ("from_import", "    return monotonic()"),
@@ -170,6 +226,7 @@ READS = {
             ("listed_alias", "    return now()"),
             ("alias_at_import", "    return later()"),
             ("second_import", "    return wall.monotonic()"),
+            ("local_import", "    return time.monotonic()"),
         )
     },
 }
@@ -177,7 +234,8 @@ READS = {
 
 def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkeypatch):
     """The fixture module imported under a run after `install`: the reads the
-    scan does not report read the LP clock, every one it reports does not."""
+    scan does not report read the LP clock, every one it reports does not, a
+    `Window` built before the runtime is installed included."""
     reported = {
         read.line
         for read in clock_scan.ClockScan(LISTED).scan_source(
@@ -194,10 +252,11 @@ def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkey
     monkeypatch.syspath_prepend(str(tree.parent))
     hooks.install(LISTED)
     module = importlib.import_module("scanned.hooked")
+    window = module.Window()
     runtime.install(SimpleNamespace(read_clock=lambda: LP_NOW))
     try:
         on_lp_clock = {
-            name for name, (_, read) in READS.items() if read(module) == LP_NOW
+            name for name, (_, read) in READS.items() if read(module, window) == LP_NOW
         }
         with pytest.raises(AttributeError):
             module.other_clock()
