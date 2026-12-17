@@ -1,4 +1,4 @@
-# _perry.sh: what every Perry Cell A cell (DPA4, DEPA2, M3.1_TP4, GLM-5.3_TP4, Qwen3.8_TP1) shares, sourced by its
+# _perry.sh: what every Perry Cell A cell (DPA4, M3.1_TP4, Qwen3.8_TP1) shares, sourced by its
 # spike/cells/<CELL>.sh after it sets LAWS, MODEL, ARGS and RUN_SWITCHES (its law's run_env); then spike/cells/_single.sh.
 # The graded draw (SEED, its send-order seed; default 0, draw s0), agentx for 1800 s at POINT's concurrency with the
 # graded runs' warmup requests a lane (WARMUP, default 10) and warmup grace (GRACE, default client.sh's 1800 s), the

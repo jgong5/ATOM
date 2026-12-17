@@ -1,10 +1,9 @@
-# _pd_m3.sh: serve/client for the DSv4.1-Flash P/D cells priced by store R (IRSW4): #4315's P and X, and Perry's cell B
-# (DSv4.1_1P1D, DSv4.1_2P1D), sourced by spike/cells/<CELL>.sh after it sets
-#   RUN   the graded record's logs as IN/m3 holds them (IN/b: spike/cellb_in.py's): env.txt, deploy_cmd.txt,
-#         client_cmd.txt, store_cap_mounted.txt
+# _pd_m3.sh: serve/client for Perry's cell B (DSv4.1_1P1D), DSv4.1-Flash P/D priced by store R (IRSW4), sourced by
+# spike/cells/DSv4.1_1P1D.sh after it sets
+#   RUN   the graded record's logs (IN/b/POINT): env.txt, deploy_cmd.txt, client_cmd.txt, store_cap_mounted.txt
 #   TOPO  the cell's topology file
-#   LINK, ENTRY0  the network file and the Store entry, when not #4315's (IN/m3/link.json, IN/m3/mooncake_store_entry.json)
-# The graded runs' recipe (#4315's sim_p.sh / sim_x.sh) at this tree: store R re-keyed to its ATOM digest (IN/laws/R.env
+#   LINK, ENTRY0  the network file and the Store entry
+# The graded runs' recipe at this tree: store R re-keyed to its ATOM digest (IN/laws/R.env
 # from spike/laws.sh), the same switches, network file, Store entry at the record's capacity, router and client. Two
 # departures: the record's NIC names (NCCL_SOCKET_IFNAME, GLOO_SOCKET_IFNAME, a node setting) leave each side's
 # variables; ATOM_PD_EARLY_HANDOFF=0, ATOM's P/D early handoff off as the records' ATOM (4061b6fee7) ran: this tree's
@@ -32,10 +31,10 @@ serve() {  # OUT: deploy.sh run of the record's deployment, its record-only word
 e = json.load(open(sys.argv[1])); cap = int(open(sys.argv[2]).read())
 e["capacity_bytes"] = cap
 if "capacity_by_client_run" in e: e["capacity_by_client_run"] = [cap]
-json.dump(e, open(sys.argv[3], "w"))' "${ENTRY0:-$IN/m3/mooncake_store_entry.json}" "$RUN/store_cap_mounted.txt" "$entry"
+json.dump(e, open(sys.argv[3], "w"))' "$ENTRY0" "$RUN/store_cap_mounted.txt" "$entry"
   local s=("$T/scripts/compass/deploy.sh" "$out" run --kv-over-network --device mi355x --ptl disabled
     --step-linear "$STEP_P" --step-linear "$STEP_D" $(host "$HOST_P" "$HOST_D")
-    --mooncake-store "$entry" --network "${LINK:-$IN/m3/link.json}")
+    --mooncake-store "$entry" --network "$LINK")
   while [ $i -lt ${#REC[@]} ]; do
     w=${REC[$i]}; [ "$w" = /models/dsv41 ] && w=$MODEL
     if ((router)); then

@@ -22,7 +22,7 @@ rekey() {  # SET SRC STACK STEP... -- HOST...: SRC re-keyed into IN/laws/SET; EN
   rm -rf "/tmp/rekey_$set"
 }
 for set in "$@"; do case $set in
-  R)  # DSv4.1_1P1D (and #4315's P and X): store R (IRSW4 laws v2gA_h0bsq_r3kpsC as #4571 re-keyed them), prefill DP2 EP + Store: mono 16
+  R)  # DSv4.1_1P1D: store R (IRSW4 laws v2gA_h0bsq_r3kpsC as #4571 re-keyed them), prefill DP2 EP + Store: mono 16
     rm -rf /tmp/storeR && mkdir /tmp/storeR && tar -xzf "$IN/m3/storeR.tgz" -C /tmp/storeR
     ENGINE_TERMS="{\"bdac7a7b2224\": $MONO, \"4f21f709f5f7\": $MONO, \"dfe54062f24b\": $MONO}" \
       rekey R /tmp/storeR/R 'rocm 7.2.4 / aiter 82b6b4f19 / rccl 2.27.7' bdac7a7b2224 625d28a96c4d -- 4f21f709f5f7 edd307f548bb

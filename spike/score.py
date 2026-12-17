@@ -7,11 +7,13 @@ REALS holds spike/reals.sh's copies; RUNS holds spike/run.sh's runs, RUNS/<cell>
 it ended with both return codes 0. Per point it
 first checks the scoring: the reals' means against the graded real values (spike/points.tsv) and, where the graded
 simulated run is still there, its errors against the graded ones. An arm (a) row gives its distance from the graded
-draw's errors in points. With --summary, each scored run's client summary (every
+draw's errors in points. An arm with several scored runs at a point closes the point with its spread: each error's
+least..greatest over them and their medians. With --summary, each scored run's client summary (every
 `run_metrics` value) follows as one JSON line. Run from / with PYTHONPATH naming the tree.
 """
 import importlib.util
 import json
+import statistics
 import sys
 from pathlib import Path
 
@@ -60,15 +62,23 @@ def main(argv):
             e = [err(s, m) for s, m in zip(values(copy(graded_sim), True, summaries), mean)]
             print(f"{cell}\t{point}\tgraded {draw}\t" + "\t".join(pct(x) for x in e) + f"\t{g}\t"
                   + "/".join(pct(a - b) for a, b in zip(e, graded)))
+        by_arm = {}
         for run in sorted(runs.glob(f"{cell}_{point}_[abc]*")):
             log = run / "run.log"  # spike/run.sh's: a run is scored once it ended whole
             if not (log.is_file() and "client rc=0 deploy rc=0" in log.read_text()):
                 continue
             e = [err(s, m) for s, m in zip(values(run / "sim", True, summaries), mean)]
             arm = run.name[len(f"{cell}_{point}_")]
+            by_arm.setdefault(arm, []).append(e)
             d = [a - b if a is not None else None for a, b in zip(e, graded)] if arm == "a" else None
             print(f"{cell}\t{point}\t{run.name}\t" + "\t".join(pct(x) for x in e) + f"\t{g}\t"
                   + ("" if d is None else "/".join(pct(x) for x in d)))
+        for arm, es in by_arm.items():
+            cols = [sorted(x[i] for x in es if x[i] is not None) for i in range(3)]
+            if len(es) > 1 and all(cols):
+                print(f"{cell}\t{point}\tarm {arm}: {len(es)} runs, least..greatest\t"
+                      + "\t".join(f"{pct(c[0])}..{pct(c[-1])}" for c in cols)
+                      + "\tmedian " + "/".join(pct(statistics.median(c)) for c in cols) + "\t")
     if "--summary" in argv:
         for k, m in summaries.items():
             print(json.dumps({"run": k, **{n: (round(v, 6) if isinstance(v, float) else v) for n, v in m.items()}}))
