@@ -20,7 +20,7 @@ What stays a call in ATOM's source is what carries more than a clock read.
 | `clock.installed` with `compass_loop` (`CompassEventLoop`, `HttpChannel`) and `carriers.tracestate_stamp` | `api_server.py` `_loop_impl`, `_served_app` | the frontend's event loop on the LP clock, and each request's arrival stamp |
 | `clock.relay_queue`, `clock.name_endpoints` | `engine_core.py` `EngineCore.__init__`; `atom/model_engine/engine_core_mgr.py` `__init__`, `_connect_proc` | the engine's output relay, and each channel's endpoint in the run's table |
 | `clock.idle` | `engine_core.py` `busy_loop`; `atom/model_engine/pp_engine_core.py` `_head_busy_loop`, `_downstream_busy_loop` | the engine's idle point, where it waits for its next arrival on the LP clock |
-| `clock.installed` | `engine_core.py` `_wait_for_input`; `atom/kv_transfer/offload/mp/deployment.py` `end_session` | a simulated engine waits at `clock.idle`; the lmcache MP adapter on the clock |
+| `clock.installed` | `engine_core.py` `_wait_for_input`; `atom/kv_transfer/offload/mp/deployment.py` `_make_scheduler_adapter` | a simulated engine waits at `clock.idle`; the lmcache MP adapter on the clock |
 | `clock.reply_queue`, `clock.charge` | `atom/model_engine/async_proc.py` `__init__`, `call_func` | the runner's replies and the priced step time they carry |
 | `clock.wait_output` | `engine_core_mgr.py` `get_output` | the frontend's wait for engine output on the LP clock |
 | `clock.finish` | `llm_engine.py` `close` | the frontend LP's end |
@@ -28,11 +28,12 @@ What stays a call in ATOM's source is what carries more than a clock read.
 | the `compass` connector | `atom/kv_transfer/disaggregation/factory.py` | the simulated KV transfer, registered in ATOM's connector factory |
 | the Compass runner qualnames | `atom/config.py` `RAPIDSERVE_RUNNERS` | the simulated RapidServe runner and the memory-reading one |
 
-Two adapter functions rebind ATOM globals outside `CLOCK_MODULES`, because
-they hold only under a condition the list cannot state:
+Two adapter functions call `hooks.install` with modules outside
+`CLOCK_MODULES`, because they hold only under a condition the list cannot
+state:
 
 - `run/state_clock.py` `install`: the KV state tier's reads (`STATE_CLOCK_READS`),
   when `kv/lmcache_offload.py` builds a state tier. `StateOffloadIndex` also
   serves an engine that offloads KV without one, whose reads stay real.
-- `kv/mooncake_store.py` `_clock_kv_store_scheduler`: the kv_store scheduler's
-  `time`, under `COMPASS_STORE_LP_CLOCK=1` only.
+- `kv/mooncake_store.py` `substitute`: the kv_store scheduler's `time`, under
+  `COMPASS_STORE_LP_CLOCK=1` only.
