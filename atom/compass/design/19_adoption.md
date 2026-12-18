@@ -1216,10 +1216,9 @@ landed by #3325; the GPU count, #3454; `08` D45.1, D50.1; the
 **Rejected.** The frontier on the computed-token throughput: the tokens a user is served,
 cache hits included, are what InferenceX ranks and the M3-Agentic stage grades, so the
 computed throughput stands beside them in the table. The recommendation's keys kept in
-`results.json` at nothing, as #5031 keeps a budget space's until the results task lands:
-a field no code sets. `slo_met` replaced by the mark: it edits tests no recommendation
-reaches, which A4 restated keeps. A third mark on the dashboard's chart for the SLO: the
-table and each point's hover text show it, beside D115's two marks.
+`results.json` at nothing: a field no code sets. `slo_met` replaced by the mark: it edits
+tests no recommendation reaches, which A4 restated keeps. A third mark on the dashboard's
+chart for the SLO: the table and each point's hover text show it, beside D115's two marks.
 
 ---
 
@@ -3097,10 +3096,9 @@ first, since the Ruling on #5015 holds for a budget space either way.
 **Basis.** The requirement on #5015 and its grill log; the
 [Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089) and
 the [Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746);
-`compass/tools/advice/results.py::results` (a row per point, its `slo_met`, the met set
-without refusals, `_most`); D111, D112, D123, D139; topic 20
-D138; `atom/model_engine/arg_utils.py` (the parallel flags and their help);
-`atom/config.py` (the TP bound and DCP divisor `Config` asserts,
+`compass/tools/advice/results.py::results` (a row per point and its `slo_met`); D111,
+D112, D123, D139; topic 20 D138; `atom/model_engine/arg_utils.py` (the parallel flags and
+their help); `atom/config.py` (the TP bound and DCP divisor `Config` asserts,
 `indexer_cp_unsupported_reason`); `compass/engines/atom/advice/check.py` (`_judged`,
 `_resolved`, `_classified`, the `measure` verdict);
 `compass/engines/atom/run/memory.py::key_fields`; `compass/engines/atom/run/__init__.py`
@@ -3363,10 +3361,10 @@ space's results hold now. The passages stating that acceptance stay as written u
 [Ruling (auto) on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7830053061):
 `16` AD1, EX.11 and its cell row of A and B ("advice's pick"), `08` D50's M3 adoption row,
 D116's decision-log entry, and `08` D50.4's drift item 4 with its decision-log entry. The
-results task waits on no issue. It meets #4893 and #5031 in `results.py`, `__main__.py`
-and `ADVICE.md`, #5031 keeping a budget space's keys at nothing until it lands; #4869 and
-#4870 in the advice modules' imports; and the open PRs #4808 and #5052 in the guides: a
-merge, whichever lands second.
+results task waits on no issue, and #4893 and #5031 follow it, their lines joining each
+simulated deployment with its row's SLO mark. It meets #4869 and #4870 in the advice
+modules' imports, and the open PRs #4808 and #5052 in the guides: a merge, whichever lands
+second.
 
 ---
 
@@ -3692,7 +3690,7 @@ writer writes the entry M3's reuse task reads.
 
 **D139's code tasks**, each a module and its tests, cut by topic 20 D138's split; estimates
 in lines, a moved or deleted line weighing a quarter. Only the wiring waits outside this
-table, on #4869 (*Dependencies*).
+table, on #4869 and on results that recommend none (*Dependencies*).
 
 | Task | Files | Code | Tests | Named result | Depends on |
 |---|---|---|---|---|---|
@@ -3703,7 +3701,7 @@ table, on #4869 (*Dependencies*).
 | The inputs from Compass | `compass/engines/atom/advice/size_inputs.py` (a start's records and the recipe read into inputs with their sources, the transfer priced; the backtest's own 1P1D start through `check.serving` and `check.launched` under a probe file its caller writes), `tests/compass/test_advice_size_inputs.py` | 200 to 320 | 150 to 250 | GLM-5.3-Flash TP4 to TP4 and MiniMax-M3.1-Flash PP4 to TP4 on the step roofline, each started at 1P1D by this module on the functional-test node's CPU: each input with its source, mu_P and ITL at 1 and 64 rows beside the prototype's (75.4K and 185K tokens a second; its fits), each difference stated; each missing input refused naming the side, its arguments and the input | the start's sizing record |
 | The backtest | `compass/tools/advice/size.py` (`__main__`, `--backtest`), `tests/compass/test_advice_size_backtest.py` | 150 to 250 | 60 to 120 | item 26 on the functional-test node, the starts' and pricings' CPU time stated | the estimate, the inputs |
 | DeepSeek-V4.1's decode readings at the head | none in the tree: two `compass measure memory` starts, D TP8's and D DEP8's, each with its side's arguments, variables and decode stack (aiter 977531f13) as the grid ran them, published where the backtest reads DeepSeek-V4.1's readings; GPU: one 8-GPU functional-test lease, about 20 GPU-minutes ([Ruling on #5006](https://github.com/jgong5/ATOM/issues/5006#issuecomment-7795434735)) | 0 | 0 | each entry's KV blocks beside its re-keyed entry's and each start's mono lines; the four pairs' 1P1D starts (P DEP4 or DEP2, D TP8 or DEP8) accepted at the tip; item 26 over A1 as the [Ruling on #4892](https://github.com/jgong5/ATOM/issues/4892#issuecomment-7792980859) restates it, Kimi-K3 and Qwen3.8-Flash-Next out: at least 116 of 122 points and 19 of 20 groups | the backtest |
-| Sizing in `compass advice` | `compass/tools/advice/__main__.py` (the replay's lanes and each `pd` candidate's probe file before the check, named in its `size_probe`; the records read through `size_inputs.py`; the rounds; the SLO-only rerun), `compass/engines/atom/advice/check.py` (a `pd` point judged and given its one start, 1P1D under `COMPASS_SIZE_PROBE` from its candidate's `size_probe`, its directory in `STATES`; its refusals), `compass/tools/advice/size.py` (`Search`'s N\*, the rounds from stated outcomes, the pivot's bracket and edge, the lines), `compass/tools/advice/results.py` (`sizing.json` and its lines: N\*, the rounds, each simulated deployment joined with its row's SLO mark, the pivot's bracket and edge, no recommendation), `scripts/compass/ADVICE.md` (`pd`, `slo`'s default, `sizing.json`, a sized search's SLO-only rerun), `tests/compass/test_advice_sizing.py`, `test_advice_size.py` | about 450 | about 290 | on a step-stub space whose start records a fixture states, a `pd` point sized, simulated in two rounds and bracketed, `sizing.json` holding every judged row; a side with no step price refused naming it; on scenario 15's inputs N\* 20 GPUs and round 1 as listed, and on stated outcomes round 2 as scenario 15 walks it, a bracket point meeting the SLO stepping the bracket down, within 8; item 28 | the `pd` shape, the replay, the estimate, the inputs, #4869 |
+| Sizing in `compass advice` | `compass/tools/advice/__main__.py` (the replay's lanes and each `pd` candidate's probe file before the check, named in its `size_probe`; the records read through `size_inputs.py`; the rounds; the SLO-only rerun), `compass/engines/atom/advice/check.py` (a `pd` point judged and given its one start, 1P1D under `COMPASS_SIZE_PROBE` from its candidate's `size_probe`, its directory in `STATES`; its refusals), `compass/tools/advice/size.py` (`Search`'s N\*, the rounds from stated outcomes, the pivot's bracket and edge, the lines), `compass/tools/advice/results.py` (`sizing.json` and its lines: N\*, the rounds, each simulated deployment joined with its row's SLO mark, the pivot's bracket and edge, no recommendation), `scripts/compass/ADVICE.md` (`pd`, `slo`'s default, `sizing.json`, a sized search's SLO-only rerun), `tests/compass/test_advice_sizing.py`, `test_advice_size.py` | about 450 | about 290 | on a step-stub space whose start records a fixture states, a `pd` point sized, simulated in two rounds and bracketed, `sizing.json` holding every judged row; a side with no step price refused naming it; on scenario 15's inputs N\* 20 GPUs and round 1 as listed, and on stated outcomes round 2 as scenario 15 walks it, a bracket point meeting the SLO stepping the bracket down, within 8; item 28 | the `pd` shape, the replay, the estimate, the inputs, results that recommend none, #4869 |
 | The acceptance spaces and runs | `scripts/compass/spaces/` (GLM-5.3-Flash's and MiniMax-M3.1-Flash's sized spaces and the refusal space; Kimi-K3's is #5007's task below), `tests/compass/test_advice_template_sized.py`; the runs' report on #4881 | about 75 | about 35 | item 27 and its refusal space on the functional-test node for its two spaces: each search at most 8 points, its smallest simulated deployment meeting TTFT p90 at most 5 s with its bracket simulated, GLM-5.3-Flash's within 16 GPUs; every judged deployment's checks, binding check and inputs' sources printed; the refusal space refused naming the side, its arguments and the input; each search's points and CPU hours stated | the backtest, sizing in `compass advice` |
 
 **D140's code tasks**, each a module and its tests, cut by topic 20 D138's split; estimates

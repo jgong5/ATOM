@@ -21,7 +21,7 @@ disagree, the guide and the code win: say so to the user.
   ([D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
   A side's other TP, DP or EP is another key, and another calibration.
 - Under the step roofline (`"backend": "step_roofline"`), no law is looked up: each point
-  takes each side's memory readings and no calibration, and ranks against its peers,
+  takes each side's memory readings and no calibration, and is read against its peers,
   ungraded ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md)). The backend is the user's:
   the [`compass`](../compass/SKILL.md) skill asks it.
 
@@ -36,8 +36,8 @@ disagree, the guide and the code win: say so to the user.
    lease (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it ends.
 3. **A refusal is a result.** Report it verbatim. Never edit a key, a law or the space file to
    get past one without the user.
-4. **Report as printed**, with no judgement of your own, and never a recommendation without its
-   grading state and its extrapolated share of steps
+4. **Report as printed**, with no judgement of your own: every point with its SLO mark, its
+   grading state and its extrapolated share of steps, and none picked: the user chooses
    ([D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)).
 
 ## Step 0. Read
@@ -146,13 +146,13 @@ new session, with the same SPACE and OUT.
 
 Once both sides of a pair are at their keys, every shape over it is searchable: rerun
 `compass advice SPACE OUT` and let it simulate. A rerun skips each finished point; a changed
-SLO alone reranks in seconds.
+SLO alone marks the rows again in seconds.
 
 ## Step 5. Before trusting a ranking
 
 - **Extrapolated share**: read each point's share of steps a law extrapolated, and its share
-  per instance beside its covered load. A point past what its calibration held ranks on steps
-  nothing measured: say so beside it.
+  per instance beside its covered load. A point past what its calibration held has metrics from
+  steps nothing measured: say so beside it.
 - **The basis candidate against its real run**: where the user has a real run of the recipe's
   own configuration, compare its simulated point with it,
   `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM`, and report each error. The
@@ -163,7 +163,7 @@ SLO alone reranks in seconds.
 
 ## Step 6. The report
 
-The recommendation's text and the result table as printed, `OUT/dashboard.html`, each
+The result table as printed, each point with its SLO mark, `OUT/dashboard.html`, each
 point's grading state and extrapolated share, Step 5's errors, and each limit below that the
 search met.
 
