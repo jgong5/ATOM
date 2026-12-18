@@ -145,7 +145,7 @@ UNSCANNED_ROOTS: tuple[tuple[str, str], ...] = (
         ),
     ),
     (
-        "atom/utils/compass_loop.py",
+        "compass/core/loop.py",
         (
             "the frontend event loop's clock driver: its waits are the idle "
             "points and receives the inventory assigns, not sites they apply to"

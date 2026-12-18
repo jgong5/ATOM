@@ -63,6 +63,12 @@ from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils.region_graph import ReqGraph
+from compass.engines.atom import loop as atom_loop
+
+# A simulated frontend's `run.frontend` registers ATOM's parts with the event
+# loop before its API server makes the loop; a test that makes one directly
+# gets the same parts.
+atom_loop.register()
 
 
 def pytest_configure(config):

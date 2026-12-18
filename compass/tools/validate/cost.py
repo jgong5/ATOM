@@ -43,7 +43,10 @@ errors here if the law records no `fit.mad` or the backend is an op graph. Slowe
 about the fit's centre; on a record the law was not fitted on, about the median
 of that vector's errors here where that median is itself that far from it: a
 record the law prices off throughout would lead slow throughout, which is no
-warm-up. A step
+warm-up. A caller grading steps held out of a law fitted on others of the same
+record, whose ``runs`` names the record, says so (`cost_accuracy`'s `fitted`).
+Each graded kind prints how many of its steps were graded of how many, the
+rest set aside as warm (``set_aside``). A step
 grid, bare or below a fallback, has no such rule: its bundle's points are measured
 after the bench warm-up and its fit names no warm step, so only a step above that
 factor is warm. A step the backend declines is counted
@@ -101,11 +104,13 @@ def _cards(run: dict | None, ranks: list[int]) -> dict:
     }
 
 
-def cost_accuracy(record, backend, steps=None) -> dict:
+def cost_accuracy(record, backend, steps=None, fitted=None) -> dict:
     """The report for `backend`, a `CostBackend` or a law mapping
     `StepLinearLaw` reads, on the record directory `record`: on its steps whose
     numbers are in `steps`, every step when None. Its ``backend`` names the
-    law's provenance, or the backend's `describe()` line.
+    law's provenance, or the backend's `describe()` line. `fitted` False says
+    those steps are held out of the law's fit though its ``runs`` names the
+    record (`accuracy.run_accuracy`).
 
     The ranks' records (`dp0.jsonl` up) are joined as `step_linear_fit` joins
     them: a step is its ranks' lines of one step index, measured as the
@@ -151,7 +156,8 @@ def cost_accuracy(record, backend, steps=None) -> dict:
     dummies = [frozenset(s["step"] for s in x if s["is_dummy_run"]) for x in records]
     number = [int(r.name[2:-6]) for r in ranks]
     cards = _cards(identity, number)
-    return {"record": str(record), **run_accuracy(run, backend, steps, dummies, cards)}
+    report = run_accuracy(run, backend, steps, dummies, cards, fitted)
+    return {"record": str(record), **report}
 
 
 def declined_text(r: dict) -> str:
@@ -214,7 +220,8 @@ def _text(report: dict) -> str:
     # declared ones too (#3796), so the first `on totals` lines carry both.
     out.append("\ngraded: every step with no declared term")
     every = report.get(PRICED, {})
-    for kind in every or report["graded"]:
+    aside = report.get("set_aside", {}).get("graded", {})
+    for kind in dict.fromkeys([*(every or report["graded"]), *aside]):
         s = report["graded"].get(kind)
         if s is None:
             out += [
@@ -231,6 +238,9 @@ def _text(report: dict) -> str:
                 f"  priced, all on totals  {a['on_totals']:+.2%}  ({a['steps']} steps,"
                 f" real {a['real_s']:.2f} s, priced {a['priced_s']:.2f} s)"
             )
+        # The steps set aside as warm, so a grade on few of them shows.
+        n, left = (0 if s is None else s["steps"]), aside.get(kind, 0)
+        out.append(f"  graded {n} of {n + left} steps, {left} set aside as warm")
         if s is not None:
             out += _figures(s)
     for group, title in (

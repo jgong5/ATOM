@@ -144,8 +144,12 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     # LP fabric's loop and its engine clients read and name each channel from
     # the table and each frame's header. The Store's stage stream sends its
     # notes, and the head its metadata, on the pipeline transport's own
-    # kv_status and metadata sockets; it names no address of its own.
+    # kv_status and metadata sockets; it names no address of its own. The
+    # MLPerf client's sample issuer hands each query to its traffic LP, which
+    # stamps the request on the HTTP channel it reads from the table, as the
+    # parity traffic LP does; no address names it.
     own_files = (
+        "compass/engines/atom/mlperf/traffic.py",
         "compass/engines/atom/kv/connector.py",
         "compass/engines/atom/kv/fabric.py",
         "compass/engines/atom/kv/lmcache_mp.py",

@@ -13,7 +13,7 @@ to 2026-11-13, and the owner's rulings on its design PR #3363
 
 **Depends on:** `01` (D6.2), `07` (the store, D37, D119), `08` (D44, D45, D45.1, D50, D50.1),
 `13` (D78, D79, D80, D81), `16` (D95.1), the M3-Agentic stage's `03` D13.1, `06` D35.1 and `14`
-D87.1, and, for D139, `20` (D129, D138).
+D87.1, and, for D139, `20` (D129, D138), for D140, `20` D138.
 
 | Touches | How | Decision |
 |---|---|---|
@@ -32,13 +32,17 @@ D87.1, and, for D139, `20` (D129, D138).
 | D110: `slo` required | optional in a space holding a `pd` candidate, where it reads TTFT p90 at most 5 s | D139 |
 | D109: a rerun changing only the SLO simulates nothing | a space holding a `pd` candidate re-plans its later rounds and simulates what they add | D139 |
 | D123: x and y searched over no range | a `pd` candidate's counts are sized, by the requirement on #4881; a listed shape stays as D123 has it | D139 |
+| D110: `dimensions` required | not in a space that states `budget`, whose layouts `compass advice` generates; its `layouts` rules set the recipe's settings by layout | D140 |
+| D109: `compass advice SPACE OUT` checks and simulates | `--layouts` lists a budget space's layouts and stops | D140 |
+| D139: a `pd` point searched alone, at most 8 points | a budget space's pairs searched together at each concurrency, at most 12 points | D140 |
+| D111: a recommendation and a runner-up over every point | none in a budget space's results, each simulated point shown with its SLO mark; every space's, by the [Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746), is #4881's change | D140 |
 
 ---
 
 ## Scenarios
 
 Each walks one use #3355 names through the decisions to its outcome, 11 to 14 those
-#4483 and #4492 name, 15 to 19 those #4881 names; *Summary* lists the outcomes as acceptance items. A and B are D116's
+#4483 and #4492 name, 15 to 19 those #4881 names, 20 to 24 those #5015 names; *Summary* lists the outcomes as acceptance items. A and B are D116's
 configurations, on pit2's MI355X nodes;
 D117's development nodes are crsuse2-m2m-v3-005 and -013.
 
@@ -570,6 +574,236 @@ no network, a tier with no capacity, a router policy the replay does not model.
    |
    v
  four recommendations, one per prefill shape and concurrency, and the space's one
+```
+
+### 20. A budget search: DeepSeek-V4.1-Flash, 12 GPUs, c = 256
+
+```
+ SPACE (D110, D140): DeepSeek-V4.1-Flash on pit2's MI355X, backend step_roofline;
+ workload agentx, c = 256; no slo, so TTFT p90 <= 5 s; budget {"gpus": 12,
+ "nodes": 2}; common: each side's block of the recipe as the grid ran it
+ (dsv41roof/envR.sh), the router cache_aware at threshold 1.0, the Store's entry;
+ layouts: the rules the grid's arguments differ by (a DEP side's mega MoE and
+ all2all, its redundant experts by width; D TP8's 64 sequences, 0.65 utilization
+ and standard MoE; each side's variables), the speculative words under "mtp": true
+   |
+   v
+ compass advice SPACE OUT
+   phase one  each side's layouts within one node (8 GPUs) and 11 GPUs (the budget
+              less one for the other side), with and without the speculative
+              words, each judged once by the check:
+                ATOM refuses its arguments           refused, with ATOM's line
+                ATOM resolves it as another layout   the same as that one
+                no readings at its key               lacking readings, with its
+                                                     compass measure memory command
+                readings at its key, classified      searchable
+              searchable, with the speculative words: P DEP2, P DEP4, D DEP4 (the
+              store's readings hold the recipe's draft); D DEP8 and D TP8 not at
+              the tip, their readings taken before #4674 keyed engine_config.mono
+              (D139, The backtest), until #5006's task measures them again
+   phase two  the pairs whose 1P1D fits 12 GPUs: DEP2-DEP4-mtp (6 GPUs) and
+              DEP4-DEP4-mtp (8); after #5006's task also P DEP2 and P DEP4 with D
+              DEP8 and D TP8 (10, 12); each a pd candidate: the replay's lanes, its
+              probe, its one 1P1D start, which judges the pair too (D139)
+   cell       every deployment of each pair placed on two nodes within 12 GPUs, judged;
+              levels 6, 8, 10, 12; N* = 6 GPUs
+              round 1: 1P1D P DEP2 + D DEP4, the one stable deployment at 6
+   simulate, results (D111): each point's row and its SLO mark
+              it meets the SLO: no bracket, as its pair has no smaller deployment,
+                and no level above it: 1 point
+              it misses: round 2, level 8: 1P1D P DEP4 + D DEP4 (load 0.37 of its
+                bound) and 2P1D P DEP2 + D DEP4 (0.38), equal in estimated
+                throughput; once one meets, the pivot's bracket is round 1's
+                point or does not exist: 3 points
+              both miss: level 10 next, at most three, then level 12
+   |
+   v
+ the cell's lines, on the branch where round 2's 2P1D alone meets the SLO (stated
+ outcomes; <row> is the point's result row as D111's table shows it, <t> its TTFT p90):
+   c = 256 within 12 GPUs on 2 nodes; SLO TTFT p90 <= 5 s; levels 6, 8, 10, 12
+   simulated, in the order the rounds ran them:
+     round 1, N*'s stable deployment
+       1P1D P DEP2 + D DEP4 (DEP2-DEP4-mtp-1p1d-c256), 6 of 12 GPUs, node 0
+         load 0.76 binds, working set 0.16, slots 0.14, KV 0.02
+         <row>; SLO missed: TTFT p90 <t> s over 5 s
+     round 2, level 8, no simulated point meeting the SLO
+       1P1D P DEP4 + D DEP4 (DEP4-DEP4-mtp-1p1d-c256), 8 of 12 GPUs, node 0
+         load 0.37 binds, working set 0.07, slots 0.14, KV 0.02
+         <row>; SLO missed: TTFT p90 <t> s over 5 s
+       2P1D P DEP2 + D DEP4 (DEP2-DEP4-mtp-2p1d-c256), 8 of 12 GPUs, node 0
+         load 0.38 binds, working set 0.12, slots 0.14, KV 0.02
+         <row>; SLO met
+     the walk ends: the next round adds nothing
+   not simulated, each with why: every 10- and 12-GPU row of the table below, a
+     smaller level's point meeting the SLO
+   each pair's inputs, each value with its source (D139): mu_P and ITL from its
+     start's step prices, KV tokens and slots from its pool records, Z, the means
+     and the hits from the replay, the router and the Store from the recipe
+   no answer, recommendation or runner-up; in D111's table these three rows with
+     their SLO marks, none recommended
+```
+
+The rows are the requirement's rules on the prototype's inputs for these pairs (estimator
+v6.2, as scenario 15's; rerun in `scratch/5016/proto`), each check's value over its bound,
+with the estimated throughput per GPU, input and output tokens a second, and beside them
+the grid's points at c = 256 (`/share_nfs/xingjche/dsv41roof/summary`). The prototype's
+inputs state no decode admission for this recipe.
+
+| Deployment | GPUs | load | working set | slots | KV | binds | Estimated, K a GPU | Grid: TTFT p90, K a GPU |
+|---|---|---|---|---|---|---|---|---|
+| 1P1D P DEP2 + D DEP4 | 6 | 0.76 | 0.16 | 0.14 | 0.02 | load | 272.4 | not run |
+| 1P1D P DEP4 + D DEP4 | 8 | 0.37 | 0.07 | 0.14 | 0.02 | load | 204.3 | 0.63 s, 225.9 |
+| 2P1D P DEP2 + D DEP4 | 8 | 0.38 | 0.12 | 0.14 | 0.02 | load | 204.3 | not run |
+| 1P1D P DEP2 + D DEP8 | 10 | 0.88 | 0.16 | 0.04 | 0.01 | load | 189.6 | 1.12 s, 192.4 |
+| 1P1D P DEP2 + D TP8 | 10 | 0.85 | 0.16 | 0.73 | 0.09 | load | 183.2 | 1.30 s, 186.4 |
+| 1P2D P DEP2 + D DEP4 | 10 | 0.84 | 0.16 | 0.05 | 0.01 | load | 180.2 | not run |
+| 3P1D P DEP2 + D DEP4 | 10 | 0.25 | 0.10 | 0.14 | 0.02 | load | 163.4 | not run |
+| 1P1D P DEP4 + D DEP8 | 12 | 0.43 | 0.07 | 0.04 | 0.01 | load | 158.0 | 0.60 s, 161.6 |
+| 2P1D P DEP2 + D DEP8 | 12 | 0.44 | 0.12 | 0.04 | 0.01 | load | 158.0 | 0.55 s, 161.7 |
+| 1P1D P DEP4 + D TP8 | 12 | 0.42 | 0.07 | 0.73 | 0.09 | slots | 152.7 | 0.74 s, 156.1 |
+| 2P1D P DEP2 + D TP8 | 12 | 0.43 | 0.12 | 0.73 | 0.09 | slots | 152.7 | not run |
+| 1P2D P DEP4 + D DEP4 | 12 | 0.41 | 0.07 | 0.05 | 0.01 | load | 150.2 | 0.61 s, 153.2 |
+| 2P2D P DEP2 + D DEP4 | 12 | 0.42 | 0.12 | 0.05 | 0.01 | load | 150.2 | 0.55 s, 153.7 |
+| 2P1D P DEP4 + D DEP4 | 12 | 0.19 | 0.05 | 0.14 | 0.02 | load | 136.2 | not run |
+| 4P1D P DEP2 + D DEP4 | 12 | 0.19 | 0.08 | 0.14 | 0.02 | load | 136.2 | not run |
+
+The grid's five 12-GPU layouts all met the SLO, the best P DEP2 + D DEP8 at 161.7K, so
+A2's bar is 98% of it, 158.5K, and every deployment below 12 GPUs estimates more. The estimate
+calls each row stable, as the grid's points were, and orders the 12-GPU rows as the grid
+did. The 6-GPU deployment never ran in the grid: whether it meets the SLO is the acceptance
+run's to show. Without #5006's task the levels are 6, 8, 10 (1P2D and 3P1D P DEP2 + D
+DEP4) and 12, and the walk is the same up to level 10.
+
+### 21. The layout listing: MiniMax-M3.1-Flash, 8 GPUs
+
+```
+ SPACE: MiniMax-M3.1-Flash on pit2's MI355X, budget {"gpus": 8, "nodes": 1};
+ common and layouts: the recipe as the grid ran it (roof4/bin/env_m31.sh): P eager,
+ 128 sequences, 8192 batched tokens, its layer partition at PP4; D at 256 sequences
+ under TP, 64 and the MoRI heap under DEP; the speculative words under "mtp": true
+   |
+   v
+ compass advice SPACE OUT --layouts
+   phase one alone: each side's layouts up to 7 GPUs, each judged once
+   |
+   v
+ layouts.json and its lines, each side's layouts by state:
+   searchable        with the speculative words: P TP1.PP4; D TP4.ICP, D DEP4
+                     (the store's readings)
+   lacking readings  D TP4, the grid's D TP4 points having all run indexer CP
+                     (env_m31.sh, case_of); each other layout ATOM accepts; each
+                     with its compass measure memory command
+   the same as       D DEP4.ICP as D DEP4, D TP2.ICP as D TP2: ATOM turns indexer CP
+                     off under DP attention and at a TP other than the KV heads
+                     (atom/config.py::indexer_cp_unsupported_reason)
+   refused           each with ATOM's line or the roofline's
+ the rule for an instance wider than a node, once; no start, no simulation
+```
+
+### 22. None within the budget: MiniMax-M3.1-Flash, 12 GPUs, c = 256
+
+```
+ SPACE: scenario 21's, budget {"gpus": 12, "nodes": 2}, c = 256
+   |
+   v
+ compass advice SPACE OUT
+   phase one, phase two   the pairs TP1.PP4-TP4.ICP-mtp and TP1.PP4-DEP4-mtp
+   cell   every deployment within 12 GPUs unstable, the prefill load binding:
+            1P1D (8)   TP4.ICP 14.79   DEP4 14.87
+            2P1D (12)  TP4.ICP 3.40    DEP4 3.41
+            1P2D (12)  TP4.ICP 16.42   DEP4 16.26
+          no level; round 1, the frontier's three nearest: 2P1D with D TP4.ICP
+          (3.40) and with D DEP4 (3.41), 1P1D with D TP4.ICP (14.79); both
+          1P2D beaten by the 1P1D (147.6K and 146.2K a GPU estimated, against
+          199.4K and 200.4K)
+   simulate  three points, about 5 h of CPU each; the grid ran the first at TTFT
+             p90 143 s and the third at 253 s
+   |
+   v
+ the cell's lines, none of the three meeting (stated outcomes; <row> and <t> as in
+ scenario 20):
+   c = 256 within 12 GPUs on 2 nodes; SLO TTFT p90 <= 5 s; no level, no deployment
+   within 12 GPUs stable
+   simulated, round 1, the frontier's three nearest to stable:
+     2P1D P TP1.PP4 + D TP4.ICP, 12 of 12 GPUs, on 2 nodes
+       load 3.40 binds, working set 1.75, slots 0.30, KV 0.99, admission 1.73
+       <row>; SLO missed: TTFT p90 <t> s over 5 s
+     2P1D P TP1.PP4 + D DEP4, 12 of 12 GPUs, on 2 nodes
+       load 3.41 binds, working set 1.75, slots 0.30, KV 0.86, admission 1.56
+       <row>; SLO missed: TTFT p90 <t> s over 5 s
+     1P1D P TP1.PP4 + D TP4.ICP, 8 of 12 GPUs, node 0
+       load 14.79 binds, working set 3.43, slots 0.30, KV 0.97, admission 2.08
+       <row>; SLO missed: TTFT p90 <t> s over 5 s
+   the walk ends: no level left and no simulated point meeting the SLO
+   not simulated, each with why: 1P1D P TP1.PP4 + D DEP4, a place after the
+     frontier's three; each 1P2D, a deployment on the frontier that beats it
+   each pair's inputs, each value with its source, as in scenario 20
+   none of the simulated points meets the SLO: the lowest TTFT p90, <t> s, is
+     <that point>'s; no answer, recommendation or runner-up
+ A2 holds where no point of the cell's reference space met the SLO (the grid's three
+ ran 143 to 353 s)
+```
+
+The ratios are the requirement's rules on the prototype's inputs, as scenario 20's
+(`scratch/5016/proto/work/m31_c256_tput.log`); the admission ratios are the prototype's,
+at its 5.8 GB/s transfer, where D139 prices the network file's (scenario 15).
+
+The same rule at DeepSeek-V4.1-Flash's c = 1024 on 12 GPUs, where the estimate calls each
+deployment within 12 GPUs unstable while the grid met the SLO on 8 and on 12 (scenario
+20's inputs; `scratch/5016/proto/work/cell_c1024.log`):
+
+| Deployment | GPUs | Binds | Ratio | Estimated, K a GPU | Frontier | Grid: TTFT p90, K a GPU |
+|---|---|---|---|---|---|---|
+| 3P1D P DEP2 + D DEP4 | 10 | slots | 1.03 | 475.1 | on it | not run |
+| 2P1D P DEP4 + D DEP4 | 12 | slots | 1.03 | 395.9 | beaten by 3P1D | not run |
+| 4P1D P DEP2 + D DEP4 | 12 | slots | 1.03 | 395.9 | beaten by 3P1D | not run |
+| 1P1D P DEP4 + D DEP4 | 8 | load | 1.08 | 593.8 | on it | 3.61 s, 811.5 |
+| 2P1D P DEP2 + D DEP4 | 8 | load | 1.10 | 593.8 | beaten by the row above | not run |
+| 1P2D P DEP4 + D DEP4 | 12 | load | 1.30 | 476.7 | beaten by 8-GPU 1P1D | 3.65 s, 549.0 |
+| 1P1D P DEP4 + D DEP8 | 12 | load | 1.45 | 529.7 | beaten by 8-GPU 1P1D | 4.02 s, 586.3 |
+| 1P1D P DEP2 + D DEP4 | 6 | load | 2.20 | 791.8 | on it | not run |
+
+Each other row within 12 GPUs is beaten by one of the three on the frontier, which round 1
+takes. The grid met the SLO with the 8-GPU 1P1D at 811.5K a GPU, above A2's bar, 98% of
+the 12-GPU grid's best meeting point, 574.6K; so the cell meets A2 wherever the tip's
+simulation of that point meets as the grid's did, the 6-GPU one being the point A2 reads
+instead only if it meets too with more throughput per GPU, which clears the bar as well.
+By ratio alone the three at 1.03 would come first and the 8-GPU point fourth.
+
+### 23. A space that lists shapes or counts
+
+```
+ SPACE: no budget; dimensions as before D140, each candidate single, <x>p<y>d or pd
+   |
+   v
+ compass advice SPACE OUT: D109 to D111, D123 and D139 as each reads, D140 changing
+ none of them for this space; no layouts.json and no cell; --layouts refused, the
+ space generating no layouts
+```
+
+### 24. A2's reference: DeepSeek-V4.1-Flash, 12 GPUs
+
+```
+ REFERENCE SPACE: no budget; one dimension, a value a grid deployment at 12 GPUs
+ (dsv41roof/summary): 1p1d P DEP4 + D TP8, 1p1d P DEP4 + D DEP8, 1p2d P DEP4 + D DEP4,
+ 2p1d P DEP2 + D DEP8, 2p2d P DEP2 + D DEP4; each side's arguments and variables those
+ the budget space generates for that layout; backend step_roofline; the search's
+ traces, harness, slo and concurrencies
+   |
+   v
+ compass advice REFERENCE OUT   (D109 to D111, D123): each point checked, started and
+                                simulated at the tip
+   |
+   v
+ at each concurrency, from REFERENCE's result rows, the point with the most throughput
+ per GPU among those meeting the SLO with no refusal: A2's bar is 98% of its
+ throughput per GPU (at c = 256, were the tip's values the grid's, 2p1d P DEP2 + D
+ DEP8's 161.7K, so 158.5K)
+ beside it, from the budget space's rows of the cell's simulated points (scenario
+ 20), the one by the same rule, which A2 holds to the bar: on scenario 20's branch,
+ 2P1D P DEP2 + D DEP4
+ with no reference point meeting: a simulated point of the cell meets the SLO, or the
+ cell says none does
 ```
 
 ---
@@ -1597,7 +1831,7 @@ grades reopen it.
   the idle group's dummies replay, and none was fitted on an offloading DP member's records
   (no law file names `lmcache_mp` or `mooncake_store`). The other switches a run reads from
   its environment, `COMPASS_HOST_QUEUE`, `COMPASS_PREFILL_PHASE_MAX` and the rest, are
-  listed in one tuple, those `atom/utils/compass_loop.py` reads among them; export refuses
+  listed in one tuple, those `compass/core/loop.py` reads among them; export refuses
   while one is set, naming it: a bundle carries no environment level (T139).
 
 **The r8 manifest.** The 8P16D calibration of the C1228 recipe, in the store
@@ -1844,7 +2078,7 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
   calibration below. That calibration's prefill host laws hold the term, fitted from each
   record's `prefill/` beside its `decode/` (`atom/compass/fit/host.py::host_laws`), and a
   run reads it under IRSW4's `COMPASS_RELAY_LATENCY=fixed` too
-  (`atom/utils/compass_loop.py::_stamping`), so the requirement still holds: a prefill law
+  (`compass/core/loop.py::_stamping`), so the requirement still holds: a prefill law
   fitted on one server, or a law file, lacks it. The fourth requirement, as the
   [Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973)
   amends it, holds a side pair's laws to IRSW4's Cell C validation in place of the 5% gate
@@ -1919,7 +2153,7 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
     `derive_common.py`'s helpers (`c2common.py`). `fit_loop.py` reads the intake term from the prefill host laws `fit.sh`
     published, and `pwfit.py` the Store's lookup from the Store's entry, where IRSW4's
     held constants. They are written into `OUT/params/`, and `COMPASS_P_WAKE` takes a JSON
-    file, as the other two take one (`atom/utils/compass_loop.py::http_admit`).
+    file, as the other two take one (`compass/core/loop.py::http_admit`).
   - **`calibrate.sh OUT CONFIG`** is the one command: each side's memory readings under
     its connector, as `scripts/compass/calibrate.sh` measures a 1P1D side's; the designs;
     each record; the fits; the params; and its `pair.json`, written into the store it
@@ -2374,6 +2608,13 @@ the default SLO; this decision fixes how Compass builds them.
   first, then one 1P1D start under it, `size_inputs.py`'s own; a point is stable when its summary's TTFT p90 is at most 5 s. It prints
   the points called right and the (model, concurrency) groups whose smallest stable GPU
   count matches, each over its total, and each wrong point with its checks.
+  DeepSeek-V4.1's four pairs with a D TP8 or DEP8 side are refused at their start by
+  `compass/engines/atom/run/memory.py::load`: their decode readings were measured before
+  #4674 keyed `engine_config.mono`, and the D DEP8 start ran no mono, which the head runs.
+  By the [Ruling on #5006](https://github.com/jgong5/ATOM/issues/5006#issuecomment-7795434735)
+  both decode entries are measured again at the head (*Code tasks*); until then A1 is
+  judged without the four pairs' points, as the
+  [Ruling on #4892](https://github.com/jgong5/ATOM/issues/4892#issuecomment-7792980859) has it.
 - **Where the code goes** (topic 20 D138). `compass/tools/advice/replay.py` and the
   estimate's functions in `compass/tools/advice/size.py` read nothing of ATOM; `size.py`'s
   `__main__`, the backtest, imports the ATOM part, as advice's `__main__` imports `check`.
@@ -2460,6 +2701,259 @@ principles 6, 7 and 8.
 
 ---
 
+## D140. A P/D deployment's layouts and counts chosen within a GPU and node budget
+
+Decided on [#5016](https://github.com/jgong5/ATOM/issues/5016) for the requirement on
+[#5015](https://github.com/jgong5/ATOM/issues/5015), the owner's of 2026-12-17: on an
+AgentX workload a space states a budget of GPUs and nodes and lists no shapes and no
+counts; `compass advice` generates each side's layouts, judges them, sizes each pair of
+the searchable ones by D139 and, at each concurrency, shows the deployments within the
+budget it simulated, each with the GPUs it uses, for the user to choose. By the owner's
+[Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089) it
+recommends none: the layouts and counts the cell chooses are those it simulates. The
+requirement fixes the budget's form, the dimensions searched, the SLO, the metric A2
+grades by (D111's throughput per GPU) and the cap of 12 points; this decision fixes how
+Compass builds them.
+
+**Rule.**
+
+- **The budget space.** A space may state `budget`, `{"gpus": G, "nodes": N}`, in place
+  of `dimensions`; it then lists no shape and no count, and `dimensions`, `exclude`,
+  `deployment`, `topology` and `per_concurrency` are refused in it by name, as is a budget
+  of more GPUs than its nodes hold (`device.count_per_node` of the machine's device). Its `workload.select` is `agentx`, and `slo` is optional, as
+  for a `pd` candidate (D139). `common` holds the recipe's block for each side, as any
+  space's does, and `layouts` (below) what the recipe sets by layout. A space without
+  `budget` runs as before.
+- **The layouts.** For each side, every combination of ATOM's parallel dimensions, in
+  ATOM's own words: TP 1 to 8 (`--tensor-parallel-size`, which ATOM caps at 8); attention
+  TP or DP (`--enable-dp-attention`); MoE TP or EP (`--enable-expert-parallel`); PP
+  (`--pipeline-parallel-size`); on the prefill side PCP (`--prefill-context-parallel-size`);
+  DCP over TP's divisors (`--decode-context-parallel-size`, which must divide TP); and
+  MiniMax-M3's indexer-only CP (`ATOM_M3_INDEXER_CP=1`). An instance takes TP x PP x PCP
+  GPUs, at most one node's and at most the budget less one. Where the recipe states
+  speculative settings (`layouts` rules under `"mtp": true`), each layout is generated
+  with them and without them, a pair's two sides alike. Not generated: an instance across
+  nodes, which Compass does not simulate (README *In scope*: EP and PP beyond one node
+  come after v1), its rule printed once; DP engines (`--data-parallel-size`), replicas,
+  which the counts are; SP (`--sequence-parallel-size`), which ATOM refuses beside KV
+  transfer; TBO, EPLB and every other setting, which are the recipe's. A layout is named
+  by its widths, `TP<t>`, `DP<t>` (attention DP, MoE TP), `TEP<t>` (attention TP, MoE EP)
+  or `DEP<t>`, then `.PP<p>`, `.PCP<k>` and `.DCP<d>` above one and `.ICP`; a pair is
+  `<prefill>-<decode>`, then `-mtp` or `-nomtp` where the recipe states speculative
+  settings.
+- **The recipe by layout.** `layouts` is a list of rule blocks, each a `when` naming the
+  side and any of a layout's values (`tp`, `pp`, `pcp`, `dcp`, `dp_attention`, `ep`,
+  `indexer_cp`, `mtp`), and the `args` and `env` it sets for each layout it matches, over
+  that side's block in `common`. Two matching rules that set one argument or variable
+  apart are refused, naming both; a block or rule setting a word the layouts own (the
+  dimensions' flags and variable, `--data-parallel-size`, `--sequence-parallel-size`, the
+  `-local` and rank flags) is refused by name.
+- **Phase one: each layout judged**, before any pair. The check judges each layout of each
+  side as one instance (D112, D123), once, in this order: ATOM's parser and config resolve
+  its arguments under its variables (`check._resolved`), a refusal verbatim; layouts ATOM
+  resolves alike, by their readings key less its variables
+  (`compass/engines/atom/run/memory.py::key_fields`), are one, the first by name, each
+  other listed as the same as it. Under step linear laws, the law's verdict (D112), a
+  lacking law with its command, then the readings verdict, as `check._judged` takes them:
+  the readings are judged at the law's aiter build (`runfile.at_own_aiter`) and may be
+  those a reused law carries (`reuse.readings`). Under the step roofline, the readings
+  verdict first, `measure` with the `compass measure memory` command where the store
+  holds none at the key, and the meta build's classification (`check._classified`) only
+  where they are at their key: `check._judged` classifies first, and phase one reverses
+  that so no layout lacking readings is built on the meta device. A layout is searchable
+  when nothing refuses it and its readings are at their key.
+  Resolution is batched, many layouts a child, each under its own variables.
+- **Phase two: the pairs.** Each searchable prefill layout with each searchable decode
+  layout whose 1P1D fits the budget is a `pd` candidate, which the check judges and starts
+  once, 1P1D under its probe, as D139 has it. That start also judges the pair: ATOM's own
+  start of each side, its pool sizing included, and Compass's connector, which refuses
+  before the run a pair whose planned blocks, slots and rows differ, except where a TP1
+  prefill writes rank by rank or ATOM lands a write
+  (`compass/engines/atom/run/__init__.py::_planned_transfer`, `_rank_writes`), the pairs
+  ATOM's Mooncake connector carries. A refused pair is listed
+  with the start's line.
+- **The cell**, one concurrency within the budget. The estimate (D139) judges each
+  deployment of each pair, x prefill and y decode instances, that the budget's nodes
+  place: N nodes of `device.count_per_node` GPUs, each instance within one node and G GPUs
+  at most in all, a placement found widest first by an exact search, which each simulated
+  deployment prints. The levels are the GPU counts holding a stable deployment; the
+  least is N*.
+  - Round 1: N*'s stable deployments, at most three, the highest estimated throughput per
+    GPU first, the request rate times the mean ISL plus OSL over the GPUs; a tie goes to
+    the one furthest below its bounds, then to fewer prefill instances.
+  - While no simulated point meets the SLO, each round takes the next level's stable
+    deployments likewise.
+  - Once one meets it, the walk's pivot is, among the cell's simulated points that meet
+    the SLO with no refusal, the one with the most throughput per GPU (D111's metric and
+    filter), a tie going to the one simulated first in the order the rounds ran, taken
+    again after each round. A round takes the
+    pivot's one-smaller deployments in its own pair not yet simulated, its bracket; a
+    bracket point that becomes the pivot brings its own.
+  - With no stable deployment within the budget, round 1 takes three from its frontier,
+    the deployments no other within the budget beats, one beating another when it is no
+    worse on both the binding check's ratio and the estimated throughput per GPU and ahead
+    on one: the nearest to stable first, a tie to the higher
+    estimated throughput, then fewer GPUs, then fewer prefill instances. One that meets the
+    SLO is the pivot and brings its bracket; else no simulated point meets the SLO.
+  - A round is cut at what is left of 12 points; the search ends when a round adds
+    nothing, or with no level left and no simulated point meeting the SLO.
+  - The pivot steers the walk and is no answer: nothing marks its row, and a bracket
+    round's why names the point it brackets, as a level round's names its level.
+- **What it writes and prints.** OUT's `layouts.json`: each side's layouts, their words and
+  state (searchable; lacking readings, with the command; refused, with ATOM's, the
+  roofline's or the start's line; the same as another) and each pair's. Per cell, in
+  `sizing.json`, D139's record of each pair, each input's value and source and each judged
+  row, then the levels, each round's points and why, each simulated deployment with its
+  point, the GPUs it uses of the budget, its layouts, counts and placement, each check's
+  ratio and the one that binds, and each judged deployment not simulated with why
+  (unstable: its binding check and ratio; else the step that passed it, a smaller
+  level's point meeting the SLO, a place after the three at its level, a deployment on the
+  frontier that beats it, a place after the frontier's three, or the 12-point cut). A
+  simulated deployment's metrics and SLO mark stay in its point's result row (D111), and
+  the cell's lines join them by the point's name: each simulated deployment, in the order
+  the rounds ran it, with all of the above, its pair's inputs and their sources, its
+  row's metrics as D111's table shows them, and its SLO mark, met or the bound missed and
+  its value; then each judged deployment not simulated with why. Where no simulated
+  point meets the SLO, the lines say so and name, among those with no refusal, the one
+  with the lowest TTFT p90 and that value. Nothing is printed as an answer, a
+  recommendation or a runner-up: a budget space's results hold D111's rows, each
+  simulated point with its SLO mark, and no recommendation, runner-up or their text, as
+  the [Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746)
+  has it for every space.
+- **The listing**, A1's: `compass advice SPACE OUT --layouts` runs phase one alone, writes
+  `layouts.json` and its lines, and starts and simulates nothing; a space without
+  `budget` refuses it.
+- **A2's reference**, for each cell the requirement's A2 names: a space a model and budget
+  listing each grid deployment of the cell as an `<x>p<y>d` candidate (D123), each side's
+  arguments and variables those the budget space generates for that layout, priced on the
+  step roofline and run on the same traces, harness and SLO as the search, simulated at
+  the tip by `compass advice`. At the cell's concurrency, the bar is 98% of the throughput
+  per GPU of the reference space's point with the most among those meeting the SLO with
+  no refusal, and A2 holds to it the cell's simulated point found by the same rule, each
+  read from its space's result rows: the acceptance report reads both sides from the two
+  outputs. The requirement's "listed-shape path" is read as listed counts: a `pd`
+  reference would size its own counts, not the grid's. The requirement's grill (Q12) costs
+  it at about 70 simulations, one a grid point (scenario 24).
+- **A rerun changing only the SLO** re-plans each cell's later rounds from the outcomes
+  OUT holds, as D139's does, the layouts, pairs and starts kept.
+- **Where the code goes** (topic 20 D138). `compass/tools/advice/layouts.py` holds the
+  dimensions and their words, the enumeration, the rules, the names and the placement on
+  nodes, and reads nothing of ATOM; `compass/tools/advice/space.py` the budget space, its
+  refusals and the pairs as `pd` candidates; `compass/engines/atom/advice/check.py` phase
+  one, which reads ATOM's resolved configs, and `layouts.json`;
+  `compass/tools/advice/size.py` the cell, over its pairs' `Search` objects;
+  `compass/tools/advice/__main__.py` and `results.py` the two phases, `--layouts`, the
+  cells, their lines joined with the result rows, a budget space's results with no
+  recommendation or runner-up, and the rerun.
+- **Cost.** Phase one resolves each generated layout of both sides, a config ATOM builds,
+  and builds on the meta device each layout with readings; phase two makes one 1P1D start
+  a pair, minutes of CPU each; a cell simulates at most 12 points, a MiniMax-M3.1-Flash
+  point at c = 256 about 5 h of CPU.
+
+**Reason.** The requirement asks advice for every layout ATOM supports for the model and
+its recipe, simulating only what the estimate favours, so the generator holds only ATOM's
+dimensions and their words and leaves each judgement to the code that already makes it:
+ATOM's resolution and start, the roofline's classification, the store's readings, the
+connector's pairing and D139's estimate. A layout's readings are keyed by its whole engine
+config, so the recipe's settings by layout are what let the grid's layouts find theirs:
+the DeepSeek-V4.1 grid ran D TP8 at 64 sequences and 0.65 utilization with standard MoE
+beside DEP sides on mega MoE with 64 or 32 redundant experts by width
+(`/share_nfs/xingjche/dsv41roof/envR.sh`). Judging the sides before pairing keeps the check
+to one judgement a layout. On AgentX the throughput per GPU of the stable deployments at
+one concurrency falls as their GPUs grow (DeepSeek-V4.1 at c = 256: 225.9K tokens a second
+a GPU at 8 GPUs, 186.4K to 192.4K at 10, 153.2K to 161.7K at 12,
+`/share_nfs/xingjche/dsv41roof/summary`), so the cell walks the levels up from N* and
+stops at the first that meets the SLO; within a level the estimate's throughput orders the
+layouts as their simulations did (scenario 20), A2's bar being 2%; and a step up has to
+reach other pairs, which D139's inside one pair cannot. Where nothing within the budget is
+stable, the estimate still orders two deployments when one is no farther from stable and
+no lower in throughput, and ahead on one, so the frontier keeps the cell's best bets
+(scenario 22). The budget
+states GPUs and nodes alone, so any placement within them counts, and it is a ceiling, so
+no deployment has to fill it (the requirement's grill, Q2).
+
+By the Ruling on #5015 the user chooses among the simulated deployments, so the cell shows
+them and picks none. The walk still needs a point to bracket and a place to stop: it takes
+the point A2 grades, read from the result rows the output already holds, so the walk, the
+lines and A2 read one set of numbers. Those rows are the metrics' one home, so an SLO-only
+rerun's new marks reach the cell's lines with nothing copied; and the rounds' order is the
+walk's own, where a throughput order would lead with the pivot. A budget space's results
+drop D111's recommendation and runner-up whichever of this and #4881's update lands
+first, since the Ruling on #5015 holds for a budget space either way.
+
+**Basis.** The requirement on #5015 and its grill log; the
+[Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089) and
+the [Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746);
+`compass/tools/advice/results.py::results` (a row per point, its `slo_met`, the met set
+without refusals, `_most`); D111, D112, D123, D139; topic 20
+D138; `atom/model_engine/arg_utils.py` (the parallel flags and their help);
+`atom/config.py` (the TP bound and DCP divisor `Config` asserts,
+`indexer_cp_unsupported_reason`); `compass/engines/atom/advice/check.py` (`_judged`,
+`_resolved`, `_classified`, the `measure` verdict);
+`compass/engines/atom/run/memory.py::key_fields`; `compass/engines/atom/run/__init__.py`
+(`_planned_transfer`, `_rank_writes`, a step linear law refused for a DP group across
+nodes); `compass/tools/advice/space.py`; `compass/tools/validate/curves.py::gpus`;
+`compass/cost/spec/fields.py` (`device.count_per_node`); README principles 1, 2, 6, 7 and
+8.
+
+**Rejected.**
+
+- `deployment: "budget"` in a block: a block value is per candidate, and two blocks
+  holding two budgets would be two searches.
+- Whole nodes first, the last holding the rest: it assumes how the G GPUs sit on the
+  nodes, which the budget does not state, and refuses TP6 + TP6 on 12 GPUs over two nodes
+  and 8 GPUs on two nodes; with widths that divide a node both accept the same
+  deployments. The GPUs spread evenly, 12 on two nodes as 6 and 6: no D DEP8 or TP8
+  instance would fit, which the 12-GPU grid ran.
+- Only widths that divide a node's GPUs: half the layouts to judge, but "every layout ATOM
+  supports" narrowed for a model whose heads divide by 3 or 6.
+- Instances across nodes, each refused at its start: minutes of CPU a layout to say what
+  one rule says.
+- One block a side for every layout: no grid layout would find its readings, so A2 could
+  simulate none without a GPU. A recipe file a model in the tree: a table of the members
+  seen, apart from the space that holds the recipe (`principles.md`, High cohesion).
+- A support table a model in the generator: ATOM's rules restated, stale at its next
+  change.
+- A fit computed without readings, from the meta build's weights per rank: new arithmetic
+  and a meta build per unmeasured layout, to say early what the measurement says.
+- ATOM's own pairing check: it runs in the real connector's handshake, at first contact,
+  over RDMA on a GPU.
+- Each layout paired at expansion: the check would judge each prefill layout times each
+  decode layout. One start a side: the transfer depends on the pair (`_rank_writes`).
+- D139's search per pair: up to 8 points a pair against 12 a cell.
+  D139's search over the union, its neighbours inside one pair: its step up never leaves
+  N*'s pair, while DeepSeek-V4.1 at c = 512 on 12 GPUs ran P DEP4 + D DEP8 at 304K a GPU
+  and P DEP4 + two D DEP4 at 285K, 6.7% apart.
+- D139's order at a level, furthest below the bounds first: at c = 256 on 12 GPUs it takes
+  2P1D P DEP4 + D DEP4 first (load 0.19), the lowest estimated throughput there (scenario
+  20). A `pd` point keeps that order: #4881's A2, as the Ruling on #4881 restates it,
+  grades the smallest simulated deployment meeting the SLO with its bracket simulated,
+  not its throughput against other layouts, so its round 1 favours the margin, where
+  D140's A2 grades throughput within 2%.
+- The three nearest by ratio alone where none is stable: at DeepSeek-V4.1's c = 1024 on
+  12 GPUs three deployments bind at 1.03, so it skips the 8-GPU 1P1D P DEP4 + D DEP4
+  (1.08) the grid met the SLO with, and it leaves ties at equal GPUs unordered (scenario
+  22). One point: the same miss. Every deployment, nearest first, until one meets: up to
+  12 points where none can, about 30 hours of CPU for a MiniMax-M3.1-Flash cell at c =
+  256 on 12 GPUs. A spike simulating that cell's near-stable deployments: it settles one
+  cell, where the frontier rests on dominance alone.
+- Every draft width up to the recipe's: each needs an acceptance length no input states
+  (`14` D82).
+- The whole search for A1: hours of CPU a space to print what phase one holds.
+- The pivot printed as the cell's answer, or its row marked: the Ruling on #5015
+  recommends none, and A2 reads its point from the rows.
+- The simulated deployments in throughput order, highest first: the order a user
+  choosing would reach for, but its first meeting row is the pivot, a pick in all but name.
+- A bracket point meeting the SLO taken as the pivot whatever its throughput per GPU: two
+  rules for one point, and a bracket of a point A2 does not read.
+- A simulated deployment's metrics copied into `sizing.json`: one number in two files,
+  which part when an SLO-only rerun marks the rows again.
+- A coverage report counted as meeting the SLO on either side of A2, or named as the
+  lowest TTFT p90: a refused step charges less than it ran (`08` D50.1), so its metrics
+  flatter it.
+
+---
+
 ## Simpler alternative
 
 A guide over the commands that exist, with no `compass advice`: `compass run --check` per
@@ -2501,13 +2995,23 @@ from Compass itself and its goal 3, each input's source: a new model or shape wo
 simulations before its search, which the requirement rejects, and a table per model lists
 the members seen where the recipe names the class (`principles.md`, High cohesion).
 
+For D140, a guide's section listing the layouts a model's recipes run, which the user
+copies into a space as `pd` candidates, each pair sized by D139 at up to 8 points. It fails
+the requirement's goal 2, each layout ATOM supports generated by advice and each one it
+drops named with its reason, and A3: two pairs alone may simulate 16 points at one
+concurrency, against 12. For D140's output under the Ruling on #5015, D111's table alone
+shows the simulated deployments, with no cell lines and `sizing.json` holding the rest. It
+fails A5 as the Ruling restates it: a result row names a pair's layouts and counts, but
+holds no GPU count, no check ratio and no input source (`compass/tools/advice/results.py::COLUMNS`),
+so a user would join two files by point name.
+
 ---
 
 ## Low confidence
 
 D116's entries are departures of its template from its recipe, the owner's trade; D122's
 rest on facts nothing lists or on a reading of `13` D79. No measurement settles any of
-them. D139's rests on a preference. D123 has none: the second Ruling on #4483 settles its calibration and the
+them. D139's rests on a preference, and so do D140's two. D123 has none: the second Ruling on #4483 settles its calibration and the
 [Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973) its accuracy requirement. The earlier entry on D110's space file
 against the config file
 `13` D79 rejects, is settled by the
@@ -2543,6 +3047,16 @@ against the config file
   (`/share_nfs/xingjche/roof4/verify/README.md`), and the search reaches 4P2D with its
   bracket in 7 points. Whether the owner wants a hold that models the decode side's
   receive queue is a preference, not a measurement.
+- **D140's settings by layout, as rules in the space.** A rule names a layout's values,
+  and a reader may take it for the shapes the requirement says a budget space lists none
+  of. The generator still makes every layout, a rule only setting the recipe's arguments
+  for those it matches, and without the rules no grid layout finds its readings. The
+  alternative, a recipe file a model in the tree, holds the same settings in a second
+  place.
+- **D140's speculative decoding, the recipe's setting or none.** The requirement names MTP
+  among the dimensions; D140 reads it as the recipe's draft on or off, since an acceptance
+  length is stated for the recipe's width alone (`14` D82). Other widths, each with an
+  acceptance stated in the space, would be a wider reading.
 
 ---
 
@@ -2583,6 +3097,17 @@ lines the wiring edits too; #4853 and #4854 other functions of `runner/overrides
 the record task edits; and #4851 and #4852 rename `BatchView` fields its designed views set.
 A merge meets each, whichever lands first.
 
+No spike for D140: the requirement on #5015 fixes the dimensions, the budget, A2's metric
+and the cap, and the estimate's evidence is #4881's. No sync with ROCm/ATOM: every
+interface D140 reads is in this tree. It builds on #4881's open tasks: the budget space and
+phase one on #4887's `pd` shape; the cell's search, the wiring and the acceptance runs on
+#4893, which returns N*, the rounds and the bracket to `size.py` and wires sizing into
+`compass advice`, itself after #4869. DeepSeek-V4.1's A2 cells wait on #5006's task, the
+decode readings at the head (D139's code tasks), since each of those cells' reference holds
+a grid layout with a D TP8 or DEP8 side; MiniMax-M3.1's do not. Of #4814's tasks, #4869 (`advice/check`'s
+split) and #4857 (`cli.refusing`) meet phase one's edits of `check.py` and `__main__.py`,
+and #4870 the wiring's of `results.py`: a merge, whichever lands first.
+
 ---
 
 ## Summary
@@ -2601,6 +3126,12 @@ each side's pool at a 1P1D start, its backend's step prices, the network's trans
 the recipe and a replay of the space's traces, it estimates the smallest stable size N*,
 simulates near it with the answer bracketed from below, at most 8 points a shape pair, and
 recommends by D111 (D139); a backtest command holds the estimate to the 182 grid points.
+Given a budget of GPUs and nodes and no shapes, `compass advice` generates every prefill and
+decode layout ATOM supports within one node from the recipe's blocks and rules, judges each,
+sizes each pair of the searchable ones by D139 and searches each concurrency across the
+pairs by GPU level, at most 12 points; it shows each deployment it simulated with the GPUs
+it uses, its checks and its results, or that none meets the SLO, and recommends none
+(D140).
 
 **Scope and non-goals.** How a user finds the configuration to deploy, what each run
 writes for a person to read, and where the tool is built, on pit2's MI355X, and shown, on
@@ -2617,7 +3148,10 @@ concurrency, a P/D side pair whose cards pass one node's, the node's setup in th
 recipe, a refit of the KV link or the Store's entry, and another model's validation. Out of D139, as #4881's requirement: shapes the space does not list, latency values and
 their tails, single-instance deployments, any change to ATOM's scheduler, router or
 admission, and the prototype's side findings; and, of D139's own, a sized candidate under a
-side pair's fabric switches and `per_concurrency` on one.
+side pair's fabric switches and `per_concurrency` on one. Out of D140, as #5015's
+requirement: aggregated deployments, workloads other than AgentX, real runs as the
+reference and any change to ATOM; and, of D140's own, an instance across nodes, a draft
+width other than the recipe's and a memory fit computed without readings.
 
 **Changes.**
 
@@ -2652,6 +3186,12 @@ side pair's fabric switches and `per_concurrency` on one.
 | `compass/engines/atom/advice/size_inputs.py` (new) | a start's records read into each side's inputs with their sources, the recipe's router, tiers and admission, and the transfer `publish_planned_transfer` records, priced by `TransferModel`; the backtest's own 1P1D start through `check.serving` and `check.launched` | D139 |
 | `compass/tools/advice/__main__.py`, `results.py`, `compass/engines/atom/advice/check.py` | the replay's lanes and each `pd` candidate's probe file before the check, named in its `size_probe`; a `pd` point judged and given its one start, 1P1D under that probe, by the check; sized from that start's records, simulated in rounds; its refusals; each `pd` point's recommendation with N* and the bracket; the SLO-only rerun | D109, D111, D139 |
 | `scripts/compass/spaces/` | the four sized spaces A2 runs and A3's refusal space | D139 |
+| `compass/tools/advice/layouts.py` (new) | ATOM's parallel dimensions and their words, each side's layouts within a node and the budget, the `layouts` rules, the names, the placement on the budget's nodes | D140 |
+| `compass/tools/advice/space.py` | `budget` in place of `dimensions`, `layouts`, their refusals; the searchable sides' pairs as `pd` candidates | D110, D140 |
+| `compass/engines/atom/advice/check.py` | phase one: each layout resolved once, batched, the readings verdict and command, the roofline's classification, layouts ATOM resolves alike grouped; `layouts.json` | D140 |
+| `compass/tools/advice/size.py` | the cell: its pairs' rows within the budget, the levels, the rounds, the pivot from the simulated points' outcomes, the frontier's three nearest when none is stable, each simulated deployment and why each judged one was not simulated, 12 points at most | D140 |
+| `compass/tools/advice/__main__.py`, `results.py`, `scripts/compass/ADVICE.md` | the two phases, `--layouts`, a cell a concurrency, each cell's simulated deployments with the GPUs each uses joined with their result rows, or that none meets the SLO, a budget space's results with no recommendation or runner-up, the SLO-only rerun; the guide's budget space | D109, D111, D140 |
+| `scripts/compass/spaces/` | DeepSeek-V4.1-Flash's and MiniMax-M3.1-Flash's budget spaces, their rules the grids' arguments, and A2's reference spaces, each cell's grid deployments as listed counts | D140 |
 
 **Acceptance items**, each walked by the scenario named:
 
@@ -2794,6 +3334,28 @@ side pair's fabric switches and `per_concurrency` on one.
 28. A space listing counts runs as before D139: `tests/compass/test_advice_space.py`,
     `test_advice_simulate.py` and `test_advice_results.py` pass unchanged in the CPU gate
     container (18).
+29. `compass advice SPACE OUT --layouts` on the functional-test node, over DeepSeek-V4.1-Flash's
+    and MiniMax-M3.1-Flash's budget spaces at 8, 10, 12, 16 and 24 GPUs, lists among each
+    side's searchable or lacking layouts every layout the hand grid ran at that count
+    (DeepSeek-V4.1: P DEP2, P DEP4, D DEP4, D DEP8, D TP8; MiniMax-M3.1: P TP1.PP4, D TP4,
+    D TP4.ICP, D DEP4), and each refused one with its line (21).
+30. In each A2 cell, DeepSeek-V4.1-Flash at 10 and 12 GPUs from c1 to c1024 and
+    MiniMax-M3.1-Flash at 8 and 12 GPUs from c1 to c256, each a concurrency where the grid
+    ran two layouts or more: wherever a point of the cell's reference space met TTFT p90 at
+    most 5 s, the cell's simulated deployment with the most throughput per GPU among those
+    meeting it exists and has at least 98% of the reference space's best meeting point's,
+    each read from its space's result rows, that space as D140's A2 reference states it;
+    where none did, a simulated deployment of the cell meets the SLO, or the cell says none
+    does and names its lowest TTFT p90 (20, 22, 24).
+31. Each cell simulates at most 12 points, each judged deployment printed with its checks
+    and the one that binds, and each not simulated with why: its binding check, or the
+    step of the walk that passed it (20, 22).
+32. A space that lists shapes or counts runs as before D140: the integration branch's
+    `tests/compass/test_advice_*.py` pass unchanged in the CPU gate container (23).
+33. Each simulated deployment of a cell prints its layouts, its counts and the GPUs it
+    uses of the budget, each check's ratio and the one that binds, its point's results
+    with its SLO mark, and each input's source; no cell prints an answer, a recommendation
+    or a runner-up, nor does a budget space's result table (20, 22).
 
 By the [Ruling of 2026-12-09](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7537305242), M3 accepts item 22 and, of item 20, a side
 pair's law past 5% read as *reuse* with its figures reported; the rest of items 20 and 21,
@@ -2847,8 +3409,21 @@ table, on #4869 (*Dependencies*).
 | The start's sizing record | `compass/engines/atom/runner/overrides.py` (`get_num_blocks` writing each rank's pool record into the start's directory and, under `COMPASS_SIZE_PROBE`, the price of each of its side's designed steps through the installed backend), `tests/compass/test_runner_size_record.py` | 80 to 140 | 80 to 140 | a stub runner under a step-stub backend: the record holding its reply's blocks, block size, block bytes, entries, DP and DCP widths and `max_num_seqs`, and each designed step's price equal to the backend's for that view, a DP side's views carrying the group's `moe_rows`, which the roofline refuses a DP MoE view without; with no probe, no prices; wired by the inputs task | none |
 | The inputs from Compass | `compass/engines/atom/advice/size_inputs.py` (a start's records and the recipe read into inputs with their sources, the transfer priced; the backtest's own 1P1D start through `check.serving` and `check.launched` under a probe file its caller writes), `tests/compass/test_advice_size_inputs.py` | 200 to 320 | 150 to 250 | GLM-5.3-Flash TP4 to TP4 and MiniMax-M3.1-Flash PP4 to TP4 on the step roofline, each started at 1P1D by this module on the functional-test node's CPU: each input with its source, mu_P and ITL at 1 and 64 rows beside the prototype's (75.4K and 185K tokens a second; its fits), each difference stated; each missing input refused naming the side, its arguments and the input | the start's sizing record |
 | The backtest | `compass/tools/advice/size.py` (`__main__`, `--backtest`), `tests/compass/test_advice_size_backtest.py` | 150 to 250 | 60 to 120 | item 26 on the functional-test node, the starts' and pricings' CPU time stated | the estimate, the inputs |
+| DeepSeek-V4.1's decode readings at the head | none in the tree: two `compass measure memory` starts, D TP8's and D DEP8's, each with its side's arguments, variables and decode stack (aiter 977531f13) as the grid ran them, published where the backtest reads DeepSeek-V4.1's readings; GPU: one 8-GPU functional-test lease, about 20 GPU-minutes ([Ruling on #5006](https://github.com/jgong5/ATOM/issues/5006#issuecomment-7795434735)) | 0 | 0 | each entry's KV blocks beside its re-keyed entry's and each start's mono lines; the four pairs' 1P1D starts (P DEP4 or DEP2, D TP8 or DEP8) accepted at the tip; item 26 over A1 as the [Ruling on #4892](https://github.com/jgong5/ATOM/issues/4892#issuecomment-7792980859) restates it, Kimi-K3 and Qwen3.8-Flash-Next out: at least 116 of 122 points and 19 of 20 groups | the backtest |
 | Sizing in `compass advice` | `compass/tools/advice/__main__.py` (the replay's lanes and each `pd` candidate's probe file before the check, named in its `size_probe`; the records read through `size_inputs.py`; the rounds; the SLO-only rerun), `compass/engines/atom/advice/check.py` (a `pd` point judged and given its one start, 1P1D under `COMPASS_SIZE_PROBE` from its candidate's `size_probe`, its directory in `STATES`; its refusals), `compass/tools/advice/results.py` (N*, the bracket, the lines), `tests/compass/test_advice_sizing.py` | 200 to 300 | 150 to 250 | on a step-stub space with stated inputs, a `pd` point sized, simulated in two rounds and bracketed, `sizing.json` holding every judged row; item 28 | the `pd` shape, the estimate, the inputs, #4869 |
 | The acceptance spaces and runs | `scripts/compass/spaces/` (the four sized spaces and the refusal space), `tests/compass/test_advice_template_sized.py`; the runs' report on #4881 | 80 to 150 | 30 to 60 | item 27 on the functional-test node, each search's points and CPU hours stated | sizing in `compass advice` |
+
+**D140's code tasks**, each a module and its tests, cut by topic 20 D138's split; estimates
+in lines, a moved or deleted line weighing a quarter. The budget space and phase one wait
+only for #4887; the cell's search, the wiring and the runs wait for #4893 (*Dependencies*).
+
+| Task | Files | Code | Tests | Named result | Depends on |
+|---|---|---|---|---|---|
+| The budget space and its layouts | `compass/tools/advice/layouts.py` (new: the dimensions and their words, each side's layouts within a node and the budget, the `layouts` rules, the names, the placement on nodes), `compass/tools/advice/space.py` (`budget`, `layouts` and their refusals; phase one's expansion; the searchable sides' pairs as `pd` candidates), `scripts/compass/spaces/` (DeepSeek-V4.1-Flash's and MiniMax-M3.1-Flash's budget spaces at item 29's budgets, their rules the grids' arguments), `tests/compass/test_advice_layouts.py`, `test_advice_template_budget.py` | 250 to 380 | 180 to 280 | each budget space expanded: each grid layout among its side's layouts, its words with the rules' equal to the grid's (`dsv41roof/envR.sh`, `roof4/bin/env_m31.sh`); each refusal by name; TP6, TP6 and TP4 not placed on two nodes though their 16 GPUs fit the count, P DEP4 + D DEP8 placed | #4887 |
+| Phase one and the listing | `compass/engines/atom/advice/check.py` (each layout judged once: the resolution batched, the readings verdict and its command, the roofline's classification, layouts ATOM resolves alike grouped; `layouts.json`), `compass/tools/advice/__main__.py` (`--layouts`), `tests/compass/test_advice_check_layouts.py` | 150 to 250 | 150 to 250 | item 29 on the functional-test node, each space's CPU time stated | the budget space |
+| The cell's search | `compass/tools/advice/size.py` (`Cell`: its pairs' `Search` objects, the placement through `layouts.py`, the levels, the rounds, the pivot from each simulated point's stated SLO mark and throughput per GPU, the frontier's three nearest when none is stable, the cap, each simulated deployment and why each judged one was not simulated, its record and lines, no answer in either), `tests/compass/test_advice_cell.py` | 150 to 250 | 150 to 250 | on scenario 20's rows given as the estimate's: the levels and round 1 as listed, and on stated outcomes the rounds as walked, a bracket point meeting the SLO with less throughput per GPU than the pivot leaving it the pivot, and two meeting points of equal throughput per GPU leaving the one simulated first; on scenario 22's, its three points and that none meets, and at c = 1024 the frontier's three; each row not simulated with its reason; no plan past 12 points | the budget space, #4893 |
+| The budget search in `compass advice` | `compass/tools/advice/__main__.py` (phase two after phase one: the pairs to the check and its starts, a cell a concurrency, the rounds, the SLO-only rerun), `compass/tools/advice/results.py` (each cell's lines, its simulated deployments joined with their result rows; a budget space's results with no recommendation, runner-up or their text), `scripts/compass/ADVICE.md` (the budget space), `tests/compass/test_advice_budget.py` | 150 to 250 | 150 to 250 | on a step-stub budget space whose start records a fixture states: two pairs sized; a cell simulated in rounds, each simulated deployment printed with the GPUs it uses of the budget, its checks, its row's metrics and SLO mark, and nothing as a recommendation, a runner-up or their text; a cell with no stable deployment saying none meets and naming its lowest TTFT p90; item 32 | phase one, the cell's search, #4893 |
+| The acceptance runs | `scripts/compass/spaces/` (item 30's budget spaces and reference spaces), `tests/compass/test_advice_template_budget.py`; the runs' report on #5015 | 60 to 120 | 20 to 40 | items 30, 31 and 33 on the functional-test node, both sides of each cell's A2 read from the two outputs' result rows, each search's and reference's points and CPU hours stated; DeepSeek-V4.1's cells after #5006's task | the budget search in `compass advice`, #5006's task |
 
 ---
 
@@ -2869,6 +3444,7 @@ table, on #4869 (*Dependencies*).
 | D122 | A calibration carried to a CPU machine as one bundle: `store/`, a copy of each entry the run's resolution loads; `inputs/`, each file the command names outside the tree; and `manifest.json`, the command whole with its environment and each entry's and file's digest, restating no key. Written by `compass run --export` and `deploy.sh B export`, and at `calibrate.sh`'s end, refusing op-level and `--coverage` runs, `--on` and a run switch set; checked and replayed by `--bundle B` on `compass run` and `deploy.sh run`, which takes the place of every flag it replays but the per-run ones, the model directory the user's. A carried path is no part of the configuration, the check holding the replay's to the export's key by key. The idle and wake values are held by the laws of the side they price (#4380, #4341), their variables gone, and `--check` names stale a law fitted before that needs one. The image, tree, model, atomesh and workload stay the user's. A deployment's side resolves its laws under the variables its instances start with, `PREFILL_ENV` or `DECODE_ENV` and `--env` over the process's, wherever it resolves, so no side's variables need `--on`; the bundle's check compares the tree's digest before the seal and fails exactly where export refuses, a law's missing decode rungs printed and passing. Amends `13` D80, D81. | 2026-12-01 ([#4334](https://github.com/jgong5/ATOM/issues/4334)); each side's variables and the check's verdict the same day ([#4358](https://github.com/jgong5/ATOM/issues/4358)) |
 | D123 | xPyD deployments: a block's `deployment` takes `<x>p<y>d`, every instance of a side taking its block, `per_concurrency` refused above one instance a side; laws looked up by key, which x and y move not, the reuse check judging one instance a side, adding a fifth requirement, a P/D prefill side's `relay` term, and holding a side pair's laws, those its `pair.json` names, to IRSW4's Cell C validation in place of the fourth's 5% gate, their figures reported; cell X's side pair priced by IRSW4's laws re-keyed to the head and checked by one real `hi` c307:900 record, the reproduction, passing when the record is within 5% of IRSW4's own and its replay's TTFT p90 within 7.1% of the record's, the prefill step law gaining the `idle_group_s` the head's fit states on IRSW4's records, IRSW4's four records re-recorded only on a failure; each side pair calibrated by IRSW4 (#4479): designed real 1P1D records of the pair on one node and both sides' fits, recorded and fitted by one command of the tree, `scripts/compass/pair/calibrate.sh`, IRSW4's tools taken beyond DeepSeek-V4.1 by a config a model, which writes the pair's run switches, params and covered load into `pair.json`; `compass advice` printing that command once a side pair, into the shared store or the calibration's own, and no `calibrate.sh` record list; a P/D point run under IRSW4's 2P2D switches from its pair's `pair.json` and under its shape's topology, a block field; each point's C/x and C/y reported beside its side's covered load; the block field `router` optional, left out Compass's flags and atomesh's default policy; one Store a point from prefill instance 0; D111's GPU count over every instance; results D111's, rows naming the shape and router. Amends D109, D110, D111, D112, D113 and `07` D119. | 2026-12-06 ([#4483](https://github.com/jgong5/ATOM/issues/4483), [first Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7454167831)); IRSW4's calibration the same day ([second Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129), [#4492](https://github.com/jgong5/ATOM/issues/4492)); a pair's laws against requirement 4, 2026-12-07 ([Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973)); cell X's side pair re-keyed from IRSW4's laws and checked by one real record, not recalibrated at the head, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)); the reproduction as that re-key and check, its band from IRSW4's Cell B validation, re-recording IRSW4's four records outside it, 2026-12-08 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7488043905)); both conditions gated, real against real within 5% and the replay within TTFT p90 ±7.1%, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7508139871)); the prefill step law given one measured term, `idle_group_s`, at the re-key, no coefficient refitted, as #4380 (#4518, landed after the 12-08 Ruling) makes the head refuse it without one, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7509688365)); M3 cut to one code task, the reuse check admitting a side pair's laws, and one CPU case, cell X's 4P4D at c = 512 on IRSW4's re-keyed laws equal to a hand-run `deploy.sh run`, the rest backlog, 2026-12-09 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7537305242)) |
 | D139 | A P/D deployment sized by Compass: `deployment` `pd`, a listed shape pair with no counts, on AgentX alone, `slo` optional there; the replay's lanes write its probe file first, and the check gives it its one start, 1P1D under that probe; the estimate, #4881's checks on inputs read from Compass (the start's pool record and its side's step prices through the backend its run installed, the connector's record and price of a transfer, the recipe, a replay of the space's traces), gives N*; round 1 simulates N*'s stable splits and their one-smaller and one-larger neighbours, later rounds the answer's bracket and one step up a search, at most 8 points a shape pair, each `pd` point's answer its recommendation; every judged deployment's checks, binding check and sources written and printed; a backtest command for the grid points. Amends D110 (`slo`), D109 (the SLO-only rerun) and D123's rejected range of x and y, for `pd` alone. | 2026-12-15 ([#4882](https://github.com/jgong5/ATOM/issues/4882), the requirement on [#4881](https://github.com/jgong5/ATOM/issues/4881)) |
+| D140 | A P/D deployment's layouts and counts chosen within a GPU and node budget: a space states `budget` and lists no shapes or counts; each side's layouts generated from ATOM's parallel dimensions within one node and the budget, the recipe's settings by layout from `layouts` rules, the recipe's draft on or off; phase one judges each layout once (ATOM's resolution, the readings, the roofline's classification, layouts ATOM resolves alike grouped), `--layouts` listing them; phase two pairs the searchable sides as `pd` candidates, each judged by its one 1P1D start; each concurrency's cell walks the GPU levels holding a stable deployment from N*, at most three a level by estimated throughput per GPU, then the bracket of its pivot, the simulated point with the most throughput per GPU among those meeting the SLO, the frontier's three nearest where none is stable, at most 12 points, each deployment not simulated with why; any placement on the budget's nodes; each cell's simulated deployments shown with the GPUs each uses of the budget, its checks and its result row, or that none meets the SLO, with the lowest TTFT p90; no answer, recommendation or runner-up. Amends D110 (`dimensions`), D109 (`--layouts`), D111 (no recommendation or runner-up) and D139's search, for budget spaces alone. | 2026-12-17 ([#5016](https://github.com/jgong5/ATOM/issues/5016), the requirement on [#5015](https://github.com/jgong5/ATOM/issues/5015)); each cell's simulated deployments shown and none recommended, the same day ([Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089), [#5035](https://github.com/jgong5/ATOM/issues/5035)) |
 
 ---
 

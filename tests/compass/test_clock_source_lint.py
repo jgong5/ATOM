@@ -7,7 +7,11 @@ import pytest
 
 import atom.compass
 import atom.utils.clock
-from tests.compass.clock_source import DEFAULT_ALLOW_LIST, ClockSourceLint
+from tests.compass.clock_source import (
+    CORE_ALLOW_LIST,
+    DEFAULT_ALLOW_LIST,
+    ClockSourceLint,
+)
 
 #: A cost backend that charges the time its own arithmetic took.
 SIMULATED_PATH_WITH_A_REAL_READ = '''# SPDX-License-Identifier: MIT
@@ -145,9 +149,16 @@ class TestTheClockSourceLint:
         lint = ClockSourceLint()
         code, report = lint.check(SIMULATED_PATH)
         assert code == 0, report
+        # The event loop under compass/core keeps its reads by site.
+        kept = sum(
+            n
+            for (path, *_), (*_, n) in CORE_ALLOW_LIST.items()
+            if path.startswith("compass/")
+        )
         assert report == (
             f"clock-source lint: clean over {len(lint.modules(SIMULATED_PATH))} "
-            f"module(s), {len(DEFAULT_ALLOW_LIST)} file(s) allow-listed"
+            f"module(s), {len(DEFAULT_ALLOW_LIST)} file(s) allow-listed, "
+            f"{kept} read(s) kept real by site"
         )
 
     def test_the_lp_runtime_is_clean_today(self):

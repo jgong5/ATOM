@@ -144,6 +144,9 @@ def test_a_config_is_keyed_on_the_arch_it_was_resolved_for(tmp_path):
         "--method", "dspark", "--num-speculative-tokens", "5", "--level", "0",
     ]  # fmt: skip
     env = {"ATOM_USE_CUSTOM_ALL_GATHER": "0", "ATOM_MONO_POLL_SLEEP_UNITS": None}
+    # aiter's arch probe reads GPU_ARCHS, else the cards rocminfo lists: the
+    # child must declare no arch, so unset the one and hide every GPU.
+    env.update(GPU_ARCHS=None, ROCR_VISIBLE_DEVICES="")
     got = _run("RESOLVED", RESOLVED, args, env)
     assert got["gfx950"] == {"poll_sleep_units": 4, "custom_all_gather": False}
     assert got["gfx1250"] is None

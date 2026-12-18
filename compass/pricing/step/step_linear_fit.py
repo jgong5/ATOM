@@ -2012,7 +2012,7 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     shows none of: what each period's later requests cost the loop while a
     queue stood, ``sum(seconds - idle_s - per_byte_s x bytes) / sum(requests -
     1)`` over the periods, a period's first request taking ``idle_s``, as
-    `atom.utils.compass_loop.HttpChannel` charges a request that finds no intake
+    `compass.core.loop.HttpChannel` charges a request that finds no intake
     under way; the report's ``busy`` gives the periods, their requests and the
     p10, p50 and p90 of each one's value; ``idle_s`` where that is not positive
     or there is no period, the report's ``fixed_s_is_idle_s`` saying which.
@@ -4653,13 +4653,14 @@ def _figures(ranks, law: dict, vectors=None) -> dict:
     and under `prefill` and `decode`, as `refused`, the steps of the kind `law`
     refused, a kind with none graded stating 0 steps and no other figure; with
     `vectors`, only the steps a vector it names prices (`_vector_of`), each
-    with its draft."""
+    with its draft. `law` was fitted on other runs (`_fold_laws`): their
+    steps are held out of it."""
     from compass.pricing.step.accuracy import run_accuracy
 
     steps = None
     if vectors is not None:
         steps = {s.step for r in ranks for s in r if _vector_of(s.view, law) in vectors}
-    report = run_accuracy(ranks, law, steps)
+    report = run_accuracy(ranks, law, steps, fitted=False)
     figures = {k: {f: g[f] for f in FIGURES} for k, g in report["graded"].items()}
     refused = dict.fromkeys(("prefill", "decode"), 0)
     # A band names its kind first: "prefill tokens ..." or "decode rung ...".

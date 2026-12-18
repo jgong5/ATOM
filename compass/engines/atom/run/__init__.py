@@ -46,7 +46,7 @@ member, the frontend's included, connects to.
   signal would, so the engines leave and the server exits on the refusal.
   On a real run recording its steps it records each such call, and stamps
   each HTTP request's intake, beside the step record instead.
-- `http_intake()` is what `atom.utils.compass_loop.HttpChannel` charges the
+- `http_intake()` is what `compass.core.loop.HttpChannel` charges the
   frontend's event loop for each request it takes in, from the ``host``
   entry's ``http_intake`` term; `http_stream()`, for each SSE event a
   streamed response sends, from its ``http_stream`` term.
@@ -54,7 +54,7 @@ member, the frontend's included, connects to.
   finish, each handing in its LP's refusals; the frontend's, when it co-hosts
   the authority, then writes the step table and the run summary. A SIGINT or
   SIGTERM that stopped the frontend's event loop
-  (`atom.utils.compass_loop.CompassEventLoop.stopped`) is a stop: the
+  (`compass.core.loop.CompassEventLoop.stopped`) is a stop: the
   frontend's runtime first ends every LP's run through the authority, so each
   engine leaves its loop at its ``+inf`` grant and hands in, and a client
   still bound gets ``+inf`` too, each grant releasing every message sent its
@@ -450,6 +450,7 @@ from compass.engines.atom.topology import (
     hops,
     lookup_thread,
 )
+from compass.pricing.step import stage_parts
 from compass.pricing.step.ingress import KEY as INGRESS
 from compass.pricing.step.ingress import check as check_ingress
 from compass.pricing.step.ingress import stated as stated_ingress
@@ -693,33 +694,24 @@ def pick_fitted(run: dict, name: str, config) -> None:
     run[name] = _fitted_here(run[name], keyed(config), engines[name], name)
 
 
+def _pipeline(config) -> tuple[int, int]:
+    """`config`'s pipeline stage count and its stage's rank (0 on one stage)."""
+    pp = getattr(config, "pipeline_parallel_size", 1)
+    return pp, config.parallel_config.pipeline_parallel_rank if pp > 1 else 0
+
+
 def stage_part(entry: dict, config, what: str) -> dict:
     """The run file's step linear law or host laws `entry`, named `what`, as
-    `config`'s pipeline stage reads them: above one stage, its part under
-    ``stages`` at the stage's rank, beside what the entry states once for
-    every stage; on one stage, `entry` itself. Refused where its parts are not
-    one per stage of `config`'s pipeline."""
-    pp = getattr(config, "pipeline_parallel_size", 1)
-    parts = entry.get("stages")
-    if parts is None and pp == 1:
-        return entry
-    if parts is None or len(parts) != pp:
-        held = "no part per stage" if parts is None else f"{len(parts)} stages' parts"
-        raise ValueError(
-            f"the run file's {what} holds {held}, and this run has {pp} pipeline "
-            f"stage{'s' * (pp > 1)}, each priced by its own part of one entry, as "
-            "compass fit steps and fit host fit a pipeline"
-        )
-    rank = config.parallel_config.pipeline_parallel_rank
-    return {k: v for k, v in entry.items() if k != "stages"} | parts[rank]
+    `config`'s pipeline stage reads them (`stage_parts.stage_part`): above one
+    stage, its part at the stage's rank; refused where its parts are not one
+    per stage of `config`'s pipeline."""
+    return stage_parts.stage_part(entry, *_pipeline(config), f"run file's {what}")
 
 
 def host_part(host: dict, config) -> dict:
-    """`stage_part` of the run file's host entry `host`; an entry with neither
-    laws nor parts prices no forward on any stage, and is read as it is."""
-    if "laws" not in host and "stages" not in host:
-        return host
-    return stage_part(host, config, "host laws")
+    """The run file's host entry `host` as `config`'s pipeline stage reads it
+    (`stage_parts.host_part`)."""
+    return stage_parts.host_part(host, *_pipeline(config), "run file's host laws")
 
 
 def stage_vectors(entry: dict) -> bool:
@@ -2557,9 +2549,11 @@ def frontend(config):
         return contextlib.nullcontext()
     _refuse_sync_utility_commands()
     _price_images(run.get(IMAGE_PREPROCESS))
+    from compass.engines.atom import loop
     from compass.engines.atom.run import handoff
 
     handoff.install(side, ids_dir(run))
+    loop.register()
     lp = _frontend_lp(config, run)
     authority = None
     if not standalone:
@@ -2663,7 +2657,7 @@ def _price_images(price: float | None) -> None:
     sees them (`images.load_chat_images`), so its download refuses too."""
     from atom.entrypoints.openai import images
     from atom.multimodal.media import MediaLoader
-    from atom.utils.compass_loop import Refused, charge
+    from compass.core.loop import Refused, charge
 
     download = images._download
 
@@ -4132,7 +4126,7 @@ def tokenizer(tok, config) -> None:
     _stamp_sim_intake()
     from tokenizers import Tokenizer
 
-    from atom.utils.compass_loop import wrap_decode, wrap_encode, wrap_encode_batch
+    from compass.core.loop import wrap_decode, wrap_encode, wrap_encode_batch
     from compass.cost.spec.rules import FingerprintMismatch
 
     try:
@@ -4173,7 +4167,7 @@ def tokenizer(tok, config) -> None:
         )
     if "segment" in term:
         from atom.model_engine.segment_tokenizer import SegmentTokenizer
-        from atom.utils.compass_loop import charge, wrap_segment
+        from compass.core.loop import charge, wrap_segment
 
         SegmentTokenizer._encode_cached = wrap_segment(
             SegmentTokenizer._encode_cached, term["segment"]
@@ -4239,7 +4233,7 @@ _sim_intake = None
 
 def stamp_router_conn(arrival: float, new: bool, conn: int) -> None:
     """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, stamp a request's router
-    connection (``COMPASS_ROUTER_POOL=1``, `atom.utils.compass_loop.RouterPool`)
+    connection (``COMPASS_ROUTER_POOL=1``, `compass.core.loop.RouterPool`)
     into the intake stamps: ``<LP ns> <thread> conn <its arrival ns> <1 new, 0
     established> 0 <connection id>``. Writes a line only."""
     if _sim_intake is None:
@@ -4471,8 +4465,8 @@ def _recorded(call, kind: str, out: _LineFile, count):
     and ``items`` as `count(args, result)` gives them, with the fields of any
     mapping it gives after them, its ``thread`` id and its
     start and end on the monotonic clock in ns; a call made inside a recorded
-    ``encode`` call is that call's, as `compass_loop.wrap_encode_batch` charges
-    it."""
+    ``encode`` call is that call's, as
+    `compass.core.loop.wrap_encode_batch` charges it."""
 
     def timed(*args, **kwargs):
         if getattr(_in_encode, "on", False):
@@ -4541,7 +4535,7 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
             return got
 
         # A simulated frontend's executor sorts its jobs by qualified name
-        # (`compass_loop.classify`): the wrapped call keeps the call's.
+        # (`compass.core.loop.classify`): the wrapped call keeps the call's.
         return functools.wraps(call)(timed) if sim else timed
 
     read, handle = Request.body, Starlette.__call__
@@ -4615,9 +4609,35 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
     for cls in (CoreManager, DisaggCoreManager):
         cls.add_request = sent(cls.add_request)
     # Each called once per row of an output, as the queue handoff counts them
-    # (`clock.PullStamps`): a streamed one's, and a finished sequence's.
-    for name in ("_mark_seq_prefill_complete", "_deliver_terminal_output"):
-        setattr(CoreManager, name, timed(getattr(CoreManager, name), "out"))
+    # (`clock.PullStamps`): a streamed one's, and a finished sequence's. A
+    # finished sequence's release (`_release_terminal_seq`) calls
+    # `_mark_seq_prefill_complete` again, for the row `_deliver_terminal_output`
+    # stamped: that call stamps nothing, or each finished sequence's row would
+    # count twice against the handoff's rows (`fit_hops`'s ``ipc_out_s``).
+    releasing = threading.local()
+    mark, release = (
+        CoreManager._mark_seq_prefill_complete,
+        CoreManager._release_terminal_seq,
+    )
+    marked = timed(mark, "out")
+
+    @functools.wraps(mark)
+    def mark_row(self, seq_id):
+        return (mark if getattr(releasing, "on", False) else marked)(self, seq_id)
+
+    @functools.wraps(release)
+    def release_row(self, seq):
+        releasing.on = True
+        try:
+            return release(self, seq)
+        finally:
+            releasing.on = False
+
+    CoreManager._mark_seq_prefill_complete = mark_row
+    CoreManager._release_terminal_seq = release_row
+    CoreManager._deliver_terminal_output = timed(
+        CoreManager._deliver_terminal_output, "out"
+    )
 
     class Resumed(asyncio.Future):
         def __await__(self):
@@ -4674,7 +4694,7 @@ def relay() -> tuple[float, float, float] | None:
     term of its ``host`` entry, the one `tokenizer` resolved among several,
     and the lookahead of the relay's path through the router, which the
     channels price already; None on a real run or with no term.
-    `atom.utils.compass_loop.HttpChannel` writes ``fixed_s + n x per_byte_s -
+    `compass.core.loop.HttpChannel` writes ``fixed_s + n x per_byte_s -
     router_s``, where that is positive, on a relayed response of `n` bytes as
     its relay's service time, and decode's `HttpChannel` charges it on its
     loop at the request's turn, queued with the relays and intakes in flight
@@ -4721,7 +4741,7 @@ def http_stream() -> float | None:
     """``per_event_s``: the frontend loop's time to send one SSE event of a
     streamed response, from the ``http_stream`` term of this server's ``host``
     entry, the one `tokenizer` resolved among several; None on a real run or
-    with no term. `atom.utils.compass_loop.HttpChannel` charges it on the loop
+    with no term. `compass.core.loop.HttpChannel` charges it on the loop
     before it stamps each event, queued with the requests it takes in, as a
     decode server's loop at c=256 (#3720, r256) spends ~50 us an event, a
     fifth of its wall time."""
