@@ -97,7 +97,7 @@ Keep the shared files read-only.
 cd / && taskset -c 0-11 nice -n 19 compass advice SPACE OUT > OUT.log 2>&1
 ```
 
-- It checks, simulates and ranks in one run, and prints each step once that step
+- It checks, simulates and writes the results in one run, and prints each step once that step
   has ended (ADVICE.md "2. Run the search").
 - It runs `cpus // the widest point's ranks` points at once. An M3.1 point is 5
   ranks, so `taskset -c 0-11` runs 2 at once.

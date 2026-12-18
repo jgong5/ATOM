@@ -263,7 +263,7 @@ compass advice SPACE OUT
 ```
 
 OUT is the search's directory, made when absent; keep it for every rerun. The
-command checks, simulates and ranks in one run. Each step prints its lines once
+command checks, simulates and writes the results in one run. Each step prints its lines once
 it has ended, so the simulation prints nothing until its last point ends:
 
 1. **The expansion.** A space file it cannot expand is refused in one line naming

@@ -470,7 +470,7 @@ So each step runs by its own command, from a `snapshot.sh` tree of the aligned c
 4. **Each point**: `compass run --check` on each side, then `deploy.sh run` and
    `client.sh`, as USER_QUICKSTART's [Predict](USER_QUICKSTART.md#predict) runs
    them, each instance a `--prefill` or `--decode`, the laws named by their store
-   tokens (`irsw4/simIR.sh`). No ranking: the case tabulated its grid's metrics.
+   tokens (`irsw4/simIR.sh`). No result table: the case tabulated its grid's metrics.
 
 **Keeping it current.** A merge that changes only what `COMPASS_ONLY` leaves out, or
 neither Python under `atom/` nor the LP runtime's real-run code in
@@ -483,7 +483,7 @@ classification above; if the digest still moves, a new calibration.
 
 **Limits the case met.**
 
-- No `compass advice`: no candidate states, ranking or dashboard.
+- No `compass advice`: no candidate states, SLO marks or dashboard.
 - Compass's op-level capture did not follow the user's model code: `compass measure
   ops` and the step roofline do not serve; laws fitted from records do (ALIGNMENT.md
   section 4).

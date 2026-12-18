@@ -207,13 +207,13 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 1. **校准**按[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，卡数和耗时见它的表。每个实例的 `run.json` 记下树的 digest（`host_key.atom`），拟合按它给 laws 建键（`compass/pricing/step/fit/samples.py`），运行按自己的 digest 查找（`compass/engines/atom/drive/runfile.py::law_readings`）。
 2. **单独的 store**，每个 `--store` 都指向它，目标机的平台读数也放进去：案例的 `perry/ours/fitout/cbfit3/store`。用户树新增、而 `compass/engines/atom/run/step_grid.py::keyed_env` 不建键的变量，比如案例的 `ATOM_MEGA_MOE_QUANT`，不改变键：一个 store 的所有录制里它要取同一个值。
 3. **每一侧的显存读数**：在该侧的卡上跑 `compass measure memory`，做法同案例的 `recL.sh`：这里没有检查会打印这条命令。
-4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有排序：案例自己把网格的指标列成表。
+4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有结果表：案例自己把网格的指标列成表。
 
 **保持更新。** 合并只改了 `COMPASS_ONLY` 跳过的内容，或既没有改 `atom/` 下的 Python、也没有改 `compass/core/runtime.py` 里 LP 运行时的实跑代码时，digest 不变，它下面的 laws 都还能用：合并前后各跑一次 `digest.py`。案例的 `a925f8687` 合入 `647be38f0`，只改 Compass 路径，前后都是 `65213876eabd…`；`209a8fcc1`（decode law 的树，`calD/calD_go.sh`）和 `4eb110eb5`（网格的树，`gridq8.sh`）是 `3ba91c202` 之上的 Compass 工作，都打印 `8b5d3fa5abfa…`。合并带进其他 ATOM 文件时，按上面的分类处理；digest 仍然变了，就要重新校准。
 
 **案例遇到的限制。**
 
-- 没有 `compass advice`：没有候选状态、排序和 dashboard。
+- 没有 `compass advice`：没有候选状态、SLO 标记和 dashboard。
 - Compass 的 op 级捕获没有跟上用户的模型代码：`compass measure ops` 和 step roofline 用不了；从录制拟合的 laws 不受影响（ALIGNMENT.md 第 4 节）。
 - 路由是对齐树的 `atom/mesh`，从它构建，不是用户真跑用的二进制（ALIGNMENT.md 第 1 节）。
 
