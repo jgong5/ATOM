@@ -26,7 +26,7 @@
    案例的时间并注明是那个案例的。用户同意后在后台启动，不等它；在 pit2 上要持有 gpool 租约
    （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
 3. **拒绝也是结果。** 原样报告。没有用户同意，不改 key、law 或空间文件去绕过拒绝。
-4. **按打印的报告**，不加自己的判断；报告推荐时一定带上它的评分状态和外推 step 占比
+4. **按打印的报告**，不加自己的判断：每个点都带上它的 SLO 标记、评分状态和外推 step 占比，不挑任何一个，由用户选择
    （[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
 
 ## 第 0 步：先读
@@ -125,7 +125,7 @@ SPACE 和 OUT 不变。
 
 ## 第 6 步：报告
 
-按打印的推荐文字和结果表、`OUT/dashboard.html`、每个点的评分状态和外推占比、第 5 步的误差，以及寻优遇到的每条
+按打印的结果表（每个点带它的 SLO 标记）、`OUT/dashboard.html`、每个点的评分状态和外推占比、第 5 步的误差，以及寻优遇到的每条
 下面列的限制。
 
 ## 限制

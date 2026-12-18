@@ -36,8 +36,8 @@ disagree, the guide and the code win: say so to the user.
    lease (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it ends.
 3. **A refusal is a result.** Report it verbatim. Never edit a key, a law or the space file to
    get past one without the user.
-4. **Report as printed**, with no judgement of your own, and never a recommendation without its
-   grading state and its extrapolated share of steps
+4. **Report as printed**, with no judgement of your own: every point with its SLO mark, its
+   grading state and its extrapolated share of steps, and none picked: the user chooses
    ([D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)).
 
 ## Step 0. Read
@@ -163,7 +163,7 @@ SLO alone reranks in seconds.
 
 ## Step 6. The report
 
-The recommendation's text and the result table as printed, `OUT/dashboard.html`, each
+The result table as printed, each point with its SLO mark, `OUT/dashboard.html`, each
 point's grading state and extrapolated share, Step 5's errors, and each limit below that the
 search met.
 

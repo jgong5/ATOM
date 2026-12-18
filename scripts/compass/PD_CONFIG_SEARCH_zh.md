@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Compass PD 配比 + 并行寻优指南
 
-本指南从一份 P/D 分离部署的 recipe 出发，得到 Compass 为它推荐的配置：起几个 prefill 实例、几个 decode 实例（P/D 配比，xPyD），以及每个实例的并行方式。它把 `compass advice` 的参考文档 [ADVICE.md](ADVICE.md) 的步骤按 P/D 寻优的顺序排好，并走完一个完整案例：[最新栈上的 DeepSeek-V4.1-Flash](#完整案例最新栈上的-deepseek-v41-flash)。人和 agent 走同样的步骤；agent 另外加载 [compass-advice skill](../../.claude/skills/compass-advice/SKILL_zh.md)，并遵守 ADVICE.md 的 [With an agent](ADVICE.md#with-an-agent) 规则。[English](PD_CONFIG_SEARCH.md)。
+本指南从一份 P/D 分离部署的 recipe 出发，得到 Compass 为它仿真的各个配置，每个都带 SLO 标记，由你从中选择：起几个 prefill 实例、几个 decode 实例（P/D 配比，xPyD），以及每个实例的并行方式。Compass 不推荐任何配置。它把 `compass advice` 的参考文档 [ADVICE.md](ADVICE.md) 的步骤按 P/D 寻优的顺序排好，并走完一个完整案例：[最新栈上的 DeepSeek-V4.1-Flash](#完整案例最新栈上的-deepseek-v41-flash)。人和 agent 走同样的步骤；agent 另外加载 [compass-advice skill](../../.claude/skills/compass-advice/SKILL_zh.md)，并遵守 ADVICE.md 的 [With an agent](ADVICE.md#with-an-agent) 规则。[English](PD_CONFIG_SEARCH.md)。
 
 ## 寻优依据什么
 
@@ -44,7 +44,7 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 compass advice SPACE OUT
 ```
 
-什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果是 `No recommendation`。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 是这一对 P/D 两侧的 IRSW4 校准：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。它打印的是：
+什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果里每个点的行只有它的状态，没有指标，也没有 SLO 标记。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 是这一对 P/D 两侧的 IRSW4 校准：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。它打印的是：
 
 - 两侧的卡在一个节点内、space 给出 `calibration_config` 时，是一条 [`pair/calibrate.sh`](pair/README.md) 命令（ADVICE.md 第 3 步），它录制这一对并拟合两侧；
 - 这一对超过一个节点时，是 `no calibrate.sh command:`，附它要的卡数和一个节点的卡数。
@@ -94,7 +94,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 4. 寻优
 
-现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真并排序（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
+现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
 
 ## 5. 相信排序之前
 
@@ -103,7 +103,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 6. 汇报
 
-按 `compass advice` 的打印原样给出推荐和结果表（[ADVICE.md 第 4 步](ADVICE.md#4-read-the-results)），加上每一侧的外推占比、基准候选按窗口的误差，以及寻优遇到的每条 departure 和限制。
+按 `compass advice` 的打印原样给出结果表，每个点带它的 SLO 标记，不挑任何一个（[ADVICE.md 第 4 步](ADVICE.md#4-read-the-results)），加上每一侧的外推占比、基准候选按窗口的误差，以及寻优遇到的每条 departure 和限制。
 
 ## 完整案例：最新栈上的 DeepSeek-V4.1-Flash
 
@@ -162,7 +162,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 | 1280 | 5P2D | 26 | 320,687 | 4.70 | 400 / 781 |
 | 1280 | 6P2D | 28 | 298,624 | 4.71 | 344 / 674 |
 
-没有 SLO 时，按每卡吞吐排第一的是：512 并发下的 1P1D，768 并发下的 2P1D（即 recipe 在该并发的形状），以及 1280 并发下的 2P1D；它们的 TTFT p90 分别是 9.5 s、1.4 s 和 12.5 s。加上 TTFT 上限，推荐才会移到 prefill 实例更多的形状。
+每卡吞吐最高的是：512 并发下的 1P1D，768 并发下的 2P1D（即 recipe 在该并发的形状），以及 1280 并发下的 2P1D；它们的 TTFT p90 分别是 9.5 s、1.4 s 和 12.5 s。TTFT p90 上限设为 5 s 时，第一个和最后一个标记为未满足，在这两个并发下满足它的形状都有更多 prefill 实例。
 
 对照 recipe 的真实运行（`analysis/errA*.txt`，仿真除以真实再减一）：c512 2P1D 全程，每卡吞吐 −1.1%，ITL p50 +5.5%，TTFT p50 +9.8%；c1280 3P1D 在 0 到 900 s 和 900 到 1800 s，分别为 −0.4% 和 −0.2%，+0.5% 和 +0.5%，+8.9% 和 +7.7%。真实的 c768 运行，以及 c1280 约 2,000 s 之后，遇到 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），抬高了它们的 TTFT，任何仿真都不建模这一点。
 

@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Compass advice: from a space file to a recommended configuration
+# Compass advice: from a space file to its simulated configurations
 
-This page takes a user from the configurations they would deploy to the one Compass
-recommends. You write them into a space file, run `compass advice SPACE OUT`, start
+This page takes a user from the configurations they would deploy to each one
+simulated, with its SLO mark, for the user to choose; Compass recommends none.
+You write them into a space file, run `compass advice SPACE OUT`, start
 the calibrations it prints for what the store lacks, and run it again until every
 point is simulated. Each step below is one command and the output it prints. A
 person and an agent follow the same steps; an agent also keeps the rules in
@@ -288,9 +289,9 @@ it has ended, so the simulation prints nothing until its last point ends:
    each prints `<point>: finished in <dir>, <s> CPU s`, or `failed after 2
    tries` with each try's reason, then a total line. A rerun skips a finished
    point.
-4. **The results**, in `OUT/results.json`: the SLO, the result table, the command
-   that makes what each coverage report lacks, and the recommendation's text,
-   which starts `Recommended:` or `No recommendation:`.
+4. **The results**, in `OUT/results.json`: the SLO, the backend and the result
+   table, each row with its SLO mark; the printed lines add the command that
+   makes what each coverage report lacks. Nothing is recommended.
 
 Ctrl-C stops every point; a finished point keeps its run, and the next search
 takes up the rest.
@@ -464,12 +465,13 @@ and one whose calibration is still running reads `calibrating` until it has.
 Once every point you need is simulated, the last lines of `compass advice SPACE
 OUT` are the result. The table holds one row per point: configuration,
 concurrency, both throughputs per GPU, both interactivities, P90 TTFT, P90
-end-to-end latency, whether it meets the SLO and is on the frontier, its grading
+end-to-end latency, its SLO mark, whether it is on the frontier, its grading
 state, its pricing-method shares, its extrapolated share of steps and its
-refusal. The text then names the recommendation and its metrics, the runner-up
-at its concurrency or why there is none, its confidence, its laws, and each
-point left out with its reason. The metrics, the frontier and the rules that
-choose them are
+refusal. The mark reads `met`, or each bound the point misses with its value
+against the bound, such as `p90 TTFT 7.200 s over 5 s`; a bound whose metric
+has no value is missed, and a point with no metrics has no mark. A coverage
+report keeps its mark beside its refusal. Compass recommends none: choose among
+the rows. The metrics, the mark and the frontier are
 [19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up).
 No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
@@ -480,8 +482,8 @@ its figures past 5% ([xPyD](#xpyd-x-prefill-and-y-decode-instances)).
 `the dashboard in OUT/dashboard.html`: one static page of the search, opened
 from the file in a browser with no server. It draws each point's throughput per
 GPU against its interactivity, each axis switching between its two definitions,
-then the recommendation's text and the table, and a point whose run wrote
-`OUT/runs/<point>/report.html` opens it. What it shows is
+then the table; each point's SLO mark is in its row and its hover text, and a
+point whose run wrote `OUT/runs/<point>/report.html` opens it. What it shows is
 [19_adoption.md, D115](../../atom/compass/design/19_adoption.md#d115-the-dashboard-and-the-per-run-report).
 To draw another source's curves on it, such as InferenceX's for the same model,
 write them into a file and name it:
@@ -599,8 +601,8 @@ which takes it through these steps in order, and keeps these rules:
 4. On a yes, start it in the background (step 3) and do not wait for it. Run
    `compass advice SPACE OUT` again later, or in a new session, with the same
    SPACE and OUT.
-5. Report the recommendation and the result table as printed, with no judgement
-   of its own.
+5. Report the result table as printed, each point with its SLO mark, with no
+   judgement of its own and no point picked: the user chooses.
 
 ## Traps
 
