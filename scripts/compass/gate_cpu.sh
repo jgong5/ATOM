@@ -266,7 +266,7 @@ RPACK=()
 PIDS=()
 for ((s = 0; s < SHARDS; s++)); do
     others "$s" "${CPACK[@]}"
-    compass_own ".shard$((s + 1))"
+    compass_own ".shard$((s + 1))" "$LOGS/ts$s"
     python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${REST[@]}" "${OTHERS[@]}" >"$LOGS/$s" 2>&1 &
     PIDS+=($!)
 done
@@ -274,17 +274,17 @@ DROP=()
 [ "$SHARDS" -eq 0 ] || DROP=(--deselect=tests/compass/)
 for ((r = 1; r < RS; r++)); do
     others "$r" "${RPACK[@]}"
-    compass_own ".rest$((r + 1))"
+    compass_own ".rest$((r + 1))" "$LOGS/tr$r"
     python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${DROP[@]}" "${OTHERS[@]}" >"$LOGS/r$r" 2>&1 &
     PIDS+=($!)
 done
 for ((a = 0; a < ${#ALONE[@]}; a++)); do
-    compass_own ".alone$((a + 1))"
+    compass_own ".alone$((a + 1))" "$LOGS/ta$a"
     python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider -rfE "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
     PIDS+=($!)
 done
 others 0 "${RPACK[@]}"
-compass_own ""
+compass_own "" "$LOGS/tr0"
 python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${DROP[@]}" "${OTHERS[@]}"
 CODES=($?)
 for ((r = 1; r < RS; r++)); do

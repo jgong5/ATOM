@@ -521,3 +521,12 @@ def test_a_job_count_that_is_not_a_count_is_refused(tree, jobs):
     assert out.returncode == 95, out.stdout + out.stderr
     assert f"COMPASS_GATE_JOBS={jobs} is not a count" in out.stdout.splitlines()[-1]
     assert not list(ran.iterdir())
+
+
+def test_each_process_has_a_temp_root_of_its_own_outside_pytests_numbering(tree):
+    lst, ran = _recording(tree)
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
+    temps = [m.read_text() for m in ran.iterdir()]
+    assert len(temps) == len(set(temps)) == 3, temps
+    assert not any("pytest-of-" in t for t in temps), temps

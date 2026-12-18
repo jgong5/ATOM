@@ -161,7 +161,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             RC=$rc
         fi
     }
-    compass_own ""
+    compass_own "" "$LOGS/t0"
     # The cc-traces smoke replays turns longer than the slice model's context,
     # so in the GPU container it runs alone, as gate_gpu.sh runs it.
     SMOKE=tests/compass/test_cctraces_sim_smoke.py
@@ -189,7 +189,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
         PIDS=()
         for ((j = JOBS - 1; j >= 0; j--)); do
             mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")
-            compass_own "$([ "$j" -eq 0 ] || printf .shard%s $((j + 1)))"
+            compass_own "$([ "$j" -eq 0 ] || printf .shard%s $((j + 1)))" "$LOGS/t$j"
             if [ "$j" -eq 0 ]; then
                 run_tests "${DEALT[@]}"
             else

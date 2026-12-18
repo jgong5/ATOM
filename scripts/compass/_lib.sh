@@ -553,19 +553,25 @@ compass_pack() {
             s[m] += $1; c[m]++; print m, $2 }'
 }
 
-# compass_own SUFFIX: sets OWN to the caller's pytest arguments, ARGS, with
-# SUFFIX appended to a --junitxml or --basetemp path, so pytest processes that
-# run at once each write their own: a shared one is overwritten or cleared by
-# every process.
+# compass_own SUFFIX BASETEMP: sets OWN to the caller's pytest arguments, ARGS,
+# with SUFFIX appended to a --junitxml or --basetemp path, so pytest processes
+# that run at once each write their own: a shared one is overwritten or cleared
+# by every process. Without a caller's --basetemp, OWN carries
+# --basetemp=BASETEMP, a short path of the process's own: under one shared root
+# pytest numbers each running session's directory, ten or more of them add a
+# digit, and a test's ZMQ ipc path under tmp_path then passes the socket path
+# limit of 107 characters.
 compass_own() {
-    local a prev=
+    local a prev= own=
     OWN=()
     for a in "${ARGS[@]}"; do
         case $prev in --junitxml | --junit-xml | --basetemp) a=$a$1 ;; esac
         case $a in --junitxml=* | --junit-xml=* | --basetemp=*) a=$a$1 ;; esac
+        case $a in --basetemp | --basetemp=*) own=1 ;; esac
         prev=$a
         OWN+=("$a")
     done
+    [ -n "$own" ] || OWN+=(--basetemp="$2")
 }
 
 # compass_cargo_serial LOGS MESH: for a gate whose pytest processes run at once,
