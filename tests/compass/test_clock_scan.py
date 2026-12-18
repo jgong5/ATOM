@@ -500,3 +500,28 @@ def test_a_tree_holding_no_module_prints_no_count(tmp_path, adapter, capsys):
     assert capsys.readouterr().out.splitlines() == [
         f"clock-source lint: no module under {tmp_path}, nothing checked"
     ]
+
+
+def _bound_twice(length: int) -> str:
+    """`v{i} = v{i-1}.a` and `v{i} = v{i-1}.b` for each i up to `length`."""
+    return "".join(f"v{i} = v{i-1}.a\nv{i} = v{i-1}.b\n" for i in range(1, length + 1))
+
+
+@pytest.mark.parametrize(
+    "read, found",
+    [
+        ("v18()\n", []),
+        (
+            "def f(time):\n    time = v18\n    return time.monotonic()\n",
+            ["time.monotonic"],
+        ),
+    ],
+    ids=["no_clock", "clock_spelled"],
+)
+def test_a_chain_of_names_each_bound_twice_scans_in_under_a_second(read, found):
+    """Its paths double at each name, so the scan must follow them where they
+    meet; a parameter named `time` keeps the clock it spells to the chain's end."""
+    started = time.perf_counter()
+    reads = clock_scan.ClockScan().scan_source(_bound_twice(18) + read, "chain.py")
+    assert time.perf_counter() - started < 1.0
+    assert [read.call for read in reads] == found
