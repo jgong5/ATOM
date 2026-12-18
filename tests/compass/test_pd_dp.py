@@ -34,10 +34,11 @@ from test_pd_slice import NEEDS_A_PD_RUN, PD, PORTS, PdTraffic, publish_pd_entri
 from test_vertical_slice import CONSTANT, MODEL, TREE, WALL_S, _run_file
 
 from atom.compass import run as compass_run
-from atom.compass.clock import NER, ClockAbort, LpId, prefill_decode_table
+from atom.compass.clock import NER, ClockAbort, LpId
 from atom.compass.detect.scenario import check_run
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.held_ports import held_ports
 
 DP = 2
@@ -228,7 +229,7 @@ def test_every_request_meets_every_scenario_check_under_the_step_roofline(
     )
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def test_the_authority_releases_a_write_request_to_its_prefill_rank_only(tmp_path):

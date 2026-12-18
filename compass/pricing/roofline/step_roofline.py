@@ -245,7 +245,8 @@ class Module:
     no-rope and value widths, latent width, then that group's width where
     there is one), `moe`
     as `run.modules` reads it, `index_keys` (index dim, head dim, compression
-    ratio), `dsa_index` (heads, head dim, top k), `kpool_index` (heads, head
+    ratio), `dsa_index` (heads, head dim, top k), `dsa_topk` (top k, its
+    indexer's decode context-parallel width), `kpool_index` (heads, head
     dim, pool width, the top k its attention runs sparse past),
     `block_attention` (heads, head dim, window, 0 for the whole context, then
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
@@ -377,6 +378,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return _index_keys(m, view.requests)
     if m.kind == "dsa_index":
         return _dsa_index(m, view)
+    if m.kind == "dsa_topk":
+        return _dsa_topk(m, view)
     if m.kind == "kpool_index":
         return _kpool_index(m, view)
     if m.kind == "block_attention":
@@ -531,19 +534,19 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     the cache, all-gathered over the group, the attention then running at the
     rank's heads over the whole context as above.
 
-    A sparse MLA's query (DeepSeek-V3.2's, GLM-5.3's and GLM-5-Next's)
-    attends at most its top k (`sparse`). A prefill whose keys outnumber that
-    runs sparse (`_sparse_prefill`), the latent kernel at the padded heads,
-    each query a row of its own; else dense, as above. Under DCP a sparse
-    prefill takes the "kv" transport (`_kv_transport`): every request's
-    context gathered as above, the kernel at the rank's padded heads over it
-    (`_dcp_sparse_prefill_kv`); or the "q" transport: the rank's query heads
-    all-gathered at the cache's format, the kernel at the `dims[7]` heads it
-    pads them to over the rank's share of the selection, and the partials
-    merged as a decode's (`_dcp_sparse_prefill`), unpacked past `dims[8]`
-    rows (`_dcp_merge`). ponytail: GLM-5-Next's
-    trailing partial pool, up to `index_kpool - 1` tokens past the top k, is
-    left out of this lower bound.
+    A sparse MLA's query (DeepSeek-V3.2's, GLM-5.3's, GLM-5-Next's and
+    Kimi-K3.1's) attends at most its top k (`sparse`). A prefill whose keys
+    outnumber that runs sparse (`_sparse_prefill`), the latent kernel at the
+    padded heads, each query a row of its own; else dense, as above. Under
+    DCP a sparse prefill takes the "kv" transport (`_kv_transport`): every
+    request's context gathered as above, the kernel at the rank's padded
+    heads over it (`_dcp_sparse_prefill_kv`); or the "q" transport: the
+    rank's query heads all-gathered at the cache's format, the kernel at the
+    `dims[7]` heads it pads them to over the rank's share of the selection,
+    and the partials merged as a decode's (`_dcp_sparse_prefill`), unpacked
+    past `dims[8]` rows (`_dcp_merge`). ponytail: GLM-5-Next's trailing
+    partial pool, up to `index_kpool - 1` tokens past the top k, is left out
+    of this lower bound.
     """
     heads, padded, latent, rope, nope, v = m.dims[:6]
     dcp, entry, work = m.ranks, (latent + rope) * ELEMENT_BYTES[m.fmt], Work()
@@ -648,17 +651,27 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
 
     Each row's query is read in bf16 and written at `fmt`, every head; each
     new token's key read in bf16 and written to the cache at `fmt` by the rank
-    that owns it. A decode row scores every key before it, one product of the
+    that owns it, by the fused RoPE writer or, for a NoPE indexer's
+    (Kimi-K3.1's), `indexer_nope_quant_and_cache`, both norming the key on
+    the way. A decode row scores every key before it, one product of the
     head dim a head at `fmt`, each request's keys read once: under DCP each
     rank its own share of them, then the group all-gathers each row's top-k
     scores in fp32 (`dcp_decode_candidate_exchange_fused`). A prefill scores
     only where it runs sparse (`_sparse_prefill`): each row against every key
-    before it, each request's keys read once; under DCP each rank its share
-    of the rows, against every key, its own read and copied out of the cache
-    and all-gathered over the group, and the group all-gathers the
-    selections, an int32 an entry. The logits, the top-k's reads of them, the
-    selection it writes and the head weights are left out of this lower
-    bound."""
+    before it, each request's keys read once, and each row's logits over its
+    keys written in fp32 (`fp8_mqa_logits`), which its top k then reads
+    (`_dsa_topk`); under DCP each rank its share of the rows, against every
+    key, its own read and copied out of the cache and all-gathered over the
+    group, and the group all-gathers the selections, an int32 an entry. A
+    decode's logits and top k and the head weights are left out of this
+    lower bound.
+
+    Kimi-K3 Mono (`ATOM_MONO_ENABLE=1`, its default) runs a Kimi-K3.1 decode
+    of at most 64 rows at TP8 as one launch a DSA layer
+    (`atom/mono/dsa_indexer/`), `wq_b` and this scoring in it: under DCP over
+    each rank's own keys, as priced here; without, each long row's keys split
+    over the TP ranks, where this prices the original path, every rank
+    scoring all of them."""
     heads, dim, top = m.dims
     dcp, key = m.ranks, dim * ELEMENT_BYTES[m.fmt]
     q = sum_tokens(view.requests)
@@ -671,13 +684,29 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
         work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
         work += allgather(dcp, dcp * n * top * ELEMENT_BYTES["fp32"])
     if _sparse_prefill(rows := view.prefill, top):
-        n, held = sum_tokens(rows), sum_context(rows)
-        moved = n / dcp * query + held * key
-        work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
+        n, held, pairs = sum_tokens(rows), sum_context(rows), _pairs(rows) / dcp
+        moved = n / dcp * query + held * key + pairs * ELEMENT_BYTES["fp32"]
+        work += Work({m.fmt: 2 * heads * dim * pairs}, moved)
         if dcp > 1:
             work += Work({}, 2 * held / dcp * key) + allgather(dcp, held * key)
             work += allgather(dcp, n * top * ELEMENT_BYTES["fp32"])
     return work
+
+
+def _dsa_topk(m: Module, view: BatchView) -> Work | None:
+    """A DSA indexer's top k on a prefill that scores (`_dsa_index`), its own
+    kernel after the scoring (`top_k_per_row_prefill`, or on a DCP prefill's
+    packed passes `top_k_per_row_decode`): each scored row's logits read once
+    in fp32, and its `top` selections written, an int32 each; under DCP over
+    this rank's share of the rows. None on a step with no such prefill: a
+    decode's top k is left out of this lower bound, Kimi-K3 Mono's running
+    inside its launch."""
+    top, dcp = m.dims
+    if not _sparse_prefill(rows := view.prefill, top):
+        return None
+    # A logit and a selection are each four bytes.
+    moved = _pairs(rows) + sum_tokens(rows) * top
+    return Work({}, moved / dcp * ELEMENT_BYTES["fp32"])
 
 
 def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Work:
@@ -1561,20 +1590,27 @@ class StepFallbackBackend(CostBackend):
         return getattr(self.first, "all_gather_s", self.roofline.all_gather_s)(rows)
 
     def price(self, batch_view: BatchView) -> StepCost:
+        """The first backend's step, or the roofline's with the first's
+        declines stated on each of its terms that carries seconds. The roofline
+        prices some parts at 0 s, such as a drafter's on a step it runs nothing
+        on, and a decline stated on a 0-second term reads as a refusal priced at
+        nothing (`CostTerm`); a step whose every term is 0 s still raises so."""
         try:
             return self.first.price(batch_view)
         except CostRefused as refused:
             declined, cost = refused.declined, self.roofline.price(batch_view)
-        fell = [
-            [
-                dataclasses.replace(
-                    t, provenance=dataclasses.replace(t.provenance, refusals=declined)
-                )
-                for t in terms
-            ]
-            for terms in (cost.terms, cost.draft_terms)
-        ]
-        return StepCost(fell[0], draft_terms=fell[1])
+        carries = any(t.seconds > 0 for t in (*cost.terms, *cost.draft_terms))
+
+        def stated(term: CostTerm) -> CostTerm:
+            if carries and term.seconds <= 0:
+                return term
+            provenance = dataclasses.replace(term.provenance, refusals=declined)
+            return dataclasses.replace(term, provenance=provenance)
+
+        return StepCost(
+            [stated(t) for t in cost.terms],
+            draft_terms=[stated(t) for t in cost.draft_terms],
+        )
 
     def describe(self) -> str:
         return f"{self.first.describe()}; below it, {self.roofline.describe()}"

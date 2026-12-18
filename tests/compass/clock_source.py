@@ -186,14 +186,17 @@ _ATOM = os.path.join(
 )
 
 #: ATOM's core: every module and package under `atom/` outside `NOT_CORE`, read
-#: off the tree so a new package is gated the day it lands. Paths are relative
-#: to the repository root; the clock-source and set-iteration gates both scan
-#: these.
-CORE_ROOTS = tuple(
-    f"atom/{name}"
-    for name in sorted(os.listdir(_ATOM))
-    if name not in NOT_CORE + ("__pycache__",)
-    and (name.endswith(".py") or os.path.isdir(os.path.join(_ATOM, name)))
+#: off the tree so a new package is gated the day it lands, and the event loop
+#: ATOM's frontend runs on in a simulated run. Paths are relative to the
+#: repository root; the clock-source and set-iteration gates both scan these.
+CORE_ROOTS = (
+    *(
+        f"atom/{name}"
+        for name in sorted(os.listdir(_ATOM))
+        if name not in NOT_CORE + ("__pycache__",)
+        and (name.endswith(".py") or os.path.isdir(os.path.join(_ATOM, name)))
+    ),
+    "compass/core/loop.py",
 )
 
 _REPLACED_RUNNER = "the real model runner, which a simulated run replaces"
@@ -536,9 +539,9 @@ _KEPT_REAL = (
      "K9", "the process shutdown grace period, after the simulated window", 2),
     ("atom/utils/backends.py", "compile", "time.time", "K9", _COMPILE, 3),
     ("atom/utils/backends.py", "__call__", "time.time", "K9", _COMPILE, 1),
-    ("atom/utils/compass_loop.py", "select", "time.monotonic", "K9",
+    ("compass/core/loop.py", "select", "time.monotonic", "K9",
      "times a stall's diagnostic in wall seconds; the LP clock stands still", 1),
-    ("atom/utils/compass_loop.py", "_flush_writes", "time.monotonic", "K9",
+    ("compass/core/loop.py", "_flush_writes", "time.monotonic", "K9",
      "times the unsent-bytes diagnostic in wall seconds; no LP time passes", 2),
     ("atom/utils/decorators.py", "start_monitoring_torch_compile", "time.time",
      "K9", _COMPILE, 1),

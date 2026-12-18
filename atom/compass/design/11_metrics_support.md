@@ -87,7 +87,7 @@ sleeps on the frontend's event loop, whose `time()` is the frontend LP's clock (
 and `_last_refresh` stamps the simulated instant of the snapshot. As daemon deadlines they
 fire as usual but never keep a run alive: the run finishes when no essential work is left
 (`01` D3, #533). The frontend names its daemon timers in `DAEMON_TIMERS`
-(`atom/utils/compass_loop.py`).
+(`compass/core/loop.py`).
 
 ### The observer: Prometheus's scrape, on simulated time
 
@@ -101,7 +101,7 @@ response `frontend->traffic:stream` (`01` D3, the channel table). The frontend s
 at its arrival time from the exporter's current snapshot, so it sees the lag of the push
 and the refresh, from the same sources as on a real system. ATOM renders it on the API
 server's thread pool (`AtomMetricsExporter.render_async`); in a simulated run that render
-is an uncharged job on the tokenizer station (`SERVICE_JOBS`, `atom/utils/compass_loop.py`),
+is an uncharged job on the tokenizer station (`SERVICE_JOBS`, `compass/core/loop.py`),
 so a scrape waits past its arrival only while tokenization holds every thread. Each sample carries its
 simulated scrape time, and `atom:metrics_last_refresh_timestamp_seconds`
 (`_AtomMetricsCollector.collect`) exports `_last_refresh`, so a staleness check compares

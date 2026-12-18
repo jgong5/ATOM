@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from atom.utils.clock import LPRuntime
+from compass import engines
 from compass.core.carriers import (
     STREAM_CLOCK_ENV,
     sse_channel,
@@ -188,7 +189,7 @@ class Traffic:
     and one that names none on the router's ``final``."""
 
     def __init__(self, run: dict, port: int, requests: list, offsets: list) -> None:
-        table = compass_run.channel_table(run)
+        table, _ = engines.topology(run)
         (http,) = table.channels_from(compass_run.TRAFFIC)
         into = [c.name for c in table.channels_into(compass_run.TRAFFIC)]
         (self.stream,) = [n for n in into if n.endswith(":final")] or into

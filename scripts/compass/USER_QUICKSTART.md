@@ -286,7 +286,7 @@ wait $DEPLOY; echo "deploy.sh exit $?"
   `--rare-full-gc`. Those and
   `ATOM_BASE_IMAGE`, the image's name for its base, stay yours.
 - **What the check does not hold**: Compass's own code, which the ATOM digest leaves
-  out, and the tokenizer, which no key holds; a run only warns on a `tokenizer.json`
+  out but for the LP runtime's real-run code in `compass/core/runtime.py`, and the tokenizer, which no key holds; a run only warns on a `tokenizer.json`
   other than the host laws'. A replay equals its source on a tree at the export's
   commit with that tokenizer, and a deployment of several instances a side once each
   instance is renamed to the one that served the same requests: each draws its port

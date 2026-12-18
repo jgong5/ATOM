@@ -57,7 +57,7 @@ from atom.compass import run as compass_run
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.clock_transport import connect, serve
 from atom.compass.drive.gpu import smi_gpus
-from atom.compass.kv import WRITE_REQ_KEY, SimulatedKVConnector
+from atom.compass.kv.connector import WRITE_REQ_KEY, SimulatedKVConnector
 from atom.compass.kv.lmcache_mp import LMCacheMPShell
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
@@ -591,12 +591,15 @@ def test_a_one_deployment_run_loads_a_stored_prefix_back(
     # lmcache server beside the engine.
     monkeypatch.setenv("ATOM_KV_OFFLOAD", "lmcache_mp")
     monkeypatch.setenv("ATOM_KV_OFFLOAD_EXTRA_CONFIG", json.dumps(extra))
-    cli.main(
-        ["measure", "memory", "--gpu", gpu]
-        + ["--beside", shlex.join(["lmcache", "server", *flags])]
-        + ["--store", str(tmp_path / "store"), "--out", str(tmp_path / "measure")]
-        + ["--", *ATOM_ARGS]
-    )
+    # Its HTTP server's own port too, or it takes lmcache's default, 8080.
+    with held_ports(1) as [http_port]:
+        beside = ["lmcache", "server", *flags, "--http-port", str(http_port)]
+        cli.main(
+            ["measure", "memory", "--gpu", gpu]
+            + ["--beside", shlex.join(beside)]
+            + ["--store", str(tmp_path / "store"), "--out", str(tmp_path / "measure")]
+            + ["--", *ATOM_ARGS]
+        )
     env = dict(
         os.environ,
         PYTHONPATH=str(TREE),

@@ -30,8 +30,9 @@ from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
 from atom.compass.bench import ops
 from atom.compass.drive import runfile
 from atom.compass.validate import bound
+from compass.engines.atom import topology
 
-FLOOR = compass_run.HOP_FLOOR_S
+FLOOR = topology.HOP_FLOOR_S
 #: What `lacking` prints of the stand-in's unclassified module.
 LEFT = (
     "the step roofline refuses each step it is asked for, leaving these modules "

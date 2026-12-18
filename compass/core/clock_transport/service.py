@@ -53,8 +53,8 @@ import os
 import queue
 import threading
 
-from atom.utils.clock import DIAG_S
 from compass.core.clock import ClockAbort, LpId, lp_table_dump
+from compass.core.runtime import DIAG_S
 
 from .wire import (
     BIND,

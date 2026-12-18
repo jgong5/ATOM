@@ -1096,7 +1096,7 @@ def check_entry(run: dict) -> Entry | None:
     engaged, why = top.store_engaged() if store else (False, "off")
     if store and entry.get("store_force"):
         engaged, why = True, f"forced ({STORE_FORCE_ENV}); the topology alone: {why}"
-    from compass.engines.atom.run import KV_CHUNKED, KV_EARLY_HANDOFF
+    from compass.engines.atom.topology import KV_CHUNKED, KV_EARLY_HANDOFF
 
     chunked = next((k for k in (KV_CHUNKED, KV_EARLY_HANDOFF) if run.get(k)), None)
     if chunked and (nic or (store and engaged)):
