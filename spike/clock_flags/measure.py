@@ -4,7 +4,8 @@
 measure.py sample OUT STOP: in the timing container, every 2 s until the file STOP exists, each thread's on-CPU and
     run-queue wait (/proc/*/task/*/schedstat) of every process this PID namespace shows but its own, and a row of
     OUT's .jsonl: the wall time, those summed over every thread seen, each at its last reading, the container's CPU
-    time (its cpuacct cgroup), and the busy time of its CPUs and of their sibling threads (/proc/stat). Then OUT, the
+    time (its cgroup: cpuacct on cgroup v1 as on node2, cpu.stat on v2 as on g08), and the busy time of its CPUs and
+    of their sibling threads (/proc/stat; g08 has no sibling threads, so 0 there). Then OUT, the
     figures over the whole span (load): "cpu_s", "wait_s", "wait_share", and the load in busy cores, "own_cores" the
     container's, "outside_cores" the rest on its CPUs, "sibling_cores" all on the siblings.
 measure.py result RUN: RUN/result.json from a finished run.sh RUN, then removes RUN's bulky files:
@@ -61,16 +62,24 @@ def busy():
     return out
 
 
+def usage():
+    """The container's CPU time so far, in seconds (cgroup v1, else v2)."""
+    try:
+        return int(open("/sys/fs/cgroup/cpuacct/cpuacct.usage").read()) / 1e9
+    except FileNotFoundError:
+        return next(int(v) for k, v in map(str.split, open("/sys/fs/cgroup/cpu.stat")) if k == "usage_usec") / 1e6
+
+
 def sample(out, stop):
-    mine = cpus(text := open("/sys/fs/cgroup/cpuset/cpuset.cpus").read())
+    v1 = "/sys/fs/cgroup/cpuset/cpuset.cpus"
+    mine = cpus(text := open(v1 if os.path.exists(v1) else "/sys/fs/cgroup/cpuset.cpus.effective").read())
     sib = sorted({s for c in mine for s in cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list")
                                                 .read())} - set(mine))
     tick, seen, me, rows = os.sysconf("SC_CLK_TCK"), {}, str(os.getpid()), open(Path(out).with_suffix(".jsonl"), "w")
 
     def row():
         b = busy()
-        r = [time.time(), *(sum(v[i] for v in seen.values()) / 1e9 for i in (0, 1)),
-             int(open("/sys/fs/cgroup/cpuacct/cpuacct.usage").read()) / 1e9,
+        r = [time.time(), *(sum(v[i] for v in seen.values()) / 1e9 for i in (0, 1)), usage(),
              sum(b[c] for c in mine) / tick, sum(b[c] for c in sib) / tick]
         print(json.dumps(r), file=rows, flush=True)
         return r

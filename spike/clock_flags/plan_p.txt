@@ -1,0 +1,11 @@
+# batch.sh's plan for cell P (DSv4.1 1P1D c256, node2 CPUs 0-15), CELL SETTING NAME: two rounds of its settings.
+p default p_default_1
+p no-local-grants p_no-local-grants_1
+p no-wide-local-grants p_no-wide-local-grants_1
+p no-select-serve p_no-select-serve_1
+p decode-lead p_decode-lead_1
+p default p_default_2
+p no-local-grants p_no-local-grants_2
+p no-wide-local-grants p_no-wide-local-grants_2
+p no-select-serve p_no-select-serve_2
+p decode-lead p_decode-lead_2

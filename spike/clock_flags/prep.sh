@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# spike/clock_flags/prep.sh STEP...: in node2's work container xingjche_t4922_node2, from this tree's root, at nice 19:
+# spike/clock_flags/prep.sh STEP...: in the timing host's work container (node2's xingjche_t4922_node2; for X, g08's
+# xingjche_t4922_g08 with IN=/var/tmp/xingjche_spk/4922/in), from this tree's root, at nice 19:
 # what run.sh reads under IN (default /data/xingjche/spk/4922/in), from the copies fetch.sh put in IN/<cell>/src (read
 # only). A cell's store is re-keyed to this tree's ATOM digest by scripts/compass/pair/rekey.py, its stack kept, into
 # IN/<cell>/store; IN/<cell>/laws.env names the new tokens. IN/<cell>/terms.env, where it exists, exports the

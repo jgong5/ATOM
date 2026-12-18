@@ -1,15 +1,15 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # spike/clock_flags/run.sh CELL SETTING OUT: one simulated run of CELL on this tree, every clock flag at this tree's
-# default but SETTING's, from this tree's root in node2's timing container xingjche_s4922_node2 (CPUs 0-15; batch.sh
-# holds the set's lock). Writes OUT/timing.json: wall stamps, exit codes and `measure.py sample`'s figures over the
+# default but SETTING's, from this tree's root in a timing container (P and Q: node2's xingjche_s4922_node2, CPUs 0-15;
+# X: g08's xingjche_s4922_g08, CPUs 32-47; batch.sh holds the set's lock). Writes OUT/timing.json: wall stamps, exit codes and `measure.py sample`'s figures over the
 # whole run (run-queue wait, own and outside load on the container's CPUs and on their sibling threads); logs in
 # OUT.logs, with sample's rows in OUT.logs/load.jsonl.
 #   CELL     x  8P16D C1228, as the sim-speed c1 canonical (x8p16d/b5/tiptree2, its runner b5/tiptree/bin/sim_tip.sh):
 #               4 prefill `-tp 2` DP2 EP and 4 decode `-tp 4` DP4 instances, router LP, Mooncake Store; a rail warmup
 #               client run (c 64, 194 s, OUT/railwarm), then the graded one (c 1228, 900 s). Its clients keep idle
-#               connections 3600 s, not aiperf's 300 s: on node2 the graded warmup outlasts 300 s, and its 1,100 lanes
-#               reconnecting at once flood the router's port
+#               connections 3600 s, not aiperf's 300 s: on node2 the graded warmup outlasted 300 s, and its 1,100 lanes
+#               reconnecting at once flooded the router's port
 #            p  DeepSeek-V4.1-Flash 1P1D c 256, cell P's graded point p_c256_r2, as agent_team/m3exit/kit/sim_p.sh
 #            q  Qwen3.8-Flash-Next TP1 MTP 2 c 64, its Cell A (law q38a1r_sldsrpt), by `compass run` as its graded run
 #   SETTING  default, no-local-grants, no-wide-local-grants, no-select-serve or decode-lead

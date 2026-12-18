@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# spike/clock_flags/fetch.sh CELL...: on pit2-p03-g27, copies each CELL's inputs to node2, which has no /share_nfs,
-# over `ssh node2` into B=/data/xingjche/spk/4922: B/in/<cell>/src (prep.sh reads them there), B/models/<cell> (the
-# model directory without weights: each file as it is, each shard its safetensors header alone) and B/in/traces.jsonl.
-# Sources are read only.
+# spike/clock_flags/fetch.sh CELL...: on pit2-p03-g27, copies each CELL's inputs to the timing host NODE (default
+# node2, which has no /share_nfs) over `ssh NODE` into B (default /data/xingjche/spk/4922; on g08
+# /var/tmp/xingjche_spk/4922): B/in/<cell>/src (prep.sh reads them there), B/models/<cell> (the model directory without
+# weights: each file as it is, each shard its safetensors header alone) and B/in/traces.jsonl. Sources are read only.
 #   x  the sim-speed c1 canonical's laws, link and Store entry (x8p16d/b5/tiptree2), its token store tok_warm4458
 #      (unpacked on node2 into B/in/x/tok)
 #   p  cell P's store R, link, topology and Store entry (agent_team/m3cells/sims/inputs), p_c256_r2's record logs
@@ -13,9 +13,9 @@
 #   traces  the agentx corpus both DSv4.1 cells read (x8p16d/inputs/cc, sha256 29b6a19e...)
 #   wheel   the aiperf wheel the client's venv installs (prep.sh venv)
 set -euo pipefail
-B=/data/xingjche/spk/4922 SSH=(ssh -q -o LogLevel=ERROR -o BatchMode=yes -o ControlMaster=auto -o ControlPersist=10m
+B=${B:-/data/xingjche/spk/4922} NODE=${NODE:-node2} SSH=(ssh -q -o LogLevel=ERROR -o BatchMode=yes -o ControlMaster=auto -o ControlPersist=10m
     -o "ControlPath=/tmp/fetch4922_%h_%p") NFS=/share_nfs/xingjche
-put() { "${SSH[@]}" node2 "mkdir -p $B/$1 && tar -C $B/$1 -xf -"; }
+put() { "${SSH[@]}" "$NODE" "mkdir -p $B/$1 && tar -C $B/$1 -xf -"; }
 model() {  # DIR NAME CELL: DIR's files as B/models/CELL/NAME, links followed, a shard cut to its length and header
     python3 -I - "$1" "$2" <<'EOF' | put "models/$3"
 import io, struct, sys, tarfile
@@ -37,7 +37,7 @@ for cell; do
     x)
         tar -C $NFS/x8p16d/b5/tiptree2 -cf - laws_c1 inputs/link.json inputs/mooncake_store_entry.json | put in/x/src
         tar -C $NFS/x8p16d/b5/round4/node3/xfer -cf - tok4458.tar.zst | put in/x/src
-        "${SSH[@]}" node2 "rm -rf $B/in/x/tok && mkdir $B/in/x/tok &&
+        "${SSH[@]}" "$NODE" "rm -rf $B/in/x/tok && mkdir $B/in/x/tok &&
             zstd -dc --long=31 $B/in/x/src/tok4458.tar.zst | tar -x -C $B/in/x/tok"   # run.sh copies tok/tok_warm a run
         model $NFS/x8p16d/models/dsv41 dsv41 x ;;
     p)

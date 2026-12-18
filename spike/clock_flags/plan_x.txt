@@ -1,0 +1,11 @@
+# batch.sh's plan for cell X (8P16D C1228, g08 CPUs 32-47), CELL SETTING NAME: two rounds of its settings.
+x default x_default_1
+x no-local-grants x_no-local-grants_1
+x no-wide-local-grants x_no-wide-local-grants_1
+x no-select-serve x_no-select-serve_1
+x decode-lead x_decode-lead_1
+x default x_default_2
+x no-local-grants x_no-local-grants_2
+x no-wide-local-grants x_no-wide-local-grants_2
+x no-select-serve x_no-select-serve_2
+x decode-lead x_decode-lead_2
