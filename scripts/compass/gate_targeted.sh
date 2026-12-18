@@ -136,13 +136,14 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     LOG=$LOGS/log
     trap 'rm -rf "${HARNESS:-}" "$LOGS"' EXIT
     mapfile -t ALL < <(find tests \( -name 'test_*.py' -o -name '*_test.py' \) | sort)
-    # pytest_on FILE...: one process that collects all of tests/, as
+    # run_tests FILE...: one process that collects all of tests/, as
     # gate_cpu.sh's do, and deselects every test file but FILE...: run alone, a
     # file can reach rocminfo at collection that it does not reach in the batch.
-    # pytest_on --alone FILE: one process that collects FILE alone, as gate_cpu.sh
+    # run_tests --alone FILE: one process that collects FILE alone, as gate_cpu.sh
     # runs a file cpu_gate_alone.txt lists.
-    pytest_on() {
-        local desel scope=(tests/ "${IGN[@]}")
+    # RC keeps the first failing status; 5, no test collected, is not one.
+    run_tests() {
+        local rc desel scope=(tests/ "${IGN[@]}")
         if [ "$1" = --alone ]; then
             shift
             scope=("$@")
@@ -151,24 +152,14 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             scope+=("${desel[@]/#/--deselect=}")
         fi
         python -m pytest "${scope[@]}" -q --no-header -p no:cacheprovider \
-            "${OWN[@]}" -rfEs
-    }
-    # settle RC FILES: prints pytest's status RC for FILES. RC keeps the first
-    # failing status; 5, no test collected, is not one.
-    settle() {
-        printf '\npytest: rc=%s\n' "$1"
-        if [ "$1" -eq 5 ]; then
-            printf 'pytest: no test collected from %s\n' "$2"
+            "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
+        rc=${PIPESTATUS[0]}
+        printf '\npytest: rc=%s\n' "$rc"
+        if [ "$rc" -eq 5 ]; then
+            printf 'pytest: no test collected from %s\n' "$*"
         elif [ "$RC" -eq 0 ]; then
-            RC=$1
+            RC=$rc
         fi
-    }
-    # run_tests [--alone] FILE...: pytest_on, printed as it runs and kept in LOG.
-    run_tests() {
-        pytest_on "$@" 2>&1 | tee -a "$LOG"
-        local rc=${PIPESTATUS[0]}
-        [ "$1" != --alone ] || shift
-        settle "$rc" "$*"
     }
     compass_own ""
     # The cc-traces smoke replays turns longer than the slice model's context,
@@ -195,25 +186,24 @@ if [ "${#RUN[@]}" -gt 0 ]; then
         [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
             compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
         mapfile -t PACK < <(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}")
-        # dealt P: sets DEALT to the files compass_pack dealt to process P.
-        dealt() { mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$1 //p"); }
         PIDS=()
-        for ((j = 1; j < JOBS; j++)); do
-            dealt "$j"
-            compass_own ".shard$((j + 1))"
-            pytest_on "${DEALT[@]}" >"$LOGS/$j" 2>&1 &
-            PIDS+=($!)
+        for ((j = JOBS - 1; j >= 0; j--)); do
+            mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")
+            compass_own "$([ "$j" -eq 0 ] || printf .shard%s $((j + 1)))"
+            if [ "$j" -eq 0 ]; then
+                run_tests "${DEALT[@]}"
+            else
+                (LOG=$LOGS/$j; run_tests "${DEALT[@]}"; exit "$RC") >"$LOGS/out$j" 2>&1 &
+                PIDS[j]=$!
+            fi
         done
-        dealt 0
-        compass_own ""
-        run_tests "${DEALT[@]}"
         for ((j = 1; j < JOBS; j++)); do
-            wait "${PIDS[j - 1]}"
-            rc=$?
+            wait "${PIDS[j]}"
+            c=$?
+            [ "$RC" -ne 0 ] || RC=$c
             printf '\n== process %s of %s\n' $((j + 1)) "$JOBS"
-            tee -a "$LOG" <"$LOGS/$j"
-            dealt "$j"
-            settle "$rc" "${DEALT[*]}"
+            cat "$LOGS/out$j"
+            cat "$LOGS/$j" >>"$LOG"
         done
     fi
     [ -z "$ALONE" ] ||
