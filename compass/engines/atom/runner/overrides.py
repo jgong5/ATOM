@@ -2122,16 +2122,20 @@ def write_size_record(runner: Any, reply: dict) -> None:
     """Write this rank's size record (`SIZE_RECORD`) on a simulated engine,
     one whose clock file `run.NOW_ENV` names, from `get_num_blocks`' `reply`
     and the plan it kept: blocks, block size, the paged block's bytes, the
-    plan's entries, entry bytes and entries a request, the DP and DCP widths,
+    plan's entries, entry bytes and entries a request, the paged blocks a
+    PAGE-backed state checkpoint takes (0 with none), the DP and DCP widths,
     `max_num_seqs`, and the rank's P/D side, DP rank, TP rank and pipeline
     stage. Under `SIZE_PROBE`, TP rank 0, the one rank that prices a step,
     adds the backend that priced and its side's designed steps' prices
     (`designed_prices`); with no probe, no prices."""
+    from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
     from compass.engines.atom import run
 
     if run.NOW_ENV not in os.environ:
         return
     config, plan = runner.config, runner.pool_plan
+    held = reply["state_runtime"]["checkpoint_spec"]
+    units = PagedStateCheckpointSpec.from_wire(held).units_per_checkpoint if held else 0
     pc = config.parallel_config
     side = run._pd_side(config)
     record = {
@@ -2146,6 +2150,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
             k: reply[k]
             for k in ("pool_entries", "pool_entry_bytes", "pool_entries_per_req")
         },
+        "checkpoint_units": units,
         "dp": pc.data_parallel_size,
         "dcp": config.decode_context_parallel_size,
         "max_num_seqs": config.max_num_seqs,

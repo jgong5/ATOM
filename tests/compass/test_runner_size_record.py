@@ -45,6 +45,7 @@ REPLY = {
     "pool_entries": PLAN.entries,
     "pool_entry_bytes": PLAN.entry_bytes,
     "pool_entries_per_req": PLAN.entries_per_req,
+    "state_runtime": {"transfer": {}, "checkpoint_spec": None},
 }
 KIMI = SimpleNamespace(model_type="kimi_linear", linear_attn_config={"kda_layers": [0]})
 
@@ -136,11 +137,24 @@ def test_with_no_probe_a_rank_records_its_pool_alone(tmp_path, monkeypatch, read
         "pool_entries": {"kv": 900, "state": 8},
         "pool_entry_bytes": {"kv": 4096, "state": 512},
         "pool_entries_per_req": {"state": 1},
+        "checkpoint_units": 0,
         "dp": 1,
         "dcp": 1,
         "max_num_seqs": 4,
     }
     assert backend.views == []
+
+
+def test_a_rank_records_the_paged_blocks_a_state_checkpoint_takes(
+    tmp_path, monkeypatch, readings
+):
+    image = {"page_unit_bytes": 4096, "slot_bytes": 9000, "image_bytes": 8193}
+    spec = {**image, "layout_id": "kda"}
+    pipelined = {**spec, "pipeline_units": 5, "pipeline_op_bytes": 20000}
+    for wire, units in ((spec, 3), (pipelined, 5)):
+        monkeypatch.setitem(REPLY, "state_runtime", {"checkpoint_spec": wire})
+        runner = sized(readings, Recording(), "kv_producer")
+        assert record(tmp_path, monkeypatch, runner)[1]["checkpoint_units"] == units
 
 
 def test_a_prefill_side_prices_each_chunk_of_its_prompt_as_its_backend_does(
