@@ -6416,7 +6416,7 @@
    "shape": "executor_handoff",
    "category": "undecided",
    "mechanism": "K9",
-   "mechanism_why": "structured output is not modelled: the frontend LP's executor takes only the jobs compass_loop.SERVICE_JOBS names, so it refuses this hand-off of CoreManager.add_request by name and a request with a JSON schema is refused, not priced",
+   "mechanism_why": "structured output is not modelled: the frontend LP's executor takes only the jobs the loop's service_jobs part names, so it refuses this hand-off of CoreManager.add_request by name and a request with a JSON schema is refused, not priced",
    "peer": "thread",
    "why": "a request with a JSON schema is handed to the engine from a thread, which waits on its grammar's admission RPC"
   },
@@ -8927,7 +8927,7 @@
    "peer": "thread",
    "why": "after the chat template refused a /v1/messages request, renders it once more without its mid-conversation system messages, to tell the client why",
    "mechanism": "K9",
-   "mechanism_why": "reached only once the template has refused the request; the frontend LP's executor takes only the jobs compass_loop.SERVICE_JOBS names and refuses this one by name"
+   "mechanism_why": "reached only once the template has refused the request; the frontend LP's executor takes only the jobs the loop's service_jobs part names and refuses this one by name"
   },
   {
    "id": "atom/entrypoints/openai/api_server.py::model_weight_load::asyncio.to_thread(weight_session.change_weights, \"load\", model, said)::executor_handoff#0",
