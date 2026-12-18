@@ -176,7 +176,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     overlap (`tbo`, ATOM's `enable_tbo`) a step its ranks split, one rank
     included, by the rule `validate.bound` agrees over every rank's line at
     that step (`bound._split`), is its two micro-batches
-    (`step_roofline.micro_batches`),
+    (`work.micro_batches`),
     each a prefill at its own tokens and the group's rows of it, marked a
     micro-batch (`forward.Shape`), its line holding its own rows and the
     most tokens a rank runs of it. With
@@ -190,11 +190,11 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
     (`forward.Shape.verifies`)."""
+    from compass.cost.work import micro_batches
     from compass.engines.atom.capture.forward import decode, prefill
     from compass.engines.atom.validate.bound import _split
     from compass.pricing import BatchView, RequestShape
     from compass.pricing.op.op_graph import step_shape, verified
-    from compass.pricing.roofline.step_roofline import micro_batches
     from compass.pricing.step.step_labels import group_dummies, group_peaks
 
     for name in names:

@@ -21,6 +21,7 @@ import numpy as np
 
 from compass.cost.cost import GROUPS
 from compass.cost.cost import group as method_group
+from compass.cost.fallback import StepFallbackBackend
 from compass.pricing import (
     CostRefused,
     Method,
@@ -28,7 +29,6 @@ from compass.pricing import (
     StepLinearBackend,
     StepLinearLaw,
 )
-from compass.pricing.roofline.step_roofline import StepFallbackBackend
 from compass.pricing.step import step_linear_fit
 from compass.pricing.step.step_linear import dummy_view, key_parts
 from compass.pricing.step.step_linear_fit import PAUSE_S, WARM_FACTOR, _band

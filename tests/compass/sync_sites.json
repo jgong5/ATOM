@@ -54,8 +54,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_dcp_merge::all_to_all(dcp, sent)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_dcp_merge::all_to_all(dcp, sent)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_dcp_merge",
    "call": "all_to_all",
    "expr": "all_to_all(dcp, sent)",
@@ -114,8 +114,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_work::all_to_all(dp, rows * d[3] * act)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_work::all_to_all(dp, rows * d[3] * act)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_work",
    "call": "all_to_all",
    "expr": "all_to_all(dp, rows * d[3] * act)",
@@ -138,8 +138,8 @@
    "mechanism_why": "a simulated runner checks it while it is built, before its first forward asks the clock anything, and the fit that states it is a command that is no LP; no simulated time passes in it"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_block_sparse_attention",
    "call": "all_to_all",
    "expr": "all_to_all(cp, scored * tokens * top * 8)",
