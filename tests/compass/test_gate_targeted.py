@@ -459,6 +459,16 @@ def test_a_selection_runs_once_in_as_many_processes_as_jobs_or_files(tree, jobs)
     assert len({p[0] for p in pids.values()}) == want, pids
 
 
+def test_a_file_the_changed_list_names_twice_runs_once(tree):
+    lst, ran = _recording(tree)
+    _changed(tree, *RECORDED, RECORDED[0])
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
+    pids = _processes(ran)
+    assert sorted(pids) == ["a", "b", "c"], pids
+    assert all(len(p) == 1 for p in pids.values()), pids
+
+
 def test_the_gpu_container_runs_the_selection_in_one_process(tree):
     _gpu(tree)
     lst, ran = _recording(tree)

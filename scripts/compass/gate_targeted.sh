@@ -76,11 +76,11 @@ compass_changed "$ROOT" "${COMPASS_INTEGRATION_REF:-feature/atomcompass_new}" ||
 [ -z "$CHANGED_UNKNOWN" ] || finish 98 "unknown which files this change touches: $CHANGED_UNKNOWN; nothing was run"
 
 # The test files pytest collects (test_*.py, *_test.py) that the change adds or
-# edits; one it deletes has nothing left to run.
+# edits, each once; one it deletes has nothing left to run.
 SEL=()
 while IFS= read -r f; do
     [[ $f =~ ^tests/(.*/)?(test_[^/]*|[^/]*_test)\.py$ ]] && [ -f "$f" ] && SEL+=("$f")
-done <<<"$CHANGED"
+done < <(sort -u <<<"$CHANGED")
 # A change to the compass package or to the root pyproject.toml, which holds
 # its import contracts, also runs the contracts' test.
 LAYERS=tests/compass/test_layers.py
