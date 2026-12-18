@@ -24,7 +24,13 @@ from atom.model_engine import llm_engine
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import Refused, SimExecutor, Station, wrap_encode
+from atom.utils.compass_loop import (
+    LP_PLACE_ENV,
+    Refused,
+    SimExecutor,
+    Station,
+    wrap_encode,
+)
 from compass.engines.atom.topology import single_engine_table
 
 ENCODE_FIXED_S, ENCODE_TOKENS_PER_S = 0.001, 500.0
@@ -69,7 +75,10 @@ class _Loop(asyncio.SelectorEventLoop):
 
 
 @pytest.fixture
-def loop():
+def loop(monkeypatch):
+    # Its selector is no `CompassSelector`, whose idle point places station
+    # jobs under COMPASS_LP_PLACE 1 and 2: here each job's thread places it.
+    monkeypatch.setenv(LP_PLACE_ENV, "0")
     rt = LPRuntime(
         LpId("frontend"),
         single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002),

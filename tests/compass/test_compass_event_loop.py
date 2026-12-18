@@ -37,6 +37,7 @@ from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import (
     INTAKE_ORDER_ENV,
     LP_PLACE_ENV,
+    PLACE_ON_LOOP_ENV,
     CompassEventLoop,
     CompassSelector,
     HttpChannel,
@@ -760,11 +761,12 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
 
 @pytest.mark.parametrize(
     "lp, late",
-    [("2", False), ("2", True), ("1", False)],
+    [("2", False), ("2", True), ("1", False), (None, False)],
     ids=[
         "lp_place_2-frame_ends_in_the_callback",
         "lp_place_2-frame_ends_after_it",
         "lp_place_1",
+        "lp_place_unset_is_2",
     ],
 )
 def test_a_frame_ending_inside_a_busy_callback_chain_runs_right_after_the_running_callback(
@@ -776,8 +778,11 @@ def test_a_frame_ending_inside_a_busy_callback_chain_runs_right_after_the_runnin
     # 254 ms). Under 2 its callback runs in the loop's next iteration, after the
     # callback that was running and before the chain's later ones, as asyncio
     # runs a call_soon_threadsafe callback, whether the thread ends the frame
-    # inside that callback or after it on the wall.
-    monkeypatch.setenv(LP_PLACE_ENV, lp)
+    # inside that callback or after it on the wall. Unset, the loop runs as 2.
+    if lp is None:
+        monkeypatch.delenv(LP_PLACE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(LP_PLACE_ENV, lp)
     _idle_traffic(run)
     loop = CompassEventLoop()
     out = "engine->frontend:output#dp0"
@@ -815,10 +820,30 @@ def test_a_frame_ending_inside_a_busy_callback_chain_runs_right_after_the_runnin
     loop.run_until_complete(chain())
     loop.run_forever()
     loop.close()
-    if lp == "2":
-        assert order == ["cb1", "cb2", "frame", "cb3"]
-    else:
+    if lp == "1":
         assert order == ["cb1", "cb2", "cb3", "frame"]
+    else:
+        assert order == ["cb1", "cb2", "frame", "cb3"]
+
+
+def test_place_on_loop_takes_lp_place_0_and_names_it_when_unset(run, monkeypatch):
+    # COMPASS_LOOP_PLACE_ON_LOOP places station jobs on loop turns of its own,
+    # as COMPASS_LP_PLACE does: with the latter unset (2) the frontend's
+    # executor refuses the pair at its run's start, naming the setting that
+    # keeps the former; with it 0 the run starts under the former.
+    monkeypatch.delenv(LP_PLACE_ENV, raising=False)
+    monkeypatch.setenv(PLACE_ON_LOOP_ENV, "1")
+    _idle_traffic(run)
+    loop = CompassEventLoop()
+    with pytest.raises(
+        ValueError, match=f"set {LP_PLACE_ENV}=0 to use {PLACE_ON_LOOP_ENV}"
+    ):
+        loop.executor.start_run()
+    monkeypatch.setenv(LP_PLACE_ENV, "0")
+    loop.executor.start_run()
+    loop.run_forever()  # until the +inf grant ends the run
+    loop.close()
+    assert loop.executor.lp == 0 and loop.executor.on_loop
 
 
 def test_http_channel_refuses_a_plain_asyncio_loop():
