@@ -56,6 +56,11 @@ class Box:
         return self._c()
 
 
+class Listing:
+    time = datetime
+    xs = [time.monotonic() for _ in range(2)]
+
+
 def step(wall_clock=time.monotonic):
     return wall_clock()
 
@@ -210,6 +215,25 @@ def first(module):
 def second():
     c = time.monotonic
     return c()
+
+
+class Info:
+    def __init__(self):
+        self._clock = time.get_clock_info
+
+
+class Clock:
+    def __init__(self):
+        self._clock = time.monotonic
+
+    def read(self):
+        return self._clock()
+
+
+def twice():
+    clock = time.get_clock_info
+    clock = time.monotonic
+    return clock()
 """
 ALLOW_FILES = {"scanned/kept.py": "a tool's provenance stamp, outside any run"}
 ALLOW_SITES = {("scanned/plain.py", "g", "time.time"): ("a kept read", 1)}
@@ -220,6 +244,12 @@ UNHOOKED = [
     ("hooked", "    clock = time.monotonic", "time.monotonic", "Window"),
     ("hooked", "        return self._clock()", "time.time", "read"),
     ("hooked", "        return self._c()", "time.monotonic", "read"),
+    (
+        "hooked",
+        "    xs = [time.monotonic() for _ in range(2)]",
+        "time.monotonic",
+        "Listing",
+    ),
     ("hooked", "def step(wall_clock=time.monotonic):", "time.monotonic", "step"),
     (
         "hooked",
@@ -293,6 +323,8 @@ UNHOOKED = [
     ("plain", "    return time.monotonic()", "time.monotonic", "f"),
     ("plain", "    return time.monotonic(), inner", "time.monotonic", "nested_import"),
     ("plain", "    return c()", "time.monotonic", "second"),
+    ("plain", "        return self._clock()", "time.monotonic", "read"),
+    ("plain", "    return clock()", "time.monotonic", "twice"),
 ]
 LP_NOW = 42.0
 
@@ -353,6 +385,10 @@ READS = {
     "read": ("        return self._clock()", lambda m, w: w.read()),
     "mono": ("        return self._mono()", lambda m, w: w.mono()),
     "box": ("        return self._c()", lambda m, w: m.Box().read()),
+    "class_comprehension": (
+        "    xs = [time.monotonic() for _ in range(2)]",
+        lambda m, w: m.Listing.xs[0],
+    ),
     "nested_datetime": (
         "    return datetime.datetime.now(), inner",
         lambda m, w: m.nested_datetime()[0],
