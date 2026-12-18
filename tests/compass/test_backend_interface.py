@@ -10,8 +10,9 @@ driver, which is where a cheap test stops being run.
 
 The scan reads every module the package held before it moved into the
 layered `compass/` package, each at its new place, as the `atom.compass`
-alias's table names them. It reads nothing else, which is the limit worth
-stating: the property is a property of a *package*, not something a type
+alias's table names them, and `compass.cost.fallback`, where the step
+fallback moved to from one of them. It reads nothing else, which is the limit
+worth stating: the property is a property of a *package*, not something a type
 inherits by being passed across the seam. Whoever defines the projection type
 somewhere else owns the same assertion over the package that defines it.
 
@@ -42,9 +43,12 @@ from atom.compass.moved import MOVED
 PACKAGE = pathlib.Path(__file__).resolve().parents[2]
 #: The backend package's modules, by their names under `compass`.
 BACKENDS = sorted(
-    new
-    for old, new in MOVED.items()
-    if old == "atom.compass.backends" or old.startswith("atom.compass.backends.")
+    {
+        new
+        for old, new in MOVED.items()
+        if old == "atom.compass.backends" or old.startswith("atom.compass.backends.")
+    }
+    | {"compass.cost.fallback"}
 )
 
 

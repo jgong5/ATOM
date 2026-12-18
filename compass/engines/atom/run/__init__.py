@@ -3442,6 +3442,7 @@ def runner(model_runner, tree) -> None:
         return
     from compass.cost.artifacts import machine_platform
     from compass.cost.cost import IDLE_GROUP_PERIOD
+    from compass.cost.fallback import StepFallbackBackend
     from compass.cost.geometry import Parallelism
     from compass.cost.memory import ModelTerms, device_readings
     from compass.cost.memory.check import record
@@ -3452,10 +3453,7 @@ def runner(model_runner, tree) -> None:
         install_cost_backend,
         install_device_readings,
     )
-    from compass.pricing.roofline.step_roofline import (
-        StepFallbackBackend,
-        StepRooflineBackend,
-    )
+    from compass.pricing.roofline.step_roofline import StepRooflineBackend
     from compass.pricing.step.step_labels import DECODE_QUEUED, STALLS, WAITS
     from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
     from compass.pricing.step.step_stub import Coefficients, StepStubBackend

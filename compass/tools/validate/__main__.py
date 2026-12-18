@@ -62,6 +62,7 @@ from compass.cost.artifacts import ArtifactStore, Key, Kind
 from compass.cost.artifacts.store import ENTRY_FILE
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import GROUPS
+from compass.cost.fallback import StepFallbackBackend
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.memory.check import MemoryRefusal, parts, place, spread
 from compass.engines.atom.run import (
@@ -79,10 +80,7 @@ from compass.engines.atom.run import (
     refuse_renamed_keys,
 )
 from compass.engines.atom.run.step_grid import keyed_of, read
-from compass.pricing.roofline.step_roofline import (
-    StepFallbackBackend,
-    StepRooflineBackend,
-)
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 from compass.pricing.step.step_linear_fit import TOKEN_BANDS, token_band
 from compass.tools.report import html
 from compass.tools.validate import cost, curves, runs
