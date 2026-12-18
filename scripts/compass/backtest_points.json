@@ -1,0 +1,14 @@
+{
+ "GLM-5.3-Flash": {
+  "P TP4, D TP4": ["glm_G1_c1", "glm_G1_c8", "glm_G1_c32", "glm_G1_c64", "glm_G1_c128", "glm_G1_c256", "glm_G1_c512", "glm_G2_c1", "glm_G2_c8", "glm_G2_c32", "glm_G2_c64", "glm_G2_c128", "glm_G2_c256", "glm_G2_c512", "glm_G3_c1", "glm_G3_c8", "glm_G3_c32", "glm_G3_c64", "glm_G3_c128", "glm_G3_c256", "glm_G3_c512"],
+  "P TP8, D TP8": ["glm_G6_c1", "glm_G6_c8", "glm_G6_c32", "glm_G6_c64", "glm_G6_c128", "glm_G6_c256", "glm_G6_c512"]
+ },
+ "MiniMax-M3.1-Flash": {
+  "P PP4, D TP4 indexer CP": ["m31_M1_c1", "m31_M1_c16", "m31_M1_c64", "m31_M1_c128", "m31_M1_c256", "m31_M3_c1", "m31_M3_c16", "m31_M3_c64", "m31_M3_c128", "m31_M3_c256", "m31_M5_c1", "m31_M5_c16", "m31_M5_c64", "m31_M5_c128", "m31_M5_c256"],
+  "P PP4, D DEP4": ["m31_M2_c1", "m31_M2_c16", "m31_M2_c64", "m31_M2_c128", "m31_M2_c256", "m31_M4_c1", "m31_M4_c16", "m31_M4_c64", "m31_M4_c128", "m31_M4_c256"]
+ },
+ "DeepSeek-V4.1-Flash": {
+  "P DEP4, D DEP4": ["k1_c1", "k1_c16", "p3_k1_c64", "k1_c128", "k1_c256", "k1_c512", "k1_c1024", "k4_c1", "k4_c16", "k4_c64", "k4_c128", "k4_c256", "k4_c512", "k4_c1024"],
+  "P DEP2, D DEP4": ["k6_c1", "k6_c16", "k6_c64", "k6_c128", "k6_c256", "k6_c512", "k6_c1024"]
+ }
+}

@@ -8,6 +8,7 @@ never_touch: ROCm/ATOM
 new_tests_dir: tests/compass
 import_check: python3 -c "import atom; print(atom.__file__)"
 split_loc: 2000
+landing_lock: agent-team/landing-lock
 ---
 **This environment.** Each owner runs from their own environment and keeps a
 git-ignored `.claude/agent-team.local.md` in the main worktree

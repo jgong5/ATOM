@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Compass P/D ratio and parallel configuration search
 
-This guide takes a P/D-disaggregated recipe to the configuration Compass
-recommends for it: how many prefill and decode instances to run (the P/D ratio,
-xPyD) and each instance's parallel shape. It orders the steps of
+This guide takes a P/D-disaggregated recipe to the configurations Compass
+simulates for it, each with its SLO mark, for you to choose among: how many
+prefill and decode instances to run (the P/D ratio, xPyD) and each instance's
+parallel shape. Compass recommends none. It orders the steps of
 [ADVICE.md](ADVICE.md), the reference of `compass advice`, for a P/D search, and
 walks one complete case,
 [DeepSeek-V4.1-Flash at the latest stack](#the-complete-case-deepseek-v41-flash-at-the-latest-stack).
@@ -109,8 +110,9 @@ compass advice SPACE OUT
 ```
 
 With nothing calibrated no point is simulated: each candidate keeps a state of
-ADVICE.md's [table](ADVICE.md#each-candidates-state), and the results read
-`No recommendation`. Every shape over one side pair takes the same verdicts.
+ADVICE.md's [table](ADVICE.md#each-candidates-state), and each point's row in
+the results holds its state, no metrics and no SLO mark. Every shape over one
+side pair takes the same verdicts.
 Where a P/D candidate's side lacks a law, its `made by:` line is its side
 pair's calibration by IRSW4: designed real 1P1D records of the pair, fitted by
 IRSW4's tools
@@ -213,7 +215,7 @@ complete case ran each point under the switches its fits wrote.
 ## 4. Search
 
 Run `compass advice SPACE OUT` again, now or in a later session: each searchable
-point is simulated and ranked ([ADVICE.md, step 2](ADVICE.md#2-run-the-search)).
+point is simulated ([ADVICE.md, step 2](ADVICE.md#2-run-the-search)).
 How many points run at once: **The ranks** in ADVICE.md's
 [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances).
 
@@ -238,9 +240,9 @@ How many points run at once: **The ranks** in ADVICE.md's
 
 ## 6. Report
 
-The recommendation and the result table as `compass advice` prints them
-([ADVICE.md, step 4](ADVICE.md#4-read-the-results)), each side's extrapolated
-share, the basis candidate's errors by window, and each departure and limit the
+The result table as `compass advice` prints it, each point with its SLO mark
+and none picked ([ADVICE.md, step 4](ADVICE.md#4-read-the-results)), each
+side's extrapolated share, the basis candidate's errors by window, and each departure and limit the
 search met.
 
 ## The complete case: DeepSeek-V4.1-Flash at the latest stack
@@ -357,9 +359,10 @@ tree that models them (`analysis/perryA_grid_metrics.jsonl`):
 | 1280 | 5P2D | 26 | 320,687 | 4.70 | 400 / 781 |
 | 1280 | 6P2D | 28 | 298,624 | 4.71 | 344 / 674 |
 
-With no SLO, throughput per GPU puts first 1P1D at 512 clients, 2P1D (the
-recipe's own) at 768 and 2P1D at 1280, whose TTFT p90 is 9.5 s, 1.4 s and
-12.5 s; a TTFT bound is what moves the recommendation to more prefill instances.
+Throughput per GPU is highest at 1P1D at 512 clients, 2P1D (the recipe's own)
+at 768 and 2P1D at 1280, whose TTFT p90 is 9.5 s, 1.4 s and 12.5 s: a TTFT p90
+bound of 5 s marks the first and the last missed, and the shapes meeting it
+there have more prefill instances.
 
 Against the recipe's real runs (`analysis/errA*.txt`, simulated over real, less
 one): c512 2P1D over the whole run, throughput per GPU −1.1%, ITL p50 +5.5%, TTFT
@@ -467,7 +470,7 @@ So each step runs by its own command, from a `snapshot.sh` tree of the aligned c
 4. **Each point**: `compass run --check` on each side, then `deploy.sh run` and
    `client.sh`, as USER_QUICKSTART's [Predict](USER_QUICKSTART.md#predict) runs
    them, each instance a `--prefill` or `--decode`, the laws named by their store
-   tokens (`irsw4/simIR.sh`). No ranking: the case tabulated its grid's metrics.
+   tokens (`irsw4/simIR.sh`). No result table: the case tabulated its grid's metrics.
 
 **Keeping it current.** A merge that changes only what `COMPASS_ONLY` leaves out, or
 neither Python under `atom/` nor the real-run code of the LP runtime and the clock shims in
@@ -480,7 +483,7 @@ classification above; if the digest still moves, a new calibration.
 
 **Limits the case met.**
 
-- No `compass advice`: no candidate states, ranking or dashboard.
+- No `compass advice`: no candidate states, SLO marks or dashboard.
 - Compass's op-level capture did not follow the user's model code: `compass measure
   ops` and the step roofline do not serve; laws fitted from records do (ALIGNMENT.md
   section 4).
