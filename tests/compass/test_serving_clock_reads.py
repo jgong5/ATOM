@@ -32,7 +32,7 @@ from atom.model_engine.engine_stats import EngineStats
 from atom.model_engine.scheduler import PrefillScheduler, Scheduler
 from atom.utils import clock
 from tests.compass.clock_source import (
-    CORE_ALLOW_LIST,
+    ALLOW_SITES,
     CORE_ROOTS,
     ClockSourceLint,
 )
@@ -107,8 +107,9 @@ class TestTheCoreGate:
             f"  {target}:{line}  time.time  in _seeded",
         ]
 
-    def test_a_read_in_a_module_on_the_time_shim_is_not_a_real_one(self, tmp_path):
-        """`scheduler.py`'s `time` is the shim, so a new `time.time()` there reads the LP clock."""
+    def test_a_read_in_a_listed_module_is_not_a_real_one(self, tmp_path, monkeypatch):
+        """`scheduler.py`'s `time` is listed, so a new `time.time()` there reads the LP clock."""
+        monkeypatch.syspath_prepend(str(tmp_path))
         _seeded(
             "atom/model_engine/scheduler.py",
             tmp_path,
@@ -131,14 +132,14 @@ class TestTheCoreGate:
         )
 
     def test_every_entry_is_a_kept_class_with_a_reason(self):
-        for site, (kind, why, count) in CORE_ALLOW_LIST.items():
+        for site, (kind, why, count) in ALLOW_SITES.items():
             assert kind in ("K8", "K9"), site
             assert why.strip() and count > 0, site
 
     def test_every_entry_keeps_a_read_at_the_tip(self):
         """An entry whose read moved or went away excuses nothing and still reads as a decision."""
         reads = list(_core_reads())
-        for site in CORE_ALLOW_LIST:
+        for site in ALLOW_SITES:
             one = ClockSourceLint(sites={site: ("", "", 0)})
             assert any(one.site(read) is not None for read in reads), site
 
@@ -269,8 +270,8 @@ class TestASubstitutedReadTakesTheLpClock:
         assert clock.now(lambda: 3.5) == 3.5
 
 
-#: The modules whose `time` is `atom.utils.time_shim`: every clock read in them
-#: takes the LP clock.
+#: The modules whose `time` the clock hooks rebind to the time shim: every clock
+#: read in them takes the LP clock.
 ON_THE_TIME_SHIM = (
     "atom.distributed.kv_events",
     "atom.entrypoints.grpc.server",
@@ -293,7 +294,7 @@ ON_THE_TIME_SHIM = (
     "atom.model_engine.pp_engine_core",
     "atom.model_engine.scheduler",
 )
-#: The modules that had `from time import monotonic`: their `monotonic` is the
+#: Modules whose `from time import monotonic` the clock hooks rebind to the
 #: shim's `read_monotonic`.
 ON_READ_MONOTONIC = (
     "atom.model_engine.block_manager",

@@ -2570,7 +2570,7 @@ The only requirement is that these stay on the *same* clock as each other:
 is not, so virtualizing only the former makes the two halves of shutdown disagree.
 
 The control-command reply deadline stays real too (K8, ruling on #964, 2026-10-14; its
-reads are in `_KEPT_REAL`, `tests/compass/clock_source.py`): a control command is
+reads are in `_KEPT_REAL`, `compass/engines/atom/clock_modules.py`): a control command is
 out-of-band and produces no simulated event (#886), and the LP clock moves only while
 its owner takes a grant, so a deadline on it would never expire while the owner waits.
 
@@ -3658,9 +3658,9 @@ for ROCm/ATOM #3772's offload load wait, which the engine runs on the LP clock
 | `prefetch_lookups`, `detach_lookup`, `_fresh_tier_lookup` through `AsyncStoreLookup.lookup` | K4 | sent at the submit |
 | a query's future: `pump`, `is_pending`, `poll`, `answered`, `lookup` | K5 | released replies taken at the poll |
 | `AsyncStoreLookup.renew`'s `future.result(timeout=RENEW_TIMEOUT_S)` | K3 | idle point; the park in a DP group |
-| `MooncakeStoreOffloadScheduler._fresh_tier_lookup` (`_looked_up_at`), `_ensure_lookup_pin`'s reuse window | K2 | `clock.now(time.monotonic)` |
-| `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `clock.now(time.monotonic)` |
-| `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on `clock.now`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `clock.now(time.monotonic)`; `lookup_would_defer` reads it since #3759 |
+| `MooncakeStoreOffloadScheduler._fresh_tier_lookup` (`_looked_up_at`), `_ensure_lookup_pin`'s reuse window | K2 | `monotonic`, hooked (`clock_modules.py`) |
+| `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `monotonic`, hooked (`clock_modules.py`) |
+| `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on the hooked `monotonic`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `monotonic`, hooked (`clock_modules.py`); `lookup_would_defer` reads it since #3759 |
 | `_StoreLookup`'s pool pauses and reconnects, `_build_save_request`'s `dispatched_at`, perf counters, stats and warnings, and everything in `worker.py`, `client.py`, `pool.py`, `taint.py` | K9 | the worker is replaced; no simulated call fails |
 | `load_wait.py::OffloadLoadWait` (#3772), the engine step hook `load_wait_hook` builds where the tier loads early: its hold before `schedule()` for the loads it started, on a `threading.Event` to a bound of one forward's wall time, and its fresh answer after a doorbell ring | K3 (the hold), K5 (the answer) | `kv/load_wait.py::ClockedLoadWait`, ATOM's decisions on the engine LP's clock: the hold is an idle point to its bound, the next load's priced end (`StoreShell.next_load_end`) or an arrival, the doorbell rung as each load lands, the tick the forward's span on the clock. Under the Store owner model a load lands when LP fabric's quiet answer is read, so past its priced end, the answer still due, the hold looks again every `ANSWER_LOOK_S`, never past its bound: it ends at most one look after the answer, where ATOM's hold wakes on the doorbell at the load's end. At DP width above 1 beside the prefill delayer, whose all_reduce in `schedule()` holds the peers outside the clock while a holding member waits for them to park, no hook is built, as with `ATOM_OFFLOAD_LOAD_EVENT_WAIT=0`, and the run states `load-wait hold off: prefill delayer on, #4672`. The run summary states each engine's hold totals over the run (`load_wait`), which ATOM's wall-clock log windows reset. Refused by name: `ATOM_OFFLOAD_MIDFORWARD_LOAD` |
 | `progress_doorbell.serve`, the engine's doorbell channel and its listener | K9 | not opened: a simulated engine's rings are its shell's, on the step loop |

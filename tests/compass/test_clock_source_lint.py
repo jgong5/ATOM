@@ -9,8 +9,8 @@ import atom.compass
 import atom.utils.clock
 from compass.tools.clock_scan import ClockScan
 from tests.compass.clock_source import (
-    CORE_ALLOW_LIST,
-    DEFAULT_ALLOW_LIST,
+    ALLOW_FILES,
+    ALLOW_SITES,
     ClockSourceLint,
 )
 
@@ -33,6 +33,8 @@ def step_seconds(rows):
 #: The tree the lint is run over: the package that was actually imported,
 #: not a path relative to wherever pytest happened to be started.
 SIMULATED_PATH = os.path.dirname(atom.compass.__file__)
+#: ATOM's own tree, whose allow-listed files sit beside the core it gates.
+ATOM_TREE = os.path.dirname(atom.__file__)
 
 _SOURCE_LINES = SIMULATED_PATH_WITH_A_REAL_READ.splitlines()
 FIRST_READ_LINE = _SOURCE_LINES.index("    started = time.monotonic()") + 1
@@ -169,12 +171,13 @@ class TestTheClockSourceLint:
         # The event loop under compass/core keeps its reads by site.
         kept = sum(
             n
-            for (path, *_), (*_, n) in CORE_ALLOW_LIST.items()
+            for (path, *_), (*_, n) in ALLOW_SITES.items()
             if path.startswith("compass/")
         )
         assert report == (
             f"clock-source lint: clean over {len(lint.modules(SIMULATED_PATH))} "
-            f"module(s), {len(DEFAULT_ALLOW_LIST)} file(s) allow-listed, "
+            f"module(s), {sum(p.startswith('compass/') for p in ALLOW_FILES)} "
+            "file(s) allow-listed, "
             f"{kept} read(s) kept real by site"
         )
 
@@ -248,8 +251,8 @@ class TestHowFarOneAllowListEntryReaches:
         that has been moved or deleted excuses nothing while still reading as a
         recorded decision.
         """
-        modules = ClockScan.modules(SIMULATED_PATH)
-        for entry, reason in DEFAULT_ALLOW_LIST.items():
+        modules = ClockScan.modules(SIMULATED_PATH) + ClockScan.modules(ATOM_TREE)
+        for entry, reason in ALLOW_FILES.items():
             alone = ClockScan(allow_list={entry: reason})
             matched = [path for path in modules if alone.allowed(path) is not None]
             assert len(matched) == 1, f"{entry} matches {len(matched)} module(s)"
