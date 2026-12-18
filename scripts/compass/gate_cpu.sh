@@ -191,10 +191,9 @@ fi
 # tests/compass holds most of the suite's time, in model traces that each take
 # one core, so it runs as COMPASS_GATE_SHARDS pytest processes and the rest of
 # tests/ as COMPASS_GATE_REST_SHARDS more, no process running files of both;
-# COMPASS_GATE_SHARDS=0 runs tests/ as one process. compass_pack (_lib.sh)
-# deals each set to its processes, never more of them than the set has files.
-# Every process collects all of tests/ and deselects what it does not run,
-# because test files collect
+# COMPASS_GATE_SHARDS=0 runs tests/ as one process. Each set is dealt to its
+# processes, never more of them than the set has files. Every process collects
+# all of tests/ and deselects what it does not run, because test files collect
 # only after earlier files have imported engine modules under an aiter stub;
 # alone, they reach rocminfo. A file cpu_gate_alone.txt lists fails in such a
 # process on what another file's collection leaves there, so the others leave
@@ -252,8 +251,8 @@ for e in tests/*; do
     [ -d "$e" ] && e=$e/
     [ "$e" = tests/compass/ ] || REST+=(--deselect="$e")
 done
-# others P LINE...: sets OTHERS to a --deselect for each file compass_pack
-# dealt to a process other than P.
+# others P LINE...: sets OTHERS to a --deselect for each file a LINE deals to a
+# process other than P.
 others() {
     local p=$1 a
     shift

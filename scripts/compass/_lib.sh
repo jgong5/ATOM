@@ -568,32 +568,26 @@ compass_own() {
     done
 }
 
-# compass_cargo_serial DIR MESH: when cargo is on PATH, puts first on PATH a
-# cargo wrapper written into DIR/bin. Returns 96 with WHY set when flock is
-# missing or the wrapper cannot be written.
+# compass_cargo_serial LOGS MESH: for a gate whose pytest processes run at once,
+# when cargo is on PATH, puts first on PATH a cargo written into LOGS/bin;
+# returns 96 with WHY set when it cannot.
 #
-# More than one pytest process runs cargo in atomesh's directory MESH, and on
-# NFS cargo takes no lock on MESH/target: two builds there at once delete each
-# other's artifacts (#2587). So every process finds cargo through a wrapper that
-# runs one started in MESH only under a lock they all share, DIR/cargo.lock, and
-# any other cargo as it is. A cargo started inside a locked one, as atomesh's
-# build script runs `cargo --version`, finds the lock's path in
+# More than one of these processes runs cargo in atom/mesh, and on NFS cargo
+# takes no lock on atom/mesh/target: two builds there at once delete each
+# other's artifacts (#2587). So every process finds cargo through a wrapper
+# that runs one started in atom/mesh only under a lock they all share, and any
+# other cargo as it is. A cargo started inside a locked one, as atomesh's build
+# script runs `cargo --version`, finds the lock's path in
 # COMPASS_GATE_CARGO_LOCK and runs without it, instead of waiting on its parent.
 compass_cargo_serial() {
-    local cargo flock
-    cargo=$(command -v cargo) || return 0
-    flock=$(command -v flock) || {
-        WHY="flock not found, so cargo in atom/mesh cannot run one process at a time"
-        return 96
-    }
-    { mkdir "$1/bin" &&
+    local CARGO_BIN FLOCK LOGS=$1 MESH=$2
+    CARGO_BIN=$(command -v cargo) || return 0
+    FLOCK=$(command -v flock) || { WHY="flock not found, so cargo in atom/mesh cannot run one process at a time"; return 96; }
+    mkdir "$LOGS/bin" &&
         printf '#!/usr/bin/env bash\nL=%q\ncase $(pwd -P)/ in %q/*)\n    [ "${COMPASS_GATE_CARGO_LOCK:-}" = "$L" ] ||\n        { exec 9>>"$L" && %q 9 && export COMPASS_GATE_CARGO_LOCK=$L || exit; } ;;\nesac\nexec %q "$@"\n' \
-            "$1/cargo.lock" "$(cd "$2" && pwd -P)" "$flock" "$cargo" >"$1/bin/cargo" &&
-        chmod +x "$1/bin/cargo"; } || {
-        WHY="cannot write the cargo wrapper"
-        return 96
-    }
-    export PATH=$1/bin:$PATH
+            "$LOGS/cargo.lock" "$(cd "$MESH" && pwd -P)" "$FLOCK" "$CARGO_BIN" >"$LOGS/bin/cargo" &&
+        chmod +x "$LOGS/bin/cargo" || { WHY="cannot write the cargo wrapper"; return 96; }
+    export PATH=$LOGS/bin:$PATH
 }
 
 # compass_held_port [N]: the first of N ports in a row (default 1), each one
