@@ -22,13 +22,14 @@ import zmq
 from aiter_stub import stubbed_aiter
 
 from atom.compass import clock_transport
-from atom.compass.clock import NER, ClockAuthority, LpId, single_engine_table
+from atom.compass.clock import NER, ClockAuthority, LpId
 from atom.entrypoints.openai import api_server
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.request import RequestOutput
 from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
 from atom.utils.clock import LPRuntime, WrappedSocket
 from atom.utils.compass_loop import PLACE_ON_LOOP_ENV, CompassEventLoop, wrap_decode
+from compass.engines.atom.topology import single_engine_table
 
 with stubbed_aiter():
     from atom.model_engine.engine_core_mgr import CoreManager

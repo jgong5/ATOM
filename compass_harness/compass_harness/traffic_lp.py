@@ -36,7 +36,7 @@ of the seed and the rank instead: each seed is one draw of that order, the
 same in every run, so the router's placements can be sampled on purpose.
 
 The frontend hands one instant's requests on in the order their bodies are
-in, smallest first (`atom.utils.compass_loop.HttpChannel`), so seqs only break
+in, smallest first (`compass.core.loop.HttpChannel`), so seqs only break
 its ties. A seed therefore also gives each request an intake jitter (`jitter`),
 which its stamp carries to the frontend: its body is ordered as if it were that
 many bytes longer. It stands for the real client's wall spread of one
@@ -47,7 +47,7 @@ turn, log-normal with median ``INTAKE_JITTER_ENV`` bytes (by default
 send offsets. With no seed, or a median of 0, no request carries one and the
 frontend takes the exact intake order. A frontend under
 ``COMPASS_HTTP_INTAKE_ORDER=send`` takes one instant's requests in seq order,
-its bodies and their jitters ordering nothing (`atom.utils.compass_loop`).
+its bodies and their jitters ordering nothing (`compass.core.loop`).
 
 With ``CLIENT_CREDIT_ENV`` set to ``s`` (``COMPASS_CLIENT_CREDIT_S=0.00046``,
 bench 3 E5, wuhuikx/LLM-Booster#752), aiperf's credit issue is serial: each request the hold
@@ -72,7 +72,7 @@ together with an ingress or ``CLIENT_CREDIT_ENV``, which price the same span,
 with ``SEND_ORDER_ENV``, which orders the same sends, and with
 ``CONN_POOL_ENV``, whose new-connection marks it does not stamp.
 
-A run file that states an encoding ingress (``ingress``, `atom.compass.ingress`)
+A run file that states an encoding ingress (``ingress``, `compass.pricing.step.ingress`)
 puts it in front of the HTTP channel's receiver, and the traffic LP prices its
 hop: each worker reports its request's body size before the request is sent,
 the hold stamps no request before its size is in, and `Ingress.admit` gives
@@ -85,19 +85,27 @@ ingress a request whose client has left is still encoded and sent on. With no
 
 With ``CONN_POOL_ENV`` set to 1, the traffic LP also keeps aiperf's pooled
 HTTP connections on the clock (`ConnPool`): one pool per aiperf worker, as each
-worker's aiohttp connector is one, which a request takes its connection from
-when its stamp is made, the oldest idle one first, kept alive for aiperf's
+worker's aiohttp connector is one. A request's worker is the one aiperf's sticky
+router would name (`aiperf_start.StickyMirror`, as under the start model),
+routed as its stamp is made, in seq order, on the traffic LP's own view of the
+credits in flight: aiperf's own choice reads when, on the wall clock, each
+return reached its router, and breaks ties by the wall time of each worker's
+last send, so a pool keyed by it marks other requests new from one run to the
+next. A request takes its connection from its worker's pool when its stamp is
+made, the oldest idle one first, kept alive for aiperf's
 ``AIPERF_HTTP_KEEPALIVE_TIMEOUT`` (300 s by default), and which a request
 gives its connection back to at its final event's arrival; a cancelled
 request's connection is closed. A request with no idle connection left opens a
 new one, and its stamp ends ``"new", True``, which its worker writes into its
-``tracestate`` (`atom.compass.carriers`): the frontend takes new connections
+``tracestate`` (`compass.core.carriers`): the frontend takes new connections
 in one at a time, in their seqs' order, and only kept-alive ones' bodies at
-once (`atom.utils.compass_loop.HttpChannel`). #752 DeepSeek-V4.1 Cell A v2:
-replayed on the records' own client timelines, this pool gives aiperf's own
-reuse of every request in 99.6-100% of the 16 target records' requests, at
-c1-c512 in both configs; DEPA2 c512's 300 s burst comes 91-93% on new
-connections, DPA4 c512's 7-13%.
+once (`compass.core.loop.HttpChannel`). #752 DeepSeek-V4.1 Cell A v2:
+replayed on the records' own client timelines, each request on the aiperf
+worker its record names, this pool gives aiperf's own reuse of every request
+in 99.6-100% of the 16 target records' requests, at c1-c512 in both configs;
+DEPA2 c512's 300 s burst comes 91-93% on new connections, DPA4 c512's 7-13%.
+The figures hold on the records' own workers; that replay did not route
+through the copy of aiperf's router above.
 
 When aiperf cancels the requests in flight at its grace deadline, the traffic
 LP closes them at that time (`cancel`): each one's cancel is a stamped request
@@ -152,11 +160,11 @@ from statistics import NormalDist
 import zmq
 import zmq.asyncio
 
-from atom.compass import clock_transport
-from atom.compass import ingress as compass_ingress
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.utils.clock import DIAG_S, LPRuntime
+from compass import engines
+from compass.core import clock_transport, runfile
+from compass.core.clock import LpId
+from compass.core.runtime import DIAG_S, LPRuntime
+from compass.pricing.step import ingress as compass_ingress
 from compass_harness import ADDRESS_ENV, aiperf_start
 from compass_harness.transport import addresses, credit_key
 
@@ -236,7 +244,9 @@ class ConnPool:
     the way those idle past `keepalive_s` (aiohttp 3.13 ``BaseConnector._get``,
     its ``popleft``; a connection idle the keepalive itself counts as closed,
     see `take`), or opens a new one; a request that ends gives its connection
-    back at its end. With `force_close` every request opens one.
+    back at its end. With `force_close` every request opens one. Its workers
+    are those `router` names, aiperf's sticky router's choice on the traffic
+    LP's view of the credits in flight.
     """
 
     def __init__(self, keepalive_s: float, force_close: bool = False) -> None:
@@ -245,14 +255,15 @@ class ConnPool:
                 f"keepalive {keepalive_s!r} s: the pool models a finite keepalive > 0"
             )
         self.keepalive_s, self.force_close = float(keepalive_s), force_close
-        self.idle: dict[str, collections.deque[float]] = {}
+        self.router = aiperf_start.StickyMirror()
+        self.idle: dict[int, collections.deque[float]] = {}
 
-    def release(self, worker: str | None, t: float) -> None:
+    def release(self, worker: int | None, t: float) -> None:
         """A request on `worker` ended at `t`: its connection goes back idle."""
         if worker is not None and not self.force_close:
             self.idle.setdefault(worker, collections.deque()).append(t)
 
-    def take(self, worker: str | None, t: float) -> bool:
+    def take(self, worker: int, t: float) -> bool:
         """A request on `worker` takes a connection at `t`: whether it is a
         kept-alive one (else a new one).
 
@@ -397,9 +408,11 @@ class TrafficLP:
             asyncio.ensure_future(self._pass_returns()),
         ]
         # With `CONN_POOL_ENV`: aiperf's connections (`ConnPool`), set by the
-        # router; each open request's worker, and each ended one's final arrival.
+        # router; each request's credit until it is stamped, each open one's
+        # worker, and each ended one's final arrival.
         self.conn_pool: ConnPool | None = None
-        self._workers: dict[tuple, str] = {}
+        self._sent: dict[tuple, aiperf_start.Sent] = {}
+        self._workers: dict[tuple, int] = {}
         self._finals: dict[tuple, float] = {}
         self.done = asyncio.ensure_future(self._own())
         self._loop_tasks = _LoopTasks(self.done.get_loop())
@@ -409,14 +422,14 @@ class TrafficLP:
     def from_env(cls) -> "TrafficLP":
         """Join the run the deployment's run file describes: its Clock Authority
         at ``clock_endpoint`` and its channel table."""
-        run = compass_run.spec()
+        run = runfile.spec()
         if run is None:
             raise RuntimeError(
-                f"{compass_run.ENV} is not set: the traffic LP has no run file naming "
+                f"{runfile.ENV} is not set: the traffic LP has no run file naming "
                 "the Clock Authority and the channel table."
             )
         conn = clock_transport.connect(TRAFFIC, run["clock_endpoint"])
-        table = compass_run.channel_table(run)
+        table, _ = engines.topology(run)
         # One channel each way: into the frontend (frontend-P, or the router
         # LP, behind a PD router) and back from the one that streams
         # (frontend-D, or the router LP). Under a chunked transfer the router
@@ -507,9 +520,10 @@ class TrafficLP:
         sent at this instant (by default by `key`); the hold stamps it and
         publishes the stamp (`_stamp_sends`). With `aiperf_order`, `fired` is
         the scheduler's fire order of the timer that issued it, None for none
-        (`_aiperf_place`). Under the start model `sent` is
-        what it reads of the credit (`aiperf_start.Sent`), and the send's order
-        in aiperf's issue comes from the task sending it (`aiperf_start.ORIGIN`).
+        (`_aiperf_place`). Under the start model or with a connection pool
+        `sent` is what each reads of the credit (`aiperf_start.Sent`); under
+        the start model the send's order in aiperf's issue comes from the task
+        sending it (`aiperf_start.ORIGIN`).
 
         A send after `cancel` closed a request is refused and fails the run: the
         closed request's worker stopped reading, so a stream seq released for it
@@ -530,16 +544,16 @@ class TrafficLP:
             if sent is None:
                 raise ValueError(f"request {key}: the start model reads its credit")
             self._origins[key] = (aiperf_start.ORIGIN.get(), sent)
+        elif self.conn_pool is not None:
+            if sent is None:
+                raise ValueError(
+                    f"request {key}: the connection pool routes its credit"
+                )
+            self._sent[key] = sent
         self._unstamped.append((key if rank is None else rank, key))
         if self.aiperf_order:  # the scheduler's fire order of its timer, if one
             self._fired[key] = fired
         self._changed.set()
-
-    def route(self, key: tuple, worker: str) -> None:
-        """aiperf's router gave request `key` to `worker`, whose connections
-        it takes (`conn_pool`); without a pool, nothing."""
-        if self.conn_pool is not None:
-            self._workers[key] = worker
 
     def _stamp_sends(self) -> None:
         """Stamp the requests sent at this instant and publish their stamps.
@@ -552,8 +566,9 @@ class TrafficLP:
         (`jitter`), then, behind an ingress, ``"start", <time>``, its arrival
         at the ingress, which takes them in that order (`Ingress.admit`), each
         with the body size its worker reported, then with a connection pool
-        ``"new", True`` for one that takes no kept-alive connection, which
-        they take in seq order, as aiperf's tasks take them in send order.
+        ``"new", True`` for one that takes no kept-alive connection: each is
+        routed to its worker (`ConnPool.router`) and takes its connection in
+        seq order, as aiperf's tasks take them in send order.
         With `aiperf_order` (`SEND_ORDER_ENV`) they take their seqs in the
         order aiperf sent them instead (`_aiperf_place`): #752 DeepSeek-V4.1
         Cell A v2's real client sends a 300 s burst in its credit issue order
@@ -585,10 +600,11 @@ class TrafficLP:
             self.open[key] = None
             jitter = self.jitter(rank)
             more = () if jitter is None else ("jitter", jitter)
-            if self.conn_pool is not None and not self.conn_pool.take(
-                self._workers.get(key), self.rt.now if issue is None else issue
-            ):
-                more += ("new", True)
+            if self.conn_pool is not None:
+                pool = self.conn_pool
+                worker = self._workers[key] = pool.router.route(self._sent.pop(key))
+                if not pool.take(worker, self.rt.now if issue is None else issue):
+                    more += ("new", True)
             if self.ingress is not None:
                 more += ("start", start)
             self._pub.send_pyobj((key, arrival, seq, *more))
@@ -727,7 +743,8 @@ class TrafficLP:
         self.open.clear()
         self.cancelled.update(keys)
         for key in keys:  # a cancelled request's connection is closed
-            self._workers.pop(key, None)
+            if (worker := self._workers.pop(key, None)) is not None:
+                self.conn_pool.router.returned(worker)
         self.closed.update(dict.fromkeys(keys))
         ch = self.cancel_ch or self.http
         to = (self.cancel_url,) if self.cancel_url else ()
@@ -928,9 +945,10 @@ class TrafficLP:
                         if self.start_model is not None:
                             self.start_model.returned(key)
                         if self.conn_pool is not None:  # finals pass in stream order
+                            worker = self._workers.pop(key)
+                            self.conn_pool.router.returned(worker)
                             self.conn_pool.release(
-                                self._workers.pop(key, None),
-                                self._finals.pop(key, self.rt.now),
+                                worker, self._finals.pop(key, self.rt.now)
                             )
                         if (ret := self._held.pop(key)) is not None:
                             self._returns.put_nowait(ret)

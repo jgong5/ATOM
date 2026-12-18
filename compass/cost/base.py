@@ -25,7 +25,7 @@ the reason it exists.
 
 `least_output_step_s` states the least device time the backend charges a
 step that produces output, 0 s unless a backend states more: a decode lead
-(`atom.compass.clock.channels.mark_decode_lead`) holds a prefill engine's
+(`compass.engines.atom.topology.mark_decode_lead`) holds a prefill engine's
 finishing outputs that far past its pull.
 
 `granularity` says what the backend prices as one unit, a whole step or the

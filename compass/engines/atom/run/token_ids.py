@@ -18,7 +18,7 @@ library build reads them. A call
 in any other shape, or with the backend's truncation or padding set, goes to
 the backend untouched, as does a text shorter than `MIN_CHARS`. The wrapper
 returns one object per text with the ids as ``ids``, which is all the segment
-tokenizer and `atom.utils.compass_loop.wrap_encode_batch` read, so what a run
+tokenizer and `compass.core.loop.wrap_encode_batch` read, so what a run
 is charged is unchanged: it goes beneath that charge.
 
 `install_encode` does the same for the tokenizer's own ``encode(text)``, which
@@ -27,7 +27,7 @@ the segment tokenizer runs on a whole prompt it does not split (one under its
 returned as a list. Those ids go in a directory of their own, named also by
 the ``transformers`` version, the tokenizer's class and whether it splits
 special tokens, which its ``encode`` adds to what the backend does. It sits
-beneath `atom.utils.compass_loop.wrap_encode`, which charges by the ids' count.
+beneath `compass.core.loop.wrap_encode`, which charges by the ids' count.
 
 Where: ``<out_dir>/token_ids`` of the run file, which every instance of a
 deployment names and every node sees at one path, or the directory `ENV`

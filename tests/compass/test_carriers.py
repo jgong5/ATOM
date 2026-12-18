@@ -21,13 +21,14 @@ from atom.compass.carriers import (
     tracestate_stamp,
     tracestate_with,
 )
-from atom.compass.clock import LpId, prefill_decode_table, single_engine_table
+from atom.compass.clock import LpId
 from atom.entrypoints.openai import api_server
 from atom.entrypoints.openai.serving_chat import stream_chat_response
 from atom.entrypoints.openai.streaming_dispatch import StreamOutputCollector
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 STREAM = "frontend->traffic:stream"
 STREAM_S = 0.002

@@ -34,7 +34,7 @@ from atom.compass.clock import (
     LpRegistry,
 )
 from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import add_mooncake_store
+from compass.engines.atom.topology import add_mooncake_store
 from tests.compass.clock import test_decode_lead as dl
 from tests.compass.clock import test_grant_rule as generated
 

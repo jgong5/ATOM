@@ -9,7 +9,7 @@ body is read as if it were longer, ``compass=a:<arrival>;s:<seq>;j:<bytes>``
 (`compass_harness.traffic_lp`). A request the traffic LP's connection pool
 (``COMPASS_HARNESS_CONN_POOL``) sends on a new connection ends its entry in
 ``;n:1``, and the frontend takes it in as one
-(`atom.utils.compass_loop.HttpChannel`). A streamed response carries one
+(`compass.core.loop.HttpChannel`). A streamed response carries one
 comment line before each SSE event, ``: compass a=<arrival> s=<seq>``, which
 names the event's channel, ``c=<channel>``, after the seq where a stream bypass
 takes it past the router (`stamp_split_events`); SSE clients skip lines that
@@ -19,7 +19,7 @@ the ``compass`` field of its ``kv_transfer_params``, ``a:<arrival>;s:<seq>``,
 which the router copies onto the decode request. The arrival is written as
 ``repr(float)``, so it parses back exactly. Beside it, ``compass_relay_s``
 holds the seconds the relay serves the response on decode's API server loop
-(`RELAY_SERVICE`, `atom.utils.compass_loop.HttpChannel`), where prefill's host
+(`RELAY_SERVICE`, `compass.core.loop.HttpChannel`), where prefill's host
 entry prices a relay; the router restamps only ``compass`` and copies the rest
 of the object, so the seconds reach decode as prefill wrote them.
 
@@ -42,6 +42,8 @@ import re
 from typing import Any
 
 import msgspec
+
+from compass.core import runtime
 
 _NUM = r"(inf|\d[\d.e+-]*)"
 #: The ``kv_transfer_params`` field of a relayed response holding the seconds
@@ -172,7 +174,7 @@ def stamp_split_events(
     Each event is one send on `ch`, the runtime's stream channel, to the
     traffic LP or to the router LP in front of it. With `final`, the channel
     a stream bypass takes a stream's last event on through the router
-    (`atom.compass.clock.prefill_decode_table`), a ``[DONE]`` is sent on
+    (`compass.engines.atom.topology.prefill_decode_table`), a ``[DONE]`` is sent on
     `final` and every other event names `ch` in its stamp, which the router
     passes on as it is.
     A write must end its last frame in a blank line: a `tail` is refused,
@@ -201,13 +203,9 @@ def stream_channels(rt) -> tuple[str, str | None]:
     """The stream channel of `rt`'s LP, and the channel a stream bypass takes
     its streams' last events on through the router, ``final``; None without
     one."""
-    # Imported here: `atom.utils` loads torch, which a client of this module
-    # need not have.
-    from atom.utils.clock import channel_of
-
     out = rt.table.channels_from(rt.me)
     (final,) = [c.name for c in out if c.name.endswith(":final")] or [None]
-    return channel_of(rt, "stream"), final
+    return runtime.channel_of(rt, "stream"), final
 
 
 def sse_stamp(line: str) -> tuple[float, int | None] | None:
@@ -247,7 +245,7 @@ _ENCODE = msgspec.json.Encoder()
 #: body with it, and a simulated decode frontend's ``Request.json`` every body
 #: (`atom.compass.run.handoff`), so a decoding handed on is the app's own.
 JSON_DECODER = msgspec.json.Decoder()
-#: The ASGI scope key under which `atom.utils.compass_loop.HttpChannel` hands a
+#: The ASGI scope key under which `compass.core.loop.HttpChannel` hands a
 #: relayed request's body and its `decode_relayed` decoding on to the app's
 #: ``Request.json``, as ``(body, decoding)``.
 RELAYED_JSON = "compass.relayed_json"

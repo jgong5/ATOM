@@ -7,9 +7,10 @@ server at ``-tp 2 --enable-dp-attention --data-parallel-size 2
 coordinator, global rank 0's, is the one frontend LP. The worker node runs no
 frontend LP, and its engines join the engine LP as members ``dp2`` and ``dp3``
 over TCP. Every process names the authority with ``--compass-clock-endpoint``.
+Each node's server starts under `atom.compass.drive.on_arch`, as
+`test_vertical_slice.server_command` starts one.
 
-The run tests need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in
-`test_vertical_slice`; the rest run anywhere.
+The run tests skip as `test_vertical_slice`'s do; the rest run anywhere.
 """
 
 import copy
@@ -32,7 +33,8 @@ from test_vertical_slice import (
     TREE,
     WALL_S,
     _run_file,
-    publish_entry,
+    publish_entry_on_arch,
+    server_command,
 )
 
 from atom.compass import run as compass_run
@@ -90,23 +92,23 @@ def run_two_trees(out: Path, seed: str, backend=CONSTANT, machine=MACHINE) -> di
             AITER_LOG_LEVEL="WARNING",
             ATOM_COMPASS_PARITY_RECORD=str(out / "parity"),
         )
-        compass = ["--compass-run", str(run_file), "--compass-clock-endpoint", endpoint]
+        clock_flag = ["--compass-clock-endpoint", endpoint]
         common = [
             *("--model", MODEL, "--host", "127.0.0.1", "-tp", "2"),
             *("--enable-dp-attention", "--enforce-eager", "--max-model-len", "2048"),
             *("--data-parallel-size", "2", "--data-parallel-size-local", "1"),
             *("--data-parallel-master-port", str(master_port)),
             *("--data-parallel-base-port", str(base_port)),
-            *compass,
+            *clock_flag,
         ]
-        publish_entry(out / "store", machine, common, env)
+        publish_entry_on_arch(out / "store", machine, common, env)
         procs = []
 
-        def start(name, *args):
+        def start(name, argv):
             with open(out / f"{name}.log", "w") as log:
                 procs.append(
                     subprocess.Popen(
-                        [sys.executable, "-m", *args],
+                        argv,
                         cwd=TREE,
                         env=env,
                         stdout=log,
@@ -115,18 +117,17 @@ def run_two_trees(out: Path, seed: str, backend=CONSTANT, machine=MACHINE) -> di
                 )
             return procs[-1]
 
-        authority = start("authority", "atom.compass.run", *compass)
+        compass = ["--compass-run", str(run_file), *clock_flag]
+        authority = start(
+            "authority", [sys.executable, "-m", "atom.compass.run", *compass]
+        )
         watchdog = threading.Timer(WALL_S, lambda: [p.kill() for p in procs])
         watchdog.start()
         try:
             _wait_listening(endpoint, lambda: authority.poll() is None)
             for node, port in enumerate(ports):
-                start(
-                    f"node{node}",
-                    "atom.entrypoints.openai.api_server",
-                    *common,
-                    *("--data-parallel-rank", str(node), "--server-port", str(port)),
-                )
+                rank = ["--data-parallel-rank", str(node), "--server-port", str(port)]
+                start(f"node{node}", server_command([*common, *rank], run_file))
             traffic = Requests(json.loads(run_file.read_text()), ports[0], procs[1])
             traffic.run()
             codes = [p.wait(timeout=120) for p in procs]
@@ -206,7 +207,7 @@ def test_two_trees_of_two_ranks_meet_every_scenario_check_under_the_step_rooflin
     )
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def _node(rank: int):

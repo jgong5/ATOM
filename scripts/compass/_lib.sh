@@ -321,6 +321,25 @@ import compass_harness, aiperf; print(aiperf.__file__, compass_harness.__file__)
     printf 'harness: %s\n' "$WHY"
 }
 
+# compass_mlperf ROOT: when ROOT has the MLPerf Endpoints plugin, checks that
+# the site COMPASS_MLPERF_SITE names (by default /opt/mlperf-endpoints) holds
+# the client at the plugin's pin, so its tests, which run in a python whose
+# path starts with that site, do not skip. Returns 96 with WHY set otherwise.
+#
+# The site holds the client's wheel and cpu_gate_mlperf_deps.txt, installed
+# once per container (scripts/compass/README.md, "The CPU gate container"),
+# never into /opt/venv: the client pins msgspec below the image's.
+compass_mlperf() {
+    [ -r "$1/compass/engines/atom/mlperf/upstream.py" ] || return 0
+    local site=${COMPASS_MLPERF_SITE:-/opt/mlperf-endpoints}
+    WHY=$(cd / && PYTHONPATH=$site:$1 python -c 'from compass.engines.atom.mlperf import upstream
+upstream.site_path(); upstream.check(); print(upstream.root())' 2>&1) || {
+        WHY="the MLPerf Endpoints tests would skip (${WHY##*$'\n'}); install the client's wheel and scripts/compass/cpu_gate_mlperf_deps.txt into $site, see scripts/compass/README.md"
+        return 96
+    }
+    printf 'mlperf: %s\n' "$WHY"
+}
+
 # A SKIPPED line naming one of gate_gpu.sh's driver-run inputs, or the router it
 # puts on PATH: a driver-run test that did not run for want of it. The
 # alternation is tests/compass/driver_run_skips.py's DRIVER_RUN.
@@ -652,12 +671,15 @@ run = json.load(open(sys.argv[1]))
 "machine" in run and print(*ON_ARCH, _machine(run).value("device.arch"))' "$1"
 }
 
-# compass_wait_up WHAT PID URL: return once URL answers; exit 1 if PID exits
-# first or WAIT_S seconds pass.
+# compass_wait_up WHAT PID URL [CHECK...]: return once URL answers; exit 1 if
+# PID exits first, WAIT_S seconds pass, or CHECK, run before each try, prints
+# why the wait is over, which the exit says.
 compass_wait_up() {
-    local deadline=$((SECONDS + WAIT_S)) me
+    local deadline=$((SECONDS + WAIT_S)) me why
     me=$(basename -- "$0" .sh)
     until curl -sf --max-time 10 "$3" >/dev/null; do
+        why=$("${@:4}")
+        [ -z "$why" ] || { echo "$me: $why" >&2; exit 1; }
         kill -0 "$2" 2>/dev/null || { echo "$me: $1 exited before it answered" >&2; exit 1; }
         ((SECONDS < deadline)) || { echo "$me: no $1 after $WAIT_S s" >&2; exit 1; }
         sleep 1
@@ -713,3 +735,11 @@ spec.loader.exec_module(ids)
 ids.bind_by_fork()
 from aiperf.cli import app
 app()'
+
+# engine_raised LOG: ATOM's server log LOG holds its engine core's raise at
+# start. Such a core leaves its API server waiting for the core's READY for
+# ever, so ATOM's line for the raise, `run_engine failed`, stands for the
+# server's failure in pd_sim.sh and deploy.sh: a stopgap until #4873 ends that
+# wait in ATOM. test_pd_slice's "engine" start failure and
+# test_deploy_sh_start_failure fail if ATOM rewords the line.
+engine_raised() { grep -qs "run_engine failed" "$1"; }

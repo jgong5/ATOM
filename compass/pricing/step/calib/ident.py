@@ -296,12 +296,14 @@ def vectors(cfg: Config, steps, law: Law, target=()) -> list[dict]:
     from a record): per variant of its columns, with its verdict; given
     `target`, the steps of a target workload (a real or simulated record's,
     `check.record_steps`), each variant's error at its GPU-bound ones
-    (`assess`'s `target`), reported beside the verdict, not gating it."""
+    (`assess`'s `target`), reported beside the verdict, not gating it. On a
+    pipeline stage (`law.stage`) the prefill vector alone: a stage's fit cuts
+    its decode steps whole and holds no decode vector."""
     dep, acc = cfg.deployment, cfg.acceptance
     z = acc["g_z"]
     out = []
     groups = {("prefill", None): []}
-    for r in dep.rungs:
+    for r in dep.rungs if law.stage is None else ():
         groups[("decode", r)] = []
     counted = {k: [0, 0] for k in groups}
     aimed = {k: [] for k in groups}

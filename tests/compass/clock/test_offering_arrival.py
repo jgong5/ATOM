@@ -40,12 +40,11 @@ from atom.compass.clock import (
     ClockAuthority,
     LpId,
     Released,
-    single_engine_table,
 )
-from atom.compass.clock.channels import add_lmcache
 from atom.compass.detect.determinism import StepTable
 from atom.compass.detect.scenario import _rows
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import add_lmcache, single_engine_table
 
 INF = math.inf
 IPC = 2.0**-10

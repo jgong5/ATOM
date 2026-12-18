@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 import zmq
 
-from atom.compass.clock import LpId, prefill_decode_table, single_engine_table
+from atom.compass.clock import LpId
 from atom.utils.clock import (
     LPRuntime,
     RelayQueue,
@@ -27,6 +27,7 @@ from atom.utils.clock import (
     WrappedSocket,
     _Wakeup,
 )
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 from .test_lp_runtime import ENGINE, FRONTEND, IPC, OUT, REQ, FakeConn, _owner, _table
 
