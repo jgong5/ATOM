@@ -32,6 +32,7 @@ from test_backend_step_linear import _installed
 from test_vertical_slice import CONSTANT, _run_file
 
 from atom.compass.backends.step_roofline import StepRooflineBackend
+from tests.compass.driver_run_skips import LISTED
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts" / "compass" / "capability_table.py"
@@ -88,6 +89,14 @@ def test_each_slice_holds_a_level_0_and_a_level_1_case_of_its_forms(printed):
         for form in forms:
             assert {(name, form, 0), (name, form, 1)} <= held, (name, form)
     assert all(out["levels"][f] == 1 for forms in SLICES.values() for f in forms)
+
+
+# The CPU gate runs every scenario case, so the GPU gate's driver-run list names
+# no file of one.
+def test_the_driver_run_list_names_no_file_of_a_marked_case(printed):
+    _, out = printed
+    files = {c["case"].split("::")[0] for c in out["cases"]}
+    assert sorted(files & LISTED) == []
 
 
 # --- each finding, on a vocabulary of four forms -------------------------------
