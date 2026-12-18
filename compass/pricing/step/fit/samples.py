@@ -99,9 +99,8 @@ from compass.engines.atom.launch_features import GRAPHS
 from compass.engines.atom.parity import ARRIVALS
 from compass.engines.atom.parity.served import served
 from compass.engines.atom.run import source_root
-from compass.engines.atom.run.step_grid import keyed_of
 from compass.engines.atom.validate.bound import _split
-from compass.pricing.step.step_grid_plan import PREFILL_BUCKETS, pooled
+from compass.pricing.step.step_grid_plan import PREFILL_BUCKETS, keyed_of, pooled
 from compass.pricing.step.step_labels import Sample, cut_spans, digest, label_run
 from compass.pricing.step.step_linear_fit import (
     recorded_buckets,

@@ -56,11 +56,11 @@ from compass.cost.artifacts import (
     platform_of,
     roots_for,
 )
+from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.json_file import read_json
 from compass.cost.spec.fit_device import readings
 from compass.cost.spec.layers import stack_of
 from compass.engines.atom.parity import busy
-from compass.engines.atom.run import step_grid
 from compass.pricing.step.fit.samples import UNRECORDED, load, run_fields
 from compass.pricing.step.step_labels import Floor
 from compass.tools.validate.runs import named_by_prefill, prefill_join
@@ -204,8 +204,9 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
                 "the --ops points ran under another configuration than the "
                 "records: " + "; ".join(differ)
             )
-    here = step_grid.readings(
-        ran,
+    here = Conditions.of(
+        **ran,
+        host_cpu=host_cpu(),
         atom_src=Reading(*config["source_root"].split("-", 1)),
         model=config["model"],
         engine_config=json.dumps(config["engine_config"], sort_keys=True),

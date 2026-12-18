@@ -42,6 +42,9 @@ The pieces, and the rule each exists to make structural rather than customary:
   refusals counted by number, by fraction of steps and by fraction of
   predicted seconds. A run with nothing in
   it has no fractions and says so, rather than reporting a reassuring zero.
+- `BUILDERS` / `build_backend` -- the backend a run file names, built from a
+  `Deployment`; the step roofline, step grid and op graph builders import
+  their backends only when they build one.
 """
 
 from compass.cost.base import CostBackend, Granularity
@@ -54,6 +57,7 @@ from compass.cost.cost import (
 )
 from compass.cost.geometry import KvGeometry, Parallelism
 from compass.cost.provenance import Method, Provenance, Refusal, combine
+from compass.cost.registry import BUILDERS, build_backend
 from compass.cost.resolver import (
     CostRefused,
     CostSource,
@@ -65,7 +69,86 @@ from compass.pricing.step.step_grid import StepGrid, StepGridBackend
 from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
 from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
+
+def _step_roofline(entry, d):
+    """The step roofline over the deployment's modules; with a callable for
+    them, built on its first step. Alone on a P/D producer, an idle group's
+    dummies take the treatment the host laws' idle-group period prices."""
+    from compass.pricing.roofline.step_roofline import (
+        DeferredStepRoofline,
+        StepRooflineBackend,
+    )
+
+    def built(modules):
+        return StepRooflineBackend(
+            d.machine,
+            modules,
+            padded=d.padded,
+            stage_share=d.stage_share,
+            tp=d.tp,
+            hidden=d.hidden,
+            idle_group=(d.dp if d.dp_attention else 1) if d.side == "P" else None,
+        )
+
+    if callable(d.modules):
+        return DeferredStepRoofline(lambda: built(d.modules()))
+    return built(d.modules)
+
+
+def _step_stub(entry, d):
+    """The stub's coefficients over the stage's span of the stack."""
+    return StepStubBackend(
+        Coefficients(**entry),
+        Parallelism(tp_size=d.tp, pp_size=d.pp),
+        stack_layers=d.stack_layers,
+        stage_share=d.stage_share,
+    )
+
+
+def _step_linear(entry, d):
+    """The step linear law; with a stage, as that pipeline stage reads it:
+    by the stage's own vector where the law states them
+    (`stage_parts.stage_vectors`), else by its part. Under DP attention every
+    rank runs at TP 1, and experts shard over the group."""
+    from compass.pricing.step.stage_parts import stage_part, stage_vectors
+
+    dp = d.dp if d.dp_attention else 1
+    if d.stage is None:
+        return StepLinearBackend(StepLinearLaw(entry), dp)
+    if stage_vectors(entry):
+        # A law fitted on a pipelined prefill's stage records prices the whole
+        # of that stage's work, which the runner's stage check asks for.
+        law = StepLinearLaw(entry)
+        backend = StepLinearBackend(law.at_stage(d.stage), dp)
+        if law.stage_prefill:
+            backend.stage_share = (1.0, 1.0)
+        return backend
+    law = StepLinearLaw(stage_part(entry, d.pp, d.stage, "run file's step linear law"))
+    return StepLinearBackend(law, dp, (d.stage, d.pp) if d.pp > 1 else None)
+
+
+def _step_grid(entry, d):
+    from compass.pricing.step.step_grid_load import load
+
+    return load(entry, d)
+
+
+def _op_graph(entry, d):
+    from compass.pricing.op.op_graph import build
+
+    return build(entry, d)
+
+
+BUILDERS.update(
+    step_roofline=_step_roofline,
+    step_stub=_step_stub,
+    step_linear=_step_linear,
+    step_grid=_step_grid,
+    op_graph=_op_graph,
+)
+
 __all__ = [
+    "BUILDERS",
     "BatchView",
     "Coefficients",
     "CostBackend",
@@ -88,6 +171,7 @@ __all__ = [
     "StepLinearBackend",
     "StepLinearLaw",
     "StepStubBackend",
+    "build_backend",
     "combine",
     "fold_seconds",
     "fold_step",

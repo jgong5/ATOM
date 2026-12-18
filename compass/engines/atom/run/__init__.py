@@ -380,7 +380,6 @@ import io
 import json
 import math
 import os
-import platform
 import re
 import shutil
 import signal
@@ -422,6 +421,7 @@ from compass.core.runfile import CLOCK_ENV, ENV
 from compass.core.runfile import spec as read_run_file
 from compass.core.switches import switch_on
 from compass.cost.artifacts import Reading, provenance
+from compass.cost.artifacts.provenance import host_cpu
 from compass.engines.atom.clock_modules import CLOCK_MODULES
 from compass.engines.atom.detect.determinism import StepTable
 from compass.engines.atom.runner import (
@@ -719,33 +719,13 @@ def host_part(host: dict, config) -> dict:
     return stage_parts.host_part(host, *_pipeline(config), "run file's host laws")
 
 
-def stage_vectors(entry: dict) -> bool:
-    """Whether the run file's step linear law `entry` prices a pipeline's
-    stages by vectors of its own, one entry for every stage (opt-in, `compass
-    fit steps --stage-record` and ``--stage-draft``): no parts under
-    ``stages``, but a later stage's prefill vector (``stage_prefill``) or the
-    stage that runs the drafter (``draft_stage``). Such a run reads its host
-    entry as it is on every stage (`stage_host`). A law stating parts and
-    either is refused: it says both how its stages are priced and that they
-    are not."""
-    vectors = bool(entry.get("stage_prefill")) or entry.get("draft_stage") is not None
-    if vectors and "stages" in entry:
-        raise ValueError(
-            "the run file's step linear law holds a part per stage under stages "
-            "and stage_prefill or draft_stage beside them; a pipeline's law is "
-            "either, the parts of compass fit steps on its stages' records or the "
-            "one entry of its --stage-record and --stage-draft"
-        )
-    return vectors
-
-
 def stage_host(host: dict, law: dict, config) -> dict:
     """The run file's host entry `host` as `config`'s pipeline stage reads it
-    under the step linear law `law`: as it is where `law` prices the stages by
-    vectors of its own (`stage_vectors`), else its `host_part`. Under stage
-    vectors an entry holding parts under ``stages`` is refused: no stage
-    would read them."""
-    if not stage_vectors(law):
+    under the step linear law `law`: as it is on every stage where `law`
+    prices the stages by vectors of its own (`stage_parts.stage_vectors`),
+    else its `host_part`. Under stage vectors an entry holding parts under
+    ``stages`` is refused: no stage would read them."""
+    if not stage_parts.stage_vectors(law):
         return host_part(host, config)
     if "stages" in host:
         raise ValueError(
@@ -3442,8 +3422,6 @@ def runner(model_runner, tree) -> None:
         return
     from compass.cost.artifacts import machine_platform
     from compass.cost.cost import IDLE_GROUP_PERIOD
-    from compass.cost.fallback import StepFallbackBackend
-    from compass.cost.geometry import Parallelism
     from compass.cost.memory import ModelTerms, device_readings
     from compass.cost.memory.check import record
     from compass.engines.atom.launch_features import LONG_TOKENS, PATHS, stated
@@ -3453,10 +3431,8 @@ def runner(model_runner, tree) -> None:
         install_cost_backend,
         install_device_readings,
     )
-    from compass.pricing.roofline.step_roofline import StepRooflineBackend
+    from compass.pricing import build_backend
     from compass.pricing.step.step_labels import DECODE_QUEUED, STALLS, WAITS
-    from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
-    from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
     config = model_runner.config
     tp = config.tensor_parallel_size
@@ -3465,23 +3441,6 @@ def runner(model_runner, tree) -> None:
     refuse_renamed_keys(run, "the run file")
     for name in (STEP_LINEAR, "host"):
         pick_fitted(run, name, config)
-    backends = (STEP_STUB, STEP_LINEAR, STEP_GRID, OP_GRAPH)
-    keys = [k for k in backends if k in run]
-    fallback = run.get(STEP_ROOFLINE, False)
-    if not isinstance(fallback, bool):
-        raise TypeError(
-            f"the run file's step_roofline is {fallback!r}; it is true, which "
-            "prices the steps the backend refuses by the step roofline, or every "
-            "step when the run file names no other backend, or false"
-        )
-    # The step roofline alone prices every step; beside one backend, the steps
-    # that backend refuses.
-    if len(keys) > 1 or not (keys or fallback):
-        raise ValueError(
-            f"a run file prices its steps from one of {', '.join(backends)}, or "
-            f"from {STEP_ROOFLINE} alone, and this one has "
-            f"{' and '.join(keys) or 'none'}"
-        )
     replay = None
     if "replay" in run:
         if "host" in run:
@@ -3507,53 +3466,25 @@ def runner(model_runner, tree) -> None:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
         idle_group_s(run[STEP_LINEAR], config)
-        # Under DP-attention every rank runs at TP 1, and experts shard over the group.
-        dpa = config.enable_dp_attention
-        dp = config.parallel_config.data_parallel_size if dpa else 1
-        entry = run[STEP_LINEAR]
-        if stage_vectors(entry):
-            # A law stating each later stage's own prefill vector, or the stage
-            # that runs the drafter, and no parts (opt-in) prices a stage by its
-            # own vector (`StepLinearLaw.at_stage`); one fitted on a pipelined
-            # prefill's stage records (`compass fit steps --stage-record`)
-            # prices the whole of that stage's work, which the runner's stage
-            # check asks for.
-            law = StepLinearLaw(entry)
-            rank = getattr(config.parallel_config, "pipeline_parallel_rank", 0)
-            backend = StepLinearBackend(law.at_stage(rank), dp)
-            if law.stage_prefill:
-                backend.stage_share = (1.0, 1.0)
-        else:
-            # A pipeline stage is priced by its own part of the law.
-            law = StepLinearLaw(stage_part(entry, config, "step linear law"))
-            backend = StepLinearBackend(law, dp, stage)
-    elif STEP_STUB in run:
-        # A pipeline stage is priced for its own span of the stack.
-        start, end, share = _stage_span(config)
-        backend = StepStubBackend(
-            Coefficients(**run[STEP_STUB]),
-            Parallelism(tp_size=tp, pp_size=pp),
-            stack_layers=end - start,
-            stage_share=share,
-        )
     machine = _machine(run)
     platform = machine_platform(machine)
     model_runner.compass_mono = _mono_plan(run, config, machine)
-    bundle = None
     if STEP_GRID in run:
-        from compass.engines.atom.run.step_grid import load
-
         refuse_context_parallel(STEP_GRID, config)
-        backend, bundle = load(run[STEP_GRID], config, machine)
-    if "store" not in run:
-        raise ValueError(
-            "the run file names no store, and a run reads its configuration's "
-            "memory readings from one; compass measure memory takes them"
-        )
     from compass.engines.atom.run import memory
 
     carried = run.get(memory.CARRIED, ())
-    measured = memory.load(run["store"], config, machine, model_runner.rank, carried)
+    if "store" not in run and (OP_GRAPH in run or not carried):
+        needs = (
+            "its op graphs from one"
+            if OP_GRAPH in run
+            else "its configuration's memory readings from one, and it carries "
+            f"none ({memory.CARRIED}); compass measure memory takes them"
+        )
+        raise ValueError(f"the run file names no store, and a run reads {needs}")
+    measured = memory.load(
+        run.get("store"), config, machine, model_runner.rank, carried
+    )
     # `ModelRunner.warmup_model` sizes its batch from the scheduler bounds and
     # the DP and PCP widths, all in the readings' key, so the tokens the
     # reading warmed up with are the ones this deployment's warmup runs.
@@ -3566,46 +3497,24 @@ def runner(model_runner, tree) -> None:
             "replayed graph's real rows, or executed or absent, which prices the "
             "rows it pads to"
         )
+    lazy = None
     if OP_GRAPH in run:
         if run[OP_GRAPH] is not True:
             raise TypeError(
                 f"the run file's op_graph is {run[OP_GRAPH]!r}; it is true, which "
                 "prices each step from the op_graph the store holds at its shape"
             )
-        model_runner.compass_lazy = {"lazy_traces": 0, "lazy_trace_wall_seconds": 0}
-        backend = op_graph(
-            run,
-            config,
-            machine,
-            ep=ep_width(tree),
-            lazy=model_runner.compass_lazy,
-        )
+        lazy = {"lazy_traces": 0, "lazy_trace_wall_seconds": 0}
+        model_runner.compass_lazy = lazy
     elif PRICE_LIST in run:
         raise ValueError(
             "the run file names a price_list and no op_graph, the one backend "
             "that reads it"
         )
-    if fallback or STEP_GRID in run:
-        from compass.engines.atom.run.modules import drafter, walk
-
-        modules = walk(tree, drafter(config))
-        # Alone on a P/D producer, an idle group's dummies take the treatment
-        # the host laws' idle-group period prices (`StepRooflineBackend._idle`).
-        dpa = config.enable_dp_attention
-        dp = config.parallel_config.data_parallel_size if dpa else 1
-        idle = dp if not keys and _pd_side(config) == "P" else None
-        # A stage's walk holds only its own layers; it states their share.
-        hf = config.hf_config
-        roofline = StepRooflineBackend(
-            machine,
-            modules,
-            padded=padding != "none",
-            stage_share=_stage_span(config)[2],
-            tp=tp,
-            hidden=getattr(hf, "text_config", hf).hidden_size,
-            idle_group=idle,
-        )
-        backend = StepFallbackBackend(backend, roofline) if keys else roofline
+    ep = ep_width(tree) if OP_GRAPH in run else 1
+    backend = build_backend(run, deployment(run, config, machine, tree, ep, lazy))
+    if lazy is not None:
+        _timed(getattr(backend, "first", backend), lazy)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
         from atom.utils import envs
 
@@ -3685,8 +3594,9 @@ def runner(model_runner, tree) -> None:
     )
     install_device_readings(model_runner, readings)
     model_runner.compass_memory = record(readings, tokens=warmup, memory=measured)
-    if bundle is not None:
-        model_runner.compass_step_grid = {**bundle, "describe": backend.describe()}
+    if STEP_GRID in run:
+        recorded = backend.first.recorded
+        model_runner.compass_step_grid = {**recorded, "describe": backend.describe()}
 
 
 def host_launch_pool(host: dict, config) -> dict | None:
@@ -3720,6 +3630,69 @@ def ep_width(tree) -> int:
     return moe[0].moe_parallel_config.ep_size if moe else 1
 
 
+def deployment(
+    run: dict,
+    config,
+    machine,
+    tree=None,
+    ep: int = 1,
+    lazy: dict | None = None,
+    env: dict | None = None,
+):
+    """What the backends the run file `run` names read of `config` on
+    `machine` (`Deployment`), each field read only where one of them reads it;
+    with `tree`, the model built on the meta device, the walk the step
+    roofline prices and what it reads beside it, where `run` names the
+    roofline. `ep`, `lazy` and `env` are the op graph's (`op_graph`)."""
+    from compass.cost.deployment import Deployment
+
+    pp, rank = _pipeline(config)
+    fields = {
+        "machine": machine,
+        "tp": config.tensor_parallel_size,
+        "pp": pp,
+        "stage": rank,
+        "dp": config.parallel_config.data_parallel_size,
+        "ep": ep,
+        "padded": run.get("padding", "executed") != "none",
+    }
+    roofline = tree is not None and (run.get(STEP_ROOFLINE) is True or STEP_GRID in run)
+    if STEP_LINEAR in run or roofline:
+        fields["dp_attention"] = config.enable_dp_attention
+    if STEP_STUB in run or roofline:
+        # A pipeline stage is priced for its own span of the stack.
+        start, end, fields["stage_share"] = _stage_span(config)
+        fields["stack_layers"] = end - start
+    if roofline:
+        from compass.engines.atom.run.modules import drafter, walk
+
+        # A stage's walk holds only its own layers; it states their share.
+        fields["modules"] = walk(tree, drafter(config))
+        hf = config.hf_config
+        fields["hidden"] = getattr(hf, "text_config", hf).hidden_size
+        fields["side"] = _pd_side(config)
+    if STEP_GRID in run:
+        from compass.engines.atom.run import step_grid
+
+        fields["engine"] = step_grid.keyed(config)
+        fields["eager"] = config.enforce_eager
+        fields["bounds"] = {name: getattr(config, name) for name in step_grid.BOUNDS}
+        fields["conditions"] = lambda at: step_grid.conditions(config, machine, at)
+    if OP_GRAPH in run:
+        drafted = getattr(config, "speculative_config", None)
+        lazily = (run[ATOM_ARGS], lazy) if lazy is not None and ATOM_ARGS in run else ()
+        arch = machine.value("device.arch")
+        fields["graphs"] = _op_graphs(run["store"], config, arch, *lazily, env=env)
+        fields["kv"] = config.kv_cache_dtype
+        fields["split_send_recv"] = config.enable_expert_parallel and getattr(
+            config, "enable_low_latency", False
+        )
+        fields["price_list"] = PRICE_LIST in run and _price_list(run, config, machine)
+        fields["drafts"] = drafted.num_speculative_tokens if drafted else 0
+        fields["block_drafter"] = bool(drafted) and drafted.use_dspark()
+    return Deployment(**fields)
+
+
 def op_graph(
     run: dict,
     config,
@@ -3733,30 +3706,22 @@ def op_graph(
     `lazy`, a shape no graph holds is traced from the run file's `ATOM_ARGS`
     when it holds them (`_op_graphs`), counted in `lazy`, which also sums each
     `price` call's wall seconds, its lookups among them, as
-    ``price_wall_seconds``; with `env`, its graphs are read under that
-    performance environment (`forward.structure`)."""
-    from compass.pricing.op.op_graph import OpGraphBackend
+    ``price_wall_seconds`` (`_timed`); with `env`, its graphs are read under
+    that performance environment (`forward.structure`)."""
+    from compass.pricing import build_backend
 
-    drafter = getattr(config, "speculative_config", None)
-    lazily = (run[ATOM_ARGS], lazy) if lazy is not None and ATOM_ARGS in run else ()
-    backend = OpGraphBackend(
-        machine,
-        _op_graphs(
-            run["store"], config, machine.value("device.arch"), *lazily, env=env
-        ),
-        tp=config.tensor_parallel_size,
-        ep=ep,
-        dp=config.parallel_config.data_parallel_size,
-        kv=config.kv_cache_dtype,
-        padded=run.get("padding", "executed") != "none",
-        split_send_recv=config.enable_expert_parallel
-        and getattr(config, "enable_low_latency", False),
-        price_list=PRICE_LIST in run and _price_list(run, config, machine),
-        drafts=drafter.num_speculative_tokens if drafter else 0,
-        block=bool(drafter) and drafter.use_dspark(),
+    run = {**run, OP_GRAPH: True}
+    backend = build_backend(
+        {OP_GRAPH: True}, deployment(run, config, machine, ep=ep, lazy=lazy, env=env)
     )
-    if lazy is None:
-        return backend
+    if lazy is not None:
+        _timed(backend, lazy)
+    return backend
+
+
+def _timed(backend, lazy: dict) -> None:
+    """`backend` with each `price` call's wall seconds summed in `lazy`'s
+    ``price_wall_seconds``."""
     price = backend.price
 
     def timed(view):
@@ -3768,7 +3733,6 @@ def op_graph(
             lazy["price_wall_seconds"] = lazy.get("price_wall_seconds", 0) + spent
 
     backend.price = timed
-    return backend
 
 
 def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None):
@@ -4851,15 +4815,6 @@ def _fingerprint(tok) -> str | None:
     if not (tok.is_fast and name):
         return None
     return _file_digest(name, "tokenizer.json")
-
-
-def host_cpu() -> str:
-    """This host's CPU model, as /proc/cpuinfo names it, else as
-    `platform.processor` does."""
-    cpu = re.search(
-        r"^model name\s*:\s*(.+)$", Path("/proc/cpuinfo").read_text(), re.MULTILINE
-    )
-    return cpu.group(1) if cpu else platform.processor()
 
 
 def host_key(config) -> dict:

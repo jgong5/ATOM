@@ -61,6 +61,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from compass.cost.deployment import Deployment
 from compass.cost.json_file import read_json
 from compass.cost.shape import sum_tokens
 from compass.cost.spec import MachineSpec
@@ -74,7 +75,7 @@ from compass.engines.atom.runner.overrides import (
     forward_shape,
 )
 from compass.engines.atom.runner.pp_send import carrier_models, recv_done
-from compass.pricing import CostRefused, StepLinearBackend, StepLinearLaw
+from compass.pricing import CostRefused, build_backend
 from compass.pricing.step import step_labels
 from compass.pricing.step.step_linear_fit import WARM_FACTOR
 
@@ -315,7 +316,7 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
     compile: each and the forward after it, whose period takes up the stall,
     are charged and not graded, and the report's `jit` holds their count and
     the measured time their charges leave out, in seconds."""
-    backend = StepLinearBackend(StepLinearLaw(law))
+    backend = build_backend({"step_linear": law}, Deployment())
     hosts, views = law["host"]["laws"], {s.step: s.view for s in samples}
     mtp = any("d_target_ns" in s for s in steps)
     clock, exit_, out_s, prev, rows, refused = [0.0], 0.0, 0.0, None, [], {}

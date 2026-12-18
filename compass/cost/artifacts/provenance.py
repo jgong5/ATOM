@@ -49,9 +49,12 @@ import dataclasses
 import datetime
 import importlib.util
 import os
+import platform
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NoReturn
 
 from .rules import ArtifactRefusal, Rule
@@ -334,3 +337,12 @@ def roots_for(
         resolve = git_described_root if described else git_tree_root
         resolved.append(resolve(name, root, run))
     return tuple(resolved)
+
+
+def host_cpu() -> str:
+    """This host's CPU model, as /proc/cpuinfo names it, else as
+    `platform.processor` does."""
+    cpu = re.search(
+        r"^model name\s*:\s*(.+)$", Path("/proc/cpuinfo").read_text(), re.MULTILINE
+    )
+    return cpu.group(1) if cpu else platform.processor()

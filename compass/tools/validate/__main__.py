@@ -3,7 +3,7 @@
 
 A CELL holds runs of one workload: `step_linear/` (at its run file's step linear law, or
 of several the one fitted under the engine config each real run states) or `step_grid/`
-(at its run file's bundle, which `run.step_grid.read` reads by key with no check against
+(at its run file's bundle, which `step_grid_load.read` reads by key with no check against
 this process, refused unless its digest is the one the run summary records, and the
 step roofline below it as the run composed them, its modules built on the grid's first
 decline from the ATOM arguments the run.json's `argv` names after `--`) or `op_graph/`
@@ -51,7 +51,6 @@ simulated curves as charts in OUT, and a verdict per point and metric, as
 
 from __future__ import annotations
 
-import functools
 import json
 import os
 import sys
@@ -60,9 +59,8 @@ from statistics import median
 
 from compass.cost.artifacts import ArtifactStore, Key, Kind
 from compass.cost.artifacts.store import ENTRY_FILE
-from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import GROUPS
-from compass.cost.fallback import StepFallbackBackend
+from compass.cost.deployment import Deployment
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.memory.check import MemoryRefusal, parts, place, spread
 from compass.engines.atom.run import (
@@ -79,8 +77,8 @@ from compass.engines.atom.run import (
     entries,
     refuse_renamed_keys,
 )
-from compass.engines.atom.run.step_grid import keyed_of, read
-from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.pricing import build_backend
+from compass.pricing.step.step_grid_plan import keyed_of
 from compass.pricing.step.step_linear_fit import TOKEN_BANDS, token_band
 from compass.tools.report import html
 from compass.tools.validate import cost, curves, runs
@@ -320,32 +318,13 @@ def _modules(atom_args: list[str], machine) -> list:
     return _child(walked, atom_args, machine.value("device.arch"))
 
 
-class _Roofline(CostBackend):
-    """The step roofline `build()` returns, built on its first step: the meta
-    build behind its modules is costly, and an older cell names no ATOM
-    arguments to build it from."""
-
-    granularity = Granularity.STEP
-
-    def __init__(self, build) -> None:
-        self.build = build
-
-    @functools.cached_property
-    def built(self) -> StepRooflineBackend:
-        return self.build()
-
-    def price(self, batch_view):
-        return self.built.price(batch_view)
-
-    def describe(self) -> str:
-        return "step roofline, built on its first step"
-
-
 def _grid(sim: Path, run: dict, summary: dict):
     """The backend `sim`'s run priced with, `run` its run.json: the bundle its
     run file names, read with the digest `summary`, its run summary, records
     for it, and below it the step roofline, as `run.runner` composes them, on
-    the modules of the ATOM arguments `run`'s argv names after --."""
+    the modules of the ATOM arguments `run`'s argv names after --, built on
+    the grid's first decline: the meta build behind them is costly, and an
+    older cell names no ATOM arguments to build it from."""
     recorded = summary.get(STEP_GRID, {}).values()
     digests = sorted({g["digest"] for g in recorded if "digest" in g})
     if len(digests) != 1:
@@ -354,15 +333,17 @@ def _grid(sim: Path, run: dict, summary: dict):
             "and grading reads the one bundle its run priced with"
         )
     run_file = run.get("run_file", run)
+    machine = _machine(run_file)
 
-    def roofline():
-        machine = _machine(run_file)
+    def modules():
         why = "the step roofline below the grid is built from the ones its server ran"
-        modules = _modules(_atom_args(sim, run, why), machine)
-        padded = run_file.get("padding") != "none"
-        return StepRooflineBackend(machine, modules, padded=padded)
+        return _modules(_atom_args(sim, run, why), machine)
 
-    return StepFallbackBackend(read(run_file[STEP_GRID], *digests), _Roofline(roofline))
+    deployment = Deployment(
+        machine=machine, modules=modules, padded=run_file.get("padding") != "none"
+    )
+    grid = {**run_file[STEP_GRID], "digest": digests[0]}
+    return build_backend({STEP_GRID: grid}, deployment)
 
 
 def _odd_workloads(cell: Path, run: dict) -> dict:

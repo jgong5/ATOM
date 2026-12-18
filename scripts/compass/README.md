@@ -1127,7 +1127,7 @@ measured ([#3073](https://github.com/jgong5/ATOM/issues/3073#issuecomment-675720
 Each carries, as `memory_readings`, the readings `compass measure memory` took of its side
 of [#3498](https://github.com/jgong5/ATOM/issues/3498)'s DPA8 1P1D deployment on
 crsuse2-m2m-v3-005, each member stating `assumed`, so a run of that side reads them from
-a store that holds none.
+a store that holds none, or with no store.
 
 `scripts/compass/laws/deepseek-v4-pro-dpa8-ep8-mi355x-ptl-disabled-661ef7661-{prefill,decode}.json.xz`
 are the same pair with expert parallelism on (MORI): the `history` form, fitted by
@@ -1309,7 +1309,8 @@ holds the platform's readings at the stack the file states, and the configuratio
 entry's readings once `compass carry memory LAW READINGS $S --assumed NOTE` writes them
 in, READINGS the `compass measure memory --out` directory, its copy or the token it
 printed, each member stating NOTE, where and at which tree they were taken; a run
-whose store holds none at their key reads them, at the `atom` digest of the law's host
+whose store holds none at their key, or whose run file names no store, reads them, at
+the `atom` digest of the law's host
 key (`compass/engines/atom/run/memory.py`). The run takes the step law at the platform
 and engine config the file states, and its `host` at the host key the file states, the
 `atom` digest it was last re-keyed at, so a law re-keyed to this tree runs here though its
