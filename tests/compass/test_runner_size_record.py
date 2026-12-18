@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: MIT
+"""A start's size record: each rank's KV pool, and under a sizing probe its
+side's designed steps priced by the backend its run installed.
+
+The runner is `NonAllocatingRunner` over a stand-in for ATOM's
+`get_num_blocks`, which keeps its plan and replies, with the step-stub
+backend that keeps each view it priced (`test_dp_step_max.Recording`); a DP
+group is two threads on a real gloo group (`test_dp_step_max.dp2`).
+"""
+
+import copy
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from conftest import MockConfig
+from test_dp_step_max import Recording, dp2  # noqa: F401 - dp2 is a fixture
+from test_memory_readings import CONFIG_JSON, DOCUMENT, readings_at
+from transformers import PretrainedConfig
+
+from atom.model_ops.attentions.pool_layout.sub_pool_spec import PoolPlan
+from compass.cost.resolver import CostRefused, Refusal
+from compass.cost.shape import RequestShape
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run
+from compass.engines.atom.runner.overrides import (
+    SIZE_PROBE,
+    NonAllocatingRunner,
+    designed_prices,
+    install_cost_backend,
+    install_device_readings,
+)
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
+
+PLAN = PoolPlan(
+    entries={"kv": 900, "state": 8},
+    entry_bytes={"kv": 4096, "state": 512},
+    reserved_bytes={"kv": 900 * 4096, "state": 8 * 512},
+    entries_per_req={"state": 1},
+    paged_class="kv",
+)
+REPLY = {
+    "num_kvcache_blocks": 900,
+    "pool_entries": PLAN.entries,
+    "pool_entry_bytes": PLAN.entry_bytes,
+    "pool_entries_per_req": PLAN.entries_per_req,
+}
+KIMI = SimpleNamespace(model_type="kimi_linear", linear_attn_config={"kda_layers": [0]})
+
+
+class Atom:
+    """ATOM's `get_num_blocks`, which keeps its plan and replies."""
+
+    def get_num_blocks(self):
+        self.pool_plan = PLAN
+        return copy.deepcopy(REPLY)
+
+
+class Sized(NonAllocatingRunner, Atom):
+    pass
+
+
+class Narrow(Recording):
+    """The stub, refusing a step of more than two requests."""
+
+    def price(self, batch_view):
+        if len(batch_view.requests) > 2:
+            raise CostRefused(batch_view, [Refusal("narrow", "over two rows")])
+        return super().price(batch_view)
+
+
+@pytest.fixture(scope="module")
+def readings():
+    qwen = PretrainedConfig.from_dict(
+        json.loads(CONFIG_JSON.read_text())["text_config"]
+    )
+    return readings_at(MachineSpec.from_mapping(copy.deepcopy(DOCUMENT)), qwen, 1)
+
+
+def sized(readings, backend, role, dp=1, dp_rank=0, drafts=0, **config):
+    """TP rank 0 of a DP rank of a `role` side, four slots and 128-token
+    chunks, under an MTP drafter of `drafts` where it states one."""
+    spec = SimpleNamespace(num_speculative_tokens=drafts, draft_model_hf_config=None)
+    r = object.__new__(Sized)
+    r.config = MockConfig(
+        kv_cache_block_size=16,
+        max_num_seqs=4,
+        max_num_batched_tokens=128,
+        disagg_is_decode=False,
+        kv_transfer_config={"kv_connector": "compass", "kv_role": role},
+        speculative_config=spec if drafts else None,
+        parallel_config=SimpleNamespace(
+            data_parallel_size=dp, data_parallel_rank=dp_rank, pipeline_parallel_rank=0
+        ),
+        **config,
+    )
+    r.rank, r.enforce_eager, r.tbo_decode_graphs = 0, True, False
+    r.capture_sizes_np = np.array([0], dtype=np.int32)
+    r.running_tokens_per_dp_rank = np.full(dp, 7, dtype=np.int32)
+    r.attn_metadata_builder = SimpleNamespace(step_needs_eager=lambda batch: False)
+    if drafts:
+        r.drafter = SimpleNamespace(is_block_drafter=False, step=object(), mtp_k=drafts)
+    install_device_readings(r, readings)
+    install_cost_backend(r, backend)
+    return r
+
+
+def record(tmp_path, monkeypatch, runner, probe=None):
+    """`runner`'s reply to `get_num_blocks` on engine P's clock file, and the
+    record it wrote, under a probe of `probe` where given."""
+    monkeypatch.setenv(run.NOW_ENV, str(tmp_path / "now-engine-P.bin"))
+    monkeypatch.delenv(SIZE_PROBE, raising=False)
+    if probe is not None:
+        (tmp_path / "probe.json").write_text(json.dumps(probe))
+        monkeypatch.setenv(SIZE_PROBE, str(tmp_path / "probe.json"))
+    reply = runner.get_num_blocks()
+    return reply, json.loads((tmp_path / "now-engine-P.0.size.json").read_text())
+
+
+def test_with_no_probe_a_rank_records_its_pool_alone(tmp_path, monkeypatch, readings):
+    backend = Recording()
+    reply, written = record(
+        tmp_path, monkeypatch, sized(readings, backend, "kv_producer")
+    )
+
+    assert reply == REPLY
+    assert written == {
+        "side": "P",
+        "dp_rank": 0,
+        "tp_rank": 0,
+        "stage": 0,
+        "blocks": 900,
+        "block_size": 16,
+        "block_bytes": 4096,
+        "pool_entries": {"kv": 900, "state": 8},
+        "pool_entry_bytes": {"kv": 4096, "state": 512},
+        "pool_entries_per_req": {"state": 1},
+        "dp": 1,
+        "dcp": 1,
+        "max_num_seqs": 4,
+    }
+    assert backend.views == []
+
+
+def test_a_prefill_side_prices_each_chunk_of_its_prompt_as_its_backend_does(
+    tmp_path, monkeypatch, readings
+):
+    backend = Recording()
+    probe = {"8": {"prompt": 300, "context": 1}, "2": {"prompt": 100.4, "context": 1}}
+    _, written = record(
+        tmp_path, monkeypatch, sized(readings, backend, "kv_producer"), probe
+    )
+
+    chunks = [(100, 100, True), (128, 128, False), (128, 256, False), (44, 300, True)]
+    assert [(v.requests, v.produces_output) for v in backend.views] == [
+        ((RequestShape(q, c, False),), out) for q, c, out in chunks
+    ]
+    steps = [*written["steps"]["2"], *written["steps"]["8"]]
+    assert [(s["rows"], s["query"], s["context"]) for s in steps] == [
+        (1, q, c) for q, c, _ in chunks
+    ]
+    stub = StepStubBackend()
+    assert [s["seconds"] for s in steps] == [
+        stub.price(v).seconds for v in backend.views
+    ]
+    assert written["backend"] == backend.describe()
+
+
+def test_an_mtp_decode_side_s_views_carry_their_verify_tokens_and_drafter_fields(
+    tmp_path, monkeypatch, readings
+):
+    backend = Recording(Coefficients(draft_step=1e-4))
+    runner = sized(readings, backend, "kv_consumer", drafts=2, hf_config=KIMI)
+    _, written = record(
+        tmp_path, monkeypatch, runner, {"4": {"prompt": 1, "context": 500}}
+    )
+
+    assert [v.requests for v in backend.views] == [
+        (RequestShape(3, 500, True),) * b for b in range(1, 5)
+    ]
+    assert [(v.draft_bs, v.kda) for v in backend.views] == [
+        (b, (b, 0, 0, 0)) for b in range(1, 5)
+    ]
+    stub = StepStubBackend(Coefficients(draft_step=1e-4))
+    assert [s["seconds"] for s in written["steps"]["4"]] == [
+        stub.price(v).seconds for v in backend.views
+    ]
+    assert {s["draft_s"] for s in written["steps"]["4"]} == {1e-4}
+    assert written["side"] == "D"
+
+
+def test_a_dp_side_s_ranks_walk_one_list_of_steps_with_the_group_s_moe_rows(
+    readings, dp2  # noqa: F811 - the fixture
+):
+    backends = [Recording(), Recording()]
+    ranks = [
+        sized(readings, b, "kv_consumer", dp=2, dp_rank=r)
+        for r, b in enumerate(backends)
+    ]
+    workload = {"2": {"context": 300}}
+
+    prices = dp2(
+        *(
+            lambda r=r, b=b: designed_prices(r, b, "D", workload)
+            for r, b in zip(ranks, backends)
+        )
+    )
+
+    assert prices[0] == prices[1]
+    for b in backends:
+        assert [v.moe_rows for v in b.views] == [2 * rows for rows in range(1, 5)]
+    # Every rank decoding settles the group's running tokens; they are put back.
+    assert [r.running_tokens_per_dp_rank.tolist() for r in ranks] == [[7, 7], [7, 7]]
+
+
+def test_a_refused_view_names_its_step_in_the_record(tmp_path, monkeypatch, readings):
+    runner = sized(readings, Narrow(), "kv_consumer")
+    _, written = record(tmp_path, monkeypatch, runner, {"2": {"context": 50}})
+
+    steps = written["steps"]["2"]
+    assert [s.get("refused") for s in steps] == [None, None] + [
+        "cost:narrow: over two rows"
+    ] * 2
+    assert steps[2] == {
+        "rows": 3,
+        "query": 1,
+        "context": 50,
+        "refused": "cost:narrow: over two rows",
+    }
