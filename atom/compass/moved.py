@@ -12,6 +12,7 @@ MOVED = {
     "atom.compass.advice.dashboard": "compass.tools.advice.dashboard",
     "atom.compass.advice.results": "compass.tools.advice.results",
     "atom.compass.advice.simulate": "compass.tools.advice.simulate",
+    "atom.compass.advice.size": "compass.tools.advice.size",
     "atom.compass.advice.space": "compass.tools.advice.space",
     "atom.compass.artifacts": "compass.cost.artifacts",
     "atom.compass.artifacts.fingerprints": "compass.cost.artifacts.fingerprints",
