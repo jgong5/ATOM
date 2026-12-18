@@ -231,18 +231,28 @@ def lanes(traces, concurrency, seed=SEED):
     )
 
 
+def keeps(policy, threshold):
+    """Whether `policy` at `threshold` keeps a session on one cache, `STICKY`
+    below 1, rather than spreading its requests, `SPREAD` and `STICKY` at 1;
+    any other policy refused by name."""
+    if policy == STICKY or policy in SPREAD:
+        return policy == STICKY and threshold < 1
+    raise ValueError(
+        f"router policy {policy}: the replay places sessions by"
+        f" {', '.join((STICKY, *SPREAD))} alone"
+    )
+
+
+def placed(lane, concurrency, x):
+    """The cache of x a policy that `keeps` sessions places `lane`'s on, of
+    `concurrency` lanes."""
+    return x - 1 - (concurrency - 1 - lane) * x // concurrency
+
+
 def caches(replay, capacities, policy, threshold):
     """`replay`'s lanes sent to one cache of each capacity, in tokens, by
     `policy` at `threshold`: each cache's `Cache`."""
-    if policy == STICKY and threshold < 1:
-        spread = False
-    elif policy == STICKY or policy in SPREAD:
-        spread = True
-    else:
-        raise ValueError(
-            f"router policy {policy}: the replay places sessions by"
-            f" {', '.join((STICKY, *SPREAD))} alone"
-        )
+    spread = not keeps(policy, threshold)
     x, concurrency = len(capacities), replay.concurrency
     rng = random.Random(replay.seed)
     limit = [int(c // BLOCK) for c in capacities]
@@ -252,11 +262,7 @@ def caches(replay, capacities, policy, threshold):
     reached = [set() for _ in capacities]
     counts = [[0, 0, 0] for _ in capacities]
     for touch, (lane, trajectory, r, counted) in enumerate(replay.events):
-        i = (
-            rng.randrange(x)
-            if spread
-            else x - 1 - (concurrency - 1 - lane) * x // concurrency
-        )
+        i = rng.randrange(x) if spread else placed(lane, concurrency, x)
         store, heap = held[i], lru[i]
         reached[i].add(lane)
         key = (lane, trajectory, r.chain)

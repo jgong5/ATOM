@@ -13,9 +13,11 @@ import os
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from test_gate_cpu_mesh import BUILD, TIMED
 from test_gate_gpu_driver_run import ROUTER
 from test_gate_gpu_verdict_through_pipe import _torch
 
@@ -482,3 +484,155 @@ def test_a_scenario_tree_needs_the_inputs_in_the_cpu_container(
     assert out.returncode == rc, out.stdout + out.stderr
     assert verdict in out.stdout.splitlines()[-1]
     assert ("1 passed" in out.stdout) == gpu
+
+
+#: A test that records the process that ran it and that process's basetemp.
+RECORD = (
+    "import os\nimport pathlib\n\n\ndef test_{name}(tmp_path):\n"
+    "    marker = pathlib.Path({ran!r}) / ('{name}.' + str(os.getpid()))\n"
+    "    marker.write_text(str(tmp_path.parent))\n"
+)
+RECORDED = ["tests/test_a.py", "tests/test_b.py", "tests/sub/test_c.py"]
+
+
+def _recording(tree):
+    """Three selected files whose tests record their process; returns the
+    changed list naming them and the directory the records land in."""
+    ran = tree / "ran"
+    ran.mkdir()
+    for name in RECORDED:
+        path = tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            RECORD.format(name=path.stem.removeprefix("test_"), ran=str(ran))
+        )
+    lst = _changed(tree, *RECORDED)
+    return lst, ran
+
+
+def _processes(ran):
+    pids = {}
+    for marker in ran.iterdir():
+        name, pid = marker.name.split(".")
+        pids.setdefault(name, []).append(pid)
+    return pids
+
+
+@pytest.mark.parametrize("jobs", ["1", "2", "8", None])
+def test_a_selection_runs_once_in_as_many_processes_as_jobs_or_files(tree, jobs):
+    lst, ran = _recording(tree)
+    env = {"COMPASS_GATE_JOBS": jobs} if jobs else {}
+    out = _run(tree, COMPASS_CHANGED_FILES=lst, **env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    pids = _processes(ran)
+    assert sorted(pids) == ["a", "b", "c"], pids
+    assert all(len(p) == 1 for p in pids.values()), pids
+    want = min(int(jobs or 20), len(RECORDED))
+    assert len({p[0] for p in pids.values()}) == want, pids
+
+
+def test_a_file_the_changed_list_names_twice_runs_once(tree):
+    lst, ran = _recording(tree)
+    _changed(tree, *RECORDED, RECORDED[0])
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
+    pids = _processes(ran)
+    assert sorted(pids) == ["a", "b", "c"], pids
+    assert all(len(p) == 1 for p in pids.values()), pids
+
+
+def test_the_gpu_container_runs_the_selection_in_one_process(tree):
+    _gpu(tree)
+    lst, ran = _recording(tree)
+    out = _run(tree, COMPASS_CHANGED_FILES=lst, ATOM_COMPASS_SLICE_MODEL="/m")
+    assert out.returncode == 0, out.stdout + out.stderr
+    pids = _processes(ran)
+    assert len({p[0] for p in pids.values()}) == 1, pids
+
+
+# Each set holds a file the run keeps its code and name for and a passing one,
+# so default jobs deals them to two processes.
+@pytest.mark.parametrize(
+    "files, rc, named",
+    [
+        (["tests/sub/test_bad.py"], 1, "FAILED tests/sub/test_bad.py::test_bad"),
+        (["tests/test_slice.py"], 98, "not run here: tests/test_slice.py"),
+        (["tests/test_empty.py"], 0, "no test collected from tests/test_empty.py"),
+        (["tests/test_mesh.py"], 96, "tests/test_mesh.py skipped, cargo"),
+    ],
+)
+def test_default_jobs_give_the_one_process_runs_verdict(tree, files, rc, named):
+    (tree / "tests" / "test_empty.py").write_text("")
+    (tree / "tests" / "test_mesh.py").write_text(
+        "import pytest\n\n\ndef test_router():\n"
+        '    pytest.skip("cargo cannot resolve atomesh\'s dependencies here")\n'
+    )
+    lst = _changed(tree, *files, "tests/test_ok.py")
+    one = _run(tree, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_JOBS="1")
+    many = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert "== process 2 of 2" in many.stdout, many.stdout
+    assert "== process" not in one.stdout, one.stdout
+    for out in (one, many):
+        assert out.returncode == rc, out.stdout + out.stderr
+    assert named in many.stdout, many.stdout
+    assert one.stdout.splitlines()[-1] == many.stdout.splitlines()[-1]
+
+
+def test_each_process_writes_its_own_junit_and_basetemp(tree, tmp_path):
+    lst, ran = _recording(tree)
+    junit = tmp_path / "junit.xml"
+    out = _run(
+        tree,
+        f"--junitxml={junit}",
+        f"--basetemp={tmp_path / 'bt'}",
+        COMPASS_CHANGED_FILES=lst,
+        COMPASS_GATE_JOBS="2",
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    files = sorted(tmp_path.glob("junit.xml*"))
+    assert [f.name for f in files] == ["junit.xml", "junit.xml.shard2"]
+    cases = [c.get("name") for f in files for c in ET.parse(f).iter("testcase")]
+    assert sorted(cases) == ["test_a", "test_b", "test_c"], cases
+    temps = {m.name.split(".")[1]: m.read_text() for m in ran.iterdir()}
+    assert len(temps) == 2 and len(set(temps.values())) == 2, temps
+
+
+@pytest.mark.parametrize("jobs", ["0", "four"])
+def test_a_job_count_that_is_not_a_count_is_refused(tree, jobs):
+    lst, ran = _recording(tree)
+    out = _run(tree, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_JOBS=jobs)
+    assert out.returncode == 95, out.stdout + out.stderr
+    assert f"COMPASS_GATE_JOBS={jobs} is not a count" in out.stdout.splitlines()[-1]
+    assert not list(ran.iterdir())
+
+
+def test_each_process_has_a_temp_root_of_its_own_outside_pytests_numbering(tree):
+    lst, ran = _recording(tree)
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
+    temps = [m.read_text() for m in ran.iterdir()]
+    assert len(temps) == len(set(temps)) == 3, temps
+    assert not any("pytest-of-" in t for t in temps), temps
+
+
+def test_two_processes_never_run_cargo_in_atom_mesh_at_once(tree, tmp_path):
+    mesh = tree / "atom" / "mesh"
+    mesh.mkdir(parents=True)
+    (mesh / "Cargo.toml").write_text("")
+    for name in ("a", "b"):
+        test = BUILD.format(name=name, cwd=str(mesh))
+        (tree / "tests" / f"test_{name}.py").write_text(test)
+    cargo = tmp_path / "bin" / "cargo"
+    cargo.parent.mkdir()
+    cargo.write_text(TIMED)
+    cargo.chmod(0o755)
+    lst = _changed(tree, "tests/test_a.py", "tests/test_b.py")
+    path = f"{cargo.parent}{os.pathsep}{os.environ['PATH']}"
+    out = _run(tree, COMPASS_CHANGED_FILES=lst, PATH=path)
+    assert out.returncode == 0 and "== process 2 of 2" in out.stdout, out.stdout
+    spans = {}
+    for line in cargo.with_suffix(".log").read_text().splitlines():
+        at, _, pid = line.split()[:3]
+        spans.setdefault(pid, []).append(int(at))
+    first, second = sorted(spans.values())
+    assert first[1] <= second[0], f"two processes built in atom/mesh at once: {spans}"
