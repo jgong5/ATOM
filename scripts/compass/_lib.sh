@@ -532,6 +532,70 @@ compass_cargo_lock() {
     [ -e "$1/Cargo.lock" ] || [ ! -r "$lock" ] || cp "$lock" "$1/Cargo.lock"
 }
 
+# The CPU gates' default pytest process counts: gate_cpu.sh runs tests/compass
+# as DEFAULT_SHARDS processes and the rest of tests/ as DEFAULT_REST_SHARDS
+# more; gate_targeted.sh runs its selection in as many as both.
+DEFAULT_SHARDS=16
+DEFAULT_REST_SHARDS=4
+
+# compass_pack TABLE N FILE...: prints "<process> <file>" for each FILE, dealt
+# to processes 0..N-1 longest first, each to the process with the fewest
+# seconds so far by TABLE (cpu_gate_durations.txt), then the fewest files. An
+# unlisted file, or every file when TABLE is unreadable, counts 0.
+compass_pack() {
+    local table=$1 n=$2
+    shift 2
+    printf '%s\n' "$@" |
+        awk -v table="$table" 'BEGIN { while ((getline l < table) > 0) if (split(l, a, " ") == 2 && a[1] !~ /^#/) t[a[2]] = a[1] }
+            { print ($0 in t ? t[$0] : 0), $0 }' |
+        sort -k1,1gr -k2,2 |
+        awk -v n="$n" '{ m = 0; for (i = 1; i < n; i++) if (s[i] < s[m] || (s[i] == s[m] && c[i] < c[m])) m = i
+            s[m] += $1; c[m]++; print m, $2 }'
+}
+
+# compass_own SUFFIX: sets OWN to the caller's pytest arguments, ARGS, with
+# SUFFIX appended to a --junitxml or --basetemp path, so pytest processes that
+# run at once each write their own: a shared one is overwritten or cleared by
+# every process.
+compass_own() {
+    local a prev=
+    OWN=()
+    for a in "${ARGS[@]}"; do
+        case $prev in --junitxml | --junit-xml | --basetemp) a=$a$1 ;; esac
+        case $a in --junitxml=* | --junit-xml=* | --basetemp=*) a=$a$1 ;; esac
+        prev=$a
+        OWN+=("$a")
+    done
+}
+
+# compass_cargo_serial DIR MESH: when cargo is on PATH, puts first on PATH a
+# cargo wrapper written into DIR/bin. Returns 96 with WHY set when flock is
+# missing or the wrapper cannot be written.
+#
+# More than one pytest process runs cargo in atomesh's directory MESH, and on
+# NFS cargo takes no lock on MESH/target: two builds there at once delete each
+# other's artifacts (#2587). So every process finds cargo through a wrapper that
+# runs one started in MESH only under a lock they all share, DIR/cargo.lock, and
+# any other cargo as it is. A cargo started inside a locked one, as atomesh's
+# build script runs `cargo --version`, finds the lock's path in
+# COMPASS_GATE_CARGO_LOCK and runs without it, instead of waiting on its parent.
+compass_cargo_serial() {
+    local cargo flock
+    cargo=$(command -v cargo) || return 0
+    flock=$(command -v flock) || {
+        WHY="flock not found, so cargo in atom/mesh cannot run one process at a time"
+        return 96
+    }
+    { mkdir "$1/bin" &&
+        printf '#!/usr/bin/env bash\nL=%q\ncase $(pwd -P)/ in %q/*)\n    [ "${COMPASS_GATE_CARGO_LOCK:-}" = "$L" ] ||\n        { exec 9>>"$L" && %q 9 && export COMPASS_GATE_CARGO_LOCK=$L || exit; } ;;\nesac\nexec %q "$@"\n' \
+            "$1/cargo.lock" "$(cd "$2" && pwd -P)" "$flock" "$cargo" >"$1/bin/cargo" &&
+        chmod +x "$1/bin/cargo"; } || {
+        WHY="cannot write the cargo wrapper"
+        return 96
+    }
+    export PATH=$1/bin:$PATH
+}
+
 # compass_held_port [N]: the first of N ports in a row (default 1), each one
 # a free TCP port, held until this script exits, so no other process binds it
 # before its server does. A block of more than one is drawn below the
