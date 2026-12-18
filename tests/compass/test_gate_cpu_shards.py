@@ -241,7 +241,7 @@ def test_regen_writes_each_test_file_s_seconds_from_a_green_run(tmp_path):
 def test_each_process_has_a_temp_root_of_its_own_outside_pytests_numbering(
     tmp_path,
 ):
-    out, pids = _gate(tmp_path, 2, rest=REST, rest_shards=2, alone=["test_lone"])
+    out, _ = _gate(tmp_path, 2, rest=REST, rest_shards=2, alone=["test_lone"])
     assert out.returncode == 98, out.stdout + out.stderr
     ran = tmp_path / "ATOM" / "ran"
     temps = {m.name.split(".")[1]: m.read_text() for m in ran.iterdir()}

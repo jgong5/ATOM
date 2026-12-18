@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from test_gate_cpu_mesh import BUILD, TIMED
 from test_gate_gpu_driver_run import ROUTER
 from test_gate_gpu_verdict_through_pipe import _torch
 
@@ -530,3 +531,26 @@ def test_each_process_has_a_temp_root_of_its_own_outside_pytests_numbering(tree)
     temps = [m.read_text() for m in ran.iterdir()]
     assert len(temps) == len(set(temps)) == 3, temps
     assert not any("pytest-of-" in t for t in temps), temps
+
+
+def test_two_processes_never_run_cargo_in_atom_mesh_at_once(tree, tmp_path):
+    mesh = tree / "atom" / "mesh"
+    mesh.mkdir(parents=True)
+    (mesh / "Cargo.toml").write_text("")
+    for name in ("a", "b"):
+        test = BUILD.format(name=name, cwd=str(mesh))
+        (tree / "tests" / f"test_{name}.py").write_text(test)
+    cargo = tmp_path / "bin" / "cargo"
+    cargo.parent.mkdir()
+    cargo.write_text(TIMED)
+    cargo.chmod(0o755)
+    lst = _changed(tree, "tests/test_a.py", "tests/test_b.py")
+    path = f"{cargo.parent}{os.pathsep}{os.environ['PATH']}"
+    out = _run(tree, COMPASS_CHANGED_FILES=lst, PATH=path)
+    assert out.returncode == 0 and "== process 2 of 2" in out.stdout, out.stdout
+    spans = {}
+    for line in cargo.with_suffix(".log").read_text().splitlines():
+        at, _, pid = line.split()[:3]
+        spans.setdefault(pid, []).append(int(at))
+    first, second = sorted(spans.values())
+    assert first[1] <= second[0], f"two processes built in atom/mesh at once: {spans}"
