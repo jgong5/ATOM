@@ -5,8 +5,10 @@
 each kind, it prints exactly the reads `compass.core.hooks.install` leaves on
 the real clock, and their count."""
 
+import contextlib
 import importlib
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -120,6 +122,60 @@ def class_from_import():
         t0 = monotonic()
 
     return B.t0
+
+
+def class_default():
+    class C:
+        from time import monotonic
+
+        def m(self, c=monotonic):
+            return c()
+
+    return C().m()
+
+
+def parameter(time):
+    return time.monotonic()  # a parameter
+
+
+def for_target(modules):
+    for time in modules:
+        return time.monotonic()  # a for target
+
+
+def with_target(context):
+    with context as time:
+        return time.monotonic()  # a with target
+
+
+def assigned(module):
+    time = module
+    return time.monotonic()  # an assignment
+
+
+def lambda_parameter(module):
+    return (lambda time: time.monotonic())(module)
+
+
+def except_target(error):
+    try:
+        raise error
+    except Exception as time:
+        return time.monotonic()  # an except target
+
+
+def walrus(module):
+    (time := module)
+    return time.monotonic()  # a walrus
+
+
+def comprehension_target(modules):
+    started = time.time()
+    return [time.monotonic() for time in modules], started
+
+
+def two_lambdas():
+    return (lambda time: time.perf_counter()), (lambda: time.monotonic())
 """
 LISTED = {"scanned.hooked": ("time", "monotonic", "now")}
 HOOKED = {"mono", "module_attribute", "from_import", "listed_alias"}
@@ -144,6 +200,16 @@ def nested_import():
         return time
 
     return time.monotonic(), inner
+
+
+def first(module):
+    c = module.clock
+    return c
+
+
+def second():
+    c = time.monotonic
+    return c()
 """
 ALLOW_FILES = {"scanned/kept.py": "a tool's provenance stamp, outside any run"}
 ALLOW_SITES = {("scanned/plain.py", "g", "time.time"): ("a kept read", 1)}
@@ -174,8 +240,59 @@ UNHOOKED = [
     ),
     ("hooked", "        t0 = time.monotonic()", "time.monotonic", "A"),
     ("hooked", "        t0 = monotonic()", "time.monotonic", "B"),
+    ("hooked", "        def m(self, c=monotonic):", "time.monotonic", "m"),
+    (
+        "hooked",
+        "    return time.monotonic()  # a parameter",
+        "time.monotonic",
+        "parameter",
+    ),
+    (
+        "hooked",
+        "        return time.monotonic()  # a for target",
+        "time.monotonic",
+        "for_target",
+    ),
+    (
+        "hooked",
+        "        return time.monotonic()  # a with target",
+        "time.monotonic",
+        "with_target",
+    ),
+    (
+        "hooked",
+        "    return time.monotonic()  # an assignment",
+        "time.monotonic",
+        "assigned",
+    ),
+    (
+        "hooked",
+        "    return (lambda time: time.monotonic())(module)",
+        "time.monotonic",
+        "lambda_parameter",
+    ),
+    (
+        "hooked",
+        "        return time.monotonic()  # an except target",
+        "time.monotonic",
+        "except_target",
+    ),
+    ("hooked", "    return time.monotonic()  # a walrus", "time.monotonic", "walrus"),
+    (
+        "hooked",
+        "    return [time.monotonic() for time in modules], started",
+        "time.monotonic",
+        "comprehension_target",
+    ),
+    (
+        "hooked",
+        "    return (lambda time: time.perf_counter()), (lambda: time.monotonic())",
+        "time.perf_counter",
+        "two_lambdas",
+    ),
     ("plain", "    return time.monotonic()", "time.monotonic", "f"),
     ("plain", "    return time.monotonic(), inner", "time.monotonic", "nested_import"),
+    ("plain", "    return c()", "time.monotonic", "second"),
 ]
 LP_NOW = 42.0
 
@@ -222,9 +339,16 @@ def test_the_scan_prints_exactly_the_unhooked_reads_and_their_count(
     assert printed[-1] == f"UNHOOKED_TIME_READS={len(UNHOOKED)}"
 
 
+class _ClockError(Exception):
+    """An error carrying the real `time.monotonic`, caught `as time`."""
+
+    monotonic = staticmethod(time.monotonic)
+
+
 #: Each read of the listed module, by the line holding it, and how a test
 #: takes it from the imported module, a `Window` built before the run's
-#: clock is installed and a `Box` built after.
+#: clock is installed and a `Box` built after. A def whose own name `time`
+#: shadows the listed one is handed the real clock through it.
 READS = {
     "read": ("        return self._clock()", lambda m, w: w.read()),
     "mono": ("        return self._mono()", lambda m, w: w.mono()),
@@ -237,6 +361,38 @@ READS = {
     "step": ("def step(wall_clock=time.monotonic):", lambda m, w: m.step()),
     "tick": ("TICK = functools.partial(time.monotonic)", lambda m, w: m.TICK()),
     "started": ("STARTED = time.time()", lambda m, w: m.STARTED),
+    "class_default": (
+        "        def m(self, c=monotonic):",
+        lambda m, w: m.class_default(),
+    ),
+    "comprehension_target": (
+        "    return [time.monotonic() for time in modules], started",
+        lambda m, w: m.comprehension_target([time])[0][0],
+    ),
+    **{
+        name: (line, lambda m, w, name=name, given=given: getattr(m, name)(given))
+        for name, line, given in (
+            ("parameter", "    return time.monotonic()  # a parameter", time),
+            ("for_target", "        return time.monotonic()  # a for target", [time]),
+            (
+                "with_target",
+                "        return time.monotonic()  # a with target",
+                contextlib.nullcontext(time),
+            ),
+            ("assigned", "    return time.monotonic()  # an assignment", time),
+            (
+                "lambda_parameter",
+                "    return (lambda time: time.monotonic())(module)",
+                time,
+            ),
+            (
+                "except_target",
+                "        return time.monotonic()  # an except target",
+                _ClockError(),
+            ),
+            ("walrus", "    return time.monotonic()  # a walrus", time),
+        )
+    },
     **{
         name: (line, lambda m, w, name=name: getattr(m, name)())
         for name, line in (
