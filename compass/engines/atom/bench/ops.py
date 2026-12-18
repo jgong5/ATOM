@@ -45,8 +45,8 @@ as the FP4 block maxima's own are each copy's own (`PACKED_ROWS`); its
 sparse attention's index lists are
 those its index build writes for the leaf's pass, off a selection spread over
 each row's visible rows (`Stub._lists`), and its DSpark drafter's FP8 window
-read takes the addresses and pointers ATOM's window read builds for the
-drafter's stage layers at the step's state slots (`Stub._windows`), and its
+read takes the drafter's stage layers and the step's state slots as ATOM's
+window read passes them (`Stub._windows`), and its
 draft block and cursor commit its anchors, and its RoPE and attention the
 positions and indices ATOM builds from them, at zero rejections
 (`Stub._block`); at a replayed prefill, layer 39's query rotation and the
@@ -148,9 +148,10 @@ or its blocks when the model keeps no
 per-request state, or, of a decode attention leaf that states its layer's
 window and compress ratio, the plane rows the batch's blocks hold at that
 ratio, a pointer table's (`_CACHE`) its entries, a DSpark window read's
-(`WINDOWS`) a ring row an address, by state slot, a view operator's none, a
-RoPE table's (`TABLES`), a weight or a tensor of a module it names, a row a
-position its call takes, else a token, a table a leaf gathers by token ids
+(`WINDOWS`) its stages' ring rows at its slots, by state slot, a view
+operator's none, a RoPE table's (`TABLES`), a weight or a tensor of a module
+it names, a row a position its call takes, else a token, a table a leaf
+gathers by token ids
 (`GATHERED`) as many rows as its ids, V4.1's index plane (`Stub._plane`)
 the columns below its rows' bounds, aiter's top-k scratch (`TOPK_WORKSPACE`)
 the bytes it launches with, but none of the multi-block path's one cached
@@ -582,6 +583,8 @@ _WRITE_PLANES = "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_pla
 # the DSpark drafter's draft-KV tail, which writes its stages' FP8 windows
 # itself where `PagedAttentionCache.window_target` gives it their rings
 _DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
+# the DSpark drafter's window read, which reads its stages' FP8 rings back
+_WINDOWS = "atom.model_ops.attentions.deepseek_v41.planes:gather_windows"
 V41_NAMES = {
     # its ring at a decode; at a prefill, its staging of the rings and its rows
     **{
@@ -659,6 +662,10 @@ V41_NAMES = {
             ("cached_until", "swa_cached_until"),
         )
     },
+    # the window read's rings, a source a layer, their pointers and its layers' ids
+    (_WINDOWS, "sources"): "attn_metadata_builder.cache.window_sources.{item}",
+    (_WINDOWS, "ptrs"): "attn_metadata_builder.cache.window_ptrs",
+    (_WINDOWS, "layer_ids"): "attn_metadata_builder.cache.window_layer_ids",
     # the cursor commit's segment starts, `step.cu_seqlens_q[:count]`
     (_COMMIT, "starts"): "step.cu_seqlens_q",
     (_ROPE, "positions", "query"): "step.positions",
@@ -806,10 +813,10 @@ LISTS = {
 }
 LISTS |= {(f, s): i for f in _FP8_ATTENTIONS for (_, s), i in LISTS.items()}
 #: DeepSeek-V4.1's DSpark window read over its FP8 pool, by the slots that take
-#: the ring rows' tagged byte addresses and their pointers, which ATOM builds
-#: on the device each step (`PagedAttentionCache.read_windows`, `Stub._windows`).
-_WINDOWS = "atom.model_ops.attentions.deepseek_v41.packed_rows:gather_prefix_rows"
-WINDOWS = {(_WINDOWS, "addresses"), (_WINDOWS, "ptr")}
+#: the drafter's stage layers and the step's state slots, as ATOM passes them
+#: each step (`PagedAttentionCache.read_windows`, `Stub._windows`); its rings,
+#: their pointers and its layers' ids are its cache's (`V41_NAMES`).
+WINDOWS = {(_WINDOWS, "layers"), (_WINDOWS, "slots")}
 #: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
 #: builds take as its pool places a layer's ring, the capture's pool its own.
 RING = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"
@@ -1624,7 +1631,7 @@ class Stub:
                     continue
                 act = self.specs and spec["role"] == "activation"
                 listed = LISTS.get((op["op"], path)) if act else None
-                window = act and (op["op"], path) in WINDOWS
+                window = self.specs and (op["op"], path) in WINDOWS
                 block = self.specs and drafted and BLOCK.get((op["op"], path))
                 replayed = act and not block and REPLAYED.get((op["op"], path))
                 stages = act and (op["op"], path) == STAGE_LAYERS
@@ -1806,9 +1813,9 @@ class Stub:
 
     def _windows(self, cache, live, op) -> dict[str, torch.Tensor]:
         """What DeepSeek-V4.1's FP8 window read (`WINDOWS`) takes, by name, as
-        `PagedAttentionCache.read_windows` builds it (`_decode_windows`) for
-        the drafter's stage layers at the step's first state slots, as many as
-        `op`'s addresses name a ring of each stage, its gather not launched."""
+        `PagedAttentionCache.read_windows` passes it (`_decode_windows`): the
+        drafter's stage layers and the step's first state slots, as many as
+        `op`'s, its gather not launched."""
         from atom.model_ops.attentions.deepseek_v41 import cache as v41
 
         model = getattr(getattr(self.runner, "drafter", None), "model", None)
@@ -1816,13 +1823,13 @@ class Stub:
         if not hasattr(model, "_context_layer_ids") or slots is None:
             raise ValueError("no DSpark drafter here reads its window rings")
         layers = model._context_layer_ids(slots.device)
-        rows = op["args"]["addresses"]["shape"][0] // (len(layers) * self.ring)
+        rows = op["args"]["slots"]["shape"][0]
         got = {}
 
-        def gather(pool, addresses, ptr, *_):
-            got.update({"read_windows.addresses": addresses, "read_windows.ptr": ptr})
+        def gather(sources, ptrs, layer_ids, layers, slots, *_):
+            got.update({"read_windows.layers": layers, "read_windows.slots": slots})
 
-        with patch.object(v41, "gather_prefix_rows", gather):
+        with patch.object(v41, "gather_windows", gather):
             cache._decode_windows(layers.long()[:, None, None], slots[:rows])
         return got
 
@@ -2163,9 +2170,13 @@ class Stub:
                 entry = _span(*rest) * itemsize
                 if name.startswith(_CACHE.format(ratio="")):
                     unit, history = shape[cut], 0  # a pointer table, at its entries
-                if (op["op"], "addresses") in WINDOWS:  # a ring row an address
-                    entry, slotted = self.row, 1
-                    unit = op["args"]["addresses"]["shape"][0]
+                if op["op"] == _WINDOWS:
+                    # its stages' ring rows at its slots, both planes a row,
+                    # read through `ptrs`; of its sources and layer ids, none
+                    args, entry, slotted, history = op["args"], self.row, 1, 0
+                    stages = torch.Size(args["layers"]["shape"]).numel()
+                    rings = stages * args["slots"]["shape"][0]
+                    unit = rings * args["ring"] if slot == "ptrs" else 0
                 nbytes, need = entry * (unit + history), None
                 shared[slotted] += entry * unit
                 shared[1] += entry * history
@@ -2936,7 +2947,8 @@ def _ratio(op, path, known=None):
 
 def _named(op, path, spec, pool, known=None) -> dict | None:
     """`pool`'s buffers `V41_NAMES` names for `op`'s `path`, at its ratio or each
-    `known` one, of `spec`'s dtype, its shape and stride first if any; or None."""
+    `known` one and, an item of a sequence, its index, of `spec`'s dtype, its
+    shape and stride first if any; or None."""
     key = op["op"], _keyed(op["args"], path)
     role = (op["args"].get("self") or {}).get("role")
     if op["op"] == _ROPE:  # over one head a ratio's index keys, over more a query
@@ -2947,7 +2959,8 @@ def _named(op, path, spec, pool, known=None) -> dict | None:
     wanted = wanted if isinstance(wanted, tuple) else (wanted,)
     ratio = _ratio(op, path, known)
     ratios = [ratio] if ratio is not None else sorted(set((known or {}).values()))
-    names = [w.format(ratio=r) for w in wanted for r in ratios or [None]]
+    item = path.rpartition(".")[2]
+    names = [w.format(ratio=r, item=item) for w in wanted for r in ratios or [None]]
     for n in names:  # past a buffer: its first row, or it widened to int64
         base, _, last = n.rpartition(".")
         if n not in pool and base in pool and last in ("0", "long"):
