@@ -4670,6 +4670,18 @@
    "mechanism_why": "a loop over a file in a measuring command, which cannot park"
   },
   {
+   "id": "compass/tools/clock_scan.py::_resolve::while paths::spin_loop#0",
+   "file": "compass/tools/clock_scan.py",
+   "symbol": "_resolve",
+   "call": "while paths",
+   "expr": "while paths",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "the clock scan's worklist over one name's alias bindings; each key is expanded at most once along a path, so it ends, and parks on nothing",
+   "mechanism": "K9",
+   "mechanism_why": "a loop over a parsed module in a static scan command, which cannot park; no server or simulated run starts it"
+  },
+  {
    "id": "compass/pricing/step/calib/engine.py::Engine.run_segment::while self._open::spin_loop#0",
    "file": "compass/pricing/step/calib/engine.py",
    "symbol": "Engine.run_segment",
