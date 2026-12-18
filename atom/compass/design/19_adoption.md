@@ -1235,11 +1235,11 @@ the run's provenance.
    laws' capture ladder one the candidate's is a non-empty prefix of (`09` D54). The check compares the
    ATOM digest of the tree `atom` resolves under
    (`compass/engines/atom/run/__init__.py::atom_digest`, the sha256 of ATOM's Python less
-   Compass's own code, then of the LP runtime's real-run code in `compass/core/runtime.py`,
-   which every key reads) with the head's: the digest of the `atom/` and runtime file
+   Compass's own code, then of the real-run code of the LP runtime and the clock shims in `compass/core/{runtime,time_shim,zmq_shim}.py`,
+   which every key reads) with the head's: the digest of the `atom/` and the runtime and shim files
    the integration branch's tip holds, or the commit the space file freezes (D110), which
    must be one of that branch's. It computes that digest where it runs, in the search's
-   container, over the `atom/` and runtime file that `git archive` ships from the clone the tree belongs
+   container, over the `atom/` and the runtime and shim files that `git archive` ships from the clone the tree belongs
    to, at the integration branch's remote-tracking ref, which the guide fetches on the
    host before a search, or at the frozen commit: git reads the local repository, which
    needs git in the container, as the ATOM images carry it, and no network. It names the
@@ -1247,7 +1247,7 @@ the run's provenance.
    repository to read. A tree whose digest differs, as an older checkout, a release or a
    local patch may, is *refused*, both digests named:
    only the head is supported, other trees waiting for after v1 (#3122). A tree that
-   differs from the head only outside ATOM's Python and the runtime's real-run code, most
+   differs from the head only outside ATOM's Python and the runtime's and the shims' real-run code, most
    Compass code tasks' own included,
    reads every key the head reads, and passes. Each input's ATOM digest (a step law's
    `source_root`, host laws' `atom`, readings' `atom_src`) is then held against the
@@ -1358,7 +1358,7 @@ run` takes a law file's step law and host laws at the key the file states
 backend fitted under another engine configuration refuses to run.
 
 **Rejected.** Comparing commits to tell the head: it also refuses every tree that differs
-from the head only outside ATOM's Python and the runtime's real-run code, most trees and
+from the head only outside ATOM's Python and the runtime's and the shims' real-run code, most trees and
 most Compass code tasks' own among them, though each reads the head's keys; in the week to `671e2ac9d`, 250 integration
 commits moved the tree and 8 moved the digest (`07` D41). A re-keyed copy of a store law
 published at the head's key: it would answer as fitted at the head, the re-validation
@@ -1925,7 +1925,7 @@ would name no configuration until then, and the same rows could give another set
   (`atom/compass/run/step_grid.py::MORI`); atomesh is built from that tree
   (`atom/compass/run/__init__.py::router_binary`). Two of the user's pass the check unheld
   and may still move a run: Compass's own code, which `atom_digest` leaves out
-  (`COMPASS_ONLY`) but for the LP runtime's real-run code in `compass/core/runtime.py`,
+  (`COMPASS_ONLY`) but for the real-run code of the LP runtime and the clock shims in `compass/core/{runtime,time_shim,zmq_shim}.py`,
   and the tokenizer, since the model key holds `config.json` alone
   (`atom/compass/drive/runfile.py::_model_digest`) and the run only warns on a
   `tokenizer.json` other than the host laws' (`atom/compass/run/__init__.py::tokenizer`). A
@@ -3421,7 +3421,7 @@ Kimi-K3's case K4, and the command that writes an offload entry (#3417).
 | Where | Change | Decisions |
 |---|---|---|
 | `atom/compass/advice/` (new), `atom/compass/cli.py` | `compass advice`: the space file, its Store entry included, the check's states, the simulation, the results, `dashboard.html` | D109, D110, D111, D115 |
-| `atom/compass/drive/reuse.py` (new), `drive/lacking.py`, `drive/run.py`, `run/__init__.py::atom_digest` | the reuse check, the head's digest taken over the `atom/` and LP runtime file a commit holds; `run --check` on a P/D side, resolved as `deploy.sh` does, and naming a step linear law's scheduled decode rungs with no vector | D109, D112 |
+| `atom/compass/drive/reuse.py` (new), `drive/lacking.py`, `drive/run.py`, `run/__init__.py::atom_digest` | the reuse check, the head's digest taken over the `atom/` and the LP runtime and shim files a commit holds; `run --check` on a P/D side, resolved as `deploy.sh` does, and naming a step linear law's scheduled decode rungs with no vector | D109, D112 |
 | `atom/compass/backends/step_linear_plan.py` (new), beside `step_grid_plan.py` | the record list | D113 |
 | `atom/compass/backends/step_linear_fit.py` | `08` D47's three figures per kind over each leave-one-run-out fold, as `validate/cost.py` computes them, in the law and its report; the records' ATOM digest, `records_atom` | D112 |
 | `scripts/compass/calibrate.sh`, `drive/lacking.py`, `advice/check.py` | `STORE`, a GPU list, `status`, per-step timing; a 1P1D configuration, each record a `deploy.sh record`, fitting only the sides its store will lack, a side an earlier candidate's calibration publishes there borrowed | D113 |

@@ -4,7 +4,7 @@
 """The LP clock for the KV state tier's own clock reads, in a simulated run.
 
 ATOM's KV state tier reads the standard library's clock itself, not through
-`atom.utils.time_shim`:
+`compass.core.time_shim`:
 
 - `StateOffloadIndex`'s touch, verify and hold ages, in `atom.model_engine.state_offload`;
 - the Kimi-K3 joint park's arm and reclaim stamps;
@@ -25,7 +25,7 @@ no clock at all (`tests/compass/test_kv_simulated_connector.py`).
 import importlib
 
 #: The engine modules of the state tier that read the clock themselves. Each
-#: entry gives the name the module reads it by, and `atom.utils.time_shim`'s
+#: entry gives the name the module reads it by, and `compass.core.time_shim`'s
 #: name for the reading of it that takes the LP clock (None: the shim module
 #: itself).
 STATE_CLOCK_READS = (
@@ -45,7 +45,7 @@ def install() -> None:
     runtime is installed, so this is idempotent and harmless in any process.
     A module that no longer reads a name refuses, since its read would then
     age on the wall clock unseen."""
-    from atom.utils import time_shim
+    from compass.core import time_shim
 
     for module, name, reading in STATE_CLOCK_READS:
         held = importlib.import_module(module)

@@ -253,8 +253,7 @@ What a row's state means:
 - **calibrate.sh refuses a resume (`started with other inputs`):** its `inputs`
   hold the commit's SHA as `tree`, `DURATION_S`, the traces, the arguments and
   the store.
-  - After a commit that touched only `compass`, outside the LP runtime's
-    real-run code in `compass/core/runtime.py` (the laws' ATOM digest
+  - After a commit that touched only `compass`, outside the real-run code of the LP runtime and the clock shims in `compass/core/{runtime,time_shim,zmq_shim}.py` (the laws' ATOM digest
     leaves the rest out), copy `inputs` aside and move its first line to the new
     commit (`cal_fits.sh`'s header).
   - After any other commit, calibrate anew.

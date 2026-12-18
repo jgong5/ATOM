@@ -1249,12 +1249,12 @@ disabled as the law's records did, under the stack the law is keyed to.
    2026-10-29). Every row's ATOM src cell (D43) and every key's `source_root` field read
    `atom/compass/run/__init__.py::atom_digest`: the sha256 of every `atom/**/*.py` file,
    less the Compass code `COMPASS_ONLY` names and the `atom/_version.py` that
-   `pip install -e .` writes, then of the LP runtime's real-run code outside `atom/`
-   (`compass/core/runtime.py`, less the names `COMPASS_ONLY` gives it), the `atom` value
+   `pip install -e .` writes, then of the real-run code of the LP runtime and the clock shims outside `atom/`
+   (`compass/core/{runtime,time_shim,zmq_shim}.py`, less the names `COMPASS_ONLY` gives each), the `atom` value
    of the host key. It is a
    reading kind of its own, `atom_py`, and a record's value is its `run.json`
    `host_key.atom`. A commit that edits no Python file under `atom/` outside Compass's
-   code and none of the runtime's real-run code, a doc or a test, moves no reading and no key; in the week to `671e2ac9d`, 250 integration commits moved
+   code and none of the runtime's and the shims' real-run code, a doc or a test, moves no reading and no key; in the week to `671e2ac9d`, 250 integration commits moved
    the tree and 8 moved this digest. Compass's measuring code stays outside it, as it has
    for host laws since [#935](https://github.com/jgong5/ATOM/issues/935): a change to
    what a measurement yields republishes its entries by hand. Provenance keeps the tree,
@@ -1433,8 +1433,8 @@ Consequences worth noting:
 - The ATOM src column reads the host key's `atom` digest, not the git tree (D41 rule 2,
   2026-10-29 on [#2310](https://github.com/jgong5/ATOM/issues/2310#issuecomment-6497009949)):
   a doc, a test or the Compass code `COMPASS_ONLY` leaves out moves no cell, and any
-  other Python file under `atom/` does, as does the LP runtime's real-run code in
-  `compass/core/runtime.py`.
+  other Python file under `atom/` does, as does the real-run code of the LP runtime and the clock shims in
+  `compass/core/{runtime,time_shim,zmq_shim}.py`.
 - An `op_graph`'s ATOM src cell reads **its files**, not the whole source (#3156): each
   file under ATOM's and aiter's roots its trace's process had imported, whose body ran,
   or opened to read by the time it traced the graph, each with its own digest, ATOM's

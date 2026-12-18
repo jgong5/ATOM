@@ -381,15 +381,15 @@ recipe's own tree this way. Its record is `ALIGNMENT.md` in the case's directory
 
 **When it applies**: the user's tree prints another digest than the head's.
 `scripts/compass/pair/digest.py` computes one without importing ATOM. It
-reads a commit's `atom/`, and the LP runtime's `compass/core/runtime.py` where the
-commit holds it, as `git archive` ships them into an empty directory `$D`, as
+reads a commit's `atom/`, and the LP runtime's and the clock shims' `compass/core/{runtime,time_shim,zmq_shim}.py`
+where the commit holds them, as `git archive` ships them into an empty directory `$D`, as
 the check reads the head (`compass/engines/atom/run/__init__.py::committed_atom_digest`),
 and the `run/__init__.py` whose `COMPASS_ONLY` it leaves out: the tree's own, or the
 head's for a tree without Compass:
 
 ```bash
 mkdir -p $D && git -C $T archive <commit> atom \
-  $(git -C $T ls-tree --name-only <commit> -- compass/core/runtime.py) | tar -x -C $D
+  $(git -C $T ls-tree --name-only <commit> -- compass/core/runtime.py compass/core/time_shim.py compass/core/zmq_shim.py) | tar -x -C $D
 python3 $T/scripts/compass/pair/digest.py $D/atom $T/compass/engines/atom/run/__init__.py
 ```
 
@@ -440,7 +440,7 @@ where:
   the user's, not a part Compass needs, and a test of a committed law at the head's
   digest. A test of a part Compass needs that fails shows the alignment dropped it:
   restore that part. Where the user's ATOM moved under Compass, fix Compass in
-  its own paths outside the LP runtime's real-run code, which keeps the digest: the case's `e24b6af82`, `33e0d1fdb` and
+  its own paths outside the real-run code of the LP runtime and the clock shims, which keeps the digest: the case's `e24b6af82`, `33e0d1fdb` and
   `7c940caa2`, which the head lacks, so a tree with the same features needs their like.
   A wait the user's engine takes on the wall clock, which the gate's clock lint
   (`tests/compass/test_clock_source_lint.py`) names, costs no simulated time: moving
@@ -473,8 +473,8 @@ So each step runs by its own command, from a `snapshot.sh` tree of the aligned c
    tokens (`irsw4/simIR.sh`). No result table: the case tabulated its grid's metrics.
 
 **Keeping it current.** A merge that changes only what `COMPASS_ONLY` leaves out, or
-neither Python under `atom/` nor the LP runtime's real-run code in
-`compass/core/runtime.py`, keeps the digest, so every law at it still serves: run
+neither Python under `atom/` nor the real-run code of the LP runtime and the clock shims in
+`compass/core/{runtime,time_shim,zmq_shim}.py`, keeps the digest, so every law at it still serves: run
 `digest.py` before and after. The case's `a925f8687` merged `647be38f0`, Compass's
 paths only, at `65213876eabd…` both sides; `209a8fcc1` (the decode law's,
 `calD/calD_go.sh`) and `4eb110eb5` (the grid's, `gridq8.sh`), Compass's work on

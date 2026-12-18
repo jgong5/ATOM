@@ -9905,8 +9905,8 @@
    "mechanism_why": "a NOBLOCK send, which cannot park"
   },
   {
-   "id": "atom/utils/zmq_shim.py::_ChannelSocket.recv_string::self.recv()::socket_recv#0",
-   "file": "atom/utils/zmq_shim.py",
+   "id": "compass/core/zmq_shim.py::_ChannelSocket.recv_string::self.recv()::socket_recv#0",
+   "file": "compass/core/zmq_shim.py",
    "symbol": "_ChannelSocket.recv_string",
    "call": "self.recv",
    "expr": "self.recv()",

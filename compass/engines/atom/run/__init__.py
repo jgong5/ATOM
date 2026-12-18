@@ -588,7 +588,8 @@ COMPASS_ONLY = {
     "compass": None,
     "utils/compass_loop.py": None,
     "utils/clock.py": None,
-    "utils/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
+    "utils/time_shim.py": None,
+    "utils/zmq_shim.py": None,
     "../compass/core/runtime.py": {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
         *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
@@ -597,6 +598,8 @@ COMPASS_ONLY = {
         *("COLLECTIVES", "_on_host", "settle_before_collectives"),
         *("START", "STEP", "HAND_IN"),
     },
+    "../compass/core/time_shim.py": {"read_time", "read_perf_counter"},
+    "../compass/core/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
 }
 #: The `COMPASS_ONLY` paths outside the package.
 OUTSIDE = tuple(k for k in COMPASS_ONLY if k.startswith("../"))
@@ -4858,7 +4861,7 @@ def host_cpu() -> str:
 
 def host_key(config) -> dict:
     """What host laws are keyed by: this host's CPU, ATOM's source less
-    `COMPASS_ONLY` with the LP runtime's real-run code (`atom_digest`), the
+    `COMPASS_ONLY` with the real-run code of the LP runtime and the clock shims (`atom_digest`), the
     served config.json and the engine config a step grid
     bundle is keyed by."""
     from compass.engines.atom.run.step_grid import keyed

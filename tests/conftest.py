@@ -58,7 +58,9 @@ kfd_pid()
 
 from atom import quant_spec
 from atom.config import Config
+from atom.metrics.exporter import AtomMetricsExporter
 from atom.model_engine.block_manager import BlockManager
+from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
@@ -373,6 +375,26 @@ def keep_envs_lazy():
             delattr(envs, name)
 
 
+_SAMPLED = ((AtomMetricsExporter, "update"), (EngineUtilityHandler, "push_metrics"))
+
+
+@pytest.fixture(autouse=True)
+def keep_metrics_unsampled():
+    """Undo the metrics samplers a simulated LP started in this process leaves.
+
+    A frontend or engine LP started in-process (`run.frontend`, `run.engine`)
+    wraps `AtomMetricsExporter.update` or `EngineUtilityHandler.push_metrics`
+    with its sampler for the rest of the process, as a real run needs. A later
+    test that pushes metrics through its own doubles then runs that sampler and
+    fails, files away from the test that started the LP; every test that starts
+    one would otherwise have to put both back itself.
+    """
+    held = [(cls, name, vars(cls)[name]) for cls, name in _SAMPLED]
+    yield
+    for cls, name, own in held:
+        setattr(cls, name, own)
+
+
 _SHIM_SWAPPED = ("Context", "Poller", "Socket")
 
 
@@ -381,7 +403,7 @@ def keep_zmq_shim_choosing():
     """Fail the test that leaves `zmq_shim` a fixed `Context`, `Poller` or
     `Socket`, and undo it.
 
-    `atom.utils.zmq_shim` picks each of the three on every read, through a
+    `compass.core.zmq_shim` picks each of the three on every read, through a
     module-level `__getattr__`: pyzmq's with no LP runtime installed, the
     runtime's own with one. `monkeypatch.setattr` on the shim restores by
     `setattr`, so the pyzmq class it read stays in the module dict, and a later
@@ -394,7 +416,7 @@ def keep_zmq_shim_choosing():
     after monkeypatch's undo.
     """
     yield
-    shim = sys.modules.get("atom.utils.zmq_shim")
+    shim = sys.modules.get("compass.core.zmq_shim")
     fixed = [n for n in _SHIM_SWAPPED if shim is not None and n in vars(shim)]
     for name in fixed:
         delattr(shim, name)
