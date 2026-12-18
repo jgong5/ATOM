@@ -26,25 +26,36 @@ exits 1 when `n` is not 0 or `TREE` holds no module.
 listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` (the
 shim's three), it runs only when a def is called, and the chain of names it is
 called through reaches a listed name before an alias bound at import. A listed
-module hands out whichever clock is current when the attribute is read, so a
-clock read off it counts only when it is read at the call. Anything else is
-unhooked: the other clocks, which the shim does not expose; a read that runs
-at import, before the post-import hook rebinds; an alias such as
-`now = time.monotonic` at module level, which keeps the real clock unless
-`now` itself is listed; a name imported inside a def or a class body in one, which is local
-and never rebound, and any alias taken off it; a clock read off a listed module into
-an alias inside a def (`self._clock = time.time` in `__init__`), which keeps
-the real clock when the def ran before the run's clock was installed; and the
-clock bound as a value where the installer cannot reach it -- a parameter
-default (`def step(clock=time.monotonic)`), a class attribute and the callable
-of a `functools.partial`.
+name counts only where it resolves to the module's own global, the one
+`install` rebinds. A listed module hands out whichever clock is current when
+the attribute is read, so a clock read off it counts only when it is read at
+the call. Anything else is unhooked: the other clocks, which the shim does not
+expose; a read that runs at import, before the post-import hook rebinds; an
+alias such as `now = time.monotonic` at module level, which keeps the real
+clock unless `now` itself is listed; a name a def, a lambda, a class body or a
+comprehension binds for itself -- an import, a parameter, an assignment, a
+`for`, `with`, `except ... as` or walrus target -- which is local and never
+rebound, even when it shadows a listed name, and any alias taken off it; a
+clock read off a listed module into an alias inside a def
+(`self._clock = time.time` in `__init__`), which keeps the real clock when the
+def ran before the run's clock was installed; and the clock bound as a value
+where the installer cannot reach it -- a parameter default
+(`def step(clock=time.monotonic)`), a class attribute and the callable of a
+`functools.partial`.
 
 Reads are found by parsing rather than by matching text, because the forms that
 matter are not all spelled the same. `from time import monotonic` followed by a
 bare `monotonic()` is the same read as `time.monotonic()`, and a text search for
 the second does not find the first. Imports and the aliases assigned from them
 are resolved to the name they came from, and the call target is compared against
-that -- so `now = time.monotonic` followed by `now()` is found as well.
+that -- so `now = time.monotonic` followed by `now()` is found as well. A
+chain that reaches no import stands for a value the scan cannot trace, and the
+read keeps any clock spelling it had on the way: `time = x` then
+`time.monotonic()` counts, as a parameter named `time` does. Each
+name is resolved in the scope that binds it where it is read, as the standard
+library's `symtable` scopes it, so an alias in one def is not taken for a name
+another def binds; a parameter default and a decorator resolve in the scope
+around their def.
 
 **What this scan does not see.** Naming the blind spots is part of the check,
 because a check whose limits are unstated gets read as a guarantee:
@@ -55,8 +66,9 @@ because a check whose limits are unstated gets read as a guarantee:
   and not in this one's text;
 * a name bound to the result of a call rather than to a name, since only a
   dotted name on the right of an assignment is followed;
-* scope: a name bound anywhere in the file is treated as bound everywhere in
-  it, so a local alias in one function is resolved in another;
+* an attribute alias (`self._clock = time.time`) is keyed by its spelling over
+  the file, since no scope binds an attribute: `self._clock` bound in one class
+  is taken for `self._clock` in another;
 * a clock handed around as a value other than the three forms above: a walrus,
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
@@ -79,6 +91,7 @@ import argparse
 import ast
 import importlib
 import os
+import symtable
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -186,14 +199,14 @@ class ClockScan:
         if self.allowed(path) is not None:
             return ()
         tree = ast.parse(source, filename=path)
+        names = _Scopes(tree, source, path)
         deferred = _deferred(tree)
-        in_def = _imported_in_defs(tree)
-        origins, imported, at_import = _origins(tree, deferred, in_def)
-        listed = set(self.hooked.get(_module_name(path), ())) if self.hooked else set()
+        origins, imported, at_import = _origins(tree, deferred, names.binding)
+        module = names.module.get_id()
+        listed = {(module, name) for name in self.hooked.get(_module_name(path), ())}
 
         def resolve(node):
-            local = in_def.get(id(node), {})
-            return _resolve(_dotted(node), origins | local, imported | set(local))
+            return _resolve(_dotted(node), node, origins, imported, names.binding)
 
         spans = scopes(tree)
         found = []
@@ -204,9 +217,7 @@ class ClockScan:
             if (
                 call in HOOKED_READS
                 and id(node) in deferred
-                and _hooked(
-                    chain, listed - set(in_def.get(id(node), {})), at_import, called
-                )
+                and _hooked(chain, listed, at_import, called)
             ):
                 continue
             found.append(
@@ -368,48 +379,46 @@ def _dotted(node) -> str | None:
     return ".".join(reversed(parts))
 
 
-def _origins(tree, deferred, in_def) -> tuple[dict[str, str], set[str], set[str]]:
-    """Local name -> the dotted name it stands for: imports outside every def,
-    and aliases of them, an alias of a name its def imports taken as what
-    that import stands for;
-    the local names whose origin is an import; and the aliases bound at import,
-    outside every def.
+def _origins(tree, deferred, binding) -> tuple[dict, set, set]:
+    """Each binding -> the dotted name it stands for, beside the node whose
+    scope that name is read in; the bindings an import made; and the aliases
+    bound at import, outside every def. A binding is (scope, name), the scope
+    being what `binding` returns for the name where it is bound.
 
     An alias is an assignment whose right-hand side is a dotted name, and it is
     recorded whole -- `self._clock = time.perf_counter` binds `self._clock`, not
     `self` -- so that the call it enables resolves the same way an import does.
-    The first binding a name gets is the one kept: a name assigned twice says
-    two things, and the check is not an interpreter.
+    An attribute is not a name any scope binds, so its scope is None: it is
+    keyed by its spelling over the whole file. The first binding a key gets is
+    the one kept: a name assigned twice says two things, and the check is not
+    an interpreter.
 
     A relative import keeps its leading dots, so a sibling module that happens
     to be called `time` resolves to `.time` and never to the standard library.
     """
-    origins: dict[str, str] = {}
-    imported: set[str] = set()
-    at_import: set[str] = set()
+    origins: dict = {}
+    imported: set = set()
+    at_import: set = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for name, origin in _bindings(node) if id(node) not in deferred else ():
-                if name not in origins:
-                    origins[name] = origin
-                    imported.add(name)
+            for name, origin in _bindings(node):
+                key = (binding(node, name), name)
+                if key not in origins:
+                    origins[key] = origin, node
+                    imported.add(key)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             source = _dotted(node.value)
             if source is None:
                 continue
-            local = in_def.get(id(node), {})
-            head, dot, rest = source.partition(".")
-            if head in local:
-                source = local[head] + dot + rest
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 name = _dotted(target)
-                if name is not None and name != source:
-                    if name not in origins and head in local:
-                        imported.add(name)
-                    origins.setdefault(name, source)
-                    if id(node) not in deferred:
-                        at_import.add(name)
+                if name is None or name == source:
+                    continue
+                key = (None, name) if "." in name else (binding(node, name), name)
+                origins.setdefault(key, (source, node))
+                if id(node) not in deferred:
+                    at_import.add(key)
     return origins, imported, at_import
 
 
@@ -424,105 +433,205 @@ def _bindings(node):
             yield alias.asname or alias.name, package + alias.name
 
 
-def _imported_in_defs(tree) -> dict[int, dict[str, str]]:
-    """Node id -> the names imported by the defs and class bodies whose scope
-    holds it, with what each stands for. Such a name is local, and `install`
-    never rebinds it. A def's names come from its own body, not from the defs
-    and classes in it, and reach the defs it holds by closure; a class body's
-    reach only its own statements, not its methods."""
-    found: dict[int, dict[str, str]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            inside = list(_own_nodes(node.body))
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            inside = [inner for statement in node.body for inner in ast.walk(statement)]
+#: The name `symtable` gives the table of each scope the source does not name.
+_TABLE_NAMES = {
+    ast.Lambda: "lambda",
+    ast.GeneratorExp: "genexpr",
+    ast.ListComp: "listcomp",
+    ast.SetComp: "setcomp",
+    ast.DictComp: "dictcomp",
+}
+
+#: The binding of a name local to a comprehension `symtable` folded into the
+#: table holding it.
+_COMPREHENSION = "comprehension"
+
+
+class _Scopes:
+    """Where each name a module's nodes read is bound, as `symtable` scopes it.
+
+    Each table is paired with the node that opens it -- a def, a class, a
+    lambda or a comprehension -- by its name and line, and, among the tables
+    alike in both, by the order `symtable` makes them: the parts that run where
+    the node stands (defaults, decorators, bases, a comprehension's first
+    iterable) before the node's own body. A table or node left unpaired is an
+    error, not a guess. Python 3.12 folds a list, set or dict comprehension
+    into the table holding it, so such a comprehension's targets are taken
+    from the tree: a name one binds is local to it, not to that table.
+    """
+
+    def __init__(self, tree, source: str, path: str) -> None:
+        self.module = symtable.symtable(source, path, "exec")
+        #: id(node) -> its table, and the names comprehensions around it bind.
+        self.at: dict = {}
+        #: table id -> the same pair for where a name free in the table resolves.
+        self.enclosing: dict = {}
+        #: table id -> (name, line) -> its child tables not yet paired.
+        unpaired = {self.module.get_id(): _children(self.module)}
+        stack = [(tree, self.module, frozenset(), False)]
+        while stack:
+            node, table, inlined, opened = stack.pop()
+            parts = _parts(node)
+            if not opened:
+                # A scope's own table opens after the parts it runs where it stands.
+                self.at[id(node)] = table, inlined
+                then = [] if parts is None else [(node, table, inlined, True)]
+                now = ast.iter_child_nodes(node) if parts is None else parts[0]
+                stack.extend(
+                    then + [(part, table, inlined, False) for part in now][::-1]
+                )
+                continue
+            name = getattr(node, "name", None) or _TABLE_NAMES[type(node)]
+            tables = unpaired[table.get_id()].get((name, node.lineno))
+            if tables:
+                child = tables.pop(0)
+                up = table, inlined
+                if table.get_type() == "class":
+                    outer, around = self.enclosing[table.get_id()]
+                    up = outer, around | inlined
+                self.enclosing[child.get_id()] = up
+                unpaired[child.get_id()] = _children(child)
+                table, inlined = child, frozenset()
+            elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)):
+                inlined = inlined | {
+                    target.id
+                    for generator in node.generators
+                    for target in ast.walk(generator.target)
+                    if isinstance(target, ast.Name)
+                }
+            else:
+                raise ValueError(f"{path}:{node.lineno}: no symbol table for {name}")
+            stack.extend((part, table, inlined, False) for part in reversed(parts[1]))
+        left = [
+            key for tables in unpaired.values() for key, rest in tables.items() if rest
+        ]
+        if left:
+            raise ValueError(f"{path}: no node for the symbol tables of {left}")
+
+    def binding(self, node, name: str):
+        """The scope binding `name` where `node` reads it: a table's id, or
+        `_COMPREHENSION` for a target of a comprehension folded into its table.
+
+        A name a scope assigns, imports or takes as a parameter is bound there;
+        a free one in the nearest def around it, past class bodies; any other
+        at module scope.
+        """
+        table, inlined = self.at[id(node)]
+        while name not in inlined and table.get_type() != "module":
+            if name in table.get_identifiers():
+                symbol = table.lookup(name)
+                if symbol.is_global():
+                    break
+                if not symbol.is_free():
+                    return table.get_id()
+            table, inlined = self.enclosing[table.get_id()]
+        return _COMPREHENSION if name in inlined else self.module.get_id()
+
+
+def _parts(node):
+    """The nodes a scope evaluates where it stands, and those it evaluates in
+    its own table, each in the order `symtable` visits them; None for a node
+    that opens no scope."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = node.args
+        params = (*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs)
+        outside = [*args.defaults, *args.kw_defaults, *node.decorator_list]
+        outside += getattr(node, "type_params", [])
+        outside += [param.annotation for param in (*params, args.kwarg) if param]
+        return [part for part in outside + [node.returns] if part], node.body
+    if isinstance(node, ast.Lambda):
+        outside = [*node.args.defaults, *node.args.kw_defaults]
+        return [part for part in outside if part is not None], [node.body]
+    if isinstance(node, ast.ClassDef):
+        outside = [*node.decorator_list, *getattr(node, "type_params", ())]
+        return outside + [*node.bases, *node.keywords], node.body
+    if isinstance(node, tuple(_TABLE_NAMES)):
+        first, *rest = node.generators
+        last = [node.value, node.key] if isinstance(node, ast.DictComp) else [node.elt]
+        return [first.iter], [first.target, *first.ifs, *rest, *last]
+    return None
+
+
+def _children(table) -> dict:
+    """(name, line) -> the def, class, lambda and comprehension tables directly
+    in `table`, in the order `symtable` made them. A table of another kind --
+    the type parameters of a generic def -- is looked through."""
+    found: dict = {}
+    for child in table.get_children():
+        if child.get_type() in ("function", "class"):
+            found.setdefault((child.get_name(), child.get_lineno()), []).append(child)
         else:
-            continue
-        names = {}
-        for inner in _own_nodes(node.body):
-            if isinstance(inner, (ast.Import, ast.ImportFrom)):
-                for name, origin in _bindings(inner):
-                    names.setdefault(name, origin)
-        for inner in inside if names else ():
-            # `ast.walk` reaches an outer scope first, so an inner one's import wins.
-            found[id(inner)] = found.get(id(inner), {}) | names
+            for line, tables in _children(child).items():
+                found.setdefault(line, []).extend(tables)
     return found
 
 
-def _own_nodes(statements):
-    """The nodes of `statements` outside the defs and classes they hold."""
-    stack = list(statements)
-    while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            stack.extend(ast.iter_child_nodes(node))
-
-
-def _hooked(chain, listed: set[str], at_import: set[str], called: bool) -> bool:
+def _hooked(chain, listed: set, at_import: set, called: bool) -> bool:
     """Does the installer reach a read through `chain`, what `_resolve` returns?
 
-    The first listed name must come before any alias bound at import. A listed
-    name standing for the clock itself is rebound to a shim read that takes
-    the run's clock on each call. A listed module hands out whichever clock is
-    current when an attribute is read off it, so its clock is the run's only
-    when that read happens at the call itself: not through an alias bound
-    beforehand (`self._clock = time.time`, run before the runtime is
+    The first listed binding must come before any alias bound at import. A
+    listed name standing for the clock itself is rebound to a shim read that
+    takes the run's clock on each call. A listed module hands out whichever
+    clock is current when an attribute is read off it, so its clock is the
+    run's only when that read happens at the call itself: not through an alias
+    bound beforehand (`self._clock = time.time`, run before the runtime is
     installed), and not where the value is kept rather than called.
     """
     taken = False
-    for name, whole in chain:
-        if name in listed:
+    for key, whole in chain:
+        if key in listed:
             return whole or (called and not taken)
-        if name in at_import:
+        if key in at_import:
             return False
         taken = taken or whole
     return False
 
 
-def _resolve(
-    call: str | None, origins: dict[str, str], imported: set[str]
-) -> tuple[str | None, tuple[tuple[str, bool], ...]]:
+def _resolve(call: str | None, node, origins: dict, imported: set, binding):
     """Rewrite a call's head through the imports and aliases that introduced it,
-    beside the names it was rewritten through, in order, each with whether the
-    whole name was rewritten rather than its head.
+    beside the bindings it was rewritten through, in order, each with whether
+    the whole name was rewritten rather than its head.
 
-    An alias can stand on an alias, and `ast.walk` does not visit the bindings
-    in the order they were written, so the chain is followed rather than
-    stepped once. Each name is expanded at most once along a chain: a name can
-    legitimately stand for one that contains it -- `from datetime import
-    datetime` binds `datetime` to `datetime.datetime` -- and expanding that a
-    second time would grow the name instead of resolving it.
+    Each name is looked up where it is read: the call's at `node`, and an
+    alias's source at the assignment that bound it. An alias can stand on an
+    alias, and `ast.walk` does not visit the bindings in the order they were
+    written, so the chain is followed rather than stepped once. Each binding is
+    expanded at most once along a chain: a name can legitimately stand for one
+    that contains it -- `from datetime import datetime` binds `datetime` to
+    `datetime.datetime` -- and expanding that a second time would grow the name
+    instead of resolving it.
 
-    A name an import binds is the end of the chain: what it stands for is a
+    A binding an import made is the end of the chain: what it stands for is a
     module's own name, not a local one. `import time as wall` beside
     `from compass.core import time_shim as time` makes `wall.monotonic` the
     standard library's read, not the shim's.
+
+    A chain that ends anywhere else -- a parameter, a target, a name no import
+    binds -- stands for a value the scan cannot trace, so the read keeps the
+    first spelling on the way that names a clock: `time = x` then
+    `time.monotonic()` is read as spelled, as a parameter named `time` is.
     """
-    if call is None:
-        return None, ()
-    expanded: list[str] = []
+    spelled: list[str] = []
+    expanded: list = []
     whole: list[bool] = []
-    while True:
-        origin = origins.get(call)
-        if origin is not None:
-            if call in expanded:
-                return call, tuple(zip(expanded, whole))
-            expanded.append(call)
-            whole.append(True)
-            final = call in imported
-        else:
-            head, _, rest = call.partition(".")
-            head_origin = origins.get(head)
-            if head_origin is None or head in expanded:
-                return call, tuple(zip(expanded, whole))
-            expanded.append(head)
-            whole.append(False)
-            origin = f"{head_origin}.{rest}" if rest else head_origin
-            final = head in imported
-        if origin == call or final:
+    while call is not None:
+        spelled.append(call)
+        head, _, rest = call.partition(".")
+        key = (None, call)
+        if not rest or key not in origins:
+            key = (binding(node, head), head)
+        if key not in origins or key in expanded:
+            break
+        expanded.append(key)
+        whole.append(key[0] is None or not rest)
+        origin, node = origins[key]
+        if key[0] is not None and rest:
+            origin = f"{origin}.{rest}"
+        if origin == call or key in imported:
             return origin, tuple(zip(expanded, whole))
         call = origin
+    clocks = [name for name in spelled if name in CLOCK_READS]
+    return (clocks or [call])[0], tuple(zip(expanded, whole))
 
 
 def scopes(tree) -> tuple[tuple[int, int, str], ...]:
