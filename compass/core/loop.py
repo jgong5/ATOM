@@ -9,14 +9,15 @@ submitted at ``t_k``, starts at ``s_k = max(t_k, earliest free server)`` and
 completes at ``c_k = s_k + its charged service``. Jobs are placed in submission
 order, whatever order their real threads finish in. `SimExecutor` also runs its
 service jobs for real one at a time, in submission order, so a side effect two
-jobs at one instant share, such as the request id each `Sequence` draws, follows
+jobs at one instant share, such as an id each job draws from one counter, follows
 the station's order and not the threads'.
 
 `SimExecutor` is the event loop's default executor. From `SimExecutor.start_run`
-on, `classify` sorts every job by name: `SERVICE_JOBS` are service jobs on
-the station; ``Queue.get`` is a wait job passed straight through, since a
-channel event completes it and zero simulated time is right; anything else is
-refused, so a job ATOM later adds to the pool is reported, not timed as free.
+on, `classify` sorts every job by name: the engine's (its ``service_jobs`` and
+``module_service_jobs`` parts) are service jobs on the station; ``Queue.get``
+is a wait job passed straight through, since a channel event completes it and
+zero simulated time is right; anything else is refused, so a job the engine
+later adds to the pool is reported, not timed as free.
 A service job's result reaches its coroutine at ``c_k``, through ``call_at``,
 set when the job is placed: by default only at the loop's deterministic points
 (`LP_PLACE_ENV`, below). Under ``COMPASS_LP_PLACE=0`` its job's thread posts
@@ -141,7 +142,7 @@ price over all ids), and the old form is the one that fits it.
 timers due at one instant fire in the order they were set, and its selector is
 the frontend's idle point. Idle with nothing to read, it
 asks for time with `next_event`: its earliest essential timer as ``t``, its
-earliest daemon timer (`DAEMON_TIMERS`) as ``t_daemon``. While a released
+earliest daemon timer (`_is_daemon`) as ``t_daemon``. While a released
 request is unread or a station job is open it only waits on its sockets, and
 warns once, naming what it waits for, if no socket event ends that wait within
 ``diag_s`` wall seconds. Its select returns nothing only once ``time()`` has
@@ -214,10 +215,11 @@ from compass.core.carriers import (
 from compass.core.runtime import DIAG_S, job
 from compass.core.switches import switch_on
 
-logger = logging.getLogger("atom")
+logger = logging.getLogger("compass")
 
-#: The parts of the engine under simulation the loop calls, by name, which the
-#: engine's adapter registers, all of them, before a loop is made (`register`):
+#: The parts of the engine under simulation the loop calls or reads, by name,
+#: which the engine's adapter registers, all of them, before a loop is made
+#: (`register`):
 #: ``fast_paths()`` installs the front end's fast paths, once a process;
 #: ``record_dir()`` is the directory a recording run writes to, or None;
 #: ``intake_terms()`` is the `IntakeTerms` an `HttpChannel` charges;
@@ -227,7 +229,19 @@ logger = logging.getLogger("atom")
 #: ``id_count(ids)`` is the ids a ``prompt_token_ids`` list holds, those a
 #: hand-off reference stands for counted;
 #: ``settle_at_send()`` has the engine's request sends settle their triggers
-#: (`settle_trigger`), once a process.
+#: (`settle_trigger`), once a process;
+#: ``service_jobs`` is the bare or qualified function names of the jobs the
+#: API server hands its executor that are service jobs (`classify`), and
+#: ``module_service_jobs`` those matched by module and qualified name;
+#: ``uv_step_jobs`` maps the service jobs whose results resume a request's two
+#: later loop steps to that step, 0 or 1 (`INTAKE_UVLOOP_STEPS_ENV`);
+#: ``daemon_timers`` is the qualified names of the engine's timers that do
+#: not keep the run alive (`_is_daemon`);
+#: ``admit_params_dir`` is the directory of the shipped `ADMIT_ENV` parameters;
+#: ``server_keep_alive()`` is the seconds the API server keeps an idle
+#: connection open;
+#: ``early_handoff_header`` is the header an early handoff's answer carries
+#: (`_stamping`), or None for an engine with none.
 PARTS = (
     "fast_paths",
     "record_dir",
@@ -236,8 +250,15 @@ PARTS = (
     "inline_extra",
     "id_count",
     "settle_at_send",
+    "service_jobs",
+    "module_service_jobs",
+    "uv_step_jobs",
+    "daemon_timers",
+    "admit_params_dir",
+    "server_keep_alive",
+    "early_handoff_header",
 )
-_parts: dict[str, Callable] = {}
+_parts: dict[str, object] = {}
 
 
 class IntakeTerms(NamedTuple):
@@ -263,7 +284,7 @@ class IntakeTerms(NamedTuple):
     knot: bool
 
 
-def register(**parts: Callable) -> None:
+def register(**parts) -> None:
     """Register the engine's `PARTS` with the loop, all of them at once."""
     if parts.keys() != set(PARTS):
         raise ValueError(
@@ -273,7 +294,7 @@ def register(**parts: Callable) -> None:
     _parts.update(parts)
 
 
-def part(name: str) -> Callable:
+def part(name: str):
     """The engine's part `name` (`PARTS`), registered with `register`."""
     try:
         return _parts[name]
@@ -331,14 +352,6 @@ GIL_PRUNE_EVERY = 4096
 #: the station's lock shared (`SharedLock`) and an HTTP request's head lag
 #: (`HttpChannel`); unset, empty or ``0``: neither, as before.
 ADMIT_ENV = "COMPASS_HTTP_ADMIT"
-#: Where a shipped name's parameters are, ``<name>.json``.
-ADMIT_PARAMS_DIR = (
-    Path(__file__).resolve().parents[2]
-    / "compass"
-    / "engines"
-    / "atom"
-    / "admit_params"
-)
 
 #: ``2`` (unset or empty) or ``1``: the tokenizer station's placements and the
 #: output threads' frame posts take effect only at deterministic points of the
@@ -365,7 +378,7 @@ def _wake() -> None:
 
 def http_admit() -> dict | None:
     """`ADMIT_ENV`'s parameters, None when unset, empty or ``0``: the JSON at
-    that path, or the shipped one of that name (`ADMIT_PARAMS_DIR`). Refused
+    that path, or the shipped one of that name (``admit_params_dir``). Refused
     without a finite non-negative ``head_s_per_byte``, without
     ``COMPASS_TOKENIZER_GIL=1`` or ``COMPASS_HTTP_INTAKE_UVLOOP=1`` (the lock it
     shares and the poll phases its head lag feeds), or with
@@ -376,7 +389,7 @@ def http_admit() -> dict | None:
     path = (
         Path(raw)
         if raw.endswith(".json") or os.sep in raw
-        else ADMIT_PARAMS_DIR / f"{raw}.json"
+        else part("admit_params_dir") / f"{raw}.json"
     )
     if not path.is_file():
         raise ValueError(f"{ADMIT_ENV}={raw!r}: no parameters at {path}")
@@ -694,30 +707,6 @@ class Station:
             return self.final < len(self.jobs)
 
 
-#: Service jobs by function name: a request's tokenization, a chat request's
-#: media preparation (the run file prices its images), a `/metrics`
-#: scrape's render, which charges nothing, and a chat request's template render
-#: (``apply_chat_template``, or ``_prepare_prompt``'s render and tokenize for
-#: ``/v1/messages`` and ``/v1/responses``), which the API server hands to a
-#: thread and which charges what its encode calls charge.
-SERVICE_JOBS = frozenset(
-    {
-        "do_preprocess",
-        "_prepare_multimodal_inputs",
-        "AtomMetricsExporter.render",
-        "apply_chat_template",
-        "_prepare_prompt",
-    }
-)
-#: Service jobs by module and qualified name, for names too common to match
-#: bare: OpenTelemetry's tracer setup and flush, which the API server's lifespan
-#: hands to a thread as it starts and as it leaves, and which charge nothing.
-#: The frontend's run begins at its loop's first select, before the lifespan.
-MODULE_SERVICE_JOBS = frozenset(
-    {"atom.observability.tracing.initialize", "atom.observability.tracing.shutdown"}
-)
-
-
 def _job(fn):
     """`fn`, or the function `asyncio.to_thread` runs when `fn` is its
     ``partial(Context.run, func, ...)``."""
@@ -737,11 +726,14 @@ def job_name(fn) -> str:
 
 
 def classify(fn) -> str:
-    """``service``, ``wait`` or ``refuse``: the job registry, by qualified name."""
+    """``service``, ``wait`` or ``refuse``: the job registry, by qualified name
+    (the ``service_jobs`` and ``module_service_jobs`` parts)."""
     name = job_name(fn)
-    if name in SERVICE_JOBS or name.rpartition(".")[2] in SERVICE_JOBS:
+    service = part("service_jobs")
+    if name in service or name.rpartition(".")[2] in service:
         return "service"
-    if f"{getattr(_job(fn), '__module__', None)}.{name}" in MODULE_SERVICE_JOBS:
+    module = f"{getattr(_job(fn), '__module__', None)}.{name}"
+    if module in part("module_service_jobs"):
         return "service"
     if name == "Queue.get":
         return "wait"
@@ -938,9 +930,10 @@ class SimExecutor(ThreadPoolExecutor):
         ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS`` (`CompassEventLoop.uv_step_s`); 0.0
         for any other job or with it unset."""
         name, share = self.kinds.pop(j, None), getattr(self.loop, "uv_step_s", None)
-        if share is None or name not in UV_STEP_JOBS:
+        steps = part("uv_step_jobs")
+        if share is None or name not in steps:
             return 0.0
-        return share[UV_STEP_JOBS[name]]
+        return share[steps[name]]
 
     def _step_then(self, j: int, d: float, done) -> None:
         """At step job `j`'s completion: the step it resumes takes a turn on
@@ -1158,12 +1151,11 @@ def _decode_key(ids, args, kwargs) -> tuple | None:
 
 
 #: Timers that do not keep the run alive, by the qualified name of their
-#: callback or of a coroutine on the stack that scheduled them: the API
-#: server's periodic jobs (metrics refresh, collector watch), uvicorn's server
-#: tick and its keep-alive timeout.
+#: callback or of a coroutine on the stack that scheduled them: uvicorn's
+#: server tick and its keep-alive timeout, and the engine's own (the
+#: ``daemon_timers`` part).
 DAEMON_TIMERS = frozenset(
     {
-        "_periodic",
         "Server.main_loop",
         "H11Protocol.timeout_keep_alive_handler",
         "HttpToolsProtocol.timeout_keep_alive_handler",
@@ -1172,10 +1164,11 @@ DAEMON_TIMERS = frozenset(
 
 
 def _is_daemon(callback) -> bool:
-    if getattr(callback, "__qualname__", None) in DAEMON_TIMERS:
+    daemon = DAEMON_TIMERS | part("daemon_timers")
+    if getattr(callback, "__qualname__", None) in daemon:
         return True
     f = sys._getframe(2)  # the caller of `call_at`
-    while f is not None and f.f_code.co_qualname not in DAEMON_TIMERS:
+    while f is not None and f.f_code.co_qualname not in daemon:
         f = f.f_back
     return f is not None
 
@@ -1850,28 +1843,11 @@ ROUTER_POOL_ENV = "COMPASS_ROUTER_POOL"
 #: `with_client`): an idle connection is dropped after 50 s (`pool_idle_timeout`),
 #: and at most 500 are kept idle a host (`pool_max_idle_per_host`).
 ROUTER_POOL_IDLE_S, ROUTER_POOL_MAX_IDLE = 50.0, 500
-#: ATOM's API server closes a keep-alive connection idle this long, its
-#: ``--timeout-keep-alive`` default (api_server.py ``main``), when not given.
-SERVER_KEEP_ALIVE_DEFAULT_S = 5.0
 
 
 def router_pool() -> bool:
     """Whether `ROUTER_POOL_ENV` is ``1``."""
     return (os.environ.get(ROUTER_POOL_ENV) or "0") == "1"
-
-
-def server_keep_alive(argv=None) -> float:
-    """The seconds this API server keeps an idle connection open: its last
-    ``--timeout-keep-alive`` (``serve`` puts its own first and ATOM's arguments
-    after it, so the last one is the one argparse keeps), else ATOM's default."""
-    argv = sys.argv if argv is None else argv
-    out = SERVER_KEEP_ALIVE_DEFAULT_S
-    for i, a in enumerate(argv):
-        if a == "--timeout-keep-alive" and i + 1 < len(argv):
-            out = float(argv[i + 1])
-        elif a.startswith("--timeout-keep-alive="):
-            out = float(a.split("=", 1)[1])
-    return out
 
 
 #: ``auto``: a point simulated on its own starts with the router pool to its
@@ -2189,8 +2165,6 @@ INTAKE_UVLOOP_STEPS_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_STEPS"
 #: 50 s idle drop and no server-side close; ``pooled`` (always an established
 #: one) or ``new`` (always a new one) state it for every request.
 INTAKE_UVLOOP_CONN_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_CONN"
-#: The station jobs whose results resume those two steps, by bare name.
-UV_STEP_JOBS = {"apply_chat_template": 0, "_prepare_prompt": 0, "do_preprocess": 1}
 
 
 def intake_uvloop_conn() -> str:
@@ -2342,10 +2316,9 @@ class HttpChannel:
     stamped request reads; its socket closing is never handed on. Under a
     decode lead a relayed cancel, which its turn takes only after the request
     it names, first charges the loop the least intake the LP declares from
-    its ``relay`` to the ``control`` it then sends its engine
-    (`compass.engines.atom.topology.mark_decode_lead`), every cancel there
-    being one traffic promised: a stated departure from ATOM's decode
-    frontend, which aborts at once.
+    its ``relay`` to the ``control`` it then sends its engine (its channel
+    table's reaction delays), every cancel there being one traffic promised:
+    a stated departure from the engine's decode frontend, which aborts at once.
 
     An LP whose requests come in on a ``relay`` channel reads each one's stamp,
     a cancel's too, from its body's ``kv_transfer_params`` instead, decoding
@@ -2514,8 +2487,8 @@ class HttpChannel:
         )
         # With COMPASS_ROUTER_POOL unset: the router's pool to this server as
         # the uvloop intake keeps it (atomesh's 50 s idle drop; the served
-        # server never closes an idle connection, compass serve.py's
-        # --timeout-keep-alive 1000000), and each request's connection in it.
+        # server never closes an idle connection), and each request's
+        # connection in it.
         self.uv_pool = RouterPool(ROUTER_POOL_IDLE_S, ROUTER_POOL_MAX_IDLE)
         self.uv_conns: dict[tuple[str, int], int] = {}
         self.reading_ps: dict[tuple[str, int], list] = {}
@@ -2527,7 +2500,7 @@ class HttpChannel:
         # not yet given a connection ((channel, seq) -> (arrival, body read)),
         # the releases not yet applied ((t, seq, conn)) and each one's mark.
         self.pool = (
-            RouterPool(min(ROUTER_POOL_IDLE_S, server_keep_alive()))
+            RouterPool(min(ROUTER_POOL_IDLE_S, part("server_keep_alive")()))
             if router_pool()
             else None
         )
@@ -2760,10 +2733,8 @@ class HttpChannel:
         the loop handed it over; a request with none is on a new one); else it
         takes the connection idled last that has been idle no longer than the
         router's 50 s (`RouterPool` of its own: the served server never closes
-        an idle connection, `atom.compass.drive.serve.KEEP_ALIVE`
-        ``--timeout-keep-alive 1000000`` ahead of ATOM's arguments), and with
-        none the router connects anew; the connection goes back idle when the
-        app has answered.
+        an idle connection), and with none the router connects anew; the
+        connection goes back idle when the app has answered.
         ``COMPASS_HTTP_INTAKE_UVLOOP_CONN=pooled`` / ``new`` states every
         request's connection established / new instead."""
         if self.uv_conn != "router":
@@ -3232,11 +3203,6 @@ def _prompt_token_count(raw: bytes) -> int:
     return 0
 
 
-#: The header an early handoff's NDJSON answer carries, the API server's
-#: ``EARLY_HANDOFF_HEADER``.
-EARLY_HANDOFF_HEADER = b"x-atom-pd-early-handoff"
-
-
 def _stamping(
     send, rt, ch: str, relay=None, taken=(0,), relay_b=None, response_loop=None
 ):
@@ -3260,7 +3226,7 @@ def _stamping(
     response_token_s x`` the prompt token ids it carries (`_prompt_token_count`,
     those a hand-off reference stands for too):
     prefill's API server builds that JSON, its ``prompt_token_ids`` list
-    included (api_server.py ``response["prompt_token_ids"]``), on its loop. The
+    included, on its loop. The
     response is stamped that much later (arriving that much after the channel's
     lookahead) and the loop is charged that time once it is sent, and sent
     whole (`_flush_writes`): advancing the clock before the router LP has it
@@ -3269,8 +3235,8 @@ def _stamping(
     caladdps, addp): the loop thread's CPU past F10's intake price is
     0.56 ms a response + 66 ns a prompt token (tools fit_loop.py, 2 s windows).
 
-    An early handoff's answer (`EARLY_HANDOFF_HEADER`), two NDJSON lines, is
-    stamped a line at a time as each leaves: its first, prefill's answer, as a
+    An early handoff's answer (the ``early_handoff_header`` part), two NDJSON
+    lines, is stamped a line at a time as each leaves: its first, prefill's answer, as a
     JSON response is, its relay terms and loop charge alike; its second,
     prefill's end, with a stamp of its own on `ch` (in an empty
     ``kv_transfer_params``) where `ch` reaches LP router, which holds it and
@@ -3278,6 +3244,7 @@ def _stamping(
     clock reads it, and it leaves unstamped."""
     start, chunks = None, []
     lines = None  # an early handoff's lines sent so far
+    early = part("early_handoff_header")
     latency = relay_latency()
     fixed_only = latency == "fixed"
 
@@ -3350,7 +3317,7 @@ def _stamping(
         nonlocal start, lines
         if message["type"] == "http.response.start":
             headers = message.get("headers", [])
-            if (EARLY_HANDOFF_HEADER, b"1") in headers:
+            if early is not None and (early, b"1") in headers:
                 lines = 0
                 return await send(message)
             if (b"content-type", b"application/json") in headers:

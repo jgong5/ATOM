@@ -746,7 +746,7 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
             stop.set()
             poker.join()
 
-    with caplog.at_level(logging.WARNING, logger="atom"):
+    with caplog.at_level(logging.WARNING, logger="compass"):
         loop.run_until_complete(go())
     loop.run_forever()
     loop.close()
@@ -2096,7 +2096,7 @@ def test_an_on_loop_tokenizer_call_places_open_encode_jobs_first(run, caplog, de
     async def go():
         await asyncio.gather(request(), on_loop(), at_3ms())
 
-    with caplog.at_level(logging.WARNING, logger="atom"):
+    with caplog.at_level(logging.WARNING, logger="compass"):
         loop.run_until_complete(go())
     loop.run_forever()
     loop.close()
