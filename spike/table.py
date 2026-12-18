@@ -3,14 +3,16 @@
 
 RESULTS.tsv: spike/timed.sh's rows (tag, cell, point, head, client rc, deploy rc, window, warmup, startup, wall,
 run-queue share, outside share, sibling share, peak RSS GiB, and from later heads profiled requests and GPU prefix hit
-rate). REALS_WINDOW.tsv: spike/window.py over spike/reals.tsv's real runs (cell, point, run, window=, warmup=, startup=,
-...; requests= and gpu_hit= where spike/hits.py --real added them). K_DIR: spike/k.sh's run dirs (k.json).
+rate), beside the run dirs (RUNS). REALS_WINDOW.tsv: spike/window.py over spike/reals.tsv's real runs (cell, point,
+run, window=, warmup=, startup=, ...; requests= and gpu_hit= where spike/hits.py --real added them). K_DIR: spike/k.sh's
+run dirs (k.json).
 Per cell and point: real s, the mean aiperf window of its graded reals; sim s, the median window of its counted runs
-(rc 0 and outside load on the set over the window at most 2 busy cores, the Ruling of 2026-12-16 06:39 UTC), each
-listed; real / sim; startup on each side (real mean, sim median); profiled requests and GPU prefix hit rate on each side
-(real mean, sim median), where known; heads; the largest run-queue share and outside load; HOST (its CPU model and the
-set's cores). Then per K: each instance's wall, sims per hour (K x 3600 / slowest wall), peak RSS per instance,
-run-queue share and outside load over the whole run.
+(rc 0 and outside load on the set over the window at most 2 busy cores, the Ruling of 2026-12-16 06:39 UTC; also a run
+whose client ends rc 0 with a complete window and whose deploy rc 1 comes only from the cut metrics hand-in, marked *,
+the Ruling of 2026-12-18 03:18 UTC), each listed; real / sim; startup on each side (real mean, sim median); profiled
+requests and GPU prefix hit rate on each side (real mean, sim median), where known; heads; the largest run-queue share
+and outside load; HOST (its CPU model and the set's cores). Then per K: each instance's wall, sims per hour
+(K x 3600 / slowest wall), peak RSS per instance, run-queue share and outside load over the whole run.
 """
 import json
 import os
@@ -19,6 +21,11 @@ import statistics as st
 import sys
 
 SET_CPUS = 16  # each lane's timing set: node3 64-71,104-111; node2 0-15
+CUT = re.compile(r"TimeoutError: no lp-(\S+)\.json in ")
+MARK = ("* client rc 0 with a complete window, deploy rc 1 only from the cut metrics hand-in (#5064): the "
+        "deployment's stop killed an engine inside its metrics hand-in, so sim/authority.log ends in the authority's "
+        "TimeoutError for that engine's lp file and its metrics .part file stays. Counted by the Ruling of 2026-12-18 "
+        "03:18 UTC on #4921.")
 
 def num(x):
     try:
@@ -27,8 +34,20 @@ def num(x):
         return None
 
 
+def cut_hand_in(run):
+    """The run's only failure is the cut metrics hand-in: the authority's last line is its TimeoutError for an engine's
+    lp-<engine>.json, and that engine's metrics-<engine>.om.gz.part was left in sim/."""
+    try:
+        last = open(os.path.join(run, "sim", "authority.log"), errors="replace").read().split("\n")
+    except OSError:
+        return False
+    m = CUT.match(next((x for x in reversed(last) if x.strip()), ""))
+    return bool(m) and os.path.isfile(os.path.join(run, "sim", f"metrics-{m[1]}.om.gz.part"))
+
+
 def main():
     host, res, reals, kdirs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+    runs = os.path.dirname(os.path.abspath(res))
     real = {}
     for line in open(reals):
         f = line.rstrip("\n").split("\t")
@@ -45,9 +64,10 @@ def main():
             continue
         tag, cell, point, head, crc, drc, win, warm, start, wall, rq, outside = f[:12]
         out = num(outside) * SET_CPUS if num(outside) is not None else None
-        ok = crc == drc == "0" and num(win) is not None and (out is None or out <= 2)
+        cut = crc == "0" and drc == "1" and cut_hand_in(os.path.join(runs, tag))
+        ok = (crc == drc == "0" or cut) and num(win) is not None and (out is None or out <= 2)
         (sim if ok else void).setdefault((cell, point), []).append(
-            {"tag": tag, "head": head, "win": num(win), "start": num(start), "rq": num(rq), "out": out,
+            {"tag": tag, "head": head, "win": num(win), "cut": cut, "start": num(start), "rq": num(rq), "out": out,
              "req": num(f[14]) if len(f) > 15 else None, "hit": num(f[15]) if len(f) > 15 else None})
     print("| cell | point | real s (n) | sim s, median (runs) | real / sim | startup real s | startup sim s "
           "| requests real / sim | GPU hit real / sim | head | run-queue share, max | outside cores, max | host |")
@@ -67,12 +87,14 @@ def main():
         outs = [x["out"] for x in s if x["out"] is not None]
         cells = [
             key[0], key[1], f"{rw:.1f} ({len(r)})" if r else "-",
-            f"{sw:.1f} ({', '.join('%.1f' % x['win'] for x in s)})" if s else "-",
+            f"{sw:.1f} ({', '.join('%.1f%s' % (x['win'], '*' * x['cut']) for x in s)})" if s else "-",
             f"{rw / sw:.3f}" if r and s else "-", f"{st.mean(rs):.0f}" if rs else "-",
             f"{st.median(ss):.0f}" if ss else "-", *pair, ", ".join(sorted({x["head"][:9] for x in s})) or "-",
             f"{max(rqs):.4f}" if rqs else "-", f"{max(outs):.2f}" if outs else "-", host if s else "-",
         ]
         print("| " + " | ".join(cells) + " |")
+    if any(x["cut"] for v in sim.values() for x in v):
+        print("\n" + MARK)
     if void:
         print("\nNot counted (rc non-zero, no window, or outside load above 2 busy cores): "
               + "; ".join(f"{c} {p}: " + ", ".join("%s outside %s" % (x["tag"], x["out"]) for x in v) for (c, p), v in sorted(void.items())))
