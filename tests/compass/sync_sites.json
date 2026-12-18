@@ -6416,7 +6416,7 @@
    "shape": "executor_handoff",
    "category": "undecided",
    "mechanism": "K9",
-   "mechanism_why": "structured output is not modelled: the frontend LP's executor takes only the jobs compass_loop.SERVICE_JOBS names, so it refuses this hand-off of CoreManager.add_request by name and a request with a JSON schema is refused, not priced",
+   "mechanism_why": "structured output is not modelled: the frontend LP's executor takes only the jobs the loop's service_jobs part names, so it refuses this hand-off of CoreManager.add_request by name and a request with a JSON schema is refused, not priced",
    "peer": "thread",
    "why": "a request with a JSON schema is handed to the engine from a thread, which waits on its grammar's admission RPC"
   },
@@ -7130,6 +7130,18 @@
    "why": "a run's Prometheus report backfills each series file the run's LPs wrote into a TSDB with promtool, with no bound, before it starts Prometheus on it",
    "mechanism": "K9",
    "mechanism_why": "the report runs once the run has stopped, from client.sh or deploy.sh, and is no LP, so no simulated time passes in it"
+  },
+  {
+   "id": "compass/tools/advice/size.py::_ran::subprocess.run( [\"env\", \"-i\", f\"PATH={os.environ['PATH']}\", \"bash\", \"-c\", f\"{script}\\n:\"] + [sys.executable, *map(str, args)], capture_output=True, text=True, c::subprocess_wait#0",
+   "file": "compass/tools/advice/size.py",
+   "symbol": "_ran",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [\"env\", \"-i\", f\"PATH={os.environ['PATH']}\", \"bash\", \"-c\", f\"{script}\\n:\"] + [sys.executable, *map(str, args)], capture_output=True, text=True, c",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "the sizing backtest has bash source a grid's env script, or compose a DeepSeek-V4.1 point from its envR.sh, and waits, with no bound, for the variables and words it prints",
+   "mechanism": "K9",
+   "mechanism_why": "the backtest reads each point's configuration before any start, in a command that is no LP, so no simulated time passes in it"
   },
   {
    "id": "atom/distributed/comm_utils.py::gather_rows::gather( [t.view(torch.uint8) if t.element_size() == 1 else t for t in rows] )::collective#0",
@@ -8915,7 +8927,7 @@
    "peer": "thread",
    "why": "after the chat template refused a /v1/messages request, renders it once more without its mid-conversation system messages, to tell the client why",
    "mechanism": "K9",
-   "mechanism_why": "reached only once the template has refused the request; the frontend LP's executor takes only the jobs compass_loop.SERVICE_JOBS names and refuses this one by name"
+   "mechanism_why": "reached only once the template has refused the request; the frontend LP's executor takes only the jobs the loop's service_jobs part names and refuses this one by name"
   },
   {
    "id": "atom/entrypoints/openai/api_server.py::model_weight_load::asyncio.to_thread(weight_session.change_weights, \"load\", model, said)::executor_handoff#0",

@@ -522,7 +522,7 @@ Terms come from the `tokenizer` term of the run's `host_laws` entry (`05` D25), 
 **The encode and decode stages are resource stations** (revised 2026-09-28, #443; PDES
 term: a multi-server FIFO queue). The simulated run installs its own default executor on
 the event loop. Each pool job is classified by a registry (`classify` in
-`atom/utils/compass_loop.py`): `do_preprocess` is a **service** job, and so is the
+`compass/core/loop.py`): `do_preprocess` is a **service** job, and so is the
 multimodal preprocessing hand-off in `api_server.py::chat_completions`
 (`_prepare_multimodal_inputs`), charged the run file's `image_preprocess_s` for each image
 it loads, an image named by a remote URL refused (#1089). The price is flat per image and
@@ -538,7 +538,7 @@ charged zero. A service job runs for real to get its
 result, takes a server in submission order, and its result reaches the coroutine at its
 completion time. Results due at one instant reach their coroutines in submission order:
 each is set as a timer when its job is placed, in submission order, and a `_Timer`
-(`atom/utils/compass_loop.py`) fires timers due at one instant in the order they were set
+(`compass/core/loop.py`) fires timers due at one instant in the order they were set
 (`01` D3.4; #1338). Service jobs run for real one at a time, in submission order: jobs
 submitted at one instant share side effects, such as the request id each `Sequence` draws
 from a process-wide counter, and run side by side those would follow thread scheduling
@@ -574,7 +574,7 @@ loop takes a burst in one request at a time: at c=256 first turn, about 3 ms eac
 requests reach the tokenizer pool over 744 ms. Handed to the pool at one instant, the
 encode station passes the burst to the engine shortest-first, and step 1 admits about
 twice the real count (225 against 109; [#1103](https://github.com/jgong5/ATOM/issues/1103)).
-So `HttpChannel` (`atom/utils/compass_loop.py`) charges the frontend LP's clock
+So `HttpChannel` (`compass/core/loop.py`) charges the frontend LP's clock
 `http_intake.fixed_s + body bytes x http_intake.per_byte_s`, the host laws' terms (`05` D25), for each
 stamped request it takes in, a cancel excepted, once the body is read and before the app
 runs: an event cost, as a tokenizer call on the loop is. The clock stands still until every

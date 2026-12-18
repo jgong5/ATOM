@@ -93,6 +93,10 @@ deployment's side resolves its laws under the variables its instances start with
 `deploy.sh run` and in `--check prefill|decode`; `--bundle`'s check fails exactly where
 export refuses (D80, `19` D122).
 
+**Revised 2026-12-18 by the [Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746):** `advice`
+writes no recommendation; its result table marks each point against the SLO (D80, `19`
+D111).
+
 **Depends on:** `05_machine_spec_and_probes.md` D24 (the separation rule this extends),
 and every other topic, each of which contributed a flag.
 
@@ -375,7 +379,7 @@ MEASURED    measure ops --out directories, whose points fit ops reads from --sto
 | `carry memory` | none: phase 2's readings carried | none | a `memory_readings` entry, and a law file measured under its engine config | the law file: the entry's key and members, each stating `--assumed` |
 | `run` | a simulated serve | none | a backend, the platform's datasheet, readings entry, or a shipped law's platform's committed copy (`05` D24), and, for a run across nodes, network file, the configuration's `memory_readings` or its law file's, ATOM's arguments; the requests clients send | `--out`: the step record with its cost lines, the step table, the run summary, `run.json` with the run file and what grading reads (below), logs, each engine and frontend LP's series `metrics-<lp>.om.gz` (`11` D74); when `client.sh --stop` stops it, the per-request split, `prometheus.html` and `prometheus.json` or `prometheus.txt`, and `report.html` that script writes (`19` D114, D115) |
 | `project` | none: real runs' steps priced on another device (`08` D50.2) | none | the target's datasheet and readings entry, assumed for a device never run; record directories, each under the ATOM arguments after `--` in its `run.json`'s command line, less the server's and `--model`, or, for a `run.json` naming none, those in its own `-- RECORD` group; the `op_graph`s `--store` holds for the spec's arch | `--store`: one `projection`, keyed as `07` D41 states |
-| `advice` | none: a search by simulation (`19` D109) | none | a space file; the store it names and its calibrations' stores; the traces | OUT: each point's run directory, the result table, the recommendation, `dashboard.html` |
+| `advice` | none: a search by simulation (`19` D109) | none | a space file; the store it names and its calibrations' stores; the traces | OUT: each point's run directory, the result table with each point's SLO mark and no recommendation (`19` D111), `dashboard.html` |
 
 **Shared by every command but `advice`, which takes a space file and OUT (`19` D109):**
 

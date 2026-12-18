@@ -2012,7 +2012,7 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     shows none of: what each period's later requests cost the loop while a
     queue stood, ``sum(seconds - idle_s - per_byte_s x bytes) / sum(requests -
     1)`` over the periods, a period's first request taking ``idle_s``, as
-    `atom.utils.compass_loop.HttpChannel` charges a request that finds no intake
+    `compass.core.loop.HttpChannel` charges a request that finds no intake
     under way; the report's ``busy`` gives the periods, their requests and the
     p10, p50 and p90 of each one's value; ``idle_s`` where that is not positive
     or there is no period, the report's ``fixed_s_is_idle_s`` saying which.

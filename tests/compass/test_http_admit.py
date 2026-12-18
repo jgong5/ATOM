@@ -24,6 +24,7 @@ from atom.utils.compass_loop import (
     Station,
     http_admit,
 )
+from compass.engines.atom.loop import admit_params_dir
 
 
 def _place(station, jobs):
@@ -246,7 +247,7 @@ def test_the_executor_shares_its_station_s_lock_under_the_switch(monkeypatch):
         assert ex.station.shared is None and not hasattr(ex, "timers")
     finally:
         ex.shutdown()
-    assert compass_loop.ADMIT_PARAMS_DIR.name == "admit_params"
+    assert admit_params_dir.name == "admit_params"
 
 
 # The loop's work at a relayed JSON response (params with ``loop`` terms).
