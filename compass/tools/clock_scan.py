@@ -143,7 +143,7 @@ HOOKED_READS = ("time.time", "time.monotonic", "time.perf_counter")
 
 #: The names a call is resolved toward: the clocks, and the callable whose first
 #: argument is a clock kept as a value.
-_WANTED = frozenset((*CLOCK_READS, "functools.partial"))
+_WANTED = (*CLOCK_READS, "functools.partial")
 
 
 def _names(path: str, entry: str) -> bool:
