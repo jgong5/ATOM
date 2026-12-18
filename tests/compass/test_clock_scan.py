@@ -507,21 +507,70 @@ def _bound_twice(length: int) -> str:
     return "".join(f"v{i} = v{i-1}.a\nv{i} = v{i-1}.b\n" for i in range(1, length + 1))
 
 
+def _crossed(length: int, indent: str = "") -> str:
+    """`a{i}` and `b{i}` each bound to `a{i-1}` and to `b{i-1}`, for each i up
+    to `length`: every path expands its own run of distinct names."""
+    return "".join(
+        f"{indent}{name}{i} = {source}{i-1}\n"
+        for i in range(1, length + 1)
+        for name in "ab"
+        for source in "ab"
+    )
+
+
 @pytest.mark.parametrize(
-    "read, found",
+    "source, found",
     [
-        ("v18()\n", []),
+        (_bound_twice(18) + "v18()\n", []),
         (
-            "def f(time):\n    time = v18\n    return time.monotonic()\n",
+            _bound_twice(18)
+            + "def f(time):\n    time = v18\n    return time.monotonic()\n",
             ["time.monotonic"],
         ),
+        (_crossed(18) + "a18()\n", []),
+        ("def f():\n" + _crossed(18, "    ") + "    return a18()\n", []),
     ],
-    ids=["no_clock", "clock_spelled"],
+    ids=["no_clock", "clock_spelled", "crossed", "crossed_in_a_def"],
 )
-def test_a_chain_of_names_each_bound_twice_scans_in_under_a_second(read, found):
+def test_a_chain_of_names_each_bound_twice_scans_in_under_a_second(source, found):
     """Its paths double at each name, so the scan must follow them where they
     meet; a parameter named `time` keeps the clock it spells to the chain's end."""
     started = time.perf_counter()
-    reads = clock_scan.ClockScan().scan_source(_bound_twice(18) + read, "chain.py")
+    reads = clock_scan.ClockScan().scan_source(source, "chain.py")
     assert time.perf_counter() - started < 1.0
     assert [read.call for read in reads] == found
+
+
+@pytest.mark.parametrize(
+    "listed, source, line",
+    [
+        (
+            "x",
+            (
+                "import time\nx = time\n"
+                "def f():\n    z = y\n    z = x\n    y = time\n    z.monotonic()\n"
+            ),
+            7,
+        ),
+        (
+            "time",
+            (
+                "import time\n"
+                "def f(self):\n    z = self\n    z = time\n"
+                "    self.monotonic = time.monotonic\n    z.monotonic()\n"
+            ),
+            6,
+        ),
+    ],
+    ids=["through_a_listed_name", "through_an_attribute_alias"],
+)
+def test_paths_that_meet_with_different_verdicts_are_both_followed(
+    tmp_path, listed, source, line
+):
+    """Both of `z`'s paths reach the import `time` with the same name left to
+    resolve; one is hooked on the way (through the listed `x`, or at the call)
+    and the other is not (through the local `y`, or the alias `self.monotonic`
+    taken beforehand), so the read counts."""
+    scan = clock_scan.ClockScan(modules={"m": (listed,)})
+    reads = scan.scan_source(source, str(tmp_path / "m.py"))
+    assert [(read.line, read.call) for read in reads] == [(line, "time.monotonic")]
