@@ -3482,14 +3482,6 @@ def runner(model_runner, tree) -> None:
             f"none ({memory.CARRIED}); compass measure memory takes them"
         )
         raise ValueError(f"the run file names no store, and a run reads {needs}")
-    measured = memory.load(
-        run.get("store"), config, machine, model_runner.rank, carried
-    )
-    # `ModelRunner.warmup_model` sizes its batch from the scheduler bounds and
-    # the DP and PCP widths, all in the readings' key, so the tokens the
-    # reading warmed up with are the ones this deployment's warmup runs.
-    warmup = measured.values["warmup_tokens"]
-    model = ModelTerms.from_tree(tree, activations=measured.activations())
     padding = run.get("padding", "executed")
     if padding not in ("executed", "none"):
         raise ValueError(
@@ -3513,6 +3505,14 @@ def runner(model_runner, tree) -> None:
         )
     ep = ep_width(tree) if OP_GRAPH in run else 1
     backend = build_backend(run, deployment(run, config, machine, tree, ep, lazy))
+    measured = memory.load(
+        run.get("store"), config, machine, model_runner.rank, carried
+    )
+    # `ModelRunner.warmup_model` sizes its batch from the scheduler bounds and
+    # the DP and PCP widths, all in the readings' key, so the tokens the
+    # reading warmed up with are the ones this deployment's warmup runs.
+    warmup = measured.values["warmup_tokens"]
+    model = ModelTerms.from_tree(tree, activations=measured.activations())
     if lazy is not None:
         _timed(getattr(backend, "first", backend), lazy)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
