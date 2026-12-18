@@ -4213,6 +4213,7 @@ def test_retries_of_one_range_cannot_outlive_the_abandon_timeout(
         monkeypatch.setattr(
             module, "time", _ClockedTime(lambda: scheduler_clock.now), raising=True
         )
+        monkeypatch.setattr(module, "monotonic", lambda: scheduler_clock.now)
     config = _config()
     scheduler = MooncakeStoreOffloadScheduler(config)
     assert scheduler.save_abandon_timeout_s() == 300.0
