@@ -67,6 +67,7 @@ from types import FunctionType, SimpleNamespace
 
 from atom.benchmarks.results.metadata import performance_env
 from compass.cost.artifacts import Conditions, machine_platform
+from compass.cost.artifacts.provenance import readings
 from compass.engines.atom.mono import KEY as MONO
 from compass.engines.atom.run.mono_plan import keyed_entry
 from compass.engines.atom.runner.overrides import schedulable_ladder
@@ -473,15 +474,6 @@ def conditions(config, machine, engine: dict | None = None) -> Conditions:
         model=_file_digest(config.model, "config.json"),
         engine_config=json.dumps(engine or keyed(config), sort_keys=True),
     )
-
-
-def readings(platform: Mapping, **inputs) -> Conditions:
-    """The readings a run on `platform` takes, the device, stack, PTL state
-    and torch a spec or a run's inputs state, with this host's CPU; `inputs`
-    state the ATOM source, the model and the engine config."""
-    from compass.engines.atom.run import host_cpu
-
-    return Conditions.of(**platform, host_cpu=host_cpu(), **inputs)
 
 
 def load(spec: Mapping, config, machine) -> tuple[StepGridBackend, dict]:

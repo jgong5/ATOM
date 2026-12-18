@@ -6,10 +6,11 @@
 
 `BUILDERS` maps a run file's key to its builder, `(entry, deployment) ->
 CostBackend`, `entry` the run file's value under the key; `compass.pricing`
-registers them on import. `build_backend` reads the run file by today's rules:
-one priced key, or ``step_roofline: true`` alone; ``step_roofline: true``
-beside a key, and ``step_grid`` always, put the step roofline below it
-(`StepFallbackBackend`).
+registers them on import. `priced_key` reads the run file by today's rules:
+one priced key, or ``step_roofline: true`` alone; `build_backend` builds it,
+and ``step_roofline: true`` beside a key, and ``step_grid`` always, put the
+step roofline below it (`StepFallbackBackend`). A site that reads its engine
+before building checks the rules first with `priced_key`.
 """
 
 from __future__ import annotations
@@ -29,8 +30,9 @@ Builder = Callable[[object, Deployment], CostBackend]
 BUILDERS: dict[str, Builder] = {}
 
 
-def build_backend(run: Mapping, deployment: Deployment) -> CostBackend:
-    """The backend the run file `run` names, built from `deployment`."""
+def priced_key(run: Mapping) -> str | None:
+    """The one priced key the run file `run` names, None for
+    ``step_roofline: true`` alone, or a refusal by today's rules."""
     backends = [k for k in BUILDERS if k != ROOFLINE]
     keys = [k for k in backends if k in run]
     fallback = run.get(ROOFLINE, False)
@@ -46,10 +48,16 @@ def build_backend(run: Mapping, deployment: Deployment) -> CostBackend:
             f"from {ROOFLINE} alone, and this one has "
             f"{' and '.join(keys) or 'none'}"
         )
-    if not keys:
+    return keys[0] if keys else None
+
+
+def build_backend(run: Mapping, deployment: Deployment) -> CostBackend:
+    """The backend the run file `run` names, built from `deployment`."""
+    key = priced_key(run)
+    if key is None:
         return BUILDERS[ROOFLINE](True, deployment)
-    backend = BUILDERS[keys[0]](run[keys[0]], deployment)
-    if not (fallback or keys[0] == GRID):
+    backend = BUILDERS[key](run[key], deployment)
+    if not (run.get(ROOFLINE) or key == GRID):
         return backend
     # Only a roofline alone prices an idle group's dummies (`side`).
     below = dataclasses.replace(deployment, side=None)

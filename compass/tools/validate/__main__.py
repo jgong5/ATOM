@@ -340,10 +340,12 @@ def _grid(sim: Path, run: dict, summary: dict):
         return _modules(_atom_args(sim, run, why), machine)
 
     deployment = Deployment(
-        machine=machine, modules=modules, padded=run_file.get("padding") != "none"
+        machine=machine,
+        modules=modules,
+        padded=run_file.get("padding") != "none",
+        grid_digest=digests[0],
     )
-    grid = {**run_file[STEP_GRID], "digest": digests[0]}
-    return build_backend({STEP_GRID: grid}, deployment)
+    return build_backend({STEP_GRID: run_file[STEP_GRID]}, deployment)
 
 
 def _odd_workloads(cell: Path, run: dict) -> dict:

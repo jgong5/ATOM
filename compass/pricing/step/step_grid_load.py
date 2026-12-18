@@ -26,9 +26,9 @@ Under expert parallelism the bench routed every MoE layer by a uniform draw,
 so every step the backend prices from its grid names uniform routing among its
 assumed treatments; without it, none.
 
-An entry that also names the bundle's ``digest``, as a run summary records
-it, is read back with `read` instead, checking nothing against the
-deployment: the run checked it against its own as it started.
+Grading a run reads its bundle with `read` instead, at the digest its run
+summary records (`Deployment.grid_digest`), checking nothing against the
+grading process: the run checked it against its own as it started.
 """
 
 from __future__ import annotations
@@ -60,9 +60,6 @@ def load(spec: Mapping, deployment: Deployment) -> StepGridBackend:
     """The backend the bundle at the run file's key `spec` prices with, its
     `recorded` the bundle's key and digest for the run summary; or a refusal
     naming what differs from `deployment`."""
-    if "digest" in spec:
-        fields = {k: v for k, v in spec.items() if k != "digest"}
-        return read(fields, spec["digest"])
     dp = deployment.dp
     if dp != 1:
         raise ValueError(

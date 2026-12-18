@@ -10,6 +10,7 @@ needs no store.
 
 import dataclasses
 import json
+from types import SimpleNamespace
 
 import pytest
 from test_backend_step_grid import B37, decode
@@ -18,7 +19,7 @@ from test_backend_step_roofline import LAYER, MACHINE, STACK
 from test_law_file_readings import carried
 from test_memory_readings import META_8B, READINGS
 from test_op_graph import BENT, g
-from test_run_step_grid import deployment, publish, run_file
+from test_run_step_grid import KEY, deployment, publish, run_file
 from test_vertical_slice import _run_file
 from test_work import SPEC
 
@@ -109,6 +110,18 @@ def test_two_keys_or_none_refuse_naming_them(run, named):
 def test_a_step_roofline_that_is_not_a_bool_refuses():
     with pytest.raises(TypeError, match="step_roofline is 'yes'; it is true"):
         build_backend({"step_roofline": "yes"}, ROOFED)
+
+
+def test_the_runner_checks_the_rules_before_it_reads_its_engine(monkeypatch, tmp_path):
+    """Two keys refuse as such, not as the missing store one of them reads."""
+    r = deployment(tmp_path)
+    run = json.loads(_run_file(tmp_path, op_graph=True).read_text())
+    del run["store"]
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
+
+    with pytest.raises(ValueError, match="this one has step_stub and op_graph$"):
+        compass_run.runner(r, META_8B)
 
 
 # --- each site: the type and step cost its own constructor gave -------------
@@ -224,6 +237,19 @@ def test_a_roofline_over_walked_modules_is_built_on_its_first_step():
     v = view((1, 900, True), (1, 300, True))
     assert built.roofline.price(v).seconds == base.price(v).seconds
     assert walks == [1]
+
+
+def test_a_run_file_s_step_grid_entry_naming_a_digest_is_checked(monkeypatch, tmp_path):
+    """Only grading reads a bundle back unchecked, at `Deployment.grid_digest`."""
+    entry = publish(tmp_path, deployment(tmp_path))
+    grid = {"store": str(tmp_path / "store"), **KEY, "digest": entry.digest}
+    run_file(tmp_path, monkeypatch, step_grid=grid)
+    dp2 = SimpleNamespace(
+        data_parallel_size=2, data_parallel_rank=0, pipeline_parallel_rank=0
+    )
+
+    with pytest.raises(ValueError, match="this run has data_parallel_size 2"):
+        compass_run.runner(deployment(tmp_path, parallel_config=dp2), META_8B)
 
 
 # --- a run file's memory readings need no store ------------------------------

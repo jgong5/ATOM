@@ -3424,6 +3424,7 @@ def runner(model_runner, tree) -> None:
     from compass.cost.cost import IDLE_GROUP_PERIOD
     from compass.cost.memory import ModelTerms, device_readings
     from compass.cost.memory.check import record
+    from compass.cost.registry import priced_key
     from compass.engines.atom.launch_features import LONG_TOKENS, PATHS, stated
     from compass.engines.atom.runner.overrides import (
         ADMISSION_IN_E,
@@ -3441,6 +3442,8 @@ def runner(model_runner, tree) -> None:
     refuse_renamed_keys(run, "the run file")
     for name in (STEP_LINEAR, "host"):
         pick_fitted(run, name, config)
+    # The rules refuse before anything the backend reads is built.
+    priced_key(run)
     replay = None
     if "replay" in run:
         if "host" in run:

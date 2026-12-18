@@ -128,9 +128,11 @@ def _step_linear(entry, d):
 
 
 def _step_grid(entry, d):
-    from compass.pricing.step.step_grid_load import load
+    """The bundle at the run file's key, checked against the deployment; with
+    a graded run's `grid_digest`, the one it priced with, read back unchecked."""
+    from compass.pricing.step.step_grid_load import load, read
 
-    return load(entry, d)
+    return read(entry, d.grid_digest) if d.grid_digest else load(entry, d)
 
 
 def _op_graph(entry, d):

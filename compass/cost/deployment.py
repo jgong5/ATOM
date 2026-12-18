@@ -42,6 +42,9 @@ class Deployment:
     - `engine`: the engine config a step grid bundle is keyed by; `eager`,
       whether the engine runs eagerly; `bounds`, its scheduler bounds;
       `conditions`, the readings this run takes under an engine config.
+    - `grid_digest`: the digest a graded run's summary records for the step
+      grid bundle it priced with, which is then read back at it and checked
+      against nothing here; None for a run, whose bundle is checked.
     """
 
     machine: Any = None
@@ -67,3 +70,4 @@ class Deployment:
     eager: bool = False
     bounds: Mapping[str, int] = dataclasses.field(default_factory=dict)
     conditions: Callable | None = None
+    grid_digest: str | None = None

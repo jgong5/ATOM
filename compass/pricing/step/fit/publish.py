@@ -54,9 +54,9 @@ from compass.cost.artifacts import (
     keyed_platform,
     member_name,
     platform_of,
+    provenance,
     roots_for,
 )
-from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.json_file import read_json
 from compass.cost.spec.fit_device import readings
 from compass.cost.spec.layers import stack_of
@@ -204,9 +204,8 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
                 "the --ops points ran under another configuration than the "
                 "records: " + "; ".join(differ)
             )
-    here = Conditions.of(
-        **ran,
-        host_cpu=host_cpu(),
+    here = provenance.readings(
+        ran,
         atom_src=Reading(*config["source_root"].split("-", 1)),
         model=config["model"],
         engine_config=json.dumps(config["engine_config"], sort_keys=True),

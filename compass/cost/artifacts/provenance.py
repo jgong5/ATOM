@@ -57,6 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+from .fingerprints import Conditions
 from .rules import ArtifactRefusal, Rule
 
 #: A stanza states at least these: ATOM's tree, and the kernels ATOM called.
@@ -346,3 +347,10 @@ def host_cpu() -> str:
         r"^model name\s*:\s*(.+)$", Path("/proc/cpuinfo").read_text(), re.MULTILINE
     )
     return cpu.group(1) if cpu else platform.processor()
+
+
+def readings(platform: Mapping, **inputs) -> Conditions:
+    """The readings a run on `platform` takes, the device, stack, PTL state
+    and torch a spec or a run's inputs state, with this host's CPU; `inputs`
+    state the ATOM source, the model and the engine config."""
+    return Conditions.of(**platform, host_cpu=host_cpu(), **inputs)
