@@ -17,17 +17,16 @@ Top to bottom:
   line through its points by concurrency, named at its last. A point's shape
   is its grading state (`SHAPES`), its fill's slices its pricing-method shares
   under `GROUPS`' names; a point with a refusal is grey and off its line. The
-  frontier the results hold is joined by p90 interactivity, and the
-  recommendation and the runner-up are ringed. A point's hover text holds its
-  metrics, total throughput, GPUs, ATOM tree, laws and refusal, on a P/D
-  point its shape, router arguments and each side's share beside its covered
-  load, and on a side pair's laws each side's verdict and figures past the
-  reuse check's gate; a click opens its run's `REPORT`;
+  frontier the results hold is joined by p90 interactivity. A point's hover
+  text holds its metrics, SLO mark, total throughput, GPUs, ATOM tree, laws
+  and refusal, on a P/D point its shape, router arguments and each side's
+  share beside its covered load, and on a side pair's laws each side's verdict
+  and figures past the reuse check's gate; a click opens its run's `REPORT`;
 - the reference layer, when one is given (`reference`): each of its curves
   dotted, under its source's name;
-- the recommendation's text, its trust included;
-- each point's row, grey with its reason when it has a refusal, linking its
-  run's report; then each command that makes what a point lacks.
+- each point's row, its SLO mark among its columns, grey with its reason when
+  it has a refusal, linking its run's report; then each command that makes
+  what a point lacks.
 """
 
 import math
@@ -109,8 +108,6 @@ tr.refused td { color: var(--muted); }
 .refpt { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; }
 .outline { fill: none; stroke: var(--fg); stroke-width: 1.5; }
 .refused { fill: var(--refused); stroke: var(--muted); stroke-width: 1.5; }
-.ring { fill: none; stroke: var(--fg); stroke-width: 2; }
-.ring.runner { stroke-dasharray: 3 3; }
 .unpriced { fill: var(--surface); }
 """ + "".join(f".m-{g} {{ fill: var(--m-{g}); }}\n" for g in GROUPS)
 
@@ -148,8 +145,6 @@ def write(out: Path, candidates: Path, layer: dict | None = None) -> Path:
     held, expansion = read_json(out / results.RESULTS), read_json(candidates)
     reuse = read_json(out / REUSE)
     rows = [r | _ran(r, out) for r in held["rows"]]
-    rings = {held["recommendation"]: "recommended", held["runner_up"]: "runner-up"}
-    rings.pop(None, None)
     page = [
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
@@ -163,14 +158,7 @@ def write(out: Path, candidates: Path, layer: dict | None = None) -> Path:
         ),
         _search(expansion, reuse, held["slo"]),
         "<h2>The frontier</h2>",
-        _chart(rows, rings, layer),
-        "<h2>The recommendation</h2>",
-        *(f"<p>{escape(line)}</p>" for line in held["text"].splitlines()),
-        *(
-            f'<p><a href="{escape(r["report"])}">{escape(r["point"])}\'s report</a></p>'
-            for r in rows
-            if r["point"] in rings and r["report"]
-        ),
+        _chart(rows, layer),
         "<h2>Each point</h2>",
         _table(rows),
         _commands(rows),
@@ -307,7 +295,7 @@ def _ticks(top: float) -> list[float]:
     return [i * step for i in range(math.ceil(top / step - 1e-9) + 1)]
 
 
-def _view(rows: list[dict], rings: dict, layer: dict | None, x: str, y: str) -> str:
+def _view(rows: list[dict], layer: dict | None, x: str, y: str) -> str:
     """The chart on axes `x` and `y`, an SVG, and how many points it lacks."""
     placed = [r for r in rows if r[x] is not None and r[y] is not None]
     curves = {
@@ -401,9 +389,6 @@ def _view(rows: list[dict], rings: dict, layer: dict | None, x: str, y: str) -> 
         else:
             mark = f'<g clip-path="url(#clip-{r["grading"].replace(" ", "-")})">{_pie(r["method_shares"])}</g>'
             mark += f'<g class="outline">{shape}</g>'
-        if ring := rings.get(r["point"]):
-            runner = " runner" if ring == "runner-up" else ""
-            mark += f'<circle class="ring{runner}" r="13"/><text class="name" x="15" y="18">{ring}</text>'
         px, py = at(r[x], r[y])
         mark = (
             f'<g transform="translate({px:.1f},{py:.1f})"><title>{_hover(r)}</title>'
@@ -420,7 +405,7 @@ def _view(rows: list[dict], rings: dict, layer: dict | None, x: str, y: str) -> 
 
 
 def _legend(rows: list[dict], layer: dict | None) -> str:
-    """What each line, shape, slice and ring on the chart stands for."""
+    """What each line, shape, slice and mark on the chart stands for."""
 
     def glyph(inner: str, width: int = 22) -> str:
         return f'<svg width="{width}" height="20" viewBox="-11 -10 {width} 20">{inner}</svg>'
@@ -447,8 +432,6 @@ def _legend(rows: list[dict], layer: dict | None) -> str:
             + " a point with a refusal, its reason in its hover text and the table",
             glyph('<line class="frontier" x1="-30" x2="30" y1="0" y2="0"/>', 44)
             + " the frontier of throughput per GPU and p90 interactivity (InferenceX)",
-            glyph('<circle class="ring" r="8"/>') + " recommended",
-            glyph('<circle class="ring runner" r="8"/>') + " runner-up",
         ],
     }
     if layer:
@@ -461,7 +444,7 @@ def _legend(rows: list[dict], layer: dict | None) -> str:
     )
 
 
-def _chart(rows: list[dict], rings: dict, layer: dict | None) -> str:
+def _chart(rows: list[dict], layer: dict | None) -> str:
     """The switches, the legend and the four views, one shown at a time."""
     clips = "".join(
         f'<clipPath id="clip-{state.replace(" ", "-")}">{shape}</clipPath>'
@@ -485,7 +468,7 @@ def _chart(rows: list[dict], rings: dict, layer: dict | None) -> str:
     out.append('<div class="views">')
     for i, y in enumerate(AXES["y"]):
         for j, x in enumerate(AXES["x"]):
-            out.append(f'<div class="y{i}x{j}">{_view(rows, rings, layer, x, y)}</div>')
+            out.append(f'<div class="y{i}x{j}">{_view(rows, layer, x, y)}</div>')
     out.append("</div>")
     return "\n".join(out)
 

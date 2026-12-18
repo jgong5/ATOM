@@ -260,6 +260,41 @@ def test_the_gpu_container_follows_gpu_gate_skip_for_the_first_cards_target(tree
     assert "driver-run: skips accepted on gfx942" in out.stdout
 
 
+# Where the target's nodes hold no driver-run inputs, a selected file with a
+# capability-marked case is not run, as gate_gpu.sh's scope all leaves it out
+# there: the case would skip, and a marked case that skips fails. Where they
+# hold them, it runs.
+@pytest.mark.parametrize("held", [False, True], ids=["no-inputs", "inputs"])
+def test_the_gpu_container_leaves_out_a_marked_file_where_no_input_is_held(tree, held):
+    _gpu(tree, "gfx1250")
+    skips = "" if held else "gfx1250 driver-run\n"
+    (tree / "scripts" / "compass" / "gpu_gate_skip.txt").write_text(skips)
+    marked, plain = "tests/compass/test_marked.py", "tests/compass/test_plain.py"
+    (tree / "tests" / "compass").mkdir()
+    (tree / marked).write_text(
+        "import pytest\n\n\n@pytest.mark.capability('tp1', 0)\ndef test_m():\n"
+        "    pytest.skip('needs ATOM_COMPASS_SLICE_MODEL')\n"
+    )
+    (tree / plain).write_text(SKIP.format("ATOM_COMPASS_SLICE_MODEL"))
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, marked, plain))
+    print(out.stdout.splitlines()[-1])
+    if held:
+        assert out.returncode == 92, out.stdout + out.stderr
+        assert "2 skipped" in out.stdout
+        assert f"skipped in the GPU container: {marked} {plain};" in out.stdout
+        return
+    assert out.returncode == 98, out.stdout + out.stderr
+    assert "1 skipped" in out.stdout
+    assert "driver-run: skips accepted on gfx1250" in out.stdout
+    assert (
+        f"{marked}: gfx1250's nodes hold no driver-run inputs, "
+        "so the CPU container runs this scenario file"
+    ) in out.stderr
+    assert out.stdout.splitlines()[-1].endswith(
+        f"not run here: {marked}; see 'not run here' above"
+    )
+
+
 SMOKE = "tests/compass/test_cctraces_sim_smoke.py"
 
 
@@ -412,6 +447,43 @@ def test_the_cpu_container_exports_the_inputs_and_fails_a_skip_for_them(
     assert verdict in out.stdout.splitlines()[-1]
     assert f"input:  ATOM_COMPASS_SLICE_MODEL={inputs}/org/tiny\n" in out.stdout
     assert f"input:  ATOMESH={tree}/atom/mesh/target/release/atomesh\n" in out.stdout
+
+
+# A tree with the scenario tests requires the inputs in the CPU container,
+# naming each one missing; the GPU container takes them only where they are set.
+@pytest.mark.parametrize(
+    "gpu, atomesh, rc, verdict",
+    [
+        (False, None, 92, "-- COMPASS_GATE_INPUTS is unset;"),
+        (
+            False,
+            "/x/atomesh-old",
+            92,
+            (
+                "-- ATOMESH, ValueError: router binary /x/atomesh-old "
+                "names no commit; COMPASS_GATE_INPUTS is unset;"
+            ),
+        ),
+        (True, None, 0, "GATE_TARGETED_RC=0 PASSED"),
+    ],
+    ids=["cpu", "cpu-atomesh", "gpu"],
+)
+def test_a_scenario_tree_needs_the_inputs_in_the_cpu_container(
+    tree, gpu, atomesh, rc, verdict
+):
+    _inputs(tree)
+    (tree / "tests" / "compass").mkdir()
+    (tree / "tests" / "compass" / "test_scenario.py").write_text(
+        "# reads ATOM_COMPASS_SLICE_MODEL\n"
+    )
+    if gpu:
+        _gpu(tree)
+    env = {"ATOMESH": atomesh} if atomesh else {}
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_ok.py"), **env)
+    print(out.stdout.splitlines()[-1])
+    assert out.returncode == rc, out.stdout + out.stderr
+    assert verdict in out.stdout.splitlines()[-1]
+    assert ("1 passed" in out.stdout) == gpu
 
 
 #: A test that records the process that ran it and that process's basetemp.

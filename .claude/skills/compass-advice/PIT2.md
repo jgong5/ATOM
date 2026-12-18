@@ -97,7 +97,7 @@ Keep the shared files read-only.
 cd / && taskset -c 0-11 nice -n 19 compass advice SPACE OUT > OUT.log 2>&1
 ```
 
-- It checks, simulates and ranks in one run, and prints each step once that step
+- It checks, simulates and writes the results in one run, and prints each step once that step
   has ended (ADVICE.md "2. Run the search").
 - It runs `cpus // the widest point's ranks` points at once. An M3.1 point is 5
   ranks, so `taskset -c 0-11` runs 2 at once.
@@ -117,9 +117,8 @@ tok/s/user and 3 s, `taskset -c 0-11`):
     /share_nfs/xingjche/m31pd/store` and `state: searchable, 2 of 2 points
     searchable`;
   - `A-c16: finished in OUT/runs/A-c16, 493 CPU s`;
-  - the table;
-  - `Recommended: A at concurrency 32: 17030.4 tok/s/GPU ...`;
-  - `Runner-up: B at concurrency 32: 15224.3 tok/s/GPU ...`.
+  - the table, each row with its SLO mark: A at c=32 17030.4 tok/s/GPU and
+    B at c=32 15224.3 tok/s/GPU among its rows.
 - Compare figures only between runs of the same duration: the client's warmup
   is a larger share of a short run, so the same point's throughput is lower at
   300 s than at 900 s (A c=32: 17,030 against 28,551 tok/s/GPU).
@@ -185,11 +184,12 @@ tail -f $PIT2_DATA/logs/gpool_steps.log        # "granted <lease> on <node>", "r
 
 ## 5. Read the results
 
-- **`OUT/results.json`**: its `text` starts `Recommended:` or `No
-  recommendation:`, followed by its rows. `OUT.log` ends with the same table and
-  `Left out:` lines.
-- **`OUT/dashboard.html`**: throughput per GPU against p90 interactivity, the
-  frontier and the recommendation, colored by configuration. Serve it from the
+- **`OUT/results.json`**: the SLO, the backend and its rows, each with its SLO
+  mark, `met` or each bound missed with its value; no recommendation. `OUT.log`
+  ends with the same table and the commands that make what a point lacks.
+- **`OUT/dashboard.html`**: throughput per GPU against p90 interactivity and
+  the frontier, colored by configuration, each point's SLO mark in the table and
+  its hover text. Serve it from the
   CPU host: `python3 -m http.server 8767 --bind 0.0.0.0 --directory OUT`, then
   open `http://<host address>:8767/dashboard.html`. Stop the server when done.
 
@@ -198,24 +198,23 @@ What a row's state means:
   ranges. Advice never compares a point with a real run, so every clean point is
   ungraded. That says nothing bad about it; grade it yourself (6).
 - **coverage report**: some input fell outside the range a law was fitted on, so
-  the simulator extrapolated. One such input excludes the point from the
-  recommendation, however small its effect.
+  the simulator extrapolated. One such input takes the point off the frontier,
+  however small its effect; its row keeps its SLO mark beside the refusal.
   - M3.1's A c=32 and c=64 were excluded for one or two requests whose bodies
     were just under `http_intake`'s fitted minimum. Each moved its intake time by
     about 1 µs of 1.5 ms, and both points' throughput was within 1.3% of the real
     runs.
   - The row names what the law lacks; calibrating with such inputs, or a
     tolerance in the rule, brings the point back.
-- **refused / failed**: the point did not run, or did not finish (`Left out:`
-  with each try's reason).
+- **refused / failed**: the point did not run, or did not finish (its row's
+  refusal reason, with each try's reason); it has no metrics and no SLO mark.
   - A finished point keeps `OUT/runs/<point>/point.json`; a failed point has
     none, and is tried again from a fresh directory on the next search.
-- **The recommendation** is the most throughput per GPU among the points that
-  meet the SLO and are not excluded, or among all of them when there is no SLO.
-  An excluded point may still be the real best: say so beside the
-  recommendation.
+- **No recommendation**: report every row with its SLO mark and let the user
+  choose. A coverage report's metrics and mark stand beside what it lacks:
+  report them together.
 
-## 6. Optional: grade the answer
+## 6. Optional: grade the results
 
 - **Held-out real runs:** run `gpool_steps.sh NODES real:OUT/cal/A.cmd:16
   real:OUT/cal/B.cmd:16 ...`, into `PIT2_DATA/real/<candidate>-c<K>`. Then, in
@@ -234,10 +233,10 @@ What a row's state means:
   - The unseeded run is not seed 0: do not count it.
 - **A simulator fix on points a search left failed:**
   `rerun_points.py OUT_FIX NAME=OUT/runs/<finished point of the same candidate>:C ...`.
-  For advice's own answer afterwards, search again.
+  For advice's own results afterwards, search again.
 - **A candidate searched apart**, its calibration ending late:
   `merge_results.py OUT_MERGED OUT_FULL OUT_PART B`. Searching the whole space
-  again once every calibration has ended gives the same answer.
+  again once every calibration has ended gives the same results.
 
 ## Traps
 
