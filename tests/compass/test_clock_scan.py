@@ -102,6 +102,24 @@ def nested_datetime():
         return datetime
 
     return datetime.datetime.now(), inner
+
+
+def class_import():
+    class A:
+        import time
+
+        t0 = time.monotonic()
+
+    return A.t0
+
+
+def class_from_import():
+    class B:
+        from time import monotonic
+
+        t0 = monotonic()
+
+    return B.t0
 """
 LISTED = {"scanned.hooked": ("time", "monotonic", "now")}
 HOOKED = {"mono", "module_attribute", "from_import", "listed_alias"}
@@ -154,6 +172,8 @@ UNHOOKED = [
         "datetime.datetime.now",
         "nested_datetime",
     ),
+    ("hooked", "        t0 = time.monotonic()", "time.monotonic", "A"),
+    ("hooked", "        t0 = monotonic()", "time.monotonic", "B"),
     ("plain", "    return time.monotonic()", "time.monotonic", "f"),
     ("plain", "    return time.monotonic(), inner", "time.monotonic", "nested_import"),
 ]
@@ -227,6 +247,8 @@ READS = {
             ("alias_at_import", "    return later()"),
             ("second_import", "    return wall.monotonic()"),
             ("local_import", "    return time.monotonic()"),
+            ("class_import", "        t0 = time.monotonic()"),
+            ("class_from_import", "        t0 = monotonic()"),
         )
     },
 }

@@ -31,8 +31,8 @@ clock read off it counts only when it is read at the call. Anything else is
 unhooked: the other clocks, which the shim does not expose; a read that runs
 at import, before the post-import hook rebinds; an alias such as
 `now = time.monotonic` at module level, which keeps the real clock unless
-`now` itself is listed; a name imported inside a def, which is local and never
-rebound, and any alias taken off it; a clock read off a listed module into
+`now` itself is listed; a name imported inside a def or a class body in one, which is local
+and never rebound, and any alias taken off it; a clock read off a listed module into
 an alias inside a def (`self._clock = time.time` in `__init__`), which keeps
 the real clock when the def ran before the run's clock was installed; and the
 clock bound as a value where the installer cannot reach it -- a parameter
@@ -56,8 +56,7 @@ because a check whose limits are unstated gets read as a guarantee:
 * a name bound to the result of a call rather than to a name, since only a
   dotted name on the right of an assignment is followed;
 * scope: a name bound anywhere in the file is treated as bound everywhere in
-  it, so a local alias in one function is resolved in another; and an import
-  in a class body inside a def is followed nowhere;
+  it, so a local alias in one function is resolved in another;
 * a clock handed around as a value other than the three forms above: a walrus,
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
@@ -416,22 +415,26 @@ def _bindings(node):
 
 
 def _imported_in_defs(tree) -> dict[int, dict[str, str]]:
-    """Node id -> the names imported by the defs whose scope holds it, with
-    what each stands for. Such a name is local to its def, which `install`
-    never rebinds. A def's names come from its own body, not from the defs
-    and classes in it, and reach the defs it holds by closure."""
+    """Node id -> the names imported by the defs and class bodies whose scope
+    holds it, with what each stands for. Such a name is local, and `install`
+    never rebinds it. A def's names come from its own body, not from the defs
+    and classes in it, and reach the defs it holds by closure; a class body's
+    reach only its own statements, not its methods."""
     found: dict[int, dict[str, str]] = {}
     for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(node, ast.ClassDef):
+            inside = list(_own_nodes(node.body))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inside = [inner for statement in node.body for inner in ast.walk(statement)]
+        else:
             continue
-        inside = [inner for statement in node.body for inner in ast.walk(statement)]
         names = {}
         for inner in _own_nodes(node.body):
             if isinstance(inner, (ast.Import, ast.ImportFrom)):
                 for name, origin in _bindings(inner):
                     names.setdefault(name, origin)
         for inner in inside if names else ():
-            # `ast.walk` reaches an outer def first, so an inner def's import wins.
+            # `ast.walk` reaches an outer scope first, so an inner one's import wins.
             found[id(inner)] = found.get(id(inner), {}) | names
     return found
 
