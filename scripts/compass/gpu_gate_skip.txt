@@ -55,11 +55,10 @@ gfx950 tests/model_ops/test_replayssm_launch_config.py
 # on nightly_202612080903 test_compact_moves_weights_out_of_segments_with_gaps
 # passes and fails at random between runs (3 of 6).
 gfx950 tests/test_weight_cache.py
-# Sync follow-up (finding issue filed with the ROCm/ATOM cb55b491b merge): on
-# nightly_202612151512 a test that signals a benchmark phase's client finds
-# the client still alive afterwards (ProcessLookupError not raised), at random
-# and a different test each time: both baseline attempts' first runs failed
-# one. A CPU test, which the CPU gate keeps.
+# #5121: on nightly_202612151512 a test that signals a benchmark phase's client
+# finds the client still alive afterwards (ProcessLookupError not raised), at
+# random and a different test each time: both baseline attempts' first runs
+# failed one. A CPU test, which the CPU gate keeps.
 gfx950 tests/benchmarks/results/test_client_lifecycle.py
 # #2914: FlyDSL 0.4.0's compile aborts the process on gfx1250.
 gfx1250 tests/gpu/models/deepseek_v41/test_index_fp4.py

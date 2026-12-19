@@ -37,5 +37,5 @@ tests/test_dcp_merge_ops.py
 # PROMETHEUS_MULTIPROC_DIR=/tmp/lmcache_prometheus for the process after the
 # collection imported prometheus_client single-process. Pure upstream cb55b491b's
 # CPU suite run as one process fails the same 8. Alone, 43 pass;
-# nightly_202612151512, 6fa25ae6b
+# nightly_202612151512, 6fa25ae6b, #5119
 tests/test_scheduler_metrics.py
