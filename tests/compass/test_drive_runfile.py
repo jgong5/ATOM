@@ -57,11 +57,12 @@ from atom.compass.detect.determinism import CONFIGURATION_PREFIX
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile, serve
 from atom.compass.fit import publish as fit
-from atom.compass.fit.publish import ranks
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import SpecRefusal
 from atom.compass.validate import runs
 from compass.core.runfile import LOCAL_GRANTS
+from compass.cost.artifacts.publishing import ranks
+from compass.cost.records import source_root
 from compass.engines.atom import topology
 
 LAWS = {"decode": {"W_pre": [1e-4, 1e-8, 1e-7]}, "prefill": {"E": [2e-4, 0, 0]}}
@@ -617,7 +618,7 @@ def price_list_key(tmp_path, **layout):
         "enable_expert_parallel": False,
         "enable_dp_attention": False,
         **keyed_platform(Kind.PRICE_LIST, PLATFORM),
-        "source_root": compass_run.source_root(),
+        "source_root": source_root(compass_run.atom_digest()),
         **layout,
     }
 

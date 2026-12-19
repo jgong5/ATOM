@@ -4317,7 +4317,7 @@ def keys(config, run: dict):
     """`point_key` of a point measured under `config` on the platform `run`
     reads: `key(shape, context, leaf, collective=False, reach=None)`."""
     from compass.cost.artifacts.keys import keyed_platform, platform_of
-    from compass.pricing.step.fit.samples import run_fields
+    from compass.cost.artifacts.publishing import run_fields
 
     fields = run_fields(run)
     platform = platform_of(fields["device"], run["stack"], run["ptl"])
@@ -4372,7 +4372,7 @@ def _reach(runner, moe) -> Reach | None:
     EP width or drafts."""
     if (reach := _reach_table()) is None:
         return None
-    from compass.engines.atom.run import _file_digest
+    from compass.cost.records import _file_digest
 
     ep = sorted(
         {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
@@ -4435,9 +4435,8 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
     one of `results` to `store` at its `key`; one another process published
     after it was planned is held as `store` holds it, in its place in
     `results` too, and named."""
+    from compass.cost.artifacts.publishing import conditions, ranks, run_fields
     from compass.engines.atom.run.step_grid import keyed
-    from compass.pricing.step.fit.publish import conditions, ranks
-    from compass.pricing.step.fit.samples import run_fields
 
     readings = conditions(
         {**run_fields(run), "engine_config": keyed(config)}

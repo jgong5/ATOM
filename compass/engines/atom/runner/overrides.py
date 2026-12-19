@@ -3454,7 +3454,7 @@ def first_compiles(runner: Any, view: Any, got: dict) -> float:
     deployment) costs its family's ``first_s``, and joins the set.
     Each pipeline stage is its own runner, so each builds, and is charged,
     its own. Nothing is drawn: aiter's choice decides which forwards build."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     selector = flydsl_signature.Selector.of_entry(got["selector"])
     seen = vars(runner).get("_built_signatures")

@@ -26,7 +26,7 @@ from test_vertical_slice import _run_file
 
 from atom.compass import run as compass_run
 from atom.compass.clock import LpId
-from atom.compass.parity import ARRIVALS, ENV, compare, read, traffic
+from atom.compass.parity import ENV, compare, read, traffic
 from atom.compass.parity.replay import ReplayHost
 from atom.compass.runner.overrides import RunnerRefusal, _says_why
 from atom.model_engine.scheduler import Scheduler
@@ -34,6 +34,7 @@ from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime, charge
+from compass.cost.records import ARRIVALS
 from compass.engines.atom.topology import single_engine_table
 
 #: Worker-clock nanoseconds: the first send, and step i's entry and exit.
