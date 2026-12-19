@@ -30,7 +30,7 @@ modules the model's `compute_logits` runs before it (`Module.logits`: V4's
 `hc_head`, which reduces the residual copies, and V4's and V4.1's final
 norm) run on every row of a step whose LM head samples, on none of another.
 Routed experts run on the real rows among those the data-parallel group's
-gather carries (`moe_rows`, `moe_tokens`), on one rank on the step's own
+gather carries (`moe_routed_rows`, `moe_tokens`), on one rank on the step's own
 tokens, and under expert parallelism on the busiest rank's expected share of
 them (`routing_rows`):
 a pad row, a gather's or a graph's, routes to no expert, and one rank's
@@ -73,7 +73,7 @@ step or a prefill that produces output, that pass runs before
 A module with `passes` is a serial drafter's (MTP or Eagle3), which runs once
 for each draft token, or with `passes` 1, once before them (Eagle3's `fc`,
 in its first pass). Its first pass runs the step's own rows, unpadded, its MoE
-gathering `draft_moe_rows`; on a step that samples nothing that pass alone
+gathering `draft_moe_routed_rows`; on a step that samples nothing that pass alone
 runs, writing the drafter's KV. On a step that drafts, one that samples or,
 under a data-parallel group, a middle chunk, whose propose runs for the
 group's collectives, its LM head samples a row a request in every pass, and
@@ -128,7 +128,7 @@ tensor it receives: one collective of `hidden` bf16 elements a row over the
 Refused: a step with image tokens, since nothing here prices the vision
 encoder that fills them; any step, while the walk found a module it could not
 classify; a step whose modules read a spec field the spec does not state; a
-data-parallel MoE step with no `moe_rows`; a step with a collective wider than
+data-parallel MoE step with no `moe_routed_rows`; a step with a collective wider than
 the scale-up domain; a split step whose counts name no
 single pair for this rank, or whose MoE runs MoRI's split send and receive,
 whose overlap no stream carries.

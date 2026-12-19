@@ -100,7 +100,7 @@ paged checkpoint copies run before the forward; and, off the rows,
 of the chunks themselves is `tokens / c` but for it: on synthetic Kimi records
 (`tests/compass/test_step_linear_kda.py`) its VIF against the other columns was
 1.2e5, the padding's 2.0. A vector with these columns states its
-`kda_chunk`, which must be `KDA_CHUNK`, and a step stating no `kda` counts is
+`kda_chunk`, which must be `KDA_CHUNK`, and a step stating no `recurrent_state` is
 refused.
 Last, a prefill vector may add `padding`, the rows its token graph runs past
 the step's tokens (`token_padding`): ATOM replays a prefill's first layers at
@@ -160,7 +160,7 @@ its `stage`, ``(rank, stages)``, which the runner holds to its own.
 
 A decode vector may add one MoE column over `n`, the real tokens the step's
 MoE runs on: a data-parallel group's gathered tokens (`BatchView.moe_tokens`),
-or on one rank, which has no `moe_rows`, the step's own; a data-parallel step
+or on one rank, which has no `moe_routed_rows`, the step's own; a data-parallel step
 stating no `moe_tokens` is refused. The column is `moe_tokens`, `n` itself, or
 `moe_experts`, the routed experts those tokens are expected to reach,
 `E (1 - (1 - K/E)^m)` for the law's `moe_routing` `{"experts": E, "top_k": K}`,
@@ -643,7 +643,7 @@ def kda_columns(view: BatchView) -> tuple | None:
 
 def moe_tokens(view: BatchView) -> int | None:
     """The real tokens `view`'s MoE runs on: its data-parallel group's, or on
-    one rank, which has no `moe_rows`, its own decode rows'. None for a
+    one rank, which has no `moe_routed_rows`, its own decode rows'. None for a
     data-parallel view that states no group tokens."""
     if view.moe_routed_rows is None:
         return sum_tokens(view.decode)
@@ -709,7 +709,7 @@ def gather_rows(view: BatchView, buckets: tuple[int, ...], ranks: int) -> int | 
     """The rows `view`'s data-parallel group's MoE gather carries on a prefill
     step of `ranks` ranks: `ranks` times the `token_bucket` it replays, to
     which every rank pads its rows, or, run eagerly, the variable-length
-    gather's `moe_rows`; 0 on one rank. None for a data-parallel view stating
+    gather's `moe_routed_rows`; 0 on one rank. None for a data-parallel view stating
     no `group_max_tokens`."""
     if view.moe_routed_rows is None:
         return 0
@@ -723,7 +723,7 @@ def gather_pad_rows(
     view: BatchView, buckets: tuple[int, ...], ranks: int
 ) -> int | None:
     """The pad rows `view`'s data-parallel group's MoE gather carries on a
-    prefill step of `ranks` ranks, `gather_rows` less `moe_rows`: `ranks`
+    prefill step of `ranks` ranks, `gather_rows` less `moe_routed_rows`: `ranks`
     times the `token_bucket` it replays less the rows its ranks scheduled,
     rows that reach no expert; 0 on a step run eagerly, whose
     variable-length gather carries no pad, and on one rank. None for a
@@ -763,7 +763,7 @@ def tail_peers(view: BatchView, ranks: int) -> int:
     rank's own prefill forward at a step its group runs a finishing prompt's
     tail at (`BatchView.group_tail`), the group's other ranks that run real
     rows, `ranks` less one less `group_dummies`; else 0, on one rank (no
-    `moe_rows`), on a dummy forward, on a decode and at a step with no tail."""
+    `moe_routed_rows`), on a dummy forward, on a decode and at a step with no tail."""
     if view.moe_routed_rows is None or view.dp_dummy or not view.prefill:
         return 0
     if not view.group_tail:
@@ -775,7 +775,7 @@ def uneven_rows(
     view: BatchView, buckets: tuple[int, ...], ranks: int, min_spread: float
 ) -> int | None:
     """The rows of `view`'s group's variable-length MoE gather where its
-    group of `ranks` ranks runs it uneven: its `moe_rows` where its
+    group of `ranks` ranks runs it uneven: its `moe_routed_rows` where its
     `moe_imbalance` at `min_spread` is not 0, else 0 (on a step that replays
     a token graph and on one rank too). None for a data-parallel view stating
     no `group_max_tokens`."""
@@ -790,8 +790,8 @@ def moe_imbalance(
 ) -> int | None:
     """The rows by which `view`'s group of `ranks` ranks runs its
     variable-length MoE gather uneven: `ranks` times its `group_max_tokens`
-    less its `moe_rows`, where that is at least `min_spread` times
-    `moe_rows`, else 0; 0 on a step that replays a token graph
+    less its `moe_routed_rows`, where that is at least `min_spread` times
+    `moe_routed_rows`, else 0; 0 on a step that replays a token graph
     (`token_bucket`), whose ranks all run the bucket, and on one rank. None
     for a data-parallel view stating no `group_max_tokens`."""
     if view.moe_routed_rows is None:
@@ -888,9 +888,9 @@ def eager_dummy(view: BatchView, buckets: tuple[int, ...]) -> tuple[int, int] | 
 
 def peer_share(view: BatchView) -> tuple[int, int]:
     """`PEER_SHARE`'s counts for `view`: on a data-parallel rank's own prefill
-    forward whose peers run real rows, `moe_rows` less its own tokens, (1, 0)
+    forward whose peers run real rows, `moe_routed_rows` less its own tokens, (1, 0)
     where those rows are under `PEER_SMALL` of its own and (0, 1) where they
-    are not; else (0, 0), on one rank, which has no `moe_rows`, and on a dummy
+    are not; else (0, 0), on one rank, which has no `moe_routed_rows`, and on a dummy
     forward too."""
     if view.moe_routed_rows is None or view.dp_dummy:
         return 0, 0
@@ -904,9 +904,9 @@ def peer_share(view: BatchView) -> tuple[int, int]:
 
 def cold_peer_rows(view: BatchView) -> float | None:
     """`view`'s `cold_peer_rows`: the rows its data-parallel group's MoE gather
-    carries from its peers, `moe_rows` less its own tokens (a dummy forward's
+    carries from its peers, `moe_routed_rows` less its own tokens (a dummy forward's
     one row), times one less its `prefill_duty`; 0 on one rank, which has no
-    `moe_rows`. None for a data-parallel view stating no `prefill_duty`."""
+    `moe_routed_rows`. None for a data-parallel view stating no `prefill_duty`."""
     if view.moe_routed_rows is None:
         return 0.0
     if view.prefill_duty is None:

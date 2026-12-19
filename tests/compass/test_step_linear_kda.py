@@ -6,7 +6,7 @@ every forward, saved at midstep checkpoints, forked off a prefix-cache hit and
 moved between slots, and their prefill recurrence runs each row in chunks of
 `KDA_CHUNK` tokens. `runner.projection.kda_counts` reads that work off the
 scheduled batch for a real record and a simulated run alike, as the view's
-`kda`, and `compass fit steps --model` adds the prefill vector's `KDA` columns
+`recurrent_state`, and `compass fit steps --model` adds the prefill vector's `KDA` columns
 over it for a model with KDA layers.
 
 The records are written from a known law whose prefill pays a cost per chunk,
