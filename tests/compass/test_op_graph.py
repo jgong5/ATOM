@@ -1345,6 +1345,70 @@ def test_a_prefill_kind_measured_at_one_row_count_prices_another():
     assert cost.terms[0].provenance.method is Method.MEASURED
 
 
+# --- a DP prefill's drafter, at its target's G ---------------------------------
+
+
+@pytest.mark.parametrize("output", [False, True], ids=["middle", "final"])
+def test_a_dp_prefill_prices_its_block_drafter_from_the_graph_at_its_target_s_g(
+    output,
+):
+    # A DP4 prefill of 9 tokens gathering 12 rows, off their default of 36,
+    # whose view states neither `draft_moe_rows` nor `draft_bs`: `trace ops
+    # --population` traces its drafter in its target's forward, at its G.
+    def graph(phase, tokens, seqs, samples, gathered=None, draft=False):
+        if draft is not True:
+            return g(9, 64, 64)
+        return g(20, 128, 128) if gathered == 12 else None
+
+    step = replace(FINAL, produces_output=output, moe_rows=12)
+    backend = OpGraphBackend(SPEC, graph, kv="bf16", dp=4, drafts=5, block=True)
+    cost = backend.price(step)
+
+    assert cost.draft_seconds == price(gemm(20, 128, 128), SPEC)
+    none = "" if output else " that produces no output"
+    assert cost.draft_terms[0].provenance.detail.endswith(f"T=9 B=1 G=12{none}")
+
+
+@pytest.mark.parametrize(
+    "stated,asked",
+    [({"draft_moe_rows": 20}, (20, None)), ({"draft_bs": 4}, (None, 4))],
+    ids=["draft-moe-rows", "draft-bs"],
+)
+def test_a_dp_prefill_stating_its_drafter_s_g_or_batch_reads_its_drafter_there(
+    stated, asked
+):
+    drafters = []
+
+    def graph(phase, tokens, seqs, samples, gathered=None, draft=False, width=None):
+        if draft is True:
+            drafters.append((gathered, width))
+        return g(9, 64, 64)
+
+    step = replace(FINAL, moe_rows=12, **stated)
+    OpGraphBackend(SPEC, graph, kv="bf16", dp=4, drafts=5).price(step)
+
+    assert drafters == [asked]
+
+
+def test_a_dp_prefill_s_block_drafter_takes_the_list_s_price_at_its_target_s_g():
+    # `measure ops` measures the drafter's MoE GEMM at its graph's shape, its
+    # target's G, here 12 over DP2's default of 8; any G reads that graph.
+    def graph(phase, tokens, seqs, samples, gathered=None, draft=False):
+        return g(12, 8, 8) if draft is True else g(4, 64, 64)
+
+    step = replace(FINAL, requests=(RequestShape(4, 4, False),), moe_rows=12)
+    backend = OpGraphBackend(
+        SPEC, graph, kv="bf16", dp=2, drafts=5, block=True, price_list=GATHERED
+    )
+    (term,) = backend.price(step).draft_terms
+
+    assert (term.name, term.seconds) == (
+        f"draft op.{GEMM}.price_list",
+        pytest.approx(3.0),
+    )
+    assert term.provenance.method is Method.MEASURED
+
+
 def _published(tmp_path, root=None):
     """The fields of a `price_list` key holding `FLAT`, published under the
     readings a run on the suite's machine document takes from this ATOM
