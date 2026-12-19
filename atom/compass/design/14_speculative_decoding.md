@@ -564,7 +564,7 @@ DSv41-DPEP stage (`16` D95.2), whose arms serve DeepSeek-V4.1-Flash with `--meth
 - **One draft pass a step, on every rank.** `DSparkProposer.propose` drafts the whole
   block in one backbone pass and samples it through the Markov head. A block drafter pads
   its pass to the group as the target does, so `runner/projection.py` gives it no gather
-  of its own (`draft_moe_rows` stays None), and an idle rank's dummy batch drafts too
+  of its own (`draft_moe_routed_rows` stays None), and an idle rank's dummy batch drafts too
   (`15` D90, *Idle ranks*). The later passes of a serial drafter under DP
   ([#3372](https://github.com/jgong5/ATOM/issues/3372),
   [#3206](https://github.com/jgong5/ATOM/issues/3206)) are not on this path.

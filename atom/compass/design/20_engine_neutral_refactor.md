@@ -669,7 +669,7 @@ free-form extras field #4810 rules out.
 ## D131. `BatchView`'s engine-neutral fields
 
 A checked-in script, `scripts/compass/rename_batchview.py`, renames the fields across
-`compass/` and `tests/` at once; its output is generated (#1196). The renames:
+`compass/`, `tests/compass/` and `scripts/compass/*.py` at once; its output is generated (#1196). The renames:
 
 | Today | Neutral name |
 |---|---|

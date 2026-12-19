@@ -163,7 +163,7 @@ class TestPerRequestSums:
         gather rows, their real tokens and the agreed two-batch-overlap split
         of the data-parallel group, and whether it samples, what its vision
         encoder fills of the step and whether it is a DP rank's dummy forward,
-        not of any row; so is `kda`, a KDA model's state work, which the rows
+        not of any row; so is `recurrent_state`, a KDA model's state work, which the rows
         do not carry: the rows holding a state, the checkpoints saved, the
         forks and the state moves; and `skips_attention`, a forward that runs
         no attention.

@@ -455,7 +455,7 @@ class AskedG(Asked):
             + [(GEMM, 8, 4, 4, 8)],
         ),
         # At DP8 beside peers' 5 and 1 rows: a count of both sides at
-        # `draft_moe_rows`, below every rank's `draft_bs`.
+        # `draft_moe_routed_rows`, below every rank's `draft_bs`.
         (
             {"dp": 8},
             _view(draft_moe_routed_rows=42, draft_bs=6),
