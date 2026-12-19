@@ -24,7 +24,8 @@
 #
 # A selected file under tests/compile_only/ runs in the CPU container, in a
 # process of its own under _lib.sh's COMPASS_COMPILE_ENV; one under tests/gpu/
-# runs in the GPU container. Either in the other container exits 98.
+# runs in the GPU container. Either in the other container exits 98. The GPU
+# container leaves out the multi_gpu(n) tests, as gate_gpu.sh does.
 #
 # In the CPU container a selected file runs unless it is under tests/plugin/, in
 # cpu_gate_exclude.txt, or has a test that skipped for want of gate_gpu.sh's
@@ -109,7 +110,7 @@ if printf '%s\n' "${SEL[@]}" | grep -qx tests/compass/test_mlperf_endpoints.py; 
 fi
 
 NO_DRIVER_RUN=
-ALONE_FILES=() MARKED=()
+ALONE_FILES=() MARKED=() MARKS=()
 if [ -n "$GPU" ]; then
     printf 'gpu:    %s, card %s\n' "$ARCH" "${CARD%%,*}"
     IGN=(--ignore=tests/plugin --ignore=$COMPASS_COMPILE_SUITE)
@@ -124,8 +125,10 @@ if [ -n "$GPU" ]; then
         mapfile -t COMPASS_SEL < <(printf '%s\n' "${SEL[@]}" | grep '^tests/compass/')
         [ "${#COMPASS_SEL[@]}" -eq 0 ] || mapfile -t MARKED < <(compass_marked_files "$ROOT" "${COMPASS_SEL[@]}")
     fi
-    # One process, as gate_gpu.sh runs its files on the one card.
+    # One process, as gate_gpu.sh runs its files on the one card, and without
+    # the multi_gpu(n) tests it leaves out there (_lib.sh, COMPASS_GPU_MARKS).
     JOBS=1
+    MARKS=("${COMPASS_GPU_MARKS[@]}")
 else
     compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
     compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"
@@ -189,8 +192,8 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "$@"))
             scope+=("${desel[@]/#/--deselect=}")
         fi
-        env "${envs[@]}" python -m pytest "${scope[@]}" -q --no-header -p no:cacheprovider \
-            "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
+        env "${envs[@]}" python -m pytest "${scope[@]}" "${MARKS[@]}" -q --no-header \
+            -p no:cacheprovider "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
         rc=${PIPESTATUS[0]}
         printf '\npytest: rc=%s\n' "$rc"
         if [ "$rc" -eq 5 ]; then
