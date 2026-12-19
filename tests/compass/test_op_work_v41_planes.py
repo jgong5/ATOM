@@ -6,7 +6,8 @@ its 4-wave MXFP8 GEMM, priced from each leaf's own arguments.
 
 Each extractor matches a hand count on one leaf: a plane launch over the ring
 rows it touches, not its pools' spans; the GEMM built from its ints, fp8
-whatever dtype its operands carry. Every leaf of Cell A v2's graphs at gfx950
+whatever dtype its operands carry. Each prices a leaf's signature, the form a
+measured point records, alike. Every leaf of Cell A v2's graphs at gfx950
 prices, decode and prefill, target, drafter and draft-KV pass, and the
 op-level backend a run builds prices its DP4 decode and prefill steps.
 """
@@ -26,7 +27,7 @@ from atom.compass.artifacts import ArtifactStore, Kind, Topology
 from atom.compass.backends import BatchView, RequestShape
 from atom.compass.backends.op_work import work
 from atom.compass.backends.work import Work, price
-from atom.compass.bench.ops import leaves
+from atom.compass.bench.ops import leaves, signature
 from atom.compass.capture import forward
 from atom.compass.run.mono_plan import RESOLVED_ARCH
 
@@ -34,29 +35,42 @@ PLANES = "atom.model_ops.attentions.deepseek_v41.planes:"
 U8 = "torch.uint8"
 #: A ring of 4 rows of 64 values: a row 64 FP8 codes and 2 e8m0 scales.
 RING, DIM, ROW = 4, 64, 66
-POOL = t([1000], U8, role="KV")
+POOL = t([1000], U8, role="kv")
 WINDOW = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"
 
 
-def test_a_window_reset_zeroes_each_slot_s_ring_in_every_layer():
+def priced(op, view=ONE) -> Work:
+    """`op`'s work, which its signature, the leaf a measured point records,
+    prices alike: each KV argument there sized None along its pool."""
+    got = work(op, view, 1, "fp8")
+    assert work(json.loads(signature(op)), view, 1, "fp8") == got
+    return got
+
+
+def test_a_window_reset_zeroes_each_fresh_request_s_ring_in_every_layer():
     op = leaf(
         PLANES + "reset_windows",
         sources=[POOL] * 3,
-        ptrs=t([3, 2], I64, role="KV"),
-        slots=t([2], I64, role="KV"),
+        ptrs=t([3, 2], I64, role="kv"),
+        slots=t([2], I64, role="kv"),
         ring=RING,
         dim=DIM,
     )
-    # 3 layers' rings at 2 slots zeroed, and the pointers and slots read
+    # The 2 requests starting at their first token: 3 layers' rings at their
+    # slots zeroed, the slots and the 3 layers' 2 plane pointers read. The
+    # one past a cached prefix keeps its ring.
+    view = rows((3, 3), (2, 6), (4, 4), decode=False)
     zeroed = 3 * 2 * RING * ROW
-    assert work(op, ONE, 1, "fp8") == Work({}, zeroed + 6 * 8 + 2 * 8)
+    assert priced(op, view) == Work({}, zeroed + 2 * 8 + 6 * 8)
+    # a decode starts no request over
+    assert priced(op) == Work({}, 6 * 8)
 
 
 def test_a_window_staging_copies_each_live_request_s_ring():
     op = leaf(
         PLANES + "_launch_stage_window",
-        data=t([40, DIM], U8, role="KV"),
-        scale=t([40, 2], U8, role="KV"),
+        data=t([40, DIM], U8, role="kv"),
+        scale=t([40, 2], U8, role="kv"),
         output=t([20, DIM], U8),
         output_scale=t([20, 2], U8),
         slots=t([4], I32),
@@ -67,7 +81,7 @@ def test_a_window_staging_copies_each_live_request_s_ring():
     # The step's 2 requests' rings read and written, its 2 padded requests
     # copying nothing, and the slots and offsets read.
     view = rows((3, 3), (2, 6), decode=False)
-    assert work(op, view, 1, "fp8") == Work({}, 2 * 2 * RING * ROW + 4 * 4 + 5 * 4)
+    assert priced(op, view) == Work({}, 2 * 2 * RING * ROW + 4 * 4 + 5 * 4)
 
 
 def test_a_window_commit_writes_each_request_s_last_ring_tokens():
@@ -76,8 +90,8 @@ def test_a_window_commit_writes_each_request_s_last_ring_tokens():
         PLANES + "_launch_write_planes",
         values=t([8, DIM], FP8),
         scales=t([8, 2], E8M0),
-        data=t([40, DIM], U8, role="KV"),
-        scale=t([40, 2], U8, role="KV"),
+        data=t([40, DIM], U8, role="kv"),
+        scale=t([40, 2], U8, role="kv"),
         positions=t([8], I64),
         batch_ids=t([8], I32),
         cu_seqlens_q=t([3], I32),
@@ -90,17 +104,17 @@ def test_a_window_commit_writes_each_request_s_last_ring_tokens():
     ids = 8 * 4 + 3 * 4 + 2 * 4
     # The first request's last 4 tokens and the second's 2: each row read and
     # written, its position read; every token's request id read.
-    assert work(op, view, 1, "fp8") == Work({}, 6 * (2 * ROW + 8) + ids)
+    assert priced(op, view) == Work({}, 6 * (2 * ROW + 8) + ids)
     # A resuming forward's rows past where it resumed are not stated.
     resumed = {**op, "args": {**op["args"], "cached_until": t([2], I32)}}
-    assert work(resumed, view, 1, "fp8") == Work({}, ids)
+    assert priced(resumed, view) == Work({}, ids)
 
 
 def test_a_draft_window_read_widens_each_layer_s_ring_at_each_slot():
     held = {
         "sources": [POOL] * 5,
-        "ptrs": t([5, 2], I64, role="KV"),
-        "layer_ids": t([5], I64, role="KV"),
+        "ptrs": t([5, 2], I64, role="kv"),
+        "layer_ids": t([5], I64, role="kv"),
         "slots": t([2], I32),
         "ring": RING,
         "dim": DIM,
@@ -108,10 +122,10 @@ def test_a_draft_window_read_widens_each_layer_s_ring_at_each_slot():
     # 3 layers' rings at 2 slots, each row read in FP8 and written in bf16
     op = leaf(PLANES + "gather_windows", layers=t([3, 1, 1], I64), **held)
     row = ROW + 2 * DIM
-    assert work(op, ONE, 1, "fp8") == Work({}, 6 * RING * row + 3 * 8 + 2 * 4)
+    assert priced(op) == Work({}, 6 * RING * row + 3 * 8 + 2 * 4)
     # one layer, by its index
     one = leaf(PLANES + "gather_windows", layers=2, **held)
-    assert work(one, ONE, 1, "fp8") == Work({}, 2 * RING * row + 2 * 4)
+    assert priced(one) == Work({}, 2 * RING * row + 2 * 4)
 
 
 def _4wave(m, groups, n, k, **variant):
@@ -146,17 +160,17 @@ def test_the_4_wave_gemm_is_built_from_its_ints_in_fp8():
     # and their e8m0 scales written.
     out = m * groups * n * (1 + 1 / 32)
     moved = groups * (m * k + n * k) + scales + out
-    assert work(op, ONE, 1, "fp8") == Work(flops, moved)
+    assert priced(op) == Work(flops, moved)
     # Its variant's defaults: one group, a bf16 output.
     plain = _4wave(m, 1, n, k)
     moved = m * k + n * k + (m * k + n * k) // 32 + m * n * 2
-    assert work(plain, ONE, 1, "fp8") == Work({"fp8": 2 * m * n * k}, moved)
+    assert priced(plain) == Work({"fp8": 2 * m * n * k}, moved)
 
 
 def test_the_4_wave_gemm_s_scale_shuffle_pads_each_group_s_rows_to_32():
     op = leaf(SHUFFLE, scale=t([100, 8, 16], U8), batch=8)
     # read once, and each of the 8 groups' 100 rows padded to 128 and written
-    assert work(op, ONE, 1, "fp8") == Work({}, 100 * 8 * 16 + 8 * 128 * 16)
+    assert priced(op) == Work({}, 100 * 8 * 16 + 8 * 128 * 16)
 
 
 #: Cell A's decode widths and prefills, a prefill one request of its tokens.
@@ -218,7 +232,7 @@ def test_every_leaf_of_cell_a_s_graphs_prices(cell_a):
         view = _view(shape)
         for op, _ in leaves(graph["region"]).values():
             kinds.add(op["op"])
-            w = work(op, view, 1, "fp8")
+            w = priced(op, view) if op["op"] in KINDS else work(op, view, 1, "fp8")
             assert w is None or price(w, MI355X) > 0, (shape, part, op["op"])
 
     # target, drafter and draft-KV pass, of a decode and a prefill's two chunks
