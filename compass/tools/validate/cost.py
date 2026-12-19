@@ -11,7 +11,7 @@ step with a law; `python -m atom.compass.validate` prices only those of the clie
 run it grades, its warmup left out, with the backend the simulated run priced with.
 
 Each step is labelled as the fit labels it, by its device time
-(`step_labels.label_run` under ATOM's split rule, `bound._split`, which also says
+(`step_labels.label_run` under ATOM's split rule, `features.tbo_split`, which also says
 which steps carry no label and refuses a record without device windows), and priced by `StepLinearBackend`, `StepGridBackend` or `OpGraphBackend`. The
 error of a step is `priced / real - 1`, its target price over its target label on
 an MTP record. A step that also carries a draft label is graded again under kind
@@ -84,7 +84,7 @@ from pathlib import Path
 
 from compass.cost.json_file import read_json, read_jsonl
 from compass.engines.atom.drive import aiter_jit
-from compass.engines.atom.validate.bound import _split
+from compass.engines.atom.features import tbo_split
 from compass.pricing.step import step_labels
 from compass.pricing.step.accuracy import PRICED, run_accuracy
 
@@ -147,7 +147,7 @@ def cost_accuracy(record, backend, steps=None, fitted=None) -> dict:
             "differ by at most the step a stopped run leaves on some"
         )
     spans = step_labels.cut_spans(identity)
-    labelled = step_labels.label_run(ranks, split_rule=_split, spans=spans)
+    labelled = step_labels.label_run(ranks, split_rule=tbo_split, spans=spans)
     run = [got for got, _ in labelled]
     if not any(run):
         raise ValueError(

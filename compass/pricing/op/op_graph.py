@@ -582,7 +582,7 @@ class OpGraphBackend(CostBackend):
             return cost
         bound = self.resolver and self._bound(batch_view)
         draft = self.resolver and self.drafts and self._bound(batch_view, draft=True)
-        if drafted and samples and batch_view.moe_rows is None:
+        if drafted and samples and batch_view.moe_routed_rows is None:
             self._passes = self._pass_views(drafted, batch_view)
         plan, bounds = self._plans[graph], (bound, bound, draft)
         if isinstance(plan, _Plan):
@@ -755,7 +755,7 @@ class OpGraphBackend(CostBackend):
         if draft and self.drafts > 1 and view.draft_rows:
             width = b
         ran = phase == "decode" and width or t
-        gathered = view.draft_moe_rows if draft else view.moe_rows
+        gathered = view.draft_moe_routed_rows if draft else view.moe_routed_rows
         at = t if draft else ran
         g = gathered_off_default(phase, at, gathered, self.dp, drafts)
         rows = [(r.query_tokens, r.context_tokens) for r in view.requests]
@@ -765,7 +765,7 @@ class OpGraphBackend(CostBackend):
             bound = (phase, t, b, g, top, sum(c for _, c in rows) / b)
         own = sum(r.query_tokens for r in view.requests)
         dummies = 0 if view.empty_dummies else view.group_dummies
-        real = real_rows(own, view.moe_rows, view.moe_tokens, dummies)
+        real = real_rows(own, view.moe_routed_rows, view.moe_tokens, dummies)
         bound += (real if phase == "decode" and not draft else None,)
         stated = g is not None and not draft
         bound += (view.group_max_tokens if stated else None, counted_rows(rows))
@@ -819,7 +819,7 @@ class OpGraphBackend(CostBackend):
                     shape = ("decode", len(rows), width or shape[2])
                     width = None
                 none = "" if output else " that produces no output"
-                gathered = view.draft_moe_rows if own else view.moe_rows
+                gathered = view.draft_moe_routed_rows if own else view.moe_routed_rows
                 g = () if gathered is None else (gathered,)
                 drafted = {"draft": draft} if draft else {}
                 # A decode whose rows verify fewer drafts than its drafter's.

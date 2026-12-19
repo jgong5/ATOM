@@ -14,6 +14,7 @@ group alone does not show what they cost.
 
 from __future__ import annotations
 
+import copy
 from collections import Counter
 from collections.abc import Mapping
 
@@ -23,10 +24,12 @@ from compass.cost.cost import GROUPS
 from compass.cost.cost import group as method_group
 from compass.cost.deployment import Deployment
 from compass.cost.fallback import StepFallbackBackend
+from compass.cost.features import FeatureProvider, provider
 from compass.cost.provenance import Method
 from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.pricing.step import step_linear_fit
+from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid import StepGridBackend
 from compass.pricing.step.step_linear import StepLinearBackend, dummy_view, key_parts
 from compass.pricing.step.step_linear_fit import PAUSE_S, WARM_FACTOR, _band
@@ -42,6 +45,18 @@ GRADED = {
 #: The group of every step the backend priced, graded or declared, warm and
 #: refused steps left out as from every group: what a simulated run charges.
 PRICED = "priced"
+
+
+class RecordedRoutes(FeatureProvider):
+    """The route each sample's step took, as its recorded launch features state
+    it (`route_of`), looked up by the sample's view."""
+
+    def __init__(self, samples):
+        records = provider(ENGINE)
+        self.taken = {id(s.view): records.route_of(s.launch) for s in samples}
+
+    def route(self, view):
+        return self.taken.get(id(view))
 
 
 def _is_grid(backend) -> bool:
@@ -155,6 +170,10 @@ def run_accuracy(
         backend = build_backend({"step_linear": law}, Deployment())
     # A law fitted under a mono plan bands and looks up its steps by route too.
     routed = isinstance(backend, StepLinearBackend) and backend.law.mono is not None
+    if routed:
+        # A recorded step is priced on the route it took.
+        backend = copy.copy(backend)
+        backend.features = RecordedRoutes(s for rank in run for s in rank)
     joined, cut, _ = step_linear_fit._groups(
         run, "base", steps=steps, dummies=dummies, routed=routed
     )

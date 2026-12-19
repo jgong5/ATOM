@@ -51,7 +51,7 @@ TRUTH = {
 
 def _view(rows, peak=None, moe=None, **fields):
     shapes = tuple(RequestShape(q, n, False) for q, n in rows)
-    return BatchView(shapes, moe_rows=moe, group_max_tokens=peak, **fields)
+    return BatchView(shapes, moe_routed_rows=moe, group_max_tokens=peak, **fields)
 
 
 def test_the_columns_are_tokens_and_query_cached_on_a_token_graph_step():

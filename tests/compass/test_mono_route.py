@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """DeepSeek-V4.1's mono decode (ROCm/ATOM #4032) as a step's route.
 
-`backends.mono.route` states ATOM's routing from a step's view and a plan
+`features.route` states ATOM's routing from a step's view and a plan
 summary: the c32 recipe's D TP8 (48 rows, the draft's 8 blocks) and the c64
 recipe's D DEP8 with MegaMoE (48 rows a rank, MegaMoE's MoE from 37 rows, the
 draft's 2 blocks a rank). A replayed decode routes by its rung, an eager one by

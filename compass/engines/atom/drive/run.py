@@ -102,8 +102,8 @@ from pathlib import Path
 from compass.cost.artifacts import ArtifactStore, Kind
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
+from compass.engines.atom.features import tbo_split
 from compass.engines.atom.run import OP_GRAPH, PRICE_LIST, STEP_GRID, step_grid
-from compass.engines.atom.validate.bound import _split
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
 from compass.pricing.step.step_labels import group_peaks
@@ -453,8 +453,8 @@ def op_coverage(backend, steps) -> dict:
         view = BatchView(
             tuple(RequestShape(*row) for row in line["rows"]),
             capture_rung=line["rung"],
-            moe_rows=line.get("moe_rows"),
-            draft_moe_rows=line.get("draft_moe_rows"),
+            moe_routed_rows=line.get("moe_rows"),
+            draft_moe_routed_rows=line.get("draft_moe_rows"),
             draft_bs=line.get("draft_bs"),
             draft_rows=line.get("draft_rows"),
             target_bs=line.get("target_bs"),
@@ -495,7 +495,7 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     less DP's dummy runs, each named `<name> dp<r> step <n>`; a rank whose
     engine states other `SHAPING` fields than `here` refuses, naming each.
     Whatever a line states, its `tbo_tokens` is, under two-batch overlap
-    (`tbo`, ATOM's `enable_tbo`), the split `bound._split` agrees over every
+    (`tbo`, ATOM's `enable_tbo`), the split `features.tbo_split` agrees over every
     rank's line at that step, one rank's included, else None; and its
     `group_max_tokens`, in a DP group, the most tokens a rank's line runs at
     that step (`step_labels.group_peaks`), else None."""
@@ -531,7 +531,7 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     # Dummy runs join the split, and a step some rank lacks splits none, as
     # `trace ops --population` reads it.
     every = set.intersection(*map(set, at.values())) if tbo and at else ()
-    splits = {n: _split([r[n] for r in at.values()]) for n in every}
+    splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
     ran = ([s for s in r.values() if "rows" in s] for r in at.values())
     peaks = group_peaks(ran) if len(at) > 1 else {}
     return [

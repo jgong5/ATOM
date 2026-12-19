@@ -332,7 +332,7 @@ class Engine:
             )
             view = BatchView(
                 shapes,
-                moe_rows=moe if dp else None,
+                moe_routed_rows=moe if dp else None,
                 moe_tokens=moe if dp else None,
                 produces_output=any(q == req.left for req, q in rows),
                 dp_rank=k if dp else None,
@@ -421,7 +421,7 @@ class Engine:
             view = BatchView(
                 rows,
                 capture_rung=rung,
-                moe_rows=(rung or widest) * dep.dp * q if dp else None,
+                moe_routed_rows=(rung or widest) * dep.dp * q if dp else None,
                 moe_tokens=moe if dp else None,
                 produces_output=True,
                 dp_rank=k if dp else None,

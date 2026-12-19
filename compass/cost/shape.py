@@ -246,11 +246,11 @@ class BatchView:
     Every shape sum is a function of the rows: no constructor argument takes a
     sum in place of them, so a caller cannot supply a collapsed pair of
     scalars instead, and cannot supply a sum that disagrees with the rows it
-    was supposedly computed from. `capture_rung`, `moe_rows` and
+    was supposedly computed from. `capture_rung`, `moe_routed_rows` and
     `produces_output` are the batch-level scalars: a rung is a property of the
-    replayed graph, and `moe_rows` is the rows the data-parallel group's MoE
+    replayed graph, and `moe_routed_rows` is the rows the data-parallel group's MoE
     gather carries, which the MoE segment is priced from. It is None on one
-    rank. `draft_moe_rows` is the rows the same gather carries on an MTP
+    rank. `draft_moe_routed_rows` is the rows the same gather carries on an MTP
     draft's first pass, which runs each rank's own token count; None on one
     rank or with no such drafter. `draft_group_bs` is the batch a block
     drafter's pass runs at on every rank of a data-parallel group, the
@@ -268,7 +268,7 @@ class BatchView:
     `running_bs` where a target that replays no graph pads past its rows: an
     eager decode every DP rank decodes in, its model; a sampling prefill, its
     LM head; else None. `moe_tokens` is the real tokens among
-    `moe_rows`: a padded gather fills the rest with pad rows that all carry
+    `moe_routed_rows`: a padded gather fills the rest with pad rows that all carry
     token 0 at position 0. None on one rank. `produces_output` says whether
     the step samples, which a pure middle prefill chunk does not; None when
     the caller did not say.
@@ -314,9 +314,7 @@ class BatchView:
     no attention: a dummy prefill of ATOM's startup sweep for dynamic chunking,
     whose attention returns before it starts (a DP dummy keeps `dp_dummy`).
     A backend that reads it counts the attention features zero and notes the
-    price `NO_ATTENTION`; `_group_step_seconds` refuses any other. `mono` is
-    the step's DeepSeek-V4.1 mono decode route (`backends.mono.route`),
-    ``(target, draft)``, where its runner routes by one; None elsewhere.
+    price `NO_ATTENTION`; `_group_step_seconds` refuses any other.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -325,8 +323,8 @@ class BatchView:
 
     requests: tuple[RequestShape, ...]
     capture_rung: int | None = None
-    moe_rows: int | None = None
-    draft_moe_rows: int | None = None
+    moe_routed_rows: int | None = None
+    draft_moe_routed_rows: int | None = None
     draft_group_bs: int | None = None
     draft_bs: int | None = None
     target_bs: int | None = None
@@ -346,7 +344,6 @@ class BatchView:
     prefill_duty: float | None = None
     kda: tuple[int, int, int, int] | None = None
     skips_attention: bool = False
-    mono: tuple[str, str | None] | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)

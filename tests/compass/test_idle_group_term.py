@@ -159,7 +159,7 @@ def _idle(rung="1"):
         dp_dummy=True,
         group_dummies=2,
         dp_rank=0,
-        moe_rows=2,
+        moe_routed_rows=2,
         moe_tokens=0,
         group_max_tokens=1,
     )

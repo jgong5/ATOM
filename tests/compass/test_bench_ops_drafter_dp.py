@@ -122,11 +122,13 @@ def test_a_dp_drafter_s_later_pass_is_measured_at_the_g_a_run_asks_it_at(
 
     listed = fit_ops.PriceList(params)
     backend = OpGraphBackend(SPEC, graph, kv="bf16", dp=2, drafts=2, price_list=listed)
-    fields = ("moe_rows", "draft_moe_rows", "draft_bs", "target_bs")
     view = BatchView(
         tuple(RequestShape(*row) for row in step["rows"]),
         produces_output=step["produces_output"],
-        **{f: step.get(f) for f in fields},
+        moe_routed_rows=step.get("moe_rows"),
+        draft_moe_routed_rows=step.get("draft_moe_rows"),
+        draft_bs=step.get("draft_bs"),
+        target_bs=step.get("target_bs"),
     )
     cost = backend.price(view)
     assert {t.provenance.method for t in cost.draft_terms} == {Method.MEASURED}
@@ -183,11 +185,12 @@ def test_a_dp_drafter_s_leaf_whose_t_is_its_batch_is_measured_and_asked_at_each_
 
     listed = fit_ops.PriceList(params)
     backend = OpGraphBackend(SPEC, graph, kv="bf16", dp=2, drafts=2, price_list=listed)
-    fields = ("moe_rows", "draft_moe_rows", "draft_bs")
     view = BatchView(
         (RequestShape(4, 4, False),),
         produces_output=True,
-        **{f: step[f] for f in fields},
+        moe_routed_rows=step["moe_rows"],
+        draft_moe_routed_rows=step["draft_moe_rows"],
+        draft_bs=step["draft_bs"],
     )
     with pytest.raises(CostRefused) as refused:
         backend.price(view)

@@ -7,12 +7,12 @@
 With `KIND_BLOCKS_ENV` set to ``1``, `refit` tries, for the decode, prefill
 and middle kinds' launch laws (`PATH_SEGMENTS`) that
 `step_linear_fit.fit_host` gave, one constant per launch path
-(`launch_features.path`: a decode's CUDA-graph rung or eager, a prefill's or
+(`launch.path`: a decode's CUDA-graph rung or eager, a prefill's or
 middle chunk's replayed or eager body and tail), the slopes on ``tokens`` and
 ``seqs`` shared, in place of an intercept and the launch columns a held-out
 choice adopts. Each path with `PATH_MIN` forwards or more takes a constant:
 the kind's commonest the law's own, ``laws[kind][segment][0]``, which prices
-any path the entry's ``paths`` (`launch_features.PATHS`) does not name, any
+any path the entry's ``paths`` (`launch.PATHS`) does not name, any
 other one under ``paths``. A path short of `PATH_MIN` forwards is left out of
 the fit (`common`), too few to fit or hold out a constant on, and filled: a
 decode rung of the host key's ladder linearly between the fitted rungs either
@@ -62,11 +62,11 @@ from pathlib import Path
 
 import numpy as np
 
+from compass.cost.features import stated
 from compass.cost.json_file import read_json
-from compass.engines.atom import launch_features
-from compass.engines.atom.launch_features import PATHS
 from compass.engines.atom.parity.served import served
 from compass.pricing.step.fit.samples import GRADED_ONLY_ENV, client_spans
+from compass.pricing.step.launch import ENGINE, PATHS, path
 from compass.pricing.step.step_labels import HOST_SEGMENTS, host_kind
 from compass.pricing.step.step_linear_fit import (
     HOST_FEATURES,
@@ -120,13 +120,13 @@ def refit(samples, host: dict, report: dict) -> None:
     compile, and each forward after one, are left out alike."""
     from scipy.spatial import QhullError
 
-    launch, _ = launch_features.stated(host["key"])
+    launch, _ = stated(ENGINE, host["key"])
     jit = _jit(samples, launch.features)
     gone = jit | {(run, rank, n + 1) for run, rank, n in jit}
     kept = [s for s in samples if (s.provenance["run"], s.rank, s.step) not in gone]
     cells: dict = {}
     for s in sorted(kept, key=lambda s: (s.provenance["run"], s.step, s.rank)):
-        p = launch_features.path(s.view, s.launch)
+        p = path(s.view, s.launch)
         for segment, seconds in s.host.items():
             if seconds > 0 and (segment != "E" or not s.admitted[0]):
                 row = (_host_x(s), seconds, p, s.launch)

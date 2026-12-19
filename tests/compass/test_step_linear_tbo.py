@@ -21,8 +21,8 @@ from atom.compass.backends.shape import BatchView
 from atom.compass.backends.step_labels import label, label_run
 from atom.compass.backends.step_linear_fit import fit, label_records
 from atom.compass.fit.samples import load
-from atom.compass.validate.bound import _split
 from atom.compass.validate.cost import cost_accuracy
+from compass.engines.atom.features import tbo_split as _split
 
 LAW = {
     "step": 0.03,
@@ -133,6 +133,6 @@ def test_the_fit_prices_serial_moe_rows_on_an_unsplit_step_only(tmp_path):
     for rows, moe, split, seconds in views:
         tbo = ((1, 1), (1, 1)) if split else None
         view = BatchView(
-            tuple(RequestShape(*r) for r in rows), moe_rows=moe, tbo_tokens=tbo
+            tuple(RequestShape(*r) for r in rows), moe_routed_rows=moe, tbo_tokens=tbo
         )
         assert backend.price(view).seconds == pytest.approx(seconds, rel=1e-6)

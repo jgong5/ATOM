@@ -6,7 +6,7 @@ A record directory is `record`'s output: `run.json`, holding the run's
 identity in format `FORMAT_VERSION`, and the step record in `steps/`, with the
 client runs its server served (`parity.served`). Its ranks are labelled
 together by `step_labels.label_run` under ATOM's two-batch-overlap split rule
-(`validate.bound._split`), and a sample's provenance gains the
+(the engine's provider's `split`), and a sample's provenance gains the
 `traces` its step served and whether run.json says it was `profiled`.
 Under `floored`, a trace run's drafter labels lose the profiler's floor
 (`parity.busy.floored`). A DP rank no request reached writes a line per dummy forward it runs, and gives
@@ -92,14 +92,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from compass.cost.artifacts import ArtifactStore, Topology
+from compass.cost.features import GRAPHS, provider
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.atom.drive import aiter_jit
 from compass.engines.atom.drive.identity import PTL_CHANGES
-from compass.engines.atom.launch_features import GRAPHS
 from compass.engines.atom.parity import ARRIVALS
 from compass.engines.atom.parity.served import served
 from compass.engines.atom.run import source_root
-from compass.engines.atom.validate.bound import _split
+from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid_plan import PREFILL_BUCKETS, keyed_of, pooled
 from compass.pricing.step.step_labels import Sample, cut_spans, digest, label_run
 from compass.pricing.step.step_linear_fit import (
@@ -255,10 +255,11 @@ def _record(
     if stated is not None:
         engine, buckets = _stated(own, level | held, buckets, stated)
     stages, heads, samples = _stages(steps, engine), {}, []
+    split = provider(ENGINE).split
     for k, files in enumerate(stages):
         stage = k if len(stages) > 1 else None
         name = ", ".join(map(digest, files))
-        for got, _ in label_run(files, name, _split, floored, cut_spans(run), stage):
+        for got, _ in label_run(files, name, split, floored, cut_spans(run), stage):
             for s in got:
                 if k == 0:
                     heads[s.rank, s.step] = s.provenance["requests"]
