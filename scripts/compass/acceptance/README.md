@@ -51,12 +51,16 @@ It needs no GPU, and runs in the CPU gate container. It serves
 Qwen3-8B at TP1, one ATOM instance, with every step priced by the step
 roofline and no artifact store, twice through `cctraces_sim.sh` (`MODEL`,
 `TRACES` and `HARNESS_PYTHON` as that script takes them; `MODEL` needs only
-`config.json` and the tokenizer). `DIGESTS_EQUAL` is 1 when both runs wrote
-the same step table, by sha256. `OUT` names the directory that gets the run
-file and both runs, a new temporary one by default; `SESSIONS` (default 1),
-`DURATION_S` (default 60) and `AIPERF_EXTRA_ARGS` (default: every trajectory
-starts at its first turn, so no request outgrows Qwen3-8B's 40960-token
-context) pass through.
+`config.json` and the tokenizer, `TRACES` is cc-traces-256k's
+`traces.jsonl`, and `HARNESS_PYTHON` has compass-harness installed).
+`DIGESTS_EQUAL` is 1 when both runs wrote the same step table, by sha256.
+`OUT` names the directory that gets the run file and both runs, a new
+temporary one by default; `FIRST_SESSION` (default 128), `SESSIONS` (default
+1), `DURATION_S` (default 60) and `AIPERF_EXTRA_ARGS` (default: every
+trajectory starts at its first turn) pass through. Every cc-traces trace
+outgrows Qwen3-8B's 40960-token context at some turn, and a request ATOM
+refuses for it stalls the simulated run. Trace 128 peaks lowest, and its
+first turn to outgrow it starts 1506 s into the trace.
 
 The run file is `roofline_nogpu/D.json` (default `mi308x`) with its machine
 composed from D's datasheet and MI355X's committed platform readings, every

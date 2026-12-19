@@ -10,9 +10,10 @@
 # MI355X's committed platform readings assumed; the KV pool is sized from the
 # memory readings in roofline_nogpu/readings.json, assumed on every device.
 #
-# Takes MODEL (Qwen3-8B's config.json and tokenizer), TRACES and
-# HARNESS_PYTHON as cctraces_sim.sh does, and OUT (default a new temporary
-# directory), which gets run.json and each run's directory, run1 and run2.
+# Takes MODEL (Qwen3-8B's config.json and tokenizer), TRACES (cc-traces-256k's
+# traces.jsonl) and HARNESS_PYTHON as cctraces_sim.sh does, and OUT (default
+# a new temporary directory), which gets run.json and each run's directory,
+# run1 and run2.
 # Prints ROOFLINE_NOGPU_RC=<rc> DIGESTS_EQUAL=<0/1>, 1 when both runs wrote
 # the same step table, and exits with <rc>.
 set -euo pipefail
@@ -57,6 +58,10 @@ EOF
 
 # The engine config the readings were measured under; the rest is the caller's.
 export SERVER_ARGS=--enforce-eager SESSIONS=${SESSIONS:-1} DURATION_S=${DURATION_S:-60}
+# Every cc-traces trace outgrows Qwen3-8B's 40960-token context at some turn,
+# and ATOM's 400 for it leaves aiperf waiting on the simulated clock forever.
+# Trace 128 peaks lowest; its first such turn starts 1506 s into the trace.
+export FIRST_SESSION=${FIRST_SESSION:-128}
 export AIPERF_EXTRA_ARGS=${AIPERF_EXTRA_ARGS---trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0}
 for n in 1 2; do
     "$root/scripts/compass/cctraces_sim.sh" "$out/run.json" "$out/run$n"
