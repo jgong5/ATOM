@@ -24,12 +24,13 @@ from test_op_work_v41 import E8M0, FP8, I64, MI355X
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactStore, Kind, Topology
 from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_work import PLANES, work
+from atom.compass.backends.op_work import work
 from atom.compass.backends.work import Work, price
 from atom.compass.bench.ops import leaves
 from atom.compass.capture import forward
 from atom.compass.run.mono_plan import RESOLVED_ARCH
 
+PLANES = "atom.model_ops.attentions.deepseek_v41.planes:"
 U8 = "torch.uint8"
 #: A ring of 4 rows of 64 values: a row 64 FP8 codes and 2 e8m0 scales.
 RING, DIM, ROW = 4, 64, 66
