@@ -23,6 +23,7 @@ import psutil
 import pytest
 from test_drive_gpu import FREE, GPU45, LISTING, _kfd, _plant
 from test_launcher_held_ports import HELD, _squat
+from test_spec_vendor import nvidia
 
 from atom.compass.backends.step_labels import CLOCK
 from atom.compass.drive import gpu as drive_gpu
@@ -327,6 +328,42 @@ def test_a_simulated_server_gets_its_run_file_and_clock_and_no_gpu_check(
         "run_file": str(run_file),
     }
     assert json.loads((out / serve.RUN_JSON).read_text())["args"][3] == "()"
+
+
+#: In `serve.ON_ARCH`'s place: records the arch, then runs the planted server.
+ARCH_SEEN = (
+    "-c",
+    "import os, runpy, sys; "
+    "open(os.environ['PLANTED_DIR'] + '/arch', 'w').write(sys.argv[1]); "
+    "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')",
+)
+
+
+@pytest.mark.parametrize(
+    "machine, stated, arch",
+    [
+        (
+            json.loads(
+                (TREE / "tests/compass/machines/mi308x-hjbog18.json").read_text()
+            ),
+            {},
+            "gfx942",
+        ),
+        (nvidia(), {"build_arch": "gfx942"}, "gfx942"),
+    ],
+    ids=["amd", "h100"],
+)
+def test_a_simulated_server_starts_at_the_arch_atom_builds_its_model_at(
+    planted, monkeypatch, machine, stated, arch
+):
+    monkeypatch.setenv("PLANTED_EXIT", "late:0")
+    monkeypatch.setattr(serve, "ON_ARCH", ARCH_SEEN)
+    serve.serve(
+        ARGS, planted / "out", run={"bound_s": 1.0, "machine": machine} | stated
+    )
+
+    assert (planted / "arch").read_text() == arch
+    assert _seen(planted)["argv"][: 2 + len(ARGS)] == [*serve.KEEP_ALIVE, *ARGS]
 
 
 def test_the_server_starts_with_its_open_file_soft_limit_raised(planted, monkeypatch):

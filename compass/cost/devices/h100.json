@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "name": "h100",
+  "provenance": {
+    "authored_by": "compass agent for jgong5",
+    "date": "2026-12-20",
+    "origin": "datasheet",
+    "origins": {
+      "device.vendor": {"origin": "datasheet"},
+      "device.name": {"origin": "datasheet"},
+      "device.arch": {"origin": "datasheet"},
+      "device.count_per_node": {"origin": "datasheet"},
+      "device.memory.capacity_bytes": {"origin": "datasheet"},
+      "device.memory.bandwidth_bytes_per_s": {"origin": "datasheet"},
+      "device.compute.bf16_flops": {"origin": "datasheet"},
+      "device.compute.fp8_flops": {"origin": "datasheet"},
+      "interconnect.intra_node.topology": {"origin": "datasheet"},
+      "interconnect.intra_node.domain_devices": {"origin": "datasheet"},
+      "interconnect.intra_node.link_bandwidth_bytes_per_s": {"origin": "datasheet"}
+    },
+    "notes": "NVIDIA H100 Tensor Core GPU datasheet, H100 SXM column: 80 GB HBM3 (80 GiB) at 3.35 TB/s; dense BF16 989.5 and FP8 1979 TFLOPS, half the sparsity figures it lists; 900 GB/s NVLink, half of it one way, as a KV transfer streams one way, over the NVSwitch fabric of an HGX H100 8-GPU board | the arch is the CUDA compute capability 9.0 the NVIDIA Hopper architecture whitepaper names, as sm_90"
+  },
+  "device": {
+    "vendor": "nvidia",
+    "name": "H100",
+    "arch": "sm_90",
+    "count_per_node": 8,
+    "memory": {
+      "capacity_bytes": 85899345920,
+      "bandwidth_bytes_per_s": 3.35e12
+    },
+    "compute": {
+      "bf16_flops": 9.895e14,
+      "fp8_flops": 1.979e15
+    }
+  },
+  "interconnect": {
+    "intra_node": {
+      "topology": "switched",
+      "domain_devices": 8,
+      "link_bandwidth_bytes_per_s": 4.5e11
+    }
+  }
+}
