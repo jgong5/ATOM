@@ -239,8 +239,8 @@ def test_a_dp_drafter_s_later_pass_on_a_one_token_decode_is_measured_where_asked
         tuple(RequestShape(*row) for row in step["rows"]),
         capture_rung=4,
         produces_output=True,
-        moe_rows=step["moe_rows"],
-        draft_moe_rows=step["draft_moe_rows"],
+        moe_routed_rows=step["moe_rows"],
+        draft_moe_routed_rows=step["draft_moe_rows"],
         draft_bs=step["draft_bs"],
     )
     cost = backend.price(batch)

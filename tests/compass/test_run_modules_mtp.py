@@ -298,8 +298,8 @@ def test_a_dp_middle_chunk_runs_every_pass_with_its_head(built):
     then each later one, a row a request."""
     chunk = BatchView(
         (RequestShape(512, 512, False),),
-        moe_rows=1024,
-        draft_moe_rows=1024,
+        moe_routed_rows=1024,
+        draft_moe_routed_rows=1024,
         produces_output=False,
     )
     cost = built["qwen3.5-mtp3"]["installed"].price(chunk)

@@ -854,7 +854,7 @@ def routing_rows(view: BatchView, rows: int) -> tuple[int, int]:
     an empty dummy's (`empty_dummies`) among them; a dummy that schedules its
     row (`group_dummies` without `empty_dummies`) routes it, token 0 at
     position 0, so together they reach one token's experts."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         real = min(rows, sum_tokens(view.requests))
         return real, real
     if view.moe_tokens is None:
@@ -1176,7 +1176,8 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
             rest = r.query_tokens - first
             halves[1].append(RequestShape(rest, r.context_tokens, r.decode))
     a, b = (
-        BatchView(tuple(h), moe_rows=sum(t)) for h, t in zip(halves, view.tbo_tokens)
+        BatchView(tuple(h), moe_routed_rows=sum(t))
+        for h, t in zip(halves, view.tbo_tokens)
     )
     return a, b
 

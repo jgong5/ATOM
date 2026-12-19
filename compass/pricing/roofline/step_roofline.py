@@ -204,7 +204,7 @@ def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
     if view.moe_tokens is not None and view.decode and not view.group_prefills:
         real = view.moe_tokens // max(r.query_tokens for r in view.decode) * width
     gathered = dp * view.draft_group_bs * width
-    return BatchView(block, moe_rows=gathered, moe_tokens=real)
+    return BatchView(block, moe_routed_rows=gathered, moe_tokens=real)
 
 
 def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
@@ -231,7 +231,7 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     experts, local, k, inter, hidden, ranks, dp, _, held = m.dims[:9]
     shared = m.dims[9] if len(m.dims) > 9 else 0
     width = m.pcp if m.merged and view.prefill else 1
-    rows, act = view.moe_rows if dp > 1 else tokens * width, ELEMENT_BYTES[ACT]
+    rows, act = view.moe_routed_rows if dp > 1 else tokens * width, ELEMENT_BYTES[ACT]
     real, distinct = routing_rows(view, rows)
     routed, groups = real * k, activated_experts(experts, k, distinct)
     # A gather's pad rows still take the shared experts; one rank's run none.
@@ -340,7 +340,7 @@ class StepRooflineBackend(CostBackend):
         """`m`'s seconds as (exchange before, the rest, exchange after) with
         the notes of the inputs that decided them and its seconds by bound,
         a refusal's text, or None if `m` runs nothing on this step."""
-        if m.kind == "moe" and m.dims[6] > 1 and view.moe_rows is None:
+        if m.kind == "moe" and m.dims[6] > 1 and view.moe_routed_rows is None:
             return f"a MoE over {m.dims[6]} data-parallel ranks, and no moe_rows"
         if m.kind == "moe":
             pieces = _moe(m, view, tokens)
@@ -448,7 +448,7 @@ class StepRooflineBackend(CostBackend):
         kv: tuple[dict, dict, dict] = ({}, {}, {})
         samples = bool(decode or batch_view.produces_output)
         idle = self._idle(batch_view)
-        drafting = bool(sampled) or batch_view.moe_rows is not None
+        drafting = bool(sampled) or batch_view.moe_routed_rows is not None
         for m, count in ({} if idle else self.drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             if m.passes:
@@ -505,7 +505,7 @@ class StepRooflineBackend(CostBackend):
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
             return BatchView(block), width * len(rows)
-        grouped = view.tbo_tokens is not None or view.moe_rows is not None
+        grouped = view.tbo_tokens is not None or view.moe_routed_rows is not None
         if not m.replay or view.decode or grouped:
             return view, tokens
         rows = _finishing(view)
@@ -523,20 +523,22 @@ class StepRooflineBackend(CostBackend):
         own = m
         if m.kind == "lm_head" and len(m.dims) > 2:  # unsharded, as on the first
             own = dataclasses.replace(m, dims=m.dims[:2])
-        first = BatchView(rows, moe_rows=view.draft_moe_rows), sum_tokens(rows)
+        first = BatchView(rows, moe_routed_rows=view.draft_moe_routed_rows), sum_tokens(
+            rows
+        )
         if not drafting:
             return [(own, first, 0, 1)]
         width = (self.padded and view.draft_bs) or len(rows)
         runs = [(own, first, width, 1)]
         if m.passes > 1:
             gathered = view.draft_rows
-            if gathered is None and view.draft_moe_rows is not None:
+            if gathered is None and view.draft_moe_routed_rows is not None:
                 # Every rank's later pass, padded alike; read by a MoE alone.
                 gathered = m.dims[6] * width if m.kind == "moe" else None
             later = tuple(RequestShape(1, r.context_tokens, True) for r in rows)
             if own is not m and width <= m.dims[3]:
                 own = m  # the group shards its argmax
-            at = BatchView(later, moe_rows=gathered), width
+            at = BatchView(later, moe_routed_rows=gathered), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 
@@ -604,7 +606,7 @@ class StepRooflineBackend(CostBackend):
         one = BatchView(
             (RequestShape(1, 1, False),),
             produces_output=True,
-            moe_rows=rows,
+            moe_routed_rows=rows,
             moe_tokens=rows,
         )
         try:

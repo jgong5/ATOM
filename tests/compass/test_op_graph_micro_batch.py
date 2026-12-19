@@ -28,7 +28,7 @@ def _split(peers: int) -> BatchView:
     halves = ((512,) + (peers,) * (DP - 1),) * 2
     one = (RequestShape(1024, 1024, False),)
     rows = sum(map(sum, halves))
-    return BatchView(one, moe_rows=rows, produces_output=True, tbo_tokens=halves)
+    return BatchView(one, moe_routed_rows=rows, produces_output=True, tbo_tokens=halves)
 
 
 def test_a_micro_batch_runs_its_moe_on_one_stream_and_prices_where_a_whole_step_forks(
@@ -61,7 +61,7 @@ def test_a_micro_batch_runs_its_moe_on_one_stream_and_prices_where_a_whole_step_
         cost = backend.price(_split(peers))
         assert [t.name for t in cost.terms] == ["op.tbo"] and cost.seconds > 0
     one = (RequestShape(512, 512, False),)
-    whole_step = BatchView(one, moe_rows=DP * 512, produces_output=True)
+    whole_step = BatchView(one, moe_routed_rows=DP * 512, produces_output=True)
     assert backend.price(whole_step).seconds > 0
 
     # Under overlap ATOM runs a micro-batch's MoE on one stream; a whole step of

@@ -37,7 +37,7 @@ def beside_empty(dummies=7):
     return BatchView(
         ROWS,
         capture_rung=6,
-        moe_rows=48,
+        moe_routed_rows=48,
         moe_tokens=6,
         dp_rank=0,
         group_dummies=dummies,
@@ -51,7 +51,7 @@ def beside_recorded(dummies=7):
     return BatchView(
         ROWS,
         capture_rung=6,
-        moe_rows=48,
+        moe_routed_rows=48,
         moe_tokens=6 + dummies,
         dp_rank=0,
         group_dummies=dummies,

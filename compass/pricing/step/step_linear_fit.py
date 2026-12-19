@@ -782,14 +782,14 @@ def _prefill_counts(
     if cols and cols.get("short_hinge"):
         counts += (max(0, cols["short_hinge"] - sum_tokens(r)),)
     if dp > 1:
-        if view.moe_rows is None:
+        if view.moe_routed_rows is None:
             raise ValueError(
                 f"{where} has no moe_rows, which a data-parallel law prices "
                 "prefill from"
             )
-        counts += (view.moe_rows,)
+        counts += (view.moe_routed_rows,)
         if serial:
-            counts += (0 if view.tbo_tokens else view.moe_rows,)
+            counts += (0 if view.tbo_tokens else view.moe_routed_rows,)
         if cold:
             if (peers := cold_peer_rows(view)) is None:
                 raise ValueError(

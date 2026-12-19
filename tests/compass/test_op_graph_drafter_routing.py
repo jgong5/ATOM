@@ -143,7 +143,7 @@ def test_an_mtp_drafter_whose_passes_its_graph_does_not_tell_apart_is_refused(
     "view",
     [
         BatchView((RequestShape(9, 9, False),), produces_output=False),
-        BatchView(MTP2.requests, moe_rows=72, moe_tokens=72, dp_rank=0),
+        BatchView(MTP2.requests, moe_routed_rows=72, moe_tokens=72, dp_rank=0),
     ],
     ids=["middle_chunk", "data_parallel"],
 )

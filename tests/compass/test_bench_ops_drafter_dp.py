@@ -125,8 +125,8 @@ def test_a_dp_drafter_s_later_pass_is_measured_at_the_g_a_run_asks_it_at(
     view = BatchView(
         tuple(RequestShape(*row) for row in step["rows"]),
         produces_output=step["produces_output"],
-        moe_rows=step.get("moe_rows"),
-        draft_moe_rows=step.get("draft_moe_rows"),
+        moe_routed_rows=step.get("moe_rows"),
+        draft_moe_routed_rows=step.get("draft_moe_rows"),
         draft_bs=step.get("draft_bs"),
         target_bs=step.get("target_bs"),
     )
@@ -188,8 +188,8 @@ def test_a_dp_drafter_s_leaf_whose_t_is_its_batch_is_measured_and_asked_at_each_
     view = BatchView(
         (RequestShape(4, 4, False),),
         produces_output=True,
-        moe_rows=step["moe_rows"],
-        draft_moe_rows=step["draft_moe_rows"],
+        moe_routed_rows=step["moe_rows"],
+        draft_moe_routed_rows=step["draft_moe_rows"],
         draft_bs=step["draft_bs"],
     )
     with pytest.raises(CostRefused) as refused:

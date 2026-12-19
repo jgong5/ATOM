@@ -27,7 +27,7 @@ def gathered(rows, real, dummies=0):
     return BatchView(
         (RequestShape(1, 9, True),) * 3,
         capture_rung=4,
-        moe_rows=rows,
+        moe_routed_rows=rows,
         moe_tokens=real,
         group_dummies=dummies,
     )

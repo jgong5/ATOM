@@ -201,7 +201,7 @@ def _dp_rank_0(rows, gathered, **view):
     """`rows` on rank 0 of a DP group of two, the group's gather carrying
     `gathered` real rows."""
     group = {"moe_tokens": gathered, "dp_rank": 0, "group_prefills": not rows[0][2]}
-    return _priced(rows, moe_rows=gathered, **group, **view)
+    return _priced(rows, moe_routed_rows=gathered, **group, **view)
 
 
 #: The same on rank 0 of a DP group of two whose other rank schedules half as
