@@ -21,16 +21,14 @@ import numpy as np
 
 from compass.cost.cost import GROUPS
 from compass.cost.cost import group as method_group
+from compass.cost.deployment import Deployment
 from compass.cost.fallback import StepFallbackBackend
-from compass.pricing import (
-    CostRefused,
-    Method,
-    StepGridBackend,
-    StepLinearBackend,
-    StepLinearLaw,
-)
+from compass.cost.provenance import Method
+from compass.cost.registry import build_backend
+from compass.cost.resolver import CostRefused
 from compass.pricing.step import step_linear_fit
-from compass.pricing.step.step_linear import dummy_view, key_parts
+from compass.pricing.step.step_grid import StepGridBackend
+from compass.pricing.step.step_linear import StepLinearBackend, dummy_view, key_parts
 from compass.pricing.step.step_linear_fit import PAUSE_S, WARM_FACTOR, _band
 
 WITHIN = 0.10
@@ -154,7 +152,7 @@ def run_accuracy(
     number = list(cards)
     law = backend if isinstance(backend, Mapping) else None
     if law is not None:
-        backend = StepLinearBackend(StepLinearLaw(law))
+        backend = build_backend({"step_linear": law}, Deployment())
     # A law fitted under a mono plan bands and looks up its steps by route too.
     routed = isinstance(backend, StepLinearBackend) and backend.law.mono is not None
     joined, cut, _ = step_linear_fit._groups(

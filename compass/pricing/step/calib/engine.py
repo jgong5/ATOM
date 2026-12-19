@@ -50,6 +50,8 @@ import itertools
 from collections import deque
 from dataclasses import dataclass, field, replace
 
+from compass.cost.deployment import Deployment
+from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
 from compass.pricing.step import stage_parts
@@ -57,8 +59,6 @@ from compass.pricing.step.calib.deploy import Config
 from compass.pricing.step.calib.design import Lane, Segment, Session
 from compass.pricing.step.step_labels import PACED_S
 from compass.pricing.step.step_linear import (
-    StepLinearBackend,
-    StepLinearLaw,
     dummy_view,
     key_parts,
     rung_key,
@@ -146,7 +146,9 @@ class Law:
         )
         self.params = params
         self.stage = stage
-        self.backend = StepLinearBackend(StepLinearLaw(params), dp=dp)
+        self.backend = build_backend(
+            {"step_linear": params}, Deployment(dp=dp, dp_attention=True)
+        )
         host = host_law.get("params", host_law) if host_law else {}
         self.host = stage_parts.host_part(host, n, at, "host laws").get("laws", {})
         self.refused = 0

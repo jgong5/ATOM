@@ -514,6 +514,10 @@ class StepGridBackend(CostBackend):
     the drafter's residual, which price the step's draft term alike. Every
     step it prices from its grid names `treatments`."""
 
+    #: The bundle's key and digest, as a run summary records them, where it
+    #: was loaded under a deployment's checks (`step_grid_load.load`).
+    recorded: dict | None = None
+
     def __init__(
         self,
         grid: StepGrid,

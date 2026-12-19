@@ -137,6 +137,7 @@ whose overlap no stream carries.
 from __future__ import annotations
 
 import dataclasses
+import functools
 from collections import Counter
 from math import comb
 
@@ -610,3 +611,26 @@ class StepRooflineBackend(CostBackend):
             return self.price(one).seconds
         except CostRefused:
             return 0.0
+
+
+class DeferredStepRoofline(CostBackend):
+    """The step roofline `build()` returns, built on its first step, for a
+    site whose modules come of a costly meta build it may never need."""
+
+    granularity = Granularity.STEP
+
+    def __init__(self, build) -> None:
+        self.build = build
+
+    @functools.cached_property
+    def built(self) -> StepRooflineBackend:
+        return self.build()
+
+    def price(self, batch_view: BatchView) -> StepCost:
+        return self.built.price(batch_view)
+
+    def all_gather_s(self, rows: int) -> float:
+        return self.built.all_gather_s(rows)
+
+    def describe(self) -> str:
+        return "step roofline, built on its first step"

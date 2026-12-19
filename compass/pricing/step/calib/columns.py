@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from functools import cache
 
+from compass.cost.deployment import Deployment
+from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import DUTY_TAU, BatchView, sum_context, sum_tokens
 from compass.pricing.step.step_linear import (
@@ -24,7 +26,6 @@ from compass.pricing.step.step_linear import (
     KDA_CHUNK,
     PREFILL,
     StepLinearBackend,
-    StepLinearLaw,
     hull_axes,
 )
 
@@ -136,7 +137,7 @@ def _ones(
         law = {"provenance": "ones", "decode": {key: _vector(names, modulus)}}
     if routing:
         law["moe_routing"] = {"experts": routing[0], "top_k": routing[1]}
-    return StepLinearBackend(StepLinearLaw(law), dp=dp)
+    return build_backend({"step_linear": law}, Deployment(dp=dp, dp_attention=True))
 
 
 @cache
