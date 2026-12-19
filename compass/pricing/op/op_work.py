@@ -485,6 +485,29 @@ def _mx_batched_gemm_launch(op, view, tp, kv) -> Work:
     return _mx_batched_gemm({"args": named}, view, tp, kv)
 
 
+def _mx_4wave(op, view, tp, kv) -> Work:
+    """gfx950's 4-wave MXFP8 GEMM at its launch, built from its ints: `XQ [m,
+    batch, k]` through each group's `[n_tot / batch, k]` of `WQ`, both fp8
+    whatever dtype `a` and `w` carry, and both block scales read once. Fused
+    with its output's quant it writes fp8 values and an e8m0 scale per 32,
+    each once; else bf16."""
+    args = op["args"]
+    m, n, k, groups = args["m"], args["n_tot"], args["k"], args.get("batch", 1)
+    fused = args.get("fuse_quant", False)
+    one = gemm(m, n // groups, k, "fp8", "fp8", "fp8" if fused else "bf16")
+    scales = _bytes(args["xs"]) + _bytes(args["ws"]) + (m * n // 32 if fused else 0)
+    return sum([one] * groups, Work({}, scales))
+
+
+def _shuffled_scale(op, view, tp, kv) -> Work:
+    """The 4-wave GEMM's e8m0 scale shuffle: `scale [rows, batch, cols]` read
+    once, and each group's rows, padded to 32, written once."""
+    args = op["args"]
+    scale, groups = args["scale"], args.get("batch", 1)
+    rows, cols = scale["shape"][0], scale["shape"][-1]
+    return Work({}, _bytes(scale) + groups * -(-rows // 32) * 32 * cols)
+
+
 def _quantize_taps(op, view, tp, kv) -> Work:
     """`quantize_fp8` of the taps' concatenation, which it never builds: each
     tap read once and written as `_quantize` writes it."""
@@ -673,6 +696,65 @@ def _window_rows(op, view, tp, kv) -> Work:
     ring = math.prod(window["shape"][-2:]) * _size(window["dtype"])
     rings = args["layers"]["shape"][0] * args["slots"]["shape"][0]
     return Work({}, 2 * rings * ring) + _only("layers", "slots")(op, view, tp, kv)
+
+
+def _ring_row(dim: int) -> int:
+    """An FP8 window ring row's bytes: `dim` values and an e8m0 scale per 32."""
+    return dim + dim // 32
+
+
+def _reset_rings(op, view, tp, kv) -> Work:
+    """V4.1's window reset: the ring of each request starting at its first
+    token zeroed in each of `sources`, its slot read, and each source's two
+    plane pointers read. `slots` and `ptrs` are KV arguments, which a leaf's
+    signature leaves unsized, so the view counts the requests; one starting
+    over at a later floor is not counted."""
+    args = op["args"]
+    fresh = sum(not r.decode and not r.cached_tokens for r in view.requests)
+    layers = len(args["sources"])
+    zeroed = layers * fresh * args["ring"] * _ring_row(args["dim"])
+    pointers = 2 * layers * _size(args["ptrs"]["dtype"])
+    return Work({}, zeroed + fresh * _size(args["slots"]["dtype"]) + pointers)
+
+
+def _stage_rings(op, view, tp, kv) -> Work:
+    """V4.1's prefill window staging: each request's ring read and written
+    once, and the slots and query offsets read. A padded request copies
+    nothing, so the view's requests bound those counted."""
+    args = op["args"]
+    requests = min(len(view.requests), args["cu_seqlens_q"]["shape"][0] - 1)
+    copied = Work({}, 2 * requests * args["ring"] * _ring_row(args["dim"]))
+    return copied + _only("slots", "cu_seqlens_q")(op, view, tp, kv)
+
+
+def _write_rings(op, view, tp, kv) -> Work:
+    """V4.1's prefill window commit: each request's last `ring_slots` tokens
+    the leaf holds, values and scales read and written once and positions
+    read, and every token's request id read. A resuming forward writes only
+    the rows past where it resumed, `cached_until`, which the leaf does not
+    state: none are counted."""
+    args = op["args"]
+    ring = dict(args["window"]["state"])["ring_slots"]
+    rows = 0
+    if args.get("cached_until") is None:
+        rows = sum(min(r.query_tokens, ring) for r in _last(view, args["positions"]))
+    row = 2 * _ring_row(args["dim"]) + _size(args["positions"]["dtype"])
+    ids = _only("batch_ids", "cu_seqlens_q", "slots")(op, view, tp, kv)
+    return Work({}, rows * row) + ids
+
+
+def _read_rings(op, view, tp, kv) -> Work:
+    """V4.1's draft window read: the ring of each of `slots` in each of
+    `layers`, one layer where `layers` is an int, read in FP8 and written
+    once in bf16, and the indices read."""
+    args = op["args"]
+    layers, dim = args["layers"], args["dim"]
+    count = 1 if isinstance(layers, int) else math.prod(layers["shape"])
+    rings = count * math.prod(args["slots"]["shape"])
+    row = _ring_row(dim) + dim * _size("torch.bfloat16")
+    return Work({}, rings * args["ring"] * row) + _only("layers", "slots")(
+        op, view, tp, kv
+    )
 
 
 def _draft_indices(op, view, tp, kv) -> Work:
@@ -1065,6 +1147,8 @@ EXTRACTORS = {
 #: out, which only lowers M.
 V41 = "atom.model_ops.deepseek_v41."
 V41_INDICES = "atom.model_ops.attentions.deepseek_v41.indices:"
+PLANES = "atom.model_ops.attentions.deepseek_v41.planes:"
+MXFP8_4WAVE = "aiter.ops.flydsl.gemm_a8w8_mxfp8_4wave:"
 TOPK = "aiter.ops.flydsl.topk.topk_per_row:"
 #: An aiter routed operator (`aiter_routed.<name>.default`) is the aiter
 #: operator of its name, which picks its kernel itself: priced as that one is.
@@ -1161,6 +1245,14 @@ EXTRACTORS |= {
     ),
     # This aiter's gfx950 batched GEMM, lifted at its FlyDSL launch.
     "aiter.ops.flydsl.batched_gemm_a8w8_gfx950:_launch": _mx_batched_gemm_launch,
+    # Its 4-wave MXFP8 GEMM, lifted at its FlyDSL launch, and its scale shuffle.
+    MXFP8_4WAVE + "_launch": _mx_4wave,
+    MXFP8_4WAVE + "_shuffled_scale": _shuffled_scale,
+    # The FP8 window planes: the ring rows each touches, not its pools' spans.
+    PLANES + "reset_windows": _reset_rings,
+    PLANES + "_launch_stage_window": _stage_rings,
+    PLANES + "_launch_write_planes": _write_rings,
+    PLANES + "gather_windows": _read_rings,
     # aiter's routed inverse RoPE group quant: its fp8 rows and their e8m0
     # scales, a byte an element each.
     ROUTED_OP.format("inverse_rope_group_quant"): _only(
