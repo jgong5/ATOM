@@ -704,12 +704,17 @@ def _ring_row(dim: int) -> int:
 
 
 def _reset_rings(op, view, tp, kv) -> Work:
-    """V4.1's window reset: the ring of each of `slots` in each of `sources`
-    zeroed, and the slots and plane pointers read."""
+    """V4.1's window reset: the ring of each request starting at its first
+    token zeroed in each of `sources`, its slot read, and each source's two
+    plane pointers read. `slots` and `ptrs` are KV arguments, which a leaf's
+    signature leaves unsized, so the view counts the requests; one starting
+    over at a later floor is not counted."""
     args = op["args"]
-    rings = len(args["sources"]) * math.prod(args["slots"]["shape"])
-    zeroed = Work({}, rings * args["ring"] * _ring_row(args["dim"]))
-    return zeroed + _only("ptrs", "slots")(op, view, tp, kv)
+    fresh = sum(not r.decode and not r.cached_tokens for r in view.requests)
+    layers = len(args["sources"])
+    zeroed = layers * fresh * args["ring"] * _ring_row(args["dim"])
+    pointers = 2 * layers * _size(args["ptrs"]["dtype"])
+    return Work({}, zeroed + fresh * _size(args["slots"]["dtype"]) + pointers)
 
 
 def _stage_rings(op, view, tp, kv) -> Work:
