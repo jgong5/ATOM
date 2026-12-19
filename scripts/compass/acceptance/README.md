@@ -16,7 +16,7 @@ Prints `MVP_ENV_RC=<rc> CONTAINER=<name>`.
 Run it on a docker host with git and access to github.com and PyPI. It starts the
 engine's ROCm image, pinned by digest, detached and with no GPU device, as the
 container `MVP_CONTAINER` names (default `compass_mvp_<engine>`), with the tree
-mounted at its own path. Into the engine's Python it installs `compass` and
+mounted at its own path, leaving no file there owned by the container's root. Into the engine's Python it installs `compass` and
 `compass_harness` editable from the tree, and the aiperf `compass_harness` pins.
 No package the image ships changes version: these three go in without their
 dependencies, since aiperf pins older releases than the images ship (and vLLM's

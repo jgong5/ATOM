@@ -67,7 +67,8 @@ if [ -n "$heads" ]; then
     done <"$work/changed"
 fi
 
-docker run -d --name "$name" -v "$root:$root" --entrypoint sleep "$image" infinity
+# The container runs as root: no bytecode is written into the mounted tree.
+docker run -d --name "$name" -v "$root:$root" -e PYTHONDONTWRITEBYTECODE=1 --entrypoint sleep "$image" infinity
 run_in() { docker exec -w / "$name" "$@"; }
 if [ -n "$heads" ]; then
     pkg=$(run_in python3 -c "import importlib.util as u; print(u.find_spec('$engine').submodule_search_locations[0])")
@@ -85,4 +86,5 @@ run_in python3 -m pip install -q --no-deps --ignore-requires-python \
 missing=$(run_in python3 -m pip check |
     sed -n 's/^\(aiperf\|compass\|compass-harness\) .* requires \([^,]*\), which is not installed\./\2/p') || true
 [ -z "$missing" ] || run_in python3 -m pip install -q -c /tmp/compass_mvp_constraints.txt $missing
+run_in chown -R "$(id -u):$(id -g)" "$root/compass.egg-info" "$root/compass_harness/compass_harness.egg-info"
 run_in python3 -c "import compass, compass_harness"
