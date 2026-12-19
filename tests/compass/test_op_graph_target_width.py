@@ -407,6 +407,13 @@ def test_a_mean_line_the_fit_declined_refuses_the_steps_bracketed_by_it():
 FOUR = (RequestShape(3, 90, True),) * 4
 
 
+def _view(requests=None, draft_bs=4, **fields):
+    """A drafted step over `requests`, `DECODE`'s rows by default, its later
+    passes at `draft_bs` rows."""
+    requests = requests or tuple(RequestShape(*row) for row in DECODE)
+    return BatchView(requests, draft_bs=draft_bs, **fields)
+
+
 class AskedG(Asked):
     """`Asked`, with each leaf's G too."""
 
@@ -417,13 +424,13 @@ class AskedG(Asked):
 
 
 @pytest.mark.parametrize(
-    "options,view,graph,asked",
+    "options,step,graph,asked",
     [
         # V4-Pro MTP2 at DP2 beside a peer's 4 rows: its first pass's MoE gathers
         # 9 + 12, every rank's later passes 4 rows each.
         (
             {"dp": 2},
-            {"moe_rows": 24, "target_bs": 4, "draft_moe_rows": 21},
+            _view(moe_rows=24, target_bs=4, draft_moe_rows=21),
             [g(9, 64, 64), g(21, 32, 64), argmax(3), g(4, 64, 64), g(8, 32, 64)],
             [(GEMM, 9, 3, 3, 21), (GEMM, 21, 3, 3, 21), (ARGMAX, 3, 3, 3, 21)]
             + [(GEMM, 4, 4, 4, 8), (GEMM, 8, 4, 4, 8)],
@@ -432,7 +439,7 @@ class AskedG(Asked):
         # a first-pass count too, asked at the rows and the smaller G.
         (
             {"dp": 2},
-            {"requests": FOUR, "draft_moe_rows": 30, "draft_bs": 6},
+            _view(FOUR, draft_moe_rows=30, draft_bs=6),
             [g(12, 64, 64), g(30, 32, 64), g(6, 64, 64), g(12, 32, 64)],
             [(GEMM, 12, 4, 4, 12), (GEMM, 30, 4, 4, 30), (GEMM, 6, 6, 6, 12)]
             + [(GEMM, 12, 4, 4, 12)],
@@ -440,7 +447,7 @@ class AskedG(Asked):
         # At DP2 over 4 rows, its `draft_bs`: a later pass's 4 at its G.
         (
             {"dp": 2},
-            {"requests": FOUR, "draft_moe_rows": 24},
+            _view(FOUR, draft_moe_rows=24),
             [g(12, 64, 64), g(24, 32, 64), g(4, 64, 64), g(8, 32, 64)],
             [(GEMM, 12, 4, 4, None), (GEMM, 24, 4, 4, None), (GEMM, 4, 4, 4, 8)]
             + [(GEMM, 8, 4, 4, 8)],
@@ -449,7 +456,7 @@ class AskedG(Asked):
         # `draft_moe_rows`, below every rank's `draft_bs`.
         (
             {"dp": 8},
-            {"draft_moe_rows": 42, "draft_bs": 6},
+            _view(draft_moe_rows=42, draft_bs=6),
             [g(6, 64, 64), g(48, 32, 64)],
             [(GEMM, 6, 3, 3, 42), (GEMM, 48, 6, 6, 48)],
         ),
@@ -457,7 +464,7 @@ class AskedG(Asked):
         # rows' default G.
         (
             {"dp": 2},
-            {"requests": FOUR[:2], "draft_moe_rows": 24, "draft_bs": 6},
+            _view(FOUR[:2], draft_moe_rows=24, draft_bs=6),
             [g(6, 64, 64)],
             [(GEMM, 6, 2, 2, None)],
         ),
@@ -465,7 +472,7 @@ class AskedG(Asked):
         # leaf over twice the width is no later pass's.
         (
             {"dp": 4},
-            {"moe_rows": 48, "draft_moe_rows": 36},
+            _view(moe_rows=48, draft_moe_rows=36),
             [g(9, 64, 64), g(36, 32, 64), g(4, 64, 64), g(16, 32, 64), g(8, 64, 64)],
             [(GEMM, 9, 3, 3, None), (GEMM, 36, 3, 3, None), (GEMM, 4, 4, 4, 16)]
             + [(GEMM, 16, 4, 4, 16), (GEMM, 8, 3, 3, None)],
@@ -473,7 +480,7 @@ class AskedG(Asked):
         # Replayed at rung 4: its first pass at its rows.
         (
             {},
-            {"capture_rung": 4},
+            _view(capture_rung=4),
             [g(9, 64, 64), g(4, 64, 64)],
             [(GEMM, 9, 3, 3, None), (GEMM, 4, 4, 4, None)],
         ),
@@ -489,10 +496,8 @@ class AskedG(Asked):
     ],
 )
 def test_a_drafter_asks_its_price_list_at_the_rows_and_g_each_pass_ran(
-    options, view, graph, asked
+    options, step, graph, asked
 ):
-    rows = tuple(RequestShape(*row) for row in DECODE)
-    step = BatchView(**{"requests": rows, "draft_bs": 4, **view})
     listing = AskedG()
     graphs = {False: {"seq": []}, True: {"seq": graph}}
     backend = OpGraphBackend(
@@ -519,15 +524,12 @@ GATHERED = listed(
 
 
 @pytest.mark.parametrize(
-    "dp,gathered,params",
-    [(1, {}, RUNGS), (2, {"moe_rows": 24, "draft_moe_rows": 21}, GATHERED)],
+    "dp,step,params",
+    [(1, _view(), RUNGS), (2, _view(moe_rows=24, draft_moe_rows=21), GATHERED)],
     ids=["one-rank", "dp2"],
 )
-def test_a_drafter_prices_its_later_passes_at_draft_bs(dp, gathered, params):
+def test_a_drafter_prices_its_later_passes_at_draft_bs(dp, step, params):
     # MTP2 over 3 rows; its later passes run 4.
-    step = BatchView(
-        tuple(RequestShape(*row) for row in DECODE), draft_bs=4, **gathered
-    )
     graphs = {False: {"seq": []}, True: {"seq": [g(4, 64, 64)]}}
     backend = OpGraphBackend(
         SPEC,

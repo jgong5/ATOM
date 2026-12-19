@@ -104,7 +104,9 @@ def test_a_dp_drafter_s_later_pass_on_a_decode_is_measured_where_a_run_asks_it(
         tuple(RequestShape(*row) for row in step["rows"]),
         capture_rung=4,
         produces_output=True,
-        **{f: step[f] for f in ("moe_rows", "draft_moe_rows", "draft_bs")},
+        moe_rows=step["moe_rows"],
+        draft_moe_rows=step["draft_moe_rows"],
+        draft_bs=step["draft_bs"],
     )
     cost = backend.price(view)
     assert {t.provenance.method for t in cost.draft_terms} == {Method.MEASURED}
