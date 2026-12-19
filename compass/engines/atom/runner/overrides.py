@@ -1225,7 +1225,7 @@ def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:
     layout = getattr(config, "index_cache_layout", None)
     if layout not in (FP4_GFX950_OPUS, FP4_GFX1250_NATURAL):
         return
-    if (arch := _simulated_device_arch()) is None:
+    if (arch := _build_arch()) is None:
         return
     mqa = importlib.import_module("aiter.ops.opus.pa_mqa_logits_mxfp4")
     real, tile = mqa.mqa_logits_mxfp4_config, mqa._TILE
@@ -1255,21 +1255,44 @@ def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:
     mqa.mqa_logits_mxfp4_config = answered
 
 
-def _simulated_device_arch() -> str | None:
-    """The run's simulated device's arch, its machine spec's; None without a
-    run file."""
+#: The device vendor ATOM builds for; on another's device the run file states
+#: `BUILD_ARCH`, the arch ATOM builds its model at.
+BUILT_FOR = "amd"
+BUILD_ARCH = "build_arch"
+
+
+def _build_arch() -> str | None:
+    """The arch ATOM builds the run's model at: its simulated device's arch,
+    its machine spec's, or on a device of a vendor other than `BUILT_FOR` the
+    run file's `BUILD_ARCH`; None without a run file."""
     from compass.cost.spec.machine import MachineSpec
     from compass.engines.atom import run
 
     spec = run.spec()
     if spec is None:
         return None
-    return MachineSpec.from_mapping(spec["machine"]).value("device.arch")
+    machine = MachineSpec.from_mapping(spec["machine"])
+    vendor = machine.value("device.vendor")
+    stated = spec.get(BUILD_ARCH)
+    if vendor == BUILT_FOR:
+        if stated is not None:
+            raise RunnerRefusal(
+                f"the run file states {BUILD_ARCH} {stated!r} on a {vendor} "
+                "device, whose own arch ATOM builds at; drop it"
+            )
+        return machine.value("device.arch")
+    if not isinstance(stated, str) or not stated:
+        raise RunnerRefusal(
+            f"the run's device is {vendor}'s, which ATOM does not build for: "
+            f"the run file states {BUILD_ARCH}, the {BUILT_FOR} arch ATOM builds "
+            f"its model at (as gfx942); it states {stated!r}"
+        )
+    return stated
 
 
 @contextlib.contextmanager
 def simulated_arch():
-    """aiter's arch probes answer the run's simulated device's arch.
+    """aiter's arch probes answer the arch ATOM builds the run's model at.
 
     A model picks layouts by arch as it builds: on a gfx94 host the MXFP4
     experts would take a Triton layout an MI355X start does not, and refuse on
@@ -1282,7 +1305,7 @@ def simulated_arch():
     a run file nothing is swapped, nor without aiter loaded, as where there is
     no driver.
     """
-    arch = _simulated_device_arch()
+    arch = _build_arch()
     # each swapped module's own probe, and the probe module's, by name
     own, real = {}, {}
     chip_info = "aiter.jit.utils.chip_info"
