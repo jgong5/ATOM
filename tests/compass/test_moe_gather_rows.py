@@ -103,7 +103,7 @@ def test_a_decode_step_carries_every_rank_padded_to_the_rung(group):
     ranks = group([decode(w) for w in WIDTHS])
 
     # The largest batch is 3; the rung at or above it is 4, one query row each.
-    assert [view.moe_rows for _, view in ranks] == [DP * 4 * 1] * DP
+    assert [view.moe_routed_rows for _, view in ranks] == [DP * 4 * 1] * DP
 
 
 def test_a_mixed_prefill_step_carries_each_rank_its_own_count(group):
@@ -111,7 +111,7 @@ def test_a_mixed_prefill_step_carries_each_rank_its_own_count(group):
 
     ranks = group(batches)
 
-    assert [view.moe_rows for _, view in ranks] == [40 + sum(WIDTHS[1:])] * DP
+    assert [view.moe_routed_rows for _, view in ranks] == [40 + sum(WIDTHS[1:])] * DP
 
 
 def test_the_group_price_and_rows_do_not_depend_on_rank_order(group):
@@ -122,4 +122,6 @@ def test_the_group_price_and_rows_do_not_depend_on_rank_order(group):
 
     assert {s for s, _ in forward} == {s for s, _ in reverse}
     assert len({s for s, _ in forward}) == 1
-    assert {v.moe_rows for _, v in forward} == {v.moe_rows for _, v in reverse}
+    assert {v.moe_routed_rows for _, v in forward} == {
+        v.moe_routed_rows for _, v in reverse
+    }

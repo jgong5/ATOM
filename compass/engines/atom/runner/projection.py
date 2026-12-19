@@ -281,8 +281,8 @@ def batch_view(
     return BatchView(
         shapes or (_dummy_row(batch, mode),),
         capture_rung=_rung(mode),
-        moe_rows=moe_rows,
-        draft_moe_rows=draft_moe_rows,
+        moe_routed_rows=moe_rows,
+        draft_moe_routed_rows=draft_moe_rows,
         draft_group_bs=draft_group_bs,
         draft_bs=draft_bs,
         target_bs=target_bs,

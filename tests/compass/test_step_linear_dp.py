@@ -56,7 +56,7 @@ def _price(v: BatchView) -> float:
     if v.prefill:
         q = np.array([r.query_tokens for r in v.prefill])
         n = np.array([r.context_tokens for r in v.prefill])
-        x = (1, q.sum(), (q * q).sum(), (q * (n - q)).sum(), v.moe_rows)
+        x = (1, q.sum(), (q * q).sum(), (q * (n - q)).sum(), v.moe_routed_rows)
         return float(np.dot(list(PREFILL.values()), x))
     n = sum(r.context_tokens for r in v.decode)
     return float(np.dot(list(DECODE.values()), (1, n, v.graph_padding)))
@@ -115,7 +115,7 @@ def _records(tmp_path, groups):
         path = _record(tmp_path / f"dp{r}.jsonl", steps, stretch)
         lines = [json.loads(line) for line in path.read_text().splitlines()]
         for line, (v, _) in zip(lines, groups):
-            line["dp_rank"], line["moe_rows"] = r, v[r].moe_rows
+            line["dp_rank"], line["moe_rows"] = r, v[r].moe_routed_rows
         path.write_text("".join(json.dumps(line) + "\n" for line in lines))
         paths.append(path)
     return paths

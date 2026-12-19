@@ -208,7 +208,7 @@ def test_steps_declined_for_one_cause_share_one_reason(steps, graph, reason):
 
 
 def test_a_data_parallel_step_with_no_moe_exchange_prices_as_its_own_rows():
-    dp = backend(g(9, 8, 8)).price(replace(FINAL, moe_rows=18))
+    dp = backend(g(9, 8, 8)).price(replace(FINAL, moe_routed_rows=18))
 
     assert by_name(dp) == by_name(backend(g(9, 8, 8)).price(FINAL))
 
@@ -480,7 +480,7 @@ SCATTER = "atom.model_ops.moe:reduce_scatterv"
 #: splits the same.
 SPLIT = BatchView(
     (RequestShape(4, 4, False), RequestShape(3, 10, False)),
-    moe_rows=14,
+    moe_routed_rows=14,
     produces_output=True,
     tbo_tokens=((3, 3), (4, 4)),
 )
@@ -1138,7 +1138,7 @@ def test_a_tp8_split_step_whose_list_declines_its_tbo_all_reduce_is_its_roofline
     # ATOM's TP all-reduce under two-batch overlap; the list holds the GEMMs
     # at a second each, their roofline.
     tbo = "aiter.tbo_all_reduce.default"
-    split = replace(SPLIT, moe_rows=None, tbo_tokens=((3,), (4,)))
+    split = replace(SPLIT, moe_routed_rows=None, tbo_tokens=((3,), (4,)))
     params = listed(
         *[
             pt(g(n, 8, 8), f"prefill T={n} B={b}", 1e9, c)
@@ -1319,7 +1319,7 @@ def test_a_gathered_count_nobody_measured_is_declined(rows, answer, method):
     def graph(phase, tokens, seqs, output, gathered):
         return {"seq": [g(gathered, 8, 8)]}
 
-    step = replace(FINAL, requests=(RequestShape(4, 4, False),), moe_rows=rows)
+    step = replace(FINAL, requests=(RequestShape(4, 4, False),), moe_routed_rows=rows)
     cost = OpGraphBackend(SPEC, graph, kv="bf16", dp=2, price_list=GATHERED).price(step)
 
     if method is None:
@@ -1394,7 +1394,7 @@ def test_a_run_file_price_list_under_dp_2_prices_a_step_gathering_2t(
     )
     installed.graph = lambda *shape: {"seq": [g(2, 64, 64)]}
 
-    (term,) = installed.price(replace(DECODE, moe_rows=4)).terms
+    (term,) = installed.price(replace(DECODE, moe_routed_rows=4)).terms
 
     assert (term.seconds, term.provenance.method) == (
         pytest.approx(5e-6),

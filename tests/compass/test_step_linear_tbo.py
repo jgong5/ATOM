@@ -133,6 +133,6 @@ def test_the_fit_prices_serial_moe_rows_on_an_unsplit_step_only(tmp_path):
     for rows, moe, split, seconds in views:
         tbo = ((1, 1), (1, 1)) if split else None
         view = BatchView(
-            tuple(RequestShape(*r) for r in rows), moe_rows=moe, tbo_tokens=tbo
+            tuple(RequestShape(*r) for r in rows), moe_routed_rows=moe, tbo_tokens=tbo
         )
         assert backend.price(view).seconds == pytest.approx(seconds, rel=1e-6)

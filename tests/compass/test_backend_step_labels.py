@@ -90,7 +90,7 @@ def test_a_stamped_record_is_labelled_by_step_kind(tmp_path, monkeypatch):
         assert rows == line["rows"]
         assert s.view.capture_rung == line["rung"]
         assert s.view.produces_output == line["produces_output"]
-        assert s.view.moe_rows is None and s.cut is None
+        assert s.view.moe_routed_rows is None and s.cut is None
         busy = BUSY + 2 * n + 1
         decode = bool(s.view.decode)
         kinds.setdefault((decode, line["produces_output"]), []).append(n)
@@ -122,8 +122,8 @@ def test_a_rank_s_moe_rows_ride_in_each_sample_s_view(tmp_path):
     groups = _groups(1, n=24)
     for rank, record in enumerate(_records(tmp_path, groups)):
         samples = label(record)[0]
-        assert [s.view.moe_rows for s in samples] == [
-            views[rank].moe_rows for views, _ in groups
+        assert [s.view.moe_routed_rows for s in samples] == [
+            views[rank].moe_routed_rows for views, _ in groups
         ]
         assert {s.rank for s in samples} == {rank}
 
@@ -418,12 +418,17 @@ def _dp_view(rows, rank, **group):
 GROUP = [
     [
         _dp_view(
-            decode, rank, capture_rung=4, moe_rows=8, moe_tokens=4, group_max_tokens=3
+            decode,
+            rank,
+            capture_rung=4,
+            moe_routed_rows=8,
+            moe_tokens=4,
+            group_max_tokens=3,
         ),
         _dp_view(
             prefill,
             rank,
-            moe_rows=900,
+            moe_routed_rows=900,
             moe_tokens=900,
             tbo_tokens=((300, 200), (200, 200)),
             group_max_tokens=500,
@@ -506,14 +511,20 @@ def test_a_dp2_record_rebuilds_each_step_s_group_counts(tmp_path, monkeypatch):
 #: while rank 1 prefills, then both decode in a rung-4 graph.
 BESIDE = [
     [
-        _dp_view([(1, 9, True)], 0, moe_rows=301, moe_tokens=301, group_prefills=True),
-        _dp_view([(1, 10, True)], 0, capture_rung=4, moe_rows=8, moe_tokens=2),
+        _dp_view(
+            [(1, 9, True)], 0, moe_routed_rows=301, moe_tokens=301, group_prefills=True
+        ),
+        _dp_view([(1, 10, True)], 0, capture_rung=4, moe_routed_rows=8, moe_tokens=2),
     ],
     [
         _dp_view(
-            [(300, 300, False)], 1, moe_rows=301, moe_tokens=301, group_prefills=True
+            [(300, 300, False)],
+            1,
+            moe_routed_rows=301,
+            moe_tokens=301,
+            group_prefills=True,
         ),
-        _dp_view([(1, 7, True)], 1, capture_rung=4, moe_rows=8, moe_tokens=2),
+        _dp_view([(1, 7, True)], 1, capture_rung=4, moe_routed_rows=8, moe_tokens=2),
     ],
 ]
 

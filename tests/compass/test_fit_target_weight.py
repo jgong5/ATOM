@@ -84,7 +84,7 @@ def _prefill(tokens, history=0, peak=None, moe=None, dummies=0, duty=None):
     rows = (RequestShape(tokens, tokens + history, False),)
     return BatchView(
         rows,
-        moe_rows=moe,
+        moe_routed_rows=moe,
         moe_tokens=moe,
         group_max_tokens=peak,
         group_dummies=dummies,

@@ -137,8 +137,8 @@ def steps(record, tbo=False, mtp=False):
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
                 capture_rung=s["rung"],
-                moe_rows=s.get("moe_rows"),
-                draft_moe_rows=s.get("draft_moe_rows"),
+                moe_routed_rows=s.get("moe_rows"),
+                draft_moe_routed_rows=s.get("draft_moe_rows"),
                 draft_bs=s.get("draft_bs"),
                 draft_rows=s.get("draft_rows"),
                 target_bs=s.get("target_bs"),

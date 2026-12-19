@@ -453,8 +453,8 @@ def op_coverage(backend, steps) -> dict:
         view = BatchView(
             tuple(RequestShape(*row) for row in line["rows"]),
             capture_rung=line["rung"],
-            moe_rows=line.get("moe_rows"),
-            draft_moe_rows=line.get("draft_moe_rows"),
+            moe_routed_rows=line.get("moe_rows"),
+            draft_moe_routed_rows=line.get("draft_moe_rows"),
             draft_bs=line.get("draft_bs"),
             draft_rows=line.get("draft_rows"),
             target_bs=line.get("target_bs"),

@@ -251,7 +251,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                     _, tokens, seqs = step_shape(rows, None)
                     own = {"rows": [dataclasses.astuple(r) for r in half.requests]}
                     own |= {"group_max_tokens": max(each)} if dp > 1 else {}
-                    shape = prefill(tokens, seqs, half.moe_rows).at(dp)
+                    shape = prefill(tokens, seqs, half.moe_routed_rows).at(dp)
                     yield shape._replace(micro_batch=True), line | own
 
 

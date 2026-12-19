@@ -72,7 +72,9 @@ def _backend(region, listed: bool) -> OpGraphBackend:
 
 
 def _step(context: int, tokens: int) -> BatchView:
-    return BatchView((RequestShape(1, context, True),), moe_rows=DP, moe_tokens=tokens)
+    return BatchView(
+        (RequestShape(1, context, True),), moe_routed_rows=DP, moe_tokens=tokens
+    )
 
 
 @pytest.mark.parametrize("listed", [True, False], ids=["price_list", "rooflines"])

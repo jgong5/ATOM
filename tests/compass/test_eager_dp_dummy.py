@@ -137,7 +137,7 @@ def idle(rung=1, dummies=2, prefilling=False):
         dp_dummy=True,
         group_dummies=dummies,
         dp_rank=0,
-        moe_rows=2,
+        moe_routed_rows=2,
         moe_tokens=0,
         group_max_tokens=1,
     )

@@ -170,8 +170,8 @@ class TestPerRequestSums:
         assert [f.name for f in fields(BatchView)] == [
             "requests",
             "capture_rung",
-            "moe_rows",
-            "draft_moe_rows",
+            "moe_routed_rows",
+            "draft_moe_routed_rows",
             "draft_group_bs",
             "draft_bs",
             "target_bs",

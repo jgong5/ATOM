@@ -18,7 +18,7 @@ the vector's `short_knee` K: a MoE prefill reads every routed expert's weights
 until each expert's rows fill a tile, a floor a short chunk pays that the
 tokens term does not (`step_linear_fit.SHORT_HINGE_ENV`);
 and then `moe_rows`, the rows the data-parallel group's MoE gather carries
-(`BatchView.moe_rows`), which every rank's MoE runs on.
+(`BatchView.moe_routed_rows`), which every rank's MoE runs on.
 After `moe_rows` it may add `serial_moe_rows`: `moe_rows` on a step the group did
 not split for two-batch overlap (`BatchView.tbo_tokens` None), else 0, the MoE
 rows no second micro-batch overlaps.
@@ -76,7 +76,7 @@ output prefill steps of 2-4 real ranks 3-6% low in-sample (about 8 ms a real
 peer) and on the c=64-512 targets alike, their middle chunks within 2%.
 After `seqs` and `out` it may add `peer_small` and `peer_large` (`peer_share`):
 on a data-parallel rank's own prefill forward, output or middle chunk, whose
-peers run real rows (its group's MoE gather, `BatchView.moe_rows`, carrying
+peers run real rows (its group's MoE gather, `BatchView.moe_routed_rows`, carrying
 more rows than its own tokens), 1 in the first where those peer rows are under
 `PEER_SMALL` of its own and 1 in the second where they are not, else 0; 0 on
 one rank and on a dummy forward. Each rank's forward waits on its peers' at
@@ -645,7 +645,7 @@ def moe_tokens(view: BatchView) -> int | None:
     """The real tokens `view`'s MoE runs on: its data-parallel group's, or on
     one rank, which has no `moe_rows`, its own decode rows'. None for a
     data-parallel view that states no group tokens."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return sum_tokens(view.decode)
     return view.moe_tokens
 
@@ -678,7 +678,7 @@ def token_bucket(view: BatchView, buckets: tuple[int, ...]) -> int | None:
     stating no `group_max_tokens`."""
     if view.tbo_tokens or view.group_needs_eager:
         return 0
-    peak = sum_tokens(view.requests) if view.moe_rows is None else view.group_max_tokens
+    peak = sum_tokens(view.requests) if view.moe_routed_rows is None else view.group_max_tokens
     if peak is None:
         return None
     return next((b for b in buckets if b >= peak), 0)
@@ -711,12 +711,12 @@ def gather_rows(view: BatchView, buckets: tuple[int, ...], ranks: int) -> int | 
     which every rank pads its rows, or, run eagerly, the variable-length
     gather's `moe_rows`; 0 on one rank. None for a data-parallel view stating
     no `group_max_tokens`."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return 0
     bucket = token_bucket(view, buckets)
     if bucket is None:
         return None
-    return ranks * bucket if bucket else view.moe_rows
+    return ranks * bucket if bucket else view.moe_routed_rows
 
 
 def gather_pad_rows(
@@ -731,7 +731,7 @@ def gather_pad_rows(
     rows = gather_rows(view, buckets, ranks)
     if rows is None:
         return None
-    return max(rows - (view.moe_rows or 0), 0)
+    return max(rows - (view.moe_routed_rows or 0), 0)
 
 
 def gather_column(
@@ -764,7 +764,7 @@ def tail_peers(view: BatchView, ranks: int) -> int:
     tail at (`BatchView.group_tail`), the group's other ranks that run real
     rows, `ranks` less one less `group_dummies`; else 0, on one rank (no
     `moe_rows`), on a dummy forward, on a decode and at a step with no tail."""
-    if view.moe_rows is None or view.dp_dummy or not view.prefill:
+    if view.moe_routed_rows is None or view.dp_dummy or not view.prefill:
         return 0
     if not view.group_tail:
         return 0
@@ -782,7 +782,7 @@ def uneven_rows(
     idle = moe_imbalance(view, buckets, ranks, min_spread)
     if idle is None:
         return None
-    return view.moe_rows if idle else 0
+    return view.moe_routed_rows if idle else 0
 
 
 def moe_imbalance(
@@ -794,15 +794,15 @@ def moe_imbalance(
     `moe_rows`, else 0; 0 on a step that replays a token graph
     (`token_bucket`), whose ranks all run the bucket, and on one rank. None
     for a data-parallel view stating no `group_max_tokens`."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return 0
     bucket = token_bucket(view, buckets)
     if bucket is None or view.group_max_tokens is None:
         return None
     if bucket:
         return 0
-    idle = ranks * view.group_max_tokens - view.moe_rows
-    return idle if idle > 0 and idle >= min_spread * view.moe_rows else 0
+    idle = ranks * view.group_max_tokens - view.moe_routed_rows
+    return idle if idle > 0 and idle >= min_spread * view.moe_routed_rows else 0
 
 
 def row_padding(rows) -> int:
@@ -824,7 +824,7 @@ def peer_tokens(view: BatchView) -> int | None:
     """The real MoE tokens `view`'s data-parallel peers bring to its group's
     gather: `moe_tokens` less its own decode rows' tokens, 0 on one rank. None
     for a data-parallel view stating no `moe_tokens`."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return 0
     if view.moe_tokens is None:
         return None
@@ -892,10 +892,10 @@ def peer_share(view: BatchView) -> tuple[int, int]:
     where those rows are under `PEER_SMALL` of its own and (0, 1) where they
     are not; else (0, 0), on one rank, which has no `moe_rows`, and on a dummy
     forward too."""
-    if view.moe_rows is None or view.dp_dummy:
+    if view.moe_routed_rows is None or view.dp_dummy:
         return 0, 0
     own = sum_tokens(view.requests)
-    peers = view.moe_rows - own
+    peers = view.moe_routed_rows - own
     if own <= 0 or peers <= 0:
         return 0, 0
     small = peers < PEER_SMALL * own
@@ -907,11 +907,11 @@ def cold_peer_rows(view: BatchView) -> float | None:
     carries from its peers, `moe_rows` less its own tokens (a dummy forward's
     one row), times one less its `prefill_duty`; 0 on one rank, which has no
     `moe_rows`. None for a data-parallel view stating no `prefill_duty`."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return 0.0
     if view.prefill_duty is None:
         return None
-    peers = max(view.moe_rows - sum_tokens(view.requests), 0)
+    peers = max(view.moe_routed_rows - sum_tokens(view.requests), 0)
     return peers * (1.0 - min(max(view.prefill_duty, 0.0), 1.0))
 
 
@@ -1205,11 +1205,11 @@ class StepLinearBackend(CostBackend):
             if "short_hinge" in vector.features:
                 counts += (max(0, vector.knee - sum_tokens(prefill)),)
             if "moe_rows" in vector.features:
-                if batch_view.moe_rows is None:
+                if batch_view.moe_routed_rows is None:
                     raise self._refuse(batch_view, "no MoE gather rows on this step")
-                counts += (batch_view.moe_rows,)
+                counts += (batch_view.moe_routed_rows,)
             if "serial_moe_rows" in vector.features:
-                counts += (0 if batch_view.tbo_tokens else batch_view.moe_rows,)
+                counts += (0 if batch_view.tbo_tokens else batch_view.moe_routed_rows,)
             if "cold_peer_rows" in vector.features:
                 cold = cold_peer_rows(batch_view)
                 if cold is None:

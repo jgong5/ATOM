@@ -211,7 +211,7 @@ class _Asked(CostSource):
             BatchView(
                 (RequestShape(1, 900, True),) * 2,
                 capture_rung=4,
-                moe_rows=32,
+                moe_routed_rows=32,
                 moe_tokens=14,
                 group_dummies=2,
             ),
@@ -220,7 +220,9 @@ class _Asked(CostSource):
         ),
         # a DP step stating no real tokens: every row
         (
-            BatchView((RequestShape(1, 900, True),), capture_rung=4, moe_rows=32),
+            BatchView(
+                (RequestShape(1, 900, True),), capture_rung=4, moe_routed_rows=32
+            ),
             8,
             None,
         ),

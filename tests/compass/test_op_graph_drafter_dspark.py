@@ -69,7 +69,7 @@ PICK = "atom.model_ops.dspark_markov_argmax:argmax_gather"
 #: A DP4 decode of 4 rows a rank, every rank alike: the MoE gathers 96 rows.
 DP_VERIFY = BatchView(
     (RequestShape(6, 1024, True),) * 4,
-    moe_rows=96,
+    moe_routed_rows=96,
     moe_tokens=96,
     dp_rank=0,
     produces_output=True,

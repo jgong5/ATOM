@@ -346,10 +346,10 @@ class StepRecord:
             (r.query_tokens, r.context_tokens, r.decode) for r in view.requests
         )
         line["rung"] = view.capture_rung
-        if view.moe_rows is not None:
-            line["moe_rows"] = view.moe_rows
-        if view.draft_moe_rows is not None:
-            line["draft_moe_rows"] = view.draft_moe_rows
+        if view.moe_routed_rows is not None:
+            line["moe_rows"] = view.moe_routed_rows
+        if view.draft_moe_routed_rows is not None:
+            line["draft_moe_rows"] = view.draft_moe_routed_rows
         for field in (
             "draft_bs",
             "draft_rows",

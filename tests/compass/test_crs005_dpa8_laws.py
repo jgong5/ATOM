@@ -47,7 +47,7 @@ def decode_step(
     return BatchView(
         shapes,
         capture_rung=rung,
-        moe_rows=8 * rung,
+        moe_routed_rows=8 * rung,
         moe_tokens=moe_tokens,
         group_dummies=dummies,
     )
