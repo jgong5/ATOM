@@ -220,7 +220,7 @@ def test_a_data_parallel_step_pads_every_rank_to_its_groups_largest(tmp_path):
         [(100, 100, False)],
         moe_routed_rows=3100,
         group_max_tokens=3000,
-        tbo_tokens=((50, 50),),
+        micro_batch_tokens=((50, 50),),
     )
     terms = backend.price(split).terms
     assert [t.seconds for t in terms if t.name == "prefill.padding"] == [0.0]

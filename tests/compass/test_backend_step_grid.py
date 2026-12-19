@@ -142,7 +142,7 @@ def eager(points=EAGER, residual=UNIT, **prefill):
 def view(*rows, rung=None, produces_output=None):
     return BatchView(
         tuple(RequestShape(*r) for r in rows),
-        capture_rung=rung,
+        graph_rows=rung,
         produces_output=produces_output,
     )
 

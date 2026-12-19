@@ -345,9 +345,9 @@ def _v41_model(runner):
 
 class DeepseekV4(LaunchFeatures):
     """DeepSeek-V4's launch under two-batch overlap: a step its data-parallel
-    group splits (`BatchView.tbo_tokens`) launches each micro-batch in turn
+    group splits (`BatchView.micro_batch_tokens`) launches each micro-batch in turn
     through ATOM's `UBatchWrapper`, unless it is a decode replaying a graph
-    recorded split (`BatchView.capture_rung`). `install` counts the wrapper's split
+    recorded split (`BatchView.graph_rows`). `install` counts the wrapper's split
     runs, `_run_ubatches`, found on the class so that a module forwarding
     unknown names to the wrapper is not taken for it, from the start of each
     launch (`run_model`): ATOM records its graphs after the runner is built,
@@ -369,7 +369,7 @@ class DeepseekV4(LaunchFeatures):
         return {"split": float(runner.compass_launch_seen["split"] > 0)}
 
     def predict(self, view, graphs: dict) -> dict[str, float]:
-        split = view.tbo_tokens is not None and view.capture_rung is None
+        split = view.micro_batch_tokens is not None and view.graph_rows is None
         return {"split": float(split)}
 
 
@@ -572,7 +572,7 @@ def route(plan: dict | None, view) -> tuple[str, str | None] | None:
     served = (
         not view.prefill
         and not view.group_prefills
-        and view.tbo_tokens is None
+        and view.micro_batch_tokens is None
         and 0 < rows <= target["max_rows"]
         and rows not in target["refused"]
     )
@@ -590,8 +590,8 @@ def _rows(view, verify_rows: int) -> int:
     """A step's target rows as ATOM's forward sees them (`input_ids.numel()`):
     a replayed graph's ``rung x verify_rows``; an eager step's own, its pad
     requests (to ``target_bs``) at ``verify_rows`` each."""
-    if view.capture_rung is not None:
-        return view.capture_rung * verify_rows
+    if view.graph_rows is not None:
+        return view.graph_rows * verify_rows
     own = sum(r.query_tokens for r in view.requests)
     pad = max(0, (view.target_bs or 0) - len(view.requests))
     return own + pad * verify_rows
@@ -600,6 +600,6 @@ def _rows(view, verify_rows: int) -> int:
 def _requests(view) -> int:
     """The draft block's requests: the rung a replay pads to, else the eager
     step's (`target_bs` where it pads)."""
-    if view.capture_rung is not None:
-        return view.capture_rung
+    if view.graph_rows is not None:
+        return view.graph_rows
     return max(view.target_bs or 0, len(view.requests))

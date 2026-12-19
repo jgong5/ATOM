@@ -87,7 +87,7 @@ def step(rows, rung, **kwargs):
     """A decode of `rows` rows of 6 tokens over 500 of context, replayed at
     `rung`."""
     decode = (RequestShape(DRAFTS + 1, 500, True),) * rows
-    return BatchView(decode, capture_rung=rung, produces_output=True, **kwargs)
+    return BatchView(decode, graph_rows=rung, produces_output=True, **kwargs)
 
 
 def priced(graphs, price_list, dp=1):

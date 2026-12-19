@@ -136,14 +136,14 @@ def steps(record, tbo=False, mtp=False):
                 continue
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
-                capture_rung=s["rung"],
+                graph_rows=s["rung"],
                 moe_routed_rows=s.get("moe_rows"),
                 draft_moe_routed_rows=s.get("draft_moe_rows"),
                 draft_bs=s.get("draft_bs"),
                 draft_rows=s.get("draft_rows"),
                 target_bs=s.get("target_bs"),
                 produces_output=s["produces_output"],
-                tbo_tokens=split,
+                micro_batch_tokens=split,
                 moe_tokens=group if dp else None,
                 group_prefills=dp and step in prefills,
             )

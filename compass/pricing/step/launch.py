@@ -143,7 +143,7 @@ def path(view, launch: dict) -> str:
     path."""
     flags = sorted(f for f, v in launch.items() if v and f != SHORT)
     if view.produces_output and not view.prefill:
-        head = ["eager" if view.capture_rung is None else f"rung{view.capture_rung}"]
+        head = ["eager" if view.graph_rows is None else f"rung{view.graph_rows}"]
     else:
         head = [] if flags else ["replay"]
     return "+".join(head + flags)

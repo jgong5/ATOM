@@ -1150,18 +1150,18 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
     """A split step's two micro-batches on this rank, each with the group's
     rows of it as `moe_rows`; a ValueError names a split that gives none.
 
-    This rank's pair is its `dp_rank` slot of `BatchView.tbo_tokens`, or, unstated, the
+    This rank's pair is its `dp_rank` slot of `BatchView.micro_batch_tokens`, or, unstated, the
     one pair that sums to its tokens. The step is cut at the first one's
     token count, a cut request's second part attending the first as history.
     """
     own = sum_tokens(view.requests)
-    pairs = list(zip(*view.tbo_tokens))
+    pairs = list(zip(*view.micro_batch_tokens))
     if view.dp_rank is not None:
         pairs = pairs[view.dp_rank : view.dp_rank + 1]
     pairs = list(dict.fromkeys(p for p in pairs if sum(p) == own))
     if len(pairs) != 1:
         raise ValueError(
-            f"the two-batch-overlap split {view.tbo_tokens} names no single "
+            f"the two-batch-overlap split {view.micro_batch_tokens} names no single "
             f"pair of micro-batches for this rank's {own} tokens"
         )
     # ponytail: the micro-batches run their real rows; a split decode
@@ -1177,7 +1177,7 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
             halves[1].append(RequestShape(rest, r.context_tokens, r.decode))
     a, b = (
         BatchView(tuple(h), moe_routed_rows=sum(t))
-        for h, t in zip(halves, view.tbo_tokens)
+        for h, t in zip(halves, view.micro_batch_tokens)
     )
     return a, b
 

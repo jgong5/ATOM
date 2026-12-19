@@ -36,7 +36,7 @@ def beside_empty(dummies=7):
     rows hold only their 6 real tokens."""
     return BatchView(
         ROWS,
-        capture_rung=6,
+        graph_rows=6,
         moe_routed_rows=48,
         moe_tokens=6,
         dp_rank=0,
@@ -50,7 +50,7 @@ def beside_recorded(dummies=7):
     scheduled row its group's `moe_tokens` counts."""
     return BatchView(
         ROWS,
-        capture_rung=6,
+        graph_rows=6,
         moe_routed_rows=48,
         moe_tokens=6 + dummies,
         dp_rank=0,

@@ -584,7 +584,7 @@ def test_a_v41_flash_dep4_decode_shards_its_lm_head_over_the_group(tmp_path):
     head = Module("head", "lm_head", (vocab, d, 4, shard))
     before = Module("head", "lm_head", (vocab, d))
     decode = BatchView(
-        (RequestShape(1, 4096, True),) * 64, capture_rung=64, produces_output=True
+        (RequestShape(1, 4096, True),) * 64, graph_rows=64, produces_output=True
     )
 
     def priced(module):

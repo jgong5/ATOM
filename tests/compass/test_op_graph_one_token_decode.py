@@ -237,7 +237,7 @@ def test_a_dp_drafter_s_later_pass_on_a_one_token_decode_is_measured_where_asked
     backend = OpGraphBackend(SPEC, graph, kv="bf16", dp=2, drafts=2, price_list=listed)
     batch = BatchView(
         tuple(RequestShape(*row) for row in step["rows"]),
-        capture_rung=4,
+        graph_rows=4,
         produces_output=True,
         moe_routed_rows=step["moe_rows"],
         draft_moe_routed_rows=step["draft_moe_rows"],

@@ -26,14 +26,14 @@ not close and cannot: what closes that is the projection -- one row per
 scheduled request, built by whoever holds the scheduled batch -- and that
 builder does not live in this package yet.
 
-`BatchView.capture_rung` is a batch-level scalar, correctly so, because a rung is a
+`BatchView.graph_rows` is a batch-level scalar, correctly so, because a rung is a
 property of the replayed graph rather than of any row. Two disagreements with
 the rows are refused: a rung with no decode rows names a graph that replayed
 nothing, and a rung narrower than the decode row count makes the padding
 negative. Both are contradictions the rows settle by themselves. A rung far
 wider than the rows is not -- rows cannot contradict a width, only a ladder of
 captured widths can, and `StepStubBackend` has no ladder -- so such a rung is
-priced and labelled rather than refused: a `BatchView.capture_rung` of
+priced and labelled rather than refused: a `BatchView.graph_rows` of
 `10**9` on one decode row prices `decode.graph_padding` at 99.9999999 s, and
 that term's provenance says the width was supplied and nothing here bounds
 it. A test prices that batch, so a successor who bounds the rung fails a
@@ -246,7 +246,7 @@ class BatchView:
     Every shape sum is a function of the rows: no constructor argument takes a
     sum in place of them, so a caller cannot supply a collapsed pair of
     scalars instead, and cannot supply a sum that disagrees with the rows it
-    was supposedly computed from. `capture_rung`, `moe_routed_rows` and
+    was supposedly computed from. `graph_rows`, `moe_routed_rows` and
     `produces_output` are the batch-level scalars: a rung is a property of the
     replayed graph, and `moe_routed_rows` is the rows the data-parallel group's MoE
     gather carries, which the MoE segment is priced from. It is None on one
@@ -272,10 +272,10 @@ class BatchView:
     token 0 at position 0. None on one rank. `produces_output` says whether
     the step samples, which a pure middle prefill chunk does not; None when
     the caller did not say.
-    `tbo_tokens` is the two-batch-overlap split the data-parallel group
+    `micro_batch_tokens` is the two-batch-overlap split the data-parallel group
     agreed, a group of one included: per micro-batch, each rank's token
     count. It is None when the step is not split. `dp_rank` is this rank's
-    slot in the data-parallel group's counts, `tbo_tokens`' among them; None on one rank
+    slot in the data-parallel group's counts, `micro_batch_tokens`' among them; None on one rank
     or when the caller did not say. `dp_dummy` says the step is a DP rank's
     dummy forward, run because a peer has work and this rank has none; False
     on one rank. `group_dummies` counts the ranks of the data-parallel group
@@ -305,7 +305,7 @@ class BatchView:
     `image_tokens` counts the
     scheduled tokens whose embedding the step's vision encoder supplies; a
     backend that has no basis for pricing that encoder refuses a step with any.
-    `kda` is a KDA model's recurrent state work on the step, four counts the
+    `recurrent_state` is a KDA model's recurrent state work on the step, four counts the
     rows do not carry: the rows holding a state, the midstep checkpoints the
     forward writes, the rows reading their state from another slot (a fork),
     and the state moves and checkpoint copies run before the forward; None for
@@ -322,14 +322,14 @@ class BatchView:
     """
 
     requests: tuple[RequestShape, ...]
-    capture_rung: int | None = None
+    graph_rows: int | None = None
     moe_routed_rows: int | None = None
     draft_moe_routed_rows: int | None = None
     draft_group_bs: int | None = None
     draft_bs: int | None = None
     target_bs: int | None = None
     produces_output: bool | None = None
-    tbo_tokens: tuple[tuple[int, ...], ...] | None = None
+    micro_batch_tokens: tuple[tuple[int, ...], ...] | None = None
     image_tokens: int = 0
     moe_tokens: int | None = None
     dp_rank: int | None = None
@@ -342,7 +342,7 @@ class BatchView:
     group_needs_eager: bool = False
     group_tail: bool = False
     prefill_duty: float | None = None
-    kda: tuple[int, int, int, int] | None = None
+    recurrent_state: tuple[int, int, int, int] | None = None
     skips_attention: bool = False
 
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -361,9 +361,9 @@ class BatchView:
         for row in rows:
             if not isinstance(row, RequestShape):
                 raise TypeError(f"not a request shape: {row!r}")
-        if self.kda is not None:
-            counts = tuple(self.kda)
-            object.__setattr__(self, "kda", counts)
+        if self.recurrent_state is not None:
+            counts = tuple(self.recurrent_state)
+            object.__setattr__(self, "recurrent_state", counts)
             if len(counts) != 4 or any(type(n) is not int or n < 0 for n in counts):
                 raise ValueError(
                     f"recurrent state {counts!r} is not four counts: state rows, "
@@ -375,18 +375,18 @@ class BatchView:
                 f"group max tokens {peak} is fewer than the {sum_tokens(rows)} "
                 "this rank scheduled"
             )
-        if self.capture_rung is None:
+        if self.graph_rows is None:
             return
         decode = self.decode
         if not decode:
             raise ValueError(
-                f"capture rung {self.capture_rung} on a step with no decode "
+                f"capture rung {self.graph_rows} on a step with no decode "
                 "requests: a rung names a replayed graph, and a step that "
                 "replayed nothing has none"
             )
-        if self.capture_rung < len(decode):
+        if self.graph_rows < len(decode):
             raise ValueError(
-                f"capture rung {self.capture_rung} is smaller than the "
+                f"capture rung {self.graph_rows} is smaller than the "
                 f"{len(decode)} decode requests it pads, which would make the "
                 "padding negative"
             )
@@ -405,7 +405,7 @@ class BatchView:
     def graph_padding(self) -> int:
         """`rung.max N_KV - Sum N_KV` over the decode rows; 0 with no rung."""
         rows = self.decode
-        if self.capture_rung is None or not rows:
+        if self.graph_rows is None or not rows:
             return 0
         widest = max(row.context_tokens for row in rows)
-        return self.capture_rung * widest - sum_context(rows)
+        return self.graph_rows * widest - sum_context(rows)

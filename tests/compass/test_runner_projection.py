@@ -83,7 +83,7 @@ def view(batch, r):
 
 
 def replayed(batch, r):
-    return view(batch, r).capture_rung
+    return view(batch, r).graph_rows
 
 
 def _captured(declared, max_num_seqs, max_num_batched_tokens):
@@ -289,8 +289,8 @@ class TestTheRung:
         assert sorted(ladder) == sorted(LADDER)
         with pytest.raises(RunnerRefusal, match="not ascending"):
             replayed(step.batch, runner(ladder=ladder))
-        unchecked = BatchView(step.rows, capture_rung=wrong_rung)
-        assert unchecked.capture_rung == wrong_rung > len(step.rows)
+        unchecked = BatchView(step.rows, graph_rows=wrong_rung)
+        assert unchecked.graph_rows == wrong_rung > len(step.rows)
 
     @pytest.mark.parametrize(
         "declared, max_num_seqs, max_num_batched_tokens",
@@ -365,7 +365,7 @@ class TestTheWholeProjection:
         step = _decode(trace)
         projected = view(step.batch, runner(ladder=[0, 1, 4, 8]))
         assert projected.requests == step.rows
-        assert projected.capture_rung == 4
+        assert projected.graph_rows == 4
         widest = max(r.context_tokens for r in step.rows)
         assert projected.graph_padding == 4 * widest - sum_context(step.rows)
         assert projected.graph_padding > len(step.rows) * widest - sum_context(
@@ -376,7 +376,7 @@ class TestTheWholeProjection:
         step = trace[0]
         projected = view(step.batch, runner())
         assert projected.requests == step.rows
-        assert projected.capture_rung is None
+        assert projected.graph_rows is None
         assert projected.graph_padding == 0
 
 
