@@ -490,7 +490,8 @@ adapter registers, and L0 no longer names Prometheus. *Rejected:* observers pass
 `_RecordingAuthority`, over `detect/determinism.py`'s `StepTable`, hosted by ATOM's
 `frontend` or by `authority()` (`python -m atom.compass.run`), and
 `compass-engines-independent` keeps the MVP adapters off all three. The step table
-module becomes `compass/core/step_table.py` whole (D138), and the recorder splits:
+module becomes `compass/core/step_table.py` whole (D138), because `compare_step_tables`
+parses the text `StepTable` writes, and the recorder splits:
 
 | Part | Holds | Goes to |
 |---|---|---|
@@ -928,7 +929,8 @@ the `main` of each module `cli.COMMANDS` names. `python -m` runs a module's
 `if __name__ == "__main__":` block, which reads what it calls and goes with the part it
 calls into: the ATOM part when it reads anything ATOM-bound, else the tools part. A reader
 one of #4814's tasks adds counts as one the tree has: D126's recorder reads
-`detect/determinism.py`, the only such reader in this design. Tests and scripts are not
+`detect/determinism.py`, the only such reader in this design; that module moves whole,
+because `compare_step_tables` parses the text `StepTable` writes. Tests and scripts are not
 readers; they follow the code they name (*Old names*, below).
 
 **Cohesion settles the definitions free of ATOM** (agent-team `principles.md`, *High

@@ -26,6 +26,7 @@ from test_run_hops import model, parsed
 from atom.compass import run as compass_run
 from atom.compass.drive import runfile
 from atom.compass.run import handoff
+from compass.core.runfile import WIDE_LOCAL_GRANTS
 
 
 @pytest.mark.parametrize(
@@ -43,7 +44,7 @@ def test_wide_local_grants_follow_local_grants_unless_the_command_says(
 ):
     run = runfile.build(parsed(tmp_path, *flags), model(tmp_path))
 
-    assert run[compass_run.WIDE_LOCAL_GRANTS] is wide
+    assert run[WIDE_LOCAL_GRANTS] is wide
     assert run[compass_run.SELECT_SERVE] is True
 
 
@@ -107,7 +108,7 @@ def test_a_deployment_with_no_switch_runs_all_three_ids_by_reference_only_here(
 
     run = json.loads((d / "run_file.json").read_text())
     assert run["kv_link"] == ("intra_node" if where == "here" else "inter_node")
-    assert run[compass_run.WIDE_LOCAL_GRANTS] is True
+    assert run[WIDE_LOCAL_GRANTS] is True
     assert run[compass_run.SELECT_SERVE] is True
     assert run[compass_run.IDS_BY_REF] is (where != "on")
 

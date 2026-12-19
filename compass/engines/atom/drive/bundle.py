@@ -32,7 +32,7 @@ GPU and starts no server. B, absent or empty, then holds:
   table of each ``AITER_CONFIG_*`` variable;
 - ``manifest.json``: ``made``, the export's time, host, tree commit, ATOM
   digest and stack (`identity._stack`); ``command``; ``run``, the run flags
-  less ``--store``, ``--export`` and the per-run ones (`run.PER_RUN`), each
+  less ``--store``, ``--export`` and the per-run ones (`PER_RUN`), each
   path written ``{tree}/`` and its place in the tree, or as its copy's place in
   B; ``args``, ATOM's arguments, ``{model}`` for ``--model``'s value; ``env``,
   the exporting process's variables (`_process_env`) as ``process``;
@@ -96,6 +96,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+from compass.core.runfile import PER_RUN
 from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Kind
 from compass.cost.artifacts.provenance import _run, _stamp
 from compass.cost.artifacts.store import recording
@@ -132,14 +133,14 @@ REFUSED = {
     "bundle": ("--bundle", "its replay would run that bundle's command, not this one"),
 }
 #: The flags, by dest, the manifest's ``run`` leaves out.
-LEFT_OUT = (*compass_run.PER_RUN, "export", "out", "check", "help")
+LEFT_OUT = (*PER_RUN, "export", "out", "check", "help")
 #: The command a `compass run` bundle holds, and a deployment's.
 COMMAND, DEPLOY = "compass run", "deploy.sh"
 #: The script that replays a deployment's bundle.
 SCRIPT = TREE / "scripts/compass/deploy.sh"
 #: The flags, by dest, a replay takes beside ``--bundle``: the per-run ones but
 #: ``--store``, which is the bundle's, and, on `compass run`, the user's own.
-DEPLOY_USERS = ("bundle", *(k for k in compass_run.PER_RUN if k != "store"))
+DEPLOY_USERS = ("bundle", *(k for k in PER_RUN if k != "store"))
 USERS = ("out", "check", *DEPLOY_USERS)
 #: A deployment's variables its manifest's ``env`` holds beside ``process``,
 #: as set, each side's KV setting among them, which `deploy.sh` reads from its

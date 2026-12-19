@@ -83,11 +83,14 @@ _PLUGIN = (
 #: the check is run from and a directory that merely ends in the same letters
 #: does not collect the exemption.
 ALLOW_FILES: dict[str, str] = {
+    "compass/core/recording.py": (
+        "each client run's wall seconds, from its client's first request to its "
+        "end: the speed result, which no simulated time reads"
+    ),
     "compass/engines/atom/run/__init__.py": (
-        "the run summary's wall seconds, each client run's from its client's "
-        "first request to its end, and each lazy trace's: the speed result, "
-        "which no simulated time reads; and a recorded real run's tokenizer-call "
-        "and HTTP intake stamps, which a simulated run never installs"
+        "each lazy trace's wall seconds: the speed result, which no simulated "
+        "time reads; and a recorded real run's tokenizer-call and HTTP intake "
+        "stamps, which a simulated run never installs"
     ),
     "compass/engines/atom/parity/runner.py": (
         "a real runner's step timestamps; a simulated run runs its own runner "

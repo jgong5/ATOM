@@ -61,6 +61,7 @@ from atom.compass.fit.publish import ranks
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import SpecRefusal
 from atom.compass.validate import runs
+from compass.core.runfile import LOCAL_GRANTS
 from compass.engines.atom import topology
 
 LAWS = {"decode": {"W_pre": [1e-4, 1e-8, 1e-7]}, "prefill": {"E": [2e-4, 0, 0]}}
@@ -401,7 +402,7 @@ def test_local_grants_are_on_unless_the_command_turns_them_off(tmp_path, flags, 
 
     run = build(tmp_path, "--step-stub", str(stub), *flags)
 
-    assert run[compass_run.LOCAL_GRANTS] is on
+    assert run[LOCAL_GRANTS] is on
 
 
 @pytest.mark.parametrize(
