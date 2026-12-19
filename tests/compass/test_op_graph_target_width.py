@@ -776,8 +776,15 @@ SAMPLING = {"rows": [[64, 64, False]], "produces_output": True, "target_bs": 2}
             {"moe_rows": 100, "draft_moe_rows": 100},
             ["prefill T=64 B=1 W=2 G=100", "prefill T=64 B=1 G=100"],
         ),
+        # A block drafter's line states neither `draft_moe_rows` nor `draft_bs`:
+        # its drafter is listed at its target's G, where `OpGraphBackend` reads it.
+        (
+            2,
+            {"moe_rows": 100},
+            ["prefill T=64 B=1 W=2 G=100", "prefill T=64 B=1 G=100"],
+        ),
     ],
-    ids=["one-rank", "dp2"],
+    ids=["one-rank", "dp2", "dp2-block-drafter"],
 )
 def test_a_population_names_a_padded_sampling_prefill_s_drafter_at_its_rows(
     tmp_path, dp, gathered, shapes
