@@ -474,11 +474,11 @@ def test_each_mi308x_spec_states_its_torch_and_the_runs_readings_take_it(
 ):
     path = Path(__file__).parents[2] / "tests/compass/machines" / f"{name}.json"
     spec = MachineSpec.from_mapping(json.loads(path.read_text()))
-    pinned = "device.software_pinned_to.torch"
+    pinned = "device.software_pinned_to"
 
     assert spec.origin(pinned)["origin"] == "probed"
     read = step_grid.conditions(deployment(tmp_path).config, spec)
-    assert read.reading(Axis.TORCH).value == spec.value(pinned)
+    assert read.reading(Axis.TORCH).value == spec.value(pinned)["torch"]
 
 
 @pytest.mark.parametrize(
