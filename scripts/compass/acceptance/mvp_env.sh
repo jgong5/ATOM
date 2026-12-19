@@ -8,7 +8,7 @@
 # compass_mvp_<engine>), with this tree mounted at its own path, and installs
 # compass and compass_harness editable from the tree, with aiperf at the
 # harness's pinned commit, into the engine's Python. No package the image
-# ships changes version: the install is constrained to the image's own.
+# ships changes version.
 #
 # Where jgong5/<engine> has a branch `compass`, the Python files it changes
 # since the engine's release tag are copied over the installed engine package;
@@ -74,7 +74,15 @@ if [ -n "$heads" ]; then
     docker cp "$work/overlay/." "$name:$pkg/"
 fi
 
+# aiperf pins older releases of packages the images ship, and vLLM's Python is
+# past its range, so it goes in without its dependencies, as in the gate
+# containers; what it lacks is added at versions that keep the image's own.
+aiperf=$(sed -n 's/^ *"\(aiperf @ [^"]*\)".*/\1/p' "$root/compass_harness/pyproject.toml")
 run_in python3 -m pip list --format=freeze >"$work/image.txt"
 docker cp "$work/image.txt" "$name:/tmp/compass_mvp_constraints.txt"
-run_in python3 -m pip install -q -c /tmp/compass_mvp_constraints.txt -e "$root/compass" -e "$root/compass_harness"
+run_in python3 -m pip install -q --no-deps --ignore-requires-python \
+    -e "$root/compass" -e "$root/compass_harness" "$aiperf"
+missing=$(run_in python3 -m pip check |
+    sed -n 's/^\(aiperf\|compass\|compass-harness\) .* requires \([^,]*\), which is not installed\./\2/p') || true
+[ -z "$missing" ] || run_in python3 -m pip install -q -c /tmp/compass_mvp_constraints.txt $missing
 run_in python3 -c "import compass, compass_harness"

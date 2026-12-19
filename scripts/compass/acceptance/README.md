@@ -18,8 +18,10 @@ engine's ROCm image, pinned by digest, detached and with no GPU device, as the
 container `MVP_CONTAINER` names (default `compass_mvp_<engine>`), with the tree
 mounted at its own path. Into the engine's Python it installs `compass` and
 `compass_harness` editable from the tree, and the aiperf `compass_harness` pins.
-The install is constrained to the image's `pip list`, so no package the image
-ships changes version. It ends with `import compass, compass_harness` in the
+No package the image ships changes version: these three go in without their
+dependencies, since aiperf pins older releases than the images ship (and vLLM's
+Python 3.14 is past aiperf's range), and the requirements still missing are
+then installed, constrained to the image's `pip list`. It ends with `import compass, compass_harness` in the
 container.
 
 When `jgong5/<engine>` has a branch `compass`, the Python files that branch
