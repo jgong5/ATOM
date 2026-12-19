@@ -847,7 +847,7 @@ def _absorbed(rows: int, into: int, out: int, nope: int, v: int, latent: int):
 
 def routing_rows(view: BatchView, rows: int) -> tuple[int, int]:
     """Of `rows` rows the experts are handed, those routed to experts and the
-    distinct tokens among them. On one rank (no `moe_rows`), the step's own
+    distinct tokens among them. On one rank (no `moe_routed_rows`), the step's own
     tokens: ATOM runs no expert on a row past them, a graph's pad row.
     Of a data-parallel gather's, its real rows, `moe_tokens`, or all `rows`
     where the view states none. A padded gather's pad rows route to no expert,
@@ -1148,7 +1148,7 @@ def overlap(layers) -> float:
 
 def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
     """A split step's two micro-batches on this rank, each with the group's
-    rows of it as `moe_rows`; a ValueError names a split that gives none.
+    rows of it as `moe_routed_rows`; a ValueError names a split that gives none.
 
     This rank's pair is its `dp_rank` slot of `BatchView.tbo_tokens`, or, unstated, the
     one pair that sums to its tokens. The step is cut at the first one's

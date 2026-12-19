@@ -153,7 +153,7 @@ TP4 run and is refused at any other width, like any other layout field
   ([#2862 Ruling](https://github.com/jgong5/ATOM/issues/2862#issuecomment-6785244480)).
 - **Features.** The rank's own batch features (D55), plus two the group decides: the
   DP-unified rung every rank shares, settled by `ForwardMode.decide`, and the MoE row
-  count, which the MoE terms read alone. That count is `T_moe` (`BatchView.moe_rows`)
+  count, which the MoE terms read alone. That count is `T_moe` (`BatchView.moe_routed_rows`)
   with EP on or off: with EP off the rows the group's MoE gather carries, with EP on the
   rows the group dispatches to MORI (`15` D90).
 - **The capture.** Full-engine steps on a real deployment at the law's layout,

@@ -156,8 +156,9 @@ class TestPerRequestSums:
         """Every sum is a function of the rows, so none can be supplied and
         none can disagree with the rows it came from.
 
-        `capture_rung`, `moe_rows`, `produces_output`, `tbo_tokens`,
-        `image_tokens`, `moe_tokens` and `dp_dummy` are batch-level values
+        `BatchView.capture_rung`, `moe_routed_rows`, `produces_output`,
+        `BatchView.tbo_tokens`, `image_tokens`, `moe_tokens` and `dp_dummy` are
+        batch-level values
         deliberately: a rung is a property of the replayed graph, the MoE
         gather rows, their real tokens and the agreed two-batch-overlap split
         of the data-parallel group, and whether it samples, what its vision

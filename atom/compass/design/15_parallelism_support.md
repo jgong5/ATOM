@@ -220,7 +220,7 @@ transfer to DP.
   `ModelRunner.run_model` pads through `ModelRunner._padded_decode_inputs`, `enforce_eager`
   included). When a rank prefills, each rank dispatches its own rows, decoders beside it
   included, and `T_moe` is the group's sum of them. Either way the group dispatches
-  `T_moe` rows, so `T_moe` is the MoE row count with EP on too, and `BatchView.moe_rows`
+  `T_moe` rows, so `T_moe` is the MoE row count with EP on too, and `BatchView.moe_routed_rows`
   carries it unchanged (`atom/compass/runner/projection.py`, `batch_view`). MORI sends a
   row to every rank that holds one of its routed experts, so a pad row, routed to none,
   to no rank (`EpDispatchIntraNodeKernel` skips an id below 0; the low-latency `AsyncLL`

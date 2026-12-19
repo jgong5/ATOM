@@ -893,7 +893,8 @@ def _kda(options):
     `kda` states, False by default (`compass fit steps --model` sets it for a
     model with KDA layers, `step_linear.kda_layers`), True for all of them or
     the columns themselves, less `kda_drop`'s (`KDA_DROP_ENV`). A fitted
-    prefill step whose view states no `kda` counts refuses (`_prefill_counts`)."""
+    prefill step whose view states no `BatchView.kda` counts refuses
+    (`_prefill_counts`)."""
     kda = (options or {}).get("kda")
     if not kda:
         return False
