@@ -115,6 +115,7 @@ import torch
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 
+from compass.core.recording import write_whole
 from compass.cost.base import CostBackend
 from compass.cost.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from compass.cost.memory.readings import PAGE_BOUND
@@ -2185,7 +2186,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
         record["steps"] = designed_prices(runner, backend, side, workload)
     now = Path(os.environ[run.NOW_ENV])
     path = now.with_suffix(SIZE_RECORD.format(runner.rank))
-    run._write_whole(path, json.dumps(record))
+    write_whole(path, json.dumps(record))
 
 
 def designed_prices(

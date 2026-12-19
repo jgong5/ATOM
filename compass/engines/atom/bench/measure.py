@@ -92,6 +92,7 @@ from collections import Counter
 from pathlib import Path
 
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.core.recording import write_whole
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -108,7 +109,6 @@ from compass.engines.atom.bench import ragged
 from compass.engines.atom.drive.gpu import add_gpu_flag, hip_visible, kfd_pid, quiet
 from compass.engines.atom.drive.identity import identity, phase
 from compass.engines.atom.parity.served import served
-from compass.engines.atom.run import _write_whole
 from compass.engines.atom.run.step_grid import BOUNDS, keyed, keyed_of
 from compass.pricing.step.fit.publish import MEASUREMENTS, conditions, platform
 from compass.pricing.step.fit.samples import MEMBER, run_fields
@@ -189,8 +189,8 @@ def main(argv: list[str]) -> None:
                 finally:
                     bench.exit()
     finally:
-        _write_whole(out / "run.json", json.dumps({**run, "phases": phases}))
-        _write_whole(out / MEASUREMENTS, json.dumps(_targets(store, by_key), indent=1))
+        write_whole(out / "run.json", json.dumps({**run, "phases": phases}))
+        write_whole(out / MEASUREMENTS, json.dumps(_targets(store, by_key), indent=1))
     if refused:
         raise ValueError(
             f"{len(refused)} of {len(todo)} batches refused:\n" + "\n".join(refused)
