@@ -26,9 +26,6 @@ class EngineAdapter:
     - `topology`: a run file -> its LPs' channel table and their members.
     - `clock_modules`: each module whose clock reads, sockets and event loop
       `compass.core.hooks.install` rebinds -> the globals it rebinds there.
-    - `install`: replaces the engine's model runner: its model built on the
-      meta device, its KV sizing read from the run's readings, each forward
-      shaped as the engine's and charged the cost backend's seconds.
     - `project`: a scheduled batch -> its `BatchView`, one row a request.
     - `walk`: a model built on the meta device -> the `Module`s it prices.
     - `features`: a model architecture -> its step feature provider; any other
@@ -40,7 +37,6 @@ class EngineAdapter:
     name: str
     topology: Callable[[dict], tuple[ChannelTable, dict | None]]
     clock_modules: Mapping[str, tuple[str, ...]]
-    install: Callable[..., None]
     project: Callable[..., BatchView]
     walk: Callable[..., list[Module]]
     features: Mapping[str, FeatureProvider]

@@ -40,7 +40,6 @@ def test_atom_s_adapter_states_every_part_and_the_topology_each_run_file_gets(
     assert isinstance(atom, EngineAdapter) and atom.name == "atom"
     assert all(getattr(atom, f.name) is not None for f in dataclasses.fields(atom))
     assert atom.clock_modules is CLOCK_MODULES
-    assert atom.install is run.runner
     assert atom.features is features.REGISTRY
     assert atom.topology is topology.topology
     for case in CASES:

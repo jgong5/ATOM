@@ -18,7 +18,7 @@ def __getattr__(name: str):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     global ADAPTER
     from compass.engines import EngineAdapter
-    from compass.engines.atom import features, run, topology
+    from compass.engines.atom import features, topology
     from compass.engines.atom.clock_modules import CLOCK_MODULES
     from compass.engines.atom.run import metrics, modules
     from compass.engines.atom.runner import projection
@@ -27,7 +27,6 @@ def __getattr__(name: str):
         name="atom",
         topology=topology.topology,
         clock_modules=CLOCK_MODULES,
-        install=run.runner,
         project=projection.batch_view,
         walk=modules.walk,
         features=features.REGISTRY,
