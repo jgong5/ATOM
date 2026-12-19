@@ -761,6 +761,59 @@ def test_cost_accuracy_prices_a_line_where_its_target_and_drafter_ran(
     assert sum(k["steps"] for k in report["graded"].values()) == len(lines) - prefills
 
 
+#: Under MTP1, a one-row prefill that samples, its LM head padded to a peer's 2
+#: rows (`target_bs`); its drafter's one pass runs at its row, no `draft_bs`.
+SAMPLING = {"rows": [[64, 64, False]], "produces_output": True, "target_bs": 2}
+
+
+@pytest.mark.parametrize(
+    "dp,gathered,shapes",
+    [
+        (1, {}, ["prefill T=64 B=1 W=2", "prefill T=64 B=1"]),
+        # At DP2 its drafter's first pass gathers its target's 100 rows.
+        (
+            2,
+            {"moe_rows": 100, "draft_moe_rows": 100},
+            ["prefill T=64 B=1 W=2 G=100", "prefill T=64 B=1 G=100"],
+        ),
+    ],
+    ids=["one-rank", "dp2"],
+)
+def test_a_population_names_a_padded_sampling_prefill_s_drafter_at_its_rows(
+    tmp_path, dp, gathered, shapes
+):
+    record = _record(tmp_path, [SAMPLING | gathered])
+    steps = tmp_path / "steps"
+    for rank in range(1, dp):
+        (steps / f"dp{rank}.jsonl").write_bytes((steps / "dp0.jsonl").read_bytes())
+
+    listed = population_shapes([record], run_drafts=1)
+
+    assert list(map(str, listed)) == shapes * dp
+
+
+def test_the_coverage_check_reads_a_padded_sampling_prefill_s_drafter_as_listed(
+    tmp_path,
+):
+    line = SAMPLING | {"moe_rows": 100, "draft_moe_rows": 100}
+    record = padded_record(tmp_path, [line])
+    shapes = set(population_shapes([str(record)], run_drafts=1))
+
+    # `trace ops` publishes a target's graph and its drafter's at each shape.
+    def graph(phase, tokens, seqs, output=True, gathered=None, draft=False, width=None):
+        if Shape(phase, tokens, seqs, gathered, width).at(2) in shapes:
+            return {"seq": [g(tokens, 64, 64)]}
+
+    backend = OpGraphBackend(
+        SPEC, graph, kv="bf16", dp=2, drafts=1, price_list=Priced()
+    )
+    stamped = json.loads((record / "steps" / "dp0.jsonl").read_text())
+    report = drive_run.op_coverage(backend, [("0", stamped)])
+
+    assert report["left out, by leaf kind"] == {}
+    assert report["covered"] == 1
+
+
 def coverage(record, backend):
     """`compass run --coverage`'s check of `record`'s first rank's lines."""
     lines = (record / "steps" / "dp0.jsonl").read_text().splitlines()

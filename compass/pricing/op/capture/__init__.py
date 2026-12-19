@@ -14,7 +14,8 @@ rows, and under DP the rows the step's MoE gathered over the group, its line's
 `moe_rows`; under a drafter a decode's drafter also at its rows padded to the
 batch its later passes ran at, `draft_bs`, else to that rung, and the rows its
 first pass gathered, `draft_moe_rows`, and a sampling prefill's or DP middle
-chunk's drafter at its `draft_bs` where that differs from its rows; a step that
+chunk's drafter at its `draft_bs`, else at its rows, where that differs from
+its target's shape; a step that
 replays no graph yet pads past its rows, `target_bs`, at that width. Under
 `--enable-tbo` a step its DP group split is its two
 micro-batches, each a prefill at its own tokens and the group's rows of it,
@@ -181,8 +182,10 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     micro-batch (`forward.Shape`), its line holding its own rows and the
     most tokens a rank runs of it. With
     `drafters`, a drafter's shape follows it where they differ: a decode's
-    at its rows padded to `draft_bs`, else to its rung, a sampling prefill's
-    or a DP middle chunk's with `draft_bs` as its `width`. A target that
+    at its rows padded to `draft_bs`, else to its rung; a sampling prefill's
+    or a DP middle chunk's, where its line states `draft_bs` or the run has a
+    drafter, with `draft_bs` as its `width`, else at its rows, at its G
+    (`op_graph.drafter_g`). A target that
     replays no graph yet pads past its rows takes `target_bs` as its `width`.
     Under a drafter of `run_drafts` tokens, which ATOM runs past both
     micro-batches on the step's whole rows, a split step's shapes as an
@@ -194,7 +197,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
     from compass.engines.atom.capture.forward import decode, prefill
-    from compass.pricing.op.op_graph import step_shape, verified
+    from compass.pricing.op.op_graph import drafter_g, step_shape, verified
     from compass.pricing.step.step_labels import group_dummies, group_peaks
 
     tbo_split = provider("atom").split
@@ -241,10 +244,14 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                 if drafters and (drafts or run_drafts) and draft != target:
                     yield draft, line
             elif not split or run_drafts:
-                yield prefill(tokens, seqs, line.get("moe_rows"), padded).at(dp), line
-                draft = prefill(tokens, seqs, line.get("draft_moe_rows"), width)
-                if drafters and (line.get("produces_output") or dp > 1) and draft.width:
-                    yield draft.at(dp), line
+                gathered = line.get("moe_rows")
+                target = prefill(tokens, seqs, gathered, padded).at(dp)
+                yield target, line
+                gathered = drafter_g(phase, gathered, line.get("draft_moe_rows"), width)
+                draft = prefill(tokens, seqs, gathered, width).at(dp)
+                ran = (width or run_drafts) and (line.get("produces_output") or dp > 1)
+                if drafters and ran and draft != target:
+                    yield draft, line
             if split and phase == "prefill":
                 for half, each in zip(halves, split):
                     rows = [(r.query_tokens, r.decode) for r in half.requests]
