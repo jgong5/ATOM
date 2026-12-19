@@ -84,7 +84,7 @@ def test_every_module_is_classified_and_the_kda_layer_is_priced_as_atom_runs_it(
 
 def test_a_decode_step_prices_the_kda_recurrence_by_hand():
     machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
-    step = BatchView((RequestShape(1, 4096, True),) * 64, graph_rows=64)
+    step = BatchView((RequestShape(1, 4096, True),) * 64, capture_rung=64)
     cost = StepRooflineBackend(machine, _k3()).price(step)
     by_name = {t.name: t.seconds for t in cost.terms}
     print(f"\n{by_name}")
@@ -133,7 +133,7 @@ def test_each_layer_all_reduces_its_attention_and_shared_experts_output(tp):
 
 def test_a_decode_step_prices_the_handed_off_reduce_by_hand():
     machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
-    step = BatchView((RequestShape(1, 4096, True),) * 64, graph_rows=64)
+    step = BatchView((RequestShape(1, 4096, True),) * 64, capture_rung=64)
     (o_proj,) = [m for m in _k3() if m.name.endswith("layers.1.self_attn.o_proj")]
     priced = StepRooflineBackend(machine, [o_proj]).price(step).terms
     # The MLA layer's 12 heads of 128 projected to 7168, then the 64 rows'

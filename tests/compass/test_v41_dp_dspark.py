@@ -155,7 +155,7 @@ def _groups(seed, n, others):
             views = [
                 BatchView(
                     tuple(RequestShape(K + 1, c, True) for c in mine),
-                    graph_rows=RUNG,
+                    capture_rung=RUNG,
                     moe_routed_rows=DP * RUNG * (K + 1),
                     moe_tokens=tokens,
                     produces_output=True,
@@ -205,7 +205,7 @@ def _records(path, groups, trace=True):
         steps = [
             (
                 [(x.query_tokens, x.context_tokens, x.decode) for x in v[r].requests],
-                v[r].graph_rows,
+                v[r].capture_rung,
                 sum(p.values()) * 1e-9,
             )
             for (v, _), p in zip(groups, parts)
@@ -319,7 +319,7 @@ def test_a_dummy_forward_s_draft_prices_no_draft_kv_pass(fitted):
     law, _, _, _ = fitted
     decode = BatchView(
         (RequestShape(K + 1, K + 1, True),),
-        graph_rows=RUNG,
+        capture_rung=RUNG,
         moe_routed_rows=DP * RUNG * (K + 1),
         moe_tokens=5 * (K + 1),
         produces_output=True,

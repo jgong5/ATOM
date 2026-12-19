@@ -230,7 +230,7 @@ def _alpha(grid: StepGrid, views, seed: int, drafter=False) -> tuple[dict, dict]
     reads; and the report by rung."""
     rows, report = {}, {}
     for s in views:
-        rung = s.view.graph_rows
+        rung = s.view.capture_rung
         got = report.setdefault(str(rung), {"views": 0, "unread": [], "past_pool": 0})
         got["views"] += 1
         longest = max(r.context_tokens - r.query_tokens for r in s.view.requests)
@@ -302,7 +302,7 @@ def _kept(grid: dict, terms: dict, targets, seed: int, report: dict, drafter) ->
     """The rungs of `terms` that keep their alpha, as the module says, the
     cells' evidence written into `report`."""
     decode = [s for s in targets if not s.view.prefill]
-    steps = Counter((s.provenance["run"], s.view.graph_rows) for s in decode)
+    steps = Counter((s.provenance["run"], s.view.capture_rung) for s in decode)
     cells = sorted({c for (c, r), n in steps.items() if r in terms and n >= CELL_STEPS})
     base = _p50s(grid, {}, decode, cells, terms, seed, drafter)
     kept = sorted(terms)
@@ -348,7 +348,7 @@ def _p50s(grid: dict, terms: dict, decode, cells, rungs, seed: int, drafter) -> 
             continue
         errors = {}
         for s, g in priced:
-            if s.provenance["run"] != cell or s.view.graph_rows not in rungs:
+            if s.provenance["run"] != cell or s.view.capture_rung not in rungs:
                 continue
             x = tuple(float(v) for v in RECIPE("decode", s.view.requests))
             try:
@@ -356,7 +356,7 @@ def _p50s(grid: dict, terms: dict, decode, cells, rungs, seed: int, drafter) -> 
             except LookupError:
                 continue
             measured = _label(s, drafter)
-            errors.setdefault(s.view.graph_rows, []).append(factor * g / measured)
+            errors.setdefault(s.view.capture_rung, []).append(factor * g / measured)
         for rung, e in errors.items():
             if len(e) >= CELL_STEPS:
                 out[cell, rung] = float(np.median(e)) - 1.0

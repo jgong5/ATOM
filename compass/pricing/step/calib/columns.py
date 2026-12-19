@@ -52,7 +52,7 @@ def _rows(view: BatchView, dp: int, buckets, min_spread: float = 0.0) -> float:
 
 def _bucket(view: BatchView, buckets) -> int | None:
     """The token-graph bucket the step replays; None when it runs eagerly."""
-    if view.group_needs_eager or view.micro_batch_tokens:
+    if view.group_needs_eager or view.tbo_tokens:
         return None
     peak = view.group_max_tokens or sum_tokens(view.requests)
     return next((b for b in sorted(buckets or ()) if b >= peak), None)
@@ -190,7 +190,7 @@ def values(
         backend = _ones(
             kind,
             need,
-            view.graph_rows,
+            view.capture_rung,
             tuple(deployment.prefill_buckets),
             deployment.moe_routing,
             deployment.dp,

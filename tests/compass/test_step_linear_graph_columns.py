@@ -63,10 +63,7 @@ def test_the_columns_are_tokens_and_query_cached_on_a_token_graph_step():
     # Past the largest bucket, split for two-batch overlap, or refused a graph
     # by its attention backend, the step runs eagerly.
     assert graph_columns(_view([(5000, 305_000)]), BUCKETS) == (0, 0)
-    assert graph_columns(_view(rows, micro_batch_tokens=(1750, 1750)), BUCKETS) == (
-        0,
-        0,
-    )
+    assert graph_columns(_view(rows, tbo_tokens=(1750, 1750)), BUCKETS) == (0, 0)
     assert graph_columns(_view(rows, group_needs_eager=True), BUCKETS) == (0, 0)
     # On a data-parallel rank the group's busiest rank picks the bucket.
     assert graph_columns(_view(rows, peak=3500, moe=9000), BUCKETS) == (3500, qc)

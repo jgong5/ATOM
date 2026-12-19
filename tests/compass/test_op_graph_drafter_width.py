@@ -117,7 +117,7 @@ def test_a_drafter_s_later_passes_read_its_graph_at_the_step_s_running_bs(
     cost = backend.price(view)
 
     # No target replays a graph, yet the later passes pad to the step's batch.
-    assert view.graph_rows is None
+    assert view.capture_rung is None
     assert view.draft_bs == 4
     assert asked[-1] == drafter
     assert cost.draft_seconds == price(gemm(1000 * width, 64, 64), SPEC)

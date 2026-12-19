@@ -3706,7 +3706,7 @@ def _group_step_seconds(
                 )
             if host.queued and host.mtp and view.decode and not view.prefill:
                 # `step_labels.DECODE_QUEUED`: the decode's device gap at its rung.
-                batch.compass_queued_s = host.queued.get(view.graph_rows, 0.0)
+                batch.compass_queued_s = host.queued.get(view.capture_rung, 0.0)
         cost = _step_cost(runner, backend, batch, view)
         if period is not None and IDLE_DP_GROUP in cost.treatments:
             # `cost.IDLE_GROUP_PERIOD`: the step's whole period, its loop

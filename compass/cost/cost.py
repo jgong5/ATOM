@@ -271,7 +271,7 @@ def eager_beside_peer(view: BatchView, source: str) -> StepCost | None:
     prefills that replays no graph; None for any other step. The group's
     device-end max already carries the peer it waits on, which a dummy of a
     group every rank of which is idle (`idle_group`) does not have."""
-    if view.prefill or view.graph_rows is not None:
+    if view.prefill or view.capture_rung is not None:
         return None
     if view.dp_dummy:
         name, treatment = "dp_dummy", EAGER_DP_DUMMY

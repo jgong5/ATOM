@@ -47,7 +47,7 @@ def _latent(keys: int, tokens: int, read: int) -> Work:
 @BOUND
 def test_a_sparse_decode_reads_each_query_s_top_k_by_hand(spec):
     rows = [(1, 10, True), (2, 5, True)]
-    step = BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=4)
+    step = BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=4)
     # The query at 10 scores its top 6 keys, those at 4 and 5 every key they
     # see; the first request reads 6 entries, the second its 5. The graph's 4
     # rows of 2 tokens absorb the up-projection, as MLA's.

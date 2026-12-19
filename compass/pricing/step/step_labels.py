@@ -733,7 +733,7 @@ def _launch_windows(lines: list[dict]) -> dict[str, list[tuple]]:
             continue
         shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
         view = BatchView(
-            shapes, graph_rows=s.get("rung"), produces_output=s["produces_output"]
+            shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
         )
         start, end = s["t_launch_ns"][:2]
         key = first_launch_key(shapes)
@@ -832,7 +832,7 @@ def signature_prices(
                     continue
                 shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
                 view = BatchView(
-                    shapes, graph_rows=s.get("rung"), produces_output=s["produces_output"]
+                    shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
                 )
                 path = launch_path(view, s.get("launch", {}))
                 p = got[path]
@@ -952,7 +952,7 @@ def stage_signature_prices(
             ]
             shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
             view = BatchView(
-                shapes, graph_rows=s.get("rung"), produces_output=s["produces_output"]
+                shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
             )
             new = [x for x in flydsl_signature.signatures(selector, shapes) if x not in seen]
             seen.update(new)
@@ -2180,14 +2180,14 @@ def _label(
                 split = split_rule(group)
         view = BatchView(
             tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
-            graph_rows=s["rung"],
+            capture_rung=s["rung"],
             moe_routed_rows=s.get("moe_rows"),
             draft_moe_routed_rows=s.get("draft_moe_rows"),
             draft_bs=s.get("draft_bs"),
             draft_rows=s.get("draft_rows"),
             target_bs=s.get("target_bs"),
             produces_output=s["produces_output"],
-            micro_batch_tokens=None if split is None else tuple(map(tuple, split)),
+            tbo_tokens=None if split is None else tuple(map(tuple, split)),
             moe_tokens=tokens,
             dp_rank=s["dp_rank"] if dp else None,
             group_dummies=dummy_ranks.get(s["step"], 0) if dp else 0,
@@ -2196,7 +2196,7 @@ def _label(
             group_tail=dp and s["step"] in (tails or ()),
             group_prefills=dp and s["step"] in prefills,
             prefill_duty=duties[i],
-            recurrent_state=tuple(s["kda"]) if "kda" in s else None,
+            kda=tuple(s["kda"]) if "kda" in s else None,
         )
         cut = None
         # An untraced prefill labelled from its own window (`PREFILL_LABEL_ENV`):

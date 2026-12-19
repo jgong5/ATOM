@@ -62,7 +62,7 @@ def steps(run: str):
         for r, s in real.items():
             views[r] = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
-                graph_rows=s["rung"],
+                capture_rung=s["rung"],
                 moe_routed_rows=s.get("moe_rows"),
                 moe_tokens=s.get("moe_tokens")
                 or step_labels.group_tokens(list(group.values())),

@@ -131,7 +131,7 @@ def test_every_module_is_classified_and_each_muse_class_at_its_kind(layout):
 
 def test_a_tp8_decode_step_prices_its_residual_gates_and_expert_slots_by_hand():
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
-    step = BatchView((RequestShape(1, 4096, True),) * 64, graph_rows=64)
+    step = BatchView((RequestShape(1, 4096, True),) * 64, capture_rung=64)
     walked = _walk("tp8")
     gates = [m for m in walked if m.kind == "residual_gate"]
     slots = [m for m in walked if m.name.endswith("post_expert_norm")]

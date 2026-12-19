@@ -354,7 +354,7 @@ class StepStubBackend(CostBackend):
                     "decode.graph_padding",
                     batch_view.graph_padding,
                     c.decode_padding * paged,
-                    "" if batch_view.graph_rows is None else UNCHECKED_RUNG,
+                    "" if batch_view.capture_rung is None else UNCHECKED_RUNG,
                 ),
             ]
         terms = [self._term(*row) for row in counted]

@@ -96,7 +96,7 @@ def test_a_listed_price_and_an_overlapped_step_hold_no_part():
     split = BatchView(
         (RequestShape(4, 4, False), RequestShape(3, 10, False)),
         produces_output=True,
-        micro_batch_tokens=((3, 5), (4, 5)),
+        tbo_tokens=((3, 5), (4, 5)),
     )
     modules = [
         Module("layers.0.proj", "gemm", (32, 32), layer=0),

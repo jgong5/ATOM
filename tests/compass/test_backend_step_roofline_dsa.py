@@ -429,7 +429,7 @@ def test_glm_5_3_at_tp4_dcp4_classifies_every_module_its_dsa_over_the_group():
     (walked,) = _glm53("-tp", "4", "--decode-context-parallel-size", "4", *MTP3)
     machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
     backend = StepRooflineBackend(machine, walked)
-    decode = BatchView((RequestShape(4, 65536, True),) * 64, graph_rows=64)
+    decode = BatchView((RequestShape(4, 65536, True),) * 64, capture_rung=64)
     sparse = (2048, *AUTO)
 
     assert not [m.name for m in walked if m.kind == "unclassified"]
@@ -595,7 +595,7 @@ def _priced(walked, drafted: bool):
     where `drafted`, through the draft's dense MLA."""
     machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
     backend = StepRooflineBackend(machine, walked)
-    decode = BatchView((RequestShape(1, 65536, True),) * 64, graph_rows=64)
+    decode = BatchView((RequestShape(1, 65536, True),) * 64, capture_rung=64)
     for step in (decode, view((2048, 2048, False)), view((2048, 8192, False))):
         names = {t.name for t in backend.price(step).terms}
         assert {"roofline.mla_attention", "roofline.dsa_index"} <= names

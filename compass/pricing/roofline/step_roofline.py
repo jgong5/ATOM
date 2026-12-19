@@ -13,7 +13,7 @@ over modules, device busy time only: host time is the runner's host
 recurrence, which composes it with this price. Nothing is fitted.
 
 Rows. A module that runs per token runs at the rows the step's replayed graph
-pads to, `BatchView.graph_rows` rows of the decode rows' query length, or at the real
+pads to, `BatchView.capture_rung` rows of the decode rows' query length, or at the real
 rows when built with `padded=False` (the run file's ``padding: none``).
 Attention and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
@@ -96,7 +96,7 @@ dummy forward that every rank of the group runs (`cost.idle_group`) carries
 prices it, and runs no drafter module: a producer's drafter never proposes,
 and a dummy run writes no draft KV.
 
-Two-batch overlap. A step the data-parallel group split (`BatchView.micro_batch_tokens`) runs
+Two-batch overlap. A step the data-parallel group split (`BatchView.tbo_tokens`) runs
 this rank's tokens as two micro-batches, cut at the first one's token count,
 a cut request's second part attending the first as history. Each layer's
 modules are priced per micro-batch and laid on one compute and one comm
@@ -427,8 +427,8 @@ class StepRooflineBackend(CostBackend):
         rows = batch_view.requests
         tokens = sum_tokens(rows)
         decode = batch_view.decode
-        if self.padded and batch_view.graph_rows:
-            pad = batch_view.graph_rows - len(decode)
+        if self.padded and batch_view.capture_rung:
+            pad = batch_view.capture_rung - len(decode)
             tokens += pad * max(r.query_tokens for r in decode)
         # The rows the LM head runs on: a prefill's last ones, or a decode's
         # every row, its graph's pad rows too.
@@ -438,7 +438,7 @@ class StepRooflineBackend(CostBackend):
             if batch_view.prefill:
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
-        split = batch_view.micro_batch_tokens is not None
+        split = batch_view.tbo_tokens is not None
         for m, count in (self.outside if split else self.shapes).items():
             at = self._at(m, batch_view, tokens)
             self._add(m, count, at, sampled, refuse, target)
@@ -505,9 +505,7 @@ class StepRooflineBackend(CostBackend):
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
             return BatchView(block), width * len(rows)
-        grouped = (
-            view.micro_batch_tokens is not None or view.moe_routed_rows is not None
-        )
+        grouped = view.tbo_tokens is not None or view.moe_routed_rows is not None
         if not m.replay or view.decode or grouped:
             return view, tokens
         rows = _finishing(view)

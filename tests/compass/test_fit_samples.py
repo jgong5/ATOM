@@ -263,7 +263,7 @@ def test_a_measurement_loads_beside_records_of_its_configuration_only(
     samples, both = load({a: RUNS}, [key], store)
     [sample] = [s for s in samples if s.provenance["source"] == "plan"]
     assert both == config
-    assert sample.device_s == 1.5e-4 and sample.view.graph_rows == 2
+    assert sample.device_s == 1.5e-4 and sample.view.capture_rung == 2
     assert sample.provenance == {
         "source": "plan",
         "run": ArtifactStore(store).read(key).digest,

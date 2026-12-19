@@ -24,7 +24,7 @@ from atom.compass.backends.work import (
 )
 
 #: Three decode tokens replayed in a graph of 8 rows, on one rank.
-PADDED = BatchView((RequestShape(1, 9, True),) * 3, graph_rows=8)
+PADDED = BatchView((RequestShape(1, 9, True),) * 3, capture_rung=8)
 #: The 8 rows' output, all-reduced over the module's two ranks.
 REDUCE = allreduce(2, 8 * 32 * 2)
 

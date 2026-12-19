@@ -225,9 +225,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                 phase, tokens, seqs = step_shape(rows, line["rung"], drafts)
                 if split:
                     held = [RequestShape(q, c, bool(d)) for q, c, d in line["rows"]]
-                    view = BatchView(
-                        tuple(held), micro_batch_tokens=split, dp_rank=rank
-                    )
+                    view = BatchView(tuple(held), tbo_tokens=split, dp_rank=rank)
                     halves = micro_batches(view)
             except ValueError as exc:
                 raise ValueError(f"{name} step {line['step']} {exc}") from None

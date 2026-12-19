@@ -429,7 +429,7 @@ class StepGrid:
     def longest(self, view: BatchView, at) -> tuple[float, tuple] | None:
         """A decode batch's alpha and where its lookup also reads, B rows of
         its longest row's cached context; None where it reads `at` alone."""
-        terms = None if view.prefill else self.alpha.get(view.graph_rows)
+        terms = None if view.prefill else self.alpha.get(view.capture_rung)
         alpha = alpha_of(terms, view.requests) if terms else 0.0
         if not alpha:
             return None
@@ -464,7 +464,7 @@ class StepGrid:
         counts = [n for row in rows for n in (row.query_tokens, row.context_tokens)]
         odd = [
             n
-            for n in counts + [view.graph_rows]
+            for n in counts + [view.capture_rung]
             if n is not None and type(n) is not int
         ]
         if odd:
@@ -494,16 +494,16 @@ class StepGrid:
                 )
             if self.graph_mode == "eager":
                 cells = self.decode
-            elif view.graph_rows is None:
+            elif view.capture_rung is None:
                 raise _refused(
                     view,
                     "a decode step replays no graph, "
                     "and a replay bundle has no eager decode",
                 )
             else:
-                cells = self.decode.get(view.graph_rows)
+                cells = self.decode.get(view.capture_rung)
                 if cells is None:
-                    raise _refused(view, f"no decode rung {view.graph_rows}")
+                    raise _refused(view, f"no decode rung {view.capture_rung}")
         return cells, at
 
 

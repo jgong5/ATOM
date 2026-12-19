@@ -134,7 +134,7 @@ def record_steps(
             rows = tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"])
             view = BatchView(
                 rows,
-                graph_rows=s.get("rung"),
+                capture_rung=s.get("rung"),
                 moe_routed_rows=s.get("moe_rows") if dp else None,
                 moe_tokens=(
                     (
@@ -154,7 +154,7 @@ def record_steps(
                 group_tail=dp and n in tails,
                 group_needs_eager=s.get("group_needs_eager") or False,
                 prefill_duty=duty,
-                recurrent_state=tuple(s["kda"]) if "kda" in s else None,
+                kda=tuple(s["kda"]) if "kda" in s else None,
             )
             views.append((r, view, *law.price(view)))
         if not views:
@@ -181,7 +181,7 @@ def record_steps(
             else:
                 launch = law.host_s(kind, tokens, len(top.requests), ("W_launch",))
                 bound = law_device > launch + PACED_S
-        rung = top.graph_rows if decode else None
+        rung = top.capture_rung if decode else None
         out.append(
             Step(
                 seg,

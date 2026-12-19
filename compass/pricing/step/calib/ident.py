@@ -98,14 +98,14 @@ def decode_vertices(cfg: Config, rung: int) -> list[BatchView]:
                 out.append(
                     BatchView(
                         rows,
-                        graph_rows=rung,
+                        capture_rung=rung,
                         moe_routed_rows=rung * dp * q if dp > 1 else None,
                         moe_tokens=(n + peers) * q if dp > 1 else None,
                         produces_output=True,
                         dp_rank=0 if dp > 1 else None,
                         group_dummies=dummies,
                         prefill_duty=0.0,
-                        recurrent_state=dep.recurrent_state(rows),
+                        kda=dep.recurrent_state(rows),
                     )
                 )
     return out
@@ -154,7 +154,7 @@ def prefill_vertices(cfg: Config) -> list[BatchView]:
                                     ),
                                     group_tail=output and dp > 1,
                                     prefill_duty=duty,
-                                    recurrent_state=dep.recurrent_state(rows),
+                                    kda=dep.recurrent_state(rows),
                                 )
                             )
     return out

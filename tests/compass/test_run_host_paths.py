@@ -68,7 +68,7 @@ def test_a_recurrence_prices_a_path_constant_in_place_of_its_law_s():
     with pytest.raises(ValueError, match="pipeline stage"):
         HostDeviceRecurrence(laws, (), lambda: 0.0, stage=(0, 2), paths=paths)
     bare = HostDeviceRecurrence(laws, (), lambda: 0.0)
-    assert bare.path(BatchView((RequestShape(6, 9, True),), graph_rows=1)) is None
+    assert bare.path(BatchView((RequestShape(6, 9, True),), capture_rung=1)) is None
 
 
 def test_a_run_file_s_host_entry_takes_paths_on_segments_its_laws_state():

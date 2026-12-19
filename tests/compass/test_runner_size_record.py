@@ -193,7 +193,7 @@ def test_an_mtp_decode_side_s_views_carry_their_verify_tokens_and_drafter_fields
     assert [v.requests for v in backend.views] == [
         (RequestShape(3, 500, True),) * b for b in range(1, 5)
     ]
-    assert [(v.draft_bs, v.recurrent_state) for v in backend.views] == [
+    assert [(v.draft_bs, v.kda) for v in backend.views] == [
         (b, (b, 0, 0, 0)) for b in range(1, 5)
     ]
     stub = StepStubBackend(Coefficients(draft_step=1e-4))

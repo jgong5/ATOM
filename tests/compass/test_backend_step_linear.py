@@ -80,7 +80,7 @@ def backend(**kwargs):
 
 
 def view(*rows, rung=None):
-    return BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
+    return BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=rung)
 
 
 IN_HULL = [

@@ -106,7 +106,7 @@ def _records(tmp_path, groups):
                     (row.query_tokens, row.context_tokens, row.decode)
                     for row in v[r].requests
                 ],
-                v[r].graph_rows,
+                v[r].capture_rung,
                 seconds,
             )
             for v, seconds in groups

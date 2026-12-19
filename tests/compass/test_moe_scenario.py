@@ -212,7 +212,7 @@ def _dp_rank_0(rows, gathered, **view):
 DP_RANK = {
     "prefill": _dp_rank_0(PREFILL, 768),
     "decode": _dp_rank_0(DECODE, 6),
-    "split": _dp_rank_0(PREFILL, 768, micro_batch_tokens=[[256, 128], [256, 128]]),
+    "split": _dp_rank_0(PREFILL, 768, tbo_tokens=[[256, 128], [256, 128]]),
 }
 
 

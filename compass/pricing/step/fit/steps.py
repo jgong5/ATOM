@@ -339,7 +339,7 @@ def _step_grid(samples, config, args) -> tuple[dict, dict, dict]:
             s.provenance["run"],
             {
                 "rows": [dataclasses.astuple(r) for r in s.view.requests],
-                "rung": s.view.graph_rows,
+                "rung": s.view.capture_rung,
                 "produces_output": s.view.produces_output,
             },
         )

@@ -345,7 +345,7 @@ class StepRecord:
         line["rows"] = tuple(
             (r.query_tokens, r.context_tokens, r.decode) for r in view.requests
         )
-        line["rung"] = view.graph_rows
+        line["rung"] = view.capture_rung
         if view.moe_routed_rows is not None:
             line["moe_rows"] = view.moe_routed_rows
         if view.draft_moe_routed_rows is not None:
@@ -358,12 +358,12 @@ class StepRecord:
         ):
             if getattr(view, field) is not None:
                 line[field] = getattr(view, field)
-        if view.micro_batch_tokens is not None:
-            line["tbo_tokens"] = view.micro_batch_tokens
+        if view.tbo_tokens is not None:
+            line["tbo_tokens"] = view.tbo_tokens
         if view.group_needs_eager:
             line["group_needs_eager"] = True
-        if view.recurrent_state is not None:
-            line["kda"] = view.recurrent_state
+        if view.kda is not None:
+            line["kda"] = view.kda
         # A simulated runner's DeepSeek-V4.1 mono plan (`run._mono_plan`) routes it.
         routed = route(getattr(runner, "__dict__", {}).get("compass_mono"), view)
         if routed is not None:

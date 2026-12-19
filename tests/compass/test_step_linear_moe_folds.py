@@ -69,7 +69,7 @@ def _groups(seed, widths, n=150):
         views = [
             BatchView(
                 tuple(RequestShape(1, c, True) for c in mine),
-                graph_rows=RUNG,
+                capture_rung=RUNG,
                 moe_routed_rows=DP * RUNG,
                 moe_tokens=tokens,
                 dp_dummy=r in dummies,
@@ -186,7 +186,7 @@ def _busy_records(path, seed, n, widths, span, rung=RUNG):
         views = [
             BatchView(
                 tuple(RequestShape(1, c, True) for c in mine),
-                graph_rows=rung,
+                capture_rung=rung,
                 moe_routed_rows=DP * rung,
                 moe_tokens=sum(rows),
             )
@@ -199,7 +199,7 @@ def _busy_records(path, seed, n, widths, span, rung=RUNG):
     paths = []
     for r in range(DP):
         steps = [
-            ([(1, x.context_tokens, True) for x in v[r].requests], v[r].graph_rows, t)
+            ([(1, x.context_tokens, True) for x in v[r].requests], v[r].capture_rung, t)
             for v, t in groups
         ]
         stretch = dict.fromkeys(range(len(steps)), 1 + 0.01 * r)

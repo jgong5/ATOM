@@ -440,7 +440,7 @@ def _measurement(store: ArtifactStore, key) -> tuple[Sample, dict]:
         m = json.loads(entry.read_member(*MEMBER))
         view = BatchView(
             tuple(RequestShape(q, c, bool(d)) for q, c, d in m["rows"]),
-            graph_rows=m["rung"],
+            capture_rung=m["rung"],
             produces_output=m["produces_output"],
             group_needs_eager=m.get("group_needs_eager", False),
         )

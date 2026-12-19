@@ -73,7 +73,7 @@ SPEC = platform_arg(
 
 
 def _price(rows, rung, history=0.0):
-    view = BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
+    view = BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=rung)
     if view.prefill:
         c = PREFILL
         q = np.array([r[0] for r in rows])
@@ -172,7 +172,7 @@ def _record(path, steps, stretch=None):
 
 
 def _view(rows, rung=None):
-    return BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
+    return BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=rung)
 
 
 def _fit(records, form="base", dp=1):
@@ -1416,10 +1416,10 @@ def test_a_dp_law_is_held_out_run_by_run_and_validates_each_steps_costliest_rank
         {t.provenance.validated for t in backend.price(v).terms} == {True}
         for v in views
     )
-    far = BatchView((RequestShape(1, 10**6, True),) * 4, graph_rows=4)
+    far = BatchView((RequestShape(1, 10**6, True),) * 4, capture_rung=4)
     assert not any(t.provenance.validated for t in backend.price(far).terms)
     # The cheaper ranks' rows reach this shape; no step's costliest rank does.
-    cheap = BatchView((RequestShape(1, 10_000, True),) * 3, graph_rows=4)
+    cheap = BatchView((RequestShape(1, 10_000, True),) * 3, capture_rung=4)
     assert not any(t.provenance.validated for t in backend.price(cheap).terms)
 
 
@@ -1431,7 +1431,7 @@ def test_a_dp_law_blind_to_context_hulls_each_step_by_its_rank_of_most_context(
     monkeypatch.setattr(dp, "DP", 2)
 
     def step(context):
-        return BatchView((RequestShape(1, context, True),) * 2, graph_rows=2)
+        return BatchView((RequestShape(1, context, True),) * 2, capture_rung=2)
 
     records = []
     for seed in (0, 1):

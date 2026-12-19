@@ -139,7 +139,7 @@ def _middle(tokens, split):
     return BatchView(
         (RequestShape(tokens, 2 * tokens, False),),
         produces_output=False,
-        micro_batch_tokens=halves if split else None,
+        tbo_tokens=halves if split else None,
     )
 
 

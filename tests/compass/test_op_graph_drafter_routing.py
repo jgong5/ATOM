@@ -25,10 +25,10 @@ U8 = "torch.uint8"
 MOE = "draft op.aiter.fused_moe_.default"
 #: Three rows, each verifying two drafts, replayed at rung 4: the drafter's
 #: later pass runs at 4 rows.
-MTP2 = BatchView((RequestShape(3, 90, True),) * 3, graph_rows=4, draft_bs=4)
+MTP2 = BatchView((RequestShape(3, 90, True),) * 3, capture_rung=4, draft_bs=4)
 #: Three rows, each verifying three drafts, replayed at rung 4: the block runs
 #: at the rung's 12 rows.
-BLOCK3 = BatchView((RequestShape(4, 90, True),) * 3, graph_rows=4)
+BLOCK3 = BatchView((RequestShape(4, 90, True),) * 3, capture_rung=4)
 
 
 def moe(rows):

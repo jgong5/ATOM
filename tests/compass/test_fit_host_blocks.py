@@ -238,7 +238,7 @@ def _decodes(seed=3720):
         seqs = int(rng.integers(max(rung // 2, 1), rung + 1))
         view = BatchView(
             (RequestShape(6, 1000, True),) * seqs,
-            graph_rows=rung,
+            capture_rung=rung,
             produces_output=True,
         )
         w = RUNG_S[rung] + 1e-6 * sum_tokens(view.requests)
@@ -284,7 +284,7 @@ def _middles(seed=3722):
 
 def test_a_forward_s_launch_path_is_its_rung_or_its_eager_features():
     decode = BatchView(
-        (RequestShape(6, 100, True),), graph_rows=4, produces_output=True
+        (RequestShape(6, 100, True),), capture_rung=4, produces_output=True
     )
     assert path(decode, {}) == "rung4"
     eager = BatchView((RequestShape(6, 100, True),), produces_output=True)

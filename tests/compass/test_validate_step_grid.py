@@ -64,7 +64,9 @@ READ = (
     "device.compute.derate.bf16",
 )
 #: Decode step 15, which reads N_KV = 27000.
-STEP_15 = BatchView((RequestShape(1, 27000, True),), graph_rows=1, produces_output=True)
+STEP_15 = BatchView(
+    (RequestShape(1, 27000, True),), capture_rung=1, produces_output=True
+)
 
 
 def _spec(assumed=()):
@@ -110,7 +112,7 @@ def _bundle(steps, missing=()):
     for i, (rows, rung) in enumerate(steps):
         view = BatchView(
             tuple(RequestShape(*r) for r in rows),
-            graph_rows=rung,
+            capture_rung=rung,
             produces_output=True,
         )
         at = [int(x) for x in coordinates(view.requests, rung is None)]

@@ -101,7 +101,7 @@ class TestTheForm:
 
     def test_a_decode_step_is_its_four_named_parts(self):
         c = Coefficients()
-        view = BatchView((decode(1000), decode(600)), graph_rows=4)
+        view = BatchView((decode(1000), decode(600)), capture_rung=4)
         step = StepStubBackend().price(view)
         assert named(step) == {
             "decode.step": c.decode_step,
@@ -169,14 +169,14 @@ class TestPerRequestSums:
         """
         assert [f.name for f in fields(BatchView)] == [
             "requests",
-            "graph_rows",
+            "capture_rung",
             "moe_routed_rows",
             "draft_moe_routed_rows",
             "draft_group_bs",
             "draft_bs",
             "target_bs",
             "produces_output",
-            "micro_batch_tokens",
+            "tbo_tokens",
             "image_tokens",
             "moe_tokens",
             "dp_rank",
@@ -189,7 +189,7 @@ class TestPerRequestSums:
             "group_needs_eager",
             "group_tail",
             "prefill_duty",
-            "recurrent_state",
+            "kda",
             "skips_attention",
         ]
         assert [f.name for f in fields(RequestShape)] == [
@@ -341,18 +341,18 @@ class TestPerRequestSums:
 class TestTheRung:
     def test_the_padding_is_the_rungs_rectangle_not_the_batchs(self):
         rows = (decode(1000), decode(200), decode(200))
-        view = BatchView(rows, graph_rows=16)
+        view = BatchView(rows, capture_rung=16)
         batchs_own = len(rows) * 1000 - 1400
         assert view.graph_padding == 16 * 1000 - 1400
         assert view.graph_padding > batchs_own
 
     def test_a_step_that_replayed_nothing_has_no_rung(self):
         with pytest.raises(ValueError, match="no decode requests"):
-            BatchView((prefill(256),), graph_rows=8)
+            BatchView((prefill(256),), capture_rung=8)
 
     def test_a_rung_narrower_than_the_batch_is_refused(self):
         with pytest.raises(ValueError, match="smaller than the 3 decode"):
-            BatchView((decode(10), decode(10), decode(10)), graph_rows=2)
+            BatchView((decode(10), decode(10), decode(10)), capture_rung=2)
 
     def test_without_a_rung_the_padding_term_is_zero_and_still_named(self):
         step = StepStubBackend().price(BatchView((decode(10), decode(10))))
@@ -367,7 +367,7 @@ class TestTheRung:
         width came from the caller. A successor that bounds the rung breaks
         this test rather than leaving the module's paragraph stale.
         """
-        view = BatchView((decode(100),), graph_rows=10**9)
+        view = BatchView((decode(100),), capture_rung=10**9)
         assert view.graph_padding == 10**9 * 100 - 100
         step = StepStubBackend().price(view)
         assert named(step)["decode.graph_padding"] == pytest.approx(99.9999999)

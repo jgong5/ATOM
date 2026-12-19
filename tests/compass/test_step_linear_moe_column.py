@@ -50,7 +50,7 @@ TOKENS = {**BASE, "moe_tokens": 1.5e-4}
 def _view(contexts, moe_tokens):
     rows = tuple(RequestShape(1, n, True) for n in contexts)
     return BatchView(
-        rows, graph_rows=RUNG, moe_routed_rows=DP * RUNG, moe_tokens=moe_tokens
+        rows, capture_rung=RUNG, moe_routed_rows=DP * RUNG, moe_tokens=moe_tokens
     )
 
 
@@ -556,7 +556,7 @@ def _dummy_groups(seed, n, law=EXPERTS):
         views = [
             BatchView(
                 tuple(RequestShape(1, c, True) for c in mine),
-                graph_rows=RUNG,
+                capture_rung=RUNG,
                 moe_routed_rows=DP * RUNG,
                 moe_tokens=tokens,
                 dp_dummy=r in dummies,

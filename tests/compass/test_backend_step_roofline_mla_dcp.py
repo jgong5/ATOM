@@ -211,7 +211,7 @@ def test_kimi_k3_at_tp8_dcp8_classifies_every_module_its_mla_over_the_group():
             key = (m.name.rsplit(".", 1)[-1], m.kind, m.dims, m.fmt, m.ranks, m.qrep)
             found[key] = found.get(key, 0) + 1
     machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
-    step = BatchView((RequestShape(1, 4096, True),) * 64, graph_rows=64)
+    step = BatchView((RequestShape(1, 4096, True),) * 64, capture_rung=64)
     terms = StepRooflineBackend(machine, walked).price(step).terms
 
     assert not [m.name for m in walked if m.kind == "unclassified"]

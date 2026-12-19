@@ -102,7 +102,7 @@ def test_a_dp_drafter_s_later_pass_on_a_decode_is_measured_where_a_run_asks_it(
     backend = OpGraphBackend(SPEC, graph, kv="bf16", dp=2, drafts=2, price_list=listed)
     view = BatchView(
         tuple(RequestShape(*row) for row in step["rows"]),
-        graph_rows=4,
+        capture_rung=4,
         produces_output=True,
         moe_routed_rows=step["moe_rows"],
         draft_moe_routed_rows=step["draft_moe_rows"],

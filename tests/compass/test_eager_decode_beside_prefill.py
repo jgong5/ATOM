@@ -85,7 +85,7 @@ def test_each_rank_s_view_says_whether_a_rank_of_its_group_prefills(
         [True, False],
         [True, False],
     ]
-    assert [v.graph_rows for v in backends[1].views] == [None, None]
+    assert [v.capture_rung for v in backends[1].views] == [None, None]
 
 
 def test_the_run_summary_counts_each_eager_decode_beside_prefill(

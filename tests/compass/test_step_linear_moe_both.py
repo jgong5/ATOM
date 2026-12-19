@@ -46,7 +46,7 @@ BOTH = {**BASE, "moe_tokens": 2e-4, "moe_experts": 4e-4}
 def _view(contexts, moe_tokens):
     rows = tuple(RequestShape(1, n, True) for n in contexts)
     return BatchView(
-        rows, graph_rows=RUNG, moe_routed_rows=DP * RUNG, moe_tokens=moe_tokens
+        rows, capture_rung=RUNG, moe_routed_rows=DP * RUNG, moe_tokens=moe_tokens
     )
 
 

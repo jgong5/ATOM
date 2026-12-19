@@ -185,18 +185,18 @@ def test_a_dp_step_joins_every_ranks_line_by_atoms_rules(tmp_path):
     views = {name.split(" ", 1)[1]: v for name, v, _ in got}
 
     # 9000 clears the 8192-token bar and both ranks split at their midpoints.
-    assert views["dp0 step 0"].micro_batch_tokens == ((4500, 50), (4500, 50))
+    assert views["dp0 step 0"].tbo_tokens == ((4500, 50), (4500, 50))
     assert views["dp1 step 0"].moe_tokens == 9100
     # A dummy rank counts one token and cannot split; nor can a decoding one.
     assert views["dp0 step 1"].moe_tokens == 9001
-    assert views["dp0 step 1"].micro_batch_tokens is None
+    assert views["dp0 step 1"].tbo_tokens is None
     assert "dp1 step 1" not in views
-    assert views["dp0 step 3"].micro_batch_tokens is None
+    assert views["dp0 step 3"].tbo_tokens is None
     # No rank clears the bar.
-    assert views["dp0 step 2"].micro_batch_tokens is None
+    assert views["dp0 step 2"].tbo_tokens is None
     # A step one rank's record lacks.
     assert views["dp0 step 4"] == Refusal(bound.SOURCE, bound.PARTIAL)
-    assert next(bound.steps(tmp_path))[1].micro_batch_tokens is None
+    assert next(bound.steps(tmp_path))[1].tbo_tokens is None
 
 
 def test_a_dp_step_states_whether_a_rank_of_its_group_prefills(tmp_path):
@@ -543,7 +543,7 @@ def test_an_mtp_step_prices_at_op_level_its_target_against_d_target_ns(
     views = [
         BatchView(
             tuple(RequestShape(*r) for r in s["rows"]),
-            graph_rows=s["rung"],
+            capture_rung=s["rung"],
             produces_output=True,
         )
         for s in lines
@@ -640,7 +640,7 @@ def test_one_rank_under_tbo_prices_a_split_prefill_as_two_micro_batches(
     report = bound.gate([tmp_path], priced, tbo=True)
 
     [(_, view, _)] = bound.steps(tmp_path, tbo=True)
-    assert view.micro_batch_tokens == ((4500,), (4500,))
+    assert view.tbo_tokens == ((4500,), (4500,))
     assert set(asked) == {(4500, True)}
     assert [report[k]["steps_refused"] for k in ("step", "op")] == [0, 0]
 

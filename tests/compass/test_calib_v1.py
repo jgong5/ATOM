@@ -556,7 +556,7 @@ def test_a_column_the_backend_prices_takes_the_backends_value_on_the_same_step()
     dep = _dep()
     decode = BatchView(
         tuple(RequestShape(2, c, True) for c in (1000, 2000, 3000)),
-        graph_rows=4,
+        capture_rung=4,
         moe_routed_rows=16,
         moe_tokens=10,
         produces_output=True,
@@ -593,7 +593,7 @@ def test_an_opt_in_column_the_backend_lacks_is_counted_by_its_provisional_defini
     dep = _dep()
     view = BatchView(
         (RequestShape(2, 1000, True), RequestShape(2, 3000, True)),
-        graph_rows=4,
+        capture_rung=4,
         moe_routed_rows=4 * 2 * 2,
         moe_tokens=10,
         produces_output=True,
@@ -731,7 +731,7 @@ def test_rowmod_is_the_backends_column_and_refuses_without_its_laws_modulus():
     assert columns.provisional("decode", ["step", "context", "rowmod"]) == []
     view = BatchView(
         (RequestShape(2, 1000, True), RequestShape(2, 3000, True)),
-        graph_rows=2,
+        capture_rung=2,
         produces_output=True,
         dp_rank=0,
     )

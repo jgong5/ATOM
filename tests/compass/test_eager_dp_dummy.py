@@ -40,7 +40,7 @@ def no_eager(dp=1, idle=None):
 
 
 def dummy(rung=None, dp_dummy=True):
-    return BatchView((RequestShape(1, 1, True),), graph_rows=rung, dp_dummy=dp_dummy)
+    return BatchView((RequestShape(1, 1, True),), capture_rung=rung, dp_dummy=dp_dummy)
 
 
 @pytest.mark.parametrize("backend", [no_eager, replay], ids=["step-linear", "grid"])
@@ -133,7 +133,7 @@ def idle(rung=1, dummies=2, prefilling=False):
     row = RequestShape(1, 1, not prefilling)
     return BatchView(
         (row,),
-        graph_rows=None if prefilling else rung,
+        capture_rung=None if prefilling else rung,
         dp_dummy=True,
         group_dummies=dummies,
         dp_rank=0,

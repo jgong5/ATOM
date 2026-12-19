@@ -583,7 +583,7 @@ def test_rows_is_a_per_sequence_decode_column():
     dep = deploy.parse(_config()).deployment
     view = BatchView(
         tuple(RequestShape(2, c, True) for c in (1000, 2000, 3000)),
-        graph_rows=4,
+        capture_rung=4,
         moe_routed_rows=16,
         moe_tokens=6,
         produces_output=True,
