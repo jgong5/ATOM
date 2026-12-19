@@ -7,7 +7,7 @@ A step runs at one shape (`step_shape`): a decode step at the CUDA-graph rung
 it replayed, or at its width when it replayed none or the backend prices real
 rows (``padded=False``, the run file's ``padding: none``), and any other step
 as a prefill of its query tokens over its rows; a data-parallel step also at
-the rows its MoE gathers over the group (`moe_rows`). `graph(phase, tokens,
+the rows its MoE gathers over the group (`moe_routed_rows`). `graph(phase, tokens,
 seqs, output[, gathered])` gives the region of the `op_graph` captured at that
 shape, as `capture.graph.to_json` writes it, or when there is none None or
 the text its refusal adds (`forward.missed`), `gathered` stated for a
@@ -59,7 +59,7 @@ composes host time.
 Two-batch overlap. A step the data-parallel group split (`BatchView.micro_batch_tokens`) runs
 this rank's tokens as two micro-batches (`work.micro_batches`), each
 priced from the graph at its own prefill shape and the group's rows of it
-(`moe_rows`), the most a rank runs of it its `group_max_tokens`, the second
+(`moe_routed_rows`), the most a rank runs of it its `group_max_tokens`, the second
 with the step's output and the first with none,
 each traced as a micro-batch (`forward.structure`).
 Each graph's prices in run order fall into segments that alternate streams: an
@@ -439,6 +439,21 @@ def gathered_off_default(
     return None if gathered == dp * rows else gathered
 
 
+def _drafter_g(view: BatchView, phase: str) -> int | None:
+    """The G a step's drafter's graph is read and priced at:
+    `draft_moe_routed_rows`, or for a prefill whose view states neither it nor
+    `draft_bs` its target's `moe_routed_rows`, since `trace ops --population`
+    traces that drafter in its target's forward and publishes it at its
+    target's shape."""
+    if (
+        phase == "prefill"
+        and view.draft_moe_routed_rows is None
+        and view.draft_bs is None
+    ):
+        return view.moe_routed_rows
+    return view.draft_moe_routed_rows
+
+
 def real_rows(own: int, gathered: int | None, tokens: int | None, dummies: int):
     """The real rows a decode step's MoE runs, its others pad rows that route
     to no expert: where its DP group's MoE gathers `gathered` rows, the group's
@@ -725,7 +740,9 @@ class OpGraphBackend(CostBackend):
         counts a leaf leads with at its rows and at that width: a decode's
         tokens, its MoE's gathered at the width; a prefill's, its width.
         With `draft`, its drafter's: its first pass at its rows, unpadded, G
-        `draft_moe_rows` off its rows' default; its later passes at `draft_bs`,
+        `draft_moe_routed_rows` off its rows' default, a prefill's that states
+        neither it nor `draft_bs` its target's (`_drafter_g`); its later
+        passes at `draft_bs`,
         G every rank's `draft_bs`; the first pass's gathered a rows' count, the
         later passes' a width's. A view stating `draft_rows`, a record's from
         before ATOM padded an eager drafter's later passes, runs them at its
@@ -755,7 +772,7 @@ class OpGraphBackend(CostBackend):
         if draft and self.drafts > 1 and view.draft_rows:
             width = b
         ran = phase == "decode" and width or t
-        gathered = view.draft_moe_routed_rows if draft else view.moe_routed_rows
+        gathered = _drafter_g(view, phase) if draft else view.moe_routed_rows
         at = t if draft else ran
         g = gathered_off_default(phase, at, gathered, self.dp, drafts)
         rows = [(r.query_tokens, r.context_tokens) for r in view.requests]
@@ -797,9 +814,10 @@ class OpGraphBackend(CostBackend):
         self, view: BatchView, draft: bool | str = False, micro_batch: bool = False
     ) -> tuple[str, dict]:
         """The graph the step reads, by its shape and output, and its region;
-        with `draft`, its drafter's, a decode's at its rows, at `draft_moe_rows`,
-        its later passes at `draft_bs`; else a target that pads past its rows
-        without a replay at `target_bs`, as a block drafter's draft-KV pass in
+        with `draft`, its drafter's, a decode's at its rows, at its G
+        (`_drafter_g`), its later passes at `draft_bs`; else a target that
+        pads past its rows without a replay at `target_bs`, as a block
+        drafter's draft-KV pass in
         its step is read (`draft` is `KV`). With `micro_batch`, a
         two-batch-overlap micro-batch's."""
         if view.image_tokens:
@@ -819,7 +837,7 @@ class OpGraphBackend(CostBackend):
                     shape = ("decode", len(rows), width or shape[2])
                     width = None
                 none = "" if output else " that produces no output"
-                gathered = view.draft_moe_routed_rows if own else view.moe_routed_rows
+                gathered = _drafter_g(view, shape[0]) if own else view.moe_routed_rows
                 g = () if gathered is None else (gathered,)
                 drafted = {"draft": draft} if draft else {}
                 # A decode whose rows verify fewer drafts than its drafter's.

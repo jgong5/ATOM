@@ -142,6 +142,10 @@ CLOCK_READS = (
 #: The reads `compass.core.time_shim` takes onto the run's clock.
 HOOKED_READS = ("time.time", "time.monotonic", "time.perf_counter")
 
+#: The names a call is resolved toward: the clocks, and the callable whose first
+#: argument is a clock kept as a value.
+_WANTED = (*CLOCK_READS, "functools.partial")
+
 
 def _names(path: str, entry: str) -> bool:
     """Does `entry` name `path`? Whole path segments only, from any root."""
@@ -204,18 +208,21 @@ class ClockScan:
         origins = _origins(tree, deferred, names.binding)
         module = names.module.get_id()
         listed = {(module, name) for name in self.hooked.get(_module_name(path), ())}
+        spelled = [name for scope, name in origins if scope is None]
+        longest = max(name.count(".") + 1 for name in (*_WANTED, *spelled))
+        cycles = _cycles(origins, names.binding)
 
         def resolve(node):
-            return _resolve(_dotted(node), node, origins, names.binding)
+            return _resolve(
+                _dotted(node), node, origins, names.binding, longest, listed, cycles
+            )
 
         spans = scopes(tree)
         found = []
         for node, called in _clock_values(tree, resolve):
-            for call, chain in resolve(node):
+            for call, hooked in resolve(node):
                 if call not in CLOCK_READS or (
-                    call in HOOKED_READS
-                    and id(node) in deferred
-                    and _hooked(chain, listed, called)
+                    call in HOOKED_READS and id(node) in deferred and hooked[called]
                 ):
                     continue
                 scope = scope_at(spans, node.lineno)
@@ -568,8 +575,14 @@ def _children(table) -> dict:
     return found
 
 
-def _hooked(chain, listed: set, called: bool) -> bool:
-    """Does the installer reach a read through `chain`, one `_resolve` yields?
+def _hooked(hooked, taken: bool, key, whole: bool, early: bool, listed: set):
+    """Does the installer reach a read through one more binding of a path?
+
+    `hooked` is the verdict once a binding has decided it, as (if the clock is
+    kept, if it is called), else None; `taken` is whether an undecided path
+    has rewritten a whole name. Returns both past the binding of `key`, `whole`
+    when it rewrote the whole name rather than its head, `early` when it is an
+    alias bound at import.
 
     The first listed binding must come before any alias bound at import. A
     listed name standing for the clock itself is rebound to a shim read that
@@ -579,22 +592,92 @@ def _hooked(chain, listed: set, called: bool) -> bool:
     bound beforehand (`self._clock = time.time`, run before the runtime is
     installed), and not where the value is kept rather than called.
     """
-    taken = False
-    for key, whole, early in chain:
-        if key in listed:
-            return whole or (called and not taken)
-        if early:
-            return False
-        taken = taken or whole
-    return False
+    if hooked is not None:
+        return hooked, False
+    if key in listed:
+        return (whole, whole or not taken), False
+    if early:
+        return (False, False), False
+    return None, taken or whole
 
 
-def _resolve(call: str | None, node, origins: dict, binding):
-    """Each name a call's head can be rewritten to through the imports and
-    aliases that introduced it, beside the bindings it was rewritten through,
-    in order, each as (key, whether the whole name was rewritten rather than
-    its head, whether it is an alias bound at import). A key bound more than
-    once is followed down each of its bindings.
+def _cycles(origins: dict, binding) -> dict:
+    """Each key -> the keys of its strongly connected component (Tarjan's
+    algorithm) in a graph holding every lookup a path through it can make
+    next, and maybe more: a key looked up again later on a path shares its
+    component with every key expanded since."""
+    under: dict = {}  # a dotted prefix -> the attribute aliases spelled from it
+    for scope, name in origins:
+        if scope is None:
+            parts = name.split(".")
+            for n in range(1, len(parts) + 1):
+                under.setdefault(".".join(parts[:n]), []).append((scope, name))
+    edges = {}
+    for key, bound in origins.items():
+        found = []
+        for origin, at, imported, _ in bound:
+            if not imported:
+                head = origin.partition(".")[0]
+                found += [(binding(at, head), head), *under.get(origin, ())]
+        edges[key] = [next_key for next_key in found if next_key in origins]
+    index: dict = {}
+    low: dict = {}
+    depth: dict = {}  # a key -> where it sits on `stack`
+    stack: list = []
+    work: list = []
+    component: dict = {}
+
+    def visit(key):
+        index[key] = low[key] = len(index)
+        depth[key] = len(stack)
+        stack.append(key)
+        work.append((key, iter(edges[key])))
+
+    for root in edges:
+        if root in index:
+            continue
+        visit(root)
+        while work:
+            key, rest = work[-1]
+            for next_key in rest:
+                if next_key not in index:
+                    visit(next_key)
+                    break
+                # Visited and in no component yet: still on `stack`.
+                if next_key not in component:
+                    low[key] = min(low[key], index[next_key])
+            else:
+                work.pop()
+                if work:
+                    parent = work[-1][0]
+                    low[parent] = min(low[parent], low[key])
+                if low[key] == index[key]:
+                    members = stack[depth[key] :]
+                    del stack[depth[key] :]
+                    group = frozenset(members)
+                    for member in members:
+                        component[member] = group
+    return component
+
+
+def _resolve(
+    call: str | None, node, origins: dict, binding, longest: int, listed, cycles
+):
+    """Each name in `_WANTED` a call's head can be rewritten to through the
+    imports and aliases that introduced it, beside whether the installer
+    reaches the read, as (if the clock is kept, if it is called): `_hooked`
+    over the bindings it was rewritten through, in order. A key bound more
+    than once is followed down each of its bindings.
+
+    Paths that meet in one state are followed once, so a chain of names each
+    bound more than once costs its length, not a power of it. A state is all
+    the rest of a path can read: the key it stands at, what `_hooked` holds so
+    far, the keys already expanded that the path can look up again (those in
+    the key's component of `cycles`), the first clock spelled on the way, and
+    the name being resolved while it has at most `longest` parts. `longest`
+    is the most parts of any wanted name or attribute alias in the file; a
+    longer name matches neither, and nothing it is rewritten to is shorter, so
+    the path can yield only the clock it spelled.
 
     Each name is looked up where it is read: the call's at `node`, and an
     alias's source at the assignment that bound it. An alias can stand on an
@@ -616,28 +699,38 @@ def _resolve(call: str | None, node, origins: dict, binding):
     `time.monotonic()` is read as spelled, as a parameter named `time` is.
     """
     if call is None:
-        yield None, ()
         return
-    paths = [(call, node, (), ())]
+    paths = [(call, node, None, frozenset(), None, False)]
+    seen = set()
     while paths:
-        call, node, spelled, chain = paths.pop()
-        spelled += (call,)
+        call, node, clock, expanded, hooked, taken = paths.pop()
+        if clock is None and call in CLOCK_READS:
+            clock = call
         head, _, rest = call.partition(".")
         key = (None, call)
         if not rest or key not in origins:
             key = (binding(node, head), head)
-        if key not in origins or key in [step[0] for step in chain]:
-            clocks = [name for name in spelled if name in CLOCK_READS]
-            yield (clocks or [call])[0], chain
+        if key not in origins or key in expanded:
+            if (clock or call) in _WANTED:
+                yield clock or call, hooked or (False, False)
             continue
+        expanded &= cycles[key]
+        short = call if call.count(".") < longest else None
+        state = (key, short, clock, expanded, hooked, taken)
+        if state in seen:
+            continue
+        seen.add(state)
+        expanded |= {key}
         for origin, at, imported, early in origins[key]:
-            step = chain + ((key, key[0] is None or not rest, early),)
+            whole = key[0] is None or not rest
+            step = _hooked(hooked, taken, key, whole, early, listed)
             if key[0] is not None and rest:
                 origin = f"{origin}.{rest}"
             if origin == call or imported:
-                yield origin, step
+                if origin in _WANTED:
+                    yield origin, step[0] or (False, False)
             else:
-                paths.append((origin, at, spelled, step))
+                paths.append((origin, at, clock, expanded, *step))
 
 
 def scopes(tree) -> tuple[tuple[int, int, str], ...]:

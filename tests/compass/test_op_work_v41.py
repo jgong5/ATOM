@@ -9,8 +9,8 @@ by name where it states none; every leaf of the V4.1-Flash TP4 captures, EP
 off and EP4, gfx950's EP4 decode, and an FP8-KV decode at gfx950 (mono off)
 and gfx1250 prices; and the op-level backend prices a V4.1-Flash decode step
 and a prefill step on MI455 A0's spec, and an FP8-KV decode step on its
-arch's, a decode step over a longer context higher. An FP8-KV prefill's
-attention prices; its KV plane launches are its only refusals.
+arch's, a decode step over a longer context higher. Every leaf of an FP8-KV
+prefill prices, its KV plane launches among them.
 """
 
 import json
@@ -450,9 +450,8 @@ FP8_KV = {
     "gfx1250": ("", V41_FP8_ATTENTION, MI455),
 }
 FP8_ARGS = SHAPES + " -- --kv_cache_dtype fp8 --index-cache-dtype fp8"
-#: The prefill's launches on the FP8 cache's raw KV planes, which no rule
-#: prices yet.
-UNRULED = {
+#: The prefill's launches on the FP8 cache's raw KV planes.
+PLANE_LAUNCHES = {
     "atom.model_ops.attentions.deepseek_v41.planes:" + name
     for name in ("reset_windows", "_launch_stage_window", "_launch_write_planes")
 }
@@ -486,21 +485,17 @@ def test_every_leaf_of_an_fp8_kv_decode_prices(arch, fp8_graphs):
 
 
 @pytest.mark.parametrize("arch", FP8_KV)
-def test_an_fp8_kv_prefill_s_attention_prices_and_only_its_plane_launches_refuse(
-    arch, fp8_graphs
-):
-    _, attention, _ = FP8_KV[arch]
-    kinds, refused = set(), set()
+def test_every_leaf_of_an_fp8_kv_prefill_prices(arch, fp8_graphs):
+    _, attention, machine = FP8_KV[arch]
+    kinds = set()
     for shape, (graph, _) in fp8_graphs[arch].items():
         if shape.startswith("decode"):
             continue
         view = _view(shape)
         for op, _ in leaves(graph["region"]).values():
             kinds.add(op["op"])
-            try:
-                work(op, view, TP, "fp8")
-            except CostRefused:
-                refused.add(op["op"])
+            w = work(op, view, TP, "fp8")
+            assert w is None or price(w, machine) > 0
 
     assert attention in kinds
-    assert refused == UNRULED
+    assert PLANE_LAUNCHES <= kinds
