@@ -14,12 +14,13 @@ requests a scheduler scheduled, so `batch_view` builds one row per entry of
 `ScheduledBatch.num_scheduled_tokens`, each with the `N_KV` ATOM computed when
 it built the batch, `ScheduledBatch.context_lens`.
 
-**The rung.** The type refuses a `capture_rung` with no decode rows and one
-narrower than the decode row count. It cannot refuse one that is far too wide,
-because rows cannot contradict a width -- only a ladder of captured widths can
--- so a width supplied by a caller is charged at face value, and one decode row
-at `capture_rung=10**9` prices 99.9999999 s of graph padding. Nothing here
-takes a width from a caller. `ForwardMode.decide` is the rule ATOM dispatches a
+**The rung.** The type refuses a `BatchView.capture_rung` with no decode rows
+and one narrower than the decode row count. It cannot refuse one that is far
+too wide, because rows cannot contradict a width -- only a ladder of captured
+widths can -- so a width supplied by a caller is charged at face value, and
+one decode row at a `BatchView.capture_rung` of `10**9` prices 99.9999999 s
+of graph padding. Nothing here takes a width from a caller.
+`ForwardMode.decide` is the rule ATOM dispatches a
 real step by, and its answer is taken whole: `running_bs` where it says a graph
 replays, `None` where it says one does not. A prefill step, an eager runner and
 a batch wider than the widest captured size therefore all come back `None` from

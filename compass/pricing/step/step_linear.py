@@ -628,7 +628,7 @@ def gdn_state_layers(model_type, layer_types) -> int:
 
 
 def kda_columns(view: BatchView) -> tuple | None:
-    """`KDA`'s columns of `view`'s step: its `kda` counts, then the padding of
+    """`KDA`'s columns of `view`'s step: its `BatchView.kda` counts, then the padding of
     its prefill rows' last chunks of `KDA_CHUNK` tokens, in chunks, the
     chunked recurrence running each row from its own first token; no padding
     on a step whose rows hold no state (a data-parallel dummy's). None for a

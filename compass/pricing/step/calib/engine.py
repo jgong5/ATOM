@@ -341,7 +341,7 @@ class Engine:
                 group_max_tokens=max(tokens.values()) if dp else None,
                 group_tail=tail and dp,
                 prefill_duty=self.ranks[k].duty.at(t),
-                kda=dep.kda(shapes),
+                kda=dep.recurrent_state(shapes),
             )
             ranks.append((k, view, *self.law.price(view)))
         peer = ranks[0][1]
@@ -427,7 +427,7 @@ class Engine:
                 dp_rank=k if dp else None,
                 group_dummies=dummies,
                 prefill_duty=self.ranks[k].duty.at(t),
-                kda=dep.kda(rows),
+                kda=dep.recurrent_state(rows),
             )
             ranks.append((k, view, *self.law.price(view)))
         priced = max(range(len(ranks)), key=lambda i: (ranks[i][2], i))

@@ -355,10 +355,11 @@ class StepRecord:
             "draft_rows",
             "target_bs",
             "moe_tokens",
-            "tbo_tokens",
         ):
             if getattr(view, field) is not None:
                 line[field] = getattr(view, field)
+        if view.tbo_tokens is not None:
+            line["tbo_tokens"] = view.tbo_tokens
         if view.group_needs_eager:
             line["group_needs_eager"] = True
         if view.kda is not None:

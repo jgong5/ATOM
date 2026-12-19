@@ -4,7 +4,7 @@
 The step linear backend prices a KDA model's prefill by its state work
 (`BatchView.kda`: state rows, saves, forks, moves; the chunk padding off the
 rows). A deployment stating `kda_state` makes the rehearsal's views and the
-reachable range's vertices state those counts (`Deployment.kda`), and a
+reachable range's vertices state those counts (`Deployment.recurrent_state`), and a
 ones-law vector over KDA columns states the recurrence's chunk, so the
 identifiability check counts the columns with the backend itself instead of
 refusing them; a record's views take its lines' counts. Off, nothing a view
@@ -55,8 +55,8 @@ def test_a_kda_deployment_states_each_rows_state_work():
         RequestShape(512, 40960, False),  # resumes past its first token: a move
         RequestShape(4, 9000, True),  # a decode row holds a state too
     )
-    assert dep.kda(rows) == (3, 0, 0, 1)
-    assert _kda_config().deployment.kda(rows) is None
+    assert dep.recurrent_state(rows) == (3, 0, 0, 1)
+    assert _kda_config().deployment.recurrent_state(rows) is None
 
 
 def test_a_kda_model_s_record_states_kda_state(tmp_path):
@@ -68,7 +68,7 @@ def test_a_kda_model_s_record_states_kda_state(tmp_path):
 def test_the_kda_columns_are_counted_by_the_backend_with_the_rows_padding():
     dep = _kda_config(**KDA_DEPLOYMENT).deployment
     rows = (RequestShape(100, 100, False), RequestShape(64, 8256, False))
-    view = BatchView(rows, produces_output=True, kda=dep.kda(rows))
+    view = BatchView(rows, produces_output=True, kda=dep.recurrent_state(rows))
     assert columns.backend_prices("prefill", "kda_moves")
     got = columns.values(view, "prefill", ["step", *KDA], dep)
     assert got == (1.0, 2.0, 0.0, 0.0, 1.0, 28 / KDA_CHUNK)

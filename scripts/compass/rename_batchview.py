@@ -7,11 +7,12 @@
     python3 scripts/compass/rename_batchview.py OLD=NEW [OLD=NEW ...]
 
 Run from any directory of a tree. Each OLD must be a field of `BatchView` and
-each NEW must not be. In every Python file under `compass/` and `tests/` and
-in `scripts/compass/*.py` it renames
+each NEW must not be. In every Python file under `compass/` and
+`tests/compass/` and in `scripts/compass/*.py` it renames
 
-1. the field's definition in `BatchView`, and its name in backticks in the
-   class's docstring;
+1. the field's definition in `BatchView`, its name in backticks in the
+   class's docstring, and the string naming it in `object.__setattr__(self,
+   "OLD", ...)` in the class's methods;
 2. every attribute use, `view.OLD`;
 3. every keyword `OLD=...` in a call of `BatchView`, of `dataclasses.replace`
    or of a module-level function of those files, called by its name, that
@@ -149,6 +150,11 @@ def spots(tree, lines, renames, takers, keyed, shape):
         for name, node in fields_of(tree).items():
             if name in renames:
                 yield node.lineno, node.col_offset, name
+        for n in ast.walk(batch_view(tree)):
+            if isinstance(n, ast.Call) and callee(n) == "object.__setattr__":
+                s = n.args[1]
+                if isinstance(s, ast.Constant) and s.value in renames:
+                    yield s.lineno, s.col_offset + 1, s.value
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in renames:
             yield node.end_lineno, node.end_col_offset - len(node.attr), node.attr
@@ -185,7 +191,8 @@ def rename(source, tree, renames, takers, keyed, shape) -> tuple[bytes, int]:
 
 def files():
     yield from sorted((ROOT / "compass").rglob("*.py"))
-    yield from sorted((ROOT / "tests").rglob("*.py"))
+    # Only Compass's tests read views; ATOM's own keep model names (Kimi's `kda`).
+    yield from sorted((ROOT / "tests" / "compass").rglob("*.py"))
     yield from sorted((ROOT / "scripts" / "compass").glob("*.py"))
 
 

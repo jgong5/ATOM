@@ -172,8 +172,10 @@ with FactoriesOnMeta():
 modules = walk(tree, drafter(config))
 roofline = StepRooflineBackend(MachineSpec.from_mapping(machine), modules)
 def priced(rows, view):
-    if "tbo_tokens" in view:
-        view["tbo_tokens"] = tuple(map(tuple, view["tbo_tokens"]))
+    # JSON hands a micro-batch split back as lists; the view takes tuples.
+    view = {
+        k: tuple(map(tuple, v)) if isinstance(v, list) else v for k, v in view.items()
+    }
     try:
         cost = roofline.price(BatchView(tuple(RequestShape(*r) for r in rows), **view))
     except CostRefused as refused:

@@ -56,7 +56,7 @@ longer. The price
 is one rank's device busy time: the runner takes a DP group's max and
 composes host time.
 
-Two-batch overlap. A step the data-parallel group split (`tbo_tokens`) runs
+Two-batch overlap. A step the data-parallel group split (`BatchView.tbo_tokens`) runs
 this rank's tokens as two micro-batches (`work.micro_batches`), each
 priced from the graph at its own prefill shape and the group's rows of it
 (`moe_rows`), the most a rank runs of it its `group_max_tokens`, the second

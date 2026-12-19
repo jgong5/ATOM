@@ -13,7 +13,7 @@ over modules, device busy time only: host time is the runner's host
 recurrence, which composes it with this price. Nothing is fitted.
 
 Rows. A module that runs per token runs at the rows the step's replayed graph
-pads to, `capture_rung` rows of the decode rows' query length, or at the real
+pads to, `BatchView.capture_rung` rows of the decode rows' query length, or at the real
 rows when built with `padded=False` (the run file's ``padding: none``).
 Attention and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
@@ -96,7 +96,7 @@ dummy forward that every rank of the group runs (`cost.idle_group`) carries
 prices it, and runs no drafter module: a producer's drafter never proposes,
 and a dummy run writes no draft KV.
 
-Two-batch overlap. A step the data-parallel group split (`tbo_tokens`) runs
+Two-batch overlap. A step the data-parallel group split (`BatchView.tbo_tokens`) runs
 this rank's tokens as two micro-batches, cut at the first one's token count,
 a cut request's second part attending the first as history. Each layer's
 modules are priced per micro-batch and laid on one compute and one comm

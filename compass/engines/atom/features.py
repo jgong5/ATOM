@@ -347,7 +347,7 @@ class DeepseekV4(LaunchFeatures):
     """DeepSeek-V4's launch under two-batch overlap: a step its data-parallel
     group splits (`BatchView.tbo_tokens`) launches each micro-batch in turn
     through ATOM's `UBatchWrapper`, unless it is a decode replaying a graph
-    recorded split (`capture_rung`). `install` counts the wrapper's split
+    recorded split (`BatchView.capture_rung`). `install` counts the wrapper's split
     runs, `_run_ubatches`, found on the class so that a module forwarding
     unknown names to the wrapper is not taken for it, from the start of each
     launch (`run_model`): ATOM records its graphs after the runner is built,

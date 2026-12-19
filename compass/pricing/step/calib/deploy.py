@@ -25,7 +25,7 @@ A config is a JSON document:
         "prefix_unit": 128,              # tokens a prefix-cache hit comes in
                                          # (the block, or a state checkpoint)
         "kda_state": false,              # a KDA model: views state its state
-                                         # work (`Deployment.kda`)
+                                         # work (`Deployment.recurrent_state`)
         "prefill_buckets": [...],        # prefill token-graph buckets
         "moe_routing": [E, K],           # routed experts and top-k, or null
         "trace_model": "...",            # the traces' model name
@@ -155,7 +155,7 @@ class Deployment:
         i = self.rungs.index(rung)
         return range((self.rungs[i - 1] if i else 0) + 1, rung + 1)
 
-    def kda(self, rows) -> tuple[int, int, int, int] | None:
+    def recurrent_state(self, rows) -> tuple[int, int, int, int] | None:
         """`BatchView.kda` of a step of `rows` (`RequestShape`s) under
         `kda_state`, else None: every row holds a state; no midstep save and no
         fork (a prefix hit resumes through a paged checkpoint restore); one move

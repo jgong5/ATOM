@@ -26,18 +26,18 @@ not close and cannot: what closes that is the projection -- one row per
 scheduled request, built by whoever holds the scheduled batch -- and that
 builder does not live in this package yet.
 
-`capture_rung` is a batch-level scalar, correctly so, because a rung is a
+`BatchView.capture_rung` is a batch-level scalar, correctly so, because a rung is a
 property of the replayed graph rather than of any row. Two disagreements with
 the rows are refused: a rung with no decode rows names a graph that replayed
 nothing, and a rung narrower than the decode row count makes the padding
 negative. Both are contradictions the rows settle by themselves. A rung far
 wider than the rows is not -- rows cannot contradict a width, only a ladder of
 captured widths can, and `StepStubBackend` has no ladder -- so such a rung is
-priced and labelled rather than refused: `capture_rung=10**9` on one decode
-row prices `decode.graph_padding` at 99.9999999 s, and that term's provenance
-says the width was supplied and nothing here bounds it. A test prices that
-batch, so a successor who bounds the rung fails a test rather than leaving
-this paragraph stale.
+priced and labelled rather than refused: a `BatchView.capture_rung` of
+`10**9` on one decode row prices `decode.graph_padding` at 99.9999999 s, and
+that term's provenance says the width was supplied and nothing here bounds
+it. A test prices that batch, so a successor who bounds the rung fails a
+test rather than leaving this paragraph stale.
 
 The decode padding feature is the *rung's* rectangle, `rung.max - Sum`, and
 not the batch's `len.max - Sum`. A replayed graph runs its rung's worth of
@@ -362,12 +362,12 @@ class BatchView:
             if not isinstance(row, RequestShape):
                 raise TypeError(f"not a request shape: {row!r}")
         if self.kda is not None:
-            kda = tuple(self.kda)
-            object.__setattr__(self, "kda", kda)
-            if len(kda) != 4 or any(type(n) is not int or n < 0 for n in kda):
+            counts = tuple(self.kda)
+            object.__setattr__(self, "kda", counts)
+            if len(counts) != 4 or any(type(n) is not int or n < 0 for n in counts):
                 raise ValueError(
-                    f"kda {kda!r} is not four counts: state rows, saves, forks "
-                    "and moves"
+                    f"recurrent state {counts!r} is not four counts: state rows, "
+                    "saves, forks and moves"
                 )
         peak = self.group_max_tokens
         if peak is not None and peak < sum_tokens(rows):

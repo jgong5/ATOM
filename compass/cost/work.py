@@ -1150,7 +1150,7 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
     """A split step's two micro-batches on this rank, each with the group's
     rows of it as `moe_rows`; a ValueError names a split that gives none.
 
-    This rank's pair is its `dp_rank` slot of `tbo_tokens`, or, unstated, the
+    This rank's pair is its `dp_rank` slot of `BatchView.tbo_tokens`, or, unstated, the
     one pair that sums to its tokens. The step is cut at the first one's
     token count, a cut request's second part attending the first as history.
     """
