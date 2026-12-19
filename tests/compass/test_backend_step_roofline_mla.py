@@ -95,7 +95,7 @@ def test_a_fused_shared_expert_takes_every_row_the_experts_run_by_hand(spec):
     experts = Work({"bf16": 2 * 30 * (32 + 16) * 32}, hit * 816 + 10 * (128 + 24))
     gather = 2e-6 + 10 * (32 + 8) * 2 / 2 / LINK
     scatter = 2e-6 + 10 * 32 * 2 / 2 / LINK
-    step = view((3, 3, False), moe_rows=10)
+    step = view((3, 3, False), moe_routed_rows=10)
     assert _price([group], step, spec)["roofline.moe"] == pytest.approx(
         _module(experts, spec) + gather + scatter
     )

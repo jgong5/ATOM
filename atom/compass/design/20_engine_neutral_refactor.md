@@ -637,11 +637,21 @@ driver and collective reserve.
 ```python
 class FeatureProvider:
     features: tuple[str, ...]          # what it declares; empty for the default
+    routes: tuple[str, ...]            # the routes a plan may take a step on
     def install(self, runner) -> None  # before a recorded run's first step: watch its path
     def recorded(self, runner) -> dict # the graphs the record names for the run
     def observe(self, runner) -> dict  # on a real step: the path it took
     def predict(self, view, graphs) -> dict  # on a simulated step, from its BatchView
+    def split(self, lines)             # a step's two micro-batches from its ranks' lines, or None
+    def routing(self, graphs)          # the routing plan the graph sets state, or None
+    def routed(self, plan) -> FeatureProvider  # this provider routing under `plan`
+    def route(self, view)              # (target, draft) route of a view under the plan, or None
+    def route_of(self, launch)         # the route a recorded step's features state, or None
 ```
+
+The last five are how the step backends and labels ask the provider for the
+micro-batch split and the mono route; the default answers None, or itself for
+`routed`.
 
 `install` and `recorded` keep `LaunchFeatures`' contract: `parity/__init__.py`'s
 `StepRecording` calls both on a recorded run, and `parity/mono.py`'s `Recording` wraps a

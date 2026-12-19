@@ -557,14 +557,14 @@ def test_a_column_the_backend_prices_takes_the_backends_value_on_the_same_step()
     decode = BatchView(
         tuple(RequestShape(2, c, True) for c in (1000, 2000, 3000)),
         capture_rung=4,
-        moe_rows=16,
+        moe_routed_rows=16,
         moe_tokens=10,
         produces_output=True,
         dp_rank=0,
     )
     prefill = BatchView(
         (RequestShape(300, 1300, False), RequestShape(100, 100, False)),
-        moe_rows=900,
+        moe_routed_rows=900,
         group_max_tokens=450,
         prefill_duty=0.25,
         produces_output=True,
@@ -594,7 +594,7 @@ def test_an_opt_in_column_the_backend_lacks_is_counted_by_its_provisional_defini
     view = BatchView(
         (RequestShape(2, 1000, True), RequestShape(2, 3000, True)),
         capture_rung=4,
-        moe_rows=4 * 2 * 2,
+        moe_routed_rows=4 * 2 * 2,
         moe_tokens=10,
         produces_output=True,
         dp_rank=0,
@@ -612,7 +612,7 @@ def test_an_opt_in_column_the_backend_lacks_is_counted_by_its_provisional_defini
     gather = ["step", "gather_rows", "moe_imbalance"]
     eager = BatchView(
         (RequestShape(2000, 2000, False),),
-        moe_rows=3000,
+        moe_routed_rows=3000,
         group_max_tokens=2000,  # past the largest bucket: the variable-length gather
         produces_output=True,
         dp_rank=0,
@@ -621,7 +621,7 @@ def test_an_opt_in_column_the_backend_lacks_is_counted_by_its_provisional_defini
     assert columns.values(eager, "prefill", gather, dep, 0.5) == (1.0, 3000.0, 0.0)
     graphed = BatchView(
         (RequestShape(450, 450, False),),
-        moe_rows=800,
+        moe_routed_rows=800,
         group_max_tokens=450,
         produces_output=True,
         dp_rank=0,
@@ -642,7 +642,7 @@ def test_a_provisional_gather_counts_no_rows_on_one_rank_as_the_backend_does():
     for peak, moe in ((450, 800), (2000, 3000)):  # a token graph, then eager
         group = BatchView(
             (RequestShape(peak, peak, False),),
-            moe_rows=moe,
+            moe_routed_rows=moe,
             group_max_tokens=peak,
             produces_output=True,
             dp_rank=0,
@@ -682,7 +682,7 @@ def test_the_peer_share_and_eager_dummy_indicators_are_counted_as_the_backend_pr
     def own(peers, tokens=2000):
         return BatchView(
             (RequestShape(tokens, tokens, False),),
-            moe_rows=tokens + peers,
+            moe_routed_rows=tokens + peers,
             group_max_tokens=tokens,  # past the largest bucket: the step runs eagerly
             produces_output=True,
             group_tail=True,

@@ -123,7 +123,7 @@ def test_a_padded_decode_asks_its_block_drafter_at_its_block_s_width(
     listing = Asked()
     graphs = {True: drafter(rows, rung or rows, dp)}
     gathered = dp * (rung or rows) * (DRAFTS + 1) if dp > 1 else None
-    view = step(rows, rung, moe_rows=gathered)
+    view = step(rows, rung, moe_routed_rows=gathered)
 
     priced(graphs, listing, dp).price(view)
 

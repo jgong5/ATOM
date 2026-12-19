@@ -68,7 +68,7 @@ from types import FunctionType, SimpleNamespace
 from atom.benchmarks.results.metadata import performance_env
 from compass.cost.artifacts import Conditions, machine_platform
 from compass.cost.artifacts.provenance import readings
-from compass.engines.atom.mono import KEY as MONO
+from compass.engines.atom.features import KEY as MONO
 from compass.engines.atom.run.mono_plan import keyed_entry
 from compass.engines.atom.runner.overrides import schedulable_ladder
 from compass.pricing.step.step_grid import StepGridBackend

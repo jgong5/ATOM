@@ -40,6 +40,7 @@ from test_dp_slice import (  # noqa: F401
 )
 from test_vertical_slice import CONSTANT, TREE
 
+from atom.compass.backends import BatchView, RequestShape
 from atom.compass.detect.scenario import check_run
 
 MOE = "ATOM_COMPASS_MOE_MODEL"
@@ -190,11 +191,17 @@ DECODE = [[1, 600 + i, True] for i in range(4)]
 ONE_RANK = {"prefill": [PREFILL, {}], "decode": [DECODE, {}]}
 
 
-def _dp_rank_0(rows, moe_rows, **view):
+def _priced(rows, **view):
+    """`rows` and the keywords of the `BatchView` of them `BUILD` prices."""
+    BatchView(tuple(RequestShape(*r) for r in rows), **view)  # no stale keyword
+    return [rows, view]
+
+
+def _dp_rank_0(rows, gathered, **view):
     """`rows` on rank 0 of a DP group of two, the group's gather carrying
-    `moe_rows` real rows."""
-    view |= {"moe_rows": moe_rows, "moe_tokens": moe_rows, "dp_rank": 0}
-    return [rows, view | {"group_prefills": not rows[0][2]}]
+    `gathered` real rows."""
+    group = {"moe_tokens": gathered, "dp_rank": 0, "group_prefills": not rows[0][2]}
+    return _priced(rows, moe_routed_rows=gathered, **group, **view)
 
 
 #: The same on rank 0 of a DP group of two whose other rank schedules half as

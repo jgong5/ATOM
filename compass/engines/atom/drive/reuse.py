@@ -102,7 +102,7 @@ from compass.cost.json_file import XZ, read_json
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import lacking, runfile
 from compass.engines.atom.drive.lacking import AXIS, stale_page_bound, uncovered_rungs
-from compass.engines.atom.launch_features import GRAPHS
+from compass.engines.atom.features import GRAPHS
 from compass.engines.atom.run import STEP_LINEAR, memory
 from compass.engines.atom.run.step_grid import differ, keyed
 from compass.pricing.step.step_grid_plan import at_ladder

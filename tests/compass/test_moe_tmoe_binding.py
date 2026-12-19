@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`BatchView.moe_rows` and `draft_moe_rows` against the rows ATOM's own MoE
+"""`BatchView.moe_routed_rows` and `draft_moe_rows` against the rows ATOM's own MoE
 gather carries, on a two-rank gloo group.
 
 Each rank settles its step with `ForwardMode.decide`, sets the forward context
@@ -156,7 +156,10 @@ def group(monkeypatch):
                 running_tokens_are_unified=False,
                 scheduled_tokens_gpu=torch.tensor([stream]),
             )
-            return (view.moe_rows, target), (view.draft_moe_rows, gathered(forward))
+            return (view.moe_routed_rows, target), (
+                view.draft_moe_routed_rows,
+                gathered(forward),
+            )
         finally:
             fc._forward_context_local.ctx = None
             dist_utils.stateless_destroy_torch_distributed_process_group(local.group)
@@ -189,4 +192,4 @@ def test_one_rank_states_no_gathered_rows():
 
     view = projection.batch_view(batch, projection.forward_mode(batch, r), r)
 
-    assert (view.moe_rows, view.draft_moe_rows) == (None, None)
+    assert (view.moe_routed_rows, view.draft_moe_routed_rows) == (None, None)

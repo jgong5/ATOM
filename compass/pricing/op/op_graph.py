@@ -440,13 +440,18 @@ def gathered_off_default(
 
 
 def _drafter_g(view: BatchView, phase: str) -> int | None:
-    """The G a step's drafter's graph is read and priced at: `draft_moe_rows`,
-    or for a prefill whose view states neither it nor `draft_bs` its target's
-    `moe_rows`, since `trace ops --population` traces that drafter in its
-    target's forward and publishes it at its target's shape."""
-    if phase == "prefill" and view.draft_moe_rows is None and view.draft_bs is None:
-        return view.moe_rows
-    return view.draft_moe_rows
+    """The G a step's drafter's graph is read and priced at:
+    `draft_moe_routed_rows`, or for a prefill whose view states neither it nor
+    `draft_bs` its target's `moe_routed_rows`, since `trace ops --population`
+    traces that drafter in its target's forward and publishes it at its
+    target's shape."""
+    if (
+        phase == "prefill"
+        and view.draft_moe_routed_rows is None
+        and view.draft_bs is None
+    ):
+        return view.moe_routed_rows
+    return view.draft_moe_routed_rows
 
 
 def real_rows(own: int, gathered: int | None, tokens: int | None, dummies: int):
@@ -592,7 +597,7 @@ class OpGraphBackend(CostBackend):
             return cost
         bound = self.resolver and self._bound(batch_view)
         draft = self.resolver and self.drafts and self._bound(batch_view, draft=True)
-        if drafted and samples and batch_view.moe_rows is None:
+        if drafted and samples and batch_view.moe_routed_rows is None:
             self._passes = self._pass_views(drafted, batch_view)
         plan, bounds = self._plans[graph], (bound, bound, draft)
         if isinstance(plan, _Plan):
@@ -735,7 +740,7 @@ class OpGraphBackend(CostBackend):
         counts a leaf leads with at its rows and at that width: a decode's
         tokens, its MoE's gathered at the width; a prefill's, its width.
         With `draft`, its drafter's: its first pass at its rows, unpadded, G
-        `draft_moe_rows` off its rows' default, a prefill's that states
+        `draft_moe_routed_rows` off its rows' default, a prefill's that states
         neither it nor `draft_bs` its target's (`_drafter_g`); its later
         passes at `draft_bs`,
         G every rank's `draft_bs`; the first pass's gathered a rows' count, the
@@ -767,7 +772,7 @@ class OpGraphBackend(CostBackend):
         if draft and self.drafts > 1 and view.draft_rows:
             width = b
         ran = phase == "decode" and width or t
-        gathered = _drafter_g(view, phase) if draft else view.moe_rows
+        gathered = _drafter_g(view, phase) if draft else view.moe_routed_rows
         at = t if draft else ran
         g = gathered_off_default(phase, at, gathered, self.dp, drafts)
         rows = [(r.query_tokens, r.context_tokens) for r in view.requests]
@@ -777,7 +782,7 @@ class OpGraphBackend(CostBackend):
             bound = (phase, t, b, g, top, sum(c for _, c in rows) / b)
         own = sum(r.query_tokens for r in view.requests)
         dummies = 0 if view.empty_dummies else view.group_dummies
-        real = real_rows(own, view.moe_rows, view.moe_tokens, dummies)
+        real = real_rows(own, view.moe_routed_rows, view.moe_tokens, dummies)
         bound += (real if phase == "decode" and not draft else None,)
         stated = g is not None and not draft
         bound += (view.group_max_tokens if stated else None, counted_rows(rows))
@@ -832,7 +837,7 @@ class OpGraphBackend(CostBackend):
                     shape = ("decode", len(rows), width or shape[2])
                     width = None
                 none = "" if output else " that produces no output"
-                gathered = _drafter_g(view, shape[0]) if own else view.moe_rows
+                gathered = _drafter_g(view, shape[0]) if own else view.moe_routed_rows
                 g = () if gathered is None else (gathered,)
                 drafted = {"draft": draft} if draft else {}
                 # A decode whose rows verify fewer drafts than its drafter's.

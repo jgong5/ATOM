@@ -74,9 +74,11 @@ BOUND = pytest.mark.parametrize(
 )
 
 
-def view(*rows, moe_rows=None, tbo=None):
+def view(*rows, moe_routed_rows=None, tbo=None):
     return BatchView(
-        tuple(RequestShape(*r) for r in rows), moe_rows=moe_rows, tbo_tokens=tbo
+        tuple(RequestShape(*r) for r in rows),
+        moe_routed_rows=moe_routed_rows,
+        tbo_tokens=tbo,
     )
 
 
@@ -106,7 +108,7 @@ def test_the_routed_experts_and_their_exchange_by_hand(spec):
     ep_off = Module("experts", "moe", EP_OFF, "fp4", ranks=2)
     ep2 = Module("experts", "moe", EP2, "fp4", ranks=2, act="fp8", wire=("fp4", "fp8"))
     one_rank = Module("experts", "moe", EP_OFF[:6] + (1, 0, 816), "fp4", ranks=2)
-    step = view((tokens, tokens, False), moe_rows=rows)
+    step = view((tokens, tokens, False), moe_routed_rows=rows)
     # EP off: every expert a row reaches, at a sixteenth of the intermediate,
     # read once by one kernel, with each row's bf16 input and output and its
     # two top-k ids and weights; the gate-up output stays inside. The gathered
@@ -127,7 +129,7 @@ def test_the_routed_experts_and_their_exchange_by_hand(spec):
     )
     # A gather's pad rows route to no expert: its 6 real tokens reach the
     # experts, the exchanges still moving every row.
-    padded = BatchView(step.requests, moe_rows=rows, moe_tokens=6)
+    padded = BatchView(step.requests, moe_routed_rows=rows, moe_tokens=6)
     hit6 = activated_experts(8, 2, 6)
     experts = Work({"bf16": 2 * 12 * (32 + 16) * 32}, hit6 * 816 + 6 * 144)
     assert _price([ep_off], padded, spec)["roofline.moe"] == pytest.approx(
@@ -163,8 +165,8 @@ def test_a_padded_decode_exchanges_only_its_real_rows():
     # move unpadded, at fp4 out and fp8 back.
     ep2 = Module("experts", "moe", EP2, "fp4", ranks=2, act="fp8", wire=("fp4", "fp8"))
     rows = (RequestShape(1, 9, True),) * 3
-    padded = BatchView(rows, capture_rung=4, moe_rows=8, moe_tokens=6)
-    unpadded = BatchView(rows, moe_rows=6, moe_tokens=6)
+    padded = BatchView(rows, capture_rung=4, moe_routed_rows=8, moe_tokens=6)
+    unpadded = BatchView(rows, moe_routed_rows=6, moe_tokens=6)
 
     def transfer(step):
         (term,) = StepRooflineBackend(machine(1e18), [ep2]).price(step).terms
@@ -375,7 +377,7 @@ def test_the_batch_view_states_the_real_tokens_among_the_gathered_rows():
     )
     view = projection.batch_view(decode(3), mode, r)
 
-    assert (view.moe_rows, view.moe_tokens) == (8, 5)
+    assert (view.moe_routed_rows, view.moe_tokens) == (8, 5)
 
 
 def test_a_rank_s_view_names_its_own_slot_of_the_split():

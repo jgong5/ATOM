@@ -135,7 +135,7 @@ def record_steps(
             view = BatchView(
                 rows,
                 capture_rung=s.get("rung"),
-                moe_rows=s.get("moe_rows") if dp else None,
+                moe_routed_rows=s.get("moe_rows") if dp else None,
                 moe_tokens=(
                     (
                         s.get("moe_tokens")

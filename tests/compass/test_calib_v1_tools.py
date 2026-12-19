@@ -216,7 +216,7 @@ def test_a_pinned_drain_decodes_on_its_rank_beside_dummy_peers(tiny):
     s = steps[0]
     assert s.view.group_dummies == 1 and s.rung == 8
     # the group's MoE tokens are its real rows': a dummy adds none, as records state
-    assert s.view.moe_tokens == 8 * 2 and s.view.moe_rows == 8 * 2 * 2
+    assert s.view.moe_tokens == 8 * 2 and s.view.moe_routed_rows == 8 * 2 * 2
 
 
 def test_unpinned_sessions_started_together_land_one_a_rank(tiny):
@@ -584,7 +584,7 @@ def test_rows_is_a_per_sequence_decode_column():
     view = BatchView(
         tuple(RequestShape(2, c, True) for c in (1000, 2000, 3000)),
         capture_rung=4,
-        moe_rows=16,
+        moe_routed_rows=16,
         moe_tokens=6,
         produces_output=True,
         dp_rank=0,

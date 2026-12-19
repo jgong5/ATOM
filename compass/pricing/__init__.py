@@ -109,22 +109,24 @@ def _step_linear(entry, d):
     """The step linear law; with a stage, as that pipeline stage reads it:
     by the stage's own vector where the law states them
     (`stage_parts.stage_vectors`), else by its part. Under DP attention every
-    rank runs at TP 1, and experts shard over the group."""
+    rank runs at TP 1, and experts shard over the group. A decode is keyed by
+    the route the deployment's feature provider takes it on."""
     from compass.pricing.step.stage_parts import stage_part, stage_vectors
 
     dp = d.dp if d.dp_attention else 1
     if d.stage is None:
-        return StepLinearBackend(StepLinearLaw(entry), dp)
+        return StepLinearBackend(StepLinearLaw(entry), dp, features=d.features)
     if stage_vectors(entry):
         # A law fitted on a pipelined prefill's stage records prices the whole
         # of that stage's work, which the runner's stage check asks for.
         law = StepLinearLaw(entry)
-        backend = StepLinearBackend(law.at_stage(d.stage), dp)
+        backend = StepLinearBackend(law.at_stage(d.stage), dp, features=d.features)
         if law.stage_prefill:
             backend.stage_share = (1.0, 1.0)
         return backend
     law = StepLinearLaw(stage_part(entry, d.pp, d.stage, "run file's step linear law"))
-    return StepLinearBackend(law, dp, (d.stage, d.pp) if d.pp > 1 else None)
+    stage = (d.stage, d.pp) if d.pp > 1 else None
+    return StepLinearBackend(law, dp, stage, d.features)
 
 
 def _step_grid(entry, d):

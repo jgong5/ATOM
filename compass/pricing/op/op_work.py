@@ -305,7 +305,7 @@ def _fused_moe(op, view, tp, kv, ep) -> Work:
     local, up = args["w1"]["shape"][:2]
     top, shared = stated.get("top_k", k), stated.get("fused_shared_experts", 0)
     routed, groups = _routing(view, rows, top, (local - shared) * ep, ep)
-    own = rows if view.moe_rows is not None else routing_rows(view, rows)[0]
+    own = rows if view.moe_routed_rows is not None else routing_rows(view, rows)[0]
     dealt = -(-own // ep) if shared else 0
     picks, groups = routed + dealt * shared, groups + shared
     b = _fmt(args["w1"]["dtype"])
