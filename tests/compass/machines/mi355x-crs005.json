@@ -6,6 +6,21 @@
     "date": "2026-11-11",
     "origin": "mixed",
     "origins": {
+      "device.vendor": {
+        "origin": "datasheet"
+      },
+      "device.product_name": {
+        "origin": "assumed"
+      },
+      "device.compute_units": {
+        "origin": "assumed"
+      },
+      "device.capability": {
+        "origin": "assumed"
+      },
+      "device.properties.total_memory": {
+        "origin": "assumed"
+      },
       "device.name": {
         "origin": "probed",
         "model": "/shared_nfs/huggingface_models/deepseek-ai/DeepSeek-V4-Pro",
@@ -34,28 +49,7 @@
         "source_root": "commit:f6e1fa77d",
         "record": "sha256:622cbece7a489b55bf75879131b4456d21af34daa31e8294ba63625f6a354dfb"
       },
-      "device.software_pinned_to.rocm": {
-        "origin": "probed",
-        "model": "/shared_nfs/huggingface_models/deepseek-ai/DeepSeek-V4-Pro",
-        "width": 8,
-        "source_root": "commit:f6e1fa77d",
-        "record": "sha256:622cbece7a489b55bf75879131b4456d21af34daa31e8294ba63625f6a354dfb"
-      },
-      "device.software_pinned_to.aiter": {
-        "origin": "probed",
-        "model": "/shared_nfs/huggingface_models/deepseek-ai/DeepSeek-V4-Pro",
-        "width": 8,
-        "source_root": "commit:f6e1fa77d",
-        "record": "sha256:622cbece7a489b55bf75879131b4456d21af34daa31e8294ba63625f6a354dfb"
-      },
-      "device.software_pinned_to.rccl": {
-        "origin": "probed",
-        "model": "/shared_nfs/huggingface_models/deepseek-ai/DeepSeek-V4-Pro",
-        "width": 8,
-        "source_root": "commit:f6e1fa77d",
-        "record": "sha256:622cbece7a489b55bf75879131b4456d21af34daa31e8294ba63625f6a354dfb"
-      },
-      "device.software_pinned_to.torch": {
+      "device.software_pinned_to": {
         "origin": "probed",
         "model": "/shared_nfs/huggingface_models/deepseek-ai/DeepSeek-V4-Pro",
         "width": 8,
@@ -171,6 +165,13 @@
     "notes": "one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo start at f6e1fa77d | MI355X datasheet | no probe fills these | no card has a ptl directory | probe_device.py: GEMM, read, write, copy, graph and link samples | probe_device.py: empty kernels queued under a trace run's profiler | crsuse2-m2m-v3-005 writing into -013 over ionic_N, the rails of matched-rail Mooncake. At f371241a0, the source root, rdma_link.py's bench (005's GPUs into 013's, the 1P1D deployment's RDMA settings) read the port rate on all sixteen ports and timed every GPU's writes on its own rail and the next GPU's, and one 1P1D run of #975's EP-off cell at c=64 for 600 s recorded its KV writes. rdma_link.py fit BENCH RECORD at 5f5cccf1a gives the values: the port rate, the latency fitted per round on the bench's writes, and the derate of the run's KV writes that no other write was in flight beside on their prefill rank or rail. The rate's and the latency's record is the bench's sha256; the derate's is the sha256 that fit prints over the run's writes files"
   },
   "device": {
+    "vendor": "amd",
+    "product_name": "AMD Instinct MI355X",
+    "compute_units": 256,
+    "capability": [9, 5],
+    "properties": {
+      "total_memory": 309237645312
+    },
     "name": "MI355X",
     "arch": "gfx950",
     "count_per_node": 8,

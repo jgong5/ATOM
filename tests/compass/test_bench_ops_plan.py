@@ -34,7 +34,6 @@ from atom.compass.fit import ops as fit_ops
 from atom.compass.run import memory, step_grid
 from atom.compass.runner.overrides import schedulable_ladder
 from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import PINNED
 from atom.config import Config
 from atom.utils import forward_context as fctx
 
@@ -107,7 +106,7 @@ def bench(tmp_path, monkeypatch):
     )
     run = {
         "device": [{"index": 6, "name": spec.value("device.name")}],
-        "stack": {c: spec.value(f"device.software_pinned_to.{c}") for c in PINNED},
+        "stack": spec.value("device.software_pinned_to"),
         "ptl": "disabled",
         "host_key": {"model": "sha256:" + "0" * 64, "host_cpu": "cpu", "atom": "a"},
         "source": {"revision_kind": "tree", "revision": "a" * 40},

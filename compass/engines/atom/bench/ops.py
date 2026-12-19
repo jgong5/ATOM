@@ -4719,9 +4719,7 @@ def _coverage_main(argv: list[str], atom_args: list[str]) -> dict:
     records = [json.loads(line) for line in lines]
     store = ArtifactStore(args.store)
     arch = json.loads((out / "run.json").read_text())["device"][0]["arch"]
-    if arch not in driverless.DEVICES:
-        declared = sorted(driverless.DEVICES)
-        raise ValueError(f"no declared device for {arch}; declared: {declared}")
+    driverless.declared(arch)
     # aiter resolves its arch and fp8 dtype at import; the config holds the dtype.
     driverless.import_aiter_on(arch)
     config = atom_config(atom_args)

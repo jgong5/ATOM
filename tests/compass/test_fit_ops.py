@@ -23,7 +23,6 @@ from atom.compass.capture.forward import prefill
 from atom.compass.capture.peers import MORI
 from atom.compass.fit import ops, publish
 from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import PINNED
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 SPEC = MachineSpec.from_mapping(
@@ -57,7 +56,7 @@ def _point(b, ns, kernel="k", n=128, context=1024, cu=False):
 
 
 def _run(ptl="disabled", root="a" * 40):
-    stack = {c: SPEC.value(f"device.software_pinned_to.{c}") for c in PINNED}
+    stack = SPEC.value("device.software_pinned_to")
     card = {"index": 6, "name": SPEC.value("device.name")}
     return {
         "device": [card | {"arch": SPEC.value("device.arch")}],
