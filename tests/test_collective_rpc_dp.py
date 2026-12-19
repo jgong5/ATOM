@@ -489,6 +489,15 @@ def test_a_duplicate_dp_reply_is_ignored():
     assert [r.value for r in results] == ["first"]
 
 
+def test_a_duplicate_reply_while_another_dp_rank_is_awaited_is_ignored():
+    mgr = _mgr(2)
+    replies = [_tp_body(None, results=[_tp(0, v)]) for v in ("first", "second", "dp1")]
+    # Delivered in call order: rank 0's duplicate arrives before rank 1 answers.
+    mgr.broadcast_utility_command = _answering(mgr, replies, ranks=[0, 0, 1])
+    results = mgr.collective_rpc("m", timeout=WAIT_S)
+    assert [r.value for r in results] == ["first", "dp1"]
+
+
 def test_two_overlapping_calls_keep_their_own_replies():
     """The bug the router exists to close."""
     mgr = _mgr(1)
