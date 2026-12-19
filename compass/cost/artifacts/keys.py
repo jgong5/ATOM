@@ -258,8 +258,6 @@ class Key:
         return f"{self.kind}({stated})"
 
 
-#: The order a stack's components key in: these first, the rest by name.
-STACK_ORDER = ("rocm", "aiter", "rccl")
 #: The PTL state of a card with no `ptl` directory, and of a spec that states none.
 NO_PTL = "disabled"
 
@@ -267,16 +265,9 @@ NO_PTL = "disabled"
 def platform_of(device: str, stack: Mapping[str, str], ptl: str) -> dict:
     """The platform of `device`, `<name> <arch>`, running `stack`, {component:
     version} as a spec pins it, with its cards' PTL state `ptl`, by field: the
-    device, the software stack, every component but torch in `STACK_ORDER`,
-    the PTL state and torch, where the stack states it."""
-    named = sorted(
-        stack,
-        key=lambda c: (
-            STACK_ORDER.index(c) if c in STACK_ORDER else len(STACK_ORDER),
-            c,
-        ),
-    )
-    pins = " / ".join(f"{c} {stack[c]}" for c in named if c != "torch")
+    device, the software stack, every component but torch in the order
+    `stack` lists them, the PTL state and torch, where the stack states it."""
+    pins = " / ".join(f"{c} {v}" for c, v in stack.items() if c != "torch")
     fields = dict(zip((a.field for a in PLATFORM), (device, pins, ptl)))
     return fields | ({Axis.TORCH.field: stack["torch"]} if "torch" in stack else {})
 
