@@ -21,8 +21,8 @@ from atom.compass.backends.shape import BatchView
 from atom.compass.backends.step_labels import label, label_run
 from atom.compass.backends.step_linear_fit import fit, label_records
 from atom.compass.fit.samples import load
-from atom.compass.validate.bound import _split
 from atom.compass.validate.cost import cost_accuracy
+from compass.engines.atom.features import tbo_split as _split
 
 LAW = {
     "step": 0.03,

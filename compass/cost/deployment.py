@@ -15,6 +15,8 @@ import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from compass.cost.features import FeatureProvider
+
 
 @dataclasses.dataclass(frozen=True)
 class Deployment:
@@ -45,6 +47,8 @@ class Deployment:
     - `grid_digest`: the digest a graded run's summary records for the step
       grid bundle it priced with, which is then read back at it and checked
       against nothing here; None for a run, whose bundle is checked.
+    - `features`: the engine's step feature provider for the model, which
+      routes a step under the deployment's plan (`FeatureProvider.route`).
     """
 
     machine: Any = None
@@ -71,3 +75,4 @@ class Deployment:
     bounds: Mapping[str, int] = dataclasses.field(default_factory=dict)
     conditions: Callable | None = None
     grid_digest: str | None = None
+    features: FeatureProvider = dataclasses.field(default_factory=FeatureProvider)

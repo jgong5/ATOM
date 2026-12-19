@@ -1,118 +1,26 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""A recording runner's DeepSeek-V4.1 mono decode route (ROCm/ATOM #4032).
+"""A recording runner's DeepSeek-V4.1 mono decode runners (ROCm/ATOM #4032).
 
 A recording runner whose model ATOM wrapped for V4.1's mono decode
-(`install_mono_decode`) observes its steps with `Recording`, its
-architecture's provider with the mono route's features
-(`launch_features.Mono`): `for_runner` picks it. `Recording` stamps on each
-step the route its runners took, and `recorded_plan` states their plans in the
-host key's graph sets, which a fit and a run read back
-(`launch_features.stated`, `run._mono_plan`).
+(`install_mono_decode`) observes its steps with `features.Recording`, its
+architecture's provider with the mono route's features (`features.Mono`):
+`for_runner` picks it. `Recording` stamps on each step the route its runners
+took, and `recorded_plan` states their plans in the host key's graph sets,
+which a fit and a run read back (`features.stated`, `run._mono_plan`).
 """
 
 from __future__ import annotations
 
 import sys
 
-from compass.engines.atom import mono
-from compass.engines.atom.launch_features import (
+from compass.engines.atom.features import (
     LaunchFeatures,
-    Mono,
+    Recording,
     architecture,
     provider,
 )
-
-
-class Recording(Mono):
-    """`Mono` on a recording runner: `install` wraps the runner's routing
-    wrapper (`MonoDecodeModel.serves_step`, which its verify head and its
-    draft context write ask on every step, a replayed one too, a DP dummy's
-    not) and the draft's (`MonoDraftModel.block_backbone`, which a replay does
-    not call), and `run_model`, where a step's verdicts start and its
-    `running_bs` is read: a step neither wrapper answered replayed the graph
-    of that width, which ATOM captured on its mono kernels where the runner
-    held them. `recorded` states the runners' plans under `backends.mono.KEY`
-    (`recorded_plan`), once the graphs are captured."""
-
-    def install(self, runner) -> None:
-        if self.base.features:
-            self.base.install(runner)
-        target, draft = mono_models(runner)
-        seen = runner.compass_mono_seen = {"target": None, "draft": None, "mode": None}
-        serves = target.serves_step
-
-        def served(rows, embeds=False):
-            got = serves(rows, embeds)
-            seen["target"] = (int(rows), bool(got))
-            return got
-
-        target.serves_step = served
-        if getattr(target, "verify_head", None) is not None:
-            target.verify_head.serves_step = served
-        if draft is not None:
-            backbone = draft.block_backbone
-
-            def drafted(input_ids, positions, num_draft):
-                out = backbone(input_ids, positions, num_draft)
-                seen["draft"] = (int(input_ids.numel()), bool(draft._served))
-                return out
-
-            draft.block_backbone = drafted
-        launch = runner.run_model
-
-        def run_model(*args, **kwargs):
-            from atom.utils.forward_context import get_forward_context
-
-            seen["target"] = seen["draft"] = None
-            try:
-                context = get_forward_context().context
-            except AssertionError:  # no forward context: a step that settled no mode
-                context = None
-            seen["mode"] = getattr(context, "forward_mode", None)
-            return launch(*args, **kwargs)
-
-        runner.run_model = run_model
-
-    def recorded(self, runner) -> dict:
-        return {**self.base.recorded(runner), mono.KEY: recorded_plan(runner)}
-
-    def observe(self, runner) -> dict[str, float]:
-        """The step's route as its runners took it: the target's verdict its
-        routing wrapper last gave this step, the draft's its block backbone
-        gave; where a replay asked neither (a DP dummy's target, a replayed
-        draft), the width its graph was captured at (the step's `running_bs`)
-        and whether its runner held that width's kernels then, as ATOM's
-        capture decided it."""
-        observed = self.base.observe(runner) if self.base.features else {}
-        seen = runner.compass_mono_seen
-        plan = _plan_now(runner)
-        mode = seen["mode"]
-        bs = None if mode is None else int(mode.running_bs)
-        target, t_plan = seen["target"], plan["target"]
-        if target is None and bs is not None:
-            rows = bs * t_plan["verify_rows"]
-            held = (
-                t_plan["on"] and rows <= t_plan["max_rows"] and rows in t_plan["held"]
-            )
-            target = (rows, held)
-        draft, d_plan = seen["draft"], plan["draft"]
-        if draft is None and bs is not None and d_plan is not None:
-            rows = bs * d_plan["block_rows"]
-            held = (
-                d_plan["on"] and bs <= d_plan["max_requests"] and rows in d_plan["held"]
-            )
-            draft = (bs, held)
-        mega = t_plan["mega_from"]
-        kind = mono.STD
-        if target is not None and target[1]:
-            kind = mono.MEGA if mega is not None and target[0] >= mega else mono.MONO
-        drafted = (
-            None if d_plan is None else (mono.MONO if draft and draft[1] else mono.STD)
-        )
-        seen["target"] = seen["draft"] = seen["mode"] = None
-        return {**observed, **mono.features((kind, drafted))}
 
 
 def for_runner(runner) -> LaunchFeatures:
@@ -165,7 +73,7 @@ def _chain(model):
 
 
 def recorded_plan(runner) -> dict:
-    """The plan summary (`backends.mono`) of the mono runners `runner` serves
+    """The plan summary (`features`) of the mono runners `runner` serves
     through: their plans, the widths each holds and refuses, whether it bound
     (``on``), and the poll spacing this process's kernels were built with."""
     from atom.mono import polling

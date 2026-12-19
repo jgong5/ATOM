@@ -187,7 +187,7 @@ of the offload-tier loads its DP group parked at its step
 that admits a request, and absent from an entry whose ``E`` laws hold them;
 ``skip``, segments zeroed for a what-if run, which the graders refuse;
 ``columns``, per kind and segment, coefficients on launch features
-(`backends.launch_features`), predicted under the graph sets ``key``'s engine
+(`features`), predicted under the graph sets ``key``'s engine
 states, which the run takes as its own, since it records no graphs; a key stating
 other prefill token-graph buckets than its runner's refuses (`refuse_other_buckets`);
 ``tokenizer``, the served tokenizer's ``backend`` (``fast`` or ``slow``), the
@@ -685,7 +685,7 @@ def pick_fitted(run: dict, name: str, config) -> None:
     (`_fitted_here`), host laws' read less the graph sets their key states."""
     if not isinstance(run.get(name), list):
         return
-    from compass.engines.atom.launch_features import GRAPHS
+    from compass.engines.atom.features import GRAPHS
     from compass.engines.atom.run.step_grid import keyed
 
     engines = {
@@ -870,12 +870,12 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
     sets state others; `run` replaces `spec()`."""
     if not buckets or (run := spec() if run is None else run) is None:
         return
-    from compass.engines.atom import launch_features
+    from compass.engines.atom.features import stated
     from compass.engines.atom.run.step_grid import BUCKETS
 
     pick_fitted(run, "host", config)
     host = run.get("host") or {}
-    graphs = _holds_laws(host) and launch_features.stated(host.get("key"))[1]
+    graphs = _holds_laws(host) and stated(host.get("key"))[1]
     if graphs and (theirs := graphs["token"]["prefill"]) != list(buckets):
         raise ValueError(
             f"the host laws' key states the prefill token-graph buckets {theirs}, "
@@ -929,7 +929,7 @@ def refuse_unfitted_host(host: dict, config, platform: dict) -> None:
     records none, and its engine config read at their ladder where this run's
     is a prefix of it."""
     from compass.cost.artifacts import Kind, keyed_platform
-    from compass.engines.atom.launch_features import GRAPHS, stated
+    from compass.engines.atom.features import GRAPHS, stated
     from compass.pricing.step.step_grid_plan import at_ladder
 
     ours = _holds_laws(host) and {
@@ -979,7 +979,7 @@ LOCAL = ".local"
 #: This server's ``host`` entry among several, which `tokenizer` resolves.
 _frontend_host: dict | None = None
 #: The laws a pipeline's ``host`` entry holds per stage, in its parts under
-#: ``stages``, and never beside them (with `launch_features.PATHS`).
+#: ``stages``, and never beside them (with `pricing.step.launch.PATHS`).
 STAGE_HOST = ("laws", "admit", "columns")
 
 
@@ -1078,7 +1078,6 @@ def _check_host(path, host: dict) -> None:
     entry is with no key or parts of its own, and none of `STAGE_HOST` beside
     them."""
     from compass.cost.cost import IDLE_GROUP_PERIOD
-    from compass.engines.atom.launch_features import LONG_TOKENS, PATHS
     from compass.engines.atom.runner.overrides import (
         ADMISSION_IN_E,
         ADMIT_PARK_WIDTH,
@@ -1088,6 +1087,7 @@ def _check_host(path, host: dict) -> None:
         SEGMENTS,
         launch_pool_entry,
     )
+    from compass.pricing.step.launch import LONG_TOKENS, PATHS
     from compass.pricing.step.step_labels import (
         DECODE_QUEUED,
         FIRST_LAUNCH_KEY,
@@ -3403,13 +3403,13 @@ def _mono_plan(run: dict, config, machine) -> dict | None:
     stating each step's route), with the widths the run file's host entry
     recorded refused; None where mono does not serve the deployment. A host
     entry recorded under a plan this run would not route by is refused
-    (`backends.mono.with_recorded`)."""
-    from compass.engines.atom import launch_features, mono
+    (`features.with_recorded`)."""
+    from compass.engines.atom.features import KEY, stated, with_recorded
     from compass.engines.atom.run.mono_plan import plan_of
 
     plan = plan_of(config, machine.value("device.arch"))
-    graphs = launch_features.stated((run.get("host") or {}).get("key"))[1]
-    return mono.with_recorded(plan, (graphs or {}).get(mono.KEY), "the host entry")
+    graphs = stated((run.get("host") or {}).get("key"))[1]
+    return with_recorded(plan, (graphs or {}).get(KEY), "the host entry")
 
 
 def runner(model_runner, tree) -> None:
@@ -3425,7 +3425,7 @@ def runner(model_runner, tree) -> None:
     from compass.cost.memory import ModelTerms, device_readings
     from compass.cost.memory.check import record
     from compass.cost.registry import priced_key
-    from compass.engines.atom.launch_features import LONG_TOKENS, PATHS, stated
+    from compass.engines.atom.features import architecture, provider, stated
     from compass.engines.atom.runner.overrides import (
         ADMISSION_IN_E,
         HostDeviceRecurrence,
@@ -3433,6 +3433,7 @@ def runner(model_runner, tree) -> None:
         install_device_readings,
     )
     from compass.pricing import build_backend
+    from compass.pricing.step.launch import LONG_TOKENS, PATHS
     from compass.pricing.step.step_labels import DECODE_QUEUED, STALLS, WAITS
 
     config = model_runner.config
@@ -3471,7 +3472,7 @@ def runner(model_runner, tree) -> None:
         idle_group_s(run[STEP_LINEAR], config)
     machine = _machine(run)
     platform = machine_platform(machine)
-    model_runner.compass_mono = _mono_plan(run, config, machine)
+    plan = model_runner.compass_mono = _mono_plan(run, config, machine)
     if STEP_GRID in run:
         refuse_context_parallel(STEP_GRID, config)
     from compass.engines.atom.run import memory
@@ -3507,7 +3508,10 @@ def runner(model_runner, tree) -> None:
             "that reads it"
         )
     ep = ep_width(tree) if OP_GRAPH in run else 1
-    backend = build_backend(run, deployment(run, config, machine, tree, ep, lazy))
+    routed = provider(architecture(config)).routed(plan)
+    backend = build_backend(
+        run, deployment(run, config, machine, tree, ep, lazy, features=routed)
+    )
     measured = memory.load(
         run.get("store"), config, machine, model_runner.rank, carried
     )
@@ -3641,12 +3645,14 @@ def deployment(
     ep: int = 1,
     lazy: dict | None = None,
     env: dict | None = None,
+    features=None,
 ):
     """What the backends the run file `run` names read of `config` on
     `machine` (`Deployment`), each field read only where one of them reads it;
     with `tree`, the model built on the meta device, the walk the step
     roofline prices and what it reads beside it, where `run` names the
-    roofline. `ep`, `lazy` and `env` are the op graph's (`op_graph`)."""
+    roofline. `ep`, `lazy` and `env` are the op graph's (`op_graph`);
+    `features`, the step feature provider a step linear law routes by."""
     from compass.cost.deployment import Deployment
 
     pp, rank = _pipeline(config)
@@ -3662,6 +3668,8 @@ def deployment(
     roofline = tree is not None and (run.get(STEP_ROOFLINE) is True or STEP_GRID in run)
     if STEP_LINEAR in run or roofline:
         fields["dp_attention"] = config.enable_dp_attention
+    if features is not None:
+        fields["features"] = features
     if STEP_STUB in run or roofline:
         # A pipeline stage is priced for its own span of the stack.
         start, end, fields["stage_share"] = _stage_span(config)

@@ -39,10 +39,8 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts import Kind, keyed_platform
 from atom.compass.backends.launch_features import (
     GRAPHS,
-    PATHS,
     REGISTRY,
     LaunchFeatures,
-    path,
     stated,
 )
 from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
@@ -65,6 +63,7 @@ from atom.compass.fit.host_blocks import (
     steady_windows,
 )
 from atom.compass.validate.runs import SIDES
+from compass.pricing.step.launch import PATHS, path
 
 SPLIT = 120
 #: A step of the decode client run's span that decodes where the others

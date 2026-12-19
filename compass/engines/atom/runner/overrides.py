@@ -493,7 +493,7 @@ class HostDeviceRecurrence:
     sets predicting them, refuses a column naming a feature it lacks; a
     pipeline stage refuses any column. `paths[kind][segment]`, from a host
     fit under `COMPASS_FIT_HOST_KIND_BLOCKS=1` (`fit.host_blocks`), maps a
-    launch path (`launch_features.path`), a batch's `compass_path`, which its
+    launch path (`pricing.step.launch.path`), a batch's `compass_path`, which its
     caller sets from `path`, to the constant that segment takes on it in
     place of its law's own; a path it does not name keeps the law's. A
     pipeline stage refuses them, as it does columns. `stalls`, a host entry's
@@ -886,11 +886,11 @@ class HostDeviceRecurrence:
         return provider.predict(view, graphs) if self._launch_columns else {}
 
     def path(self, view: Any) -> str | None:
-        """A step's launch path (`launch_features.path`) from its `BatchView`
+        """A step's launch path (`pricing.step.launch.path`) from its `BatchView`
         `view` and the features `launch`'s provider predicts for it, which a
         batch's `compass_path` holds; None where the laws state neither
         `paths` nor `stalls`."""
-        from compass.engines.atom.launch_features import path
+        from compass.pricing.step.launch import path
 
         if not self.paths and not self.stalls:
             return None
