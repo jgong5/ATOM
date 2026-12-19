@@ -439,19 +439,18 @@ def gathered_off_default(
     return None if gathered == dp * rows else gathered
 
 
-def _drafter_g(view: BatchView, phase: str) -> int | None:
-    """The G a step's drafter's graph is read and priced at:
-    `draft_moe_routed_rows`, or for a prefill whose view states neither it nor
-    `draft_bs` its target's `moe_routed_rows`, since `trace ops --population`
-    traces that drafter in its target's forward and publishes it at its
-    target's shape."""
-    if (
-        phase == "prefill"
-        and view.draft_moe_routed_rows is None
-        and view.draft_bs is None
-    ):
-        return view.moe_routed_rows
-    return view.draft_moe_routed_rows
+def drafter_g(
+    phase: str, gathered: int | None, draft_gathered: int | None, draft_bs: int | None
+) -> int | None:
+    """The G a step's drafter's graph is read and priced at, of a step of
+    `phase` whose target's MoE gathered `gathered` rows, its drafter's first
+    pass `draft_gathered`, and whose drafter's later passes ran at `draft_bs`:
+    `draft_gathered`, or for a prefill that states neither it nor `draft_bs`
+    its target's `gathered`, where `trace ops --population` lists that drafter
+    (`capture.population_steps`)."""
+    if phase == "prefill" and draft_gathered is None and draft_bs is None:
+        return gathered
+    return draft_gathered
 
 
 def real_rows(own: int, gathered: int | None, tokens: int | None, dummies: int):
@@ -741,7 +740,7 @@ class OpGraphBackend(CostBackend):
         tokens, its MoE's gathered at the width; a prefill's, its width.
         With `draft`, its drafter's: its first pass at its rows, unpadded, G
         `draft_moe_routed_rows` off its rows' default, a prefill's that states
-        neither it nor `draft_bs` its target's (`_drafter_g`); its later
+        neither it nor `draft_bs` its target's (`drafter_g`); its later
         passes at `draft_bs`,
         G every rank's `draft_bs`; the first pass's gathered a rows' count, the
         later passes' a width's. A view stating `draft_rows`, a record's from
@@ -772,7 +771,11 @@ class OpGraphBackend(CostBackend):
         if draft and self.drafts > 1 and view.draft_rows:
             width = b
         ran = phase == "decode" and width or t
-        gathered = _drafter_g(view, phase) if draft else view.moe_routed_rows
+        gathered = view.moe_routed_rows
+        if draft:
+            gathered = drafter_g(
+                phase, gathered, view.draft_moe_routed_rows, view.draft_bs
+            )
         at = t if draft else ran
         g = gathered_off_default(phase, at, gathered, self.dp, drafts)
         rows = [(r.query_tokens, r.context_tokens) for r in view.requests]
@@ -815,7 +818,7 @@ class OpGraphBackend(CostBackend):
     ) -> tuple[str, dict]:
         """The graph the step reads, by its shape and output, and its region;
         with `draft`, its drafter's, a decode's at its rows, at its G
-        (`_drafter_g`), its later passes at `draft_bs`; else a target that
+        (`drafter_g`), its later passes at `draft_bs`; else a target that
         pads past its rows without a replay at `target_bs`, as a block
         drafter's draft-KV pass in
         its step is read (`draft` is `KV`). With `micro_batch`, a
@@ -837,7 +840,11 @@ class OpGraphBackend(CostBackend):
                     shape = ("decode", len(rows), width or shape[2])
                     width = None
                 none = "" if output else " that produces no output"
-                gathered = _drafter_g(view, shape[0]) if own else view.moe_routed_rows
+                gathered = view.moe_routed_rows
+                if own:
+                    gathered = drafter_g(
+                        shape[0], gathered, view.draft_moe_routed_rows, view.draft_bs
+                    )
                 g = () if gathered is None else (gathered,)
                 drafted = {"draft": draft} if draft else {}
                 # A decode whose rows verify fewer drafts than its drafter's.
