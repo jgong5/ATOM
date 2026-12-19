@@ -212,7 +212,7 @@ ROW_PARALLEL = (
 )
 VOCAB_EMBEDDING = "atom/model_ops/embed_head.py:179 in forward"
 VOCAB_LM_HEAD = "atom/model_ops/embed_head.py:387 in gather_logits"
-SAMPLER = "atom/model_engine/model_runner.py:4217 in postprocess"
+SAMPLER = "atom/model_engine/model_runner.py:4396 in postprocess"
 
 # Where a free symbol stops being free, each as the value it takes and the
 # innermost ATOM frames it takes it through. Three, and in an order: a symbol
@@ -226,7 +226,7 @@ SAMPLER = "atom/model_engine/model_runner.py:4217 in postprocess"
 # bound, `_pad_tokens`, which `stage_decode` calls.
 SITE_ONE = (
     "2",
-    ("atom/model_ops/attentions/backends.py:1354 in _pad_tokens",),
+    ("atom/model_ops/attentions/backends.py:1350 in _pad_tokens",),
 )
 # The H2D publication binds each staged buffer in `ModelRunner.__init__` and
 # checks that its host and device sides have one shape. With a symbol on every
@@ -234,7 +234,7 @@ SITE_ONE = (
 # no staged dimension is free by the time a step begins.
 SITE_TWO = (
     "16384",
-    ("atom/utils/h2d.py:133 in bind", "atom/utils/h2d.py:297 in __init__"),
+    ("atom/utils/h2d.py:159 in bind", "atom/utils/h2d.py:323 in __init__"),
 )
 # The MRoPE positions' host view, reached once site one no longer takes
 # `__index__` of the bound. It slices the staged buffer's flattened numpy array
@@ -243,10 +243,10 @@ SITE_TWO = (
 # so this comes before the publication's count check, `H2D_COUNT_CHECK`.
 SITE_THREE = (
     "2",
-    ("atom/model_ops/attentions/backends.py:1139 in _mrope_cpu_view",),
+    ("atom/model_ops/attentions/backends.py:1135 in _mrope_cpu_view",),
 )
 # The H2D publication's count check, `operator.index` of each staged count.
-H2D_COUNT_CHECK = "atom/utils/h2d.py:51 in _count"
+H2D_COUNT_CHECK = "atom/utils/h2d.py:77 in _count"
 
 # `CpuGpuBuffer.__init__` as it is on this tree, and how many buffers one
 # runner builds through it. ATOM's own `__init__` executes under this capture,
@@ -460,38 +460,35 @@ OP_FAMILIES = (
 COST_BEARING_FAMILIES = ("gemm", "attention", "normalisation")
 
 # The applicability of the step-symbol pass: where the traced graph stops being
-# valid. Two kinds of bound, none an equality, which is the same fact as
+# valid. Two bounds, neither an equality, which is the same fact as
 # `replacements` being empty:
 #
-# * staging buffers' capacities read against the step's width -- ATOM's
-#   `max_num_batched_tokens`, its largest attention batch and its
-#   `max_num_seqs`;
-# * the linear-attention decode metadata's copy into a 512-row buffer past the
-#   step's rows (`_attach_gdn_decode_metadata`), which torch guards as neither
-#   empty nor one row.
+# * a staged buffer of ATOM's `max_num_seqs`, 512 rows, sliced to the step's
+#   rows;
+# * the block table's stage (`stage` in `atom/utils/block_tables.py`, upstream
+#   PR 3444), which copies the whole prefix for a step of at most
+#   `plain_rows` rows, 64 here, and tracks the rows of a wider one.
+#
+# The second implies every other bound this pass met before upstream PR 3444:
+# the staging buffers' capacities read against the step's width (ATOM's
+# `max_num_batched_tokens`, 28 tokens a row, and its largest attention batch,
+# 128 rows) and the linear-attention decode metadata's copy into a 512-row
+# buffer past the step's rows (`_attach_gdn_decode_metadata`), which torch
+# guarded as neither empty nor one row. Torch records no guard its value ranges
+# already decide, so these no longer show.
 #
 # A third, the split count of the greedy sampler's argmax, went with that
 # argmax: a step with no greedy row runs none (#3839), and this one samples
 # every row at its temperature.
 #
-# TP2 installs one fewer of them. The per-token bound is the one that goes: the
-# width halves each rank's share of the rows that bound reads, and what is left
-# is implied by the per-sequence bounds that both widths install. Asserted per
-# width rather than as a shared set, because the difference is a property of
-# the step and worth failing on if it changes. The set is the same at every
-# step width this file traces, but for `width_floor`.
-EXPECTED_GUARDS = {
-    1: frozenset(
-        {
-            "28*<axis> <= 8192",
-            "<axis> < 128",
-            "<axis> <= 512",
-            "Ne(512 - <axis>, 0)",
-            "Ne(512 - <axis>, 1)",
-        }
-    ),
-}
-EXPECTED_GUARDS[2] = EXPECTED_GUARDS[1] - {"28*<axis> <= 8192"}
+# TP2 installs the same two. Before upstream PR 3444 it installed one fewer than
+# TP1, the per-token bound, which halving each rank's share of the rows left
+# implied by the per-sequence bounds. Asserted per width rather than as a
+# shared set, because a difference is a property of the step and worth failing
+# on if it changes. The set is the same at every step width this file traces,
+# but for `width_floor`.
+EXPECTED_GUARDS = {1: frozenset({"<axis> <= 512", "<axis> <= 64"})}
+EXPECTED_GUARDS[2] = EXPECTED_GUARDS[1]
 
 
 # The one guard that names the width it was traced at: `build_cu_seqlens`
@@ -531,21 +528,21 @@ EXPECTED_HOST_RESOLUTIONS = {
     "atom/model_ops/attentions/aiter_attention.py:1075 in stage_decode": 1,
     "atom/model_ops/attentions/aiter_attention.py:1077 in stage_decode": 1,
     "atom/model_ops/attentions/aiter_attention.py:1078 in stage_decode": 2,
-    "atom/model_ops/attentions/backends.py:176 in query_lengths": 1,
-    "atom/model_ops/attentions/backends.py:753 in prepare_block_tables": 1,
-    "atom/model_ops/attentions/backends.py:1137 in _mrope_cpu_view": 1,
-    "atom/model_ops/attentions/backends.py:1139 in _mrope_cpu_view": 1,
-    "atom/model_ops/attentions/backends.py:1192 in _build_mrope_decode_positions": 1,
-    "atom/model_ops/attentions/backends.py:1274 in decode_spans": 1,
-    "atom/model_ops/attentions/backends.py:1354 in _pad_tokens": 2,
-    "atom/model_ops/attentions/backends.py:1355 in _pad_tokens": 2,
+    "atom/model_ops/attentions/backends.py:172 in query_lengths": 1,
+    "atom/model_ops/attentions/backends.py:749 in prepare_block_tables": 1,
+    "atom/model_ops/attentions/backends.py:1133 in _mrope_cpu_view": 1,
+    "atom/model_ops/attentions/backends.py:1135 in _mrope_cpu_view": 1,
+    "atom/model_ops/attentions/backends.py:1188 in _build_mrope_decode_positions": 1,
+    "atom/model_ops/attentions/backends.py:1270 in decode_spans": 1,
+    "atom/model_ops/attentions/backends.py:1350 in _pad_tokens": 2,
+    "atom/model_ops/attentions/backends.py:1351 in _pad_tokens": 2,
     "atom/model_ops/attentions/token_layout/batch_ids.py:53 in build_batch_ids": 1,
     "atom/model_ops/attentions/token_layout/batch_ids.py:86 in build_cu_seqlens": 2,
-    "atom/model_engine/model_runner.py:642 in prepare_input_ids": 3,
-    "atom/model_engine/model_runner.py:691 in _stage_input_ids": 2,
+    "atom/model_engine/model_runner.py:742 in prepare_input_ids": 3,
+    "atom/model_engine/model_runner.py:791 in _stage_input_ids": 2,
     # whether any row samples greedily, read on the host (#3839)
-    "atom/model_engine/model_runner.py:902 in _any_greedy": 1,
-    "atom/model_engine/model_runner.py:3207 in prepare_sample": 1,
+    "atom/model_engine/model_runner.py:1002 in _any_greedy": 1,
+    "atom/model_engine/model_runner.py:3396 in prepare_sample": 1,
     "atom/utils/forward_context.py:372 in decide": 1,
     H2D_COUNT_CHECK: WIDTH_COUNTED_COPIES,
 }

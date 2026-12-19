@@ -105,6 +105,11 @@ class Engine:
     def _step(self):
         scheduled = self.scheduler.schedule()
         if scheduled is None or scheduled[0] is None or not scheduled[0].req_ids:
+            # ATOM's `flush_owed_output` (upstream PR 4289)
+            if self.scheduler.owes_output():
+                self.scheduler.postprocess(
+                    (), self.runner.flush_deferred_output(), batch=None
+                )
             return
         batch, seqs = scheduled
         reply = self.runner.forward(batch)

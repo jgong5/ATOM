@@ -73,7 +73,9 @@ OVERRIDDEN = {
     "get_num_blocks",
     "allocate_kv_cache",
     "capture_cudagraph",
+    "warmup_kv_cache",
     "forward",
+    "flush_deferred_output",
 }
 
 
@@ -143,7 +145,7 @@ def test_every_replaced_method_exists_on_the_class_being_replaced():
     assert OVERRIDDEN <= _methods(_classes(ATOM_RUNNER)["ModelRunner"])
 
 
-def test_the_difference_from_the_in_tree_non_allocating_runner_is_five_methods():
+def test_the_difference_from_the_in_tree_non_allocating_runner_is_seven_methods():
     """`RapidServeModelRunner` is the working non-allocating runner in the tree.
 
     It overrides two things this one does not. `__init__`: it has to bind a
@@ -154,14 +156,18 @@ def test_the_difference_from_the_in_tree_non_allocating_runner_is_five_methods()
     anything back from -- the base's zero is the right answer here, not an
     override that was forgotten.
 
-    This one overrides three things it does not. `capture_cudagraph`:
+    This one overrides five things it does not. `capture_cudagraph`:
     RapidServe allocates no weights of its own but imports real ones over CUDA
     IPC, so it has a model to trace and keeps ATOM's capture. This runner has
     none, and ATOM's capture zeroes device buffers and opens a graph pool
-    before it finds that out. `_read_device_memory` and
-    `_estimate_cudagraph_overhead`: the two calls through which
+    before it finds that out. `warmup_kv_cache` likewise: ATOM's own runs a
+    forward on the device to fill its allocator's cache. `_read_device_memory`
+    and `_estimate_cudagraph_overhead`: the two calls through which
     `get_num_blocks` reaches the device, which RapidServe leaves alone because
     it runs on the card it is sizing and this runner does not.
+    `flush_deferred_output`: RapidServe's forward is ATOM's, whose token
+    processor queues the copy ATOM's flush reads; this runner's forward
+    queues none, so its own stream answers the flush.
 
     Its `_init_weight_params_on_meta` is not in the difference because it is not
     an override -- it is a helper the base does not have.
@@ -171,8 +177,10 @@ def test_the_difference_from_the_in_tree_non_allocating_runner_is_five_methods()
     assert template - OVERRIDDEN == {"__init__", "_kv_budget_extra_reserve"}
     assert OVERRIDDEN - template == {
         "capture_cudagraph",
+        "warmup_kv_cache",
         "_read_device_memory",
         "_estimate_cudagraph_overhead",
+        "flush_deferred_output",
     }
 
 

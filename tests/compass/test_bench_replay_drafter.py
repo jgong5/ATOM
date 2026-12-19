@@ -83,7 +83,11 @@ def scheduled(built):
             "rows": [[int(q), int(c), i >= prefill] for i, (q, c) in enumerate(rows)],
             "produces_output": batch.produces_output(),
         }
-        out.append((batch, line, [len(t) for t in batch.block_tables]))
+        # A batch of no request, once every running one's in-flight tokens
+        # reach its output budget (upstream PR 4289), only lands them. Its
+        # record line is a dummy run, which no replay or plan reads.
+        if batch.total_seqs_num:
+            out.append((batch, line, [len(t) for t in batch.block_tables]))
         scheduler.postprocess(
             list(seqs.values()),
             ScheduledBatchOutput(**stream.step(batch)),

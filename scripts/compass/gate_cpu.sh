@@ -6,6 +6,9 @@
 #
 # Excluded, and why neither is a judgement call:
 #   tests/plugin/          needs sglang + vllm -- in neither image
+#   tests/gpu/             upstream's GPU suite, which fails without a GPU:
+#                          collected in a process of its own, so its imports
+#                          are checked, and none of it run; gate_gpu.sh runs it
 #   cpu_gate_exclude.txt   files that reach the driver, most at *collection*
 #                          time via rocminfo, the rest on a driver call after
 #                          collecting. That file names which is which and
@@ -15,6 +18,9 @@
 # the source paths whose only coverage is in the excluded set; a diff touching
 # one of them fails this gate with an instruction to run gate_gpu.sh. Before
 # that, the rule was a sentence in a design document and nothing read it.
+#
+# tests/compile_only/, upstream's compile-only suite, runs in a process of its
+# own under the arch and CU count its runner sets (_lib.sh, COMPASS_COMPILE_ENV).
 #
 # Run in the CPU container. Regenerate the exclusion list with
 # regen_cpu_gate_exclude.sh; never hand-edit the GENERATED section.
@@ -102,7 +108,8 @@ compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
 compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"
 TRIGGERS=$ROOT/scripts/compass/gpu_gate_triggers.txt
 [ -r "$TRIGGERS" ] || { printf 'FATAL: cannot read %s\n' "$TRIGGERS" >&2; finish 94 "trigger list unreadable; nothing was run"; }
-printf 'gate:   %s files excluded + tests/plugin, %s run alone\n' "$NEX" "${#ALONE_FILES[@]}"
+printf 'gate:   %s files excluded + tests/plugin, %s run alone, %s collected only, %s apart\n' \
+    "$NEX" "${#ALONE_FILES[@]}" "$COMPASS_GPU_SUITE" "$COMPASS_COMPILE_SUITE"
 
 # --- does this change need the GPU gate? -------------------------------------
 # Answered here, enforced after pytest, so a run yields both answers rather than
@@ -214,7 +221,8 @@ DURATIONS=$ROOT/scripts/compass/cpu_gate_durations.txt
 CF=()
 [ -d tests/compass ] && mapfile -t CF < <(find tests/compass \( -name 'test_*.py' -o -name '*_test.py' \) | sort |
     grep -vxF -f <(printf '%s\n' "${ALONE_FILES[@]}"))
-mapfile -t RF < <(find tests \( -path tests/compass -o -path tests/plugin \) -prune -o \
+mapfile -t RF < <(find tests \( -path tests/compass -o -path tests/plugin -o -path "$COMPASS_GPU_SUITE" \
+    -o -path "$COMPASS_COMPILE_SUITE" \) -prune -o \
     \( -name 'test_*.py' -o -name '*_test.py' \) -print | sort |
     grep -vxF -f <(printf '%s\n' "${IGN[@]#--ignore=}" "${ALONE_FILES[@]}"))
 ALONE=("${ALONE_FILES[@]}")
@@ -245,7 +253,8 @@ trap 'rm -rf "${HARNESS:-}" "$LOGS"' EXIT
 # More than one of these processes runs cargo in atom/mesh (_lib.sh,
 # compass_cargo_serial).
 [ -z "$CARGO_BIN" ] || compass_cargo_serial "$LOGS" "$MESH" || finish $? "$WHY; pytest was not run"
-PYTEST=(tests/ "${IGN[@]}" "${ALONE_FILES[@]/#/--ignore=}" -q --no-header -p no:cacheprovider -rfE "${UNSEL[@]/#/--deselect=}")
+PYTEST=(tests/ "${IGN[@]}" "${ALONE_FILES[@]/#/--ignore=}" -q --no-header -p no:cacheprovider -rfE
+    "${UNSEL[@]/#/--deselect=}")
 ARGS=("$@")
 REST=()
 for e in tests/*; do
@@ -284,6 +293,20 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
     python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider -rfE "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
     PIDS+=($!)
 done
+COMPILE=
+if [ -d "$COMPASS_COMPILE_SUITE" ]; then
+    compass_own ".compile" "$LOGS/tc"
+    env "${COMPASS_COMPILE_ENV[@]}" python -m pytest "$COMPASS_COMPILE_SUITE" "${COMPILE_IGN[@]}" -q --no-header \
+        -p no:cacheprovider -rfE "${UNSEL[@]/#/--deselect=}" "${OWN[@]}" >"$LOGS/c" 2>&1 &
+    COMPILE=$!
+fi
+# tests/gpu: its collection alone, so that its imports are checked.
+GPU_COLLECT=
+if [ -d "$COMPASS_GPU_SUITE" ]; then
+    python -m pytest "$COMPASS_GPU_SUITE" "${GPU_IGN[@]}" --collect-only -q --no-header -p no:cacheprovider \
+        >"$LOGS/g" 2>&1 &
+    GPU_COLLECT=$!
+fi
 others 0 "${RPACK[@]}"
 compass_own "" "$LOGS/tr0"
 python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${DROP[@]}" "${OTHERS[@]}"
@@ -306,6 +329,22 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
     printf '\n== %s, alone: rc=%s\n' "${ALONE[a]}" "${CODES[-1]}"
     cat "$LOGS/a$a"
 done
+if [ -n "$COMPILE" ]; then
+    wait "$COMPILE"
+    CODES+=($?)
+    printf '\n== %s, apart under %s: rc=%s\n' "$COMPASS_COMPILE_SUITE" "${COMPASS_COMPILE_ENV[*]}" "${CODES[-1]}"
+    cat "$LOGS/c"
+fi
+if [ -n "$GPU_COLLECT" ]; then
+    wait "$GPU_COLLECT"
+    G=$?
+    printf '\n== %s, collected only: rc=%s\n' "$COMPASS_GPU_SUITE" "$G"
+    # Its node-ids are not printed: the summary, or its errors when it has any.
+    case $G in
+    0 | 5) tail -n 1 "$LOGS/g" ;;
+    *) sed -n '/^=* ERRORS =*$/,$p' "$LOGS/g"; CODES+=("$G") ;;
+    esac
+fi
 RC=0
 RAN=
 for c in "${CODES[@]}"; do

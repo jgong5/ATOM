@@ -197,6 +197,9 @@ def _state_sync(rank, group):
     core.dp_group, core.label, core._shutting_down = group, f"dp{rank}", False
     # The sync reduces whether this rank decodes too (798e0a571): it does not.
     core.scheduler = SimpleNamespace(has_running_decode=lambda: False)
+    # Nor does it hold a dp_sync command (upstream PR 4000), which the sync
+    # reduces too and answers as a fourth value, whether one is due.
+    core._dp_slot, core._dp_expired_ids = None, []
     return core, core._sync_dp_state(rank == 1, False, rank == 0)
 
 
@@ -216,7 +219,7 @@ def test_a_peer_that_exits_makes_atoms_state_sync_shut_down(on_ranks):
             return synced, core._shutting_down, time.monotonic() - t0
 
     (synced, shutting_down, waited), _ = on_ranks(2, rank)
-    assert synced == (False, True, True) and shutting_down
+    assert synced == (False, True, True, False) and shutting_down
     assert waited < 10.0
 
 
@@ -244,7 +247,7 @@ def test_a_simulated_dp_engine_core_syncs_its_state_over_shared_memory(
             dist_utils.stateless_destroy_torch_distributed_process_group(group)
 
     with compass_run.engine(_deployment(dp=2, rank=0)):
-        assert on_ranks(2, rank) == [((True, False, True), 1)] * 2
+        assert on_ranks(2, rank) == [((True, False, True, False), 1)] * 2
     assert ParallelConfig.stateless_init_dp_group is build
 
 

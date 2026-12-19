@@ -54,10 +54,13 @@ RUNS = [client_run([0, 1]), client_run([2, 3])]
 LINE = {"rows": [[1, 300, True], [1, 210, True]], "rung": 2, "produces_output": True}
 
 
-def record(tmp_path, monkeypatch, name="a", groups=((0, 1), (2, 3)), **run):
-    """`tmp_path/name`, a record of `groups` and its run.json, `run` set over it."""
+def record(
+    tmp_path, monkeypatch, name="a", groups=((0, 1), (2, 3)), max_tokens=3, **run
+):
+    """`tmp_path/name`, a record of `groups`, each request sampling `max_tokens`,
+    and its run.json, `run` set over it."""
     directory = tmp_path / name
-    steps = recorded(directory, monkeypatch, groups, HOST)
+    steps = recorded(directory, monkeypatch, groups, HOST, max_tokens)
     engine = json.loads((steps / "dp0.engine.json").read_text())
     keyed = keyed_of(engine)
     identity = {
