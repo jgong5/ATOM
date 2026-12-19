@@ -6,6 +6,7 @@
     "date": "2026-11-03",
     "origin": "mixed",
     "origins": {
+      "device.vendor": {"origin": "datasheet"},
       "device.name": {"origin": "datasheet"},
       "device.arch": {
         "origin": "probed",
@@ -29,6 +30,7 @@
     "notes": "arch and capacity read by probe_device.py's record at b71c071d3 on card 0 of the A0 sample node, gfx1250 cards of 192 compute units | MI455X product page and brochure (07/26), read 2026-10-09: dense matrix-core peaks, HBM4 bandwidth, the four GPUs of a compute tray and the 72 its switched UALoE fabric joins, and one GPU's scale-up rate per direction"
   },
   "device": {
+    "vendor": "amd",
     "name": "MI455X",
     "arch": "gfx1250",
     "count_per_node": 4,

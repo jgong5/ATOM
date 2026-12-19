@@ -1371,11 +1371,21 @@ def aiter_of(stack: str) -> str | None:
 
 def with_aiter(machine, aiter: str):
     """`machine`, a `MachineSpec`, pinned to aiter `aiter`: every other field,
-    the platform readings it was composed from included, as it was."""
+    the platform readings it was composed from included, as it was; a device
+    whose stack pins no aiter refuses."""
     from compass.cost.spec import MachineSpec
+    from compass.cost.spec.rules import Rule, SpecRefusal
 
     document = machine.echo()
-    document["device"]["software_pinned_to"]["aiter"] = aiter
+    pinned = document["device"]["software_pinned_to"]
+    if "aiter" not in pinned:
+        raise SpecRefusal(
+            Rule.TOTALITY,
+            f"`device.software_pinned_to` pins {', '.join(pinned)} and no `aiter`",
+            "pin aiter on a device whose engine runs it, or run without "
+            "`AITER_BY_SIDE`",
+        )
+    pinned["aiter"] = aiter
     return MachineSpec.from_mapping(document)
 
 

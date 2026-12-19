@@ -704,7 +704,7 @@ In `compass/cost/spec/fields.py`:
 |---|---|---|
 | `spec/fields.py` | `PINNED`, the four pin fields, the carrier loop over `rccl` and `gloo` | the map field and named carriers above |
 | `spec/layers.py` | writes each pin from an artifact key's `software_stack` and `torch` | writes the map's entries |
-| `artifacts/keys.py` `platform_of` and the machine key | the pins by `PINNED`, `torch` apart | the map, sorted by name; `torch` an axis only where stated |
+| `artifacts/keys.py` `platform_of` and the machine key | the pins by `PINNED`, `torch` apart | the map in its own order, a device file's as the file lists it; `torch` an axis only where stated; a spec whose map pins no `torch` refuses its platform by name |
 | `run/__init__.py` `with_aiter` | sets `software_pinned_to["aiter"]` | unchanged on a map; refuses a device without an `aiter` entry by name |
 | `drive/identity.py` `_stack` | rocm, aiter, rccl and torch from the process | unchanged: ATOM's stack on an AMD card, written as the map's entries |
 | `report/html.py` `_stack` | the pins as a mapping | none |

@@ -6,7 +6,7 @@
 
 `measure ops`' own arguments but `--gpu` and `--out`. The process declares
 card 0 of the MI455 A0 node as it read (`test_capture_mi455_cells.A0`), or
-with `--arch` the device a capture declares for ARCH (`driverless.DEVICES`),
+with `--arch` the device a capture declares for ARCH (`driverless.declared`),
 and ATOM's TP group in itself (`driverless.group`), then runs `ops.measure` on
 the graphs of the store, one rank, in a capture's fake mode
 (`driverless_mode`, the capture's `_patches`): ATOM's runner is built as the

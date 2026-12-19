@@ -6,6 +6,21 @@
     "date": "2026-10-25",
     "origin": "mixed",
     "origins": {
+      "device.vendor": {
+        "origin": "datasheet"
+      },
+      "device.product_name": {
+        "origin": "assumed"
+      },
+      "device.compute_units": {
+        "origin": "assumed"
+      },
+      "device.capability": {
+        "origin": "assumed"
+      },
+      "device.properties.total_memory": {
+        "origin": "assumed"
+      },
       "device.name": {
         "origin": "probed",
         "model": "Qwen/Qwen3.8-27B",
@@ -34,28 +49,7 @@
         "source_root": "commit:0f045543d",
         "record": "sha256:213874c331d63384299d21d68bdffd1cda1aecf72ba4a9eab80beb63a7243bd7"
       },
-      "device.software_pinned_to.rocm": {
-        "origin": "probed",
-        "model": "Qwen/Qwen3.8-27B",
-        "width": 1,
-        "source_root": "commit:0f045543d",
-        "record": "sha256:213874c331d63384299d21d68bdffd1cda1aecf72ba4a9eab80beb63a7243bd7"
-      },
-      "device.software_pinned_to.aiter": {
-        "origin": "probed",
-        "model": "Qwen/Qwen3.8-27B",
-        "width": 1,
-        "source_root": "commit:0f045543d",
-        "record": "sha256:213874c331d63384299d21d68bdffd1cda1aecf72ba4a9eab80beb63a7243bd7"
-      },
-      "device.software_pinned_to.rccl": {
-        "origin": "probed",
-        "model": "Qwen/Qwen3.8-27B",
-        "width": 1,
-        "source_root": "commit:0f045543d",
-        "record": "sha256:213874c331d63384299d21d68bdffd1cda1aecf72ba4a9eab80beb63a7243bd7"
-      },
-      "device.software_pinned_to.torch": {
+      "device.software_pinned_to": {
         "origin": "probed",
         "model": "Qwen/Qwen3.8-27B",
         "width": 1,
@@ -226,6 +220,13 @@
     "notes": "one Qwen3.8-27B TP1 start at 0f045543d | no probe fills these | ptl_enable | pp_carriers.py on two GPUs at b34b1efc9 | probe_device.py: GEMM, read, write, copy, graph and link samples"
   },
   "device": {
+    "vendor": "amd",
+    "product_name": "AMD Instinct MI308X",
+    "compute_units": 80,
+    "capability": [9, 4],
+    "properties": {
+      "total_memory": 206158430208
+    },
     "name": "MI308X",
     "arch": "gfx942",
     "count_per_node": 8,
