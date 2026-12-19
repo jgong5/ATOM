@@ -758,7 +758,8 @@ compass_sim_router_refusal() {
 # names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
-from atom.compass.drive.serve import ON_ARCH, build_arch
+from atom.compass.drive.serve import ON_ARCH
+from atom.compass.runner.overrides import build_arch
 run = json.load(open(sys.argv[1]))
 "machine" in run and print(*ON_ARCH, build_arch(run))' "$1"
 }

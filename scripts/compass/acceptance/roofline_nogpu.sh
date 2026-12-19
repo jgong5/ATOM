@@ -59,7 +59,7 @@ EOF
 # The engine config the readings were measured under; the rest is the caller's.
 export SERVER_ARGS=--enforce-eager SESSIONS=${SESSIONS:-1} DURATION_S=${DURATION_S:-60}
 # Every cc-traces trace outgrows Qwen3-8B's 40960-token context at some turn,
-# and ATOM's 400 for it leaves aiperf waiting on the simulated clock forever.
+# and ATOM's 400 for it ends the run with OverflowError in the harness (#5135).
 # Trace 128 peaks lowest; its first such turn starts 1506 s into the trace.
 export FIRST_SESSION=${FIRST_SESSION:-128}
 export AIPERF_EXTRA_ARGS=${AIPERF_EXTRA_ARGS---trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0}
