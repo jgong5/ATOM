@@ -18,7 +18,7 @@ chunk's drafter at its `draft_bs` where that differs from its rows; a step that
 replays no graph yet pads past its rows, `target_bs`, at that width. Under
 `--enable-tbo` a step its DP group split is its two
 micro-batches, each a prefill at its own tokens and the group's rows of it,
-by the split `validate.bound` rebuilds from every rank's line; a population's
+by the split ATOM's feature provider rebuilds from every rank's line; a population's
 prefill is traced as one forward, as it ran, where ATOM would split a step of
 its tokens, a micro-batch's MoE on one stream as under overlap, and with
 `--whole` each `--prefill` too. Each is traced at that
@@ -174,8 +174,8 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     decode step verifies
     as many drafts in each row as its shortest row does. Under two-batch
     overlap (`tbo`, ATOM's `enable_tbo`) a step its ranks split, one rank
-    included, by the rule `validate.bound` agrees over every rank's line at
-    that step (`bound._split`), is its two micro-batches
+    included, by the rule ATOM's feature provider agrees over every rank's line
+    at that step (`FeatureProvider.split`), is its two micro-batches
     (`work.micro_batches`),
     each a prefill at its own tokens and the group's rows of it, marked a
     micro-batch (`forward.Shape`), its line holding its own rows and the
@@ -190,13 +190,14 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
     (`forward.Shape.verifies`)."""
+    from compass.cost.features import provider
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
     from compass.engines.atom.capture.forward import decode, prefill
-    from compass.engines.atom.validate.bound import _split
     from compass.pricing.op.op_graph import step_shape, verified
     from compass.pricing.step.step_labels import group_dummies, group_peaks
 
+    tbo_split = provider("atom").split
     for name in names:
         path = pathlib.Path(name)
         if not (path / "run.json").is_file():
@@ -210,7 +211,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
         if tbo and ranks:
             at = [{s["step"]: s for s in lines} for lines in ranks]
             for step in set.intersection(*map(set, at)):
-                splits[step] = _split([r[step] for r in at])
+                splits[step] = tbo_split([r[step] for r in at])
         for rank, line in ((r, s) for r, lines in enumerate(ranks) for s in lines):
             if line["is_dummy_run"]:
                 continue

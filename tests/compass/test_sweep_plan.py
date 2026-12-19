@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 from atom.compass.drive.sweep_plan import Point, covered, hit, plan
-from atom.compass.validate.bound import _split
 from atom.model_engine.block_manager import BlockManager
 from atom.model_engine.prefix_hash import hash_block_size_for
 from atom.model_engine.state_runtime import StateTransfer
+from compass.engines.atom.features import tbo_split as _split
 
 SAMPLING = {"ignore_eos": True, "temperature": 0}
 #: The server's ATOM_TBO_PREFILL_MIN_TOKENS.

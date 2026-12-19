@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""A deployment's DeepSeek-V4.1 mono plan summary (`backends.mono`), made by
+"""A deployment's DeepSeek-V4.1 mono plan summary (`features.routing_of`), made by
 ATOM's own refusals and build plans from the engine config alone.
 
 A simulated runner never runs a forward, so it never binds a mono runner.
@@ -72,7 +72,7 @@ def refusal(config, arch: str) -> str | None:
 
 
 def plan_of(config, arch: str) -> dict | None:
-    """The plan summary (`backends.mono`) of `config`'s deployment on a device
+    """The plan summary (`features.routing_of`) of `config`'s deployment on a device
     of `arch`, None where mono does not serve it, no build refused: ATOM's
     build plans of its HF text config, with `Deploy` filled as
     `runner.target_plan` and `draft_runner.draft_plan` fill it from the loaded

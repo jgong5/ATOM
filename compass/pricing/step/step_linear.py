@@ -222,11 +222,12 @@ a declared vector filled from the fitted rungs beside it, under a hull holding
 no point (`step_linear_fit.fill_rungs`), named under the law's `filled` and, by
 law, its `filled_rungs`.
 
-A law fitted on records of a DeepSeek-V4.1 mono decode (`backends.mono`) states
-their plan under `mono.KEY` and keys each decode vector by rung and the route
-its steps took (`decode_key`), a draft law's by the draft's: a step is priced
-by the vector of its rung and its `BatchView.mono` route, and refused where
-that pair has none or the step states no route.
+A law fitted on records of a DeepSeek-V4.1 mono decode states their routing
+plan under `ROUTING` and keys each decode vector by rung and the route its
+steps took (`decode_key`), a draft law's by the draft's: a step is priced by
+the vector of its rung and the route the deployment's feature provider takes
+it on (`FeatureProvider.route`), and refused where that pair has none or the
+provider states no route.
 
 A law fitted on an MTP record holds a draft law of its own form under `draft`.
 Its terms, named `draft.<kind>.<feature>`, are the step's `draft_terms`, priced from the
@@ -323,6 +324,7 @@ import copy
 import math
 from collections.abc import Mapping
 
+from compass.cost import features as step_features
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import (
     DP_DUMMY_NO_DRAFT,
@@ -348,9 +350,9 @@ from compass.cost.shape import (
     sum_tokens,
 )
 from compass.cost.work import activated_experts
-from compass.engines.atom import mono
 from compass.pricing.step.copy_contention import LAW_KEY as CONTENTION_KEY
 from compass.pricing.step.copy_contention import law_entry
+from compass.pricing.step.launch import ENGINE
 
 PREFILL = ("step", "tokens", "query_square", "query_cached")
 HISTORY = PREFILL + ("history",)
@@ -420,6 +422,9 @@ PROPOSE = ("step", "seqs")
 PROPOSE_EXTRA = ("tokens", "query_cached")
 EAGER = "eager"
 SOURCE = "step-linear"
+#: The law's key holding the routing plan its records ran under, which keys
+#: its decode vectors by route too (`decode_key`).
+ROUTING = "mono"
 EXTRAPOLATED = "step-linear-extrapolated"
 UNIFORM_ROUTING = "uniform routing"
 #: The entries a vector keeps of what earlier steps priced (`_Vector.kept`).
@@ -428,7 +433,7 @@ KEPT = 1024
 
 def decode_key(rung: int | None, route: str | None = None) -> str:
     """A law's decode vector key: the rung, `EAGER` for an eager step; under a
-    mono plan, then ``/`` and the route (`backends.mono.ROUTES`)."""
+    routing plan, then ``/`` and the route (a provider's `routes`)."""
     key = EAGER if rung is None else str(rung)
     return key if route is None else f"{key}/{route}"
 
@@ -442,10 +447,14 @@ def key_parts(key: str) -> tuple[int | None, str | None]:
 
 def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
     """The key of `law`'s decode vector that prices a step replaying `rung`'s
-    graph: under a mono plan with the route such a step takes
-    (`mono.rung_route`), the target's at `part` 0, the draft's at 1."""
-    plan = law.get(mono.KEY)
-    return decode_key(rung, plan and mono.rung_route(plan, rung)[part])
+    graph: under a routing plan with the route such a step takes, no rank of
+    its group prefilling, the target's at `part` 0, the draft's at 1."""
+    plan = law.get(ROUTING)
+    if plan is None:
+        return decode_key(rung)
+    replay = BatchView((RequestShape(1, 1, True),), capture_rung=rung)
+    routed = step_features.provider(ENGINE).routed(plan).route(replay)
+    return decode_key(rung, routed[part])
 
 
 class _Kept(dict):
@@ -968,19 +977,20 @@ class StepLinearLaw:
             )
             for stage, spec in (law.get("stage_prefill") or {}).items()
         }
-        # Under a mono plan each decode vector is keyed (rung, route), else by rung.
-        self.mono = law.get(mono.KEY)
+        # Under a routing plan each decode vector is keyed (rung, route), else by rung.
+        self.mono = law.get(ROUTING)
+        routes = step_features.provider(ENGINE).routes
         self.decode = {}
         for key, spec in law["decode"].items():
             rung, route = key_parts(key)
             if (route is None) != (self.mono is None) or route not in (
                 None,
-                *mono.ROUTES,
+                *routes,
             ):
                 raise ValueError(
                     f"decode vector {key}: a law keys a decode vector by rung and "
                     "one of the routes "
-                    f"{', '.join(mono.ROUTES)} exactly where it states a mono plan"
+                    f"{', '.join(routes)} exactly where it states a mono plan"
                 )
             self.decode[rung if route is None else (rung, route)] = _Vector(
                 f"decode rung {key}",
@@ -1061,13 +1071,13 @@ class StepLinearLaw:
                 f"{list(self.propose.features)}"
             )
 
-    def key(self, view: BatchView, part: int = 0):
+    def key(self, view: BatchView, route, part: int = 0):
         """The `decode` key of the vector pricing `view`'s decode: its rung,
-        under a mono plan with its route, the target's at `part` 0, the
-        draft's at 1; None there on a view stating no route."""
+        under a routing plan with `route`, the route the step takes, the
+        target's at `part` 0, the draft's at 1; None there without a route."""
         if self.mono is None:
             return view.capture_rung
-        return view.mono and (view.capture_rung, view.mono[part])
+        return route and (view.capture_rung, route[part])
 
 
 def _at_stage(self, stage: int) -> "StepLinearLaw":
@@ -1093,9 +1103,15 @@ class StepLinearBackend(CostBackend):
     """Prices a step as its features times the law's coefficients, one term each."""
 
     def __init__(
-        self, law: StepLinearLaw, dp: int = 1, stage: tuple[int, int] | None = None
+        self,
+        law: StepLinearLaw,
+        dp: int = 1,
+        stage: tuple[int, int] | None = None,
+        features: step_features.FeatureProvider | None = None,
     ) -> None:
         self.law = law
+        # The deployment's provider: the route it takes a decode on keys its vector.
+        self.features = features or step_features.FeatureProvider()
         self.dp = dp
         self.stage = stage
         self.treatments = (UNIFORM_ROUTING,) if dp > 1 else ()
@@ -1137,12 +1153,13 @@ class StepLinearBackend(CostBackend):
         idle = idle_group_dummy(
             batch_view, self.dp, self.law.idle_group, self.law.fitted_on, SOURCE
         )
-        if idle is not None and self.law.key(batch_view) not in self.law.decode:
+        route = self.features.route(batch_view)
+        if idle is not None and self.law.key(batch_view, route) not in self.law.decode:
             return idle
         beside = eager_beside_peer(batch_view, SOURCE)
         if (
             beside is not None
-            and self.law.key(batch_view) not in self.law.decode
+            and self.law.key(batch_view, route) not in self.law.decode
             and not idle_group(batch_view, self.dp)
         ):
             return beside
@@ -1273,7 +1290,7 @@ class StepLinearBackend(CostBackend):
                 counts += (max(0, vector.short - sum_tokens(prefill)),)
         else:
             rung, kind = batch_view.capture_rung, "decode"
-            key = law.key(batch_view, int(bool(what)))
+            key = law.key(batch_view, self.features.route(batch_view), int(bool(what)))
             vector = law.decode.get(key)
             if vector is None:
                 on = ""

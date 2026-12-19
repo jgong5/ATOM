@@ -33,7 +33,7 @@ that step: its `moe_tokens` is the group's scheduled tokens, a dummy rank's
 one, and its `group_prefills` says some rank's line there, not a dummy run,
 holds a prefill row (`step_labels.group_prefills`). Under `--enable-tbo` a
 step's two-batch-overlap split, one rank's included, is the one ATOM's
-prefill rule agrees over its ranks' lines (`_split`).
+prefill rule agrees over its ranks' lines (`features.tbo_split`).
 
 Gate: a step priced above its measured time is a violation, named by its
 costliest term, an op kind (`op.<kind>`) or a module kind (`roofline.<kind>`).
@@ -81,6 +81,7 @@ from compass.cost.cost import fold_parts
 from compass.cost.provenance import Refusal
 from compass.cost.shape import sum_tokens
 from compass.cost.work import COMM, KERNEL
+from compass.engines.atom.features import tbo_split
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_labels import group_prefills, group_tokens
 
@@ -119,7 +120,7 @@ def steps(record, tbo=False, mtp=False):
         whole = None not in lines
         # num_tokens_across_dp: every rank's scheduled tokens, a dummy's one.
         group = group_tokens(lines)
-        split = _split(lines) if tbo and whole else None
+        split = tbo_split(lines) if tbo and whole else None
         for path, s in zip(paths, lines):
             if s is None or s["is_dummy_run"]:
                 continue
@@ -151,25 +152,6 @@ def steps(record, tbo=False, mtp=False):
                 # A block drafter's draft-KV pass precedes forward_done_event.
                 measured += s.get("d_draft_kv_ns", 0)
             yield name, view, measured * 1e-9
-
-
-def _split(lines):
-    """The two-batch-overlap split ATOM agrees over a DP group's step `lines`,
-    per micro-batch each rank's tokens, or None: each rank's vote on its
-    prefill tokens, cut at their midpoint (`prefill_tbo_vote`), then
-    `sync_dp_metadata`'s OR of the min-token bar, AND of can-split and uniform
-    prefill. A decoding rank, a dummy run among them, casts no prefill vote,
-    so the step does not split."""
-    from atom.utils.tbo import ubatching
-
-    local = []
-    for s in lines:
-        prefill = [q for q, _, d in s["rows"] if not d]
-        if not prefill:
-            return None
-        local.append(ubatching.prefill_tbo_vote(sum(prefill)))
-    meets, can, first, second = zip(*local)
-    return (first, second) if any(meets) and all(can) else None
 
 
 def _phase(view: BatchView) -> str:

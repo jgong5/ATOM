@@ -4,7 +4,7 @@
 """A simulated run against a host entry recorded under DeepSeek-V4.1's mono
 decode: it routes by its own plan with the record's refused widths, and is
 refused where the record was routed otherwise (`run._mono_plan`,
-`backends.mono.with_recorded`): mono on in one and off in the other, or a
+`features.with_recorded`): mono on in one and off in the other, or a
 width or the poll spacing apart.
 """
 
