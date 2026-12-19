@@ -18,8 +18,8 @@ searchable point is simulated into its run directory under `simulate.RUNS`, a
 finished one skipped, and `simulate.SIMULATED` gets each point's outcome
 (`simulate.simulate`), printed with the CPU seconds the points took. Last,
 `results.RESULTS` gets the results (`results.results`), printed: the SLO, the
-result table, each command that makes what a point lacks, and the
-recommendation's text; and `dashboard.FILE` gets the dashboard
+result table, a row per point with its SLO mark, and each command that makes
+what a point lacks, recommending none; and `dashboard.FILE` gets the dashboard
 (`dashboard.write`), with the reference layer in the file ``--reference``
 names, when given (`dashboard.reference`). When SPACE differs from the search
 OUT holds only in its SLO, the results and the dashboard alone are made again,

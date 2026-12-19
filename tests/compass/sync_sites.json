@@ -54,8 +54,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_dcp_merge::all_to_all(dcp, sent)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_dcp_merge::all_to_all(dcp, sent)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_dcp_merge",
    "call": "all_to_all",
    "expr": "all_to_all(dcp, sent)",
@@ -114,8 +114,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_work::all_to_all(dp, rows * d[3] * act)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_work::all_to_all(dp, rows * d[3] * act)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_work",
    "call": "all_to_all",
    "expr": "all_to_all(dp, rows * d[3] * act)",
@@ -138,8 +138,8 @@
    "mechanism_why": "a simulated runner checks it while it is built, before its first forward asks the clock anything, and the fit that states it is a command that is no LP; no simulated time passes in it"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_block_sparse_attention",
    "call": "all_to_all",
    "expr": "all_to_all(cp, scored * tokens * top * 8)",
@@ -4669,6 +4669,18 @@
    "mechanism_why": "a loop over a file in a measuring command, which cannot park"
   },
   {
+   "id": "compass/tools/clock_scan.py::_resolve::while paths::spin_loop#0",
+   "file": "compass/tools/clock_scan.py",
+   "symbol": "_resolve",
+   "call": "while paths",
+   "expr": "while paths",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "the clock scan's worklist over one name's alias bindings; each key is expanded at most once along a path, so it ends, and parks on nothing",
+   "mechanism": "K9",
+   "mechanism_why": "a loop over a parsed module in a static scan command, which cannot park; no server or simulated run starts it"
+  },
+  {
    "id": "compass/pricing/step/calib/engine.py::Engine.run_segment::while self._open::spin_loop#0",
    "file": "compass/pricing/step/calib/engine.py",
    "symbol": "Engine.run_segment",
@@ -6452,7 +6464,7 @@
    "shape": "executor_handoff",
    "category": "undecided",
    "mechanism": "K9",
-   "mechanism_why": "structured output is not modelled: the frontend LP's executor takes only the jobs compass_loop.SERVICE_JOBS names, so it refuses this hand-off of CoreManager.add_request by name and a request with a JSON schema is refused, not priced",
+   "mechanism_why": "structured output is not modelled: the frontend LP's executor takes only the jobs the loop's service_jobs part names, so it refuses this hand-off of CoreManager.add_request by name and a request with a JSON schema is refused, not priced",
    "peer": "thread",
    "why": "a request with a JSON schema is handed to the engine from a thread, which waits on its grammar's admission RPC"
   },
@@ -7166,6 +7178,18 @@
    "why": "a run's Prometheus report backfills each series file the run's LPs wrote into a TSDB with promtool, with no bound, before it starts Prometheus on it",
    "mechanism": "K9",
    "mechanism_why": "the report runs once the run has stopped, from client.sh or deploy.sh, and is no LP, so no simulated time passes in it"
+  },
+  {
+   "id": "compass/tools/advice/size.py::_ran::subprocess.run( [\"env\", \"-i\", f\"PATH={os.environ['PATH']}\", \"bash\", \"-c\", f\"{script}\\n:\"] + [sys.executable, *map(str, args)], capture_output=True, text=True, c::subprocess_wait#0",
+   "file": "compass/tools/advice/size.py",
+   "symbol": "_ran",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [\"env\", \"-i\", f\"PATH={os.environ['PATH']}\", \"bash\", \"-c\", f\"{script}\\n:\"] + [sys.executable, *map(str, args)], capture_output=True, text=True, c",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "the sizing backtest has bash source a grid's env script, or compose a DeepSeek-V4.1 point from its envR.sh, and waits, with no bound, for the variables and words it prints",
+   "mechanism": "K9",
+   "mechanism_why": "the backtest reads each point's configuration before any start, in a command that is no LP, so no simulated time passes in it"
   },
   {
    "id": "atom/distributed/comm_utils.py::gather_rows::gather( [t.view(torch.uint8) if t.element_size() == 1 else t for t in rows] )::collective#0",
@@ -8951,7 +8975,7 @@
    "peer": "thread",
    "why": "after the chat template refused a /v1/messages request, renders it once more without its mid-conversation system messages, to tell the client why",
    "mechanism": "K9",
-   "mechanism_why": "reached only once the template has refused the request; the frontend LP's executor takes only the jobs compass_loop.SERVICE_JOBS names and refuses this one by name"
+   "mechanism_why": "reached only once the template has refused the request; the frontend LP's executor takes only the jobs the loop's service_jobs part names and refuses this one by name"
   },
   {
    "id": "atom/entrypoints/openai/api_server.py::model_weight_load::asyncio.to_thread(weight_session.change_weights, \"load\", model, said)::executor_handoff#0",
@@ -10037,8 +10061,8 @@
    "mechanism_why": "a NOBLOCK send, which cannot park"
   },
   {
-   "id": "atom/utils/zmq_shim.py::_ChannelSocket.recv_string::self.recv()::socket_recv#0",
-   "file": "atom/utils/zmq_shim.py",
+   "id": "compass/core/zmq_shim.py::_ChannelSocket.recv_string::self.recv()::socket_recv#0",
+   "file": "compass/core/zmq_shim.py",
    "symbol": "_ChannelSocket.recv_string",
    "call": "self.recv",
    "expr": "self.recv()",

@@ -139,6 +139,7 @@ def sim(monkeypatch, engine_core):
     sim_time = SimpleNamespace(monotonic=clock.monotonic)
     monkeypatch.setattr(load_wait, "time", sim_time)
     monkeypatch.setattr(engine_core, "time", sim_time)
+    monkeypatch.setattr(engine_core, "monotonic", clock.monotonic)
     yield clock
     clock.cancel_all()
 

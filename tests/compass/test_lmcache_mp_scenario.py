@@ -201,7 +201,10 @@ def run_scenario(
         body["data_parallel_rank"] = rank
     # As `serve` starts one: on its machine's arch, so it needs no driver.
     arch = machine["device"]["arch"]
-    with open(out / "server.log", "w") as log:
+    # A DP master port of its own: ATOM's default, 29500, is every DP run's on
+    # the host, and the CPU gate runs several at once.
+    with held_ports(1) as [dp_port], open(out / "server.log", "w") as log:
+        env["ATOM_DP_MASTER_PORT"] = str(dp_port)
         server = subprocess.Popen(
             [sys.executable, *ON_ARCH, arch, *SERVER[1:], *argv]
             + ["--host", "127.0.0.1", "--server-port", str(port)]

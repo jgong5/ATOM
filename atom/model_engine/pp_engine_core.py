@@ -8,6 +8,7 @@
 
 import logging
 import queue
+import time
 from collections import deque
 
 from atom.distributed.pp_ipc import pp_ipc_enabled
@@ -29,7 +30,6 @@ from atom.model_engine.engine_core import (
 from atom.model_engine.scheduler import ScheduledBatch
 from atom.observability import tracing
 from atom.utils import clock, envs
-from atom.utils import time_shim as time
 
 logger = logging.getLogger("atom")
 

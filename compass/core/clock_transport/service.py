@@ -70,7 +70,7 @@ from .wire import (
     pack,
 )
 
-logger = logging.getLogger("atom")
+logger = logging.getLogger("compass")
 
 IN_PROCESS_SCHEME = "inproc"
 DEFAULT_ENDPOINT = f"{IN_PROCESS_SCHEME}:clock"

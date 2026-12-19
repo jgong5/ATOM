@@ -51,6 +51,7 @@ def _extract(class_name: str, method: str):
         "logger": SimpleNamespace(info=lambda *a, **k: None, exception=lambda *a: None),
         "tracing": SimpleNamespace(shutdown=lambda: None),
         "time": SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _: None),
+        "monotonic": lambda: 0.0,
         # Compass's clock hook: with no LP runtime installed it reads `time`.
         "clock": clock,
         "HELD_POLL_S": 0.0,
@@ -176,7 +177,7 @@ class _Engine:
 def _run(class_name, schedule, **kw):
     loop, scope = _extract(class_name, "busy_loop")
     engine = _Engine(schedule, **kw)
-    scope["time"].monotonic = engine.now
+    scope["time"].monotonic = scope["monotonic"] = engine.now
     with pytest.raises(StopIteration):
         loop(engine)
     return engine

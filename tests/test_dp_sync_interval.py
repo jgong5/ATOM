@@ -199,6 +199,7 @@ def _run(
                 sleep=lambda _: None,
                 time=lambda e=engine: 1000.0 + e.skew,
             ),
+            "monotonic": lambda: 0,
             "EngineUtilityHandler": EngineUtilityHandler,
             "logger": SimpleNamespace(
                 info=lambda *a: None, warning=lambda *a: None, exception=lambda *a: None

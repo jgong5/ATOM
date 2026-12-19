@@ -9,8 +9,10 @@ import threading
 import time
 from collections import deque
 from contextlib import ExitStack
+from time import monotonic, perf_counter
 
 import torch
+import zmq
 
 from atom.compass import run as compass_run
 from atom.config import Config
@@ -53,7 +55,6 @@ from atom.utils import (
     make_zmq_socket,
     set_process_title,
 )
-from atom.utils import zmq_shim as zmq
 from atom.utils.distributed.utils import (
     stateless_destroy_torch_distributed_process_group,
 )
@@ -697,7 +698,7 @@ class EngineCore:
         try:
             while True:
                 self.utility_handler.process_queue(self.utility_queue, self)
-                now = clock.now(time.monotonic)
+                now = monotonic()
                 if now >= next_metrics_push:
                     next_metrics_push = now + metrics_interval
                     self.utility_handler.push_metrics()
@@ -954,7 +955,7 @@ class EngineCore:
         # back, but start no new transfers (see `_dispatch_idle_offload_work`);
         # with `ATOM_STORE_ASYNC_RENEW` the metadata build may still dispatch
         # the GET of a load parked on its lease renewal.
-        now = clock.now(time.monotonic)
+        now = monotonic()
         if now < self._next_idle_kv_drain:
             return
         self._next_idle_kv_drain = now + KV_IDLE_DRAIN_INTERVAL_S
@@ -965,7 +966,7 @@ class EngineCore:
         """When an idle loop next acts on its own: at once when a transfer
         reported after this pass's `schedule()` left a parked request ready, every
         idle drain interval while KV work is pending, and otherwise on input."""
-        s, now = self.scheduler, clock.now(time.monotonic)
+        s, now = self.scheduler, monotonic()
         done = {
             *getattr(s, "finished_recving_kv_req_ids", ()),
             *getattr(s, "failed_recving_kv_req_ids", ()),
@@ -1197,7 +1198,7 @@ class EngineCore:
                 for sock, _ in poller.poll():
                     # (RequestType, RequestData)
                     obj = sock.recv(copy=False)
-                    received_at = clock.now(time.perf_counter)
+                    received_at = perf_counter()
                     try:
                         # ADD may carry the seqs' shipped prompt chains third.
                         request_type, reqs, *chains = pickle.loads(obj)
@@ -1440,7 +1441,7 @@ class DPEngineCoreProc(EngineCore):
                     # sync, pause). Applying them only on rounds that sync lets
                     # every rank see a hold before its next forward.
                     self.utility_handler.process_queue(self.utility_queue, self)
-                now = clock.now(time.monotonic)
+                now = monotonic()
                 if now >= next_metrics_push:
                     next_metrics_push = now + metrics_interval
                     self.utility_handler.push_metrics()
@@ -1451,7 +1452,7 @@ class DPEngineCoreProc(EngineCore):
                     or self.pull_and_process_input_queue()
                 )
                 if self._report_backlog:
-                    self._report_prefill_backlog(clock.now(time.monotonic))
+                    self._report_prefill_backlog(monotonic())
                 local_held = (
                     self._is_rl_weights_offloaded
                     or self._weight_sync_fenced

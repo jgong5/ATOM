@@ -821,7 +821,7 @@ them off; [#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes ra
   a TAR's ceiling. The owner releases each in the own step that reaches it
   (`LPRuntime._own_step`), and a frontend's event loop, which asks its NER without
   waiting on the reply, walks messages sent ahead by its own NER step instead
-  (`compass_loop.py::CompassSelector.select`). A grant that sends messages ahead has its
+  (`compass/core/loop.py::CompassSelector.select`). A grant that sends messages ahead has its
   ceiling at or below the LP's earliest unreleased arrival on an offering channel, so no
   such message goes ahead: a TAR past a message sent ahead is granted its target, and an
   arrival there would have its offered sends registered only at the LP's next call,
@@ -1340,7 +1340,7 @@ runs.
 | **`dict` iteration** over request or block ids | **yes** | insertion-ordered since Python 3.7, and insertion order is the schedule's order, which is itself deterministic |
 | **`set` iteration** | **NO — and this is the trap** | see below |
 | **Thread scheduling inside an LP** | irrelevant **only under D3's delivery rules** | without in-transit counting and TSO delivery (D3 grant rule), a race inside the LP decides which drain sees a message and at what logical time a handler thread runs; with them, a handler runs only on a released message, at its timestamp, while the owner waits |
-| **Timers due at one instant on the frontend's event loop** (D5.1) | **not by default** — asyncio's timer heap compares deadlines only, so equal ones fire in an order the heap's history decides, which a timer that changes nothing else, such as a cancelled keep-alive timeout, can change (#1338) | **They fire in the order they were set.** `CompassEventLoop.call_at` (`atom/utils/compass_loop.py`) pushes each timer as a `_Timer`, ordered by deadline, then by a counter it takes when set; `call_later` and `asyncio.sleep` go through it. A tokenizer result is one such timer (`06` D33). |
+| **Timers due at one instant on the frontend's event loop** (D5.1) | **not by default** — asyncio's timer heap compares deadlines only, so equal ones fire in an order the heap's history decides, which a timer that changes nothing else, such as a cancelled keep-alive timeout, can change (#1338) | **They fire in the order they were set.** `CompassEventLoop.call_at` (`compass/core/loop.py`) pushes each timer as a `_Timer`, ordered by deadline, then by a counter it takes when set; `call_later` and `asyncio.sleep` go through it. A tokenizer result is one such timer (`06` D33). |
 | **Deliberately-real clock reads** (transport; bounds the CA cannot reach) | irrelevant | they never enter the virtual schedule. Metrics are not in this row (D1 detector (3)) |
 
 ### `set` is the trap, and it is worse than "unordered"
@@ -1778,7 +1778,7 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    - running or in TAR, `N[j]` if an own event woke it since its last NER or a kind released
      to it since then provokes `c`; the later of `N[j]` and that NER's `min(t_j, t_daemon_j)`,
      a timer set before it went idle, which fires once a TAR moves its clock past it
-     (`compass_loop.py::CompassSelector.select`); and per kind its earliest unreleased
+     (`compass/core/loop.py::CompassSelector.select`); and per kind its earliest unreleased
      arrival plus its delay to `c`; the least of these, no sooner than `N[j]`. Running, an
      unreleased message arrives at or past its clock (*Invariants*, safety); in TAR, the
      grant releases it, and an arrival on an offering channel lowers `N[j]` itself.
@@ -1958,7 +1958,7 @@ per-request cancels, a ceiling for an LP with members, input points, every per-s
   declarations in `prefill_decode_table`.
 - `clock/authority.py`: decision 3's term, the cycle, promises and their checks.
 - `atom/utils/clock.py`: a promise and its refusal in `stamp_send`, the step and idle
-  promises, `finish` in `RelayQueue.put`; `compass_loop.py`: `HttpChannel`'s relayed cancel.
+  promises, `finish` in `RelayQueue.put`; `compass/core/loop.py`: `HttpChannel`'s relayed cancel.
 - `backends/base.py`, `step_linear.py`, `step_roofline.py`: the least output step, and the
   roofline's property test.
 - `compass_harness/compass_harness/transport.py`: the cancel channel.
@@ -2542,7 +2542,8 @@ The pacing timers are local next events the clock owner hands to
 - uvicorn's server tick, a 0.1 s `asyncio.sleep` in `Server.main_loop`, and its
   keep-alive timeout are daemon deadlines too. They are uvicorn's code, not ATOM's, so the
   sync inventory (`tests/compass/sync_sites.json`) has no row for them; the frontend
-  declares them with the refresh loop in `DAEMON_TIMERS` (`atom/utils/compass_loop.py`).
+  declares them in `DAEMON_TIMERS` (`compass/core/loop.py`), and ATOM's adapter the
+  refresh loop in the loop's `daemon_timers` part (`compass/engines/atom/loop.py`).
 
 ### Must read the LP clock — these three change scheduling (K2)
 
@@ -2569,7 +2570,7 @@ The only requirement is that these stay on the *same* clock as each other:
 is not, so virtualizing only the former makes the two halves of shutdown disagree.
 
 The control-command reply deadline stays real too (K8, ruling on #964, 2026-10-14; its
-reads are in `_KEPT_REAL`, `tests/compass/clock_source.py`): a control command is
+reads are in `_KEPT_REAL`, `compass/engines/atom/clock_modules.py`): a control command is
 out-of-band and produces no simulated event (#886), and the LP clock moves only while
 its owner takes a grant, so a deadline on it would never expire while the owner waits.
 
@@ -3657,9 +3658,9 @@ for ROCm/ATOM #3772's offload load wait, which the engine runs on the LP clock
 | `prefetch_lookups`, `detach_lookup`, `_fresh_tier_lookup` through `AsyncStoreLookup.lookup` | K4 | sent at the submit |
 | a query's future: `pump`, `is_pending`, `poll`, `answered`, `lookup` | K5 | released replies taken at the poll |
 | `AsyncStoreLookup.renew`'s `future.result(timeout=RENEW_TIMEOUT_S)` | K3 | idle point; the park in a DP group |
-| `MooncakeStoreOffloadScheduler._fresh_tier_lookup` (`_looked_up_at`), `_ensure_lookup_pin`'s reuse window | K2 | `clock.now(time.monotonic)` |
-| `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `clock.now(time.monotonic)` |
-| `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on `clock.now`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `clock.now(time.monotonic)`; `lookup_would_defer` reads it since #3759 |
+| `MooncakeStoreOffloadScheduler._fresh_tier_lookup` (`_looked_up_at`), `_ensure_lookup_pin`'s reuse window | K2 | `monotonic`, hooked (`clock_modules.py`) |
+| `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `monotonic`, hooked (`clock_modules.py`) |
+| `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on the hooked `monotonic`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `monotonic`, hooked (`clock_modules.py`); `lookup_would_defer` reads it since #3759 |
 | `_StoreLookup`'s pool pauses and reconnects, `_build_save_request`'s `dispatched_at`, perf counters, stats and warnings, and everything in `worker.py`, `client.py`, `pool.py`, `taint.py` | K9 | the worker is replaced; no simulated call fails |
 | `load_wait.py::OffloadLoadWait` (#3772), the engine step hook `load_wait_hook` builds where the tier loads early: its hold before `schedule()` for the loads it started, on a `threading.Event` to a bound of one forward's wall time, and its fresh answer after a doorbell ring | K3 (the hold), K5 (the answer) | `kv/load_wait.py::ClockedLoadWait`, ATOM's decisions on the engine LP's clock: the hold is an idle point to its bound, the next load's priced end (`StoreShell.next_load_end`) or an arrival, the doorbell rung as each load lands, the tick the forward's span on the clock. Under the Store owner model a load lands when LP fabric's quiet answer is read, so past its priced end, the answer still due, the hold looks again every `ANSWER_LOOK_S`, never past its bound: it ends at most one look after the answer, where ATOM's hold wakes on the doorbell at the load's end. At DP width above 1 beside the prefill delayer, whose all_reduce in `schedule()` holds the peers outside the clock while a holding member waits for them to park, no hook is built, as with `ATOM_OFFLOAD_LOAD_EVENT_WAIT=0`, and the run states `load-wait hold off: prefill delayer on, #4672`. The run summary states each engine's hold totals over the run (`load_wait`), which ATOM's wall-clock log windows reset. Refused by name: `ATOM_OFFLOAD_MIDFORWARD_LOAD` |
 | `progress_doorbell.serve`, the engine's doorbell channel and its listener | K9 | not opened: a simulated engine's rings are its shell's, on the step loop |

@@ -151,12 +151,11 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Callable
 from typing import NamedTuple
 
 import torch
-
-from atom.utils import time_shim as time
 
 logger = logging.getLogger(__name__)
 

@@ -434,7 +434,8 @@ def slow_calls(monkeypatch):
 
 @pytest.fixture
 def scheduler_clock(monkeypatch):
-    """The scheduler module's monotonic clock, advanced by hand.
+    """The scheduler modules' monotonic clock, `time.monotonic` and `monotonic`,
+    advanced by hand.
 
     It starts at the real clock's reading, floored to a whole second: the
     workers compare a save's dispatch stamp with their own
@@ -452,6 +453,7 @@ def scheduler_clock(monkeypatch):
                 monotonic=lambda: clock.now, perf_counter=time.perf_counter
             ),
         )
+        monkeypatch.setattr(module, "monotonic", lambda: clock.now)
     return clock
 
 
@@ -4032,6 +4034,7 @@ def test_retries_of_one_range_cannot_outlive_the_abandon_timeout(
         monkeypatch.setattr(
             module, "time", _ClockedTime(lambda: scheduler_clock.now), raising=True
         )
+        monkeypatch.setattr(module, "monotonic", lambda: scheduler_clock.now)
     config = _config()
     scheduler = MooncakeStoreOffloadScheduler(config)
     assert scheduler.save_abandon_timeout_s() == 300.0

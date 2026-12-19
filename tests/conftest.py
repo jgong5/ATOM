@@ -22,6 +22,7 @@ import types
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import NonCallableMock
 
 import pytest
@@ -67,17 +68,29 @@ kfd_pid()
 
 from atom import quant_spec
 from atom.config import Config
+from atom.metrics.exporter import AtomMetricsExporter
 from atom.model_engine.block_manager import BlockManager
+from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils.region_graph import ReqGraph
+from compass.core import hooks
+from compass.core.runfile import ENV
 from compass.engines.atom import loop as atom_loop
+from compass.engines.atom.clock_modules import CLOCK_MODULES
 
 # A simulated frontend's `run.frontend` registers ATOM's parts with the event
 # loop before its API server makes the loop; a test that makes one directly
 # gets the same parts.
 atom_loop.register()
+
+# A simulated run's process entries (`run.frontend`, `engine`, `tokenizer`)
+# install ATOM's clock hooks; a test that runs ATOM's modules under an LP
+# runtime in this process gets the same hooks. They read the standard
+# library's clock and pyzmq's sockets while no runtime is installed.
+with mock.patch.dict(os.environ, {ENV: "tests/conftest.py"}):
+    hooks.install(CLOCK_MODULES)
 
 
 def pytest_configure(config):
@@ -364,6 +377,26 @@ def keep_envs_lazy():
             delattr(envs, name)
 
 
+_SAMPLED = ((AtomMetricsExporter, "update"), (EngineUtilityHandler, "push_metrics"))
+
+
+@pytest.fixture(autouse=True)
+def keep_metrics_unsampled():
+    """Undo the metrics samplers a simulated LP started in this process leaves.
+
+    A frontend or engine LP started in-process (`run.frontend`, `run.engine`)
+    wraps `AtomMetricsExporter.update` or `EngineUtilityHandler.push_metrics`
+    with its sampler for the rest of the process, as a real run needs. A later
+    test that pushes metrics through its own doubles then runs that sampler and
+    fails, files away from the test that started the LP; every test that starts
+    one would otherwise have to put both back itself.
+    """
+    held = [(cls, name, vars(cls)[name]) for cls, name in _SAMPLED]
+    yield
+    for cls, name, own in held:
+        setattr(cls, name, own)
+
+
 _SHIM_SWAPPED = ("Context", "Poller", "Socket")
 
 
@@ -372,7 +405,7 @@ def keep_zmq_shim_choosing():
     """Fail the test that leaves `zmq_shim` a fixed `Context`, `Poller` or
     `Socket`, and undo it.
 
-    `atom.utils.zmq_shim` picks each of the three on every read, through a
+    `compass.core.zmq_shim` picks each of the three on every read, through a
     module-level `__getattr__`: pyzmq's with no LP runtime installed, the
     runtime's own with one. `monkeypatch.setattr` on the shim restores by
     `setattr`, so the pyzmq class it read stays in the module dict, and a later
@@ -385,7 +418,7 @@ def keep_zmq_shim_choosing():
     after monkeypatch's undo.
     """
     yield
-    shim = sys.modules.get("atom.utils.zmq_shim")
+    shim = sys.modules.get("compass.core.zmq_shim")
     fixed = [n for n in _SHIM_SWAPPED if shim is not None and n in vars(shim)]
     for name in fixed:
         delattr(shim, name)
@@ -393,42 +426,6 @@ def keep_zmq_shim_choosing():
         f"this test left zmq_shim's {fixed} fixed, which a later test's LP "
         "runtime would not get; patch it with `monkeypatch.setitem(vars(...))`"
     )
-
-
-#: The ATOM methods Compass's metrics observer wraps at an LP runtime's start.
-_SAMPLED = (
-    ("atom.model_engine.engine_utility", "EngineUtilityHandler", "push_metrics"),
-    ("atom.metrics.exporter", "AtomMetricsExporter", "update"),
-)
-
-
-@pytest.fixture(autouse=True)
-def keep_compass_samplers_in_their_run():
-    """Undo the samplers an in-process Compass engine or frontend left on
-    ATOM's metrics classes.
-
-    At its LP runtime's start, `compass.engines.atom.run.metrics.observe` wraps
-    `EngineUtilityHandler.push_metrics` (an engine) or
-    `AtomMetricsExporter.update` (a frontend) to sample beside each call, for
-    the life of the process, which in a deployment is the run's. A test that
-    enters `compass_run.engine(...)` in-process leaves the wrap on, and a later
-    test's `push_metrics` reads its handler's `runner_mgr.procs`, which
-    tests/test_gpu_metrics.py's doubles do not have. After each test, each of
-    the observer's wraps is undone, down to the method it wrapped.
-    """
-    yield
-    metrics = sys.modules.get("compass.engines.atom.run.metrics")
-    if metrics is None:
-        return
-    for module, cls, name in _SAMPLED:
-        owner = getattr(sys.modules.get(module), cls, None)
-        method = inner = getattr(owner, name, None)
-        while getattr(getattr(inner, "__code__", None), "co_filename", None) == (
-            metrics.__file__
-        ):
-            inner = inner.__wrapped__
-        if inner is not method:
-            setattr(owner, name, inner)
 
 
 @pytest.fixture

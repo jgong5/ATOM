@@ -265,7 +265,7 @@ def test_a_stall_of_three_diag_s_periods_is_one_diagnostic_and_no_abort(caplog):
     server = service.serve(ca, "inproc:stall", DIAG_S)
     try:
         a, b = connect(A, "inproc:stall"), connect(B, "inproc:stall")
-        with caplog.at_level(logging.WARNING, logger="atom"):
+        with caplog.at_level(logging.WARNING, logger="compass"):
             a.send((NER, INF, [], INF))
             b.send((TAR, 1.0, [], INF))
             assert _recv(b)[0] == 1.0
@@ -291,7 +291,7 @@ def test_a_stall_is_logged_again_only_after_a_request_and_never_before_all_ask(
     server = service.serve(ca, "inproc:rearm", DIAG_S)
     try:
         a, b = connect(A, "inproc:rearm"), connect(B, "inproc:rearm")
-        with caplog.at_level(logging.WARNING, logger="atom"):
+        with caplog.at_level(logging.WARNING, logger="compass"):
             a.send((NER, INF, [], INF))
             time.sleep(3 * DIAG_S)  # b has not asked yet: still starting
             before_all_ask = ca.diagnostics

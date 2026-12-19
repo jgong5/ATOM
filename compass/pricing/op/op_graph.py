@@ -57,7 +57,7 @@ is one rank's device busy time: the runner takes a DP group's max and
 composes host time.
 
 Two-batch overlap. A step the data-parallel group split (`tbo_tokens`) runs
-this rank's tokens as two micro-batches (`step_roofline.micro_batches`), each
+this rank's tokens as two micro-batches (`work.micro_batches`), each
 priced from the graph at its own prefill shape and the group's rows of it
 (`moe_rows`), the most a rank runs of it its `group_max_tokens`, the second
 with the step's output and the first with none,
@@ -65,7 +65,7 @@ each traced as a micro-batch (`forward.structure`).
 Each graph's prices in run order fall into segments that alternate streams: an
 MoE exchange of activations rides the comm stream, everything else the compute
 stream. Both micro-batches' segments go on the two streams in ATOM's order
-(`step_roofline.overlap`); the finish time is the one term ``op.tbo``.
+(`work.overlap`); the finish time is the one term ``op.tbo``.
 Under a drafter, its propose and a block drafter's draft-KV pass run after both
 micro-batches on the step's whole rows, as ATOM runs them: their terms are
 a step's that does not split.
@@ -120,9 +120,8 @@ from compass.cost.cost import CostTerm, StepCost, fold_parts, fold_seconds
 from compass.cost.provenance import Method, Provenance, Refusal, combine
 from compass.cost.resolver import CostRefused, CostSource, Resolver
 from compass.cost.shape import IMAGES, BatchView
-from compass.cost.work import Work, binding
+from compass.cost.work import Work, _reads, binding, micro_batches, overlap
 from compass.pricing.op.op_work import ROUTED, _tensors, work
-from compass.pricing.roofline.step_roofline import _reads, micro_batches, overlap
 
 SOURCE = "op-graph"
 LISTED = "price-list"
@@ -1108,3 +1107,22 @@ class OpGraphBackend(CostBackend):
             spec = f"{path} {origin} in the machine spec {self.name}"
             self._stated_as[path] = "" if origin in ("datasheet", "probed") else spec
         return self._stated_as[path]
+
+
+def build(entry, deployment) -> OpGraphBackend:
+    """The ``op_graph`` builder (`registry.BUILDERS`): the backend over the
+    deployment's op-graph lookup, with its price list when it names one."""
+    d = deployment
+    return OpGraphBackend(
+        d.machine,
+        d.graphs,
+        tp=d.tp,
+        ep=d.ep,
+        dp=d.dp,
+        kv=d.kv,
+        padded=d.padded,
+        split_send_recv=d.split_send_recv,
+        price_list=d.price_list,
+        drafts=d.drafts,
+        block=d.block_drafter,
+    )

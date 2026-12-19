@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from threading import TIMEOUT_MAX, Event, Lock, RLock, Thread, local
 from typing import Any
 
+import zmq
+
 from atom.config import Config
 from atom.distributed.kv_events import offset_endpoint
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
@@ -80,7 +82,6 @@ from atom.utils import (
     get_open_zmq_ipc_path,
     make_zmq_socket,
 )
-from atom.utils import zmq_shim as zmq
 
 logger = logging.getLogger("atom")
 _WEIGHT_SYNC_FINISH_TIMEOUT_S = 30.0

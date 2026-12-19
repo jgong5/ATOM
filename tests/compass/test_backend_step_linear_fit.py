@@ -913,8 +913,13 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
     src, tree = Path(atom.__file__).parent, tmp_path / "atom"
     (tree / "utils").mkdir(parents=True)
     (tree / "model_engine").mkdir()
-    for name in ("clock", "compass_loop", "zmq_shim"):
+    for name in ("clock", "compass_loop", "time_shim", "zmq_shim"):
         shutil.copy(src / f"utils/{name}.py", tree / f"utils/{name}.py")
+    (tmp_path / "compass/core").mkdir(parents=True)
+    for name in ("time_shim", "zmq_shim"):
+        shutil.copy(
+            src / f"../compass/core/{name}.py", tree / f"../compass/core/{name}.py"
+        )
     shutil.copy(src / "model_engine/scheduler.py", tree / "model_engine/scheduler.py")
     monkeypatch.setattr(atom, "__file__", str(tree / "__init__.py"))
     config = SimpleNamespace(
@@ -943,11 +948,16 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
 
     body = "\n    edited = 1\n"
     assert edited("utils/clock.py", "\n", "\nedited = 1\n") == key
-    assert (
-        edited("utils/zmq_shim.py", "class _Socket:\n", "class _Socket:" + body) == key
-    )
+    assert edited("utils/time_shim.py", "\n", "\nedited = 1\n") == key
+    assert edited("utils/zmq_shim.py", "\n", "\nedited = 1\n") == key
+    core = "../compass/core/"
+    socket = "class _Socket:\n"
+    assert edited(core + "zmq_shim.py", socket, socket[:-1] + body) == key
+    read_time = "def read_time() -> float:\n"
+    assert edited(core + "time_shim.py", read_time, read_time[:-1] + body) == key
     assert edited("utils/compass_loop.py", "\n", "\nedited = 1\n") == key
-    assert edited("utils/zmq_shim.py", "def __getattr__", "def _getattr") != key
+    assert edited(core + "zmq_shim.py", "def __getattr__", "def _getattr") != key
+    assert edited(core + "time_shim.py", "def read_monotonic", "def _read") != key
     assert edited("model_engine/scheduler.py", "\n", "\nedited = 1\n") != key
 
 
@@ -1021,18 +1031,21 @@ def test_the_host_key_leaves_out_a_listed_files_module_docstring(tmp_path, monke
         enable_tbo_decode=False,
     )
 
+    (tmp_path / "compass/core").mkdir(parents=True)
+    shim = "../compass/core/zmq_shim.py"
+
     def key(name, doc, now=0):
         body = f"class _Socket:\n    x = 1\n\ndef now():\n    return {now}\n"
-        (tree / "utils" / name).write_text(f'"""{doc}"""\n\n{body}')
+        (tree / name).write_text(f'"""{doc}"""\n\n{body}')
         try:
             return host_key(config)["atom"]
         finally:
-            (tree / "utils" / name).unlink()
+            (tree / name).unlink()
 
-    base = key("zmq_shim.py", "One.")
-    assert key("zmq_shim.py", "One,\nthen\ntwo.") == base
-    assert key("zmq_shim.py", "One.", now=1) != base
-    assert key("other.py", "One.") != key("other.py", "Two.")
+    base = key(shim, "One.")
+    assert key(shim, "One,\nthen\ntwo.") == base
+    assert key(shim, "One.", now=1) != base
+    assert key("utils/other.py", "One.") != key("utils/other.py", "Two.")
 
 
 def test_a_run_refuses_host_laws_fitted_under_another_key(tmp_path, monkeypatch):

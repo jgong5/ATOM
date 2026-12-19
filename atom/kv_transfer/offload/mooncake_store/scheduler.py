@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from time import monotonic
 from typing import Any
 
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
@@ -53,7 +54,7 @@ from atom.kv_transfer.offload.mooncake_store.keys import (
     store_namespace,
 )
 from atom.model_engine.sequence import SequenceStatus
-from atom.utils import clock, envs
+from atom.utils import envs
 
 logger = logging.getLogger("atom")
 
@@ -415,7 +416,7 @@ class MooncakeStoreOffloadScheduler(KVStoreOffloadScheduler):
         require_monotonic_clock_id()
         world = offcfg.lmcache_replica_world_size(config)
         namespace = store_namespace(config, cfg.chunk_tokens)
-        # `clock.now` of each request's last lookup; see `_ensure_lookup_pin`.
+        # `monotonic` of each request's last lookup; see `_ensure_lookup_pin`.
         self._looked_up_at: dict[str, float] = {}
         self._async_renew = envs.ATOM_STORE_ASYNC_RENEW and self.supports_async_renew
         if envs.ATOM_STORE_ASYNC_RENEW and not self._async_renew:
@@ -469,7 +470,7 @@ class MooncakeStoreOffloadScheduler(KVStoreOffloadScheduler):
 
     def _lookup_starting(self, sid: str) -> None:
         # Stamped before asking: the lease runs from the master's answer.
-        self._looked_up_at[sid] = clock.now(time.monotonic)
+        self._looked_up_at[sid] = monotonic()
 
     def _fresh_tier_lookup(self, seq: Any, sid: str) -> int | None:
         hit = super()._fresh_tier_lookup(seq, sid)
@@ -504,7 +505,7 @@ class MooncakeStoreOffloadScheduler(KVStoreOffloadScheduler):
             pending is not None
             and pending[0] is seq
             and looked_up_at is not None
-            and clock.now(time.monotonic) - looked_up_at <= _LOOKUP_REUSE_S
+            and monotonic() - looked_up_at <= _LOOKUP_REUSE_S
         ):
             return True
         start = int(spec.hbm_cached_tokens)

@@ -59,7 +59,10 @@ from compass.cost.shape import BatchView
 from compass.cost.work import (
     ELEMENT_BYTES,
     Collective,
+    Module,
     Work,
+    _index_scores,
+    _sparse_products,
     activated_experts,
     all_to_all,
     allgather,
@@ -69,14 +72,9 @@ from compass.cost.work import (
     grouped_gemm,
     max_rank_load,
     reduce_scatter,
-)
-from compass.pricing.roofline.step_roofline import (
-    Module,
-    _index_scores,
-    _sparse_products,
     routing_rows,
 )
-from compass.pricing.roofline.step_roofline import _work as module_work
+from compass.cost.work import _work as module_work
 
 SOURCE = "op-work"
 #: The work primitives' operand formats, by dtype.

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import islice
 from math import inf, isinf
+from time import monotonic
 from typing import Any
 from weakref import WeakKeyDictionary
 
@@ -49,7 +50,6 @@ from atom.model_engine.state_runtime import (
     snapped_checkpoint_interval,
 )
 from atom.utils import envs
-from atom.utils.time_shim import read_monotonic as monotonic
 
 logger = logging.getLogger("atom")
 
