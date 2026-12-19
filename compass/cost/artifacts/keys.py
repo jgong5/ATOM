@@ -273,10 +273,21 @@ def platform_of(device: str, stack: Mapping[str, str], ptl: str) -> dict:
 
 
 def machine_platform(machine) -> dict:
-    """The platform a `MachineSpec` states, `NO_PTL` where it states no PTL state."""
+    """The platform a `MachineSpec` states, `NO_PTL` where it states no PTL
+    state, or a refusal where its stack pins no torch, which keys read."""
+    from compass.cost.spec.rules import Rule as SpecRule
+    from compass.cost.spec.rules import SpecRefusal
+
+    stack = machine.value("device.software_pinned_to")
+    if "torch" not in stack:
+        raise SpecRefusal(
+            SpecRule.TOTALITY,
+            f"`device.software_pinned_to` pins {', '.join(stack)} and no `torch`",
+            "pin torch: the key of every artifact whose row marks torch reads it",
+        )
     return platform_of(
         f"{machine.value('device.name')} {machine.value('device.arch')}",
-        machine.value("device.software_pinned_to"),
+        stack,
         machine.values.get("device.ptl", NO_PTL),
     )
 

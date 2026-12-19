@@ -169,3 +169,12 @@ def test_a_stack_keys_its_components_in_the_order_it_lists_them():
     platform = platform_of("H100 sm_90", stack, "disabled")
     assert platform["software_stack"] == "nccl 2.21.5 / cuda 12.8"
     assert platform["torch"] == "2.10.0"
+
+
+def test_a_spec_whose_stack_pins_no_torch_refuses_its_platform_by_name():
+    document = nvidia()
+    del document["device"]["software_pinned_to"]["torch"]
+    machine = MachineSpec.from_mapping(document)
+
+    with pytest.raises(SpecRefusal, match="pins cuda and no `torch`"):
+        machine_platform(machine)
