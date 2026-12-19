@@ -7,6 +7,7 @@ Graphs are built by `trace ops`'s own folding; points are published to and
 read back from a real store.
 """
 
+import dataclasses
 import json
 import os
 from concurrent.futures.process import BrokenProcessPool
@@ -31,11 +32,13 @@ from atom.compass.capture import driverless, forward, graph_key
 from atom.compass.capture.forward import decode, prefill, structure
 from atom.compass.capture.graph import Traced, build, to_json
 from atom.compass.fit import ops as fit_ops
+from atom.compass.ir.nodes import Reduced
 from atom.compass.run import memory, step_grid
 from atom.compass.runner.overrides import schedulable_ladder
 from atom.compass.spec import MachineSpec
 from atom.compass.spec.fields import PINNED
 from atom.config import Config
+from atom.model_ops.attentions.pool_layout.v4_pool_geometry import WindowParams
 from atom.utils import forward_context as fctx
 
 CONFIG = SimpleNamespace(
@@ -401,6 +404,54 @@ def test_layers_whose_calls_differ_only_in_a_string_plan_one_point_per_mode(
         rows = shape.tokens if shape.phase == "prefill" else shape.seqs
         kv = ("kv", _t([rows, 8], "activation"))
         calls = [_leaf("atom.swa_write", kv, (slot, value)) for value in values]
+        traced = Traced(f"x tp=1 {shape.phase} eager", str(shape))
+        return json.loads(to_json(build(list(enumerate(calls)), traced)))
+
+    monkeypatch.setattr(ops, "graph", graph)
+    plan = _records(
+        tmp_path / "plan", ([[1, 1000, True]], 2), ([[100, 2100, False]], None)
+    )
+
+    records = _plan(bench, tmp_path, plan)
+
+    points = [(r["shape"], json.dumps(r["context"])) for r in records]
+    assert {points.count(p) for p in points} == {leaves}
+
+
+def _ring(start, slots=133):
+    """A DeepSeek-V4.1 window ring of `slots` rows from row `start` of its
+    pool, as the capture states it."""
+    ring = WindowParams(start, 4096, slots, slots, slots)
+    return Reduced(ops.RING, tuple(dataclasses.asdict(ring).items()))
+
+
+@pytest.mark.parametrize(
+    "op, slot, values, leaves",
+    [
+        ("atom.swa_write", "window", (_ring(1000), _ring(1133)), 1),
+        (
+            "atom.update_compressor_states",
+            "prefix",
+            ("csa2.compress_state_2", "csa2.compress_state_8"),
+            1,
+        ),
+        ("atom.swa_write", "window", (_ring(1000), _ring(1133, 136)), 2),
+    ],
+    ids=["ring_start", "prefix", "ring_slots"],
+)
+def test_v41_writes_differing_only_in_where_a_ring_starts_or_a_name_plan_one_point(
+    bench, tmp_path, monkeypatch, op, slot, values, leaves
+):
+    """DeepSeek-V4.1 passes each layer's window write its layer's ring, which
+    starts past the last layer's in one pool, and each compressor write a
+    `prefix` naming its layer by index: one layer's leaf differs from the next
+    one's only there, so the plan measures one point for both. A ring of
+    another width keeps its writes apart."""
+
+    def graph(store, config, shape, arch=None):
+        rows = shape.tokens if shape.phase == "prefill" else shape.seqs
+        kv = ("kv", _t([rows, 8], "activation"))
+        calls = [_leaf(op, kv, (slot, value)) for value in values]
         traced = Traced(f"x tp=1 {shape.phase} eager", str(shape))
         return json.loads(to_json(build(list(enumerate(calls)), traced)))
 
