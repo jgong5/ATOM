@@ -207,6 +207,13 @@ tests/test_minimax_m3_tp1_prefill.py
 # BEGIN MANUAL
 # fails at setup or call in aiter chip_info, `No gfx arch found in rocminfo output.` (no driver); new-image CPU container, 12849025b
 tests/attentions/deepseek_v41/test_runtime_contract.py
+# fails without a driver on nightly_202612151512: its subprocess imports
+# atom.model_ops.attention_mha, whose aiter.ops.triton.fused_kv_cache is an
+# alias into aiter.ops.triton.fusions, which reads the device's arch at import,
+# so the import fails (`No module named 'aiter.ops.triton.fused_kv_cache'`);
+# pure upstream cb55b491b fails the same. gate_gpu.sh leaves tests/compile_only
+# out, so no gate runs the file until #5120 is fixed
+tests/compile_only/test_minimax_m3_flydsl_optional.py
 # 1 test fails without a driver on nightly_202612080903: blockscale_kernels/
 # quantization.py raises `torch.finfo() requires a floating point input type`,
 # aiter's fp8 dtype unresolved; pure upstream 798e0a571 fails the same, and
