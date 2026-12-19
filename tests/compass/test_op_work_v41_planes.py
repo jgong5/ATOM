@@ -218,7 +218,7 @@ def _view(shape: str, output=True, dp=None) -> BatchView:
     gathered = dp * sum(r.query_tokens for r in held)
     return BatchView(
         held,
-        moe_rows=gathered,
+        moe_routed_rows=gathered,
         moe_tokens=gathered,
         dp_rank=0,
         produces_output=output,
