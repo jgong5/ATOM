@@ -126,8 +126,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "compass/pricing/op/flydsl_signature.py::aiter_revision::subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal::subprocess_wait#0",
-   "file": "compass/pricing/op/flydsl_signature.py",
+   "id": "compass/cost/flydsl_signature.py::aiter_revision::subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal::subprocess_wait#0",
+   "file": "compass/cost/flydsl_signature.py",
    "symbol": "aiter_revision",
    "call": "subprocess.run",
    "expr": "subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal",

@@ -104,23 +104,17 @@ from itertools import pairwise, zip_longest
 
 import numpy as np
 
-from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.json_file import read_jsonl
+from compass.cost.records import TRANSFERS, read
 from compass.engines.atom.features import GRAPHS, architecture, route
 from compass.engines.atom.parity.mono import for_runner
-from compass.pricing.step.step_labels import DRAFT_PASSES, join_stamps
+from compass.pricing.step.step_labels import DRAFT_PASSES
 
 ENV = "ATOM_COMPASS_PARITY_RECORD"
 #: Set to 1, a real runner's record is written as its lines finish, not at `exit`.
 WRITE_THROUGH = "ATOM_COMPASS_PARITY_WRITE_THROUGH"
-#: The file in a real run's record directory holding when its workload was sent
-#: and when the server admitted each request.
-ARRIVALS = "arrivals.json"
-#: The file in a decode instance's record directory joining each request's
-#: response id to the prefill request its KV came from (`carry_response_ids`);
-#: under early handoff, in a prefill instance's too (`prefill_transfer_ids`).
-TRANSFERS = "transfers.jsonl"
 #: A transfer's fields naming the prefill instance it came from: a simulated
-#: one's engine id (`kv.connector.engine_id`), a real one's host and Mooncake
+#: one's engine id (`records.engine_id`), a real one's host and Mooncake
 #: handshake port.
 INSTANCE_FIELDS = ("remote_engine_id", "remote_host", "remote_handshake_port")
 #: The file in a record directory with a line ``{key, rank, reqs, tokens}`` per
@@ -881,78 +875,6 @@ def _window(previous, launch, done, marks, bounds, wait: bool):
     if previous is not None:
         fields["d_gap_ns"] = round(previous.elapsed_time(launch) * 1e6)
     return fields
-
-
-def read(directory, stage: int = 0) -> dict[int, list[dict]]:
-    """A record directory's `stage` as {DP rank: steps}, each named request under its key.
-
-    A request the record never named keeps its request id, so a record that
-    ends inside a request's prefill parts from a full one at that request's
-    first step. With `ARRIVALS`, the worker-clock times a workload was sent,
-    the steps entered before the first send are the engine's start, not the
-    workload's: they are left out and the rest renumbered from 0. A step
-    naming requests with response ids holds them by key in `response_ids`,
-    and their request ids by key in `request_ids`.
-    A real rank's ``dp<rank>.pulls.jsonl`` (`clock.PullStamps`) gives each
-    step the first ``t_pull_ns`` and ``t_put_ns`` at or after its
-    ``t_exit_ns`` and before the next step's ``t_enter_ns``, where there is one.
-    """
-    directory, record, start = pathlib.Path(directory), {}, None
-    if (directory / ARRIVALS).exists():
-        start = min(read_json(directory / ARRIVALS)["sent_ns"])
-    # Each rank's record, and not the cost lines a simulated run writes beside it.
-    prefix = f"pp{stage}." if stage else ""
-    for path in sorted(directory.glob(f"{prefix}dp*[0-9].jsonl")):
-        steps = read_jsonl(path)
-        if (pulls := path.with_suffix(".pulls.jsonl")).exists():
-            join_stamps(steps, pulls)
-        keys = {}
-        for step in steps:
-            for req_id, key, *response_id in step.pop("named"):
-                keys[req_id] = key
-                if response_id:
-                    step.setdefault("response_ids", {})[key] = response_id[0]
-                    step.setdefault("request_ids", {})[key] = req_id
-        if start is not None:
-            steps = [s for s in steps if s["t_enter_ns"] >= start]
-            for i, step in enumerate(steps):
-                step["step"] = i
-        for step in steps:
-            for row in (*step["batch"], *step.get("kv", ())):
-                row[0] = keys.get(row[0], row[0])
-        record[int(path.stem[len(prefix) + 2 :])] = steps
-    return record
-
-
-def transfers(directory, fields=None) -> dict[tuple[int, int], str]:
-    """`TRANSFERS` in `directory` as {(prefill DP rank, prefill request id):
-    decode response id}; empty without it. With `fields`, one prefill
-    instance's `INSTANCE_FIELDS` values, only the transfers that came from it:
-    each of a deployment's prefill instances numbers its transfer ids from its
-    own sequence ids, so two instances' ids meet. Under early handoff a
-    transfer id is the prefill request's own (`prefill_transfer_ids`)."""
-    path = pathlib.Path(directory) / TRANSFERS
-    if not path.exists():
-        return {}
-    return {
-        (t["remote_dp_rank"], t["transfer_id"]): t["response_id"]
-        for t in read_jsonl(path)
-        if all(t.get(f) == v for f, v in (fields or {}).items())
-    }
-
-
-def prefill_transfer_ids(directory) -> dict:
-    """A prefill instance's own `TRANSFERS` in `directory` as {its response
-    id: transfer id}; empty without it. Under early handoff the prefill's
-    server gives its request a transfer id, ``early-<uuid>``, which the
-    decode side's transfers then name in place of the prefill's request id:
-    so a prefill request with a line here joins them by that id, and one
-    without by its request id. A line's ``remote_dp_rank`` is not read: a
-    prefill request names no remote rank, so it is always 0."""
-    path = pathlib.Path(directory) / TRANSFERS
-    if not path.exists():
-        return {}
-    return {t["response_id"]: t["transfer_id"] for t in read_jsonl(path)}
 
 
 def _request_ranks(name: str, record: dict[int, list[dict]]) -> dict[str, int]:

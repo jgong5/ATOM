@@ -17,7 +17,7 @@ would be refused too, so charging it 0 s and going on stops the clock.
 import json
 from pathlib import Path
 
-from compass.engines.atom.parity import ARRIVALS, read
+from compass.cost.records import ARRIVALS, read
 from compass.engines.atom.runner.overrides import RunnerRefusal
 
 SOURCE = "replay"

@@ -57,6 +57,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from compass.core.carriers import tracestate_with
+from compass.cost.records import read
 from compass.engines.atom.drive import jit_cache, runfile, sweep_plan
 from compass.engines.atom.drive.identity import _stack
 from compass.engines.atom.drive.sweep_plan import (
@@ -66,7 +67,6 @@ from compass.engines.atom.drive.sweep_plan import (
     engines,
     plan,
 )
-from compass.engines.atom.parity import read
 from compass.engines.atom.parity.traffic import DONE, Traffic, post
 
 #: A library's directory of cell coverage.

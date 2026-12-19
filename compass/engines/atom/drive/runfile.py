@@ -106,6 +106,7 @@ from compass.cost.artifacts import (
     member_name,
 )
 from compass.cost.json_file import copy_token, read_json
+from compass.cost.records import _file_digest, source_root
 from compass.cost.spec.fit_device import compose
 from compass.cost.spec.layers import stack_of
 from compass.engines.atom import run, topology
@@ -576,7 +577,7 @@ def law_readings(key: Key, machine, atom_args):
 
 
 def _model_digest(model: str) -> str:
-    """`run._file_digest` of the config.json of the model `model` names, found
+    """`records._file_digest` of the config.json of the model `model` names, found
     or fetched as ATOM's loader finds it, so a hub id with no local copy reads
     the one its server will load; one it cannot find or fetch refuses."""
     from transformers.utils import cached_file
@@ -589,7 +590,7 @@ def _model_digest(model: str) -> str:
         raise ValueError(
             f"--model {model}: its config.json is neither local nor fetchable: {why}"
         )
-    return run._file_digest(model, "config.json")
+    return _file_digest(model, "config.json")
 
 
 def _picked(hosts: list, atom_args, arch: str, instances=None) -> dict:
@@ -682,7 +683,7 @@ def _price_list_key(atom_args, machine) -> Key:
         enable_dp_attention=engine.enable_dp_attention,
         decode_context_parallel_size=engine.decode_context_parallel_size,
         **keyed_platform(Kind.PRICE_LIST, machine_platform(machine)),
-        source_root=run.source_root(),
+        source_root=source_root(run.atom_digest()),
     )
 
 

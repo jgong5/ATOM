@@ -1834,7 +1834,7 @@ def _span(fitted: dict, name: str) -> list:
 
 
 def _stamps(path) -> list[tuple]:
-    """The HTTP intake stamps `path` holds (`atom.compass.run.INTAKE_RECORD`),
+    """The HTTP intake stamps `path` holds (`records.INTAKE_RECORD`),
     each ``(start ns, end ns, kind, size, start cpu ns, end cpu ns, thread)``,
     in order of start."""
     rows = [line.split() for line in Path(path).read_text().splitlines()]
@@ -2064,7 +2064,7 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
 
 def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
     """The loop's busy periods among the HTTP intake stamps `path` holds
-    (`atom.compass.run.INTAKE_RECORD`) that took in two requests or more, each
+    (`records.INTAKE_RECORD`) that took in two requests or more, each
     as ``(requests, body bytes, seconds)``, in order.
 
     A request is in the loop's hands from its body's first read to its engine
@@ -2241,7 +2241,7 @@ def fit_relay_joined(pairs) -> tuple[dict, dict]:
 def fit_relay(pairs) -> tuple[dict, dict]:
     """The prefill host entry's ``relay`` term over `pairs`, each a
     prefill-decode deployment's prefill and decode intake stamps
-    (`atom.compass.run.INTAKE_RECORD`), stamped on one host's clock, and its
+    (`records.INTAKE_RECORD`), stamped on one host's clock, and its
     report.
 
     A relayed request leaves prefill's server once its output thread has
@@ -2295,7 +2295,7 @@ def streams(path) -> bool:
 
 
 def _loop_windows(path) -> list[tuple]:
-    """The intake stamps at `path` (`atom.compass.run.INTAKE_RECORD`) as one row
+    """The intake stamps at `path` (`records.INTAKE_RECORD`) as one row
     per `STREAM_WINDOW_S` window: ``(seconds, events, requests, bytes, CPU
     seconds)``. CPU seconds are the API loop thread's, the one stamping app
     calls, read off its stamps' thread CPU clock between its first and last
