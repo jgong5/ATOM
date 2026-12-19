@@ -84,7 +84,7 @@ import zmq
 from compass.core.clock import ChannelTable, LpId
 from compass.core.clock.channels import ReceiveMode
 
-logger = logging.getLogger("atom")
+logger = logging.getLogger("compass")
 
 #: Wall seconds a released message may stay unhandled before one diagnostic is
 #: printed. The wait itself goes on: it costs no simulated time.

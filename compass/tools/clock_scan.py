@@ -73,9 +73,10 @@ because a check whose limits are unstated gets read as a guarantee:
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
 * a def a listed module calls at import, whose reads run before the hook;
-* a module's name is taken from its path, up through the directories holding
-  an `__init__.py`, so a module in a namespace package is named from below
-  it, matches no listed name, and its reads all count as unhooked.
+* a module under no `sys.path` entry is named from its path, up through the
+  directories holding an `__init__.py`, so one in a namespace package is
+  named from below it, matches no listed name, and its reads all count as
+  unhooked.
 
 The list is what has been tried against it, not an enumeration of what Python
 allows.
@@ -315,8 +316,17 @@ def unkept(reads, sites, site) -> list:
 
 
 def _module_name(path: str) -> str:
-    """`path`'s dotted module name, up through the packages that hold it."""
-    directory, name = os.path.split(os.path.abspath(path))
+    """`path`'s dotted module name: its path below the innermost `sys.path`
+    entry holding it, as an import names it, namespace packages included;
+    under none, up through the packages that hold it."""
+    path = os.path.abspath(path)
+    roots = [os.path.abspath(entry or os.curdir) for entry in sys.path]
+    held = [root for root in roots if path.startswith(os.path.join(root, ""))]
+    if held:
+        parts = os.path.relpath(path, max(held, key=len)).split(os.sep)
+        parts[-1] = parts[-1].removesuffix(".py")
+        return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+    directory, name = os.path.split(path)
     parts = [] if name == "__init__.py" else [name.removesuffix(".py")]
     while os.path.isfile(os.path.join(directory, "__init__.py")):
         directory, package = os.path.split(directory)

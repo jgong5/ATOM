@@ -11,8 +11,8 @@ from atom.utils.compass_loop import (
     HttpChannel,
     RouterPool,
     router_pool,
-    server_keep_alive,
 )
+from compass.engines.atom.loop import server_keep_alive
 
 
 def test_the_parameters_are_atomeshs():

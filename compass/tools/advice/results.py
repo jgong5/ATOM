@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The results of the search `compass advice` makes: each point's metrics, the
-frontier, the recommendation, the runner-up, the result table and the
-recommendation's text, written into OUT as `RESULTS`.
+"""The results of the search `compass advice` makes: each point's metrics, its
+SLO mark, the frontier and the result table, written into OUT as `RESULTS`.
 
 A simulated point's metrics come from its run directory. InferenceX's are
 `validate.curves.metrics`': throughput per GPU of the input and output tokens,
@@ -15,19 +14,19 @@ gives the pricing-method shares of its predicted seconds under
 and whether it is a coverage report. No search point is graded: one with a
 refusal is a coverage report, every other ungraded.
 
+- The SLO mark of a point with metrics: "met" when it meets SPACE's SLO, p90
+  interactivity at least ``min_interactivity_p90`` and p90 TTFT at most
+  ``max_ttft_p90_s``, a bound left out bounding nothing; else each bound it
+  misses with its value against the bound, a bound with no value missed. Its
+  row keeps whether it met, ``slo_met``.
 - The frontier: the points no other dominates on throughput per GPU and p90
   interactivity, each higher better.
-- The recommendation: the most throughput per GPU among the points that meet
-  SPACE's SLO, p90 interactivity at least ``min_interactivity_p90`` and p90
-  TTFT at most ``max_ttft_p90_s``, a bound left out bounding nothing and one
-  with no value missed; the runner-up, by the same rule, another
-  configuration's point at its concurrency. Of equals, the first in SPACE's
-  order.
-- A point with a refusal, a coverage report, is out of all three: its row
-  names what it lacks, each refusal with its count, and, under step linear
-  laws, the commands that calibrate its configuration anew, as the check names
-  them for a missing law, or, once its candidate's latest calibration has
-  ended, why none can; under the step roofline alone, no command.
+- A point with a refusal, a coverage report, is off the frontier, its mark
+  beside its refusal: its row names what it lacks, each refusal with its
+  count, and, under step linear laws, the commands that calibrate its
+  configuration anew, as the check names them for a missing law, or, once its
+  candidate's latest calibration has ended, why none can; under the step
+  roofline alone, no command.
   At an earlier candidate's law key, by model, platform and engine config, the
   row names that candidate's calibration instead, as the check names it, with
   the command measuring its readings into the store that calibration publishes
@@ -35,7 +34,7 @@ refusal is a coverage report, every other ungraded.
   ended, why none can. So is a point the search did not simulate, with its
   candidate's state or its own and why, and the commands that make what it
   lacks; a point whose simulation failed, with why; and one whose run directory
-  cannot be read.
+  cannot be read. These three have no metrics and no mark.
 
 A P/D point's row also names its shape, the arguments its router ran with,
 the words after ``--router --`` in the server command its point's record
@@ -45,11 +44,7 @@ its covered load refuses nothing. A row whose laws a side pair entry names
 states, for each side they serve, its law verdict and each figure past the
 reuse check's gate, as the check words them, reported and not refused.
 
-The table has a row per point, in SPACE's order. The text states the
-recommendation's metrics, the runner-up's beside them, its confidence (its
-grading state, method shares and extrapolated share of steps), the laws it ran
-under, or that the step roofline alone priced it, and each point left out with
-its reason, every number in it shown as the table shows it.
+The table has a row per point, in SPACE's order.
 """
 
 import json
@@ -91,7 +86,7 @@ INFERENCEX = (
     "p90 E2E-normalized interactivity",
     "p90 TTFT",
 )
-#: What the frontier and the recommendation rank on, each higher better.
+#: What the frontier ranks on, each higher better.
 RANKED = ("throughput per GPU", "p90 interactivity")
 #: Each SLO bound: the metric it bounds, whether from below, and its unit.
 BOUNDS = {
@@ -106,7 +101,7 @@ COLUMNS = {
     "configuration": "configuration",
     "concurrency": "concurrency",
     **{name: label for name, (label, _) in METRICS.items()},
-    "slo_met": "SLO met",
+    "slo_mark": "SLO mark",
     "frontier": "on the frontier",
     "grading": "grading state",
     "method_shares": "pricing-method shares",
@@ -123,9 +118,7 @@ def results(expansion: dict, judged: dict, found: dict, outcome: dict, out: Path
     """The results of the search in `out` of `expansion`'s points, from the
     `check.check` verdicts `judged`, the `check.states` entries `found` and
     the `simulate.simulate` outcome `outcome`: its ``slo``, the ``backend``
-    that priced it, its ``rows``, the
-    ``recommendation`` and the ``runner_up`` by point, and the ``text``,
-    written into `out` as `RESULTS`."""
+    that priced it and its ``rows``, written into `out` as `RESULTS`."""
     candidates = {c["name"]: c for c in expansion["candidates"]}
     slo, rows, calibrations = expansion["slo"], [], {}
     for point in expansion["points"]:
@@ -133,40 +126,20 @@ def results(expansion: dict, judged: dict, found: dict, outcome: dict, out: Path
             expansion, judged, found, outcome, candidates, calibrations, point, out
         )
         if row["grading"]:
-            row["slo_met"] = all(
-                _meets(row[m], slo, b) for b, (m, *_) in BOUNDS.items()
-            )
+            missed = _missed(row, slo)
+            row["slo_met"], row["slo_mark"] = not missed, "; ".join(missed) or "met"
         rows.append(row)
     ranked = [r for r in rows if not r["refusal"] and None not in _ranked(r)]
     for r in ranked:
         r["frontier"] = not any(_dominates(o, r) for o in ranked)
-    met = [
-        r
-        for r in rows
-        if not r["refusal"] and r["slo_met"] and r["throughput per GPU"] is not None
-    ]
-    best = _most(met)
-    runner = best and _most(
-        r
-        for r in met
-        if r["concurrency"] == best["concurrency"]
-        and r["configuration"] != best["configuration"]
-    )
-    written = {
-        "slo": slo,
-        "backend": expansion["backend"],
-        "rows": rows,
-        "recommendation": best and best["point"],
-        "runner_up": runner and runner["point"],
-        "text": _text(rows, best, runner, expansion["backend"]),
-    }
+    written = {"slo": slo, "backend": expansion["backend"], "rows": rows}
     (out / RESULTS).write_text(json.dumps(written, indent=1) + "\n")
     return written
 
 
 def lines(written: dict) -> list[str]:
-    """`results`' `written` as lines: the SLO, the table, each command that
-    makes what a point lacks with the points it serves, then the text."""
+    """`results`' `written` as lines: the SLO, the table, then each command
+    that makes what a point lacks with the points it serves."""
     slo = written["slo"]
     bounds = [
         f"{metric} {'at least' if below else 'at most'} {slo[bound]:g} {unit}"
@@ -179,8 +152,7 @@ def lines(written: dict) -> list[str]:
     for r in written["rows"]:
         for command in r["made_by"]:
             made.setdefault((r["configuration"], command), []).append(r)
-    out += [f"{_named(held)}, made by: {c}" for (_, c), held in made.items()]
-    return out + written["text"].splitlines()
+    return out + [f"{_named(held)}, made by: {c}" for (_, c), held in made.items()]
 
 
 def _row(
@@ -197,6 +169,7 @@ def _row(
         "concurrency": point["concurrency"],
         **dict.fromkeys(METRICS),
         "slo_met": None,
+        "slo_mark": None,
         "frontier": False,
         "grading": None,
         "method_shares": None,
@@ -390,6 +363,23 @@ def _meets(value, slo: dict, bound: str) -> bool:
     return value is not None and (value >= slo[bound] if below else value <= slo[bound])
 
 
+def _missed(row: dict, slo: dict) -> list[str]:
+    """Each bound of `slo` that `row` misses, with its value, as the table
+    shows it, against the bound: ``p90 TTFT 7.200 s over 5 s``; a bound with
+    no value is missed."""
+    missed = []
+    for bound, (metric, below, unit) in BOUNDS.items():
+        if _meets(row[metric], slo, bound):
+            continue
+        if row[metric] is None:
+            missed.append(f"{metric} no value, bound {slo[bound]:g} {unit}")
+        else:
+            side = "under" if below else "over"
+            value = _shown(row, metric)
+            missed.append(f"{metric} {value} {unit} {side} {slo[bound]:g} {unit}")
+    return missed
+
+
 def _ranked(row: dict) -> tuple:
     return tuple(row[k] for k in RANKED)
 
@@ -398,11 +388,6 @@ def _dominates(a: dict, b: dict) -> bool:
     """Whether point `a` is at least as good as `b` on both, and better on one."""
     ours, theirs = _ranked(a), _ranked(b)
     return ours != theirs and all(x >= y for x, y in zip(ours, theirs))
-
-
-def _most(rows) -> dict | None:
-    """The row of `rows` with the most throughput per GPU, the first of equals."""
-    return max(rows, key=lambda r: r["throughput per GPU"], default=None)
 
 
 def _shown(row: dict, column: str) -> str:
@@ -439,58 +424,3 @@ def _named(rows: list[dict]) -> str:
     at = [str(r["concurrency"]) for r in rows]
     listed = at[0] if len(at) == 1 else f"{', '.join(at[:-1])} and {at[-1]}"
     return f"{rows[0]['configuration']} at concurrency {listed}"
-
-
-def _metrics(row: dict) -> str:
-    """`row`'s metrics as the text states them."""
-    shown = {k: _shown(row, k) for k in METRICS}
-    return (
-        f"{shown['throughput per GPU']} tok/s/GPU, "
-        f"{shown['computed throughput per GPU']} computed; p90 interactivity "
-        f"{shown['p90 interactivity']} tok/s/user, "
-        f"{shown['p90 E2E-normalized interactivity']} E2E-normalized; p90 TTFT "
-        f"{shown['p90 TTFT']} s; p90 E2E latency {shown['p90 E2E latency']} s"
-    )
-
-
-def _text(
-    rows: list[dict], best: dict | None, runner: dict | None, backend: str
-) -> str:
-    """The recommendation's text, its laws' or, under the step roofline
-    `backend`, the backend's line."""
-    if best is None:
-        said = ["No recommendation: no point meets the SLO with no refusal."]
-    else:
-        tpg = "throughput per GPU"
-        said = [f"Recommended: {_named([best])}: {_metrics(best)}."]
-        if best["shape"]:
-            said.append(f"Shape: {best['shape']}; router arguments: {best['router']}.")
-        if runner:
-            said.append(
-                f"Runner-up: {_named([runner])}: {_metrics(runner)}; the "
-                f"recommendation's {_shown(best, tpg)} tok/s/GPU against its "
-                f"{_shown(runner, tpg)}."
-            )
-        else:
-            said.append(
-                "No runner-up: no other configuration's point at concurrency "
-                f"{best['concurrency']} meets the SLO with no refusal."
-            )
-        said.append(
-            f"Confidence: {best['grading']}; priced "
-            f"{_shown(best, 'method_shares')}; {_shown(best, 'extrapolated_share')}"
-            " of steps extrapolated."
-        )
-        if backend == compass_run.STEP_ROOFLINE:
-            said.append("Laws: none; the step roofline alone priced every step.")
-        else:
-            laws = [
-                f"{s} {', '.join(dict.fromkeys(r))}" for s, r in best["laws"].items()
-            ]
-            said.append(f"Laws: {'; '.join(laws)}.")
-    left = {}
-    for r in rows:
-        if r["refusal"]:
-            left.setdefault((r["configuration"], r["refusal"]), []).append(r)
-    said += [f"Left out: {_named(held)}: {why}" for (_, why), held in left.items()]
-    return "\n".join(said)

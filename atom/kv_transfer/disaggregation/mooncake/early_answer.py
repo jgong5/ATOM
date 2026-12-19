@@ -24,7 +24,7 @@ import tempfile
 import threading
 from collections.abc import Callable
 
-from atom.utils import zmq_shim as zmq
+import zmq
 
 logger = logging.getLogger("atom")
 

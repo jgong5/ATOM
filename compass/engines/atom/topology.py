@@ -841,7 +841,8 @@ def least_output_step(run: dict) -> float:
     prefill vector; 0 s under ``step_roofline``, whose roofline only an
     engine's meta build can price, under any other backend, and on a
     pipelined prefill side, whose stages promise nothing."""
-    from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
+    from compass.cost.deployment import Deployment
+    from compass.pricing import build_backend
 
     if run.get("step_roofline") or STEP_LINEAR not in run or _pp(run, "P") > 1:
         return 0.0
@@ -850,7 +851,7 @@ def least_output_step(run: dict) -> float:
     )
     return min(
         (
-            StepLinearBackend(StepLinearLaw(law)).least_output_step_s()
+            build_backend({STEP_LINEAR: law}, Deployment()).least_output_step_s()
             for law in laws
             if law.get("prefill")
         ),

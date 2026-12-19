@@ -392,6 +392,53 @@ def test_an_unknown_scope_or_an_unreadable_list_refuses_before_any_test(
     assert not (root / "runs.txt").exists()
 
 
+#: What only the scenario files read: the speculative, expert and DeepSeek
+#: models, and four cards.
+SCENARIO_ONLY = [
+    {f"ATOM_COMPASS_{name}": "/nonexistent"}
+    for name in (
+        "MTP_MODEL",
+        "DSPARK_MODEL",
+        "M3_MODEL",
+        "M3_EAGLE3",
+        "MOE_MODEL",
+        "V4_FLASH_MODEL",
+        "R1_MODEL",
+    )
+] + [{"HIP_VISIBLE_DEVICES": "4"}]
+
+
+# Batch runs no scenario file, so it neither sets nor requires what only they read.
+@pytest.mark.parametrize("env", SCENARIO_ONLY, ids=lambda env: next(iter(env)))
+def test_batch_requires_no_input_only_the_scenario_files_read(tmp_path, env):
+    root = _scoped(tmp_path, "tests/compass/test_d.py")
+    out, verdict = _run(tmp_path, root, COMPASS_GPU_GATE_SCOPE="batch", **env)
+    assert verdict == "GATE_GPU_RC=0 PASSED", out.stdout[-3000:]
+    assert "spec:" not in out.stdout
+    assert "compass" in (root / "runs.txt").read_text().split()
+
+
+#: A scenario case, which carries a capability mark.
+MARKED = (
+    "import pytest\n"
+    + RECORD
+    + "\n\n@pytest.mark.capability('tp1', 0)\ndef test_m():\n    _record('marked')\n"
+)
+
+
+# Where the target's nodes hold no input, scope all leaves out each file of a
+# capability-marked case, which would skip there, and runs the rest.
+def test_all_with_no_input_set_leaves_out_each_scenario_file(tmp_path):
+    root = _scoped(tmp_path, "tests/compass/test_d.py")
+    (root / "tests/compass/test_m.py").write_text(MARKED)
+    (root / "scripts/compass/gpu_gate_skip.txt").write_text("gfx950 driver-run\n")
+    out, verdict = _run(tmp_path, root, COMPASS_GPU_GATE_SCOPE="all")
+    assert verdict == "GATE_GPU_RC=0 PASSED", out.stdout[-3000:]
+    assert "left out on gfx950: tests/compass/test_m.py, a scenario file" in out.stdout
+    ran = (root / "runs.txt").read_text().split()
+    assert "marked" not in ran and "cpu" in ran and "compass" in ran
+
+
 def test_every_file_the_repositorys_list_names_is_a_compass_test_file():
     lines = (REPO / LIST).read_text().splitlines()
     listed = [line for line in lines if line.strip() and not line.startswith("#")]
@@ -421,8 +468,9 @@ def test_the_gates_and_the_hooks_take_a_skip_for_driver_run_by_one_pattern():
 # The hooks, loaded as tests/conftest.py loads them, over a throwaway tree.
 def _pytest(tmp_path, listed, text):
     root = tmp_path / "ATOM"
-    (root / "tests/compass").mkdir(parents=True)
-    shutil.copy(REPO / "tests/compass/driver_run_skips.py", root / "tests/compass")
+    (root / "tests/compass/machines").mkdir(parents=True)
+    for rel in ("driver_run_skips.py", "capabilities.py", "machines/mi355x-gpu40.json"):
+        shutil.copy(REPO / "tests/compass" / rel, root / "tests/compass" / rel)
     (root / "tests/conftest.py").write_text(
         "from tests.compass.driver_run_skips import (  # noqa: F401\n"
         "    pytest_make_collect_report,\n    pytest_runtest_makereport,\n)\n"
@@ -504,3 +552,55 @@ def test_a_driver_run_skip_outside_the_list_fails_the_cpu_gate(
             f"tests/compass/test_a.py skipped for want of a driver-run input, but {LIST} does not list it"
             in out
         )
+
+
+MARKED_CASE = (
+    "import pytest\n\n\n@pytest.mark.capability('tp1', 0)\n{}def test_a():\n    {}\n"
+)
+
+
+def _marked(decorator="", body="pass"):
+    return MARKED_CASE.format(decorator, body)
+
+
+#: A marked fixture parameter, as the speculative, expert and DeepSeek files
+#: mark theirs, whose fixture skips.
+MARKED_PARAM = (
+    "import pytest\n\n\n@pytest.fixture(\n"
+    "    params=[pytest.param('mtp', marks=pytest.mark.capability('mtp', 0))]\n)\n"
+    "def run(request):\n    pytest.skip('needs a driver')\n\n\n"
+    "def test_a(run):\n    pass\n"
+)
+
+
+# A capability-marked case that skips fails, at setup as an error and in its
+# body as a failure, whatever the reason and whether or not the list names its
+# file; one that runs, or an xfail, keeps its outcome.
+@pytest.mark.parametrize(
+    "listed, text, summary",
+    [
+        (False, _marked("@pytest.mark.skip(reason='needs a driver')\n"), "1 error"),
+        (
+            True,
+            _marked("@pytest.mark.skip(reason='needs ATOM_COMPASS_SLICE_MODEL')\n"),
+            "1 error",
+        ),
+        (False, _marked(body="pytest.skip('needs bash')"), "1 failed"),
+        (False, MARKED_PARAM, "1 error"),
+        (False, _marked(), "1 passed"),
+        (
+            False,
+            _marked("@pytest.mark.xfail(reason='needs a driver')\n", "assert False"),
+            "1 xfailed",
+        ),
+    ],
+    ids=["setup", "listed", "body", "fixture-param", "passes", "xfail"],
+)
+def test_a_capability_marked_case_that_skips_fails(tmp_path, listed, text, summary):
+    out = _pytest(tmp_path, listed, text)
+    # The last line's counts, which the throwaway tree's unregistered mark
+    # joins with a warning.
+    counts = out.strip().splitlines()[-1].split(" in ")[0].split(", ")
+    assert summary in counts, out[-3000:]
+    if summary in ("1 error", "1 failed"):
+        assert "is a capability-marked scenario case, which may not skip" in out

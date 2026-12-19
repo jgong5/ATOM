@@ -22,6 +22,7 @@ import types
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import NonCallableMock
 
 import pytest
@@ -58,17 +59,29 @@ kfd_pid()
 
 from atom import quant_spec
 from atom.config import Config
+from atom.metrics.exporter import AtomMetricsExporter
 from atom.model_engine.block_manager import BlockManager
+from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils.region_graph import ReqGraph
+from compass.core import hooks
+from compass.core.runfile import ENV
 from compass.engines.atom import loop as atom_loop
+from compass.engines.atom.clock_modules import CLOCK_MODULES
 
 # A simulated frontend's `run.frontend` registers ATOM's parts with the event
 # loop before its API server makes the loop; a test that makes one directly
 # gets the same parts.
 atom_loop.register()
+
+# A simulated run's process entries (`run.frontend`, `engine`, `tokenizer`)
+# install ATOM's clock hooks; a test that runs ATOM's modules under an LP
+# runtime in this process gets the same hooks. They read the standard
+# library's clock and pyzmq's sockets while no runtime is installed.
+with mock.patch.dict(os.environ, {ENV: "tests/conftest.py"}):
+    hooks.install(CLOCK_MODULES)
 
 
 def pytest_configure(config):
@@ -371,6 +384,26 @@ def keep_envs_lazy():
     for name in list(vars(envs)):
         if name in envs.environment_variables:
             delattr(envs, name)
+
+
+_SAMPLED = ((AtomMetricsExporter, "update"), (EngineUtilityHandler, "push_metrics"))
+
+
+@pytest.fixture(autouse=True)
+def keep_metrics_unsampled():
+    """Undo the metrics samplers a simulated LP started in this process leaves.
+
+    A frontend or engine LP started in-process (`run.frontend`, `run.engine`)
+    wraps `AtomMetricsExporter.update` or `EngineUtilityHandler.push_metrics`
+    with its sampler for the rest of the process, as a real run needs. A later
+    test that pushes metrics through its own doubles then runs that sampler and
+    fails, files away from the test that started the LP; every test that starts
+    one would otherwise have to put both back itself.
+    """
+    held = [(cls, name, vars(cls)[name]) for cls, name in _SAMPLED]
+    yield
+    for cls, name, own in held:
+        setattr(cls, name, own)
 
 
 _SHIM_SWAPPED = ("Context", "Poller", "Socket")

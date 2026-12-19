@@ -9,6 +9,7 @@ import binascii
 import json
 import logging
 import sys
+import time
 from typing import Annotated, Any
 
 import numpy as np
@@ -26,7 +27,6 @@ from pydantic import (
 )
 
 from atom.model_engine.request import server_abort
-from atom.utils import time_shim as time
 
 from .sse import data_frame
 

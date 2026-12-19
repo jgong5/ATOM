@@ -30,8 +30,10 @@ LP_NOW = 42.0
 @pytest.fixture
 def modules(tmp_path, monkeypatch):
     """Write and import throwaway modules; the meta path and `sys.modules` are
-    restored after the test."""
-    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    restored after the test, and the test starts with no post-import finder,
+    whatever one the session installed."""
+    held = [f for f in sys.meta_path if not isinstance(f, hooks._PostImport)]
+    monkeypatch.setattr(sys, "meta_path", held)
     monkeypatch.syspath_prepend(str(tmp_path))
     made = []
 

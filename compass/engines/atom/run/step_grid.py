@@ -42,32 +42,15 @@ variable of `READ_OFF_DEFAULT` in it when ATOM reads it off its default too,
 each of MiniMax-M3.1's amd-kernels switches (`KERNEL_SWITCHES`) set off ATOM's
 default, each aiter tuned-table variable (`TABLES`) by its file's content,
 and, under speculation, its method and draft width, and the digest of the
-draft's config.json where it is not the target's. Loading refuses, naming
-what differs:
+draft's config.json where it is not the target's.
 
-- a run at data-parallel width above one, since every bundle is measured at one;
-- a keyed condition, the grid's graph mode, a timing scope other than the
-  whole ``ModelRunner.forward``, or a value other than ``measure steps``'
-  bench window (`step_grid_fit.VALUE`), none included; a ladder that is a
-  non-empty prefix of the bundle's is read as the bundle's (`at_ladder`);
-- the gates, or any reading, through `ArtifactStore.load`, the engine config
-  read at the bundle's ladder too;
-- a rung of this run's ladder between the grid's lowest and highest measured
-  rungs that was not measured;
-- a configured bound above the one the grid was planned for.
-
-Under expert parallelism the bench routed every MoE layer by a uniform draw
-(`bench/routing.py`), so every step the loaded backend prices from its grid
-names uniform routing among its assumed treatments; without it, none.
-
-A decode corner past the KV pool the grid records is extrapolated at lookup,
-and any other unmeasured corner refuses there, so neither needs a check here;
-the run composes the step roofline below the backend for the steps it refuses.
-The residual's recipe reads no chunk size, so none is keyed.
-
-Grading a run reads its bundle with `read` instead, checking nothing against
-the grading process: the run checked it against its own as it started, and its
-summary records the digest of the bundle it priced with.
+`load` builds the backend through `compass.pricing.build_backend`
+(`step_grid_load.load`, which lists what loading refuses), its deployment
+read off the resolved config (`run.deployment`). A decode corner past the KV
+pool the grid records is extrapolated at lookup, and any other unmeasured
+corner refuses there, so neither needs a check; the run composes the step
+roofline below the backend for the steps it refuses. The residual's recipe
+reads no chunk size, so none is keyed.
 """
 
 import functools
@@ -83,33 +66,19 @@ from collections.abc import Mapping
 from types import FunctionType, SimpleNamespace
 
 from atom.benchmarks.results.metadata import performance_env
-from compass.cost.artifacts import (
-    ArtifactStore,
-    Axis,
-    Conditions,
-    GateState,
-    Key,
-    Kind,
-    Row,
-    Topology,
-    machine_platform,
-)
+from compass.cost.artifacts import Conditions, machine_platform
+from compass.cost.artifacts.provenance import readings
 from compass.engines.atom.mono import KEY as MONO
 from compass.engines.atom.run.mono_plan import keyed_entry
 from compass.engines.atom.runner.overrides import schedulable_ladder
-from compass.pricing.step.step_grid import StepGrid, StepGridBackend
-from compass.pricing.step.step_grid_fit import VALUE
+from compass.pricing.step.step_grid import StepGridBackend
 from compass.pricing.step.step_grid_plan import (  # noqa: F401
     BOUNDS,
     SCOPE,
     at_ladder,
     keyed_of,
 )
-from compass.pricing.step.step_grid_residual import Residual
-from compass.pricing.step.step_linear import UNIFORM_ROUTING
 
-#: The bundle's member a run reads: a group's step has a single writer.
-MEMBER = ("params", Topology().ranks()[0], "json")
 #: Engine fields keyed only off their default, so keys written before they
 #: were read do not move: ATOM's, or for a field in `DERIVED` the config's own
 #: value of the field it names there. None, a field left unresolved, is default.
@@ -507,103 +476,13 @@ def conditions(config, machine, engine: dict | None = None) -> Conditions:
     )
 
 
-def readings(platform: Mapping, **inputs) -> Conditions:
-    """The readings a run on `platform` takes, the device, stack, PTL state
-    and torch a spec or a run's inputs state, with this host's CPU; `inputs`
-    state the ATOM source, the model and the engine config."""
-    from compass.engines.atom.run import host_cpu
-
-    return Conditions.of(**platform, host_cpu=host_cpu(), **inputs)
-
-
 def load(spec: Mapping, config, machine) -> tuple[StepGridBackend, dict]:
     """The backend the bundle at the run file's key prices with, and the
     bundle's key and digest for the run summary; or a refusal naming what
-    differs."""
-    dp = config.parallel_config.data_parallel_size
-    if dp != 1:
-        raise ValueError(
-            "a step grid bundle is measured at data-parallel width 1, and this "
-            f"run has data_parallel_size {dp}"
-        )
-    fields = dict(spec)
-    store = ArtifactStore(fields.pop("store"))
-    key = Key.of(Kind.STEP_GRID_BUNDLE, **fields)
-    entry = store.read(key)
-    ours = keyed(config)
-    treatments = (UNIFORM_ROUTING,) if ours["enable_expert_parallel"] else ()
-    try:
-        member = json.loads(entry.read_member(*MEMBER))
-        backend = _backend(member, str(key), treatments)
-        grid = backend.grid
-        bounds = {name: member["bounds"][name] for name in BOUNDS}
-        row = dict(entry.fingerprints[Row.STEP_GRID_BUNDLE].cells)
-        recorded = json.loads(row[Axis.ENGINE_CONFIG].value)
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError(
-            f"{key} does not load: {type(error).__name__}: {error}"
-        ) from error
-    at = at_ladder(ours, recorded)
-    pairs = {
-        "graph mode": (grid.graph_mode, "eager" if config.enforce_eager else "replay"),
-        "timing scope": (grid.scope, SCOPE),
-        "value": (member["grid"].get("value"), VALUE),
-        **{name: (recorded.get(name), value) for name, value in at.items()},
-    }
-    differ = [
-        f"{name} {theirs!r} in the bundle and {here!r} here"
-        for name, (theirs, here) in pairs.items()
-        if theirs != here
-    ]
-    if differ:
-        raise ValueError(
-            f"{key} was measured under other conditions: " + "; ".join(differ)
-        )
-    store.load(key, conditions=conditions(config, machine, at), gates=GateState.of())
-    if grid.graph_mode == "replay":
-        measured = sorted(rung for rung, cells in grid.decode.items() if cells.points)
-        unmeasured = [
-            r
-            for r in ours["ladder"]
-            if measured and measured[0] < r < measured[-1] and r not in measured
-        ]
-        if unmeasured:
-            raise ValueError(
-                f"{key} measured the decode rungs {measured}, and not the "
-                f"ladder's rungs {unmeasured} between them"
-            )
-    over = [
-        f"{name} {getattr(config, name)} is above the {bounds[name]}"
-        for name in BOUNDS
-        if getattr(config, name) > bounds[name]
-    ]
-    if over:
-        raise ValueError(
-            f"this run's {'; '.join(over)} the grid of {key} was planned for"
-        )
-    return backend, {"key": key.values, "digest": entry.digest}
+    differs (`step_grid_load.load`)."""
+    from compass.engines.atom import run as compass_run
+    from compass.pricing import build_backend
 
-
-def _backend(member: Mapping, bundle: str, treatments=()) -> StepGridBackend:
-    """The backend of a bundle's member, under a drafter with the grid read for
-    the drafter's value and its residual, naming `treatments` on its steps."""
-    grid, residual = StepGrid(member["grid"]), Residual(member["residual"])
-    drafter = None
-    if grid.draft_width:
-        drafter = (
-            StepGrid(member["grid"], drafter=True),
-            Residual(member["draft_residual"], drafter=True),
-        )
-    return StepGridBackend(grid, residual, bundle, drafter, treatments)
-
-
-def read(spec: Mapping, digest: str) -> StepGridBackend:
-    """The backend of the bundle a run priced with: the entry in the store the
-    run file names that `ArtifactStore.read_recorded` finds by the run file's
-    key and `digest`, the one the run summary records, and its member read back
-    at the digest the entry states. Refused, naming the key, when the store
-    holds no such entry or its member is missing or has changed."""
-    fields = dict(spec)
-    store = ArtifactStore(fields.pop("store"))
-    entry = store.read_recorded(Kind.STEP_GRID_BUNDLE, fields, digest)
-    return _backend(json.loads(entry.read_member(*MEMBER)), str(entry.key))
+    run = {"step_grid": spec}
+    grid = build_backend(run, compass_run.deployment(run, config, machine)).first
+    return grid, grid.recorded
