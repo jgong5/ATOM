@@ -11,7 +11,8 @@ process vLLM starts. Without a run it rebinds nothing. The API server's loop
 is uvloop's: ``vllm serve`` runs it with ``uvloop.run``, which builds and checks
 its loop through ``uvloop.Loop``, so that global is the factory rebound.
 
-`ALLOW_FILES` and `ALLOW_SITES` are the reads the scan finds and leaves real.
+`ALLOW_FILES` and `ALLOW_SITES` are the reads the scan reports that need no
+hook, each with why.
 """
 
 #: Module -> the globals `install` rebinds in it.
@@ -221,7 +222,8 @@ _KEPT_REAL = (
     ("vllm/entrypoints/openai/parser/harmony_utils.py", "get_system_message",
      "datetime.datetime.now", "the date a gpt-oss system prompt states: prompt text", 1),
     ("vllm/distributed/device_communicators/shm_broadcast.py", "spin_until_readable",
-     "time.monotonic", "an alias taken on each call, after the hook rebinds `time`", 1),
+     "time.monotonic", "reads the run's clock: an alias of the hooked `time`'s clock, taken on "
+     "each call, which the scan cannot tell from one taken once", 1),
     *(
         ("vllm/v1/core/kv_cache_metrics.py", scope, "time.monotonic_ns", _KV_METRICS, 1)
         for scope in ("__init__", "record_access", "get_lifetime_seconds",

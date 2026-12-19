@@ -34,7 +34,9 @@ A DP run serves one API server: two share one listening socket, and which takes 
 connection is the kernel's choice, which a run cannot repeat.
 
 This package does not yet hold the rest of a simulated serve: the worker
-`--worker-cls` names, and the LP runtime each process installs.
+`--worker-cls` names, and the LP runtime each process installs. Without the
+latter, `vllm serve` under a run stops as its event loop starts, refusing for
+want of the frontend's runtime.
 
 ## The topology
 
