@@ -160,11 +160,13 @@ def test_the_fit_recovers_the_kda_state_work_and_the_chunks_padding(tmp_path):
     backend = StepLinearBackend(StepLinearLaw(law))
     for rows, rung, seconds, counts in steps[:-1]:
         view = BatchView(
-            tuple(RequestShape(*r) for r in rows), capture_rung=rung, kda=counts
+            tuple(RequestShape(*r) for r in rows),
+            graph_rows=rung,
+            recurrent_state=counts,
         )
         assert backend.price(view).seconds == pytest.approx(seconds, rel=1e-6)
     priced = backend.price(
-        BatchView((RequestShape(100, 100, False),), kda=(1, 0, 0, 0))
+        BatchView((RequestShape(100, 100, False),), recurrent_state=(1, 0, 0, 0))
     )
     assert priced.terms[-1].name == "prefill.kda_pad_blocks"
     assert priced.terms[-1].seconds == pytest.approx(CHUNK_S * 28 / KDA_CHUNK, rel=1e-5)
@@ -303,10 +305,12 @@ def test_fit_steps_model_turns_the_columns_on_for_a_model_with_kda_layers(tmp_pa
 def test_a_data_parallel_dummy_runs_no_state_work_beside_a_kda_peer():
     from atom.compass.backends.step_linear import dummy_view, kda_columns
 
-    peer = BatchView((RequestShape(300, 300, False),), kda=(1, 1, 0, 2))
-    assert dummy_view(peer).kda == (0, 0, 0, 0)
+    peer = BatchView((RequestShape(300, 300, False),), recurrent_state=(1, 1, 0, 2))
+    assert dummy_view(peer).recurrent_state == (0, 0, 0, 0)
     assert kda_columns(dummy_view(peer)) == (0, 0, 0, 0, 0.0)
-    assert dummy_view(BatchView((RequestShape(300, 300, False),))).kda is None
+    assert (
+        dummy_view(BatchView((RequestShape(300, 300, False),))).recurrent_state is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -314,9 +318,9 @@ def test_a_data_parallel_dummy_runs_no_state_work_beside_a_kda_peer():
 )
 def test_a_view_refuses_kda_that_is_not_four_counts(kda):
     with pytest.raises(ValueError, match="is not four counts"):
-        BatchView((RequestShape(100, 100, False),), kda=kda)
-    view = BatchView((RequestShape(100, 100, False),), kda=[1, 0, 0, 2])
-    assert view.kda == (1, 0, 0, 2)
+        BatchView((RequestShape(100, 100, False),), recurrent_state=kda)
+    view = BatchView((RequestShape(100, 100, False),), recurrent_state=[1, 0, 0, 2])
+    assert view.recurrent_state == (1, 0, 0, 2)
 
 
 def test_each_held_out_run_is_priced_by_the_kda_columns_of_the_others_law(tmp_path):

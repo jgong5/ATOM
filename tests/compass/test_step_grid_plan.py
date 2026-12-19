@@ -100,7 +100,7 @@ def view(line):
     """A step-record line as the view a simulated runner prices."""
     return BatchView(
         tuple(RequestShape(*row) for row in line["rows"]),
-        capture_rung=line["rung"],
+        graph_rows=line["rung"],
         produces_output=line["produces_output"],
     )
 

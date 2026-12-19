@@ -344,7 +344,7 @@ def test_a_decode_step_prices_at_its_rows_mean_as_well_as_their_max(
             for m, ns in zip((500, 625, 1000), at)
         ]
     )
-    step = BatchView(tuple(RequestShape(*row) for row in rows), capture_rung=2)
+    step = BatchView(tuple(RequestShape(*row) for row in rows), graph_rows=2)
     graph = g(2, 64, 64)
     backend = OpGraphBackend(SPEC, lambda *_: graph, kv="bf16", price_list=ragged)
     cost = backend.price(step)
@@ -392,7 +392,7 @@ def test_a_mean_line_the_fit_declined_refuses_the_steps_bracketed_by_it():
         ]
     )
     step = BatchView(
-        (RequestShape(1, 2000, True), RequestShape(1, 240, True)), capture_rung=2
+        (RequestShape(1, 2000, True), RequestShape(1, 240, True)), graph_rows=2
     )
     graph = g(2, 64, 64)
     backend = OpGraphBackend(SPEC, lambda *_, **__: graph, kv="bf16", price_list=lines)
@@ -482,7 +482,7 @@ class AskedG(Asked):
         # Replayed at rung 4: its first pass at its rows.
         (
             {},
-            _view(capture_rung=4),
+            _view(graph_rows=4),
             [g(9, 64, 64), g(4, 64, 64)],
             [(GEMM, 9, 3, 3, None), (GEMM, 4, 4, 4, None)],
         ),

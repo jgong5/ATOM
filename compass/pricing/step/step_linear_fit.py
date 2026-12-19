@@ -789,7 +789,7 @@ def _prefill_counts(
             )
         counts += (view.moe_routed_rows,)
         if serial:
-            counts += (0 if view.tbo_tokens else view.moe_routed_rows,)
+            counts += (0 if view.micro_batch_tokens else view.moe_routed_rows,)
         if cold:
             if (peers := cold_peer_rows(view)) is None:
                 raise ValueError(
@@ -893,7 +893,7 @@ def _kda(options):
     `kda` states, False by default (`compass fit steps --model` sets it for a
     model with KDA layers, `step_linear.kda_layers`), True for all of them or
     the columns themselves, less `kda_drop`'s (`KDA_DROP_ENV`). A fitted
-    prefill step whose view states no `BatchView.kda` counts refuses
+    prefill step whose view states no `BatchView.recurrent_state` counts refuses
     (`_prefill_counts`)."""
     kda = (options or {}).get("kda")
     if not kda:
@@ -1247,7 +1247,7 @@ def _features(
             else:
                 route = routed and _route(s)
                 route = route[int(draft)] if route else None
-                key = decode_key(view.capture_rung, route)
+                key = decode_key(view.graph_rows, route)
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
@@ -1384,7 +1384,7 @@ def ladder_cut(samples) -> tuple[list, dict]:
     is no decode, to the samples left out."""
     kept, cut = [], {}
     for s in samples:
-        rung, kind = s.view.capture_rung, host_kind(s.view)
+        rung, kind = s.view.graph_rows, host_kind(s.view)
         if s.ladder is not None and (kind != "decode" or rung not in s.ladder):
             at = cut.setdefault(s.provenance["run"], {})
             key = decode_key(rung) if kind == "decode" else kind
@@ -3778,7 +3778,7 @@ def _serial(samples, options) -> bool:
     """Whether the prefill vector adds `serial_moe_rows`: as `options` states,
     else when the group split some data-parallel prefill step of `samples`;
     with none split the column would repeat `moe_rows`."""
-    split = any(s.view.prefill and s.view.tbo_tokens for s in samples)
+    split = any(s.view.prefill and s.view.micro_batch_tokens for s in samples)
     return (options or {}).get("serial", _options(options)[1] > 1 and split)
 
 
@@ -4649,7 +4649,7 @@ def _vector_of(s, law: dict) -> str:
     if s.view.prefill:
         return "prefill"
     route = _route(s) if ROUTING in law else None
-    return f"decode {decode_key(s.view.capture_rung, route and route[0])}"
+    return f"decode {decode_key(s.view.graph_rows, route and route[0])}"
 
 
 def _route(s):

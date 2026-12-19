@@ -14,11 +14,11 @@ requests a scheduler scheduled, so `batch_view` builds one row per entry of
 `ScheduledBatch.num_scheduled_tokens`, each with the `N_KV` ATOM computed when
 it built the batch, `ScheduledBatch.context_lens`.
 
-**The rung.** The type refuses a `BatchView.capture_rung` with no decode rows
+**The rung.** The type refuses a `BatchView.graph_rows` with no decode rows
 and one narrower than the decode row count. It cannot refuse one that is far
 too wide, because rows cannot contradict a width -- only a ladder of captured
 widths can -- so a width supplied by a caller is charged at face value, and
-one decode row at a `BatchView.capture_rung` of `10**9` prices 99.9999999 s
+one decode row at a `BatchView.graph_rows` of `10**9` prices 99.9999999 s
 of graph padding. Nothing here takes a width from a caller.
 `ForwardMode.decide` is the rule ATOM dispatches a
 real step by, and its answer is taken whole: `running_bs` where it says a graph
@@ -232,7 +232,7 @@ def batch_view(
     A target that replays no graph pads to it too (`target_bs`): an eager
     decode every rank decodes in, its inputs; a sampling prefill, its LM head.
 
-    A model with KDA layers states its step's state work (`BatchView.kda`, `kda_counts`).
+    A model with KDA layers states its step's state work (`BatchView.recurrent_state`, `kda_counts`).
     """
     draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = None
     draft_group_bs = None
@@ -281,14 +281,14 @@ def batch_view(
         group_max_tokens = max(group_max_tokens, _dummy_row(batch, mode).query_tokens)
     return BatchView(
         shapes or (_dummy_row(batch, mode),),
-        capture_rung=_rung(mode),
+        graph_rows=_rung(mode),
         moe_routed_rows=moe_rows,
         draft_moe_routed_rows=draft_moe_rows,
         draft_group_bs=draft_group_bs,
         draft_bs=draft_bs,
         target_bs=target_bs,
         produces_output=batch.produces_output(),
-        tbo_tokens=_tbo_tokens(batch, mode),
+        micro_batch_tokens=_tbo_tokens(batch, mode),
         image_tokens=image_tokens(batch, runner),
         moe_tokens=moe_tokens,
         dp_rank=dp_rank,
@@ -303,12 +303,12 @@ def batch_view(
             and mode.sync is not None
             and mode.sync.max_final_requests_across_dp > 0
         ),
-        kda=kda_counts(batch, runner),
+        recurrent_state=kda_counts(batch, runner),
     )
 
 
 def kda_counts(batch: Any, runner: Any) -> tuple[int, ...] | None:
-    """`BatchView.kda` of `batch`, for a runner whose model has KDA layers
+    """`BatchView.recurrent_state` of `batch`, for a runner whose model has KDA layers
     (`step_linear.kda_layers`), else None: the one count a real record and a
     simulated run both read off the scheduled batch.
 

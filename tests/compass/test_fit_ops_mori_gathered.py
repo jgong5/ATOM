@@ -129,7 +129,7 @@ def test_each_micro_batch_s_g_exchange_is_priced_at_its_group_s_largest_rank():
         moe_routed_rows=9230,
         group_max_tokens=4609,
         produces_output=False,
-        tbo_tokens=split,
+        micro_batch_tokens=split,
         dp_rank=0,
     )
 
