@@ -69,8 +69,8 @@ def test_a_kda_models_mtp_record_fits_state_columns_on_the_target_alone(tmp_path
     for rows, rung, seconds, counts, drafted in steps[:-1]:
         view = BatchView(
             tuple(RequestShape(*r) for r in rows),
-            capture_rung=rung,
-            kda=counts,
+            graph_rows=rung,
+            recurrent_state=counts,
             produces_output=True,
         )
         cost = backend.price(view)
@@ -79,7 +79,9 @@ def test_a_kda_models_mtp_record_fits_state_columns_on_the_target_alone(tmp_path
         assert not any("kda" in t.name for t in cost.draft_terms)
     priced = backend.price(
         BatchView(
-            (RequestShape(100, 100, False),), kda=(1, 0, 0, 0), produces_output=True
+            (RequestShape(100, 100, False),),
+            recurrent_state=(1, 0, 0, 0),
+            produces_output=True,
         )
     )
     assert "prefill.kda_pad_blocks" in [t.name for t in priced.terms]

@@ -78,7 +78,7 @@ def view(*rows, moe_routed_rows=None, tbo=None):
     return BatchView(
         tuple(RequestShape(*r) for r in rows),
         moe_routed_rows=moe_routed_rows,
-        tbo_tokens=tbo,
+        micro_batch_tokens=tbo,
     )
 
 
@@ -153,7 +153,7 @@ def test_the_routed_experts_and_their_exchange_by_hand(spec):
     hit = activated_experts(8, 2, 3)
     experts = Work({"bf16": 2 * 6 * (32 + 16) * 32}, hit * 816 + 3 * 144)
     experts += allreduce(2, 8 * 32 * 2)
-    one = BatchView((RequestShape(1, 4, True),) * 3, capture_rung=8)
+    one = BatchView((RequestShape(1, 4, True),) * 3, graph_rows=8)
     assert _price([one_rank], one, spec)["roofline.moe"] == pytest.approx(
         _module(experts, spec)
     )
@@ -165,7 +165,7 @@ def test_a_padded_decode_exchanges_only_its_real_rows():
     # move unpadded, at fp4 out and fp8 back.
     ep2 = Module("experts", "moe", EP2, "fp4", ranks=2, act="fp8", wire=("fp4", "fp8"))
     rows = (RequestShape(1, 9, True),) * 3
-    padded = BatchView(rows, capture_rung=4, moe_routed_rows=8, moe_tokens=6)
+    padded = BatchView(rows, graph_rows=4, moe_routed_rows=8, moe_tokens=6)
     unpadded = BatchView(rows, moe_routed_rows=6, moe_tokens=6)
 
     def transfer(step):
@@ -229,7 +229,7 @@ def test_the_targets_compute_logits_runs_on_every_row_of_a_step_that_samples(spe
 
     step = view((3, 10, False), (5, 5, False))
     # A graph's rung of 4 decode rows of 2 tokens: its pad row's 2 too.
-    padded = BatchView((RequestShape(2, 9, True),) * 3, capture_rung=4)
+    padded = BatchView((RequestShape(2, 9, True),) * 3, graph_rows=4)
     chunk = dataclasses.replace(step, produces_output=False)
 
     assert _price(head, step, spec) == pytest.approx(

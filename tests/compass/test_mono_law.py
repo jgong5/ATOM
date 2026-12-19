@@ -92,7 +92,7 @@ class _Taken(FeatureProvider):
 
 
 def _view(rows, rung, route):
-    view = BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=rung)
+    view = BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
     _TAKEN.append((view, route))
     return view
 

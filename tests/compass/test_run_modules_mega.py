@@ -201,7 +201,7 @@ def test_a_dep8_mega_decode_step_by_hand(spec):
     back in bf16, inside the kernel: one price, the largest of its bounds."""
     (moe,) = _layers(_built("dep8")["built"])
     rows = (RequestShape(6, 4096, True),) * 2
-    step = BatchView(rows, capture_rung=2, moe_routed_rows=96, moe_tokens=40)
+    step = BatchView(rows, graph_rows=2, moe_routed_rows=96, moe_tokens=40)
 
     load = max_rank_load(40, TOPK, EXPERTS, 8)
     reached = activated_experts(EXPERTS, TOPK, 40) / 8

@@ -667,7 +667,7 @@ def test_a_split_step_prices_its_drafter_after_both_micro_batches_whole(
         asked.append((*at, draft, micro_batch))
         return g(16, 64, 64) if draft else g(4, 8, 8)
 
-    split = replace(batch, tbo_tokens=halves)
+    split = replace(batch, micro_batch_tokens=halves)
     cost = OpGraphBackend(SPEC, graph, kv="bf16", drafts=1).price(split)
 
     assert [t.name for t in cost.terms] == ["op.tbo"]
@@ -685,7 +685,7 @@ def test_a_split_step_prices_its_block_drafter_s_draft_kv_pass_whole():
         asked.append((*at, draft, micro_batch))
         return g(8, 32, 32) if draft == KV else g(16, 64, 64) if draft else g(4, 8, 8)
 
-    split = replace(FINAL, tbo_tokens=((5,), (4,)))
+    split = replace(FINAL, micro_batch_tokens=((5,), (4,)))
     cost = OpGraphBackend(SPEC, graph, kv="bf16", drafts=1, block=True).price(split)
 
     terms = {t.name: t for t in cost.terms}
@@ -719,7 +719,7 @@ def test_a_split_step_s_listed_shapes_hold_every_graph_its_drafter_is_priced_fro
     split = BatchView(
         tuple(RequestShape(*r) for r in rows),
         produces_output=True,
-        tbo_tokens=((4500,), (4500,)),
+        micro_batch_tokens=((4500,), (4500,)),
     )
     OpGraphBackend(SPEC, graph, kv="bf16", drafts=1, block=True).price(split)
 

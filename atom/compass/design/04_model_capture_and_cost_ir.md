@@ -486,7 +486,7 @@ and a step-level law prices the two parts apart (`StepCost.draft_seconds`,
   engine config names the drafter's method and width; what follows is the drafter's, the
   same key plus `draft`. Sampling and the rejection sampler are the target's, as in the record.
 - **Priced apart.** The op-level backend prices the drafter's graph at the step's shape,
-  under DP at the rows the drafter's first pass gathers (`draft_moe_rows`: every rank's
+  under DP at the rows the drafter's first pass gathers (`draft_moe_routed_rows`: every rank's
   verified tokens, unpadded), and tags each of its terms `draft` (`draft op.<kind>`), so
   `StepCost.draft_seconds` is the drafter's and `target_seconds` the target's. A decode's
   default G counts each row's drafts, `dp x width x (drafts + 1)` (`Shape.at`).

@@ -26,7 +26,7 @@ def gathered(rows, real, dummies=0):
     into `rows` rows, `real` of them real, `dummies` the group's dummies'."""
     return BatchView(
         (RequestShape(1, 9, True),) * 3,
-        capture_rung=4,
+        graph_rows=4,
         moe_routed_rows=rows,
         moe_tokens=real,
         group_dummies=dummies,

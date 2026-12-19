@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`BatchView.moe_routed_rows` and `draft_moe_rows` against the rows ATOM's own MoE
+"""`BatchView.moe_routed_rows` and `draft_moe_routed_rows` against the rows ATOM's own MoE
 gather carries, on a two-rank gloo group.
 
 Each rank settles its step with `ForwardMode.decide`, sets the forward context

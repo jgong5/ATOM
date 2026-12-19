@@ -58,7 +58,7 @@ BUCKETS = (256, 512, 1024, 2048, 4096)
 
 def _decode(contexts, rung, **fields):
     rows = tuple(RequestShape(1, n, True) for n in contexts)
-    return BatchView(rows, capture_rung=rung, **fields)
+    return BatchView(rows, graph_rows=rung, **fields)
 
 
 def _prefill(tokens, peak=None, moe=None, **fields):

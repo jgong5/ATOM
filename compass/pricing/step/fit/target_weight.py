@@ -143,7 +143,7 @@ def record_descriptors(
             dp = s.get("moe_rows") is not None
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
-                capture_rung=s.get("rung"),
+                graph_rows=s.get("rung"),
                 moe_routed_rows=s.get("moe_rows"),
                 moe_tokens=s.get("moe_tokens"),
                 produces_output=s.get("produces_output"),

@@ -341,7 +341,7 @@ class Engine:
                 group_max_tokens=max(tokens.values()) if dp else None,
                 group_tail=tail and dp,
                 prefill_duty=self.ranks[k].duty.at(t),
-                kda=dep.kda(shapes),
+                recurrent_state=dep.recurrent_state(shapes),
             )
             ranks.append((k, view, *self.law.price(view)))
         peer = ranks[0][1]
@@ -420,14 +420,14 @@ class Engine:
             )
             view = BatchView(
                 rows,
-                capture_rung=rung,
+                graph_rows=rung,
                 moe_routed_rows=(rung or widest) * dep.dp * q if dp else None,
                 moe_tokens=moe if dp else None,
                 produces_output=True,
                 dp_rank=k if dp else None,
                 group_dummies=dummies,
                 prefill_duty=self.ranks[k].duty.at(t),
-                kda=dep.kda(rows),
+                recurrent_state=dep.recurrent_state(rows),
             )
             ranks.append((k, view, *self.law.price(view)))
         priced = max(range(len(ranks)), key=lambda i: (ranks[i][2], i))

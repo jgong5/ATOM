@@ -482,7 +482,7 @@ SPLIT = BatchView(
     (RequestShape(4, 4, False), RequestShape(3, 10, False)),
     moe_routed_rows=14,
     produces_output=True,
-    tbo_tokens=((3, 3), (4, 4)),
+    micro_batch_tokens=((3, 3), (4, 4)),
 )
 
 
@@ -535,7 +535,7 @@ def test_a_gather_of_token_ids_runs_inline_on_the_compute_stream():
     [
         (SPLIT, layers(), True, "on MoRI's split send and receive"),
         (
-            replace(SPLIT, tbo_tokens=((3, 4), (4, 3))),
+            replace(SPLIT, micro_batch_tokens=((3, 4), (4, 3))),
             layers(),
             False,
             r"split \(\(3, 4\), \(4, 3\)\) names no single pair",
@@ -1138,7 +1138,7 @@ def test_a_tp8_split_step_whose_list_declines_its_tbo_all_reduce_is_its_roofline
     # ATOM's TP all-reduce under two-batch overlap; the list holds the GEMMs
     # at a second each, their roofline.
     tbo = "aiter.tbo_all_reduce.default"
-    split = replace(SPLIT, moe_routed_rows=None, tbo_tokens=((3,), (4,)))
+    split = replace(SPLIT, moe_routed_rows=None, micro_batch_tokens=((3,), (4,)))
     params = listed(
         *[
             pt(g(n, 8, 8), f"prefill T={n} B={b}", 1e9, c)

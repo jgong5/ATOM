@@ -7,7 +7,7 @@ A step runs at one shape (`step_shape`): a decode step at the CUDA-graph rung
 it replayed, or at its width when it replayed none or the backend prices real
 rows (``padded=False``, the run file's ``padding: none``), and any other step
 as a prefill of its query tokens over its rows; a data-parallel step also at
-the rows its MoE gathers over the group (`moe_rows`). `graph(phase, tokens,
+the rows its MoE gathers over the group (`moe_routed_rows`). `graph(phase, tokens,
 seqs, output[, gathered])` gives the region of the `op_graph` captured at that
 shape, as `capture.graph.to_json` writes it, or when there is none None or
 the text its refusal adds (`forward.missed`), `gathered` stated for a
@@ -56,10 +56,10 @@ longer. The price
 is one rank's device busy time: the runner takes a DP group's max and
 composes host time.
 
-Two-batch overlap. A step the data-parallel group split (`tbo_tokens`) runs
+Two-batch overlap. A step the data-parallel group split (`BatchView.micro_batch_tokens`) runs
 this rank's tokens as two micro-batches (`work.micro_batches`), each
 priced from the graph at its own prefill shape and the group's rows of it
-(`moe_rows`), the most a rank runs of it its `group_max_tokens`, the second
+(`moe_routed_rows`), the most a rank runs of it its `group_max_tokens`, the second
 with the step's output and the first with none,
 each traced as a micro-batch (`forward.structure`).
 Each graph's prices in run order fall into segments that alternate streams: an
@@ -553,7 +553,7 @@ class OpGraphBackend(CostBackend):
     def price(self, batch_view: BatchView) -> StepCost:
         refused: list[Refusal] = []
         self._step, self._passes, self._read = {}, {}, set()
-        if batch_view.tbo_tokens is None or batch_view.image_tokens:
+        if batch_view.micro_batch_tokens is None or batch_view.image_tokens:
             return self._graphs(batch_view, *self._region(batch_view))
         at, priced = self._overlapped(batch_view, refused)
         if refused:
@@ -761,14 +761,14 @@ class OpGraphBackend(CostBackend):
         which MORI's exchange there is priced by, and any other None; and
         every bound its rows (`counted_rows`): a compressor's price reads how
         they complete a compressed entry (`fit.ops.completion`)."""
-        rung = view.capture_rung if self.padded and not draft else None
+        rung = view.graph_rows if self.padded and not draft else None
         rows = [(r.query_tokens, r.decode) for r in view.requests]
         phase, t, b = step_shape(rows, rung, self.drafts)
         drafts = verified(rows, self.drafts) if phase == "decode" else self.drafts
         width = self.padded and (view.draft_bs if draft else view.target_bs)
         block = draft and self.block and phase == "decode"
         if block:
-            width = self.padded and view.capture_rung
+            width = self.padded and view.graph_rows
         if draft and self.drafts > 1 and view.draft_rows:
             width = b
         ran = phase == "decode" and width or t
@@ -824,7 +824,7 @@ class OpGraphBackend(CostBackend):
             reason = IMAGES
         else:
             try:
-                rung = view.capture_rung if self.padded else None
+                rung = view.graph_rows if self.padded else None
                 rows = [(r.query_tokens, r.decode) for r in view.requests]
                 shape = step_shape(rows, rung, self.drafts)
             except ValueError as exc:
@@ -898,7 +898,7 @@ class OpGraphBackend(CostBackend):
         for k, half in enumerate(halves):
             output = k == 1 and view.produces_output
             # the most tokens a rank of the group runs in this micro-batch
-            peak = max(view.tbo_tokens[k])
+            peak = max(view.micro_batch_tokens[k])
             half = replace(half, produces_output=output, group_max_tokens=peak)
             shape, region = self._region(half, micro_batch=True)
             at.append(shape)
