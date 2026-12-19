@@ -11,7 +11,7 @@
 #
 # THE RULE: an atom module named by an excluded test is a blind spot unless a
 # CPU-gate test that actually runs names it too. Imports are read at any
-# indentation on the excluded side -- 2761 of this tree's `import atom.*`
+# indentation on the excluded side -- 2769 of this tree's `import atom.*`
 # lines are indented -- but coverage is credited only for a module-level import
 # in a CPU-gate file that collects at least one test, because those are the only
 # imports that provably execute. At 236abfd9a the MODULE-LEVEL half carried both
@@ -44,17 +44,17 @@
 #
 # A trailing / matches the whole subtree.
 #
-# Measured at 775c1de13085dde78ef2a09232d1a5413993ea80 over this tree:
-#   tests/       1954 files  = 104 in tests/plugin/ + 221 excluded + 1629 CPU gate
-#   CPU gate     1597 files collect >=1 test, 32 collect none
-#   imports      2761 indented `import atom.*` lines in non-plugin test files
-#   collected  36746 tests by --collect-only. A run of the same set reports
-#              the same 36746 outcomes. Its "skipped" total is LARGER than any
+# Measured at 4043a498346fffe1a3038a1dff3366a32ca3a4cb over this tree:
+#   tests/       1981 files  = 104 in tests/plugin/ + 222 excluded + 1655 CPU gate
+#   CPU gate     1623 files collect >=1 test, 32 collect none
+#   imports      2769 indented `import atom.*` lines in non-plugin test files
+#   collected  37456 tests by --collect-only. A run of the same set reports
+#              the same 37456 outcomes. Its "skipped" total is LARGER than any
 #              skip count here, because a module-level skip in one of the 32
 #              files that collect nothing is counted as skipped without ever
 #              becoming a collected test. This file states the set; gate_cpu.sh
 #              prints the run, and is the only source for its outcome counts.
-#   candidates    328 paths named by an excluded test, any indentation
+#   candidates    330 paths named by an excluded test, any indentation
 #   covered       517 paths named at module level by a live CPU-gate file
 #   triggers      147 derived paths below, then 4 listed by name
 atom/model_loader/loader.py
