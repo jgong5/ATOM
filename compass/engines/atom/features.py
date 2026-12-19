@@ -53,7 +53,7 @@ import collections
 import functools
 
 from compass.cost.features import GRAPHS, FeatureProvider
-from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.cost.shape import sum_tokens
 from compass.pricing.step.launch import (
     LONG_CONTEXT,
     SHORT,
@@ -550,13 +550,6 @@ def of_features(launch: dict) -> tuple[str, str] | None:
         return None
     target = MEGA if launch["mono_mega"] else MONO if launch["mono_target"] else STD
     return target, MONO if launch["mono_draft"] else STD
-
-
-def rung_route(plan: dict, rung: int) -> tuple[str, str | None]:
-    """The route under `plan` of a decode step replaying the graph of `rung`,
-    no rank of its group prefilling."""
-    rows = plan["target"]["verify_rows"]
-    return route(plan, BatchView((RequestShape(rows, rows, True),), capture_rung=rung))
 
 
 def route(plan: dict | None, view) -> tuple[str, str | None] | None:

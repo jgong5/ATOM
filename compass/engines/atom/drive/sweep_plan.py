@@ -48,7 +48,7 @@ decodes within `max_num_seqs`, contexts and their output tokens within
 `max_model_len`, KV blocks within the smallest pool, with a drafter's tokens)
 or the workload's (no prompt longer than its longest). Whether two-batch
 overlap splits a step is ATOM's prefill rule over the step's ranks
-(`atom.compass.features.tbo_split`), under this process's
+(`compass.engines.atom.features.tbo_split`), under this process's
 ``ATOM_TBO_PREFILL_MIN_TOKENS``, which must be the server's. A step-record line covers an unsplit A point when it
 is any rank's unsplit step of the point's token count, and any other point
 when its prefill rows are the point's, in batch order, and its split is the

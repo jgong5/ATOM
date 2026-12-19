@@ -10,8 +10,10 @@ driver, which is where a cheap test stops being run.
 
 The scan reads every module the package held before it moved into the
 layered `compass/` package, each at its new place, as the `atom.compass`
-alias's table names them, `compass.cost.fallback`, where the step
-fallback moved to from one of them, and the registry, the `Deployment` its
+alias's table names them, except those now under `compass.engines`, which are
+engine code; `compass.cost.fallback`, where the step fallback moved to from
+one of them; the step feature providers' interface and the launch features
+read off a view alone; and the registry, the `Deployment` its
 builders read and the step grid and stage-part loaders those builders import.
 It reads nothing else, which is the limit
 worth stating: the property is a property of a *package*, not something a type
@@ -48,12 +50,15 @@ BACKENDS = sorted(
     {
         new
         for old, new in MOVED.items()
-        if old == "atom.compass.backends" or old.startswith("atom.compass.backends.")
+        if (old == "atom.compass.backends" or old.startswith("atom.compass.backends."))
+        and not new.startswith("compass.engines.")
     }
     | {
         "compass.cost.fallback",
+        "compass.cost.features",
         "compass.cost.deployment",
         "compass.cost.registry",
+        "compass.pricing.step.launch",
         "compass.pricing.step.stage_parts",
         "compass.pricing.step.step_grid_load",
     }
