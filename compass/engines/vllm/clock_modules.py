@@ -205,6 +205,10 @@ _KV_METRICS = (
     "simulated run leaves it off, and it reads the real clock if turned on"
 )
 _FLYDSL = "times a FlyDSL kernel build, which a simulated run never compiles"
+_ALIAS = (
+    "reads the run's clock: an alias of the hooked `time`'s clock, taken on each "
+    "call, which the scan cannot tell from one taken once"
+)
 # fmt: off
 _KEPT_REAL = (
     ("vllm/logger.py", "_trace_calls", "datetime.datetime.now", _LOG, 1),
@@ -222,8 +226,7 @@ _KEPT_REAL = (
     ("vllm/entrypoints/openai/parser/harmony_utils.py", "get_system_message",
      "datetime.datetime.now", "the date a gpt-oss system prompt states: prompt text", 1),
     ("vllm/distributed/device_communicators/shm_broadcast.py", "spin_until_readable",
-     "time.monotonic", "reads the run's clock: an alias of the hooked `time`'s clock, taken on "
-     "each call, which the scan cannot tell from one taken once", 1),
+     "time.monotonic", _ALIAS, 1),
     *(
         ("vllm/v1/core/kv_cache_metrics.py", scope, "time.monotonic_ns", _KV_METRICS, 1)
         for scope in ("__init__", "record_access", "get_lifetime_seconds",
