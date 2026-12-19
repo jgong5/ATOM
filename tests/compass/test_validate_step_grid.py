@@ -47,11 +47,11 @@ from atom.compass.backends.step_roofline import (
     StepRooflineBackend,
 )
 from atom.compass.drive import run as drive_run
-from atom.compass.run import step_grid
 from atom.compass.spec import MachineSpec
 from atom.compass.validate import __main__ as validate_main
 from atom.compass.validate.__main__ import main
 from atom.compass.validate.cost import cost_accuracy, declined_text
+from compass.pricing.step import step_grid_load
 
 ATOM_ARGS = ["--model", "planted", "--max-model-len", "2048"]
 # The grid's reason for a decode step at context c + 1 whose node holds no point.
@@ -426,7 +426,7 @@ def test_a_member_the_bundle_does_not_hold_refuses_naming_what_it_holds(
     """A `member_name` change: this tree asks for a name the bundle never had."""
     _rows(capsys, tmp_path)
     _as_grid(tmp_path, monkeypatch, parallel="tp1-dp1")
-    monkeypatch.setattr(step_grid, "MEMBER", ("grid", *step_grid.MEMBER[1:]))
+    monkeypatch.setattr(step_grid_load, "MEMBER", ("grid", *step_grid_load.MEMBER[1:]))
 
     held = r"`grid\.\S+\.json` is not in step_grid_bundle\(.*parallel='tp1-dp1'.*\)"
     with pytest.raises(ArtifactRefusal, match=rf"{held}\. this entry holds params\."):

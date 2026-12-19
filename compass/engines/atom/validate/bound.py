@@ -467,9 +467,10 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
     its arch. Refused: a record, or the `measure ops` run
     `ops`, that ran under another engine or other performance variables than
     this process's; two-batch overlap of decode steps."""
+    from compass.cost.deployment import Deployment
     from compass.engines.atom.run import CONTEXT_PARALLEL, ep_width, op_graph, step_grid
     from compass.engines.atom.run.modules import drafter, walk
-    from compass.pricing.roofline.step_roofline import StepRooflineBackend
+    from compass.pricing import build_backend
 
     arch = machine.value("device.arch")
     with tempfile.TemporaryDirectory(prefix="compass-bound-") as tmpdir:
@@ -515,7 +516,10 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
         config,
         ep,
         {
-            "step": StepRooflineBackend(machine, walk(tree, drafted)),
+            "step": build_backend(
+                {"step_roofline": True},
+                Deployment(machine=machine, modules=walk(tree, drafted)),
+            ),
             "op": op_graph({"store": store}, config, machine, ep),
         },
     )

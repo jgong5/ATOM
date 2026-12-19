@@ -10,8 +10,10 @@ driver, which is where a cheap test stops being run.
 
 The scan reads every module the package held before it moved into the
 layered `compass/` package, each at its new place, as the `atom.compass`
-alias's table names them, and `compass.cost.fallback`, where the step
-fallback moved to from one of them. It reads nothing else, which is the limit
+alias's table names them, `compass.cost.fallback`, where the step
+fallback moved to from one of them, and the registry, the `Deployment` its
+builders read and the step grid and stage-part loaders those builders import.
+It reads nothing else, which is the limit
 worth stating: the property is a property of a *package*, not something a type
 inherits by being passed across the seam. Whoever defines the projection type
 somewhere else owns the same assertion over the package that defines it.
@@ -48,8 +50,18 @@ BACKENDS = sorted(
         for old, new in MOVED.items()
         if old == "atom.compass.backends" or old.startswith("atom.compass.backends.")
     }
-    | {"compass.cost.fallback"}
+    | {
+        "compass.cost.fallback",
+        "compass.cost.deployment",
+        "compass.cost.registry",
+        "compass.pricing.step.stage_parts",
+        "compass.pricing.step.step_grid_load",
+    }
 )
+#: Imported by those modules and not read here: the artifact store, under
+#: `compass.cost`, which the compass-layers and compass-no-atom contracts keep
+#: off the engine with no ignore line.
+STORE = "compass.cost.artifacts"
 
 
 class TwoTermBackend(CostBackend):
@@ -118,6 +130,8 @@ def _backend_modules():
 
 def _a_backend(module, node):
     """Whether the import of `module` at `node` reads only backend modules."""
+    if module == STORE:
+        return True
     if module in BACKENDS or isinstance(node, ast.Import):
         return module in BACKENDS
     return all(f"{module}.{alias.name}" in BACKENDS for alias in node.names)

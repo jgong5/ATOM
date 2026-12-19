@@ -190,10 +190,10 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
     (`forward.Shape.verifies`)."""
+    from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
     from compass.engines.atom.capture.forward import decode, prefill
     from compass.engines.atom.validate.bound import _split
-    from compass.pricing import BatchView, RequestShape
     from compass.pricing.op.op_graph import step_shape, verified
     from compass.pricing.step.step_labels import group_dummies, group_peaks
 

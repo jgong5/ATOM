@@ -1107,3 +1107,22 @@ class OpGraphBackend(CostBackend):
             spec = f"{path} {origin} in the machine spec {self.name}"
             self._stated_as[path] = "" if origin in ("datasheet", "probed") else spec
         return self._stated_as[path]
+
+
+def build(entry, deployment) -> OpGraphBackend:
+    """The ``op_graph`` builder (`registry.BUILDERS`): the backend over the
+    deployment's op-graph lookup, with its price list when it names one."""
+    d = deployment
+    return OpGraphBackend(
+        d.machine,
+        d.graphs,
+        tp=d.tp,
+        ep=d.ep,
+        dp=d.dp,
+        kv=d.kv,
+        padded=d.padded,
+        split_send_recv=d.split_send_recv,
+        price_list=d.price_list,
+        drafts=d.drafts,
+        block=d.block_drafter,
+    )
