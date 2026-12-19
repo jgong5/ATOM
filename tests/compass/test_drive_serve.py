@@ -333,9 +333,11 @@ def test_a_simulated_server_gets_its_run_file_and_clock_and_no_gpu_check(
 #: In `serve.ON_ARCH`'s place: records the arch, then runs the planted server.
 ARCH_SEEN = (
     "-c",
-    "import os, runpy, sys; "
-    "open(os.environ['PLANTED_DIR'] + '/arch', 'w').write(sys.argv[1]); "
-    "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')",
+    (
+        "import os, runpy, sys; "
+        "open(os.environ['PLANTED_DIR'] + '/arch', 'w').write(sys.argv[1]); "
+        "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+    ),
 )
 
 
