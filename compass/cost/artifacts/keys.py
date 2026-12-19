@@ -282,8 +282,17 @@ def machine_platform(machine) -> dict:
 
 
 def keyed_platform(kind: Kind, platform: Mapping[str, object]) -> dict:
-    """The fields of `platform` a `kind` key states: the axes its row marks."""
-    return {a.field: platform[a.field] for a in PLATFORM if a.field in KEY_FIELDS[kind]}
+    """The fields of `platform` a `kind` key states: the axes its row marks, or
+    a refusal naming each such axis `platform` does not state."""
+    fields = [a.field for a in PLATFORM if a.field in KEY_FIELDS[kind]]
+    if unstated := [f for f in fields if f not in platform]:
+        raise ArtifactRefusal(
+            Rule.INVALIDATED,
+            f"a {kind} is keyed by {', '.join(unstated)}, which this platform "
+            "does not state",
+            f"pin {', '.join(unstated)} in the spec's `device.software_pinned_to`",
+        )
+    return {f: platform[f] for f in fields}
 
 
 def refuse_not_a_key(given: object) -> None:

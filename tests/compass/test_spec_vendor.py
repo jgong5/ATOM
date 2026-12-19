@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from compass.cost.artifacts import ArtifactStore, Key, Kind
-from compass.cost.artifacts.keys import machine_platform, platform_of
+from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Key, Kind
+from compass.cost.artifacts.keys import keyed_platform, machine_platform, platform_of
 from compass.cost.spec import MachineSpec, SpecRefusal
 from compass.cost.spec.fit_device import _copies, assumed_entry
 from compass.cost.spec.layers import ROOT, composed, datasheet
@@ -169,3 +169,14 @@ def test_a_stack_keys_its_components_in_the_order_it_lists_them():
     platform = platform_of("H100 sm_90", stack, "disabled")
     assert platform["software_stack"] == "nccl 2.21.5 / cuda 12.8"
     assert platform["torch"] == "2.10.0"
+
+
+@pytest.mark.parametrize("kind", [Kind.PLATFORM_READINGS, Kind.STEP_LINEAR_LAW])
+def test_a_stack_without_torch_refuses_a_kind_keyed_by_torch_by_name(kind):
+    document = nvidia()
+    del document["device"]["software_pinned_to"]["torch"]
+    platform = machine_platform(MachineSpec.from_mapping(document))
+
+    assert "torch" not in platform
+    with pytest.raises(ArtifactRefusal, match=r"keyed by torch.*software_pinned_to"):
+        keyed_platform(kind, platform)
