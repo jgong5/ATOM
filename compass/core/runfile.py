@@ -16,6 +16,40 @@ from pathlib import Path
 
 ENV = "ATOM_COMPASS_RUN"
 CLOCK_ENV = "ATOM_COMPASS_CLOCK_ENDPOINT"
+#: The run-file key that gives grants their ceilings.
+LOCAL_GRANTS = "local_grants"
+#: The run-file key that widens those ceilings.
+WIDE_LOCAL_GRANTS = "wide_local_grants"
+#: The run-file key that serves the authority's connections on one thread.
+SELECT_SERVE = "select_serve"
+#: The run-file key of each side's worker order in the router, a per-run outcome.
+WORKER_ORDER = "worker_order"
+#: The run-file key that hands a prompt's ids from prefill to decode by reference.
+IDS_BY_REF = "ids_by_ref"
+#: The run-file key that makes CPython's full collections rare in every
+#: process of the run.
+RARE_FULL_GC = "rare_full_gc"
+#: The run-file key that declares LP mooncake_store's calls answered in pairs
+#: (`channels.ChannelTable.mark_paired`); it rides the decode lead.
+STORE_PAIRED = "store_paired"
+#: Keys that differ between two runs of one configuration, kept out of its name.
+#: The store is a place: the memory readings a run reads from it are keyed by
+#: the configuration and the machine spec, which the name holds. Local grants
+#: change how many calls a run makes, not its schedule.
+PER_RUN = (
+    "clock_endpoint",
+    "out_dir",
+    "client_runs",
+    "router",
+    "store",
+    WORKER_ORDER,
+    LOCAL_GRANTS,
+    WIDE_LOCAL_GRANTS,
+    IDS_BY_REF,
+    SELECT_SERVE,
+    RARE_FULL_GC,
+    STORE_PAIRED,
+)
 
 
 def spec() -> dict | None:
@@ -48,3 +82,8 @@ def spec() -> dict | None:
         )
     run["clock_endpoint"] = os.environ.get(CLOCK_ENV, run.get("clock_endpoint"))
     return run
+
+
+def configuration(run: dict) -> dict:
+    """The run file without its per-run keys: what names its configuration."""
+    return {k: v for k, v in run.items() if k not in PER_RUN}
