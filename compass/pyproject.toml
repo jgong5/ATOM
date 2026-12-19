@@ -26,6 +26,7 @@ package-dir = {"compass" = "."}
 where = [".."]
 include = ["compass", "compass.*"]
 
-# The device and network files sit in directories that are not packages.
+# The device and network files sit in directories that are not packages;
+# parity compiles blocked.cpp at run time.
 [tool.setuptools.package-data]
-compass = ["**/*.json"]
+compass = ["**/*.json", "engines/atom/parity/blocked.cpp"]
