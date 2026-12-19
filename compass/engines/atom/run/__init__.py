@@ -594,13 +594,17 @@ COMPASS_ONLY = {
     "../compass/core/runtime.py": {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
         *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
+        *("AsyncWrappedSocket", "AsyncWrappedPoller"),
         *("RelayQueue", "channel_of", "_of_kind", "socket_channels"),
         *("REPLY_WAIT_S", "_WaitingReplyQueue"),
         *("COLLECTIVES", "_on_host", "settle_before_collectives"),
         *("START", "STEP", "HAND_IN"),
     },
     "../compass/core/time_shim.py": {"read_time", "read_perf_counter"},
-    "../compass/core/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
+    "../compass/core/zmq_shim.py": {
+        *("_Socket", "_ChannelSocket", "_Context", "_AsyncSocket"),
+        *("_AsyncChannelSocket", "_AsyncContext", "_asyncio_getattr", "_asyncio"),
+    },
 }
 #: The `COMPASS_ONLY` paths outside the package.
 OUTSIDE = tuple(k for k in COMPASS_ONLY if k.startswith("../"))

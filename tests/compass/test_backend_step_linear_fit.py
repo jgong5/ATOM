@@ -953,6 +953,8 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
     core = "../compass/core/"
     socket = "class _Socket:\n"
     assert edited(core + "zmq_shim.py", socket, socket[:-1] + body) == key
+    aio = "class _AsyncSocket(_Socket):\n"
+    assert edited(core + "zmq_shim.py", aio, aio[:-1] + body) == key
     read_time = "def read_time() -> float:\n"
     assert edited(core + "time_shim.py", read_time, read_time[:-1] + body) == key
     assert edited("utils/compass_loop.py", "\n", "\nedited = 1\n") == key
