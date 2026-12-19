@@ -87,6 +87,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from compass.core.runfile import (
+    IDS_BY_REF,
+    LOCAL_GRANTS,
+    RARE_FULL_GC,
+    SELECT_SERVE,
+    STORE_PAIRED,
+    WIDE_LOCAL_GRANTS,
+)
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -100,14 +108,6 @@ from compass.cost.artifacts import (
 from compass.cost.json_file import copy_token, read_json
 from compass.cost.spec.fit_device import compose
 from compass.cost.spec.layers import stack_of
-from compass.core.runfile import (
-    IDS_BY_REF,
-    LOCAL_GRANTS,
-    RARE_FULL_GC,
-    SELECT_SERVE,
-    STORE_PAIRED,
-    WIDE_LOCAL_GRANTS,
-)
 from compass.engines.atom import run, topology
 from compass.engines.atom.drive import shard_headers
 from compass.engines.atom.run import memory
