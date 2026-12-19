@@ -83,11 +83,14 @@ _PLUGIN = (
 #: the check is run from and a directory that merely ends in the same letters
 #: does not collect the exemption.
 ALLOW_FILES: dict[str, str] = {
+    "compass/core/recording.py": (
+        "each client run's wall seconds, from its client's first request to its "
+        "end: the speed result, which no simulated time reads"
+    ),
     "compass/engines/atom/run/__init__.py": (
-        "the run summary's wall seconds, each client run's from its client's "
-        "first request to its end, and each lazy trace's: the speed result, "
-        "which no simulated time reads; and a recorded real run's tokenizer-call "
-        "and HTTP intake stamps, which a simulated run never installs"
+        "each lazy trace's wall seconds: the speed result, which no simulated "
+        "time reads; and a recorded real run's tokenizer-call and HTTP intake "
+        "stamps, which a simulated run never installs"
     ),
     "compass/engines/atom/parity/runner.py": (
         "a real runner's step timestamps; a simulated run runs its own runner "
@@ -536,12 +539,6 @@ _KEPT_REAL = (
      "times a stall's diagnostic in wall seconds; the LP clock stands still", 1),
     ("compass/core/loop.py", "_flush_writes", "time.monotonic", "K9",
      "times the unsent-bytes diagnostic in wall seconds; no LP time passes", 2),
-    *(
-        ("compass/core/recording.py", scope, "time.monotonic", "K9", (
-            "each client run's wall seconds, from its client's first request to "
-            "its end: the speed result, which no simulated time reads"), n)
-        for scope, n in (("on_request", 3), ("wall", 1))
-    ),
     ("atom/utils/decorators.py", "start_monitoring_torch_compile", "time.time",
      "K9", _COMPILE, 1),
     ("atom/utils/gc_utils.py", "_log", "time.perf_counter", "K9", _LOG_ONLY, 2),
