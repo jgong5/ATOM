@@ -15,8 +15,9 @@ each graph of the drafter's part of a step S holds at that shape (`DRAFTED`,
 points a trace run's drafter kernels take their own lengths from
 (`step_labels.Floor`). A point is one leaf of those graphs,
 its instances grouped (`leaves`), a call's layers among them when they
-differ only in a string that names their layer or, a kernel's, in where each
-views one KV pool from (`signature`), at the shape and `--context`: a decode
+differ only in a string that names their layer or the call or, a kernel's, in
+where each starts in one pool, its KV view or window ring (`signature`), at
+the shape and `--context`: a decode
 step's rows each hold `--context` tokens, under a drafter verifying as many
 more as it drafts, and a prefill's rows, split as the capture split them,
 follow `--context` cached tokens each, none when it is not given; there
@@ -1143,12 +1144,12 @@ def _ref(value) -> bool:
 def signature(op: dict) -> str:
     """A leaf's identity across instances: its operator, arguments and outputs,
     a context key or module path by its kind alone, and so a string that names
-    a layer (`_unnamed`), a kernel's KV argument without the size its pool
-    sets (`_kv_unsized`), and what the capture states beside its arguments
-    when it states anything."""
+    a layer or the call (`_unnamed`), a kernel's arguments less where its
+    layer starts in one pool (`_unplaced`), and what the capture states beside
+    its arguments when it states anything."""
     kernel = not op["op"].startswith("aten.")
     args = {
-        s: _kv_unsized(_unnamed(v)) if kernel else _unnamed(v)
+        s: _unplaced(_unnamed(s, v)) if kernel else _unnamed(s, v)
         for s, v in op["args"].items()
     }
     leaf = {"op": op["op"], "args": args, "out": op["out"]}
@@ -1156,33 +1157,41 @@ def signature(op: dict) -> str:
     return json.dumps(leaf, sort_keys=True, separators=(",", ":"))
 
 
-def _unnamed(value):
-    """`value`, an argument, less the name of where its call runs: a context
-    key or module path by its kind alone, and a string that holds a layer's
-    path (`run.modules.LAYER`) as ``{"layer": None}``. A kernel reaches a
-    layer's state by a context key, which the capture records as one, so such
-    a string only names the call, as the ``prefix`` ATOM passes for a trace
-    marker (`mark_trace`) does; a string that holds no layer's path, a mode a
-    kernel runs in among them, stays as it is."""
+def _unnamed(slot, value):
+    """`value`, the argument at `slot`, less the name of where its call runs: a
+    context key or module path by its kind alone, and as ``{"layer": None}`` a
+    string that holds a layer's path (`run.modules.LAYER`) or that the call
+    passes as ``prefix``, the name ATOM's trace marker (`mark_trace`) gives it,
+    which DeepSeek-V4.1's compressor writes make of their layer's index. A
+    kernel reaches a layer's state by a context key, which the capture records
+    as one, so such a string only names the call; an empty ``prefix`` names
+    nothing, and it and any other string, a mode a kernel runs in among them,
+    stay as they are."""
     if _ref(value):
         return {k: None for k in value}
-    if isinstance(value, str) and LAYER.search(value):
+    if isinstance(value, str) and value and (slot == "prefix" or LAYER.search(value)):
         return {"layer": None}
     return value
 
 
-def _kv_unsized(value):
-    """`value`, an argument, with each KV tensor in it sized None along its
-    widest-strided dimension, the one a pool sizes (`_widest`). A kernel
-    reaches its KV by index, and DeepSeek-V4's layers each view one pool from
-    a base row of their own on, so that size is where a layer starts in the
-    pool: `_kv` binds the view by its layout alone, and a kernel's work
-    (`op_work`) leaves out the KV it reaches by index. An aten operator's KV
-    argument is its whole operand, which `signature` keeps."""
+def _unplaced(value):
+    """`value`, an argument, less where its layer starts in one pool: each KV
+    tensor in it sized None along its widest-strided dimension, the one a pool
+    sizes (`_widest`), and a DeepSeek-V4.1 window ring (`RING`) with no
+    ``ring_start``. A kernel reaches its KV by index, and DeepSeek-V4's layers
+    each view one pool from a base row of their own on, so that size is where a
+    layer starts in the pool, as a V4.1 layer's ring starts past the last
+    one's: `_kv` binds the view by its layout alone, `_ring` the ring as its
+    layer's of the point's pool, and a kernel's work (`op_work`) reads neither.
+    An aten operator's KV argument is its whole operand, which `signature`
+    keeps."""
     if isinstance(value, list):
-        return [_kv_unsized(v) for v in value]
+        return [_unplaced(v) for v in value]
+    if isinstance(value, dict) and value.get("object") == RING:
+        state = [[k, None if k == "ring_start" else v] for k, v in value["state"]]
+        return value | {"state": state}
     if isinstance(value, dict) and "object" in value:
-        return value | {"state": _kv_unsized(value["state"])}
+        return value | {"state": _unplaced(value["state"])}
     if isinstance(value, dict) and value.get("role") == "kv" and value.get("shape"):
         shape = list(value["shape"])
         shape[_widest(shape, value["stride"])] = None
@@ -1195,7 +1204,8 @@ def leaves(region: dict, env=None, found=None) -> dict[str, tuple[dict, list]]:
     times in the step under ``occurrences``, and its instances in run order,
     each the key or path every reference slot binds; one that takes a
     DeepSeek-V4.1 window ring (`RING`) with, under ``rings``, every ring the
-    leaves of `found` take, which the capture's one pool placed (`_captured`)."""
+    instances of `found`'s leaves take, which the capture's one pool placed
+    (`_captured`)."""
     top, env, found = env is None, env or {}, {} if found is None else found
     if "op" in region:
         bound = {}
@@ -1207,6 +1217,8 @@ def leaves(region: dict, env=None, found=None) -> dict[str, tuple[dict, list]]:
         op, instances = found.setdefault(signature(region), (leaf, []))
         op["occurrences"] += 1
         instances += [bound] if bound not in instances else []
+        if rings := _rings(region):  # every instance's: a leaf holds layers'
+            op["rings"] = op.get("rings", frozenset()) | frozenset(rings)
     elif "repeat" in region:
         for i in range(region["count"]):
             index = {region["index"]: region["start"] + region["step"] * i}
@@ -1215,7 +1227,7 @@ def leaves(region: dict, env=None, found=None) -> dict[str, tuple[dict, list]]:
         for item in region.get("seq", region.get("par", ())):
             leaves(item, env, found)
     if top:  # before any caller cuts `found` to the leaves it measures
-        rings = frozenset(r for op, _ in found.values() for r in _rings(op))
+        rings = frozenset(r for op, _ in found.values() for r in op.get("rings", ()))
         for op, _ in found.values():
             op |= {"rings": rings} if _rings(op) else {}
     return found
