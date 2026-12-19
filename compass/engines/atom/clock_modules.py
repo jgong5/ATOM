@@ -536,6 +536,12 @@ _KEPT_REAL = (
      "times a stall's diagnostic in wall seconds; the LP clock stands still", 1),
     ("compass/core/loop.py", "_flush_writes", "time.monotonic", "K9",
      "times the unsent-bytes diagnostic in wall seconds; no LP time passes", 2),
+    *(
+        ("compass/core/recording.py", scope, "time.monotonic", "K9", (
+            "each client run's wall seconds, from its client's first request to "
+            "its end: the speed result, which no simulated time reads"), n)
+        for scope, n in (("on_request", 3), ("wall", 1))
+    ),
     ("atom/utils/decorators.py", "start_monitoring_torch_compile", "time.time",
      "K9", _COMPILE, 1),
     ("atom/utils/gc_utils.py", "_log", "time.perf_counter", "K9", _LOG_ONLY, 2),
