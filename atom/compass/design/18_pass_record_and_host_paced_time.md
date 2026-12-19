@@ -239,7 +239,7 @@ Per pass:
 **The target's kind is predicted, and a fit checks it.** A simulated run counts no
 launch, so the target's kind comes from the step's view, by the model's launch provider
 (`backends.launch_features`), as the provider predicts its launch features. By default a
-step is single where its view replays a request graph (`capture_rung` set) and the
+step is single where its view replays a request graph (`graph_rows` set) and the
 record's graph sets (`parity.recorded_graphs`) hold no decode token-graph bucket, which
 a token-graph decode records; multi otherwise. A model whose request graph runs
 otherwise states it in its provider: DeepSeek-V4's mono request graph

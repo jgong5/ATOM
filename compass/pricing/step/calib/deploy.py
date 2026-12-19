@@ -121,7 +121,7 @@ class Deployment:
     #: neither the pool (`pool_tokens`) nor a design's sizes; the law prices it.
     pcp: int = 1
     #: A model with KDA layers: each row of a step holds a recurrent state, and a
-    #: view states the step's state work as `BatchView.recurrent_state` (`kda`), which the
+    #: view states the step's state work as `BatchView.recurrent_state`, which the
     #: law's KDA prefill columns read. Off: views state none, as before.
     kda_state: bool = False
 

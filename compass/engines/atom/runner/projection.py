@@ -232,7 +232,7 @@ def batch_view(
     A target that replays no graph pads to it too (`target_bs`): an eager
     decode every rank decodes in, its inputs; a sampling prefill, its LM head.
 
-    A model with KDA layers states its step's state work (`kda`, `kda_counts`).
+    A model with KDA layers states its step's state work (`BatchView.recurrent_state`, `kda_counts`).
     """
     draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = None
     draft_group_bs = None
