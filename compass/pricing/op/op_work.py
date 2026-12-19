@@ -532,21 +532,22 @@ def _stated(op, *names) -> list:
     return [stated[name] for name in names]
 
 
-def _v4_decode(q, *slots, out=None, queries=_pass):
+def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
     """V4's decode attention: `_only`'s `q`, `slots` and outputs, and the KV
     entries each row reads at the window, compression ratio and top-k its
     leaf states, as the step roofline counts them: two products of `q`'s head
-    width per head and entry, at the wider of Q's and the KV cache's formats,
-    and each entry read once at that width in the KV format. The rotary
-    part's products and bytes are left out, which only lowers both. The view's
-    rows are as `queries` says `q` runs them."""
+    width per head and entry, at the wider of the `products` format (Q's
+    where unset) and the KV cache's, and each entry read once at that width
+    in the KV format. The rotary part's products and bytes are left out,
+    which only lowers both. The view's rows are as `queries` says `q` runs
+    them."""
     boundary = _only(q, *slots, out=out)
 
     def extract(op, view, tp, kv) -> Work:
         geometry = _stated(op, "window_size", "compress_ratio", "index_topk")
         x = op["args"][q]
         _, heads, dim = x["shape"]
-        fmt, rows = _fmt(x["dtype"]), queries(view, x)
+        fmt, rows = products or _fmt(x["dtype"]), queries(view, x)
         work = _sparse_products(rows, heads, dim, fmt, kv, *geometry)
         return boundary(op, view, tp, kv) + work
 
@@ -1124,8 +1125,21 @@ EXTRACTORS |= {
     ),
     f"{V41}index_write:write_index_rows": _only("keys", "plan"),
     f"{V4}indexer_weights:scale_indexer_weights": _only("weights", "q_scale"),
-    "aiter.pa_sparse_prefill_opus.default": _v4_decode(
-        "q", "attn_sink", "out", queries=_last
+    # V4.1's sparse attention: bf16's, and gfx1250's FP8 with an FP8 Q.
+    **dict.fromkeys(
+        (
+            "aiter.pa_sparse_prefill_opus.default",
+            "aiter.mla_sparse_prefill_v41.default",
+        ),
+        _v4_decode("q", "attn_sink", "out", queries=_last),
+    ),
+    # gfx950's FP8 attention fused with its Q's RoPE and its output's inverse
+    # RoPE and MXFP8 cast: Q comes in bf16, but its products are counted at
+    # FP8, the faster rate, so the count stays a lower bound. Its rotary
+    # tables, read at the rows its positions name, and its scratch are left
+    # out.
+    "aiter._fused_norm_rope_attn_rope_cast_fwd.default": _v4_decode(
+        "q", "attn_sink", "out", queries=_last, products="fp8"
     ),
     **dict.fromkeys(
         (
