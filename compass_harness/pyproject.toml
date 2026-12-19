@@ -9,10 +9,10 @@ version = "0.1.0"
 description = "Runs agentx-harness (aiperf) against a Compass simulated ATOM, paced on the Compass clock."
 requires-python = ">=3.11"
 # agentx-harness at the commit whose functions compass_harness fingerprints;
-# its distribution is named aiperf. compass is ../compass (compass/pyproject.toml).
+# its distribution is named aiperf. compass-sim is ../compass (compass/pyproject.toml).
 dependencies = [
     "aiperf @ https://github.com/SemiAnalysisAI/agentx-harness/archive/56a0cf70f4c0359454ee4bd15a17770b541a3e3e.tar.gz",
-    "compass",
+    "compass-sim",
 ]
 
 # The value names a sub-package of compass_harness, so aiperf's plugin

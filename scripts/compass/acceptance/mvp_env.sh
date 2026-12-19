@@ -22,6 +22,9 @@
 set -euo pipefail
 
 engine=${1:-}
+name=${MVP_CONTAINER:-compass_mvp_$engine}
+work=$(mktemp -d)
+trap 'rc=$?; rm -rf "$work"; echo "MVP_ENV_RC=$rc CONTAINER=$name"; exit $rc' EXIT
 case $engine in
 vllm)
     image=vllm/vllm-openai-rocm:v0.35.0@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7
@@ -37,10 +40,7 @@ sglang)
     ;;
 esac
 fork=https://github.com/jgong5/$engine
-name=${MVP_CONTAINER:-compass_mvp_$engine}
 root=$(cd "$(dirname "$0")/../../.." && pwd)
-work=$(mktemp -d)
-trap 'rc=$?; rm -rf "$work"; echo "MVP_ENV_RC=$rc CONTAINER=$name"; exit $rc' EXIT
 
 fail() {
     echo "mvp_env: $*" >&2
@@ -67,8 +67,9 @@ if [ -n "$heads" ]; then
     done <"$work/changed"
 fi
 
-# The container runs as root: no bytecode is written into the mounted tree.
-docker run -d --name "$name" -v "$root:$root" -e PYTHONDONTWRITEBYTECODE=1 --entrypoint sleep "$image" infinity
+# The container runs as root: bytecode is cached outside the mounted tree.
+docker run -d --name "$name" -v "$root:$root" -e PYTHONPYCACHEPREFIX=/tmp/compass_pycache \
+    --entrypoint sleep "$image" infinity
 run_in() { docker exec -w / "$name" "$@"; }
 if [ -n "$heads" ]; then
     pkg=$(run_in python3 -c "import importlib.util as u; print(u.find_spec('$engine').submodule_search_locations[0])")
@@ -77,14 +78,30 @@ fi
 
 # aiperf pins older releases of packages the images ship, and vLLM's Python is
 # past its range, so it goes in without its dependencies, as in the gate
-# containers; what it lacks is added at versions that keep the image's own.
+# containers. A requirement of the three that is not installed is added as its
+# distribution declares it, constrained to keep the image's own versions.
 aiperf=$(sed -n 's/^ *"\(aiperf @ [^"]*\)".*/\1/p' "$root/compass_harness/pyproject.toml")
 run_in python3 -m pip list --format=freeze >"$work/image.txt"
 docker cp "$work/image.txt" "$name:/tmp/compass_mvp_constraints.txt"
 run_in python3 -m pip install -q --no-deps --ignore-requires-python \
     -e "$root/compass" -e "$root/compass_harness" "$aiperf"
-missing=$(run_in python3 -m pip check |
-    sed -n 's/^\(aiperf\|compass\|compass-harness\) .* requires \([^,]*\), which is not installed\./\2/p') || true
-[ -z "$missing" ] || run_in python3 -m pip install -q -c /tmp/compass_mvp_constraints.txt $missing
-run_in chown -R "$(id -u):$(id -g)" "$root/compass.egg-info" "$root/compass_harness/compass_harness.egg-info"
+missing=$(run_in python3 -c '
+import importlib.metadata as md
+from packaging.requirements import Requirement
+for dist in ("aiperf", "compass-sim", "compass-harness"):
+    for req in map(Requirement, md.requires(dist) or []):
+        if req.marker and not req.marker.evaluate({"extra": ""}):
+            continue
+        try:
+            md.distribution(req.name)
+        except md.PackageNotFoundError:
+            req.marker = None
+            print(req)
+')
+if [ -n "$missing" ]; then
+    mapfile -t reqs <<<"$missing"
+    printf 'missing: %s\n' "${reqs[@]}"
+    run_in python3 -m pip install -q -c /tmp/compass_mvp_constraints.txt "${reqs[@]}"
+fi
+run_in chown -R "$(id -u):$(id -g)" "$root/compass_sim.egg-info" "$root/compass_harness/compass_harness.egg-info"
 run_in python3 -c "import compass, compass_harness"

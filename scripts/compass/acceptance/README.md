@@ -20,8 +20,10 @@ mounted at its own path, leaving no file there owned by the container's root. In
 `compass_harness` editable from the tree, and the aiperf `compass_harness` pins.
 No package the image ships changes version: these three go in without their
 dependencies, since aiperf pins older releases than the images ship (and vLLM's
-Python 3.14 is past aiperf's range), and the requirements still missing are
-then installed, constrained to the image's `pip list`. It ends with `import compass, compass_harness` in the
+Python 3.14 is past aiperf's range), and each requirement of the three still
+missing is then installed at the versions its distribution declares,
+constrained to the image's `pip list`. The `compass` package's distribution is
+`compass-sim`, since PyPI's `compass` is an unrelated project. It ends with `import compass, compass_harness` in the
 container.
 
 When `jgong5/<engine>` has a branch `compass`, the Python files that branch
