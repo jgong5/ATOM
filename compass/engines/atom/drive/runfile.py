@@ -59,8 +59,8 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``router``; ``--decode-lead``, off unless given, which declares the decode
   lead's delays and promises (`topology.DECODE_LEAD`); ``--store-paired``, on
   with the decode lead and ``--mooncake-store`` unless ``--no-store-paired``,
-  which declares the Store's calls answered in pairs (`topology.STORE_PAIRED`);
-  ``--ids-by-ref``, which
+  which declares the Store's calls answered in pairs
+  (`compass.core.runfile.STORE_PAIRED`); ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
   every instance runs on this host, else off unless given, refused under a
