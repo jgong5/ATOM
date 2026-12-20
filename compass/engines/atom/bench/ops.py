@@ -2179,14 +2179,15 @@ class Stub:
         (`_with_rows`), the widest first, ATOM's cut of their sum at its
         width; each holds the calls at the point's width that end in its
         rows. Any other leaf's rows are a pass of their own."""
+        from atom.model_ops.indexer.rows import _plane_bands
+
         builder = getattr(self.runner, "attn_metadata_builder", None)
         work = getattr(getattr(builder, "cache", None), "workspace", None)
         if work is None:
             return {}
 
-        def calls(rows, width):
-            n = work.logits_rows(rows, width)
-            return [(a, min(a + n, rows)) for a in range(0, rows, n)]
+        def calls(rows, width):  # ATOM's cut, as `fp8_rows` takes it
+            return _plane_bands(0, rows, width, work)
 
         def width(op):
             return op["args"][PAGE_WIDE[op["op"]][1]]["shape"][1]
