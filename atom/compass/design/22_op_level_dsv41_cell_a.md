@@ -4,7 +4,7 @@
 [#5102](https://github.com/jgong5/ATOM/issues/5102), under the umbrella
 [#5101](https://github.com/jgong5/ATOM/issues/5101), whose requirement this topic walks
 through the op-level path. The [Ruling on #5102](https://github.com/jgong5/ATOM/issues/5102#issuecomment-7880565917)
-sets its targets. Code is cited at `origin/feature/atomcompass_new` @ `bb9b22547` and at
+sets its targets. Code is cited at `origin/feature/atomcompass_new` @ `65eb826a5` and at
 the pin `2169599ae` (#5115), which the spike [#5075](https://github.com/jgong5/ATOM/issues/5075)
 chose; where the two differ, the text says which. Its tasks are cut from *Summary*.
 
@@ -29,7 +29,8 @@ Every acceptance item reads one path. Each check's table is the spike's script u
 CELL` grades A4 and A5.
 
 ```
-  pin 2169599ae, plus each Compass-only fix ported onto it (D154)
+  pin 2169599ae, plus each Compass-only fix ported onto it (D154);
+  grading round k on its own store S[k], S[0] = #5075's store S (D154.1)
     |
     +-- [GPU] two c8 and two c128 reals, 1800 s ---------- [GPU] two 3600 s reals a cell (A5)
     |
@@ -50,16 +51,12 @@ CELL` grades A4 and A5.
 
 ## Targets
 
-TTFT within 10%, every metric with a p90 graded at its p90, and request and output-token
-throughput graded as they are: the Ruling on #5102, project-wide, restated in
-`README.md`'s acceptance targets, `08` D45 and `16`. At the pin,
+[`README.md`'s acceptance targets](README.md#acceptance-targets) bind. At the pin,
 `compass/tools/validate/runs.py: TARGET` and `END_TO_END` still grade TTFT at 15% and
 latency at mean and p50; [#5148](https://github.com/jgong5/ATOM/issues/5148) brings
-them to these targets and reaches the pin as D154 says.
-
-`08` D45.1 and `07` D119 grade median TPOT within 5%, as their own Rulings set them; this
-topic does not change them. [#5176](https://github.com/jgong5/ATOM/issues/5176) asks
-the owner to reconcile them with the Ruling on #5102.
+`validate` to the targets and reaches the graded tree as a port (D154). `08` D45.1 and
+`07` D119 still grade median TPOT within 5%; [#5176](https://github.com/jgong5/ATOM/issues/5176)
+asks the owner to reconcile them with the Ruling on #5102.
 
 ---
 
@@ -74,7 +71,7 @@ carries a step; "pin" marks one landed at `2169599ae`.
   a real's step (re-priced) or a simulation's step
     |
     v
-  each DP rank's graphs in store S? --no--> lazy trace in its own process [#5125]
+  each DP rank's graphs in S[k]? ----no---> lazy trace in its own process [#5125]
     |                                          | fails -> the run ends, naming it [#5126]
     v                                          v
   each leaf: an op-work rule?  --no--> refused step: A1 fails, its kind is filed
@@ -160,12 +157,52 @@ no inputs (`compass/engines/atom/drive/runfile.py: _backend` reads them from it;
   two 3600 s reals a cell, spaced: c8, c128, c8, c128 (#5075 step 0.8)
     |
     v
-  one compass run --op-graph a cell at the pin, A4's price list (D158)
+  one compass run --op-graph a cell at the pin, its round's price list (D158)
     |   shapes past the population: lazy traces [#5125]
     v
   validate CELL at p90 [#5148]; its fallback rows beside the grade
   spike script: TTFT per 150 s window; when c128's 393-session trace wraps
 ```
+
+### The FIX loop: each fix ported and the gates graded again
+
+#5101's Scope takes in "the issues a FIX verdict files, each fixed and the gates graded
+again".
+
+```
+  round k: the pin plus ports 1..k, on its store S[k]
+  (round 0: the pin alone, on #5075's store S)
+    |
+    v
+  #5075's tables and validate CELL over S[k]: A1 to A5
+    |-- every gate met ----------------------------------------------> GO
+    |-- a failed gate's main cause is no fixable hole ---------------> STOP
+    |-- its main cause is a DP bias a runner rule could carry -------> the owner rules
+    '-- each failed gate traced to a hole: FIX, its issue filed (D159)
+          |
+          v
+        the issue's PR lands on the integration branch
+          |
+          v
+        port k+1 on the spike branch, naming that PR (D154)
+          |-- it moves atom_digest ----------------> re-pin: the owner's call
+          v
+        S[k+1] = S[k]'s entries copied, less those port k+1 re-makes (D154.1):
+        the price list always, the op graphs when it changes a trace,
+        the points of the leaves it re-times
+          |
+          v
+        [CPU] trace ops into S[k+1], when it changes a trace
+        [GPU] measure ops --plan over the same plans: only the points S[k+1] lacks
+        [CPU] fit ops -> S[k+1]'s price list
+          |
+          v
+        round k+1: the same reals; re-pricing, replay runs, simulations and
+        validate CELL again, over S[k+1] -----------------------> back to the top
+```
+
+The reals stay through every round: a port leaves `atom_digest`, under which they
+recorded, as it was.
 
 ---
 
@@ -175,21 +212,60 @@ no inputs (`compass/engines/atom/drive/runfile.py: _backend` reads them from it;
 
 Every check runs at `2169599ae` plus, for each fix the open work lands, a commit on the
 spike branch that ports it and names its landed PR. Each port states that `atom_digest`
-is unchanged, and whether it changes a capture; a capture it changes is traced again.
-`validate` runs there too. A fix that changes what `atom_digest` reads is a re-pin, which
-the owner decides.
+is unchanged and which artifacts it re-makes (D154.1). `validate` runs there too. A fix
+that changes what `atom_digest` reads is a re-pin, which the owner decides.
+
+This departs from #5101's Goal 1, which reads "at a pinned integration tip": once a fix is
+ported, the graded tree is a spike-branch commit no integration tip holds. The pin
+stands by the [Ruling on #5075](https://github.com/jgong5/ATOM/issues/5075#issuecomment-7881774472)
+of 2026-12-20 (pin and readings kept), and stage A's reals record at it (#5075 step 0.2:
+every later step runs at the pin); Scope's fixes, "each fixed and the gates graded
+again", reach it only as ports.
 
 - Basis. code: `compass/engines/atom/run/__init__.py: atom_digest` reads `atom/` less
-  `COMPASS_ONLY`, and of the top-level `compass/` only the names `COMPASS_ONLY` lists in
-  `core/runtime.py`, `core/time_shim.py` and `core/zmq_shim.py`;
-  `compass/engines/atom/drive/runfile.py: _price_list_key` keys the price list by it, and
-  host laws key the ATOM source too. `6b54425182` (#5048) follows the pin on the
-  integration branch, so every later tip holds it. `validate CELL` builds its op-graph
-  backend as `compass run` does (`compass/tools/validate/__main__.py`). #5075 step 0.2
-  never merges the integration branch into the spike's.
+  `COMPASS_ONLY`, and those three files of the top-level `compass/`, `core/runtime.py`,
+  `core/time_shim.py` and `core/zmq_shim.py`, less the names `COMPASS_ONLY` lists
+  (`atom_text`); `compass/engines/atom/drive/runfile.py: _price_list_key` keys the price
+  list by it, and host laws key the ATOM source too. `6b54425182` (#5048) follows the pin
+  on the integration branch, so every later tip holds it. `validate CELL` builds its
+  op-graph backend as `compass run` does (`compass/tools/validate/__main__.py`). #5075
+  step 0.2 never merges the integration branch into the spike's.
 - Rejected: re-pin at a tip holding the fixes. It holds #5048, which moves the digest:
   reals, readings, host laws and price list refuse, and stages A and B run again, 65 to
   148 GPU-h by #5075's budget, plus the kinds #5048's standalone indexer renames.
+
+### D154.1. Each grading round reads a store of its own
+
+Round k grades on its store S[k]; S[0] is #5075's store S. S[k+1] starts as a copy of
+S[k]'s entry directories less every entry port k+1 re-makes: the price list always; the
+op graphs when the port changes what a trace records; the op points of the leaves it
+re-times, found by the token `measure ops` writes beside each point's op in its units'
+`ops.jsonl`. Round k+1 then traces into S[k+1] (CPU), runs `measure ops --plan` over the
+same plans, which measures only the points S[k+1] lacks (GPU), and fits S[k+1]'s price
+list (CPU). Its run files, re-pricing and `validate` read S[k+1]; S[k] stays as round k's
+grades read it. The copy may hard-link, since a published entry is never written again.
+
+- Basis. code: a Compass-only port moves no artifact key.
+  `compass/pricing/op/capture/__init__.py: graph_key` keys an op graph by the `atom` and
+  `aiter` files its trace ran (`ROOTS`, `files_reading`);
+  `compass/engines/atom/bench/ops.py: point_key` keys a point by the run's ATOM source
+  (`run_fields`) and the point's shape, context and leaf; `_price_list_key` keys by
+  `atom_digest`. `compass/cost/artifacts/store.py: ArtifactStore.publish` refuses a
+  second entry at a key (`_refuse_overwrite`). So on S itself `trace ops` and `fit ops`
+  are refused, `measure ops` takes a stored point in place of measuring it
+  (`bench/ops.py: plan` and `main` skip a point whose key the store holds), and a run's
+  `capture.lookup` answers from the old graph. The store has no index, and each entry
+  restates its key and its members' digests (`store.py`'s module docstring), so a copied
+  entry reads back as published; #5075 step 0.3 already copies S to the GPU node.
+  principle: README principle 8 (each round's grades name a store that still holds what
+  they priced); README principle 10 (costly measurements reused and stated where used:
+  each round names what it copied and what it re-made); Measure first; prefer two-way
+  doors (a port that misfires is backed out by grading on S[k] again).
+- Rejected: remove the re-made entries from S and publish again in place. No copy, but
+  round k's grades then name a store that no longer holds what they priced, so #5075's
+  reproduction from the stores its PR names fails for every round but the last. Keying
+  the three kinds by the Compass source too costs more: a key change every campaign's
+  store reads, after which every port re-makes every entry, its GPU points included.
 
 ### D155. G keys a leaf only where its signature holds the gathered rows
 
@@ -246,8 +322,8 @@ run `validate.runs` splits. No real holds `arrivals.json`. #5129 builds it.
 
 ### D158. A5's simulation prices from A4's price list; the spike's script reports its windows
 
-A5's simulation prices from the price list the 1800 s reals' plans measured, with lazy
-traces for shapes the population lacks. `validate CELL` prints its fallback share and
+A5's simulation prices from its round's price list (D154.1), which the 1800 s reals'
+plans measured, with lazy traces for shapes the population lacks. `validate CELL` prints its fallback share and
 refusals beside its grade. The spike's script reports TTFT per 150 s window and when
 c128's 393-session trace wraps.
 
@@ -306,31 +382,36 @@ No sync issue: every interface this topic uses is in this repository at the pin.
 restated at 10% and p90; their index rows. No code.
 
 **Scope and non-goals.** #5101's, unchanged: the P configuration, other models and other
-hardware, #5048's kernel path, per-kernel attribution and new c64 reals stay out.
-`08` D45.1 and `07` D119 are not changed (#5176).
+hardware; "waiting for #5047's upstream merge (#5048)"; per-kernel attribution and new
+c64 reals. `08` D45.1 and `07` D119 are not changed (#5176).
 
 **Acceptance to issues.** "Pin" is landed at `2169599ae`; "open" needs work; "FIX" is
 named by a FIX verdict only when #5075's tables trace a failed gate to it.
 
 | Item | Pin | Open | FIX |
 |---|---|---|---|
-| A1 | #4788, #5072 (they rule #3007's kinds), #4283, #5106, #5069, #3935, #3220 | #5125, #5126 (PR #5131), #3702 per D155, #5075 steps 0.5 and 0.6 | refusals step 0.5 or 0.6 names |
+| A1 | #4788, #5072 (they rule #3007's kinds), #4283, #5106, #5069, #3935, #3220 | #5125, #5126, #3702 per D155, #5075 steps 0.5 and 0.6 | refusals step 0.5 or 0.6 names |
 | A2 | #5089, #3220, #3935, #5069, #4788, #5072 | #5099 per D156, #5075 steps 0.3 and 0.5 | #3667, #4606, the DP phase premium, #4282's decode rows on the reals |
 | A3 | | #5129 per D157, #5075 steps 0.4 and 0.5 | what r or e traces to |
 | A4 | | #5148, #5125, #5126, #5075 step 0.6 | as A1 to A3 |
 | A5 | | #5075 step 0.8, #5148, #5125 | the fallback past the 1800 s plan (D158) |
 
-Every open fix that lands reaches the spike as a port (D154). #5130 is no task: it is
-ATOM's own (principle 9, `atom-issue`), and a fix in ATOM would move the pin's digest.
+Every open fix that lands reaches the spike as a port (D154), graded in a round on a
+store of its own (D154.1). #5130 is no task: it is ATOM's own (principle 9,
+`atom-issue`), and a fix in ATOM would move the pin's digest.
 
-**What plan cuts.** No new issue: the gaps are briefs of issues already filed.
+**What plan cuts.** No new issue: the gaps are briefs of issues already filed. What each
+brief holds:
 
-- #5129: brief per D157; it has none yet.
-- #3702: brief per D155, answering #4282 too; one measure-ops unit for the G-keyed
-  leaves after the port.
-- #5099: brief per D156; the T = 32768 prefill points measured after the port.
-- #5075: its brief gains D154's port rule and D158.
-- #5125 and #5148 keep their briefs; #5126 is in PR #5131.
+- #5129: D157's replay, a run file naming a real's `steps/` as `replay` under its own
+  `client.sh` command, cut and aligned at the graded client run's first intake.
+- #3702: D155, answering #4282 too; the round after its port measures the G-keyed
+  leaves over the G range the graded steps reach, one measure-ops unit.
+- #5099: D156; the round after its port drops the T = 32768 prefill indexer points from
+  its store and measures them again (D154.1).
+- #5075: D154's port rule, D154.1's round stores and D158.
+- #5125, #5126 and #5148: nothing from this topic; each reaches the graded tree as a
+  port.
 
 ---
 
@@ -339,8 +420,9 @@ ATOM's own (principle 9, `atom-issue`), and a fix in ATOM would move the pin's d
 | # | Decision | Date |
 |---|---|---|
 | D154 | Every check of #5101 runs at the pin `2169599ae` plus each Compass-only fix ported onto the spike branch, `atom_digest` unchanged and each port naming its landed PR; `validate` runs there too; a fix that moves the digest is a re-pin, the owner's call. | 2026-12-20 (#5102) |
+| D154.1 | Grading round k reads its own store S[k], S[0] being #5075's store S; S[k+1] is S[k]'s entries copied less those port k+1 re-makes (the price list always, the op graphs when it changes a trace, the points of the leaves it re-times), which round k+1 makes again into it; S[k] stays as round k's grades read it. | 2026-12-20 (#5102) |
 | D155 | In a DP step whose MoE gathers off its default, a leaf is keyed by G only where its signature holds the gathered rows, at prefill and decode alike; every other leaf prices from its G-free family; the plan measures the G-keyed leaves over the G range graded steps reach (#3702, #4282). | 2026-12-20 (#5102) |
 | D156 | `measure ops` times a 32768-token prefill's indexer band leaves as ATOM's two calls over the step's rows (#5099). | 2026-12-20 (#5102) |
 | D157 | A `compass record` real is replayed by a run naming its steps as `replay` under its own `client.sh` command, cut and aligned at the graded client run's first HTTP intake in place of `arrivals.json` (#5129). | 2026-12-20 (#5102) |
-| D158 | A5's simulation prices from the 1800 s reals' price list, its fallback share printed beside its grade; the spike's script reports TTFT per 150 s window and the trace's wrap. | 2026-12-20 (#5102) |
+| D158 | A5's simulation prices from its round's price list, which the 1800 s reals' plans measured, its fallback share printed beside its grade; the spike's script reports TTFT per 150 s window and the trace's wrap. | 2026-12-20 (#5102) |
 | D159 | #3667, #4606, the op-level DP prefill phase premium and decode error by ranks running wait for #5075's tables and a FIX verdict; a DP bias a runner rule could carry waits for the owner; another owner's issue is reassigned first. | 2026-12-20 (#5102) |
