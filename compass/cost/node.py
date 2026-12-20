@@ -266,7 +266,17 @@ def _commit(root: str) -> str:
 
 
 def _roots() -> dict[Path, str]:
-    """Each cache root, mapped to the compiler `NAMES` keys it by."""
+    """Each cache root, mapped to the compiler `NAMES` keys it by.
+
+    aiter builds each JIT module in its own directory under a ``build``
+    directory of a JIT root: its package's ``jit`` or ``AITER_JIT_DIR``,
+    ``~/.aiter``, which holds ``jit`` when the package's is read-only, and
+    ``AITER_ROOT_DIR``, ``~/.aiter`` unless set, where its templated modules
+    build; `compile_hsaco` its kernels in ``build/<gfx arch>``. FlyDSL
+    compiles each kernel in its own directory under
+    ``FLYDSL_RUNTIME_CACHE_DIR``, the package's ``jit/flydsl_cache`` unless
+    set, and Triton and Inductor in their cache directories. The roots are
+    found from the installed aiter, which is not imported."""
     from torch._inductor.runtime.cache_dir_utils import default_cache_dir
     from triton import knobs
 
@@ -344,7 +354,20 @@ def stack_key(stack: dict, device: list[dict]) -> str:
 
 def library(store, stack: dict, device: list[dict]) -> Path:
     """The library `stack_key` names in the artifact store whose root is
-    `store`."""
+    `store`, under its ``jit`` directory: a library of compiled JIT artifacts
+    per stack, so a container compiles a key the stack has already compiled
+    once, in any container, never again. A library is what a container can
+    read of its stack, since an artifact is reusable only on the stack that
+    compiled it and each compiler's own key separates the rest. It mirrors each
+    cache root (`_roots`), by its absolute path, under ``roots``. `restore`
+    merges it into those roots before a real server starts; `save` writes back,
+    once the server has stopped, each artifact the roots finished at or after a
+    time. Both copy only finished artifacts, judged per compiler (`_finished`),
+    keep each file's mtime, so `step_labels.builds_since` names nothing
+    restored, and never replace a file: each file is copied beside its place
+    under a temporary name and linked into it, an artifact's files in an order
+    that puts last the one its compiler looks for. Two saves at once leave the
+    union of their artifacts."""
     return Path(store, ROOT, stack_key(stack, device))
 
 

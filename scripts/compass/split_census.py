@@ -190,6 +190,7 @@ class Census:
             for i, (_, node, _) in enumerate(mod.items):
                 self.reads[m, i] = self._reads(m, node, own=i)
         self.readers = defaultdict(set)
+        self.mains = {}  # module -> (direct, deps) of its __main__ block
         for key, (_, deps) in self.reads.items():
             for d in deps:
                 self.readers[d].add(key)
@@ -199,7 +200,6 @@ class Census:
                     self.readers[d].add((m, "code"))
             if mod.main:
                 direct, deps = self._reads(m, mod.main)
-                self.mains = getattr(self, "mains", {})
                 self.mains[m] = (direct, deps)
                 for d in deps:
                     self.readers[d].add((m, "main"))

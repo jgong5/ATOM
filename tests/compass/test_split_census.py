@@ -22,10 +22,24 @@ TREE = {
         "def shared():\n    return 3\n"
     ),
     "compass/engines/atom/drive/names.py": "STEPS = 4\n",
+    # `assist` is read only by a __main__ block that reads an ATOM-bound
+    # definition; `main` is read by the ATOM side and by the CLI's dispatch.
+    "compass/engines/atom/drive/cmd.py": (
+        "import atom.config\n\n\n"
+        "def bound():\n    return atom.config.X\n\n\n"
+        "def assist():\n    return 5\n\n\n"
+        "def main():\n    return 6\n\n\n"
+        'if __name__ == "__main__":\n    bound()\n    assist()\n'
+    ),
     "compass/engines/atom/run.py": (
+        "from compass.engines.atom.drive.cmd import main\n"
         "from compass.engines.atom.drive.mix import helper\n"
         "from compass.engines.atom.drive.names import STEPS\n\n\n"
-        "def go():\n    return helper() + STEPS\n"
+        "def go():\n    return helper() + STEPS + main()\n"
+    ),
+    "compass/tools/cli.py": 'COMMANDS = {"cmd": ("atom.compass.drive.cmd", "doc")}\n',
+    "atom/compass/moved.py": (
+        'MOVED = {"atom.compass.drive.cmd": "compass.engines.atom.drive.cmd"}\n'
     ),
     "compass/cost/user.py": (
         "from compass.engines.atom.drive.mix import shared\n\n\n"
@@ -53,4 +67,12 @@ def test_parts(tmp_path):
     ]
     # A module keeping name assignments alone sends them below.
     assert "  below    1 STEPS no home named" in out
-    assert out[-1] == "total: stay 4, below 3, tools 2"
+    # A __main__ block reading an ATOM-bound definition is an ATOM-side reader;
+    # the CLI's dispatch of a `main` is a tools-side one.
+    cmd = out.index("drive/cmd.py: stay 4, below 2, tools 0")
+    assert out[cmd + 1 : cmd + 4] == [
+        "  stay     2 bound compass/engines/atom/drive/cmd.py",
+        "  stay     2 assist compass/engines/atom/drive/cmd.py",
+        "  below    2 main no home named",
+    ]
+    assert out[-1] == "total: stay 8, below 5, tools 2"

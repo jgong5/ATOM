@@ -809,8 +809,9 @@ compass_wait_up() {
 
 # compass_gpus hip|smi LIST: the comma-separated GPUs LIST names, as HIP's
 # ordinals (`hip`, LIST in rocm-smi's indexes) or as rocm-smi's indexes (`smi`,
-# LIST in HIP's ordinals), mapped by `compass/engines/atom/drive/gpu.py`'s
-# `hip_visible` and `smi_gpus`, which read ROCR_VISIBLE_DEVICES. A GPU they
+# LIST in HIP's ordinals), mapped by `compass/cost/node.py`'s `hip_visible`
+# and `compass/tools/drive/gpu.py`'s `smi_gpus`, which read
+# ROCR_VISIBLE_DEVICES. A GPU they
 # cannot map, or one the mask hides from HIP, fails, naming why. Runs this
 # tree's atom from /, so neither the caller's directory nor its PYTHONPATH
 # picks another checkout's.
