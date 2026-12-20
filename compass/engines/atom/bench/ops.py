@@ -1770,10 +1770,16 @@ class Stub:
         # one clone across placements of what none changed: a leaf may cache
         # what it prepares on the host by its identity (linear attention's
         # chunk indices), and a graph over placements replays all of it
-        memo: dict = {}
+        # but the score workspace, as each pass's step holds it, taken as it is
+        memo: dict = {
+            id(t): t
+            for step, _ in (passes.values() if kept else ())
+            for t in _bound("step", step, set(), device).values()
+            if t.untyped_storage().data_ptr() in kept
+        }
         snap = copy.copy(fc)
-        snap.attn_metadata = _deep(fc.attn_metadata, memo, self.clones, kept)
-        snap.context = _deep(fc.context, memo, self.clones, kept)
+        snap.attn_metadata = _deep(fc.attn_metadata, memo, self.clones)
+        snap.context = _deep(fc.context, memo, self.clones)
         self.placed.append((snap, meta))
 
     def _top_k(self, fc, tokens) -> None:
@@ -4254,16 +4260,13 @@ def _clone(t) -> torch.Tensor:
     return flat.as_strided(t.shape, t.stride())
 
 
-def _deep(x, memo, clones=None, kept=frozenset()):
+def _deep(x, memo, clones=None):
     """`x` with every tensor it reaches through dataclasses, ATOM objects,
-    dicts and lists cloned, aliases kept, but one on a storage `kept` names;
-    with `clones`, a tensor whose bits have not changed since the last clone
-    of its live view takes that clone: an uninitialised buffer's NaNs equal
-    nothing by value."""
+    dicts and lists cloned, aliases kept; with `clones`, a tensor whose bits
+    have not changed since the last clone of its live view takes that clone:
+    an uninitialised buffer's NaNs equal nothing by value."""
     if id(x) in memo:
         return memo[id(x)]
-    if torch.is_tensor(x) and x.untyped_storage().data_ptr() in kept:
-        return x
     if torch.is_tensor(x):
         key = x.data_ptr(), x.shape, x.stride(), x.dtype
         twin = None if clones is None else clones.get(key)
@@ -4274,14 +4277,14 @@ def _deep(x, memo, clones=None, kept=frozenset()):
         if clones is not None:
             clones[key] = twin
     elif isinstance(x, dict):
-        memo[id(x)] = {k: _deep(v, memo, clones, kept) for k, v in x.items()}
+        memo[id(x)] = {k: _deep(v, memo, clones) for k, v in x.items()}
     elif isinstance(x, list):
-        memo[id(x)] = [_deep(v, memo, clones, kept) for v in x]
+        memo[id(x)] = [_deep(v, memo, clones) for v in x]
     elif dataclasses.is_dataclass(x) or type(x).__module__.startswith("atom.utils"):
         if not hasattr(x, "__dict__"):
             return x
         memo[id(x)] = twin = copy.copy(x)
-        vars(twin).update({k: _deep(v, memo, clones, kept) for k, v in vars(x).items()})
+        vars(twin).update({k: _deep(v, memo, clones) for k, v in vars(x).items()})
     else:
         return x
     return memo[id(x)]
