@@ -1370,7 +1370,7 @@ COMPASS_PREFILL_LABEL=record PYTHONPATH=$T python3 $T/scripts/compass/check_v1.p
 - `cal_v1.sh` records the design on one server: its lanes start together, each a
   `client.sh` run, pinned ones with `--extra-inputs data_parallel_rank:R`, under
   `ATOM_DP_SESSION_AFFINITY=1 ATOM_DP_LB_REQ_EQUIV=1000000000`.
-- `check_v1.py` reads the record per segment and lane (`parity.served`), compares each
+- `check_v1.py` reads the record per segment and lane (`compass.cost.records.served`), compares each
   segment's step combinations (rung, who holds it, ranks busy; ranks prefilling, tokens,
   rows, history, duty) with the plan's, and repeats the identifiability on the record's own
   GPU-bound steps, with each base form's residuals per segment.
@@ -1430,7 +1430,7 @@ and the client's `artifacts/` beside them, and the table grades it per side: sch
 over every DP rank of that side, cost at the law fitted under that side's engine config,
 memory against that side's hand-in (`lp-engine-P.json`, `lp-engine-D.json`); end to
 end once, from the deployment's export. The export names decode's response ids, so
-prefill's side is split through decode's `transfers.jsonl` (`parity.transfers`).
+prefill's side is split through decode's `transfers.jsonl` (`compass.cost.records.transfers`).
 
 ## Curves and a verdict per point — `python -m atom.compass.validate --curves`
 

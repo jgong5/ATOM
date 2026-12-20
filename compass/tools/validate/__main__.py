@@ -63,6 +63,7 @@ from compass.cost.cost import GROUPS
 from compass.cost.deployment import Deployment
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.memory.check import MemoryRefusal, parts, place, spread
+from compass.cost.records import sides
 from compass.engines.atom.run import (
     CLIENT_DIR,
     ENGINE,
@@ -422,11 +423,11 @@ def rows(cell) -> list[tuple]:
     grid = _grid(sim, run[STEP_GRID], summary) if sim.name == STEP_GRID else None
     op = sim.name == OP_GRAPH
     # Each side of a deployment served under its own ATOM arguments.
-    graphs = {s.relative_to(sim): _op_graph(s) for s in runs.sides(sim)} if op else {}
+    graphs = {s.relative_to(sim): _op_graph(s) for s in sides(sim)} if op else {}
     whole = runs.graded_whole(real)
     # A deployment's runs per side, each at its law and against its engine's hand-in.
     for r in real:
-        for side in runs.sides(r):
+        for side in sides(r):
             name = " ".join(side.relative_to(cell).parts)
             backend = grid or graphs.get(side.relative_to(r)) or _law(run_file, side)
             steps, _traces, warmup = runs.graded(side, r, whole)
@@ -434,7 +435,7 @@ def rows(cell) -> list[tuple]:
             out += _cost(name, side, backend, steps, op)
             out += _memory(name, sim, HAND_IN.get(side.name, ENGINE.name), side)
     out += _warm_over_cold(run_file) if op else ()
-    for side in runs.sides(sim):
+    for side in sides(sim):
         name = " ".join(side.relative_to(cell).parts)
         out += _warmup(name, runs.graded(side, sim, whole, simulated=True)[2])
     out += _summary(sim, summary)

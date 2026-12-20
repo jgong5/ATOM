@@ -359,9 +359,9 @@ def test_compass_fit_steps_model_fits_a_kda_model_s_columns_and_states_their_chu
     import test_fit_steps as command
     from test_artifact_store import AITER_ROOT, ATOM_ROOT
 
-    from atom.compass.fit import publish
+    from compass.cost.artifacts import publishing
 
-    monkeypatch.setattr(publish, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
+    monkeypatch.setattr(publishing, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
     steps = _steps(8)
     kimi = command.kimi(linear_attn_config={"kda_layers": [1, 2, 3]})
     for name, config, kda in (("kimi", kimi, True), ("moe", command.MOE, False)):

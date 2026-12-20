@@ -63,10 +63,10 @@ import numpy as np
 
 from compass.cost.deployment import Deployment
 from compass.cost.json_file import read_json
+from compass.cost.records import ARRIVALS, read
 from compass.cost.shape import sum_tokens
 from compass.cost.spec import MachineSpec
 from compass.engines.atom.features import stated
-from compass.engines.atom.parity import ARRIVALS, read
 from compass.engines.atom.runner.overrides import (
     ADMISSION_IN_E,
     FORWARD_KINDS,

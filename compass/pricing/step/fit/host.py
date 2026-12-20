@@ -14,11 +14,11 @@ and ``columns`` under ``stages``, in stage order, and the report's under its
 own ``stages``, beside the frontend's terms below and the host key, once;
 stages under two host keys refuse. From the tokenizer calls and HTTP
 intake stamps the recorded server wrote beside its steps
-(`atom.compass.run.TOKENIZER_RECORD`, `INTAKE_RECORD`) it fits the entry's
+(`records.TOKENIZER_RECORD`, `INTAKE_RECORD`) it fits the entry's
 ``tokenizer`` term (`step_linear_fit.fit_tokenizer`) and ``http_intake`` term
 (`step_linear_fit.fit_intake`); and from those stamps, the engine's queue
 handoffs and step lines, and the aiperf raw records beside each client run's
-export (`client_run.RAW`, gzipped or not), its ``hops``
+export (`records.RAW`, gzipped or not), its ``hops``
 (`step_linear_fit.fit_hops`). A prefill side's record beside its deployment's
 decode side's, both stamped on one host's clock, also gives the ``relay``
 term (`step_linear_fit.fit_relay`): a prefill response's time through the
@@ -28,7 +28,7 @@ a server that streamed its responses give the ``http_stream`` term
 that streamed none has no such term to fit. DP records give the two terms a
 group with no request times (`idle_period`, `dp_wake`), which a run reads in
 place of a variable. A record whose server did not exit refuses: its
-server's lines are where ``steps/<name>.local`` names (`atom.compass.run.LOCAL`),
+server's lines are where ``steps/<name>.local`` names (`records.LOCAL`),
 not in its steps. A term the records cannot give, or a kind of
 tokenizer call as ``tokenizer.<kind>`` or a hop as ``hops.<hop>``, is left out
 and its reason listed under the report's ``unfitted``. The host key gains the
@@ -86,13 +86,22 @@ from pathlib import Path
 
 import numpy as np
 
-from compass.cost.artifacts import Key, Kind, keyed_platform
+from compass.cost import flydsl_signature
+from compass.cost.artifacts import Key, Kind, keyed_platform, publishing
 from compass.cost.cost import IDLE_GROUP_PERIOD
 from compass.cost.json_file import read_jsonl
-from compass.engines.atom.parity.client_run import RAW
-from compass.engines.atom.parity.served import served
-from compass.engines.atom.run import DP_WAKE, INTAKE_RECORD, LOCAL, TOKENIZER_RECORD
-from compass.pricing.op import flydsl_signature
+from compass.cost.records import (
+    DP_WAKE,
+    INTAKE_RECORD,
+    LOCAL,
+    RAW,
+    SIDES,
+    TOKENIZER_RECORD,
+    deployment_side,
+    group_dummies,
+    join_stamps,
+    served,
+)
 from compass.pricing.step.fit import host_blocks, publish
 from compass.pricing.step.fit.samples import client_spans
 from compass.pricing.step.ingress import KEY as INGRESS
@@ -109,9 +118,7 @@ from compass.pricing.step.step_labels import (
     dp_peer_cut_on,
     dp_peer_cuts,
     first_launch_key_name,
-    group_dummies,
     group_prefills,
-    join_stamps,
     launch_stall_on,
     launch_wait_on,
     queue_depths,
@@ -137,7 +144,6 @@ from compass.pricing.step.step_linear_fit import (
     relay_join_on,
     streams,
 )
-from compass.tools.validate.runs import SIDES, deployment_side
 
 PROG = "compass fit host"
 
@@ -551,7 +557,7 @@ def burst_spans(runs) -> list[tuple[str, str, tuple[int, int]]]:
     """``(record, export, span)`` for each client run `runs` names as
     ``(record, export)``, its span on the host clock: from its first send to
     its last response's end, by the aiperf raw records beside the export
-    (`client_run.RAW`, gzipped or not), on CLOCK_MONOTONIC, the clock the
+    (`records.RAW`, gzipped or not), on CLOCK_MONOTONIC, the clock the
     intake stamps are on. Raises on an export with no raw records beside it."""
     out = []
     for record, export in runs:
@@ -759,4 +765,4 @@ def main(argv: list[str]) -> None:
         fit_src=k["fit_src"],
     )
     command = " ".join([PROG, *argv])
-    publish.publish(args, command, key, publish.conditions(config), host, report)
+    publishing.publish(args, command, key, publishing.conditions(config), host, report)

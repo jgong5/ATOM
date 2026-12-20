@@ -38,6 +38,7 @@ from atom.compass.artifacts import (
 )
 from atom.compass.run import memory
 from atom.compass.spec import MachineSpec
+from compass.cost.records import source_root
 from compass.pricing.step import step_grid_load
 
 #: What the checkout holds at its first commit.
@@ -104,21 +105,21 @@ def test_a_child_editing_no_module_atom_runs_moves_no_reading_or_key(
     checkout, tmp_path, edits
 ):
     r = published(tmp_path)
-    key = compass_run.source_root()
+    key = source_root(compass_run.atom_digest())
     for path, text in edits.items():
         commit(checkout, path, text)
 
     load_readings(tmp_path, r)
     load_bundle(tmp_path, r)
-    assert compass_run.source_root() == key
+    assert source_root(compass_run.atom_digest()) == key
 
 
 def test_a_child_editing_the_scheduler_refuses_both_naming_atom_src(checkout, tmp_path):
     r = published(tmp_path)
-    key = compass_run.source_root()
+    key = source_root(compass_run.atom_digest())
     commit(checkout, "atom/model_engine/scheduler.py", "BUDGET = 2\n")
 
-    assert compass_run.source_root() != key
+    assert source_root(compass_run.atom_digest()) != key
     named = "`{}` x `ATOM src`: recorded"
     with pytest.raises(ArtifactRefusal, match=named.format("memory_readings")):
         load_readings(tmp_path, r)

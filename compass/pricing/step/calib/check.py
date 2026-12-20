@@ -5,7 +5,7 @@ steps.
 
 A record is `cal_v1.sh`'s: one server's `real/steps/` (`dp<r>.jsonl`), and per
 segment and lane a client run whose export (`<segment>/<lane>/artifacts/
-client_run.json`) names the requests it sent, which `parity.served` places
+client_run.json`) names the requests it sent, which `records.served` places
 each rank's steps by. A step's views are built as `cal_coverage.py` and the
 fit build them: its lines' rows, rung and MoE rows and tokens, the group's
 dummies, peak tokens and tail from every rank's lines (`step_labels`), each
@@ -23,8 +23,8 @@ from pathlib import Path
 import numpy as np
 
 from compass.cost.json_file import read_jsonl
+from compass.cost.records import group_dummies, group_peaks, served
 from compass.cost.shape import BatchView, RequestShape
-from compass.engines.atom.parity.served import served
 from compass.pricing.step import step_labels
 from compass.pricing.step.calib import columns as cols
 from compass.pricing.step.calib.engine import Law, Step
@@ -102,7 +102,7 @@ def record_steps(
     owner = {} if segment else served(sdir, [p for *_, p in lanes])
     seg_of = {k: lanes[k][0] for k in range(len(lanes))}
     ranks = [read_jsonl(p) for p in paths]
-    dummies, peaks = step_labels.group_dummies(ranks), step_labels.group_peaks(ranks)
+    dummies, peaks = group_dummies(ranks), group_peaks(ranks)
     tails, prefills = step_labels.group_tails(ranks), step_labels.group_prefills(ranks)
     duties = [step_labels.prefill_duties(lines, prefills) for lines in ranks]
     at = [

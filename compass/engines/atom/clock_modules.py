@@ -109,7 +109,7 @@ ALLOW_FILES: dict[str, str] = {
         "when trace steps published its population, for the entry's provenance; "
         "the command reads it after its simulated server has stopped"
     ),
-    "compass/pricing/step/fit/publish.py": (
+    "compass/cost/artifacts/publishing.py": (
         "when a fit published its entry, for the entry's provenance; a fit runs "
         "offline on recorded steps and never inside a simulated run"
     ),

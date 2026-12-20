@@ -52,6 +52,7 @@ from html import escape
 from pathlib import Path
 
 from compass.cost.json_file import read_json
+from compass.cost.records import sides
 from compass.engines.atom.report import split
 from compass.engines.atom.run import (
     OP_GRAPH,
@@ -62,7 +63,7 @@ from compass.engines.atom.run import (
 )
 from compass.tools.report import ops, prometheus
 from compass.tools.validate import curves
-from compass.tools.validate.runs import CLIENT_RUN, EXPORT, sides
+from compass.tools.validate.runs import CLIENT_RUN, EXPORT
 
 FILE = "report.html"
 #: The rows grading printed for a cell, in that cell, with the runs it graded.

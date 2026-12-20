@@ -26,7 +26,7 @@ from atom.compass.backends.op_graph import LISTED, OpGraphBackend
 from atom.compass.backends.provenance import Method, Provenance
 from atom.compass.backends.resolver import CostSource
 from atom.compass.bench import ops as bench
-from atom.compass.fit import ops, publish
+from compass.cost.artifacts.publishing import conditions, op_points
 
 GEMM = "aiter.gemm_a16w16.default"
 ATTENTION = "aiter.unified_attention_with_output_base.default"
@@ -63,10 +63,10 @@ def test_steps_price_as_new_while_each_leaf_is_signed_and_worked_out_once(
     points += [_at(_attention(), "decode B=1", c * 10.0, c) for c in (1000, 3000)]
     d, _ = measured("m", points)
     got = _fit(tmp_path / "fit", tmp_path / "store", d)
-    _, config, _ = ops.read(ArtifactStore(str(tmp_path / "store")), [d])
+    _, config, _ = op_points(ArtifactStore(str(tmp_path / "store")), [d])
     monkeypatch.setattr(
         "atom.compass.run.step_grid.conditions",
-        lambda c, m: publish.conditions(config),
+        lambda c, m: conditions(config),
     )
 
     def backend(region):

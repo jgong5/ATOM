@@ -7,7 +7,7 @@ record, its cost lines (`dp<r>.cost.jsonl`): each step's terms, one per op
 kind, ``op.<kind>``, ``.price_list`` added where its price list priced the
 kind, and ``draft `` or ``draft_kv `` before a drafter's (`backends.op_graph`).
 `split` sums them as they are, recomputing and estimating nothing, for each
-side of the run (`validate.runs.sides`), by the phase of the step on its
+side of the run (`records.sides`), by the phase of the step on its
 record line: ``DP dummy`` for a DP dummy forward, else ``decode`` when every
 row decodes and ``prefill`` otherwise, with ``, no output`` for a forward
 that samples nothing. `rows` puts each kind in the first of `FAMILIES` naming
@@ -29,10 +29,10 @@ from pathlib import Path
 
 from compass.cost.cost import fold_seconds
 from compass.cost.json_file import read_json
+from compass.cost.records import sides
 from compass.engines.atom.run import OP_GRAPH
 from compass.pricing.op.ir.nodes import JoinPolicy
 from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, TBO
-from compass.tools.validate.runs import sides
 
 #: Each family, and the parts of an op kind's name that put the kind in it;
 #: the first family naming part of a kind takes it.
