@@ -579,6 +579,6 @@ def main(argv: list[str]) -> None:
 if __name__ == "__main__":
     import sys
 
-    from compass.tools.cli import refusing
+    from compass.cost.refusal import refusing
 
     refusing(PROG, main, sys.argv[1:])

@@ -22,6 +22,7 @@ from atom.compass.artifacts.provenance import Provenance, roots_for
 from atom.compass.artifacts.store import ArtifactStore
 from atom.compass.fit import launch_pool
 from atom.compass.runner.overrides import LAUNCH_POOL, launch_pool_entry
+from atom.compass.runner.pp_send import ipc_constants
 
 
 def main(argv) -> None:
@@ -46,7 +47,7 @@ def main(argv) -> None:
     params, report = members[pname], members[rname]
     if LAUNCH_POOL in params:
         sys.exit(f"the source entry already states {LAUNCH_POOL}")
-    segments = launch_pool.of_spec(spec)
+    segments = launch_pool.of_spec(spec, ipc_constants())
     term, rep = launch_pool.fit(segments, how, int(spec.get("cap", launch_pool.CAP)))
     launch_pool_entry(term)  # as a run reads it
     params[LAUNCH_POOL] = term

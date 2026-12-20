@@ -15,7 +15,7 @@ elements, a broadcast dimension (stride 0) once. The leaf's own tensors are
 priced at the shape it was captured at, padding as executed; the ambient state
 at the view's rows.
 
-The work reads nothing `bench.ops.signature` leaves out of a leaf's identity,
+The work reads nothing `exchange.signature` leaves out of a leaf's identity,
 so one call prices every instance of a signature at a view.
 
 Aten operators share one extractor, whose F is `torch.utils.flop_counter`'s

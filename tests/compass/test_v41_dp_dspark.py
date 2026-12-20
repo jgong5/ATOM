@@ -43,6 +43,7 @@ from atom.compass.backends.work import activated_experts
 from atom.compass.fit import steps
 from atom.compass.spec import MachineSpec
 from atom.compass.validate.cost import cost_accuracy
+from compass.engines.atom.fit import model_config
 
 TREE = Path(__file__).resolve().parents[2]
 #: `deepseek-ai/DeepSeek-V4.1-Flash`'s config.json: the target routes each row
@@ -447,6 +448,7 @@ def test_fit_steps_takes_the_drafter_s_routing_from_the_served_model(fitted, tmp
         keep_peer_tail=None,
         ladder_run=None,
         inputs=[],  # the command's records: no idle DP group term here
+        read_config=model_config,
     )
     law = steps._step_linear(samples, config, args)[1]
     assert law["moe_routing"] == {"experts": 384, "top_k": 6}
