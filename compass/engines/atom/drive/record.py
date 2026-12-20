@@ -86,12 +86,12 @@ from pathlib import Path
 from triton import knobs
 
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.core.recording import write_whole
 from compass.engines.atom.drive import aiter_jit, runfile, serve
 from compass.engines.atom.drive.gpu import add_gpu_flag
 from compass.engines.atom.drive.identity import PTL_CHANGES, ptl_changes
 from compass.engines.atom.drive.sweep import pacing
 from compass.engines.atom.parity import WRITE_THROUGH, busy, torch_cap
-from compass.engines.atom.run import _write_whole
 from compass.pricing.step.step_grid_plan import TARGET
 from compass.pricing.step.step_labels import CLOCK, cut_spans, label_run, write_table
 from compass.tools.cli import OPS
@@ -157,7 +157,7 @@ def main(argv: list[str]) -> None:
     run = {**json.loads(run_json.read_text()), "env": env, **builds}
     if changes:
         run[PTL_CHANGES] = changes
-    _write_whole(run_json, json.dumps(run))
+    write_whole(run_json, json.dumps(run))
     if args.trace:
         busy.reduce(args.out)
     write_engine_and_costs(args.out)
@@ -227,4 +227,4 @@ def write_engine_and_costs(out) -> None:
         )
     blocks = min(e["num_kvcache_blocks"] for e in engines.values())
     run["engine"] = {**engines[records[0].stem], "num_kvcache_blocks": blocks}
-    _write_whole(out / serve.RUN_JSON, json.dumps(run))
+    write_whole(out / serve.RUN_JSON, json.dumps(run))

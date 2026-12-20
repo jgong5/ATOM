@@ -52,6 +52,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from compass.core.recording import write_whole
 from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
@@ -69,7 +70,7 @@ from compass.engines.atom import parity
 from compass.engines.atom.drive import jit_cache, serve
 from compass.engines.atom.drive.gpu import add_gpu_flag, hip_visible, quiet
 from compass.engines.atom.drive.identity import _device, _ptl, _stack, identity
-from compass.engines.atom.run import CLOCK_ENV, ENV, _write_whole, memory
+from compass.engines.atom.run import CLOCK_ENV, ENV, memory
 
 PROG = "compass measure memory"
 #: Where each rank writes its readings: a directory this command names.
@@ -208,7 +209,7 @@ def main(argv: list[str], again: bool = False) -> None:
     first = json.loads(min((out / READINGS).glob("*.json")).read_text())
     (out / "engine.json").write_text(json.dumps(first["engine"]))
     identified = identity(out / "engine.json", model, sys.argv, args.gpu)
-    _write_whole(out / "run.json", json.dumps(identified))
+    write_whole(out / "run.json", json.dumps(identified))
     publish(out, platform, args.store, " ".join([PROG, *argv]))
 
 

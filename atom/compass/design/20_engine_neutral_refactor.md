@@ -149,14 +149,17 @@ flowchart LR
 
 `roofline_nogpu.sh --device h100` writes the same run file with the device `h100` and
 `build_arch: gfx942`: ATOM builds its meta model at an AMD arch, and the roofline prices
-that model's work on H100's datasheet. The device file states no ROCm, aiter or RCCL
-field; `software_pinned_to` is a map (D132).
+that model's work on H100's datasheet. `h100.json` is a datasheet layer: it states the
+vendor and H100's datasheet values, and no ROCm, aiter, RCCL or other software field. The
+run's machine composes it with MI355X's committed `platform_readings` entry, assumed,
+which states the roofline's derates, bandwidth curve and kernel floor and the
+`software_pinned_to` map (D132).
 
 ```mermaid
 flowchart LR
     A["roofline_nogpu.sh --device h100"] --> B["run file: device h100, build_arch gfx942"]
     B --> C["ATOM builds its meta model at gfx942"]
-    B --> D["h100.json: vendor nvidia, software_pinned_to a map"]
+    B --> D["h100.json datasheet, vendor nvidia, composed with MI355X readings, assumed"]
     C --> E["Qwen3-8B's Modules priced on H100's datasheet"]
     D --> E
     E --> F["ROOFLINE_NOGPU_RC=0"]
@@ -714,8 +717,11 @@ In `compass/cost/spec/fields.py`:
 
 **The roofline keeps its terms.** The per-format derates (`device.compute.derate.<format>`,
 `device.memory.derate`), the bandwidth curve (`device.memory.bandwidth_curve`) and the
-kernel floor (`device.kernel_floor_s`) stay as they are and are stated in `h100.json` too,
-each `datasheet` or `assumed`; no per-op-class constant is added (#4810).
+kernel floor (`device.kernel_floor_s`) stay as they are; no per-op-class constant is added
+(#4810). A device file is a datasheet layer (`spec/layers.py` `DATASHEET`) and states none
+of them: they and `software_pinned_to` come from the `platform_readings` entry the machine
+is composed with (`layers.composed`). H100 has no measured entry, so its run composes
+`h100.json` with MI355X's, every reading `assumed` (`fit_device.assumed_entry`).
 
 `compass/cost/devices/h100.json` states H100 SXM's datasheet values, each `datasheet`
 with its source. *Rejected:* an NVIDIA schema beside the AMD one, two schemas for one
