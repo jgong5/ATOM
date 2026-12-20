@@ -94,17 +94,19 @@ def _stub(capacity):
     return ops.Stub(runner, 1000)
 
 
-def _bands(stub, captured, wider, occurrences=None):
-    """`Stub._bands` over the leaves `captured`, each `wider` at the point and
-    run `occurrences` times a step, once each by default: each leaf's calls in
-    turn, None for one timed whole."""
+def _bands(stub, captured, wider, occurrences=None, measured=None):
+    """`Stub._bands` over the leaves (`ops.leaves`) of a step's graph that
+    runs each of `captured` `occurrences` times, once by default, each
+    `wider` at the point, and measures those `measured` names by index, all
+    by default: each measured leaf's calls in turn, None for one timed whole."""
     occurrences = occurrences or [1] * len(captured)
-    found = {
-        json.dumps(op): (op | {"occurrences": o}, [])
-        for op, o in zip(captured, occurrences)
-    }
-    got = stub._bands(found, {s: (op, []) for s, op in zip(found, wider)})
-    return [got.get(s) for s in found]
+    captured = [op | {"out": []} for op in captured]
+    step = [op for op, o in zip(captured, occurrences) for _ in range(o)]
+    every, sigs = ops.leaves({"seq": step}), [ops.signature(op) for op in captured]
+    measured = range(len(captured)) if measured is None else measured
+    found = {sigs[i]: every[sigs[i]] for i in measured}
+    got = stub._bands(found, {sigs[i]: (wider[i], []) for i in measured})
+    return [got.get(sigs[i]) for i in measured]
 
 
 def test_a_plane_past_the_workspace_is_cut_in_the_bands_atom_scores_it_in():
@@ -156,6 +158,19 @@ def test_a_leaf_of_several_bands_of_one_call_a_layer_is_its_own_pass():
         # two layers, each scoring the 25-row step in its two calls
         got = _bands(stub, captured, wider, [2, 2])
         assert got == [[(0, 17, STEP)], [(17, 25, STEP)]]
+
+
+def test_a_band_leaf_measured_without_the_other_times_the_same_calls():
+    """As `measure ops --plan` halves one leaf's family over cached tokens
+    (`_densify`), or the store holds the other leaf's point. Before, the
+    leaf measured alone was banded on its own rows: the 20-row one in
+    [0, 17) and [17, 20), the 5-row one whole."""
+    stub = _stub(1000)
+    for leaf in (_scorer, _top_k):
+        captured = [leaf(20, CAPTURED), leaf(5, CAPTURED)]
+        wider = [leaf(20, WIDER), leaf(5, WIDER)]
+        assert _bands(stub, captured, wider, measured=[0]) == [[(0, 17, STEP)]]
+        assert _bands(stub, captured, wider, measured=[1]) == [[(17, 25, STEP)]]
 
 
 def test_a_band_runs_its_own_rows_in_its_leaf_s_pass():

@@ -1224,7 +1224,10 @@ def leaves(region: dict, env=None, found=None) -> dict[str, tuple[dict, list]]:
     each the key or path every reference slot binds; one that takes a
     DeepSeek-V4.1 window ring (`RING`) with, under ``rings``, every ring the
     instances of `found`'s leaves take, which the capture's one pool placed
-    (`_captured`)."""
+    (`_captured`); and a scorer's or a top-k's on a logits plane
+    (`_plane_rows`) with, under ``alike``, each leaf of `found` alike but in
+    its rows (`_with_rows`), `(rows, occurrences)` the widest first, which
+    `Stub._bands` reads for the capture's bands of one call."""
     top, env, found = env is None, env or {}, {} if found is None else found
     if "op" in region:
         bound = {}
@@ -1247,9 +1250,28 @@ def leaves(region: dict, env=None, found=None) -> dict[str, tuple[dict, list]]:
             leaves(item, env, found)
     if top:  # before any caller cuts `found` to the leaves it measures
         rings = frozenset(r for op, _ in found.values() for r in op.get("rings", ()))
-        for op, _ in found.values():
+        kinds = defaultdict(list)  # each plane's leaves, by their signature less rows
+        for s, (op, _) in found.items():
             op |= {"rings": rings} if _rings(op) else {}
+            if (rows := _plane_rows(op)) is not None:
+                kind = json.dumps(_with_rows(json.loads(s), None), sort_keys=True)
+                kinds[kind].append((rows, op))
+        for kind in kinds.values():
+            alike = sorted(((n, o["occurrences"]) for n, o in kind), reverse=True)
+            for _, op in kind:
+                op["alike"] = alike
     return found
+
+
+def _plane_rows(op) -> int | None:
+    """The rows of `op`'s logits plane, a scorer's or a top-k's (`BANDED`);
+    None for any other leaf, or one whose rows are packed in one flat run."""
+    plane = op["args"].get(PAGE_WIDE.get(op["op"], ("", ""))[1])
+    if op["op"] not in BANDED or not isinstance(plane, dict):
+        return None
+    if len(plane["shape"]) != 2 or not plane["stride"][0]:  # packed rows
+        return None
+    return plane["shape"][0]
 
 
 def _rings(op) -> list[tuple]:
@@ -2175,12 +2197,13 @@ class Stub:
         scores them in more than its one call. ATOM scores a pass's rows in
         bands its live score workspace holds at the plane's width
         (`LogitsWorkspace.logits_rows`, as `fp8_rows` cuts them), so the
-        capture's bands of one call are leaves alike but in their rows
-        (`_with_rows`), each as many times a step, the widest first, ATOM's
-        cut of their sum at its width; each holds the calls at the point's
-        width that end in its rows. Any other leaf's rows are a pass of their
-        own: a leaf that is several bands of one call a layer occurs more
-        often than the call's last band."""
+        capture's bands of one call are the leaves of the step's graph alike
+        but in their rows (`leaves`' ``alike``), each as many times a step,
+        the widest first, ATOM's cut of their sum at its width; each holds
+        the calls at the point's width that end in its rows, whether or not
+        the point measures the others. Any other leaf's rows are a pass of
+        their own: a leaf that is several bands of one call a layer occurs
+        more often than the call's last band."""
         from atom.model_ops.indexer.rows import _plane_bands
 
         builder = getattr(self.runner, "attn_metadata_builder", None)
@@ -2188,36 +2211,24 @@ class Stub:
         if work is None:
             return {}
 
-        def calls(rows, width):  # ATOM's cut, as `fp8_rows` takes it
+        def calls(rows, op):  # ATOM's cut at `op`'s width, as `fp8_rows` takes it
+            width = op["args"][PAGE_WIDE[op["op"]][1]]["shape"][1]
             return _plane_bands(0, rows, width, work)
 
-        def width(op):
-            return op["args"][PAGE_WIDE[op["op"]][1]]["shape"][1]
-
-        kinds = defaultdict(list)  # by kind, each leaf's rows and signature
-        for s, (op, _) in found.items():
-            plane = op["args"].get(PAGE_WIDE.get(op["op"], ("", ""))[1])
-            if op["op"] not in BANDED or not isinstance(plane, dict):
-                continue
-            if len(plane["shape"]) == 2 and plane["stride"][0]:  # not packed rows
-                kind = json.dumps(_with_rows(json.loads(s), None), sort_keys=True)
-                kinds[kind].append((plane["shape"][0], s))
         out = {}
-        for leaves in kinds.values():
-            leaves.sort(reverse=True)
-            cut = calls(sum(n for n, _ in leaves), width(found[leaves[0][1]][0]))
-            alike = len({found[s][0]["occurrences"] for _, s in leaves}) == 1
-            parts = [leaves]
-            if not alike or [b - a for a, b in cut] != [n for n, _ in leaves]:
-                parts = [[leaf] for leaf in leaves]  # no one call's bands
-            for part in parts:
-                rows, end = sum(n for n, _ in part), 0
-                at = calls(rows, width(wider[part[0][1]][0]))
-                for n, s in part:
-                    first, end = end, end + n
-                    held = [(a, b, rows) for a, b in at if first < b <= end]
-                    if held != [(0, rows, rows)]:
-                        out[s] = held
+        for s, (op, _) in found.items():
+            if (own := _plane_rows(op)) is None:
+                continue
+            bands = op["alike"]  # its pass's leaves, the widest first
+            cut = [b - a for a, b in calls(sum(n for n, _ in bands), op)]
+            if len({o for _, o in bands}) > 1 or cut != [n for n, _ in bands]:
+                bands = [(own, op["occurrences"])]  # no one call's bands
+            rows = sum(n for n, _ in bands)
+            first = sum(n for n, _ in bands if n > own)  # the wider leaves'
+            at = calls(rows, wider[s][0])
+            held = [(a, b, rows) for a, b in at if first < b <= first + own]
+            if held != [(0, rows, rows)]:
+                out[s] = held
         return out
 
     def _plan(
