@@ -117,8 +117,8 @@ once, as one instance of its side, before any pair, written into OUT as
 `LAYOUTS` with its lines (`layout_lines`): its arguments resolved as above,
 many layouts a child, each group of one variables (`_resolving_many`), a
 refusal verbatim; layouts ATOM resolves alike, by their readings key less
-their variables (`_alike`), are one, the first generated, each other the
-same as it. Under step linear laws, each other is judged as an instance of a
+their variables (`_alike`), both with or both without the speculative words,
+are one, the first generated, each other the same as it. Under step linear laws, each other is judged as an instance of a
 point is; under the step roofline, its readings first, and the meta build's
 classification only where they are at their key, so no layout lacking
 readings is built. A layout is ``searchable`` when nothing refuses it and
@@ -362,10 +362,11 @@ def _laid(one: dict) -> dict:
 def _laying(side, held, laid, stores, spec, atom, seen, roofline) -> None:
     """Judge each of `held`, `side`'s layouts, into its entry in `laid`, on
     `spec` at the head's ATOM digest `atom`: each resolved once, in batches,
-    into `seen`; those ATOM resolves alike one; each first judged under step
-    linear laws as `_judged` judges an instance, or under the `roofline`, its
-    readings first; in the first of `stores` (`reuse.stores`) where nothing
-    it reads is missing, else in the last, the space's."""
+    into `seen`; those ATOM resolves alike one, with the speculative words
+    alike; each first judged under step linear laws as `_judged` judges an
+    instance, or under the `roofline`, its readings first; in the first of
+    `stores` (`reuse.stores`) where nothing it reads is missing, else in the
+    last, the space's."""
     arch = spec.value("device.arch")
     words, groups = {}, {}
     for k, one in enumerate(held):
@@ -394,7 +395,7 @@ def _laying(side, held, laid, stores, spec, atom, seen, roofline) -> None:
             laid[k] |= _state("refused", [config])
             continue
         with _env(env):
-            alike = _alike(config)
+            alike = _alike(config), held[k]["mtp"]
         if alike in firsts:
             first = laid[firsts[alike]]
             laid[k] |= _state("the same as") | {
@@ -418,13 +419,13 @@ def _laying(side, held, laid, stores, spec, atom, seen, roofline) -> None:
 
 def _laid_on_roofline(stores, config, spec, side, one, args, env, seen) -> dict:
     """A layout's state under the step roofline alone: its readings
-    verdict, in the first of `stores` holding them at their key, else in the
-    last; and only where they are at their key, the meta build's
+    verdict, in the first of `stores` where they are not missing, else in
+    the last; and only where they are at their key, the meta build's
     classification, walked once an instance and kept in `seen`."""
     with _env(env):
         for store in stores:
             read = _readings(store, config, spec, None, side, one, env)
-            if read["verdict"] == "reuse":
+            if read["requirement"] != 1:
                 break
     if read["verdict"] != "reuse":
         return _layout_state([read], read)
