@@ -199,10 +199,18 @@ def _stated(selector: Selector):
     from aiter.ops.flydsl.kernels import minimax_m3_index_score_prefill as isp
 
     saved = [(tg, "get_padded_m"), (g950, "get_rocm_arch"), (isp, "_cu_count")]
+    # aiter from ROCm/aiter PR 9564 on asks its asm module whether its kernel table holds an asm row's kernel
+    # on the running arch, through a tensor on a device. A deployment's aiter is built for its own arch, where
+    # the tuned table's asm rows were tuned: they are held.
+    held = hasattr(tg, "gemm_a16w16_asm_has_kernel")
+    if held:
+        saved.append((tg, "gemm_a16w16_asm_has_kernel"))
     before = [getattr(m, n) for m, n in saved]
     tg.get_padded_m = _padded_m()
     g950.get_rocm_arch = lambda: selector.gfx
     isp._cu_count = lambda device=None: selector.cu_num
+    if held:
+        tg.gemm_a16w16_asm_has_kernel = lambda n, bpreshuffle, add_bias: 1
     try:
         yield tg, g950, isp
     finally:

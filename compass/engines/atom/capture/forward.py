@@ -124,11 +124,13 @@ UNDISPATCHED = ("profiler.", "prim.device")
 #: 4-wave MXFP8 GEMM does to write its output and scales in place: an alias,
 #: which runs nothing on a device.
 REBINDS = "aten.set_.source_Storage"
-#: DeepSeek-V4's decode attention leaves: the fp8 KV cache's, its asm kernel where
-#: that launches alone (a drafter's later pass), the bf16 one's and the persistent
-#: kernel; and its indexer's score and top-k.
+#: DeepSeek-V4's decode attention leaves: the fp8 KV cache's, as aiter's routed
+#: operator from ROCm/aiter PR 9206 on, its asm kernel where that launches alone
+#: (a drafter's later pass), the bf16 one's and the persistent kernel; and its
+#: indexer's score and top-k.
 V4_DECODES = (
     "aiter.mla:mla_decode_fwd_v4_nm",
+    "aiter_routed.mla_decode_fwd_v4_nm.default",
     "aiter.mla_decode_v4_asm.default",
     "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton",
     "aiter.mla_decode_v4_ps_asm.default",
@@ -1128,15 +1130,26 @@ def _patches(recorder):
     # aiter launches a FlyDSL kernel through generic launchers of its own:
     # `_run_compiled`, then, where its AOT cache is on, `aot_launch`'s binding
     # and `FlyDSLAotCache.launch`, which hold the kernel in their entries.
-    # Their frames are the launch's, as FlyDSL's own are.
+    # Their frames are the launch's, as FlyDSL's own are. aiter v0.1.32-44
+    # keeps the last two in `aiter.aot.flydsl`; earlier ones, in `aiter.ops`.
     launchers = (
         "aiter.ops.flydsl.kernels.tensor_shim",
         "aiter.ops.flydsl.aot_launch",
         "aiter.ops.flydsl.aot_cache",
+        "aiter.aot.flydsl.aot_launch",
+        "aiter.aot.flydsl.aot_cache",
     )
+
+    def origin(name):
+        try:
+            spec = importlib.util.find_spec(name)
+        except ModuleNotFoundError:  # its package is not in this aiter
+            return None
+        return spec and spec.origin
+
     recorder.languages = (
         *(f"{pathlib.Path(m.__file__).parent}/" for m in (triton, flydsl)),
-        *(spec.origin for spec in map(importlib.util.find_spec, launchers) if spec),
+        *filter(None, map(origin, launchers)),
     )
 
     def run(kernel, *args, grid=None, warmup=False, **kwargs):
@@ -1353,7 +1366,9 @@ def _mono(recorder, unpatched):
     the fake mode and the recorder, and agree with this rank, and the peer
     buffer is one of the sizes the runner asks for on the declared device
     (`driverless.PeerBuffer`), as is each uncached scratch a bind or a build
-    takes (`driverless.uncached_bytes`); a peer embedding's every shard address
+    takes, and the V4.1 standalone indexer's workspace, which the model's
+    installation allocates (`IndexerWorkspace`, upstream PR 4117)
+    (`driverless.uncached_bytes`); a peer embedding's every shard address
     is this rank's (`driverless.PeerView`), and a dual area's copy word is
     declared (`driverless.scratch_word`); a step begin's clear is checked but
     for where its every-step ranges lie (`clear_checked`), and V4.1's K2a
@@ -1371,6 +1386,7 @@ def _mono(recorder, unpatched):
 
     from atom.distributed import group_agreement
     from atom.model_ops import peer_embedding
+    from atom.models.deepseek_v41.mono import indexer_workspace
     from atom.models.deepseek_v41.mono.kernels import attn_post as k2a
     from atom.mono.runtime import (
         code_objects,
@@ -1551,6 +1567,7 @@ def _mono(recorder, unpatched):
         (step_kernels.StepKernels, "prepare", built),
         (begin, "check_clear", clear_checked),
         (k2a, "check_kv_planes", lambda args, selects, kv_fp8: None),
+        (indexer_workspace, "uncached_bytes", driverless.uncached_bytes),
     )
 
 

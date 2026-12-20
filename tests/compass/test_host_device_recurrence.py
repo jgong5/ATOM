@@ -44,7 +44,10 @@ BACKEND = StepStubBackend()
 def streak():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(overrides, "_group_step_seconds", lambda *_: 0.0)
-        return _drive().batches
+        # Four decodes, as max_tokens 4 gave before upstream PR 4289: a
+        # request whose last token is in flight is now held for it, and it
+        # lands at a flush instead of one more decode.
+        return _drive(max_tokens=5).batches
 
 
 def prices(batches):

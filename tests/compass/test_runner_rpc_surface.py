@@ -273,7 +273,7 @@ def test_the_surface_is_every_dispatched_name_a_model_runner_answers():
     `ModelRunner` are exactly this intersection -- no list, no judgement.
     """
     assert set(RPC_SURFACE) == set(SITES) & BASE
-    assert len(RPC_SURFACE) == 20
+    assert len(RPC_SURFACE) == 22
 
 
 def test_both_filters_in_the_derivation_drop_nothing():

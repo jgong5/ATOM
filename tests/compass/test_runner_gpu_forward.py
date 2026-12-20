@@ -130,10 +130,17 @@ def drive(r):
     for n in PROMPTS:
         params = SamplingParams(max_tokens=4, ignore_eos=True)
         scheduler.add(Sequence(list(range(5, 5 + n)), BLOCK, sampling_params=params))
-    steps = []
+    steps, passes = [], 0
     while scheduler.has_unfinished_requests():
-        assert len(steps) < 100, "the driven requests do not finish"
+        passes += 1
+        assert passes < 100, "the driven requests do not finish"
         batch, seqs = scheduler.schedule()
+        if not batch.req_ids:
+            # Every running request is held for its in-flight tokens: ATOM's
+            # `flush_owed_output` (upstream PR 4289) lands them, no forward.
+            if scheduler.owes_output():
+                scheduler.postprocess((), r.flush_deferred_output(), batch=None)
+            continue
         reply = r.forward(batch)
         metrics = getattr(r, "gpu_forward_metrics", None)
         steps.append((batch, reply, metrics and count(metrics.steps)))

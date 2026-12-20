@@ -130,9 +130,12 @@ part of v1, added after that
   measured on MI455 and graded in two cells, with the analytical bound checked on the
   same runs (*Stage 4*). **Stage 2 is its first gate**: Qwen3.8-27B TP1 on MI308X,
   paired real and simulated cc-traces graded by `08`. Its grading is under *Waves 4–6*.
-- **The TTFT target is 15%, not 10%** (`README.md`). TTFT is the hardest serving metric
-  to predict in every surveyed tool, and it carries prefill, queueing and P/D transfer at
-  once. The other targets stand.
+- **The TTFT target is 10%, as every metric's, and every metric with a p90 is graded at
+  its p90** (`README.md`): the
+  owner's [Ruling on #5102](https://github.com/jgong5/ATOM/issues/5102#issuecomment-7880565917),
+  2026-12-20, project-wide. D95 had set it at 15%, since TTFT carries prefill, queueing
+  and P/D transfer at once; cells graded before the Ruling keep their grades at their own
+  commits. The other targets stand.
 - **The analytical laws move onto the critical path.** `10` D68 authored analytical laws during the
   empirical campaign as a side wave; the MI455 projection makes them an M2 deliverable.
 - **A projection is sound, not graded.** MI455 had no ground truth when stage 3c

@@ -72,7 +72,7 @@ within each rank's pool sized to its bin of real rows, refused at rows no
 bin holds; the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
-`NM_OUTPUT` slot at
+`NM_OUTPUTS` slots at
 one KV split, a view at the start of twice its span, and aiter's top-k
 scratch (`TOPK_WORKSPACE`), one byte in the graph, built as aiter builds it
 on the device for the call's rows, row stride, k and path
@@ -453,6 +453,9 @@ HCA_DECODE = "aiter.mla_decode_v4_ps_asm.default"
 #: each row's cached tokens, which ATOM uploads apart each step and holds
 #: nowhere: `num_cached_tokens` is the batch's (`Stub._prepare`).
 _NM = "aiter.mla:mla_decode_fwd_v4_nm"
+#: The same decode as aiter's routed operator, which `mla_decode_fwd_v4_nm` calls
+#: from ROCm/aiter PR 9206 on, and which a capture then records.
+_NM_ROUTED = "aiter_routed.mla_decode_fwd_v4_nm.default"
 _INDICES = "atom.model_ops.v4_kernels.paged_decode_indices"
 _WRITE = f"{_INDICES}:write_v4_paged_decode_indices"
 _CSA = "aiter.ops.flydsl.kernels.fused_compress_attn:flydsl_fused_compress_attn"
@@ -465,8 +468,8 @@ _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_
 _PREFILL = "aiter.pa_sparse_prefill_fp8_opus.default"
 _DESTS = {0: "dense", 4: "csa", 128: "hca"}
 V4_METADATA = {
-    (_NM, "kv_indptr"): "kv_indptr_{kind}",
-    (_NM, "split_indptr"): "split_plan_{kind}.1",
+    **{(nm, "kv_indptr"): "kv_indptr_{kind}" for nm in (_NM, _NM_ROUTED)},
+    **{(nm, "split_indptr"): "split_plan_{kind}.1" for nm in (_NM, _NM_ROUTED)},
     (_WRITE, "state_slot_per_seq"): "v4_meta_state_slot_out",
     **{
         (_WRITE, f"dest_rows.{ratio}"): f"v4_swa_dest_{dest}"
@@ -582,6 +585,7 @@ _PLANES = "attn_metadata_builder.cache.planes"
 # (`ring_view`) and each ratio's pool, paged as its compressor writes it
 # (`compressed_rows`) and whole (`main_view`), which the typed planes view
 _RING = "attn_metadata_builder.cache.ring_view"
+_MAIN = "attn_metadata_builder.cache.main_view"
 _ROWS = "attn_metadata_builder.cache.compressed_rows"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
 # its FP8 attention, and gfx950's fused with its query's RoPE and quant and its
@@ -607,12 +611,15 @@ _DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 # the DSpark drafter's window read, which reads its stages' FP8 rings back
 _WINDOWS = "atom.model_ops.attentions.deepseek_v41.planes:gather_windows"
 V41_NAMES = {
-    # its ring at a decode; at a prefill, its staging of the rings and its rows
+    # its ring at a decode; at a prefill, its staging of the rings and its rows;
+    # a scale plane raw too, uint8, as gfx950's fused attention takes its scales
+    # from ROCm/aiter PR 9115 on
     **{
         (f, slot): (
             (f"{_PLANES}.{at}.{i}", f"{_STAGING}.kv.{i}")
+            + ((f"{_RING}.1", f"{_STAGING}.planes.1") if i else ())
             if at == "ring"
-            else f"{_PLANES}.{at}.{i}"
+            else (f"{_PLANES}.{at}.{i}",) + ((f"{_MAIN}.{at}.1",) if i else ())
         )
         for f in _FP8_ATTENTIONS
         for at, slots in zip(("{ratio}", "ring"), _FP8_SLOTS)
@@ -707,6 +714,10 @@ V41_NAMES = {
     ("aten.index_put_.default", "indices", "kv"): "step.slots.long",
     ("aten.index_put_.default", "values", "kv"): (_STAGED, f"{_STAGED}.0"),
     (_GATHER, "rows"): ("plan.tail_rows", "plan.last"),
+    # since upstream PR 4309 the same pointers in one launch, `gather_rows` of
+    # both tables at the queries' pointer rows (`QueryRows.indices`)
+    (_GATHER, "rows", "pointers"): "plan.query_ptrs",
+    **{(_GATHER, f"tensors.{i}", "pointers"): f"{_CACHE}.{i}" for i in (0, 1)},
     **{
         (fn, f"{field}_state"): f"attn_metadata_builder.cache.state.compress_{field}"
         for fn in (_FUSED, _STATE)
@@ -886,10 +897,11 @@ STAGE_LAYERS = _DRAFT_TAIL, "window_layers"
 #: read from the target's vocab shards (`write_peer_stream_state`), as a
 #: capture names it (`_Recorder._held`); `_bind_peer_embedding` binds it.
 DSPARK_PEER = "runner.drafter.model._embed_peer"
-#: The one leaf and slot built past its span: aiter's `mla_decode_fwd_v4_nm`
-#: at one KV split writes its BF16 `output` at the FP32 split stride, twice
-#: the span, and past an exact buffer kills the process (aiter defect, #1977).
-NM_OUTPUT = (_NM, "output")
+#: The one leaf and slot built past its span, under either name: aiter's
+#: `mla_decode_fwd_v4_nm` at one KV split writes its BF16 `output` at the FP32
+#: split stride, twice the span, and past an exact buffer kills the process
+#: (aiter defect, #1977).
+NM_OUTPUTS = {(_NM, "output"), (_NM_ROUTED, "output")}
 #: aiter's top-k leaves, each with whether it is the decode one, whose
 #: `workspace` aiter sizes by host queries into a module built for the
 #: device, which the capture answers 0 (`capture.forward._patches`), so a
@@ -1399,6 +1411,9 @@ class Stub:
         self.later = {}
         # by leaf, the cache and pass step whose indptrs it reads (`_prepare`)
         self.fills = {}
+        # by leaf, the placements its copies read (`point`): `_prepare` clones
+        # none of its views past them
+        self.reads = {}
         self.cold_copies, self.clones, self.kv, self.state = {}, {}, {}, {}
         self.sizes = {}  # by leaf, its bytes a call (`_plan`)
         # `once`: by leaf, the bytes of a buffer every copy launches
@@ -1527,7 +1542,13 @@ class Stub:
         # step first, so a tie takes its own, its real rows' count the context's
         scorer = getattr(getattr(md, "cache", None), "workspace", None)
         plan = getattr(getattr(md, "step", None), "decoder", None)
-        live |= _bound("workspace", scorer, set(), device)
+        workspace = _bound("workspace", scorer, set(), device)
+        # V4.1's score workspace, as tall as the batched tokens and as wide as
+        # `max_model_len`, taken live as ATOM passes every pass the one: a
+        # pass writes what it reads of it first (`unit_tiles`, its scorers),
+        # and the tables a placement wrote are bound apart and cloned (`_index`)
+        kept = {t.untyped_storage().data_ptr() for t in workspace.values() if t.numel()}
+        live |= workspace
         live |= _bound("plan", plan, set(), device)
         passes, running = _passes(fc), getattr(fc.context, "running_tokens", None)
         if running in passes or len(passes) < (1 if plan is None else 3):
@@ -1579,6 +1600,7 @@ class Stub:
         untold = len(set(self.pages.values())) > 1  # V4.1 compressing at several
         for sig, (op, _) in self.leaves.items():
             writes, rows = _writes(op["op"]), _pass_rows(op)
+            read = len(self.placed) < self.reads.get(sig, len(self.placed) + 1)
             # a band's rows past its first (`_band_op`), but its plane: ATOM
             # scores each band at the front of its workspace
             first = op.get("band", (0,))[0]
@@ -1683,10 +1705,14 @@ class Stub:
                         clones = self.clones
                         if field in writes:
                             clones = self.written.setdefault(op["op"], {})
-                        meta[sig, path] = name, _deep(view, {}, clones)
+                        if view.untyped_storage().data_ptr() in kept and not index:
+                            meta[sig, path] = name, view
+                        elif read:
+                            meta[sig, path] = name, _deep(view, {}, clones)
                         later = QUERIED.get(key)  # live where a decoder plan is
                         if (
-                            later in live
+                            read
+                            and later in live
                             and op["occurrences"] > 1
                             and at == plan.tail_rows.numel()
                         ):
@@ -1698,7 +1724,13 @@ class Stub:
         # one clone across placements of what none changed: a leaf may cache
         # what it prepares on the host by its identity (linear attention's
         # chunk indices), and a graph over placements replays all of it
-        memo: dict = {}
+        # but the score workspace, as each pass's step holds it, taken as it is
+        memo: dict = {
+            id(t): t
+            for step, _ in (passes.values() if kept else ())
+            for t in _bound("step", step, set(), device).values()
+            if t.untyped_storage().data_ptr() in kept
+        }
         snap = copy.copy(fc)
         snap.attn_metadata = _deep(fc.attn_metadata, memo, self.clones)
         snap.context = _deep(fc.context, memo, self.clones)
@@ -1960,7 +1992,7 @@ class Stub:
         }
         tokens = sum(row[0] for row in rows)  # a drafter's rows verify its drafts
         self.leaves, self.placed, self.clones = timed, [], {}
-        self.written, self.later, self.fills = {}, {}, {}
+        self.written, self.later, self.fills, self.reads = {}, {}, {}, {}
         plans, p, need = None, 0, 1
         ladder = contextlib.nullcontext
         if shape.width or shape.phase == "decode" and batch.tokens < shape.seqs:
@@ -1997,6 +2029,9 @@ class Stub:
                     for s, (op, i) in timed.items()
                 }
                 need = max(n for _, _, n, _ in plans.values())
+                # the placements `_copy` takes a leaf's copies from
+                for s, (_, instances) in timed.items():
+                    self.reads[s] = -(-self._copies(s, plans[s][0]) // len(instances))
             p += 1
         self.sizes = {s: size for s, (_, size, *_) in plans.items()}
         self.cold_copies = {s: self._cold(size) for s, size in self.sizes.items()}
@@ -2035,9 +2070,10 @@ class Stub:
         names = {p: m[0] for (s, p), m in self.placed[0][1].items() if s == key}
         later = {k[2]: m[0] for k, m in self.later.items() if k[:2] == (0, key)}
         record = {"metadata": names} | ({"later": later} if later else {})
-        if later:  # as many copies of each occurrence, cold ones too
+        n = self._copies(key, n)
+        if later:  # as many cold copies of each occurrence too
             o, m = op["occurrences"], self.cold_copies[key]
-            n, self.cold_copies[key] = -(-n // o) * o, -(-m // o) * o
+            self.cold_copies[key] = -(-m // o) * o
         try:
             if "refuses" in op:  # its operator at its width (`_dispatched`)
                 raise ValueError(op["refuses"])
@@ -2076,6 +2112,14 @@ class Stub:
         copies = record.get("copies", n)
         print(f"{shape}: {op['op']} over {copies} copies {names or ''}", flush=True)
         return record
+
+    def _copies(self, key, n) -> int:
+        """Leaf `key`'s copies its plan's `n` give: as many of each
+        occurrence where its later occurrences take a buffer of their own
+        (`QUERIED`), as the first placement bound them."""
+        o = self.leaves[key][0].get("occurrences", 1)
+        later = any(k[:2] == (0, key) for k in self.later)
+        return -(-n // o) * o if later else n
 
     def _bands(self, op) -> list[tuple[int, int]]:
         """The bands of rows ATOM scores `op`'s logits plane in, a scorer's or
@@ -2488,7 +2532,7 @@ class Stub:
                 return (_module_copy(held) if fresh else held) if module else key
             if isinstance(value, dict) and "affine" in value:
                 return ir.Affine(*value["affine"]).at(self.context)
-            if (op["op"], path) == NM_OUTPUT and op["args"].get("num_kv_splits") == 1:
+            if (op["op"], path) in NM_OUTPUTS and op["args"].get("num_kv_splits") == 1:
                 # the captured view at the start of the kernel's write extent
                 n = _span(value["shape"], value["stride"])
                 device = self.runner.device
@@ -2922,7 +2966,18 @@ def _ratio(op, path, known=None):
         ratio = known.get(("compressed", args[path]["shape"][-1]))
     if ratio is None and known and (op["op"], path) == ("aten.index.Tensor", "self"):
         ratio = known.get(("queries", None))
+    if ratio is None and known and op["op"] == _GATHER and _pointers(op):
+        ratio = known.get(("queries", None))
     return ratio
+
+
+def _pointers(op) -> bool:
+    """Whether `op`, a `gather_rows`, gathers a replay's queries' row pointer
+    tables (upstream PR 4309): every table it takes is a KV one."""
+    tables = op["args"].get("tensors") or ()
+    return bool(tables) and all(
+        isinstance(t, dict) and t.get("role") == "kv" for t in tables
+    )
 
 
 def _named(op, path, spec, pool, known=None) -> dict | None:
@@ -2935,6 +2990,8 @@ def _named(op, path, spec, pool, known=None) -> dict | None:
         role = "key" if op["args"]["input"]["shape"][-2] == 1 else "query"
     if _packed(op):  # a top-k whose rows start apart
         role = "packed"
+    if op["op"] == _GATHER and _pointers(op):  # each table by its own slot
+        key, role = (op["op"], path), "pointers"
     wanted = V41_NAMES.get((*key, role), V41_NAMES.get(key, ()))
     wanted = wanted if isinstance(wanted, tuple) else (wanted,)
     ratio = _ratio(op, path, known)
