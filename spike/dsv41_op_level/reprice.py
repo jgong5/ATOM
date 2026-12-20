@@ -14,17 +14,27 @@ built into the run file a `compass run --op-graph` server would read
 - ``cost``: `validate.cost.cost_accuracy`'s report, as it prints it, of the
   backend `run.op_graph` builds from that run file, under the performance
   environment the real's engine file states, the way `validate` builds it
-  for a simulated side (`validate.__main__._op_graph`).
-- ``gates``: per stage and label, the priced steps' total error and per-step
-  p10, p50, p90 error: `cost_accuracy`'s ``priced`` group, graded and
+  for a simulated side (`validate.__main__._op_graph`). A record
+  `cost_accuracy` refuses (`aiter_jit.cut_refusal`, rank records of unequal
+  length) is refused here too.
+- ``gates``: per stage and label, the priced steps' total error, per-step
+  p10, p50, p90 error and each step's error (``errors``, for a cell's
+  pooled percentiles): `cost_accuracy`'s ``priced`` group, graded and
   declared steps together, as a run charges them (a roofline answer is
   declared, so with no price list the graded group is empty). A step's stage is its ranks' lines': mixed when a
   rank's batch holds prefill and decode rows, else prefill when one holds
   prefill rows, else decode. Labels: target (`cost_accuracy`'s prefill and
-  decode kinds) and draft.
+  decode kinds) and draft. Each gate's ``methods``: the seconds of the terms
+  `cost_accuracy` prices its steps by (a target's at the rank it prices the
+  step as, a draft's at the rank it prices the draft at), by method and by
+  source: the price list's, or the roofline's (any other source, analytical
+  or declared, since a roofline leaf with a stated input is declared,
+  `op_graph._term`), with the roofline share of their sum; ``mismatched``
+  counts the steps whose rank chosen here costs other than `cost_accuracy`'s
+  price, which a faithful choice leaves at 0.
 - ``coverage``: refused steps with their reasons; priced seconds by method
-  and the roofline share (analytical over all priced seconds) per kind,
-  and per stage and by the gathered-rows bin of each step (G at its
+  per kind (`cost_accuracy`'s, target terms alone) and, as the gates'
+  ``methods``, by the gathered-rows bin of each step (G at its
   default; at a G the measured points (`--price-points`, `measure ops`'
   plan.jsonl) hold at that step's T; at another).
 - ``dp``: per decode rung, the per-step p50 by how many ranks ran a forward;
@@ -111,12 +121,48 @@ def measured_g(paths) -> dict:
     return held
 
 
+def tally(terms, into: dict) -> None:
+    """Add each of `terms`' seconds to `into` under its method group and its
+    source: ``price list`` for the price list's, else ``roofline``."""
+    from compass.pricing.op.op_graph import LISTED
+    from compass.pricing.step import accuracy
+
+    for t in terms:
+        p = t.provenance
+        into[accuracy.method_group(p.method, p.validated)] += t.seconds
+        into["price list" if p.source == LISTED else "roofline"] += t.seconds
+
+
+def share(seconds: dict) -> dict:
+    """Seconds by method group, with their analytical share, and for `tally`'s
+    seconds by source the roofline's and the price list's, with the roofline
+    share; a share is None when nothing was priced or its seconds are not
+    counted (`cost_accuracy`'s methods count no source)."""
+    from compass.cost.cost import GROUPS
+
+    methods = {g: float(seconds[g]) for g in GROUPS if g in seconds}
+    total = sum(methods.values())
+    out = {
+        **methods,
+        "analytical_share": methods.get("analytical", 0.0) / total if total else None,
+    }
+    if "roofline" in seconds or "price list" in seconds:
+        roofline = float(seconds.get("roofline", 0.0))
+        out |= {
+            "price_list_s": float(seconds.get("price list", 0.0)),
+            "roofline_s": roofline,
+            "roofline_share": roofline / total if total else None,
+        }
+    return out
+
+
 def reprice(name, record: Path, run, config, machine, points, host: bool) -> dict:
     from compass.cost.json_file import read_json, read_jsonl
     from compass.engines.atom import run as compass_run
+    from compass.engines.atom.drive import aiter_jit
     from compass.engines.atom.features import tbo_split
     from compass.pricing.op.op_graph import gathered_off_default
-    from compass.pricing.step import accuracy, step_labels
+    from compass.pricing.step import accuracy, step_labels, step_linear_fit
     from compass.pricing.step.step_linear import dummy_view
     from compass.tools.validate import cost as validate_cost
 
@@ -126,6 +172,12 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
     identity = read_json(record / "run.json")
     ranks = sorted(steps_dir.glob("dp*[0-9].jsonl"))
     records = [read_jsonl(r) for r in ranks]
+    # `cost_accuracy`'s refusals, before it labels the run
+    if built := aiter_jit.cut_refusal(identity, records):
+        raise ValueError(f"{steps_dir} is not costed: {built}")
+    held = {r.name: len(x) for r, x in zip(ranks, records)}
+    if not ranks or max(held.values()) - min(held.values()) > 1:
+        raise ValueError(f"{steps_dir} holds rank records of {held} lines")
     spans = step_labels.cut_spans(identity)
     labelled = step_labels.label_run(ranks, split_rule=tbo_split, spans=spans)
     samples = [got for got, _ in labelled]
@@ -158,27 +210,25 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
     text = validate_cost._text({"record": str(steps_dir), **report})
 
     lines = defaultdict(dict)  # step -> rank -> line
-    for i, held in enumerate(records):
-        for line in held:
+    for i, rank in enumerate(records):
+        for line in rank:
             lines[line["step"]][i] = line
     views = [{s.step: s.view for s in rank} for rank in samples]
+    # each step's ranks' feature rows, as `run_accuracy` joins them
+    joined = step_linear_fit._groups(samples, "base", dummies=dummies)[0]
+    groups = {next(iter(g.values()))[3]: g for g in joined}
 
-    def costs_at(step, kind):
-        """Each rank's cost at `step`; a rank that ran a prefill step as a
-        dummy forward at its dummy view, as a run prices it (a decode's: 0 s)."""
-        held = {i: v[step] for i, v in enumerate(views) if step in v}
-        peer = next(iter(held.values()))
-        out = {}
-        for i in lines[step]:
-            if i in held:
-                out[i] = priced(held[i])
-            elif kind == "prefill":
-                out[i] = backend.price(dummy_view(peer))
-        return out
+    def costs_at(step):
+        """Each rank's cost at `step`, as `run_accuracy` prices it: a rank
+        that ran the step as a dummy forward at its dummy's view."""
+        group = groups[step]
+        peer = next(views[i][step] for i in group if step in views[i])
+        return {i: priced(views[i].get(step) or dummy_view(peer)) for i in group}
 
-    gates = defaultdict(lambda: {"real": [], "price": []})
+    gates = defaultdict(
+        lambda: {"real": [], "price": [], "methods": defaultdict(float), "off": 0}
+    )
     by_g = defaultdict(lambda: defaultdict(float))
-    by_stage_method = defaultdict(lambda: defaultdict(float))
     by_ranks = defaultdict(lambda: defaultdict(list))
     by_premium = defaultdict(list)
     dp = len(records)
@@ -186,13 +236,25 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
         for band, step, real, price_s in rows.get((accuracy.PRICED, kind), ()):
             stage = stage_of(list(lines[step].values()))
             label = "draft" if kind == "draft" else "target"
-            gates[stage, label]["real"].append(real)
-            gates[stage, label]["price"].append(price_s)
+            gate = gates[stage, label]
+            gate["real"].append(real)
+            gate["price"].append(price_s)
+            group, costs = groups[step], costs_at(step)
+            # the rank `run_accuracy` prices the step as, and its draft at
+            top = step_linear_fit.priced_rank(
+                {i: (c.target_seconds, group[i][1]) for i, c in costs.items()}
+            )
             if kind == "draft":
+                busiest = max(
+                    (i for i in group if step in views[i]), key=lambda i: group[i][1]
+                )
+                at_rank = costs[top if step in views[top] else busiest]
+                tally(at_rank.draft_terms, gate["methods"])
+                gate["off"] += at_rank.draft_seconds != price_s
                 continue
+            tally(costs[top].terms, gate["methods"])
+            gate["off"] += costs[top].target_seconds != price_s
             error = price_s / real - 1.0
-            costs = costs_at(step, kind)
-            top = max(costs, key=lambda i: costs[i].target_seconds)
             line = lines[step][top]
             tokens = sum(r[0] for r in line.get("rows", ()))
             phase = "decode" if kind == "decode" else "prefill"
@@ -207,12 +269,7 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
                 gbin = "measured G at T"
             else:
                 gbin = "other G"
-            for t in costs[top].terms:
-                group = accuracy.method_group(
-                    t.provenance.method, t.provenance.validated
-                )
-                by_g[gbin][group] += t.seconds
-                by_stage_method[stage][group] += t.seconds
+            tally(costs[top].terms, by_g[gbin])
             if kind == "decode":
                 ran = sum(1 for x in lines[step].values() if not x["is_dummy_run"])
                 by_ranks[band][ran].append(error)
@@ -228,32 +285,24 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
                 )
                 by_premium[premium_bin(premium)].append(error)
 
-    def share(methods):
-        total = sum(methods.values())
+    def gate_of(g) -> dict:
+        errors = np.array(g["price"]) / np.array(g["real"]) - 1.0
         return {
-            **{k: float(v) for k, v in methods.items()},
-            "roofline_share": (
-                float(methods.get("analytical", 0.0) / total) if total else None
-            ),
+            "steps": len(errors),
+            "real_s": float(sum(g["real"])),
+            "priced_s": float(sum(g["price"])),
+            "total_error": float(sum(g["price"]) / sum(g["real"]) - 1.0),
+            **{f"step_{k}": v for k, v in pct(errors).items() if k != "steps"},
+            "methods": share(g["methods"]),
+            "mismatched": g["off"],
+            "errors": errors.tolist(),
         }
 
     result = {
         "record": str(record),
         "backend": report["backend"],
         "gates": {
-            f"{stage} {label}": {
-                "steps": len(g["real"]),
-                "real_s": float(sum(g["real"])),
-                "priced_s": float(sum(g["price"])),
-                "total_error": float(sum(g["price"]) / sum(g["real"]) - 1.0),
-                **{
-                    f"step_{k}": v
-                    for k, v in pct(
-                        np.array(g["price"]) / np.array(g["real"]) - 1.0
-                    ).items()
-                    if k != "steps"
-                },
-            }
+            f"{stage} {label}": gate_of(g)
             for (stage, label), g in sorted(gates.items())
         },
         "refused": {
@@ -265,7 +314,6 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
             for band, r in report["refused"].items()
         },
         "methods": {kind: share(m) for kind, m in report["methods"].items()},
-        "methods_by_stage": {s: share(m) for s, m in by_stage_method.items()},
         "methods_by_g": {g: share(m) for g, m in by_g.items()},
         "terms": report["terms"],
         "warm": len(report["warm"]),
@@ -312,17 +360,17 @@ def host_check(samples, run) -> dict:
 def table(name: str, result: dict) -> str:
     out = [
         f"== {name}: {result['record']}",
-        "stage label | steps | total | p10 | p50 | p90",
+        "stage label | steps | total | p10 | p50 | p90 | roofline share | mismatched",
     ]
     for key, g in result["gates"].items():
+        share_ = g["methods"]["roofline_share"]
         out.append(
             f"{key} | {g['steps']} | {g['total_error']:+.2%} | {g.get('step_p10', float('nan')):+.2%}"
             f" | {g.get('step_p50', float('nan')):+.2%} | {g.get('step_p90', float('nan')):+.2%}"
+            f" | {'-' if share_ is None else f'{share_:.2%}'} | {g['mismatched']}"
         )
     refused = sum(r["steps"] for r in result["refused"].values())
     out.append(f"refused steps: {refused}")
-    for kind, m in result["methods"].items():
-        out.append(f"methods {kind}: roofline share {m['roofline_share']:.2%}")
     for name_, h in result.get("host", {}).items():
         if h["checked"]:
             out.append(

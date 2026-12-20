@@ -28,7 +28,9 @@ def held_or_published(store, graph, model, declared, *rest):
         if not store.directory_for(key).exists():
             raise
         # another trace published the key between the check and this publish
-        print(f"held {a.shape} as {key.token()}, published beside this trace", flush=True)
+        print(
+            f"held {a.shape} as {key.token()}, published beside this trace", flush=True
+        )
         return key
 
 

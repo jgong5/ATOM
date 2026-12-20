@@ -125,7 +125,9 @@ def trace(out: Path, k: int, records: list[Path]) -> None:
             shutil.copy(record / "run.json", into / "run.json")
             for name in names[record]:
                 kept = sorted(files.get(name, []), key=lambda x: x["step"])
-                (into / "steps" / name).write_text("".join(json.dumps(x) + "\n" for x in kept))
+                (into / "steps" / name).write_text(
+                    "".join(json.dumps(x) + "\n" for x in kept)
+                )
             print(f"{into}: {sum(len(v) for v in files.values())} lines")
     print(f"{len(first)} distinct line keys in {k} parts")
 

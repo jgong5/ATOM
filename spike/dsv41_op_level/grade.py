@@ -3,11 +3,12 @@
 exports, beside `python -m compass.tools.validate CELL`: the pin's `validate`
 grades TTFT and TPOT at p50 and the mean, and #5148 brings the p90 grades.
 
-    python3 grade.py CELL [--window 150]
+    python3 grade.py RUN... [--window 150]
 
-CELL holds real*/ (each a `compass record` --out with its client's export)
-and the simulated runs (each a `compass run` --out), any other directory
-with ``artifacts/profile_export_aiperf.json``. Per metric: TTFT p90 and TPOT
+Each RUN is a run directory of one cell, with its client's
+``artifacts/profile_export_aiperf.json``: a real (named real*, a
+`compass record` --out; give only those `valid.py` finds valid), or a
+simulated run (a `compass run` --out). Per metric: TTFT p90 and TPOT
 p90 (aiperf's time_to_first_token and inter_token_latency, p90), request and
 output token throughput (avg); each real's value, their mean and spread
 (max over min less one), and each simulated run's error against the reals'
@@ -68,22 +69,20 @@ def windows(run: Path, width: float, traces: int) -> tuple[list, float | None]:
 
 
 def main(argv: list[str]) -> None:
-    cell = Path(argv[0])
-    width = float(argv[argv.index("--window") + 1]) if "--window" in argv else 150.0
-    runs = sorted(
-        d
-        for d in cell.iterdir()
-        if (d / "artifacts/profile_export_aiperf.json").is_file()
-    )
+    width = 150.0
+    if "--window" in argv:
+        at = argv.index("--window")
+        width, argv = float(argv[at + 1]), argv[:at] + argv[at + 2 :]
+    runs = [Path(a) for a in argv]
     reals = [d for d in runs if d.name.startswith("real")]
     sims = [d for d in runs if d not in reals]
     if not reals:
-        raise SystemExit(f"{cell} holds no real*/ run with an aiperf export")
+        raise SystemExit("no real*/ run given")
     workload = json.loads((reals[0] / "artifacts/workload.json").read_text())
     traces = len(workload["traces_sha256"])
     got = {d.name: metrics(d) for d in runs}
     print(
-        f"cell {cell}: reals {[d.name for d in reals]}, simulated {[d.name for d in sims]}"
+        f"cell {reals[0].parent}: reals {[d.name for d in reals]}, simulated {[d.name for d in sims]}"
     )
     print(
         "metric | "
