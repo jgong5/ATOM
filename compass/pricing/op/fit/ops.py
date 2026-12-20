@@ -319,8 +319,10 @@ def fit(points) -> dict:
     ``all_gather_with_padding`` and ``reduce_scatter_with_unpadding`` pad
     every rank to the same rows and keep it; and ``left_out``, each point
     whose leaf may have run at two places in its family (`ran_counts`) or a
-    compressor's stating no rows, by its shape, operator and why; and
-    ``tokens`` (`_tokens_at`)."""
+    compressor's stating no rows, by its shape, operator and why;
+    ``tokens`` (`_tokens_at`); and ``g_held_only``, true: G keys a family only
+    where its leaf holds G (`_head`), which a list without it did for every
+    leaf at a shape stating G."""
     from compass.engines.atom.bench.ops import (
         DP_GROUP,
         _dependent,
@@ -466,7 +468,13 @@ def fit(points) -> dict:
         if "row_bytes" in f:
             one = f["row_bytes"]
             f["row_bytes"] = one.pop() if len(one) == 1 else None
-    return {"free": free_of, "tokens": t_at, "families": families, "left_out": left_out}
+    return {
+        "free": free_of,
+        "tokens": t_at,
+        "g_held_only": True,
+        "families": families,
+        "left_out": left_out,
+    }
 
 
 def _either(counts) -> str:
@@ -598,7 +606,8 @@ class PriceList(CostSource):
     tokens a rank of its DP group scheduled, where the bound states them after
     its real rows, else as the capture splits G. Any other leaf at a step
     stating G is read in a family keyed by G only where it holds G
-    (`holds_g`), else in its family at its own rows. A leaf asked at the list of
+    (`holds_g`), else in its family at its own rows; a list fitted without
+    ``g_held_only`` (`fit`) declines one that holds G. A leaf asked at the list of
     bounds it may have run at (`op_graph._ran_at_each`) takes the answer they
     all give, and is declined, naming them, where they differ. It also
     declines inside a gap the fit declined, and prefill rows whose cached
@@ -645,6 +654,9 @@ class PriceList(CostSource):
             name = name if name in self.params["families"] else None
         elif phase == "prefill" and "tokens" not in self.params:
             why = "the price list keys prefill families as before; refit it"
+            return self.refuse(f"{kind}: {why}")
+        elif "g_held_only" not in self.params and holds_g(leaf, bound[3]):
+            why = "the price list keys a leaf holding G as before; refit it"
             return self.refuse(f"{kind}: {why}")
         else:
             # `_read`'s T, and G, which keys its family where the leaf holds it

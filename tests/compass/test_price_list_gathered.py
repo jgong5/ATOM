@@ -104,3 +104,26 @@ def test_a_decode_leaf_holding_g_prices_between_its_points_at_g(verifies):
 
     assert not isinstance(got, Refusal), got.reason
     assert got.seconds == pytest.approx(700e-6)
+
+
+def test_a_list_fitted_before_g_keyed_only_leaves_holding_it_refuses_them_to_refit():
+    # the MoE at two G and at a shape stating none; attention at a G and at none
+    points = [_at(_moe(g), f"prefill T=40 B=1 G={g}", 1e3 * g) for g in (160, 400)]
+    points += [
+        _at(_moe(200), "prefill T=50 B=1", 200e3),
+        _at(_attention(40), "prefill T=40 B=1 G=160", 40e3),
+        _at(_attention(100), "prefill T=100 B=1", 100e3),
+    ]
+    params = fit_ops.fit(points)
+    old = fit_ops.PriceList({k: v for k, v in params.items() if k != "g_held_only"})
+    moe = (_moe(160), ("prefill", 40, 1, 160, 0, 0), None)
+    attention = (_attention(70), ("prefill", 70, 1, 160, 0, 0), None)
+
+    assert not isinstance(fit_ops.PriceList(params).price(moe), Refusal)
+    refused = old.price(moe)
+    assert isinstance(refused, Refusal)
+    assert (
+        refused.reason
+        == f"{MOE}: the price list keys a leaf holding G as before; refit it"
+    )
+    assert not isinstance(old.price(attention), Refusal)
