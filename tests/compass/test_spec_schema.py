@@ -912,12 +912,19 @@ def test_the_package_imports_only_the_standard_library_it_names(module):
         "pathlib",
         "typing",
     }
+    # `Refusal`, the base every layer's refusals subclass; its module imports
+    # only `json`.
+    named = {"compass.cost.refusal"}
     tree = ast.parse(module.read_text())
     roots = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             roots += [alias.name.split(".")[0] for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and not node.level:
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and not node.level
+            and node.module not in named
+        ):
             roots.append((node.module or "").split(".")[0])
     strays = sorted({root for root in roots if root not in allowed})
     assert not strays, f"{_named(module)} imports {strays}; allowed: {sorted(allowed)}"
