@@ -104,7 +104,7 @@
 
 ## 第 3 步：定档和代价
 
-按 `reference/coverage.md` 给每个改动定档，再在应用改动后对每一侧跑 `compass run ... --check -- <ATOM args>` 证明它。告诉用户：
+按 `reference/coverage.md` 给每个改动定档，再在应用改动后对每一侧跑 `compass run <run flags> --check -- <ATOM args>` 证明它（P/D 的一侧用 `--check prefill` 或 `--check decode`，写法见 USER_QUICKSTART.md）。在同一次回复里给出这条命令，还没定的值留作占位符，并写明它要打印出什么才对应这个档位。告诉用户：
 - **free**：不用跑任何 GPU 工作；
 - **unpriced**：为什么不计价，以及怎样才能计价。通常要在新值下录一次校准并单独存放，因为没有任何键能把新旧两者区分开；或者明说做不到；
 - **readings** 或 **calibration**：每条 GPU 命令按指南的写法给出，并写明占几张卡、要多久；

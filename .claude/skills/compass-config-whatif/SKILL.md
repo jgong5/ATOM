@@ -102,8 +102,10 @@ interactions that bite most often:
 
 ## Step 3. Tier and cost
 
-For each change give its tier from `reference/coverage.md`, then prove it with
-`compass run ... --check -- <ATOM args>` on each side with the change applied. Show the user:
+For each change give its tier from `reference/coverage.md`, then prove it with `compass run <run flags> --check
+-- <ATOM args>` on each side with the change applied (`--check prefill` or `--check decode` on a P/D side, as
+USER_QUICKSTART.md writes them). Show that command in the same reply, any value still open as a placeholder,
+and the line it must print for the tier. Show the user:
 - **free**: nothing to run on GPUs;
 - **unpriced**: why, and what would price it, usually a calibration recorded under the new value and kept
   apart, since no key tells the two apart; or that nothing can;
