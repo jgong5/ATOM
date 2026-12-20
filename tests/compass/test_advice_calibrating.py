@@ -71,6 +71,7 @@ from atom.compass.backends import step_linear_fit
 from atom.compass.drive import lacking, reuse
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
+from compass.cost.records import source_root
 
 #: A candidate with no readings at its key in the store, and one with them,
 #: whose argument the stubbed resolution reads none of; the first's
@@ -96,7 +97,7 @@ def _fitted(directory, config, atom=None, platform=PLATFORM, law=check.FITTED) -
     held["key"] = {
         "model": compass_run._file_digest(config.model, "config.json"),
         "engine_config": json.dumps(keyed(config), sort_keys=True),
-        "source_root": compass_run.source_root(atom),
+        "source_root": source_root(atom or compass_run.atom_digest()),
         "form": "history",
         "fit_src": step_linear_fit.fit_src(held["params"]),
         **keyed_platform(Kind.STEP_LINEAR_LAW, platform),

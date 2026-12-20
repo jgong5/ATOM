@@ -69,7 +69,7 @@ A real forward's entry and return are its step line's ``t_enter_ns`` and
 ``t_exit_ns``; a simulated one's are its cost line's ``t_s`` and that plus
 ``group_s``. A simulated client's stamps are `EPOCH_NS` past the virtual clock.
 A deployment's sides join through the decode side's `TRANSFERS`, and under
-early handoff the prefill instance's own (`parity.prefill_transfer_ids`). Above one
+early handoff the prefill instance's own (`records.prefill_transfer_ids`). Above one
 instance of a side (`deploy.sh`'s ``prefill<k>/`` and ``decode<k>/``), each
 transfer names the prefill instance it came from (`parity.INSTANCE_FIELDS`): a
 simulated one by its engine id, a real one by the Mooncake handshake port
@@ -94,9 +94,9 @@ from pathlib import Path
 from atom.benchmarks.results.records import from_aiperf
 from compass.core.carriers import EPOCH_NS
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import RAW, TRANSFERS, _instances, prefill_transfer_ids
 from compass.engines.atom.drive import clock_pair
-from compass.engines.atom.parity import TRANSFERS, prefill_transfer_ids
-from compass.engines.atom.parity.client_run import RAW, response_id
+from compass.engines.atom.parity.client_run import response_id
 
 FILE = "request_split.json"
 RECORDS = "artifacts/profile_export.jsonl"
@@ -105,41 +105,6 @@ STEPS = "steps"
 READY = "server.json"
 #: The clocks' resolution, a nanosecond stamp, in seconds.
 RESOLUTION_S = 1e-9
-
-
-def _side(run: Path, side: str) -> list[Path]:
-    """A deployment's instances of `side` as `deploy.sh` lays them out: its one
-    `side/`, or `side0/`, `side1/`, ... above one; none on one server."""
-    if (run / side).is_dir():
-        return [run / side]
-    held = {p.name[len(side) :]: p for p in run.glob(f"{side}[0-9]*") if p.is_dir()}
-    return [held[k] for k in sorted(held, key=int) if k.isdigit()]
-
-
-def _instances(run: Path, meta: dict, simulated: bool) -> tuple[list, list]:
-    """Where `run`'s servers recorded: a deployment's prefill instances, each
-    its directory and the `parity.INSTANCE_FIELDS` its transfers name it by
-    (none where it is the only one), and its decode instances' directories;
-    else `run` itself, one server, and no decode side."""
-    prefills, decodes = _side(run, "prefill"), _side(run, "decode")
-    if not prefills:
-        return [(run, {})], []
-    if len(prefills) == 1:
-        return [(prefills[0], {})], decodes
-    held = {i["name"]: i for i in meta.get("instances", ())}
-    named = []
-    for k, path in enumerate(prefills):
-        if simulated:
-            from compass.engines.atom.kv.connector import engine_id
-
-            named.append((path, {"remote_engine_id": engine_id(f"engine-P{k}")}))
-        elif "handshake_port" in held.get(path.name, {}):
-            named.append(
-                (path, {"remote_handshake_port": held[path.name]["handshake_port"]})
-            )
-        else:
-            raise ValueError(f"run.json names no handshake port of {path.name}")
-    return named, decodes
 
 
 def _sender(transfer: dict, prefills: list) -> int:

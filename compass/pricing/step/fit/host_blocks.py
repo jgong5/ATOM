@@ -64,7 +64,7 @@ import numpy as np
 
 from compass.cost.features import stated
 from compass.cost.json_file import read_json
-from compass.engines.atom.parity.served import served
+from compass.cost.records import SIDES, named_by_prefill, served
 from compass.pricing.step.fit.samples import GRADED_ONLY_ENV, client_spans
 from compass.pricing.step.launch import ENGINE, PATHS, path
 from compass.pricing.step.step_labels import HOST_SEGMENTS, host_kind
@@ -78,7 +78,6 @@ from compass.pricing.step.step_linear_fit import (
     _solve,
     tokenizer_rows,
 )
-from compass.tools.validate.runs import SIDES, named_by_prefill
 
 #: The variable that, set to ``1``, fits the launch laws per launch path, held
 #: out in blocks per path, and the tokenizer and intake terms on the steady

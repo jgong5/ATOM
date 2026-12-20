@@ -49,8 +49,8 @@ from compass.core.step_table import (
     CONFIGURATION_PREFIX,
     compare_step_tables,
 )
+from compass.cost.records import read
 from compass.cost.spec import MachineSpec
-from compass.engines.atom.parity import read
 from compass.engines.atom.run import (
     LP_FILE,
     RAPIDSERVE,
@@ -86,7 +86,7 @@ def expected_timeline(
 ) -> list:
     """One engine LP's TAR rows, ``(from, to)``, under a constant step stub.
 
-    `record` maps each DP rank to its steps (`atom.compass.parity.read`).
+    `record` maps each DP rank to its steps (`records.read`).
     `tars` is the LP's TAR rows as the step table has them, read only for the
     clock each step starts at; everything after the start is computed here.
 
@@ -311,7 +311,7 @@ def stage_timelines(
     line per stage and channel. The table's ``meta`` releases are counted
     past `requestless`, the head's sends with no request (`_forwards`).
 
-    `stages` holds each stage's steps on DP rank 0 (`atom.compass.parity.read`),
+    `stages` holds each stage's steps on DP rank 0 (`records.read`),
     `layers` the model's layer count, and `parts(tokens)` a stage's send of a
     `tokens`-row forward as `pp_send` parts. Stage k's forward is the stub's at
     its share of the layers (`get_pp_indices`); its host takes no time, so it

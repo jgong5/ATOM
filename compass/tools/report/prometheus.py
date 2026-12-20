@@ -44,8 +44,8 @@ import tempfile
 from pathlib import Path
 
 from compass.cost.json_file import read_json
+from compass.cost.records import sides
 from compass.engines.atom.run import LMCACHE, _hand_ins, metrics
-from compass.tools.validate.runs import sides
 
 HTML, DATA, TEXT = "prometheus.html", "prometheus.json", "prometheus.txt"
 #: CI's observability scripts, in this tree.

@@ -136,6 +136,7 @@ from compass.cost.artifacts import (
     machine_platform,
 )
 from compass.cost.artifacts.store import ENTRY_FILE
+from compass.cost.records import _file_digest, source_root
 from compass.cost.spec import SpecRefusal
 from compass.cost.spec.fit_device import compose
 from compass.cost.spec.layers import stack_of
@@ -902,8 +903,8 @@ def _keys(config, machine, atom: str) -> dict:
     finds one (`reuse.law`), by ``engine`` config and the ``law``'s other
     fields."""
     readings = memory.key_of(config, machine)
-    law = {"model": compass_run._file_digest(config.model, "config.json")}
-    law["source_root"] = compass_run.source_root(atom)
+    law = {"model": _file_digest(config.model, "config.json")}
+    law["source_root"] = source_root(atom)
     law |= keyed_platform(Kind.STEP_LINEAR_LAW, machine_platform(machine))
     return {
         "readings": str(Path(readings.kind.value, readings.dirname())),

@@ -651,11 +651,19 @@ class FeatureProvider:
     def routed(self, plan) -> FeatureProvider  # this provider routing under `plan`
     def route(self, view)              # (target, draft) route of a view under the plan, or None
     def route_of(self, launch)         # the route a recorded step's features state, or None
+    def floored(self, record, floor) -> list[dict]  # per line of a trace run's record, its drafter busy time less the profiler's floor
 ```
 
-The last five are how the step backends and labels ask the provider for the
+The five before `floored` are how the step backends and labels ask the provider for the
 micro-batch split and the mono route; the default answers None, or itself for
-`routed`.
+`routed`. *Revised (2026-12-20, #4855,
+[Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)):* `floored`
+is how the step fit (`fit/publish.py`) reads a trace run's drafter busy time less the
+profiler's floor without importing ATOM: ATOM's provider answers with
+`parity/busy.py`'s walk over ATOM's kineto trace, which stays in ATOM's adapter
+(D136, D138), and the default refuses, naming the record. If spike
+[#4332](https://github.com/jgong5/ATOM/issues/4332) retires trace-run prefill labels,
+the method goes with them.
 
 `install` and `recorded` keep `LaunchFeatures`' contract: `parity/__init__.py`'s
 `StepRecording` calls both on a recorded run, and `parity/mono.py`'s `Recording` wraps a
@@ -860,11 +868,20 @@ becomes an argument.
 
 | D125 class | Helpers | To | Task |
 |---|---|---|---|
-| the record format | `parity`: `served.served`, `client_run.RAW`, `busy`, `ARRIVALS`; `run`: `DP_WAKE`, `INTAKE_RECORD`, `LOCAL`, `TOKENIZER_RECORD`, `source_root`, `_file_digest`; `drive.identity.PTL_CHANGES`, `drive.aiter_jit`; `validate.runs`: `SIDES`, `deployment_side`, `named_by_prefill`, `prefill_join` | `compass/cost/records.py`, the names and readers of what a recorded run writes; the L3 writers and the L4 readers import it | W15 |
+| the record format | `parity`: `served.served`, `client_run.RAW`, `ARRIVALS`; `run`: `DP_WAKE`, `INTAKE_RECORD`, `LOCAL`, `TOKENIZER_RECORD`, `source_root`, `_file_digest`; `drive.identity.PTL_CHANGES`, `drive.aiter_jit`; `validate.runs`: `SIDES`, `deployment_side`, `named_by_prefill`, `prefill_join` | `compass/cost/records.py`, the names and readers of what a recorded run writes; the L3 writers and the L4 readers import it | W15 |
 | step and op | `flydsl_signature`; `step_labels.group_dummies`, `group_peaks`; `fit.samples.run_fields`, `fit.publish.conditions`, `ranks` | `compass/cost/flydsl_signature.py`; the grouping to `cost/records.py`; the publishing both plugins share to `cost/artifacts` | W15 |
 | ATOM's drivers | `bench.ops`: `_split`, `exchange`, `exchange_at`, `routed_rows`, `signature`, `DP_GROUP`, `_dependent`, `_launched`; `bench.measure`: `read_inputs`, `grid_plan`, `measurement_key`, `view_of`, `_span` | the op plugin (`pricing/op/exchange.py`); `cost/records.py`, since they read a measurement's files | W16 |
 | ATOM's drivers and `atom` | `fit/steps.py`'s `get_hf_config`; `capture/peers.py`'s MoE backend and two-batch-overlap reads; `capture/__init__.py`'s `run.atom_source`, `atom_text`, `host_cpu` and its `capture.{driverless,forward}` calls; `fit/launch_pool.py`'s `runner.pp_send.ipc_constants`; `calib/deploy.py`'s `drive.runfile._engine_args` | an argument the caller passes: the ATOM adapter, or the CLI entry through it, reads ATOM and hands the value down | W16 |
 | L3 → L4 | `cli.OPS`; `cli.refusing` | `OPS` to `engines/atom/drive/record.py`; `refusing` to `compass/cost/refusal.py`, catching a `Refusal` base that `ArtifactRefusal`, `SpecRefusal` and `GpuRefusal` subclass | W16 |
+
+*Revised (2026-12-20, #4855,
+[Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)):* `parity.busy`,
+which the record format's row first sent to `cost/records.py`, stays in ATOM's adapter. It
+walks ATOM's kineto trace, so it reads ATOM rather than naming a run's files, and D138's
+cohesion rule keeps it with ATOM's part. The step fit reaches its `floored` through the
+engine's feature provider (D130), which L2 already reads, so the edge goes without the
+move. Where a row here and D138's split rule place a definition differently, D138's rule
+decides.
 
 *Rejected:* leaving a helper where it is and importing it upward inside a function, as
 several do today: import-linter counts a function-level import like a module-level one,
@@ -1017,8 +1034,11 @@ the rest. The others:
 | `report/split` | 331 | `FILE`, `STEPS`, `_side`: `records` |
 
 The task's script recomputes the table at its own base: W15 and W16 change what L2 reads,
-so a definition such as `parity/busy.py`'s `floored`, ATOM-bound today only through
-`capture`'s ATOM reads, leaves with W15. `bench/runner.py`, which the move leaves in L4
+so a definition this table places may change part. `parity/busy.py`'s `floored` stays in
+ATOM's part: ATOM's feature provider reads it (D130), and the cohesion rule keeps a walk
+over ATOM's trace with ATOM. *Revised (2026-12-20, #4855,
+[Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)):* it first
+left with W15. `bench/runner.py`, which the move leaves in L4
 since nothing imports it by name, is ATOM's: a subclass of ATOM's recording runner that
 `bench/engine.py` names by qualname, part of ATOM's runner seam (D133). W30 moves it to
 `engines/atom/bench/`.
@@ -1141,12 +1161,12 @@ number only: W27 is the last task.
 | D127 | Each LP's channel table and its members come from its engine's adapter, chosen by the run file's `engine`; `compass_harness` depends only on `compass`. | 2026-12-14 (#4815) |
 | D128 | Clock hooks are installed at run time from each adapter's declared module list, revising `01` D1's change 2, D9's item 2 and D1's detector (3); `compass.tools.clock_scan` reports reads outside it; ATOM's plain clock reads move to the list, its semantic hooks stay and are listed; native clock reads get source changes. | 2026-12-14 (#4815) |
 | D129 | A dict registry and one `build_backend(run, deployment)` in L1, called at every construction site, with `Deployment` the engine facts a builder reads; `Module`, the shared roofline helpers and `StepFallbackBackend` move to L1; a run file may carry its readings in place of a store. | 2026-12-14 (#4815) |
-| D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. | 2026-12-14 (#4815) |
+| D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. Revised: the interface adds `floored`, a trace run's drafter busy time less the profiler's floor, which ATOM's provider answers from `parity/busy.py` and the default refuses. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
 | D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
 | D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). | 2026-12-14 (#4815) |
 | D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. | 2026-12-14 (#4815) |
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
-| D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. | 2026-12-14 (#4815) |
+| D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
 | D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |
-| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). | 2026-12-14 (#4815) |
+| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). Revised: `parity/busy.py`'s `floored` stays in ATOM's part, read by ATOM's feature provider. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
