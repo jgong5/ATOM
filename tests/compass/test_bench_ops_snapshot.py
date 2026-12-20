@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: MIT
-"""`compass measure ops`' snapshot of a point's placements beside DeepSeek-V4.1's
+"""`compass measure ops`' snapshot of a point's placements: none of DeepSeek-V4.1's
 score workspace, which ATOM sizes by the batched tokens and `max_model_len`
-and passes whole to `unit_table`, its tile table's writer."""
+and passes whole to `unit_table`, its tile table's writer, and a leaf's views
+at the placements its copies read alone."""
 
 from types import SimpleNamespace
 
 import torch
-from test_bench_ops import _graph, _leaf, _Runner, _t
+from test_bench_ops import KEY, _graph, _leaf, _Runner, _t
 
+from atom.compass import ir
 from atom.compass.bench import ops
+from atom.compass.capture.forward import decode
 from atom.compass.ir.nodes import Reduced
 from atom.utils import forward_context as fctx
 
@@ -98,3 +101,60 @@ def test_unit_table_writes_atom_s_workspace_and_a_reader_keeps_its_placement_s_b
     for p, (_, views) in enumerate(stub.placed):
         name, view = views[sig, "self"]
         assert name == "block_tables" and set(view.flatten().tolist()) == {4 * p + 1}
+
+
+class _Tabled(_Runner):
+    """`_Runner` with a 16 KiB metadata buffer each preparation fills with the
+    batch's first block, plus one."""
+
+    def __init__(self, contexts):
+        super().__init__(contexts)
+        self.forward_vars["tables"] = torch.zeros(4096, dtype=torch.int32)
+
+    def prepare_model(self, batch):
+        self.forward_vars["tables"].fill_(batch[0] + 1)
+        return super().prepare_model(batch)
+
+
+def test_a_point_clones_a_leaf_s_views_at_the_placements_its_copies_read(
+    monkeypatch,
+):
+    # `test_bench_ops`' point of two layers' KV, whose leaf's 10 copies take 5
+    # placements; a leaf reading the 16 KiB buffer whole takes one copy past
+    # twice the 5000-byte cache, at the first placement
+    layers = {f"model.layers.{i}.attn": SimpleNamespace(layer_num=i) for i in (0, 1)}
+    kv = {f"layer_{i}": SimpleNamespace(k_cache=torch.zeros(64, 16, 4)) for i in (0, 1)}
+    monkeypatch.setattr(fctx._forward_kv_cache_context, "kv_cache_data", kv)
+    found = ops.leaves(
+        _graph(
+            _leaf(
+                "aten.nowhere.default",
+                ("q", _t([2, 4], "activation")),
+                ("layer", ir.ContextRef(KEY)),
+                key=KEY,
+            ),
+            _leaf("aten.add_.Tensor", ("self", _t([2, 2048], "metadata", dtype=I32))),
+            layers=2,
+        )["region"]
+    )
+    placed = SimpleNamespace(
+        block_size=16, batch=lambda view, block, slot: (block, slot)
+    )
+    held = {}
+
+    def timed(stub, op, sig, instances, n):
+        # every copy `_time` builds, at the placement `_copy` takes it from
+        copies = [stub._copy(op, sig, instances, c)[0] for c in range(n)]
+        views = [{s for s, _ in v} for _, v in stub.placed]
+        held[op["op"]] = [p for p, sigs in enumerate(views) if sig in sigs], copies
+        return {"cold_ns": 1.0}
+
+    monkeypatch.setattr(ops.Stub, "_time", timed)
+
+    got = ops.Stub(_Tabled(layers), 5_000).point(placed, decode(2), 20, found)
+
+    assert {r["placements"] for r in got} == {5} and not any(
+        "refused" in r for r in got
+    )
+    at, [copy] = held["aten.add_.Tensor"]
+    assert at == [0] and set(copy["self"].flatten().tolist()) == {1}
