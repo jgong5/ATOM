@@ -16,6 +16,8 @@ from starlette.responses import StreamingResponse
 
 from atom.compass import run as compass_run
 from atom.compass.carriers import (
+    answer_header,
+    answer_stamp,
     sse_stamp,
     tracestate_jitter,
     tracestate_stamp,
@@ -308,6 +310,78 @@ class TestTheStreamWriter:
             ("frontend-D->router:stream", s, 2.001) for s in range(len(stamps))
         ]
         assert stamps == [(a, s) for _, s, a in rt.send_log]
+
+
+def _answered(rt, trigger, generation=True):
+    """What a 400 answer to a request served with `trigger`, a `generation`
+    request or not (a scrape), reaches the socket as."""
+    sent = []
+
+    async def socket(message):
+        sent.append(message)
+
+    async def answer():
+        compass_loop._TRIGGER.set(trigger)
+        send = compass_loop._stamping_events(socket, rt, generation=generation)
+        await send({"type": "http.response.start", "status": 400, "headers": []})
+        await send({"type": "http.response.body", "body": b"{", "more_body": True})
+        await send({"type": "http.response.body", "body": b"}"})
+
+    asyncio.run(answer())
+    return sent
+
+
+class TestAnswer:
+    @pytest.mark.parametrize("arrival", [0.0, 12.345, 0.1 + 0.2, float("inf")])
+    def test_round_trip(self, arrival):
+        name, value = answer_header(arrival, 17)
+        assert answer_stamp({name.decode().title(): value.decode()}) == (arrival, 17)
+
+    @pytest.mark.parametrize("headers", [None, {}, {"content-type": "x"}])
+    def test_no_compass_header_reads_as_none(self, headers):
+        assert answer_stamp(headers) is None
+
+    def test_a_malformed_header_is_refused_by_name(self):
+        with pytest.raises(ValueError, match="^malformed compass response header"):
+            answer_stamp({"compass": "a=1.0"})
+
+    def test_a_stamped_request_s_answer_is_stamped_once_whole(self):
+        rt = _runtime(1.0)
+        start, *body = _answered(rt, ("traffic->frontend:http", 0))
+        assert rt.send_log == [(STREAM, 0, 1.0 + STREAM_S)]
+        assert start["headers"] == [answer_header(1.0 + STREAM_S, 0)]
+        assert [m["body"] for m in body] == [b"{", b"}"]
+
+    @pytest.mark.parametrize(
+        "trigger, in_run, generation",
+        [
+            (None, True, True),
+            (("traffic->frontend:http", 0), False, True),
+            (("traffic->frontend:http", 0), True, False),
+        ],
+        ids=["unstamped", "off-run", "scrape"],
+    )
+    def test_an_unstamped_answer_a_scrape_or_one_off_the_run_is_unchanged(
+        self, trigger, in_run, generation
+    ):
+        rt = _runtime(1.0, in_run=in_run)
+        start, *_ = _answered(rt, trigger, generation)
+        assert start["headers"] == [] and rt.send_log == []
+
+    @pytest.mark.parametrize("me", ["frontend-P", "frontend-D"])
+    def test_behind_the_router_lp_no_answer_is_stamped(self, me):
+        table = prefill_decode_table(
+            admission_s=0.54e-3,
+            ipc_s=0.001,
+            stream_s=STREAM_S,
+            router_s=0.004,
+            kv_write_req_s=0.001,
+            router_in_s=0.001,
+        )
+        rt = LPRuntime(LpId(me), table, conn=None)
+        rt.start_run()
+        start, *_ = _answered(rt, ("router->frontend-D:relay", 0))
+        assert start["headers"] == [] and rt.send_log == []
 
 
 def test_a_new_connection_mark_rides_last_in_the_compass_entry():

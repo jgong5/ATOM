@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """`compass advice`: a user's configuration space, expanded.
 
-    compass advice SPACE OUT
+    compass advice SPACE OUT [--layouts]
 
 SPACE is the space file, expanded by `space.expand`; OUT, made when absent,
 gets `CANDIDATES`, the expansion: SPACE's path, its model, machine, store,
@@ -48,6 +48,20 @@ gets each pd point's search, printed with its simulated points and the
 smallest meeting the SLO (`results.sizing`). An SLO-only rerun of a space
 holding a pd point plans its rounds again from the outcomes OUT holds,
 simulating only the points they add.
+
+A budget space is searched in two phases. Phase one judges each side's
+layouts (`check.layouts`), written into OUT's `check.LAYOUTS` and printed;
+with ``--layouts`` nothing more runs, and a space with no budget refuses
+it. Phase two takes each pair of searchable layouts whose 1P1D fits the
+budget as a pd candidate (`space.pairs`), its points checked and started
+as above from the configs phase one resolved, each pair's state added to
+`check.LAYOUTS`. Each started pair's point plans no rounds of its own: per
+concurrency, one cell (`size.Cell`) over those points' searches plans
+rounds of P/D points across the pairs, simulated as a pd point's are, the
+outcomes it reads its rows' (`results.outcomes`), until a round adds
+nothing; `results.SIZING` gets each cell, printed with its simulated points
+(`results.cells`). An SLO-only rerun keeps the layouts, the pairs and their
+starts, and plans each cell's rounds again from the outcomes OUT holds.
 """
 
 import argparse
@@ -57,10 +71,13 @@ from pathlib import Path
 
 from compass.engines.atom.advice import size_inputs
 from compass.engines.atom.advice.check import (
+    LAYOUTS,
     REUSE,
     ROUTER,
     STATES,
     check,
+    layout_lines,
+    layouts,
     lines,
     ranks,
     sized,
@@ -68,7 +85,7 @@ from compass.engines.atom.advice.check import (
     states,
 )
 from compass.tools.advice import dashboard, replay, results, simulate, size
-from compass.tools.advice.space import LMCACHE_PORTS, expand
+from compass.tools.advice.space import LMCACHE_PORTS, expand, pairs
 from compass.tools.cli import refusing
 
 PROG = "compass advice"
@@ -87,34 +104,72 @@ def main(argv: list[str]) -> None:
         type=Path,
         help="a reference layer for the dashboard: its source and its curves",
     )
+    parser.add_argument(
+        "--layouts",
+        action="store_true",
+        help="a budget space's phase one alone: each side's layouts judged",
+    )
     args = parser.parse_args(argv)
     # Whole, so each path and command naming OUT holds from any directory.
     args.out = args.out.resolve()
     expansion = expand(args.space)
+    budgeted = "budget" in expansion
+    if args.layouts and not budgeted:
+        raise ValueError(
+            f"--layouts: {args.space} states no budget, so it generates no layouts"
+        )
     layer = dashboard.reference(args.reference) if args.reference else None
-    lanes = _lanes(expansion)
+    lanes = {} if budgeted else _lanes(expansion)
     args.out.mkdir(parents=True, exist_ok=True)
+    earlier = seen = None
+    if budgeted and not args.layouts:
+        earlier = _only_slo_changed(expansion, args.out)
+    if earlier:
+        # The layouts, the pairs and their starts kept: OUT's expansion.
+        expansion = earlier[0] | {"slo": expansion["slo"]}
+    elif budgeted:
+        listed, seen = layouts(expansion, args.out)
+        print("\n".join(layout_lines(listed)))
+        print(f"each side's layouts in {args.out / LAYOUTS}")
+        if args.layouts:
+            return
+        searchable = {
+            side: {(o["name"], o["mtp"]) for o in laid if o["state"] == "searchable"}
+            for side, laid in listed["sides"].items()
+        }
+        candidates, points = pairs(expansion, searchable)
+        expansion |= {"candidates": candidates, "points": points}
+    if budgeted:
+        lanes = _lanes(expansion)
     _probes(expansion, lanes, args.out)
-    earlier = _only_slo_changed(expansion, args.out)
+    if not budgeted:
+        earlier = _only_slo_changed(expansion, args.out)
     written = args.out / CANDIDATES
     written.write_text(json.dumps(expansion, indent=1) + "\n")
     if earlier:
         again = "nothing checked or simulated"
         if lanes:
             again = "nothing checked, each pd point's rounds planned again"
+        if budgeted:
+            again = "nothing checked, each cell's rounds planned again"
         print(
             f"{args.space} differs from the search in {args.out} only in its SLO: "
             f"its results again, {again}"
         )
-        judged, found, outcome = earlier
+        judged, found, outcome = earlier[1:]
     else:
-        judged, found, outcome = _search(expansion, args.out)
-    searches, shown = _sizing(expansion, judged, found, outcome, lanes, args.out)
+        judged, found, outcome = _search(expansion, args.out, seen)
+        if budgeted:
+            _paired(listed, found, args.out)
+    walk = _cells if budgeted else _sizing
+    walked, shown = walk(expansion, judged, found, outcome, lanes, args.out)
     held = results.results(
         expansion | {"points": shown}, judged, found, outcome, args.out
     )
-    if lanes:
-        print("\n".join(results.sizing(searches, held, args.out)))
+    if budgeted:
+        print("\n".join(results.cells(walked, held, args.out)))
+    elif lanes:
+        print("\n".join(results.sizing(walked, held, args.out)))
     print("\n".join(results.lines(held)))
     print(f"the results in {args.out / results.RESULTS}")
     print(f"the dashboard in {dashboard.write(args.out, written, layer)}")
@@ -122,13 +177,14 @@ def main(argv: list[str]) -> None:
     print(f"{candidates} candidates and {points} points in {written}")
 
 
-def _search(expansion: dict, out: Path) -> tuple[dict, dict, dict]:
-    """Check and simulate `expansion` into `out`, printing each step: its
-    verdicts, states and outcomes."""
+def _search(expansion: dict, out: Path, seen=None) -> tuple[dict, dict, dict]:
+    """Check and simulate `expansion` into `out`, from the configs a phase
+    one resolved into `seen`, printing each step: its verdicts, states and
+    outcomes."""
     # A search stopped before its outcomes holds none, so the next is whole.
     for name in (simulate.SIMULATED, results.RESULTS, results.SIZING, dashboard.FILE):
         (out / name).unlink(missing_ok=True)
-    judged, verdicts = check(expansion, out), out / REUSE
+    judged, verdicts = check(expansion, out, seen), out / REUSE
     found = states(expansion, judged, out)
     if head := judged["head"]:
         print(
@@ -194,6 +250,11 @@ def _sizing(
     points the results show, each pd point sized replaced by the points its
     rounds planned, in their order."""
     searches = _searches(expansion, found, lanes)
+    for name, (point, search, _) in searches.items():
+        try:
+            search.plan()
+        except ValueError as refusal:
+            searches[name] = point, search, _refuse(found, point, refusal)
     rounds = {n: s.rounds[0] for n, (_, s, refused) in searches.items() if not refused}
     ports = {p["lmcache_port"] for p in expansion["points"] if "lmcache_port" in p}
     planned, shown = {}, expansion["points"]
@@ -201,24 +262,14 @@ def _sizing(
         new = []
         for name, taken in rounds.items():
             point, search, _ = searches[name]
-            ones = [_planned(point, p.deployment, ports) for p in taken]
-            said = ", ".join(f"{q['name']} ({p.why})" for q, p in zip(ones, taken))
-            print(f"{name}: round {len(search.rounds)}: {said}")
-            for one in ones:
-                sized(judged, found, point, one)
+            given = [(point, p.deployment, p.why) for p in taken]
+            ones = _round(
+                judged, found, given, ports, f"{name}: round {len(search.rounds)}"
+            )
             planned.setdefault(name, []).extend(ones)
             new += ones
-        if fresh := [p for p in new if p["name"] not in outcome["points"]]:
-            done = simulate.simulate(expansion | {"points": fresh}, judged, found, out)
-            print("\n".join(simulate.lines(done)))
-            outcome |= done | {"points": outcome["points"] | done["points"]}
-            # Every point's outcome, as a rerun reads them.
-            text = json.dumps(outcome, indent=1) + "\n"
-            (out / simulate.SIMULATED).write_text(text)
         shown = [q for p in expansion["points"] for q in planned.get(p["name"], [p])]
-        written = results.results(
-            expansion | {"points": shown}, judged, found, outcome, out
-        )
+        written = _ran(expansion, judged, found, outcome, new, shown, out)
         walked, rounds = rounds, {}
         for name in walked:
             point, search, _ = searches[name]
@@ -227,13 +278,116 @@ def _sizing(
     return searches, shown
 
 
+def _cells(
+    expansion: dict, judged: dict, found: dict, outcome: dict, lanes: dict, out: Path
+) -> tuple[dict, list]:
+    """Walk each concurrency's cell of the budget space `expansion` over its
+    started pairs' searches (`_searches`): each round's points judged as their
+    pair's pd point, those the outcomes `outcome` lack simulated into `out` and
+    joined to it, then the next round planned from their rows, until a round
+    adds nothing. Each cell by its concurrency; and the points the results
+    show: each pair's point not searchable, then each cell's planned points in
+    the order its rounds took them. A pair whose estimate refuses a
+    deployment is refused at that point, out of its cell."""
+    searches = _searches(expansion, found, lanes)
+    candidates = {c["name"]: c for c in expansion["candidates"]}
+    cells, by_pair = {}, {}
+    for n in expansion["workload"]["concurrency"]:
+        held = {}
+        for point, search, _ in searches.values():
+            if point["concurrency"] != n:
+                continue
+            try:
+                search.row(1, 1)
+            except ValueError as refusal:
+                _refuse(found, point, refusal)
+                continue
+            held[point["candidate"]] = search
+            by_pair[point["candidate"], n] = point
+        if held:
+            sides = {pair: candidates[pair]["values"] for pair in held}
+            cells[n] = size.Cell(held, sides, expansion["budget"])
+    rounds = {n: taken for n, cell in cells.items() if (taken := cell.plan())}
+    ports = {p["lmcache_port"] for p in expansion["points"] if "lmcache_port" in p}
+    planned = {n: [] for n in cells}
+    left = [p for p in expansion["points"] if _state(found, p) != "searchable"]
+    shown = left
+    while rounds:
+        new = []
+        for n, taken in rounds.items():
+            given = [(by_pair[t.pair, n], t.deployment, t.why) for t in taken]
+            ones = _round(
+                judged, found, given, ports, f"cell c{n}: round {len(cells[n].rounds)}"
+            )
+            planned[n] += ones
+            new += ones
+        shown = left + [q for n in cells for q in planned[n]]
+        written = _ran(expansion, judged, found, outcome, new, shown, out)
+        walked, rounds = rounds, {}
+        for n in walked:
+            if taken := cells[n].plan(results.outcomes(written, cells[n])):
+                rounds[n] = taken
+    return cells, shown
+
+
+def _round(judged: dict, found: dict, given: list, ports: set, head: str) -> list:
+    """The P/D points of a round's deployments `given`, each its pd point,
+    ``(prefill, decode)`` and why, each judged as its pd point
+    (`check.sized`), printed after `head` with why."""
+    ones = [_planned(point, deployment, ports) for point, deployment, _ in given]
+    said = ", ".join(f"{q['name']} ({why})" for q, (*_, why) in zip(ones, given))
+    print(f"{head}: {said}")
+    for one, (point, *_) in zip(ones, given):
+        sized(judged, found, point, one)
+    return ones
+
+
+def _ran(expansion, judged, found, outcome: dict, new: list, shown: list, out: Path):
+    """Simulate the points of `new` that `outcome` lacks, join their
+    outcomes to it and write them all, as a rerun reads them; then the
+    results of the points `shown`, written."""
+    if fresh := [p for p in new if p["name"] not in outcome["points"]]:
+        done = simulate.simulate(expansion | {"points": fresh}, judged, found, out)
+        print("\n".join(simulate.lines(done)))
+        outcome |= done | {"points": outcome["points"] | done["points"]}
+        text = json.dumps(outcome, indent=1) + "\n"
+        (out / simulate.SIMULATED).write_text(text)
+    return results.results(expansion | {"points": shown}, judged, found, outcome, out)
+
+
+def _state(found: dict, point: dict) -> str:
+    """`point`'s state in `found`, or its candidate's."""
+    held = found[point["candidate"]]
+    return held["points"].get(point["name"], held)["state"]
+
+
+def _refuse(found: dict, point: dict, refusal: ValueError) -> str:
+    """Refuse `point` in `found` with the estimate's `refusal`: why."""
+    why = str(refusal)
+    found[point["candidate"]]["points"][point["name"]] = {
+        "state": "refused",
+        "why": [why],
+        "made_by": [],
+    }
+    return why
+
+
+def _paired(listed: dict, found: dict, out: Path) -> None:
+    """Add each pair's state in `found`, its candidate's, to phase one's
+    `listed`, written into `out`'s `LAYOUTS`, and print it."""
+    for name, state in found.items():
+        listed["pairs"][name] = {"state": state["state"], "why": state["why"]}
+        why = f": {'; '.join(state['why'])}" if state["why"] else ""
+        print(f"pair {name}: {state['state']}{why}")
+    (out / LAYOUTS).write_text(json.dumps(listed, indent=1) + "\n")
+
+
 def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
     """Each pd point of `expansion` whose state in `found` is searchable,
     its inputs read from its start's records (`size_inputs.inputs`) and the
-    replay's `lanes` at its concurrency, and its search's first round planned:
-    its point, search and None, by its name. An input's refusal refuses its
-    candidate in `found`, leaving its points out; the estimate's refuses the
-    point there, kept with why."""
+    replay's `lanes` at its concurrency: its point, its search, which has
+    planned no round, and None, by its name. An input's refusal refuses its
+    candidate in `found`, leaving its points out."""
     candidates = {c["name"]: c for c in expansion["candidates"]}
     traces, searches = expansion["workload"]["traces"], {}
     for point in expansion["points"]:
@@ -256,13 +410,7 @@ def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
             }
             continue
         search = size.Search(size.inputs(got, lanes[point["concurrency"]], traces))
-        refused = None
-        try:
-            search.plan()
-        except ValueError as refusal:
-            refused = str(refusal)
-            held["points"][name] = {"state": "refused", "why": [refused], "made_by": []}
-        searches[name] = point, search, refused
+        searches[name] = point, search, None
     return searches
 
 
@@ -282,15 +430,22 @@ def _planned(point: dict, deployment: tuple, ports: set) -> dict:
 
 
 def _only_slo_changed(expansion: dict, out: Path) -> tuple | None:
-    """The verdicts, states and outcomes of the search `out` holds, when
-    `expansion` differs from it in its SLO alone; else None."""
+    """The expansion, verdicts, states and outcomes of the search `out`
+    holds, when `expansion` differs from it in its SLO alone; else None. A
+    budget space's candidates and points are its pairs, which the check's
+    phase one gives, so they are left out of the comparison."""
     held = [out / n for n in (CANDIDATES, REUSE, STATES, simulate.SIMULATED)]
     if not all(path.is_file() for path in held):
         return None
     was, now = json.loads(held[0].read_text()), json.loads(json.dumps(expansion))
+    if "budget" in now:
+        was, now = (
+            {k: v for k, v in one.items() if k not in ("candidates", "points")}
+            for one in (was, now)
+        )
     if was.pop("slo") == now.pop("slo") or was != now:
         return None
-    return tuple(json.loads(path.read_text()) for path in held[1:])
+    return tuple(json.loads(path.read_text()) for path in held)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ from atom.compass.artifacts import ArtifactStore
 from atom.compass.capture.forward import _engine, missed, structure
 from atom.compass.capture.graph import Traced
 from atom.compass.ir import Graph, Op
+from atom.compass.run import traced_source
 from atom.compass.run.step_grid import differ, keyed
 
 V3 = pathlib.Path(__file__).with_name("deepseek_v3_config.json")
@@ -56,7 +57,9 @@ def published(tmp_path, at):
     store = ArtifactStore(tmp_path / "store")
     graph = Graph(Traced(at, SHAPE), Op("aiter.fused_moe", "opaque_leaf", (), ()))
     model = compass_run._file_digest(str(tmp_path / V3.stem), "config.json")
-    capture.publish(store, graph, model, {"arch": ARCH}, 1, [], "trace ops")
+    capture.publish(
+        store, graph, model, {"arch": ARCH}, 1, [], "trace ops", traced_source()
+    )
     return store
 
 
@@ -67,8 +70,8 @@ def test_a_tp_1_lookup_misses_a_graph_traced_at_pcp_2_and_a_pcp_2_one_finds_it(
     store = published(tmp_path, traced)
     read = decode(tmp_path, monkeypatch)
 
-    assert capture.lookup(store, read, SHAPE) is None
-    assert capture.lookup(store, traced, SHAPE) is not None
+    assert capture.lookup(store, read, SHAPE, traced_source()) is None
+    assert capture.lookup(store, traced, SHAPE, traced_source()) is not None
     assert engines(traced, read) == [
         "prefill_context_parallel_size 2 in the graph and None here"
     ]
@@ -84,11 +87,11 @@ def test_a_default_pcp_2_lookup_misses_a_graph_traced_with_the_merge_off(
     monkeypatch.delenv(MERGE)
     read = decode(tmp_path, monkeypatch, "-pcp", "2")
 
-    assert capture.lookup(store, read, SHAPE) is None
-    assert capture.lookup(store, traced, SHAPE) is not None
+    assert capture.lookup(store, read, SHAPE, traced_source()) is None
+    assert capture.lookup(store, traced, SHAPE, traced_source()) is not None
     named = "env ATOM_PCP_MOE_MERGE '0' in the graph and None here"
     assert engines(traced, read) == [named]
-    assert named in missed(store, capture.graph_key(read, SHAPE))
+    assert named in missed(store, capture.graph_key(read, SHAPE, traced_source()))
 
 
 def test_a_lookup_under_a_merge_off_engine_file_finds_its_graph_from_any_process(
@@ -105,4 +108,4 @@ def test_a_lookup_under_a_merge_off_engine_file_finds_its_graph_from_any_process
 
     assert stated[MERGE] == "0"
     assert read == traced
-    assert capture.lookup(store, read, SHAPE) is not None
+    assert capture.lookup(store, read, SHAPE, traced_source()) is not None

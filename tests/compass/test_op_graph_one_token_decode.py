@@ -56,7 +56,7 @@ from atom.compass.capture import graph_key, population_shapes
 from atom.compass.capture.forward import _batch, decode, structure
 from atom.compass.fit import ops as fit_ops
 from atom.compass.parity import busy
-from atom.compass.run import _op_graphs
+from atom.compass.run import _op_graphs, traced_source
 
 #: Two rows decoding one token each, replayed at rung 2.
 ONE_A_ROW = view((1, 90, True), (1, 9, True), rung=2)
@@ -308,7 +308,7 @@ def test_a_run_reads_a_dp_decode_verifying_none_from_its_own_graph(tmp_path):
     for shape in ("decode B=2", "decode B=2 V=0"):
         graph = json.dumps({"region": {"op": shape}}).encode()
         store.publish(
-            graph_key(at, shape),
+            graph_key(at, shape, traced_source()),
             provenance=stanza("compass trace ops"),
             topology=Topology(),
             conditions=run_readings(config.model),

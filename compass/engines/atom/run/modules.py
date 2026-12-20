@@ -374,11 +374,10 @@ split prefill is not priced under: a drafter, two-batch overlap.
 """
 
 import dataclasses
-import re
 
 import torch
 
-from compass.cost.work import CONTEXT, ELEMENT_BYTES, UNCLASSIFIED, Module
+from compass.cost.work import CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -539,7 +538,6 @@ K3_MLA = K3 + "model.KimiFullAttention"
 #: The attentions whose sparse MLA is priced: DeepSeek-V3.2's, GLM-5-Next's
 #: and Kimi-K3.1's.
 DSA = (DSA_ATTENTION, GLM_MLA, K3_MLA)
-LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 #: The module a walk under prefill context parallelism holds, unclassified,
 #: for a model whose split prefill is not priced.
 PCP = (

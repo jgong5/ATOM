@@ -21,6 +21,7 @@ from test_calib_v1_tools import HOST, _config, _law, _vector
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.backends.step_linear import KDA, KDA_CHUNK
 from atom.compass.calib import columns, deploy, design, engine, ident
+from atom.compass.drive.runfile import _engine_args
 
 KDA_DEPLOYMENT = {"kda_state": True, "prefix_unit": 512}
 
@@ -60,9 +61,11 @@ def test_a_kda_deployment_states_each_rows_state_work():
 
 
 def test_a_kda_model_s_record_states_kda_state(tmp_path):
-    got = deploy.from_record(_record_dir(tmp_path / "kda", kda=True))
+    got = deploy.from_record(_record_dir(tmp_path / "kda", kda=True), _engine_args)
     assert got["kda_state"] is True
-    assert "kda_state" not in deploy.from_record(_record_dir(tmp_path / "dense"))
+    assert "kda_state" not in deploy.from_record(
+        _record_dir(tmp_path / "dense"), _engine_args
+    )
 
 
 def test_the_kda_columns_are_counted_by_the_backend_with_the_rows_padding():
@@ -136,10 +139,10 @@ def test_a_kda_records_prefix_unit_is_where_its_requests_resume(tmp_path):
     starts where its previous one ended, is no resume point."""
     anchors = _record_dir(tmp_path / "anchors", kda=True)
     _lines(anchors, [(0, 8192, 8192), (0, 1000, 9192), (1, 64, 16320), (2, 448, 896)])
-    assert deploy.from_record(anchors)["prefix_unit"] == 64
+    assert deploy.from_record(anchors, _engine_args)["prefix_unit"] == 64
     rungs = _record_dir(tmp_path / "rungs", kda=True)
     _lines(rungs, [(0, 4096, 4096), (0, 2000, 6096), (1, 300, 8492), (2, 50, 12338)])
-    assert deploy.from_record(rungs)["prefix_unit"] == 4096
+    assert deploy.from_record(rungs, _engine_args)["prefix_unit"] == 4096
     fresh = _record_dir(tmp_path / "fresh", kda=True)
     _lines(fresh, [(0, 8000, 8000), (1, 64, 64)])
-    assert deploy.from_record(fresh)["prefix_unit"] == 4096
+    assert deploy.from_record(fresh, _engine_args)["prefix_unit"] == 4096

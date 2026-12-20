@@ -29,6 +29,7 @@ from atom.compass.bench import ops
 from atom.compass.capture.forward import decode, structure
 from atom.compass.capture.graph import Traced
 from atom.compass.ir import Graph, Op
+from atom.compass.run import traced_source
 from atom.compass.run.step_grid import BUCKETS, keyed
 
 V3 = pathlib.Path(__file__).with_name("deepseek_v3_config.json")
@@ -142,7 +143,9 @@ def published(store, config, leaf):
     at = structure(config, "decode", True, ARCH)
     graph = Graph(Traced(at, "decode B=4"), Op(leaf, "opaque_leaf", (), ()))
     model = compass_run._file_digest(config.model, "config.json")
-    return capture.publish(store, graph, model, {"arch": ARCH}, 8, [], "trace ops")
+    return capture.publish(
+        store, graph, model, {"arch": ARCH}, 8, [], "trace ops", traced_source()
+    )
 
 
 @pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
