@@ -358,31 +358,47 @@ compass_atomesh() {
         "$ATOMESH" 2>&1) || { WHY="ATOMESH, ${out##*$'\n'}"; return 92; }
 }
 
-# compass_gate_inputs ROOT: with COMPASS_GATE_INPUTS set, exports each input
-# ROOT's gate_inputs.txt lists from that directory, as `gate_inputs.sh check`
-# prints them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names
-# exported. Returns 92 with WHY set when the check refuses the directory or
-# router_binary refuses ATOMESH. Unset, exports nothing.
+# compass_scenario_tree ROOT: whether ROOT's tests/compass reads the slice
+# model, as a tree with the scenario tests does; each gate sets their inputs
+# on such a tree.
+compass_scenario_tree() {
+    grep -rqs ATOM_COMPASS_SLICE_MODEL "$1/tests/compass"
+}
+
+# compass_gate_inputs ROOT: exports each input ROOT's gate_inputs.txt lists from
+# the directory COMPASS_GATE_INPUTS names, as `gate_inputs.sh check` prints
+# them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names exported.
+# A scenario tree (compass_scenario_tree) needs both: returns 92 with WHY naming
+# each one missing or refused, ATOMESH when router_binary refuses it and
+# COMPASS_GATE_INPUTS when it is unset or the check refuses the directory.
+# Another tree with COMPASS_GATE_INPUTS unset exports nothing.
 compass_gate_inputs() {
-    local root=$1 err out line
+    local root=$1 err out line miss=()
     GATE_INPUTS=()
-    [ -n "${COMPASS_GATE_INPUTS:-}" ] || return 0
-    err=$(mktemp) || { WHY="mktemp failed"; return 96; }
-    out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err") || {
-        cat "$err" >&2
-        WHY="COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')"
+    if [ -z "${COMPASS_GATE_INPUTS:-}" ]; then
+        compass_scenario_tree "$root" || return 0
+        miss+=("COMPASS_GATE_INPUTS is unset; this tree's scenario cases read the inputs gate_inputs.sh builds")
+    else
+        err=$(mktemp) || { WHY="mktemp failed"; return 96; }
+        if out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err"); then
+            while IFS= read -r line; do
+                export "$line"
+                GATE_INPUTS+=("${line%%=*}")
+                printf 'input:  %s\n' "$line"
+            done <<<"$out"
+        else
+            cat "$err" >&2
+            miss+=("COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')")
+        fi
         rm -f "$err"
-        return 92
-    }
-    rm -f "$err"
-    while IFS= read -r line; do
-        export "$line"
-        GATE_INPUTS+=("${line%%=*}")
-        printf 'input:  %s\n' "$line"
-    done <<<"$out"
-    compass_atomesh "$root" || return 92
-    GATE_INPUTS+=(ATOMESH)
-    printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+    fi
+    if compass_atomesh "$root"; then
+        GATE_INPUTS+=(ATOMESH)
+        printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+    else
+        miss=("$WHY" "${miss[@]}")
+    fi
+    [ "${#miss[@]}" -eq 0 ] || { WHY=$(printf '%s; ' "${miss[@]}"); WHY=${WHY%; }; return 92; }
 }
 
 # A SKIPPED line from a test that cargo-builds atomesh, taken where `cargo
@@ -522,6 +538,18 @@ compass_gpu_skips() {
     done < <(compass_gpu_skip_lines "$1")
 }
 
+# compass_marked_files ROOT PATH...: the test files under PATH..., relative to
+# the tree ROOT, that hold a capability-marked case, one a line. Where a GPU
+# target's nodes hold no driver-run inputs, such a case would skip, and a marked
+# case that skips fails (tests/compass/driver_run_skips.py), so gate_gpu.sh and
+# gate_targeted.sh leave these files out there: the CPU gate runs them.
+compass_marked_files() {
+    local root=$1
+    shift
+    (cd "$root" && python -m pytest "$@" --collect-only -q -p no:cacheprovider --rootdir "$root" -m capability 2>/dev/null) |
+        sed -n 's/::.*//p' | sort -u
+}
+
 # compass_cargo_lock MESH: copies into atomesh's directory MESH, unless it has
 # one, the lockfile the image built atomesh with (COMPASS_CARGO_LOCK, default
 # /app/ATOM/atom/mesh/Cargo.lock). The tree ignores Cargo.lock, and offline
@@ -530,6 +558,70 @@ compass_gpu_skips() {
 compass_cargo_lock() {
     local lock=${COMPASS_CARGO_LOCK:-/app/ATOM/atom/mesh/Cargo.lock}
     [ -e "$1/Cargo.lock" ] || [ ! -r "$lock" ] || cp "$lock" "$1/Cargo.lock"
+}
+
+# The CPU gates' default pytest process counts: gate_cpu.sh runs tests/compass
+# as DEFAULT_SHARDS processes and the rest of tests/ as DEFAULT_REST_SHARDS
+# more; gate_targeted.sh runs its selection in as many as both.
+DEFAULT_SHARDS=16
+DEFAULT_REST_SHARDS=4
+
+# compass_pack TABLE N FILE...: prints "<process> <file>" for each FILE, dealt
+# to processes 0..N-1 longest first, each to the process with the fewest
+# seconds so far by TABLE (cpu_gate_durations.txt), then the fewest files. An
+# unlisted file, or every file when TABLE is unreadable, counts 0.
+compass_pack() {
+    local table=$1 n=$2
+    shift 2
+    printf '%s\n' "$@" |
+        awk -v table="$table" 'BEGIN { while ((getline l < table) > 0) if (split(l, a, " ") == 2 && a[1] !~ /^#/) t[a[2]] = a[1] }
+            { print ($0 in t ? t[$0] : 0), $0 }' |
+        sort -k1,1gr -k2,2 |
+        awk -v n="$n" '{ m = 0; for (i = 1; i < n; i++) if (s[i] < s[m] || (s[i] == s[m] && c[i] < c[m])) m = i
+            s[m] += $1; c[m]++; print m, $2 }'
+}
+
+# compass_own SUFFIX BASETEMP: sets OWN to the caller's pytest arguments, ARGS,
+# with SUFFIX appended to a --junitxml or --basetemp path, so pytest processes
+# that run at once each write their own: a shared one is overwritten or cleared
+# by every process. Without a caller's --basetemp, OWN carries
+# --basetemp=BASETEMP, a short path of the process's own: under one shared root
+# pytest numbers each running session's directory, ten or more of them add a
+# digit, and a test's ZMQ ipc path under tmp_path then passes the socket path
+# limit of 107 characters.
+compass_own() {
+    local a prev= own=
+    OWN=()
+    for a in "${ARGS[@]}"; do
+        case $prev in --junitxml | --junit-xml | --basetemp) a=$a$1 ;; esac
+        case $a in --junitxml=* | --junit-xml=* | --basetemp=*) a=$a$1 ;; esac
+        case $a in --basetemp | --basetemp=*) own=1 ;; esac
+        prev=$a
+        OWN+=("$a")
+    done
+    [ -n "$own" ] || OWN+=(--basetemp="$2")
+}
+
+# compass_cargo_serial LOGS MESH: for a gate whose pytest processes run at once,
+# when cargo is on PATH, puts first on PATH a cargo written into LOGS/bin;
+# returns 96 with WHY set when it cannot.
+#
+# More than one of these processes runs cargo in atom/mesh, and on NFS cargo
+# takes no lock on atom/mesh/target: two builds there at once delete each
+# other's artifacts (#2587). So every process finds cargo through a wrapper
+# that runs one started in atom/mesh only under a lock they all share, and any
+# other cargo as it is. A cargo started inside a locked one, as atomesh's build
+# script runs `cargo --version`, finds the lock's path in
+# COMPASS_GATE_CARGO_LOCK and runs without it, instead of waiting on its parent.
+compass_cargo_serial() {
+    local CARGO_BIN FLOCK LOGS=$1 MESH=$2
+    CARGO_BIN=$(command -v cargo) || return 0
+    FLOCK=$(command -v flock) || { WHY="flock not found, so cargo in atom/mesh cannot run one process at a time"; return 96; }
+    mkdir "$LOGS/bin" &&
+        printf '#!/usr/bin/env bash\nL=%q\ncase $(pwd -P)/ in %q/*)\n    [ "${COMPASS_GATE_CARGO_LOCK:-}" = "$L" ] ||\n        { exec 9>>"$L" && %q 9 && export COMPASS_GATE_CARGO_LOCK=$L || exit; } ;;\nesac\nexec %q "$@"\n' \
+            "$LOGS/cargo.lock" "$(cd "$MESH" && pwd -P)" "$FLOCK" "$CARGO_BIN" >"$LOGS/bin/cargo" &&
+        chmod +x "$LOGS/bin/cargo" || { WHY="cannot write the cargo wrapper"; return 96; }
+    export PATH=$LOGS/bin:$PATH
 }
 
 # compass_held_port [N]: the first of N ports in a row (default 1), each one
@@ -661,14 +753,15 @@ compass_sim_router_refusal() {
 }
 
 # compass_on_arch RUN_FILE: the words ahead of `-m MODULE` that start a simulated
-# server under on_arch on RUN_FILE's machine's arch, as `compass run` starts its
-# own (compass/engines/atom/drive/serve.py); none when RUN_FILE names no machine.
+# server under on_arch at the arch ATOM builds RUN_FILE's model at, as `compass
+# run` starts its own (compass/engines/atom/drive/serve.py); none when RUN_FILE
+# names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
 from atom.compass.drive.serve import ON_ARCH
-from atom.compass.run import _machine
+from atom.compass.runner.overrides import build_arch
 run = json.load(open(sys.argv[1]))
-"machine" in run and print(*ON_ARCH, _machine(run).value("device.arch"))' "$1"
+"machine" in run and print(*ON_ARCH, build_arch(run))' "$1"
 }
 
 # compass_wait_up WHAT PID URL [CHECK...]: return once URL answers; exit 1 if

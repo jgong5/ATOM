@@ -45,7 +45,7 @@ STEP = BatchView(
         RequestShape(1, 4000, True),
         RequestShape(1, 9000, True),
     ),
-    capture_rung=4,
+    graph_rows=4,
 )
 
 # Terms that grow with each request's history, charged on the paged layers.

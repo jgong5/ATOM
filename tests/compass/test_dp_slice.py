@@ -130,7 +130,9 @@ def run_dp_slice(
     (`cost_overrides`), its readings entry published on the machine's arch
     (`publish_entry_on_arch`); the parity record holds every stage's."""
     out.mkdir()
-    with held_ports(2) as (clock_port, port):
+    # A DP master port of its own: ATOM's default, 29500, is every DP run's on
+    # the host, and the CPU gate runs several at once.
+    with held_ports(3) as (clock_port, port, dp_port):
         run_file = _run_file(
             out,
             clock_endpoint=f"tcp://127.0.0.1:{clock_port}",
@@ -144,6 +146,7 @@ def run_dp_slice(
             PYTHONPATH=str(TREE),
             AITER_LOG_LEVEL="WARNING",
             ATOM_COMPASS_PARITY_RECORD=str(out / "parity"),
+            ATOM_DP_MASTER_PORT=str(dp_port),
         )
         args = ["--model", MODEL, "--host", "127.0.0.1", "--server-port", str(port)]
         args += width

@@ -29,7 +29,7 @@ also state the EP width ATOM built their handle for, `num_ep_ranks`, which
 their rows no longer give.
 
 aiter's comm-fused MoE, which ATOM takes where aiter holds winners for the
-card and the layer (`driverless.NAMES`), reduces across its group inside its
+card and the layer (`device.product_name`), reduces across its group inside its
 own stage 2: one `declared` op, `COMM_FUSED` (`comm_fused`). Under DP its
 input rows are gathered first by the DP group's `all_gatherv`, the call
 `atom.model_ops.moe:all_gatherv` makes, declared as that one.

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+#
+# `compass` on its own, apart from ATOM: what an engine's image installs. The
+# root pyproject.toml ships the same package inside ATOM's distribution, with
+# the `compass` console script.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+# PyPI's `compass` is an unrelated project with its own top-level `compass`.
+name = "compass-sim"
+version = "0.1.0"
+description = "Compass: a performance simulator for LLM inference engines."
+requires-python = ">=3.10"
+# The third-party imports of compass.core, compass.cost and compass.pricing.
+dependencies = ["torch", "numpy", "scipy", "pyzmq", "msgspec"]
+
+[tool.setuptools]
+package-dir = {"compass" = "."}
+
+# package-dir alone lists no subpackage, so they are found from the parent
+# directory, by their dotted names.
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["compass", "compass.*"]
+
+# The device and network files sit in directories that are not packages;
+# parity compiles blocked.cpp at run time.
+[tool.setuptools.package-data]
+compass = ["**/*.json", "engines/atom/parity/blocked.cpp"]

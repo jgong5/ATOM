@@ -18,9 +18,9 @@ the vector's `short_knee` K: a MoE prefill reads every routed expert's weights
 until each expert's rows fill a tile, a floor a short chunk pays that the
 tokens term does not (`step_linear_fit.SHORT_HINGE_ENV`);
 and then `moe_rows`, the rows the data-parallel group's MoE gather carries
-(`BatchView.moe_rows`), which every rank's MoE runs on.
+(`BatchView.moe_routed_rows`), which every rank's MoE runs on.
 After `moe_rows` it may add `serial_moe_rows`: `moe_rows` on a step the group did
-not split for two-batch overlap (`BatchView.tbo_tokens` None), else 0, the MoE
+not split for two-batch overlap (`BatchView.micro_batch_tokens` None), else 0, the MoE
 rows no second micro-batch overlaps.
 Then it may add `cold_peer_rows` (`cold_peer_rows`): the rows the group's MoE
 gather carries from the rank's peers, `moe_rows` less its own tokens, times one
@@ -76,7 +76,7 @@ output prefill steps of 2-4 real ranks 3-6% low in-sample (about 8 ms a real
 peer) and on the c=64-512 targets alike, their middle chunks within 2%.
 After `seqs` and `out` it may add `peer_small` and `peer_large` (`peer_share`):
 on a data-parallel rank's own prefill forward, output or middle chunk, whose
-peers run real rows (its group's MoE gather, `BatchView.moe_rows`, carrying
+peers run real rows (its group's MoE gather, `BatchView.moe_routed_rows`, carrying
 more rows than its own tokens), 1 in the first where those peer rows are under
 `PEER_SMALL` of its own and 1 in the second where they are not, else 0; 0 on
 one rank and on a dummy forward. Each rank's forward waits on its peers' at
@@ -88,7 +88,7 @@ record, beside a larger peer 6-10 ms and beside a dummy 1-3 ms, both ranks'
 device windows alike and their host launches long done.
 Then, for a model with KDA layers (`kda_layers`: Kimi-K3), it may add `KDA`, the
 recurrent state work its step does beside the tokens (`kda_columns`), four of
-them the step's `BatchView.kda` counts: `kda_seqs`, the rows holding a KDA
+them the step's `BatchView.recurrent_state` counts: `kda_seqs`, the rows holding a KDA
 state (each read and written once); `kda_saves`, the midstep checkpoints the
 forward writes; `kda_forks`, the rows that read their state from another slot
 (a prefix-cache hit resuming at a checkpoint slot; Kimi-K3.1's PAGE-backed
@@ -100,7 +100,7 @@ paged checkpoint copies run before the forward; and, off the rows,
 of the chunks themselves is `tokens / c` but for it: on synthetic Kimi records
 (`tests/compass/test_step_linear_kda.py`) its VIF against the other columns was
 1.2e5, the padding's 2.0. A vector with these columns states its
-`kda_chunk`, which must be `KDA_CHUNK`, and a step stating no `kda` counts is
+`kda_chunk`, which must be `KDA_CHUNK`, and a step stating no `recurrent_state` is
 refused.
 Last, a prefill vector may add `padding`, the rows its token graph runs past
 the step's tokens (`token_padding`): ATOM replays a prefill's first layers at
@@ -160,7 +160,7 @@ its `stage`, ``(rank, stages)``, which the runner holds to its own.
 
 A decode vector may add one MoE column over `n`, the real tokens the step's
 MoE runs on: a data-parallel group's gathered tokens (`BatchView.moe_tokens`),
-or on one rank, which has no `moe_rows`, the step's own; a data-parallel step
+or on one rank, which has no `moe_routed_rows`, the step's own; a data-parallel step
 stating no `moe_tokens` is refused. The column is `moe_tokens`, `n` itself, or
 `moe_experts`, the routed experts those tokens are expected to reach,
 `E (1 - (1 - K/E)^m)` for the law's `moe_routing` `{"experts": E, "top_k": K}`,
@@ -222,11 +222,12 @@ a declared vector filled from the fitted rungs beside it, under a hull holding
 no point (`step_linear_fit.fill_rungs`), named under the law's `filled` and, by
 law, its `filled_rungs`.
 
-A law fitted on records of a DeepSeek-V4.1 mono decode (`backends.mono`) states
-their plan under `mono.KEY` and keys each decode vector by rung and the route
-its steps took (`decode_key`), a draft law's by the draft's: a step is priced
-by the vector of its rung and its `BatchView.mono` route, and refused where
-that pair has none or the step states no route.
+A law fitted on records of a DeepSeek-V4.1 mono decode states their routing
+plan under `ROUTING` and keys each decode vector by rung and the route its
+steps took (`decode_key`), a draft law's by the draft's: a step is priced by
+the vector of its rung and the route the deployment's feature provider takes
+it on (`FeatureProvider.route`), and refused where that pair has none or the
+provider states no route.
 
 A law fitted on an MTP record holds a draft law of its own form under `draft`.
 Its terms, named `draft.<kind>.<feature>`, are the step's `draft_terms`, priced from the
@@ -323,6 +324,7 @@ import copy
 import math
 from collections.abc import Mapping
 
+from compass.cost import features as step_features
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import (
     DP_DUMMY_NO_DRAFT,
@@ -348,13 +350,13 @@ from compass.cost.shape import (
     sum_tokens,
 )
 from compass.cost.work import activated_experts
-from compass.engines.atom import mono
 from compass.pricing.step.copy_contention import LAW_KEY as CONTENTION_KEY
 from compass.pricing.step.copy_contention import law_entry
+from compass.pricing.step.launch import ENGINE
 
 PREFILL = ("step", "tokens", "query_square", "query_cached")
 HISTORY = PREFILL + ("history",)
-#: A KDA model's prefill columns: `BatchView.kda`'s counts in its order, then the
+#: A KDA model's prefill columns: `BatchView.recurrent_state`'s counts in its order, then the
 #: prefill rows' chunk padding (`kda_columns`).
 KDA = ("kda_seqs", "kda_saves", "kda_forks", "kda_moves", "kda_pad_blocks")
 #: The chunk, in tokens, Kimi-K3's KDA prefill recurrence runs its rows in: aiter's
@@ -420,6 +422,9 @@ PROPOSE = ("step", "seqs")
 PROPOSE_EXTRA = ("tokens", "query_cached")
 EAGER = "eager"
 SOURCE = "step-linear"
+#: The law's key holding the routing plan its records ran under, which keys
+#: its decode vectors by route too (`decode_key`).
+ROUTING = "mono"
 EXTRAPOLATED = "step-linear-extrapolated"
 UNIFORM_ROUTING = "uniform routing"
 #: The entries a vector keeps of what earlier steps priced (`_Vector.kept`).
@@ -428,7 +433,7 @@ KEPT = 1024
 
 def decode_key(rung: int | None, route: str | None = None) -> str:
     """A law's decode vector key: the rung, `EAGER` for an eager step; under a
-    mono plan, then ``/`` and the route (`backends.mono.ROUTES`)."""
+    routing plan, then ``/`` and the route (a provider's `routes`)."""
     key = EAGER if rung is None else str(rung)
     return key if route is None else f"{key}/{route}"
 
@@ -442,10 +447,14 @@ def key_parts(key: str) -> tuple[int | None, str | None]:
 
 def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
     """The key of `law`'s decode vector that prices a step replaying `rung`'s
-    graph: under a mono plan with the route such a step takes
-    (`mono.rung_route`), the target's at `part` 0, the draft's at 1."""
-    plan = law.get(mono.KEY)
-    return decode_key(rung, plan and mono.rung_route(plan, rung)[part])
+    graph: under a routing plan with the route such a step takes, no rank of
+    its group prefilling, the target's at `part` 0, the draft's at 1."""
+    plan = law.get(ROUTING)
+    if plan is None:
+        return decode_key(rung)
+    replay = BatchView((RequestShape(1, 1, True),), graph_rows=rung)
+    routed = step_features.provider(ENGINE).routed(plan).route(replay)
+    return decode_key(rung, routed[part])
 
 
 class _Kept(dict):
@@ -619,24 +628,24 @@ def gdn_state_layers(model_type, layer_types) -> int:
 
 
 def kda_columns(view: BatchView) -> tuple | None:
-    """`KDA`'s columns of `view`'s step: its `kda` counts, then the padding of
+    """`KDA`'s columns of `view`'s step: its `BatchView.recurrent_state` counts, then the padding of
     its prefill rows' last chunks of `KDA_CHUNK` tokens, in chunks, the
     chunked recurrence running each row from its own first token; no padding
     on a step whose rows hold no state (a data-parallel dummy's). None for a
     view stating no counts."""
-    if view.kda is None:
+    if view.recurrent_state is None:
         return None
     padded = (
-        sum(-r.query_tokens % KDA_CHUNK for r in view.prefill) if view.kda[0] else 0
+        sum(-r.query_tokens % KDA_CHUNK for r in view.prefill) if view.recurrent_state[0] else 0
     )
-    return (*view.kda, padded / KDA_CHUNK)
+    return (*view.recurrent_state, padded / KDA_CHUNK)
 
 
 def moe_tokens(view: BatchView) -> int | None:
     """The real tokens `view`'s MoE runs on: its data-parallel group's, or on
-    one rank, which has no `moe_rows`, its own decode rows'. None for a
+    one rank, which has no `moe_routed_rows`, its own decode rows'. None for a
     data-parallel view that states no group tokens."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return sum_tokens(view.decode)
     return view.moe_tokens
 
@@ -667,9 +676,9 @@ def token_bucket(view: BatchView, buckets: tuple[int, ...]) -> int | None:
     (`group_needs_eager`), all of which ATOM runs eagerly
     (`ForwardMode._pad_to_token_graph`). None for a data-parallel view
     stating no `group_max_tokens`."""
-    if view.tbo_tokens or view.group_needs_eager:
+    if view.micro_batch_tokens or view.group_needs_eager:
         return 0
-    peak = sum_tokens(view.requests) if view.moe_rows is None else view.group_max_tokens
+    peak = sum_tokens(view.requests) if view.moe_routed_rows is None else view.group_max_tokens
     if peak is None:
         return None
     return next((b for b in buckets if b >= peak), 0)
@@ -700,21 +709,21 @@ def gather_rows(view: BatchView, buckets: tuple[int, ...], ranks: int) -> int | 
     """The rows `view`'s data-parallel group's MoE gather carries on a prefill
     step of `ranks` ranks: `ranks` times the `token_bucket` it replays, to
     which every rank pads its rows, or, run eagerly, the variable-length
-    gather's `moe_rows`; 0 on one rank. None for a data-parallel view stating
+    gather's `moe_routed_rows`; 0 on one rank. None for a data-parallel view stating
     no `group_max_tokens`."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return 0
     bucket = token_bucket(view, buckets)
     if bucket is None:
         return None
-    return ranks * bucket if bucket else view.moe_rows
+    return ranks * bucket if bucket else view.moe_routed_rows
 
 
 def gather_pad_rows(
     view: BatchView, buckets: tuple[int, ...], ranks: int
 ) -> int | None:
     """The pad rows `view`'s data-parallel group's MoE gather carries on a
-    prefill step of `ranks` ranks, `gather_rows` less `moe_rows`: `ranks`
+    prefill step of `ranks` ranks, `gather_rows` less `moe_routed_rows`: `ranks`
     times the `token_bucket` it replays less the rows its ranks scheduled,
     rows that reach no expert; 0 on a step run eagerly, whose
     variable-length gather carries no pad, and on one rank. None for a
@@ -722,7 +731,7 @@ def gather_pad_rows(
     rows = gather_rows(view, buckets, ranks)
     if rows is None:
         return None
-    return max(rows - (view.moe_rows or 0), 0)
+    return max(rows - (view.moe_routed_rows or 0), 0)
 
 
 def gather_column(
@@ -754,8 +763,8 @@ def tail_peers(view: BatchView, ranks: int) -> int:
     rank's own prefill forward at a step its group runs a finishing prompt's
     tail at (`BatchView.group_tail`), the group's other ranks that run real
     rows, `ranks` less one less `group_dummies`; else 0, on one rank (no
-    `moe_rows`), on a dummy forward, on a decode and at a step with no tail."""
-    if view.moe_rows is None or view.dp_dummy or not view.prefill:
+    `moe_routed_rows`), on a dummy forward, on a decode and at a step with no tail."""
+    if view.moe_routed_rows is None or view.dp_dummy or not view.prefill:
         return 0
     if not view.group_tail:
         return 0
@@ -766,14 +775,14 @@ def uneven_rows(
     view: BatchView, buckets: tuple[int, ...], ranks: int, min_spread: float
 ) -> int | None:
     """The rows of `view`'s group's variable-length MoE gather where its
-    group of `ranks` ranks runs it uneven: its `moe_rows` where its
+    group of `ranks` ranks runs it uneven: its `moe_routed_rows` where its
     `moe_imbalance` at `min_spread` is not 0, else 0 (on a step that replays
     a token graph and on one rank too). None for a data-parallel view stating
     no `group_max_tokens`."""
     idle = moe_imbalance(view, buckets, ranks, min_spread)
     if idle is None:
         return None
-    return view.moe_rows if idle else 0
+    return view.moe_routed_rows if idle else 0
 
 
 def moe_imbalance(
@@ -781,19 +790,19 @@ def moe_imbalance(
 ) -> int | None:
     """The rows by which `view`'s group of `ranks` ranks runs its
     variable-length MoE gather uneven: `ranks` times its `group_max_tokens`
-    less its `moe_rows`, where that is at least `min_spread` times
-    `moe_rows`, else 0; 0 on a step that replays a token graph
+    less its `moe_routed_rows`, where that is at least `min_spread` times
+    `moe_routed_rows`, else 0; 0 on a step that replays a token graph
     (`token_bucket`), whose ranks all run the bucket, and on one rank. None
     for a data-parallel view stating no `group_max_tokens`."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return 0
     bucket = token_bucket(view, buckets)
     if bucket is None or view.group_max_tokens is None:
         return None
     if bucket:
         return 0
-    idle = ranks * view.group_max_tokens - view.moe_rows
-    return idle if idle > 0 and idle >= min_spread * view.moe_rows else 0
+    idle = ranks * view.group_max_tokens - view.moe_routed_rows
+    return idle if idle > 0 and idle >= min_spread * view.moe_routed_rows else 0
 
 
 def row_padding(rows) -> int:
@@ -807,7 +816,7 @@ def row_padding(rows) -> int:
 def padded(view: BatchView) -> int:
     """1 when `view`'s decode rows are fewer than its capture rung, the graph
     it replays running pad rows, else 0; 0 for an eager step (no rung)."""
-    rung = view.capture_rung
+    rung = view.graph_rows
     return int(rung is not None and len(view.decode) < rung)
 
 
@@ -815,7 +824,7 @@ def peer_tokens(view: BatchView) -> int | None:
     """The real MoE tokens `view`'s data-parallel peers bring to its group's
     gather: `moe_tokens` less its own decode rows' tokens, 0 on one rank. None
     for a data-parallel view stating no `moe_tokens`."""
-    if view.moe_rows is None:
+    if view.moe_routed_rows is None:
         return 0
     if view.moe_tokens is None:
         return None
@@ -849,14 +858,14 @@ def dummy_view(view: BatchView) -> BatchView:
     return dataclasses.replace(
         view,
         requests=(RequestShape(1, 1, False),),
-        capture_rung=None,
+        graph_rows=None,
         produces_output=True,
         dp_dummy=True,
         group_prefills=True,
         draft_bs=None,
         target_bs=None,
         image_tokens=0,
-        kda=None if view.kda is None else (0,) * len(view.kda),
+        recurrent_state=None if view.recurrent_state is None else (0,) * len(view.recurrent_state),
     )
 
 
@@ -879,14 +888,14 @@ def eager_dummy(view: BatchView, buckets: tuple[int, ...]) -> tuple[int, int] | 
 
 def peer_share(view: BatchView) -> tuple[int, int]:
     """`PEER_SHARE`'s counts for `view`: on a data-parallel rank's own prefill
-    forward whose peers run real rows, `moe_rows` less its own tokens, (1, 0)
+    forward whose peers run real rows, `moe_routed_rows` less its own tokens, (1, 0)
     where those rows are under `PEER_SMALL` of its own and (0, 1) where they
-    are not; else (0, 0), on one rank, which has no `moe_rows`, and on a dummy
+    are not; else (0, 0), on one rank, which has no `moe_routed_rows`, and on a dummy
     forward too."""
-    if view.moe_rows is None or view.dp_dummy:
+    if view.moe_routed_rows is None or view.dp_dummy:
         return 0, 0
     own = sum_tokens(view.requests)
-    peers = view.moe_rows - own
+    peers = view.moe_routed_rows - own
     if own <= 0 or peers <= 0:
         return 0, 0
     small = peers < PEER_SMALL * own
@@ -895,14 +904,14 @@ def peer_share(view: BatchView) -> tuple[int, int]:
 
 def cold_peer_rows(view: BatchView) -> float | None:
     """`view`'s `cold_peer_rows`: the rows its data-parallel group's MoE gather
-    carries from its peers, `moe_rows` less its own tokens (a dummy forward's
+    carries from its peers, `moe_routed_rows` less its own tokens (a dummy forward's
     one row), times one less its `prefill_duty`; 0 on one rank, which has no
-    `moe_rows`. None for a data-parallel view stating no `prefill_duty`."""
-    if view.moe_rows is None:
+    `moe_routed_rows`. None for a data-parallel view stating no `prefill_duty`."""
+    if view.moe_routed_rows is None:
         return 0.0
     if view.prefill_duty is None:
         return None
-    peers = max(view.moe_rows - sum_tokens(view.requests), 0)
+    peers = max(view.moe_routed_rows - sum_tokens(view.requests), 0)
     return peers * (1.0 - min(max(view.prefill_duty, 0.0), 1.0))
 
 
@@ -968,19 +977,20 @@ class StepLinearLaw:
             )
             for stage, spec in (law.get("stage_prefill") or {}).items()
         }
-        # Under a mono plan each decode vector is keyed (rung, route), else by rung.
-        self.mono = law.get(mono.KEY)
+        # Under a routing plan each decode vector is keyed (rung, route), else by rung.
+        self.mono = law.get(ROUTING)
+        routes = step_features.provider(ENGINE).routes
         self.decode = {}
         for key, spec in law["decode"].items():
             rung, route = key_parts(key)
             if (route is None) != (self.mono is None) or route not in (
                 None,
-                *mono.ROUTES,
+                *routes,
             ):
                 raise ValueError(
                     f"decode vector {key}: a law keys a decode vector by rung and "
                     "one of the routes "
-                    f"{', '.join(mono.ROUTES)} exactly where it states a mono plan"
+                    f"{', '.join(routes)} exactly where it states a mono plan"
                 )
             self.decode[rung if route is None else (rung, route)] = _Vector(
                 f"decode rung {key}",
@@ -1061,13 +1071,13 @@ class StepLinearLaw:
                 f"{list(self.propose.features)}"
             )
 
-    def key(self, view: BatchView, part: int = 0):
+    def key(self, view: BatchView, route, part: int = 0):
         """The `decode` key of the vector pricing `view`'s decode: its rung,
-        under a mono plan with its route, the target's at `part` 0, the
-        draft's at 1; None there on a view stating no route."""
+        under a routing plan with `route`, the route the step takes, the
+        target's at `part` 0, the draft's at 1; None there without a route."""
         if self.mono is None:
-            return view.capture_rung
-        return view.mono and (view.capture_rung, view.mono[part])
+            return view.graph_rows
+        return route and (view.graph_rows, route[part])
 
 
 def _at_stage(self, stage: int) -> "StepLinearLaw":
@@ -1093,9 +1103,15 @@ class StepLinearBackend(CostBackend):
     """Prices a step as its features times the law's coefficients, one term each."""
 
     def __init__(
-        self, law: StepLinearLaw, dp: int = 1, stage: tuple[int, int] | None = None
+        self,
+        law: StepLinearLaw,
+        dp: int = 1,
+        stage: tuple[int, int] | None = None,
+        features: step_features.FeatureProvider | None = None,
     ) -> None:
         self.law = law
+        # The deployment's provider: the route it takes a decode on keys its vector.
+        self.features = features or step_features.FeatureProvider()
         self.dp = dp
         self.stage = stage
         self.treatments = (UNIFORM_ROUTING,) if dp > 1 else ()
@@ -1137,12 +1153,13 @@ class StepLinearBackend(CostBackend):
         idle = idle_group_dummy(
             batch_view, self.dp, self.law.idle_group, self.law.fitted_on, SOURCE
         )
-        if idle is not None and self.law.key(batch_view) not in self.law.decode:
+        route = self.features.route(batch_view)
+        if idle is not None and self.law.key(batch_view, route) not in self.law.decode:
             return idle
         beside = eager_beside_peer(batch_view, SOURCE)
         if (
             beside is not None
-            and self.law.key(batch_view) not in self.law.decode
+            and self.law.key(batch_view, route) not in self.law.decode
             and not idle_group(batch_view, self.dp)
         ):
             return beside
@@ -1188,11 +1205,11 @@ class StepLinearBackend(CostBackend):
             if "short_hinge" in vector.features:
                 counts += (max(0, vector.knee - sum_tokens(prefill)),)
             if "moe_rows" in vector.features:
-                if batch_view.moe_rows is None:
+                if batch_view.moe_routed_rows is None:
                     raise self._refuse(batch_view, "no MoE gather rows on this step")
-                counts += (batch_view.moe_rows,)
+                counts += (batch_view.moe_routed_rows,)
             if "serial_moe_rows" in vector.features:
-                counts += (0 if batch_view.tbo_tokens else batch_view.moe_rows,)
+                counts += (0 if batch_view.micro_batch_tokens else batch_view.moe_routed_rows,)
             if "cold_peer_rows" in vector.features:
                 cold = cold_peer_rows(batch_view)
                 if cold is None:
@@ -1272,8 +1289,8 @@ class StepLinearBackend(CostBackend):
             if vector.short is not None:
                 counts += (max(0, vector.short - sum_tokens(prefill)),)
         else:
-            rung, kind = batch_view.capture_rung, "decode"
-            key = law.key(batch_view, int(bool(what)))
+            rung, kind = batch_view.graph_rows, "decode"
+            key = law.key(batch_view, self.features.route(batch_view), int(bool(what)))
             vector = law.decode.get(key)
             if vector is None:
                 on = ""

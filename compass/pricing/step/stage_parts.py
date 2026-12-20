@@ -30,3 +30,21 @@ def host_part(host: dict, stages: int, stage: int, what: str) -> dict:
     if "laws" not in host and "stages" not in host:
         return host
     return stage_part(host, stages, stage, what)
+
+
+def stage_vectors(entry: dict) -> bool:
+    """Whether the run file's step linear law `entry` prices a pipeline's
+    stages by vectors of its own (opt-in, `compass fit steps --stage-record`
+    and ``--stage-draft``): no parts under ``stages``, but a later stage's
+    prefill vector (``stage_prefill``) or the stage that runs the drafter
+    (``draft_stage``). A law stating parts and either is refused: it says
+    both how its stages are priced and that they are not."""
+    vectors = bool(entry.get("stage_prefill")) or entry.get("draft_stage") is not None
+    if vectors and "stages" in entry:
+        raise ValueError(
+            "the run file's step linear law holds a part per stage under stages "
+            "and stage_prefill or draft_stage beside them; a pipeline's law is "
+            "either, the parts of compass fit steps on its stages' records or the "
+            "one entry of its --stage-record and --stage-draft"
+        )
+    return vectors

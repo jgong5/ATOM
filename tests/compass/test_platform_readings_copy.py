@@ -111,7 +111,7 @@ def test_several_copies_at_one_device_and_ptl_take_stack(tmp_path, monkeypatch):
     assert said.endswith("--stack names one")
 
     picked = compose("mi355x", store, "disabled", stack_of(other["key"]))
-    assert picked.value("device.software_pinned_to.aiter") == "9205e1059"
+    assert picked.value("device.software_pinned_to")["aiter"] == "9205e1059"
     notes = picked.value("provenance.notes")
     assert notes.endswith(f"as {key.token()} in a committed copy")
 

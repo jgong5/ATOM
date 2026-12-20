@@ -44,9 +44,7 @@ SHARED = {"context": 7e-10, "graph_padding": 2e-11}
 
 
 def _view(contexts, rung):
-    return BatchView(
-        tuple(RequestShape(1, n, True) for n in contexts), capture_rung=rung
-    )
+    return BatchView(tuple(RequestShape(1, n, True) for n in contexts), graph_rows=rung)
 
 
 def _truth(rung, shared=False):

@@ -6,7 +6,7 @@
 
 `measure ops`' own arguments but `--gpu` and `--out`. The process declares
 card 0 of the MI455 A0 node as it read (`test_capture_mi455_cells.A0`), or
-with `--arch` the device a capture declares for ARCH (`driverless.DEVICES`),
+with `--arch` the device a capture declares for ARCH (`driverless.declared`),
 and ATOM's TP group in itself (`driverless.group`), then runs `ops.measure` on
 the graphs of the store, one rank, in a capture's fake mode
 (`driverless_mode`, the capture's `_patches`): ATOM's runner is built as the
@@ -39,7 +39,9 @@ copy, on the first placement. OUT gets one record a leaf: its point, its
 verdict (`LAUNCH` with the kernels it launched, `REFUSED` with the reason,
 or `UNTOLD`, which a fake tensor's missing values stopped), the buffers its
 KV and metadata arguments bound, each one's identity (`identity`), and that
-of each its later occurrences take apart (`later`, `ops.QUERIED`).
+of each its later occurrences take apart (`later`, `ops.QUERIED`); a leaf
+timed in bands of its plane's rows (`ops.Stub._bands`), each band's rows,
+verdict, buffers and identities (`bands`), its own those of its first band.
 """
 
 import contextlib
@@ -401,7 +403,10 @@ def main(out, argv) -> None:
 
     def journaled(path, records):
         for r in records:
-            r["identity"] = seen.get(r["leaf"], {})
+            bands = r.get("bands", ())
+            for band in bands:
+                band["identity"] = seen.get((r["leaf"], *band["rows"]), {})
+            r["identity"] = bands[0]["identity"] if bands else seen.get(r["leaf"], {})
             r["later_identity"] = later.get(r["leaf"], {})
         return journal(path, records)
 
@@ -494,17 +499,27 @@ def main(out, argv) -> None:
         stack.enter_context(fake)
         stack.enter_context(torch.inference_mode())
         got = ops.measure(config, todo, args.llc_mib << 20)
-    records = []
-    for r in got:
+
+    def told(r):
         state, why = verdict(r)
         kernels = json.loads(why) if state == LAUNCH else []
         why = "" if state == LAUNCH else why
+        return {"verdict": state, "why": why, "kernels": kernels} | {
+            "bound": r.get("metadata", {}),
+            "identity": r.get("identity", {}),
+        }
+
+    records = []
+    for r in got:
         records.append(
             {k: r[k] for k in ("shape", "op", "leaf")}
-            | {"verdict": state, "why": why, "kernels": kernels}
-            | {"bound": r.get("metadata", {})}
-            | {"identity": r.get("identity", {})}
+            | told(r)
             | {"later": r.get("later_identity", {})}
+            | (
+                {"bands": [{"rows": b["rows"]} | told(b) for b in r["bands"]]}
+                if "bands" in r
+                else {}
+            )
         )
     pathlib.Path(out).write_text(json.dumps(records, indent=1))
 

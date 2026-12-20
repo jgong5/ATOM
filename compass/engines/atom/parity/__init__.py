@@ -46,7 +46,7 @@ real runner writes and flushes its finished lines at each forward instead,
 never waiting on a window still open, so a worker that dies keeps every line
 finished by its last forward. A real line also
 carries `launch`, where its model's launch provider declares features
-(`backends.launch_features`), and `blocked_ns`, where the worker loaded the
+(`features`), and `blocked_ns`, where the worker loaded the
 blocking-call tool (`blocked`): the nanoseconds its thread spent in each HIP
 call that blocked, from the launch's entry to its token read's, or to
 the launch's exit on a forward with no such wait. A simulated runner's line is
@@ -105,7 +105,7 @@ from itertools import pairwise, zip_longest
 import numpy as np
 
 from compass.cost.json_file import read_json, read_jsonl
-from compass.engines.atom.launch_features import GRAPHS, architecture
+from compass.engines.atom.features import GRAPHS, architecture, route
 from compass.engines.atom.parity.mono import for_runner
 from compass.pricing.step.step_labels import DRAFT_PASSES, join_stamps
 
@@ -236,8 +236,8 @@ class StepRecord:
         gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
         view has it, `group_needs_eager` where it is true, `kda`, a KDA
         model's state counts (`projection.kda_counts`), and `mono`, the
-        DeepSeek-V4.1 mono route a simulated runner states on the view
-        (`backends.mono.route`). The view's mode is the one `forward` settled, stamped by
+        DeepSeek-V4.1 mono route a simulated runner's plan takes the view on
+        (`features.route`). The view's mode is the one `forward` settled, stamped by
         `run_model` under `forward_mode`; without one it is `forward_mode`'s,
         which runs the DP collective itself. Each prefill window is added to its request's
         digest; the line holding a request's final chunk names it under
@@ -345,26 +345,29 @@ class StepRecord:
         line["rows"] = tuple(
             (r.query_tokens, r.context_tokens, r.decode) for r in view.requests
         )
-        line["rung"] = view.capture_rung
-        if view.moe_rows is not None:
-            line["moe_rows"] = view.moe_rows
-        if view.draft_moe_rows is not None:
-            line["draft_moe_rows"] = view.draft_moe_rows
+        line["rung"] = view.graph_rows
+        if view.moe_routed_rows is not None:
+            line["moe_rows"] = view.moe_routed_rows
+        if view.draft_moe_routed_rows is not None:
+            line["draft_moe_rows"] = view.draft_moe_routed_rows
         for field in (
             "draft_bs",
             "draft_rows",
             "target_bs",
             "moe_tokens",
-            "tbo_tokens",
         ):
             if getattr(view, field) is not None:
                 line[field] = getattr(view, field)
+        if view.micro_batch_tokens is not None:
+            line["tbo_tokens"] = view.micro_batch_tokens
         if view.group_needs_eager:
             line["group_needs_eager"] = True
-        if view.kda is not None:
-            line["kda"] = view.kda
-        if view.mono is not None:  # a simulated runner's DeepSeek-V4.1 mono route
-            line["mono"] = list(view.mono)
+        if view.recurrent_state is not None:
+            line["kda"] = view.recurrent_state
+        # A simulated runner's DeepSeek-V4.1 mono plan (`run._mono_plan`) routes it.
+        routed = route(getattr(runner, "__dict__", {}).get("compass_mono"), view)
+        if routed is not None:
+            line["mono"] = list(routed)
         self.pending.append((line, window))
         # A simulated step is priced, not timed, and nothing grades a
         # write-through record's time: their finished lines are written now.

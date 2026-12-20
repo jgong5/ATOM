@@ -56,7 +56,7 @@ def _rows(rng, lo, hi):
 def _price(view, law=LAW):
     q = np.array([r.query_tokens for r in view.prefill])
     n = np.array([r.context_tokens for r in view.prefill])
-    x = (1, q.sum(), (q * q).sum(), (q * (n - q)).sum(), view.moe_rows)
+    x = (1, q.sum(), (q * q).sum(), (q * (n - q)).sum(), view.moe_routed_rows)
     x += peer_share(view)
     return float(np.dot([law[k] for k in LAW], x))
 
@@ -83,7 +83,7 @@ def _line(r, i, view, enter, seconds, dummy=False):
             "named": [],
             "rows": rows,
             "rung": None,
-            "moe_rows": view.moe_rows,
+            "moe_rows": view.moe_routed_rows,
             "t_enter_ns": round(enter * 1e9),
             "t_launch_ns": [round(enter * 1e9)] * 2,
             "t_recv_ns": [round(enter * 1e9)] * 2,
@@ -114,9 +114,9 @@ def _record(tmp_path, seed=0, n=420, slow=None):
         else:
             peer = ()
         moe = own + sum(r.query_tokens for r in peer)
-        views = [BatchView(big, moe_rows=moe, produces_output=output)]
+        views = [BatchView(big, moe_routed_rows=moe, produces_output=output)]
         if peer:
-            views.append(BatchView(peer, moe_rows=moe, produces_output=output))
+            views.append(BatchView(peer, moe_routed_rows=moe, produces_output=output))
         price = max(map(_price, views))
         seconds = price
         if slow and kind == "small" and i % slow == 0:
@@ -127,7 +127,9 @@ def _record(tmp_path, seed=0, n=420, slow=None):
             lines[1].append(_line(1, i, views[1], t, seconds))
         else:
             dummy = BatchView(
-                (RequestShape(1, 1, False),), moe_rows=moe, produces_output=output
+                (RequestShape(1, 1, False),),
+                moe_routed_rows=moe,
+                produces_output=output,
             )
             lines[1].append(_line(1, i, dummy, t, seconds, dummy=True))
         t += seconds
@@ -148,11 +150,11 @@ def test_peer_share_marks_a_prefill_beside_a_peer_s_real_rows_by_their_share():
         (9000, True, (0, 1)),
         (4000, True, (0, 0)),  # a peer's dummy row is no row of the gather
     ):
-        view = BatchView(rows, moe_rows=moe, produces_output=output)
+        view = BatchView(rows, moe_routed_rows=moe, produces_output=output)
         assert peer_share(view) == want
     # One rank, and a dummy forward, carry neither.
     assert peer_share(BatchView(rows, produces_output=True)) == (0, 0)
-    assert peer_share(dummy_view(BatchView(rows, moe_rows=9000))) == (0, 0)
+    assert peer_share(dummy_view(BatchView(rows, moe_routed_rows=9000))) == (0, 0)
     # They are indicators, not hull coordinates.
     features = ("step", "tokens", *PEER_SHARE, "padding")
     assert hull_axes(features) == (1, 4)
@@ -175,7 +177,7 @@ def test_the_law_prices_peer_share_on_output_and_middle_chunks():
         (9000, False, 0.0, 0.007),
         (4000, True, 0.0, 0.0),
     ):
-        view = BatchView(rows, moe_rows=moe, dp_rank=0, produces_output=output)
+        view = BatchView(rows, moe_routed_rows=moe, dp_rank=0, produces_output=output)
         terms = {t.name: t.seconds for t in backend.price(view).terms}
         assert terms["prefill.peer_small"] == pytest.approx(small)
         assert terms["prefill.peer_large"] == pytest.approx(large)

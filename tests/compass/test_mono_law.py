@@ -33,6 +33,7 @@ from atom.compass.backends.step_linear_fit import (
 from atom.compass.calib.engine import proxied
 from atom.compass.drive import lacking
 from atom.compass.run import idle_group_s
+from compass.cost.features import FeatureProvider
 
 #: DEP8's plan as a recording runner states it (`parity.mono.recorded_plan`).
 RECORDED = {
@@ -79,9 +80,21 @@ def _mono_record(path, steps, recorded=RECORDED):
     return path
 
 
+#: Each view `_view` made, with the route its step took.
+_TAKEN = []
+
+
+class _Taken(FeatureProvider):
+    """A deployment's provider taking each view `_view` made on its route."""
+
+    def route(self, view):
+        return next((route for v, route in _TAKEN if v is view), None)
+
+
 def _view(rows, rung, route):
-    shapes = tuple(RequestShape(*r) for r in rows)
-    return BatchView(shapes, capture_rung=rung, mono=route)
+    view = BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
+    _TAKEN.append((view, route))
+    return view
 
 
 def _vector(step: float) -> dict:
@@ -114,7 +127,7 @@ def test_a_rung_whose_steps_took_two_routes_holds_a_vector_for_each(tmp_path):
         assert got["step"] == pytest.approx(step, rel=1e-6)
         assert got["context"] == pytest.approx(CONTEXT, rel=1e-6)
 
-    backend = StepLinearBackend(StepLinearLaw(law))
+    backend = StepLinearBackend(StepLinearLaw(law), features=_Taken())
     rows = [(1, 5000, True), (1, 7000, True)]
     for route, step in (("mono", 0.011), ("std", 0.020)):
         view = _view(rows, 3, (route, "std"))
@@ -196,7 +209,8 @@ def test_a_law_keys_routes_exactly_where_it_states_a_plan():
         StepLinearLaw(_law({"6/fast": _vector(1.0)}))
     # A law without a plan prices a step stating a route by its rung alone.
     plain = StepLinearBackend(
-        StepLinearLaw({"provenance": "p", "decode": {"6": _vector(1.0)}})
+        StepLinearLaw({"provenance": "p", "decode": {"6": _vector(1.0)}}),
+        features=_Taken(),
     )
     assert plain.price(_view([(1, 100, True)], 6, ("mono", "std"))).seconds == 1.0
 

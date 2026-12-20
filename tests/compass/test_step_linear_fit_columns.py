@@ -58,13 +58,13 @@ BUCKETS = (256, 512, 1024, 2048, 4096)
 
 def _decode(contexts, rung, **fields):
     rows = tuple(RequestShape(1, n, True) for n in contexts)
-    return BatchView(rows, capture_rung=rung, **fields)
+    return BatchView(rows, graph_rows=rung, **fields)
 
 
 def _prefill(tokens, peak=None, moe=None, **fields):
     rows = (RequestShape(tokens, tokens, False),)
     return BatchView(
-        rows, moe_rows=moe, moe_tokens=moe, group_max_tokens=peak, **fields
+        rows, moe_routed_rows=moe, moe_tokens=moe, group_max_tokens=peak, **fields
     )
 
 
@@ -87,9 +87,9 @@ def test_row_padding_is_the_rows_own_rectangle_and_the_rung_adds_the_rest():
 
 def test_peer_tokens_are_the_group_tokens_less_the_rank_s_own():
     rows = [100, 200]
-    assert peer_tokens(_decode(rows, 2, moe_rows=8, moe_tokens=7)) == 5
+    assert peer_tokens(_decode(rows, 2, moe_routed_rows=8, moe_tokens=7)) == 5
     assert peer_tokens(_decode(rows, 2)) == 0  # one rank: no peers
-    assert peer_tokens(_decode(rows, 2, moe_rows=8)) is None
+    assert peer_tokens(_decode(rows, 2, moe_routed_rows=8)) is None
 
 
 def test_gather_rows_carry_every_rank_s_bucket_under_a_token_graph():
@@ -118,7 +118,7 @@ def test_gather_pad_rows_are_the_gather_s_rows_past_those_its_ranks_scheduled():
     assert gather_pad_rows(_prefill(200, moe=350), BUCKETS, DP) is None
     for view in (graphed, _prefill(2000, peak=5000, moe=6000)):
         rows = gather_rows(view, BUCKETS, DP)
-        assert gather_pad_rows(view, BUCKETS, DP) == rows - view.moe_rows
+        assert gather_pad_rows(view, BUCKETS, DP) == rows - view.moe_routed_rows
         for feature in ("gather_rows", "gather_pad_rows"):
             got = gather_column(feature, view, BUCKETS, DP)
             assert got == {
@@ -187,7 +187,7 @@ def _law(prefill=PREFILL, decode=DECODE, **prefill_spec) -> dict:
 
 def test_the_backend_prices_each_column_by_the_function_the_fit_counts_it_with():
     backend = StepLinearBackend(StepLinearLaw(_law()), DP)
-    view = _decode([90_000, 20_000], 4, moe_rows=DP * 4, moe_tokens=9)
+    view = _decode([90_000, 20_000], 4, moe_routed_rows=DP * 4, moe_tokens=9)
     terms = {t.name: t.seconds for t in backend.price(view).terms}
     assert terms["decode.row_padding"] == pytest.approx(5e-8 * 70_000)
     assert terms["decode.peer_tokens"] == pytest.approx(4e-5 * (9 - 2))
@@ -235,7 +235,7 @@ def test_the_backend_prices_uneven_rows_by_the_function_the_fit_counts_it_with()
 def test_a_step_stating_no_group_count_a_column_reads_is_refused():
     backend = StepLinearBackend(StepLinearLaw(_law()), DP)
     with pytest.raises(CostRefused, match="no MoE group tokens"):
-        backend.price(_decode([10, 20], 4, moe_rows=DP * 4))
+        backend.price(_decode([10, 20], 4, moe_routed_rows=DP * 4))
     with pytest.raises(CostRefused, match="gather_rows is counted from"):
         backend.price(_prefill(200, moe=350))
 
@@ -371,7 +371,8 @@ def _decode_groups(seed, n, law, widths=(1, RUNG + 1), routing=ROUTING):
             for r, w in enumerate(rows)
         ]
         views = [
-            _decode(c, RUNG, moe_rows=DP * RUNG, moe_tokens=sum(rows)) for c in contexts
+            _decode(c, RUNG, moe_routed_rows=DP * RUNG, moe_tokens=sum(rows))
+            for c in contexts
         ]
         prices = [_decode_price(v, law, routing) for v in views]
         assert int(np.argmax(prices)) == slow
@@ -390,7 +391,9 @@ def _decode_records(path, groups):
         record = _record(path / f"dp{r}.jsonl", steps)
         lines = [json.loads(line) for line in record.read_text().splitlines()]
         for line, (v, _) in zip(lines, groups):
-            line.update(dp_rank=r, moe_rows=v[r].moe_rows, moe_tokens=v[r].moe_tokens)
+            line.update(
+                dp_rank=r, moe_rows=v[r].moe_routed_rows, moe_tokens=v[r].moe_tokens
+            )
         record.write_text("".join(json.dumps(line) + "\n" for line in lines))
         paths.append(record)
     return paths
@@ -608,7 +611,7 @@ def test_the_gather_columns_are_fitted_and_the_vector_states_width_and_spread(
         views = [
             BatchView(
                 (RequestShape(*rows[0]),),
-                moe_rows=moe,
+                moe_routed_rows=moe,
                 moe_tokens=moe,
                 group_max_tokens=peak,
             )

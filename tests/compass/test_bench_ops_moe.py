@@ -21,7 +21,6 @@ from atom.compass.bench import ops
 from atom.compass.bench.routing import Reach
 from atom.compass.capture.forward import decode, prefill
 from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import PINNED
 from atom.model_ops.fused_moe.expert_layout import determine_expert_map
 from atom.utils import forward_context as fctx
 
@@ -440,7 +439,7 @@ def _published(tmp_path, monkeypatch, record):
     spec = MachineSpec.from_mapping(json.loads(machine.read_text()))
     run = {
         "device": [{"index": 0, "name": spec.value("device.name")}],
-        "stack": {c: spec.value(f"device.software_pinned_to.{c}") for c in PINNED},
+        "stack": spec.value("device.software_pinned_to"),
         "ptl": spec.values.get("device.ptl", "disabled"),
         "host_key": {"model": "sha256:" + "0" * 64, "host_cpu": "cpu", "atom": "a"},
         "source": {"revision_kind": "tree", "revision": "a" * 40},

@@ -50,6 +50,8 @@ import itertools
 from collections import deque
 from dataclasses import dataclass, field, replace
 
+from compass.cost.deployment import Deployment
+from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
 from compass.pricing.step import stage_parts
@@ -57,8 +59,6 @@ from compass.pricing.step.calib.deploy import Config
 from compass.pricing.step.calib.design import Lane, Segment, Session
 from compass.pricing.step.step_labels import PACED_S
 from compass.pricing.step.step_linear import (
-    StepLinearBackend,
-    StepLinearLaw,
     dummy_view,
     key_parts,
     rung_key,
@@ -146,7 +146,9 @@ class Law:
         )
         self.params = params
         self.stage = stage
-        self.backend = StepLinearBackend(StepLinearLaw(params), dp=dp)
+        self.backend = build_backend(
+            {"step_linear": params}, Deployment(dp=dp, dp_attention=True)
+        )
         host = host_law.get("params", host_law) if host_law else {}
         self.host = stage_parts.host_part(host, n, at, "host laws").get("laws", {})
         self.refused = 0
@@ -330,7 +332,7 @@ class Engine:
             )
             view = BatchView(
                 shapes,
-                moe_rows=moe if dp else None,
+                moe_routed_rows=moe if dp else None,
                 moe_tokens=moe if dp else None,
                 produces_output=any(q == req.left for req, q in rows),
                 dp_rank=k if dp else None,
@@ -339,7 +341,7 @@ class Engine:
                 group_max_tokens=max(tokens.values()) if dp else None,
                 group_tail=tail and dp,
                 prefill_duty=self.ranks[k].duty.at(t),
-                kda=dep.kda(shapes),
+                recurrent_state=dep.recurrent_state(shapes),
             )
             ranks.append((k, view, *self.law.price(view)))
         peer = ranks[0][1]
@@ -418,14 +420,14 @@ class Engine:
             )
             view = BatchView(
                 rows,
-                capture_rung=rung,
-                moe_rows=(rung or widest) * dep.dp * q if dp else None,
+                graph_rows=rung,
+                moe_routed_rows=(rung or widest) * dep.dp * q if dp else None,
                 moe_tokens=moe if dp else None,
                 produces_output=True,
                 dp_rank=k if dp else None,
                 group_dummies=dummies,
                 prefill_duty=self.ranks[k].duty.at(t),
-                kda=dep.kda(rows),
+                recurrent_state=dep.recurrent_state(rows),
             )
             ranks.append((k, view, *self.law.price(view)))
         priced = max(range(len(ranks)), key=lambda i: (ranks[i][2], i))

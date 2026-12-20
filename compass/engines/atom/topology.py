@@ -25,6 +25,7 @@ from compass.core.clock.channels import (
 )
 from compass.core.clock.identity import LpId
 from compass.core.clock.registry import LpRegistry
+from compass.core.runfile import LOCAL_GRANTS, STORE_PAIRED, WIDE_LOCAL_GRANTS
 
 #: Run-file keys for how many deployments of each prefill-decode side run.
 INSTANCES = {"P": "prefill_instances", "D": "decode_instances"}
@@ -47,18 +48,11 @@ KV_SERVE = "kv_serve"
 #: it): `prefill_decode_table`'s `early_handoff`. A run file without it runs
 #: no early handoff, whatever the variable says (`run.answers_early`).
 KV_EARLY_HANDOFF = "kv_early_handoff"
-#: The run-file key that gives grants their ceilings.
-LOCAL_GRANTS = "local_grants"
-#: The run-file key that widens those ceilings.
-WIDE_LOCAL_GRANTS = "wide_local_grants"
 #: The run-file key that takes a decode stream's events but its last past LP
 #: ``router``.
 STREAM_BYPASS = "stream_bypass"
 #: The run-file key of the decode lead's declarations and promises.
 DECODE_LEAD = "decode_lead"
-#: The run-file key that declares LP mooncake_store's calls answered in pairs
-#: (`channels.ChannelTable.mark_paired`); it rides the decode lead.
-STORE_PAIRED = "store_paired"
 #: The run-file key that says the deployment runs RapidServe.
 RAPIDSERVE = "rapidserve"
 #: The ``lmcache`` entry's key that ATOM's lookup driver thread runs
@@ -841,7 +835,8 @@ def least_output_step(run: dict) -> float:
     prefill vector; 0 s under ``step_roofline``, whose roofline only an
     engine's meta build can price, under any other backend, and on a
     pipelined prefill side, whose stages promise nothing."""
-    from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
+    from compass.cost.deployment import Deployment
+    from compass.pricing import build_backend
 
     if run.get("step_roofline") or STEP_LINEAR not in run or _pp(run, "P") > 1:
         return 0.0
@@ -850,7 +845,7 @@ def least_output_step(run: dict) -> float:
     )
     return min(
         (
-            StepLinearBackend(StepLinearLaw(law)).least_output_step_s()
+            build_backend({STEP_LINEAR: law}, Deployment()).least_output_step_s()
             for law in laws
             if law.get("prefill")
         ),

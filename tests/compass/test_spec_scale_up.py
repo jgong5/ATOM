@@ -18,6 +18,7 @@ MI455 = "mi455x-72gpu"
 #: The sourced fields of the MI455X, as the #504 spike read them.
 DATASHEET = {
     "device": {
+        "vendor": "amd",
         "name": "MI455X",
         "arch": "gfx1250",
         "count_per_node": 4,
@@ -41,6 +42,7 @@ DATASHEET = {
 #: What no source states for it: never measured, so assumed.
 ASSUMED = {
     "device": {
+        "vendor": "amd",
         "memory": {"derate": 0.86},
         "compute": {"derate": {"bf16": 0.50, "fp8": 0.50, "fp4": 0.50}},
         "software_pinned_to": dict(STACK),

@@ -12,7 +12,7 @@ import pytest
 from test_spec_schema import DOCUMENT
 
 from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.compass.spec.fields import SCHEMA
+from atom.compass.spec.fields import BY_PATH, SCHEMA
 from atom.compass.spec.rules import Rule
 
 CARD = {"model": "Qwen/Qwen3.8-27B", "width": 1, "source_root": "commit:983e42973"}
@@ -38,7 +38,7 @@ def flat(body, prefix=""):
     """A document body as its fields' dotted paths, each to its value."""
     fields = {}
     for key, value in body.items():
-        if isinstance(value, dict):
+        if isinstance(value, dict) and prefix + key not in BY_PATH:
             fields |= flat(value, f"{prefix}{key}.")
         else:
             fields[prefix + key] = value

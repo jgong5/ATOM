@@ -372,8 +372,7 @@ import re
 
 import torch
 
-from compass.cost.work import ELEMENT_BYTES
-from compass.pricing.roofline.step_roofline import CONTEXT, UNCLASSIFIED, Module
+from compass.cost.work import CONTEXT, ELEMENT_BYTES, UNCLASSIFIED, Module
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {

@@ -32,7 +32,7 @@ import pickle
 import threading
 from typing import Any
 
-from atom.utils import zmq_shim as zmq
+import zmq
 
 logger = logging.getLogger("atom")
 

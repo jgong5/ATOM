@@ -153,7 +153,7 @@ TP4 run and is refused at any other width, like any other layout field
   ([#2862 Ruling](https://github.com/jgong5/ATOM/issues/2862#issuecomment-6785244480)).
 - **Features.** The rank's own batch features (D55), plus two the group decides: the
   DP-unified rung every rank shares, settled by `ForwardMode.decide`, and the MoE row
-  count, which the MoE terms read alone. That count is `T_moe` (`BatchView.moe_rows`)
+  count, which the MoE terms read alone. That count is `T_moe` (`BatchView.moe_routed_rows`)
   with EP on or off: with EP off the rows the group's MoE gather carries, with EP on the
   rows the group dispatches to MORI (`15` D90).
 - **The capture.** Full-engine steps on a real deployment at the law's layout,
@@ -900,7 +900,7 @@ coefficient, linear in the rung between the fitted rungs on either side and clip
 nearest on one side multiplied their slopes' noise by the distance, and priced the steps
 it filled +56%). Two vectors under different `rowmod` moduli combine to none: the nearer
 rung's is taken, a tie to the wider. Under a mono plan the rung's vector is the route a
-step replaying its graph takes (`mono.rung_route`), filled from that route's fitted
+step replaying its graph takes (`step_linear.rung_key`), filled from that route's fitted
 rungs alone; with none, the rung stays without one, named under the law's `unfitted`,
 and a step there refuses. A filled vector is `declared`, its rule its note, so never
 validated, and its hull holds no point, so every step it prices is also extrapolated;

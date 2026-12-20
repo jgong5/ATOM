@@ -47,6 +47,7 @@ from atom.compass.clock.channels import DecodeLead
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import CompassEventLoop, HttpChannel
+from compass.core.runfile import LOCAL_GRANTS, WIDE_LOCAL_GRANTS
 from compass.engines.atom import topology
 from compass.engines.atom.topology import prefill_decode_table
 
@@ -69,7 +70,7 @@ def _run(**more):
         "kv_write_req_s": 1e-4,
         "prefill_data_parallel_size": 2,
         "decode_data_parallel_size": 4,
-        compass_run.WIDE_LOCAL_GRANTS: True,
+        WIDE_LOCAL_GRANTS: True,
         topology.DECODE_LEAD: True,
         compass_run.STEP_LINEAR: [decode_law, _output_law()],
         "host": [_host(2, INTAKE_P), _host(4, INTAKE_D)],
@@ -121,8 +122,8 @@ def test_the_key_builds_the_lead_s_table_from_the_laws():
     "more, error, named",
     [
         ({topology.DECODE_LEAD: "yes"}, TypeError, "decode_lead is 'yes'"),
-        ({compass_run.WIDE_LOCAL_GRANTS: False}, ValueError, "wide_local_grants"),
-        ({compass_run.LOCAL_GRANTS: False}, ValueError, "wide_local_grants"),
+        ({WIDE_LOCAL_GRANTS: False}, ValueError, "wide_local_grants"),
+        ({LOCAL_GRANTS: False}, ValueError, "wide_local_grants"),
         ({"router_in_s": None}, ValueError, "router_in_s"),
     ],
     ids=["no-bool", "narrow", "no-local-grants", "no-router-lp"],

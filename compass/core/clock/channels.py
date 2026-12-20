@@ -349,6 +349,10 @@ def kind_of(name: str) -> str:
 #: when its scheduler first schedules a request, the frontend answers the router.
 EARLY_ANSWER = "early_answer"
 
+#: The LP of every engine's HTTP server, whose TAR to ``+inf`` is a stop, and
+#: the LP of the client.
+FRONTEND, TRAFFIC = LpId("frontend"), LpId("traffic")
+
 
 @dataclass(frozen=True, slots=True)
 class DecodeLead:

@@ -46,8 +46,8 @@ def decode_step(
     shapes = tuple(RequestShape(1, context, True) for context in contexts)
     return BatchView(
         shapes,
-        capture_rung=rung,
-        moe_rows=8 * rung,
+        graph_rows=rung,
+        moe_routed_rows=8 * rung,
         moe_tokens=moe_tokens,
         group_dummies=dummies,
     )

@@ -13,7 +13,8 @@ on, because until 2026-09-20 it was not — see "Which tree a script acts on" be
 New to Compass? [QUICKSTART.md](QUICKSTART.md) takes a model from an empty store
 to a simulation graded against real runs, and `smoke_cell.sh` runs that path in
 about an hour. [ADVICE.md](ADVICE.md) takes a user from a space file of
-configurations through `compass advice` to the one it recommends.
+configurations through `compass advice` to each one simulated with its SLO mark,
+for the user to choose among.
 [USER_QUICKSTART.md](USER_QUICKSTART.md) predicts one configuration from a committed
 law file, on a host with no GPU. `calibrate.sh OUT RECORD...` takes its calibration in one command,
 from the warm record to the fits, and resumes a stopped run; its variables are in
@@ -24,8 +25,8 @@ its header.
 
 | Script | Where | What |
 |---|---|---|
-| `gate_cpu.sh` | CPU container | The CPU gate, the batch gate run before every landing: every test file outside `tests/plugin/` and `cpu_gate_exclude.txt`, no driver **as a batch**: run alone, a file in it can still reach `rocminfo` (`tests/test_postprocess_width.py` did, through `atom.model_engine.model_runner`'s `from aiter import …`, measured on node 18 at `bdd244c57` while it was in the gate). `tests/compass` runs as `COMPASS_GATE_SHARDS` (default 16) pytest processes and the rest of `tests/` as `COMPASS_GATE_REST_SHARDS` (default 4) more, no process running files of both, each set packed by `cpu_gate_durations.txt` and never into more processes than it has files; each file `cpu_gate_alone.txt` lists runs in one more process, which collects it alone. Each process prints its own summary, whose `FAILED` and `ERROR` lines name the tests that failed or errored; compass shard k writes a caller's `--junitxml` or `--basetemp` path with `.shard<k>` appended, rest process k with `.rest<k>`, alone file k with `.alone<k>`. `COMPASS_GATE_SHARDS=0` runs one process. **Must be green.** Also exits 98 when the diff is in the blind spot below and the GPU gate has not run on *this* tree or on one it carries from (below). Refuses a caller-supplied `-r`. With `COMPASS_GATE_INPUTS` set, exports the scenario cases' inputs and `ATOMESH` before pytest, or refuses with 92 (see "The scenario inputs in the CPU gates" below). |
-| `gate_targeted.sh` | CPU container; GPU container for what it names | The task gate developers run at every round and reviewers at the head they review: the test files under `tests/` the change adds or edits (`test_*.py`, `*_test.py`), and `tests/compass/test_layers.py`, the import contracts' test, when the change touches `compass/` or the root `pyproject.toml`; the change read from `gate_cpu.sh`'s sources (`COMPASS_CHANGED_FILES`, the diff since `COMPASS_INTEGRATION_REF`'s merge-base, `snapshot.sh`'s `.compass-changed`), in one pytest process that collects all of `tests/` as `gate_cpu.sh`'s do and deselects the rest, each file `cpu_gate_alone.txt` lists in a process that collects it alone. Prints `select: none` and passes when it selects no file, and passes a selected file that collects no test. Exits 98, naming each file, for a selected file under `tests/plugin/`, in `cpu_gate_exclude.txt`, or with a test that skipped for want of a driver-run input (below); the module-level skip of a test file the change did not select does not count. With `COMPASS_GATE_INPUTS` set it exports the inputs as `gate_cpu.sh` does, and a skip whose reason names only inputs it set exits 92 instead. In the GPU container, where torch reads a GPU target for the first card in `HIP_VISIBLE_DEVICES`, it runs every selected file outside `tests/plugin/` and what `gpu_gate_skip.txt` leaves out on the first card's target, runs the cc-traces smoke alone with `ATOM_COMPASS_CCTRACES_MODEL` as its slice model, as `gate_gpu.sh` does, and exits 92 on such a skip. A selected file that skips because cargo cannot resolve atomesh's crates exits 96. Never asks for `gate_gpu.sh` on a trigger path: the batch gate does. Same tree resolution, `-r` refusal and verdict line (`GATE_TARGETED_RC=`) as `gate_cpu.sh`. |
+| `gate_cpu.sh` | CPU container | The CPU gate, the batch gate run before every landing: every test file outside `tests/plugin/` and `cpu_gate_exclude.txt`, no driver **as a batch**: run alone, a file in it can still reach `rocminfo` (`tests/test_postprocess_width.py` did, through `atom.model_engine.model_runner`'s `from aiter import …`, measured on node 18 at `bdd244c57` while it was in the gate). `tests/compass` runs as `COMPASS_GATE_SHARDS` (default 16) pytest processes and the rest of `tests/` as `COMPASS_GATE_REST_SHARDS` (default 4) more, no process running files of both, each set packed by `cpu_gate_durations.txt` and never into more processes than it has files; each file `cpu_gate_alone.txt` lists runs in one more process, which collects it alone. Each process prints its own summary, whose `FAILED` and `ERROR` lines name the tests that failed or errored; compass shard k writes a caller's `--junitxml` or `--basetemp` path with `.shard<k>` appended, rest process k with `.rest<k>`, alone file k with `.alone<k>`; without a caller's `--basetemp`, each process gets a short one of its own, outside pytest's numbered root. `COMPASS_GATE_SHARDS=0` runs one process. **Must be green.** Also exits 98 when the diff is in the blind spot below and the GPU gate has not run on *this* tree or on one it carries from (below). Refuses a caller-supplied `-r`. Exports the scenario cases' inputs, from `COMPASS_GATE_INPUTS`, and `ATOMESH` before pytest; on a tree with the scenario tests it refuses with 92, naming each, when either is missing or refused (see "The scenario inputs in the CPU gates" below). |
+| `gate_targeted.sh` | CPU container; GPU container for what it names | The task gate developers run at every round and reviewers at the head they review: the test files under `tests/` the change adds or edits (`test_*.py`, `*_test.py`), and `tests/compass/test_layers.py`, the import contracts' test, when the change touches `compass/` or the root `pyproject.toml`; the change read from `gate_cpu.sh`'s sources (`COMPASS_CHANGED_FILES`, the diff since `COMPASS_INTEGRATION_REF`'s merge-base, `snapshot.sh`'s `.compass-changed`), in `COMPASS_GATE_JOBS` pytest processes (default as many as `gate_cpu.sh` runs, never more than the files), dealt by `cpu_gate_durations.txt` as `gate_cpu.sh` deals its own, each collecting all of `tests/` as `gate_cpu.sh`'s do and deselecting the rest, each file `cpu_gate_alone.txt` lists in a process that collects it alone; process 1 prints as it runs and writes a caller's `--junitxml` or `--basetemp` path, process k that path with `.shard<k>` appended, and each process a temp root of its own as in `gate_cpu.sh`. Prints `select: none` and passes when it selects no file, and passes a selected file that collects no test. Exits 98, naming each file, for a selected file under `tests/plugin/`, in `cpu_gate_exclude.txt`, or with a test that skipped for want of a driver-run input (below); the module-level skip of a test file the change did not select does not count. In the CPU container it takes and requires the inputs as `gate_cpu.sh` does, and a skip whose reason names only inputs it set exits 92 instead. In the GPU container, which takes `COMPASS_GATE_INPUTS` only where it is set, where torch reads a GPU target for the first card in `HIP_VISIBLE_DEVICES`, it runs every selected file outside `tests/plugin/`, what `gpu_gate_skip.txt` leaves out on the first card's target, and, on a target it marks `driver-run`, a file with a capability-marked case (98 for each), in one process, runs the cc-traces smoke alone with `ATOM_COMPASS_CCTRACES_MODEL` as its slice model, as `gate_gpu.sh` does, and exits 92 on such a skip. A selected file that skips because cargo cannot resolve atomesh's crates exits 96. Never asks for `gate_gpu.sh` on a trigger path: the batch gate does. Same tree resolution, `-r` refusal and verdict line (`GATE_TARGETED_RC=`) as `gate_cpu.sh`. |
 | `gate_gpu.sh` | GPU container | The GPU gate, run on a landing batch whose diff is in the blind spot below, which holds that change alone, before `gate_cpu.sh` there, and with `COMPASS_GPU_GATE_SCOPE=all` by hand on the integration tip about daily. `tests/` outside `tests/plugin`, of `tests/compass` by default only the driver-run files `gpu_gate_driver_run.txt` lists, and every compass file, the superset, with `COMPASS_GPU_GATE_SCOPE=all` (the daily run); less any file `gpu_gate_skip.txt` names for the first card's GPU target, judged as a **delta** against the baseline of the first card's GPU target in `gpu_gate_baselines/<target>/gpu_gate_baseline.env`, with torch, HIP, ROCm and AITER recorded and compared. The failing node-ids are on file in `gpu_gate_known_failures.txt` beside it and compared **by name**. Calls `preflight.sh` itself, before and after. Runs the driver-run tests once, with the inputs it sets (see "The driver-run tests and their inputs" below). |
 | `preflight.sh` | GPU container | `rocminfo` reachability, compute use and VRAM use (checks 1–3), plus a D-state census (check 0), and a list of bookable devices. A gfx1250 card (MI455) reads 100% use with no process on it, so there a queue on the card (`rocm-smi --showpidgpus`) stands for compute use. Run **before and after**. The census states its own scope: in a container it can only see this PID namespace, and says so rather than reporting a clear node. Also worth running for a CPU-only task that imports ATOM's model layer: `import aiter` runs `rocminfo`, and so does any module that imports aiter at load time (`atom.model_engine.model_runner`, `atom.model_ops.linear`), so on a wedged node that import hangs. A bare `import atom` and `atom.compass` run no `rocminfo` and load no torch; `atom.config`, `atom.model_engine.llm_engine` and `atom.entrypoints.openai_server` load torch but run no `rocminfo`. Measured on node 18, 2026-09-23. |
 | `regen_cpu_gate_exclude.sh` | CPU container | Regenerate the **GENERATED** section of the exclusion list by iterating `--collect-only` to a fixed point (three passes at `83daf636d`: 37 errors, 1, clean). Preserves the MANUAL section verbatim. |
@@ -52,6 +53,9 @@ its header.
 | `rdma_link.py` | a GPU container on each of two nodes; `fit` in any container with `atom` | Times Mooncake KV writes between two nodes and fits the inter-node link of crsuse2-m2m-v3-005 and -013 that `compass/cost/networks/crs005-013-ionic.json` holds: `target` on the decode node, `bench` on the prefill node, `fit BENCH [RECORD]` anywhere; its docstring lists the experiments, and [the 1P1D section](#the-inter-node-link--rdma_linkpy) the commands. |
 | `move_compass.py` | any container with `git`, ruff 0.16.7 and black 26.5.1 on `PATH`, at the move's base | `python3 scripts/compass/move_compass.py`, from the root of a clean tree that still has the old package: the one move of Compass into the layered top-level `compass/` package. It derives the move table from the tree, moves every file but the design documents with `git mv`, rewrites the moved package's imports and every repository path naming a moved file, writes the table the `atom.compass` alias reads, and prints the tool modules it sent to the ATOM adapter. Rerun on the move's base with those ruff and black versions, it reproduces the move's diff; another version can sort or format differently. |
 | `layer_ignores.py` | any container with import-linter 2.17 (`cpu_gate_aiperf_deps.txt`) | `python3 scripts/compass/layer_ignores.py`, from any directory: writes each `[tool.importlinter]` contract's `ignore_imports` list in the root `pyproject.toml`, the imports that break it in this tree, and prints each list's length. Each contract is checked with no list, then with the first import of every chain it reports ignored, until it is kept. `lint-imports` from the root then passes, as `tests/compass/test_layers.py` runs it. A listed import the tree no longer makes fails `lint-imports`, so a change that removes one deletes its line. |
+| `rename_batchview.py` | any container with black 26.5.1 on `PATH` | `python3 scripts/compass/rename_batchview.py OLD=NEW [OLD=NEW ...]`, from any directory: renames each field OLD of `compass.cost.shape.BatchView` to NEW, leaving no alias, in every Python file under `compass/` and `tests/compass/` and in `scripts/compass/*.py`: the field's definition, its name in the class docstring and the string naming it in `object.__setattr__(self, "OLD", ...)` in the class's methods, every attribute use, every keyword of a call of `BatchView`, of `dataclasses.replace` or of a module-level function that hands its keywords on to one of these (with that function's parameter OLD where a call passes it by keyword), every string `"OLD"` compared with `fields(BatchView)`, and every `BatchView.OLD` in prose. Other string keys (a step record's), keywords of other calls and other prose stay, so code that hands a record's keys to `BatchView` by name needs its keywords written out first. It formats with black each rewritten file black left alone before, and prints each rewritten file with its count of renamed names. Rerun with the same field map on the rename's base, it reproduces the rename's diff. |
+| `python -m compass.tools.clock_scan TREE --adapter NAME` | any container with `compass` | The clock scan: parses every module under `TREE` (an engine's source tree, or one module) and prints each real-clock read that `compass.core.hooks.install` does not hook -- outside the modules `compass.engines.<NAME>.clock_modules` lists in `CLOCK_MODULES`, or in a form the installer cannot reach (a read at import, a parameter default, a class attribute, a `functools.partial`) -- and that neither `ALLOW_FILES` nor `ALLOW_SITES` keeps, then `UNHOOKED_TIME_READS=<n>`. Exits 1 when `n` is not 0, or when `TREE` holds no module (no count line). What it sees and misses is in its docstring; `tests/compass/test_clock_source_lint.py` runs it over ATOM with ATOM's lists (`tests/compass/clock_source.py`). |
+| `python -m compass.tools.authority --compass-run RUN --compass-clock-endpoint tcp://HOST:PORT` | any container with `compass` and the run's engine adapter | The Clock Authority of a simulated run whose engine hosts none, started before the engine: L0's recording authority (`compass.core.recording`) over the adapter's topology of the run file `RUN`. It writes the endpoint to the out_dir's `authority_endpoint.txt`, serves there until the finish, and writes the step table at each client run's end and at the finish. ATOM's runs use `python -m atom.compass.run`, which also writes the run summaries. `tests/compass/core/test_recording.py` runs it. |
 | `cpu_gate_exclude.txt` | — | Excluded test files in two marked sections: **GENERATED** (`# BEGIN GENERATED`, driver-dependent at *collection* time; never hand-edit — `regen_cpu_gate_exclude.sh` rewrites it wholesale) and **MANUAL** (`# BEGIN MANUAL`, collects cleanly then fails on a driver call or for want of a `.git`, so the regenerator cannot see it). The MANUAL section **is** hand-edited; every entry must carry its observed failure above it. |
 | `cpu_gate_alone.txt` | — | Hand-written: the test files the CPU gates run each in a pytest process that collects it alone, because a process that has collected all of `tests/` holds what another file's collection left there, and the file fails on it. Every entry carries that state, the file that leaves it and where it was measured above it. |
 | `cpu_gate_durations.txt` | — | `<seconds> <test file>` lines, generated by `regen_cpu_gate_durations.sh`; never hand-edit. `gate_cpu.sh` deals each set of files, `tests/compass` and the rest of `tests/`, longest first, each to the process with the fewest seconds so far, then the fewest files; a file it does not list counts 0. |
@@ -62,12 +66,12 @@ its header.
 | `cpu_gate_aiperf_deps.txt` | — | The packages both gate containers, CPU and GPU, install without their dependencies: for the `aiperf` wheel `COMPASS_AGENTX_HARNESS` names, and import-linter with grimp for `tests/compass/test_layers.py`; "The CPU gate container" below. |
 | `cpu_gate_mlperf_deps.txt` | — | The packages the MLPerf Endpoints client wheel needs beside it, installed with it, without their dependencies, into its own directory `COMPASS_MLPERF_SITE` (`/opt/mlperf-endpoints`), never into `/opt/venv`; "The CPU gate container" below. |
 | `gpu_gate_skip.txt` | — | Hand-written `<target> <test file>` lines, read when torch names that GPU target for the first card: files whose result there the target's pair cannot record, the kinds listed in its header. `gate_gpu.sh` leaves each out, a suite file's collected tests coming off the expected passes and a `tests/compass` file only leaving its run; `regen_gpu_gate_baseline.sh` leaves a suite file out the same way and records the count as `BASE_LEFT_OUT`, which goes back on. A `<target> driver-run` line says that target's nodes hold no driver-run inputs (below). Each line goes when the issue or Ruling above it closes. |
-| `gpu_gate_driver_run.txt` | — | Hand-written: the `tests/compass` files that skip in the CPU gate for want of a driver-run input (below), which `gate_gpu.sh` runs of `tests/compass` by default. `tests/compass/driver_run_skips.py`, which `tests/conftest.py` loads, fails such a skip in a file it does not list, so the CPU gate holds the list complete. |
+| `gpu_gate_driver_run.txt` | — | Hand-written: the `tests/compass` files with a test that skips without a driver-run input (below) or a driver, which `gate_gpu.sh` runs of `tests/compass` by default; never a file with a capability-marked case, which the CPU gate runs. `tests/compass/driver_run_skips.py`, which `tests/conftest.py` loads, fails a driver-run skip in a file it does not list, so the CPU gate holds the list complete, and fails a capability-marked case that skips. |
 | `gate_inputs.sh` | CPU container; `build` where the Hugging Face Hub answers | `scripts/compass/gate_inputs.sh build DIR` writes each input `gate_inputs.txt` lists under `DIR/<repository>`; `check DIR` prints each input's variable and directory, or refuses. See "The scenario inputs in the CPU gates" below. |
 | `gate_inputs.txt` | — | Hand-written: one line an input of the scenario cases, its variable, Hugging Face repository, revision and the files a server start of it reads, never a weight. |
 | `gate_map.sh` | CPU container | `COMPASS_COVERAGE_WHEEL=<coverage.py wheel> scripts/compass/gate_map.sh OUT`: the CPU gate under coverage.py, and to OUT the map `COMPASS_GATE_SELECT` reads, keyed by the tree's commit (below). |
 | `gate_select.py` | either | What a map selects for a tree: `gate_cpu.sh` asks it which test files to deselect, `snapshot.sh` writes the `.compass-select` stamp with it, and `gate_map.sh` starts coverage and builds the map with it. |
-| `_lib.sh` | — | Tree resolution, `PYTHONPATH`, the `import atom` assertion, commit stamp, the changed files, exclusion and alone lists, scenario inputs and compass_harness install `gate_cpu.sh` and `gate_targeted.sh` share, and the pytest summary parse `gate_gpu.sh` and `regen_gpu_gate_baseline.sh` count with. |
+| `_lib.sh` | — | Tree resolution, `PYTHONPATH`, the `import atom` assertion, commit stamp, the changed files, exclusion and alone lists, scenario inputs, compass_harness install, process packing and serialised cargo `gate_cpu.sh` and `gate_targeted.sh` share, and the pytest summary parse `gate_gpu.sh` and `regen_gpu_gate_baseline.sh` count with. |
 
 ## Gate a tree with its own `scripts/compass/` — four `test_snapshot_ref.py` failures mean you overlaid
 
@@ -327,12 +331,15 @@ order. `/opt/venv` holds versions of
 `/opt/agentx-venv` meets. compass-harness imports `compass`, from the tree on
 `PYTHONPATH`, and no `atom`: importing its modules loads nothing from
 `/opt/venv`. Without `/opt/agentx-venv`, each `test_cctraces_sim_smoke.py` cell waits
-out its deployment for an `aiperf` service that died at import. `test_dp_slice.py`'s DP servers draw no master port of their
-own and take ATOM's default, 29500, so a gate needs that port free; another
-job's DP group on the host fails them. Setting `ATOM_DP_MASTER_PORT` does not
-help: it overrides the `--data-parallel-master-port` that `pd_sim.sh` gives
-each server, so the DP instances of one run, as the Store scenario's two
-prefills and its decode, all start on that one port.
+out its deployment for an `aiperf` service that died at import. The single
+DP servers of `test_dp_slice.py` (and of `test_moe_scenario.py`, through its
+`run_dp_slice`) and of `test_lmcache_mp_scenario.py` each hold a master port of
+their own and pass it as that server's `ATOM_DP_MASTER_PORT`, so a DP group
+elsewhere on the host, on ATOM's default 29500, does not fail them. Setting
+`ATOM_DP_MASTER_PORT` for a whole gate would not help: it overrides the
+`--data-parallel-master-port` that `pd_sim.sh` gives each server, so the DP
+instances of one run, as the Store scenario's two prefills and its decode, would
+all start on that one port.
 
 ## The compass_harness tests need an agentx-harness wheel
 
@@ -787,36 +794,43 @@ The driver-run tests start ATOM's own servers on the simulated clock (the
 vertical slice and every scenario test built on it). Each skips without its
 inputs, and a skip is not a failure, so a gate that does not set them passes
 without running them. On a tree whose `tests/compass/` reads
-`ATOM_COMPASS_SLICE_MODEL`, `gate_gpu.sh` sets each input, keeps one the caller
-set, and refuses with **92**, naming every one that is missing, before any test
-runs, except on a target `gpu_gate_skip.txt` marks `driver-run`, whose nodes
-hold none: there it sets none, needs one card and accepts a driver-run skip.
+`ATOM_COMPASS_SLICE_MODEL`, `gate_gpu.sh` sets each input the scope's files read,
+keeps one the caller set, and refuses with **92**, naming every one that is
+missing, before any test runs, except on a target `gpu_gate_skip.txt` marks
+`driver-run`, whose nodes hold none: there it sets none, needs one card and
+accepts a driver-run skip, and scope `all` leaves out each file of a
+capability-marked case, which would skip there; `gate_targeted.sh` in the GPU
+container leaves such a selected file out there too and exits 98, naming it
+(`compass_marked_files` in `_lib.sh` lists them for both).
 
 Of `tests/compass/`, the default run takes only the files
 `gpu_gate_driver_run.txt` lists, the cc-traces smoke among them, run apart as
-below: every other compass file runs in the CPU gate. A compass test that skips
+below: every other compass file runs in the CPU gate, the scenario files on the
+inputs of "The scenario inputs in the CPU gates" below. A compass test that skips
 there on a reason naming one of the inputs below, or `atomesh` on PATH, fails
 unless that list names its file (`tests/compass/driver_run_skips.py`), so a driver-run
-file is never left to no gate. `COMPASS_GPU_GATE_SCOPE=all` runs every compass
-file instead, for the daily run.
+file is never left to no gate, and a capability-marked case that skips fails
+whatever its reason. `COMPASS_GPU_GATE_SCOPE=all` runs every compass file
+instead, for the daily run. The inputs marked *all* serve only the scenario
+files, so only that scope sets and requires them.
 
 | input | default |
 |---|---|
 | `ATOM_COMPASS_SLICE_MODEL` | the Qwen3-0.6B snapshot in the Hugging Face cache (`$HF_HOME`, else `~/.cache/huggingface`) |
 | `ATOM_COMPASS_IMAGE_MODEL` | the Qwen3.5-9B snapshot there |
-| `ATOM_COMPASS_MTP_MODEL` | the Qwen3.5-0.8B snapshot there, for `test_spec_scenario.py`'s MTP1 run |
-| `ATOM_COMPASS_DSPARK_MODEL` | `/root/cells/deepseek-v41-flash-dspark`, for its DSpark run: `tests/models/deepseek_v41/fixtures/config.json` as `config.json` beside DeepSeek-V4-Flash's `tokenizer.json` and `tokenizer_config.json`. Both speculative runs read a config and a tokenizer, never a weight. `test_tp_slice.py`'s PCP run under the step roofline serves DeepSeek-V4-Flash with that tokenizer |
-| `ATOM_COMPASS_M3_MODEL` | `/root/cells/minimax-m3-mxfp4`, for `test_eagle3_m3.py`'s EAGLE3 run at TP 4: every file of amd/MiniMax-M3-MXFP4 but its `*.safetensors`, the remote config code among them; the run reads its config and tokenizer, no weight. On a pit2 node, `/share_nfs/models/amd/MiniMax-M3-MXFP4` |
-| `ATOM_COMPASS_M3_EAGLE3` | `/root/cells/minimax-m3-eagle3`, its drafter: Inferact/MiniMax-M3-EAGLE3's `config.json`, the one file it reads. On a pit2 node, `/share_nfs/models/Inferact/MiniMax-M3-EAGLE3` |
-| `ATOM_COMPASS_MOE_MODEL` | `/root/cells/qwen3-30b-a3b`, for `test_moe_scenario.py`'s expert forms: `tests/compass/qwen3_30b_a3b_config.json` (Qwen3-30B-A3B-Instruct-2507's) as `config.json` beside that model's `tokenizer.json`, `tokenizer_config.json`, `vocab.json`, `merges.txt` and `generation_config.json`; no weight is read. On a pit2 node, `/share_nfs/models/Qwen/Qwen3-30B-A3B-Instruct-2507`, whose config the fixture equals |
-| `ATOM_COMPASS_V4_FLASH_MODEL` | `/root/cells/deepseek-v4-flash`, for `test_deepseek_scenario.py`'s DeepSeek-V4 run: `tests/compass/deepseek_v4_flash_config.json` as `config.json` beside DeepSeek-V4-Flash's `tokenizer.json`, `tokenizer_config.json` and `generation_config.json`; no weight is read. On a pit2 node, `/share_nfs/models/deepseek-ai/DeepSeek-V4-Flash`, whose config the fixture equals |
-| `ATOM_COMPASS_R1_MODEL` | `/root/cells/deepseek-r1-0528-mxfp4`, for its MLA run: `tests/compass/deepseek_r1_0528_mxfp4_config.json` (amd/DeepSeek-R1-0528-MXFP4-MTP-MoEFP4's) as `config.json` beside that checkpoint's `tokenizer.json`, `tokenizer_config.json`, `special_tokens_map.json` and `generation_config.json`; no weight is read. On a pit2 node, `/share_nfs/models/amd/DeepSeek-R1-0528-MXFP4-MTP-MoEFP4`, whose config the fixture equals |
+| `ATOM_COMPASS_MTP_MODEL` (*all*) | the Qwen3.5-0.8B snapshot there, for `test_spec_scenario.py`'s MTP1 run |
+| `ATOM_COMPASS_DSPARK_MODEL` (*all*) | `/root/cells/deepseek-v41-flash-dspark`, for its DSpark run: `tests/models/deepseek_v41/fixtures/config.json` as `config.json` beside DeepSeek-V4-Flash's `tokenizer.json` and `tokenizer_config.json`. Both speculative runs read a config and a tokenizer, never a weight. `test_tp_slice.py`'s PCP run under the step roofline serves DeepSeek-V4-Flash with that tokenizer |
+| `ATOM_COMPASS_M3_MODEL` (*all*) | `/root/cells/minimax-m3-mxfp4`, for `test_eagle3_m3.py`'s EAGLE3 run at TP 4: every file of amd/MiniMax-M3-MXFP4 but its `*.safetensors`, the remote config code among them; the run reads its config and tokenizer, no weight. On a pit2 node, `/share_nfs/models/amd/MiniMax-M3-MXFP4` |
+| `ATOM_COMPASS_M3_EAGLE3` (*all*) | `/root/cells/minimax-m3-eagle3`, its drafter: Inferact/MiniMax-M3-EAGLE3's `config.json`, the one file it reads. On a pit2 node, `/share_nfs/models/Inferact/MiniMax-M3-EAGLE3` |
+| `ATOM_COMPASS_MOE_MODEL` (*all*) | `/root/cells/qwen3-30b-a3b`, for `test_moe_scenario.py`'s expert forms: `tests/compass/qwen3_30b_a3b_config.json` (Qwen3-30B-A3B-Instruct-2507's) as `config.json` beside that model's `tokenizer.json`, `tokenizer_config.json`, `vocab.json`, `merges.txt` and `generation_config.json`; no weight is read. On a pit2 node, `/share_nfs/models/Qwen/Qwen3-30B-A3B-Instruct-2507`, whose config the fixture equals |
+| `ATOM_COMPASS_V4_FLASH_MODEL` (*all*) | `/root/cells/deepseek-v4-flash`, for `test_deepseek_scenario.py`'s DeepSeek-V4 run: `tests/compass/deepseek_v4_flash_config.json` as `config.json` beside DeepSeek-V4-Flash's `tokenizer.json`, `tokenizer_config.json` and `generation_config.json`; no weight is read. On a pit2 node, `/share_nfs/models/deepseek-ai/DeepSeek-V4-Flash`, whose config the fixture equals |
+| `ATOM_COMPASS_R1_MODEL` (*all*) | `/root/cells/deepseek-r1-0528-mxfp4`, for its MLA run: `tests/compass/deepseek_r1_0528_mxfp4_config.json` (amd/DeepSeek-R1-0528-MXFP4-MTP-MoEFP4's) as `config.json` beside that checkpoint's `tokenizer.json`, `tokenizer_config.json`, `special_tokens_map.json` and `generation_config.json`; no weight is read. On a pit2 node, `/share_nfs/models/amd/DeepSeek-R1-0528-MXFP4-MTP-MoEFP4`, whose config the fixture equals |
 | `ATOM_COMPASS_CCTRACES_MODEL` | the Qwen3.8-27B snapshot there: the cc-traces smoke runs alone with it as its slice model, since its first turn is longer than Qwen3-0.6B's context |
 | `ATOM_COMPASS_CCTRACES` | `/root/cells/cc-traces-256k/traces.jsonl` |
 | `COMPASS_HARNESS_PYTHON` | `/root/cells/venv/bin/python`, agentx-harness with compass-harness installed; the smoke runs with this tree's `compass_harness` first on `PYTHONPATH` |
 | `COMPASS_AIPERF_PYTHON` | `/opt/venv/bin/python`, agentx-harness without compass-harness |
 | `ATOMESH` | `atom/mesh/target/release/atomesh` in the tree; its directory goes first on `PATH` |
-| cards | four in `HIP_VISIBLE_DEVICES` (the multi-node DP test runs two trees of TP2) |
+| cards (*all*) | four in `HIP_VISIBLE_DEVICES` (the multi-node DP test runs two trees of TP2) |
 
 The router has to pass `router_binary` (`compass/engines/atom/run`): built clean, at a
 commit, from this tree's `atom/mesh`. A snapshot has no history, so on a
@@ -855,10 +869,15 @@ from another line, an older revision, is rebuilt. `gate_cpu.sh` and
 `gate_inputs.sh check`, which refuses an input unbuilt, built from another line,
 or lacking a listed file or a shard header, and refuses `ATOMESH` as
 `router_binary` does, each with 92, naming it; it then exports each input's
-variable and puts `ATOMESH`'s directory first on `PATH`. Unset, the gates run as
-without it. In the CPU container a `gate_targeted.sh` run with the inputs set
-fails, with 92, a selected test that skipped on a reason naming only inputs it
-set; a skip naming another input, one only `gate_gpu.sh` sets, still exits 98.
+variable and puts `ATOMESH`'s directory first on `PATH`. On a tree whose
+`tests/compass/` reads `ATOM_COMPASS_SLICE_MODEL`, as one with the scenario tests
+does, both are required: without `COMPASS_GATE_INPUTS`, or with `ATOMESH`
+refused, the gate exits 92 before pytest, naming each; `gate_targeted.sh` in the
+GPU container takes them only where `COMPASS_GATE_INPUTS` is set. Every
+capability-marked case then runs, and one that skips fails
+(`tests/compass/driver_run_skips.py`). In the CPU container a `gate_targeted.sh`
+run fails, with 92, a selected test that skipped on a reason naming only inputs
+it set; a skip naming another input, one only `gate_gpu.sh` sets, still exits 98.
 
 ### The capability matrix — `capability_table.py`
 
@@ -873,8 +892,8 @@ printed from pytest's collection:
 
 ```bash
 python3 scripts/compass/capability_table.py                    # every collected case counts
-scripts/compass/gate_gpu.sh -vv 2>&1 | tee gate_gpu.log
-python3 scripts/compass/capability_table.py --log gate_gpu.log # only a case it reports PASSED counts
+scripts/compass/gate_cpu.sh -vv 2>&1 | tee gate_cpu.log     # its pytest runs -q
+python3 scripts/compass/capability_table.py --log gate_cpu.log # only a case it reports PASSED counts
 ```
 
 A row gives a form's highest level, its cases at level 0 and at level 1, or for a
@@ -1110,7 +1129,7 @@ measured ([#3073](https://github.com/jgong5/ATOM/issues/3073#issuecomment-675720
 Each carries, as `memory_readings`, the readings `compass measure memory` took of its side
 of [#3498](https://github.com/jgong5/ATOM/issues/3498)'s DPA8 1P1D deployment on
 crsuse2-m2m-v3-005, each member stating `assumed`, so a run of that side reads them from
-a store that holds none.
+a store that holds none, or with no store.
 
 `scripts/compass/laws/deepseek-v4-pro-dpa8-ep8-mi355x-ptl-disabled-661ef7661-{prefill,decode}.json.xz`
 are the same pair with expert parallelism on (MORI): the `history` form, fitted by
@@ -1292,7 +1311,8 @@ holds the platform's readings at the stack the file states, and the configuratio
 entry's readings once `compass carry memory LAW READINGS $S --assumed NOTE` writes them
 in, READINGS the `compass measure memory --out` directory, its copy or the token it
 printed, each member stating NOTE, where and at which tree they were taken; a run
-whose store holds none at their key reads them, at the `atom` digest of the law's host
+whose store holds none at their key, or whose run file names no store, reads them, at
+the `atom` digest of the law's host
 key (`compass/engines/atom/run/memory.py`). The run takes the step law at the platform
 and engine config the file states, and its `host` at the host key the file states, the
 `atom` digest it was last re-keyed at, so a law re-keyed to this tree runs here though its

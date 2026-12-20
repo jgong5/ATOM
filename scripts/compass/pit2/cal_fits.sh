@@ -13,12 +13,12 @@
 # CAL_OUT/inputs, diffed in the log): another DURATION_S, traces, arguments or
 # store, or another tree. Its `tree` line is the commit's SHA, so a resume
 # after a commit refuses even when that commit touched compass alone, outside
-# the LP runtime's real-run code in compass/core/runtime.py: the files the
+# the real-run code of the LP runtime and the clock shims in compass/core/{runtime,time_shim,zmq_shim}.py: the files the
 # ATOM digest of a law's key leaves out. Then, and only then,
 # move that line to the new commit, keeping the old file:
 #     cp CAL_OUT/inputs CAL_OUT/inputs.<old sha>
 #     sed -i "1s/.*/tree $(git -C "$PIT2_TREE" rev-parse HEAD)/" CAL_OUT/inputs
-# A commit outside compass, or to that runtime code, changes the laws' key:
+# A commit outside compass, or to that real-run code, changes the laws' key:
 # calibrate anew.
 # Log: CAL_OUT.fits.log. Ends with `CAL_FITS_EXIT <code>`.
 set -uo pipefail

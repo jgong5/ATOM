@@ -8,6 +8,7 @@ capture owns its process.
 
 import contextlib
 import ctypes
+import functools
 import itertools
 import json
 import logging
@@ -25,37 +26,41 @@ from atom.mono.runtime import peer_memory
 
 logger = logging.getLogger("atom.compass.capture.driverless")
 
-#: The devices a capture can declare, by arch: compute units, capability and
-#: memory. ATOM and aiter branch on the arch and size grids by the CU count.
-#: Nothing here reads a device; `card` reads one in their place.
-DEVICES = {
-    "gfx942": (80, (9, 4), 192 << 30),  # MI308X
-    "gfx950": (256, (9, 5), 288 << 30),  # MI355X
-    # MI455X, assumed: AMD counts 256 work-group processors and 432 GB of HBM4.
-    # Its capability is card 0's of the MI455 A0 node.
-    "gfx1250": (256, (12, 5), 432 << 30),
+#: What a declared device's datasheet states none of, stated with no source.
+UNSOURCED = {
+    "warp_size": 64,
+    "max_threads_per_multi_processor": 2048,
+    "L2_cache_size": 8 << 20,
+    "regs_per_multiprocessor": 65536,
+    "shared_memory_per_block": 65536,
 }
-#: The card's product name, by arch, as rocm-smi's series and the datasheet
-#: in `compass/devices` name it: aiter reads the model it keys its comm-fused
-#: MoE's winners on off the name. An arch without one is named by its arch.
-NAMES = {
-    "gfx942": "AMD Instinct MI308X",
-    "gfx950": "AMD Instinct MI355X",
-}
-#: The rest of a declared device, by arch, where a source states it: warp size,
-#: threads per CU, L2 bytes, registers per CU and shared memory per block.
-PROPERTIES = {
-    # Card 0 of the MI455 A0 node as `card` read it on 2026-11-04; gfx1250 runs
-    # wave32 on every stepping.
-    "gfx1250": (32, 2048, 4 << 20, 131072, 320 << 10),
-}
-#: What an arch with no `PROPERTIES` entry declares, stated with no source.
-UNSOURCED = (64, 2048, 8 << 20, 65536, 65536)
-#: The stepping `rocminfo` states, where not the first: aiter runs no shipped
-#: asm kernel on gfx1250 A0, revision 0.
-REVISIONS = {
-    "gfx1250": 1,
-}
+
+
+@functools.cache
+def _declared() -> dict:
+    """The devices a capture can declare, by arch: each device datasheet that
+    states its compute units, which ATOM and aiter size grids by, as they branch
+    on the arch. Nothing here reads a device; `card` reads one in their place."""
+    from compass.cost.spec.layers import ROOT, datasheet
+
+    declared = {}
+    for path in sorted((ROOT / "devices").glob("*.json")):
+        values = datasheet(path).values
+        if "device.compute_units" in values:
+            arch = values["device.arch"]
+            if arch in declared:
+                raise ValueError(f"two device datasheets declare {arch}: {path.stem}")
+            declared[arch] = values
+    return declared
+
+
+def declared(arch: str) -> dict:
+    """The datasheet values of the device a capture declares for `arch`."""
+    if arch not in _declared():
+        raise ValueError(
+            f"no declared device for {arch}; declared: {sorted(_declared())}"
+        )
+    return _declared()[arch]
 
 
 #: aiter's OPUS MXFP4 MQA-logits instances compiled for each arch, as its
@@ -91,7 +96,7 @@ _READ = (
 
 
 def card(index: int) -> dict:
-    """Card `index` as a capture declares it in place of `DEVICES`: its
+    """Card `index` as a capture declares it in place of a datasheet: its
     properties as HIP reports them (``props``), its arch and the stepping
     rocminfo states for it (``revision``), each read in a child that sees that
     card alone, so this process holds nothing on it."""
@@ -122,20 +127,19 @@ def card(index: int) -> dict:
 def _props(arch, read=None):
     if read:
         return types.SimpleNamespace(**read["props"])
-    cus, (major, minor), memory = DEVICES[arch]
-    warp, threads, l2, regs, shared = PROPERTIES.get(arch, UNSOURCED)
+    values = declared(arch)
+    major, minor = values["device.capability"]
     return types.SimpleNamespace(
-        multi_processor_count=cus,
+        multi_processor_count=values["device.compute_units"],
         gcnArchName=arch,
-        name=NAMES.get(arch, arch),
+        # aiter keys its comm-fused MoE's winners on the model in the name.
+        name=values.get("device.product_name", arch),
         major=major,
         minor=minor,
-        total_memory=memory,
-        warp_size=warp,
-        max_threads_per_multi_processor=threads,
-        L2_cache_size=l2,
-        regs_per_multiprocessor=regs,
-        shared_memory_per_block=shared,
+        total_memory=values.get(
+            "device.properties.total_memory", values["device.memory.capacity_bytes"]
+        ),
+        **{p: values.get(f"device.properties.{p}", u) for p, u in UNSOURCED.items()},
     )
 
 
@@ -266,8 +270,6 @@ def _cuda(props) -> dict:
 
 def install(tmpdir: str, arch: str, read: dict | None = None) -> dict:
     """Declare the device of `arch`, or the card `read` (`card`); say what."""
-    if read is None and arch not in DEVICES:
-        raise ValueError(f"no declared device for {arch}; declared: {sorted(DEVICES)}")
     props = _props(arch, read)
     cuda = _cuda(props)
     for name, value in cuda.items():
@@ -301,7 +303,7 @@ def install(tmpdir: str, arch: str, read: dict | None = None) -> dict:
         "ROCR_VISIBLE_DEVICES": "",
     }
     os.environ.update(flags)
-    revision = read["revision"] if read else REVISIONS.get(arch, 0)
+    revision = read["revision"] if read else declared(arch).get("device.revision", 0)
     _declare_arch(tmpdir, arch, props.multi_processor_count, revision, props.warp_size)
     return {"cuda": sorted(cuda), "arch": arch, "flags": flags} | (
         {"card": read} if read else {}
@@ -487,10 +489,12 @@ def driverless_mode(shape_env):
 
 def _declare_arch(tmpdir: str, arch: str, cus=None, revision=None, warp=None) -> None:
     """Answer aiter's `rocminfo` shell-out and Triton's target query with `arch`,
-    its `cus`, stepping `revision` and `warp` size, those `DEVICES`, `REVISIONS`
-    and `_props` declare unless given."""
-    cus = DEVICES[arch][0] if cus is None else cus
-    revision = REVISIONS.get(arch, 0) if revision is None else revision
+    its `cus`, stepping `revision` and `warp` size, those its datasheet
+    declares unless given (`declared`, `_props`)."""
+    cus = _props(arch).multi_processor_count if cus is None else cus
+    revision = (
+        declared(arch).get("device.revision", 0) if revision is None else revision
+    )
     warp = _props(arch).warp_size if warp is None else warp
     import triton
     from triton.backends.compiler import GPUTarget
@@ -522,8 +526,7 @@ def import_aiter_on(arch: str) -> None:
     answers stay, as does Triton's target (`_declare_arch`). The device query
     and the environment are put back, so a process this one starts finds this
     host's own."""
-    if arch not in DEVICES:
-        raise ValueError(f"no declared device for {arch}; declared: {sorted(DEVICES)}")
+    declared(arch)
     if "aiter" in sys.modules:
         raise RuntimeError("aiter is loaded already, its fp8 dtype resolved")
     environ = {name: os.environ.get(name) for name in ("PATH", "GPU_ARCHS")}

@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """A recording runner's DeepSeek-V4.1 mono route (`parity.mono`), and the host
-key that states it (`launch_features.Mono`).
+key that states it (`features.Mono`).
 
 ATOM's routing wrapper and its draft's, as a DEP8 runner holds them, stood in
 for: a live step's verdicts are the ones its wrapper gave, a replay's the
@@ -25,8 +25,6 @@ from test_parity_record import GRAPHABLE, LADDER, _config, _drive
 from atom.compass.backends import launch_features, mono
 from atom.compass.backends.launch_features import (
     GRAPHS,
-    SHORT,
-    SHORT_ENV,
     DeepseekV41,
     LaunchFeatures,
     Mono,
@@ -36,6 +34,7 @@ from atom.compass.parity import ENV, StepRecording, read
 from atom.compass.parity import mono as parity_mono
 from atom.compass.runner import projection
 from atom.utils import forward_context
+from compass.pricing.step.launch import SHORT, SHORT_ENV
 
 V41 = "DeepseekV41ForCausalLM"
 DISPATCH = "atom.models.deepseek_v41.mono.dispatch"
