@@ -218,7 +218,7 @@ def test_a_run_prints_both_counts_each_wrong_point_and_each_refusal(
         (_row("m_1p_c8", gpus=6), [], 1),
         (_row("m_2p_c8", gpus=8, ttft_s=9.0), [], 2),
         (_row("m_1p_c16", conc=16, ttft_s=9.0), [], 1),
-        (_row("m_offload_c16", conc=16, ttft_s=9.0), ["--lmcache-offload", "/l"], 1),
+        (_row("m_offload_c16", conc=16, ttft_s=9.0), ["--lmcache", "/l"], 1),
         (_row("m_7_gpus_c8", gpus=7), [], 1),
         (_row("m_apart_c8"), [], 1),
     )
@@ -256,7 +256,7 @@ def test_a_run_prints_both_counts_each_wrong_point_and_each_refusal(
     ]
     assert len(wrong) == 1 and "prefill load" in wrong[0] and wrong[0].endswith("binds")
     refused = [line.split(": refused: ")[1] for line in said if ": refused: " in line]
-    assert refused[0].startswith("run flags --lmcache-offload")
+    assert refused[0].startswith("run flags --lmcache: ")
     assert refused[1] == "m_7_gpus_c8 ran 7 GPUs; its sides count 6"
     assert "  M c8: smallest stable 6, called none" in said
     # c16's one called point matches, and its refused one leaves the group unmatched.
