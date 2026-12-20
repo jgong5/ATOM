@@ -1001,17 +1001,29 @@ class WrappedSocket:
         self.rt, self.raw, self.ch, self.into = rt, raw, ch, (ch, *more)
         self.relay: RelayQueue | None = None
         self.buf: list[tuple] = []  # (ch, arrival, seq, frames) read, not taken
+        self.sndmore: list[bytes] = []  # a message's frames before its last send
 
     def _header_at(self) -> int:
         return 1 if self.raw.type == zmq.ROUTER else 0
 
-    def send(self, data, *, at: float | None = None, **kw) -> None:
-        self.send_multipart([data], at=at, **kw)
+    def send(self, data, flags: int = 0, *, at: float | None = None, **kw):
+        """pyzmq's `send`. A frame sent with `SNDMORE` is copied and held until
+        the send that ends its message, so the message goes out with one
+        header; the caller may reuse its buffer at once, and its tracker, under
+        `track=True`, is done."""
+        if flags & zmq.SNDMORE:
+            self.sndmore.append(bytes(data))
+            return zmq.MessageTracker() if kw.get("track") else None
+        return self.send_multipart([data], flags, at=at, **kw)
 
-    def send_multipart(self, frames: list, *, at: float | None = None, **kw) -> None:
-        """Send `frames` stamped as arriving at `at`, by default after the
-        channel's lookahead (`LPRuntime.stamp_send`); a relay's stamp is the
-        one its queue took."""
+    def send_multipart(
+        self, frames: list, flags: int = 0, *, at: float | None = None, **kw
+    ):
+        """Send the frames held by `send` and `frames` as one message, stamped
+        as arriving at `at`, by default after the channel's lookahead
+        (`LPRuntime.stamp_send`); a relay's stamp is the one its queue took.
+        Returns pyzmq's tracker or None."""
+        frames, self.sndmore = [*self.sndmore, *frames], []
         ch = self.ch
         if not self.rt.in_run:
             stamp = (None, None)
@@ -1022,7 +1034,7 @@ class WrappedSocket:
             stamp = self.rt.stamp_send(self.ch, at)
         hdr = pickle.dumps((ch, *stamp))  # arrival None: outside the run
         k = self._header_at()
-        self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
+        return self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], flags, **kw)
 
     def pull(self) -> None:
         """Read every message already here, without blocking; check and buffer
