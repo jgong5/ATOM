@@ -22,6 +22,11 @@
 #                      runs in, in the CPU container (default as many as
 #                      gate_cpu.sh runs)
 #
+# A selected file under tests/compile_only/ runs in the CPU container, in a
+# process of its own under _lib.sh's COMPASS_COMPILE_ENV; one under tests/gpu/
+# runs in the GPU container. Either in the other container exits 98. The GPU
+# container leaves out the multi_gpu(n) tests, as gate_gpu.sh does.
+#
 # In the CPU container a selected file runs unless it is under tests/plugin/, in
 # cpu_gate_exclude.txt, or has a test that skipped for want of gate_gpu.sh's
 # driver-run inputs; any of those makes the run exit 98, naming the file. A
@@ -105,10 +110,10 @@ if printf '%s\n' "${SEL[@]}" | grep -qx tests/compass/test_mlperf_endpoints.py; 
 fi
 
 NO_DRIVER_RUN=
-ALONE_FILES=() MARKED=()
+ALONE_FILES=() MARKED=() MARKS=()
 if [ -n "$GPU" ]; then
     printf 'gpu:    %s, card %s\n' "$ARCH" "${CARD%%,*}"
-    IGN=(--ignore=tests/plugin)
+    IGN=(--ignore=tests/plugin --ignore=$COMPASS_COMPILE_SUITE)
     # gpu_gate_skip.txt, read for the first card's target as gate_gpu.sh reads it.
     while IFS= read -r f; do
         [ "$f" = driver-run ] && NO_DRIVER_RUN=1 || IGN+=(--ignore="$f")
@@ -120,27 +125,40 @@ if [ -n "$GPU" ]; then
         mapfile -t COMPASS_SEL < <(printf '%s\n' "${SEL[@]}" | grep '^tests/compass/')
         [ "${#COMPASS_SEL[@]}" -eq 0 ] || mapfile -t MARKED < <(compass_marked_files "$ROOT" "${COMPASS_SEL[@]}")
     fi
-    # One process, as gate_gpu.sh runs its files on the one card.
+    # One process, as gate_gpu.sh runs its files on the one card, and without
+    # the multi_gpu(n) tests it leaves out there (_lib.sh, COMPASS_GPU_MARKS).
     JOBS=1
+    MARKS=("${COMPASS_GPU_MARKS[@]}")
 else
     compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
     compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"
     LEFT="cpu_gate_exclude.txt leaves it out, it needs a driver"
 fi
 # NEED holds `<file>: <why>` for each selected file this container does not run.
-RUN=() NEED=()
+RUN=() NEED=() COMPILE_RUN=()
 for f in "${SEL[@]}"; do
     why=
     for i in "${IGN[@]#--ignore=}"; do
         [[ $f == "$i" || $f == "$i"/* ]] || continue
         why=$LEFT
         [ "$i" != tests/plugin ] || why="tests/plugin needs sglang and vllm, in no image"
+        [ "$i" != "$COMPASS_COMPILE_SUITE" ] || why=compile
     done
+    [ -n "$GPU" ] || [[ $f != $COMPASS_GPU_SUITE/* ]] || why="$COMPASS_GPU_SUITE fails without a GPU; gate_gpu.sh runs it"
     if [ -z "$why" ] && printf '%s\n' "${MARKED[@]}" | grep -qxF -- "$f"; then
         why="$ARCH's nodes hold no driver-run inputs, so the CPU container runs this scenario file"
     fi
-    [ -z "$why" ] && RUN+=("$f") || NEED+=("$f: $why")
+    if [ "$why" = compile ] && [ -z "$GPU" ]; then
+        COMPILE_RUN+=("$f")
+    elif [ "$why" = compile ]; then
+        NEED+=("$f: $COMPASS_COMPILE_SUITE runs with no GPU visible, in the CPU container")
+    elif [ -z "$why" ]; then
+        RUN+=("$f")
+    else
+        NEED+=("$f: $why")
+    fi
 done
+RUN+=("${COMPILE_RUN[@]}")
 printf 'select: %s file(s) (%s), %s run here\n' "${#SEL[@]}" "$CHANGED_SRC" "${#RUN[@]}"
 [ "${#RUN[@]}" -eq 0 ] || printf '        %s\n' "${RUN[@]}"
 
@@ -159,17 +177,23 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # run_tests --alone FILE: one process that collects FILE alone, as gate_cpu.sh
     # runs a file cpu_gate_alone.txt lists.
     # RC keeps the first failing status; 5, no test collected, is not one.
+    # run_tests --compile FILE...: one process that collects FILE... alone under
+    # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only.
     run_tests() {
-        local rc desel scope=(tests/ "${IGN[@]}")
+        local rc desel scope=(tests/ "${IGN[@]}") envs=()
         if [ "$1" = --alone ]; then
             shift
             scope=("$@")
+        elif [ "$1" = --compile ]; then
+            shift
+            scope=("$@")
+            envs=("${COMPASS_COMPILE_ENV[@]}")
         else
             mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "$@"))
             scope+=("${desel[@]/#/--deselect=}")
         fi
-        python -m pytest "${scope[@]}" -q --no-header -p no:cacheprovider \
-            "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
+        env "${envs[@]}" python -m pytest "${scope[@]}" "${MARKS[@]}" -q --no-header \
+            -p no:cacheprovider "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
         rc=${PIPESTATUS[0]}
         printf '\npytest: rc=%s\n' "$rc"
         if [ "$rc" -eq 5 ]; then
@@ -188,6 +212,8 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             ALONE=1
         elif printf '%s\n' "${ALONE_FILES[@]}" | grep -qxF -- "$f"; then
             run_tests --alone "$f"
+        elif printf '%s\n' "${COMPILE_RUN[@]}" | grep -qxF -- "$f"; then
+            :
         else
             MAIN+=("$f")
         fi
@@ -222,6 +248,12 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             cat "$LOGS/out$j"
             cat "$LOGS/$j" >>"$LOG"
         done
+    fi
+    # A selected file under tests/compile_only runs after them, in a process of
+    # its own (run_tests --compile).
+    if [ "${#COMPILE_RUN[@]}" -gt 0 ]; then
+        compass_own ".compile" "$LOGS/tc"
+        run_tests --compile "${COMPILE_RUN[@]}"
     fi
     [ -z "$ALONE" ] ||
         PYTHONPATH=$ROOT/compass_harness:$PYTHONPATH ATOM_COMPASS_SLICE_MODEL=${ATOM_COMPASS_CCTRACES_MODEL:-} \

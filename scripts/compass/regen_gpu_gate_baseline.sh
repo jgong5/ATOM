@@ -13,8 +13,9 @@
 # The commit comes as a git archive tarball because git records the commit in
 # it, so the baseline names the commit that ran, and its tree has no .git, as
 # the snapshot.sh trees the gate measures have none. Each of the two runs is the
-# gate's own suite over a fresh extraction: tests/ outside tests/plugin and
-# tests/compass, on the first card HIP_VISIBLE_DEVICES names, less the files
+# gate's own suite over a fresh extraction: tests/ outside tests/plugin,
+# tests/compass and tests/compile_only, less the multi_gpu(n) tests (_lib.sh),
+# on the first card HIP_VISIBLE_DEVICES names, less the files
 # gpu_gate_skip.txt leaves out there (BASE_LEFT_OUT counts them). tests/compass
 # is the gate's separate run, added to its expectation per tree, so the baseline
 # leaves it out.
@@ -76,7 +77,8 @@ for k in 1 2; do
     cd "$ROOT" || exit 90
     printf '===== run %s of 2 at %s on HIP_VISIBLE_DEVICES=%s =====\n' "$k" "${SHA:0:9}" "$CARD"
     compass_gpu_skips "$ARCH" || refuse 1 "$SKIP_WHY"
-    HIP_VISIBLE_DEVICES=$CARD python -m pytest tests/ --ignore=tests/plugin --ignore=tests/compass "${SKIP_ARGS[@]}" \
+    HIP_VISIBLE_DEVICES=$CARD python -m pytest tests/ --ignore=tests/plugin --ignore=tests/compass \
+        --ignore=$COMPASS_COMPILE_SUITE "${COMPASS_GPU_MARKS[@]}" "${SKIP_ARGS[@]}" \
         -q --no-header -p no:cacheprovider -rfE 2>&1 | tee "$WORK/$k.log"
     RC=${PIPESTATUS[0]}
     compass_pytest_counts "$WORK/$k.log"
