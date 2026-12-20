@@ -36,18 +36,14 @@ from pathlib import Path
 
 import numpy as np
 
+from compass.cost.records import group_dummies, group_peaks
 from compass.cost.shape import (
     BatchView,
     RequestShape,
     sum_context,
     sum_tokens,
 )
-from compass.pricing.step.step_labels import (
-    group_dummies,
-    group_peaks,
-    group_prefills,
-    prefill_duties,
-)
+from compass.pricing.step.step_labels import group_prefills, prefill_duties
 from compass.pricing.step.step_linear import token_bucket
 
 #: A prefill group step's descriptor, read from its busiest rank's view
