@@ -45,7 +45,6 @@ BOUNDS = {SCORER: "context_lens", TOP_K: "seqLens"}
 #: (4 MiB - 1) // (2304 * 4 B) = 455 rows, 384 on the kernels' 128-row grid
 #: (`sparse_indexer_row_chunk`).
 BUDGET = "ATOM_SPARSE_INDEXER_LOGITS_BUDGET_MB"
-PRELUDE = f"import os\nos.environ[{BUDGET!r}] = '4'\n"
 SHAPE, CONTEXT, WIDE = "--prefill 512 1", 4096, 9
 BANDS = [[0, 384], [384, 512]]
 LAUNCH = "reaches launch"
