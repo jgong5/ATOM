@@ -1,6 +1,6 @@
 ---
 name: compass-config-whatif
-description: Plan, run and read a Compass configuration what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload. Knows which ATOM parameters move performance, by what mechanism and in which direction, and what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it. Use for 配置 what-if, 改参数会怎样, 哪些参数影响性能, 参数调优仿真, 路由策略对比, or a P/D ratio question that changes a few named settings.
+description: Plan, run and read a Compass configuration what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload. Knows which ATOM parameters move performance, by what mechanism and in which direction, and what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it. Use when asked what-if, what if, which settings matter, change a setting, tier, unpriced, re-key, recalibrate, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 参数调优仿真, 路由策略对比, or a P/D ratio question that changes a few named settings.
 ---
 
 # compass-config-whatif
@@ -31,8 +31,8 @@ the user.
 | **free** | none | workload, concurrency, P/D instance counts, router policy and thresholds, `--dp-aware`, scheduler flags (`--long-prefill-token-threshold`, prefill delayer, `--dp-load-balance`), `--gpu-memory-utilization`, prefix caching, forced acceptance, early handoff, `pd_admission`, chunked transfer, Store capacity, the KV link |
 | **unpriced** | none, and no answer | `--cudagraph-mode` (where the model takes TR_HYBRID), `--attn-prefill-chunk-size`, `--dspark-config` knobs other than the confidence schedule, `--spec-decode-kv-cache-dtype`, MoRI high-throughput vs low-latency, the `--eplb-config` contents, `ATOM_MEGA_*`, kernel variables outside the keyed lists; Mooncake transport settings, more than one API server, Store owner contention, EPLB rebalancing |
 | **readings** | one engine start per side: minutes | `--max-num-seqs`, `--max-model-len`, `--max-num-batched-tokens` (unless it changes the recorded prefill token-graph buckets), a capture list cut to a prefix (while the batch bound stays within it), an offload connector on or off |
-| **calibration** | records and fits: hours | TP, DP, EP, DP attention, PP, DCP, PCP, TBO, KV dtype, block size, quantization, speculative method or K, a grown capture list, `--enforce-eager`, `--level`, MoE backends, EPLB, keyed variables (`AITER_LOG_LEVEL` and `OMP_NUM_THREADS` among them), another ATOM tree, platform or host CPU |
-| **refused** | not possible at this head | mixed prefill-decode, dynamic chunking, SP > 1, PP on a decode side, MoRI-IO transfer, `power_of_two` routing, router limiters, mid-forward Store loads, async Store renewal, DSpark's confidence schedule (forced acceptance excludes it); ATOM itself refuses some settings per model (DeepSeek-V4.1: PP, PCP, DCP, decode TBO, DP without DP attention, TR_HYBRID graphs, DSpark K other than 5; `reference/parallel.md` "Model support") |
+| **calibration** | records and fits: hours | TP, DP, EP, DP attention, PP, DCP, PCP, TBO, KV dtype, block size, quantization, speculative method or K, a grown capture list, `--enforce-eager`, `--level`, MoE backends, EPLB, keyed variables (`AITER_LOG_LEVEL` and `OMP_NUM_THREADS` among them), DeepSeek-V4.1's mono switches where its mono decode serves, another ATOM tree, platform or host CPU |
+| **refused** | not possible at this head | mixed prefill-decode, dynamic chunking, SP > 1, PP on a decode side, MoRI-IO or UMBP transfer, `power_of_two` routing, router limiters, mid-forward Store loads, async Store renewal, a Store that keeps the model's request state (Kimi-K3; MiniMax-M3 under `draft_window_state`), DSpark's confidence schedule (forced acceptance excludes it); ATOM itself refuses some settings per model (DeepSeek-V4.1: PP, PCP, DCP, decode TBO, DP without DP attention, TR_HYBRID graphs at level 3, DSpark K other than 5, relaxed MTP; `reference/parallel.md` "Model support") |
 
   Under the step roofline every calibration-tier change is a readings-tier one, and host-side changes are not
   priced at all.
@@ -69,8 +69,8 @@ On the head of `origin/feature/atomcompass_new`, before showing the user anythin
 3. The guide of the route: USER_QUICKSTART.md for one server, PD_CONFIG_SEARCH.md for P/D by hand, ADVICE.md
    and the `compass-advice` skill for a search.
 
-The references were checked at a9fb039544. If the head has moved, read
-`git diff a9fb039544 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py scripts/compass/deploy.sh`
+The references were checked at 65eb826a54. If the head has moved, read
+`git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
 before quoting a tier.
 
 ## Step 1. State the what-if
@@ -158,7 +158,8 @@ Report as printed, each number beside its backend and tier:
 | "Which settings matter for my deployment?" | Read the Summary tables of the catalog for the user's model and deployment. List settings with measured effects first, then free ones, then calibration-only ones, each with its tier, and offer what-ifs on the free ones first |
 | `--check` prints `stale (env.X)` for a variable the user did not mean to change | A keyed variable differs from the law's records (`AITER_LOG_LEVEL` is the usual one). Match the records' value, or treat the change as a calibration |
 | A what-if on `--cudagraph-mode` (or another unpriced setting) shows no change | Expected: the law prices the kernels its records ran. Compass has no answer without a calibration under the new value |
-| The user wants a setting only ROCm main has (`--dp-aware-pools`, `least_load`, short-first prefill, prefix-owner DP routing, UMBP) | Not simulatable at this head: say so. Offer the nearest simulatable setting, labelled as a different one |
+| The user wants a setting the head lacks: `git grep` finds it only on ROCm/ATOM main, a branch or an open PR (`--engine-decode-rank`, open ROCm/ATOM#4174) | Not simulatable at this head: say so. Offer the nearest simulatable setting, labelled as a different one |
+| A router setting `reference/router.md` marks unverified (`agentic`, `least_load`, `--dp-aware-pools`, the session flags, `--kv-events`, gRPC workers) | Say so before running: nothing refuses it, but no simulated run at this head has used it, or its path keeps wall-clock code. Report a result as unverified |
 | A tail (p90/p99) moves in one seed | Not a result. Run paired seeds, compare means, and quote the real run's own interval |
 | The variant is faster, but the split puts the gain in a stage the change cannot touch | Check that the two runs differ only in the change: fresh servers, same seeds, same workload slice. Prefix-cache state and warmup differ otherwise |
 | Several changes at once | One at a time first, then together; the interaction is its own run |

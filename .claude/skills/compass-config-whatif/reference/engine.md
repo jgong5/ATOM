@@ -1,9 +1,10 @@
 # Engine settings: scheduling, batching, CUDA graphs, KV cache, speculative decoding, DP placement
 
 What each setting does to performance, and its Compass tier (`coverage.md` defines **free**, **unpriced**,
-**readings**, **calibration**, **refused**). Paths are ATOM paths, present in ROCm/ATOM main @29c4c1036f and,
-unless marked "main only", in this head @a9fb039544. Evidence tags: [doc] an ATOM doc or recipe states it;
-[code] read in the code path; [measured] a measurement as its source states it; [unknown] none found.
+**readings**, **calibration**, **refused**). A tier here is under step linear laws; `coverage.md` section 3
+gives each under the step roofline. Paths are this repository's at `coverage.md`'s check point. Evidence tags:
+[doc] an ATOM doc or recipe states it; [code] read in the code path; [measured] a measurement as its source
+states it; [unknown] none found.
 
 ## Read first
 
@@ -24,8 +25,8 @@ unless marked "main only", in this head @a9fb039544. Evidence tags: [doc] an ATO
   recipes pass 16, which is overridden (`atom/config.py`).
 - **Stale doc**: `num_speculative_tokens` is not limited to 1. MTP takes up to 8 (or the draft's maximum),
   EAGLE3 up to 4, DSpark up to 16 standalone or 128 inline (`atom/config.py`).
-- **The trees differ** here: `ATOM_TOKEN_GRAPH_SIZES` defaults to buckets up to 3072 on main and up to 7168 on
-  this head; short-first prefill order and DP prefix-owner routing are main only.
+- **The trees differ** here: `ATOM_TOKEN_GRAPH_SIZES` defaults to buckets up to 3072 on ROCm/ATOM main and up
+  to 7168 at this head.
 
 ## Summary
 
@@ -41,7 +42,7 @@ unless marked "main only", in this head @a9fb039544. Evidence tags: [doc] an ATO
 | Prefill delayer: `ATOM_ENABLE_PREFILL_DELAYER`, `ATOM_PREFILL_DECODE_INTERVAL`, `ATOM_PREFILL_DELAYER_*` | on under DP; interval 0 | coalesces prefills; interval protects decode passes: TTFT ↔ ITL | free |
 | `--prefill-admit-policy adaptive` | interval | rent-or-buy admission on measured step costs | free |
 | `ATOM_PREFILL_INITIAL_RAMP` | 0 | fills slots fast after start or a drain | free |
-| `ATOM_PREFILL_SHORT_FIRST_ROWS` | 0 | short prompts first inside a prefill step | main only |
+| `ATOM_PREFILL_SHORT_FIRST_ROWS` | 0 | short prompts first inside a prefill step | free |
 | `--enable-dynamic-chunking` | off | PP>1 prefill: later chunks sized to the first chunk's latency | refused |
 | `--gpu-memory-utilization` | 0.9 | more KV, OOM risk | free |
 | `--kv-cache-dtype` | bf16 | fp8 ≈ 2× tokens of bf16; changes attention kernels | calibration |
@@ -54,16 +55,16 @@ unless marked "main only", in this head @a9fb039544. Evidence tags: [doc] an ATO
 | `ATOM_GDN_SSM_DTYPE` | fp32 | fp16 halves the KDA state pool and its traffic | unpriced |
 | `--enforce-eager` | off | no graphs: TPOT up at small batches, graph memory to KV | calibration |
 | `--level` | 3 (CLI) | 0 = eager PyTorch, no Inductor fusion | calibration |
-| `--cudagraph-mode` | FULL | TR_HYBRID: token graphs with eager attention | unpriced; refused on DeepSeek-V4.1 |
+| `--cudagraph-mode` | FULL | TR_HYBRID: token graphs with eager attention | unpriced; refused on DeepSeek-V4.1 at level 3 |
 | `--cudagraph-capture-sizes` | [1..8,16,32,48,64,128,256,512] | fewer padding gaps, more capture time and pool | readings if cut to a prefix; calibration if grown |
 | `ATOM_TOKEN_GRAPH_SIZES` | ≤3072 main, ≤7168 here | prefill token graphs: −30..40 ms short-prefill TTFT, GB of pool | calibration (off default) |
 | `ATOM_DECODER_GRAPH_SIZES`, `ATOM_TOKEN_GRAPH_DP_MAX_TOKENS`, `ATOM_DRAFT_CUDAGRAPH`, `ATOM_DSPARK_DISABLE_COMPILE`, `ATOM_GRAPH_SIDE_STREAMS` | see below | graph and draft-path costs | unpriced |
 | `--method`, `--num-speculative-tokens`, `--draft-model` | off | AL tokens per target step; step cost and lookahead up | calibration |
 | Forced acceptance (`--spec-decode-acceptance-length/-rate`, `-rates` here only) | off | throughput follows the stated AL | free (result conditional on it) |
 | `--dspark-config` confidence schedule | off | per-request verify length | refused (forced acceptance excludes it) |
-| Other `--dspark-config` knobs, `--spec-decode-kv-cache-dtype`, `ATOM_ENABLE_RELAXED_MTP`, `ATOM_SPEC_LOSSLESS_SAMPLING`, ReplaySSM | see below | draft state, draft KV, acceptance | unpriced |
+| Other `--dspark-config` knobs, `--spec-decode-kv-cache-dtype`, `ATOM_ENABLE_RELAXED_MTP`, `ATOM_SPEC_LOSSLESS_SAMPLING`, ReplaySSM | see below | draft state, draft KV, acceptance | unpriced; DeepSeek-V4.1's DSpark refuses relaxed MTP |
 | `--dp-load-balance` | least_requests | which DP rank takes a request; lockstep makes the busiest rank the step | free |
-| DP knobs (`ATOM_DP_LB_REQ_EQUIV`, `ATOM_DP_SESSION_AFFINITY`, `ATOM_DP_PREFIX_IDLE_TOKENS`, `ATOM_DP_IDLE_WHEN_BLOCKED`, `ATOM_DP_SYNC_INTERVAL`, `ATOM_DP_PREFILL_BALANCE_*`) | see below | placement and lockstep behaviour | free |
+| DP knobs (`ATOM_DP_LB_REQ_EQUIV`, `ATOM_DP_SESSION_AFFINITY`, `ATOM_DP_SESSION_PREFIX_OWNER_*`, `ATOM_DP_PREFIX_IDLE_TOKENS`, `ATOM_DP_IDLE_WHEN_BLOCKED`, `ATOM_DP_SYNC_INTERVAL`, `ATOM_DP_PREFILL_BALANCE_*`) | see below | placement and lockstep behaviour | free |
 | Host path: `ATOM_GC_FREEZE`, `ATOM_GC_THRESHOLD`, prefix hash in the API server, tokenize cache, detokenizer delta reuse | on / CPython / on | host time | unpriced (host laws price what was recorded) |
 | `ATOM_NUMA_BIND`, `OMP_NUM_THREADS`, `GPU_MAX_HW_QUEUES` | 1 / unset / unset | worker placement, threads, HW queues | calibration (keyed environment) |
 
@@ -140,9 +141,9 @@ DeepSeek-R1 MLPerf offline (DP4 + EP, interval 32) the slots fill in about 1 min
 `docs/environment_variables.md`]; V4.1-Flash DTP2/DEP2 agentic c128 "match ramp off". Leave off for
 latency-tuned low concurrency. Tier: free.
 
-**`ATOM_PREFILL_SHORT_FIRST_ROWS`** (0; `_LONG_ROWS` 4096, `_MAX_SKIPS` 32; main only). Short prompts first
-inside a prefill step; long prompts keep `LONG_ROWS`. Lower TTFT for short requests under mixed lengths [doc],
-not measured. Not simulatable at this head (`atom/model_engine/prefill_order.py` absent).
+**`ATOM_PREFILL_SHORT_FIRST_ROWS`** (0; `_LONG_ROWS` 4096, `_MAX_SKIPS` 32). Short prompts first inside a
+prefill step; long prompts keep `LONG_ROWS`. Lower TTFT for short requests under mixed lengths [doc], not
+measured. Tier: free (`atom/model_engine/prefill_order.py`, scheduler code).
 
 **`--enable-dynamic-chunking`** (off; PP>1 prefill only). Later chunks shrink to the first chunk's latency
 with a fitted t(L, x) model. Kimi-K2.5 PP4×TP1 prefill, MI355X: +2.9% throughput / +3.3% mean TTFT vs the
@@ -215,9 +216,9 @@ TR_HYBRID: token graphs with eager attention between segments, avoiding per-coll
 PIECEWISE copy-in cost "about 0.9 ms per DeepSeek-V4-Flash DP decode step" [measured
 `docs/compilation_cudagraph_guide.md`]). NONE does not stop capture in the native runner; only
 `--enforce-eager` does [code]. No FULL vs TR_HYBRID throughput comparison exists. Tier: **unpriced** — a law
-recorded under FULL prices a TR_HYBRID what-if as FULL. DeepSeek-V4.1 refuses TR_HYBRID outright ("does not support
-level 3 CUDA Graph mode (use FULL or enforce_eager=True)", `atom/models/deepseek_v41/config.py`; seen in a
-`compass run --check`).
+recorded under FULL prices a TR_HYBRID what-if as FULL. DeepSeek-V4.1 refuses TR_HYBRID at level 3, the CLI's
+("does not support level 3 CUDA Graph mode (use FULL or enforce_eager=True)", `atom/models/deepseek_v41/config.py`;
+seen in a `compass run --check`), and any compile level but 0 or 3.
 
 **`--cudagraph-capture-sizes`** (default above). A decode step pads to the smallest captured size ≥ its batch;
 batches above the largest run eagerly. Gaps cost padding: with the default ladder a batch of 129 runs as 256
@@ -228,9 +229,10 @@ stays within the new top size; otherwise, and when grown, calibration (a cut bel
 vector: `stale (coverage)`).
 
 **`ATOM_TOKEN_GRAPH_SIZES`** (main 256..3072; here 256..7168). Prefill token graphs on V4.1, Kimi-K3 (outside
-DP) and MiniMax-M3 (outside DP, SP, PCP); not on P/D decode nodes. "Below 3072 a prefill step is CPU-bound, so
-a graph cuts its TTFT by 30–40 ms"; pool per GPU on V4.1 TP4: FULL decode 1.15 GB, five default buckets
-3.1 GB, buckets to 16384 10.8 GB [measured main `docs/environment_variables.md`]. Here: prefills of 3,500-5,500
+DP) and MiniMax-M3 (outside DP, SP, PCP); a P/D decode instance records them up to its batch budget,
+RapidServe's decode process none. "Below 3072 a prefill step is CPU-bound, so a graph cuts its TTFT by
+30–40 ms"; pool per GPU on V4.1 TP4: FULL decode 1.15 GB, five default buckets 3.1 GB, buckets to 16384
+10.8 GB [measured, ROCm/ATOM main's `docs/environment_variables.md`]. Here: prefills of 3,500-5,500
 tokens launch in 81-82 ms eagerly vs 48 ms replayed; pool 2.08 GB to 3072, 4.03 GB to 7168 [measured]. Tier:
 calibration (keyed off ATOM's default; main's default is off-default here).
 
@@ -274,7 +276,7 @@ in a `compass run --check`); the other knobs are **unpriced**.
 **`--spec-decode-kv-cache-dtype`**, `ATOM_SPEC_LOSSLESS_SAMPLING`, `ATOM_ENABLE_RELAXED_MTP`, ReplaySSM
 (`ATOM_ENABLE_REPLAYSSM`, `_CACHE_LEN` 16; "Kimi-K3 at mtp_k=2, 64 seqs, tp=8 drops from 10.3 GiB to ~3.5 GiB"
 [measured]), DSpark kernel switches (`ATOM_DSPARK_FUSED_MARKOV_SAMPLE`: −145 µs per draft step at B=1). Tier:
-unpriced.
+unpriced. DeepSeek-V4.1's DSpark refuses `ATOM_ENABLE_RELAXED_MTP` ("requires strict target verification").
 
 ## DP placement inside an engine
 
@@ -291,8 +293,10 @@ the router picks the rank and this policy is bypassed (`router.md`). Tier: free.
 `ATOM_DP_PREFIX_IDLE_TOKENS` 32768, `--dp-share-cache-lockstep`, `ATOM_DP_PREFILL_BALANCE_TOKEN_WEIGHT` 360000 /
 `_SLACK` 0.1 / `_MIN_TOKENS` 4096 (costlier ranks take fewer prefill tokens so lockstep steps end together),
 `ATOM_DP_SYNC_INTERVAL` 1 (fewer CPU syncs; not measured), `ATOM_DP_IDLE_WHEN_BLOCKED` (on for P/D prefill; P
-queueing outside bursts 0.22 → 0.083 s [measured `recipes/DeepSeek-V4.1-Flash-PD.md`]; needs the delayer off).
-`ATOM_DP_SESSION_PREFIX_OWNER_*` is main only.
+queueing outside bursts 0.22 → 0.083 s [measured `recipes/DeepSeek-V4.1-Flash-PD.md`]; needs the delayer off),
+`ATOM_DP_SESSION_PREFIX_OWNER_TOKENS` 0 (off) / `_MAX_EXTRA_REQS` 16 (a new session goes to the rank whose
+completed prefills cover the longest prefix of its prompt, where that is worth the load it adds,
+`atom/model_engine/dp_routing/prefix_owner.py`; not measured).
 
 ## Host-side settings
 

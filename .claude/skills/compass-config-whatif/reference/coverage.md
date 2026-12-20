@@ -1,10 +1,12 @@
 # What a configuration change costs in Compass, and how to set it
 
-Verified against `feature/atomcompass_new` @a9fb039544 (2026-12-18) and ROCm/ATOM `main` @29c4c1036f
-(2026-12-16). Paths are this repository's. If the head has moved, diff
-`compass/engines/atom/run/step_grid.py` (`keyed`, `keyed_env`), `compass/engines/atom/run/memory.py`
-(`key_fields`) and `compass/pricing/step/step_grid_plan.py` (`UNKEYED`) against a9fb039544 before you quote a
-tier from this file. Where this file and the code disagree, the code wins.
+Checked at `feature/atomcompass_new` @65eb826a54 (2026-12-20), which holds ROCm/ATOM `main` through cb55b491b
+(#5048). Paths are this repository's; a name marked as an open PR or a branch build is not at the head. If the
+head has moved, diff `compass/engines/atom/run/step_grid.py` (`keyed`, `keyed_env`),
+`compass/engines/atom/run/mono_plan.py` (`keyed_entry`), `compass/engines/atom/run/memory.py` (`key_fields`),
+`compass/pricing/step/step_grid_plan.py` (`UNKEYED`) and `atom/benchmarks/results/metadata.py`
+(`PERFORMANCE_KEYS`) against 65eb826a54 before you quote a tier from this file. Where this file and the code
+disagree, the code wins.
 
 ## 1. What a run reads, and what keys each
 
@@ -30,10 +32,17 @@ config), `tensor_parallel_size`, `data_parallel_size`, `enable_dp_attention`, `e
 `enable_tbo`, `enable_tbo_decode`, the CUDA-graph ladder (`[]` under `--enforce-eager`) and `env`. It holds
 these only where they apply: the speculative method and K, a draft model whose config differs from the
 target's, PP width with each stage's layer span, `mori_imports: false`, DCP width above 1 with the
-`dcp_config` knobs, PCP width above 1, `hf_overrides`, `indexer_dcp_only`, the DeepSeek-V4.1 mono-decode plan,
-the compilation `--level` off 3, and, off their defaults, `moe_backend`, `moe_all2all_backend`, `eplb_enable`,
+`dcp_config` knobs, PCP width above 1, `hf_overrides`, `indexer_dcp_only` (MiniMax-M3's indexer context
+parallelism, `ATOM_M3_INDEXER_CP`), DeepSeek-V4.1's mono-decode entry (below), the compilation `--level` off 3,
+and, off their defaults, `moe_backend`, `moe_all2all_backend`, `eplb_enable`,
 `enable_decoder_swa_bounded_replay`, `index_cache_dtype` (where it differs from the KV dtype) and
 `sequence_parallel_size`.
+
+DeepSeek-V4.1's mono-decode entry (`compass/engines/atom/run/mono_plan.py` `keyed_entry`) is keyed where ATOM's
+mono decode serves the deployment: its poll spacing (`ATOM_MONO_POLL_SLEEP_UNITS`), under TP whether aiter's
+custom all-gather is on (`ATOM_USE_CUSTOM_ALL_GATHER`), and a DSpark draft's fp8 KV. Where the hi monokernels
+serve instead (`ATOM_DSV41_MONO_HI`, on by default on MI355X at TP2, TP4 or TP8 without DP attention, with a
+bf16 KV cache and DSpark), the key holds no entry, so turning them off or on there moves the key.
 
 `env` (`keyed_env`) holds:
 - `PERFORMANCE_KEYS` (`atom/benchmarks/results/metadata.py`), keyed whenever set, at any value:
@@ -45,12 +54,12 @@ the compilation `--level` off 3, and, off their defaults, `moe_backend`, `moe_al
 - `READ_OFF_DEFAULT`, keyed where ATOM reads them off their default: `ATOM_TOKEN_GRAPH_SIZES`,
   `ATOM_REPLICATE_VOCAB_EMBED`, `ATOM_FUSE_SHARED_EXPERT`, `ATOM_DISABLE_MORI_EP`,
   `ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4`, `ATOM_V4_UNIFIED_MQA`, `ATOM_PCP_MOE_MERGE`, `ATOM_M3_SP_*`;
-- `KERNEL_SWITCHES`: the MiniMax-M3.1 amd-kernel switches (`ATOM_AK_*`, `ATOM_P1_*`, `ATOM_M3_DRAFT_*`, ...),
+- `KERNEL_SWITCHES`: the MiniMax-M3.1 amd-kernel switches (`ATOM_M3_AK_*`, `ATOM_P1_*`, `ATOM_M3_DRAFT_*`, ...),
   keyed where set off their default;
 - every `AITER_CONFIG_*` tuned-table variable, keyed by the file's content.
 
-**A variable in none of these lists moves no key.** `AITER_LOG_LEVEL` does: set it the same way on every run
-you compare.
+**A variable in none of these lists, and outside V4.1's mono entry, moves no key.** `AITER_LOG_LEVEL` does: set
+it the same way on every run you compare.
 
 Coverage rules beyond the key:
 - A law must hold a decode vector for every rung the configuration schedules: each capture size at or below
@@ -58,10 +67,13 @@ Coverage rules beyond the key:
   captured size (`compass/engines/atom/runner/overrides.py`). Otherwise `--check` prints `stale (coverage)`.
 - A step outside a vector's hull is **priced, not refused**, and counted as extrapolated
   (`compass/pricing/step/step_linear.py`).
-- A law whose held-out figures miss the 5% gate is refused at the head (`atom/compass/design/19_adoption.md`,
-  requirement 4).
+- `compass advice`'s reuse check (`compass/engines/atom/drive/reuse.py`) refuses a law whose held-out figures
+  miss the 5% gate where its records ran at the head's ATOM digest, and asks for a calibration otherwise
+  (`atom/compass/design/19_adoption.md`, requirement 4). `compass run` and `deploy.sh run` apply no such gate:
+  read the law's figures yourself.
 - A P/D prefill side's host laws must hold the `relay` term, which only a record of the side pair times
-  (requirement 5). Single-server laws do not serve a P/D side.
+  (requirement 5): single-server laws do not serve a P/D side, and a run on them charges each relayed request
+  nothing for the relay.
 
 Under the **step roofline** nothing is fitted. A step is priced from the modules ATOM builds at the run's layout
 and the card's datasheet or probed peaks, with no host time and every hop at its floor. Its only
@@ -114,15 +126,16 @@ Under the roofline, every keyed or readings change is **readings**; host-side ch
 | `--cudagraph-capture-sizes` trimmed to a prefix | readings, while min(max_num_seqs, MNBT // (1+K)) stays within the new top size; otherwise calibration (`stale (coverage)`: the law needs an `eager` vector) | readings | laws accept a prefix (`at_ladder`); readings hold the exact ladder |
 | Capture sizes grown, a new top rung | calibration | readings | |
 | `--enforce-eager`, `--level` | calibration | readings | |
-| `--cudagraph-mode` (FULL vs TR_HYBRID) | **unpriced** where the model takes TR_HYBRID; refused on DeepSeek-V4.1 (FULL or eager only, `atom/models/deepseek_v41/config.py`) | unverified | not in `keyed` |
+| `--cudagraph-mode` (FULL vs TR_HYBRID) | **unpriced** where the model takes TR_HYBRID; refused on DeepSeek-V4.1 at level 3 (FULL or eager only; its level is 0 or 3, `atom/models/deepseek_v41/config.py`) | unverified | not in `keyed` |
 | `--moe-backend`, `--all2all-backend`, mori presence | calibration | readings (refused if the MoE method is unclassified) | |
 | EPLB (`--enable-eplb`) | calibration; simulated without rebalancing (`compass/engines/atom/runner/overrides.py` `eplb_runtime_unbuilt`), DeepSeek-V4.1 included (jgong5/ATOM#4700) | refused (EP + EPLB) | a law fitted under EPLB absorbs it on average |
 | `--eplb-config` (redundant experts, policy), `ATOM_EPLB_*` | **unpriced** | unpriced | not in `keyed`: R=0 and R=64 share a key |
 | Decoder SWA bounded replay off | calibration | readings | |
 | Keyed environment (section 1) | calibration | readings (price moves only if `compass/engines/atom/run/modules.py` reads it) | |
+| DeepSeek-V4.1 mono decode: `ATOM_DSV41_MONO_HI` where the hi monokernels can serve; `ATOM_MONO_POLL_SLEEP_UNITS`, and under TP `ATOM_USE_CUSTOM_ALL_GATHER`, where mono serves | calibration | readings | its mono entry in `keyed` (section 1); elsewhere these are unpriced, as `ATOM_DSV41_MONO_INDEXER` is everywhere |
 | Other kernel variables (e.g. `ATOM_MORI_FP4_DISPATCH`, `ATOM_PA_FLYDSL`, `ATOM_MEGA_MOE_QUANT`, `ATOM_TBO_PREFILL_MIN_TOKENS`; list in `parallel.md` "Read first") | **unpriced** | unpriced, unless `compass/engines/atom/run/modules.py` reads it | `scripts/compass/PD_CONFIG_SEARCH.md`: hold them at one value across a store's records |
 | MoRI high-throughput vs low-latency (`--all2all-backend`) | **unpriced** (both resolve to `mori`; `enable_low_latency` is not keyed) | unpriced | |
-| Scheduling environment: prefill delayer (`ATOM_ENABLE_PREFILL_DELAYER`, `ATOM_PREFILL_DECODE_INTERVAL`, `ATOM_PREFILL_DELAYER_*`), `ATOM_DP_LB_REQ_EQUIV`, `ATOM_DP_SESSION_AFFINITY`, `ATOM_DP_IDLE_WHEN_BLOCKED` | free | free | real ATOM code; "none of these switches is in a key" (`15_parallelism_support.md`) |
+| Scheduling environment: prefill delayer (`ATOM_ENABLE_PREFILL_DELAYER`, `ATOM_PREFILL_DECODE_INTERVAL`, `ATOM_PREFILL_DELAYER_*`), short-first prefill order (`ATOM_PREFILL_SHORT_FIRST_*`), `ATOM_DP_LB_REQ_EQUIV`, `ATOM_DP_SESSION_AFFINITY`, prefix-owner DP routing (`ATOM_DP_SESSION_PREFIX_OWNER_*`), `ATOM_DP_IDLE_WHEN_BLOCKED`, a stateful producer's output deferral (`ATOM_PD_PRODUCER_DEFER_OUTPUT`) | free | free | real ATOM code; no key list holds them (section 1) |
 | `--max-num-seqs` | readings; calibration if the ladder grows past the law's; needs an `eager` vector once the bound passes the widest size | readings | |
 | `--max-num-batched-tokens` | readings; **calibration** where it changes the prefill token-graph buckets the runner records (buckets ≤ the value, on DeepSeek-V4.1, Kimi-K3 outside DP, MiniMax-M3 outside DP/SP/PCP): laws and host laws state their buckets and a run refuses others (`refuse_other_buckets`); under speculation it also bounds the ladder | readings | |
 | `--max-model-len` | readings (contexts past the records are extrapolated) | readings | |
@@ -138,25 +151,26 @@ Under the roofline, every keyed or readings change is **readings**; host-side ch
 | Speculative method, K, draft model | calibration | readings | |
 | Acceptance: `--spec-decode-acceptance-length/-rate/-rates`, `--acceptance-record` | free (the result is conditional on it) | free | design topic 14; per-request acceptance spread is lost (TPOT read 10-15% low in a smoke) |
 | `--dspark-config` confidence schedule (and the ragged verify it drives) | refused | refused | ATOM refuses it beside forced acceptance, and a simulation needs a stated acceptance |
-| Other `--dspark-config` knobs (e.g. `draft_window_state`), `--spec-decode-kv-cache-dtype`, `ATOM_ENABLE_RELAXED_MTP` | **unpriced** | **unpriced** | not in `keyed` (open item T59) |
+| Other `--dspark-config` knobs (e.g. `draft_window_state`), `--spec-decode-kv-cache-dtype`, `ATOM_ENABLE_RELAXED_MTP` | **unpriced**; DeepSeek-V4.1's DSpark refuses relaxed MTP | **unpriced** | not in `keyed` (open item T59) |
 | Speculative K on DeepSeek-V4.1 | refused unless 5 ("requires native DSpark with five draft tokens") | refused | the model's own check |
 | KV link: `--network` file (latency, bandwidth, derate, NIC bandwidth, link setup), `--kv-over-network` | free | free | `compass/cost/networks/*.json` |
-| Early handoff (`ATOM_PD_EARLY_HANDOFF`, on unless 0) | free in `deploy.sh run`, with a router LP (`--dp-aware`, or more than one instance a side): a 1P1D without `--dp-aware` hangs (jgong5/ATOM#4426, open); its hit column misreports cached tokens (#4430, open); refused beside a PP prefill; left out of `compass advice` | same | `compass/engines/atom/drive/runfile.py` `answers_early`, `compass/engines/atom/topology.py` |
+| Early handoff (`ATOM_PD_EARLY_HANDOFF`, on unless 0) | free in `deploy.sh run`, with a router LP (`--dp-aware`, or more than one instance a side): a 1P1D without `--dp-aware` hangs (jgong5/ATOM#4426, open); its hit column misreports cached tokens (#4430, open); refused beside a PP prefill; ADVICE.md leaves it out of a search, whose templates set it 0 | same | `compass/engines/atom/drive/runfile.py` `answers_early`, `compass/engines/atom/topology.py` |
 | Chunked transfer (`enable_chunked_transfer` in `PREFILL_KV_EXTRA`) | free | free | `deploy.sh` `SIM_KV_KEYS`; not beside early handoff |
 | `pd_admission` (in `DECODE_KV_EXTRA`) | free | free | `SIM_KV_KEYS` |
 | Other Mooncake settings: protocol, `num_worker_threads`, NICs and rails, `ATOM_MOONCAKE_MATCHED_RAILS`, `ATOM_PD_WRITE_EVENT_FENCE`, `MC_*` | **unpriced** | **unpriced** | a simulated instance takes only `SIM_KV_KEYS` and names the rest on stderr; the link is the `--network` file |
-| MoRI-IO transfer (an unset `kv_connector`) | refused | refused | only compass, lmcache_mp, lmcache_offload, mooncake_store connectors run |
-| Mooncake Store on a prefill side | readings, plus a Store entry fitted on a record (calibration without one) | same; a placeholder entry is "assumed" | under DP the host laws need `dp_wake_s` |
+| MoRI-IO transfer (an unset `kv_connector`), UMBP (`umbp_pool`, `umbp_offload`) | refused | refused | a simulated runner builds only the compass, lmcache_mp, lmcache_offload and mooncake_store connectors (`compass/engines/atom/runner/overrides.py`) |
+| Mooncake Store on a prefill side | readings, plus a Store entry fitted on a record (calibration without one); refused where the Store keeps the model's request state (Kimi-K3; MiniMax-M3 under DSpark's `draft_window_state`) | same; a placeholder entry is "assumed" | under DP the host laws need `dp_wake_s`; the state refusal is `_store_shell` in `compass/engines/atom/run/__init__.py` |
 | Store `capacity_bytes`, master lease and eviction flags | free (edit a copy of the entry) | free | case: `PD_CONFIG_SEARCH.md` |
 | Store protocol, chunk size, world, save/load pool slots, `OFFLOAD_COPY_WORKERS`/`_LOAD_WORKERS` | calibration (a new entry from a record) | calibration | the entry's matched fields |
 | Store on a decode side | refused | refused | |
 | LMCache MP server flags | free | free | |
-| `lmcache_offload` tier | readings plus an entry fitted from logs; DP > 1 refused | same | |
+| `lmcache_offload` tier | readings plus an entry fitted from logs; refused at DP > 1 and on a layout other than dense, MiniMax-M3's or Kimi-K3's | same | `compass/engines/atom/kv/lmcache_offload.py` `LAYOUTS` |
 | Router policies round_robin, random, dp_sticky, cache_aware, prefix_hash; cache_aware thresholds; `--dp-aware`; `--max-tree-size`, `--eviction-interval` | free | free | real atomesh code on the simulated clock |
-| Router `agentic` policy, `--kv-events`, `--kv-storage-weight`, gRPC workers, `--atom-grpc-session` | unverified | unverified | no test case at this head; the #945 gRPC sims ran on local branches |
+| Router `agentic` and `least_load` policies, `--dp-aware-pools`, `--session-id-headers`, `--session-affinity-ttl-secs`, `--session-affinity-max-entries`, `--session-parent-mode` | unverified | unverified | real atomesh code that nothing refuses, but no simulated run at this head has used it |
+| Router `--kv-events`, `--kv-storage-weight`, gRPC workers (`grpc://`), `--atom-grpc-session` | unverified | unverified | a simulated launch passes none of them, so their paths keep wall-clock code (`tests/compass/rust_router.py`); the #945 gRPC sims ran on local branches |
 | Router `power_of_two` | refused | refused | polls `/get_load` on wall time |
-| Router limiters (`--max-concurrent-requests`, `--rate-limit-tokens-per-second`), retries, health checks, circuit breaker | refused (deploy runs the router with `--disable-retries --disable-health-check --disable-circuit-breaker`) | refused | `scripts/compass/_lib.sh` |
-| Router prepare pool (`--prepare-*`), `--request-timeout-secs` | refused (deploy sets them) | refused | |
+| Router limiters (`--max-concurrent-requests`, `--rate-limit-tokens-per-second`); retries under a router LP | refused | refused | `scripts/compass/_lib.sh` `compass_sim_router_refusal`; every simulated launch also switches the health check and circuit breaker off |
+| Router `--request-timeout-secs`, `--prepare-queue-timeout-ms`, `--prepare-timeout-ms`, `--prepare-queue-capacity` | refused (deploy sets them) | refused | same |
 | Router CPU cost | not priced unless `COMPASS_ROUTER_QUEUE=1` (fitted queue) | not priced | `compass/tools/drive/router_queue.py` |
 | ATOM tree (digest) | calibration (re-key by owner ruling only) | readings (stale) | |
 | Platform: device, ROCm/AITER/RCCL, torch, PTL | calibration plus platform readings | readings plus platform readings | |
@@ -169,12 +183,13 @@ A run that starts is not a run that answers. The kinds:
 1. **Unkeyed settings that change kernels.** The law prices the kernels its records ran:
    `--cudagraph-mode` (where the model takes TR_HYBRID), `--attn-prefill-chunk-size`,
    `--spec-decode-kv-cache-dtype`, `--dspark-config` knobs other than the confidence schedule,
-   `ATOM_ENABLE_RELAXED_MTP`, `ATOM_DECODER_GRAPH_SIZES`,
+   `ATOM_ENABLE_RELAXED_MTP` (refused on DeepSeek-V4.1), `ATOM_DECODER_GRAPH_SIZES`,
    `ATOM_GDN_SSM_DTYPE`, `ATOM_DRAFT_CUDAGRAPH`, `ATOM_DSPARK_DISABLE_COMPILE`, `ATOM_GRAPH_SIDE_STREAMS`,
    MoRI high-throughput vs low-latency, the `--eplb-config` contents and `ATOM_EPLB_*`,
    `ATOM_TBO_PREFILL_MIN_TOKENS`, `ATOM_TBO_TP_AR_MODE`, the `ATOM_MEGA_*` knobs, the MoRI wire formats,
-   `ATOM_DP_LM_HEAD_MODE`, the `ATOM_DCP_*` prefill variables, the mono sub-variables, `ATOM_PP_*`, and any
-   kernel variable outside section 1's lists (`parallel.md` "Read first" lists them). A what-if on one of them reproduces the baseline. Only a
+   `ATOM_DP_LM_HEAD_MODE`, the `ATOM_DCP_*` prefill variables, the mono sub-variables outside V4.1's mono entry
+   (`ATOM_DSV41_MONO_INDEXER` among them), `ATOM_PP_*`, and any kernel variable outside section 1's lists
+   (`parallel.md` "Read first" lists them). A what-if on one of them reproduces the baseline. Only a
    calibration recorded under the new value answers, and then only if you keep it apart from the old one
    (nothing in the key tells them apart).
 2. **Mechanisms Compass does not model.** The simulation shows no effect, which says nothing about hardware:
@@ -241,11 +256,15 @@ deploy.sh OUT run <run flags> [--network FILE] [--kv-over-network] \
   `COMPASS_ROUTER_SEED_FROM_ORDER` draw its tie-breaks.
 
 A search (`compass advice SPACE OUT`, `scripts/compass/ADVICE.md`, the `compass-advice` skill): the space file
-holds `model`, `machine`, `store`, `commit`, `calibration_config`, `backend`, `workload`, `slo`, `common`,
-`dimensions`, `exclude`; blocks hold `args`, `env`, `per_concurrency`, `deployment`, `prefill`/`decode`,
-`mooncake_store`, `lmcache_server`, `topology`. At this head a space file cannot set router arguments (the
-design's `router` block field is refused by `compass/tools/advice/space.py`), xPyD leaves early-handoff points
-out, `per_concurrency` is refused above one instance a side, and advice runs only at the head's ATOM digest.
+holds `model`, `machine`, `store`, `workload`, then `dimensions` and `exclude`, or a `budget` and its `layouts`;
+optionally `commit`, `calibration_config`, `backend`, `slo`, `common`. Blocks hold `args`, `env`,
+`per_concurrency`, `basis`, `departures`, `deployment` (`single`, `<x>p<y>d`, or `pd` for counts advice
+sizes), `prefill`/`decode`, `mooncake_store`, `lmcache_offload`, `lmcache_server`, `topology`
+(`compass/tools/advice/space.py`). A space file cannot set router arguments: the design's `router` block field
+is refused as unknown. ADVICE.md leaves early-handoff points out of a search: set `ATOM_PD_EARLY_HANDOFF=0` in
+each prefill side's `env`, as its templates do, since nothing in `compass advice` refuses one.
+`per_concurrency` is refused above one instance a side and on `pd`, and advice runs only at the head's ATOM
+digest.
 
 ## 6. What a result may claim, and the baseline check
 
@@ -290,21 +309,21 @@ Before trusting a delta, check the baseline:
 
 ## 8. Gaps that bite what-ifs
 
-Only on ROCm/ATOM main, so not simulatable at this head:
-- engine: short-first prefill order (`ATOM_PREFILL_SHORT_FIRST_*`), DP routing to the session's prefix owner
-  (`ATOM_DP_SESSION_PREFIX_OWNER_*`), `ATOM_PD_PRODUCER_DEFER_OUTPUT`, the UMBP offload tier, DeepSeek-V4.1
-  `fp8_sparse_attention`, `ATOM_DSV41_MONO_INDEXER`, `ATOM_MONO_MLA_PREP/_POST`;
-- router: `--dp-aware-pools`, `least_load`, `--session-id-headers`, `--session-affinity-ttl-secs`,
-  `--session-affinity-max-entries`, `--session-parent-mode`. `--engine-decode-rank` exists only in open
-  ROCm/ATOM#4174.
+Not at this head, so not simulatable here:
+- `--engine-decode-rank`, which exists only in open ROCm/ATOM#4174; this head's `--dp-aware-pools prefill`
+  leaves the decode rank to the engine too, unverified in simulation (section 3);
+- the branch builds and private branches `evidence.md` marks.
+
+ROCm/ATOM main has moved past cb55b491b: before tiering a setting the user read about on main, `git grep` it at
+the head.
 
 Defaults that differ between the trees:
-- `ATOM_TOKEN_GRAPH_SIZES`: main records prefill graph buckets up to 3072 tokens, this head up to 7168. A law
-  recorded at one default is off-default (re-keyed) at the other.
+- `ATOM_TOKEN_GRAPH_SIZES`: ROCm/ATOM main records prefill graph buckets up to 3072 tokens, this head up to
+  7168. A law recorded at one default is off-default (re-keyed) at the other.
 
 Limits of `compass advice` for a what-if:
-- it leaves early-handoff points out until jgong5/ATOM#4426 and #4430 close, while `deploy.sh run` simulates
-  early handoff with those two defects open;
+- ADVICE.md leaves early-handoff points out until jgong5/ATOM#4426 and #4430 close, while `deploy.sh run`
+  simulates early handoff with those two defects open;
 - its space file sets no router arguments (`compass/tools/advice/space.py` refuses a `router` block), so a
   routing what-if runs by hand with `deploy.sh`;
 - it runs only at the head's ATOM digest.
@@ -313,7 +332,8 @@ Limits of `compass advice` for a what-if:
 
 One `compass run --check decode` per change on DeepSeek-V4.1-Flash's decode side (D DEP8; IRSW4-method laws of a
 1P1D c768 record; tree 4eb110eb5, CPU only, 2026-12-18). The recorded arguments check clean; each row changes one
-setting.
+setting. The functions these rows exercise (`keyed`, `key_fields`, `at_ladder`, `schedulable_ladder`,
+`refuse_other_buckets`) key the same fields at 65eb826a54.
 
 | Change | Tier above | `--check` printed |
 |---|---|---|

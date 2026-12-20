@@ -26,8 +26,8 @@
 | **free**（免费） | 无 | 负载、并发、P/D 实例数、router 策略和阈值、`--dp-aware`、调度开关（`--long-prefill-token-threshold`、prefill delayer、`--dp-load-balance`）、`--gpu-memory-utilization`、前缀缓存、强制接受长度、early handoff、`pd_admission`、chunked transfer、Store 容量、KV 链路 |
 | **unpriced**（不计价） | 无，但也得不到答案 | `--cudagraph-mode`（模型支持 TR_HYBRID 时）、`--attn-prefill-chunk-size`、confidence schedule 以外的 `--dspark-config` 选项、`--spec-decode-kv-cache-dtype`、MoRI high-throughput 与 low-latency 之别、`--eplb-config` 的内容、`ATOM_MEGA_*`、不在键控列表里的 kernel 环境变量；Mooncake 传输层设置、多于一个 API server、Store owner 争用、EPLB 重平衡 |
 | **readings**（读数） | 每侧起一次引擎：几分钟 | `--max-num-seqs`、`--max-model-len`、`--max-num-batched-tokens`（不改变录制时的 prefill token-graph 桶时）、截成前缀的 capture 列表（batch 上限仍在新列表之内时）、开关某个 offload connector |
-| **calibration**（校准） | 录制加拟合：几个小时 | TP、DP、EP、DP attention、PP、DCP、PCP、TBO、KV dtype、block size、量化、投机方法或 K、扩大的 capture 列表、`--enforce-eager`、`--level`、MoE 后端、EPLB、键控环境变量（含 `AITER_LOG_LEVEL`、`OMP_NUM_THREADS`）、换 ATOM 树、换平台或 host CPU |
-| **refused**（拒绝） | 当前 head 上做不了 | mixed prefill-decode、dynamic chunking、SP > 1、decode 侧 PP、MoRI-IO 传输、`power_of_two` 路由、router 限流器、前向中途发起 Store 加载、异步 Store 续租、DSpark 的 confidence schedule（与强制接受长度互斥）；ATOM 自身还按模型拒绝某些设置（DeepSeek-V4.1：PP、PCP、DCP、decode TBO、不开 DP attention 的 DP、TR_HYBRID 图模式、K 不等于 5 的 DSpark；见 `reference/parallel.md` 的 "Model support"） |
+| **calibration**（校准） | 录制加拟合：几个小时 | TP、DP、EP、DP attention、PP、DCP、PCP、TBO、KV dtype、block size、量化、投机方法或 K、扩大的 capture 列表、`--enforce-eager`、`--level`、MoE 后端、EPLB、键控环境变量（含 `AITER_LOG_LEVEL`、`OMP_NUM_THREADS`）、DeepSeek-V4.1 mono decode 生效时它的 mono 开关、换 ATOM 树、换平台或 host CPU |
+| **refused**（拒绝） | 当前 head 上做不了 | mixed prefill-decode、dynamic chunking、SP > 1、decode 侧 PP、MoRI-IO 或 UMBP 传输、`power_of_two` 路由、router 限流器、前向中途发起 Store 加载、异步 Store 续租、保存模型逐请求状态的 Store（Kimi-K3；开了 `draft_window_state` 的 MiniMax-M3）、DSpark 的 confidence schedule（与强制接受长度互斥）；ATOM 自身还按模型拒绝某些设置（DeepSeek-V4.1：PP、PCP、DCP、decode TBO、不开 DP attention 的 DP、level 3 下的 TR_HYBRID 图模式、K 不等于 5 的 DSpark、relaxed MTP；见 `reference/parallel.md` 的 "Model support"） |
 
   在 step roofline 后端下：凡是 calibration 档的改动都降为 readings 档；host 侧的改动完全不计价。
 
@@ -69,8 +69,8 @@
    - 手工 P/D：PD_CONFIG_SEARCH.md；
    - 搜索：ADVICE.md 和 `compass-advice` skill。
 
-这些参考文件是在 a9fb039544 上核对的。head 有变化时，先读下面这条 diff，再引用档位：
-`git diff a9fb039544 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py scripts/compass/deploy.sh`
+这些参考文件是在 65eb826a54 上核对的。head 有变化时，先读下面这条 diff，再引用档位：
+`git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
 
 ## 第 1 步：写清 what-if
 
@@ -166,7 +166,8 @@
 | "我的部署里哪些设置重要？" | 按用户的模型和部署形态读目录的 Summary 表。先列有实测效果的设置，再列 free 的，最后列只能靠校准的，每个都标档位。先提议对 free 的做 what-if |
 | `--check` 对一个用户没打算改的变量报 `stale (env.X)` | 某个键控变量和 law 的录制值不同，常见的是 `AITER_LOG_LEVEL`。改成录制时的值，否则这个改动就算 calibration |
 | 对 `--cudagraph-mode`（或其他 unpriced 设置）做 what-if，没有变化 | 正常：law 计的是录制时跑的 kernel。不在新值下校准，Compass 给不出答案 |
-| 用户要的设置只有 ROCm main 才有（`--dp-aware-pools`、`least_load`、短请求优先 prefill、prefix-owner DP 路由、UMBP） | 当前 head 仿真不了，要说清楚。可以提议最接近的、能仿真的设置，并标明它是另一个设置 |
+| 用户要的设置当前 head 没有：`git grep` 只在 ROCm/ATOM main、某个分支或未合入的 PR 里找到它（`--engine-decode-rank`，未合入的 ROCm/ATOM#4174） | 当前 head 仿真不了，要说清楚。可以提议最接近的、能仿真的设置，并标明它是另一个设置 |
+| `reference/router.md` 标为未验证的 router 设置（`agentic`、`least_load`、`--dp-aware-pools`、session 相关参数、`--kv-events`、gRPC worker） | 开跑前说明：没有任何东西拒绝它，但当前 head 上还没有仿真用过它，或者它的路径仍走墙钟时间。结果按未验证报告 |
 | 只有一个 seed 的尾延迟（p90/p99）变了 | 不算结果。跑成对 seed、比较均值，并引用实测自身的区间 |
 | 变体更快，但拆分显示收益落在这个改动碰不到的阶段 | 检查两次运行是否只差这一个改动：全新 server、相同 seed、相同的负载片段。否则前缀缓存状态和预热会不同 |
 | 一次要改好几处 | 先逐个改，再一起改；交互作用单独跑一次 |

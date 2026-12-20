@@ -1,8 +1,8 @@
 # Parallel layout, MoE and expert parallelism, overlap, quantization, kernel switches
 
 What each setting does to performance, which models support it, and its Compass tier (`coverage.md`:
-**free**, **unpriced**, **readings**, **calibration**, **refused**). Paths are ATOM paths in ROCm/ATOM main
-@29c4c1036f and this head @a9fb039544 unless marked. Evidence tags: [doc], [code], [measured], [unknown].
+**free**, **unpriced**, **readings**, **calibration**, **refused**). Paths are this repository's at
+`coverage.md`'s check point. Evidence tags: [doc], [code], [measured], [unknown].
 DPA = `--enable-dp-attention`; EP = `--enable-expert-parallel`; DEPn = DPA + EP on n GPUs.
 
 ## Read first
@@ -15,22 +15,26 @@ DPA = `--enable-dp-attention`; EP = `--enable-expert-parallel`; DEPn = DPA + EP 
   `--eplb-config` contents (redundant experts, policy) and `ATOM_EPLB_*`, `ATOM_TBO_PREFILL_MIN_TOKENS`,
   `ATOM_TBO_TP_AR_MODE`, every `ATOM_MEGA_*` knob, the MoRI wire formats (`ATOM_MORI_FP4_DISPATCH`,
   `ATOM_MORI_COMBINE_QUANT`, `ATOM_MORI_V2`, `ATOM_MORI_V1_LL`), `ATOM_DP_LM_HEAD_MODE`,
-  `ATOM_DUAL_STREAM_MOE_TOKEN_THRESHOLD`, the `ATOM_DCP_*` prefill variables, the mono sub-variables
-  (`ATOM_DSV41_MONO_HI`, `ATOM_MONO_POLL_SLEEP_UNITS`), `ATOM_PP_*` transport variables, and kernel selectors such
-  as `ATOM_PA_FLYDSL`, `ATOM_DSV41_A8W4_ATTN`, `ATOM_GLM52_FUSED_INDEXER`, `ATOM_V4_INDEXER_QSPLIT`,
-  `AITER_FLY_AR_PULL`, `ATOM_USE_CUSTOM_ALL_GATHER`. Under the roofline a few of them do move the price
-  (`compass/engines/atom/run/modules.py` reads e.g. `ATOM_DP_LM_HEAD_MODE`, `ATOM_MORI_COMBINE_QUANT`).
+  `ATOM_DUAL_STREAM_MOE_TOKEN_THRESHOLD`, the `ATOM_DCP_*` prefill variables, the mono sub-variables outside
+  DeepSeek-V4.1's mono entry (`ATOM_DSV41_MONO_INDEXER`; Kimi-K3's `ATOM_MONO_MLA_PREP`, `ATOM_MONO_MLA_POST`),
+  `ATOM_PP_*` transport variables, `ATOM_M3_TP_SMALL_MOE`, and kernel selectors such as `ATOM_PA_FLYDSL`,
+  `ATOM_DSV41_A8W4_ATTN`, `ATOM_GLM52_FUSED_INDEXER`, `ATOM_V4_INDEXER_QSPLIT`, `AITER_FLY_AR_PULL`. Under the
+  roofline a few of them do move the price (`compass/engines/atom/run/modules.py` reads e.g.
+  `ATOM_DP_LM_HEAD_MODE`, `ATOM_MORI_COMBINE_QUANT`).
+- **DeepSeek-V4.1's mono decode is keyed where it serves** (`coverage.md` section 1): there its poll spacing
+  (`ATOM_MONO_POLL_SLEEP_UNITS`) and, under TP, `ATOM_USE_CUSTOM_ALL_GATHER` are calibration changes, unpriced
+  elsewhere. Where the hi monokernels serve instead (`ATOM_DSV41_MONO_HI`), the key holds no mono entry, so
+  turning them off or on is a calibration change.
 - **What Compass does not model here** (`atom/compass/design/15_parallelism_support.md`): EPLB rebalancing (no step
   routes a token; a law fitted under EPLB absorbs it on average); MoE routing skew (uniform routing understates
   the busiest rank's rows by ~10% in decode and ~27% in prefill at p50); DP spread and padding cost (open item
   T67); multi-node EP (T85). Expert imbalance matters a lot on some layouts (M3.1-Pro DEP8: max/mean 1.65-1.98)
   [measured LLM-Booster #867].
-- **The trees differ**: `ATOM_MEGA_MOE_QUANT=auto` is the checkpoint's activation quant on main (a4w4 for MXFP4
-  activations such as M3.1) but always a8w4 here; `ATOM_M3_TP_SMALL_MOE` skips DSpark-tapped layers here, not on
-  main; `ATOM_DSV41_MONO_INDEXER`, `ATOM_MONO_MLA_PREP`, `ATOM_MONO_MLA_POST` are main only.
-- **MiniMax-M3.1 amd-kernel switches** (`ATOM_AK_*`, `ATOM_P1_*`, `ATOM_M3_DRAFT_*`, ...): no reader in either
-  tree; they are read by the amd-kernels plugin stack (the 1P2D AgentX recipe's `env/d_env*.sh`). Compass keys
-  them (`KERNEL_SWITCHES`) so plugin-based records stay apart.
+- **`ATOM_MEGA_MOE_QUANT=auto`** takes the checkpoint's declared activation quant: a4w4 for MXFP4 activations,
+  such as MiniMax-M3.1's, else a8w4.
+- **MiniMax-M3.1 amd-kernel switches** (`ATOM_M3_AK_*`, `ATOM_P1_*`, `ATOM_M3_DRAFT_*`, ...): nothing under
+  `atom/` reads them, at this head or on ROCm/ATOM main; the amd-kernels plugin stack does (the 1P2D AgentX
+  recipe's `env/d_env*.sh`). Compass keys them (`KERNEL_SWITCHES`) so plugin-based records stay apart.
 - **Doc vs code**: `docs/context_parallel_guide.md` says PCP is DeepSeek-V4 only, but GLM-5.2 has a PCP recipe;
   `docs/distributed_guide.md` says `-tp 4 -dp 2 --enable-expert-parallel` spans EP over dp×tp, but the code folds
   DP into the MoE group only under DPA (`atom/model_ops/moe.py`), and no recipe uses EP without DPA.
@@ -171,7 +175,8 @@ c768 x/y 190.7/411.7K without, 199.2/416.3K with D fusion [measured PD-SA]. `ATO
 gate admits (gfx950, listed TP, no PP/PCP/SP/decode TBO). Served: V4 pure TP8; V4.1 TP2/4/8 or DPA 2/8; M3 TP4 ≤ 12
 rows; K3/K3.1 TP8 ≤ 64 rows; GLM-5.2 TP4/8 batch 1-2; Qwen3.8 TP1. V4.1 TP4 step 3.7 vs 10.9 ms at 1 request;
 K3.1 c64 2713 → 3038 tok/s; GLM-5.2 C2 +15.9% [measured recipes]. **Cliff**: a V4.1 D TP8 mono run at c64 had 19%
-of steps above 8 requests, the mono limit; x ~252 vs 431 for DEP8 [measured Flash-PD]. Keyed environment.
+of steps above 8 requests, the mono limit; x ~252 vs 431 for DEP8 [measured Flash-PD]. Keyed environment; on
+V4.1 the mono entry is keyed too (Read first).
 
 ## Quantization
 
@@ -186,7 +191,7 @@ format. Keyed through the quant config hash.
 | Model | Prefill / aggregated | Decode | Refused or limited |
 |---|---|---|---|
 | DeepSeek-V4 / V4-Pro | TP8 low c; TP8 + DPA (+TBO) c64-256; P/D P DEP8 + mega + EPLB; PCP tp4·pcp2 | TP8 low c; TP8 + DPA from c64 | mono pure TP8 only; no PP; block forced 256 |
-| DeepSeek-V4.1-Flash | TP4 whole-expert EP primary; TP2 c1-32, DTP2 c64, DEP2 c128/256; P/D P DEP2/DEP4 + mega + EPLB | D TP8 mono with `none` at c1-32; D DEP8 mega from c64; D-side EPLB only at c1280/c2048 | no PP, PCP, DCP; no DP without DPA; no decode TBO; prefill TBO only with multi-rank DPA; block forced 128; DSpark with 5 draft tokens only; FULL graphs or eager only |
+| DeepSeek-V4.1-Flash | TP4 whole-expert EP primary; TP2 c1-32, DTP2 c64, DEP2 c128/256; P/D P DEP2/DEP4 + mega + EPLB | D TP8 mono with `none` at c1-32; D DEP8 mega from c64; D-side EPLB only at c1280/c2048 | no PP, PCP, DCP; no DP without DPA; no decode TBO; prefill TBO only with multi-rank DPA; block forced 128; DSpark with 5 draft tokens only, no relaxed MTP; compile level 0 or 3, and at level 3 FULL graphs or eager only |
 | DeepSeek-R1 / V3 | TP8 (MTP3); TP8 + DCP8; DPA + EP + TBO | TP8 (± DCP8) | FP8 MoE needs `ATOM_FUSE_SHARED_EXPERT=0` under MoRI v1; EP mega needs MXFP4/A8W4 |
 | GLM-5 / 5.2 | TP4 (MI355 FP4), TP8 (MI300X FP8), DPA (+EP), PCP tp2·pcp2; P/D P TP1×PP4 | TP4 mono C1-2; TP4 C4-10; TP4+DCP4 C16-48; P/D D TP4×DCP4 | DPA + PCP; DPA + EP with fp8 KV at gqa 8 |
 | GLM-5.3-Flash | TP4 / TP8 | TP4 / TP8 | PCP, DCP, TBO refused; no mono |

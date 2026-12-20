@@ -1,11 +1,11 @@
 # P/D ratio, KV transfer, Mooncake Store and other KV tiers
 
 What each setting does to performance, and its Compass tier (`coverage.md`: **free**, **unpriced**,
-**readings**, **calibration**, **refused**). Paths are ATOM paths in ROCm/ATOM main @29c4c1036f and this head
-@a9fb039544 unless marked. Evidence tags: [doc], [code], [measured], [sim], [unknown]. "Flash-PD" is
-`recipes/DeepSeek-V4.1-Flash-PD.md`, "PD-SA" `recipes/DeepSeek-V4.1-Flash-PD-SA.md` (main only), "PD-Max"
-`recipes/DeepSeek-V4-Agentic-PD-Max.md`; their figures are AgentX/InferenceX single runs on MI355X with forced
-acceptance unless stated.
+**readings**, **calibration**, **refused**). A tier here is under step linear laws; `coverage.md` section 3
+gives each under the step roofline. Paths are this repository's at `coverage.md`'s check point. Evidence tags:
+[doc], [code], [measured], [sim], [unknown]. "Flash-PD" is `recipes/DeepSeek-V4.1-Flash-PD.md`, "PD-SA"
+`recipes/DeepSeek-V4.1-Flash-PD-SA.md`, "PD-Max" `recipes/DeepSeek-V4-Agentic-PD-Max.md`; their figures are
+AgentX/InferenceX single runs on MI355X with forced acceptance unless stated.
 
 ## Read first
 
@@ -18,13 +18,20 @@ acceptance unless stated.
   (`compass/engines/atom/drive/runfile.py`). The latest Flash-PD stack and every PD-SA point ran with it **off**:
   set 0 to reproduce them. In simulation it needs a router LP: a 1P1D without `--dp-aware` hangs
   (jgong5/ATOM#4426, open), and the hit column misreports cached tokens under it (#4430, open). A pipelined (PP)
-  prefill refuses it; `compass advice` leaves it out.
+  prefill refuses it; ADVICE.md leaves it out of a search, whose templates set it 0.
 - **An omitted `kv_connector` means MoRI-IO**, not Mooncake (`atom/kv_transfer/disaggregation/factory.py`).
   MoRI-IO is refused in simulation and by DeepSeek-V4.1.
 - **The engine's prefix-cache hit rate counts HBM only.** Read a tier's contribution from the realised hit
   (prompt tokens actually prefilled) [doc `recipes/MiniMax-M3-Agentic-InferenceX.md`].
-- **Main only** (not simulatable here): the UMBP offload tier, `ATOM_PD_PRODUCER_DEFER_OUTPUT` (here a paged
-  producer defers output and may take one extra q=1 decode on P).
+- **UMBP is refused in simulation** (`umbp_pool`, `umbp_offload`): a simulated runner builds only the `compass`,
+  `lmcache_mp`, `lmcache_offload` and `mooncake_store` connectors (`compass/engines/atom/runner/overrides.py`).
+- **A Mooncake Store that keeps the model's request state is refused in simulation**: Kimi-K3's, and
+  MiniMax-M3's under DSpark's `draft_window_state` (`_store_shell` in `compass/engines/atom/run/__init__.py`;
+  ATOM's `store_state_tier`).
+- **`ATOM_PD_PRODUCER_DEFER_OUTPUT`** (0): a producer whose attention keeps recurrent state (Kimi-K3, GDN
+  hybrids, DeepSeek-V4.1's CSA2) holds each hand-off request's first token in flight, instead of decoding it,
+  only when it is 1; a paged producer always defers, a pipelined one never (`atom/utils/envs.py`). Scheduler
+  code: free.
 - **Stale text**: `recipes/DeepSeek-V4.1-Prefix-Spread-Store.md` says V4.1 cannot combine the Store with
   Mooncake P/D; the code admits `multi` = [mooncake, mooncake_store] and Flash-PD, PD-SA and 6P16D run it.
   Recipes still set variables no tree reads (`ATOM_OFFLOAD_PRESTART_LOAD_WAIT_MS`, `ATOM_GPU_UUID_ORDER`,
@@ -76,7 +83,7 @@ key"), so the ratio is the cheapest what-if there is, once each side's configura
 | Mooncake transport: `protocol`, `num_worker_threads` (16), staging pools, `ATOM_PD_SEND_PROCESS`, MLA staging/landing, `ATOM_PD_WRITE_EVENT_FENCE`, `ATOM_PD_FAILED_WRITE_HOLD_S`, HCA/rail selection, `ATOM_MOONCAKE_MATCHED_RAILS`, `MC_*` | various | reliability and per-transfer overheads | unpriced (set the link in `--network`) |
 | `ATOM_PD_LATE_KV` + router `--atom-pd-concurrent` | 0 / off | D gets the request 4-11 ms earlier, no end-to-end change | unverified |
 | `kv_connector` moriio | default when omitted | — | refused |
-| Mooncake Store on P (`ATOM_KV_OFFLOAD=mooncake_store`) | off | extends P's prefix cache: fewer recomputed tokens, lower TTFT | readings + a Store entry (calibration without one) |
+| Mooncake Store on P (`ATOM_KV_OFFLOAD=mooncake_store`) | off | extends P's prefix cache: fewer recomputed tokens, lower TTFT | readings + a Store entry (calibration without one); refused where it keeps the model's request state (Read first) |
 | Store capacity, master lease/eviction flags | — | too small → LRU eviction, recompute, P saturates | free (a copy of the entry) |
 | Store protocol, chunk tokens, pools, owners, copy/load workers | 256 tokens, 1024/256 MiB, 1/1 | per-chunk cost and contention | calibration (new entry from a record) |
 | `OFFLOAD_MIN_LOAD_TOKENS` | 512 Store / 8192 else | load vs recompute cutoff | free (ATOM policy) |
@@ -89,8 +96,8 @@ key"), so the ratio is the cheapest what-if there is, once each side's configura
 | `ATOM_DP_IDLE_WHEN_BLOCKED` | on for P | a blocked rank idles instead of forcing DP dummies: P queueing 0.22 → 0.083 s | free |
 | `--dp-load-balance share_cache` / `prefix_spread` | least_requests | place by what the shared tier holds | free |
 | LMCache MP server flags | — | CPU tier size, eviction watermark | free |
-| `lmcache_offload` tier | off | +18.6% throughput at MiniMax-M3 c40, no gain ≤ c32 | readings + an entry fitted from logs; DP > 1 refused |
-| UMBP offload tier | off | pays above HBM working set | main only (and refused as a connector) |
+| `lmcache_offload` tier | off | +18.6% throughput at MiniMax-M3 c40, no gain ≤ c32 | readings + an entry fitted from logs; refused at DP > 1 and on a layout other than dense, MiniMax-M3's or Kimi-K3's |
+| UMBP offload tier | off | pays above HBM working set | refused (no simulated connector) |
 | `--enable-rapidserve` | off | P and D on separate streams of one GPU set | readings; laws unverified; `--disagg-constrained` refused |
 
 ## Producer side and the hand-off
@@ -205,7 +212,8 @@ Without `PYTHONHASHSEED=0` the hit rate is zero; the MP server's default evictio
 of a pool that is far from full" [doc]. `OFFLOAD_LOAD_WORKERS` 1 "is enough until the CPU tier serves real
 traffic" [doc].
 
-**UMBP** (`umbp_pool`): main only; refused beside a P/D connector.
+**UMBP** (`umbp_pool`, `umbp_offload`): refused in simulation (Read first); DeepSeek-V4.1 admits either only
+alone, not beside a P/D connector.
 
 ## Not measured anywhere in ATOM's docs
 

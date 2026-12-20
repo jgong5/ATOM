@@ -1,17 +1,16 @@
 # The atomesh router and the serving frontend
 
 What each router setting does to performance, its Compass tier (`coverage.md`), and how to attribute a
-routing change to prefix hits, queueing or DP balance. Paths: `atom/mesh/src/...` in ROCm/ATOM main
-@29c4c1036f and this head @a9fb039544 unless marked. Team evidence is LLM-Booster #945 / #929 / #930-#934
-(cited `#945 c<comment id>`).
+routing change to prefix hits, queueing or DP balance. Paths: `atom/mesh/src/...` at `coverage.md`'s check
+point. Team evidence is LLM-Booster #945 / #929 / #930-#934 (cited `#945 c<comment id>`).
 
 The #945 arms used below: DeepSeek-V4.1-Flash 2P1D, P 2× DEP2 + EPLB, D DEP8, gRPC Session, Mooncake Store,
 AgentX c512, both pools `cache_aware`; a triple is cache / balance-abs / balance-rel thresholds.
 - **A** (recipe): 1.0/0/1.0, no `--dp-aware`; the router picks the P instance by fewest in-flight requests, the
   engines pick ranks (P `share_cache`, D `least_requests`).
 - **B**: `--dp-aware` 0.8/2/2.0, `--max-tree-size 268435456`. **C**: `--dp-aware` 1.0/0/1.0.
-- **BE**: B with the decode rank left to the engine (`--engine-decode-rank`, open ROCm/ATOM#4174; on main the
-  same intent is `--dp-aware-pools prefill`).
+- **BE**: B with the decode rank left to the engine (`--engine-decode-rank`, open ROCm/ATOM#4174; at this head
+  the same intent is `--dp-aware-pools prefill`, unverified in simulation).
 
 ## Read first
 
@@ -22,10 +21,12 @@ AgentX c512, both pools `cache_aware`; a triple is cache / balance-abs / balance
   --disable-circuit-breaker`, sets the prepare-pool bounds and `--request-timeout-secs`, and refuses the
   limiters (`scripts/compass/_lib.sh`, `deploy.sh`).
 - **`--backend` defaults to `sglang`**; ATOM workers need `--backend atom` (`atom/mesh/src/cliargs.rs`).
-- **Main only** (not simulatable here): `--dp-aware-pools`, `least_load`, `--session-id-headers`, session TTL and
-  parent-mode flags. `--engine-decode-rank` exists only in open ROCm/ATOM#4174.
-- **gRPC workers, `--atom-grpc-session`, `--kv-events`, `--kv-storage-weight`, the `agentic` policy**: no
-  simulation test case at this head; the #945 gRPC sims ran on local branches. Treat as unverified.
+- **Unverified in simulation**: `--dp-aware-pools`, `least_load`, `--session-id-headers`, the session TTL, size
+  and parent-mode flags, and the `agentic` policy are real router code that nothing refuses, but no simulated run
+  at this head has used them. `--engine-decode-rank` exists only in open ROCm/ATOM#4174.
+- **gRPC workers, `--atom-grpc-session`, `--kv-events`, `--kv-storage-weight`**: a simulated launch passes none of
+  them, so their router paths keep wall-clock code (`tests/compass/rust_router.py`); the #945 gRPC sims ran on
+  local branches. Treat as unverified.
 - **In every #945 arm total hit and throughput stayed put**: routing moved where hits come from (HBM vs Store)
   and how queues spread, not how much is reused [measured + sim #945 c7721441688, c7797675160].
 
@@ -36,13 +37,13 @@ AgentX c512, both pools `cache_aware`; a triple is cache / balance-abs / balance
 | `--policy`, `--prefill-policy`, `--decode-policy` | cache_aware | per-pool placement rule | free (except below) |
 | cache_aware triple `--cache-threshold` / `--balance-abs-threshold` / `--balance-rel-threshold` | 0.3 / 64 / 1.5 | affinity vs fewest-in-flight: moves HBM share 56% ↔ 76% at equal total hit | free |
 | `--dp-aware` | off | the router picks DP ranks (overrides the engine balancer) | free |
-| Who picks the decode rank (`--dp-aware-pools prefill`, `--engine-decode-rank`) | router under `--dp-aware` | engine-picked D rank removes the ITL cost | main only / open PR |
+| Who picks the decode rank (`--dp-aware-pools prefill`, `--engine-decode-rank`) | router under `--dp-aware` | engine-picked D rank removes the ITL cost | unverified / open PR |
 | `agentic` (prefill/regular pools) | — | token-cost placement: highest HBM share | free per #945 sims; unverified at this head |
 | `dp_sticky` | — | session table: sticky P ranks | free |
 | `round_robin`, `random` | — | no load signal | free |
 | `prefix_hash` | — | consistent hash on the first 256 tokens with a load bound | free (not exercised) |
 | `power_of_two` | — | on ATOM effectively uniform random (no `/get_load`) | refused |
-| `least_load` (decode) | — | lowest prompt tokens charged + 512 × in-flight | main only |
+| `least_load` (decode) | — | lowest prompt tokens charged + 512 × in-flight | unverified |
 | `--max-tree-size`, `--eviction-interval` | 67,108,864 chars, 120 s | affinity memory per worker | free |
 | `--kv-events` (+ `--kv-storage-weight`) | off (0) | place by the engines' real block caches (+ Store) | unverified |
 | `--atom-pd-rank-mapping-policy idx2idx` | none | D first, P ranks matching D's index | unverified |
@@ -84,9 +85,10 @@ tokens + uncached tokens + 512 × in-flight requests; minimum wins. Highest HBM 
 
 **dp_sticky** (`atom/mesh/src/policies/dp_sticky.rs`). A session table around an inner policy: P → least prefill
 load, then fewest bindings; D → fewest bindings. Sessions stick to one P rank: hit split = A's, TTFT p50 +7.3%,
-ITL +0.9/+2.8% vs A [sim #945]. Here keyed on `x-session-id` (+ `X-Dynamo-Parent-Session-ID`); check which
-headers the simulated traffic sends (`scripts/compass/_lib.sh` adds X-Dynamo-Session-ID only when aiperf is told
-to). `X-Correlation-ID` is a per-request id in the HTTP router, not a session key.
+ITL +0.9/+2.8% vs A [sim #945]. Keyed on the first header of `--session-id-headers` (`x-session-id` when that
+list is empty), with `X-Dynamo-Parent-Session-ID`; check which headers the simulated traffic sends
+(`scripts/compass/_lib.sh` adds X-Dynamo-Session-ID only when aiperf is told to). `X-Correlation-ID` is a
+per-request id in the HTTP router, not a session key.
 
 **round_robin / random**. No load signal. Decode round_robin under `--dp-aware` (B'): D max-rank batch 16.60 vs
 12.46 (A), max/mean p50 1.33 vs 1.07, ITL +7.9% vs A — output lengths vary, so equal counts are not equal load
@@ -115,8 +117,8 @@ router an LP.
 **Who picks the decode rank.** BE vs B: ITL −3.4/−3.8% [measured #945 c7653553305]; D running-request spread p90
 9.4 → 2.7. BE ties A on the body, TTFT p50 +3.9% worse [sim]. With BE, P `--long-prefill-token-threshold 4096`
 cut 3600 s TTFT p90 by 25.9% over 5 seeds, throughput and total hit unchanged; on A the same threshold made p90
-+5.7% [sim #945 c7797675160, c7828741940]; hardware A/B pending. Neither `--dp-aware-pools` nor
-`--engine-decode-rank` is in this head.
++5.7% [sim #945 c7797675160, c7828741940]; hardware A/B pending. `--dp-aware-pools prefill` is at this head,
+unverified in simulation; `--engine-decode-rank` is not.
 
 **P/D relay** (no flag). ATOM pairs are pull-after-prefill: P runs the request with `max_tokens` 1, the router
 moves P's `kv_transfer_params` into D's body, D pulls the KV and streams. The router adds a decision and two
@@ -148,7 +150,7 @@ Check total hit first, then its split, then queues, then per-rank balance.
    - Engine truth per request: total = `cached_tokens`, CPU = `lmcache_load_tokens`, HBM = the difference;
      series `atom:prefix_cache_cached_tokens`, `_offload_tokens`, `_full_tokens`.
    - Router: `mesh_route_branch_total{pool,policy,branch}` (`affinity` / `relocate` / `imbalanced` /
-     `kv_affinity`), `mesh_route_prefix_match_ratio`, `mesh_route_cache_tokens_total` (HTTP only on main). A mix
+     `kv_affinity`), `mesh_route_prefix_match_ratio`, `mesh_route_cache_tokens_total` (HTTP only). A mix
      dominated by `imbalanced` means the triple acts as load balancing, not affinity.
    - Store: P `[LOAD-WAIT]` lines (`waits`, `timed_out`, `skipped`), share of requests with a Store load. In #945
      B halved hour-long load waits but burst loads were hidden behind queueing, so the tail change was not a
