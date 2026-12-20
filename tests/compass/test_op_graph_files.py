@@ -210,7 +210,8 @@ def test_a_graph_whose_trace_built_flydsl_cache_files_answers_without_them(
     shutil.rmtree(cache)
     forget()
 
-    assert capture.lookup(store, key.values["structure"], "decode B=2") == key
+    at = key.values["structure"]
+    assert capture.lookup(store, at, "decode B=2", traced_source()) == key
     assert sorted(files["watched"]) == ["__init__.py", "ran.py", "table.json"]
 
 
