@@ -64,7 +64,7 @@ def _run(
     _record(d / "steps", steps or _steps(), stretch=stretch, idle_after=idle_after)
     (d / "artifacts").mkdir()
     export = json.loads(json.dumps(EXPORT))
-    export["time_to_first_token"]["avg"] = ttft[0][2]
+    export["time_to_first_token"]["p90"] = ttft[0][2]
     (d / "artifacts" / "profile_export_aiperf.json").write_text(json.dumps(export))
     lines = [("warmup", 9000, 0, 1.0)] + [("profiling", *r) for r in ttft]
     (d / "artifacts" / "profile_export.jsonl").write_text(
@@ -125,7 +125,7 @@ def _run(
 def _rows(capsys, tmp_path, law=(), **law_run):
     """The cell's rows; real0's step 5 ran ten times its price, `law` is the
     simulated run's refusals and `law_run` sets its other arguments."""
-    for i, (ms, non_torch) in enumerate(((100, 1.0), (110, 1.5), (105, 1.0))):
+    for i, (ms, non_torch) in enumerate(((100, 1.0), (108, 1.5), (105, 1.0))):
         _run(
             tmp_path / "c4" / f"real{i}",
             [(100, 1000, ms), (600, 0, 1.0)],
@@ -149,17 +149,17 @@ def test_a_cell_is_graded_from_every_source_and_its_method_shares_grade_nothing(
 ):
     rows = _rows(capsys, tmp_path)
     assert rows["cell", "verdict"] == ["3 real runs", "graded"]
-    # Uncached tokens only, graded against the real spread of 10%.
-    assert rows["end to end", "ttft p50 0-512 uncached"] == [
-        "spread 0.1; result 0.2 0.09091 0.1429",
+    # Uncached tokens only, graded against the real spread of 8%.
+    assert rows["end to end", "ttft p90 0-512 uncached"] == [
+        "spread 0.08; result 0.2 0.1111 0.1429",
         "outside",
     ]
-    assert rows["end to end", "ttft p50 512-2048 uncached"][0] == (
+    assert rows["end to end", "ttft p90 512-2048 uncached"][0] == (
         "no request in ['step_linear']"
     )
     # The warmup request is in no band.
-    assert rows["end to end", "ttft p50 8192+ uncached"][0].startswith("no request")
-    assert rows["end to end", "ttft mean"][1] == "outside"
+    assert rows["end to end", "ttft p90 8192+ uncached"][0].startswith("no request")
+    assert rows["end to end", "ttft p90"][1] == "outside"
     assert rows["cost real0", "decode rung 1 validated"][0].endswith(
         "within 10% 100.0%"
     )
@@ -180,6 +180,32 @@ def test_a_cell_is_graded_from_every_source_and_its_method_shares_grade_nothing(
     assert rows["summary step_linear", "refusals"] == [
         "0 {}; cost refused 0.0% of 20 steps",
         "none",
+    ]
+
+
+def test_a_band_s_ttft_is_the_p90_of_its_requests_there(capsys, tmp_path):
+    """Each run's ten requests of 100 uncached tokens: nine at 50 ms, so every
+    run's median there is alike, and a tenth slower in the simulated run."""
+    for name, slow in (("real0", 1050.0), ("real1", 1050.0), ("real2", 1050.0)):
+        _run(
+            tmp_path / "c4" / name,
+            [(100, 0, 50.0)] * 9 + [(100, 0, slow)],
+            refusals=None,
+        )
+    _run(
+        tmp_path / "c4" / "step_linear",
+        [(100, 0, 50.0)] * 9 + [(100, 0, 1250.0)],
+        refusals=(),
+    )
+
+    main([str(tmp_path / "c4")])
+
+    out = capsys.readouterr().out.splitlines()
+    rows = {tuple(r.split(" | ")[1:3]): r.split(" | ")[3:] for r in out[1:]}
+    # p90s of 150 ms and 170 ms; the medians, 50 ms, would grade inside the real spread.
+    assert rows["end to end", "ttft p90 0-512 uncached"] == [
+        "spread 0; result 0.1333 0.1333 0.1333",
+        "outside",
     ]
 
 

@@ -2133,7 +2133,7 @@ smoke above:
   spaced rounds at c=1, 4, 16 and 64: the first ran c=1, 4 and 64, then 16, as the interim
   check ordered them; the second and third ran 1, 4, 16, 64.
 - `python -m atom.compass.validate` grades each concurrency's simulated run against its three
-  real runs, with throughput and TPOT targets of 10% and TTFT's of 15%, beside the real spread.
+  real runs, at the targets `validate.runs` states, beside the real spread.
 - A real run has hung when, for 90 s while requests run or wait, its log shows neither a step
   line nor a load report with nonzero prompt or generation throughput
   ([#2922](https://github.com/jgong5/ATOM/issues/2922)). Check the node after the GPU reset
