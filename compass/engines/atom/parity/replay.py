@@ -42,10 +42,10 @@ class ReplayHost:
     `HostDeviceRecurrence`: `charge` makes step i end when real step i's
     forward returned, whatever the cost backend priced it at. A pipeline
     stage replays its own record, `stage` as `read` takes it. `intake`, the
-    simulated run's own `INTAKE_RECORD`, places a record without `ARRIVALS`
-    on its clock, read at the first `charge`."""
+    simulated run's own `INTAKE_RECORD`, set where the run installs it, places
+    a record without `ARRIVALS` on its clock, read at the first `charge`."""
 
-    def __init__(self, directory, dp_rank: int, stage: int = 0, intake=None) -> None:
+    def __init__(self, directory, dp_rank: int, stage: int = 0) -> None:
         self.source = f"{directory} stage {stage} dp{dp_rank}"
         directory = Path(directory)
         steps = read(directory, stage)[dp_rank]
@@ -56,7 +56,6 @@ class ReplayHost:
             origin = graded_intake(directory)
             steps = [s for s in steps if s["t_enter_ns"] >= origin]
             self.since = None
-        self.intake = intake
         self.ends = [(s["t_exit_ns"] - origin) / 1e9 for s in steps]
         self.outs = [
             (s["t_pull_ns"] - s["t_exit_ns"]) / 1e9 if "t_pull_ns" in s else None
@@ -65,6 +64,7 @@ class ReplayHost:
         self.out_s = None  # the step `charge` last charged
         self.step = 0
         self.now = None  # the engine LP's clock, set where the run installs it
+        self.intake = None
 
     def charge(self, batch, device_s: float, draft_s: float) -> float:
         """Seconds from now to the next step's real return; `out_s` becomes

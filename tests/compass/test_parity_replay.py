@@ -84,9 +84,9 @@ def _run(directory, monkeypatch, late=(None, 0), replay=None, at=None):
     scheduler, runner = Scheduler(config), _Runner(config)
     now = [0.0]
     if replay is not None:
-        intake = directory / INTAKE_RECORD  # the simulated run's own stamps
-        runner.compass_host = host = ReplayHost(replay, 0, intake=intake)
+        runner.compass_host = host = ReplayHost(replay, 0)
         host.now = lambda: now[0]
+        host.intake = directory / INTAKE_RECORD  # the simulated run's own stamps
     params = SamplingParams(max_tokens=3, ignore_eos=True)
     sequences = [Sequence(_prompt(i), BLOCK, sampling_params=params) for i in range(4)]
     for i, sequence in enumerate(sequences):
