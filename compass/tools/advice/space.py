@@ -15,9 +15,12 @@ holds those `lmcache server` flags, and each of its points
 points started at once each reach their own server. A candidate whose blocks
 set ``mooncake_store`` holds that path, the run file's ``mooncake_store``
 entry, which every one of its points runs with: each starts a Store of its
-own at a port it draws itself. A candidate's ``deployment`` is ``single`` or
+own at a port it draws itself. A candidate's ``deployment`` is ``single``,
 ``<x>p<y>d``, x prefill and y decode instances, each instance of a side taking
-its blocks; each point's ``counts`` holds each side's number of instances. A
+its blocks, or ``pd``, a prefill and a decode side whose numbers of instances
+`compass advice` sizes; each point's ``counts`` holds each side's number of
+instances, None under ``pd``. A space holding a ``pd`` candidate may leave
+``slo`` out, which then reads TTFT p90 at most 5 s. A
 P/D candidate whose blocks set ``topology`` holds that file's absolute path, a
 relative one joined to the space file's directory: the deployment's
 placement, which a fabric term prices. The
@@ -34,8 +37,10 @@ two blocks of one candidate that set an argument, a variable, an lmcache server
 flag, a departure's reason, its basis, its deployment, its Store's entry or
 its topology apart, or an argument both fixed and varying with the concurrency;
 a candidate that names no basis; a single-node candidate given a side or a
-topology; ``per_concurrency`` on a shape with more than one
-instance of a side; an empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
+topology; a ``pd`` candidate given a topology or on a workload whose ``select``
+is not ``agentx``; ``per_concurrency`` on a shape with more than one instance
+of a side, or on ``pd``; a space with no ``slo`` and no ``pd`` candidate; an
+empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
 excluded combination is never judged.
 """
 
@@ -106,6 +111,20 @@ def expand(path) -> dict:
         )
         for chosen in kept
     ]
+    sized = next((c["name"] for c in candidates if c["deployment"] == "pd"), None)
+    if sized and (select := space["workload"]["select"]) != "agentx":
+        raise ValueError(
+            f"{where}: candidate {sized} is pd, sized on AgentX sessions, and "
+            f"workload.select is {select}, not agentx"
+        )
+    if "slo" not in space:
+        if not sized:
+            raise ValueError(
+                f"{where}: no 'slo', which only a space holding a pd candidate "
+                "leaves out"
+            )
+        # A sized search's default: TTFT p90 at most 5 s, no interactivity bound.
+        space["slo"] = {"max_ttft_p90_s": 5}
     points = [
         _point(candidate, n)
         for candidate in candidates
@@ -204,12 +223,20 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
             raise ValueError(
                 f"{where} is single-node, and {source} gives it a topology"
             )
+    if deployment == "pd" and "topology" in once:
+        raise ValueError(
+            f"{where} is pd, and {once['topology'][1]} gives it a topology: a "
+            "placement of counts compass advice sizes"
+        )
     counts = _counts(deployment)
-    instances = {side: _instance(side, blocks, model, where) for side in counts}
-    for side, one in instances.items() if max(counts.values()) > 1 else ():
+    sides = counts or PD_SIDES
+    instances = {side: _instance(side, blocks, model, where) for side in sides}
+    many = not counts or max(counts.values()) > 1
+    for side, one in instances.items() if many else ():
         if scaled := next(iter(one["per_concurrency"]), None):
+            runs = "runs" if counts else "may run, as compass advice sizes it,"
             raise ValueError(
-                f"{where}: {deployment} runs more than one instance of a side and "
+                f"{where}: {deployment} {runs} more than one instance of a side and "
                 f"takes no per_concurrency, but its {side} side sets {scaled} "
                 "per_concurrency: on a side of more than one instance, each instance "
                 "would take the factor times the whole concurrency, not its share, so "
@@ -234,10 +261,13 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
     return candidate
 
 
-def _counts(deployment: str) -> dict:
-    """Each side's number of instances under `deployment`."""
+def _counts(deployment: str) -> dict | None:
+    """Each side's number of instances under `deployment`; None under ``pd``,
+    whose counts compass advice sizes."""
     if deployment == "single":
         return {"server": 1}
+    if deployment == "pd":
+        return None
     x, y = SHAPE.fullmatch(deployment).groups()
     return {"prefill": int(x), "decode": int(y)}
 
@@ -284,8 +314,8 @@ def _put(table: dict, key: str, value, shown: str, source: str, where: str) -> N
 
 
 def _check(space: dict, where: str) -> None:
-    need = ("model", "machine", "store", "workload", "slo", "dimensions")
-    given = ("commit", "calibration_config", "backend", "common", "exclude")
+    need = ("model", "machine", "store", "workload", "dimensions")
+    given = ("commit", "calibration_config", "backend", "slo", "common", "exclude")
     _object(where, space, need, given)
     _is(f"{where}: model", _text(space["model"]), "a model directory or name")
     machine = _object(
@@ -329,7 +359,8 @@ def _check(space: dict, where: str) -> None:
     if "duration_s" in workload:
         _is(f"{at}.duration_s", _count(workload["duration_s"]), "a positive integer")
     bounds = ("min_interactivity_p90", "max_ttft_p90_s")
-    for field, value in _object(f"{where}: slo", space["slo"], (), bounds).items():
+    slo = _object(f"{where}: slo", space.get("slo", {}), (), bounds)
+    for field, value in slo.items():
         _is(f"{where}: slo.{field}", _number(value) and value > 0, "a positive number")
     _block(f"{where}: common", space.get("common", {}))
     dims = space["dimensions"]
@@ -387,11 +418,11 @@ def _block(where: str, block, sides: bool = True) -> None:
         _is(f"{where}.topology", _text(block["topology"]), what)
     if "deployment" in block:
         shape = block["deployment"]
-        ok = shape == "single" or isinstance(shape, str) and SHAPE.fullmatch(shape)
+        ok = shape in ("single", "pd") or _text(shape) and SHAPE.fullmatch(shape)
         _is(
             f"{where}.deployment",
             ok,
-            "single or <x>p<y>d, x and y positive integers with no leading zero",
+            "single or <x>p<y>d, x and y positive integers with no leading zero, or pd",
         )
     at = f"{where}.departures"
     for what, reason in _map(at, block.get("departures", {})).items():

@@ -106,7 +106,7 @@ Take each field from what the user asks for:
 | `commit` | only when the user freezes the search at one commit |
 | `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
-| `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing |
+| `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)) |
 
 Then the configurations. One dimension whose values are whole configurations, as
 the DeepSeek-V4-Pro template's `config`, fits any list of configurations. Several
@@ -502,7 +502,10 @@ shape is refused by name, and nothing is written. The page drawn without
 SPACE OUT` again. It prints `SPACE differs from the search in OUT only in its
 SLO: its results again, nothing checked or simulated`, and the results follow in
 seconds. A change to any other field checks again and simulates every point that
-has not finished at the head.
+has not finished at the head. On a space holding a `pd` candidate it prints
+`..., nothing checked, each pd point's rounds planned again`, and simulates
+only the points the rounds planned again add
+([A sized search](#a-sized-search-pd)).
 
 ## xPyD: x prefill and y decode instances
 
@@ -585,6 +588,50 @@ xPyD leaves out:
   [#4430](https://github.com/jgong5/ATOM/issues/4430));
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
+
+## A sized search: `pd`
+
+On an AgentX workload a space may list a P/D deployment's shapes and leave its
+counts to `compass advice`, which sizes it near an estimate and simulates the
+deployments around it
+([19_adoption.md, D139](../../atom/compass/design/19_adoption.md#d139-a-pd-deployment-sized-by-compass-the-estimate-n-and-the-search-near-it)).
+
+- **The shape.** A block's `deployment` takes `pd`: write the `prefill` and
+  `decode` blocks as for an xPyD shape, and no counts. Each `pd` candidate is
+  one shape pair, so two prefill shapes are two values of a dimension.
+  Refused by name: a `workload.select` other than `agentx`, `per_concurrency`
+  on either side, a `topology`, and a side pair whose `pair.json` run switches
+  price a placement (`COMPASS_NIC_MODEL`, `COMPASS_STORE_OWNER_MODEL`). `slo`
+  may be left out, reading TTFT p90 at most 5 s.
+- **Its start.** Before the check, `compass advice` replays the space's traces
+  at each `pd` point's concurrency and writes the candidate's probe file,
+  `OUT/probes/<candidate>.json`, which `OUT/candidates.json` names as its
+  `size_probe`. The check judges the point one instance a side and starts it
+  once, 1P1D, under that file; its state in `OUT/states.json` names the
+  start's directory, where each rank leaves its pool record and its side's
+  step prices. A side the step roofline cannot price refuses the candidate
+  before any start, as `prefill side <its arguments>: no step price: <the line
+  compass run --check prints>`; an input the start, the recipe or the network
+  cannot give refuses it naming the side, its arguments and the input.
+- **The rounds.** The estimate judges each deployment's checks from the
+  start's records, the replay and the recipe, finds N*, the smallest GPU count
+  with a stable deployment, and plans the first round near it; each later
+  round brackets the smallest simulated deployment meeting the SLO and steps
+  up once, at most 8 points a `pd` point. Each deployment a round plans runs as
+  the P/D point `<candidate>-<x>p<y>d-c<n>`, simulated as a listed shape's into
+  `OUT/runs/<point>/`, its row in the result table naming its shape. A point
+  with no stable deployment of at most C instances a side is refused naming
+  the check that binds there.
+- **`OUT/sizing.json`**, by `pd` point: each input's value and source; each
+  judged deployment's GPUs, each check's ratio, the one that binds and whether
+  it is stable; N*; each round's deployments and why. It holds no metric. The
+  printed lines add each simulated point, in the order the rounds ran it, with
+  its row's metrics and SLO mark, then the smallest meeting the SLO, whether
+  it is bracketed and at the top edge, or that none meets it. Nothing is
+  recommended: choose among the rows.
+- **Another SLO.** A rerun changing only `slo` plans the rounds again from the
+  outcomes OUT holds and simulates only the points they add; nothing is
+  checked again.
 
 ## With an agent
 
