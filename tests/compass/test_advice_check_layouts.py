@@ -11,6 +11,7 @@ the model's modules `test_advice_roofline`'s; ATOM's resolution is a stand-in
 that runs TP alone, refusing every other width, and reads no variable.
 """
 
+import itertools
 import json
 from types import SimpleNamespace
 
@@ -159,9 +160,13 @@ def test_a_layout_lacking_readings_is_never_built_on_the_meta_device(
 
     held = listed(tmp_path)
 
-    states = {o["state"] for laid in held["sides"].values() for o in laid}
-    assert "searchable" not in states and "lacking readings" in states
-    assert resolving.walked.calls == []
+    states = [o["state"] for laid in held["sides"].values() for o in laid]
+    for laid in held["sides"].values():
+        assert _named(laid)["TP2"]["state"] == "lacking readings"
+    built = resolving.walked.calls
+    tp2 = ("--tensor-parallel-size", "2")
+    assert not [a for a in built if tp2 in itertools.pairwise(a)]
+    assert len(built) == states.count("searchable")
 
 
 def test_a_layout_measured_into_out_s_readings_store_is_searchable_from_there(
