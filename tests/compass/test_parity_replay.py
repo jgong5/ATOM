@@ -31,16 +31,9 @@ from test_vertical_slice import _run_file
 
 from atom.compass import run as compass_run
 from atom.compass.clock import LpId
-from atom.compass.parity import (
-    ARRIVALS,
-    ENV,
-    INTAKE_RECORD,
-    LOCAL,
-    compare,
-    read,
-    traffic,
-)
+from atom.compass.parity import ARRIVALS, ENV, compare, read, traffic
 from atom.compass.parity.replay import EXPORT, ReplayHost, request_intakes
+from atom.compass.run import INTAKE_RECORD, LOCAL
 from atom.compass.runner.overrides import RunnerRefusal, _says_why
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence

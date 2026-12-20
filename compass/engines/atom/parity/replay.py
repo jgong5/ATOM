@@ -27,8 +27,9 @@ import bisect
 from pathlib import Path
 
 from compass.cost.json_file import read_json
-from compass.engines.atom.parity import ARRIVALS, INTAKE_RECORD, LOCAL, client_run, read
+from compass.engines.atom.parity import ARRIVALS, client_run, read
 from compass.engines.atom.parity.served import served
+from compass.engines.atom.run import INTAKE_RECORD, LOCAL
 from compass.engines.atom.runner.overrides import RunnerRefusal
 
 SOURCE = "replay"
