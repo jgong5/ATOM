@@ -58,7 +58,9 @@ roofline and no artifact store, twice through `cctraces_sim.sh` (`MODEL`,
 temporary one by default; `FIRST_SESSION`, `SESSIONS` (default
 1), `DURATION_S` (default 60) and `AIPERF_EXTRA_ARGS` (default: every
 trajectory starts at its first turn) pass through. A turn that outgrows
-Qwen3-8B's 40960-token context is refused, and aiperf counts it as an error.
+Qwen3-8B's 40960-token context is refused with a 400. aiperf ends its
+trajectory there and keeps the 400 out of its errors and metrics, as a
+context overflow.
 
 The run file is `roofline_nogpu/D.json` (default `mi308x`) with its machine
 composed from D's datasheet and MI355X's committed platform readings, every
