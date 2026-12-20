@@ -115,7 +115,6 @@ import torch
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 
-from compass.core.recording import write_whole
 from compass.cost.base import CostBackend
 from compass.cost.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from compass.cost.memory.readings import PAGE_BOUND
@@ -2157,6 +2156,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
     adds the backend that priced and its side's designed steps' prices
     (`designed_prices`); with no probe, no prices."""
     from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
+    from compass.core.recording import write_whole
     from compass.engines.atom import run
 
     if run.NOW_ENV not in os.environ:
