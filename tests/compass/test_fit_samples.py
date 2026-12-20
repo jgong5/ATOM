@@ -35,9 +35,9 @@ from atom.compass.fit.samples import (
     graded_steps,
     load,
 )
-from atom.compass.parity import ARRIVALS
 from atom.compass.parity.served import served
 from atom.compass.run.step_grid import keyed_of
+from compass.cost.records import ARRIVALS
 
 HOST = {"host_cpu": "planted cpu", "atom": "0" * 64, "model": "sha256:" + "1" * 64}
 DEVICE = {"index": 7, "name": "MI355X", "arch": "gfx950"}
@@ -266,7 +266,7 @@ def test_a_measurement_loads_beside_records_of_its_configuration_only(
     samples, both = load({a: RUNS}, [key], store)
     [sample] = [s for s in samples if s.provenance["source"] == "plan"]
     assert both == config
-    assert sample.device_s == 1.5e-4 and sample.view.capture_rung == 2
+    assert sample.device_s == 1.5e-4 and sample.view.graph_rows == 2
     assert sample.provenance == {
         "source": "plan",
         "run": ArtifactStore(store).read(key).digest,

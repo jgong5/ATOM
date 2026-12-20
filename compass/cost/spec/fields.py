@@ -22,6 +22,7 @@ Every field is required except the optional provenance fields,
 floors, the pipeline send terms, a link's `link_setup_s` (zero when absent) and
 `nic_bandwidth_bytes_per_s` (no NIC shared when absent) and
 `slot_bandwidth_bytes_per_s` (the slot at the link's rate when absent), the
+fields a capture without a driver answers for the card, the
 `inter_node` link, which only a run across nodes reads, the
 `host_link` pair and `device.ptl`, the cards' PTL state (`disabled` when
 absent). An engine start's memory readings are no field here: `compass measure
@@ -35,7 +36,7 @@ a probed field, the subject the probe ran on (`SUBJECT`).
 
 import enum
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .rules import Rule, SpecRefusal
 
@@ -53,8 +54,26 @@ class Kind(enum.Enum):
     ORIGIN = "origin"
     SUBJECT = "subject"
     ORIGINS = "origins"
+    MAP = "map"  # {name: version}, at least one entry
+    VENDOR = "vendor"
+    CAPABILITY = "capability"  # [major, minor]
 
 
+VENDORS = ("amd", "nvidia")
+#: The block of a pipeline stage's send terms, one block per carrier; the
+#: schema's rows stand for any carrier under the name `CARRIER`.
+PP = "interconnect.intra_node.pp"
+CARRIER = "<carrier>"
+#: The device properties a capture without a driver answers, by the names
+#: torch's device properties give them.
+PROPERTIES = (
+    "total_memory",
+    "warp_size",
+    "max_threads_per_multi_processor",
+    "L2_cache_size",
+    "regs_per_multiprocessor",
+    "shared_memory_per_block",
+)
 #: Where a value came from; `mixed` describes a document, never one field.
 ORIGINS = ("datasheet", "probed", "assumed", "mixed")
 #: What a probe ran on, any of which it may state. `record` is the digest of
@@ -125,10 +144,22 @@ FIELDS = (
     Field("provenance.origins", Kind.ORIGINS, required=False),
     Field("provenance.fragments", Kind.NAMES, required=False),
     Field("provenance.notes", Kind.TEXT, required=False),
+    Field("device.vendor", Kind.VENDOR),
     Field("device.name", Kind.TEXT),
     Field("device.arch", Kind.TEXT),
     Field("device.count_per_node", Kind.COUNT),
     Field("device.ptl", Kind.TEXT, required=False),
+    # What a capture without a driver answers for the card, as its runtime
+    # reports it: the product name, compute units, (major, minor) capability,
+    # architecture revision (0 when absent) and device properties.
+    Field("device.product_name", Kind.TEXT, required=False),
+    Field("device.compute_units", Kind.COUNT, required=False),
+    Field("device.capability", Kind.CAPABILITY, required=False),
+    Field("device.revision", Kind.COUNT, required=False),
+    *(
+        Field(f"device.properties.{name}", Kind.COUNT, required=False)
+        for name in PROPERTIES
+    ),
     Field("device.memory.capacity_bytes", Kind.QUANTITY, exact=True),
     Field("device.memory.bandwidth_bytes_per_s", Kind.QUANTITY, peak=True),
     # Attainable bytes per second by bytes moved: the fastest of a read-only,
@@ -141,10 +172,8 @@ FIELDS = (
     Field("device.kernel_floor_s", Kind.QUANTITY, required=False),
     # What ATOM's kineto profiler records for a queued kernel shorter than it.
     Field("device.profiler_floor_s", Kind.QUANTITY, required=False),
-    Field("device.software_pinned_to.rocm", Kind.TEXT),
-    Field("device.software_pinned_to.aiter", Kind.TEXT),
-    Field("device.software_pinned_to.rccl", Kind.TEXT),
-    Field("device.software_pinned_to.torch", Kind.TEXT),
+    # The stack the constants are pinned to, `{name: version}`.
+    Field("device.software_pinned_to", Kind.MAP),
     Field("interconnect.intra_node.topology", Kind.TEXT),
     Field("interconnect.intra_node.domain_devices", Kind.COUNT),
     Field(
@@ -167,21 +196,21 @@ FIELDS = (
         Kind.QUANTITY,
         required=False,
     ),
-    # A pipeline stage's send, per carrier; a pipeline run requires them.
+    # A pipeline stage's send, per carrier the engine names; a pipeline run
+    # requires its carrier's.
     *(
-        Field(f"interconnect.intra_node.pp.{carrier}.{name}", kind, required=False)
-        for carrier in ("rccl", "gloo")
+        Field(f"{PP}.{CARRIER}.{name}", kind, required=False)
         for name, kind in (
             ("eager_threshold_bytes", Kind.BYTES),
             ("latency_s", Kind.QUANTITY),
             ("overhead_s", Kind.QUANTITY),
             ("per_byte_s", Kind.QUANTITY),
             ("rendezvous_fixed_s", Kind.QUANTITY),
+            # How late a host blocked on a part goes on after it completes.
+            ("wake_s", Kind.QUANTITY),
+            ("wake_rise_s", Kind.QUANTITY),
         )
     ),
-    # How late a host blocked on a gloo part goes on after it completes.
-    Field("interconnect.intra_node.pp.gloo.wake_s", Kind.QUANTITY, required=False),
-    Field("interconnect.intra_node.pp.gloo.wake_rise_s", Kind.QUANTITY, required=False),
     Field(
         "interconnect.inter_node.link_bandwidth_bytes_per_s",
         Kind.QUANTITY,
@@ -236,13 +265,36 @@ BLOCKS = frozenset(
     for path in BY_PATH
     for index in range(path.count("."))
 )
-#: The stack the constants are pinned to, one component per field.
-PINNED = tuple(
-    field.path.rsplit(".", 1)[-1]
-    for field in SCHEMA
-    if field.block == "device.software_pinned_to"
-)
 SCHEMA_VERSION = 1
+
+
+def generic(path: str) -> str:
+    """The schema's path for a stated one: a carrier's name read as `CARRIER`."""
+    if not path.startswith(f"{PP}."):
+        return path
+    _, dot, rest = path.removeprefix(f"{PP}.").partition(".")
+    return f"{PP}.{CARRIER}{dot}{rest}"
+
+
+def field_at(path: str) -> Field | None:
+    """The schema's row for a stated path, at that path, or None."""
+    field = BY_PATH.get(generic(path))
+    return None if field is None else replace(field, path=path)
+
+
+def stated_fields(paths) -> list[Field]:
+    """The schema's rows, in table order, a carrier's once per carrier among
+    the stated `paths`."""
+    carriers = dict.fromkeys(
+        p.removeprefix(f"{PP}.").partition(".")[0]
+        for p in paths
+        if p.startswith(f"{PP}.")
+    )
+    return [
+        replace(field, path=field.path.replace(CARRIER, carrier))
+        for field in SCHEMA
+        for carrier in (carriers if CARRIER in field.path else (CARRIER,))
+    ]
 
 
 def _refuse(path: str, wanted: str, value: object) -> None:
@@ -362,6 +414,30 @@ def check(field: Field, value: object, path: str) -> object:
                 "what a kernel reaches, so it can shrink a peak and never grow it",
             )
         return value
+    if kind is Kind.MAP:
+        named = isinstance(value, Mapping) and value
+        if not named or not all(
+            isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+            for k, v in value.items()
+        ):
+            _refuse(path, "a mapping of at least one name to its version", value)
+        return dict(value)
+    if kind is Kind.VENDOR:
+        if value not in VENDORS:
+            _refuse(path, f"one of {', '.join(VENDORS)}", value)
+        return value
+    if kind is Kind.CAPABILITY:
+        pair = isinstance(value, Sequence) and not isinstance(value, (str, bytes))
+        if (
+            not pair
+            or len(value) != 2
+            or not all(
+                isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in value
+            )
+            or value[0] == 0
+        ):
+            _refuse(path, "a [major, minor] capability", value)
+        return tuple(value)
     if kind is Kind.NAMES:
         if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
             _refuse(path, "a list of names", value)

@@ -29,7 +29,7 @@ BUCKETS = (256, 512, 1024, 2048, 4096)
 def _prefill(tokens, moe=None, peak=None, **fields):
     rows = (RequestShape(tokens, tokens, False),)
     return BatchView(
-        rows, moe_rows=moe, moe_tokens=moe, group_max_tokens=peak, **fields
+        rows, moe_routed_rows=moe, moe_tokens=moe, group_max_tokens=peak, **fields
     )
 
 

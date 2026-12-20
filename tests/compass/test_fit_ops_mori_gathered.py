@@ -101,7 +101,7 @@ def test_a_g_point_sits_at_ep_times_its_largest_rank_s_rows_and_a_g_step_there()
     # rank 0 runs one token; a peer the 4608 rank 0 ran at the G point
     step = BatchView(
         (RequestShape(1, 1, False),),
-        moe_rows=4615,
+        moe_routed_rows=4615,
         group_max_tokens=4608,
         produces_output=True,
         dp_rank=0,
@@ -126,10 +126,10 @@ def test_each_micro_batch_s_g_exchange_is_priced_at_its_group_s_largest_rank():
     split = ((1, 4608, 1, 1, 1, 1, 1, 1), (1, 1, 4608, 1, 1, 1, 1, 1))
     step = BatchView(
         (RequestShape(2, 2, False),),
-        moe_rows=9230,
+        moe_routed_rows=9230,
         group_max_tokens=4609,
         produces_output=False,
-        tbo_tokens=split,
+        micro_batch_tokens=split,
         dp_rank=0,
     )
 

@@ -59,7 +59,6 @@ ENGINE_READS = {
     "model_runner.py": {"atom.model_engine.model_runner"},
     "overrides.py": {"compass.cost.base"},
     "projection.py": {
-        "compass.engines.atom.mono",
         "compass.cost.shape",
         "atom.utils.forward_context",
     },

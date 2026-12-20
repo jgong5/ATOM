@@ -4,9 +4,9 @@ configuration.
 
 A record directory is `record`'s output: `run.json`, holding the run's
 identity in format `FORMAT_VERSION`, and the step record in `steps/`, with the
-client runs its server served (`parity.served`). Its ranks are labelled
+client runs its server served (`records.served`). Its ranks are labelled
 together by `step_labels.label_run` under ATOM's two-batch-overlap split rule
-(`validate.bound._split`), and a sample's provenance gains the
+(the engine's provider's `split`), and a sample's provenance gains the
 `traces` its step served and whether run.json says it was `profiled`.
 Under `floored`, a trace run's drafter labels lose the profiler's floor
 (`parity.busy.floored`). A DP rank no request reached writes a line per dummy forward it runs, and gives
@@ -92,16 +92,19 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from compass.cost.artifacts import ArtifactStore, Topology
+from compass.cost.artifacts.publishing import run_fields
+from compass.cost.features import GRAPHS, provider
+from compass.cost.records import ARRIVALS, PTL_CHANGES, served
 from compass.cost.shape import BatchView, RequestShape
-from compass.engines.atom.drive import aiter_jit
-from compass.engines.atom.drive.identity import PTL_CHANGES
-from compass.engines.atom.launch_features import GRAPHS
-from compass.engines.atom.parity import ARRIVALS
-from compass.engines.atom.parity.served import served
-from compass.engines.atom.run import source_root
-from compass.engines.atom.validate.bound import _split
+from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid_plan import PREFILL_BUCKETS, keyed_of, pooled
-from compass.pricing.step.step_labels import Sample, cut_spans, digest, label_run
+from compass.pricing.step.step_labels import (
+    Sample,
+    cut_refusal,
+    cut_spans,
+    digest,
+    label_run,
+)
 from compass.pricing.step.step_linear_fit import (
     recorded_buckets,
     recorded_level,
@@ -121,7 +124,7 @@ GRADED_SECONDS_ENV = "COMPASS_FIT_GRADED_SECONDS"
 #: takes: a client run is left out when one of its path's directory names is
 #: named, so a calibration record's segment (`cal_v1.sh` puts each lane's
 #: client run under OUT/<segment>/<lane>) is left out by its segment's name.
-#: A step is its client run's as `parity.served` splits the record, and a step
+#: A step is its client run's as `records.served` splits the record, and a step
 #: no client run holds stays. Kimi-K3 (12-02): a calibration that also holds a
 #: skewed long-context drain (D-v3skew) leaves out the uniform one (D-v3), whose
 #: rows of like context the decode vectors' summed-context column prices apart
@@ -129,8 +132,6 @@ GRADED_SECONDS_ENV = "COMPASS_FIT_GRADED_SECONDS"
 DROP_ENV = "COMPASS_FIT_DROP_SEGMENTS"
 #: A step measurement's one member: the bench replies for the whole TP group.
 MEMBER = ("measurement", Topology().ranks()[0], "json")
-#: What names a GPU's model in run.json's `device`.
-CARD = ("name", "arch")
 #: The PTL state of a run.json that records none, which no machine spec states.
 UNRECORDED = "unrecorded"
 #: The request parameters that place a request on a data-parallel rank and
@@ -211,12 +212,12 @@ def _record(
     fields = run_fields(run, directory)
     steps = directory / "steps"
     if (steps / ARRIVALS).exists():
-        # `parity.read` then drops the engine's start and renumbers the rest.
+        # `records.read` then drops the engine's start and renumbers the rest.
         raise ValueError(
             f"{steps} holds {ARRIVALS}, so its steps are not numbered as its lines"
         )
     record = served(steps, client_runs)
-    if built := aiter_jit.cut_refusal(run, record.values()):
+    if built := cut_refusal(run, record.values()):
         raise ValueError(f"{directory} is not fitted: {built}")
     spans = client_spans(record)
     dropped = _dropped(record, client_runs)
@@ -255,10 +256,11 @@ def _record(
     if stated is not None:
         engine, buckets = _stated(own, level | held, buckets, stated)
     stages, heads, samples = _stages(steps, engine), {}, []
+    split = provider(ENGINE).split
     for k, files in enumerate(stages):
         stage = k if len(stages) > 1 else None
         name = ", ".join(map(digest, files))
-        for got, _ in label_run(files, name, _split, floored, cut_spans(run), stage):
+        for got, _ in label_run(files, name, split, floored, cut_spans(run), stage):
             for s in got:
                 if k == 0:
                     heads[s.rank, s.step] = s.provenance["requests"]
@@ -344,26 +346,8 @@ def _stated(own: Path, held: dict, buckets, stated) -> tuple[dict, list | None]:
     return engine, None if stating is None else list(stating)
 
 
-def run_fields(run: dict, record="run.json") -> dict:
-    """The `model`, `device` and `source_root` a run.json's identity states.
-    A run on a tree with uncommitted files refuses, naming `record`: its
-    provenance names the tree's HEAD, which is not the code that ran."""
-    if dirty := run["source"].get("dirty"):
-        raise ValueError(
-            f"{record} ran with {dirty} uncommitted files in its source tree; "
-            "commit them and run again"
-        )
-    return {
-        "model": run["host_key"]["model"],
-        "device": ", ".join(
-            sorted({" ".join(str(gpu[f]) for f in CARD) for gpu in run["device"]})
-        ),
-        "source_root": source_root(run["host_key"]["atom"]),
-    }
-
-
 def _sampled(params: str) -> str:
-    """The request parameters `params`, sorted JSON as `parity.served` states
+    """The request parameters `params`, sorted JSON as `records.served` states
     them, less `PLACEMENT`'s."""
     kept = {k: v for k, v in json.loads(params).items() if k not in PLACEMENT}
     return json.dumps(kept, sort_keys=True)
@@ -371,7 +355,7 @@ def _sampled(params: str) -> str:
 
 def _dropped(record: dict, client_runs) -> frozenset:
     """The (DP rank, step) pairs of `record` whose client run `DROP_ENV` names
-    (by a directory name of its path), as `parity.served` splits the record;
+    (by a directory name of its path), as `records.served` splits the record;
     a name no client run of any record holds is not an error here, as a
     record of another design may hold none of them."""
     names = {n for n in os.environ.get(DROP_ENV, "").split(",") if n}
@@ -392,7 +376,7 @@ def _steps(record: dict) -> list[dict]:
 
 
 def client_spans(record: dict) -> dict[int, tuple[int, int]]:
-    """Each client run's graded span in `record`, as `parity.served` splits it,
+    """Each client run's graded span in `record`, as `records.served` splits it,
     by its index: the first and last step in which some DP rank holds one of
     its sent requests."""
     spans: dict[int, tuple[int, int]] = {}
@@ -404,7 +388,7 @@ def client_spans(record: dict) -> dict[int, tuple[int, int]]:
 
 
 def graded_steps(record: dict) -> frozenset[int]:
-    """The steps of `record`, as `parity.served` splits it, within some client
+    """The steps of `record`, as `records.served` splits it, within some client
     run's graded span (`client_spans`), whatever those in between hold."""
     spans = client_spans(record).values()
     return frozenset(
@@ -439,7 +423,7 @@ def _measurement(store: ArtifactStore, key) -> tuple[Sample, dict]:
         m = json.loads(entry.read_member(*MEMBER))
         view = BatchView(
             tuple(RequestShape(q, c, bool(d)) for q, c, d in m["rows"]),
-            capture_rung=m["rung"],
+            graph_rows=m["rung"],
             produces_output=m["produces_output"],
             group_needs_eager=m.get("group_needs_eager", False),
         )

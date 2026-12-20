@@ -135,10 +135,17 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from compass.cost.artifacts import ArtifactStore, GateState, Key, Kind, keyed_platform
+from compass.cost.artifacts import (
+    ArtifactStore,
+    GateState,
+    Key,
+    Kind,
+    keyed_platform,
+    publishing,
+)
 from compass.cost.cost import IDLE_GROUP
+from compass.cost.records import _file_digest
 from compass.engines.atom.bench import measure
-from compass.engines.atom.run import _file_digest
 from compass.pricing.step import copy_contention, step_grid_fit, step_linear_fit
 from compass.pricing.step.fit import publish
 from compass.pricing.step.fit.host import dp_records, idle_group
@@ -339,7 +346,7 @@ def _step_grid(samples, config, args) -> tuple[dict, dict, dict]:
             s.provenance["run"],
             {
                 "rows": [dataclasses.astuple(r) for r in s.view.requests],
-                "rung": s.view.capture_rung,
+                "rung": s.view.graph_rows,
                 "produces_output": s.view.produces_output,
             },
         )
@@ -704,4 +711,4 @@ def main(argv: list[str]) -> None:
         **fields,
     )
     command = " ".join([PROG, *argv])
-    publish.publish(args, command, key, config["readings"], params, report)
+    publishing.publish(args, command, key, config["readings"], params, report)

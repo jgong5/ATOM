@@ -265,21 +265,29 @@ NO_PTL = "disabled"
 def platform_of(device: str, stack: Mapping[str, str], ptl: str) -> dict:
     """The platform of `device`, `<name> <arch>`, running `stack`, {component:
     version} as a spec pins it, with its cards' PTL state `ptl`, by field: the
-    device, the software stack as its ROCm, AITER and RCCL in that order, the
-    PTL state and torch."""
-    from compass.cost.spec.fields import PINNED
-
-    pins = " / ".join(f"{c} {stack[c]}" for c in PINNED if c != "torch")
-    return dict(zip((a.field for a in PLATFORM), (device, pins, ptl, stack["torch"])))
+    device, the software stack, every component but torch in the order
+    `stack` lists them, the PTL state and torch, where the stack states it."""
+    pins = " / ".join(f"{c} {v}" for c, v in stack.items() if c != "torch")
+    fields = dict(zip((a.field for a in PLATFORM), (device, pins, ptl)))
+    return fields | ({Axis.TORCH.field: stack["torch"]} if "torch" in stack else {})
 
 
 def machine_platform(machine) -> dict:
-    """The platform a `MachineSpec` states, `NO_PTL` where it states no PTL state."""
-    from compass.cost.spec.fields import PINNED
+    """The platform a `MachineSpec` states, `NO_PTL` where it states no PTL
+    state, or a refusal where its stack pins no torch, which keys read."""
+    from compass.cost.spec.rules import Rule as SpecRule
+    from compass.cost.spec.rules import SpecRefusal
 
+    stack = machine.value("device.software_pinned_to")
+    if "torch" not in stack:
+        raise SpecRefusal(
+            SpecRule.TOTALITY,
+            f"`device.software_pinned_to` pins {', '.join(stack)} and no `torch`",
+            "pin torch: the key of every artifact whose row marks torch reads it",
+        )
     return platform_of(
         f"{machine.value('device.name')} {machine.value('device.arch')}",
-        {c: machine.value(f"device.software_pinned_to.{c}") for c in PINNED},
+        stack,
         machine.values.get("device.ptl", NO_PTL),
     )
 

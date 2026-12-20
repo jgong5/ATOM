@@ -136,7 +136,7 @@ extractors; aiter's experts still read the width from `expert_mask` and MORI's
 exchanges from `num_ep_ranks`, until
 [#1889](https://github.com/jgong5/ATOM/issues/1889) passes it to them.
 
-**Graph padding** is priced as executed, at the rows `capture_rung` pads to; a run option
+**Graph padding** is priced as executed, at the rows its replayed graph pads to (`BatchView.graph_rows`); a run option
 prices the real rows instead.
 
 ### Op level

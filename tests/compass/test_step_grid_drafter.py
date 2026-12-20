@@ -233,7 +233,7 @@ def test_a_drafted_record_plans_without_refusal_and_its_points_are_verify_steps(
     for line in decode:
         rows = line["rows"]
         assert {tuple(r) for r in rows} == {(width, rows[0][1], True)}
-        v = BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=line["rung"])
+        v = BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=line["rung"])
         cells, at = grid.locate(v)
         assert cells.corners(v, at) == [((len(rows), rows[0][1] - width), 1)]
 

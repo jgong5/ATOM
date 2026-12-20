@@ -193,7 +193,7 @@ def test_an_mtp_decode_side_s_views_carry_their_verify_tokens_and_drafter_fields
     assert [v.requests for v in backend.views] == [
         (RequestShape(3, 500, True),) * b for b in range(1, 5)
     ]
-    assert [(v.draft_bs, v.kda) for v in backend.views] == [
+    assert [(v.draft_bs, v.recurrent_state) for v in backend.views] == [
         (b, (b, 0, 0, 0)) for b in range(1, 5)
     ]
     stub = StepStubBackend(Coefficients(draft_step=1e-4))
@@ -223,7 +223,9 @@ def test_a_dp_side_s_ranks_walk_one_list_of_steps_with_the_group_s_moe_rows(
 
     assert prices[0] == prices[1]
     for b in backends:
-        assert [v.moe_rows for v in b.views] == [2 * rows for rows in range(1, 5)]
+        assert [v.moe_routed_rows for v in b.views] == [
+            2 * rows for rows in range(1, 5)
+        ]
     # Every rank decoding settles the group's running tokens; they are put back.
     assert [r.running_tokens_per_dp_rank.tolist() for r in ranks] == [[7, 7], [7, 7]]
 

@@ -5,7 +5,7 @@ steps.
 
 A record is `cal_v1.sh`'s: one server's `real/steps/` (`dp<r>.jsonl`), and per
 segment and lane a client run whose export (`<segment>/<lane>/artifacts/
-client_run.json`) names the requests it sent, which `parity.served` places
+client_run.json`) names the requests it sent, which `records.served` places
 each rank's steps by. A step's views are built as `cal_coverage.py` and the
 fit build them: its lines' rows, rung and MoE rows and tokens, the group's
 dummies, peak tokens and tail from every rank's lines (`step_labels`), each
@@ -23,8 +23,8 @@ from pathlib import Path
 import numpy as np
 
 from compass.cost.json_file import read_jsonl
+from compass.cost.records import group_dummies, group_peaks, served
 from compass.cost.shape import BatchView, RequestShape
-from compass.engines.atom.parity.served import served
 from compass.pricing.step import step_labels
 from compass.pricing.step.calib import columns as cols
 from compass.pricing.step.calib.engine import Law, Step
@@ -102,7 +102,7 @@ def record_steps(
     owner = {} if segment else served(sdir, [p for *_, p in lanes])
     seg_of = {k: lanes[k][0] for k in range(len(lanes))}
     ranks = [read_jsonl(p) for p in paths]
-    dummies, peaks = step_labels.group_dummies(ranks), step_labels.group_peaks(ranks)
+    dummies, peaks = group_dummies(ranks), group_peaks(ranks)
     tails, prefills = step_labels.group_tails(ranks), step_labels.group_prefills(ranks)
     duties = [step_labels.prefill_duties(lines, prefills) for lines in ranks]
     at = [
@@ -134,8 +134,8 @@ def record_steps(
             rows = tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"])
             view = BatchView(
                 rows,
-                capture_rung=s.get("rung"),
-                moe_rows=s.get("moe_rows") if dp else None,
+                graph_rows=s.get("rung"),
+                moe_routed_rows=s.get("moe_rows") if dp else None,
                 moe_tokens=(
                     (
                         s.get("moe_tokens")
@@ -154,7 +154,7 @@ def record_steps(
                 group_tail=dp and n in tails,
                 group_needs_eager=s.get("group_needs_eager") or False,
                 prefill_duty=duty,
-                kda=tuple(s["kda"]) if "kda" in s else None,
+                recurrent_state=tuple(s["kda"]) if "kda" in s else None,
             )
             views.append((r, view, *law.price(view)))
         if not views:
@@ -181,7 +181,7 @@ def record_steps(
             else:
                 launch = law.host_s(kind, tokens, len(top.requests), ("W_launch",))
                 bound = law_device > launch + PACED_S
-        rung = top.capture_rung if decode else None
+        rung = top.graph_rows if decode else None
         out.append(
             Step(
                 seg,

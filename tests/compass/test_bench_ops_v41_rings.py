@@ -31,14 +31,28 @@ def _geometry(kv_dtype):
     )
 
 
-def _taken(windows, cache, kept=None):
+def _shared():
+    """V4.1's pool of 3 layers, its ring 9 rows: layer 0's ring on 2 pages
+    starts where layer 2's does on 1."""
+    return V41PoolGeometry(
+        3, ((0, 1),), 16, 8, 128, 32, kv_dtype="bf16", speculative_tokens=1
+    )
+
+
+def _taken(windows, cache, kept=None, kinds=None):
     """Copy 0's `window` of a window write given each of `windows` as the
-    capture states it, on a point whose forward context holds `cache`: of each
-    leaf of their graph, or of those at `kept` alone, the graph's leaves left
-    to measure."""
+    capture states it, each write of its kind in `kinds`, by default one of
+    its own, on a point whose forward context holds `cache`: of each leaf of
+    their graph, or of those at `kept` alone, the graph's leaves left to
+    measure."""
+    kinds = range(len(windows)) if kinds is None else kinds
     leaves = [
-        _leaf(WRITE, ("window", Reduced(RING, tuple(dataclasses.asdict(w).items()))))
-        for w in windows
+        _leaf(
+            WRITE,
+            ("window", Reduced(RING, tuple(dataclasses.asdict(w).items()))),
+            ("kind", kind),
+        )
+        for w, kind in zip(windows, kinds)
     ]
     runner = _Runner()
     prepare = runner.prepare_model
@@ -80,6 +94,20 @@ def test_a_point_holding_some_of_a_graph_s_rings_takes_the_graph_s_pool(kept):
     got = _taken([ring(layer, CAPTURED) for layer in range(3)], cache, kept)
 
     assert got == [ring(layer, POINT) for layer in kept]
+
+
+def test_layers_whose_writes_differ_only_in_where_their_ring_starts_are_one_leaf():
+    # each layer's ring starts past the last one's: one leaf, which takes its
+    # first call's layer's ring on the point's pool, the capture's pool the one
+    # every call's ring fits; alone, layer 0's on 2 pages is layer 2's on 1
+    geometry = _shared()
+    ring = geometry.window
+    assert ring(0, CAPTURED) == ring(2, CAPTURED - 1)
+    cache = SimpleNamespace(geometry=geometry, num_pages=POINT)
+
+    got = _taken([ring(layer, CAPTURED) for layer in range(3)], cache, kinds=[0] * 3)
+
+    assert got == [ring(0, POINT)]
 
 
 def test_a_ring_no_layer_s_refuses_its_leaf():

@@ -21,8 +21,8 @@ from atom.compass.backends.shape import BatchView
 from atom.compass.backends.step_labels import label, label_run
 from atom.compass.backends.step_linear_fit import fit, label_records
 from atom.compass.fit.samples import load
-from atom.compass.validate.bound import _split
 from atom.compass.validate.cost import cost_accuracy
+from compass.engines.atom.features import tbo_split as _split
 
 LAW = {
     "step": 0.03,
@@ -71,9 +71,15 @@ def test_an_older_record_rebuilds_the_split_atom_s_gate_chose(tmp_path, enable_t
     _old_dp2(tmp_path, OLD, enable_tbo)
 
     split = ((4096, 50), (4096, 50)) if enable_tbo else None
-    got = [s.view.tbo_tokens for s in label(tmp_path / "dp0.jsonl", None, _split)[0]]
+    got = [
+        s.view.micro_batch_tokens
+        for s in label(tmp_path / "dp0.jsonl", None, _split)[0]
+    ]
     assert got == [split, None, None]
-    got = [s.view.tbo_tokens for s in label(tmp_path / "dp1.jsonl", None, _split)[0]]
+    got = [
+        s.view.micro_batch_tokens
+        for s in label(tmp_path / "dp1.jsonl", None, _split)[0]
+    ]
     assert got == [split, None]
 
 
@@ -82,7 +88,7 @@ def test_without_the_split_rule_an_older_tbo_record_refuses(tmp_path, enable_tbo
     records = _old_dp2(tmp_path, OLD, enable_tbo)
 
     if not enable_tbo:
-        assert [s.view.tbo_tokens for s in label(records[0])[0]] == [None] * 3
+        assert [s.view.micro_batch_tokens for s in label(records[0])[0]] == [None] * 3
         return
     with pytest.raises(ValueError, match="dp0.jsonl step 0 states no two-batch"):
         label(records[0])
@@ -133,6 +139,8 @@ def test_the_fit_prices_serial_moe_rows_on_an_unsplit_step_only(tmp_path):
     for rows, moe, split, seconds in views:
         tbo = ((1, 1), (1, 1)) if split else None
         view = BatchView(
-            tuple(RequestShape(*r) for r in rows), moe_rows=moe, tbo_tokens=tbo
+            tuple(RequestShape(*r) for r in rows),
+            moe_routed_rows=moe,
+            micro_batch_tokens=tbo,
         )
         assert backend.price(view).seconds == pytest.approx(seconds, rel=1e-6)

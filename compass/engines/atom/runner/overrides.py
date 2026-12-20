@@ -496,7 +496,7 @@ class HostDeviceRecurrence:
     sets predicting them, refuses a column naming a feature it lacks; a
     pipeline stage refuses any column. `paths[kind][segment]`, from a host
     fit under `COMPASS_FIT_HOST_KIND_BLOCKS=1` (`fit.host_blocks`), maps a
-    launch path (`launch_features.path`), a batch's `compass_path`, which its
+    launch path (`pricing.step.launch.path`), a batch's `compass_path`, which its
     caller sets from `path`, to the constant that segment takes on it in
     place of its law's own; a path it does not name keeps the law's. A
     pipeline stage refuses them, as it does columns. `stalls`, a host entry's
@@ -889,11 +889,11 @@ class HostDeviceRecurrence:
         return provider.predict(view, graphs) if self._launch_columns else {}
 
     def path(self, view: Any) -> str | None:
-        """A step's launch path (`launch_features.path`) from its `BatchView`
+        """A step's launch path (`pricing.step.launch.path`) from its `BatchView`
         `view` and the features `launch`'s provider predicts for it, which a
         batch's `compass_path` holds; None where the laws state neither
         `paths` nor `stalls`."""
-        from compass.engines.atom.launch_features import path
+        from compass.pricing.step.launch import path
 
         if not self.paths and not self.stalls:
             return None
@@ -1228,7 +1228,7 @@ def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:
     layout = getattr(config, "index_cache_layout", None)
     if layout not in (FP4_GFX950_OPUS, FP4_GFX1250_NATURAL):
         return
-    if (arch := _simulated_device_arch()) is None:
+    if (arch := _build_arch()) is None:
         return
     mqa = importlib.import_module("aiter.ops.opus.pa_mqa_logits_mxfp4")
     real, tile = mqa.mqa_logits_mxfp4_config, mqa._TILE
@@ -1258,21 +1258,48 @@ def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:
     mqa.mqa_logits_mxfp4_config = answered
 
 
-def _simulated_device_arch() -> str | None:
-    """The run's simulated device's arch, its machine spec's; None without a
-    run file."""
-    from compass.cost.spec.machine import MachineSpec
+#: The device vendor ATOM builds for; on another's device the run file states
+#: `BUILD_ARCH`, the arch ATOM builds its model at.
+BUILT_FOR = "amd"
+BUILD_ARCH = "build_arch"
+
+
+def _build_arch() -> str | None:
+    """`build_arch` of this process's run file; None without one."""
     from compass.engines.atom import run
 
     spec = run.spec()
-    if spec is None:
-        return None
-    return MachineSpec.from_mapping(spec["machine"]).value("device.arch")
+    return None if spec is None else build_arch(spec)
+
+
+def build_arch(spec: dict) -> str:
+    """The arch ATOM builds the model of the run file `spec` at: its simulated
+    device's arch, its machine spec's, or on a device of a vendor other than
+    `BUILT_FOR` the run file's `BUILD_ARCH`."""
+    from compass.cost.spec.machine import MachineSpec
+
+    machine = MachineSpec.from_mapping(spec["machine"])
+    vendor = machine.value("device.vendor")
+    stated = spec.get(BUILD_ARCH)
+    if vendor == BUILT_FOR:
+        if stated is not None:
+            raise RunnerRefusal(
+                f"the run file states {BUILD_ARCH} {stated!r} on a {vendor} "
+                "device, whose own arch ATOM builds at; drop it"
+            )
+        return machine.value("device.arch")
+    if not isinstance(stated, str) or not stated:
+        raise RunnerRefusal(
+            f"the run's device is {vendor}'s, which ATOM does not build for: "
+            f"the run file states {BUILD_ARCH}, the {BUILT_FOR} arch ATOM builds "
+            f"its model at (as gfx942); it states {stated!r}"
+        )
+    return stated
 
 
 @contextlib.contextmanager
 def simulated_arch():
-    """aiter's arch probes answer the run's simulated device's arch.
+    """aiter's arch probes answer the arch ATOM builds the run's model at.
 
     A model picks layouts by arch as it builds: on a gfx94 host the MXFP4
     experts would take a Triton layout an MI355X start does not, and refuse on
@@ -1285,7 +1312,7 @@ def simulated_arch():
     a run file nothing is swapped, nor without aiter loaded, as where there is
     no driver.
     """
-    arch = _simulated_device_arch()
+    arch = _build_arch()
     # each swapped module's own probe, and the probe module's, by name
     own, real = {}, {}
     chip_info = "aiter.jit.utils.chip_info"
@@ -2132,6 +2159,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
     adds the backend that priced and its side's designed steps' prices
     (`designed_prices`); with no probe, no prices."""
     from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
+    from compass.core.recording import write_whole
     from compass.engines.atom import run
 
     if run.NOW_ENV not in os.environ:
@@ -2165,7 +2193,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
         record["steps"] = designed_prices(runner, backend, side, workload)
     now = Path(os.environ[run.NOW_ENV])
     path = now.with_suffix(SIZE_RECORD.format(runner.rank))
-    run._write_whole(path, json.dumps(record))
+    write_whole(path, json.dumps(record))
 
 
 def designed_prices(
@@ -3461,7 +3489,7 @@ def first_compiles(runner: Any, view: Any, got: dict) -> float:
     deployment) costs its family's ``first_s``, and joins the set.
     Each pipeline stage is its own runner, so each builds, and is charged,
     its own. Nothing is drawn: aiter's choice decides which forwards build."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     selector = flydsl_signature.Selector.of_entry(got["selector"])
     seen = vars(runner).get("_built_signatures")
@@ -3736,7 +3764,7 @@ def _group_step_seconds(
                 )
             if host.queued and host.mtp and view.decode and not view.prefill:
                 # `step_labels.DECODE_QUEUED`: the decode's device gap at its rung.
-                batch.compass_queued_s = host.queued.get(view.capture_rung, 0.0)
+                batch.compass_queued_s = host.queued.get(view.graph_rows, 0.0)
         cost = _step_cost(runner, backend, batch, view)
         if period is not None and IDLE_DP_GROUP in cost.treatments:
             # `cost.IDLE_GROUP_PERIOD`: the step's whole period, its loop

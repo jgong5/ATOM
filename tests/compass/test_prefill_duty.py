@@ -115,7 +115,9 @@ def _views(rng, ranks=DP):
             rows.append(RequestShape(q, q + int(rng.integers(0, 30000)), False))
         per_rank.append(tuple(rows))
     moe = sum(r.query_tokens for rows in per_rank for r in rows)
-    return [BatchView(rows, moe_rows=moe, produces_output=True) for rows in per_rank]
+    return [
+        BatchView(rows, moe_routed_rows=moe, produces_output=True) for rows in per_rank
+    ]
 
 
 def _price(view):
@@ -126,7 +128,7 @@ def _price(view):
         q.sum(),
         (q * q).sum(),
         (q * (n - q)).sum(),
-        view.moe_rows,
+        view.moe_routed_rows,
         cold_peer_rows(view),
     )
     return float(np.dot(list(LAW.values()), x))
@@ -171,7 +173,7 @@ def _cold_record(tmp_path, seed=0, n=360):
                 "named": [],
                 "rows": rows,
                 "rung": None,
-                "moe_rows": views[r].moe_rows,
+                "moe_rows": views[r].moe_routed_rows,
                 "t_enter_ns": round(enter * 1e9),
                 "t_launch_ns": [round(enter * 1e9)] * 2,
                 "t_recv_ns": [round(enter * 1e9)] * 2,
@@ -224,7 +226,7 @@ def _law(duty_tau=DUTY_TAU):
 def test_the_law_prices_a_ranks_peer_rows_by_one_less_its_duty():
     backend = StepLinearBackend(StepLinearLaw(_law()), dp=DP)
     rows = (RequestShape(300, 1300, False),)
-    view = BatchView(rows, moe_rows=1000, dp_rank=0, prefill_duty=0.25)
+    view = BatchView(rows, moe_routed_rows=1000, dp_rank=0, prefill_duty=0.25)
 
     terms = {t.name: t.seconds for t in backend.price(view).terms}
     assert terms["prefill.cold_peer_rows"] == pytest.approx(700 * 0.75 * 1.5e-5)
@@ -233,9 +235,11 @@ def test_the_law_prices_a_ranks_peer_rows_by_one_less_its_duty():
     assert dummy == pytest.approx(999 * 0.75)
     # One rank has no peers, and a duty past 1 reads as 1.
     assert cold_peer_rows(BatchView(rows)) == 0.0
-    assert cold_peer_rows(BatchView(rows, moe_rows=1000, prefill_duty=1.2)) == 0.0
+    assert (
+        cold_peer_rows(BatchView(rows, moe_routed_rows=1000, prefill_duty=1.2)) == 0.0
+    )
     with pytest.raises(CostRefused, match="no prefill duty"):
-        backend.price(BatchView(rows, moe_rows=1000, dp_rank=0))
+        backend.price(BatchView(rows, moe_routed_rows=1000, dp_rank=0))
 
 
 def test_a_law_whose_duty_runs_at_another_time_constant_is_refused():

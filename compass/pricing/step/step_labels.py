@@ -167,7 +167,7 @@ With `STALL_ENV` set to ``1``, an opt-in, a step at which some DP rank's host
 stalled issuing a prefill forward is cut as `stalled` on every rank
 (`launch_stalls`): a line not a dummy run, holding a prefill row, whose launch
 window (`t_launch_ns`, the host issuing the forward's kernels) lasted
-`STALL_FACTOR` times or more its launch path's median (`launch_features.path`)
+`STALL_FACTOR` times or more its launch path's median (`launch.path`)
 over that rank's such lines of the run. That host was then off issuing the
 forward at least as long as on it, and every peer's device waited on its
 devices at each MoE collective, so each rank's device span holds the stall: the
@@ -284,9 +284,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import group_dummies, group_peaks, join_stamps
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
-from compass.engines.atom import mono
-from compass.engines.atom.launch_features import with_short
+from compass.pricing.step.launch import path as launch_path
+from compass.pricing.step.launch import with_short
 
 #: The recent bounds whose tightest places a step on the host clock, of either
 #: window: token copy wait exits for the launch-exposed cut, MTP status-wait
@@ -710,7 +711,7 @@ def launch_stalls(
     """The steps of one run's DP ranks, each rank's `lines`, at which some rank's
     host stalled issuing a prefill forward: its line, not a dummy run and
     holding a prefill row, whose launch window (`t_launch_ns`) lasted `factor`
-    times or more the median of its launch path's (`launch_features.path` of
+    times or more the median of its launch path's (`launch.path` of
     its view and recorded features) over that rank's such lines. The fit's
     `STALL_ENV` cut, `stall_prices` and any record check read the same set."""
     stalled = set()
@@ -725,9 +726,7 @@ def _launch_windows(lines: list[dict]) -> dict[str, list[tuple]]:
     """One rank's prefill launch windows by launch path, `launch_stalls`'
     lines: per line not a dummy run, holding a prefill row and stamping its
     launch, in order, ``(window_ns, step, first_launch_key)`` under
-    `launch_features.path` of its view and recorded features."""
-    from compass.engines.atom.launch_features import path as launch_path
-
+    `launch.path` of its view and recorded features."""
     windows = defaultdict(list)
     for s in lines:
         rows = s.get("rows") or ()
@@ -735,7 +734,7 @@ def _launch_windows(lines: list[dict]) -> dict[str, list[tuple]]:
             continue
         shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
         view = BatchView(
-            shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
+            shapes, graph_rows=s.get("rung"), produces_output=s["produces_output"]
         )
         start, end = s["t_launch_ns"][:2]
         key = first_launch_key(shapes)
@@ -821,8 +820,7 @@ def signature_prices(
     any family, the median over every family's for each (``shared``), which a
     host entry's `STALLS` charges each new build (`signature_entry`). Nothing
     else is fitted: the builds are aiter's choice, not a rate."""
-    from compass.engines.atom.launch_features import path as launch_path
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     warm = flydsl_signature.warmed(selector)
     got: dict = defaultdict(lambda: {"forwards": 0, "rows": [], "full_compiles": []})
@@ -835,7 +833,7 @@ def signature_prices(
                     continue
                 shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
                 view = BatchView(
-                    shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
+                    shapes, graph_rows=s.get("rung"), produces_output=s["produces_output"]
                 )
                 path = launch_path(view, s.get("launch", {}))
                 p = got[path]
@@ -900,7 +898,7 @@ def _first_family_s(rows: list[dict], key: str) -> tuple[dict, dict, bool]:
     """Per family the single first compiles' ``key`` values, and ``first_s``:
     each family's median, or with fewer than `MIN_FAMILY_EVENTS` in any family
     the median over all for each (shared)."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     single = {f: [r[key] for r in rows if r["new"] == {f: 1}] for f in flydsl_signature.FAMILIES}
     pooled = [v for vs in single.values() for v in vs] or [
@@ -934,8 +932,7 @@ def stage_signature_prices(
     `FULL_COMPILE_S` over the laws' `W_launch` is a full compile
     (``full_compiles``), one with fewer than `MIN_PEERS` peers is
     ``unbaselined``; neither is priced."""
-    from compass.engines.atom.launch_features import path as launch_path
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     warm = flydsl_signature.warmed(selector)
     got: dict = defaultdict(
@@ -956,7 +953,7 @@ def stage_signature_prices(
             ]
             shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
             view = BatchView(
-                shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
+                shapes, graph_rows=s.get("rung"), produces_output=s["produces_output"]
             )
             new = [x for x in flydsl_signature.signatures(selector, shapes) if x not in seen]
             seen.update(new)
@@ -1030,7 +1027,7 @@ def stall_entry_ok(stalls: dict) -> bool:
     counted on one key of `FIRST_LAUNCH_KEYS`, each `FIRST_LAUNCH_KEY` one a
     non-negative ``first_s``, each `FLYDSL_KEY` one a non-negative ``first_s``
     per family of `flydsl_signature.FAMILIES` and its ``selector``."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     def number(v):
         return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
@@ -1302,8 +1299,8 @@ class Sample:
     sample: the same set on each of the rank's samples.
     `admitted` is `(requests, uncached, cached)` of the requests it admits
     (`admissions`). `launch` is its line's, what its launch ran per launch
-    feature (`launch_features`), empty on a line that states none; under
-    `launch_features.SHORT_ENV` with its view's `launch_features.SHORT` added.
+    feature (the engine's provider's `observe`), empty on a line that states
+    none; under `launch.SHORT_ENV` with its view's `launch.SHORT` added.
     `blocked` is the seconds its `W_launch` left out per blocking HIP call
     that blocked, from its line's `blocked_ns`; None on a line without it.
     `passes_s` holds the seconds of each pass an EAGLE3 drafter's `propose`
@@ -1533,12 +1530,6 @@ def group_tokens(lines) -> int | None:
     return None if None in lines else sum(q for s in lines for q, _, _ in s["rows"])
 
 
-def group_dummies(ranks: Iterable[list[dict]]) -> Counter:
-    """Per step, how many of `ranks`, one run's rank records as their lines,
-    ran it as a DP dummy forward; a record that lacks the step counts none."""
-    return Counter(s["step"] for lines in ranks for s in lines if s["is_dummy_run"])
-
-
 def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
     """The steps at which some rank of `ranks`, one run's rank records as their
     lines, finishes a prompt's prefill: its line names a request (`named`
@@ -1585,19 +1576,6 @@ def prefill_duties(lines: list[dict], prefills) -> list[float | None]:
         out.append(duty.at(enter))
         duty.add(enter, exit_, s["step"] in prefills)
     return out
-
-
-def group_peaks(ranks: Iterable[list[dict]]) -> dict[int, int]:
-    """Per step, the most tokens any of `ranks`, one run's rank records as their
-    lines, runs at it, a dummy rank's its rows': ATOM's largest
-    `num_tokens_across_dp`."""
-    peaks: dict[int, int] = {}
-    for lines in ranks:
-        for s in lines:
-            tokens = sum(q for q, _, _ in s["rows"])
-            peaks[s["step"]] = max(tokens, peaks.get(s["step"], 0))
-    return peaks
-
 
 def _peers(path: Path) -> list[Path]:
     """The rank records of `path`'s run, itself among them: those beside it."""
@@ -1737,22 +1715,6 @@ def _host_cut(lines) -> tuple[set[int], set[int]]:
         if start + min(recent, default=first) < s["t_launch_ns"][1]:
             exposed.add(s["step"])
     return exposed, decodes & host_paced_drafts(lines)
-
-
-def join_stamps(steps: list[dict], path) -> None:
-    """Put into each step the first stamp of each key in `path` at or after
-    its exit and before the next step's entry."""
-    times = defaultdict(list)
-    for stamps in read_jsonl(path):
-        for key, ns in stamps.items():
-            times[key].append(ns)
-    ends = [s["t_enter_ns"] for s in steps[1:]] + [float("inf")]
-    for step, end in zip(steps, ends):
-        for key, ts in times.items():
-            i = bisect.bisect_left(ts, step["t_exit_ns"])
-            if i < len(ts) and ts[i] < end:
-                step[key] = ts[i]
-
 
 def busy_gaps(lines: list[dict]) -> list[bool]:
     """Per line, whether the engine was busy in the gap before it, holding a
@@ -2064,7 +2026,7 @@ def _dummy_hosts(
         view = dummy_view(
             BatchView(
                 (RequestShape(1, 1, False),),
-                moe_rows=s.get("moe_rows"),
+                moe_routed_rows=s.get("moe_rows"),
                 moe_tokens=s.get("moe_tokens"),
                 dp_rank=s["dp_rank"],
                 group_max_tokens=peaks.get(s["step"]),
@@ -2184,14 +2146,14 @@ def _label(
                 split = split_rule(group)
         view = BatchView(
             tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
-            capture_rung=s["rung"],
-            moe_rows=s.get("moe_rows"),
-            draft_moe_rows=s.get("draft_moe_rows"),
+            graph_rows=s["rung"],
+            moe_routed_rows=s.get("moe_rows"),
+            draft_moe_routed_rows=s.get("draft_moe_rows"),
             draft_bs=s.get("draft_bs"),
             draft_rows=s.get("draft_rows"),
             target_bs=s.get("target_bs"),
             produces_output=s["produces_output"],
-            tbo_tokens=None if split is None else tuple(map(tuple, split)),
+            micro_batch_tokens=None if split is None else tuple(map(tuple, split)),
             moe_tokens=tokens,
             dp_rank=s["dp_rank"] if dp else None,
             group_dummies=dummy_ranks.get(s["step"], 0) if dp else 0,
@@ -2200,8 +2162,7 @@ def _label(
             group_tail=dp and s["step"] in (tails or ()),
             group_prefills=dp and s["step"] in prefills,
             prefill_duty=duties[i],
-            kda=tuple(s["kda"]) if "kda" in s else None,
-            mono=mono.of_features(s.get("launch", {})),
+            recurrent_state=tuple(s["kda"]) if "kda" in s else None,
         )
         cut = None
         # An untraced prefill labelled from its own window (`PREFILL_LABEL_ENV`):

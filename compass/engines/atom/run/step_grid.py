@@ -68,7 +68,7 @@ from types import FunctionType, SimpleNamespace
 from atom.benchmarks.results.metadata import performance_env
 from compass.cost.artifacts import Conditions, machine_platform
 from compass.cost.artifacts.provenance import readings
-from compass.engines.atom.mono import KEY as MONO
+from compass.engines.atom.features import KEY as MONO
 from compass.engines.atom.run.mono_plan import keyed_entry
 from compass.engines.atom.runner.overrides import schedulable_ladder
 from compass.pricing.step.step_grid import StepGridBackend
@@ -292,7 +292,7 @@ def _draft(config, spec) -> dict:
     """`DRAFT` as the drafter `spec` reads it: the digest of its checkpoint's
     config.json, the target's when it names none, as ATOM loads it, stated only
     where that is not the target's config.json."""
-    from compass.engines.atom.run import _file_digest
+    from compass.cost.records import _file_digest
 
     draft, target = (
         _file_digest(model, "config.json")
@@ -466,7 +466,8 @@ def differ(there: dict, here: dict, where: str) -> list[str]:
 def conditions(config, machine, engine: dict | None = None) -> Conditions:
     """This run's readings: `readings` of this process's ATOM source, the
     served config.json and `keyed`, or `engine` in its place."""
-    from compass.engines.atom.run import _file_digest, atom_source
+    from compass.cost.records import _file_digest
+    from compass.engines.atom.run import atom_source
 
     return readings(
         machine_platform(machine),

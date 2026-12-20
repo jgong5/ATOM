@@ -222,7 +222,7 @@ def test_a_term_is_taken_back_only_at_the_same_count_and_hull_verdicts():
 
     def priced(*contexts):
         rows = tuple(RequestShape(1, c, True) for c in contexts)
-        return {t.name: t for t in backend.price(BatchView(rows, capture_rung=2)).terms}
+        return {t.name: t for t in backend.price(BatchView(rows, graph_rows=2)).terms}
 
     inside, again = priced(20, 20), priced(20, 20)
     deeper = priced(21, 20)

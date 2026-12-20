@@ -40,9 +40,9 @@ under another engine config refuses it, records whose ladders are prefixes of
 the longest read at it (`step_grid_plan.pooled`). Records at a decode or
 prefill context-parallel width state it there (`run.step_grid.keyed`), so their
 law is keyed by it and a run at another width refuses it. Records of a
-DeepSeek-V4.1 mono decode state their runners' plan (`backends.mono`), which
-the law states under `mono.KEY` (`mono.routing_of`; records under two plans,
-or some under none, refuse): it keys each decode vector by rung and the route
+DeepSeek-V4.1 mono decode state their runners' plan, which the law states
+under `step_linear.ROUTING` (the feature provider's `routing`; records under
+two plans, or some under none, refuse): it keys each decode vector by rung and the route
 its steps' lines recorded (`step_linear.decode_key`), the draft law's by the
 draft's, so no vector mixes two routes, and the shared decode solves, whose
 slopes span the rungs, refuse. At its `data_parallel_size` N above 1
@@ -136,14 +136,14 @@ always, gains `step_labels.SAVE_POLL_COLUMN` fitted on what it leaves of its lab
 (`_fit_save_poll`): the Store saves the forward's two previous forwards handed out,
 whose chunks' source-safe reports the engine loop applies in this poll.
 
-Under a launch provider that declares features (`launch_features`), a step it
+Under a launch provider that declares features (`compass.cost.features`), a step it
 predicts otherwise than its line observed refuses, naming it; each host law
 adopts features as columns on their held-out error per launch path
 (`_launch_columns`), their coefficients under the entry's
 `columns[kind][segment]`, and `_jit` solves `W_launch` with every one. A fit of
 one run holds out `RUN_BLOCKS` contiguous spans of its steps in place of runs.
-Under `launch_features.SHORT_ENV` the derived feature `launch_features.SHORT`
-is offered to no such choice: each law `launch_features.SHORT_LAWS` names
+Under `launch.SHORT_ENV` the derived feature `launch.SHORT`
+is offered to no such choice: each law `launch.SHORT_LAWS` names
 takes it as a column after the ones it adopts, and no other law does; `_jit`
 solves with it too, so an output prefill of few tokens, whose launch runs
 longer, is no longer cut as a JIT compile for that alone.
@@ -346,6 +346,7 @@ from pathlib import Path
 
 import numpy as np
 
+from compass.cost import features as step_features
 from compass.cost import json_file
 from compass.cost.cost import fold_seconds
 from compass.cost.json_file import read_jsonl
@@ -356,7 +357,7 @@ from compass.cost.shape import (
     sum_query_square,
     sum_tokens,
 )
-from compass.engines.atom import launch_features, mono
+from compass.pricing.step import launch as step_launch
 from compass.pricing.step import step_labels
 from compass.pricing.step.step_grid_plan import PREFILL_BUCKETS, keyed_of, pooled
 from compass.pricing.step.step_labels import CUTS, HOST_SEGMENTS, host_kind
@@ -374,6 +375,7 @@ from compass.pricing.step.step_linear import (
     PREFILL,
     PROPOSE,
     PROPOSE_EXTRA,
+    ROUTING,
     SPREAD_COLUMNS,
     cached_seqs,
     cold_peer_rows,
@@ -722,25 +724,26 @@ def _key_rung(key: str) -> int | None:
 
 
 def _mono_plan(samples) -> dict | None:
-    """The DeepSeek-V4.1 mono routing (`mono.routing_of`) the host keys of
-    `samples`' records state in their graph sets, None where none does;
-    records under two plans, or some under none, refuse, as does an uncut
-    decode under a plan whose line states no route."""
-    recorded = {}  # each record's plan summary, by its object
+    """The DeepSeek-V4.1 mono routing (the feature provider's `routing`) the
+    host keys of `samples`' records state in their graph sets, None where none
+    does; records under two plans, or some under none, refuse, as does an
+    uncut decode under a plan whose line states no route."""
+    records = step_features.provider(step_launch.ENGINE)
+    recorded = {}  # each record's routing, by its graph sets
     for s in samples:
         graphs = ((s.provenance.get("config") or {}).get("engine") or {}).get(
-            launch_features.GRAPHS
-        ) or {}
-        plan = recorded.setdefault(id(graphs.get(mono.KEY)), graphs.get(mono.KEY))
-        if plan and not s.cut and not s.view.prefill and s.view.mono is None:
+            step_features.GRAPHS
+        )
+        key = id(graphs)
+        if key not in recorded:
+            recorded[key] = records.routing(graphs)
+        plan = recorded[key]
+        if plan and not s.cut and not s.view.prefill and _route(s) is None:
             raise ValueError(
                 f"{s.provenance['run']} step {s.step} states no DeepSeek-V4.1 "
                 "mono route, and its record's plan routes every step"
             )
-    plans = {}
-    for plan in recorded.values():
-        routing = plan and mono.routing_of(plan)
-        plans[json.dumps(routing, sort_keys=True)] = routing
+    plans = {json.dumps(r, sort_keys=True): r for r in recorded.values()}
     if len(plans) > 1:
         raise ValueError(
             f"the records are routed under {len(plans)} DeepSeek-V4.1 mono plans, "
@@ -779,14 +782,14 @@ def _prefill_counts(
     if cols and cols.get("short_hinge"):
         counts += (max(0, cols["short_hinge"] - sum_tokens(r)),)
     if dp > 1:
-        if view.moe_rows is None:
+        if view.moe_routed_rows is None:
             raise ValueError(
                 f"{where} has no moe_rows, which a data-parallel law prices "
                 "prefill from"
             )
-        counts += (view.moe_rows,)
+        counts += (view.moe_routed_rows,)
         if serial:
-            counts += (0 if view.tbo_tokens else view.moe_rows,)
+            counts += (0 if view.micro_batch_tokens else view.moe_routed_rows,)
         if cold:
             if (peers := cold_peer_rows(view)) is None:
                 raise ValueError(
@@ -890,7 +893,8 @@ def _kda(options):
     `kda` states, False by default (`compass fit steps --model` sets it for a
     model with KDA layers, `step_linear.kda_layers`), True for all of them or
     the columns themselves, less `kda_drop`'s (`KDA_DROP_ENV`). A fitted
-    prefill step whose view states no `kda` counts refuses (`_prefill_counts`)."""
+    prefill step whose view states no `BatchView.recurrent_state` counts refuses
+    (`_prefill_counts`)."""
     kda = (options or {}).get("kda")
     if not kda:
         return False
@@ -1208,7 +1212,7 @@ def _features(
     tokens, dummies, peers, dummy), and how many were cut, per reason.
 
     `vector` is `prefill` or a decode rung's key, with `routed` and the
-    `BatchView.mono` route its view states, the draft's under `draft`
+    route its recorded launch features state (`_route`), the draft's under `draft`
     (`decode_key`); features are in `StepLinearLaw`'s
     order, plus `history` or `cached_seqs` in its form, above `dp` 1 `moe_rows` on prefill and
     under `serial` `serial_moe_rows`, under `cold` `cold_peer_rows`, and under `draft` or on a step with a draft
@@ -1241,8 +1245,9 @@ def _features(
                 if dp > 1 and not draft:
                     dummy = _prefill_counts(dummy_view(view), where, *shape, *flags)
             else:
-                route = view.mono[int(draft)] if routed and view.mono else None
-                key = decode_key(view.capture_rung, route)
+                route = routed and _route(s)
+                route = route[int(draft)] if route else None
+                key = decode_key(view.graph_rows, route)
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
@@ -1379,7 +1384,7 @@ def ladder_cut(samples) -> tuple[list, dict]:
     is no decode, to the samples left out."""
     kept, cut = [], {}
     for s in samples:
-        rung, kind = s.view.capture_rung, host_kind(s.view)
+        rung, kind = s.view.graph_rows, host_kind(s.view)
         if s.ladder is not None and (kind != "decode" or rung not in s.ladder):
             at = cut.setdefault(s.provenance["run"], {})
             key = decode_key(rung) if kind == "decode" else kind
@@ -1457,18 +1462,18 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
             f"the records carry {len(keys)} host keys ({' / '.join(keys)}); "
             "host laws are fitted under one"
         )
-    long = launch_features.long_tokens_fit()
-    launch, graphs = launch_features.stated(json.loads(keys[0]), long)
+    long = step_launch.long_tokens_fit()
+    stated, graphs = step_features.stated(step_launch.ENGINE, json.loads(keys[0]), long)
     if long:
-        # `launch_features.LONG_ENV`: a record states no `LONG_CONTEXT`.
-        samples = launch_features.long_samples(samples, long)
+        # `launch.LONG_ENV`: a record states no `LONG_CONTEXT`.
+        samples = step_launch.long_samples(samples, long)
     for s in samples:
-        if (predicted := launch.predict(s.view, graphs)) != s.launch:
+        if (predicted := stated.predict(s.view, graphs)) != s.launch:
             raise ValueError(
                 f"{s.provenance['run']} step {s.step} launched {s.launch}, and "
                 f"its launch provider predicts {predicted}"
             )
-    jit = _jit(samples, launch.features)
+    jit = _jit(samples, stated.features)
     after = {(run, rank, n + 1) for run, rank, n in sorted(jit)}
     kept = [
         s for s in samples if (s.provenance["run"], s.rank, s.step) not in jit | after
@@ -1501,7 +1506,7 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
     rows = _host_rows(kept, RUN_BLOCKS if one else 0, launch_of)
     host = {"key": json.loads(keys[0]), "laws": {}}
     if long:
-        host[launch_features.LONG_TOKENS] = long
+        host[step_launch.LONG_TOKENS] = long
     report = {"cut": {"idle": sum(s.idle for s in samples)}, "unfitted": {}}
     report["blocked"], report["unstamped"] = _blocked(samples)
     report["jit_steps"] = {}
@@ -1517,12 +1522,12 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 continue
             members = [r for r in rows if r[:2] == (kind, segment) and r[3] > 0]
             try:
-                offered = [f for f in launch.features if f != launch_features.SHORT]
+                offered = [f for f in stated.features if f != step_launch.SHORT]
                 adopted, figures = _launch_columns(members, offered)
-                if launch.features != tuple(offered) and (kind, segment) in (
-                    launch_features.SHORT_LAWS
+                if stated.features != tuple(offered) and (kind, segment) in (
+                    step_launch.SHORT_LAWS
                 ):
-                    adopted = [*adopted, launch_features.SHORT]
+                    adopted = [*adopted, step_launch.SHORT]
                 if queued is not None and (n := queued.get(f"{kind}.{segment}")):
                     column = f"{step_labels.QUEUE_COLUMN}{n}"
                     adopted = [*adopted, column]
@@ -1554,7 +1559,7 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 poll = _fit_save_poll(members, coef, adopted, weight, host)
                 figures = figures | {"save_poll": poll}
             report[f"{kind}.{segment}"] = fitted | figures
-    _fit_dummy(samples, launch, graphs, host, report, queue)
+    _fit_dummy(samples, stated, graphs, host, report, queue)
     park = step_labels.admit_park_on()
     rows = _admit_rows(kept, host, launch_of, park)
     a, base, labels = list(zip(*rows)) or [(), (), ()]
@@ -1573,15 +1578,15 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
 DUMMY = "dummy"
 
 
-def _fit_dummy(samples, launch, graphs, host, report, queue=None) -> None:
+def _fit_dummy(samples, stated, graphs, host, report, queue=None) -> None:
     """Fit `DUMMY`'s laws into `host`, each of `step_labels.DUMMY_SEGMENTS` on
     the dummy forwards' labels the samples' `dummy_host` holds, one set per
     run and rank, as `_host_law` fits a kind's, its `report` entry under
-    ``dummy.<segment>``, and every launch feature of `launch` a column: a
+    ``dummy.<segment>``, and every launch feature of `stated` a column: a
     dummy runs its group's launch path, which sets its `W_launch` (DeepSeek-V4.1:
     about 2 ms replayed, 27 ms past the largest prefill token graph or on an
     eager tail, 51 ms on both), so no held-out choice is made. A dummy whose
-    features `launch` predicts otherwise than its line states refuses, as a
+    features `stated` predicts otherwise than its line states refuses, as a
     sample does; a segment whose every label is 0 fits a zero law, its
     columns 0 too (`_zero_law`), and one too few dummies give is named under
     `unfitted`. Under `step_labels.DUMMY_LOOP_ENV` each of
@@ -1614,12 +1619,12 @@ def _fit_dummy(samples, launch, graphs, host, report, queue=None) -> None:
     if not rows:
         return
     for step, view, _, observed in rows:
-        if (predicted := launch.predict(view, graphs)) != observed:
+        if (predicted := stated.predict(view, graphs)) != observed:
             raise ValueError(
                 f"a dummy forward at step {step} launched {observed}, and its "
                 f"launch provider predicts {predicted}"
             )
-    features = [f for f in launch.features if f != launch_features.SHORT]
+    features = [f for f in stated.features if f != step_launch.SHORT]
     for segment in step_labels.DUMMY_SEGMENTS:
         labels = [h[segment] for _, _, h, _ in rows if segment in h]
         members = [
@@ -1829,7 +1834,7 @@ def _span(fitted: dict, name: str) -> list:
 
 
 def _stamps(path) -> list[tuple]:
-    """The HTTP intake stamps `path` holds (`atom.compass.run.INTAKE_RECORD`),
+    """The HTTP intake stamps `path` holds (`records.INTAKE_RECORD`),
     each ``(start ns, end ns, kind, size, start cpu ns, end cpu ns, thread)``,
     in order of start."""
     rows = [line.split() for line in Path(path).read_text().splitlines()]
@@ -2059,7 +2064,7 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
 
 def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
     """The loop's busy periods among the HTTP intake stamps `path` holds
-    (`atom.compass.run.INTAKE_RECORD`) that took in two requests or more, each
+    (`records.INTAKE_RECORD`) that took in two requests or more, each
     as ``(requests, body bytes, seconds)``, in order.
 
     A request is in the loop's hands from its body's first read to its engine
@@ -2236,7 +2241,7 @@ def fit_relay_joined(pairs) -> tuple[dict, dict]:
 def fit_relay(pairs) -> tuple[dict, dict]:
     """The prefill host entry's ``relay`` term over `pairs`, each a
     prefill-decode deployment's prefill and decode intake stamps
-    (`atom.compass.run.INTAKE_RECORD`), stamped on one host's clock, and its
+    (`records.INTAKE_RECORD`), stamped on one host's clock, and its
     report.
 
     A relayed request leaves prefill's server once its output thread has
@@ -2290,7 +2295,7 @@ def streams(path) -> bool:
 
 
 def _loop_windows(path) -> list[tuple]:
-    """The intake stamps at `path` (`atom.compass.run.INTAKE_RECORD`) as one row
+    """The intake stamps at `path` (`records.INTAKE_RECORD`) as one row
     per `STREAM_WINDOW_S` window: ``(seconds, events, requests, bytes, CPU
     seconds)``. CPU seconds are the API loop thread's, the one stamping app
     calls, read off its stamps' thread CPU clock between its first and last
@@ -3773,7 +3778,7 @@ def _serial(samples, options) -> bool:
     """Whether the prefill vector adds `serial_moe_rows`: as `options` states,
     else when the group split some data-parallel prefill step of `samples`;
     with none split the column would repeat `moe_rows`."""
-    split = any(s.view.prefill and s.view.tbo_tokens for s in samples)
+    split = any(s.view.prefill and s.view.micro_batch_tokens for s in samples)
     return (options or {}).get("serial", _options(options)[1] > 1 and split)
 
 
@@ -3971,7 +3976,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     if spread:
         law["spread"] = np.percentile(spread, (50, 90)).tolist()
     if plan is not None:
-        law[mono.KEY] = plan
+        law[ROUTING] = plan
     keys = sorted(
         {g[0][1] for g in groups},
         key=lambda k: (k != "prefill", _key_rung(k) is not None, _key_rung(k) or 0, k),
@@ -4559,7 +4564,7 @@ def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None
             share=not draft and options["peer_share"],
             kda=not draft and options["kda"],
             cols=_columns(options, draft),
-            routed=mono.KEY in law,
+            routed=ROUTING in law,
         )[0]:
             key, _, seconds, step, *_ = next(iter(group.values()))
             if step in warm[i]:
@@ -4639,12 +4644,18 @@ def _bands(rows) -> dict:
     return bands
 
 
-def _vector_of(view, law: dict) -> str:
-    """The name `law`'s `sources` gives the vector that prices `view`'s step."""
-    if view.prefill:
+def _vector_of(s, law: dict) -> str:
+    """The name `law`'s `sources` gives the vector that prices sample `s`'s step."""
+    if s.view.prefill:
         return "prefill"
-    route = view.mono[0] if mono.KEY in law and view.mono else None
-    return f"decode {decode_key(view.capture_rung, route)}"
+    route = _route(s) if ROUTING in law else None
+    return f"decode {decode_key(s.view.graph_rows, route and route[0])}"
+
+
+def _route(s):
+    """The route sample `s`'s line recorded its step on (the feature
+    provider's `route_of` its launch features), None where it states none."""
+    return step_features.provider(step_launch.ENGINE).route_of(s.launch)
 
 
 def _figures(ranks, law: dict, vectors=None) -> dict:
@@ -4659,7 +4670,7 @@ def _figures(ranks, law: dict, vectors=None) -> dict:
 
     steps = None
     if vectors is not None:
-        steps = {s.step for r in ranks for s in r if _vector_of(s.view, law) in vectors}
+        steps = {s.step for r in ranks for s in r if _vector_of(s, law) in vectors}
     report = run_accuracy(ranks, law, steps, fitted=False)
     figures = {k: {f: g[f] for f in FIGURES} for k, g in report["graded"].items()}
     refused = dict.fromkeys(("prefill", "decode"), 0)
@@ -4705,7 +4716,7 @@ def fill_rungs(law: dict, ladder) -> dict:
     under `filled`, each to its rule, and under `FILLED_RUNGS` by law
     (`filled_rungs`).
 
-    Under a mono plan (`mono.KEY`) a rung's vector is the one of the route a
+    Under a routing plan (`ROUTING`) a rung's vector is the one of the route a
     step replaying its graph takes (`step_linear.rung_key`), the draft law's
     the draft's, filled from that route's fitted rungs alone: one taking
     another route costs another path's work. With none of its route, the
@@ -5030,7 +5041,8 @@ def stated_buckets(record) -> list | None:
     if PREFILL_BUCKETS in raw:
         return raw[PREFILL_BUCKETS]
     key = Path(record).with_suffix(".key.json")
-    graphs = launch_features.stated(key.exists() and json.loads(key.read_text()))[1]
+    stated = key.exists() and json.loads(key.read_text())
+    graphs = step_features.stated(step_launch.ENGINE, stated)[1]
     return None if graphs is None else graphs["token"]["prefill"]
 
 
@@ -5298,7 +5310,7 @@ def figures_main(argv) -> None:
                 f"{' with ' + args.engine if args.engine else ''} state "
                 f"{list(stated) or 'none'}: its folds are fitted under its own"
             )
-    cuts = [s.cut for s in samples if vectors and _vector_of(s.view, law) in vectors]
+    cuts = [s.cut for s in samples if vectors and _vector_of(s, law) in vectors]
     if vectors is not None and all(cuts):
         why = {c: cuts.count(c) for c in sorted(set(cuts))}
         raise ValueError(
@@ -5375,7 +5387,7 @@ def main(argv=None) -> None:
         law["records_atom"] = atom
     if "host" in law:
         stated = law["host"]["key"]["engine"]  # its graph sets stay
-        graphs = {k: v for k, v in stated.items() if k == launch_features.GRAPHS}
+        graphs = {k: v for k, v in stated.items() if k == step_features.GRAPHS}
         law["host"]["key"] |= {
             **args.platform["host_laws"],
             "engine": engine | graphs,

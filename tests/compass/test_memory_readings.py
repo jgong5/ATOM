@@ -118,6 +118,7 @@ DOCUMENT = {
         "origin": "assumed",
     },
     "device": {
+        "vendor": "amd",
         "name": "MI355X",
         "arch": "gfx950",
         "count_per_node": 8,

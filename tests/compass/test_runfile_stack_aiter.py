@@ -271,7 +271,7 @@ CARD_READINGS = {
     for path in BY_PATH
     if path.startswith("device.")
     and path not in DATASHEET
-    and not path.startswith("device.software_pinned_to.")
+    and path != "device.software_pinned_to"
     and path != "device.ptl"
 }
 

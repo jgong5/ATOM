@@ -6,6 +6,33 @@
     "date": "2026-10-28",
     "origin": "mixed",
     "origins": {
+      "device.vendor": {
+        "origin": "datasheet"
+      },
+      "device.compute_units": {
+        "origin": "assumed"
+      },
+      "device.capability": {
+        "origin": "assumed"
+      },
+      "device.revision": {
+        "origin": "assumed"
+      },
+      "device.properties.warp_size": {
+        "origin": "assumed"
+      },
+      "device.properties.max_threads_per_multi_processor": {
+        "origin": "assumed"
+      },
+      "device.properties.L2_cache_size": {
+        "origin": "assumed"
+      },
+      "device.properties.regs_per_multiprocessor": {
+        "origin": "assumed"
+      },
+      "device.properties.shared_memory_per_block": {
+        "origin": "assumed"
+      },
       "device.count_per_node": {
         "origin": "datasheet"
       },
@@ -66,16 +93,7 @@
       "device.kernel_floor_s": {
         "origin": "assumed"
       },
-      "device.software_pinned_to.rocm": {
-        "origin": "assumed"
-      },
-      "device.software_pinned_to.aiter": {
-        "origin": "assumed"
-      },
-      "device.software_pinned_to.rccl": {
-        "origin": "assumed"
-      },
-      "device.software_pinned_to.torch": {
+      "device.software_pinned_to": {
         "origin": "assumed"
       },
       "interconnect.intra_node.link_latency_s": {
@@ -94,6 +112,17 @@
     "notes": "MI455X product page and brochure (07/26), read 2026-10-09; its 432 GB of HBM4 as GiB, since MI355X's 288 GB reads 288 GiB less 16 MiB at a real start and MI308X's 192 GB reads 192 GiB less 16 MiB | the B0 performance machines, which no card here reads: MI455X named for their stepping, at the arch the A0 samples read | no B0 card ran: mi355x-gpu45's derates, and its bandwidth curve over its datasheet bandwidth times MI455X's | no B0 card ran: mi355x-gpu45's values where no datasheet states one: its probed kernel floor and intra-node link latency, its stack, and the inter-node link latency it assumes"
   },
   "device": {
+    "vendor": "amd",
+    "compute_units": 256,
+    "capability": [12, 5],
+    "revision": 1,
+    "properties": {
+      "warp_size": 32,
+      "max_threads_per_multi_processor": 2048,
+      "L2_cache_size": 4194304,
+      "regs_per_multiprocessor": 131072,
+      "shared_memory_per_block": 327680
+    },
     "name": "MI455X B0",
     "arch": "gfx1250",
     "count_per_node": 4,

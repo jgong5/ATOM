@@ -36,18 +36,14 @@ from pathlib import Path
 
 import numpy as np
 
+from compass.cost.records import group_dummies, group_peaks
 from compass.cost.shape import (
     BatchView,
     RequestShape,
     sum_context,
     sum_tokens,
 )
-from compass.pricing.step.step_labels import (
-    group_dummies,
-    group_peaks,
-    group_prefills,
-    prefill_duties,
-)
+from compass.pricing.step.step_labels import group_prefills, prefill_duties
 from compass.pricing.step.step_linear import token_bucket
 
 #: A prefill group step's descriptor, read from its busiest rank's view
@@ -79,7 +75,7 @@ def descriptor(views, buckets: tuple[int, ...] = ()) -> tuple[float, ...]:
     the most tokens. `buckets` are the prefill token-graph buckets."""
     view = max(views, key=lambda v: sum_tokens(v.prefill))
     own = sum_tokens(view.prefill)
-    rows = own if view.moe_rows is None else view.moe_rows
+    rows = own if view.moe_routed_rows is None else view.moe_routed_rows
     history = sum_context(view.prefill) - own
     eager = 1.0
     if buckets and (bucket := token_bucket(view, tuple(buckets))) is not None:
@@ -143,8 +139,8 @@ def record_descriptors(
             dp = s.get("moe_rows") is not None
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
-                capture_rung=s.get("rung"),
-                moe_rows=s.get("moe_rows"),
+                graph_rows=s.get("rung"),
+                moe_routed_rows=s.get("moe_rows"),
                 moe_tokens=s.get("moe_tokens"),
                 produces_output=s.get("produces_output"),
                 dp_rank=s.get("dp_rank") if dp else None,

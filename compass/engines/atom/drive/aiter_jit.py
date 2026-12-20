@@ -50,7 +50,7 @@ from pathlib import Path
 from torch._inductor.runtime.cache_dir_utils import default_cache_dir
 from triton import knobs
 
-from compass.engines.atom.run import _write_whole
+from compass.core.recording import write_whole
 from compass.pricing.step.step_labels import (  # noqa: F401
     BUILDS,
     CLOCK,
@@ -151,7 +151,7 @@ def main(argv=None) -> None:
     if builds:  # the clocks that place its compiles among its steps
         builds[CLOCK] = [wall, monotonic]
     run = json.loads(Path(run_json).read_text()) | builds
-    _write_whole(Path(run_json), json.dumps(run))
+    write_whole(Path(run_json), json.dumps(run))
 
 
 if __name__ == "__main__":

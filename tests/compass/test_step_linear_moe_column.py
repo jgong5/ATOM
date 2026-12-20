@@ -49,7 +49,9 @@ TOKENS = {**BASE, "moe_tokens": 1.5e-4}
 
 def _view(contexts, moe_tokens):
     rows = tuple(RequestShape(1, n, True) for n in contexts)
-    return BatchView(rows, capture_rung=RUNG, moe_rows=DP * RUNG, moe_tokens=moe_tokens)
+    return BatchView(
+        rows, graph_rows=RUNG, moe_routed_rows=DP * RUNG, moe_tokens=moe_tokens
+    )
 
 
 def _price(view: BatchView, law=EXPERTS) -> float:
@@ -103,7 +105,9 @@ def _records(path, groups):
         record = _record(path / f"dp{r}.jsonl", steps, stretch)
         lines = [json.loads(line) for line in record.read_text().splitlines()]
         for line, (v, _) in zip(lines, groups):
-            line.update(dp_rank=r, moe_rows=v[r].moe_rows, moe_tokens=v[r].moe_tokens)
+            line.update(
+                dp_rank=r, moe_rows=v[r].moe_routed_rows, moe_tokens=v[r].moe_tokens
+            )
         record.write_text("".join(json.dumps(line) + "\n" for line in lines))
         paths.append(record)
     return paths
@@ -552,8 +556,8 @@ def _dummy_groups(seed, n, law=EXPERTS):
         views = [
             BatchView(
                 tuple(RequestShape(1, c, True) for c in mine),
-                capture_rung=RUNG,
-                moe_rows=DP * RUNG,
+                graph_rows=RUNG,
+                moe_routed_rows=DP * RUNG,
                 moe_tokens=tokens,
                 dp_dummy=r in dummies,
                 group_dummies=len(dummies),
@@ -578,7 +582,9 @@ def _dummy_records(path, groups):
         record = _record(path / f"dp{r}.jsonl", steps)
         lines = [json.loads(line) for line in record.read_text().splitlines()]
         for line, (v, _) in zip(lines, groups):
-            line.update(dp_rank=r, moe_rows=v[r].moe_rows, moe_tokens=v[r].moe_tokens)
+            line.update(
+                dp_rank=r, moe_rows=v[r].moe_routed_rows, moe_tokens=v[r].moe_tokens
+            )
             if v[r].dp_dummy:
                 line.update(is_dummy_run=True, batch=[])
         record.write_text("".join(json.dumps(line) + "\n" for line in lines))

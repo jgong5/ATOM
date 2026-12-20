@@ -1595,7 +1595,7 @@ serves all of them, and a per-rank walk compiles nothing more.
     inside a row as readily as between two, so one row of two tokens or more splits too;
     a rank with no prefill vetoes the split (`atom/utils/tbo/ubatching.py`). The plan
     predicts every step's split, a chunked row's included, by that rule
-    (`atom/compass/validate/bound.py::_split`). With the short row first the cut falls
+    (`compass.engines.atom.features.tbo_split`). With the short row first the cut falls
     inside the second row, so the second micro-batch starts on the second sequence. TBO
     on therefore takes two orders: the short row first, and swapped, every rank's
     first row past the minimum, so the cut falls inside it at every offset mod 16 and the

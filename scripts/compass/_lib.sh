@@ -781,14 +781,15 @@ compass_sim_router_refusal() {
 }
 
 # compass_on_arch RUN_FILE: the words ahead of `-m MODULE` that start a simulated
-# server under on_arch on RUN_FILE's machine's arch, as `compass run` starts its
-# own (compass/engines/atom/drive/serve.py); none when RUN_FILE names no machine.
+# server under on_arch at the arch ATOM builds RUN_FILE's model at, as `compass
+# run` starts its own (compass/engines/atom/drive/serve.py); none when RUN_FILE
+# names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
 from atom.compass.drive.serve import ON_ARCH
-from atom.compass.run import _machine
+from atom.compass.runner.overrides import build_arch
 run = json.load(open(sys.argv[1]))
-"machine" in run and print(*ON_ARCH, _machine(run).value("device.arch"))' "$1"
+"machine" in run and print(*ON_ARCH, build_arch(run))' "$1"
 }
 
 # compass_wait_up WHAT PID URL [CHECK...]: return once URL answers; exit 1 if

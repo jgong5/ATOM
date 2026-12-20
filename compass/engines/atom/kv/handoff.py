@@ -38,14 +38,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from compass.cost.records import SIMULATED_ENGINE_ID
+
 #: A name reserved by RFC 2606 so that it can never resolve anywhere.
 SIMULATED_HOST = "compass-simulated.invalid"
 
 #: No socket was bound, so there is no port; this is what that is spelled as.
 SIMULATED_PORT = 0
-
-#: Who served the prefill. An identity, and deliberately not an address.
-SIMULATED_ENGINE_ID = "compass-simulated"
 
 
 def transfer_params(

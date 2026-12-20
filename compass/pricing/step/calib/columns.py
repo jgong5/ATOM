@@ -52,7 +52,7 @@ def _rows(view: BatchView, dp: int, buckets, min_spread: float = 0.0) -> float:
 
 def _bucket(view: BatchView, buckets) -> int | None:
     """The token-graph bucket the step replays; None when it runs eagerly."""
-    if view.group_needs_eager or view.tbo_tokens:
+    if view.group_needs_eager or view.micro_batch_tokens:
         return None
     peak = view.group_max_tokens or sum_tokens(view.requests)
     return next((b for b in sorted(buckets or ()) if b >= peak), None)
@@ -63,12 +63,12 @@ def _moe_imbalance(view: BatchView, dp: int, buckets, min_spread: float = 0.0) -
     the rows its busiest rank holds past an even share, dp x its tokens less
     the group's rows, where that is at least `min_spread` of the group's rows;
     else 0, and 0 on one rank."""
-    if view.moe_rows is None or view.group_max_tokens is None:
+    if view.moe_routed_rows is None or view.group_max_tokens is None:
         return 0.0
     if _bucket(view, buckets) is not None:
         return 0.0
-    spread = max(dp * view.group_max_tokens - view.moe_rows, 0)
-    return float(spread) if spread >= min_spread * view.moe_rows else 0.0
+    spread = max(dp * view.group_max_tokens - view.moe_routed_rows, 0)
+    return float(spread) if spread >= min_spread * view.moe_routed_rows else 0.0
 
 
 def _gather_rows(view: BatchView, dp: int, buckets, min_spread: float = 0.0) -> float:
@@ -76,11 +76,11 @@ def _gather_rows(view: BatchView, dp: int, buckets, min_spread: float = 0.0) -> 
     bucket the busiest rank's tokens take, or the group's rows past the
     largest bucket (eager); 0 on one rank, which runs no gather, as the step
     linear backend counts it (`step_linear.gather_rows`)."""
-    if view.moe_rows is None or dp < 2:
+    if view.moe_routed_rows is None or dp < 2:
         return 0.0
     bucket = _bucket(view, buckets)
     if bucket is None:
-        return float(view.moe_rows or sum_tokens(view.requests))
+        return float(view.moe_routed_rows or sum_tokens(view.requests))
     return float(dp * bucket)
 
 
@@ -190,7 +190,7 @@ def values(
         backend = _ones(
             kind,
             need,
-            view.capture_rung,
+            view.graph_rows,
             tuple(deployment.prefill_buckets),
             deployment.moe_routing,
             deployment.dp,
