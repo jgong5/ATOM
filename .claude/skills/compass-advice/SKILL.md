@@ -18,7 +18,7 @@ disagree, the guide and the code win: say so to the user.
 - Laws are keyed per instance configuration: the model, the platform, the head's ATOM digest,
   and the engine config `keyed` reads off one instance's ATOM arguments and variables, which
   [calib/README.md](../../../scripts/compass/calib/README.md#1-which-variables-re-key-the-laws-and-the-readings)
-  lists; any other moves no key. x and y move no key either, so one calibration of
+  lists; any other moves no law's key. x and y move no key either, so one calibration of
   a P/D side pair serves every xPyD shape over it
   ([D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
   A side's other TP, DP or EP is another key, and another calibration.

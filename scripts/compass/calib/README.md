@@ -17,7 +17,7 @@ the steps with their commands, what each dry-run failure asks for, and what neve
 
 ## 1. Which variables re-key the laws and the readings
 
-Three artifacts depend on the deployment, each through its key
+These artifacts depend on the deployment, each through its key
 (`compass/cost/artifacts/keys.py`, `OWN_FIELDS`):
 
 - **The step law** (`Kind.STEP_LINEAR_LAW`) is keyed by the model, an engine config, the ATOM
@@ -54,7 +54,7 @@ Three artifacts depend on the deployment, each through its key
   offload connectors and RapidServe.
 
 An argument or variable outside these lists moves no key. Beside the keys, a run holds the
-laws to two things a bound can move:
+laws to what a bound can move:
 
 - **The ladder.** A run whose ladder is a non-empty prefix of the laws' is read at their
   ladder (`compass/pricing/step/step_grid_plan.py` `at_ladder`), so they answer it; the
@@ -63,9 +63,9 @@ laws to two things a bound can move:
   vector: without one, `compass run --check` reads it `stale (coverage)`
   (`compass/engines/atom/drive/lacking.py` `uncovered_rungs`).
 - **The prefill token-graph buckets** the runner records, `ATOM_TOKEN_GRAPH_SIZES` up to its
-  batch budget (`compass/engines/atom/runner/overrides.py` `state_prefill_buckets`): a run
-  refuses a step law whose prefill vector states others, and host laws whose key's graph sets
-  do (`compass/engines/atom/run/__init__.py` `refuse_other_buckets`).
+  batch budget (`compass/engines/atom/runner/overrides.py` `state_prefill_buckets`): where it
+  records some, a run refuses a step law whose prefill vector states others, and host laws
+  whose key's graph sets do (`compass/engines/atom/run/__init__.py` `refuse_other_buckets`).
 
 So:
 
@@ -74,12 +74,12 @@ So:
   A ladder cut to a non-empty prefix of the laws', by the capture list or a bound, keeps the
   laws: it needs new memory readings, and an `eager` vector once the batch bound passes its
   top.
-- A change only to `BOUNDS` that keeps the ladder or cuts it, or to what `key_fields` adds to
-  `keyed`, needs new memory readings. The laws still answer, but where the batch bound passes
-  the ladder's top without an `eager` vector, and where `--max-num-batched-tokens` changes the
-  prefill token-graph buckets the runner records. The design moves with it: regenerate and
-  dry-run it, and record again if a vector the old record could not reach (a new widest rung,
-  or `eager`) now has to be fitted.
+- A change only to `BOUNDS` that keeps the ladder or cuts it to a non-empty prefix, or to
+  what `key_fields` adds to `keyed`, needs new memory readings. The laws still answer, but
+  where the batch bound passes the ladder's top without an `eager` vector, and where the
+  runner then records prefill token-graph buckets other than theirs. The design moves with
+  it: regenerate and dry-run it, and record again if a vector the old record could not reach
+  (a new widest rung, or `eager`) now has to be fitted.
 - A change to none of them (the GPU memory fraction, the forced acceptance length,
   `--attn-prefill-chunk-size`, the state checkpoint interval) re-keys nothing, but the design
   reads it: regenerate and dry-run, and record again only if the dry run on the current law
@@ -100,7 +100,7 @@ the config field to set by hand when no record states it.
 | TP, DP, EP (`-tp`, `--enable-dp-attention`, `--enable-expert-parallel`) | `dp`, `tp` | `deployment.dp`, `deployment.tp` | `"dp": true` counts (group totals) and unpinned lanes, which split over the ranks; a segment whose `min_dp` exceeds `dp` is skipped (`design.skipped`, listed in plan.md); the MoE gather columns (`moe_rows`, `moe_tokens`, `peer_tokens`, `cold_peer_rows`), which read zero at one rank; at one rank `graph_padding` and `row_padding` alias (section 4). TP moves nothing the rehearsal forms: the law prices it | Up with more DP ranks (group segments grow), down to one rank (multi-rank segments skip) | Everything (`keyed`; the readings' `LAYOUT`) |
 | `--decode-context-parallel-size` | `dcp`, from the serve command line | `deployment.dcp` | The KV pool's sequence tokens: each of the `dcp` GPUs holds a block's tokens of a sequence, so a record's `kv_tokens` is `dcp` times one GPU's blocks times the block (`deploy.pool_tokens`), and every `kv_share` size with it. Otherwise not modelled by the rehearsal. Its per-sequence cost is the decode column `rows` (`columns.PROVISIONAL`), a decode variant the config lists | None from the design | Everything (`keyed`'s `DCP`, with `DCP_CONFIG`; `LAYOUT`) |
 | `--prefill-context-parallel-size`, `ATOM_PCP_MOE_MERGE` | `pcp`, from the serve command line. The merge is not derived: a record's engine `env` (`steps/dp<r>.engine.json`) states `ATOM_PCP_MOE_MERGE` only off ATOM's default | `deployment.pcp` | Nothing: each of the `pcp` GPUs prefills its share of a step's tokens and keeps the whole KV, so the pool (`deploy.pool_tokens`) and every size stay one rank's, and a one-DP-rank config's segments and columns apply (`cellP_v4flash.json`). The law fitted at the width and merge prices them | None from the design; the record holds `tp` x `pcp` GPUs, and runs with `COMPASS_RECORD_TORCH_CAP_HEADROOM_GIB=6` in `cal_v1.sh`'s environment: torch's cache keeps 6 GiB free beside the memory outside it (`compass/engines/atom/parity/torch_cap.py`), which run.json's `env` states and no key takes | Everything (`keyed`'s `PCP`; `LAYOUT`); the merge only off its default (`READ_OFF_DEFAULT`) |
-| `--max-num-batched-tokens`, `--attn-prefill-chunk-size` | `max_num_batched_tokens`, `chunk` | `deployment.max_num_batched_tokens`, `deployment.chunk` | Every `budget_share` size (quad scales, backlog short prompts, single-row prefills); how long prompts chunk (`engine.Engine._prefill_step`) and how far a drain lags a peer still prefilling (`design.drain`); the levels of `tokens` and `query_square`. The chunk is stated but not modelled | A larger budget means fewer, longer prefill steps | The budget: readings (`BOUNDS`); the laws where it changes the prefill token-graph buckets the runner records (`refuse_other_buckets`) or the ladder (`schedulable_bound`). The chunk: nothing |
+| `--max-num-batched-tokens`, `--attn-prefill-chunk-size` | `max_num_batched_tokens`, `chunk` | `deployment.max_num_batched_tokens`, `deployment.chunk` | Every `budget_share` size (quad scales, backlog short prompts, single-row prefills); how long prompts chunk (`engine.Engine._prefill_step`) and how far a drain lags a peer still prefilling (`design.drain`); the levels of `tokens` and `query_square`. The chunk is stated but not modelled | A larger budget means fewer, longer prefill steps | The budget: readings (`BOUNDS`); the laws only through the prefill token-graph buckets the runner records (`refuse_other_buckets`) and the ladder it bounds (`schedulable_bound`), as section 1 says. The chunk: nothing |
 | KV capacity (`--kv_cache_dtype`, `--gpu-memory-utilization`, `--max-model-len`) | `kv_tokens` (the run's KV blocks times the block, times the DCP width), `max_model_len` | `deployment.kv_tokens` (a number or `{"run_json": PATH}`), `deployment.max_model_len` | Every `kv_share` and `len_share` size: the long-context drain, the anchors, the backlog and trickle histories (`deploy.tokens`); the decode context range the vertices span (`ident.decode_vertices`) | Up with a larger pool (longer contexts prefill longer) | KV dtype: everything (`keyed`). Model length: readings (`BOUNDS`). GPU memory fraction: nothing |
 | `--block-size`, `--state-checkpoint-interval-tokens` | `block_size`; `prefix_unit`, the checkpoint interval for a model with KDA layers, else the block | `deployment.block_size`, `deployment.prefix_unit` | Where a later turn's prefix hit ends (`Deployment.cached`), and with it `query_cached` and `history` | Up with a coarser hit unit (more of each history recomputed) | Block: everything (`keyed`). Interval: nothing |
 | Speculative decoding (`--method`, `--num-speculative-tokens`, `--spec-decode-acceptance-length`) | `drafts`, from the engine's `speculative`; `acceptance`, from the command line, else one plus the mean of `dp0.acceptance.json` | `deployment.drafts`, `deployment.acceptance` | The tokens a decode row verifies (`Deployment.query`, so `moe_tokens`); each row's output for its departure step (`design.out_for`); the draft's prices. Off is `drafts` zero | Drafts: up with each draft (each step's device time). Acceptance: drains keep their steps, since departures are counted in steps | Method and drafts: everything (`keyed`'s `speculative`, and `DRAFT`). Acceptance: nothing |

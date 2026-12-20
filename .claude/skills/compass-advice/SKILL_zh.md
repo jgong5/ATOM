@@ -12,7 +12,7 @@
   或者只用 step roofline。寻优本身在 CPU 上跑，不用 GPU 设备。
 - law 按实例配置建 key：模型、平台、head 的 ATOM digest，以及 `keyed` 从单个实例的 ATOM 参数和环境变量读出的引擎配置，
   它读哪些见 [calib/README.md](../../../scripts/compass/calib/README.md#1-which-variables-re-key-the-laws-and-the-readings)；
-  其他参数和变量不改变 key。x 和 y 也不改变 key，所以一对 P/D 两侧的一次校准，覆盖这一对上的所有 xPyD 形状
+  其他参数和变量不改变 law 的 key。x 和 y 也不改变 key，所以一对 P/D 两侧的一次校准，覆盖这一对上的所有 xPyD 形状
   （[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
   某一侧换了 TP、DP 或 EP，就是另一个 key，要另做校准。
 - 用 step roofline 时（`"backend": "step_roofline"`），不查 law：每个点用每一侧的显存读数，不做校准，只和同一次

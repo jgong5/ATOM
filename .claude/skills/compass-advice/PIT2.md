@@ -29,14 +29,17 @@ traps hit on the M3.1 search (LLM-Booster #781, jgong5/ATOM #4256).
   - An engine argument or variable re-keys the laws, and needs a calibration,
     only where the laws' engine config holds it
     ([calib/README.md](../../../scripts/compass/calib/README.md#1-which-variables-re-key-the-laws-and-the-readings),
-    section 1); one it does not hold, such as `--gpu-memory-utilization` or
-    `--attn-prefill-chunk-size`, re-keys nothing.
+    section 1); one neither the laws' nor the readings' engine config holds,
+    such as `--gpu-memory-utilization` or `--attn-prefill-chunk-size`, re-keys
+    nothing.
   - The scheduler's bounds (`--max-num-seqs`, `--max-num-batched-tokens`,
-    `--max-model-len`) re-key the memory readings, a `compass measure memory`
-    on the GPUs. They re-key the laws only where they grow the capture ladder,
-    and where `--max-num-batched-tokens` changes the prefill token-graph buckets
-    the runner records; a ladder they cut to a prefix of the laws' needs an
-    `eager` decode vector once the batch bound passes its top.
+    `--max-model-len`), the KV offload connectors (`ATOM_KV_OFFLOAD`, or those
+    `--kv-transfer-config` names) and RapidServe (`--enable-rapidserve`) re-key
+    the memory readings, a `compass measure memory` on the GPUs. The bounds
+    re-key the laws only through the capture ladder they bound and the prefill
+    token-graph buckets the runner records, as calib/README.md's section 1 says.
+    A ladder they cut to a non-empty prefix of the laws' re-keys no law, and
+    needs an `eager` decode vector once the batch bound passes its top.
 
 ## 1. Setup, once
 
