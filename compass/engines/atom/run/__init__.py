@@ -3300,10 +3300,10 @@ def runner(model_runner, tree) -> None:
         # This engine's record: prefill/, or prefill1/ for engine-P1.
         name = _engine_name(config, run) or ""
         side = {"P": "prefill", "D": "decode"}.get(name[:1], "") + name[1:]
+        replay = ReplayHost(Path(run["replay"]) / side, dp_rank, pp_rank)
         # This run's own record's intake stamps, which its frontend writes.
-        own = os.environ.get(parity.ENV)
-        intake = Path(own) / INTAKE_RECORD if own else None
-        replay = ReplayHost(Path(run["replay"]) / side, dp_rank, pp_rank, intake)
+        if own := os.environ.get(parity.ENV):
+            replay.intake = Path(own) / INTAKE_RECORD
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
