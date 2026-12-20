@@ -237,14 +237,14 @@ def test_a_step_the_capture_cut_reaches_its_launch_in_atom_s_calls(cut):
     layer where ATOM makes two."""
     for op in PLANES:
         leaves = {}
-        for r in cut:
+        for r in (r for r in cut if r["op"] == op):
             plane = json.loads(r["leaf"])["args"][PLANES[op]]["shape"]
-            if r["op"] == op and plane[1] == CUT_WIDTH:  # as captured
+            if plane[1] == CUT_WIDTH:  # as captured
                 leaves[plane[0]] = r
         calls = {
             rows: [b["rows"] for b in r.get("bands", ())] for rows, r in leaves.items()
         }
-        assert calls == CALLS, [(r["op"], r["why"]) for r in cut]
+        assert calls == CALLS, [(r["op"], r.get("why")) for r in cut]
         for r in leaves.values():
             [band] = r["bands"]
             assert band["verdict"] == LAUNCH, band["why"]
