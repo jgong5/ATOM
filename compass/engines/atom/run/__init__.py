@@ -409,13 +409,13 @@ from compass.core.clock import (
 )
 from compass.core.clock.channels import EARLY_ANSWER, FRONTEND, TRAFFIC
 from compass.core.clock_transport import connect, connect_here, serve
-from compass.core.recording import (
+from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported)
     AUTHORITY_FILE,
     STEP_TABLE_FILE,
     RecordingAuthority,
+    write_whole,
 )
 from compass.core.recording import serve as serve_recording
-from compass.core.recording import write_whole as _write_whole
 from compass.core.runfile import (
     CLOCK_ENV,
     ENV,
@@ -1515,7 +1515,7 @@ def publish_transfer(
         "slot_after_blocks": bool(slot_after_blocks),
         "image_bytes": int(image_bytes),
     }
-    _write_whole(path, json.dumps(planned))
+    write_whole(path, json.dumps(planned))
 
 
 def _published_plans(run: dict, names: list[str]) -> dict:
@@ -2007,7 +2007,7 @@ def fabric_lp() -> None:
     sock.setsockopt(zmq.SNDHWM, 0)
     host = run["clock_endpoint"].rpartition(":")[0]
     port = sock.bind_to_random_port(host)
-    _write_whole(Path(run["out_dir"]) / fabric.ENDPOINT_FILE, f"{host}:{port}")
+    write_whole(Path(run["out_dir"]) / fabric.ENDPOINT_FILE, f"{host}:{port}")
     ended = []
     try:
         fabric.FabricLP.make(rt, sock, state).serve()
@@ -2059,7 +2059,7 @@ def mooncake_store(block_tokens: int) -> None:
     sock = zmq.Context.instance().socket(zmq.ROUTER)
     host = run["clock_endpoint"].rpartition(":")[0]
     port = sock.bind_to_random_port(host)
-    _write_whole(Path(run["out_dir"]) / store.ENDPOINT_FILE, f"{host}:{port}")
+    write_whole(Path(run["out_dir"]) / store.ENDPOINT_FILE, f"{host}:{port}")
     lp = store.MooncakeStoreLP(
         rt,
         sock,
@@ -2572,9 +2572,7 @@ def _keep_compiled(config, record) -> None:
     path, inputs = kept_cache_dir(config)
     config.compilation_config.cache_dir = path
     if record:
-        _write_whole(
-            Path(record) / f"kept_cache.{os.getpid()}.json", json.dumps(inputs)
-        )
+        write_whole(Path(record) / f"kept_cache.{os.getpid()}.json", json.dumps(inputs))
 
 
 def engine(config):
@@ -4783,9 +4781,7 @@ def _hand_in(
         sections = {**sections, PAST_LEASE_GETS: list(notes)}
     if client_run is None and (cut := getattr(clock.installed(), "cut_off", None)):
         sections = {**sections, CUT_OFF: [list(c) for c in cut]}
-    _write_whole(
-        out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections})
-    )
+    write_whole(out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections}))
 
 
 def _workers_say(engine_core) -> dict:
@@ -5129,7 +5125,7 @@ def _stop_recording(engine_core, previous, signum, frame) -> None:
                 width = config.speculative_config.num_speculative_tokens
                 held = {"draft_tokens": width, "distribution": dict(stats.distribution)}
                 name = ACCEPTANCE_FILE.format(config.parallel_config.data_parallel_rank)
-                _write_whole(Path(os.environ[parity.ENV]) / name, json.dumps(held))
+                write_whole(Path(os.environ[parity.ENV]) / name, json.dumps(held))
     finally:
         previous(signum, frame)
 
@@ -5200,10 +5196,10 @@ def _write_summary(run: dict, a: _RecordingAuthority, ended: bool = False) -> No
     after the finish, unless a stop brought it, the last client run's summary
     too."""
     out = Path(run["out_dir"])
-    _write_whole(out / STEP_TABLE_FILE, a.steps.text())
+    a.write_step_table()
     hand_ins = _read_hand_ins(run, out, not ended)
     summary = _summary(run, a, a, a.wall(), hand_ins, {})
-    _write_whole(out / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
+    write_whole(out / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
     if not ended and a.ended and not a.stopped:
         _write_client_run(run, a, len(a.ended) - 1, hand_ins)
 
@@ -5229,7 +5225,7 @@ def _write_client_run(run: dict, a: _RecordingAuthority, k: int, hand_ins=None):
     if hits:
         summary["hit_counters"] = hits
     here.mkdir(exist_ok=True)
-    _write_whole(here / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
+    write_whole(here / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
 
 
 def _summary(
