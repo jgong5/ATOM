@@ -45,11 +45,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from compass.core.clock import ARRIVAL, TAR
-from compass.cost.spec import MachineSpec
-from compass.engines.atom.detect.determinism import (
+from compass.core.step_table import (
     CONFIGURATION_PREFIX,
     compare_step_tables,
 )
+from compass.cost.spec import MachineSpec
 from compass.engines.atom.parity import read
 from compass.engines.atom.run import (
     LP_FILE,

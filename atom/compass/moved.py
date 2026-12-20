@@ -87,7 +87,7 @@ MOVED = {
     "atom.compass.clock_transport.stream": "compass.core.clock_transport.stream",
     "atom.compass.clock_transport.wire": "compass.core.clock_transport.wire",
     "atom.compass.detect": "compass.tools.detect",
-    "atom.compass.detect.determinism": "compass.engines.atom.detect.determinism",
+    "atom.compass.detect.determinism": "compass.core.step_table",
     "atom.compass.detect.scenario": "compass.engines.atom.detect.scenario",
     "atom.compass.drive": "compass.tools.drive",
     "atom.compass.drive.aiter_jit": "compass.engines.atom.drive.aiter_jit",

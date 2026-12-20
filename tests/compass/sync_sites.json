@@ -378,11 +378,11 @@
    "mechanism_why": "the run has already ended with the exception being recorded; the wall bound is real on purpose, and nothing simulated waits on it"
   },
   {
-   "id": "compass/engines/atom/run/__init__.py::_until_end::a.done.wait(1.0)::event_wait#0",
-   "file": "compass/engines/atom/run/__init__.py",
-   "symbol": "_until_end",
-   "call": "a.done.wait",
-   "expr": "a.done.wait(1.0)",
+   "id": "compass/core/recording.py::RecordingAuthority.until_end::self.done.wait(1.0)::event_wait#0",
+   "file": "compass/core/recording.py",
+   "symbol": "RecordingAuthority.until_end",
+   "call": "self.done.wait",
+   "expr": "self.done.wait(1.0)",
    "shape": "event_wait",
    "peer": "thread",
    "why": "the early-end watcher beside the co-hosted clock authority polls once a wall second for the finish or for an LP that handed in before it",
@@ -3763,11 +3763,11 @@
    "mechanism_why": "installed only in a real record's consumer (parity writes); a simulated run's connector has no write-request thread"
   },
   {
-   "id": "compass/engines/atom/run/__init__.py::_RecordingAuthority.on_request::threading.Thread( target=_write_client_run, args=(self.run, self, len(self.ends) - 1), name=\"compass client run summary\", daemon=True, )::thread_start#0",
+   "id": "compass/engines/atom/run/__init__.py::_RecordingAuthority.client_run_ended::threading.Thread( target=_write_client_run, args=(self.run, self, k), name=\"compass client run summary\", daemon=True, )::thread_start#0",
    "file": "compass/engines/atom/run/__init__.py",
-   "symbol": "_RecordingAuthority.on_request",
+   "symbol": "_RecordingAuthority.client_run_ended",
    "call": "threading.Thread",
-   "expr": "threading.Thread( target=_write_client_run, args=(self.run, self, len(self.ends) - 1), name=\"compass client run summary\", daemon=True, )",
+   "expr": "threading.Thread( target=_write_client_run, args=(self.run, self, k), name=\"compass client run summary\", daemon=True, )",
    "shape": "thread_start",
    "peer": "none",
    "lp": "none",

@@ -56,6 +56,7 @@ from atom.compass import run as compass_run
 from atom.compass.carriers import cancel_body
 from atom.compass.clock import ClockAuthority
 from atom.compass.run import ENV as RUN_ENV
+from compass.core.runfile import WIDE_LOCAL_GRANTS
 from compass.engines.atom import topology
 from compass_harness import ADDRESS_ENV, traffic_lp
 
@@ -222,7 +223,7 @@ def test_a_lead_s_run_file_gives_the_traffic_lp_its_cancel_channel(
     tmp_path, monkeypatch
 ):
     run = {"bound_s": 1e6, **RUN, **PD}
-    run |= {compass_run.WIDE_LOCAL_GRANTS: True, topology.DECODE_LEAD: True}
+    run |= {WIDE_LOCAL_GRANTS: True, topology.DECODE_LEAD: True}
     table = compass_run.channel_table(run)
     endpoint = f"inproc:test-traffic-lp-{uuid.uuid4().hex}"
     server = clock_transport.serve(

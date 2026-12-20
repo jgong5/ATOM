@@ -427,7 +427,7 @@ sampler and a writer outside the exporter.
   ascending, then `_count`, then `_sum`; gzip. The LP buffers its samples and writes the
   file at its last hand-in, before its `lp-<lp>.json`: an engine on either of
   `engine_loop`'s hand-in paths, a frontend in `frontend_done`. It writes the file whole or
-  not at all, under a temporary name then renamed, as `_write_whole` writes the hand-in, so
+  not at all, under a temporary name then renamed, as `write_whole` writes the hand-in, so
   the wait for every hand-in (`_read_hand_ins`) covers it and no reader meets it
   part-written. A run that ends early keeps every sample its samplers took; a
   sampler killed before it hands in leaves no file, and the report names it.

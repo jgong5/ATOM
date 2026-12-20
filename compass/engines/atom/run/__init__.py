@@ -403,26 +403,31 @@ from compass.core import hooks
 from compass.core.clock import (
     TAR,
     ClockAbort,
-    ClockAuthority,
     LpId,
     RefusalTally,
     RunSummary,
 )
-from compass.core.clock.authority import (
-    NER_WIDE,
-    PP_QUIET,
-    ROUTER_CAUSE,
-    TAR_CUT,
-    Released,
-)
-from compass.core.clock.channels import EARLY_ANSWER
+from compass.core.clock.channels import EARLY_ANSWER, FRONTEND, TRAFFIC
 from compass.core.clock_transport import connect, connect_here, serve
-from compass.core.runfile import CLOCK_ENV, ENV
+from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported)
+    AUTHORITY_FILE,
+    STEP_TABLE_FILE,
+    RecordingAuthority,
+    write_whole,
+)
+from compass.core.recording import serve as serve_recording
+from compass.core.runfile import (
+    CLOCK_ENV,
+    ENV,
+    IDS_BY_REF,
+    RARE_FULL_GC,
+    SELECT_SERVE,
+    WORKER_ORDER,
+)
+from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
-from compass.core.switches import switch_on
 from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
-from compass.engines.atom.detect.determinism import StepTable
 from compass.engines.atom.runner import (
     COMPASS_RAPIDSERVE_QUALNAME,
     COMPASS_RUNNER_QUALNAME,
@@ -434,15 +439,12 @@ from compass.engines.atom.topology import (
     KV_CHUNKED,
     KV_EARLY_HANDOFF,
     KV_SERVE,
-    LOCAL_GRANTS,
     LOOKUP_THREAD,
     PREFILL_PP,
     RAPIDSERVE,
     STEP_GRID,
     STEP_LINEAR,
     STEP_STUB,
-    STORE_PAIRED,
-    WIDE_LOCAL_GRANTS,
     _dp,
     _lmcache_engine,
     _pp,
@@ -459,7 +461,7 @@ from compass.pricing.step.ingress import stated as stated_ingress
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.
 NOW_ENV, NOW_FILE = "ATOM_COMPASS_NOW", "now-{}.bin"
-FRONTEND, ENGINE, TRAFFIC = LpId("frontend"), LpId("engine"), LpId("traffic")
+ENGINE = LpId("engine")
 ROUTER, LMCACHE = LpId("router"), LpId("lmcache")
 MOONCAKE_STORE = LpId("mooncake_store")
 #: LP `fabric`, where the run file's ``fabric`` entry runs it.
@@ -468,40 +470,15 @@ FABRIC = LpId("fabric")
 ENTRY_STORE = MOONCAKE_STORE.name
 #: The kv_transfer_config key a deployment names its index among them by.
 INSTANCE_KEY = "compass_instance"
-#: The run-file key of each side's worker order in the router, a per-run outcome.
-WORKER_ORDER = "worker_order"
-#: The run-file key that hands a prompt's ids from prefill to decode by reference.
-IDS_BY_REF = "ids_by_ref"
-#: The run-file key that makes CPython's full collections rare in every
-#: process of the run, and the generation-2 threshold it sets: CPython counts
-#: one per generation-1 collection, and a full one waits for this many.
-RARE_FULL_GC, RARE_FULL_GC_GEN2 = "rare_full_gc", 1_000_000
+#: The generation-2 threshold `RARE_FULL_GC` sets: CPython counts one per
+#: generation-1 collection, and a full one waits for this many.
+RARE_FULL_GC_GEN2 = 1_000_000
 #: The tmpfs root of a run's `ids_dir`.
 IDS_ROOT = "/dev/shm"
-#: The run-file key that serves the authority's connections on one thread.
-SELECT_SERVE = "select_serve"
 #: The run-file key that charges each forward its host segments plus its device time.
 HOST_ADDITIVE = "host_additive"
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
-#: Keys that differ between two runs of one configuration, kept out of its name.
-#: The store is a place: the memory readings a run reads from it are keyed by
-#: the configuration and the machine spec, which the name holds. Local grants
-#: change how many calls a run makes, not its schedule.
-PER_RUN = (
-    "clock_endpoint",
-    "out_dir",
-    "client_runs",
-    "router",
-    "store",
-    WORKER_ORDER,
-    LOCAL_GRANTS,
-    WIDE_LOCAL_GRANTS,
-    IDS_BY_REF,
-    SELECT_SERVE,
-    RARE_FULL_GC,
-    STORE_PAIRED,
-)
 #: The variables a simulated run's code reads a switch from, which no artifact
 #: records, so a bundle carries none.
 RUN_SWITCHES = (
@@ -534,19 +511,14 @@ RUN_SWITCHES = (
     "COMPASS_STORE_OWNER_MODEL",
     "COMPASS_STORE_OWNER_MODEL_FORCE",
 )
-LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
-    "lp-{}.json",  # by LP name, or <lp>.<member> for a member
-    "step_table.txt",
-    "summary.json",
-)
+LP_FILE = "lp-{}.json"  # by LP name, or <lp>.<member> for a member
+SUMMARY_FILE = "summary.json"
 #: Each client run's hand-ins and summary, by its index.
 CLIENT_DIR = "client-{}"
 #: A real run's draft width and accepted-draft histogram, by DP rank.
 ACCEPTANCE_FILE = "dp{}.acceptance.json"
 #: The run-file key naming the record that gave the acceptance rates.
 ACCEPTANCE_RECORD = "acceptance_record"
-#: The endpoint a standalone authority serves at, written to its out_dir.
-AUTHORITY_FILE = "authority_endpoint.txt"
 #: Wall seconds the summary's writer waits for the server LPs' refusals.
 HAND_IN_WAIT_S = 300.0
 #: The hand-in section of an engine whose step a stop's ``+inf`` grant ended
@@ -1543,7 +1515,7 @@ def publish_transfer(
         "slot_after_blocks": bool(slot_after_blocks),
         "image_bytes": int(image_bytes),
     }
-    _write_whole(path, json.dumps(planned))
+    write_whole(path, json.dumps(planned))
 
 
 def _published_plans(run: dict, names: list[str]) -> dict:
@@ -2035,7 +2007,7 @@ def fabric_lp() -> None:
     sock.setsockopt(zmq.SNDHWM, 0)
     host = run["clock_endpoint"].rpartition(":")[0]
     port = sock.bind_to_random_port(host)
-    _write_whole(Path(run["out_dir"]) / fabric.ENDPOINT_FILE, f"{host}:{port}")
+    write_whole(Path(run["out_dir"]) / fabric.ENDPOINT_FILE, f"{host}:{port}")
     ended = []
     try:
         fabric.FabricLP.make(rt, sock, state).serve()
@@ -2087,7 +2059,7 @@ def mooncake_store(block_tokens: int) -> None:
     sock = zmq.Context.instance().socket(zmq.ROUTER)
     host = run["clock_endpoint"].rpartition(":")[0]
     port = sock.bind_to_random_port(host)
-    _write_whole(Path(run["out_dir"]) / store.ENDPOINT_FILE, f"{host}:{port}")
+    write_whole(Path(run["out_dir"]) / store.ENDPOINT_FILE, f"{host}:{port}")
     lp = store.MooncakeStoreLP(
         rt,
         sock,
@@ -2130,7 +2102,7 @@ def configuration(run: dict) -> dict:
     `ACCEPTANCE_RECORD`, named instead by the digest of the files it reads."""
     from compass.engines.atom.run.memory import CARRIED
 
-    out = {k: v for k, v in run.items() if k not in PER_RUN}
+    out = run_configuration(run)
     if grid := out.get(STEP_GRID):
         out[STEP_GRID] = {k: v for k, v in grid.items() if k != "store"}
     if CARRIED in out:
@@ -2214,22 +2186,11 @@ def _hand_ins(run: dict) -> list[str]:
     ]
 
 
-class _RecordingAuthority(ClockAuthority):
-    """The authority, recording the step table: a row per grant, each step an
-    LP took on its own below a ceiling included, and a row per message each
-    releases, from the receiver's clock before that grant to
-    the message's arrival; and the wall time of each client run, from its
-    client's first request in `starts` to its end in `ends`, which `wall`
-    sums; the finish sets `finished` and `done`. Each client run that ends
-    before the last has its summary written once every server LP has handed
-    in. A frontend's TAR to ``+inf`` before the finish is a stop: it registers
-    that frontend's send log, finishes the run there and sets `stopped`. Every
-    LP but the client is granted ``+inf``, and the client too while a client
-    run is open, from its bind to its end; outside one it holds no connection.
-    Each such grant releases every message registered for its receiver, and to
-    a member also those a park or a call of later rounds held for it. A stop
-    with none open, on a server whose ``client_runs`` is ``null``, sets
-    `stopped_whole`: the run ended as its run file says, as at the finish."""
+class _RecordingAuthority(RecordingAuthority):
+    """ATOM's recording authority: beside the step table, the tree that runs in
+    `source_root`, each client run's summary but the last, written once every
+    server LP has handed in, and at the end the run summary; an LP that hands
+    in before the finish ends the run early."""
 
     def __init__(self, run: dict) -> None:
         # The tree that runs, read before the run so an unidentifiable one is
@@ -2237,158 +2198,29 @@ class _RecordingAuthority(ClockAuthority):
         self.source_root = provenance.git_tree_root(
             "atom", provenance.module_root("atom")
         )
-        self.steps = StepTable(json.dumps(configuration(run), sort_keys=True))
-        self.run = run
-        self.finished = None
-        self.starts, self.ends = [], []
-        self.stopped = self.stopped_whole = self.client_run_open = False
-        self.done = threading.Event()
-        self._clock_before = {}  # LP -> its clock before its latest grant
+        header = configuration(run)
         # A rerun into the same out_dir starts from none of the last run's files.
         out = Path(run["out_dir"])
-        for name in (
-            LP_FILE,
-            STEP_TABLE_FILE,
-            SUMMARY_FILE,
-            "now-{}.raised",
-            "now-{}.kv_block",
-        ):
+        for name in (LP_FILE, SUMMARY_FILE, "now-{}.raised", "now-{}.kv_block"):
             for f in out.glob(name.format("*")):
                 f.unlink()
         for d in out.glob(CLIENT_DIR.format("*")):
             shutil.rmtree(d)
-        table, members = compass.engines.topology(run)
-        count = run.get("client_runs", 1)
-        local = run.get(LOCAL_GRANTS, True)
-        wide = run.get(WIDE_LOCAL_GRANTS, False)
-        select = run.get(SELECT_SERVE, False)
-        for key, value in (
-            (LOCAL_GRANTS, local),
-            (WIDE_LOCAL_GRANTS, wide),
-            (SELECT_SERVE, select),
-        ):
-            if not isinstance(value, bool):
-                raise TypeError(
-                    f"the run file's {key} is {value!r}; it is true or false"
-                )
-        super().__init__(
-            table,
-            timeline=self,
-            members=members,
-            bound_s=run["bound_s"],
-            client=TRAFFIC,
-            client_runs=math.inf if count is None else count,
-            ceilings=local,
-            wide_ceilings=wide,
-            # The authority's opt-in switches, read here: the clock package
-            # reads no environment.
-            pp_quiet=switch_on(PP_QUIET),
-            ner_wide=switch_on(NER_WIDE),
-            tar_cut=switch_on(TAR_CUT),
-            router_cause=switch_on(ROUTER_CAUSE),
-        )
+        super().__init__(run, *compass.engines.topology(run), header)
 
-    def record(self, lp, time_from, time_to, kind, recovered, released=(), *_):
-        self._clock_before[lp] = time_from
-        record = self.steps.record  # positional: a row per step of every LP
-        record(lp, time_from, time_to, kind, "", "", "recovered" * recovered)
-        for ch, seq, arrival in released:
-            # From the receiver's clock as the grant found it.
-            record(lp, time_from, arrival, "release", ch, seq)
+    def client_run_ended(self, k: int) -> None:
+        threading.Thread(
+            target=_write_client_run,
+            args=(self.run, self, k),
+            name="compass client run summary",
+            daemon=True,
+        ).start()
 
-    def on_bind(self, lp):
-        self.client_run_open |= lp == TRAFFIC
-        return super().on_bind(lp)
+    def ended_early(self) -> bool:
+        return any(Path(self.run["out_dir"]).glob(LP_FILE.format("*")))
 
-    def on_request(
-        self,
-        lp,
-        kind,
-        t,
-        log,
-        t_daemon=math.inf,
-        member=None,
-        steps=(),
-        ahead=False,
-        rounds=(),
-        promises=(),
-        floor=None,
-    ) -> list:
-        first = lp == TRAFFIC and len(self.starts) == len(self.ends)
-        if first and self.final_clocks is None:  # none opens after the finish
-            self.starts.append(time.monotonic())
-        stop = kind == TAR and t == math.inf and lp.name.startswith(FRONTEND.name)
-        if stop and self.final_clocks is None:
-            self.requests_served[lp.name] += 1
-            for ch, seq, arrival in self._catch_up(lp, steps, log, member):
-                self._register(lp, ch, seq, arrival, member)
-            self.stopped = True
-            self.stopped_whole = (
-                self._client_runs == math.inf and not self.client_run_open
-            )
-            replies = []
-            for to, g, held in self._address(self._finish()):
-                if to == TRAFFIC and not self.client_run_open:
-                    continue
-                # What the stop releases, which no recorded grant does, beside
-                # what was held for a member, which its own grant recorded.
-                added = self._release_all(held)
-                i = to[0] if isinstance(to, tuple) else to  # a member's: (lp, member)
-                for ch, msgs in added.items():
-                    for seq, arrival in msgs:
-                        clock = self._clock_before[i]
-                        self.steps.record(i, clock, arrival, "release", ch, seq)
-                released = Released((ch, [*held[ch], *added[ch]]) for ch in held)
-                released.stopped = True
-                replies.append((to, g, released))
-        else:
-            replies = super().on_request(
-                lp,
-                kind,
-                t,
-                log,
-                t_daemon,
-                member,
-                steps,
-                ahead,
-                rounds,
-                promises,
-                floor=floor,
-            )
-        while len(self.ends) < len(self.ended):
-            self.ends.append(time.monotonic())
-            self.client_run_open = False
-            if self.final_clocks is None:  # an end before the last
-                out = Path(self.run["out_dir"])
-                _write_whole(out / STEP_TABLE_FILE, self.steps.text())
-                threading.Thread(
-                    target=_write_client_run,
-                    args=(self.run, self, len(self.ends) - 1),
-                    name="compass client run summary",
-                    daemon=True,
-                ).start()
-        if self.final_clocks is not None and self.finished is None:
-            self.finished = time.monotonic()
-            self.done.set()
-        return replies
-
-    def wall(self, k: int | None = None) -> float:
-        """The wall seconds client runs 0 to `k` served, all of them with `k`
-        None, each from its client's first request to its end: for one still
-        open, the finish a stop brought or, before the finish, now."""
-        if k is None:
-            ends = [*self.ends, self.finished or time.monotonic()]
-        else:
-            ends = self.ends[: k + 1]
-        return sum(end - start for start, end in zip(self.starts, ends))
-
-    def _release_all(self, into: dict) -> dict:
-        """Every message registered on the channels of `into` and not yet
-        released, now released: by channel, its ``(seq, arrival)`` pairs."""
-        released = {ch: [*self._undelivered[ch].items()] for ch in into}
-        for ch in into:
-            self._undelivered[ch].clear()
-        return released
+    def write_at_end(self, ended: bool) -> None:
+        _write_summary(self.run, self, ended)
 
 
 class _PublishedClock(clock.LPRuntime):
@@ -2740,9 +2572,7 @@ def _keep_compiled(config, record) -> None:
     path, inputs = kept_cache_dir(config)
     config.compilation_config.cache_dir = path
     if record:
-        _write_whole(
-            Path(record) / f"kept_cache.{os.getpid()}.json", json.dumps(inputs)
-        )
+        write_whole(Path(record) / f"kept_cache.{os.getpid()}.json", json.dumps(inputs))
 
 
 def engine(config):
@@ -4944,14 +4774,6 @@ def _file_digest(name: str, filename: str) -> str | None:
     return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _write_whole(path: Path, text: str) -> None:
-    """Write `path` whole or not at all, so a reader that polls for it never
-    reads it part-written."""
-    part = path.with_name(path.name + ".part")
-    part.write_text(text)
-    part.replace(path)
-
-
 #: The engine hand-in section that notes each Store load past its lease that
 #: asked the master under COMPASS_STORE_PAST_LEASE_GET=1 (served or failed, not a
 #: refusal); `atom.compass.kv.mooncake_store.PAST_LEASE_GETS`.
@@ -4984,9 +4806,7 @@ def _hand_in(
         sections = {**sections, PAST_LEASE_GETS: list(notes)}
     if client_run is None and (cut := getattr(clock.installed(), "cut_off", None)):
         sections = {**sections, CUT_OFF: [list(c) for c in cut]}
-    _write_whole(
-        out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections})
-    )
+    write_whole(out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections}))
 
 
 def _workers_say(engine_core) -> dict:
@@ -5330,28 +5150,13 @@ def _stop_recording(engine_core, previous, signum, frame) -> None:
                 width = config.speculative_config.num_speculative_tokens
                 held = {"draft_tokens": width, "distribution": dict(stats.distribution)}
                 name = ACCEPTANCE_FILE.format(config.parallel_config.data_parallel_rank)
-                _write_whole(Path(os.environ[parity.ENV]) / name, json.dumps(held))
+                write_whole(Path(os.environ[parity.ENV]) / name, json.dumps(held))
     finally:
         previous(signum, frame)
 
 
-def _until_end(run: dict, a: "_RecordingAuthority") -> bool:
-    """Wait for the finish, or for an LP to hand in before it; True for the
-    latter, an early end. Gives up, False, once this process's main thread ends.
-    It looks once a wall second: each look lists the run's directory in the
-    authority's process."""
-    out = Path(run["out_dir"])
-    while not a.done.wait(1.0):
-        # Every LP hands in after the finish sets `done`, so read it second.
-        if any(out.glob(LP_FILE.format("*"))) and not a.done.is_set():
-            return True
-        if not threading.main_thread().is_alive():
-            return False
-    return False
-
-
 def _write_on_early_end(run: dict, a: "_RecordingAuthority") -> None:
-    if _until_end(run, a):
+    if a.until_end():
         _write_summary(run, a, ended=True)
 
 
@@ -5411,15 +5216,16 @@ def _read_hand_ins(run: dict, where: Path, wait: bool) -> dict:
 
 
 def _write_summary(run: dict, a: _RecordingAuthority, ended: bool = False) -> None:
-    """Write the step table, then the run summary once every server LP has
-    handed in its refusals, or after an early end, from those handed in so far;
-    after the finish, unless a stop brought it, the last client run's summary
-    too."""
+    """Write what the base authority writes at the end, the step table, then
+    the run summary once every server LP has handed in its refusals, or after
+    an early end, from those handed in so far; after the finish, unless a stop
+    brought it, the last client run's summary too."""
     out = Path(run["out_dir"])
-    _write_whole(out / STEP_TABLE_FILE, a.steps.text())
+    # Every end path writes here, so the base end write runs on each of them.
+    RecordingAuthority.write_at_end(a, ended)
     hand_ins = _read_hand_ins(run, out, not ended)
     summary = _summary(run, a, a, a.wall(), hand_ins, {})
-    _write_whole(out / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
+    write_whole(out / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
     if not ended and a.ended and not a.stopped:
         _write_client_run(run, a, len(a.ended) - 1, hand_ins)
 
@@ -5445,7 +5251,7 @@ def _write_client_run(run: dict, a: _RecordingAuthority, k: int, hand_ins=None):
     if hits:
         summary["hit_counters"] = hits
     here.mkdir(exist_ok=True)
-    _write_whole(here / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
+    write_whole(here / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
 
 
 def _summary(
@@ -5675,9 +5481,7 @@ def authority(endpoint: str) -> None:
     rare_full_gc(run)
     a = _RecordingAuthority(run)
     with _owning_ids_dir(run):
-        _write_whole(Path(run["out_dir"]) / AUTHORITY_FILE, endpoint)
-        serve(a, endpoint, run.get(SELECT_SERVE, False))
-        _write_summary(run, a, _until_end(run, a))
+        serve_recording(a, endpoint)
 
 
 def ids_dir(run: dict) -> str | None:

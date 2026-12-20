@@ -59,8 +59,8 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``router``; ``--decode-lead``, off unless given, which declares the decode
   lead's delays and promises (`topology.DECODE_LEAD`); ``--store-paired``, on
   with the decode lead and ``--mooncake-store`` unless ``--no-store-paired``,
-  which declares the Store's calls answered in pairs (`topology.STORE_PAIRED`);
-  ``--ids-by-ref``, which
+  which declares the Store's calls answered in pairs
+  (`compass.core.runfile.STORE_PAIRED`); ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
   every instance runs on this host, else off unless given, refused under a
@@ -87,6 +87,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from compass.core.runfile import (
+    IDS_BY_REF,
+    LOCAL_GRANTS,
+    RARE_FULL_GC,
+    SELECT_SERVE,
+    STORE_PAIRED,
+    WIDE_LOCAL_GRANTS,
+)
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -311,20 +319,20 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         "store": str(store.root),
         "on_refusal": args.on_refusal,
         "step_roofline": args.step_roofline,
-        run.LOCAL_GRANTS: args.local_grants,
-        run.WIDE_LOCAL_GRANTS: (
+        LOCAL_GRANTS: args.local_grants,
+        WIDE_LOCAL_GRANTS: (
             args.local_grants
             if args.wide_local_grants is None
             else args.wide_local_grants
         ),
-        run.STORE_PAIRED: (
+        STORE_PAIRED: (
             args.decode_lead and bool(args.mooncake_store)
             if args.store_paired is None
             else args.store_paired
         ),
-        run.IDS_BY_REF: args.ids_by_ref is True,
-        run.SELECT_SERVE: args.select_serve,
-        run.RARE_FULL_GC: args.rare_full_gc,
+        IDS_BY_REF: args.ids_by_ref is True,
+        SELECT_SERVE: args.select_serve,
+        RARE_FULL_GC: args.rare_full_gc,
     }
     if args.stream_bypass:  # part of the configuration, so written only when on
         out[topology.STREAM_BYPASS] = True
@@ -467,7 +475,7 @@ def prefill_decode(
     across = kv_link == "inter_node"
     out, picked = _built(args, prefill_args, across, instances.get("prefill"))
     if args.ids_by_ref is None:
-        out[run.IDS_BY_REF] = one_host
+        out[IDS_BY_REF] = one_host
     if run.PRICE_LIST in out:
         decode = _price_list_key(decode_args, run._machine(out)).values
         if decode != out[run.PRICE_LIST]:
