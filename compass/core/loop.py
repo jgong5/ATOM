@@ -2516,7 +2516,9 @@ class HttpChannel:
         if rt is not None and scope["type"] == "http":
             relay_in = _relay(rt.table.channels_into(rt.me))
             relay_out = _relay(rt.table.channels_from(rt.me))
-            send = _stamping_events(send, rt, self.per_event)
+            send = _stamping_events(
+                send, rt, self.per_event, scope["path"] in GENERATION_PATHS
+            )
         if relay_out is not None:
             send = _stamping(
                 send,
@@ -3135,13 +3137,13 @@ async def _read_body(receive):
     return body, replay
 
 
-def _stamping_events(send, rt, per_event=None):
+def _stamping_events(send, rt, per_event=None, generation=False):
     """`send`, stamping each event of an SSE response body sent during the run,
     with `per_event`, `IntakeTerms.stream`'s seconds, first charged
     on the loop for each event of the frame but a ``[DONE]``. A response to a
-    stamped request that is not streamed, a refusal, is held to its last body
-    message and sent stamped in its header (`answer_header`) on the channel
-    `answer_channel` names, with none sent as it comes.
+    stamped `generation` request that is not streamed, a refusal, is held to
+    its last body message and sent stamped in its header (`answer_header`) on
+    the channel `answer_channel` names, with none sent as it comes.
 
     The body message that ends in the ``[DONE]`` event ends the response too,
     and what the app sends after it is dropped. The traffic LP holds its clock
@@ -3164,7 +3166,8 @@ def _stamping_events(send, rt, per_event=None):
             content_type = dict(message.get("headers", [])).get(b"content-type", b"")
             events = content_type.startswith(b"text/event-stream")
             # a cancel's own answer has its trigger reset
-            if not events and rt.in_run and _TRIGGER.get() is not None:
+            stamped = rt.in_run and _TRIGGER.get() is not None
+            if generation and not events and stamped:
                 answer = answer_channel(rt)
         elif events and rt.in_run:
             *sent, tail = message.get("body", b"").decode().split("\n\n")

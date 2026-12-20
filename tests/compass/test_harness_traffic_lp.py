@@ -172,7 +172,7 @@ async def _refused(rt, key, seq, push) -> None:
         wire.append(message)
 
     compass_loop._TRIGGER.set((HTTP, seq))
-    send = compass_loop._stamping_events(socket, rt)
+    send = compass_loop._stamping_events(socket, rt, generation=True)
     json_type = [(b"content-type", b"application/json")]
     await send({"type": "http.response.start", "status": 400, "headers": json_type})
     await send({"type": "http.response.body", "body": b"{}"})

@@ -312,8 +312,9 @@ class TestTheStreamWriter:
         assert stamps == [(a, s) for _, s, a in rt.send_log]
 
 
-def _answered(rt, trigger):
-    """What a 400 answer to a request served with `trigger` reaches the socket as."""
+def _answered(rt, trigger, generation=True):
+    """What a 400 answer to a request served with `trigger`, a `generation`
+    request or not (a scrape), reaches the socket as."""
     sent = []
 
     async def socket(message):
@@ -321,7 +322,7 @@ def _answered(rt, trigger):
 
     async def answer():
         compass_loop._TRIGGER.set(trigger)
-        send = compass_loop._stamping_events(socket, rt)
+        send = compass_loop._stamping_events(socket, rt, generation=generation)
         await send({"type": "http.response.start", "status": 400, "headers": []})
         await send({"type": "http.response.body", "body": b"{", "more_body": True})
         await send({"type": "http.response.body", "body": b"}"})
@@ -352,11 +353,19 @@ class TestAnswer:
         assert [m["body"] for m in body] == [b"{", b"}"]
 
     @pytest.mark.parametrize(
-        "trigger, in_run", [(None, True), (("traffic->frontend:http", 0), False)]
+        "trigger, in_run, generation",
+        [
+            (None, True, True),
+            (("traffic->frontend:http", 0), False, True),
+            (("traffic->frontend:http", 0), True, False),
+        ],
+        ids=["unstamped", "off-run", "scrape"],
     )
-    def test_an_unstamped_answer_or_one_off_the_run_is_unchanged(self, trigger, in_run):
+    def test_an_unstamped_answer_a_scrape_or_one_off_the_run_is_unchanged(
+        self, trigger, in_run, generation
+    ):
         rt = _runtime(1.0, in_run=in_run)
-        start, *_ = _answered(rt, trigger)
+        start, *_ = _answered(rt, trigger, generation)
         assert start["headers"] == [] and rt.send_log == []
 
     @pytest.mark.parametrize("me", ["frontend-P", "frontend-D"])
