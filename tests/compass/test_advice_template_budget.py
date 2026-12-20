@@ -57,11 +57,15 @@ EXTRA = _words(
 EPLB = '{{"load_window_size":128,"rebalance_interval":4096,"num_redundant_experts":{}}}'
 
 
+def _common(tp: int) -> list[str]:
+    return [word.format(tp=tp) for word in COMMON]
+
+
 def _p(tp: int) -> list[str]:
     tail = "--dp-load-balance share_cache --long-prefill-token-threshold 8192 --enable-eplb"
     eplb = EPLB.format(64 if tp == 4 else 32)
     return (
-        COMMON
+        _common(tp)
         + ["--cudagraph-capture-sizes", P_CG]
         + EXTRA
         + _words(tail)
@@ -75,7 +79,7 @@ def _p(tp: int) -> list[str]:
 def _d(tp: int) -> list[str]:
     tail = _words("--dp-load-balance least_requests --api-server-count 1")
     return (
-        COMMON
+        _common(tp)
         + ["--max-num-batched-tokens", "1024", "--cudagraph-capture-sizes", D_CG]
         + EXTRA
         + tail

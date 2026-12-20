@@ -164,6 +164,23 @@ def test_a_layout_lacking_readings_is_never_built_on_the_meta_device(
     assert resolving.walked.calls == []
 
 
+def test_a_layout_measured_into_out_s_readings_store_is_searchable_from_there(
+    tmp_path, stubbed, resolving  # noqa: F811
+):
+    budget_space(tmp_path)
+    publish_readings(tmp_path / "store", tp_alone(stubbed.config, ["-tp", "1"]))
+    # TP2's readings where a printed command measures them past a stale entry.
+    measured = tmp_path / "out" / check.CAL / f"{check.READINGS}@0" / "store"
+    publish_readings(measured, tp_alone(stubbed.config, ["-tp", "2"]))
+
+    held = listed(tmp_path)
+
+    for laid in held["sides"].values():
+        named = _named(laid)
+        assert (named["TP1"]["state"], named["TP2"]["state"]) == ("searchable",) * 2
+        assert named["TP2"]["made_by"] == []
+
+
 def test_a_layout_the_roofline_leaves_unclassified_is_refused_with_its_line(
     tmp_path, stubbed, resolving  # noqa: F811
 ):

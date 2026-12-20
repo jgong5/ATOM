@@ -325,7 +325,8 @@ def layouts(expansion: dict, out: Path) -> tuple[dict, dict]:
     instance's config and roofline verdict, as `check` keeps them in `seen`."""
     head, refused = _head(expansion)
     machine, seen = expansion["machine"], {}
-    store = ArtifactStore(Path(expansion["store"]))
+    stores = reuse.stores(expansion["store"], out)
+    store = stores[-1]
     given = machine["device"], store, machine["ptl"]
     spec = refused or _or_refused(
         compose, *given, machine.get("stack"), machine.get("network")
@@ -345,7 +346,7 @@ def layouts(expansion: dict, out: Path) -> tuple[dict, dict]:
             for one in laid:
                 one |= _state("refused", [spec])
         else:
-            _laying(side, held, laid, store, spec, head["atom"], seen, roofline)
+            _laying(side, held, laid, stores, spec, head["atom"], seen, roofline)
             _named_commands(side, laid, store, head["atom"], out)
         listed["sides"][side] = laid
     (out / LAYOUTS).write_text(json.dumps(listed, indent=1) + "\n")
@@ -358,12 +359,13 @@ def _laid(one: dict) -> dict:
     return {k: one[k] for k in ("name", "mtp", "gpus")} | words | {"same_as": None}
 
 
-def _laying(side, held, laid, store, spec, atom, seen, roofline) -> None:
+def _laying(side, held, laid, stores, spec, atom, seen, roofline) -> None:
     """Judge each of `held`, `side`'s layouts, into its entry in `laid`, on
-    `spec` from `store` at the head's ATOM digest `atom`: each resolved once,
-    in batches, into `seen`; those ATOM resolves alike one; each first judged
-    under step linear laws as `_judged` judges an instance, or under the
-    `roofline`, its readings first."""
+    `spec` at the head's ATOM digest `atom`: each resolved once, in batches,
+    into `seen`; those ATOM resolves alike one; each first judged under step
+    linear laws as `_judged` judges an instance, or under the `roofline`, its
+    readings first; in the first of `stores` (`reuse.stores`) where nothing
+    it reads is missing, else in the last, the space's."""
     arch = spec.value("device.arch")
     words, groups = {}, {}
     for k, one in enumerate(held):
@@ -403,20 +405,27 @@ def _laying(side, held, laid, store, spec, atom, seen, roofline) -> None:
         one = held[k]["instance"]
         if roofline:
             laid[k] |= _laid_on_roofline(
-                store, config, spec, side, one, args, env, seen
+                stores, config, spec, side, one, args, env, seen
             )
-        else:
-            made = None, None, None, None
+            continue
+        made = None, None, None, None
+        for store in stores:
             law, read = _judged(store, spec, atom, seen, made, False, side, one)
-            laid[k] |= _laid_by_law(side, law, read)
+            if all(v["requirement"] != 1 for v in (law, read)):
+                break
+        laid[k] |= _laid_by_law(side, law, read)
 
 
-def _laid_on_roofline(store, config, spec, side, one, args, env, seen) -> dict:
+def _laid_on_roofline(stores, config, spec, side, one, args, env, seen) -> dict:
     """A layout's state under the step roofline alone: its readings
-    verdict, and only where they are at their key, the meta build's
+    verdict, in the first of `stores` holding them at their key, else in the
+    last; and only where they are at their key, the meta build's
     classification, walked once an instance and kept in `seen`."""
     with _env(env):
-        read = _readings(store, config, spec, None, side, one, env)
+        for store in stores:
+            read = _readings(store, config, spec, None, side, one, env)
+            if read["verdict"] == "reuse":
+                break
     if read["verdict"] != "reuse":
         return _layout_state([read], read)
     walked = (ROOFLINE, tuple(args), tuple(env.items()))
@@ -451,15 +460,16 @@ def _layout_state(verdicts: list, read: dict) -> dict:
 
 def _named_commands(side: str, laid: list, store, atom: str, out: Path) -> None:
     """Name the command of each of `laid`'s readings verdicts that sends them
-    to measure, as `_measuring` names a candidate's, and drop the verdicts."""
-    held = {"store": str(store.root), "points": {}}
-    for k, one in enumerate(laid):
-        if "readings" in one:
-            held["points"][k] = {"readings": {side: one.pop("readings")}}
-    _measuring(held, lacking.readings_store(out / CAL / READINGS, atom))
-    for k, point in held["points"].items():
-        made = point["readings"][side].get("made_by", [])
-        laid[k]["made_by"] = list(dict.fromkeys(laid[k]["made_by"] + made))
+    to measure, into `store`, the space's, as `_measuring` names a
+    candidate's, each layout one instance alone; and drop the verdicts."""
+    new = lacking.readings_store(out / CAL / READINGS, atom)
+    for one in laid:
+        if (read := one.pop("readings", None)) is None:
+            continue
+        held = {"store": str(store.root), "points": {0: {"readings": {side: read}}}}
+        _measuring(held, new)
+        made = held["points"][0]["readings"][side].get("made_by", [])
+        one["made_by"] = list(dict.fromkeys(one["made_by"] + made))
 
 
 def layout_lines(listed: dict) -> list[str]:
