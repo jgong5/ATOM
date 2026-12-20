@@ -141,6 +141,8 @@ runs; its promise rides its next clock call (`LPRuntime.promise`), and a phase
 that starts with an earlier deadline lowers it, which the Clock Authority
 checks.
 
+A request the frontend refuses before it streams reports its answer's stamp as
+its final event, which closes it with its return (`compass.core.carriers`).
 A request that errors mid-stream never reports the events after its last read.
 When released events stay unreported for ``DIAG_S`` wall seconds while an
 errored request is still open, the hold fails, naming those requests.
