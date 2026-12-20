@@ -10,6 +10,8 @@ is most likely to reach for, naming where ATOM configures each instead.
 import enum
 from typing import NoReturn
 
+from compass.cost.refusal import Refusal
+
 
 class Rule(enum.Enum):
     """The rules a spec is read against, and the one a probe is held to."""
@@ -38,7 +40,7 @@ DEPLOYMENT_OWNED = {
 }
 
 
-class SpecRefusal(Exception):
+class SpecRefusal(Refusal):
     """A declined answer that names its rule and what would satisfy it."""
 
     def __init__(self, rule: Rule, what: str, remedy: str) -> None:

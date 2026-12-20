@@ -10,7 +10,8 @@ new-connection mark when the traffic LP's connection pool gave it one.
 Each SSE event ATOM streams back carries its own stamp in a comment line; the
 transport reports each one to the traffic LP as it arrives, ``[DONE]`` marked
 final and with the channel a stamp names when it names one (a stream bypass),
-and rewrites the record's times from the stamps, so aiperf's TTFT, ITL
+as it reports a response that is not streamed, a refusal, by the stamp in its
+``compass`` header, marked final; and it rewrites the record's times from the stamps, so aiperf's TTFT, ITL
 and latency read simulated time measured from the send: the request's arrival,
 or behind an encoding ingress the start its stamp names, its arrival at the
 ingress. When the run file states an ingress (`compass.pricing.step.ingress`), the
@@ -40,6 +41,7 @@ from aiperf.common.models import ErrorDetails
 from aiperf.transports.aiohttp_transport import AioHttpTransport
 
 from compass.core.carriers import (
+    answer_stamp,
     cancel_body,
     sse_channel,
     sse_stamp,
@@ -226,7 +228,11 @@ class CompassTransport(AioHttpTransport):
             )
         finally:
             del self._sending[key], self._stamps[key]
-        if record.error is None and not done:
+        # A response that is not streamed, a refusal, ends in its header stamp.
+        answer = answer_stamp(getattr(record.trace_data, "response_headers", None))
+        if answer is not None:
+            await self._push.send_pyobj((key, answer[1], answer[0], True))
+        if record.error is None and not done and answer is None:
             record.error = ErrorDetails(
                 type="CompassStampError",
                 message=f"request {request_info.x_request_id} (credit {key}): the "
@@ -236,7 +242,11 @@ class CompassTransport(AioHttpTransport):
         # the readings with none (response headers, credit issue and drop) are dropped.
         record.responses = stamped
         record.timestamp_ns = record.start_perf_ns = _ns(sent)
-        record.end_perf_ns = stamped[-1].perf_ns if stamped else record.start_perf_ns
+        record.end_perf_ns = (
+            _ns(answer[0])
+            if answer is not None
+            else stamped[-1].perf_ns if stamped else record.start_perf_ns
+        )
         record.recv_start_perf_ns = request_info.drop_perf_ns = None
         request_info.credit_issued_ns = None
         # aiperf's http_req_* metrics would time the real localhost socket.
