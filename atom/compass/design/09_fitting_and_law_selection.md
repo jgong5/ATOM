@@ -1049,7 +1049,10 @@ whose ranks send unlike rows takes about what its largest sender sends, not G
 the one `capture.peers.split` gives of its T and G, as the bench sends them; a run's step
 reads the most tokens a rank of its DP group scheduled (`BatchView.group_max_tokens`).
 `measure ops --plan` does not densify that family: it traces a shape stating G only at a
-record's step.
+record's step. In a step whose MoE gathers off its default,
+[`22`](22_op_level_dsv41_cell_a.md) D155 keys by G only the leaves whose signature holds
+the gathered rows, at prefill and decode alike; every other leaf of it prices from its
+G-free family.
 
 Revised 2026-10-23 by the
 [Ruling on #2011](https://github.com/jgong5/ATOM/issues/2011#issuecomment-6365512377):
