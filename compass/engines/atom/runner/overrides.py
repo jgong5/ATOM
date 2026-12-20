@@ -2156,6 +2156,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
     adds the backend that priced and its side's designed steps' prices
     (`designed_prices`); with no probe, no prices."""
     from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
+    from compass.core.recording import write_whole
     from compass.engines.atom import run
 
     if run.NOW_ENV not in os.environ:
@@ -2189,7 +2190,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
         record["steps"] = designed_prices(runner, backend, side, workload)
     now = Path(os.environ[run.NOW_ENV])
     path = now.with_suffix(SIZE_RECORD.format(runner.rank))
-    run._write_whole(path, json.dumps(record))
+    write_whole(path, json.dumps(record))
 
 
 def designed_prices(

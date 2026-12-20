@@ -77,6 +77,10 @@ _PLUGIN = (
     "ATOM's vLLM or SGLang plugin, which runs inside another engine; a "
     "simulated ATOM run never loads it"
 )
+_WALL = (
+    "each client run's wall seconds, from its client's first request to its end: "
+    "the speed result, which no simulated time reads"
+)
 
 #: Files whose real-clock reads are deliberate, and why. A path matches on whole
 #: directory names ending at the entry, so the same entry works from any root
@@ -84,10 +88,9 @@ _PLUGIN = (
 #: does not collect the exemption.
 ALLOW_FILES: dict[str, str] = {
     "compass/engines/atom/run/__init__.py": (
-        "the run summary's wall seconds, each client run's from its client's "
-        "first request to its end, and each lazy trace's: the speed result, "
-        "which no simulated time reads; and a recorded real run's tokenizer-call "
-        "and HTTP intake stamps, which a simulated run never installs"
+        "each lazy trace's wall seconds: the speed result, which no simulated "
+        "time reads; and a recorded real run's tokenizer-call and HTTP intake "
+        "stamps, which a simulated run never installs"
     ),
     "compass/engines/atom/parity/runner.py": (
         "a real runner's step timestamps; a simulated run runs its own runner "
@@ -536,6 +539,8 @@ _KEPT_REAL = (
      "times a stall's diagnostic in wall seconds; the LP clock stands still", 1),
     ("compass/core/loop.py", "_flush_writes", "time.monotonic", "K9",
      "times the unsent-bytes diagnostic in wall seconds; no LP time passes", 2),
+    ("compass/core/recording.py", "on_request", "time.monotonic", "K9", _WALL, 3),
+    ("compass/core/recording.py", "wall", "time.monotonic", "K9", _WALL, 1),
     ("atom/utils/decorators.py", "start_monitoring_torch_compile", "time.time",
      "K9", _COMPILE, 1),
     ("atom/utils/gc_utils.py", "_log", "time.perf_counter", "K9", _LOG_ONLY, 2),
