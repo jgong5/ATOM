@@ -95,16 +95,22 @@ def _stub(capacity):
     return ops.Stub(runner, 1000)
 
 
+def _bands(stub, captured, wider):
+    """`Stub._bands` over the leaves `captured`, each `wider` at the point:
+    each leaf's calls in turn, None for one timed whole."""
+    found = {json.dumps(op): (op, []) for op in captured}
+    got = stub._bands(found, {s: (op, []) for s, op in zip(found, wider)})
+    return [got.get(s) for s in found]
+
+
 def test_a_plane_past_the_workspace_is_cut_in_the_bands_atom_scores_it_in():
     # a workspace of 1000 elements holds 10 rows of a 100-wide plane, all 25
-    # of a 40-wide one: the capture's leaf is the step's rows whole
+    # of a 40-wide one: the capture's leaf is its pass's rows whole
     stub = _stub(1000)
     for leaf in (_scorer, _top_k):
-        got = stub._bands(leaf(25, 40), leaf(25, 100), 25)
-        assert got == [(0, 10, 25), (10, 20, 25), (20, 25, 25)]
-        assert stub._bands(leaf(10, 40), leaf(10, 100), 10) == []  # held whole
-        # a leaf no band of the step's rows runs a pass of its own, as before
-        assert stub._bands(leaf(7, 40), leaf(7, 200), 25) == [(0, 5, 7), (5, 7, 7)]
+        got = _bands(stub, [leaf(25, 40)], [leaf(25, 100)])
+        assert got == [[(0, 10, 25), (10, 20, 25), (20, 25, 25)]]
+        assert _bands(stub, [leaf(10, 40)], [leaf(10, 100)]) == [None]  # held whole
 
 
 def test_each_call_atom_makes_is_timed_once_in_the_leaf_holding_its_last_row():
@@ -113,12 +119,23 @@ def test_each_call_atom_makes_is_timed_once_in_the_leaf_holding_its_last_row():
     two."""
     stub = _stub(1000)
     for leaf in (_scorer, _top_k):
-        first, last = leaf(20, CAPTURED), leaf(5, CAPTURED)
-        assert stub._bands(first, leaf(20, WIDER), STEP) == [(0, 17, STEP)]
-        assert stub._bands(last, leaf(5, WIDER), STEP) == [(17, 25, STEP)]
+        captured = [leaf(20, CAPTURED), leaf(5, CAPTURED)]
+        got = _bands(stub, captured, [leaf(20, WIDER), leaf(5, WIDER)])
+        assert got == [[(0, 17, STEP)], [(17, 25, STEP)]]
         # at the capture's width each is its own band of the step's rows
-        assert stub._bands(first, first, STEP) == [(0, 20, STEP)]
-        assert stub._bands(last, last, STEP) == [(20, 25, STEP)]
+        assert _bands(stub, captured, captured) == [[(0, 20, STEP)], [(20, 25, STEP)]]
+
+
+def test_a_leaf_as_long_as_a_band_but_alone_or_of_another_kind_is_its_own_pass():
+    """As the decoder tail's 128 rows, scored on a candidate list as wide as
+    the ratio-2 plane, are as long as a 32768-token step's last ratio-2 band."""
+    stub = _stub(1000)
+    for leaf in (_scorer, _top_k):
+        other = {"stated": {"compress_ratio": 1}}
+        captured = [leaf(20, CAPTURED), leaf(5, CAPTURED) | other]
+        got = _bands(stub, captured, [leaf(20, WIDER), leaf(5, WIDER) | other])
+        assert got == [[(0, 17, 20), (17, 20, 20)], None]  # as before
+        assert _bands(stub, [leaf(5, CAPTURED)], [leaf(5, WIDER)]) == [None]
 
 
 def test_a_band_runs_its_own_rows_in_its_leaf_s_pass():

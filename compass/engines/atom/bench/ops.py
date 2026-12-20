@@ -25,7 +25,7 @@ the planes of DeepSeek-V4.1's FP8 indexer, which the capture sized to its own
 rows' KV blocks, are as wide as the point's rows' (`PAGE_WIDE`), a top-k on
 aiter's kernel at that width and rows (`_dispatched`), and a scorer's or a
 top-k's plane ATOM's score workspace cannot hold whole is timed as the calls
-ATOM scores the step's rows in, each once, in the record of the leaf holding
+ATOM scores its pass's rows in, each once, in the record of the leaf holding
 its last row (`Stub._bands`). Rows the KV
 pool cannot hold at once are ragged (`point_rows`), and the point records its
 rows; under `--plan` over ragged decode steps a decode point
@@ -1972,17 +1972,11 @@ class Stub:
         rows = point_rows(batch, context, pool, rule.block_size, bool(uncut), drafts)
         if rows is None:
             return refuse(f"its rows need more than the pool's {pool} KV blocks")
-        tokens = sum(row[0] for row in rows)  # a drafter's rows verify its drafts
         bands = {}  # by leaf, ATOM's calls on its plane its record holds
         if shape.phase != "decode" and self.paged:
             wide = [-(-max(r[i] for r in rows) // rule.block_size) for i in (0, 1)]
-            wider = {s: _widened(op, wide) for s, (op, _) in found.items()}
-            bands = {
-                s: b
-                for s, (op, _) in found.items()
-                if (b := self._bands(op, wider[s], tokens))
-            }
-            found = {s: (wider[s], at) for s, (_, at) in found.items()}
+            wider = {s: (_widened(op, wide), at) for s, (op, at) in found.items()}
+            bands, found = self._bands(found, wider), wider
         found = {s: (_own_rows(_summed(op, rows)), at) for s, (op, at) in found.items()}
         timed = {}  # each leaf, a banded one once a call it holds (`_band_op`)
         for s, (op, at) in found.items():
@@ -2043,6 +2037,7 @@ class Stub:
         self.pooled = {
             s for s, (op, _) in found.items() if at_reach(self.reach_table, shape, op)
         }
+        tokens = sum(row[0] for row in rows)  # a drafter's rows verify its drafts
         self.leaves, self.placed, self.clones = timed, [], {}
         self.written, self.later, self.fills, self.reads = {}, {}, {}, {}
         plans, p, need = None, 0, 1
@@ -2173,36 +2168,53 @@ class Stub:
         later = any(k[:2] == (0, key) for k in self.later)
         return -(-n // o) * o if later else n
 
-    def _bands(self, op, wider, rows) -> list[tuple[int, int, int]]:
-        """ATOM's calls on the logits plane of leaf `op`, a scorer's or a
-        top-k's, as captured, `wider` at a prefill point of `rows` rows, that
-        its record holds, each `(first, end, rows)` of its pass's rows; none
-        where ATOM scores the leaf's rows in one call. ATOM scores a plane in
-        bands of the rows its live score workspace holds at its width
-        (`LogitsWorkspace.logits_rows`, as `fp8_rows` cuts them), so a leaf
-        as long as one of the step's bands at the capture's width is that
-        band, and holds each call at the point's width that ends in it; any
-        other leaf's rows are its own pass's."""
+    def _bands(self, found, wider) -> dict[str, list[tuple[int, int, int]]]:
+        """By leaf of `found` as captured and `wider` at a prefill point, a
+        scorer's or a top-k's, ATOM's calls on its logits plane that its
+        record holds, each `(first, end, rows)` of its pass's rows, where ATOM
+        scores them in more than its one call. ATOM scores a pass's rows in
+        bands its live score workspace holds at the plane's width
+        (`LogitsWorkspace.logits_rows`, as `fp8_rows` cuts them), so the
+        capture's bands of one call are leaves alike but in their rows
+        (`_with_rows`), the widest first, ATOM's cut of their sum at its
+        width; each holds the calls at the point's width that end in its
+        rows. Any other leaf's rows are a pass of their own."""
         builder = getattr(self.runner, "attn_metadata_builder", None)
         work = getattr(getattr(builder, "cache", None), "workspace", None)
-        plane = op["args"].get(PAGE_WIDE.get(op["op"], ("", ""))[1])
-        if work is None or op["op"] not in BANDED or not isinstance(plane, dict):
-            return []
-        if len(plane["shape"]) != 2 or not plane["stride"][0]:  # packed rows
-            return []
+        if work is None:
+            return {}
 
         def calls(rows, width):
             n = work.logits_rows(rows, width)
             return [(a, min(a + n, rows)) for a in range(0, rows, n)]
 
-        own, width = plane["shape"]
-        spans = [(a, b) for a, b in calls(rows, width) if b - a == own]
-        if len(spans) != 1:  # not one of the step's bands: a pass of its own
-            spans, rows = [(0, own)], own
-        [(first, end)] = spans
-        width = wider["args"][PAGE_WIDE[wider["op"]][1]]["shape"][1]
-        held = [(a, b, rows) for a, b in calls(rows, width) if first < b <= end]
-        return [] if held == [(0, rows, rows)] else held
+        def width(op):
+            return op["args"][PAGE_WIDE[op["op"]][1]]["shape"][1]
+
+        kinds = defaultdict(list)  # by kind, each leaf's rows and signature
+        for s, (op, _) in found.items():
+            plane = op["args"].get(PAGE_WIDE.get(op["op"], ("", ""))[1])
+            if op["op"] not in BANDED or not isinstance(plane, dict):
+                continue
+            if len(plane["shape"]) == 2 and plane["stride"][0]:  # not packed rows
+                kind = json.dumps(_with_rows(json.loads(s), None), sort_keys=True)
+                kinds[kind].append((plane["shape"][0], s))
+        out = {}
+        for leaves in kinds.values():
+            leaves.sort(reverse=True)
+            cut = calls(sum(n for n, _ in leaves), width(found[leaves[0][1]][0]))
+            parts = [leaves]
+            if [b - a for a, b in cut] != [n for n, _ in leaves]:
+                parts = [[leaf] for leaf in leaves]  # no one call's bands
+            for part in parts:
+                rows, end = sum(n for n, _ in part), 0
+                at = calls(rows, width(wider[part[0][1]][0]))
+                for n, s in part:
+                    first, end = end, end + n
+                    held = [(a, b, rows) for a, b in at if first < b <= end]
+                    if held != [(0, rows, rows)]:
+                        out[s] = held
+        return out
 
     def _plan(
         self, op, instances, kv, blocks, rows, tokens=None, sig=None, decode=False
@@ -3193,18 +3205,25 @@ def _dispatched(op) -> dict:
 
 
 def _band_op(op, first, end, rows) -> dict:
-    """`op`'s call on rows `[first, end)` of its pass's `rows` (`Stub._bands`):
-    each tensor a row a plane row and each row count cut to the call's, on
-    the operator aiter dispatches at its rows (`_dispatched`); `band` its
-    first row and its pass's rows (`_pass_rows`)."""
-    band = copy.deepcopy(op)
+    """`op`'s call on rows `[first, end)` of its pass's `rows` (`Stub._bands`),
+    its rows cut to the call's (`_with_rows`), on the operator aiter
+    dispatches at them (`_dispatched`); `band` its first row and its pass's
+    rows (`_pass_rows`)."""
+    band = _with_rows(op, end - first)
     band.pop("refuses", None)
-    own = band["args"][PAGE_WIDE[op["op"]][1]]["shape"][0]
-    for _, spec in _specs(band["args"]):
-        if spec["shape"][:1] == [own]:
-            spec["shape"][0] = end - first
-    band["args"] |= {s: end - first for s in ROW_COUNTS if s in band["args"]}
     return _dispatched(band | {"band": (first, rows)})
+
+
+def _with_rows(op, rows) -> dict:
+    """A copy of `op`, a scorer's or a top-k's (`BANDED`), with each tensor a
+    row a plane row, and each row count, at `rows`."""
+    op = copy.deepcopy(op)
+    own = op["args"][PAGE_WIDE[op["op"]][1]]["shape"][0]
+    for _, spec in _specs(op["args"]):
+        if spec["shape"][:1] == [own]:
+            spec["shape"][0] = rows
+    op["args"] |= {s: rows for s in ROW_COUNTS if s in op["args"]}
+    return op
 
 
 def _merged(bands) -> dict:
