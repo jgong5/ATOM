@@ -55,12 +55,8 @@ class Worker(WorkerBase):
     """One TP1 engine's worker, priced and charged on the engine LP's clock."""
 
     def init_device(self) -> None:
-        self.run, self.rt = runfile.spec(), clock.installed()
-        if self.run is None or self.rt is None:
-            raise RuntimeError(
-                f"{__name__}.Worker simulates a run: set {runfile.ENV} and start "
-                "the engine with compass's general plugin installed"
-            )
+        # Widths first: a TP worker or DP engine core process gets no runtime
+        # from plugin.general, so the runtime check would blame the wrong cause.
         pc, sc = self.parallel_config, self.speculative_config
         widths = (
             pc.tensor_parallel_size,
@@ -73,6 +69,12 @@ class Worker(WorkerBase):
                 f"{self.model_config.enforce_eager}, speculative "
                 f"{sc is not None}: the vLLM worker simulates one eager TP1 engine "
                 "with no drafter"
+            )
+        self.run, self.rt = runfile.spec(), clock.installed()
+        if self.run is None or self.rt is None:
+            raise RuntimeError(
+                f"{__name__}.Worker simulates a run: set {runfile.ENV} and start "
+                "the engine with compass's general plugin installed"
             )
         if self.run.get("on_refusal", "mark") != "abort":
             raise ValueError(
