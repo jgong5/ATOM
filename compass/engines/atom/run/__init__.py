@@ -220,9 +220,11 @@ a part under ``stages``, which that stage reads (`host_part`)),
 or in its place ``replay`` (a real run's parity record directory, or for a
 prefill-decode run one holding each deployment's as ``prefill/`` and
 ``decode/``, ``prefill<k>/`` and ``decode<k>/`` above one of a side, and for a
-RapidServe run each engine's as ``prefill/`` and ``decode/``: each step
-ends when the real one did, by `atom.compass.parity.replay`, and the cost
-backend's price reaches only the cost record),
+RapidServe run each engine's as ``prefill/`` and ``decode/``, or a `compass
+record` real's ``steps/``, whose graded client run its own client sends again:
+each step ends when the real one did, by `atom.compass.parity.replay`, and the
+cost backend's price reaches only the cost record; its frontend stamps each
+HTTP intake, `_stamp_sim_intake`),
 ``machine`` (a machine spec mapping), ``store`` (the artifact
 store's root, where `memory` reads the configuration's memory readings) and
 ``backend`` (the backend's ``digest``
@@ -3468,6 +3470,7 @@ def runner(model_runner, tree) -> None:
                 f"this one also has {HOST_ADDITIVE}, which adds host and device "
                 "time the replay does not price"
             )
+        from compass.engines.atom import parity
         from compass.engines.atom.parity.replay import ReplayHost
 
         dp_rank = config.parallel_config.data_parallel_rank
@@ -3475,7 +3478,10 @@ def runner(model_runner, tree) -> None:
         # This engine's record: prefill/, or prefill1/ for engine-P1.
         name = _engine_name(config, run) or ""
         side = {"P": "prefill", "D": "decode"}.get(name[:1], "") + name[1:]
-        replay = ReplayHost(Path(run["replay"]) / side, dp_rank, pp_rank)
+        # This run's own record's intake stamps, which its frontend writes.
+        own = os.environ.get(parity.ENV)
+        intake = Path(own) / INTAKE_RECORD if own else None
+        replay = ReplayHost(Path(run["replay"]) / side, dp_rank, pp_rank, intake)
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
@@ -4114,7 +4120,7 @@ def tokenizer(tok, config) -> None:
     hooks.install(CLOCK_MODULES)
     # Read by the tokenizers library at each call, so it holds from here on.
     os.environ.update(_PARALLEL_TOKENIZER)
-    _stamp_sim_intake()
+    _stamp_sim_intake(run)
     from tokenizers import Tokenizer
 
     from compass.core.loop import wrap_decode, wrap_encode, wrap_encode_batch
@@ -4195,8 +4201,10 @@ def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:
 SIM_INTAKE_STAMPS_ENV = "COMPASS_SIM_INTAKE_STAMPS"
 
 
-def _stamp_sim_intake() -> None:
-    """Under ``COMPASS_SIM_INTAKE_STAMPS=1`` on a simulated frontend that
+def _stamp_sim_intake(run: dict) -> None:
+    """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, or with the run file `run`
+    naming a ``replay``, whose steps a record without arrivals places from the
+    first intake (`parity.replay.ReplayHost`), on a simulated frontend that
     records its steps, `_stamp_intake` on the LP clock (a station job's thread
     reads its job's time), so a simulated burst's path through the frontend
     (``app``, ``body``, ``tmpl``, ``prep``, ``send``, ``out``) reads as a
@@ -4205,7 +4213,8 @@ def _stamp_sim_intake() -> None:
     from compass.engines.atom import parity
 
     record = os.environ.get(parity.ENV)
-    if (os.environ.get(SIM_INTAKE_STAMPS_ENV) or "0") != "1" or not record:
+    stamped = (os.environ.get(SIM_INTAKE_STAMPS_ENV) or "0") == "1" or "replay" in run
+    if not stamped or not record:
         return
 
     def lp_ns() -> int:
