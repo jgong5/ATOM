@@ -154,6 +154,13 @@ real-run command. Copy its server command into blocks by these rules.
   laws pricing the Store's lookups and copies. Every point of the candidate runs
   with that file, each deployment starting its own Store at a port it draws, so
   the block gives the Store no address.
+- **ATOM's in-process LMCache tier**, on a configuration whose instances offload
+  through it (`ATOM_KV_OFFLOAD=lmcache`), is the block's `lmcache_offload`: the
+  absolute path of the file holding the `lmcache_offload` entry that `compass run
+  --lmcache-offload` takes, with the chunk size and replica width it was fitted
+  at and the laws pricing the tier's lookups, stores and loads. Every start of
+  the candidate's points, on one server or xPyD, runs with that file; the tier
+  lives in each rank, so the block gives it no address.
 - **Every other argument and variable** of the server command is kept as the
   recipe gives it; only the next two sections take any out or change one.
 
@@ -716,6 +723,7 @@ which takes it through these steps in order, and keeps these rules:
 | `before it runs, set AIPERF_PYTHON` under a printed command | the shell that ran the search did not set it | set it in the shell that starts the calibration |
 | a candidate `refused` with `ATOM's parser: unrecognized arguments: ...` | a flag ATOM does not have, such as a misspelt one | correct the space file |
 | a candidate `refused` with `--server-port ... is among ATOM's arguments; the driver owns it` | an argument `compass run` assigns, `--host` or a port | leave it out, as What a space file leaves out says |
+| a candidate `refused` with `this deployment offloads KV through lmcache_offload and the run file has no lmcache_offload entry`, or `offloads no KV ... has an lmcache_offload entry` | its instances offload through ATOM's LMCache tier and no block of it names the entry, or a block names one and no instance offloads | the entry's path in its block's `lmcache_offload`, or none (step 1) |
 | a candidate `refused` with `this deployment offloads KV to a Mooncake Store and the run file has no mooncake_store entry` | its prefill offloads to a Mooncake Store and no block of it names the entry | the entry's path in its block's `mooncake_store` (step 1) |
 | an xPyD candidate `refused` with `deploy: router binary ...`, or `deploy: ... No such file or directory: 'atomesh'` | `ATOMESH` names a router built from other router source than the clone's, or is unset with no `atomesh` on `PATH` | build it in the clone and export it ([xPyD](#xpyd-x-prefill-and-y-decode-instances)) |
 | a calibrated candidate still `missing a law` | its calibration failed, or it published into a store holding no platform readings, at another stack than the committed copy's or on a machine with none | its `calibration:` line; resume it, or take its store's `measure device` and `fit device` (step 3), the store `made by: no calibrate.sh command` names when it ended |

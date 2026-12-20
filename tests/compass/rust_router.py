@@ -103,6 +103,9 @@ _KEPT = (
     ("server.rs", "Instant::now", LATENCY, _STARTUP, 1),
     ("server.rs", "tokio::time", LATENCY, _STARTUP, 1),
     ("server.rs", "unbiased select!", LATENCY, "waits for a shutdown signal", 2),
+    ("config/validation.rs", "RandomState", LATENCY, (
+        "the MoRIIO WRITE peers' URLs at startup, checked for membership and "
+        "distinctness; " + _LOOKUP), 1),
     ("core/admission.rs", "tokio::time", BOUND, (
         "the admission queue timeout; with no --max-concurrent-requests a request "
         "queues only for a lock"), 1),
@@ -179,7 +182,9 @@ _KEPT = (
         ("session.rs", "Instant::now", "sweeps the Sessions of unregistered workers", 2),
         ("session.rs", "RandomState", "a Session's open and unsent requests; " + _LOOKUP, 2),
         ("session.rs", "tokio::time", "bounds a Session's opening", 1),
-        ("session.rs", "unbiased select!", "a Session's opening and its inbound reads", 2))),
+        ("session.rs", "unbiased select!", "a Session's opening and its inbound reads", 2),
+        ("pair.rs", "unbiased select!",
+         "races D's opening against P's failure in a P/D pair (upstream PR 4270)", 1))),
     ("routers/grpc/engine/worker_client_cache.rs", "RandomState", LATENCY, _LOOKUP, 1),
     ("routers/grpc/pipeline.rs", "Instant::now", LATENCY, _TIMING, 2),
     ("routers/http_pd_router.rs", "Instant::now", LATENCY, _TIMING, 1),

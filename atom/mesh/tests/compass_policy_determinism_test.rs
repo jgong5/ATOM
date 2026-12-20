@@ -9,7 +9,7 @@ use mesh::{
     core::{DPAwareWorkerBuilder, Worker},
     determinism,
     policies::{
-        tree::Tree, CacheAwareConfig, CacheAwarePolicy, LoadBalancingPolicy, PolicyFactory,
+        tree::Tree, CacheAwareConfig, CacheAwarePolicy, LoadBalancingPolicy, PolicyRegistry,
         RandomPolicy, RoundRobinPolicy, SelectWorkerInfo,
     },
 };
@@ -47,7 +47,7 @@ async fn run(seed: u64) -> Vec<String> {
     });
     cache_aware.init_workers(&workers);
     let sticky_workers = ranks();
-    let sticky = PolicyFactory::create_from_config(&PolicyConfig::dp_sticky());
+    let sticky = PolicyRegistry::new(PolicyConfig::dp_sticky()).get_default_policy();
     for i in 0..48u32 {
         std::thread::sleep(Duration::from_micros(rand::rng().random_range(0..300)));
         determinism::set_now(f64::from(i) * 3000.0);
@@ -136,7 +136,7 @@ async fn one_seed_picks_the_same_ranks_under_shuffled_timing() {
 async fn a_session_idle_past_expiry_on_the_simulated_clock_moves() {
     determinism::enable(0);
     let workers = ranks();
-    let sticky = PolicyFactory::create_from_config(&PolicyConfig::dp_sticky());
+    let sticky = PolicyRegistry::new(PolicyConfig::dp_sticky()).get_default_policy();
     let headers = session("s");
     let info = SelectWorkerInfo {
         headers: Some(&headers),
