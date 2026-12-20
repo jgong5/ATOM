@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The three carriers of a simulated timestamp across HTTP: request, relay and stream.
+"""The four carriers of a simulated timestamp across HTTP: request, relay, stream
+and answer.
 
 A request carries its ``(arrival, seq)`` as a ``compass`` entry of the W3C
 ``tracestate`` header, ``compass=a:<arrival>;s:<seq>``, written before any
@@ -13,7 +14,9 @@ body is read as if it were longer, ``compass=a:<arrival>;s:<seq>;j:<bytes>``
 comment line before each SSE event, ``: compass a=<arrival> s=<seq>``, which
 names the event's channel, ``c=<channel>``, after the seq where a stream bypass
 takes it past the router (`stamp_split_events`); SSE clients skip lines that
-start with a colon. Both pass a router that forwards headers and the stream
+start with a colon. A response that is not streamed, a refusal, carries its
+stamp in a ``compass`` header, ``compass: a=<arrival>;s=<seq>``
+(`answer_header`). Both pass a router that forwards headers and the stream
 unchanged. A prefill response the router relays to decode carries its stamp as
 the ``compass`` field of its ``kv_transfer_params``, ``a:<arrival>;s:<seq>``,
 which the router copies onto the decode request. The arrival is written as
@@ -52,6 +55,9 @@ RELAY_SERVICE = "compass_relay_s"
 _ENTRY = re.compile(rf"a:{_NUM};s:(\d+)")
 _TRACE_ENTRY = re.compile(rf"a:{_NUM};s:(\d+)(?:;j:{_NUM})?(?:;c:([^;,\s]+))?(;n:1)?")
 _COMMENT = re.compile(rf": compass a={_NUM} s=(\d+)(?: c=(\S+))?")
+#: The response header a response that is not streamed carries its stamp in.
+ANSWER_HEADER = "compass"
+_ANSWER = re.compile(rf"a={_NUM};s=(\d+)")
 #: The seq of a stream event that carries its stamp and is no clock message.
 UNSENT = "-"
 _UNSENT_COMMENT = re.compile(rf": compass a={_NUM} s=-")
@@ -206,6 +212,30 @@ def stream_channels(rt) -> tuple[str, str | None]:
     out = rt.table.channels_from(rt.me)
     (final,) = [c.name for c in out if c.name.endswith(":final")] or [None]
     return runtime.channel_of(rt, "stream"), final
+
+
+def answer_channel(rt) -> str | None:
+    """The channel `rt`'s LP stamps a response that is not streamed on
+    (`answer_header`): its stream channel where that leads to the traffic LP
+    and no stream bypass is there; None elsewhere."""
+    names = [c.name for c in rt.table.channels_from(rt.me)]
+    if any(n.endswith(":final") for n in names):
+        return None
+    return next((n for n in names if n.endswith("->traffic:stream")), None)
+
+
+def answer_header(arrival: float, seq: int) -> tuple[bytes, bytes]:
+    """The ASGI header line that stamps a response that is not streamed."""
+    return ANSWER_HEADER.encode(), f"a={arrival!r};s={seq}".encode()
+
+
+def answer_stamp(headers) -> tuple[float, int] | None:
+    """The ``(arrival, seq)`` in the `ANSWER_HEADER` of `headers`, a response's
+    header mapping; None without one."""
+    value = next(
+        (v for k, v in (headers or {}).items() if k.lower() == ANSWER_HEADER), None
+    )
+    return None if value is None else _parse(_ANSWER, value, "response header")
 
 
 def sse_stamp(line: str) -> tuple[float, int | None] | None:
