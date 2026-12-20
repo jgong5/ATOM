@@ -295,19 +295,27 @@ class ClockScan:
             )
         return tuple(found)
 
-    def report(self, reads, scanned: int, allow_listed: int = 0, kept: int = 0) -> str:
+    def report(
+        self,
+        reads,
+        scanned: int,
+        allow_listed: int = 0,
+        kept: int = 0,
+        refused: int = 0,
+    ) -> str:
         """What the check prints. Clean is a line; dirty is the list and the fix.
 
         `allow_listed` is how many of the files in this scan were passed over,
         and `kept` how many reads a site entry kept real, not how long either
         list is. The line reads as a statement about the scan, so it has to be
         one: a tree containing none of the listed files is a tree where nothing
-        was exempted.
+        was exempted, and one with `refused` reads is not clean.
         """
         if not reads:
             by_site = f", {kept} read(s) kept real by site" if kept else ""
+            verdict = "no unhooked read" if refused else "clean"
             return (
-                f"clock-source lint: clean over {scanned} module(s), "
+                f"clock-source lint: {verdict} over {scanned} module(s), "
                 f"{allow_listed} file(s) allow-listed{by_site}"
             )
         lines = [
@@ -346,7 +354,7 @@ class ClockScan:
         allow_listed = sum(1 for path in modules if self.allowed(path) is not None)
         unlisted = unkept(reads, self.sites, self.site)
         kept = len(reads) - len(unlisted)
-        report = self.report(unlisted, len(modules), allow_listed, kept)
+        report = self.report(unlisted, len(modules), allow_listed, kept, len(refused))
         if refused:
             lines = [
                 report,

@@ -596,29 +596,43 @@ def kept():
 
 
 @pytest.mark.parametrize(
-    "sites",
-    [{}, {("scanned/hooked.py", "refused", "time.time_ns"): ("kept real", 1)}],
-    ids=["no_entry", "allow_listed_site"],
+    "files, sites, unhooked, first",
+    [
+        ({}, {}, 3, "clock-source lint: 3 real-clock read(s) on the simulated path:"),
+        (
+            {},
+            {("scanned/hooked.py", "refused", "time.time_ns"): ("kept real", 1)},
+            2,
+            "clock-source lint: 2 real-clock read(s) on the simulated path:",
+        ),
+        (
+            {"scanned/hooked.py": "kept real"},
+            {},
+            0,
+            "clock-source lint: no unhooked read over 2 module(s), 1 file(s) allow-listed",
+        ),
+    ],
+    ids=["no_entry", "allow_listed_site", "allow_listed_file"],
 )
 def test_a_listed_module_s_read_the_shim_lacks_is_refused(
-    tmp_path, monkeypatch, capsys, sites
+    tmp_path, monkeypatch, capsys, files, sites, unhooked, first
 ):
     package = tmp_path / "scanned"
     package.mkdir()
     (package / "__init__.py").write_text("")
     (package / "hooked.py").write_text(REFUSING_MODULE)
     declared = SimpleNamespace(
-        CLOCK_MODULES={"scanned.hooked": ("time",)}, ALLOW_FILES={}, ALLOW_SITES=sites
+        CLOCK_MODULES={"scanned.hooked": ("time",)},
+        ALLOW_FILES=files,
+        ALLOW_SITES=sites,
     )
     monkeypatch.setitem(sys.modules, "compass.engines.fixture.clock_modules", declared)
     assert clock_scan.main([str(package), "--adapter", "fixture"]) == 1
     line = _line(REFUSING_MODULE, "    return time.time_ns()")
     printed = capsys.readouterr().out.splitlines()
+    assert printed[0] == first
     assert printed[-4] == f"  {package / 'hooked.py'}:{line}  time.time_ns  in refused"
-    assert printed[-2:] == [
-        "REFUSED_TIME_READS=1",
-        f"UNHOOKED_TIME_READS={3 - len(sites)}",
-    ]
+    assert printed[-2:] == ["REFUSED_TIME_READS=1", f"UNHOOKED_TIME_READS={unhooked}"]
 
 
 @pytest.mark.parametrize(
