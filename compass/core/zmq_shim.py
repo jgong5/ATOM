@@ -1,24 +1,22 @@
 # SPDX-License-Identifier: MIT
 """`zmq` for the modules whose sockets carry Compass channels.
 
-Every name is pyzmq's own except `Context`, `Poller`, `Socket` and `asyncio`,
-which are chosen on each read: pyzmq's while no LP runtime is installed, so a
-real run makes exactly the objects it did. With a runtime installed, a socket
-made by `Context` is pyzmq's until `bind` or `connect` names an address
-recorded by `clock.name_endpoints`, and from then on it is that channel's
-`WrappedSocket`; `Poller` makes a `WrappedPoller`. `asyncio` is then a module
-whose `Context`, `Poller` and `Socket` are chosen the same way, making an
+Every name is pyzmq's own except `Context`, `Poller` and `Socket`, which are
+chosen on each read: pyzmq's while no LP runtime is installed, so a real run
+makes exactly the objects it did. With a runtime installed, a socket made by
+`Context` is pyzmq's until `bind` or `connect` names an address recorded by
+`clock.name_endpoints`, and from then on it is that channel's `WrappedSocket`;
+`Poller` makes a `WrappedPoller`. `asyncio` is the shim's own module, whose
+`Context`, `Poller` and `Socket` are chosen the same way, making an
 `AsyncWrappedSocket` and an `AsyncWrappedPoller`.
 """
 
-import types
-
 import zmq as _zmq
-import zmq.asyncio as _zmq_asyncio
+from zmq import asyncio  # noqa: F401 - imported so `zmq.asyncio` is bound below
 
 from compass.core import runtime as clock
 
-_SWAPPED = ("Context", "Poller", "Socket", "asyncio")
+_SWAPPED = ("Context", "Poller", "Socket")
 globals().update(
     (k, v)
     for k, v in vars(_zmq).items()
@@ -36,7 +34,6 @@ def __getattr__(name: str):
         "Context": _Context,
         "Poller": lambda: clock.WrappedPoller(rt),
         "Socket": _Socket,
-        "asyncio": _asyncio,
     }[name]
 
 
@@ -112,7 +109,7 @@ class _AsyncSocket(_Socket):
     _OWN = (*_Socket._OWN, "aio", "wake")
     _TO = "aio"
 
-    def __init__(self, aio: _zmq_asyncio.Socket) -> None:
+    def __init__(self, aio: _zmq.asyncio.Socket) -> None:
         self.aio = self.raw = aio
 
     def _wrap(self, rt, channels) -> None:
@@ -124,30 +121,43 @@ class _AsyncChannelSocket(_AsyncSocket, clock.AsyncWrappedSocket):
     """An `AsyncWrappedSocket` that is still the `_AsyncSocket` the framework made."""
 
 
-class _AsyncContext(_zmq_asyncio.Context):
+class _AsyncContext(_zmq.asyncio.Context):
     _instance = None
 
     def socket(self, socket_type: int, **kw) -> _AsyncSocket:
         return _AsyncSocket(super().socket(socket_type, **kw))
 
 
-def _asyncio_getattr(name: str):
-    if name not in _SWAPPED[:3]:
-        raise AttributeError(f"module {_asyncio.__name__!r} has no attribute {name!r}")
-    rt = clock.installed()
-    if rt is None:
-        return getattr(_zmq_asyncio, name)
-    return {
-        "Context": _AsyncContext,
-        "Poller": lambda: clock.AsyncWrappedPoller(rt),
-        "Socket": _AsyncSocket,
-    }[name]
+def _asyncio_module():
+    """`zmq.asyncio` for the same modules: every name pyzmq's own except
+    `Context`, `Poller` and `Socket`, chosen on each read as the shim's are,
+    making an `AsyncWrappedSocket` and an `AsyncWrappedPoller` under a runtime."""
+    import types
+
+    aio = _zmq.asyncio
+    module = types.ModuleType(f"{__name__}.asyncio", aio.__doc__)
+    vars(module).update(
+        (k, v)
+        for k, v in vars(aio).items()
+        if not k.startswith("__") and k not in _SWAPPED
+    )
+
+    def swapped(name: str):
+        if name not in _SWAPPED:
+            raise AttributeError(
+                f"module {module.__name__!r} has no attribute {name!r}"
+            )
+        rt = clock.installed()
+        if rt is None:
+            return getattr(aio, name)
+        return {
+            "Context": _AsyncContext,
+            "Poller": lambda: clock.AsyncWrappedPoller(rt),
+            "Socket": _AsyncSocket,
+        }[name]
+
+    module.__getattr__ = swapped
+    return module
 
 
-_asyncio = types.ModuleType(f"{__name__}.asyncio", _zmq_asyncio.__doc__)
-vars(_asyncio).update(
-    (k, v)
-    for k, v in vars(_zmq_asyncio).items()
-    if not k.startswith("__") and k not in _SWAPPED
-)
-_asyncio.__getattr__ = _asyncio_getattr
+asyncio = _asyncio_module()  # noqa: F811 - in place of pyzmq's

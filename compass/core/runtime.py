@@ -70,7 +70,6 @@ the rounds left again, and a parked member parks again. An own step counts the
 sends offered while it walks as made before it (#3767).
 """
 
-import asyncio
 import contextlib
 import json
 import logging
@@ -81,7 +80,6 @@ import queue
 import threading
 
 import zmq
-import zmq.asyncio
 
 from compass.core.clock import ChannelTable, LpId
 from compass.core.clock.channels import ReceiveMode
@@ -1171,6 +1169,8 @@ class AsyncWrappedSocket(WrappedSocket):
         return self.send_multipart([data], at=at, **kw)
 
     def send_multipart(self, frames: list, *, at: float | None = None, **kw):
+        import asyncio  # here, not at the top: an import there would move `atom_digest`
+
         WrappedSocket.send_multipart(self, frames, at=at, **kw)
         done = asyncio.get_running_loop().create_future()
         done.set_result(None)
@@ -1183,6 +1183,8 @@ class AsyncWrappedSocket(WrappedSocket):
         return self._read(flags, copy, lambda frame: [frame])
 
     def _read(self, flags: int, copy: bool, shape):
+        import asyncio
+
         if self.rt.table.recv_mode(self.ch) is not ReceiveMode.INLINE:
             # The owner would wait in its release for a read only it can make.
             raise RuntimeError(
@@ -1192,7 +1194,7 @@ class AsyncWrappedSocket(WrappedSocket):
         if not flags & zmq.NOBLOCK:
             return asyncio.ensure_future(self._next(copy, shape))
         got = asyncio.get_running_loop().create_future()
-        self.pull()
+        self.settle()
         if self.ready():
             got.set_result(shape(self._take_inline(copy)))
         else:
@@ -1211,6 +1213,10 @@ class AsyncWrappedPoller(WrappedPoller):
     runs out in LP time."""
 
     async def poll(self, timeout: int | None = None) -> list[tuple]:
+        import asyncio
+
+        import zmq.asyncio
+
         loop = asyncio.get_running_loop()
         end = None if timeout is None or timeout < 0 else loop.time() + timeout / 1e3
         wrapped = [s for s in self.socks if isinstance(s, AsyncWrappedSocket)]
@@ -1219,7 +1225,7 @@ class AsyncWrappedPoller(WrappedPoller):
         while True:
             for s in wrapped:
                 s.wake.clear()
-                s.pull()
+                s.settle()  # an earlier frame still in flight is handed over first
             ready = [
                 s
                 for s, w in zip(self.socks, waits)

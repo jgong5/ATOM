@@ -603,7 +603,7 @@ COMPASS_ONLY = {
     "../compass/core/time_shim.py": {"read_time", "read_perf_counter"},
     "../compass/core/zmq_shim.py": {
         *("_Socket", "_ChannelSocket", "_Context", "_AsyncSocket"),
-        *("_AsyncChannelSocket", "_AsyncContext", "_asyncio_getattr", "_asyncio"),
+        *("_AsyncChannelSocket", "_AsyncContext", "_asyncio_module", "asyncio"),
     },
 }
 #: The `COMPASS_ONLY` paths outside the package.

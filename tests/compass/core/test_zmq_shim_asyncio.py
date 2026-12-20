@@ -5,10 +5,13 @@
 asyncio socket on a recorded address carries its channel, and its reads and
 poller wait on the LP clock, as vLLM's API server reads its engines' output."""
 
+import asyncio
 import math
 import threading
 import uuid
+from types import SimpleNamespace
 
+import pytest
 import zmq
 import zmq.asyncio
 
@@ -16,19 +19,17 @@ from compass.core import clock_transport, zmq_shim
 from compass.core import runtime as clock
 from compass.core.clock import ChannelTable, ClockAuthority, LpId, LpRegistry
 from compass.core.loop import CompassEventLoop
+from tests.compass.clock.test_lp_runtime import FakeConn
 
 FRONTEND, ENGINE = LpId("frontend"), LpId("engine")
 REQ, OUT = "frontend->engine:request#dp0", "engine->frontend:output#dp0"
 
 
 def test_without_a_runtime_the_asyncio_names_are_pyzmqs():
-    assert zmq_shim.asyncio is zmq.asyncio
     names = ("Context", "Poller", "Socket")
-    # The shim's own module, held from a run, also hands out pyzmq's after it.
-    for space in (zmq_shim.asyncio, zmq_shim._asyncio):
-        assert [getattr(space, n) for n in names] == [
-            getattr(zmq.asyncio, n) for n in names
-        ]
+    assert [getattr(zmq_shim.asyncio, n) for n in names] == [
+        getattr(zmq.asyncio, n) for n in names
+    ]
 
 
 def test_an_asyncio_push_reaches_a_sync_pull_and_replies_wait_on_the_lp_clock(
@@ -103,3 +104,53 @@ def test_an_asyncio_push_reaches_a_sync_pull_and_replies_wait_on_the_lp_clock(
     assert got == [(b"request", 0.001)]
     assert result == (b"first", True, b"second", [[], 0.001, 0.002, 0.006])
     assert authority.final_clocks is not None and rt.now == math.inf
+
+
+@pytest.mark.parametrize("noblock", [False, True], ids=["await", "noblock"])
+def test_a_frame_released_while_in_flight_is_handed_over_before_a_later_one(noblock):
+    """Two engines send to one asyncio PULL, as on a DP output socket; the
+    earlier frame, on the second channel, is released before it is sent."""
+    out1, engine1 = "engine1->frontend:output#dp1", LpId("engine1")
+    registry = LpRegistry()
+    for lp in (FRONTEND, ENGINE, engine1):
+        registry.register(lp)
+    table = ChannelTable(registry)
+    table.declare(OUT, ENGINE, FRONTEND, 0.001, "inline")
+    table.declare(out1, engine1, FRONTEND, 0.001, "inline")
+    rt = clock.LPRuntime(
+        FRONTEND, table, FakeConn((0.003, {OUT: [(0, 0.002)], out1: [(0, 0.001)]}))
+    )
+    sender = clock.LPRuntime(ENGINE, table, FakeConn())
+    rt.start_run()
+    sender.start_run()
+    ctx, addr = zmq.Context(), f"inproc://test-zmq-asyncio-{uuid.uuid4().hex}"
+
+    def tx(ch, stamp):  # stamped as the channel's relay hands it over
+        ws = clock.WrappedSocket(sender, ctx.socket(zmq.PUSH), ch)
+        ws.relay = SimpleNamespace(take_stamp=lambda: stamp)
+        ws.raw.connect(addr)
+        return ws
+
+    async def frontend():
+        pull = zmq.asyncio.Context(ctx).socket(zmq.PULL)
+        pull.bind(addr)
+        later, earlier = tx(OUT, (0.002, 0)), tx(out1, (0.001, 0))
+        timer = threading.Timer(0.2, earlier.send, (b"earlier",))
+        try:
+            rx = clock.AsyncWrappedSocket(rt, pull, OUT, out1)
+            later.send(b"later")
+            rt.next_event(math.inf)  # releases both
+            timer.start()
+            if noblock:
+                return [rx.recv(flags=zmq.NOBLOCK).result() for _ in range(2)]
+            return [await rx.recv() for _ in range(2)]
+        finally:
+            if timer.is_alive():
+                timer.join()
+            for s in (pull, later.raw, earlier.raw):
+                s.close(linger=0)
+
+    try:
+        assert asyncio.run(frontend()) == [b"earlier", b"later"]
+    finally:
+        ctx.term()
