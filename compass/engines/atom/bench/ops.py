@@ -1741,7 +1741,16 @@ class Stub:
                         clones = self.clones
                         if field in writes:
                             clones = self.written.setdefault(op["op"], {})
-                        meta[sig, path] = name, _deep(view, {}, clones)
+                        if name.startswith("workspace.") and not index:
+                            # V4.1's score workspace, as tall as the batched
+                            # tokens and as wide as `max_model_len`, taken live
+                            # as ATOM passes every pass the one: a pass writes
+                            # what it reads of it first (`unit_tiles`, its
+                            # scorers), and the tables a placement wrote are
+                            # bound apart and cloned (`_index`)
+                            meta[sig, path] = name, view
+                        else:
+                            meta[sig, path] = name, _deep(view, {}, clones)
                         later = QUERIED.get(key)  # live where a decoder plan is
                         if (
                             later in live
