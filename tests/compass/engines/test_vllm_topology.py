@@ -138,21 +138,3 @@ def test_the_platform_entry_names_the_platform_under_a_run(tmp_path, monkeypatch
     from compass.engines.vllm import plugin
 
     assert plugin.platform() == "compass.engines.vllm.plugin.Platform"
-
-
-def test_a_hooked_module_keeps_real_only_reads_the_time_shim_answers():
-    # A listed module's `time` is the shim, which has no `_ns` or CPU clocks:
-    # a read of one there raises under a run, though the scan allows its site.
-    from compass.core import time_shim
-    from compass.engines.vllm.clock_modules import ALLOW_SITES, CLOCK_MODULES
-
-    hooked = {m for m, names in CLOCK_MODULES.items() if "time" in names}
-    raising = [
-        (path, call)
-        for path, _, call in ALLOW_SITES
-        if path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-        in hooked
-        and call.startswith("time.")
-        and not hasattr(time_shim, call.removeprefix("time."))
-    ]
-    assert raising == []

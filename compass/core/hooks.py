@@ -8,9 +8,9 @@ loop take the simulated run's, each with the names of its globals that bind
 them. `install` rebinds each such global by what it is bound to:
 
 - the `time` module: `compass.core.time_shim`;
-- `time.time`, `time.monotonic`, `time.perf_counter` (as `from time import
-  monotonic` binds them): the shim's `read_time`, `read_monotonic`,
-  `read_perf_counter`;
+- `time.time`, `time.monotonic`, `time.perf_counter` and their `_ns` forms
+  (as `from time import monotonic` binds them): the shim's reader for each,
+  `time_shim.READERS`;
 - the `zmq` module: `compass.core.zmq_shim`;
 - an asyncio loop factory (`asyncio.new_event_loop`, `uvloop.new_event_loop`
   or an event loop class): `compass.core.loop.CompassEventLoop`.
@@ -57,8 +57,8 @@ def _rebind(module, names: tuple[str, ...]) -> None:
         if id(held) not in hooks:
             raise ValueError(
                 f"{module.__name__}.{name} binds {held!r}: install hooks the time "
-                "module and its time, monotonic and perf_counter, the zmq "
-                "module and an asyncio loop factory"
+                "module, its time, monotonic and perf_counter and their _ns "
+                "forms, the zmq module and an asyncio loop factory"
             )
         setattr(module, name, hooks[id(held)])
 
@@ -73,9 +73,7 @@ def _hooks() -> dict[int, object]:
 
     hooks = {
         time: time_shim,
-        time.time: time_shim.read_time,
-        time.monotonic: time_shim.read_monotonic,
-        time.perf_counter: time_shim.read_perf_counter,
+        **{getattr(time, name): read for name, read in time_shim.READERS.items()},
         zmq: zmq_shim,
         asyncio.new_event_loop: CompassEventLoop,
     }
