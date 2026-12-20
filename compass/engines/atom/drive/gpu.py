@@ -34,6 +34,8 @@ from contextlib import contextmanager, suppress
 from functools import cache, partial
 from pathlib import Path
 
+from compass.cost.refusal import Refusal
+
 PREFLIGHT = Path(__file__).resolve().parents[4] / "scripts/compass/preflight.sh"
 #: preflight.sh bounds its own rocminfo at 25 s; this bounds the rest of it.
 PREFLIGHT_TIMEOUT_S = 300
@@ -52,7 +54,7 @@ DEV_KFD = Path("/dev/kfd")
 _ADDED: dict[int, str] = {}
 
 
-class GpuRefusal(Exception):
+class GpuRefusal(Refusal):
     """A GPU the run did not have to itself, or a node preflight.sh failed on."""
 
 

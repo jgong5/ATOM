@@ -25,6 +25,7 @@ from atom.compass.bench import ops
 from atom.compass.capture.forward import decode, structure
 from atom.compass.capture.graph import Traced
 from atom.compass.ir import Graph, Op
+from atom.compass.run import traced_source
 
 ARCH = "gfx942"
 #: Each field a graph's key holds beside its structure and shape, with the
@@ -68,13 +69,15 @@ def published(monkeypatch, store, config, leaf, field=None):
     `leaf` at, in a process reading this one's ATOM source and torch, or with
     `field`'s axis read as `OTHER` reads it."""
     [(graph, model, declared)] = tracer(config, leaf).trace([decode(2)], [])
-    under = capture.traced_under()
+    under = capture.traced_under(traced_source())
     if field:
         axis, reading = OTHER[field]
         under = {**under, axis: reading}
     with monkeypatch.context() as m:
-        m.setattr(capture, "traced_under", lambda: under)
-        return capture.publish(store, graph, model, declared, 1, [], "trace ops")
+        m.setattr(capture, "traced_under", lambda source: under)
+        return capture.publish(
+            store, graph, model, declared, 1, [], "trace ops", traced_source()
+        )
 
 
 def lookup(monkeypatch, store, config, leaf):
@@ -98,7 +101,7 @@ def test_a_run_traces_again_a_graph_traced_under_another_and_publishes_it_beside
 
     assert run("decode", 2, 2)["op"] == "aiter.here"
     assert lazy["lazy_traces"] == 1
-    here = capture.graph_key(other.values["structure"], "decode B=2")
+    here = capture.graph_key(other.values["structure"], "decode B=2", traced_source())
     assert [k for k in here.values if here.values[k] != other.values[k]] == [field]
     assert store.read(other).key == other and store.read(here).key == here
 
@@ -109,7 +112,7 @@ def test_a_reader_that_traces_nothing_names_the_field_another_s_graph_differs_in
 ):
     store = ArtifactStore(tmp_path / "store")
     other = published(monkeypatch, store, config, "aiter.other", field)
-    here = capture.graph_key(other.values["structure"], "decode B=2")
+    here = capture.graph_key(other.values["structure"], "decode B=2", traced_source())
     named = (
         f"differs in {field} {other.values[field]!r} in the graph and "
         f"{here.values[field]!r} here"

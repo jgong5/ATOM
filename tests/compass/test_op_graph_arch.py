@@ -24,7 +24,7 @@ from atom.compass.artifacts import (
 from atom.compass.bench import ops
 from atom.compass.capture import driverless, graph_key
 from atom.compass.capture.forward import decode, structure
-from atom.compass.run import _op_graphs, graph_readings
+from atom.compass.run import _op_graphs, graph_readings, traced_source
 
 ARCHES = ("gfx942", "gfx950")
 RANK = Topology().ranks()[0]
@@ -72,7 +72,7 @@ def store(tmp_path, config, monkeypatch):
     store = ArtifactStore(str(tmp_path / "store"))
     for arch in ARCHES:
         _device(monkeypatch, driverless._props(arch))
-        key = graph_key(structure(config, "decode"), "decode B=2")
+        key = graph_key(structure(config, "decode"), "decode B=2", traced_source())
         store.publish(
             key,
             provenance=stanza("compass trace ops"),
