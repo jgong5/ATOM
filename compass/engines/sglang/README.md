@@ -54,6 +54,9 @@ frontend directly. Each hop's lookahead is the run file's `admission_s`,
 
 In the SGLang container:
 
-    python -m compass.tools.clock_scan /sgl-workspace/sglang/python/sglang --adapter sglang
+    PYTHONPATH=/sgl-workspace/sglang/python \
+        python -m compass.tools.clock_scan /sgl-workspace/sglang/python/sglang --adapter sglang
 
-prints `UNHOOKED_TIME_READS=0`.
+prints `UNHOOKED_TIME_READS=0`. SGLang is installed editable and `sglang.srt`
+has no `__init__.py`, so the scan names its modules only with the source on
+`sys.path`.
