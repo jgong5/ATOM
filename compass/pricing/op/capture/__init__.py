@@ -310,8 +310,9 @@ def files_reading(files: dict):
 def files_of(reads) -> dict:
     """The files under `ROOTS` this process has run or read, as
     ``{root: {path under it: file_reading}}``: each module it imported, whose
-    body ran, and each file of `reads` (`forward.watch_reads`). A module's
-    path is read off its own namespace, past any `__getattr__` it defines."""
+    body ran, and each file of `reads` (`forward.watch_reads`), less FlyDSL's
+    cache (`_place`). A module's path is read off its own namespace, past any
+    `__getattr__` it defines."""
     modules = [m for m in list(sys.modules.values()) if isinstance(m, ModuleType)]
     paths = [vars(m).get("__file__") for m in modules]
     held = {}
@@ -332,8 +333,15 @@ def _roots() -> dict:
 @functools.cache
 def _place(path: str) -> tuple[str, str] | None:
     """The root of `ROOTS` that holds the file at `path`, and its path under
-    that root; None for a file of no root, or one Python compiled."""
+    that root; None for a file of no root, one Python compiled, or one in
+    FlyDSL's cache (``FLYDSL_RUNTIME_CACHE_DIR``), which aiter points into its
+    own tree: a trace fills it as it compiles kernels from files a graph
+    states, so another container of the same image and tree lacks what it
+    built."""
     real = pathlib.Path(path).resolve()
+    cache = os.environ.get("FLYDSL_RUNTIME_CACHE_DIR")
+    if cache and real.is_relative_to(pathlib.Path(cache).resolve()):
+        return None
     for name, root in _roots().items():
         if real.is_relative_to(root) and real.suffix not in (".pyc", ".so"):
             return name, str(real.relative_to(root))

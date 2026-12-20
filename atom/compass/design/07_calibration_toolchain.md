@@ -1441,7 +1441,10 @@ Consequences worth noting:
   read as the host key reads it. A lookup reads a graph while each of them reads as it
   did, checked once a process, so an edit to a file no trace ran, another model or the
   server, misses no graph. A module imported counts whether or not a function of it ran:
-  its body defines what code elsewhere reads, an aiter op's schema among them. What the
+  its body defines what code elsewhere reads, an aiter op's schema among them. A file in
+  FlyDSL's cache, which aiter points into its own tree, is not one of them: a trace fills
+  that cache as it compiles kernels from files the graph states, so another container of
+  the same image and tree lacks what it built (#5188). What the
   files cannot hold stays keyed by version: torch's C++ meta and fake registrations, by
   the torch in the key. aiter registers no op in C++, and no compiled aiter code runs in
   a capture: a V4-Pro prefill capture made no call into a compiled aiter module, and
