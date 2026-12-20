@@ -15,6 +15,7 @@ on the router's messages. Skips by name as ``test_harness_pacing.py`` does.
 """
 
 import asyncio
+import collections
 import contextlib
 import heapq
 import json
@@ -584,7 +585,7 @@ class ScriptedRuntime:
 
     def __init__(self, script, stream=STREAM) -> None:
         self.now, self.script, self.seq = 0.0, list(script), 0
-        self.stream, self.released = stream, {stream: set()}
+        self.stream, self.released = stream, collections.defaultdict(set)
         self.calls = []
 
     def stamp_send(self, ch, at=None):
