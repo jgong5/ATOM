@@ -4,8 +4,11 @@
 ATOM's `Scheduler` drives the simulated runner's `forward` on one DP rank, as in
 `test_parity_record.py`; a "real" record is that run with entry and exit
 times written in, and the replay is the same run with `ReplayHost` as its host.
+A `compass record` real's record holds no ARRIVALS: its replay runs from its
+graded client run's first HTTP intake, and the simulated run's own.
 """
 
+import asyncio
 import http.server
 import json
 import queue
@@ -14,27 +17,29 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from test_dp_slice import DP_MACHINE
 from test_memory_readings import META_8B
-from test_parity_record import BLOCK, _config, _prompt, _Runner
+from test_parity_record import BLOCK, _config, _key, _prompt, _Runner
 from test_pd_slice import PD
+from test_record_host_stamps import _post, _server, patched, tok  # noqa: F401
 from test_run_step_grid import B37, decode, deployment
 from test_vertical_slice import _run_file
 
 from atom.compass import run as compass_run
 from atom.compass.clock import LpId
 from atom.compass.parity import ENV, compare, read, traffic
-from atom.compass.parity.replay import ReplayHost
+from atom.compass.parity.replay import EXPORT, ReplayHost, request_intakes
 from atom.compass.runner.overrides import RunnerRefusal, _says_why
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime, charge
-from compass.cost.records import ARRIVALS
+from compass.cost.records import ARRIVALS, INTAKE_RECORD, LOCAL
 from compass.engines.atom.topology import single_engine_table
 
 #: Worker-clock nanoseconds: the first send, and step i's entry and exit.
@@ -64,14 +69,16 @@ def _run(directory, monkeypatch, late=(None, 0), replay=None, at=None):
     `late[1]`, or with `at`, once the engine LP's clock reaches `at`; with
     `replay`, a record directory, each step ended by its `ReplayHost` on a
     clock its replies advance, through `clock.charge` with `at`, and priced by
-    `_Runner`'s step stub. Returns that clock after each step, the runner, and
+    `_Runner`'s step stub; a record with no ARRIVALS is placed at the first
+    intake the stamps in `directory`, the simulated run's record, hold. Returns that clock after each step, the runner, and
     the requests in each step."""
     monkeypatch.setenv(ENV, str(directory))
     config = _config()
     scheduler, runner = Scheduler(config), _Runner(config)
     now = [0.0]
     if replay is not None:
-        runner.compass_host = host = ReplayHost(replay, 0)
+        intake = directory / INTAKE_RECORD  # the simulated run's own stamps
+        runner.compass_host = host = ReplayHost(replay, 0, intake=intake)
         host.now = lambda: now[0]
     params = SamplingParams(max_tokens=3, ignore_eos=True)
     sequences = [Sequence(_prompt(i), BLOCK, sampling_params=params) for i in range(4)]
@@ -237,6 +244,95 @@ def test_a_step_past_the_end_of_the_real_record_ends_the_run_by_name(
     why = f"replay: {directory} stage 0 dp0 has 2 steps, and this is step 2"
     with pytest.raises(RunnerRefusal, match=f"^{re.escape(why)}$"):
         _run(tmp_path / "sim", monkeypatch, replay=directory)
+
+
+#: Monotonic ns of a `compass record` real: an earlier request's intake, a
+#: health probe's, the graded client run's first intake, its warmup's, and
+#: the entry of its first step.
+EARLIER, PROBE, INTAKE, GRADED = 8_000_000, 20_000_000, 30_000_000, 40_000_000
+
+
+def _graded(real, monkeypatch):
+    """`_run`'s record in ``real/steps``, timed as a `compass record` real's
+    graded client run, request 0 its warmup: a dummy step at start and an
+    earlier request's step before it, its HTTP intake stamps, its export, and
+    no ARRIVALS. Returns the requests in each of its steps."""
+    steps = real / "steps"
+    _, _, members = _run(steps, monkeypatch)
+    lines = [json.loads(s) for s in (steps / "dp0.jsonl").read_text().splitlines()]
+    for i, step in enumerate(lines):
+        enter = GRADED + ENTER * i
+        step.update(step=i + 2, t_enter_ns=enter, t_exit_ns=enter + EXIT)
+    start = dict(lines[0], step=0, is_dummy_run=True, batch=[], named=[])
+    start.update(t_enter_ns=0, t_exit_ns=EXIT)
+    earlier = dict(lines[0], step=1, batch=[[99, 8, 8]], named=[[99, "smoke"]])
+    earlier.update(t_enter_ns=EARLIER + 1, t_exit_ns=EARLIER + EXIT)
+    lines = [start, earlier, *lines]
+    (steps / "dp0.jsonl").write_text("".join(json.dumps(s) + "\n" for s in lines))
+    # A health probe's app call reads no body; the warmup's request comes in
+    # with another of the client run's.
+    stamps = [(EARLIER, "app"), (EARLIER, "body"), (PROBE, "app")]
+    stamps += [(INTAKE, "app"), (INTAKE + 1, "app"), (INTAKE + 2, "body")]
+    (steps / INTAKE_RECORD).write_text(
+        "".join(f"{t} 7 {kind} {t} 0 0 0\n" for t, kind in stamps)
+    )
+    sent = {"trace": "t", "sampling": {}}
+    keys = [_key(_prompt(i)) for i in range(4)]
+    export = {"requests": dict.fromkeys(keys[1:], sent), "warmup": {keys[0]: sent}}
+    (real / EXPORT).parent.mkdir()
+    (real / EXPORT).write_text(json.dumps(export))
+    return members
+
+
+def test_a_record_with_no_arrivals_replays_its_graded_client_run_from_its_first_intake(
+    tmp_path, monkeypatch
+):
+    real, sim = tmp_path / "real", tmp_path / "sim"
+    members = _graded(real, monkeypatch)
+    n = len(members)
+    # The simulated run's frontend stamps a probe, then the first request, on
+    # its LP clock, into the file it keeps while it serves.
+    sim.mkdir()
+    own = compass_run._LineFile(sim / INTAKE_RECORD)
+    for t, kind in [(1.0, "app"), (1.5, "app"), (1.5, "body")]:
+        own.write(f"{round(t * 1e9)} 7 {kind} {round(t * 1e9)} 0 0 0\n")
+    try:
+        clock, _, took = _run(sim, monkeypatch, replay=real / "steps")
+    finally:
+        compass_run._move_line_files()  # as the server exits
+
+    assert took == members
+    ends = [GRADED + ENTER * i + EXIT for i in range(n)]
+    assert clock == pytest.approx([1.5 + (t - INTAKE) / 1e9 for t in ends])
+    # The record reads whole, its start and the earlier request's step too.
+    assert len(read(real / "steps")[0]) == n + 2
+    path = real / "steps" / "dp0.jsonl"
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:-1]))
+    why = f"replay: {real / 'steps'} stage 0 dp0 has {n - 1} steps, and this is step"
+    with pytest.raises(RunnerRefusal, match=f"^{re.escape(why)} {n - 1}$"):
+        _run(sim, monkeypatch, replay=real / "steps")
+
+
+def test_a_run_file_naming_a_replay_has_its_frontend_stamp_each_intake(
+    patched, tok, monkeypatch, tmp_path  # noqa: F811
+):
+    steps = tmp_path / "steps"
+    monkeypatch.setenv(ENV, str(steps))
+    app = _server(tok)  # the engine is built before the server wraps
+    run = tmp_path / "run.json"
+    run.write_text(json.dumps({"bound_s": 600.0, "replay": str(tmp_path / "real")}))
+    monkeypatch.setenv(compass_run.ENV, str(run))
+    monkeypatch.setattr(compass_run, "_sim_intake", None)
+    compass_run.tokenizer(tok, None)
+    body = json.dumps({"messages": [{"role": "user", "content": "hi there"}]})
+    try:
+        asyncio.run(_post(app, body.encode()))
+        # Where the replay reads them while the server runs.
+        held = (steps / (INTAKE_RECORD + LOCAL)).read_text().strip()
+        rows = [line.split() for line in Path(held).read_text().splitlines()]
+        assert request_intakes(held) == [int(r[3]) for r in rows if r[2] == "app"]
+    finally:
+        compass_run._move_line_files()  # as the server exits
 
 
 def test_a_run_file_naming_a_record_replays_it_on_the_engine_clock(
