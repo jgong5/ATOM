@@ -242,7 +242,10 @@ def test_measure_ops_binds_the_staging_planes_where_prefill_window_splits_them(
         offsets = past, rows * dim + past // 32
         for i, (slot, offset) in enumerate(zip(slots, offsets)):
             why = r["op"], slot, r["bound"], r["why"]
-            assert r["bound"][slot] == f"step.prefill_window_staging.{part}.{i}", why
+            # gfx950's fused attention takes its scales raw, uint8, from
+            # ROCm/aiter PR 9115 on: the plane as the staging launch writes it
+            plane = "planes" if (r["op"], i) == (FP8["gfx950"], 1) else part
+            assert r["bound"][slot] == f"step.prefill_window_staging.{plane}.{i}", why
             name, _, at = r["identity"][slot].rpartition("+")
             assert name.endswith(".prefill_window_staging") and int(at) == offset, why
         if r["op"] == FP8[arch]:

@@ -83,7 +83,7 @@ with forward._patches(recorder):
     # initialized groups, as ATOM's PAGE-backed checkpoints require.
     from atom.model_engine import model_runner as mr
     agree = mr.agree_kv_budget
-    mr.agree_kv_budget = lambda free, budget, kept, groups: agree(free, budget, kept, ())
+    mr.agree_kv_budget = lambda free, budget, groups: agree(free, budget, ())
     mr.kv_blocks_differ_across_ranks = lambda config: False
     runner._agree_pipeline_checkpoint_spec = lambda spec: spec
     runner._agree_pipeline_transfer = lambda transfer: None

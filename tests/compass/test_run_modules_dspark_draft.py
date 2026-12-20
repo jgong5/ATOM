@@ -255,9 +255,11 @@ def test_the_m31_dspark_draft_at_tp4_classifies_every_module(built):
     assert not [m for m in built["modules"] if m[2] == "unclassified"]
     # The pass over the target's rows: fc over the two joined taps and its
     # norm, then each layer's QKV projection (16 heads and one KV head of 128
-    # a rank), K norm and rotation.
+    # a rank), K norm and rotation. fc is column-parallel since upstream PR
+    # 4300: a rank computes 6144 / 4 of its output columns, which
+    # `context_fc_out` all-gathers outside any module.
     assert context == {
-        (CONTEXT, "gemm", (6144, 12288), "bf16", 1): 1,
+        (CONTEXT, "gemm", (1536, 12288), "bf16", 1): 1,
         (CONTEXT, "norm", (6144,), "bf16", 1): 1,
         (CONTEXT, "gemm", (2304, 6144), "bf16", 1): 2,
         (CONTEXT, "norm", (128,), "bf16", 1): 2,

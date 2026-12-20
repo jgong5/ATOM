@@ -170,6 +170,11 @@ def test_a_record_splits_by_the_exports_aiperf_s_raw_records_give(
         while scheduler.has_unfinished_requests():
             scheduled = scheduler.schedule()
             if scheduled is None or scheduled[0] is None or not scheduled[0].req_ids:
+                # ATOM's `flush_owed_output` (upstream PR 4289)
+                if scheduler.owes_output():
+                    scheduler.postprocess(
+                        (), runner.flush_deferred_output(), batch=None
+                    )
                 continue
             batch, seqs = scheduled
             scheduler.postprocess(
