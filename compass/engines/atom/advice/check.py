@@ -104,8 +104,8 @@ in: `compass run`, or `deploy.sh run` on xPyD with `ROUTER`'s router arguments,
 each side's variables its instance's own, under its side pair's run switches
 and its candidate's topology (`serving`); a point offloading to an
 lmcache server with the run file's ``lmcache`` entry, its server at the point's
-own port; a point of a candidate naming a Mooncake Store's entry with that file,
-every point the same.
+own port; a point of a candidate naming a Mooncake Store's entry or an
+``lmcache_offload`` one with that file, every point the same.
 A point answers once the start's ``server.json`` names it, and is
 ``searchable``; a start that leaves first, or does not answer in `START_S`,
 refuses the candidate with the start's last line and each log's first raised
@@ -538,7 +538,9 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     point with an ``lmcache_port`` takes ``--lmcache``, its entry written
     beside `at` (`_lmcache`); a point of a candidate naming a
     ``mooncake_store`` entry takes ``--mooncake-store`` and that file, as each
-    of its points does, since each deployment's Store binds a port of its own.
+    of its points does, since each deployment's Store binds a port of its own;
+    one naming an ``lmcache_offload`` entry, ``--lmcache-offload`` and that
+    file, which an offloading instance's start refuses without.
     A ValueError says why a point cannot reach its lmcache server. A law
     verdict stating another aiter build (`reuse.law`) needs the platform named,
     so the run reads each side's laws at its own build: where `machine` names
@@ -553,8 +555,9 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     for flag, i in (("--step-linear", 0), ("--host-laws", 1)):
         for value in dict.fromkeys(v["run"][i] for v in verdicts["law"].values()):
             flags += [flag, value]
-    if "mooncake_store" in candidate:
-        flags += ["--mooncake-store", candidate["mooncake_store"]]
+    for entry in ("lmcache_offload", "mooncake_store"):
+        if entry in candidate:
+            flags += ["--" + entry.replace("_", "-"), candidate[entry]]
     sides, driven = point["instances"], False
     if "lmcache_port" in point:
         entry, sides, driven = _lmcache(candidate, point, at)
