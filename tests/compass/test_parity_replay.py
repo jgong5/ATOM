@@ -302,8 +302,11 @@ def test_a_record_with_no_arrivals_replays_its_graded_client_run_from_its_first_
         compass_run._move_line_files()  # as the server exits
 
     assert took == members
+    # The warmup's intake is the app call right before its body read.
+    origin = INTAKE + 1
     ends = [GRADED + ENTER * i + EXIT for i in range(n)]
-    assert clock == pytest.approx([1.5 + (t - INTAKE) / 1e9 for t in ends])
+    expected = [1.5 + (t - origin) / 1e9 for t in ends]
+    assert clock == pytest.approx(expected, abs=1e-10)
     # The record reads whole, its start and the earlier request's step too.
     assert len(read(real / "steps")[0]) == n + 2
     path = real / "steps" / "dp0.jsonl"
