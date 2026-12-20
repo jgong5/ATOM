@@ -299,3 +299,55 @@ def test_each_budget_space_is_its_recipe_at_12_gpus_on_2_nodes_on_the_roofline(n
     assert concurrency == (
         [1, 16, 64, 128, 256, 512, 1024] if "deepseek" in name else [1, 16, 64, 128]
     )
+
+
+#: A2's reference spaces, MiniMax-M3.1-Flash's: each one's budget, GPUs and
+#: nodes, and each grid deployment it lists at that GPU count
+#: (`/share_nfs/xingjche/roof4/summary`), its prefill and decode layouts and
+#: its counts.
+REFERENCES = {
+    "minimax-m31-reference-8gpu-mi355x-pit2.json": (
+        (8, 1),
+        {
+            "TP1.PP4_TP4.ICP_mtp_1p1d": ("TP1.PP4", "TP4.ICP", "1p1d"),
+            "TP1.PP4_DEP4_mtp_1p1d": ("TP1.PP4", "DEP4", "1p1d"),
+        },
+    ),
+    "minimax-m31-reference-12gpu-mi355x-pit2.json": (
+        (12, 2),
+        {
+            "TP1.PP4_TP4.ICP_mtp_1p2d": ("TP1.PP4", "TP4.ICP", "1p2d"),
+            "TP1.PP4_DEP4_mtp_1p2d": ("TP1.PP4", "DEP4", "1p2d"),
+            "TP1.PP4_TP4.ICP_mtp_2p1d": ("TP1.PP4", "TP4.ICP", "2p1d"),
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("name", REFERENCES)
+def test_a_reference_space_lists_its_grid_deployments_in_the_budget_space_s_words(
+    tmp_path, name
+):
+    (gpus, nodes), grid = REFERENCES[name]
+    budget = _at(SPACES / "minimax-m31-budget-mi355x-pit2.json", tmp_path, gpus, nodes)
+
+    reference = space.expand(SPACES / name)
+
+    named = {
+        side: {(o["name"], o["mtp"]): o["instance"] for o in budget["layouts"][side]}
+        for side in space.PD_SIDES
+    }
+    listed = {c["name"]: c for c in reference["candidates"]}
+    assert list(listed) == list(grid)
+    for value, (prefill, decode, shape) in grid.items():
+        candidate = listed[value]
+        assert candidate["instances"] == {
+            "prefill": named["prefill"][prefill, True],
+            "decode": named["decode"][decode, True],
+        }, value
+        assert {k: candidate[k] for k in budget["pd"]} == budget["pd"] | {
+            "deployment": shape
+        }
+    held = ("model", "machine", "store", "workload", "backend")
+    assert {f: reference[f] for f in held} == {f: budget[f] for f in held}
+    assert reference["slo"] == {"max_ttft_p90_s": 5}
