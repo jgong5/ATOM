@@ -212,16 +212,14 @@ class ClockScan:
                 return path, scope, call
         return None
 
-    def scan_source(
-        self, source: str, path: str, root: str | None = None
-    ) -> tuple[ClockRead, ...]:
+    def scan_source(self, source: str, path: str) -> tuple[ClockRead, ...]:
         """Every unhooked real-clock read in one module's text, in line order.
 
         A read counts when its resolved name is exactly an entry in the list.
         Matching a tail instead would accuse any receiver whose attribute is
         spelled like a module.
         """
-        return self.reads(source, path, root)[0]
+        return self.reads(source, path)[0]
 
     def reads(self, source: str, path: str, root: str | None = None) -> tuple:
         """One module's unhooked reads, as `scan_source` gives them, and its
