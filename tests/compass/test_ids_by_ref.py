@@ -81,6 +81,8 @@ from atom.model_engine.sequence import Sequence, new_token_ids
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
+from compass.core import clock_transport
+from compass.core.recording import RecordingAuthority
 from tests.compass.test_compass_event_loop import _relayed_to_decode
 
 JSON = {"content-type": "application/json"}
@@ -522,9 +524,9 @@ def test_the_run_s_authority_makes_its_ids_directory_and_removes_it_after(
         seen.append(ended)
 
     monkeypatch.setattr(
-        compass_run, "serve", lambda a, e, select: seen.append(os.listdir(path))
+        clock_transport, "serve", lambda a, e, select: seen.append(os.listdir(path))
     )
-    monkeypatch.setattr(compass_run, "_until_end", lambda run, a: False)
+    monkeypatch.setattr(RecordingAuthority, "until_end", lambda a: False)
     monkeypatch.setattr(compass_run, "_write_summary", summary)
     try:
         compass_run.authority("tcp://127.0.0.1:1")

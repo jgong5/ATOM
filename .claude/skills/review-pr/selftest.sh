@@ -376,7 +376,7 @@ _skillcode='diff --git a/.claude/skills/review-pr/triage.py b/.claude/skills/rev
 '
 t "a skills-only diff derives no rules" "$(_fams2 "$_skillcode")" "infra-only"
 
-# J1 (process-env-write), the iron rule: product code under atom/ must not leave the process
+# J1 (process-env-write), the iron rule: product code under atom/ and compass/ must not leave the process
 # environment changed. The first positive is the real instance, hi_contract.py's unrestored
 # setdefault that leaked FLYDSL_GPU_ARCH into the M3 mono tests. Every write form counts;
 # reads, comparisons, comments, tests/, process_env.py itself (home of the allowed
@@ -398,6 +398,8 @@ t "every environment write form derives J1" \
        'del os.environ["X"]' 'os.putenv("X", "1")' 'os.unsetenv("X")' \
        'os.environ["PATH"] += ":/x"' 'os.environ[names[0]] = v'; do
        _envw atom/model_engine/model_runner.py "    $l"; done | sort | uniq -c | tr -s ' ')" " 10 J1"
+t "a write under compass/ derives J1" \
+  "$(_envw compass/engines/atom/bench/measure.py '    os.environ["X"] = "1"')" "J1"
 t "reads, comparisons, comments, tests, process_env.py and plugin code do not" \
   "$(_envw atom/config.py 'x = os.environ.get("ATOM_X")'
      _envw atom/config.py 'if os.environ["X"] == "1":'

@@ -94,7 +94,7 @@ def _prefill(view: BatchView, law: dict) -> float:
         "tokens": q.sum(),
         "query_square": (q * q).sum(),
         "query_cached": (q * (n - q)).sum(),
-        "moe_rows": view.moe_rows,
+        "moe_rows": view.moe_routed_rows,
         "seqs": len(q),
     }
     return float(sum(c * x[f] for f, c in law.items()))
@@ -128,7 +128,7 @@ def _groups(seed, n, others):
                 ranks.append(tuple(rows))
             g = sum(r.query_tokens for rows in ranks for r in rows)
             views = [
-                BatchView(rows, moe_rows=g, moe_tokens=g, produces_output=True)
+                BatchView(rows, moe_routed_rows=g, moe_tokens=g, produces_output=True)
                 for rows in ranks
             ]
             parts = [
@@ -155,8 +155,8 @@ def _groups(seed, n, others):
             views = [
                 BatchView(
                     tuple(RequestShape(K + 1, c, True) for c in mine),
-                    capture_rung=RUNG,
-                    moe_rows=DP * RUNG * (K + 1),
+                    graph_rows=RUNG,
+                    moe_routed_rows=DP * RUNG * (K + 1),
                     moe_tokens=tokens,
                     produces_output=True,
                     dp_dummy=idle and r == 1,
@@ -205,7 +205,7 @@ def _records(path, groups, trace=True):
         steps = [
             (
                 [(x.query_tokens, x.context_tokens, x.decode) for x in v[r].requests],
-                v[r].capture_rung,
+                v[r].graph_rows,
                 sum(p.values()) * 1e-9,
             )
             for (v, _), p in zip(groups, parts)
@@ -216,7 +216,7 @@ def _records(path, groups, trace=True):
             v = views[r]
             line.update(
                 dp_rank=r,
-                moe_rows=v.moe_rows,
+                moe_rows=v.moe_routed_rows,
                 moe_tokens=v.moe_tokens,
                 d_busy_ns=sum(p.values()),
                 d_target_ns=p["target"],
@@ -319,15 +319,15 @@ def test_a_dummy_forward_s_draft_prices_no_draft_kv_pass(fitted):
     law, _, _, _ = fitted
     decode = BatchView(
         (RequestShape(K + 1, K + 1, True),),
-        capture_rung=RUNG,
-        moe_rows=DP * RUNG * (K + 1),
+        graph_rows=RUNG,
+        moe_routed_rows=DP * RUNG * (K + 1),
         moe_tokens=5 * (K + 1),
         produces_output=True,
         group_dummies=1,
     )
     prefill = BatchView(
         (RequestShape(256, 256, False),),
-        moe_rows=4096,
+        moe_routed_rows=4096,
         moe_tokens=4096,
         produces_output=True,
         group_dummies=1,

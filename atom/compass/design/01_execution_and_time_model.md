@@ -452,10 +452,10 @@ one LP:
 | API server | 1 process: uvicorn, `CoreManager` and its threads | **1** (frontend) | Its asyncio event loop is a clock owner of its own: it tokenizes and streams while the engine runs a forward, so it overlaps the step loop in simulated time and cannot be folded into it. Offline, the owner is the loop that calls `get_output`. |
 | PD container (prefill or decode) | one full ATOM deployment | **2** | its frontend LP and its engine LP |
 | Traffic source | — | **1** | |
-| Atomesh router | 1 Rust process | **0** in 1P1D, or **1** under `--dp-aware` or with several P or D instances | Part of the channels that cross it: with one P and one D it has no choice to make, so it contributes only a fixed per-request forward cost, stated in those channels' lookahead (D7). Under `--dp-aware` (DP attention) it chooses among DP ranks on load that responses move, and with several P or D instances among those instances, and is then LP `router` (D7, `channels.py::prefill_decode_table`). |
+| Atomesh router | 1 Rust process | **0** in 1P1D, or **1** under `--dp-aware` or with several P or D instances | Part of the channels that cross it: with one P and one D it has no choice to make, so it contributes only a fixed per-request forward cost, stated in those channels' lookahead (D7). Under `--dp-aware` (DP attention) it chooses among DP ranks on load that responses move, and with several P or D instances among those instances, and is then LP `router` (D7, `compass/engines/atom/topology.py::prefill_decode_table`). |
 | lmcache MP server (`ATOM_KV_OFFLOAD=lmcache_mp`) | 1 process | **1** (`lmcache`) | Its cached chunks decide later hits for every engine that reaches it, so it is a Compass stand-in on the real channels (D6.1). |
 | Mooncake Store master (`mooncake_store`, on `dsv41/dev`) | 1 process, and its owners | **1** (`mooncake_store`) | Its objects, leases and eviction decide what every prefill rank sharing the Store is told, so it is a Compass stand-in; each rank's copies are priced in its own engine (D6.2). |
-| RapidServe (`--enable-rapidserve`) | 2 EngineCores on the same devices | **2** (`engine-P`, `engine-D`) | Each runs its own scheduler and step loop, and no collective joins them: they exchange only `prefill_done` and `block_assignment` over ZMQ, each taken by a handler thread (`channels.py::_rapidserve`). Sharing the devices is a cost question, not a time domain. This holds only without `--disagg-constrained`: with it, decode writes its decode-token count to shared memory and prefill reads it on wall time, off every channel, to pick its CU split, so `run/__init__.py::frontend` refuses the combination. |
+| RapidServe (`--enable-rapidserve`) | 2 EngineCores on the same devices | **2** (`engine-P`, `engine-D`) | Each runs its own scheduler and step loop, and no collective joins them: they exchange only `prefill_done` and `block_assignment` over ZMQ, each taken by a handler thread (`compass/engines/atom/topology.py::_rapidserve`). Sharing the devices is a cost question, not a time domain. This holds only without `--disagg-constrained`: with it, decode writes its decode-token count to shared memory and prefill reads it on wall time, off every channel, to pick its CU split, so `run/__init__.py::frontend` refuses the combination. |
 | PP stages | N EngineCores | **N** | The collapse does not cover them either. |
 
 LP counts for the milestones (`16` D95):
@@ -649,8 +649,9 @@ PDES term: Ayani's distance-between-objects LBTS (Fujimoto, ch. 3). Each part ma
   `now[j]` instead, two LPs in TAR whose targets cross would wait on each other for ever
   under the strict rule. The channel table marks the offering channels
   (`ChannelTable.mark_offering`), alike in the authority's process and each engine's: each
-  `mooncake_store` engine's `request#dpN` (D6.2), and with `OFFLOAD_MP_LOOKUP_THREAD` an
-  `lmcache_mp` engine's `request#dpN` and lookup replies (`channels.py::add_lmcache`). Not
+  `mooncake_store` engine's `request#dpN` (D6.2), and, where the run file's `lmcache` entry
+  states `lookup_thread` (which `OFFLOAD_MP_LOOKUP_THREAD` must match), an
+  `lmcache_mp` engine's `request#dpN` and lookup replies (`compass/engines/atom/topology.py::add_lmcache`). Not
   chosen ([#3767](https://github.com/jgong5/ATOM/issues/3767#issuecomment-7037825830)):
   holding the LP's output bound at the arrival until its owner's next call reports, which
   refuses as a cyclic wait a lookup reply held for a parked DP member while another member
@@ -820,7 +821,7 @@ them off; [#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes ra
   a TAR's ceiling. The owner releases each in the own step that reaches it
   (`LPRuntime._own_step`), and a frontend's event loop, which asks its NER without
   waiting on the reply, walks messages sent ahead by its own NER step instead
-  (`compass_loop.py::CompassSelector.select`). A grant that sends messages ahead has its
+  (`compass/core/loop.py::CompassSelector.select`). A grant that sends messages ahead has its
   ceiling at or below the LP's earliest unreleased arrival on an offering channel, so no
   such message goes ahead: a TAR past a message sent ahead is granted its target, and an
   arrival there would have its offered sends registered only at the LP's next call,
@@ -831,7 +832,7 @@ them off; [#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes ra
   return past its first hop `c`, D3.6's `reach(c, i)`, are taken over the sends each LP's
   declaration allows (`ChannelTable.reaction_distance`, `ChannelTable.reach`), and LP
   `router`, which declares its own
-  (`channels.py::prefill_decode_table`), has its term in `LBTS(i)` split by the kind of its
+  (`compass/engines/atom/topology.py::prefill_decode_table`), has its term in `LBTS(i)` split by the kind of its
   undelivered messages while it waits in NER (`ClockAuthority._declared_term`). A stream
   event pending at the router then holds a decode frontend at the event's way back through
   traffic, not at the router's relay hop. Under the key `decode_lead` the distances add
@@ -1022,7 +1023,7 @@ side's from its own instance's entry, the one fitted under that instance's engin
 the top-level keys are prefill's, `decode_hops` holds decode's `ipc_s`, `ipc_out_s` and
 `stream_s`, and the write request, received by prefill, and the router's forward are
 prefill's. A hop no entry
-states takes one floor, 2^-14 s (`run.HOP_FLOOR_S`), and the run summary lists it under
+states takes one floor, 2^-14 s (`compass.engines.atom.topology.HOP_FLOOR_S`), and the run summary lists it under
 `unmeasured_hops`. Not 0 s: a zero lookahead puts every serving run on the
 deadlock-recovery path (Invariants). Each hop is one value, the delay it charges.
 
@@ -1100,10 +1101,10 @@ run (D3). Beyond that, only these create an LP:
    with its own `Scheduler`, none synchronizing with the others. With more than one
    replica per role the router chooses among them and is LP `router`, as under
    `--dp-aware`; in 1P1D without `--dp-aware` it is transport (D7,
-   `channels.py::prefill_decode_table`).
+   `compass/engines/atom/topology.py::prefill_decode_table`).
 4. **RapidServe** (`--enable-rapidserve`, never with `--disagg-constrained`), which
    replaces the engine LP with two, `engine-P` and `engine-D`
-   (`channels.py::_rapidserve`); the RapidServe row of D3's LP table says why.
+   (`compass/engines/atom/topology.py::_rapidserve`); the RapidServe row of D3's LP table says why.
 
 | Deployment | GPUs | LPs |
 |---|---|---|
@@ -1339,7 +1340,7 @@ runs.
 | **`dict` iteration** over request or block ids | **yes** | insertion-ordered since Python 3.7, and insertion order is the schedule's order, which is itself deterministic |
 | **`set` iteration** | **NO — and this is the trap** | see below |
 | **Thread scheduling inside an LP** | irrelevant **only under D3's delivery rules** | without in-transit counting and TSO delivery (D3 grant rule), a race inside the LP decides which drain sees a message and at what logical time a handler thread runs; with them, a handler runs only on a released message, at its timestamp, while the owner waits |
-| **Timers due at one instant on the frontend's event loop** (D5.1) | **not by default** — asyncio's timer heap compares deadlines only, so equal ones fire in an order the heap's history decides, which a timer that changes nothing else, such as a cancelled keep-alive timeout, can change (#1338) | **They fire in the order they were set.** `CompassEventLoop.call_at` (`atom/utils/compass_loop.py`) pushes each timer as a `_Timer`, ordered by deadline, then by a counter it takes when set; `call_later` and `asyncio.sleep` go through it. A tokenizer result is one such timer (`06` D33). |
+| **Timers due at one instant on the frontend's event loop** (D5.1) | **not by default** — asyncio's timer heap compares deadlines only, so equal ones fire in an order the heap's history decides, which a timer that changes nothing else, such as a cancelled keep-alive timeout, can change (#1338) | **They fire in the order they were set.** `CompassEventLoop.call_at` (`compass/core/loop.py`) pushes each timer as a `_Timer`, ordered by deadline, then by a counter it takes when set; `call_later` and `asyncio.sleep` go through it. A tokenizer result is one such timer (`06` D33). |
 | **Deliberately-real clock reads** (transport; bounds the CA cannot reach) | irrelevant | they never enter the virtual schedule. Metrics are not in this row (D1 detector (3)) |
 
 ### `set` is the trap, and it is worse than "unordered"
@@ -1569,7 +1570,7 @@ LBTS, which a ceiling never passes.
    thread, which `LPRuntime.stamp_send` refuses as no clock owner (I4), so no run that
    completes makes it.
 4. **Declared in the channel table**, by `ChannelTable.mark_reactions`, which
-   `channels.py::prefill_decode_table` calls where it declares LP `router`. Basis:
+   `compass/engines/atom/topology.py::prefill_decode_table` calls where it declares LP `router`. Basis:
    principle, follow the project's conventions: `mark_offering` declares offering
    channels the same way, alike in every process. Rejected: the authority inferring it
    from LP names, a second source for one fact.
@@ -1777,7 +1778,7 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    - running or in TAR, `N[j]` if an own event woke it since its last NER or a kind released
      to it since then provokes `c`; the later of `N[j]` and that NER's `min(t_j, t_daemon_j)`,
      a timer set before it went idle, which fires once a TAR moves its clock past it
-     (`compass_loop.py::CompassSelector.select`); and per kind its earliest unreleased
+     (`compass/core/loop.py::CompassSelector.select`); and per kind its earliest unreleased
      arrival plus its delay to `c`; the least of these, no sooner than `N[j]`. Running, an
      unreleased message arrives at or past its clock (*Invariants*, safety); in TAR, the
      grant releases it, and an arrival on an offering channel lowers `N[j]` itself.
@@ -1860,7 +1861,7 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    cancel a run makes is promised; a task that paces them must take a decode frontend's
    `relay` to `control` at 0 wherever such a cancel can come. Rejected: the intake on every cancel, promised or not, against both
    Rulings.
-9. **The declarations**, computed in `channels.py::prefill_decode_table` under the key from
+9. **The declarations**, computed in `compass/engines/atom/topology.py::prefill_decode_table` under the key from
    the laws its caller reads in the run file, alike in every process (D3.6 decision 4),
    never from the environment (the first Ruling's item 4). Decode engines declare nothing,
    and `mooncake_store` nothing but decision 12's pairs. The least intake is the lesser of
@@ -1957,7 +1958,7 @@ per-request cancels, a ceiling for an LP with members, input points, every per-s
   declarations in `prefill_decode_table`.
 - `clock/authority.py`: decision 3's term, the cycle, promises and their checks.
 - `atom/utils/clock.py`: a promise and its refusal in `stamp_send`, the step and idle
-  promises, `finish` in `RelayQueue.put`; `compass_loop.py`: `HttpChannel`'s relayed cancel.
+  promises, `finish` in `RelayQueue.put`; `compass/core/loop.py`: `HttpChannel`'s relayed cancel.
 - `backends/base.py`, `step_linear.py`, `step_roofline.py`: the least output step, and the
   roofline's property test.
 - `compass_harness/compass_harness/transport.py`: the cancel channel.
@@ -2364,7 +2365,11 @@ its launch (#4647). Under DP, each forward's
 `target_end` joins the device end's `all_reduce(MAX)` under MTP, and each rank writes the
 group's latest back as its output end. Its accepted drafts are `14` D83's draw.
 
-**What-ifs.** The run-file key `host.skip` zeroes the named segments. Such a run is a
+**What-ifs.** The run-file key `host.skip` zeroes the named segments, and
+`host_additive` (`13`'s `--host-additive`, refused on a pipeline stage) starts each
+forward's device no earlier than its `launch_end` and holds its exit until its `end`,
+so it charges its host segments plus its device time, where the recurrence above
+overlaps them ([#4920](https://github.com/jgong5/ATOM/issues/4920)). Such a run is a
 what-if: never graded, and refused by the graders.
 
 **Measured, not hooked.** The parity recorder, `RecordingModelRunner`
@@ -2537,7 +2542,8 @@ The pacing timers are local next events the clock owner hands to
 - uvicorn's server tick, a 0.1 s `asyncio.sleep` in `Server.main_loop`, and its
   keep-alive timeout are daemon deadlines too. They are uvicorn's code, not ATOM's, so the
   sync inventory (`tests/compass/sync_sites.json`) has no row for them; the frontend
-  declares them with the refresh loop in `DAEMON_TIMERS` (`atom/utils/compass_loop.py`).
+  declares them in `DAEMON_TIMERS` (`compass/core/loop.py`), and ATOM's adapter the
+  refresh loop in the loop's `daemon_timers` part (`compass/engines/atom/loop.py`).
 
 ### Must read the LP clock — these three change scheduling (K2)
 
@@ -2564,7 +2570,7 @@ The only requirement is that these stay on the *same* clock as each other:
 is not, so virtualizing only the former makes the two halves of shutdown disagree.
 
 The control-command reply deadline stays real too (K8, ruling on #964, 2026-10-14; its
-reads are in `_KEPT_REAL`, `tests/compass/clock_source.py`): a control command is
+reads are in `_KEPT_REAL`, `compass/engines/atom/clock_modules.py`): a control command is
 out-of-band and produces no simulated event (#886), and the LP clock moves only while
 its owner takes a grant, so a deadline on it would never expire while the owner waits.
 
@@ -2997,7 +3003,7 @@ each graded real round of X
   of r8's writes that had company on their own engine, with no accuracy target to buy.
 - **The LP: the decode deployment's engine LP**, in that DP rank's connector, one
   `SharedNic` for its rank (`connector.py::_write`); each decode rank has its own
-  `kv_write_req#dp<d>.dp<p>` channels (`clock/channels.py::prefill_decode_table`).
+  `kv_write_req#dp<d>.dp<p>` channels (`compass/engines/atom/topology.py::prefill_decode_table`).
   Rejected: a transfer LP per run, 600 to 800 lines over five tasks by #1179's estimate.
 - **Prefill's done time is a lower bound, not a message.** Prefill times its own writes
   into a decode rank on a `SharedNic` of its own, so `finished_sending` comes no later
@@ -3163,7 +3169,7 @@ each request carries and reads the client only to route the reply, and the write
 requests of one step leave in rank order at one instant, so the stations still serve
 them in rank order. One channel per DP rank keeps the writer count out of the channel table,
 which every LP and a standalone authority build from the run file before any engine
-exists (`run/__init__.py::channel_table`; amended by #3687).
+exists (`compass/engines/atom/topology.py::channel_table`; amended by #3687).
 
 **A completion is a stamped message.** On the step loop, the Compass shell around the
 scheduler half (below) sends, from `build_connector_meta`, the STORE or RETRIEVE each
@@ -3317,9 +3323,10 @@ whether LP `lmcache` runs, the decode side, an entry without `server`, `lookup_s
 `request_s`, a server flag the stand-in does not model, a chunk size that is not a
 multiple of `kv_cache_block_size`, as ATOM's workers refuse it, and an entry that states
 `writers` or `state_bytes`, which nothing reads any more. `compass advice` writes the
-entry it writes today, the server's flags and the request loop's declared laws
-(`advice/check.py::_lmcache`); `scripts/compass/parity_one_node.sh` writes the same entry,
-with no image read from the real run's log.
+entry it writes today, the server's flags and the request loop's declared laws, and
+`lookup_thread` as its instances turn `OFFLOAD_MP_LOOKUP_THREAD`
+(`compass/engines/atom/advice/check.py::_lmcache`); `scripts/compass/parity_one_node.sh`
+writes the same entry, with no image read from the real run's log.
 
 #3641 builds the sizing: the image published where saves carry one and the block file of
 an `lmcache_mp` deployment, the plan read shared with `_planned_transfer`, LP `lmcache`
@@ -3578,7 +3585,7 @@ which keeps v0.3.14's rules below):
 
 **Channels.** Mooncake's master is reached over coro_rpc from C++, so the frames are
 Compass's, on a socket the shell opens per channel, as D6.1's transfer DEALERs are.
-`P<i>` is the prefill instance as `clock/channels.py::prefill_decode_table` names it,
+`P<i>` is the prefill instance as `compass/engines/atom/topology.py::prefill_decode_table` names it,
 `N` its DP rank.
 
 | Channel | Sender (K-class) | Receiver (mode, K-class) | Lookahead |
@@ -3647,13 +3654,13 @@ for ROCm/ATOM #3772's offload load wait, which the engine runs on the LP clock
 
 | Site | Class | Under Compass |
 |---|---|---|
-| `EngineCore._offer_tier_lookups` -> `offer_lookups` -> `AsyncStoreLookup.submit_if`, on the engine's input thread, on every arrival (no flag gates the Store's `offer_lookups`) | K4 from a handler | the shell offers the send (`StoreShell._send_lookup`); the owner makes it at the ADD's arrival once the input thread is back at its wait point, before releasing the next message (D3, I4); the engine's request channels are offering (`clock/channels.py::add_mooncake_store`), so inside a forward's TAR that arrival is granted first: [#3767](https://github.com/jgong5/ATOM/issues/3767)'s (b) (*Scenarios*) |
+| `EngineCore._offer_tier_lookups` -> `offer_lookups` -> `AsyncStoreLookup.submit_if`, on the engine's input thread, on every arrival (no flag gates the Store's `offer_lookups`) | K4 from a handler | the shell offers the send (`StoreShell._send_lookup`); the owner makes it at the ADD's arrival once the input thread is back at its wait point, before releasing the next message (D3, I4); the engine's request channels are offering (`compass/engines/atom/topology.py::add_mooncake_store`), so inside a forward's TAR that arrival is granted first: [#3767](https://github.com/jgong5/ATOM/issues/3767)'s (b) (*Scenarios*) |
 | `prefetch_lookups`, `detach_lookup`, `_fresh_tier_lookup` through `AsyncStoreLookup.lookup` | K4 | sent at the submit |
 | a query's future: `pump`, `is_pending`, `poll`, `answered`, `lookup` | K5 | released replies taken at the poll |
 | `AsyncStoreLookup.renew`'s `future.result(timeout=RENEW_TIMEOUT_S)` | K3 | idle point; the park in a DP group |
-| `MooncakeStoreOffloadScheduler._fresh_tier_lookup` (`_looked_up_at`), `_ensure_lookup_pin`'s reuse window | K2 | `clock.now(time.monotonic)` |
-| `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `clock.now(time.monotonic)` |
-| `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on `clock.now`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `clock.now(time.monotonic)`; `lookup_would_defer` reads it since #3759 |
+| `MooncakeStoreOffloadScheduler._fresh_tier_lookup` (`_looked_up_at`), `_ensure_lookup_pin`'s reuse window | K2 | `monotonic`, hooked (`clock_modules.py`) |
+| `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `monotonic`, hooked (`clock_modules.py`) |
+| `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on the hooked `monotonic`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `monotonic`, hooked (`clock_modules.py`); `lookup_would_defer` reads it since #3759 |
 | `_StoreLookup`'s pool pauses and reconnects, `_build_save_request`'s `dispatched_at`, perf counters, stats and warnings, and everything in `worker.py`, `client.py`, `pool.py`, `taint.py` | K9 | the worker is replaced; no simulated call fails |
 | `load_wait.py::OffloadLoadWait` (#3772), the engine step hook `load_wait_hook` builds where the tier loads early: its hold before `schedule()` for the loads it started, on a `threading.Event` to a bound of one forward's wall time, and its fresh answer after a doorbell ring | K3 (the hold), K5 (the answer) | `kv/load_wait.py::ClockedLoadWait`, ATOM's decisions on the engine LP's clock: the hold is an idle point to its bound, the next load's priced end (`StoreShell.next_load_end`) or an arrival, the doorbell rung as each load lands, the tick the forward's span on the clock. Under the Store owner model a load lands when LP fabric's quiet answer is read, so past its priced end, the answer still due, the hold looks again every `ANSWER_LOOK_S`, never past its bound: it ends at most one look after the answer, where ATOM's hold wakes on the doorbell at the load's end. At DP width above 1 beside the prefill delayer, whose all_reduce in `schedule()` holds the peers outside the clock while a holding member waits for them to park, no hook is built, as with `ATOM_OFFLOAD_LOAD_EVENT_WAIT=0`, and the run states `load-wait hold off: prefill delayer on, #4672`. The run summary states each engine's hold totals over the run (`load_wait`), which ATOM's wall-clock log windows reset. Refused by name: `ATOM_OFFLOAD_MIDFORWARD_LOAD` |
 | `progress_doorbell.serve`, the engine's doorbell channel and its listener | K9 | not opened: a simulated engine's rings are its shell's, on the step loop |
@@ -4053,7 +4060,7 @@ own process with the policy code untouched. It is (owner ruling on
 #449, 2026-10-15; several instances per role, #1085).
 
 - **Channels.** A run file with `router_in_s` declares LP `router`
-  (`channels.py::prefill_decode_table`): each path through the router is a hop in,
+  (`compass/engines/atom/topology.py::prefill_decode_table`): each path through the router is a hop in,
   with lookahead `router_in_s`, and a hop out with the rest of the path's. `pd_sim.sh`
   chooses the router's arguments as `start_router` does: a DP-attention cell is
   `--dp-aware` when it is agentic (as `cctraces_sim.sh` cells are) or maps ranks, and
@@ -4105,7 +4112,7 @@ own process with the policy code untouched. It is (owner ruling on
   to traffic, on `frontend-D<k>->traffic:stream` at the path's whole lookahead, each
   naming that channel in its stamp (`c=`), and the router passes them on as they are. The
   last, `[DONE]`, whose turn drops decode's load, takes the router's two hops as `final`
-  (`channels.py::prefill_decode_table`); the router reads the bypass off its lookaheads,
+  (`compass/engines/atom/topology.py::prefill_decode_table`); the router reads the bypass off its lookaheads,
   which then name `router->traffic:final`. Each event arrives within a rounding of when it
   would through the router: `t + (stream_s + router_s)` and the two hops'
   `(t + router_in_s) + (stream_s + router_s - router_in_s)` round apart by an ulp or two,
@@ -4127,7 +4134,7 @@ own process with the policy code untouched. It is (owner ruling on
   frontend's engine (`connector.py::SimulatedKVConnectorScheduler._send`). Each prefill
   frontend has a hop into the router, `frontend-P<k>->router:relay`, on which the reply is
   held and drained: its turn drops prefill's load and sends nothing on
-  (`channels.py::prefill_decode_table`). A cancel goes to both while the request is at both,
+  (`compass/engines/atom/topology.py::prefill_decode_table`). A cancel goes to both while the request is at both,
   to decode alone once the reply is drained. Decode's stream is held from its response's
   start, so an event that reaches the router before prefill's reply is handled in its turn.
 - **Unchanged.** A clock error ends the router process.
@@ -4136,7 +4143,7 @@ own process with the policy code untouched. It is (owner ruling on
   before any message arriving at or after that deadline (#1093).
 - **Several instances.** A run file's `prefill_instances` and `decode_instances`
   declare LPs `frontend-P<k>` and `engine-P<k>` (`-D<k>` for decode) per deployment
-  (`channels.py::prefill_decode_table`), each with its own hops and write-request
+  (`compass/engines/atom/topology.py::prefill_decode_table`), each with its own hops and write-request
   channels; without `router_in_s` the table refuses them. Each server names its index as
   `compass_instance` in its `kv_transfer_config`; `pd_sim.sh` starts them and names each
   worker URL's frontend LP to the router (`ATOM_COMPASS_ROUTER_WORKERS`). A request goes

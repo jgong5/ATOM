@@ -44,12 +44,13 @@ from test_vertical_slice import _run_file
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.carriers import tracestate_with
-from atom.compass.clock import NER, PARK, TAR, LpId, Released, single_engine_table
+from atom.compass.clock import NER, PARK, TAR, LpId, Released
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import SequenceStatus
 from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
 from atom.utils.clock import LPRuntime, WrappedSocket
 from atom.utils.compass_loop import CompassEventLoop
+from compass.engines.atom.topology import single_engine_table
 from tests.compass.held_ports import held_ports
 
 with stubbed_aiter():

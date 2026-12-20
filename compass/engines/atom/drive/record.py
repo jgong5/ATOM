@@ -42,7 +42,8 @@ The server's environment holds `AUTOTUNE_CACHE` as the command's does, 1 when
 the command's has none, and ``TRITON_CACHE_DIR`` as the command's does, or the
 directory Triton resolves when it has none, and `parity.WRITE_THROUGH` at 0,
 or 1 under `--sweep`, whatever the command's says; run.json's ``env`` states
-all three.
+all three, and `parity.torch_cap.ENV` where the command's environment sets it,
+which no key takes.
 Naming the directory keeps Inductor from putting its own there mid-run. With
 the switch on, Triton loads an autotuned kernel's choice for a shape an earlier
 server of the same directory tuned; a shape the cache lacks still tunes on its
@@ -85,12 +86,12 @@ from pathlib import Path
 from triton import knobs
 
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.core.recording import write_whole
 from compass.engines.atom.drive import aiter_jit, runfile, serve
 from compass.engines.atom.drive.gpu import add_gpu_flag
 from compass.engines.atom.drive.identity import PTL_CHANGES, ptl_changes
 from compass.engines.atom.drive.sweep import pacing
-from compass.engines.atom.parity import WRITE_THROUGH, busy
-from compass.engines.atom.run import _write_whole
+from compass.engines.atom.parity import WRITE_THROUGH, busy, torch_cap
 from compass.pricing.step.step_grid_plan import TARGET
 from compass.pricing.step.step_labels import CLOCK, cut_spans, label_run, write_table
 from compass.tools.cli import OPS
@@ -134,6 +135,8 @@ def main(argv: list[str]) -> None:
     }
     if args.sweep:
         env |= pacing(atom_args)
+    if (cap := os.environ.get(torch_cap.ENV)) is not None:
+        env[torch_cap.ENV] = cap
     # serve writes server.json when /health first answers, so its mtime is
     # when serving began; a server that never answered served nothing.
     ready = Path(args.out) / serve.READY_FILE
@@ -154,7 +157,7 @@ def main(argv: list[str]) -> None:
     run = {**json.loads(run_json.read_text()), "env": env, **builds}
     if changes:
         run[PTL_CHANGES] = changes
-    _write_whole(run_json, json.dumps(run))
+    write_whole(run_json, json.dumps(run))
     if args.trace:
         busy.reduce(args.out)
     write_engine_and_costs(args.out)
@@ -224,4 +227,4 @@ def write_engine_and_costs(out) -> None:
         )
     blocks = min(e["num_kvcache_blocks"] for e in engines.values())
     run["engine"] = {**engines[records[0].stem], "num_kvcache_blocks": blocks}
-    _write_whole(out / serve.RUN_JSON, json.dumps(run))
+    write_whole(out / serve.RUN_JSON, json.dumps(run))

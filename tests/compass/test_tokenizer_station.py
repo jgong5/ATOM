@@ -18,13 +18,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.clock import LpId, RefusalTally, single_engine_table
+from atom.compass.clock import LpId, RefusalTally
 from atom.metrics.exporter import AtomMetricsExporter
 from atom.model_engine import llm_engine
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import Refused, SimExecutor, Station, wrap_encode
+from compass.engines.atom.topology import single_engine_table
 
 ENCODE_FIXED_S, ENCODE_TOKENS_PER_S = 0.001, 500.0
 
@@ -119,7 +120,7 @@ def test_start_of_waits_for_earlier_jobs_with_one_diagnostic(caplog):
     st.finish(second)
     late = threading.Timer(0.3, st.finish, (first,))
     late.start()
-    with caplog.at_level(logging.WARNING, logger="atom"):
+    with caplog.at_level(logging.WARNING, logger="compass"):
         assert st.start_of(second) == pytest.approx(0.3)
     late.join()
     assert len([r for r in caplog.records if "still waiting" in r.message]) == 1

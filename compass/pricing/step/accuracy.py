@@ -14,6 +14,7 @@ group alone does not show what they cost.
 
 from __future__ import annotations
 
+import copy
 from collections import Counter
 from collections.abc import Mapping
 
@@ -21,16 +22,16 @@ import numpy as np
 
 from compass.cost.cost import GROUPS
 from compass.cost.cost import group as method_group
-from compass.pricing import (
-    CostRefused,
-    Method,
-    StepGridBackend,
-    StepLinearBackend,
-    StepLinearLaw,
-)
-from compass.pricing.roofline.step_roofline import StepFallbackBackend
+from compass.cost.deployment import Deployment
+from compass.cost.fallback import StepFallbackBackend
+from compass.cost.features import FeatureProvider, provider
+from compass.cost.provenance import Method
+from compass.cost.registry import build_backend
+from compass.cost.resolver import CostRefused
 from compass.pricing.step import step_linear_fit
-from compass.pricing.step.step_linear import dummy_view, key_parts
+from compass.pricing.step.launch import ENGINE
+from compass.pricing.step.step_grid import StepGridBackend
+from compass.pricing.step.step_linear import StepLinearBackend, dummy_view, key_parts
 from compass.pricing.step.step_linear_fit import PAUSE_S, WARM_FACTOR, _band
 
 WITHIN = 0.10
@@ -44,6 +45,18 @@ GRADED = {
 #: The group of every step the backend priced, graded or declared, warm and
 #: refused steps left out as from every group: what a simulated run charges.
 PRICED = "priced"
+
+
+class RecordedRoutes(FeatureProvider):
+    """The route each sample's step took, as its recorded launch features state
+    it (`route_of`), looked up by the sample's view."""
+
+    def __init__(self, samples):
+        records = provider(ENGINE)
+        self.taken = {id(s.view): records.route_of(s.launch) for s in samples}
+
+    def route(self, view):
+        return self.taken.get(id(view))
 
 
 def _is_grid(backend) -> bool:
@@ -89,8 +102,9 @@ def _leading_slow(
     return out
 
 
-def _summary(steps: list[tuple]) -> dict:
-    """(band, step, real, priced) rows of one kind as the report's figures."""
+def _summary(steps: list[tuple], set_aside: int = 0) -> dict:
+    """(band, step, real, priced) rows of one kind as the report's figures,
+    with `set_aside`, how many more of the kind's steps were left out as warm."""
     real = np.array([s[2] for s in steps])
     priced = np.array([s[3] for s in steps])
     error = priced / real - 1.0
@@ -109,6 +123,7 @@ def _summary(steps: list[tuple]) -> dict:
         }
     return {
         "steps": len(steps),
+        "set_aside": set_aside,
         "real_s": float(real.sum()),
         "priced_s": float(priced.sum()),
         "on_totals": float(priced.sum() / real.sum() - 1.0),
@@ -132,19 +147,33 @@ def _rank(rows: list[tuple], buses: list[str] | None) -> dict:
     }
 
 
-def run_accuracy(run, backend, steps=None, dummies=None, cards=None) -> dict:
+def run_accuracy(
+    run, backend, steps=None, dummies=None, cards=None, fitted=None
+) -> dict:
     """`validate.cost.cost_accuracy`'s report but its ``record``, on `run`, one run's ranks'
     samples as `step_labels.label_run` labels them: `dummies` holds each rank's
     steps run as dummy forwards, read from its samples when None, and `cards`
     each rank's number, in rank order, to its cards' buses, rank i numbered i
-    with none named when None."""
+    with none named when None. `fitted` says whether the law was fitted on
+    the steps graded, which leads their warm steps about its fit's centre
+    (`_leading_slow`); None reads it from the law, fitted on the run when its
+    ``runs`` names the run. A caller grading steps held out of a fit on the
+    same record, a law fitted on some of its segments and graded on the
+    others, passes False: the law's ``runs`` names the record either way.
+    Each group's figures per kind count under ``set_aside`` its steps left
+    out as warm, and so does the report's ``set_aside``, by group and kind,
+    a kind no step of which is left in too."""
     cards = cards or dict.fromkeys(range(len(run)))
     number = list(cards)
     law = backend if isinstance(backend, Mapping) else None
     if law is not None:
-        backend = StepLinearBackend(StepLinearLaw(law))
+        backend = build_backend({"step_linear": law}, Deployment())
     # A law fitted under a mono plan bands and looks up its steps by route too.
     routed = isinstance(backend, StepLinearBackend) and backend.law.mono is not None
+    if routed:
+        # A recorded step is priced on the route it took.
+        backend = copy.copy(backend)
+        backend.features = RecordedRoutes(s for rank in run for s in rank)
     joined, cut, _ = step_linear_fit._groups(
         run, "base", steps=steps, dummies=dummies, routed=routed
     )
@@ -195,12 +224,15 @@ def run_accuracy(run, backend, steps=None, dummies=None, cards=None) -> dict:
         target = _group(costs[top].terms)
         priced.append((key, band, step, seconds, price, target, draft, costs[top], top))
     # A run the law was fitted on leads warm where the fit named it warm.
-    names = {s.provenance["run"] for rank in run for s in rank}
-    fitted = law is not None and bool(names & set(law.get("runs", ())))
+    if fitted is None:
+        names = {s.provenance["run"] for rank in run for s in rank}
+        fitted = law is not None and bool(names & set(law.get("runs", ())))
     leading = set() if grid else _leading_slow(priced, law, fitted)
     parts: dict[str, list] = {}
     by_rank: dict[str, dict] = {}
+    aside: dict[str, Counter] = {g: Counter() for g in groups}
     for key, band, step, seconds, price, target, draft, cost, top in priced:
+        kind = "prefill" if key == "prefill" else "decode"
         if (
             step in leading
             or seconds > WARM_FACTOR * price
@@ -214,8 +246,11 @@ def run_accuracy(run, backend, steps=None, dummies=None, cards=None) -> dict:
                     "priced_s": price,
                 }
             )
+            for group in GRADED[target]:
+                aside[group][kind] += 1
+            for group in GRADED[draft[2]] if draft is not None else ():
+                aside[group]["draft"] += 1
             continue
-        kind = "prefill" if key == "prefill" else "decode"
         for group in GRADED[target]:
             groups[group].setdefault(kind, []).append((band, step, seconds, price))
         if "graded" in GRADED[target]:
@@ -228,8 +263,12 @@ def run_accuracy(run, backend, steps=None, dummies=None, cards=None) -> dict:
     report = {"backend": name, "cut": cut}
     for group, kinds in groups.items():
         report[group] = {
-            kind: _summary(rows) for kind, rows in sorted(kinds.items(), reverse=True)
+            kind: _summary(rows, aside[group][kind])
+            for kind, rows in sorted(kinds.items(), reverse=True)
         }
+    report["set_aside"] = {
+        group: dict(sorted(n.items(), reverse=True)) for group, n in aside.items() if n
+    }
     report["filled"] = _filled(groups[PRICED], law)
     report["warm"] = warm
     report["fallback"], report["refused"] = fell, declined

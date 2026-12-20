@@ -430,7 +430,7 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `mk_aps_params.py` | `aiperfstart/tools/mk_params.py` | `aab70c99554dc351…` | reformatted; tool path beside it; named OUT's name |
 | `pwfit.py` | `pbaddpf/tools/pwfit.py` | `b6ff1430f0d478cf…` | reformatted; the lookup law from the Store's entry, where it held the CAL entry's; writes the params it prints |
 | `rekey.py` | `task-4291/rekey.py` | `29276f4782b6180f…` | header, an unused name; `HOST_TERMS` (jgong5/ATOM#4479) |
-| `digest.py` | `cellb/tools/digest.py` | `fb18cf9902fc0686…` | reformatted |
+| `digest.py` | `cellb/tools/digest.py` | `fb18cf9902fc0686…` | reformatted; hashes the `COMPASS_ONLY` files outside the package too, as `atom_digest` does |
 | `fit.sh` and `dsv41.json` | `cellb/intake/fit_host_q.sh`, `c2fix_f2p/tools/fit_f2p.sh`, `cellb/fit/fit_v2g.sh` (`hD_h0`, `sD_A`) | `82c0c8f6729b4d32…`, `c0ded746da947287…`, `ece70391663ebbf9…` | the four fits' commands built from a config; LLM-Booster#799's package keeps the first two as `fit_host.sh` and `fit_steps.sh`, their paths as arguments |
 | `graft_law.py` | `cellb/intake/mk_h0bsq.py`, `c2fix_f2p/tools/mk_law.sh` | `9e833facc9522892…`, `06478b1246fb9f2f…` | one scripted graft for both, writes the same law dir plus a manifest |
 | `repro_compare.py` | — | — | new |

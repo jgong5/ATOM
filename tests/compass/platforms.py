@@ -32,7 +32,7 @@ NOT_READINGS = (
     "schema_version",
     "name",
     "provenance.",
-    "device.software_pinned_to.",
+    "device.software_pinned_to",
     "device.ptl",
     "device.memory.derate",
     *DATASHEET,

@@ -245,28 +245,17 @@ printf 'scope:  %s\n' "$SCOPE"
 # The driver-run tests start ATOM's own servers on the simulated clock. Each
 # skips without its inputs, and a skip is not a failure, so a gate that does not
 # set them passes without running them. On a tree whose tests read the slice
-# model, every input is set here, by default to node 18's, and a missing one
-# refuses the run by name -- except on a target whose nodes hold none, where
-# no input is set, one card does and a driver-run skip is accepted.
+# model, every input the scope's files read is set here, by default to node
+# 18's, and a missing one refuses the run by name -- except on a target whose
+# nodes hold none, where no input is set, one card does and a driver-run skip
+# is accepted. The speculative, expert and DeepSeek models and four cards serve
+# only the scenario files, which run in the CPU gate and here only in scope all.
 GPUS=$HIP_VISIBLE_DEVICES
 SMOKE=
-if [ -z "$NO_DRIVER_RUN" ] && grep -rqs ATOM_COMPASS_SLICE_MODEL "$ROOT/tests/compass"; then
+if [ -z "$NO_DRIVER_RUN" ] && compass_scenario_tree "$ROOT"; then
     hf_snapshot() { ls -d "${HF_HOME:-$HOME/.cache/huggingface}/hub/models--Qwen--$1/snapshots/"*/ 2>/dev/null | head -1; }
     export ATOM_COMPASS_SLICE_MODEL=${ATOM_COMPASS_SLICE_MODEL:-$(hf_snapshot Qwen3-0.6B)}
     export ATOM_COMPASS_IMAGE_MODEL=${ATOM_COMPASS_IMAGE_MODEL:-$(hf_snapshot Qwen3.5-9B)}
-    # The speculative runs read a config and a tokenizer, no weights: MTP1 from
-    # Qwen3.5-0.8B, DSpark from DeepSeek-V4.1-Flash's config with V4-Flash's tokenizer.
-    export ATOM_COMPASS_MTP_MODEL=${ATOM_COMPASS_MTP_MODEL:-$(hf_snapshot Qwen3.5-0.8B)}
-    export ATOM_COMPASS_DSPARK_MODEL=${ATOM_COMPASS_DSPARK_MODEL:-/root/cells/deepseek-v41-flash-dspark}
-    # MiniMax-M3 with its EAGLE3 drafter, at TP4, the same: each one's config
-    # and the target's tokenizer.
-    export ATOM_COMPASS_M3_MODEL=${ATOM_COMPASS_M3_MODEL:-/root/cells/minimax-m3-mxfp4}
-    export ATOM_COMPASS_M3_EAGLE3=${ATOM_COMPASS_M3_EAGLE3:-/root/cells/minimax-m3-eagle3}
-    # The expert forms read Qwen3-30B-A3B's config and tokenizer, no weights.
-    export ATOM_COMPASS_MOE_MODEL=${ATOM_COMPASS_MOE_MODEL:-/root/cells/qwen3-30b-a3b}
-    # DeepSeek-V4-Flash's and DeepSeek-R1-0528 MXFP4's, at TP4, the same.
-    export ATOM_COMPASS_V4_FLASH_MODEL=${ATOM_COMPASS_V4_FLASH_MODEL:-/root/cells/deepseek-v4-flash}
-    export ATOM_COMPASS_R1_MODEL=${ATOM_COMPASS_R1_MODEL:-/root/cells/deepseek-r1-0528-mxfp4}
     # The cc-traces smoke replays turns longer than the slice model's context, so
     # it runs alone, with this model as its slice model.
     SMOKE=tests/compass/test_cctraces_sim_smoke.py
@@ -278,29 +267,53 @@ if [ -z "$NO_DRIVER_RUN" ] && grep -rqs ATOM_COMPASS_SLICE_MODEL "$ROOT/tests/co
     MISSING=
     [ -d "$ATOM_COMPASS_SLICE_MODEL" ] || MISSING+="ATOM_COMPASS_SLICE_MODEL, a Qwen3-0.6B directory; "
     [ -d "$ATOM_COMPASS_IMAGE_MODEL" ] || MISSING+="ATOM_COMPASS_IMAGE_MODEL, a Qwen3.5-9B directory; "
-    [ -d "$ATOM_COMPASS_MTP_MODEL" ] || MISSING+="ATOM_COMPASS_MTP_MODEL, a Qwen3.5-0.8B directory; "
-    [ -d "$ATOM_COMPASS_DSPARK_MODEL" ] || MISSING+="ATOM_COMPASS_DSPARK_MODEL $ATOM_COMPASS_DSPARK_MODEL; "
-    [ -d "$ATOM_COMPASS_M3_MODEL" ] || MISSING+="ATOM_COMPASS_M3_MODEL $ATOM_COMPASS_M3_MODEL; "
-    [ -d "$ATOM_COMPASS_M3_EAGLE3" ] || MISSING+="ATOM_COMPASS_M3_EAGLE3 $ATOM_COMPASS_M3_EAGLE3; "
-    [ -d "$ATOM_COMPASS_MOE_MODEL" ] || MISSING+="ATOM_COMPASS_MOE_MODEL $ATOM_COMPASS_MOE_MODEL; "
-    [ -d "$ATOM_COMPASS_V4_FLASH_MODEL" ] || MISSING+="ATOM_COMPASS_V4_FLASH_MODEL $ATOM_COMPASS_V4_FLASH_MODEL; "
-    [ -d "$ATOM_COMPASS_R1_MODEL" ] || MISSING+="ATOM_COMPASS_R1_MODEL $ATOM_COMPASS_R1_MODEL; "
     [ -d "$ATOM_COMPASS_CCTRACES_MODEL" ] || MISSING+="ATOM_COMPASS_CCTRACES_MODEL, a Qwen3.8-27B directory; "
     [ -r "$ATOM_COMPASS_CCTRACES" ] || MISSING+="ATOM_COMPASS_CCTRACES $ATOM_COMPASS_CCTRACES; "
     [ -x "$COMPASS_HARNESS_PYTHON" ] || MISSING+="COMPASS_HARNESS_PYTHON $COMPASS_HARNESS_PYTHON; "
     [ -x "$COMPASS_AIPERF_PYTHON" ] || MISSING+="COMPASS_AIPERF_PYTHON $COMPASS_AIPERF_PYTHON; "
     compass_atomesh "$ROOT" || MISSING+="$WHY; "
-    [ "$(tr ',' '\n' <<<"$GPUS" | grep -c .)" -ge 4 ] ||
-        MISSING+="four cards in HIP_VISIBLE_DEVICES, which names $GPUS; "
+    if [ "$SCOPE" = all ]; then
+        # The speculative runs read a config and a tokenizer, no weights: MTP1 from
+        # Qwen3.5-0.8B, DSpark from DeepSeek-V4.1-Flash's config with V4-Flash's tokenizer.
+        export ATOM_COMPASS_MTP_MODEL=${ATOM_COMPASS_MTP_MODEL:-$(hf_snapshot Qwen3.5-0.8B)}
+        export ATOM_COMPASS_DSPARK_MODEL=${ATOM_COMPASS_DSPARK_MODEL:-/root/cells/deepseek-v41-flash-dspark}
+        # MiniMax-M3 with its EAGLE3 drafter, at TP4, the same: each one's config
+        # and the target's tokenizer.
+        export ATOM_COMPASS_M3_MODEL=${ATOM_COMPASS_M3_MODEL:-/root/cells/minimax-m3-mxfp4}
+        export ATOM_COMPASS_M3_EAGLE3=${ATOM_COMPASS_M3_EAGLE3:-/root/cells/minimax-m3-eagle3}
+        # The expert forms read Qwen3-30B-A3B's config and tokenizer, no weights.
+        export ATOM_COMPASS_MOE_MODEL=${ATOM_COMPASS_MOE_MODEL:-/root/cells/qwen3-30b-a3b}
+        # DeepSeek-V4-Flash's and DeepSeek-R1-0528 MXFP4's, at TP4, the same.
+        export ATOM_COMPASS_V4_FLASH_MODEL=${ATOM_COMPASS_V4_FLASH_MODEL:-/root/cells/deepseek-v4-flash}
+        export ATOM_COMPASS_R1_MODEL=${ATOM_COMPASS_R1_MODEL:-/root/cells/deepseek-r1-0528-mxfp4}
+        [ -d "$ATOM_COMPASS_MTP_MODEL" ] || MISSING+="ATOM_COMPASS_MTP_MODEL, a Qwen3.5-0.8B directory; "
+        [ -d "$ATOM_COMPASS_DSPARK_MODEL" ] || MISSING+="ATOM_COMPASS_DSPARK_MODEL $ATOM_COMPASS_DSPARK_MODEL; "
+        [ -d "$ATOM_COMPASS_M3_MODEL" ] || MISSING+="ATOM_COMPASS_M3_MODEL $ATOM_COMPASS_M3_MODEL; "
+        [ -d "$ATOM_COMPASS_M3_EAGLE3" ] || MISSING+="ATOM_COMPASS_M3_EAGLE3 $ATOM_COMPASS_M3_EAGLE3; "
+        [ -d "$ATOM_COMPASS_MOE_MODEL" ] || MISSING+="ATOM_COMPASS_MOE_MODEL $ATOM_COMPASS_MOE_MODEL; "
+        [ -d "$ATOM_COMPASS_V4_FLASH_MODEL" ] || MISSING+="ATOM_COMPASS_V4_FLASH_MODEL $ATOM_COMPASS_V4_FLASH_MODEL; "
+        [ -d "$ATOM_COMPASS_R1_MODEL" ] || MISSING+="ATOM_COMPASS_R1_MODEL $ATOM_COMPASS_R1_MODEL; "
+        [ "$(tr ',' '\n' <<<"$GPUS" | grep -c .)" -ge 4 ] ||
+            MISSING+="four cards in HIP_VISIBLE_DEVICES, which names $GPUS; "
+    fi
     [ -z "$MISSING" ] || finish 92 "the driver-run tests lack ${MISSING%; }; nothing was run"
     printf 'driver-run: slice %s\n            image %s\n            router %s\n' \
         "$ATOM_COMPASS_SLICE_MODEL" "$ATOM_COMPASS_IMAGE_MODEL" "$ATOMESH"
-    printf 'spec:       mtp %s\n            dspark %s\n            m3 %s\n            eagle3 %s\n' \
-        "$ATOM_COMPASS_MTP_MODEL" "$ATOM_COMPASS_DSPARK_MODEL" "$ATOM_COMPASS_M3_MODEL" "$ATOM_COMPASS_M3_EAGLE3"
-    printf 'moe:        %s\n' "$ATOM_COMPASS_MOE_MODEL"
-    printf 'deepseek:   v4-flash %s\n            r1 %s\n' "$ATOM_COMPASS_V4_FLASH_MODEL" "$ATOM_COMPASS_R1_MODEL"
+    if [ "$SCOPE" = all ]; then
+        printf 'spec:       mtp %s\n            dspark %s\n            m3 %s\n            eagle3 %s\n' \
+            "$ATOM_COMPASS_MTP_MODEL" "$ATOM_COMPASS_DSPARK_MODEL" "$ATOM_COMPASS_M3_MODEL" "$ATOM_COMPASS_M3_EAGLE3"
+        printf 'moe:        %s\n' "$ATOM_COMPASS_MOE_MODEL"
+        printf 'deepseek:   v4-flash %s\n            r1 %s\n' "$ATOM_COMPASS_V4_FLASH_MODEL" "$ATOM_COMPASS_R1_MODEL"
+    fi
     printf 'cc-traces:  model %s\n            traces %s\n            harness %s\n            aiperf %s\n' \
         "$ATOM_COMPASS_CCTRACES_MODEL" "$ATOM_COMPASS_CCTRACES" "$COMPASS_HARNESS_PYTHON" "$COMPASS_AIPERF_PYTHON"
+elif [ "$SCOPE" = all ] && [ -d "$ROOT/tests/compass" ]; then
+    # Where no input is set, scope all leaves out each file of a capability-marked
+    # case, as gate_targeted.sh does (_lib.sh, compass_marked_files).
+    while IFS= read -r file; do
+        printf 'left out on %s: %s, a scenario file the CPU gate runs\n' "$ARCH" "$file"
+        COMPASS_LEFT+=("$file")
+    done < <(compass_marked_files "$ROOT" tests/compass)
 fi
 
 # tests/compass runs once, on every card named, and the rest of the suite on the
@@ -336,7 +349,17 @@ compass_tests() {
 if [ ! -d "$ROOT/tests/compass" ]; then
     printf 'tests/compass: absent on this tree, so it contributes no tests.\n'
 elif [ "$SCOPE" = all ]; then
+    # The compass_harness tests import the tree's own compass_harness, which
+    # gate_cpu.sh installs the same way; the rest of the suite runs without it,
+    # as the baseline was measured.
+    SUITE_PATH=$PYTHONPATH
+    compass_harness "$ROOT" || {
+        rc=$?
+        rm -f "$COUT"
+        finish "$rc" "$WHY; nothing was run"
+    }
     compass_tests tests/compass tests/compass ${SMOKE:+--ignore="$SMOKE"} "${COMPASS_LEFT[@]/#/--ignore=}"
+    export PYTHONPATH=$SUITE_PATH
 else
     # pytest collects a file named on its command line whatever --ignore says,
     # so the smoke, which runs apart, and the files left out are dropped here.

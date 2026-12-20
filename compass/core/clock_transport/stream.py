@@ -40,7 +40,7 @@ import threading
 from .service import _Connection, _HereConnection, _refusal, _reply, _Server
 from .wire import JOINED, MalformedMessage, encode
 
-logger = logging.getLogger("atom")
+logger = logging.getLogger("compass")
 
 STREAM_SCHEME = "tcp"
 #: The servers this process runs, by the endpoint each bound and the one it was

@@ -25,10 +25,9 @@ from atom.compass.clock import (
     ClockAuthority,
     LpId,
     LpRegistry,
-    prefill_decode_table,
-    single_engine_table,
 )
 from atom.compass.clock_transport import MalformedMessage, connect, decode, serve
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 from .test_clock_transport import (
     AB,
@@ -105,8 +104,9 @@ RUNS = {
 
 CHILD = """
 import sys
-from atom.compass.clock import ClockAuthority, prefill_decode_table
+from atom.compass.clock import ClockAuthority
 from atom.compass.clock_transport import serve
+from compass.engines.atom.topology import prefill_decode_table
 
 server = serve(ClockAuthority(prefill_decode_table(**{kwargs!r})), {endpoint!r})
 print(server.endpoint, flush=True)

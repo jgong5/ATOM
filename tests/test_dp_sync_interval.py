@@ -137,6 +137,7 @@ def _run(
                 ),
             ),
             "time": SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None),
+            "monotonic": lambda: 0,
             "logger": SimpleNamespace(
                 info=lambda *a: None, warning=lambda *a: None, exception=lambda *a: None
             ),

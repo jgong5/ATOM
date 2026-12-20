@@ -89,7 +89,6 @@ import numpy as np
 from compass.cost.artifacts import Key, Kind, keyed_platform
 from compass.cost.cost import IDLE_GROUP_PERIOD
 from compass.cost.json_file import read_jsonl
-from compass.engines.atom import launch_features
 from compass.engines.atom.parity.client_run import RAW
 from compass.engines.atom.parity.served import served
 from compass.engines.atom.run import DP_WAKE, INTAKE_RECORD, LOCAL, TOKENIZER_RECORD
@@ -98,6 +97,7 @@ from compass.pricing.step.fit import host_blocks, publish
 from compass.pricing.step.fit.samples import client_spans
 from compass.pricing.step.ingress import KEY as INGRESS
 from compass.pricing.step.ingress import check as check_ingress
+from compass.pricing.step.launch import long_samples, long_tokens_fit
 from compass.pricing.step.step_labels import (
     DECODE_QUEUED,
     FLYDSL_KEY,
@@ -274,9 +274,9 @@ def host_laws(
             "host fit, COMPASS_FIT_LAUNCH_WAIT, COMPASS_FIT_LAUNCH_STALL, "
             "COMPASS_FIT_HOST_QUEUE and COMPASS_DECODE_QUEUED each fit one entry"
         )
-    if long := launch_features.long_tokens_fit():
-        # `launch_features.LONG_ENV`: each sample's `LONG_CONTEXT`, as a run predicts it.
-        samples = launch_features.long_samples(samples, long)
+    if long := long_tokens_fit():
+        # `launch.LONG_ENV`: each sample's `LONG_CONTEXT`, as a run predicts it.
+        samples = long_samples(samples, long)
     waits = None
     if launch_wait_on():
         # `step_labels.WAIT_ENV`: launch labels less their wait on earlier work.

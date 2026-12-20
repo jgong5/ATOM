@@ -571,11 +571,16 @@ print(json.dumps({**extra, **kv}))' "$kv" "${!side_extra}" "$SIM_KV_KEYS" "$cmd"
     "${prefix[@]}" bash "$OUT/$name.sh" >"$OUT/$name.log" 2>&1 &
     pids[i]=$!
 }
-url() { # I: instance I's URL, once its server.json names it, while every instance runs
+# I: instance I's URL, once its server.json names it, while every instance runs
+# and none has failed at start: exited, or its engine raised (`engine_raised`,
+# _lib.sh's stopgap for #4873, read in the instance's server log).
+url() {
     local deadline=$((SECONDS + WAIT_S)) j
     until [[ -s $OUT/${names[$1]}/server.json ]]; do
         for j in "${!sides[@]}"; do
             kill -0 "${pids[j]}" 2>/dev/null || fail "the ${names[j]} instance exited before it answered; see $OUT/${names[j]}.log"
+            ! engine_raised "$OUT/${names[j]}/server.log" ||
+                fail "the ${names[j]} instance failed at start: its engine raised; see $OUT/${names[j]}/server.log"
         done
         ((SECONDS < deadline)) || fail "no ${names[$1]} instance after $WAIT_S s"
         sleep 1

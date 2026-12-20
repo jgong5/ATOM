@@ -14,11 +14,11 @@ prefill of `ATOM_TBO_PREFILL_MIN_TOKENS` tokens or more, 8192 by default, so
 the TBO runs set it to 0: the four prompts are a few tokens each. Pure DP
 serves the slice model at ``-dp 2``.
 
-The runs need a driver, as in `test_vertical_slice`, and a model directory
-holding a config and a tokenizer: `ATOM_COMPASS_MOE_MODEL`, Qwen3-30B-A3B's
-(`qwen3_30b_a3b_config.json`, Qwen3-30B-A3B-Instruct-2507's, beside its
-tokenizer), and `ATOM_COMPASS_SLICE_MODEL`; no weight is read. The rest run
-anywhere: Qwen3-30B-A3B's meta build at each expert form, walked as
+The runs start the server as `test_vertical_slice`'s do, on a model
+directory holding a config and a tokenizer: `ATOM_COMPASS_MOE_MODEL`,
+Qwen3-30B-A3B's (`qwen3_30b_a3b_config.json`, Qwen3-30B-A3B-Instruct-2507's,
+beside its tokenizer), and `ATOM_COMPASS_SLICE_MODEL`; no weight is read. The
+rest run anywhere: Qwen3-30B-A3B's meta build at each expert form, walked as
 `run.runner` walks it, every module classified and its steps priced by the
 step roofline on `ROOFLINE_MACHINE`.
 """
@@ -31,7 +31,6 @@ import sys
 
 import pytest
 import test_dp_slice
-import torch
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability
 from test_dp_slice import (  # noqa: F401
     DP_MACHINE,
@@ -41,6 +40,7 @@ from test_dp_slice import (  # noqa: F401
 )
 from test_vertical_slice import CONSTANT, TREE
 
+from atom.compass.backends import BatchView, RequestShape
 from atom.compass.detect.scenario import check_run
 
 MOE = "ATOM_COMPASS_MOE_MODEL"
@@ -71,8 +71,8 @@ def runs(request, tmp_path_factory):
     form, level = request.param
     name, flags, dp, env = FORMS[form]
     model = os.environ.get(name)
-    if not (torch.cuda.is_available() and model):
-        pytest.skip(f"a run needs a driver and {name} naming a model directory")
+    if not model:
+        pytest.skip(f"a run needs {name} naming a model directory")
     backend, machine = LEVELS[level]
     root = tmp_path_factory.mktemp(f"{form}-{level}")
     with pytest.MonkeyPatch.context() as mp:
@@ -139,7 +139,7 @@ def test_each_form_runs_as_its_flags_say(runs):
     assert ("roofline.tbo" in terms) == (form == "tbo"), sorted(terms)
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 CONFIG = pathlib.Path(__file__).with_name("qwen3_30b_a3b_config.json")
 
@@ -172,8 +172,10 @@ with FactoriesOnMeta():
 modules = walk(tree, drafter(config))
 roofline = StepRooflineBackend(MachineSpec.from_mapping(machine), modules)
 def priced(rows, view):
-    if "tbo_tokens" in view:
-        view["tbo_tokens"] = tuple(map(tuple, view["tbo_tokens"]))
+    # JSON hands a micro-batch split back as lists; the view takes tuples.
+    view = {
+        k: tuple(map(tuple, v)) if isinstance(v, list) else v for k, v in view.items()
+    }
     try:
         cost = roofline.price(BatchView(tuple(RequestShape(*r) for r in rows), **view))
     except CostRefused as refused:
@@ -191,11 +193,17 @@ DECODE = [[1, 600 + i, True] for i in range(4)]
 ONE_RANK = {"prefill": [PREFILL, {}], "decode": [DECODE, {}]}
 
 
-def _dp_rank_0(rows, moe_rows, **view):
+def _priced(rows, **view):
+    """`rows` and the keywords of the `BatchView` of them `BUILD` prices."""
+    BatchView(tuple(RequestShape(*r) for r in rows), **view)  # no stale keyword
+    return [rows, view]
+
+
+def _dp_rank_0(rows, gathered, **view):
     """`rows` on rank 0 of a DP group of two, the group's gather carrying
-    `moe_rows` real rows."""
-    view |= {"moe_rows": moe_rows, "moe_tokens": moe_rows, "dp_rank": 0}
-    return [rows, view | {"group_prefills": not rows[0][2]}]
+    `gathered` real rows."""
+    group = {"moe_tokens": gathered, "dp_rank": 0, "group_prefills": not rows[0][2]}
+    return _priced(rows, moe_routed_rows=gathered, **group, **view)
 
 
 #: The same on rank 0 of a DP group of two whose other rank schedules half as
@@ -204,7 +212,7 @@ def _dp_rank_0(rows, moe_rows, **view):
 DP_RANK = {
     "prefill": _dp_rank_0(PREFILL, 768),
     "decode": _dp_rank_0(DECODE, 6),
-    "split": _dp_rank_0(PREFILL, 768, tbo_tokens=[[256, 128], [256, 128]]),
+    "split": _dp_rank_0(PREFILL, 768, micro_batch_tokens=[[256, 128], [256, 128]]),
 }
 
 

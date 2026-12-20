@@ -39,10 +39,8 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts import Kind, keyed_platform
 from atom.compass.backends.launch_features import (
     GRAPHS,
-    PATHS,
     REGISTRY,
     LaunchFeatures,
-    path,
     stated,
 )
 from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
@@ -65,6 +63,7 @@ from atom.compass.fit.host_blocks import (
     steady_windows,
 )
 from atom.compass.validate.runs import SIDES
+from compass.pricing.step.launch import PATHS, path
 
 SPLIT = 120
 #: A step of the decode client run's span that decodes where the others
@@ -239,7 +238,7 @@ def _decodes(seed=3720):
         seqs = int(rng.integers(max(rung // 2, 1), rung + 1))
         view = BatchView(
             (RequestShape(6, 1000, True),) * seqs,
-            capture_rung=rung,
+            graph_rows=rung,
             produces_output=True,
         )
         w = RUNG_S[rung] + 1e-6 * sum_tokens(view.requests)
@@ -285,7 +284,7 @@ def _middles(seed=3722):
 
 def test_a_forward_s_launch_path_is_its_rung_or_its_eager_features():
     decode = BatchView(
-        (RequestShape(6, 100, True),), capture_rung=4, produces_output=True
+        (RequestShape(6, 100, True),), graph_rows=4, produces_output=True
     )
     assert path(decode, {}) == "rung4"
     eager = BatchView((RequestShape(6, 100, True),), produces_output=True)

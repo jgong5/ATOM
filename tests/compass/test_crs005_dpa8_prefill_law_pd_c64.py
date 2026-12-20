@@ -17,7 +17,7 @@ MOE_ROWS = 6 * 16384 + 2
 
 def test_the_crs005_prefill_law_prices_a_c64_pd_prefill_step_inside_its_hulls():
     chunk = (RequestShape(16384, 92416 + 16384, False),)
-    view = BatchView(chunk, moe_rows=MOE_ROWS, produces_output=False)
+    view = BatchView(chunk, moe_routed_rows=MOE_ROWS, produces_output=False)
 
     cost = backend("crs005", "prefill").price(view)
 

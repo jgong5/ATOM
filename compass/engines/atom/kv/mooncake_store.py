@@ -30,7 +30,7 @@ stand-in, `StandInClient`, whose ``exists`` answers as the master's reply did.
   the clock owner stamps a send in a run. It is handed to the owner, through
   #3767's `LPRuntime.offer` where the runtime has it, and made there
   (`StoreShell._send_lookup`). The engine's request channels are offering
-  (`add_mooncake_store`), so under #3767 (b) an arrival inside a forward is
+  (`topology.add_mooncake_store`), so under #3767 (b) an arrival inside a forward is
   granted first and its lookup stamped at that arrival.
 
 Each writer rank (``world`` of them, ATOM's replica world) keeps an ATOM
@@ -140,6 +140,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from types import SimpleNamespace
 
+from compass.core import hooks
 from compass.core.switches import switch_on
 from compass.engines.atom.kv import stage_stream
 from compass.engines.atom.kv.connector import SimulatedKVConnector
@@ -382,20 +383,12 @@ ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
 #: clock read of ATOM's kv_store scheduler (`atom.kv_transfer.offload.kv_store.
 #: scheduler`: its lookup stats cadence, its save backoff and the dispatch
 #: stamp a load's or save's deadline counts from) takes the LP clock
-#: (`atom.utils.time_shim`), so they move with the simulated run, not with the
+#: (`compass.core.hooks`), so they move with the simulated run, not with the
 #: wall time its process happens to take. Unset, its stats cadence and dispatch
-#: stamp read the host's clock, and its save backoff the LP clock, through
-#: `atom.utils.clock.now`.
+#: stamp read the host's clock, and its save backoff the LP clock, through the
+#: name it takes from `time`, which the clock hooks rebind
+#: (`compass.engines.atom.clock_modules`).
 LP_CLOCK = "COMPASS_STORE_LP_CLOCK"
-
-
-def _clock_kv_store_scheduler() -> None:
-    """Under `LP_CLOCK`, the kv_store scheduler's clock reads take the LP
-    clock (`atom.utils.time_shim`)."""
-    import atom.utils.time_shim as shim
-    from atom.kv_transfer.offload.kv_store import scheduler
-
-    scheduler.time = shim
 
 
 def substitute() -> None:
@@ -406,7 +399,7 @@ def substitute() -> None:
     from compass.engines.atom.kv import load_wait
 
     if switch_on(LP_CLOCK):
-        _clock_kv_store_scheduler()
+        hooks.install({"atom.kv_transfer.offload.kv_store.scheduler": ("time",)})
 
     load_wait.substitute()
     registry = KVConnectorFactory._registry
@@ -996,7 +989,7 @@ class StoreShell:
         - with #3767's `LPRuntime.offer`, the owner makes it once the handler
           is back at its wait point, stamped at that arrival, before it
           releases the next message; as the engine's request channels are
-          offering (`add_mooncake_store`), (b) grants an arrival inside a
+          offering (`topology.add_mooncake_store`), (b) grants an arrival inside a
           forward's TAR first, so it is stamped there too;
         - on a runtime without it (a tree before #3767's base), the shell
           queues it and the owner makes it at its next clock

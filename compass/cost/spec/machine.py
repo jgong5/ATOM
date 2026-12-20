@@ -26,7 +26,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .fields import BLOCKS, BY_PATH, SCHEMA, SCHEMA_VERSION, Field, Kind, check
+from .fields import (
+    BLOCKS,
+    BY_PATH,
+    SCHEMA_VERSION,
+    Field,
+    Kind,
+    check,
+    field_at,
+    generic,
+    stated_fields,
+)
 from .rules import Rule, SpecRefusal, refuse_unknown_key
 
 
@@ -132,7 +142,7 @@ def _walk(node: Mapping, prefix: str, found: dict) -> None:
     """
     for key, value in node.items():
         path = f"{prefix}.{key}" if prefix else str(key)
-        if path in BY_PATH:
+        if generic(path) in BY_PATH:
             if path in found:
                 raise SpecRefusal(
                     Rule.SHAPE,
@@ -142,7 +152,7 @@ def _walk(node: Mapping, prefix: str, found: dict) -> None:
                     "nested `b` under `a` are one field; state it once",
                 )
             found[path] = value
-        elif path in BLOCKS:
+        elif generic(path) in BLOCKS:
             if not isinstance(value, Mapping):
                 raise SpecRefusal(
                     Rule.SHAPE,
@@ -173,7 +183,7 @@ class MachineSpec:
         found: dict[str, Any] = {}
         _walk(document, "", found)
         values = {}
-        for field in SCHEMA:
+        for field in stated_fields(found):
             if _stated(field, found):
                 values[field.path] = check(field, found[field.path], field.path)
         check_subject(values, "this spec")
@@ -184,7 +194,7 @@ class MachineSpec:
         """One checked field by its dotted path, or a refusal."""
         if path in self.values:
             return self.values[path]
-        if path not in BY_PATH:
+        if field_at(path) is None:
             refuse_unknown_key(path)
         raise SpecRefusal(
             Rule.TOTALITY,
@@ -202,7 +212,7 @@ class MachineSpec:
     def echo(self) -> dict:
         """The whole resolved spec, for a run artifact to carry verbatim."""
         document: dict = {}
-        for field in SCHEMA:
+        for field in stated_fields(self.values):
             if field.path not in self.values:
                 continue
             *blocks, leaf = field.path.split(".")
@@ -210,6 +220,8 @@ class MachineSpec:
             for block in blocks:
                 node = node.setdefault(block, {})
             value = self.values[field.path]
+            if isinstance(value, Mapping):
+                value = dict(value)
             node[leaf] = list(value) if isinstance(value, tuple) else value
         return document
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The run file's ``store_paired`` (`atom.compass.run.STORE_PAIRED`), and LP
+"""The run file's ``store_paired`` (`compass.core.runfile.STORE_PAIRED`), and LP
 mooncake_store answering its calls under it.
 
 What each group defends:
@@ -28,6 +28,8 @@ from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.kv import mooncake_store_server as store
+from compass.core.runfile import STORE_PAIRED
+from compass.engines.atom import topology
 
 STORE = LpId("mooncake_store")
 
@@ -38,7 +40,7 @@ STORE = LpId("mooncake_store")
 def test_the_key_marks_the_store_as_answering_in_pairs():
     run = _run(**{store.ENTRY: store_lp._entry()})
     assert not compass_run.channel_table(run).paired(STORE)
-    table = compass_run.channel_table(run | {compass_run.STORE_PAIRED: True})
+    table = compass_run.channel_table(run | {STORE_PAIRED: True})
     assert table.paired(STORE)
     call = "engine-P->mooncake_store:lookup#dp1"
     assert table.reaction_delay(call, table.reverse(call)) == 0.0
@@ -49,9 +51,9 @@ def test_the_key_marks_the_store_as_answering_in_pairs():
 @pytest.mark.parametrize(
     "more, error, named",
     [
-        ({compass_run.STORE_PAIRED: 1}, TypeError, "store_paired is 1"),
+        ({STORE_PAIRED: 1}, TypeError, "store_paired is 1"),
         (
-            {compass_run.STORE_PAIRED: True, compass_run.DECODE_LEAD: False},
+            {STORE_PAIRED: True, topology.DECODE_LEAD: False},
             ValueError,
             "rides its decode_lead",
         ),
@@ -66,7 +68,7 @@ def test_the_key_is_a_bool_that_rides_the_decode_lead(more, error, named):
 
 def test_the_key_needs_a_store_entry():
     with pytest.raises(ValueError, match="no mooncake_store entry"):
-        compass_run.channel_table(_run(**{compass_run.STORE_PAIRED: True}))
+        compass_run.channel_table(_run(**{STORE_PAIRED: True}))
 
 
 @pytest.mark.parametrize(
@@ -90,7 +92,7 @@ def test_the_key_is_on_with_the_lead_and_a_store_unless_the_command_says(
     for flag in flags:
         named += [flag, str(entry)] if flag == "--mooncake-store" else [flag]
     run = build(tmp_path, "--step-stub", str(stub), *named)
-    assert run[compass_run.STORE_PAIRED] is on
+    assert run[STORE_PAIRED] is on
 
 
 # --- the launched LP ----------------------------------------------------------

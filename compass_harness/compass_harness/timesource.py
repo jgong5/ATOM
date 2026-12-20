@@ -10,7 +10,7 @@ module while ``aiperf.timing.phase.runner`` is still importing.
 import asyncio
 import uuid
 
-from atom.compass.carriers import EPOCH_NS
+from compass.core.carriers import EPOCH_NS
 
 
 def clock():

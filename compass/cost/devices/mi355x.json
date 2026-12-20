@@ -8,7 +8,12 @@
     "origins": {
       "device.name": {"origin": "probed"},
       "device.arch": {"origin": "probed"},
+      "device.vendor": {"origin": "datasheet"},
       "device.count_per_node": {"origin": "probed"},
+      "device.product_name": {"origin": "assumed"},
+      "device.compute_units": {"origin": "assumed"},
+      "device.capability": {"origin": "assumed"},
+      "device.properties.total_memory": {"origin": "assumed"},
       "device.memory.capacity_bytes": {"origin": "probed"},
       "device.memory.bandwidth_bytes_per_s": {"origin": "datasheet"},
       "device.compute.bf16_flops": {"origin": "datasheet"},
@@ -18,12 +23,17 @@
       "interconnect.intra_node.domain_devices": {"origin": "datasheet"},
       "interconnect.intra_node.link_bandwidth_bytes_per_s": {"origin": "datasheet"}
     },
-    "notes": "name, arch, count and capacity read at one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo engine start on each node, equal on all three: mi355-gpu-45 at 409bedc98 (server log sha256:02618dade3d07bcaac510da11cf8a279a1fe3ef2fce72d41e88a76f2df7c32c6), mi355-gpu-40 at b71c071d3 (sha256:300adea69f618f9da5fd7258c927c14000b2f247a1bad8c02bd74928b62ce787) and crsuse2-m2m-v3-005 at f6e1fa77d (sha256:622cbece7a489b55bf75879131b4456d21af34daa31e8294ba63625f6a354dfb) | AMD Instinct MI355X GPU and platform datasheets: dense peaks, the eight GPUs one fabric connects, and one Infinity Fabric link's one-way rate, half its 153.6 GB/s bidirectional, as a KV transfer streams one way | no probe fills the topology"
+    "notes": "name, arch, count and capacity read at one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo engine start on each node, equal on all three: mi355-gpu-45 at 409bedc98 (server log sha256:02618dade3d07bcaac510da11cf8a279a1fe3ef2fce72d41e88a76f2df7c32c6), mi355-gpu-40 at b71c071d3 (sha256:300adea69f618f9da5fd7258c927c14000b2f247a1bad8c02bd74928b62ce787) and crsuse2-m2m-v3-005 at f6e1fa77d (sha256:622cbece7a489b55bf75879131b4456d21af34daa31e8294ba63625f6a354dfb) | AMD Instinct MI355X GPU and platform datasheets: dense peaks, the eight GPUs one fabric connects, and one Infinity Fabric link's one-way rate, half its 153.6 GB/s bidirectional, as a KV transfer streams one way | no probe fills the topology | the fields a capture without a driver declares for the card (product name, compute units, capability, stepping and properties), as its arch table in capture/driverless.py stated them: total_memory 288 GiB, as a capture sized its KV pools before"
   },
   "device": {
+    "vendor": "amd",
     "name": "MI355X",
     "arch": "gfx950",
     "count_per_node": 8,
+    "product_name": "AMD Instinct MI355X",
+    "compute_units": 256,
+    "capability": [9, 5],
+    "properties": {"total_memory": 309237645312},
     "memory": {
       "capacity_bytes": 309220868096,
       "bandwidth_bytes_per_s": 8.0e12

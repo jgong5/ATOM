@@ -7,8 +7,8 @@ and ``router_in_s`` half of it, each path through the router keeping the whole
 lookahead it has when the router is no LP; a run file stating ``router_s``
 keeps ``router_in_s`` at the ``ipc_s`` hop.
 
-Each run file is read back through `run.channel_table`, as the traffic LP reads
-it.
+Each run file is read back through `topology.channel_table`, as the traffic LP
+reads it.
 """
 
 import argparse
@@ -21,8 +21,9 @@ from test_run_hops import model
 
 from atom.compass import run as compass_run
 from atom.compass.drive import runfile
+from compass.engines.atom import topology
 
-FLOOR = compass_run.HOP_FLOOR_S
+FLOOR = topology.HOP_FLOOR_S
 #: Deployments whose router runs as LP ``router``: their prefill and decode
 #: instance counts and the router's arguments.
 SHAPES = {

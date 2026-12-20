@@ -1,0 +1,15 @@
+{
+  "engine": "atom",
+  "device": "mi308x",
+  "step_roofline": true,
+  "bound_s": 1e7,
+  "client_runs": null,
+  "data_parallel_size": 1,
+  "on_refusal": "mark",
+  "local_grants": true,
+  "wide_local_grants": true,
+  "store_paired": false,
+  "ids_by_ref": false,
+  "select_serve": true,
+  "rare_full_gc": false
+}

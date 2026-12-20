@@ -30,14 +30,7 @@ import pytest
 import uvicorn
 
 from atom.compass import carriers, clock_transport
-from atom.compass.clock import (
-    NER,
-    ClockAuthority,
-    LpId,
-    Released,
-    prefill_decode_table,
-    single_engine_table,
-)
+from atom.compass.clock import NER, ClockAuthority, LpId, Released
 from atom.entrypoints.openai import api_server
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
@@ -53,6 +46,7 @@ from atom.utils.compass_loop import (
     wrap_decode,
     wrap_encode,
 )
+from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 TABLE = single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002)
 TRAFFIC, FRONTEND, ENGINE = LpId("traffic"), LpId("frontend"), LpId("engine")
@@ -751,7 +745,7 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
             stop.set()
             poker.join()
 
-    with caplog.at_level(logging.WARNING, logger="atom"):
+    with caplog.at_level(logging.WARNING, logger="compass"):
         loop.run_until_complete(go())
     loop.run_forever()
     loop.close()
@@ -2077,7 +2071,7 @@ def test_an_on_loop_tokenizer_call_places_open_encode_jobs_first(run, caplog, de
     async def go():
         await asyncio.gather(request(), on_loop(), at_3ms())
 
-    with caplog.at_level(logging.WARNING, logger="atom"):
+    with caplog.at_level(logging.WARNING, logger="compass"):
         loop.run_until_complete(go())
     loop.run_forever()
     loop.close()

@@ -64,7 +64,7 @@ def parsed(tmp_path, *flags):
 
 def flat(value):
     """A spec value as pytest.approx takes it: a curve's points in one list."""
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple)) and isinstance(value[0], (list, tuple)):
         return [x for point in value for x in point]
     return value
 
@@ -107,7 +107,7 @@ def test_a_folded_entry_composes_each_rate_over_its_datasheet_peak(
     assert machine.value("device.memory.derate") == entry[CURVE][-1][1] / bandwidth
     with pytest.raises(SpecRefusal, match="fp4_flops"):
         machine.value("device.compute.fp4_flops")
-    pinned = {c: machine.value(f"device.software_pinned_to.{c}") for c in STACK}
+    pinned = machine.value("device.software_pinned_to")
     assert pinned == STACK and machine.value("device.ptl") == PLATFORM["ptl"]
     assert not [p for p in machine.values if p.startswith(MOVED[2:])]
 

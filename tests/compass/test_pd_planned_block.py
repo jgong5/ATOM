@@ -33,7 +33,7 @@ from test_memory_readings import DOCUMENT
 from atom.compass import run as compass_run
 from atom.compass.clock import ClockAuthority
 from atom.compass.clock_transport import serve
-from atom.compass.kv import WRITE_REQ_KEY
+from atom.compass.kv.connector import WRITE_REQ_KEY
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.utils import clock
 from atom.utils.distributed import utils as dist_utils

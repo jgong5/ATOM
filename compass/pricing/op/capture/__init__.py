@@ -14,11 +14,12 @@ rows, and under DP the rows the step's MoE gathered over the group, its line's
 `moe_rows`; under a drafter a decode's drafter also at its rows padded to the
 batch its later passes ran at, `draft_bs`, else to that rung, and the rows its
 first pass gathered, `draft_moe_rows`, and a sampling prefill's or DP middle
-chunk's drafter at its `draft_bs` where that differs from its rows; a step that
+chunk's drafter at its `draft_bs`, else at its rows, where that differs from
+its target's shape; a step that
 replays no graph yet pads past its rows, `target_bs`, at that width. Under
 `--enable-tbo` a step its DP group split is its two
 micro-batches, each a prefill at its own tokens and the group's rows of it,
-by the split `validate.bound` rebuilds from every rank's line; a population's
+by the split ATOM's feature provider rebuilds from every rank's line; a population's
 prefill is traced as one forward, as it ran, where ATOM would split a step of
 its tokens, a micro-batch's MoE on one stream as under overlap, and with
 `--whole` each `--prefill` too. Each is traced at that
@@ -174,15 +175,17 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     decode step verifies
     as many drafts in each row as its shortest row does. Under two-batch
     overlap (`tbo`, ATOM's `enable_tbo`) a step its ranks split, one rank
-    included, by the rule `validate.bound` agrees over every rank's line at
-    that step (`bound._split`), is its two micro-batches
-    (`step_roofline.micro_batches`),
+    included, by the rule ATOM's feature provider agrees over every rank's line
+    at that step (`FeatureProvider.split`), is its two micro-batches
+    (`work.micro_batches`),
     each a prefill at its own tokens and the group's rows of it, marked a
     micro-batch (`forward.Shape`), its line holding its own rows and the
     most tokens a rank runs of it. With
     `drafters`, a drafter's shape follows it where they differ: a decode's
-    at its rows padded to `draft_bs`, else to its rung, a sampling prefill's
-    or a DP middle chunk's with `draft_bs` as its `width`. A target that
+    at its rows padded to `draft_bs`, else to its rung; a sampling prefill's
+    or a DP middle chunk's, where its line states `draft_bs` or the run has a
+    drafter, with `draft_bs` as its `width`, else at its rows, at its G
+    (`op_graph.drafter_g`). A target that
     replays no graph yet pads past its rows takes `target_bs` as its `width`.
     Under a drafter of `run_drafts` tokens, which ATOM runs past both
     micro-batches on the step's whole rows, a split step's shapes as an
@@ -190,13 +193,14 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
     (`forward.Shape.verifies`)."""
+    from compass.cost.features import provider
+    from compass.cost.shape import BatchView, RequestShape
+    from compass.cost.work import micro_batches
     from compass.engines.atom.capture.forward import decode, prefill
-    from compass.engines.atom.validate.bound import _split
-    from compass.pricing import BatchView, RequestShape
-    from compass.pricing.op.op_graph import step_shape, verified
-    from compass.pricing.roofline.step_roofline import micro_batches
+    from compass.pricing.op.op_graph import drafter_g, step_shape, verified
     from compass.pricing.step.step_labels import group_dummies, group_peaks
 
+    tbo_split = provider("atom").split
     for name in names:
         path = pathlib.Path(name)
         if not (path / "run.json").is_file():
@@ -210,7 +214,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
         if tbo and ranks:
             at = [{s["step"]: s for s in lines} for lines in ranks]
             for step in set.intersection(*map(set, at)):
-                splits[step] = _split([r[step] for r in at])
+                splits[step] = tbo_split([r[step] for r in at])
         for rank, line in ((r, s) for r, lines in enumerate(ranks) for s in lines):
             if line["is_dummy_run"]:
                 continue
@@ -224,7 +228,9 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                 phase, tokens, seqs = step_shape(rows, line["rung"], drafts)
                 if split:
                     held = [RequestShape(q, c, bool(d)) for q, c, d in line["rows"]]
-                    view = BatchView(tuple(held), tbo_tokens=split, dp_rank=rank)
+                    view = BatchView(
+                        tuple(held), micro_batch_tokens=split, dp_rank=rank
+                    )
                     halves = micro_batches(view)
             except ValueError as exc:
                 raise ValueError(f"{name} step {line['step']} {exc}") from None
@@ -240,17 +246,21 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                 if drafters and (drafts or run_drafts) and draft != target:
                     yield draft, line
             elif not split or run_drafts:
-                yield prefill(tokens, seqs, line.get("moe_rows"), padded).at(dp), line
-                draft = prefill(tokens, seqs, line.get("draft_moe_rows"), width)
-                if drafters and (line.get("produces_output") or dp > 1) and draft.width:
-                    yield draft.at(dp), line
+                gathered = line.get("moe_rows")
+                target = prefill(tokens, seqs, gathered, padded).at(dp)
+                yield target, line
+                gathered = drafter_g(phase, gathered, line.get("draft_moe_rows"), width)
+                draft = prefill(tokens, seqs, gathered, width).at(dp)
+                ran = (width or run_drafts) and (line.get("produces_output") or dp > 1)
+                if drafters and ran and draft != target:
+                    yield draft, line
             if split and phase == "prefill":
                 for half, each in zip(halves, split):
                     rows = [(r.query_tokens, r.decode) for r in half.requests]
                     _, tokens, seqs = step_shape(rows, None)
                     own = {"rows": [dataclasses.astuple(r) for r in half.requests]}
                     own |= {"group_max_tokens": max(each)} if dp > 1 else {}
-                    shape = prefill(tokens, seqs, half.moe_rows).at(dp)
+                    shape = prefill(tokens, seqs, half.moe_routed_rows).at(dp)
                     yield shape._replace(micro_batch=True), line | own
 
 

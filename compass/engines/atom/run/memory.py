@@ -12,7 +12,8 @@ and RapidServe. `compass measure memory` publishes one member per rank,
 refuses, naming its key and the fields the nearest entry differs in, and so
 does an entry `ArtifactStore.load` refuses under `conditions`.
 
-A store with no entry at the key reads the readings a law file carries
+A run file with no store, or a store with no entry at the key, reads the
+readings a law file carries
 (`carried`, the run file's `CARRIED`): each law file's `LAW_MEMBER` holds
 the key its readings were measured at and their members, every one stating
 `assumed`, and their ATOM source is the `atom` digest of the law's host key,
@@ -124,12 +125,20 @@ def key_of(config, machine) -> Key:
     return Key.of(Kind.MEMORY_READINGS, **stated, **key_fields(config))
 
 
-def load(store: str, config, machine, rank: int, carried=()) -> MemoryReadings:
+def load(store: str | None, config, machine, rank: int, carried=()) -> MemoryReadings:
     """Rank `rank`'s readings of `config` on the platform `machine` states, from
-    `store`, else from the law files' readings `carried` when `store` has no
-    entry at their key, or a refusal naming what is missing or differs: an
-    entry there that does not read refuses, whatever a law file carries."""
+    `store`, else from the law files' readings `carried` when `store` is None
+    or has no entry at their key, or a refusal naming what is missing or
+    differs: an entry there that does not read refuses, whatever a law file
+    carries."""
     key, platform = key_of(config, machine), machine_platform(machine)
+    if store is None:
+        missed = ArtifactRefusal(
+            Rule.RESOLUTION,
+            f"the run file names no store to read {key} from",
+            "compass measure memory takes readings at this key",
+        )
+        return _carried(carried, key, coords(config, rank), missed)
     held = ArtifactStore(store)
     try:
         entry = held.load(

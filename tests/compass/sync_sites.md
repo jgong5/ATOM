@@ -70,7 +70,11 @@ engine's RPCs to its own workers for its hand-ins (K6), and the joins and
 waits that close a run (K9). Reading the whole tree brought in the rest of
 `atom/utils/`, `atom/metrics/`, `atom/spec_decode/`, `atom/rollout/`,
 `atom/config.py` and Compass's parity tools, among them the parity traffic LP's
-wait for its own reader thread (K6). The `/metrics` render the frontend hands
+wait for its own reader thread (K6). The MLPerf client's traffic LP
+(`compass/engines/atom/mlperf/traffic.py`) has the same reader threads (K9) and
+wait (K6), its sample issuer's hand-off of a query to the LP (K4), and its
+session's receive coroutine, an await on the clock owner's own event loop (K6),
+whose idle point is the clock call. The `/metrics` render the frontend hands
 to `asyncio.to_thread` is K1, a job on the frontend's executor station charged
 no service time. Narrowing the offload exclusion to the backends a simulated run refuses
 brought in `lmcache_mp` and the chunked offload scheduler it builds on: the
@@ -155,7 +159,7 @@ stamps — because a mechanism already applies to them. An anchor names its
 enclosing symbol the way a site id does (`EngineCore.busy_loop`, or `<module>`),
 and its text must occur exactly once there; the Rust anchors name no symbol and
 must occur once in their file. Every clock read on this path is classified
-by the clock-source lint instead (`tests/compass/clock_source.py`): a
-read either returns the LP's time, through `atom.utils.clock.now` or a module
-whose `time` is `atom.utils.time_shim`, or stays real under a
-`CORE_ALLOW_LIST` entry naming its site, class and reason.
+by the clock scan instead (`tests/compass/clock_source.py`): a read either
+returns the LP's time, through a name `compass/engines/atom/clock_modules.py`
+lists for the clock hooks, or stays real under an `ALLOW_SITES` entry naming
+its site, class and reason.

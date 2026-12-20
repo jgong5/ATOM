@@ -4,7 +4,8 @@
 ``<path>::<function>``, each with why it is not ``process_env``'s.
 
 ``tests/test_process_env_rule.py`` (ROCm/ATOM#4049) passes a write made in a
-function named here; one anywhere else in ``atom/`` still fails it. A write
+function named here; one anywhere else in ``atom/`` or ``compass/`` still
+fails it. A write
 is either set once where a Compass process starts, before its work (as a
 ``setup_*`` function is), or set for one call and put back after it (as
 ``scoped_env`` is), or made in a device-free capture's own child process."""
@@ -56,6 +57,7 @@ COMPASS_WRITES = {
         "a simulated rank on the host: the rendezvous address "
         "torch.distributed's init reads from the environment"
     ),
+    "compass/tools/authority.py::main": f"{_ENTRY}: its run file",
     "atom/entrypoints/openai/api_server.py::main": (
         "the server's --compass-run and --compass-clock-endpoint, set at its "
         "entrypoint for the engine processes it starts"
