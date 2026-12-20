@@ -491,6 +491,7 @@ def test_a_tree_with_only_hooked_reads_prints_zero(tmp_path, adapter, capsys):
     assert clock_scan.main([str(package), "--adapter", "fixture"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "clock-source lint: clean over 2 module(s), 0 file(s) allow-listed",
+        "REFUSED_TIME_READS=0",
         "UNHOOKED_TIME_READS=0",
     ]
 
@@ -574,3 +575,112 @@ def test_paths_that_meet_with_different_verdicts_are_both_followed(
     scan = clock_scan.ClockScan(modules={"m": (listed,)})
     reads = scan.scan_source(source, str(tmp_path / "m.py"))
     assert [(read.line, read.call) for read in reads] == [(line, "time.monotonic")]
+
+
+#: A listed module with one read of a clock the shim lacks off the `time` the
+#: hook rebinds; the read at import and the one off `wall` keep the real module.
+REFUSING_MODULE = """\
+import time
+import time as wall
+
+STAMP = time.time_ns()
+
+
+def refused():
+    return time.time_ns()
+
+
+def kept():
+    return wall.time_ns()
+"""
+
+
+@pytest.mark.parametrize(
+    "files, sites, unhooked, first",
+    [
+        ({}, {}, 3, "clock-source lint: 3 real-clock read(s) on the simulated path:"),
+        (
+            {},
+            {("scanned/hooked.py", "refused", "time.time_ns"): ("kept real", 1)},
+            2,
+            "clock-source lint: 2 real-clock read(s) on the simulated path:",
+        ),
+        (
+            {"scanned/hooked.py": "kept real"},
+            {},
+            0,
+            "clock-source lint: no unhooked read over 2 module(s), 1 file(s) allow-listed",
+        ),
+    ],
+    ids=["no_entry", "allow_listed_site", "allow_listed_file"],
+)
+def test_a_listed_module_s_read_the_shim_lacks_is_refused(
+    tmp_path, monkeypatch, capsys, files, sites, unhooked, first
+):
+    package = tmp_path / "scanned"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "hooked.py").write_text(REFUSING_MODULE)
+    declared = SimpleNamespace(
+        CLOCK_MODULES={"scanned.hooked": ("time",)},
+        ALLOW_FILES=files,
+        ALLOW_SITES=sites,
+    )
+    monkeypatch.setitem(sys.modules, "compass.engines.fixture.clock_modules", declared)
+    assert clock_scan.main([str(package), "--adapter", "fixture"]) == 1
+    line = _line(REFUSING_MODULE, "    return time.time_ns()")
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[0] == first
+    assert printed[-4] == f"  {package / 'hooked.py'}:{line}  time.time_ns  in refused"
+    assert printed[-2:] == ["REFUSED_TIME_READS=1", f"UNHOOKED_TIME_READS={unhooked}"]
+
+
+@pytest.mark.parametrize(
+    "source, refused",
+    [
+        (
+            (
+                "import time\n\n\nclass C:\n    def __init__(self):\n"
+                "        self.c = time.perf_counter_ns\n"
+            ),
+            [(6, "time.perf_counter_ns")],
+        ),
+        (
+            "import time\n\n\ndef f():\n    t = time\n    return t.monotonic_ns()\n",
+            [(6, "time.monotonic_ns")],
+        ),
+        ("import time\n\nt = time\n\n\ndef f():\n    return t.time_ns()\n", []),
+        ("from time import time_ns\n\n\ndef f():\n    return time_ns()\n", []),
+    ],
+    ids=["alias_in_a_def", "module_alias_in_a_def", "alias_at_import", "from_import"],
+)
+def test_a_read_off_the_rebound_time_is_refused_and_no_other(tmp_path, source, refused):
+    """An alias taken in a def is taken off the shim; one taken at import, and
+    a name imported from `time`, keep the real module."""
+    scan = clock_scan.ClockScan(modules={"m": ("time",)})
+    reads = scan.reads(source, str(tmp_path / "m.py"))[1]
+    assert [(read.line, read.call) for read in reads] == refused
+
+
+@pytest.mark.parametrize("cwd", ["parent", "package"])
+def test_a_module_is_named_from_the_scanned_root_alone(
+    tree, adapter, capsys, monkeypatch, cwd
+):
+    """The working directory is on `sys.path` as a CLI run has it; run from
+    inside the package it would name `hooked`, which no list holds."""
+    monkeypatch.syspath_prepend("")
+    monkeypatch.chdir(tree.parent if cwd == "parent" else tree)
+    assert clock_scan.main([str(tree), "--adapter", "fixture"]) == 1
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-1] == f"UNHOOKED_TIME_READS={len(UNHOOKED)}"
+
+
+def test_a_namespace_portion_in_a_package_is_named_under_it(tmp_path):
+    """Scanned alone, a directory with no `__init__.py` inside a package, as
+    `atom/entrypoints` is, names its modules under the package."""
+    portion = tmp_path / "scanned" / "inner"
+    portion.mkdir(parents=True)
+    (portion.parent / "__init__.py").write_text("")
+    (portion / "hooked.py").write_text(REFUSING_MODULE)
+    scan = clock_scan.ClockScan(modules={"scanned.inner.hooked": ("time",)})
+    assert len(scan.scan(str(portion))[1]) == 1

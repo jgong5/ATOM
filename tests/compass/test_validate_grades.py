@@ -98,7 +98,14 @@ def test_the_report_of_a_run_its_cell_gained_after_grading_says_it_was_not_grade
 RERUNS = {
     "real1": (
         EXPORT,
-        {"time_to_first_token": {"unit": "ms", "avg": 1300.0, "p50": 1200.0}},
+        {
+            "time_to_first_token": {
+                "unit": "ms",
+                "avg": 1300.0,
+                "p50": 1200.0,
+                "p90": 1400.0,
+            }
+        },
     ),
     "step_linear": (SUMMARY_FILE, {"coverage_report": True}),
 }

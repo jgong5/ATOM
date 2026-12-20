@@ -33,13 +33,14 @@ from atom.compass.capture.forward import decode, prefill, structure
 from atom.compass.capture.graph import Traced, build, to_json
 from atom.compass.fit import ops as fit_ops
 from atom.compass.ir.nodes import Reduced
-from atom.compass.run import memory, step_grid
+from atom.compass.run import memory, step_grid, traced_source
 from atom.compass.runner.overrides import schedulable_ladder
 from atom.compass.spec import MachineSpec
 from atom.config import Config
 from atom.model_ops.attentions.pool_layout.v4_pool_geometry import WindowParams
 from atom.utils import forward_context as fctx
 from compass.cost.artifacts.publishing import op_points
+from compass.engines.atom import capture as trace_ops
 
 CONFIG = SimpleNamespace(
     capture_sizes=[1, 2, 4],
@@ -1009,7 +1010,9 @@ def test_an_integer_activation_indexes_a_dimension_of_one():
 def _publish_graph(store, config, arch, shape):
     """A graph of `shape` keyed on `arch`, its one leaf named for the arch,
     handed off under this process's readings, as `trace ops` hands one off."""
-    key = graph_key(structure(config, shape.phase, device=arch), str(shape))
+    key = graph_key(
+        structure(config, shape.phase, device=arch), str(shape), traced_source()
+    )
     leaf = _leaf(f"aiter.{arch}", ("x", _t([shape.seqs, 8], "activation")))
     store.publish(
         key,
@@ -1361,10 +1364,10 @@ def test_a_plan_traces_a_missing_graph_under_atom_s_arguments_and_reads_it_back(
                 applicability=SimpleNamespace(structure=at, shape=shape)
             ), None, {}
 
-    def publish(store, graph, model, declared, tp, atom_args, command):
+    def publish(store, graph, model, declared, tp, atom_args, command, source):
         at = graph.applicability
         published.append((at.structure, tp))
-        key = graph_key(at.structure, str(at.shape))
+        key = graph_key(at.structure, str(at.shape), traced_source())
         store.publish(
             key,
             provenance=stanza("compass trace ops"),
@@ -1380,7 +1383,7 @@ def test_a_plan_traces_a_missing_graph_under_atom_s_arguments_and_reads_it_back(
         return key
 
     def child(fn, *args):
-        if fn is not capture.main:
+        if fn is not trace_ops.main:
             return _bench(fn, *args)
         with (
             patch.object(forward, "capture", trace),
