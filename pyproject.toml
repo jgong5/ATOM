@@ -132,17 +132,6 @@ root_packages = ["compass", "atom"]
 name = "compass-layers"
 type = "layers"
 layers = ["compass.tools", "compass.engines", "compass.pricing", "compass.cost", "compass.core"]
-ignore_imports = [
-    "compass.engines.atom.drive.record -> compass.tools.cli",
-    "compass.engines.atom.validate.bound -> compass.tools.cli",
-    "compass.pricing.op.capture -> compass.engines.atom.capture.driverless",
-    "compass.pricing.op.capture -> compass.engines.atom.capture.forward",
-    "compass.pricing.op.capture -> compass.engines.atom.run",
-    "compass.pricing.op.fit.ops -> compass.engines.atom.bench.ops",
-    "compass.pricing.step.calib.deploy -> compass.engines.atom.drive.runfile",
-    "compass.pricing.step.fit.launch_pool -> compass.engines.atom.runner.pp_send",
-    "compass.pricing.step.fit.steps -> compass.engines.atom.bench.measure",
-]
 
 [[tool.importlinter.contracts]]
 name = "compass-no-atom"
@@ -150,25 +139,11 @@ type = "forbidden"
 source_modules = ["compass.core", "compass.cost", "compass.pricing", "compass.tools"]
 forbidden_modules = ["atom"]
 allow_indirect_imports = true
-ignore_imports = [
-    "compass.pricing.op.capture.peers -> atom.model_ops.moe",
-    "compass.pricing.op.capture.peers -> atom.utils.forward_context",
-    "compass.pricing.op.capture.peers -> atom.utils.tbo.ubatching",
-    "compass.pricing.step.fit.steps -> atom.config",
-]
 
 [[tool.importlinter.contracts]]
 name = "compass-pricing-independent"
 type = "independence"
 modules = ["compass.pricing.roofline", "compass.pricing.step", "compass.pricing.op"]
-ignore_imports = [
-    "compass.pricing.op.capture -> compass.engines.atom.capture.forward",
-    "compass.pricing.op.capture -> compass.engines.atom.run",
-    "compass.pricing.op.fit.ops -> compass.engines.atom.bench.ops",
-    "compass.pricing.step.calib.deploy -> compass.engines.atom.drive.runfile",
-    "compass.pricing.step.fit.launch_pool -> compass.engines.atom.runner.pp_send",
-    "compass.pricing.step.fit.steps -> compass.engines.atom.bench.measure",
-]
 
 [[tool.importlinter.contracts]]
 name = "compass-engines-independent"

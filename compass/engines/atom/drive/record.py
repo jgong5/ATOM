@@ -95,9 +95,10 @@ from compass.engines.atom.drive.sweep import pacing
 from compass.engines.atom.parity import WRITE_THROUGH, busy, torch_cap
 from compass.pricing.step.step_grid_plan import TARGET
 from compass.pricing.step.step_labels import CLOCK, cut_spans, label_run, write_table
-from compass.tools.cli import OPS
 
 PROG = "compass record"
+#: Why a record profiles no ops.
+OPS = "the op-level half of the toolchain is not built yet"
 #: ATOM's dummy weights flag; its parser reads `_` in a flag as `-`.
 LOAD_DUMMY = "--load-dummy"
 #: Triton's switch for keeping autotune choices on disk, as `cctraces_sim.sh`

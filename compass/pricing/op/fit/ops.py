@@ -42,10 +42,10 @@ decode's B always, at its T where it states one (a drafter's own leaves at the
 rows they ran, the step padded to B), ``G`` among them,
 ``pad``, the pad rows of a padded decode's MoE, where some point of the family
 states its real rows (`measure ops`' ``R=``): the rows its ids route
-(`bench.ops.routed_rows`) less those, 0 at a point stating none, so a family
+(`exchange.routed_rows`) less those, 0 at a point stating none, so a family
 over every rung lines its every-row points up along B, and,
 for a kind that depends on context as `measure ops`
-decides (`bench.ops._dependent`, a prefill kind read as a prefill's first),
+decides (`exchange._dependent`, a prefill kind read as a prefill's first),
 a prefill's B and the context: a decode point's ``context``, its longest
 row's, after its rows' mean context in `PERMILLE` of it (``mean``) where some
 point of the family has ragged rows, leaving out each uniform point whose rows
@@ -67,10 +67,10 @@ moves that many bytes per row. Where ranks' row counts can differ (``all_gatherv
 ``reduce_scatterv``, MORI's dispatch and combine) it is one byte;
 ``all_gather_with_padding`` and ``reduce_scatter_with_unpadding`` pad every
 rank to the same rows and keep one row. A MORI combine's bytes are read from
-its leaf (`bench.ops.exchange`), the rows it moves: a point stored before
+its leaf (`exchange.exchange`), the rows it moves: a point stored before
 `exchange` sized it so keeps MORI's whole buffer. A MORI point at a shape
 stating G is a family of its own, over EP times the rows its largest rank
-sends (`bench.ops.exchange_at`), whatever family it stored. Points at one
+sends (`exchange.exchange_at`), whatever family it stored. Points at one
 coordinate, its other counts or contexts dropped, are one point at their mean
 time. `interpolate` prices a query at a measured point as
 that point; between points, multilinearly over the neighbours that bracket it
@@ -293,7 +293,7 @@ def _context(p) -> int:
     """A point's context: a decode point's ``context``, its longest row's; a
     prefill point's rows' mean cached tokens (`band`), else its ``context``,
     none when it states none."""
-    from compass.engines.atom.bench.ops import _split
+    from compass.pricing.op.exchange import _split
 
     if p["shape"].startswith("decode"):
         return _split(p["context"])[0]
@@ -323,7 +323,8 @@ def fit(points) -> dict:
     ``tokens`` (`_tokens_at`); and ``g_held_only``, true: G keys a family only
     where its leaf holds G (`_head`), which a list without it did for every
     leaf at a shape stating G."""
-    from compass.engines.atom.bench.ops import (
+    from compass.pricing.op.capture.peers import MORI
+    from compass.pricing.op.exchange import (
         DP_GROUP,
         _dependent,
         _launched,
@@ -332,7 +333,6 @@ def fit(points) -> dict:
         exchange_at,
         routed_rows,
     )
-    from compass.pricing.op.capture.peers import MORI
 
     dependent = _dependent(points)
     groups: dict[str, list] = {}
@@ -601,7 +601,7 @@ class PriceList(CostSource):
     states none; ``completes`` and ``past`` whether the rows the bound states
     last complete a compressed entry at the leaf's ratio and whether most that
     do run past it (`completion`); a collective's family
-    (`bench.ops.exchange`) at its message bytes, MORI's at a step stating G
+    (`exchange.exchange`) at its message bytes, MORI's at a step stating G
     its family apart, over EP times the rows its largest rank sends: the most
     tokens a rank of its DP group scheduled, where the bound states them after
     its real rows, else as the capture splits G. Any other leaf at a step
@@ -634,8 +634,8 @@ class PriceList(CostSource):
         self._signed: dict[int, tuple] = {}
 
     def price(self, request: tuple) -> CostTerm | Refusal:
-        from compass.engines.atom.bench.ops import exchange_at, routed_rows
         from compass.pricing.op.capture.peers import MORI
+        from compass.pricing.op.exchange import exchange_at, routed_rows
 
         if isinstance(request[1], list):  # each bound it may have run at
             leaf, bounds, work = request
@@ -692,10 +692,10 @@ class PriceList(CostSource):
         )
 
     def _sign(self, leaf: dict) -> tuple:
-        """`leaf`'s `bench.ops.exchange`, and its `bench.ops.signature` when it
+        """`leaf`'s `exchange.exchange`, and its `exchange.signature` when it
         is no collective, kept by leaf object: a run asks each leaf of its
         graphs every step."""
-        from compass.engines.atom.bench.ops import exchange, signature
+        from compass.pricing.op.exchange import exchange, signature
 
         got = self._signed.get(id(leaf))
         if got is None:
