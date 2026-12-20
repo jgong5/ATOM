@@ -35,3 +35,38 @@ engine is the image's own.
 
 A container of that name already present is refused; remove it yourself to
 start again.
+
+## `roofline_nogpu.sh [--device D]`
+
+```
+MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> HARNESS_PYTHON=<python> \
+  scripts/compass/acceptance/roofline_nogpu.sh
+MODEL=... TRACES=... HARNESS_PYTHON=... \
+  scripts/compass/acceptance/roofline_nogpu.sh --device h100
+```
+
+Prints `ROOFLINE_NOGPU_RC=<rc> DIGESTS_EQUAL=<0/1>`.
+
+It needs no GPU, and runs in the CPU gate container. It serves
+Qwen3-8B at TP1, one ATOM instance, with every step priced by the step
+roofline and no artifact store, twice through `cctraces_sim.sh` (`MODEL`,
+`TRACES` and `HARNESS_PYTHON` as that script takes them; `MODEL` needs only
+`config.json` and the tokenizer, `TRACES` is cc-traces-256k's
+`traces.jsonl`, and `HARNESS_PYTHON` has compass-harness installed).
+`DIGESTS_EQUAL` is 1 when both runs wrote the same step table, by sha256.
+`OUT` names the directory that gets the run file and both runs, a new
+temporary one by default; `FIRST_SESSION` (default 128), `SESSIONS` (default
+1), `DURATION_S` (default 60) and `AIPERF_EXTRA_ARGS` (default: every
+trajectory starts at its first turn) pass through. Every cc-traces trace
+outgrows Qwen3-8B's 40960-token context at some turn, and a request ATOM
+refuses for it stalls the simulated run. Trace 128 peaks lowest, and its
+first turn to outgrow it starts 1506 s into the trace.
+
+The run file is `roofline_nogpu/D.json` (default `mi308x`) with its machine
+composed from D's datasheet and MI355X's committed platform readings, every
+one assumed, as `compass fit device --assume-from MI355X` takes them. The KV
+pool is sized from `roofline_nogpu/readings.json`, the readings `compass
+measure memory` took of this configuration on an MI308X, each stating
+`assumed`; the script keys them at the run's platform and this tree's ATOM, so
+they are assumed on every device. `h100.json` runs on the H100 datasheet,
+building the model at `build_arch` `gfx942`.

@@ -69,9 +69,9 @@ from compass.engines.atom.run import (
     KEEP_ENV,
     KEPT_PREFIX,
     OP_GRAPH,
-    _machine,
     _write_whole,
 )
+from compass.engines.atom.runner.overrides import build_arch
 from compass.pricing.step.step_labels import CLOCK, TRACE
 
 SERVER = (sys.executable, "-m", "atom.entrypoints.openai.api_server")
@@ -233,7 +233,7 @@ def serve(
         run_file.write_text(json.dumps(run))
         argv += ["--compass-run", str(run_file)]
         if "machine" in run:
-            argv[1:1] = [*ON_ARCH, _machine(run).value("device.arch")]
+            argv[1:1] = [*ON_ARCH, build_arch(run)]
         ready |= {"clock_endpoint": run["clock_endpoint"], "run_file": str(run_file)}
     with held, _stop_signals() as stopped, quiet(gpus, out) if gpus else nullcontext():
         kfd = _kfd() if gpus else None
