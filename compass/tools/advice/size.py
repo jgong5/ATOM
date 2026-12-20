@@ -738,12 +738,23 @@ STABLE_TTFT_S = 5.0
 #: The run flags a point's configuration reads, and those that set only how
 #: its simulation ran, which no sizing input reads; any other set refuses it.
 READ = ("device", "ptl", "stack", "network", "store", "step_roofline")
-READ += ("mooncake_store", "kv_over_network")
+READ += ("mooncake_store", "lmcache_offload", "kv_over_network")
 RAN = ("on_refusal", "local_grants", "wide_local_grants", "ids_by_ref")
 RAN += ("stream_bypass", "decode_lead", "store_paired", "select_serve", "rare_full_gc")
 #: Prints, as one JSON line, the variables bash holds and the words given it.
 DUMP = """"$0" -c 'import json, os, sys
 print(json.dumps([dict(os.environ), sys.argv[1:]]))'"""
+#: Where a roof4 grid's env script defines ``role_env`` (Kimi-K3's), each
+#: side's variables as its sim script exports them: ``role_env`` of the
+#: prefill and decode roles its ``case_of`` names for case ``$2``, which it
+#: lists after the two instance counts.
+ROLES = r"""
+if declare -F role_env >/dev/null; then
+  read NP ND P_ROLE D_ROLE <<< "$(case_of "$2")"
+  [ -n "$D_ROLE" ] || { echo "case_of names no roles for case $2" >&2; exit 1; }
+  export PREFILL_ENV="$(role_env $P_ROLE)" DECODE_ENV="$(role_env $D_ROLE)"
+fi
+"""
 #: ``simR.sh``'s composition of a DeepSeek-V4.1 grid point, case ``$2`` at
 #: concurrency ``$3``, from the ``envR.sh`` ``$1``: its P record's network,
 #: keyed variables and Store entry, sized to the concurrency into ``$4``;
@@ -784,7 +795,8 @@ w+=(--router -- $ROUTER_ARGS)
 class Point(NamedTuple):
     """A grid point as it ran: its tag, concurrency, instances a side and the
     GPUs its summary states; its machine, grid store, Store entry file, each
-    side's instance (``args``, ``env``), router words and traces."""
+    side's instance (``args``, ``env``), router words, traces and
+    ``lmcache_offload`` entry file."""
 
     tag: str
     concurrency: int
@@ -796,6 +808,7 @@ class Point(NamedTuple):
     instances: dict
     router: list
     traces: str
+    offload: str | None = None
 
     @property
     def shape(self):
@@ -894,21 +907,25 @@ def _deployment(words: list, exported: dict) -> tuple:
 def configuration(row: dict, summaries: Path, out: Path) -> Point:
     """`row`'s point, a row of the summaries in `summaries`, as it ran: its
     ``../results/<tag>/run.json`` command under the variables the grid's
-    ``../bin/env_<model>.sh`` exports, or, for a grid that kept no run files,
-    the command and variables `COMPOSED` gives from the ``../envR.sh`` beside
-    its summaries; the Store entry it ran with written into
-    ``OUT/entries/<tag>.json``."""
+    ``../bin/env_<model>.sh`` exports, each side's as `ROLES` gives them, or,
+    for a grid that kept no run files, the command and variables `COMPOSED`
+    gives from the ``../envR.sh`` beside its summaries; the Store entry it
+    ran with written into ``OUT/entries/<tag>.json``, its ``lmcache_offload``
+    entry into ``OUT/entries/<tag>.lmcache_offload.json``."""
     tag, grid = row["tag"], summaries.parent
     entry = out / "entries" / f"{tag}.json"
+    offload = entry.with_name(f"{tag}.lmcache_offload.json")
     entry.parent.mkdir(parents=True, exist_ok=True)
     ran, composer = grid / "results" / tag / "run.json", grid / "envR.sh"
     if ran.is_file():
         recorded = json.loads(ran.read_text())
-        script = f'{DUMP}\nsource "$1" >/dev/null 2>&1\n{DUMP}'
-        exported, _ = _ran(script, grid / "bin" / f"env_{row['model']}.sh")
+        script = f'{DUMP}\nsource "$1" >/dev/null 2>&1\n{ROLES}{DUMP}'
+        env_script = grid / "bin" / f"env_{row['model']}.sh"
+        exported, _ = _ran(script, env_script, row["case"])
         words = recorded["command"][recorded["command"].index("run") + 1 :]
-        if "mooncake_store" in recorded["run_file"]:
-            entry.write_text(json.dumps(recorded["run_file"]["mooncake_store"]))
+        for name, path in (("mooncake_store", entry), ("lmcache_offload", offload)):
+            if name in recorded["run_file"]:
+                path.write_text(json.dumps(recorded["run_file"][name]))
     elif composer.is_file():
         script = f'{DUMP}\n{COMPOSED}\n{DUMP} "${{w[@]}}"'
         exported, words = _ran(script, composer, row["case"], row["conc"], entry)
@@ -931,13 +948,15 @@ def configuration(row: dict, summaries: Path, out: Path) -> Point:
         instances,
         router,
         exported["TRACES"],
+        str(offload) if flags.lmcache_offload else None,
     )
 
 
 def _candidate(point: Point) -> dict:
-    """`point`'s candidate, a 1P1D one naming its Store entry, where it ran
-    one."""
-    named = {"mooncake_store": point.entry} if point.entry else {}
+    """`point`'s candidate, a 1P1D one naming its Store entry and its
+    ``lmcache_offload`` entry, each where it ran one."""
+    named = {"mooncake_store": point.entry, "lmcache_offload": point.offload}
+    named = {k: v for k, v in named.items() if v}
     return {"name": point.tag, "deployment": "1p1d"} | named
 
 
