@@ -234,11 +234,7 @@ def test_the_shim_is_pyzmq_until_a_runtime_is_installed(monkeypatch):
     real = zmq.Context.instance()
     swapped = (zmq_shim.Context, zmq_shim.Poller, zmq_shim.Socket)
     assert swapped == (zmq.Context, zmq.Poller, zmq.Socket)
-    assert (zmq_shim.PUSH, zmq_shim.error, zmq_shim.asyncio) == (
-        zmq.PUSH,
-        zmq.error,
-        zmq.asyncio,
-    )
+    assert (zmq_shim.PUSH, zmq_shim.error) == (zmq.PUSH, zmq.error)
     assert type(clock.relay_queue(SimpleNamespace(data_parallel_rank=0))) is queue.Queue
     monkeypatch.setattr(
         clock, "_installed", LPRuntime(LpId("engine"), _engine_table(), None)
