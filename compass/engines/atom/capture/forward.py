@@ -409,7 +409,7 @@ def structure(
     samples (`draft` is `KV`). ``micro-batch`` follows the mode for a
     two-batch-overlap micro-batch (`micro_batch`), which ATOM runs otherwise
     than a whole step of its shape."""
-    from compass.engines.atom.run import _file_digest
+    from compass.cost.records import _file_digest
 
     digest = _file_digest(config.model, "config.json")
     engine = graph_engine(config)
@@ -2114,7 +2114,7 @@ class Tracer:
 
         from atom.config import set_current_atom_config
         from atom.model_engine.per_request_state import holds_per_request_state
-        from compass.engines.atom.run import _file_digest
+        from compass.cost.records import _file_digest
 
         config, stack = self.config, self.stack
         tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size

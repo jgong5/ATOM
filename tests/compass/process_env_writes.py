@@ -57,6 +57,7 @@ COMPASS_WRITES = {
         "a simulated rank on the host: the rendezvous address "
         "torch.distributed's init reads from the environment"
     ),
+    "compass/tools/authority.py::main": f"{_ENTRY}: its run file",
     "atom/entrypoints/openai/api_server.py::main": (
         "the server's --compass-run and --compass-clock-endpoint, set at its "
         "entrypoint for the engine processes it starts"

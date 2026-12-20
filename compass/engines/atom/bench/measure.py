@@ -10,7 +10,7 @@ measured on the bench once and published as one `step_measurement`.
 An input is a record directory, `record`'s output, or a `shape_population`
 entry named by the token `Key.token` prints, whose members are, per DP rank,
 `steps` (`.jsonl`), the rank's step-record lines, and `engine` (`.json`), its
-engine file. Its lines are read as `parity.served` reads a record, each with
+engine file. Its lines are read as `records.served` reads a record, each with
 the traces the client runs `--client-run` names for it sent. Lines a dummy run
 wrote are dropped; under `--sessions A:B` so is every line serving no trace, or
 a trace whose session, as its client run's export states it, lies outside A to
@@ -92,6 +92,7 @@ from collections import Counter
 from pathlib import Path
 
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.core.recording import write_whole
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -104,14 +105,14 @@ from compass.cost.artifacts import (
     member_name,
     roots_for,
 )
+from compass.cost.artifacts.publishing import conditions, platform, run_fields
+from compass.cost.records import served
 from compass.engines.atom.bench import ragged
 from compass.engines.atom.drive.gpu import add_gpu_flag, hip_visible, kfd_pid, quiet
 from compass.engines.atom.drive.identity import identity, phase
-from compass.engines.atom.parity.served import served
-from compass.engines.atom.run import _write_whole
 from compass.engines.atom.run.step_grid import BOUNDS, keyed, keyed_of
-from compass.pricing.step.fit.publish import MEASUREMENTS, conditions, platform
-from compass.pricing.step.fit.samples import MEMBER, run_fields
+from compass.pricing.step.fit.publish import MEASUREMENTS
+from compass.pricing.step.fit.samples import MEMBER
 from compass.pricing.step.step_grid_plan import plan
 from compass.pricing.step.step_labels import digest as file_digest
 from compass.pricing.step.step_linear_fit import recorded_level, token_band
@@ -189,8 +190,8 @@ def main(argv: list[str]) -> None:
                 finally:
                     bench.exit()
     finally:
-        _write_whole(out / "run.json", json.dumps({**run, "phases": phases}))
-        _write_whole(out / MEASUREMENTS, json.dumps(_targets(store, by_key), indent=1))
+        write_whole(out / "run.json", json.dumps({**run, "phases": phases}))
+        write_whole(out / MEASUREMENTS, json.dumps(_targets(store, by_key), indent=1))
     if refused:
         raise ValueError(
             f"{len(refused)} of {len(todo)} batches refused:\n" + "\n".join(refused)

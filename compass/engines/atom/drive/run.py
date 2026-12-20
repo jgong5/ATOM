@@ -99,14 +99,15 @@ import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from compass.core.recording import write_whole
 from compass.cost.artifacts import ArtifactStore, Kind
+from compass.cost.records import group_peaks
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
 from compass.engines.atom.features import tbo_split
 from compass.engines.atom.run import OP_GRAPH, PRICE_LIST, STEP_GRID, step_grid
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
-from compass.pricing.step.step_labels import group_peaks
 
 PROG = "compass run"
 #: The engine fields that shape a step's batches: the scheduler's bounds, the
@@ -498,7 +499,7 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     (`tbo`, ATOM's `enable_tbo`), the split `features.tbo_split` agrees over every
     rank's line at that step, one rank's included, else None; and its
     `group_max_tokens`, in a DP group, the most tokens a rank's line runs at
-    that step (`step_labels.group_peaks`), else None."""
+    that step (`records.group_peaks`), else None."""
     path = Path(name)
     if (path / serve.RUN_JSON).is_file():
         records = {
@@ -604,4 +605,4 @@ def write_grading(out, report, side=None) -> None:
     if first.is_file():
         summary = json.loads(first.read_text())
         written["refusals"] = summary["schedule"]["refusals"]
-    compass_run._write_whole(out / serve.RUN_JSON, json.dumps(written))
+    write_whole(out / serve.RUN_JSON, json.dumps(written))

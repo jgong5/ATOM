@@ -31,6 +31,7 @@ from atom.compass import cli
 from atom.compass import run as compass_run
 from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
 from compass.engines.atom.advice import check
+from compass.engines.atom.kv import fabric
 from compass.engines.atom.runner.overrides import SIZE_PROBE
 from compass.tools.advice import __main__ as advice
 from compass.tools.advice import replay, results, simulate, size
@@ -44,16 +45,16 @@ SCALES = {"1p1d": 4, "2p1d": 2, "1p2d": 4, "3p1d": 1, "2p2d": 4, "1p3d": 4}
 @pytest.fixture
 def sizing(tmp_path, stubbed, walked, monkeypatch):  # noqa: F811
     """The check's starts, each under the probe leaving its ranks' size
-    records; the simulation's stand-in, its calls in ``ran`` and each point's
-    command in ``served``."""
+    records unless ``records`` is unset; the simulation's stand-in, its calls
+    in ``ran`` and each point's command in ``served``."""
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", stubbed.config)
     (tmp_path / "traces.jsonl").write_text(json.dumps(_one_chain(50)) + "\n")
-    held, start = {"ran": [], "served": {}}, check._started
+    held, start = {"ran": [], "served": {}, "records": True}, check._started
 
     def started(command, env, at):
         said = start(command, env, at)
-        if SIZE_PROBE in env:
+        if SIZE_PROBE in env and held["records"]:
             wide = {"blocks": 10**7, "max_num_seqs": 64}
             ranks = [rank("P", chunks(1e-6), **wide), rank("D", rows(1e-3), **wide)]
             (tmp_path / "records").mkdir(exist_ok=True)
@@ -187,6 +188,61 @@ def test_a_pd_point_is_sized_from_its_start_and_simulated_in_rounds_then_bracket
     )
     words = "\n".join(said).lower()
     assert not [w for w in ("answer", "recommend", "runner-up") if w in words]
+    # The dashboard draws the listed candidate's line, and one a planned shape.
+    page = (out / "dashboard.html").read_text()
+    assert ">l</text>" in page and ">s 2p1d</text>" in page and ">s</text>" not in page
+
+
+def test_with_no_simulated_deployment_meeting_the_slo_the_lines_say_so(
+    tmp_path, sizing, capsys
+):
+    advise(tmp_path, {"s": {"deployment": "pd"}}, slo=0.5)
+
+    # Nothing meets after the first round, so the step up comes from 2P1D
+    # and 1P2D, and the walk ends with no pivot.
+    every = [name for ran in sizing["ran"] for name in ran]
+    assert every == ["s-1p1d-c8", "s-2p1d-c8", "s-1p2d-c8"] + [
+        "s-3p1d-c8",
+        "s-2p2d-c8",
+        "s-1p3d-c8",
+    ]
+    assert len(every) <= size.POINTS
+    said = sized_lines(capsys.readouterr().out)
+    assert said[-1] == "no simulated deployment meets the SLO"
+
+
+def test_a_start_that_wrote_no_size_record_refuses_its_candidate_and_runs_nothing(
+    tmp_path, sizing
+):
+    sizing["records"] = False
+
+    held = advise(tmp_path, {"s": {"deployment": "pd"}}, slo=2.5)
+
+    (row,) = held["rows"]
+    args = shlex.join(["--model", str(tmp_path)])
+    start = tmp_path / "out" / check.STARTS / f"s-c{C}"
+    refused = f"refused: prefill side {args}: pool record: the start wrote none"
+    assert row["refusal"] == f"{refused}; see {start}.log"
+    assert sizing["ran"] == [[]]
+    assert json.loads((tmp_path / "out" / results.SIZING).read_text()) == {}
+
+
+def test_a_pd_point_under_a_placement_switch_is_refused_naming_pd(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(check, "switches", lambda *_: {fabric.NIC_ENV: "1"})
+    one = {"args": ["--model", "/m"], "env": {}}
+    point = {"name": "s-c8", "candidate": "s", "concurrency": 8, "counts": None}
+    point["instances"] = {"prefill": one, "decode": one}
+    candidate = {"name": "s", "deployment": "pd", "size_probe": "/probe.json"}
+    machine = {"device": "mi355x", "ptl": "disabled"}
+
+    with pytest.raises(ValueError) as refused:
+        check.serving(machine, candidate, point, {"law": {}}, "/s", tmp_path / "at")
+
+    assert str(refused.value).startswith(
+        f"candidate s is pd, and its side pair's run switches turn {fabric.NIC_ENV} on"
+    )
 
 
 def test_an_slo_only_rerun_simulates_only_what_the_rounds_planned_again_add(

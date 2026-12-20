@@ -30,7 +30,7 @@ container runs, ``podman cp <container>:<path> <out>/steps/<name>``, then delete
 the ``.local`` file. A container whose ``/tmp`` is a tmpfs, as the quickstart's
 is, loses the file at its stop, and the record is taken again.
 One record spans the server's lifetime, every
-client run it served included; `parity.served` splits it per client run.
+client run it served included; `records.served` splits it per client run.
 
 `--trace` makes it a trace run, a second run of a record's recipe and client
 that labels its prefill passes: the server runs ATOM's profiler on every rank
@@ -86,12 +86,13 @@ from pathlib import Path
 from triton import knobs
 
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.core.recording import write_whole
+from compass.cost.records import PTL_CHANGES
 from compass.engines.atom.drive import aiter_jit, runfile, serve
 from compass.engines.atom.drive.gpu import add_gpu_flag
-from compass.engines.atom.drive.identity import PTL_CHANGES, ptl_changes
+from compass.engines.atom.drive.identity import ptl_changes
 from compass.engines.atom.drive.sweep import pacing
 from compass.engines.atom.parity import WRITE_THROUGH, busy, torch_cap
-from compass.engines.atom.run import _write_whole
 from compass.pricing.step.step_grid_plan import TARGET
 from compass.pricing.step.step_labels import CLOCK, cut_spans, label_run, write_table
 from compass.tools.cli import OPS
@@ -157,7 +158,7 @@ def main(argv: list[str]) -> None:
     run = {**json.loads(run_json.read_text()), "env": env, **builds}
     if changes:
         run[PTL_CHANGES] = changes
-    _write_whole(run_json, json.dumps(run))
+    write_whole(run_json, json.dumps(run))
     if args.trace:
         busy.reduce(args.out)
     write_engine_and_costs(args.out)
@@ -227,4 +228,4 @@ def write_engine_and_costs(out) -> None:
         )
     blocks = min(e["num_kvcache_blocks"] for e in engines.values())
     run["engine"] = {**engines[records[0].stem], "num_kvcache_blocks": blocks}
-    _write_whole(out / serve.RUN_JSON, json.dumps(run))
+    write_whole(out / serve.RUN_JSON, json.dumps(run))

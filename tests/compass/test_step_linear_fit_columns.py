@@ -50,7 +50,7 @@ from atom.compass.backends.step_linear_fit import (
     label_records,
 )
 from atom.compass.backends.work import activated_experts
-from atom.compass.fit import publish
+from compass.cost.artifacts import publishing
 
 DP = 4
 BUCKETS = (256, 512, 1024, 2048, 4096)
@@ -709,7 +709,7 @@ def test_compass_fit_steps_reads_the_switches_from_the_environment(
     """The command fits the columns and rule the environment asks for, under
     the key the law has without them, so each such law lives in a store of its
     own; unset, it publishes the law it did."""
-    monkeypatch.setattr(publish, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
+    monkeypatch.setattr(publishing, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
     key = {**HOST, "engine": {**ENGINE, "data_parallel_size": DP}}
     (tmp_path / "full").mkdir()
     moe_records(tmp_path / "full" / "steps", _groups(0, 200, FULL, EXPERTS))

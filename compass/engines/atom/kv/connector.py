@@ -184,11 +184,8 @@ from atom.kv_transfer.disaggregation.base import (
 )
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata
 from compass.core.switches import switch_on
-from compass.engines.atom.kv.handoff import (
-    SIMULATED_ENGINE_ID,
-    transfer_params,
-    whole_number,
-)
+from compass.cost.records import engine_id
+from compass.engines.atom.kv.handoff import transfer_params, whole_number
 from compass.engines.atom.kv.transfer import (
     CALL_GAP,
     CALL_LAW,
@@ -240,15 +237,6 @@ RETIRED_LIMIT = 1 << 16
 #: How far back a serving stage keeps its forwards before its earliest
 #: undecided call: a write request is taken well within it of its arrival.
 SERVE_HORIZON_S = 5.0
-
-
-def engine_id(lp: str) -> str:
-    """The engine id a producer that is engine LP `lp` gives: one label, with
-    the deployment's index when it is one of several (``engine-P1``), on any
-    of its pipeline stages (``engine-P1-pp0``)."""
-    lp = lp.partition("-pp")[0]
-    index = lp.removeprefix("engine-P") if lp.startswith("engine-P") else ""
-    return f"{SIMULATED_ENGINE_ID}-p{index}" if index else SIMULATED_ENGINE_ID
 
 
 def _later_stage(lp: str) -> bool:
