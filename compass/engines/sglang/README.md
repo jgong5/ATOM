@@ -3,9 +3,7 @@
 SGLang v1.0.0 loads Compass through its general plugin group, named in
 `compass/pyproject.toml`; installing the `compass-sim` distribution registers
 it. `scripts/compass/acceptance/mvp_env.sh sglang` starts SGLang's pinned ROCm
-image with no GPU device, copies the `jgong5/sglang` branch `compass` changes
-(`HOOKS.md`) over the installed SGLang, and installs Compass editable from this
-tree.
+image with no GPU device and installs Compass editable from this tree.
 
 | Group | Entry | Under a run | Without one |
 |---|---|---|---|

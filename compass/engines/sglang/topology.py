@@ -22,9 +22,6 @@ from compass.core.clock.channels import FRONTEND, TRAFFIC, ChannelTable
 from compass.core.clock.identity import LpId
 from compass.core.clock.registry import LpRegistry
 
-#: The run-file keys of the hops: the traffic's request, a ZMQ message toward
-#: a scheduler, one from a scheduler or the detokenizer, the stream back.
-HOPS = ("admission_s", "ipc_s", "ipc_out_s", "stream_s")
 #: A hop's lookahead where the run file states none: not 0 s, which puts a
 #: serving run on deadlock recovery.
 HOP_FLOOR_S = 2.0**-14

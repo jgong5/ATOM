@@ -50,6 +50,7 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "sglang.srt.entrypoints.engine",
             "sglang.srt.entrypoints.http_server",
             "sglang.srt.entrypoints.http_server_engine",
+            "sglang.srt.entrypoints.ollama.serving",
             "sglang.srt.entrypoints.openai.protocol",
             "sglang.srt.entrypoints.openai.serving_chat",
             "sglang.srt.entrypoints.openai.serving_classify",
@@ -80,6 +81,7 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "sglang.srt.managers.scheduler_components.kv_events_publisher",
             "sglang.srt.managers.scheduler_components.load_inquirer",
             "sglang.srt.managers.scheduler_components.load_publisher",
+            "sglang.srt.managers.scheduler_components.metrics_reporter",
             "sglang.srt.managers.scheduler_components.output_streamer",
             "sglang.srt.managers.scheduler_components.pause_state",
             "sglang.srt.managers.scheduler_components.profiler_manager",
@@ -125,10 +127,16 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "sglang.srt.multimodal.transport.receive_budget",
             "sglang.srt.observability.forward_pass_metrics",
             "sglang.srt.observability.func_timer",
+            "sglang.srt.observability.metrics_collector",
             "sglang.srt.observability.mooncake_trace",
             "sglang.srt.observability.profile_utils",
             "sglang.srt.observability.ray_wrappers",
             "sglang.srt.observability.request_dump",
+            "sglang.srt.observability.scheduler_stage_metrics",
+            # The async trace exporter is a spawned process that loads no
+            # plugin, so its own reads stay real.
+            "sglang.srt.observability.trace",
+            "sglang.srt.observability.trace_async",
             "sglang.srt.rocm_muse_spark.expert_placement",
             "sglang.srt.rust_server.server",
             "sglang.srt.rust_server.shutdown",
@@ -176,11 +184,6 @@ _BENCH = (
 )
 _DIFFUSION = "the diffusion runtime, which an LLM server never starts"
 _CLIENT = "a client of a running server, timing its own waits on it"
-_METRICS = (
-    "the scheduler's log and Prometheus metrics, kept real together since they "
-    "subtract each other's reads; no simulated time reads them"
-)
-_TRACE = "OpenTelemetry request tracing, on only when tracing is turned on"
 #: Files whose real-clock reads are deliberate, and why.
 ALLOW_FILES: dict[str, str] = {
     **dict.fromkeys(
@@ -320,21 +323,6 @@ ALLOW_FILES: dict[str, str] = {
         ),
         _CLIENT,
     ),
-    **dict.fromkeys(
-        (
-            "sglang/srt/managers/scheduler_components/metrics_reporter.py",
-            "sglang/srt/observability/metrics_collector.py",
-            "sglang/srt/observability/scheduler_stage_metrics.py",
-        ),
-        _METRICS,
-    ),
-    **dict.fromkeys(
-        (
-            "sglang/srt/observability/trace.py",
-            "sglang/srt/observability/trace_async.py",
-        ),
-        _TRACE,
-    ),
     "sglang/srt/mem_cache/storage/tensorcast_store/test_tensorcast_store.py": _TEST,
     "sglang/compile_deep_gemm.py": (
         "an offline tool that starts a server to fill DeepGEMM's kernel cache"
@@ -346,42 +334,45 @@ ALLOW_FILES: dict[str, str] = {
         "whether it ran in parallel"
     ),
     "sglang/srt/mem_cache/storage/simm/hicache_simm.py": (
-        "times real storage I/O for the store's own stats"
+        "measures the process's own storage I/O for a profile log line; the run "
+        "does not price it"
     ),
 }
 
-_LOG = "times a debug log line; no simulated time reads it"
-_STAMP = "a calendar stamp in a name or a record, not a duration"
-_SCHED_METRICS = (
-    "the scheduler's active-time accounting, read real like the metrics "
-    "reporter it feeds"
+_OWN_WORK = (
+    "measures the process's own work (a compile pass, a file read) for a log "
+    "line; the run does not model it"
 )
-_IO = "the deadline or duration of a real transfer, not a step"
-_OLLAMA = "the stamps and durations an Ollama API response reports"
+_STAMP = "a calendar stamp in a name or a record, not a duration"
+_IO = (
+    "the deadline or duration of a real transfer the process itself makes; the "
+    "run does not price it"
+)
+_CPU = "host CPU time, which the run does not model"
 _OFFSET = (
     "the offset of the wall clock from perf_counter, which calibrate_time_diff "
     "retakes as each request's time stats are made"
 )
 # fmt: off
 _KEPT_REAL = (
-    ("sglang/srt/compilation/inductor_pass.py", "begin", "time.perf_counter_ns", _LOG, 1),
+    ("sglang/srt/compilation/inductor_pass.py", "begin", "time.perf_counter_ns",
+     _OWN_WORK, 1),
     ("sglang/srt/compilation/inductor_pass.py", "end_and_log", "time.perf_counter_ns",
-     _LOG, 1),
-    ("sglang/srt/utils/log_utils.py", "log_json", "datetime.datetime.now", _LOG, 1),
-    ("sglang/srt/model_loader/weight_utils.py", "_run_prefetch", "time.perf_counter", _LOG, 2),
+     _OWN_WORK, 1),
+    ("sglang/srt/utils/log_utils.py", "log_json", "datetime.datetime.now", _STAMP, 1),
+    ("sglang/srt/model_loader/weight_utils.py", "_run_prefetch", "time.perf_counter",
+     _OWN_WORK, 2),
     ("sglang/srt/managers/lpm_opportunity.py", "competition_opportunity", "time.perf_counter",
-     "times the pass for the report it returns; no scheduling choice reads it", 2),
+     ("measures the scheduler's own pass over its queue for the report it returns; "
+      "no scheduling choice reads it"), 2),
     ("sglang/srt/speculative/dspark_components/dspark_observability.py", "__init__",
      "time.monotonic", "stamps DSpark's opt-in info dumps; no simulated time reads them", 1),
     ("sglang/srt/utils/bench_utils.py", "bench_kineto", "time.perf_counter",
      "times real kernels for a benchmark when the profiler returns no table", 2),
-    *(
-        ("sglang/srt/managers/scheduler.py", scope, "time.monotonic_ns", _SCHED_METRICS, 1)
-        for scope in ("ingest_requests", "_on_step_launch", "on_idle",
-                      "_record_scheduler_state_for_paused_engine")
-    ),
-    ("sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py",
-     "_synth_backup_trace_id", "time.time_ns", _STAMP, 1),
+    ("sglang/srt/managers/scheduler_components/metrics_reporter.py",
+     "start_scheduler_time_accounting", "time.process_time_ns", _CPU, 1),
+    ("sglang/srt/managers/scheduler_components/metrics_reporter.py",
+     "_record_scheduler_time", "time.process_time_ns", _CPU, 2),
     ("sglang/srt/distributed/device_communicators/tent_transfer_engine.py",
      "_write_and_wait", "time.monotonic_ns", _IO, 1),
     ("sglang/srt/distributed/device_communicators/tent_transfer_engine.py", "_wait_batch",
@@ -391,11 +382,7 @@ _KEPT_REAL = (
     ("sglang/srt/entrypoints/harmony_utils.py", "get_system_message",
      "datetime.datetime.now", "the date a gpt-oss system prompt states: prompt text", 1),
     ("sglang/srt/entrypoints/ollama/serving.py", "_get_timestamp", "datetime.datetime.now",
-     _OLLAMA, 1),
-    ("sglang/srt/entrypoints/ollama/serving.py", "_generate_chat_response", "time.time_ns",
-     _OLLAMA, 2),
-    ("sglang/srt/entrypoints/ollama/serving.py", "_generate_generate_response",
-     "time.time_ns", _OLLAMA, 2),
+     _STAMP, 1),
     ("sglang/srt/entrypoints/v1_loads.py", "get_loads", "datetime.datetime.now", _STAMP, 1),
     ("sglang/srt/managers/tokenizer_manager.py", "dump_requests", "datetime.datetime.now",
      _STAMP, 1),
