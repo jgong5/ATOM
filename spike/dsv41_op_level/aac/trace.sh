@@ -3,7 +3,7 @@
 # gfx950 declared, into store S, under Cell A's arguments less the server-only --tool-call-parser.
 set -u
 S=$1; shift
-exec "$T/scripts/compass/compass" trace ops --model /models/dsv41 --tp 4 --arch gfx950 --store "$S" "$@" -- \
+exec python3 -P "$(dirname "$0")/../trace_held.py" trace ops --model /models/dsv41 --tp 4 --arch gfx950 --store "$S" "$@" -- \
     --trust-remote-code -tp 4 --enable-dp-attention --moe-backend standard --all2all-backend high-throughput \
     --kv_cache_dtype fp8 --index-cache-dtype fp8 --gpu-memory-utilization 0.85 --max-num-seqs 64 \
     --max-num-batched-tokens 32768 --attn-prefill-chunk-size 65536 --enable_prefix_caching --block-size 16 \

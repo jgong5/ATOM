@@ -77,7 +77,7 @@ def plan(record: Path, out: Path) -> None:
     for held in lines.values():
         for line in held:
             by_step[line["step"]].append(line)
-    part = defaultdict(set)
+    part, contexts = defaultdict(set), {}
     for step, group in by_step.items():
         ran = [x for x in group if not x["is_dummy_run"] and "rows" in x]
         if not ran:
@@ -86,6 +86,13 @@ def plan(record: Path, out: Path) -> None:
             part["prefill"].add(step)
         else:
             part[f"r{max(x['rung'] or len(x['rows']) for x in ran)}"].add(step)
+            held = [r[1] for x in ran for r in x["rows"]]
+            contexts[min(held), step] = contexts[max(held), step] = step
+    # `measure ops --plan` reads decode contexts off its records' decode steps
+    # and refuses a plan with none: the prefill part also holds the decode
+    # steps of the least and the most row context
+    if contexts and part["prefill"]:
+        part["prefill"] |= {contexts[min(contexts)], contexts[max(contexts)]}
     for name in sorted(
         part, key=lambda p: (p == "prefill", int(p[1:]) if p != "prefill" else 0)
     ):
