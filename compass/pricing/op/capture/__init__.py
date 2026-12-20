@@ -39,10 +39,11 @@ output and whether it is a two-batch-overlap micro-batch), by shape, which
 names the rows a DP group's MoE gathers only off its default, every rank at
 this one's tokens (`forward.Shape`), and by the torch it was traced under and
 the digest of its files (`graph_key`): each file under ATOM's and aiter's roots
-its process had run or read when its step was traced, with its own digest
-(`files_of`). A lookup reads a graph while each of its files reads here as it
-did then (`lookup`), so an edit to a file no trace ran misses no graph, and a
-trace whose files read otherwise publishes its graph beside the old one.
+its process had run or read when its step was traced, less FlyDSL's cache,
+with its own digest (`files_of`). A lookup reads a graph while each of its
+files reads here as it did then (`lookup`), so an edit to a file no trace ran
+misses no graph, and a trace whose files read otherwise publishes its graph
+beside the old one.
 A prefill shape is published twice, as a middle chunk, which samples nothing,
 and as a final one. ATOM's engine arguments after `--`
 configure the engine as they would a server's; `--arch` names the declared
