@@ -110,8 +110,13 @@ from compass.cost.artifacts.publishing import conditions, op_points, publish
 from compass.cost.cost import CostTerm
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostSource
-from compass.pricing.op.op_graph import LISTED, PERMILLE, _ran_at_each, band
-from compass.pricing.op.op_work import _tensors
+from compass.pricing.op.op_graph import (
+    LISTED,
+    PERMILLE,
+    _ran_at_each,
+    band,
+    leading_counts,
+)
 
 PROG = "compass fit ops"
 #: What a masked integer reads as in a family's signature.
@@ -251,16 +256,13 @@ def _head(shape: str, leaf: str) -> str:
 
 
 def holds_g(leaf: dict, gathered: int | None) -> bool:
-    """Whether a leaf, its signature `leaf`, runs on the `gathered` rows its
-    DP group's MoE gathers, G: an activation, metadata or output of it leads
-    with G or one more, as `op_graph._ran_at` reads the counts a leaf leads
-    with. None states no G."""
+    """Whether `leaf`, a leaf or its signature, runs on the `gathered` rows
+    its DP group's MoE gathers, G: it leads with G or one more
+    (`op_graph.leading_counts`). None states no G."""
     if gathered is None:
         return False
-    args = _tensors(list(leaf["args"].values()))
-    shapes = [a["shape"] for a in args if a.get("role") in ("activation", "metadata")]
-    leads = [s[0] for s in shapes + leaf["out"] if s and type(s[0]) is int]
-    return any(n - gathered in (0, 1) for n in leads)
+    leads = leading_counts(leaf)
+    return any(type(n) is int and n - gathered in (0, 1) for n in leads)
 
 
 def shape_counts(shape: str) -> dict:
