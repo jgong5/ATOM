@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """Another node's CLOCK_MONOTONIC against this node's, paired over the command
 that reaches it: `python -m atom.compass.drive.clock_pair FILE [--every S]
 [--timeout S] -- URL N WORD... [URL N WORD...]`

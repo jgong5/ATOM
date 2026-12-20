@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """The aiter JIT modules a real server built, or began to, while it served,
 which run.json names as ``aiter_jit_builds`` and times as ``jit_compiles``, one
 entry per compile with its artifact and its first and last file's mtime. The

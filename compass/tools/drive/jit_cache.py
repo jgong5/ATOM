@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """A library of compiled JIT artifacts per stack, so a container compiles a key
 the stack has already compiled once, in any container, never again.
 
