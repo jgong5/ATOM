@@ -111,6 +111,16 @@ A point answers once the start's ``server.json`` names it, and is
 refuses the candidate with the start's last line and each log's first raised
 error. Points whose instances run alike start once. Nothing is calibrated or
 measured.
+
+A pd point, whose counts `compass advice` sizes, is judged one instance a
+side, as every P/D point is, and starts 1P1D under its candidate's size probe
+(`serving`), its start's directory, which its ranks' size records are written
+into, its state's ``start``. Under the step roofline, a model its side builds
+that the roofline leaves unclassified refuses the candidate before any start
+as ``<side> side <its arguments>: no step price: <the line>``; so do side pair
+run switches pricing a placement, which a sized count has no topology for.
+Each P/D point sizing plans takes the pd point's verdicts and state
+(`sized`).
 """
 
 import contextlib
@@ -147,6 +157,7 @@ from compass.engines.atom.kv import fabric
 from compass.engines.atom.kv.lmcache_server import DECLARED_LAWS
 from compass.engines.atom.run import memory
 from compass.engines.atom.run.step_grid import keyed
+from compass.engines.atom.runner.overrides import SIZE_PROBE
 from compass.engines.atom.topology import LOOKUP_THREAD
 
 #: The verdicts, in OUT.
@@ -321,11 +332,27 @@ def _judging(
         else:
             store, verdicts = holding_law or (store, verdicts)
         judged[candidate["name"]] = {"store": str(store.root), "points": verdicts}
+        if candidate["deployment"] == "pd":
+            _unpriced(verdicts, reached)
         held = reached, judged[candidate["name"]], calibrations, made, moving
         _borrowing(candidate, *held, expansion["calibration_config"])
         new = lacking.readings_store(out / CAL / READINGS, head["atom"])
         _measuring(judged[candidate["name"]], new)
     return judged, moving
+
+
+def _unpriced(verdicts: dict, points: list) -> None:
+    """Name, in each step roofline verdict refusing the model a side of a pd
+    point of `points` builds, the side and its arguments: sizing reads that
+    side's step prices, and the roofline gives none. A refusal of the instance
+    itself, which its readings verdict holds alike, stays as it is."""
+    for point in points:
+        held = verdicts[point["name"]]
+        for side, v in held.get(ROOFLINE, {}).items():
+            if v["verdict"] == "refused" and v != held["readings"][side]:
+                args = shlex.join(map(str, point["instances"][side]["args"]))
+                why = f"{side} side {args}: no step price: {v['reason']}"
+                held[ROOFLINE][side] = v | {"reason": why}
 
 
 def lines(judged: dict) -> list[str]:
@@ -458,12 +485,25 @@ def _searchable(expansion: dict, candidate: dict, held: dict, out: Path) -> dict
             continue
         alike = json.dumps(point["instances"], sort_keys=True)
         if alike not in started:
+            at = out / STARTS / point["name"]
             given = expansion["machine"], candidate, point, verdicts, held["store"]
-            started[alike] = _start(*given, out / STARTS / point["name"])
-        if said := started[alike]:
+            started[alike] = _start(*given, at), at
+        said, at = started[alike]
+        if said:
             return _state("refused", [{"reason": said}], points={})
-        points[point["name"]] = _state("searchable")
+        start = {"start": str(at)} if point["counts"] is None else {}
+        points[point["name"]] = _state("searchable", **start)
     return _state("searchable", points=points)
+
+
+def sized(judged: dict, found: dict, point: dict, planned: dict) -> None:
+    """Judge `planned`, a P/D point sizing plans for the pd `point`, as every
+    P/D point is judged, one instance a side, in the verdicts `judged` and
+    the states `found`: `point`'s verdicts and state, its instances, the
+    same, started once."""
+    for held in (judged["candidates"], found):
+        points = held[point["candidate"]]["points"]
+        points[planned["name"]] = points[point["name"]]
 
 
 def _start(machine, candidate, point, verdicts, store, at: Path) -> str | None:
@@ -483,7 +523,8 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     where they were judged under it (`ROOFLINE`), into `at`, and the variables
     it runs under: `compass run`, or `deploy.sh run` on xPyD under none of
     them but each side's `KV_EXTRAS` variable, the script's own setting, each
-    side's block once for each instance the point ``counts``, with
+    side's block once for each instance the point ``counts``, one a side on a
+    pd point, whose counts sizing finds, with
     its instance's ``--env`` words, as ``--env`` adds a
     variable and unsets none, and its KV priced on `machine`'s network with
     both sides on this node (``--kv-over-network``) where it names one, under
@@ -491,7 +532,9 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     lmcache entry states the lookup thread, and its candidate's topology as
     `fabric.TOPOLOGY_ENV`; a ValueError refuses a point whose switches turn on
     a term pricing its placement, `fabric.NIC_ENV` or `fabric.STORE_ENV`, where
-    its candidate names no topology. A
+    its candidate names no topology, as it does on a pd candidate, which has
+    none. A pd point runs under `SIZE_PROBE`, its candidate's ``size_probe``,
+    so each rank of its start prices its side's designed steps. A
     point with an ``lmcache_port`` takes ``--lmcache``, its entry written
     beside `at` (`_lmcache`); a point of a candidate naming a
     ``mooncake_store`` entry takes ``--mooncake-store`` and that file, as each
@@ -525,7 +568,7 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     for side in ("prefill", "decode"):
         own = [w for k, v in sides[side]["env"].items() for w in ("--env", f"{k}={v}")]
         block = [f"--{side}", *own, "--", *sides[side]["args"]]
-        command += block * point["counts"][side]
+        command += block * _counts(point)[side]
     kv = {n: sides[s]["env"][n] for s, n in KV_EXTRAS.items() if n in sides[s]["env"]}
     switched = switches(candidate, verdicts)
     if driven:
@@ -534,11 +577,19 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     if "topology" in candidate:
         switched[fabric.TOPOLOGY_ENV] = candidate["topology"]
     elif on := [s for s in placing if fabric.switch_on(s, switched)]:
+        if candidate["deployment"] == "pd":
+            raise ValueError(
+                f"candidate {candidate['name']} is pd, and its side pair's run "
+                f"switches turn {' and '.join(on)} on, which price a placement "
+                "from a topology file, and counts compass advice sizes have none"
+            )
         raise ValueError(
             f"its side pair's run switches turn {' and '.join(on)} on, which "
             "price the deployment's placement from its topology file, "
             f"{fabric.TOPOLOGY_ENV}, and no block of the candidate names its topology"
         )
+    if point["counts"] is None:
+        switched[SIZE_PROBE] = candidate["size_probe"]
     return command + ["--router", "--", *ROUTER], kv | switched
 
 
@@ -571,11 +622,17 @@ def switches(candidate: dict, verdicts: dict) -> dict:
 
 def ranks(point: dict) -> int:
     """The ranks `point` runs: each instance's GPUs (`runfile.gpus`), each
-    side's as many times as the point ``counts`` its instances."""
+    side's as many times as the point runs its instances (`_counts`)."""
     return sum(
-        point["counts"][side] * runfile.gpus(one["args"])
+        _counts(point)[side] * runfile.gpus(one["args"])
         for side, one in point["instances"].items()
     )
+
+
+def _counts(point: dict) -> dict:
+    """Each side's instances `point` runs: its ``counts``, or on a pd point,
+    whose counts sizing finds, one a side, as the check starts it."""
+    return point["counts"] or dict.fromkeys(point["instances"], 1)
 
 
 def _lmcache(candidate: dict, point: dict, at: Path) -> tuple[Path, dict, bool]:
