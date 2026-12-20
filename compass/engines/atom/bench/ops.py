@@ -238,7 +238,9 @@ drafter each leaf of its own decode shape past a step's (`parts`) that the
 graphs at its width, its B, do not hold, at its rows padded to that width,
 and under DP each leaf of a decode's drafter's graphs a run asks at its
 later passes' G at that G and the rows it ran there (`_drafter_at`), in
-place of its own shape's point,
+place of its own shape's point, and each leaf of a decode step's shape
+stating G that the graphs at its width do not hold, those that hold G
+(`fit.ops.holds_g`) among them, at that shape,
 at the steps' lowest and highest row context (`_rows`); then each rung's
 routed leaf whose ids are every row its MoE runs, a drafter's aside, at each
 count of real rows its steps' MoE ran (`_real`) and at one row's tokens; then
@@ -253,7 +255,8 @@ hold too, at its rows padded to its W, and under DP each leaf of a prefill's
 drafter's graphs at each G a run asks it at, its later passes' among them
 (`_drafter_at`), and at its shape only where its target runs it too or a run
 asks it there, over a ladder of their token counts, chunk remainders among them,
-its shapes that state the rows a DP group gathers apart, as `fit ops` prices them,
+a leaf at a shape stating the rows a DP group gathers apart where it holds
+them, as `fit ops` prices it,
 one of a kind that depends on context at each at the most cached tokens of
 steps of its rows, and over a ladder of them once those points and the fresh
 ones show the kind still does; then the point halfway between two neighbours
@@ -268,10 +271,11 @@ as a decode width does; and then, at the rows of each prefill family of a kind
 that depends on context or moves with its rows, each token count its leaf's families at other rows hold
 between its own least and most, at each of its cached-token counts but those
 halving over cached tokens placed on one token count's line (`_filled`),
-densifying again after. A family whose shapes state the rows a DP group gathers
-is not halved over its tokens, and is filled only at a token count its own
-points hold, on their graph, as `trace ops` traces such a shape only at a
-record's step. DIR gets each round's ops.jsonl in `round<n>`, a run
+densifying again after. A family of leaves that hold the rows a DP group
+gathers is not halved over its tokens, and is filled only at a token count its
+own points hold, on their graph, as `trace ops` traces a shape stating them
+only at a record's step; any other prefill family is halved and filled at
+shapes stating none. DIR gets each round's ops.jsonl in `round<n>`, a run
 resumed into DIR numbering on from the last round there, and after each round
 every point held, a measured one with its store token and the run's layout,
 in plan.jsonl, those S held before the run among them.
@@ -4643,14 +4647,19 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             step_tokens[s.seqs].add(s.tokens)
     # one that is a step's shape too is measured whole, as that step's
     own = {s: outputs for s, outputs in own.items() if s not in prefills}
+    # a decode step stating G: the leaves its width's graphs lack, those that
+    # hold G among them, at its shape; a run prices the others at the width
+    gathered = {s for s, _ in steps if s.phase == "decode" and s.gathered is not None}
     # first, so a graph only `trace ops --population` traces refuses before any
     # point; the rungs too, which a decode's drafter's leaf below may join
     widths = {
-        decode(s.seqs)._replace(verifies=s.verifies) for s in own if s.phase == "decode"
+        decode(s.seqs)._replace(verifies=s.verifies)
+        for s in {*own, *gathered}
+        if s.phase == "decode"
     }
-    shapes = prefills | set(own) | widths | set(rungs)
+    shapes = prefills | set(own) | gathered | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
-    for s in own:
+    for s in {*own, *gathered}:
         if s.phase == "prefill":
             prefills.add(s)
             continue
@@ -4724,7 +4733,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
 
     decodes = [
         *rungs,
-        *sorted({s for s in [*own, *moved] if s.phase == "decode"}, key=str),
+        *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
     ]
     measure_round(
         {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
@@ -5210,20 +5219,23 @@ def _family(shape, context, op: str, sig: str, dependent: dict, largest=None):
     a prefill leaf over its tokens, at its rows unless its kind's prefill
     points show it does not move with them, and at its rows and cached tokens
     when its kind depends on context, as its prefill points read it, else its
-    decode points, else by default, a shape that states G apart from one that
-    does not, as `fit ops` keeps them; a collective over its message bytes
+    decode points, else by default; at a shape stating G, a leaf that holds
+    it apart, and any other at the shape less its G, as `fit ops` keys them
+    (`fit.ops.holds_g`); a collective over its message bytes
     (`exchange`), MORI's at a G apart, at its group's `largest` rank where
     stated (`exchange_at`). A prefill leaf reads as `fit.ops.prefill_leaf`
     reads it."""
+    from compass.pricing.op.fit.ops import holds_g, prefill_leaf
+
+    leaf = json.loads(sig)
     if op.startswith(COLLECTIVES):
-        leaf = json.loads(sig)
         return tuple(exchange_at(leaf, exchange(leaf), shape.gathered, largest))
+    if not holds_g(leaf, shape.gathered):  # on its own rows, at any G
+        shape = shape._replace(gathered=None)
     if shape.phase == "decode":
         context, mean = _split(context)
         return json.dumps([str(shape), sig] + ([mean] if mean else [])), context
-    from compass.pricing.op.fit.ops import prefill_leaf
-
-    leaf = prefill_leaf(json.loads(sig), shape.tokens)[0]
+    leaf = prefill_leaf(leaf, shape.tokens)[0]
     head = "prefill" if shape.gathered is None else "prefill G"
     if not dependent.get(("prefill", op), dependent.get(op, True)):
         rows = shape.seqs if dependent.get(("rows", op), True) else None
@@ -5349,12 +5361,13 @@ def _densify(
     cached-token count both hold, at a count halving placed at neither: a
     switch that moves with cached tokens, as one at a fixed sum of the two
     does, is halved over cached tokens at each token count alone, where `fit
-    ops` reads it after the token count. A prefill family whose shapes state G
-    is not halved over its tokens, nor a collective's family whose shapes
-    state G (`exchange_at`): `trace ops` traces such a shape only at a record's
-    step. Any other is `_bent` on its line as `fit ops` reads it, taking
-    in a gap beside a bend each count of a step (`step_tokens`) at its rows, or
-    at any for a family stating none. A compressor's decode family
+    ops` reads it after the token count. A prefill family of leaves that hold
+    G (`_family`) is not halved over its tokens, nor a collective's family
+    whose shapes state G (`exchange_at`): `trace ops` traces such a shape only
+    at a record's step. Any other is `_bent` on its line as `fit ops` reads
+    it, taking in a gap beside a bend each count of a step (`step_tokens`) at
+    its rows, or at any for a family stating none; a prefill family is halved
+    at a shape stating no G, wherever its points ran. A compressor's decode family
     (`_compressor`) is a line for each way its points' rows complete a
     compressed entry, as `fit ops` reads it (`fit.ops.completion`), each
     halved at the context nearest halfway at which a point's rows
@@ -5482,7 +5495,7 @@ def _densify(
                 want[step, other["context"]].add(fam)
             elif shape.phase == "decode":
                 want[shape, (mid, *ragged) if ragged else mid].add(fam)
-            elif shape.gathered is None:
+            elif tokened:  # at a shape stating no G, wherever its points ran
                 want[prefill(mid, shape.seqs), record["context"]].add(fam)
     return want
 
@@ -5496,11 +5509,12 @@ def _filled(families, tried: set, max_model_len: int) -> dict:
     its first row has room for under `max_model_len`, unless `tried`. `fit
     ops` reads such a leaf over T, then its rows, then cached tokens: a step's
     rows are bracketed only where the token counts either side of it hold
-    them. A family whose shapes state G reads the token counts of families
-    whose shapes state G, as `fit ops` does, and is filled only at a token
-    count its own points hold, on their graph: `trace ops` traces such a
-    shape only at a record's step. So too a family of a kind free of cached
-    tokens that its rows move (`_dependent`)."""
+    them. So too a family of a kind free of cached tokens that its rows move
+    (`_dependent`). A family of leaves that hold G (`_family`) reads the token
+    counts of such families, as `fit ops` does, and is filled only at a token
+    count its own points hold, on their graph: `trace ops` traces a shape
+    stating G only at a record's step. Any other is filled at a shape stating
+    no G."""
     from compass.engines.atom.capture.forward import prefill
     from compass.pricing.op.fit.ops import skeleton
 

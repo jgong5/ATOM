@@ -30,12 +30,16 @@ one answer. A prefill leaf's signature is read first by `prefill_leaf`, so a
 leaf whose sizes DeepSeek-V4's sparse prefill derives from T is one family
 over its token counts.
 
+A point at a shape stating the rows its DP group's MoE gathers, ``G``, is
+keyed by G only where its leaf holds them (`holds_g`): those points are
+families of their own, their integers read among themselves. Any other leaf
+runs on its own rows, as attention does, and its point is keyed as at the
+shape less its G, in one family with the leaf's points at every G and at
+none.
+
 A family's dimensions are the shape's counts its masked integers follow, a
 decode's B always, at its T where it states one (a drafter's own leaves at the
-rows they ran, the step padded to B), the rows its MoE gathers, ``G``, where
-every point states them and its masked integers follow them: a leaf that does
-not read them, as attention does not, is read at any ``G``
-(a shape that states no ``G`` gathers every rank's T, and is another family),
+rows they ran, the step padded to B), ``G`` among them,
 ``pad``, the pad rows of a padded decode's MoE, where some point of the family
 states its real rows (`measure ops`' ``R=``): the rows its ids route
 (`bench.ops.routed_rows`) less those, 0 at a point stating none, so a family
@@ -107,6 +111,7 @@ from compass.cost.cost import CostTerm
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostSource
 from compass.pricing.op.op_graph import LISTED, PERMILLE, _ran_at_each, band
+from compass.pricing.op.op_work import _tensors
 
 PROG = "compass fit ops"
 #: What a masked integer reads as in a family's signature.
@@ -226,18 +231,36 @@ def _tokens_at(members) -> list[int]:
 
 
 def skeleton(shape: str, leaf: str, at=()) -> str:
-    """The phase of `shape` and `leaf`'s signature with every integer masked."""
+    """`_head`, and `leaf`'s signature with every integer masked."""
     sig = _walk(_read(shape, leaf, at)[0], lambda i, v: MASK, [0])
-    return _text([shape.split()[0], sig])
+    return _text([_head(shape, leaf), sig])
 
 
 def family(shape: str, leaf: str, free, at=()) -> str:
-    """The phase of `shape`, ``G`` after it when `shape` states one, and
-    `leaf`'s signature with the positions `free` holds masked: the integers
-    that follow the shape."""
+    """`_head`, and `leaf`'s signature with the positions `free` holds
+    masked: the integers that follow the shape."""
     sig = _walk(_read(shape, leaf, at)[0], lambda i, v: MASK if i in free else v, [0])
-    head = shape.split()[0] + (" G" if "G" in shape_counts(shape) else "")
-    return _text([head, sig])
+    return _text([_head(shape, leaf), sig])
+
+
+def _head(shape: str, leaf: str) -> str:
+    """The phase of `shape`, ``G`` after it where `leaf` holds the G `shape`
+    states (`holds_g`)."""
+    held = holds_g(json.loads(leaf), shape_counts(shape).get("G"))
+    return shape.split()[0] + " G" * held
+
+
+def holds_g(leaf: dict, gathered: int | None) -> bool:
+    """Whether a leaf, its signature `leaf`, runs on the `gathered` rows its
+    DP group's MoE gathers, G: an activation, metadata or output of it leads
+    with G or one more, as `op_graph._ran_at` reads the counts a leaf leads
+    with. None states no G."""
+    if gathered is None:
+        return False
+    args = _tensors(list(leaf["args"].values()))
+    shapes = [a["shape"] for a in args if a.get("role") in ("activation", "metadata")]
+    leads = [s[0] for s in shapes + leaf["out"] if s and type(s[0]) is int]
+    return any(n - gathered in (0, 1) for n in leads)
 
 
 def shape_counts(shape: str) -> dict:
@@ -332,7 +355,7 @@ def fit(points) -> dict:
     # a prefill skeleton splits by where its positions read as T hold it
     t_at, refined = {}, {}
     for skel, members in groups.items():
-        if skel.startswith('["prefill"'):
+        if skel.startswith('["prefill'):
             t_at[skel] = _tokens_at(members)
         tokens = t_at.get(skel, ())
         for p in members:
@@ -571,7 +594,9 @@ class PriceList(CostSource):
     (`bench.ops.exchange`) at its message bytes, MORI's at a step stating G
     its family apart, over EP times the rows its largest rank sends: the most
     tokens a rank of its DP group scheduled, where the bound states them after
-    its real rows, else as the capture splits G. A leaf asked at the list of
+    its real rows, else as the capture splits G. Any other leaf at a step
+    stating G is read in a family keyed by G only where it holds G
+    (`holds_g`), else in its family at its own rows. A leaf asked at the list of
     bounds it may have run at (`op_graph._ran_at_each`) takes the answer they
     all give, and is declined, naming them, where they differ. It also
     declines inside a gap the fit declined, and prefill rows whose cached
@@ -620,7 +645,7 @@ class PriceList(CostSource):
             why = "the price list keys prefill families as before; refit it"
             return self.refuse(f"{kind}: {why}")
         else:
-            # `_read`'s T
+            # `_read`'s T, and G, which keys its family where the leaf holds it
             shape = f"{phase} T={bound[1]}" if phase == "prefill" else phase
             shape += "" if bound[3] is None else f" G={bound[3]}"
             name, at = self._family(shape, sig), {}
