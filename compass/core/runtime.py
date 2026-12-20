@@ -1014,11 +1014,11 @@ class WrappedSocket:
         if flags & zmq.SNDMORE:
             self.sndmore.append(bytes(data))
             return zmq.MessageTracker() if kw.get("track") else None
-        return self.send_multipart([data], flags, at=at, **kw)
+        if flags:  # a send without flags reaches the raw socket as it always did
+            kw["flags"] = flags
+        return self.send_multipart([data], at=at, **kw)
 
-    def send_multipart(
-        self, frames: list, flags: int = 0, *, at: float | None = None, **kw
-    ):
+    def send_multipart(self, frames: list, *, at: float | None = None, **kw):
         """Send the frames held by `send` and `frames` as one message, stamped
         as arriving at `at`, by default after the channel's lookahead
         (`LPRuntime.stamp_send`); a relay's stamp is the one its queue took.
@@ -1034,7 +1034,7 @@ class WrappedSocket:
             stamp = self.rt.stamp_send(self.ch, at)
         hdr = pickle.dumps((ch, *stamp))  # arrival None: outside the run
         k = self._header_at()
-        return self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], flags, **kw)
+        return self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
 
     def pull(self) -> None:
         """Read every message already here, without blocking; check and buffer
