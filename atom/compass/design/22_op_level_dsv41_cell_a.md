@@ -325,7 +325,7 @@ ATOM's own (principle 9, `atom-issue`), and a fix in ATOM would move the pin's d
 
 **What plan cuts.** No new issue: the gaps are briefs of issues already filed.
 
-- #5129: brief per D157, Part of #5101.
+- #5129: brief per D157; it has none yet.
 - #3702: brief per D155, answering #4282 too; one measure-ops unit for the G-keyed
   leaves after the port.
 - #5099: brief per D156; the T = 32768 prefill points measured after the port.
