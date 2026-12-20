@@ -85,6 +85,12 @@ system tests rerun each graded cell's simulated run, calibration and simulated r
 real rounds at the integration tip, by hand, daily or weekly; a red is an issue, and the
 cell's bound grade stands (D50.4).
 
+**Revised 2026-12-20 by the owner's
+[Ruling on #5102](https://github.com/jgong5/ATOM/issues/5102#issuecomment-7880565917):**
+TTFT's target is 10%, as every metric's, and every latency metric with a p90 is graded at
+its p90, project-wide (D45); cells graded before it keep their grades at their own commits.
+D45.1 is unchanged ([#5176](https://github.com/jgong5/ATOM/issues/5176)).
+
 **Scope.** What counts as evidence: which results are reported, how each is measured, what
 tolerance applies and where that tolerance comes from, and what invalidates a run.
 Acceptance is paired simulated and real execution of cc-traces proper, so every rule here
@@ -287,9 +293,9 @@ but "how close is real to itself".
 ```
 
 Self-calibrating per cell, and it makes an ungradeable cell visible instead of passed or
-failed: **if a cell's real-vs-real spread swamps the metric's acceptance target — 10%, or
-15% for TTFT (`README.md`) — that cell demonstrates nothing** for that metric and must be
-reported as such.
+failed: **if a cell's real-vs-real spread swamps the metric's acceptance target — 10%,
+TTFT's included, each latency metric read at its p90 (`README.md`) — that cell
+demonstrates nothing** for that metric and must be reported as such.
 
 **Repeats must be spaced or interleaved.** Consecutive repeats reported **−2.2% ± 0.1**
 where five separated runs of the same command spanned **−6.1 / −14.0 / −14.7 / −14.4 /
@@ -1271,7 +1277,7 @@ RapidServe adds, until [#2598](https://github.com/jgong5/ATOM/issues/2598) is ru
 | # | Decision | Date |
 |---|---|---|
 | D44 | Three separable results — cost accuracy, schedule agreement, end-to-end — reported side by side. Aggregate latency is never the judgement. | 2026-09-18 |
-| D45 | Noise-floor first: the real-vs-real spread is the tolerance. A metric is admissible if stable; sensitivity, tested against the ×0.97 counterfactual, is deferred until a need appears. | 2026-09-18; revised 2026-10-16 (#1025) |
+| D45 | Noise-floor first: the real-vs-real spread is the tolerance. A metric is admissible if stable; sensitivity, tested against the ×0.97 counterfactual, is deferred until a need appears. The acceptance target is 10% for every metric, TTFT's included, each latency metric with a p90 read at its p90. | 2026-09-18; revised 2026-10-16 (#1025); 10% and p90 2026-12-20 ([Ruling on #5102](https://github.com/jgong5/ATOM/issues/5102#issuecomment-7880565917)) |
 | D45.1 | Overlap, ruled by the owner for the M3-Agentic stage: at every point each simulated value lies inside the real rounds' min-to-max band, or within 5% of their mean for throughput per GPU, p90 interactivity and median TPOT, 10% for p90 TTFT, and 2 points for the GPU and CPU hit rates; InferenceX's metric definitions, against this branch's ATOM on gpu-40. A simulated run's hit rates are its engines' own counters across the client run, warmup included, as aiperf's real export reads them. | 2026-11-12 (#3257); simulated hit rates 2026-11-13 (#3326); the DSv41-DPEP stage 2026-11-14 (#3423); M3-Agentic closed and DSv41-DPEP paused 2026-11-30 ([#3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424)) |
 | D46 | Three metric families ordered by robustness, as an extensible registry: counting invariants (preemptions and prefill tokens graded against the real spread, prefill tokens over the requests both runs issued; every other count reported, not gated), distributional (weighted most), event timing (most diagnostic). Policy agreement is a regression guard, not a discriminator. | 2026-09-18; revised 2026-10-11 (#743) and 2026-10-13 (#897) |
 | D47 | Cost accuracy on the real run's own step sequence; report totals, held-out-worst, and median per step together. Graded: every answered step with no declared term, at every backend, under #627's 5% gate; validated and unvalidated steps reported beside, not gated; declared steps apart. | 2026-09-18; revised 2026-10-23 (#2011) |
