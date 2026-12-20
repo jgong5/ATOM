@@ -55,7 +55,9 @@ authority's `step_table.txt` records each step.
 
 The worker serves one eager TP1 engine with no drafter, priced by the step
 roofline alone, and refuses any other: TP, PP or DP above 1, CUDA graphs,
-speculative decoding, a run file whose backend is priced from a profile. The
+speculative decoding, a run file whose backend is priced from a profile,
+a run file that marks refused steps (`on_refusal` other than `abort`), and a
+model with a layer the step roofline does not match, named by its class. The
 API server refuses `data_parallel_size` above 1, and the send floor.
 
 ## The topology

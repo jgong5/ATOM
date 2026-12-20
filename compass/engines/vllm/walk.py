@@ -8,8 +8,8 @@ It matches vLLM's layer types, by the qualified names of their classes and
 their bases, never a model class, so it imports no vLLM module: a dense
 decoder's embedding, linears, norms, rotary embedding, attention, gated
 activation and LM head. A container descends; a leaf of a class it does not
-match is one ``unclassified`` `Module` a type, which the step roofline refuses
-by its class name.
+match is one ``unclassified`` `Module` a type, which the worker refuses the
+run by, naming its class.
 """
 
 import dataclasses

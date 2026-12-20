@@ -3,23 +3,35 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's walker and projection, without vLLM: Qwen3-8B's layer types as
 fixture classes named as vLLM's are, on the meta device; scheduler outputs as
-plain namespaces; and the adapter, which imports no vLLM module.
+plain namespaces, priced by the step roofline; and the adapter, which imports
+no vLLM module.
 """
 
+import json
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace as NS
 
+import pytest
 import torch
 from torch import nn
 
 import compass.engines
+from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED, Module
 from compass.engines.vllm import project, walk
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 L = "vllm.model_executor.layers."
 HIDDEN, HEADS, KV_HEADS, HEAD_DIM, INTER, VOCAB = 4096, 32, 8, 128, 12288, 151936
+MACHINE = MachineSpec.from_mapping(
+    json.loads(
+        (Path(__file__).parents[1] / "machines" / "mi355x-gpu40.json").read_text()
+    )
+)
 
 
 def _cls(path: str, *bases: type) -> type:
@@ -191,6 +203,32 @@ def test_projection_keeps_prefill_lengths_across_steps():
 def test_a_chunk_short_of_its_prompt_produces_no_output():
     view = project.batch_view(_so(new=[_new("a", 10)], a=4), {})
     assert not view.produces_output
+
+
+def _terms(roofline, view) -> dict[str, float]:
+    return {t.name: t.seconds for t in roofline.price(view).terms}
+
+
+def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
+    roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
+    lens = {}
+    prefill = _terms(
+        roofline, project.batch_view(_so(new=[_new("a", 512)], a=512), lens)
+    )
+    kinds = ("embedding", "gemm", "rotary", "attention", "norm", "act", "lm_head")
+    assert prefill.keys() == {f"roofline.{k}" for k in kinds}
+    assert all(s > 0 for s in prefill.values())
+    # A decode's attention reads the context the projection carried over.
+    near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens))
+    far = project.batch_view(_so(cached=[("a", 8192)], a=1), lens)
+    assert near["roofline.attention"] < _terms(roofline, far)["roofline.attention"]
+    # A chunk short of its prompt samples nothing, so runs no LM head.
+    chunk = project.batch_view(_so(new=[_new("b", 1024)], b=512), lens)
+    assert _terms(roofline, chunk).get("roofline.lm_head", 0) == 0
+    tree = _qwen3_8b(layers=1)
+    tree.model.extra = _cls("vllm.model_executor.layers.mystery.Mystery")()
+    with pytest.raises(CostRefused, match="Mystery at model.extra"):
+        StepRooflineBackend(MACHINE, walk.walk(tree)).price(far)
 
 
 def test_the_adapter_is_complete_and_imports_no_vllm():

@@ -23,8 +23,13 @@ def batch_view(so, lens: dict[str, int]) -> BatchView:
         RequestShape(n, done + n, decode=done >= lens[req_id])
         for req_id, n, done in scheduled(so)
     ]
-    sampled = any(done + n >= lens[r] for r, n, done in scheduled(so))
-    return BatchView(tuple(rows), produces_output=sampled)
+    return BatchView(tuple(rows), produces_output=any(sampled(so, lens)))
+
+
+def sampled(so, lens: dict[str, int]) -> list[bool]:
+    """Whether each scheduled request samples a token this step, in
+    `scheduled`'s order: whether the step reaches the end of its prefill."""
+    return [done + n >= lens[r] for r, n, done in scheduled(so)]
 
 
 def scheduled(so):

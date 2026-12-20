@@ -39,8 +39,8 @@ from compass.cost.deployment import Deployment
 from compass.cost.memory import graph_pool
 from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
 from compass.cost.registry import build_backend, priced_key
-from compass.cost.resolver import CostRefused
 from compass.cost.spec.machine import MachineSpec
+from compass.cost.work import UNCLASSIFIED
 from compass.engines.vllm import project, walk
 
 logger = logging.getLogger("compass")
@@ -74,6 +74,11 @@ class Worker(WorkerBase):
                 f"{sc is not None}: the vLLM worker simulates one eager TP1 engine "
                 "with no drafter"
             )
+        if self.run.get("on_refusal", "mark") != "abort":
+            raise ValueError(
+                "the run file marks refused steps; the vLLM worker writes no run "
+                "summary to mark them in, so it runs only with on_refusal abort"
+            )
         if priced_key(self.run) is not None:
             raise ValueError(
                 f"the run file prices its steps from {priced_key(self.run)}; the "
@@ -97,10 +102,18 @@ class Worker(WorkerBase):
             torch.device("meta"),
         ):
             self.model = initialize_model(vllm_config=self.vllm_config)
+        modules = walk.walk(self.model)
+        unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
+        if unmatched:
+            raise ValueError(
+                "the step roofline matches no layer of class "
+                + ", ".join(unmatched)
+                + "; the vLLM worker refuses the run"
+            )
         hidden = self.model_config.hf_text_config.hidden_size
         deployment = Deployment(
             machine=self.machine,
-            modules=lambda: walk.walk(self.model),
+            modules=modules,
             hidden=hidden,
             eager=True,
         )
@@ -155,16 +168,9 @@ class Worker(WorkerBase):
         if scheduler_output.total_num_scheduled_tokens == 0:
             return EMPTY_MODEL_RUNNER_OUTPUT
         view = project.batch_view(scheduler_output, self.lens)
-        try:
-            seconds = self.backend.price(view).seconds
-        except CostRefused as refusal:
-            if self.run.get("on_refusal") == "abort":
-                raise
-            logger.warning("step charged 0 s: %s", refusal)
-            seconds = 0.0
+        seconds = self.backend.price(view).seconds
         sampled = [
-            [0] if done + n >= self.lens[r] else []
-            for r, n, done in project.scheduled(scheduler_output)
+            [0] if s else [] for s in project.sampled(scheduler_output, self.lens)
         ]
         self.step = (list(scheduler_output.num_scheduled_tokens), sampled)
         self.dispatch, self.seconds = self.rt.now, seconds
