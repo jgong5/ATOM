@@ -79,7 +79,8 @@ def main(argv: list[str]) -> None:
     sims = [d for d in runs if d not in reals]
     if not reals:
         raise SystemExit(f"{cell} holds no real*/ run with an aiperf export")
-    traces = sum(1 for _ in (reals[0] / "client/traces").iterdir())
+    workload = json.loads((reals[0] / "artifacts/workload.json").read_text())
+    traces = len(workload["traces_sha256"])
     got = {d.name: metrics(d) for d in runs}
     print(
         f"cell {cell}: reals {[d.name for d in reals]}, simulated {[d.name for d in sims]}"

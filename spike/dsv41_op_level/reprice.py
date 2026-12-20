@@ -15,8 +15,10 @@ built into the run file a `compass run --op-graph` server would read
   backend `run.op_graph` builds from that run file, under the performance
   environment the real's engine file states, the way `validate` builds it
   for a simulated side (`validate.__main__._op_graph`).
-- ``gates``: per stage and label, the graded steps' total error and per-step
-  p10, p50, p90 error. A step's stage is its ranks' lines': mixed when a
+- ``gates``: per stage and label, the priced steps' total error and per-step
+  p10, p50, p90 error: `cost_accuracy`'s ``priced`` group, graded and
+  declared steps together, as a run charges them (a roofline answer is
+  declared, so with no price list the graded group is empty). A step's stage is its ranks' lines': mixed when a
   rank's batch holds prefill and decode rows, else prefill when one holds
   prefill rows, else decode. Labels: target (`cost_accuracy`'s prefill and
   decode kinds) and draft.
@@ -181,7 +183,7 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
     by_premium = defaultdict(list)
     dp = len(records)
     for kind in ("prefill", "decode", "draft"):
-        for band, step, real, price_s in rows.get(("graded", kind), ()):
+        for band, step, real, price_s in rows.get((accuracy.PRICED, kind), ()):
             stage = stage_of(list(lines[step].values()))
             label = "draft" if kind == "draft" else "target"
             gates[stage, label]["real"].append(real)
