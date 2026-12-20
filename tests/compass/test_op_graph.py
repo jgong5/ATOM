@@ -1414,9 +1414,9 @@ def _published(tmp_path, root=None):
     readings a run on the suite's machine document takes from this ATOM
     source, or from the ATOM source `root`."""
     from atom.compass.artifacts import Key, Kind, keyed_platform, machine_platform
-    from atom.compass.fit.publish import publish
     from atom.compass.run import _machine, atom_source
     from atom.compass.run.step_grid import readings
+    from compass.cost.artifacts.publishing import publish
 
     source = atom_source(root)
     machine = _machine({"machine": DOCUMENT})

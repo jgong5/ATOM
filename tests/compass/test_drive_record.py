@@ -32,6 +32,7 @@ from atom.compass.backends.step_labels import CLOCK, TABLE_VERSION, label
 from atom.compass.drive import aiter_jit, gpu, identity, record, serve
 from atom.compass.fit.samples import load
 from atom.compass.parity import WRITE_THROUGH
+from compass.cost.records import PTL_CHANGES
 
 PLANTED = """\
 import http.server, os, shutil, sys
@@ -563,7 +564,7 @@ def test_a_record_whose_card_flips_ptl_while_it_serves_is_refused_by_both_fits(
     cli.main(f"record --gpu 7 --out {out} -- --model {planted_gpu}".split())
 
     run = json.loads((out / "run.json").read_text())
-    [change] = run[identity.PTL_CHANGES]
+    [change] = run[PTL_CHANGES]
     assert (change["from"], change["to"], run["ptl"]) == (
         "enabled",
         "disabled",

@@ -77,8 +77,8 @@ def cell(model: str, tp: int, machine: dict, store: str, record: str, atom_args)
     its report per granularity, the model's identity, the engine config its
     op graphs are keyed by (`capture.forward.graph_engine`), its step records'
     digest and the spec fields its prices read."""
+    from compass.cost.records import _file_digest
     from compass.engines.atom.capture.forward import graph_engine
-    from compass.engines.atom.run import _file_digest
 
     spec = Reads(MachineSpec.from_mapping(machine))
     config, _, priced = bound.backends(model, tp, atom_args, spec, store, [record])
@@ -204,7 +204,8 @@ def publish(store: str, document: dict, cells: dict, machine, command: str):
     spec, ATOM source, cells and this process's torch."""
     import torch
 
-    from compass.engines.atom.run import atom_source, host_cpu, source_root
+    from compass.cost.records import source_root
+    from compass.engines.atom.run import atom_digest, atom_source, host_cpu
 
     model = next(iter(cells.values()))[1]["model"]
     roots = roots_for({"atom": "atom", "aiter": "aiter"})
@@ -214,7 +215,7 @@ def publish(store: str, document: dict, cells: dict, machine, command: str):
         Kind.PROJECTION,
         model=model,
         spec=machine.digest(),
-        source_root=source_root(),
+        source_root=source_root(atom_digest()),
         cells=f"sha256:{hashlib.sha256(identity.encode()).hexdigest()}",
         torch=torch.__version__,
     )

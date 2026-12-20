@@ -284,6 +284,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import group_dummies, group_peaks, join_stamps
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
 from compass.pricing.step.launch import path as launch_path
 from compass.pricing.step.launch import with_short
@@ -819,7 +820,7 @@ def signature_prices(
     any family, the median over every family's for each (``shared``), which a
     host entry's `STALLS` charges each new build (`signature_entry`). Nothing
     else is fitted: the builds are aiter's choice, not a rate."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     warm = flydsl_signature.warmed(selector)
     got: dict = defaultdict(lambda: {"forwards": 0, "rows": [], "full_compiles": []})
@@ -897,7 +898,7 @@ def _first_family_s(rows: list[dict], key: str) -> tuple[dict, dict, bool]:
     """Per family the single first compiles' ``key`` values, and ``first_s``:
     each family's median, or with fewer than `MIN_FAMILY_EVENTS` in any family
     the median over all for each (shared)."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     single = {f: [r[key] for r in rows if r["new"] == {f: 1}] for f in flydsl_signature.FAMILIES}
     pooled = [v for vs in single.values() for v in vs] or [
@@ -931,7 +932,7 @@ def stage_signature_prices(
     `FULL_COMPILE_S` over the laws' `W_launch` is a full compile
     (``full_compiles``), one with fewer than `MIN_PEERS` peers is
     ``unbaselined``; neither is priced."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     warm = flydsl_signature.warmed(selector)
     got: dict = defaultdict(
@@ -1026,7 +1027,7 @@ def stall_entry_ok(stalls: dict) -> bool:
     counted on one key of `FIRST_LAUNCH_KEYS`, each `FIRST_LAUNCH_KEY` one a
     non-negative ``first_s``, each `FLYDSL_KEY` one a non-negative ``first_s``
     per family of `flydsl_signature.FAMILIES` and its ``selector``."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     def number(v):
         return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
@@ -1529,12 +1530,6 @@ def group_tokens(lines) -> int | None:
     return None if None in lines else sum(q for s in lines for q, _, _ in s["rows"])
 
 
-def group_dummies(ranks: Iterable[list[dict]]) -> Counter:
-    """Per step, how many of `ranks`, one run's rank records as their lines,
-    ran it as a DP dummy forward; a record that lacks the step counts none."""
-    return Counter(s["step"] for lines in ranks for s in lines if s["is_dummy_run"])
-
-
 def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
     """The steps at which some rank of `ranks`, one run's rank records as their
     lines, finishes a prompt's prefill: its line names a request (`named`
@@ -1581,19 +1576,6 @@ def prefill_duties(lines: list[dict], prefills) -> list[float | None]:
         out.append(duty.at(enter))
         duty.add(enter, exit_, s["step"] in prefills)
     return out
-
-
-def group_peaks(ranks: Iterable[list[dict]]) -> dict[int, int]:
-    """Per step, the most tokens any of `ranks`, one run's rank records as their
-    lines, runs at it, a dummy rank's its rows': ATOM's largest
-    `num_tokens_across_dp`."""
-    peaks: dict[int, int] = {}
-    for lines in ranks:
-        for s in lines:
-            tokens = sum(q for q, _, _ in s["rows"])
-            peaks[s["step"]] = max(tokens, peaks.get(s["step"], 0))
-    return peaks
-
 
 def _peers(path: Path) -> list[Path]:
     """The rank records of `path`'s run, itself among them: those beside it."""
@@ -1733,22 +1715,6 @@ def _host_cut(lines) -> tuple[set[int], set[int]]:
         if start + min(recent, default=first) < s["t_launch_ns"][1]:
             exposed.add(s["step"])
     return exposed, decodes & host_paced_drafts(lines)
-
-
-def join_stamps(steps: list[dict], path) -> None:
-    """Put into each step the first stamp of each key in `path` at or after
-    its exit and before the next step's entry."""
-    times = defaultdict(list)
-    for stamps in read_jsonl(path):
-        for key, ns in stamps.items():
-            times[key].append(ns)
-    ends = [s["t_enter_ns"] for s in steps[1:]] + [float("inf")]
-    for step, end in zip(steps, ends):
-        for key, ts in times.items():
-            i = bisect.bisect_left(ts, step["t_exit_ns"])
-            if i < len(ts) and ts[i] < end:
-                step[key] = ts[i]
-
 
 def busy_gaps(lines: list[dict]) -> list[bool]:
     """Per line, whether the engine was busy in the gap before it, holding a

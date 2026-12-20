@@ -375,7 +375,7 @@ def _chunks(design, b: int) -> int:
 
 def covered(points, steps: dict[int, list[dict]]) -> tuple[list, list]:
     """`points` split into those `steps` holds and those it lacks, each in
-    order. `steps` is a record as `atom.compass.parity.read` gives it; a line
+    order. `steps` is a record as `records.read` gives it; a line
     that is no DP dummy step holds the point of its prefill rows and split, a
     ``tbo_tokens`` field, and unsplit the A point of its prefill tokens."""
     ran = set()
