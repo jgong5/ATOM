@@ -912,20 +912,22 @@ def test_the_package_imports_only_the_standard_library_it_names(module):
         "pathlib",
         "typing",
     }
-    # `Refusal`, the base every layer's refusals subclass; its module imports
-    # only `json`.
+    # `Refusal`, the base every layer's refusals subclass. A named module is
+    # read in turn, so its own imports are held to the same list.
     named = {"compass.cost.refusal"}
-    tree = ast.parse(module.read_text())
+    files = [module]
     roots = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            roots += [alias.name.split(".")[0] for alias in node.names]
-        elif (
-            isinstance(node, ast.ImportFrom)
-            and not node.level
-            and node.module not in named
-        ):
-            roots.append((node.module or "").split(".")[0])
+    for path in files:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                roots += [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                if node.module in named:
+                    files.append(
+                        REPO.joinpath(*node.module.split(".")).with_suffix(".py")
+                    )
+                else:
+                    roots.append((node.module or "").split(".")[0])
     strays = sorted({root for root in roots if root not in allowed})
     assert not strays, f"{_named(module)} imports {strays}; allowed: {sorted(allowed)}"
 
