@@ -154,7 +154,7 @@ def test_a_clock_call_inside_a_lock_is_named_by_file_and_line(seed, name):
     ]
 
 
-POLL = "def poll(self, timeout_ms: int | None = None) -> bool:"
+POLL = "def poll(self, timeout: int | None = None) -> bool:"
 
 
 def test_an_acquire_in_a_function_that_asks_for_time_is_refused():
