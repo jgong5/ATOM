@@ -4,6 +4,7 @@ score workspace, which ATOM sizes by the batched tokens and `max_model_len`
 and passes whole to `unit_table`, its tile table's writer, and a leaf's views
 at the placements its copies read alone."""
 
+import dataclasses
 from types import SimpleNamespace
 
 import torch
@@ -20,11 +21,19 @@ UNIT_TABLE = "atom.model_ops.deepseek_v41.unit_table:unit_table"
 TOKENS, BLOCK, PLACEMENTS = 4, 128, 3
 
 
+@dataclasses.dataclass
+class _Step:
+    """A pass's step, as V4.1's `BatchStep` memoizes its tile tables."""
+
+    tiles: dict
+
+
 class _Scored(_Runner):
     """`_Runner` whose forward context holds V4.1's paged cache and its score
     workspace: a ratio's tile table, `TOKENS` rows of one tile a block of
     `max_model_len`, whose first row each preparation rewrites with the
-    batch's blocks, as `unit_tiles` writes a pass's table."""
+    batch's blocks, and its step that row, as `unit_tiles` writes a pass's
+    table."""
 
     def __init__(self, max_model_len):
         super().__init__()
@@ -35,9 +44,10 @@ class _Scored(_Runner):
     def prepare_model(self, batch):
         prepared = super().prepare_model(batch)
         tiles = self.workspace._tiles[1]
-        tiles[: tiles.numel() // TOKENS].fill_(batch[0])
-        cache = SimpleNamespace(workspace=self.workspace)
-        fctx.get_forward_context().attn_metadata.cache = cache
+        row = tiles[: tiles.numel() // TOKENS].fill_(batch[0])
+        meta = fctx.get_forward_context().attn_metadata
+        meta.cache = SimpleNamespace(workspace=self.workspace)
+        meta.step = _Step({1: row})
         return prepared
 
 
@@ -74,6 +84,7 @@ def _cloned(runner, stub) -> int:
     for snap, views in stub.placed:
         tensors = [v for _, v in views.values() if torch.is_tensor(v)]
         tensors += [snap.attn_metadata.block_tables, snap.context.positions]
+        tensors += snap.attn_metadata.step.tiles.values()
         for t in tensors:
             storage = t.untyped_storage()
             if storage.data_ptr() not in live:
