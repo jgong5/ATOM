@@ -31,8 +31,9 @@ either list says; such a read is refused, and counted apart. One reached
 through an alias taken in a def counts too: the alias is taken off the shim.
 
 **How a module is named.** From the scanned root alone, never `sys.path` or the
-working directory: its path below the directory holding the outermost package
-around `TREE`, or below `TREE` itself when that is not a package.
+working directory: its path below the directory holding the outermost directory
+with an `__init__.py` at or above `TREE`, namespace portions between included,
+or below `TREE` itself when there is none.
 
 **Which reads the installer reaches.** A read is hooked when its module is
 listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` (the
@@ -85,8 +86,10 @@ because a check whose limits are unstated gets read as a guarantee:
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
 * a def a listed module calls at import, whose reads run before the hook;
-* a scan rooted inside a namespace package names its modules from below it,
-  so they match no listed name, and their reads all count as unhooked.
+* a scan rooted inside a namespace package that no regular package holds
+  names its modules from below it, so they match no listed name, and their
+  reads all count as unhooked; an `__init__.py` above the project, in turn,
+  names them from above it.
 
 The list is what has been tried against it, not an enumeration of what Python
 allows.
@@ -384,11 +387,16 @@ def unkept(reads, sites, site) -> list:
 
 def _module_name(path: str, root: str) -> str:
     """`path`'s dotted module name: its path below the directory holding the
-    outermost package around `root` (a module or a directory), or below `root`
-    itself when that is a directory and no package."""
-    base = os.path.abspath(root if os.path.isdir(root) else os.path.dirname(root))
-    while os.path.isfile(os.path.join(base, "__init__.py")):
-        base = os.path.dirname(base)
+    outermost directory with an `__init__.py` at or above `root` (a module or
+    a directory), or below `root`'s directory when there is none. A namespace
+    portion inside a package, such as `atom/entrypoints`, is named under it."""
+    base = directory = os.path.abspath(
+        root if os.path.isdir(root) else os.path.dirname(root)
+    )
+    while directory != os.path.dirname(directory):
+        if os.path.isfile(os.path.join(directory, "__init__.py")):
+            base = os.path.dirname(directory)
+        directory = os.path.dirname(directory)
     parts = os.path.relpath(os.path.abspath(path), base).split(os.sep)
     parts[-1] = parts[-1].removesuffix(".py")
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)

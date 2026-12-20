@@ -659,3 +659,14 @@ def test_a_module_is_named_from_the_scanned_root_alone(
     assert clock_scan.main([str(tree), "--adapter", "fixture"]) == 1
     printed = capsys.readouterr().out.splitlines()
     assert printed[-1] == f"UNHOOKED_TIME_READS={len(UNHOOKED)}"
+
+
+def test_a_namespace_portion_in_a_package_is_named_under_it(tmp_path):
+    """Scanned alone, a directory with no `__init__.py` inside a package, as
+    `atom/entrypoints` is, names its modules under the package."""
+    portion = tmp_path / "scanned" / "inner"
+    portion.mkdir(parents=True)
+    (portion.parent / "__init__.py").write_text("")
+    (portion / "hooked.py").write_text(REFUSING_MODULE)
+    scan = clock_scan.ClockScan(modules={"scanned.inner.hooked": ("time",)})
+    assert len(scan.scan(str(portion))[1]) == 1
