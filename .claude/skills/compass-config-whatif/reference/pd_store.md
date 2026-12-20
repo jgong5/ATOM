@@ -18,7 +18,8 @@ AgentX/InferenceX single runs on MI355X with forced acceptance unless stated.
   (`compass/engines/atom/drive/runfile.py`). The latest Flash-PD stack and every PD-SA point ran with it **off**:
   set 0 to reproduce them. In simulation it needs a router LP: a 1P1D without `--dp-aware` hangs
   (jgong5/ATOM#4426, open), and the hit column misreports cached tokens under it (#4430, open). A pipelined (PP)
-  prefill refuses it; ADVICE.md leaves it out of a search, whose templates set it 0.
+  prefill refuses it; ADVICE.md leaves it out of a search: set it 0 in each prefill side's `env` there
+  (`coverage.md` section 5).
 - **An omitted `kv_connector` means MoRI-IO**, not Mooncake (`atom/kv_transfer/disaggregation/factory.py`).
   MoRI-IO is refused in simulation and by DeepSeek-V4.1.
 - **The engine's prefix-cache hit rate counts HBM only.** Read a tier's contribution from the realised hit
@@ -166,7 +167,8 @@ into the HBM prefix index. Prompt-cache reads 96-98% across the AgentX ladder; l
 into HBM [measured]. Costs 1.25 GiB per worker plus ≤48 MiB staging per thread from the KV budget. A `-800`
 read falls back to recompute: at c768 ~43% of P0's Store reads were recomputed [measured Flash-PD]. P only; DCP>1
 refused; `MC_NUM_QP_PER_EP=1`. In simulation: readings (the readings key records the offload connector) plus a
-Store entry fitted on a record; without the entry, calibration.
+Store entry fitted on a record; without the entry, calibration. On one DeepSeek-V4.1 server, which holds no P/D
+connector before it, the Store can also move the mono entry: a calibration there (`coverage.md` section 1).
 
 **Capacity** (owner mounts, outside ATOM). 256 GiB at c768: LRU eviction after AgentX's 300 s idle gaps raised
 uncached prompt tokens per request from ~3.3K to 10-11K and P saturated [measured Flash-PD]; 1 TiB at c768

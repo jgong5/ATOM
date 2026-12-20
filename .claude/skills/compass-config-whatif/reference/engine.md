@@ -62,7 +62,7 @@ states it; [unknown] none found.
 | `--method`, `--num-speculative-tokens`, `--draft-model` | off | AL tokens per target step; step cost and lookahead up | calibration |
 | Forced acceptance (`--spec-decode-acceptance-length/-rate`, `-rates` here only) | off | throughput follows the stated AL | free (result conditional on it) |
 | `--dspark-config` confidence schedule | off | per-request verify length | refused (forced acceptance excludes it) |
-| Other `--dspark-config` knobs, `--spec-decode-kv-cache-dtype`, `ATOM_ENABLE_RELAXED_MTP`, `ATOM_SPEC_LOSSLESS_SAMPLING`, ReplaySSM | see below | draft state, draft KV, acceptance | unpriced; DeepSeek-V4.1's DSpark refuses relaxed MTP |
+| Other `--dspark-config` knobs, `--spec-decode-kv-cache-dtype`, `ATOM_ENABLE_RELAXED_MTP`, `ATOM_SPEC_LOSSLESS_SAMPLING`, ReplaySSM | see below | draft state, draft KV, acceptance | unpriced; on DeepSeek-V4.1, `draft_kv_dtype` is calibration where mono serves, and its DSpark refuses relaxed MTP and `--spec-decode-kv-cache-dtype` |
 | `--dp-load-balance` | least_requests | which DP rank takes a request; lockstep makes the busiest rank the step | free |
 | DP knobs (`ATOM_DP_LB_REQ_EQUIV`, `ATOM_DP_SESSION_AFFINITY`, `ATOM_DP_SESSION_PREFIX_OWNER_*`, `ATOM_DP_PREFIX_IDLE_TOKENS`, `ATOM_DP_IDLE_WHEN_BLOCKED`, `ATOM_DP_SYNC_INTERVAL`, `ATOM_DP_PREFILL_BALANCE_*`) | see below | placement and lockstep behaviour | free |
 | Host path: `ATOM_GC_FREEZE`, `ATOM_GC_THRESHOLD`, prefix hash in the API server, tokenize cache, detokenizer delta reuse | on / CPython / on | host time | unpriced (host laws price what was recorded) |
@@ -180,7 +180,7 @@ copied every forward [doc, code]. Tier: calibration.
 traffic; without hits it costs host hashing (in the API server by default). On stateful models a hit resumes
 only at a checkpoint or by replay: "checkpointing unconditionally at the last eligible boundary cost 17.5% of
 total throughput for zero resumes" (Qwen3.5-27B TP2, 1024/1024) [measured `docs/scheduling_kv_cache_guide.md`].
-The engine's "Prefix cache hit rate" counts HBM only; read a tier's share from the realised hit. Off in 13
+The engine's "Prefix cache hit rate" counts HBM only; read a tier's share from the realised hit. Off in some
 recipes (random-dataset benchmarks; Kimi-K3 base serving). Tier: free, but a hit-heavy what-if needs high-hit
 steps in the calibration (`atom/compass/design/03_memory_and_kv_model.md`).
 
@@ -271,12 +271,15 @@ throughput [doc `recipes/DSpark.md`]. V4-Pro TP8 FP8 KV, k=7, confidence + ragge
 2,996.97 output tok/s [measured, under PIECEWISE]. Kimi drafts return no confidence (no effect).
 `draft_window_state` (M3.1): +18.9% KV blocks at 128 seats. Tier: the confidence schedule (and the ragged verify
 it drives) is **refused** in simulation — ATOM refuses it beside forced acceptance, which a simulation needs (seen
-in a `compass run --check`); the other knobs are **unpriced**.
+in a `compass run --check`); the other knobs are **unpriced**, except DeepSeek-V4.1's `draft_kv_dtype` (fp8: its
+draft's attention reads the target's pool in fp8) where mono serves, since its mono entry keys it: calibration
+there (`coverage.md` section 1).
 
 **`--spec-decode-kv-cache-dtype`**, `ATOM_SPEC_LOSSLESS_SAMPLING`, `ATOM_ENABLE_RELAXED_MTP`, ReplaySSM
 (`ATOM_ENABLE_REPLAYSSM`, `_CACHE_LEN` 16; "Kimi-K3 at mtp_k=2, 64 seqs, tp=8 drops from 10.3 GiB to ~3.5 GiB"
 [measured]), DSpark kernel switches (`ATOM_DSPARK_FUSED_MARKOV_SAMPLE`: −145 µs per draft step at B=1). Tier:
-unpriced. DeepSeek-V4.1's DSpark refuses `ATOM_ENABLE_RELAXED_MTP` ("requires strict target verification").
+unpriced. DeepSeek-V4.1's DSpark refuses `ATOM_ENABLE_RELAXED_MTP` ("requires strict target verification") and
+`--spec-decode-kv-cache-dtype` (its draft KV dtype is `--dspark-config` `draft_kv_dtype`).
 
 ## DP placement inside an engine
 

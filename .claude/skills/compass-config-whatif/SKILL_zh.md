@@ -2,7 +2,7 @@
 
 # compass-config-whatif：用 Compass 做配置类 what-if
 
-本 skill 把"如果把 X 改了会怎样"变成一个站得住的仿真答案。它负责其他 Compass skill 不管的三件事：
+本 skill 把"如果把 X 改了会怎样"变成一个站得住的仿真答案。它负责其他 Compass skill 不管的这些事：
 - 哪些 ATOM 配置影响性能、怎么影响（`reference/` 下的参数目录）；
 - 每种改动在 Compass 里要花什么代价、Compass 到底会不会给它计价（`reference/coverage.md`）；
 - 怎么读一个 what-if 的差值。
@@ -24,10 +24,12 @@
 | 档位 | 第一次仿真前要做的 GPU 工作 | 例子 |
 |---|---|---|
 | **free**（免费） | 无 | 负载、并发、P/D 实例数、router 策略和阈值、`--dp-aware`、调度开关（`--long-prefill-token-threshold`、prefill delayer、`--dp-load-balance`）、`--gpu-memory-utilization`、前缀缓存、强制接受长度、early handoff、`pd_admission`、chunked transfer、Store 容量、KV 链路 |
-| **unpriced**（不计价） | 无，但也得不到答案 | `--cudagraph-mode`（模型支持 TR_HYBRID 时）、`--attn-prefill-chunk-size`、confidence schedule 以外的 `--dspark-config` 选项、`--spec-decode-kv-cache-dtype`、MoRI high-throughput 与 low-latency 之别、`--eplb-config` 的内容、`ATOM_MEGA_*`、不在键控列表里的 kernel 环境变量；Mooncake 传输层设置、多于一个 API server、Store owner 争用、EPLB 重平衡 |
-| **readings**（读数） | 每侧起一次引擎：几分钟 | `--max-num-seqs`、`--max-model-len`、`--max-num-batched-tokens`（不改变录制时的 prefill token-graph 桶时）、截成前缀的 capture 列表（batch 上限仍在新列表之内时）、开关某个 offload connector |
-| **calibration**（校准） | 录制加拟合：几个小时 | TP、DP、EP、DP attention、PP、DCP、PCP、TBO、KV dtype、block size、量化、投机方法或 K、扩大的 capture 列表、`--enforce-eager`、`--level`、MoE 后端、EPLB、键控环境变量（含 `AITER_LOG_LEVEL`、`OMP_NUM_THREADS`）、DeepSeek-V4.1 mono decode 生效时它的 mono 开关、换 ATOM 树、换平台或 host CPU |
-| **refused**（拒绝） | 当前 head 上做不了 | mixed prefill-decode、dynamic chunking、SP > 1、decode 侧 PP、MoRI-IO 或 UMBP 传输、`power_of_two` 路由、router 限流器、前向中途发起 Store 加载、异步 Store 续租、保存模型逐请求状态的 Store（Kimi-K3；开了 `draft_window_state` 的 MiniMax-M3）、DSpark 的 confidence schedule（与强制接受长度互斥）；ATOM 自身还按模型拒绝某些设置（DeepSeek-V4.1：PP、PCP、DCP、decode TBO、不开 DP attention 的 DP、level 3 下的 TR_HYBRID 图模式、K 不等于 5 的 DSpark、relaxed MTP；见 `reference/parallel.md` 的 "Model support"） |
+| **unpriced**（不计价） | 无，但也得不到答案 | `--cudagraph-mode`（模型支持 TR_HYBRID 时）、`--attn-prefill-chunk-size`、confidence schedule 以外的 `--dspark-config` 选项、`--spec-decode-kv-cache-dtype`、MoRI high-throughput 与 low-latency 之别、`--eplb-config` 的内容、`ATOM_MEGA_*`、不在键控列表里的 kernel 环境变量，它们改动 DeepSeek-V4.1 的 mono 条目时除外（见下）；Mooncake 传输层设置、多于一个 API server、Store owner 争用、EPLB 重平衡 |
+| **readings**（读数） | 每侧起一次引擎：几分钟 | `--max-num-seqs`、`--max-model-len`、`--max-num-batched-tokens`（不改变录制时的 prefill token-graph 桶时）、截成前缀的 capture 列表（batch 上限仍在新列表之内时）、开关某个 offload connector，改动 DeepSeek-V4.1 的 mono 条目时除外（见下） |
+| **calibration**（校准） | 录制加拟合：几个小时 | TP、DP、EP、DP attention、PP、DCP、PCP、TBO、KV dtype、block size、量化、投机方法或 K、扩大的 capture 列表、`--enforce-eager`、`--level`、MoE 后端、EPLB、键控环境变量（含 `AITER_LOG_LEVEL`、`OMP_NUM_THREADS`）、会改动 DeepSeek-V4.1 mono 条目的设置（见下）、换 ATOM 树、换平台或 host CPU |
+| **refused**（拒绝） | 当前 head 上做不了 | mixed prefill-decode、dynamic chunking、SP > 1、decode 侧 PP、MoRI-IO 或 UMBP 传输、`power_of_two` 路由、router 限流器、前向中途发起 Store 加载、异步 Store 续租、保存模型逐请求状态的 Store（Kimi-K3；开了 `draft_window_state` 的 MiniMax-M3）、DSpark 的 confidence schedule（与强制接受长度互斥）；ATOM 自身还按模型拒绝某些设置（DeepSeek-V4.1：PP、PCP、DCP、decode TBO、不开 DP attention 的 DP、level 3 下的 TR_HYBRID 图模式、K 不等于 5 的 DSpark、relaxed MTP、`--spec-decode-kv-cache-dtype`；见 `reference/parallel.md` 的 "Model support"） |
+
+  **DeepSeek-V4.1 的 mono 条目跨越各档。** 只有 ATOM 自己的 mono decode（不是 hi monokernels）生效时，它的键里才有这个条目；所以一个设置只要启用或停掉这条 decode 路径，或者改动条目里的某个字段，就会改变键，不管它在别处是哪一档：EPLB 下冗余专家大于 0 或 `ATOM_EPLB_DECODE_STATS=1`、`ATOM_DSV41_SIDE_STREAMS`、`ATOM_DSV41_MONO_HI`、KV connector（例如单个 server 上的 offload 层）、`ATOM_MONO_POLL_SLEEP_UNITS`、`ATOM_USE_CUSTOM_ALL_GATHER`、`--dspark-config` 的 `draft_kv_dtype`。改动了条目，就是 calibration；在哪些情况下会改动条目，见 `reference/coverage.md` 第 1 节。
 
   在 step roofline 后端下：凡是 calibration 档的改动都降为 readings 档；host 侧的改动完全不计价。
 
@@ -70,7 +72,7 @@
    - 搜索：ADVICE.md 和 `compass-advice` skill。
 
 这些参考文件是在 65eb826a54 上核对的。head 有变化时，先读下面这条 diff，再引用档位：
-`git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
+`git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py atom/models/deepseek_v41/mono/config.py atom/models/deepseek_v41/mono/hi_gate.py atom/mono/runtime/deployment.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
 
 ## 第 1 步：写清 what-if
 

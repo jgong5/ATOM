@@ -29,10 +29,17 @@ the user.
 | Tier | GPU work first | Examples |
 |---|---|---|
 | **free** | none | workload, concurrency, P/D instance counts, router policy and thresholds, `--dp-aware`, scheduler flags (`--long-prefill-token-threshold`, prefill delayer, `--dp-load-balance`), `--gpu-memory-utilization`, prefix caching, forced acceptance, early handoff, `pd_admission`, chunked transfer, Store capacity, the KV link |
-| **unpriced** | none, and no answer | `--cudagraph-mode` (where the model takes TR_HYBRID), `--attn-prefill-chunk-size`, `--dspark-config` knobs other than the confidence schedule, `--spec-decode-kv-cache-dtype`, MoRI high-throughput vs low-latency, the `--eplb-config` contents, `ATOM_MEGA_*`, kernel variables outside the keyed lists; Mooncake transport settings, more than one API server, Store owner contention, EPLB rebalancing |
-| **readings** | one engine start per side: minutes | `--max-num-seqs`, `--max-model-len`, `--max-num-batched-tokens` (unless it changes the recorded prefill token-graph buckets), a capture list cut to a prefix (while the batch bound stays within it), an offload connector on or off |
-| **calibration** | records and fits: hours | TP, DP, EP, DP attention, PP, DCP, PCP, TBO, KV dtype, block size, quantization, speculative method or K, a grown capture list, `--enforce-eager`, `--level`, MoE backends, EPLB, keyed variables (`AITER_LOG_LEVEL` and `OMP_NUM_THREADS` among them), DeepSeek-V4.1's mono switches where its mono decode serves, another ATOM tree, platform or host CPU |
-| **refused** | not possible at this head | mixed prefill-decode, dynamic chunking, SP > 1, PP on a decode side, MoRI-IO or UMBP transfer, `power_of_two` routing, router limiters, mid-forward Store loads, async Store renewal, a Store that keeps the model's request state (Kimi-K3; MiniMax-M3 under `draft_window_state`), DSpark's confidence schedule (forced acceptance excludes it); ATOM itself refuses some settings per model (DeepSeek-V4.1: PP, PCP, DCP, decode TBO, DP without DP attention, TR_HYBRID graphs at level 3, DSpark K other than 5, relaxed MTP; `reference/parallel.md` "Model support") |
+| **unpriced** | none, and no answer | `--cudagraph-mode` (where the model takes TR_HYBRID), `--attn-prefill-chunk-size`, `--dspark-config` knobs other than the confidence schedule, `--spec-decode-kv-cache-dtype`, MoRI high-throughput vs low-latency, the `--eplb-config` contents, `ATOM_MEGA_*`, kernel variables outside the keyed lists, each unless it moves DeepSeek-V4.1's mono entry (below); Mooncake transport settings, more than one API server, Store owner contention, EPLB rebalancing |
+| **readings** | one engine start per side: minutes | `--max-num-seqs`, `--max-model-len`, `--max-num-batched-tokens` (unless it changes the recorded prefill token-graph buckets), a capture list cut to a prefix (while the batch bound stays within it), an offload connector on or off, unless it moves DeepSeek-V4.1's mono entry (below) |
+| **calibration** | records and fits: hours | TP, DP, EP, DP attention, PP, DCP, PCP, TBO, KV dtype, block size, quantization, speculative method or K, a grown capture list, `--enforce-eager`, `--level`, MoE backends, EPLB, keyed variables (`AITER_LOG_LEVEL` and `OMP_NUM_THREADS` among them), a change that moves DeepSeek-V4.1's mono entry (below), another ATOM tree, platform or host CPU |
+| **refused** | not possible at this head | mixed prefill-decode, dynamic chunking, SP > 1, PP on a decode side, MoRI-IO or UMBP transfer, `power_of_two` routing, router limiters, mid-forward Store loads, async Store renewal, a Store that keeps the model's request state (Kimi-K3; MiniMax-M3 under `draft_window_state`), DSpark's confidence schedule (forced acceptance excludes it); ATOM itself refuses some settings per model (DeepSeek-V4.1: PP, PCP, DCP, decode TBO, DP without DP attention, TR_HYBRID graphs at level 3, DSpark K other than 5, relaxed MTP, `--spec-decode-kv-cache-dtype`; `reference/parallel.md` "Model support") |
+
+  **DeepSeek-V4.1's mono entry cuts across the tiers.** Its key holds the entry only where ATOM's own mono decode
+  serves, not the hi monokernels, so a setting that starts or stops that decode, or changes a field of the entry,
+  moves the key whatever tier it has elsewhere: redundant experts above 0 or `ATOM_EPLB_DECODE_STATS=1` under
+  EPLB, `ATOM_DSV41_SIDE_STREAMS`, `ATOM_DSV41_MONO_HI`, a KV connector such as an offload tier on one server,
+  `ATOM_MONO_POLL_SLEEP_UNITS`, `ATOM_USE_CUSTOM_ALL_GATHER`, `--dspark-config` `draft_kv_dtype`. Where it moves
+  the entry the change is a calibration; `reference/coverage.md` section 1 says where it does.
 
   Under the step roofline every calibration-tier change is a readings-tier one, and host-side changes are not
   priced at all.
@@ -70,7 +77,7 @@ On the head of `origin/feature/atomcompass_new`, before showing the user anythin
    and the `compass-advice` skill for a search.
 
 The references were checked at 65eb826a54. If the head has moved, read
-`git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
+`git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py atom/models/deepseek_v41/mono/config.py atom/models/deepseek_v41/mono/hi_gate.py atom/mono/runtime/deployment.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
 before quoting a tier.
 
 ## Step 1. State the what-if

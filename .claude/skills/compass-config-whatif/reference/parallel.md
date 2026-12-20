@@ -12,7 +12,8 @@ DPA = `--enable-dp-attention`; EP = `--enable-expert-parallel`; DEPn = DPA + EP 
   Under the step roofline it is new memory readings only, and the roofline gives an order, not levels.
 - **Settings that change kernels but are not keyed: unpriced.** A law reuses its recorded kernels for them:
   MoRI high-throughput vs low-latency (both resolve to `mori`; `enable_low_latency` is not keyed), the
-  `--eplb-config` contents (redundant experts, policy) and `ATOM_EPLB_*`, `ATOM_TBO_PREFILL_MIN_TOKENS`,
+  `--eplb-config` contents (redundant experts, policy) and `ATOM_EPLB_*` (but DeepSeek-V4.1's, below),
+  `ATOM_TBO_PREFILL_MIN_TOKENS`,
   `ATOM_TBO_TP_AR_MODE`, every `ATOM_MEGA_*` knob, the MoRI wire formats (`ATOM_MORI_FP4_DISPATCH`,
   `ATOM_MORI_COMBINE_QUANT`, `ATOM_MORI_V2`, `ATOM_MORI_V1_LL`), `ATOM_DP_LM_HEAD_MODE`,
   `ATOM_DUAL_STREAM_MOE_TOKEN_THRESHOLD`, the `ATOM_DCP_*` prefill variables, the mono sub-variables outside
@@ -23,8 +24,10 @@ DPA = `--enable-dp-attention`; EP = `--enable-expert-parallel`; DEPn = DPA + EP 
   `ATOM_DP_LM_HEAD_MODE`, `ATOM_MORI_COMBINE_QUANT`).
 - **DeepSeek-V4.1's mono decode is keyed where it serves** (`coverage.md` section 1): there its poll spacing
   (`ATOM_MONO_POLL_SLEEP_UNITS`) and, under TP, `ATOM_USE_CUSTOM_ALL_GATHER` are calibration changes, unpriced
-  elsewhere. Where the hi monokernels serve instead (`ATOM_DSV41_MONO_HI`), the key holds no mono entry, so
-  turning them off or on is a calibration change.
+  elsewhere. Where the hi monokernels serve instead, the key holds no mono entry, so switching them with
+  `ATOM_DSV41_MONO_HI` is a calibration change. A setting that stops mono where it serves moves the key too,
+  keyed list or not: under `--enable-eplb`, redundant experts above 0 or `ATOM_EPLB_DECODE_STATS=1` on DEP2 and
+  DEP8, the layouts with EP where mono serves; `ATOM_DSV41_SIDE_STREAMS` above 0.
 - **What Compass does not model here** (`atom/compass/design/15_parallelism_support.md`): EPLB rebalancing (no step
   routes a token; a law fitted under EPLB absorbs it on average); MoE routing skew (uniform routing understates
   the busiest rank's rows by ~10% in decode and ~27% in prefill at p50); DP spread and padding cost (open item
@@ -33,8 +36,9 @@ DPA = `--enable-dp-attention`; EP = `--enable-expert-parallel`; DEPn = DPA + EP 
 - **`ATOM_MEGA_MOE_QUANT=auto`** takes the checkpoint's declared activation quant: a4w4 for MXFP4 activations,
   such as MiniMax-M3.1's, else a8w4.
 - **MiniMax-M3.1 amd-kernel switches** (`ATOM_M3_AK_*`, `ATOM_P1_*`, `ATOM_M3_DRAFT_*`, ...): nothing under
-  `atom/` reads them, at this head or on ROCm/ATOM main; the amd-kernels plugin stack does (the 1P2D AgentX
-  recipe's `env/d_env*.sh`). Compass keys them (`KERNEL_SWITCHES`) so plugin-based records stay apart.
+  `atom/` reads them, at this head or on ROCm/ATOM main; the amd-kernels plugin stack does (the amd-kernels 1P2D
+  AgentX recipe's `env/d_env*.sh`, outside this repository). Compass keys them (`KERNEL_SWITCHES`) so
+  plugin-based records stay apart.
 - **Doc vs code**: `docs/context_parallel_guide.md` says PCP is DeepSeek-V4 only, but GLM-5.2 has a PCP recipe;
   `docs/distributed_guide.md` says `-tp 4 -dp 2 --enable-expert-parallel` spans EP over dp×tp, but the code folds
   DP into the MoE group only under DPA (`atom/model_ops/moe.py`), and no recipe uses EP without DPA.
@@ -51,7 +55,7 @@ DPA = `--enable-dp-attention`; EP = `--enable-expert-parallel`; DEPn = DPA + EP 
 | `--moe-backend mega` | standard | FlyDSL MegaMoE: P forward 761 → 463 ms on V4.1 | calibration / readings |
 | `ATOM_MEGA_*` | various | dispatch quant, decode rows, fused stages | unpriced |
 | EPLB (`--enable-eplb`) | off | removes dispatch stragglers: +16.7% to +34% req/s on V4-Pro prefill | calibration (simulated without rebalancing) / refused (EP + EPLB) |
-| `--eplb-config`, `ATOM_EPLB_*` | R=0, naive | redundancy and policy | unpriced |
+| `--eplb-config`, `ATOM_EPLB_*` | R=0, naive | redundancy and policy | unpriced / unpriced; on DeepSeek-V4.1 DEP2 and DEP8 where mono serves, R 0 → above 0 and `ATOM_EPLB_DECODE_STATS=1` calibration / readings (they stop its mono decode) |
 | `-pp` (+ `VLLM_PP_LAYER_PARTITION`) | 1 | no TP comms, eager only: prefill-side | calibration (prefill or single server) / readings; refused on a decode side |
 | `-pcp` (+ `ATOM_PCP_MOE_MERGE`) | 1 | long-prefill TTFT ↓, decode unchanged | calibration (designed-calibration route) / readings |
 | `-dcp` (+ `--dcp-config`) | 1 | KV per GPU ↓ 1/dcp, more per-step collectives | calibration / readings |
@@ -163,7 +167,8 @@ R=8: P90 interactivity +12.0%, output +3.7%, 1.8% of D's KV blocks; each swap pl
 balance gain" [doc PD-SA]. Default stats count prefill passes only, so a decode-only D rebalances on the wrong
 load unless `ATOM_EPLB_DECODE_STATS=1`. In simulation, `--enable-eplb` keys the laws and readings but no
 rebalancing runs (`compass/engines/atom/runner/overrides.py` `eplb_runtime_unbuilt`), DeepSeek-V4.1 included
-(jgong5/ATOM#4700).
+(jgong5/ATOM#4700). DeepSeek-V4.1's mono decode refuses redundant experts and decode statistics, so on its DEP2
+and DEP8 either one moves the key (Read first).
 
 **Shared-expert fusion**. `ATOM_FUSE_SHARED_EXPERT` (1) runs the shared expert inside the routed kernel; V4.1
 c768 x/y 190.7/411.7K without, 199.2/416.3K with D fusion [measured PD-SA]. `ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4`
@@ -176,7 +181,7 @@ gate admits (gfx950, listed TP, no PP/PCP/SP/decode TBO). Served: V4 pure TP8; V
 rows; K3/K3.1 TP8 ≤ 64 rows; GLM-5.2 TP4/8 batch 1-2; Qwen3.8 TP1. V4.1 TP4 step 3.7 vs 10.9 ms at 1 request;
 K3.1 c64 2713 → 3038 tok/s; GLM-5.2 C2 +15.9% [measured recipes]. **Cliff**: a V4.1 D TP8 mono run at c64 had 19%
 of steps above 8 requests, the mono limit; x ~252 vs 431 for DEP8 [measured Flash-PD]. Keyed environment; on
-V4.1 the mono entry is keyed too (Read first).
+V4.1 the mono entry is keyed too, and `ATOM_DSV41_SIDE_STREAMS` above 0 stops its mono (Read first).
 
 ## Quantization
 
