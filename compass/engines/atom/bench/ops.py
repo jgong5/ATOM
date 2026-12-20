@@ -2176,9 +2176,11 @@ class Stub:
         bands its live score workspace holds at the plane's width
         (`LogitsWorkspace.logits_rows`, as `fp8_rows` cuts them), so the
         capture's bands of one call are leaves alike but in their rows
-        (`_with_rows`), the widest first, ATOM's cut of their sum at its
-        width; each holds the calls at the point's width that end in its
-        rows. Any other leaf's rows are a pass of their own."""
+        (`_with_rows`), each as many times a step, the widest first, ATOM's
+        cut of their sum at its width; each holds the calls at the point's
+        width that end in its rows. Any other leaf's rows are a pass of their
+        own: a leaf that is several bands of one call a layer occurs more
+        often than the call's last band."""
         from atom.model_ops.indexer.rows import _plane_bands
 
         builder = getattr(self.runner, "attn_metadata_builder", None)
@@ -2204,8 +2206,9 @@ class Stub:
         for leaves in kinds.values():
             leaves.sort(reverse=True)
             cut = calls(sum(n for n, _ in leaves), width(found[leaves[0][1]][0]))
+            alike = len({found[s][0]["occurrences"] for _, s in leaves}) == 1
             parts = [leaves]
-            if [b - a for a, b in cut] != [n for n, _ in leaves]:
+            if not alike or [b - a for a, b in cut] != [n for n, _ in leaves]:
                 parts = [[leaf] for leaf in leaves]  # no one call's bands
             for part in parts:
                 rows, end = sum(n for n, _ in part), 0

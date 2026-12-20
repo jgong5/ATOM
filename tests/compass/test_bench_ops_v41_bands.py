@@ -94,10 +94,15 @@ def _stub(capacity):
     return ops.Stub(runner, 1000)
 
 
-def _bands(stub, captured, wider):
-    """`Stub._bands` over the leaves `captured`, each `wider` at the point:
-    each leaf's calls in turn, None for one timed whole."""
-    found = {json.dumps(op): (op, []) for op in captured}
+def _bands(stub, captured, wider, occurrences=None):
+    """`Stub._bands` over the leaves `captured`, each `wider` at the point and
+    run `occurrences` times a step, once each by default: each leaf's calls in
+    turn, None for one timed whole."""
+    occurrences = occurrences or [1] * len(captured)
+    found = {
+        json.dumps(op): (op | {"occurrences": o}, [])
+        for op, o in zip(captured, occurrences)
+    }
     got = stub._bands(found, {s: (op, []) for s, op in zip(found, wider)})
     return [got.get(s) for s in found]
 
@@ -135,6 +140,22 @@ def test_a_leaf_as_long_as_a_band_but_alone_or_of_another_kind_is_its_own_pass()
         got = _bands(stub, captured, [leaf(20, WIDER), leaf(5, WIDER) | other])
         assert got == [[(0, 17, 20), (17, 20, 20)], None]  # as before
         assert _bands(stub, [leaf(5, CAPTURED)], [leaf(5, WIDER)]) == [None]
+
+
+def test_a_leaf_of_several_bands_of_one_call_a_layer_is_its_own_pass():
+    """A step of 45 rows the capture cut at 48 columns in [0, 20), [20, 40)
+    and [40, 45): its two 20-row bands are one leaf, run twice a layer, beside
+    the 5-row one. Taken as one pass of 25 rows, they bound 25 of the 45 rows
+    ATOM scores; each leaf is timed on its own rows instead, as before."""
+    stub = _stub(1000)
+    for leaf in (_scorer, _top_k):
+        captured = [leaf(20, CAPTURED), leaf(5, CAPTURED)]
+        wider = [leaf(20, WIDER), leaf(5, WIDER)]
+        got = _bands(stub, captured, wider, [2, 1])
+        assert got == [[(0, 17, 20), (17, 20, 20)], None]
+        # two layers, each scoring the 25-row step in its two calls
+        got = _bands(stub, captured, wider, [2, 2])
+        assert got == [[(0, 17, STEP)], [(17, 25, STEP)]]
 
 
 def test_a_band_runs_its_own_rows_in_its_leaf_s_pass():
