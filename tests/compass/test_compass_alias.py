@@ -57,3 +57,14 @@ def test_every_old_name_names_a_moved_file():
         assert (
             path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()
         ), old
+
+
+def test_no_old_name_hides_a_module_of_its_own():
+    """An old module asked for under its old package's new name, as `from
+    atom.compass.drive import gpu` asks for `compass.tools.drive.gpu`, is never
+    a module file there: the finder would hand out the old one in its place."""
+    [names] = [f.names for f in sys.meta_path if type(f).__name__ == "_Finder"]
+    for name, new in names.items():
+        if name.startswith("compass.") and name != new:
+            path = ROOT.joinpath(*name.split("."))
+            assert not path.with_suffix(".py").is_file(), (name, new)

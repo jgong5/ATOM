@@ -327,8 +327,8 @@ from compass.cost.artifacts import (
     member_name,
     roots_for,
 )
+from compass.cost.node import add_gpu_flag
 from compass.engines.atom.bench.routing import Reach, uniform_ids
-from compass.engines.atom.drive.gpu import add_gpu_flag
 from compass.pricing.op import ir
 from compass.pricing.op.capture.peers import COMM_FUSED, MORI
 from compass.pricing.op.exchange import (
@@ -935,10 +935,11 @@ REACH = "COMPASS_OPS_REACH"
 
 def main(argv: list[str]) -> None:
     from atom.model_engine.arg_utils import EngineArgs
+    from compass.cost.node import hip_visible, kfd_pid
     from compass.engines.atom.bench import ranks
     from compass.engines.atom.bench.measure import atom_config
     from compass.engines.atom.capture.forward import decode, prefill
-    from compass.engines.atom.drive.gpu import hip_visible, kfd_pid, quiet
+    from compass.engines.atom.drive.gpu import quiet
     from compass.engines.atom.drive.identity import identity
     from compass.engines.atom.run.step_grid import keyed
 
@@ -3864,7 +3865,7 @@ def _release() -> None:
 def _vram_used() -> int | None:
     """The bytes in use on this process's GPU as its driver counts them, or
     None when the process has no GPU in use."""
-    from compass.engines.atom.drive.identity import PCI
+    from compass.cost.node import PCI
 
     if not torch.cuda.is_initialized():
         return None

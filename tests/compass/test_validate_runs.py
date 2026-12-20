@@ -25,7 +25,7 @@ from test_client_run_summary import CLIENT_RUNS, _serve
 from test_stop_between_client_runs import CLIENT_RUN as UNREFUSED
 
 from atom.compass import run as compass_run
-from atom.compass.drive import aiter_jit, serve
+from atom.compass.drive import aiter_jit
 from atom.compass.drive import run as drive_run
 from atom.compass.parity import TRANSFERS
 from atom.compass.validate.__main__ import _warmup
@@ -39,7 +39,7 @@ from atom.compass.validate.runs import (
     named_by_prefill,
     sides,
 )
-from compass.cost.records import ARRIVALS, SIDES
+from compass.cost.records import ARRIVALS, RUN_FILE, SIDES
 
 EXPORT = {
     "request_count": {"unit": "requests", "avg": 3.0},
@@ -1127,7 +1127,7 @@ def _ran(monkeypatch, tmp_path, served, assumed=None):
     sim = _serve(monkeypatch, tmp_path / "sim", None, served, stop="bound")
     run = json.loads((sim / "run.json").read_text()) | GRADED["run_file"]
     run |= {"step_roofline": False, "backend": GRADED["provenance"]}
-    (sim / serve.RUN_FILE).write_text(json.dumps(run))
+    (sim / RUN_FILE).write_text(json.dumps(run))
     *real, simulated = (_recorded(c) for c in _four(tmp_path))
     if assumed:
         engine = simulated / compass_run.LP_FILE.format("engine")

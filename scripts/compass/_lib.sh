@@ -790,7 +790,8 @@ compass_gpus() {
     local root
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
     (cd / && PYTHONPATH=$root python3 -c 'import argparse, sys
-from atom.compass.drive.gpu import GpuRefusal, _gpus, hip_visible, smi_gpus
+from compass.cost.node import GpuRefusal, _gpus, hip_visible
+from compass.tools.drive.gpu import smi_gpus
 try:
     print({"hip": hip_visible, "smi": smi_gpus}[sys.argv[1]](_gpus(sys.argv[2])))
 except (GpuRefusal, argparse.ArgumentTypeError) as refused:

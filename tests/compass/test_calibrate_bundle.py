@@ -23,7 +23,9 @@ from pathlib import Path
 import pytest
 from test_calibrate import CLI, DEPLOY, ONE_P_ONE_D, ROUTER, _calibrate, _tree
 
-from atom.compass.drive import bundle, lacking
+from atom.compass.drive import lacking
+from compass.tools.drive import bundle
+from compass.tools.drive.bundle import recorded_platform
 
 #: The records' datasheet and PTL the stub `recorded_platform` names.
 RECORDED = {"RECORDED": "mi355x disabled"}
@@ -68,10 +70,11 @@ def _stubbed(tmp_path):
     for path, text in {
         "atom/compass/stub_cli.py": CLI,
         "atom/compass/cli.py": RUN,
-        "atom/compass/drive/bundle.py": PLATFORM,
+        "compass/tools/drive/bundle.py": PLATFORM,
         "scripts/compass/deploy_record": DEPLOY,
         "scripts/compass/deploy.sh": EXPORT,
     }.items():
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
         (tree / path).write_text(text)
         (tree / path).chmod(0o755)
     return tree / "scripts" / "compass"
@@ -239,7 +242,7 @@ def _runs(tmp_path, *records) -> list:
     ],
 )
 def test_the_records_name_one_datasheet_and_ptl_or_none(tmp_path, records, named):
-    assert bundle.recorded_platform(_runs(tmp_path, *records)) == named
+    assert recorded_platform(_runs(tmp_path, *records)) == named
 
 
 def test_two_datasheets_stating_the_records_gpu_name_none(tmp_path, monkeypatch):
@@ -248,4 +251,4 @@ def test_two_datasheets_stating_the_records_gpu_name_none(tmp_path, monkeypatch)
     for name in ("mi355x", "mi355x-copy"):
         shutil.copy(bundle.ROOT / "devices" / "mi355x.json", devices / f"{name}.json")
     monkeypatch.setattr(bundle, "ROOT", devices.parent)
-    assert bundle.recorded_platform(_runs(tmp_path, ([MI355X], "disabled"))) is None
+    assert recorded_platform(_runs(tmp_path, ([MI355X], "disabled"))) is None

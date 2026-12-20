@@ -280,9 +280,11 @@ import statistics
 import sys
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from compass.cost import node
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.records import group_dummies, group_peaks, join_stamps
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
@@ -2296,3 +2298,32 @@ def write_table(record, table: list[dict]) -> Path:
     lines = [{"version": TABLE_VERSION}, *table]
     path.write_text("".join(json.dumps(line) + "\n" for line in lines))
     return path
+
+
+def builds_since(since_ns: int) -> dict:
+    """run.json's entries for each aiter JIT module or compiled kernel with a
+    file written at or after `since_ns`, wall clock nanoseconds: its name in
+    `BUILDS`, and in `COMPILES` each compile, one per artifact (`NAMES`), with
+    its first and last such file's mtime; {} when none was. A root inside
+    ATOM's compile cache, ``~/.cache/atom``, is left out (module text)."""
+    spans = {}
+    atom_cache = Path(os.path.expanduser("~/.cache/atom"))
+    for root, compiler in node._roots().items():
+        if root.is_relative_to(atom_cache):
+            continue  # ATOM's compiled-graph cache: never a build (module text)
+        for top, _, files in os.walk(root):
+            for path in (Path(top, f) for f in files):
+                with suppress(FileNotFoundError):  # a temporary since renamed
+                    ns = path.lstat().st_mtime_ns
+                    parts = path.relative_to(root).parts
+                    if ns >= since_ns and (named := node.NAMES[compiler](parts)):
+                        key = (compiler, named[0], str(Path(root, *named[1])))
+                        first, last = spans.get(key, (ns, ns))
+                        spans[key] = (min(first, ns), max(last, ns))
+    if not spans:
+        return {}
+    compiles = [
+        {"compiler": c, "name": n, "artifact": a, "first_ns": f, "last_ns": t}
+        for (c, n, a), (f, t) in sorted(spans.items(), key=lambda kv: kv[1])
+    ]
+    return {BUILDS: sorted({n for _, n, _ in spans}), COMPILES: compiles}

@@ -43,7 +43,7 @@ import psutil
 from torch.distributed import TCPStore
 
 from atom.model_engine.async_proc import AsyncIOProcManager
-from compass.engines.atom.drive import serve
+from compass.cost import node
 
 RUNNER = "atom.compass.bench.runner.BenchModelRunner"
 
@@ -169,10 +169,10 @@ class Bench:
         # Left to the garbage collector at interpreter exit, the broadcast
         # queue's ZMQ context never terminates and the process never exits.
         self.runner_mgr.rpc_broadcast_mq.close()
-        for _ in range(int(serve.STOP_GRACE_S / serve.POLL_S)):
+        for _ in range(int(node.STOP_GRACE_S / node.POLL_S)):
             if not any(map(_running, self.tree)):
                 return
-            time.sleep(serve.POLL_S)
+            time.sleep(node.POLL_S)
 
     def _record(self) -> None:
         """Add every live worker and its descendants to `tree`."""
