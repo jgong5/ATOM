@@ -18,6 +18,15 @@ if [ -n "$ROCR" ]; then
 else
     DEV=(-v "$N/empty_kfd:/sys/class/kfd:ro")
 fi
+# aiter's FlyDSL cache, shared by every container of the node: a trace keys its graph by the files under
+# aiter's root it read, those its own FlyDSL builds wrote there included, so a container that measures
+# the graph must read the same files (the node's copy of the image's cache, then what traces add)
+F=$N/aiter_flydsl_cache
+if [ ! -d "$F" ]; then
+    podman run --rm --entrypoint tar "$IMG" -C /app/aiter-test/aiter/jit -cf - flydsl_cache | tar -C "$N" -xf - &&
+        mv "$N/flydsl_cache" "$F"
+fi
+DEV+=(-v "$F:/app/aiter-test/aiter/jit/flydsl_cache")
 podman rm -f "$NAME" > /dev/null 2>&1 || true
 podman run -d --name "$NAME" --network host --ulimit nofile=1048576:1048576 --ulimit memlock=-1:-1 \
     --shm-size 256g "${DEV[@]}" -v "$N:$N" -v "$H/agent_team:$H/agent_team" -v "$H/models:$H/models:ro" \

@@ -3,7 +3,9 @@
 # measure-ops unit: `compass measure ops --plan PLAN... --llc-mib 256` on the lease's GPUs (ROCR) in a
 # fresh ctr.sh container NAME pinned to CPUS, store S (default N/S), resumed into DIR (relative to N).
 # Past LIMIT_S seconds it stops at the next round boundary (a round publishes its points only when it
-# ends): once the log names a round begun after the limit, the unit is stopped. Last line of
+# ends): once the log names a round begun after the limit, the unit is stopped. EXTRA: more ATOM
+# arguments, after Cell A's (a lower --gpu-memory-utilization: the one-rank runner's KV pool at
+# Cell A's 0.85 leaves a point's weight copies no room). Last line of
 # N/logs/NAME.log: "unit done rc=<rc> <state>", state "complete", "stopped at round <n>" or "failed".
 set -u
 NAME=$1 ROCR=$2 CPUS=$3 DIR=$4 LIMIT=$5; shift 5
@@ -33,7 +35,7 @@ podman exec -w / -e PYTHONPATH="$T" -e AITER_LOG_LEVEL=WARNING -e ATOM_MONO_ENAB
     --block-size 16 --state-checkpoint-interval-tokens 8192 --level 3 --cudagraph-mode FULL \
     --cudagraph-capture-sizes "[1,2,4,8,16,24,32,48,64]" --method dspark --num-speculative-tokens 5 \
     --dspark-config '{"confidence_schedule":false}' --spec-decode-acceptance-length 3.51 \
-    --enforce-eager --level 0 > "$LOG" 2>&1 &
+    --enforce-eager --level 0 ${EXTRA:-} > "$LOG" 2>&1 &
 pid=$!
 state=complete r0=""
 while kill -0 $pid 2> /dev/null; do
