@@ -50,7 +50,7 @@ class _LP:
 def clk(request, monkeypatch):
     """The clock the scheduler half runs on; `clk.t` is its reading.
 
-    "host": no runtime, so each module's `time.monotonic`, here `clk.t`.
+    "host": no runtime, so each module's `time.monotonic` and `monotonic`, here `clk.t`.
     "lp": an installed runtime's clock, `clk.t`; the host clock stays at HOST.
     """
     lp = request.param == "lp"
@@ -66,6 +66,8 @@ def clk(request, monkeypatch):
         _offload_common,
     ):
         monkeypatch.setattr(module, "time", host)
+        if not lp:
+            monkeypatch.setattr(module, "monotonic", host.monotonic)
     if lp:
         clock.install(_LP(state))
     yield state

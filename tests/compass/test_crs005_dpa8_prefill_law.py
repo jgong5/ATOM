@@ -22,7 +22,7 @@ HISTORY = 49152
 def chunk(history: int) -> BatchView:
     """A 16384-token middle chunk on `history` cached tokens, not split in two."""
     rows = (RequestShape(16384, history + 16384, False),)
-    return BatchView(rows, moe_rows=MOE_ROWS, produces_output=False)
+    return BatchView(rows, moe_routed_rows=MOE_ROWS, produces_output=False)
 
 
 def test_the_crs005_prefill_law_prices_a_later_chunk_by_its_cached_seqs_term():

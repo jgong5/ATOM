@@ -25,10 +25,10 @@ U8 = "torch.uint8"
 MOE = "draft op.aiter.fused_moe_.default"
 #: Three rows, each verifying two drafts, replayed at rung 4: the drafter's
 #: later pass runs at 4 rows.
-MTP2 = BatchView((RequestShape(3, 90, True),) * 3, capture_rung=4, draft_bs=4)
+MTP2 = BatchView((RequestShape(3, 90, True),) * 3, graph_rows=4, draft_bs=4)
 #: Three rows, each verifying three drafts, replayed at rung 4: the block runs
 #: at the rung's 12 rows.
-BLOCK3 = BatchView((RequestShape(4, 90, True),) * 3, capture_rung=4)
+BLOCK3 = BatchView((RequestShape(4, 90, True),) * 3, graph_rows=4)
 
 
 def moe(rows):
@@ -143,7 +143,7 @@ def test_an_mtp_drafter_whose_passes_its_graph_does_not_tell_apart_is_refused(
     "view",
     [
         BatchView((RequestShape(9, 9, False),), produces_output=False),
-        BatchView(MTP2.requests, moe_rows=72, moe_tokens=72, dp_rank=0),
+        BatchView(MTP2.requests, moe_routed_rows=72, moe_tokens=72, dp_rank=0),
     ],
     ids=["middle_chunk", "data_parallel"],
 )

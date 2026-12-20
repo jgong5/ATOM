@@ -77,6 +77,7 @@ def test_engine_push_loops_use_shared_interval(monkeypatch, kind, configured, in
     pushed = []
     timer = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None)
     monkeypatch.setattr(engine_core, "time", timer)
+    monkeypatch.setattr(engine_core, "monotonic", timer.monotonic)
     monkeypatch.setattr(pp_engine_core, "time", timer)
     proc = SimpleNamespace(
         _report_backlog=False,

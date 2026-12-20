@@ -106,6 +106,7 @@ import os
 import pickle
 import sys
 from functools import partial, wraps
+from pathlib import Path
 from types import FunctionType, SimpleNamespace
 from typing import Any
 
@@ -473,7 +474,10 @@ class HostDeviceRecurrence:
     `ends[-1]`; a run sets none, so there a busy launch starts its device
     early by that work. With `sync`, every forward leaves no earlier than its
     own device end, as one that synchronizes its stream before it returns
-    does. `ends[-1]` is the last forward's device end. `laws[kind][segment]` are coefficients on `(1,
+    does. `additive`, the run file's ``host_additive``, implies `sync` and
+    starts the device no earlier than the launch's end, so a forward charges
+    its host segments plus its device time; a pipeline stage refuses it. `ends[-1]`
+    is the last forward's device end. `laws[kind][segment]` are coefficients on `(1,
     tokens, seqs)`; `charge` says what an absent one costs. `now` reads the engine LP's clock.
     `segments` holds the seconds the last `charge` charged each segment, 0 for
     one in `skip`. `admit`, coefficients on `admit_x` of a batch's
@@ -489,7 +493,7 @@ class HostDeviceRecurrence:
     sets predicting them, refuses a column naming a feature it lacks; a
     pipeline stage refuses any column. `paths[kind][segment]`, from a host
     fit under `COMPASS_FIT_HOST_KIND_BLOCKS=1` (`fit.host_blocks`), maps a
-    launch path (`launch_features.path`), a batch's `compass_path`, which its
+    launch path (`pricing.step.launch.path`), a batch's `compass_path`, which its
     caller sets from `path`, to the constant that segment takes on it in
     place of its law's own; a path it does not name keeps the law's. A
     pipeline stage refuses them, as it does columns. `stalls`, a host entry's
@@ -547,8 +551,16 @@ class HostDeviceRecurrence:
         launch_pool=None,
         price_ipc_holds=False,
         ipc_kend=False,
+        additive=False,
     ) -> None:
-        self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
+        if additive and stage is not None:
+            raise ValueError(
+                "the run file's host_additive adds a forward's host and device time "
+                f"on a single stage, and this runner is pipeline stage {stage[0]} of "
+                f"{stage[1]}, whose forwards wait on the other stages"
+            )
+        self.laws, self.skip, self.now = laws, frozenset(skip), now
+        self.sync, self.additive = sync or additive, additive
         self.queued = {int(k): float(v) for k, v in (queued or {}).items()}
         self.idle_period = idle_period
         # `pp_send.EVENT_SYNC`: price a forward's interprocess-event synchronize
@@ -673,7 +685,8 @@ class HostDeviceRecurrence:
     ) -> float:
         """The end of the forward's device work, launch included, for `device_s`
         of target device time, starting no earlier than the batch's
-        `compass_pp_release` or `compass_queued_s` after `ends[-1]`, then
+        `compass_pp_release` or `compass_queued_s` after `ends[-1]`, or under
+        `additive` its launch's end, then
         `draft_s` of draft, starting no earlier than the forward's exit, since
         its host queues the draft before it exits; under `sync`, whose exit
         waits for this end, no earlier than its launch's end. `target_end` is
@@ -786,7 +799,9 @@ class HostDeviceRecurrence:
         # `pp_send.HOLD_KEND`: the kernels are launched by here (the launch-pool
         # tail included); the holds below and EV's extension come after them.
         self.kernels_end = launch_end if (self.ipc_kend and hold is not None) else None
-        self.target_end = max(queued_end, host, release) + device_s
+        # Under `additive` the device starts once the launch has ended.
+        ready = launch_end if self.additive else host
+        self.target_end = max(queued_end, ready, release) + device_s
         if hold is not None:
             # ``finish_aux``'s add at the kernels' end (after run_model on the
             # last stage: it holds the exit), then the send's entry reap.
@@ -871,11 +886,11 @@ class HostDeviceRecurrence:
         return provider.predict(view, graphs) if self._launch_columns else {}
 
     def path(self, view: Any) -> str | None:
-        """A step's launch path (`launch_features.path`) from its `BatchView`
+        """A step's launch path (`pricing.step.launch.path`) from its `BatchView`
         `view` and the features `launch`'s provider predicts for it, which a
         batch's `compass_path` holds; None where the laws state neither
         `paths` nor `stalls`."""
-        from compass.engines.atom.launch_features import path
+        from compass.pricing.step.launch import path
 
         if not self.paths and not self.stalls:
             return None
@@ -1210,7 +1225,7 @@ def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:
     layout = getattr(config, "index_cache_layout", None)
     if layout not in (FP4_GFX950_OPUS, FP4_GFX1250_NATURAL):
         return
-    if (arch := _simulated_device_arch()) is None:
+    if (arch := _build_arch()) is None:
         return
     mqa = importlib.import_module("aiter.ops.opus.pa_mqa_logits_mxfp4")
     real, tile = mqa.mqa_logits_mxfp4_config, mqa._TILE
@@ -1240,21 +1255,48 @@ def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:
     mqa.mqa_logits_mxfp4_config = answered
 
 
-def _simulated_device_arch() -> str | None:
-    """The run's simulated device's arch, its machine spec's; None without a
-    run file."""
-    from compass.cost.spec.machine import MachineSpec
+#: The device vendor ATOM builds for; on another's device the run file states
+#: `BUILD_ARCH`, the arch ATOM builds its model at.
+BUILT_FOR = "amd"
+BUILD_ARCH = "build_arch"
+
+
+def _build_arch() -> str | None:
+    """`build_arch` of this process's run file; None without one."""
     from compass.engines.atom import run
 
     spec = run.spec()
-    if spec is None:
-        return None
-    return MachineSpec.from_mapping(spec["machine"]).value("device.arch")
+    return None if spec is None else build_arch(spec)
+
+
+def build_arch(spec: dict) -> str:
+    """The arch ATOM builds the model of the run file `spec` at: its simulated
+    device's arch, its machine spec's, or on a device of a vendor other than
+    `BUILT_FOR` the run file's `BUILD_ARCH`."""
+    from compass.cost.spec.machine import MachineSpec
+
+    machine = MachineSpec.from_mapping(spec["machine"])
+    vendor = machine.value("device.vendor")
+    stated = spec.get(BUILD_ARCH)
+    if vendor == BUILT_FOR:
+        if stated is not None:
+            raise RunnerRefusal(
+                f"the run file states {BUILD_ARCH} {stated!r} on a {vendor} "
+                "device, whose own arch ATOM builds at; drop it"
+            )
+        return machine.value("device.arch")
+    if not isinstance(stated, str) or not stated:
+        raise RunnerRefusal(
+            f"the run's device is {vendor}'s, which ATOM does not build for: "
+            f"the run file states {BUILD_ARCH}, the {BUILT_FOR} arch ATOM builds "
+            f"its model at (as gfx942); it states {stated!r}"
+        )
+    return stated
 
 
 @contextlib.contextmanager
 def simulated_arch():
-    """aiter's arch probes answer the run's simulated device's arch.
+    """aiter's arch probes answer the arch ATOM builds the run's model at.
 
     A model picks layouts by arch as it builds: on a gfx94 host the MXFP4
     experts would take a Triton layout an MI355X start does not, and refuse on
@@ -1267,7 +1309,7 @@ def simulated_arch():
     a run file nothing is swapped, nor without aiter loaded, as where there is
     no driver.
     """
-    arch = _simulated_device_arch()
+    arch = _build_arch()
     # each swapped module's own probe, and the probe module's, by name
     own, real = {}, {}
     chip_info = "aiter.jit.utils.chip_info"
@@ -2093,6 +2135,176 @@ def _staging_row_bytes(runner: Any) -> int:
     return sum(entry_bytes_for(fields) for fields in builder._arena_planes)
 
 
+#: A start's sizing probe: the path of a JSON file holding, by concurrency (a
+#: decimal string), ``prompt``, the mean first-turn prompt's tokens, and
+#: ``context``, each decode row's context. Set, TP rank 0 of each P/D side
+#: prices its side's designed steps into its size record (`write_size_record`).
+SIZE_PROBE = "COMPASS_SIZE_PROBE"
+#: A rank's size record, its engine's clock file (`run.NOW_ENV`) in the
+#: start's directory with this suffix, ``{}`` the rank.
+SIZE_RECORD = ".{}.size.json"
+
+
+def write_size_record(runner: Any, reply: dict) -> None:
+    """Write this rank's size record (`SIZE_RECORD`) on a simulated engine,
+    one whose clock file `run.NOW_ENV` names, from `get_num_blocks`' `reply`
+    and the plan it kept: blocks, block size, the paged block's bytes, the
+    plan's entries, entry bytes and entries a request, the paged blocks a
+    PAGE-backed state checkpoint takes (0 with none), the DP and DCP widths,
+    `max_num_seqs`, and the rank's P/D side, DP rank, TP rank and pipeline
+    stage. Under `SIZE_PROBE`, TP rank 0, the one rank that prices a step,
+    adds the backend that priced and its side's designed steps' prices
+    (`designed_prices`); with no probe, no prices."""
+    from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
+    from compass.engines.atom import run
+
+    if run.NOW_ENV not in os.environ:
+        return
+    config, plan = runner.config, runner.pool_plan
+    held = reply["state_runtime"]["checkpoint_spec"]
+    units = PagedStateCheckpointSpec.from_wire(held).units_per_checkpoint if held else 0
+    pc = config.parallel_config
+    side = run._pd_side(config)
+    record = {
+        "side": side,
+        "dp_rank": pc.data_parallel_rank,
+        "tp_rank": runner.rank,
+        "stage": pc.pipeline_parallel_rank,
+        "blocks": reply["num_kvcache_blocks"],
+        "block_size": config.kv_cache_block_size,
+        "block_bytes": plan.entry_bytes[plan.paged_class],
+        **{
+            k: reply[k]
+            for k in ("pool_entries", "pool_entry_bytes", "pool_entries_per_req")
+        },
+        "checkpoint_units": units,
+        "dp": pc.data_parallel_size,
+        "dcp": config.decode_context_parallel_size,
+        "max_num_seqs": config.max_num_seqs,
+    }
+    if (probe := os.environ.get(SIZE_PROBE)) and runner.rank == 0:
+        backend = _installed_backend(runner)
+        workload = json.loads(Path(probe).read_text())
+        record["backend"] = backend.describe()
+        record["steps"] = designed_prices(runner, backend, side, workload)
+    now = Path(os.environ[run.NOW_ENV])
+    path = now.with_suffix(SIZE_RECORD.format(runner.rank))
+    run._write_whole(path, json.dumps(record))
+
+
+def designed_prices(
+    runner: Any, backend: CostBackend, side: str | None, workload: dict
+) -> dict[str, list[dict]]:
+    """By concurrency, in its order, each of `side`'s designed steps at
+    `workload`'s values (`designed_steps`) priced as this runner's step: its
+    view `projection.batch_view`'s under the `forward_mode` the step takes,
+    which on a DP side runs the group's collective, so every rank of the group
+    walks the same steps in the same order; its price `_step_cost`'s, or its
+    refusal. Each entry names its step's rows, query tokens and context. No
+    graph is captured yet, so each step runs eagerly. The group's running
+    tokens, which `forward_mode` settles in place, are put back after."""
+    from compass.cost.resolver import CostRefused
+    from compass.engines.atom.runner.projection import batch_view, forward_mode
+
+    _refuse_other_stage(runner, backend)
+    held = runner.running_tokens_per_dp_rank.copy()
+    prices = {}
+    try:
+        for c in sorted(workload, key=int):
+            prices[c] = []
+            for step in designed_steps(runner.config, side, workload[c]):
+                entry = {
+                    "rows": step.total_seqs_num,
+                    "query": int(step.num_scheduled_tokens[0]),
+                    "context": int(step.context_lens[0]),
+                }
+                view = batch_view(step, forward_mode(step, runner), runner)
+                try:
+                    cost = _step_cost(runner, backend, step, view)
+                except CostRefused as refusal:
+                    entry["refused"] = _cost_refusal(refusal)
+                else:
+                    entry["seconds"] = cost.seconds
+                    entry["target_s"] = cost.target_seconds
+                    entry["draft_s"] = cost.draft_seconds
+                prices[c].append(entry)
+    finally:
+        runner.running_tokens_per_dp_rank[:] = held
+    return prices
+
+
+def designed_steps(config: Any, side: str | None, workload: dict) -> list:
+    """The steps `side`'s scheduler would form at one concurrency's
+    `workload`, from the side's own config: on a prefill side the chunks of a
+    ``prompt``-token prompt with no prefix hit, each `max_num_batched_tokens`
+    new tokens at its chunk's context, the last producing output; on a decode
+    side a step of b rows for each b up to the widest the scheduler forms
+    (`schedulable_bound`), each row at ``context`` verifying the drafts its
+    speculative config states beside its own token. Each value is rounded to
+    whole tokens. A row holds a state slot where the model keeps per-request
+    state; no designed step writes a midstep checkpoint, forks a state or
+    moves one."""
+    from atom.model_engine.per_request_state import holds_per_request_state
+
+    stateful = holds_per_request_state(config)
+    if side == "P":
+        prompt, chunk = round(workload["prompt"]), config.max_num_batched_tokens
+        return [
+            _designed(
+                1,
+                min(chunk, prompt - done),
+                min(done + chunk, prompt),
+                stateful,
+                final=done + chunk >= prompt,
+            )
+            for done in range(0, prompt, chunk)
+        ]
+    if side == "D":
+        spec = config.speculative_config
+        drafts = spec.num_speculative_tokens if spec else 0
+        context = round(workload["context"])
+        return [
+            _designed(b, 1 + drafts, context, stateful, drafts=drafts)
+            for b in range(1, schedulable_bound(config) + 1)
+        ]
+    raise RunnerRefusal(
+        f"{SIZE_PROBE} prices a prefill-decode side's designed steps, and this "
+        "engine is no side of a deployment on the simulated KV connector"
+    )
+
+
+def _designed(
+    rows: int,
+    query: int,
+    context: int,
+    stateful: bool,
+    final: bool = True,
+    drafts: int | None = None,
+) -> SimpleNamespace:
+    """A step of `rows` requests, each `query` new tokens at `context`, with
+    the fields `forward_mode`, `batch_view` and an attention builder read off
+    a `ScheduledBatch`: a decode where `drafts` is given, each row verifying
+    that many drafts, else a prefill chunk, `final` where it ends its prompt."""
+    decode = drafts is not None
+    prefill = 0 if decode else rows
+    return SimpleNamespace(
+        req_ids=list(range(rows)),
+        num_scheduled_tokens=np.full(rows, query, dtype=np.int32),
+        context_lens=np.full(rows, context, dtype=np.int32),
+        total_tokens_num=rows * query,
+        total_tokens_num_prefill=prefill * query,
+        total_seqs_num=rows,
+        total_seqs_num_prefill=prefill,
+        has_prefill=not decode,
+        is_dummy_run=False,
+        num_spec_step=drafts or 0,
+        multimodal_data=None,
+        state_rows=list(range(rows)) if stateful else [],
+        produces_output=lambda: decode or final,
+        final_prefill_requests=lambda: 0 if decode or not final else rows,
+    )
+
+
 def _refused(method: str):
     """A worker method that answers with its refusal instead of doing its work."""
 
@@ -2219,6 +2431,11 @@ class StepGridBundle:
         return vars(self).get("compass_step_grid", {})
 
 
+#: The stage-loop frames a stage's TP rank 0 keeps posted before it waits for
+#: the oldest (`PipelineFrames.send_pp_frame`).
+PP_FRAMES_KEPT = 64
+
+
 class PipelineFrames:
     """A pipeline stage's send to the next, and the frames its stage loop
     moves between the stages' TP-rank-0 workers."""
@@ -2323,19 +2540,38 @@ class PipelineFrames:
 
     def send_pp_frame(self, kind: str, frame: dict) -> bool:
         """Post one stage-loop frame to the next stage (``pp_data``) or the one
-        before (``pp_ack``), from TP rank 0, without waiting for it."""
+        before (``pp_ack``), from TP rank 0, without waiting for it; past
+        `PP_FRAMES_KEPT` frames posted, it waits for the oldest."""
         if self.rank == 0:
             from aiter.dist.parallel_state import get_pp_group
 
-            from atom.distributed.pp_comm import _async_send_object
+            from atom.distributed.pp_comm import _async_send_object, commit_pp_send_work
 
             pp = get_pp_group()
             dst = pp.ranks[pp.rank_in_group + (1 if kind == "pp_data" else -1)]
-            # Each in-flight send's work and payload stay alive until it completes.
-            live = [
-                w for w in getattr(self, "_pp_frames", []) if not w.work.is_completed()
-            ]
-            self._pp_frames = live + _async_send_object(frame, dst, pp.cpu_group)
+            # Each frame's sends and payload stay alive until the frame is
+            # retired, in send order, as ATOM's `pp_ipc._send_obj` retires its
+            # own: a head whose sends report done is waited for and dropped,
+            # and past `PP_FRAMES_KEPT` frames the oldest is waited for. A gloo
+            # isend reports done only once waited for, so that bound is what
+            # retires them.
+            #
+            # The wait finds the frame received. With rendezvous gloo parts a
+            # stage sends `pp_data` frame n only once `settle` has read the
+            # `pp_ack` of frame n-1, which the next stage sends as it receives
+            # that frame; it sends `pp_ack` n only after receiving frame n,
+            # which the stage before sent after reading ack n-1. With eager
+            # gloo parts a frame leaves unacked, but never more frames ahead of
+            # the receiver than the head's batches in flight
+            # (`pp_engine_core.pp_max_inflight`); under PP_IPC a sender reads
+            # the slot acks `SLOTS` frames back. A wait holds this worker's
+            # wall time, never a simulated clock.
+            frames = vars(self).setdefault("_pp_frames", collections.deque())
+            while frames and all(p.work.is_completed() for p in frames[0]):
+                commit_pp_send_work(frames.popleft())
+            frames.append(_async_send_object(frame, dst, pp.cpu_group))
+            if len(frames) > PP_FRAMES_KEPT:
+                commit_pp_send_work(frames.popleft())
         return True
 
     def recv_pp_frame(self, kind: str) -> Any:
@@ -2578,7 +2814,9 @@ class NonAllocatingRunner(
         not only from a log line somebody kept. On a prefill-decode run, and on
         one offloading to an lmcache server, the planned block, transferred
         state slot, staging row and saved state image are published as well
-        (`publish_planned_transfer`).
+        (`publish_planned_transfer`). On a simulated engine each rank writes
+        its pool record too, and under a sizing probe its side's designed
+        steps priced (`write_size_record`).
 
         The decode process of intra-GPU prefill/decode disaggregation is
         refused rather than sized. ATOM's own runner for that answers a block
@@ -2618,6 +2856,7 @@ class NonAllocatingRunner(
         )
         logger.info("%s", self.kv_pool_sizing.table())
         publish_planned_transfer(self)
+        write_size_record(self, reply)
         return reply
 
     def allocate_kv_cache(self, num_kvcache_blocks: int) -> bool:
@@ -3234,6 +3473,70 @@ def first_compiles(runner: Any, view: Any, got: dict) -> float:
     return sum(got["first_s"][f] for f, _ in new)
 
 
+def _refuse_other_stage(runner: Any, backend: CostBackend) -> None:
+    """Refuse `backend` on a pipeline stage unless it prices this stage's own
+    layers: it states the `stage_share` it prices, or the `stage` it prices,
+    ``(rank, stages)``, as this runner's."""
+    pp = int(_config_field(runner, "pipeline_parallel_size") or 1)
+    stage = getattr(backend, "stage", None)
+    if pp > 1 and getattr(backend, "stage_share", None) is None and stage is None:
+        # A fallback states the share of the backend it asks first.
+        whole = getattr(backend, "first", backend)
+        raise RunnerRefusal(
+            "this runner is one stage of a pipeline and runs only its own "
+            f"layers, but {type(whole).__name__} prices a whole step; charging "
+            "each stage the whole model would count it once per stage"
+        )
+    here = stage and (runner.config.parallel_config.pipeline_parallel_rank, pp)
+    if stage != here:
+        raise RunnerRefusal(
+            f"this runner is pipeline stage {here[0]} of {pp}, and "
+            f"{type(backend).__name__} prices stage {stage[0]} of {stage[1]}"
+        )
+
+
+def _step_cost(runner: Any, backend: CostBackend, batch: Any, view: Any) -> Any:
+    """`backend`'s price of `view`, `batch`'s, as this runner charges the step:
+    no draft terms on a pipeline stage before the last, where ATOM builds no
+    drafter; under a speculative config, `CostRefused` for a price with none
+    that the step owes (`_group_step_seconds`)."""
+    from compass.cost.cost import (
+        DP_DUMMY_NO_DRAFT,
+        EAGER_DP_DUMMY,
+        IDLE_DP_GROUP,
+        StepCost,
+    )
+    from compass.cost.resolver import CostRefused, Refusal
+
+    cost = backend.price(view)
+    pp = int(_config_field(runner, "pipeline_parallel_size") or 1)
+    # ATOM builds the drafter on the last pipeline stage alone.
+    drafts = pp == 1 or runner.config.parallel_config.pipeline_parallel_rank == pp - 1
+    if not drafts:
+        cost = StepCost(cost.terms, cost.treatments)
+    spec = getattr(runner.config, "speculative_config", None)
+    draftless = {EAGER_DP_DUMMY, IDLE_DP_GROUP, DP_DUMMY_NO_DRAFT}
+    dummy = draftless & set(cost.treatments)
+    # A draft whose work on this step is only its draft-KV pass (a producer's output prefill under a draft law
+    # with output_prefill_kv, step_linear's module text) is priced among the target's terms, as `draft.` terms,
+    # and states no draft_terms: that is a priced draft, not a missing one.
+    in_kv = any(t.name.startswith("draft.") for t in cost.terms)
+    # A pipeline stage that runs no drafter (`StepLinearLaw.no_drafter`, under the law's draft_stage) prices
+    # no draft, and none is missing.
+    bare = getattr(getattr(backend, "law", None), "no_drafter", False)
+    if spec and drafts and not cost.draft_terms and not in_kv and not dummy and not bare:
+        name = type(backend).__name__
+        raise CostRefused(batch, [Refusal(name, "prices no draft")])
+    return cost
+
+
+def _cost_refusal(refusal: Any) -> str:
+    """A `CostRefused`'s reason as a refused step states it: ``cost:`` and
+    what each source said."""
+    said = "; ".join(f"{r.source}: {r.reason}" for r in refusal.declined)
+    return f"cost:{said or 'no cost source was consulted'}"
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -3346,22 +3649,7 @@ def _group_step_seconds(
         # The engine reads TP rank 0's reply only, and the other ranks'
         # collectives are inside the step that rank prices.
         return 0.0
-    pp = int(_config_field(runner, "pipeline_parallel_size") or 1)
-    stage = getattr(backend, "stage", None)
-    if pp > 1 and getattr(backend, "stage_share", None) is None and stage is None:
-        # A fallback states the share of the backend it asks first.
-        whole = getattr(backend, "first", backend)
-        raise RunnerRefusal(
-            "this runner is one stage of a pipeline and runs only its own "
-            f"layers, but {type(whole).__name__} prices a whole step; charging "
-            "each stage the whole model would count it once per stage"
-        )
-    here = stage and (runner.config.parallel_config.pipeline_parallel_rank, pp)
-    if stage != here:
-        raise RunnerRefusal(
-            f"this runner is pipeline stage {here[0]} of {pp}, and "
-            f"{type(backend).__name__} prices stage {stage[0]} of {stage[1]}"
-        )
+    _refuse_other_stage(runner, backend)
     sweeping = vars(runner).get("_sweeping", False)
     if sweeping and not getattr(backend, "reads_skips_attention", False):
         raise RunnerRefusal(
@@ -3369,15 +3657,8 @@ def _group_step_seconds(
             "sweep of dummy prefills, which run no attention, and "
             f"{type(backend).__name__} prices no forward without attention"
         )
-    from compass.cost.cost import (
-        DP_DUMMY_NO_DRAFT,
-        EAGER_DP_DUMMY,
-        IDLE_DP_GROUP,
-        ProvenanceMix,
-        StepCost,
-        fold_seconds,
-    )
-    from compass.cost.resolver import CostRefused, Refusal
+    from compass.cost.cost import IDLE_DP_GROUP, ProvenanceMix, fold_seconds
+    from compass.cost.resolver import CostRefused
     from compass.cost.shape import PrefillDuty
 
     if mode is None:
@@ -3386,9 +3667,6 @@ def _group_step_seconds(
     mix = vars(runner).get("_priced") or vars(runner).setdefault(
         "_priced", ProvenanceMix()
     )
-    spec = getattr(runner.config, "speculative_config", None)
-    # ATOM builds the drafter on the last pipeline stage alone.
-    drafts = pp == 1 or runner.config.parallel_config.pipeline_parallel_rank == pp - 1
     terms, target_terms, refused = (), 0, None
     host = None if sweeping else getattr(runner, "compass_host", None)
     recurrence = isinstance(host, HostDeviceRecurrence)
@@ -3455,32 +3733,17 @@ def _group_step_seconds(
                 )
             if host.queued and host.mtp and view.decode and not view.prefill:
                 # `step_labels.DECODE_QUEUED`: the decode's device gap at its rung.
-                batch.compass_queued_s = host.queued.get(view.capture_rung, 0.0)
-        cost = backend.price(view)
-        if not drafts:
-            cost = StepCost(cost.terms, cost.treatments)
+                batch.compass_queued_s = host.queued.get(view.graph_rows, 0.0)
+        cost = _step_cost(runner, backend, batch, view)
         if period is not None and IDLE_DP_GROUP in cost.treatments:
             # `cost.IDLE_GROUP_PERIOD`: the step's whole period, its loop
             # after the device time, asking the host laws for nothing.
             batch.compass_idle_period = period
-        draftless = {EAGER_DP_DUMMY, IDLE_DP_GROUP, DP_DUMMY_NO_DRAFT}
-        dummy = draftless & set(cost.treatments)
-        # A draft whose work on this step is only its draft-KV pass (a producer's output prefill under a draft law
-        # with output_prefill_kv, step_linear's module text) is priced among the target's terms, as `draft.` terms,
-        # and states no draft_terms: that is a priced draft, not a missing one.
-        in_kv = any(t.name.startswith("draft.") for t in cost.terms)
-        # A pipeline stage that runs no drafter (`StepLinearLaw.no_drafter`, under the law's draft_stage) prices
-        # no draft, and none is missing.
-        bare = getattr(getattr(backend, "law", None), "no_drafter", False)
-        if spec and drafts and not cost.draft_terms and not in_kv and not dummy and not bare:
-            name = type(backend).__name__
-            raise CostRefused(batch, [Refusal(name, "prices no draft")])
     except CostRefused as refusal:
         if getattr(runner, "compass_abort", False):
             raise
         mix.steps += 1
-        said = "; ".join(f"{r.source}: {r.reason}" for r in refusal.declined)
-        refused = f"cost:{said or 'no cost source was consulted'}"
+        refused = _cost_refusal(refusal)
         device_s = draft_s = 0.0
     else:
         mix.record(cost)

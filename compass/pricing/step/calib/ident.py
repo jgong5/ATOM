@@ -98,14 +98,14 @@ def decode_vertices(cfg: Config, rung: int) -> list[BatchView]:
                 out.append(
                     BatchView(
                         rows,
-                        capture_rung=rung,
-                        moe_rows=rung * dp * q if dp > 1 else None,
+                        graph_rows=rung,
+                        moe_routed_rows=rung * dp * q if dp > 1 else None,
                         moe_tokens=(n + peers) * q if dp > 1 else None,
                         produces_output=True,
                         dp_rank=0 if dp > 1 else None,
                         group_dummies=dummies,
                         prefill_duty=0.0,
-                        kda=dep.kda(rows),
+                        recurrent_state=dep.recurrent_state(rows),
                     )
                 )
     return out
@@ -141,7 +141,7 @@ def prefill_vertices(cfg: Config) -> list[BatchView]:
                             out.append(
                                 BatchView(
                                     rows,
-                                    moe_rows=own + peers if dp > 1 else None,
+                                    moe_routed_rows=own + peers if dp > 1 else None,
                                     moe_tokens=own + peers if dp > 1 else None,
                                     produces_output=output,
                                     dp_rank=0 if dp > 1 else None,
@@ -154,7 +154,7 @@ def prefill_vertices(cfg: Config) -> list[BatchView]:
                                     ),
                                     group_tail=output and dp > 1,
                                     prefill_duty=duty,
-                                    kda=dep.kda(rows),
+                                    recurrent_state=dep.recurrent_state(rows),
                                 )
                             )
     return out
@@ -296,12 +296,14 @@ def vectors(cfg: Config, steps, law: Law, target=()) -> list[dict]:
     from a record): per variant of its columns, with its verdict; given
     `target`, the steps of a target workload (a real or simulated record's,
     `check.record_steps`), each variant's error at its GPU-bound ones
-    (`assess`'s `target`), reported beside the verdict, not gating it."""
+    (`assess`'s `target`), reported beside the verdict, not gating it. On a
+    pipeline stage (`law.stage`) the prefill vector alone: a stage's fit cuts
+    its decode steps whole and holds no decode vector."""
     dep, acc = cfg.deployment, cfg.acceptance
     z = acc["g_z"]
     out = []
     groups = {("prefill", None): []}
-    for r in dep.rungs:
+    for r in dep.rungs if law.stage is None else ():
         groups[("decode", r)] = []
     counted = {k: [0, 0] for k in groups}
     aimed = {k: [] for k in groups}

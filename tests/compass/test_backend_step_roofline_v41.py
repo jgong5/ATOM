@@ -273,7 +273,9 @@ def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment(
 
     modules = [TARGET, *DRAFTER] if drafted else [TARGET]
     one = (RequestShape(1, 1, True),)
-    idle = BatchView(one, moe_rows=2, moe_tokens=0, dp_dummy=True, group_dummies=2)
+    idle = BatchView(
+        one, moe_routed_rows=2, moe_tokens=0, dp_dummy=True, group_dummies=2
+    )
     target = StepRooflineBackend(machine(1e18), [TARGET]).price(idle)
     alone = StepRooflineBackend(machine(1e18), modules, idle_group=2)
     cost = alone.price(idle)
@@ -305,7 +307,7 @@ def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec, moe
     # gathers 2 ranks x 4 blocks x 3 = 24 rows, the 3 rows' blocks real, as
     # the same MoE on this rank's two blocks with that gather.
     rows = (RequestShape(4, 9, True),) * 2
-    step = BatchView(rows, moe_rows=8, moe_tokens=12, draft_group_bs=4)
+    step = BatchView(rows, moe_routed_rows=8, moe_tokens=12, draft_group_bs=4)
     block = (RequestShape(3, 12, True),) * 2
     alone = dataclasses.replace(moe, draft=0)
 
@@ -313,20 +315,20 @@ def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec, moe
         cost = StepRooflineBackend(spec, [moe]).price(step)
         return {t.name: t.seconds for t in cost.draft_terms}["draft roofline.moe"]
 
-    gathered = BatchView(block, moe_rows=24, moe_tokens=9)
+    gathered = BatchView(block, moe_routed_rows=24, moe_tokens=9)
     priced = _cost([alone], gathered, spec)["roofline.moe"]
     assert drafted(step) == pytest.approx(priced)
     # A prefilling peer: the gather's height alike, every row taken to route,
     # whatever real tokens the step states.
     mixed = BatchView(
-        rows, moe_rows=8, moe_tokens=20, group_prefills=True, draft_group_bs=4
+        rows, moe_routed_rows=8, moe_tokens=20, group_prefills=True, draft_group_bs=4
     )
-    every = _cost([alone], BatchView(block, moe_rows=24), spec)["roofline.moe"]
+    every = _cost([alone], BatchView(block, moe_routed_rows=24), spec)["roofline.moe"]
     assert drafted(mixed) == pytest.approx(every)
     assert every >= priced
     # With no group batch stated the drafter's MoE is refused, by name.
     with pytest.raises(CostRefused, match="2 data-parallel ranks, and no moe_rows"):
-        drafted(BatchView(rows, moe_rows=8, moe_tokens=12))
+        drafted(BatchView(rows, moe_routed_rows=8, moe_tokens=12))
 
 
 def test_a_block_drafters_batch_view_states_the_groups_running_batch():
@@ -351,10 +353,10 @@ def test_a_block_drafters_batch_view_states_the_groups_running_batch():
     )
     r.drafter = SimpleNamespace(is_block_drafter=True, mtp_k=5)
     view = projection.batch_view(decode(3), mode, r)
-    assert (view.draft_group_bs, view.draft_moe_rows) == (4, None)
+    assert (view.draft_group_bs, view.draft_moe_routed_rows) == (4, None)
     r.drafter = SimpleNamespace(is_block_drafter=False, mtp_k=1)
     view = projection.batch_view(decode(3), mode, r)
-    assert view.draft_group_bs is None and view.draft_moe_rows is not None
+    assert view.draft_group_bs is None and view.draft_moe_routed_rows is not None
     r.drafter = None
     assert projection.batch_view(decode(3), mode, r).draft_group_bs is None
 
@@ -582,7 +584,7 @@ def test_a_v41_flash_dep4_decode_shards_its_lm_head_over_the_group(tmp_path):
     head = Module("head", "lm_head", (vocab, d, 4, shard))
     before = Module("head", "lm_head", (vocab, d))
     decode = BatchView(
-        (RequestShape(1, 4096, True),) * 64, capture_rung=64, produces_output=True
+        (RequestShape(1, 4096, True),) * 64, graph_rows=64, produces_output=True
     )
 
     def priced(module):

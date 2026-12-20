@@ -6,10 +6,10 @@ processes. Each worker starts on the host with its groups on gloo; only TP
 rank 0 prices a step and replies, and the engine LP is the engine core's step
 loop, as at TP 1. ``-pcp 2`` and ``-tp 2 -dcp 2`` start the same way.
 
-The run tests need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in
-`test_vertical_slice`, the prefill-decode one atomesh, as in `test_pd_slice`,
-and the PCP one under the step roofline `ATOM_COMPASS_DSPARK_MODEL`, for
-DeepSeek-V4-Flash's tokenizer; the rest run anywhere.
+The run tests start the server and skip as `test_vertical_slice`'s do, the
+prefill-decode one as `test_pd_slice`'s does, and the PCP one under the step
+roofline also needs `ATOM_COMPASS_DSPARK_MODEL`, for DeepSeek-V4-Flash's
+tokenizer; the rest run anywhere.
 """
 
 import json
@@ -168,7 +168,7 @@ def test_a_tp2_prefill_and_decode_meet_every_scenario_check(tmp_path, monkeypatc
     assert not failed, "\n".join(failed)
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def _config(tp=1, pcp=1, dcp=1, dp=1, dp_rank=0, managed=False):

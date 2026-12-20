@@ -205,13 +205,13 @@ class _Asked(CostSource):
     "view, dp, real",
     [
         # one rank: its own tokens, two rows at rung 4
-        (BatchView((RequestShape(1, 900, True),) * 2, capture_rung=4), 1, 2),
+        (BatchView((RequestShape(1, 900, True),) * 2, graph_rows=4), 1, 2),
         # DP 8: the group's 14 tokens, its two dummy forwards' rows as one
         (
             BatchView(
                 (RequestShape(1, 900, True),) * 2,
-                capture_rung=4,
-                moe_rows=32,
+                graph_rows=4,
+                moe_routed_rows=32,
                 moe_tokens=14,
                 group_dummies=2,
             ),
@@ -220,7 +220,7 @@ class _Asked(CostSource):
         ),
         # a DP step stating no real tokens: every row
         (
-            BatchView((RequestShape(1, 900, True),), capture_rung=4, moe_rows=32),
+            BatchView((RequestShape(1, 900, True),), graph_rows=4, moe_routed_rows=32),
             8,
             None,
         ),

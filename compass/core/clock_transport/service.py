@@ -53,8 +53,8 @@ import os
 import queue
 import threading
 
-from atom.utils.clock import DIAG_S
 from compass.core.clock import ClockAbort, LpId, lp_table_dump
+from compass.core.runtime import DIAG_S
 
 from .wire import (
     BIND,
@@ -70,7 +70,7 @@ from .wire import (
     pack,
 )
 
-logger = logging.getLogger("atom")
+logger = logging.getLogger("compass")
 
 IN_PROCESS_SCHEME = "inproc"
 DEFAULT_ENDPOINT = f"{IN_PROCESS_SCHEME}:clock"

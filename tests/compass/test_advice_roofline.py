@@ -30,8 +30,9 @@ from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
 from atom.compass.bench import ops
 from atom.compass.drive import runfile
 from atom.compass.validate import bound
+from compass.engines.atom import topology
 
-FLOOR = compass_run.HOP_FLOOR_S
+FLOOR = topology.HOP_FLOOR_S
 #: What `lacking` prints of the stand-in's unclassified module.
 LEFT = (
     "the step roofline refuses each step it is asked for, leaving these modules "
@@ -254,8 +255,8 @@ def test_the_results_and_dashboard_name_the_backend_and_a_coverage_report_no_com
     held = results.results(expansion, judged, found, outcome, out)
 
     assert held["backend"] == compass_run.STEP_ROOFLINE
-    assert held["recommendation"] == "a-c1"
-    assert "Laws: none; the step roofline alone priced every step." in held["text"]
+    # No bound: both meet the SLO, the coverage report's mark beside its refusal.
+    assert [r["slo_mark"] for r in held["rows"]] == ["met", "met"]
     p = held["rows"][1]
     assert p["refusal"].startswith("coverage report: ") and p["made_by"] == []
     assert {s["covered"] for s in p["shares"].values()} == {None}

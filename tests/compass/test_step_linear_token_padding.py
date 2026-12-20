@@ -205,7 +205,7 @@ def test_a_data_parallel_step_pads_every_rank_to_its_groups_largest(tmp_path):
     backend = StepLinearBackend(StepLinearLaw(law), DP)
     for ranks, moe, peak, seconds in groups:
         views = [
-            _view(rows, moe_rows=moe, moe_tokens=moe, group_max_tokens=peak)
+            _view(rows, moe_routed_rows=moe, moe_tokens=moe, group_max_tokens=peak)
             for rows in ranks
         ]
         assert max(backend.price(v).seconds for v in views) == pytest.approx(
@@ -213,18 +213,18 @@ def test_a_data_parallel_step_pads_every_rank_to_its_groups_largest(tmp_path):
         )
 
     # Rank 1's 100 tokens replay rank 0's 3000-token bucket.
-    small = _view([(100, 100, False)], moe_rows=3100, group_max_tokens=3000)
+    small = _view([(100, 100, False)], moe_routed_rows=3100, group_max_tokens=3000)
     [padding] = [t for t in backend.price(small).terms if t.name == "prefill.padding"]
     assert padding.seconds == pytest.approx(DP_PADDED["padding"] * 2972)
     split = _view(
         [(100, 100, False)],
-        moe_rows=3100,
+        moe_routed_rows=3100,
         group_max_tokens=3000,
-        tbo_tokens=((50, 50),),
+        micro_batch_tokens=((50, 50),),
     )
     terms = backend.price(split).terms
     assert [t.seconds for t in terms if t.name == "prefill.padding"] == [0.0]
-    unknown = _view([(100, 100, False)], moe_rows=3100)
+    unknown = _view([(100, 100, False)], moe_routed_rows=3100)
     with pytest.raises(CostRefused, match="no group_max_tokens on this data-parallel"):
         backend.price(unknown)
 
@@ -379,4 +379,4 @@ def test_the_projection_states_the_groups_largest_rank(dp):
 
 def test_a_largest_rank_below_the_ranks_own_tokens_is_refused():
     with pytest.raises(ValueError, match="group max tokens 99 is fewer than the 100"):
-        _view([(100, 100, False)], moe_rows=200, group_max_tokens=99)
+        _view([(100, 100, False)], moe_routed_rows=200, group_max_tokens=99)

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A CPU rehearsal of a design: the steps a DP engine forms from its
-segments, priced by a step law and a host law (#739 section 2.4, rules 1-3).
+segments, priced by a step law and a host law.
 
 The engine is a simplified ATOM scheduler, deterministic and fast (seconds a
 design), not `compass run`: it is what a design is checked against before a
@@ -30,6 +30,11 @@ with. What it holds:
   outlasts the host's step (otherwise its launch is exposed, which a fit
   cuts); a prefill when its device outlasts its host launch by more than
   `step_labels.PACED_S` (otherwise its launch paces it, which a fit cuts).
+- A pipeline's law (`stages`, a part a stage) is rehearsed a stage at a time
+  (`Law`'s `stage`): every stage runs every forward, priced by its own part,
+  and no decode step is GPU-bound there, as a fit cuts a stage's decode steps
+  whole (`step_labels.PIPELINED`), so a stage is judged on its prefill vector
+  alone (`ident.vectors`).
 
 Not modelled: DP prefill cost balancing (`PrefillDelayer`), which trims a
 long-context rank's chunk; KV eviction (a design stays far below the pool);
@@ -45,14 +50,15 @@ import itertools
 from collections import deque
 from dataclasses import dataclass, field, replace
 
+from compass.cost.deployment import Deployment
+from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
+from compass.pricing.step import stage_parts
 from compass.pricing.step.calib.deploy import Config
 from compass.pricing.step.calib.design import Lane, Segment, Session
 from compass.pricing.step.step_labels import PACED_S
 from compass.pricing.step.step_linear import (
-    StepLinearBackend,
-    StepLinearLaw,
     dummy_view,
     key_parts,
     rung_key,
@@ -96,19 +102,55 @@ def proxied(params: dict, rungs) -> tuple[dict, dict]:
     return params, proxy
 
 
+def stages(law: dict) -> int | None:
+    """How many pipeline stages' parts the step law `law` (its file or its
+    `params`) holds under ``stages``, as `compass fit steps` fits a pipeline's
+    record; None for a law of one stage."""
+    parts = law.get("params", law).get("stages")
+    return None if parts is None else len(parts)
+
+
 class Law:
     """A step law (`params` of `step_linear_law.json`, or law.json) and a host
     law (`params` of host_laws.json), pricing one rank's view; given the
     deployment's `rungs`, a rung the law holds no vector for is priced by its
-    nearest rung's (`proxied`, named in `proxy`)."""
+    nearest rung's (`proxied`, named in `proxy`). A pipeline's step law (a
+    part a stage, `stages`) prices the view at pipeline stage `stage`, each
+    stage running every forward on its own layers; its parts' count is the
+    pipeline's, which the host laws' must match, read by the rule `compass
+    run` reads them by (`stage_parts`). Refused where the step law and
+    `stage` disagree: a pipeline's law prices one stage at a time, and a stage
+    needs a pipeline's law."""
 
     def __init__(
-        self, step_law: dict, host_law: dict | None, dp: int, rungs=()
+        self,
+        step_law: dict,
+        host_law: dict | None,
+        dp: int,
+        rungs=(),
+        stage: int | None = None,
     ) -> None:
-        params, self.proxy = proxied(step_law.get("params", step_law), rungs)
+        step = step_law.get("params", step_law)
+        n = stages(step)
+        if n is not None and stage is None:
+            raise ValueError(
+                f"the step law is a pipeline's, {n} stages' parts under `stages`: "
+                "price it a stage at a time (stage=)"
+            )
+        if stage is not None and not 0 <= stage < (n or 0):
+            held = "no part per stage" if n is None else f"{n} stages' parts"
+            raise ValueError(f"the step law holds {held}, so no pipeline stage {stage}")
+        n, at = n or 1, stage or 0
+        params, self.proxy = proxied(
+            stage_parts.stage_part(step, n, at, "step law"), rungs
+        )
         self.params = params
-        self.backend = StepLinearBackend(StepLinearLaw(params), dp=dp)
-        self.host = (host_law or {}).get("params", host_law or {}).get("laws", {})
+        self.stage = stage
+        self.backend = build_backend(
+            {"step_linear": params}, Deployment(dp=dp, dp_attention=True)
+        )
+        host = host_law.get("params", host_law) if host_law else {}
+        self.host = stage_parts.host_part(host, n, at, "host laws").get("laws", {})
         self.refused = 0
 
     def price(self, view: BatchView) -> tuple[float, float]:
@@ -290,7 +332,7 @@ class Engine:
             )
             view = BatchView(
                 shapes,
-                moe_rows=moe if dp else None,
+                moe_routed_rows=moe if dp else None,
                 moe_tokens=moe if dp else None,
                 produces_output=any(q == req.left for req, q in rows),
                 dp_rank=k if dp else None,
@@ -299,7 +341,7 @@ class Engine:
                 group_max_tokens=max(tokens.values()) if dp else None,
                 group_tail=tail and dp,
                 prefill_duty=self.ranks[k].duty.at(t),
-                kda=dep.kda(shapes),
+                recurrent_state=dep.recurrent_state(shapes),
             )
             ranks.append((k, view, *self.law.price(view)))
         peer = ranks[0][1]
@@ -378,14 +420,14 @@ class Engine:
             )
             view = BatchView(
                 rows,
-                capture_rung=rung,
-                moe_rows=(rung or widest) * dep.dp * q if dp else None,
+                graph_rows=rung,
+                moe_routed_rows=(rung or widest) * dep.dp * q if dp else None,
                 moe_tokens=moe if dp else None,
                 produces_output=True,
                 dp_rank=k if dp else None,
                 group_dummies=dummies,
                 prefill_duty=self.ranks[k].duty.at(t),
-                kda=dep.kda(rows),
+                recurrent_state=dep.recurrent_state(rows),
             )
             ranks.append((k, view, *self.law.price(view)))
         priced = max(range(len(ranks)), key=lambda i: (ranks[i][2], i))
@@ -395,6 +437,9 @@ class Engine:
             "decode", sum(r.query_tokens for r in top.requests), len(top.requests)
         )
         wall = max(device, host)
+        # A pipeline stage's decode steps are cut whole (`step_labels.PIPELINED`):
+        # a fit keeps none, so none is GPU-bound there.
+        bound = device >= host and self.law.stage is None
         self._record(
             Step(
                 seg.name,
@@ -404,7 +449,7 @@ class Engine:
                 wall,
                 device,
                 host,
-                device >= host,
+                bound,
                 ranks,
                 priced,
             )

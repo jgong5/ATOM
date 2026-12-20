@@ -275,7 +275,7 @@ def band(view: BatchView) -> str:
     """A decode batch's rung, or any other batch's token band."""
     if view.prefill:
         return _band("prefill", (1, sum_tokens(view.requests)))
-    return _band(decode_key(view.capture_rung), ())
+    return _band(decode_key(view.graph_rows), ())
 
 
 def _spelled(key) -> str:

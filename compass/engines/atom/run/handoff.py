@@ -15,7 +15,7 @@ on its wall time: the standard library's JSON and pydantic held 14.4% of the
 - A decode frontend's request body that msgspec decodes is that decoding,
   which for every body it decodes is ``json.loads``'s; ``json.loads`` reads or
   refuses any other. A relayed body is decoded once: the decoding
-  `atom.utils.compass_loop.HttpChannel` made of it to read its stamp
+  `compass.core.loop.HttpChannel` made of it to read its stamp
   (`atom.compass.carriers.decode_relayed`) comes in the request's scope, and
   the first reading of the same bytes takes it. A list of ids msgspec takes as
   non-negative ints is those ints, as pydantic returns them; pydantic coerces

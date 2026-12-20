@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""atom_digest of an atom/ package dir, replicating atom.compass.run.atom_digest without importing atom.
+"""atom_digest of an atom/ package dir and the COMPASS_ONLY files beside it (its ../ paths),
+replicating compass.engines.atom.run.atom_digest without importing atom.
 Usage: python3 digest.py ATOM_PKG_DIR RUN_INIT_PY   (RUN_INIT_PY: the compass run/__init__.py whose COMPASS_ONLY to use)
 """
 
@@ -38,8 +39,9 @@ def text(path, rel):
 
 
 d = hashlib.sha256()
-for p in sorted(root.rglob("*.py")):
-    r = p.relative_to(root)
-    if (b := text(p, r)) is not None:
+inside = [p.relative_to(root) for p in sorted(root.rglob("*.py"))]
+for r in [*inside, *(Path(k) for k in CO if k.startswith("../"))]:
+    p = root / r
+    if p.is_file() and (b := text(p, r)) is not None:
         d.update(f"{r}\0".encode() + b)
 print(d.hexdigest())

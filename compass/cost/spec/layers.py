@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .fields import BAND, BY_PATH, SCHEMA, check
+from .fields import BAND, BY_PATH, PROPERTIES, SCHEMA, check, field_at
 from .machine import (
     MachineSpec,
     _check_domain,
@@ -75,9 +75,15 @@ HEADER = (
 )
 #: What varies with the SKU alone.
 DATASHEET = (
+    "device.vendor",
     "device.name",
     "device.arch",
     "device.count_per_node",
+    "device.product_name",
+    "device.compute_units",
+    "device.capability",
+    "device.revision",
+    *(f"device.properties.{name}" for name in PROPERTIES),
     "device.memory.capacity_bytes",
     "device.memory.bandwidth_bytes_per_s",
     "device.compute.bf16_flops",
@@ -200,7 +206,7 @@ def composed(
         elif path == RATIO_CURVE:
             path = CURVE
             value = [[size, r * sheet.values[BANDWIDTH]] for size, r in value]
-        elif BY_PATH[path].of and BY_PATH[path].of not in sheet.values:
+        elif (of := field_at(path).of) and of not in sheet.values:
             continue  # an assumed derate of a peak this datasheet omits
         values[path], origins[path] = value, origin
     if CURVE in values:
@@ -212,9 +218,8 @@ def composed(
             origins.pop(field.of, None)
     pinned = dict(p.split(" ", 1) for p in key.values["software_stack"].split(" / "))
     entry = {"origin": document["provenance"]["origin"]}
-    for component, version in (pinned | {"torch": key.values["torch"]}).items():
-        values[f"device.software_pinned_to.{component}"] = version
-        origins[f"device.software_pinned_to.{component}"] = entry
+    values["device.software_pinned_to"] = pinned | {"torch": key.values["torch"]}
+    origins["device.software_pinned_to"] = entry
     values["device.ptl"], origins["device.ptl"] = key.values["ptl"], entry
     notes = (
         f"composed from the device datasheet {sheet.name} and {key} as {key.token()}"

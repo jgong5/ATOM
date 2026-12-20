@@ -69,8 +69,8 @@ def _groups(seed, widths, n=150):
         views = [
             BatchView(
                 tuple(RequestShape(1, c, True) for c in mine),
-                capture_rung=RUNG,
-                moe_rows=DP * RUNG,
+                graph_rows=RUNG,
+                moe_routed_rows=DP * RUNG,
                 moe_tokens=tokens,
                 dp_dummy=r in dummies,
                 group_dummies=len(dummies),
@@ -95,7 +95,9 @@ def _records(path, groups):
         record = _record(path / f"dp{r}.jsonl", steps, stretch)
         lines = [json.loads(line) for line in record.read_text().splitlines()]
         for line, (v, _) in zip(lines, groups):
-            line.update(dp_rank=r, moe_rows=v[r].moe_rows, moe_tokens=v[r].moe_tokens)
+            line.update(
+                dp_rank=r, moe_rows=v[r].moe_routed_rows, moe_tokens=v[r].moe_tokens
+            )
             if v[r].dp_dummy:
                 line.update(is_dummy_run=True, batch=[])
         record.write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -184,8 +186,8 @@ def _busy_records(path, seed, n, widths, span, rung=RUNG):
         views = [
             BatchView(
                 tuple(RequestShape(1, c, True) for c in mine),
-                capture_rung=rung,
-                moe_rows=DP * rung,
+                graph_rows=rung,
+                moe_routed_rows=DP * rung,
                 moe_tokens=sum(rows),
             )
             for mine in contexts
@@ -197,14 +199,16 @@ def _busy_records(path, seed, n, widths, span, rung=RUNG):
     paths = []
     for r in range(DP):
         steps = [
-            ([(1, x.context_tokens, True) for x in v[r].requests], v[r].capture_rung, t)
+            ([(1, x.context_tokens, True) for x in v[r].requests], v[r].graph_rows, t)
             for v, t in groups
         ]
         stretch = dict.fromkeys(range(len(steps)), 1 + 0.01 * r)
         record = _record(path / f"dp{r}.jsonl", steps, stretch)
         lines = [json.loads(line) for line in record.read_text().splitlines()]
         for line, (v, _) in zip(lines, groups):
-            line.update(dp_rank=r, moe_rows=v[r].moe_rows, moe_tokens=v[r].moe_tokens)
+            line.update(
+                dp_rank=r, moe_rows=v[r].moe_routed_rows, moe_tokens=v[r].moe_tokens
+            )
         record.write_text("".join(json.dumps(line) + "\n" for line in lines))
         paths.append(record)
     return paths

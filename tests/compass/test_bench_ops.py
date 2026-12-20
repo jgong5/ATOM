@@ -34,7 +34,6 @@ from atom.compass.capture.forward import decode, prefill
 from atom.compass.capture.graph import Traced, build, to_json
 from atom.compass.ir.nodes import Reduced
 from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import PINNED
 from atom.config import Config
 from atom.utils import block_convert
 from atom.utils import forward_context as fctx
@@ -4670,7 +4669,7 @@ def test_a_measured_point_is_keyed_by_the_spec_of_the_platform_it_ran_on(
     spec = MachineSpec.from_mapping(
         json.loads((TREE / "tests/compass/machines/mi308x-hjbog39.json").read_text())
     )
-    stack = {c: spec.value(f"device.software_pinned_to.{c}") for c in PINNED}
+    stack = spec.value("device.software_pinned_to")
     name, arch = spec.value("device.name"), spec.value("device.arch")
     run = {
         "device": [{"index": 6, "name": name, "arch": arch}],

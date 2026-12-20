@@ -16,12 +16,15 @@ host-staged source), pinned or not. A tensor's role is where its storage came fr
 the model's parameters, buffers and tensor attributes are weights, what
 `allocate_kv_cache` allocated is KV, what the model's forward and the sampler
 after it allocated is an activation, and anything else (the runner's buffers,
-what its input preparation allocated) is metadata. A functional collective's
-group is the aiter coordinator it belongs to (`_coordinator`).
+what its input preparation allocated) is metadata. A storage a tensor is
+rebound onto (`set_`) is held as its bytes; the rebinding runs nothing, so it is
+left out of the graph. A functional collective's group is the aiter coordinator
+it belongs to (`_coordinator`).
 
 A raw Triton or FlyDSL launch lifts to the function that issues it
 (`_Recorder`): one leaf, that function by its module and name, its parameters at
-call entry as the arguments, with whatever else the call ran folded in. An
+call entry as the arguments (a `**` parameter's items each one of its own), with
+whatever else the call ran folded in. An
 argument that is an attribute of the runner is a `ModuleRef` `runner.<attr>`;
 a NamedTuple is held as its class and fields, and any other object as pickle
 reduces it (`ir.nodes.Reduced`); one pickle cannot reduce that an attribute of
@@ -112,6 +115,10 @@ TORCH_NAMESPACES = ("aten", "prim", "prims", "_c10d_functional", "c10d")
 H2D = "atom/utils/h2d.py"
 #: Operators that ask a fake tensor where it is and run nothing on a device.
 UNDISPATCHED = ("profiler.", "prim.device")
+#: The operators that rebind a tensor onto a storage's bytes, as aiter's
+#: 4-wave MXFP8 GEMM does to write its output and scales in place: an alias,
+#: which runs nothing on a device.
+REBINDS = "aten.set_.source_Storage"
 #: DeepSeek-V4's decode attention leaves: the fp8 KV cache's, its asm kernel where
 #: that launches alone (a drafter's later pass), the bf16 one's and the persistent
 #: kernel; and its indexer's score and top-k.
@@ -535,19 +542,20 @@ def _function(name: str):
 
 
 def _call(fn, values):
-    """`fn` called with each parameter's value in `values`, by name; a
-    variadic parameter's spread."""
+    """`fn` called with each parameter's value in `values`, by name; a `*`
+    parameter's spread, and a `**` one's items, the values no parameter
+    names."""
     args, kwargs = [], {}
-    for param in inspect.signature(fn).parameters.values():
-        value = values[param.name]
-        if param.kind is param.VAR_POSITIONAL:
-            args.extend(value)
-        elif param.kind is param.VAR_KEYWORD:
-            kwargs.update(value)
+    params = inspect.signature(fn).parameters
+    for param in params.values():
+        if param.kind is param.VAR_KEYWORD:
+            kwargs |= {k: v for k, v in values.items() if k not in params}
+        elif param.kind is param.VAR_POSITIONAL:
+            args.extend(values[param.name])
         elif param.kind is param.KEYWORD_ONLY:
-            kwargs[param.name] = value
+            kwargs[param.name] = values[param.name]
         else:
-            args.append(value)
+            args.append(values[param.name])
     return fn(*args, **kwargs)
 
 
@@ -757,6 +765,8 @@ class _Recorder(TorchDispatchMode):
             why = "h2d" if stack and _where(stack[0]).startswith(H2D) else None
             if ins + outs and all(t.device.type == "cpu" for t in ins + outs):
                 why = "host"  # host arithmetic on host tensors runs no kernel
+            if name.startswith(REBINDS):
+                why = "alias"  # a tensor rebound onto a storage's bytes: no kernel
             if driverless.standing_in[0] and not name.startswith("_c10d_functional."):
                 why = "stand-in"
             slots = {a.name: v for a, v in zip(func._schema.arguments, args)}
@@ -821,7 +831,10 @@ class _Recorder(TorchDispatchMode):
             return
         frame = sys._getframe(1)
         name = f"{frame.f_globals['__name__']}:{code.co_qualname}"
-        slots = {p: frame.f_locals[p] for p in _params(code)}
+        params = _params(code)
+        slots = {p: frame.f_locals[p] for p in params}
+        if code.co_flags & inspect.CO_VARKEYWORDS:  # its `**` items, each a slot
+            slots |= slots.pop(params[-1])
         self.items.append(
             (self.layer, self._op(name, ir.NodeKind.OPAQUE_LEAF, slots, ()))
         )
@@ -945,6 +958,11 @@ class _Recorder(TorchDispatchMode):
             host = value.device.type == "cpu"
             marks = shuffled, host, host and not self.pinned(value)
             return ir.Tensor(shape, str(value.dtype), stride, role, *marks)
+        if isinstance(value, torch.UntypedStorage):
+            # What `set_` rebinds a tensor onto: its bytes, with their role. A
+            # fake one is the meta device's, which tells no host from device.
+            role = self.roles.get(StorageWeakRef(value), ir.Role.METADATA)
+            return ir.Tensor(self._dims((value.nbytes(),)), "torch.uint8", (1,), role)
         if isinstance(value, torch.nn.Module) and id(value) in self.modules:
             return ir.ModuleRef(self._layered(self.modules[id(value)]))
         if isinstance(value, str) and value in self.contexts:
@@ -2067,6 +2085,11 @@ class Tracer:
         self.reads = watch_reads()
         self.declared = driverless.install(tmpdir, arch, read)
         self.config = _config(model, tp, atom_args, real_kv=True)
+        # A capture runs no kernel either: as in a simulated server
+        # (`driverless.answer_as`), aiter's MLA planner reads the declared arch,
+        # not a device's, and aiter loads its image's modules.
+        driverless._mla_arch_as(self.declared["arch"])
+        driverless._prebuilt_kept(self.declared["arch"])
         self.stack, self.runner, self.blocks = contextlib.ExitStack(), None, 0
 
     def close(self):

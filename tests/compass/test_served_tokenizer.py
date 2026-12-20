@@ -20,11 +20,12 @@ import pytest
 
 from atom.compass import run as compass_run
 from atom.compass.backends.json_file import read_json
-from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock import LpId
 from atom.compass.run import step_grid
 from atom.compass.spec.rules import FingerprintMismatch
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import single_engine_table
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PROMPT_TOKENS, OUTPUT_TOKENS = 1000, 200

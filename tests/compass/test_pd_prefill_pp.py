@@ -55,15 +55,16 @@ from test_vertical_slice import (
 
 from atom.compass import run as compass_run
 from atom.compass.backends import KvGeometry
-from atom.compass.clock import LpId, prefill_decode_table
+from atom.compass.clock import LpId
 from atom.compass.detect.determinism import StepTable
 from atom.compass.detect.scenario import check_run, pipeline_timeline
-from atom.compass.kv import Scope, TransferModel
+from atom.compass.kv.transfer import Scope, TransferModel
 from atom.compass.runner.pp_send import StageSends
 from atom.compass.spec import MachineSpec
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.models.utils import get_pp_indices
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.held_ports import held_ports
 
 KV = "engine-D->engine-P-pp0:kv_write_req"
@@ -74,7 +75,7 @@ def _run(tmp_path, pp: int, **more) -> dict:
     return run | ({compass_run.PREFILL_PP: pp} if pp > 1 else {})
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def test_the_pp_head_hands_the_scheduler_every_poll_empty_included():
@@ -236,7 +237,7 @@ def test_a_request_prefilled_at_another_pipeline_width_is_refused_by_name(
         admitted(pd, [x], seq_factory, SEND)
 
 
-# --- with a driver ------------------------------------------------------------
+# --- the runs -----------------------------------------------------------------
 
 
 def run_pd_pp(out: Path, seed: str, pp: int, roofline: bool = False) -> dict:

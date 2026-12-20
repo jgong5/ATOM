@@ -237,6 +237,16 @@ def test_an_engine_that_reads_its_ids_at_once_returns_at_each_output_s_device_en
     assert expected_timeline(record, P, D, tars) != tars
 
 
+def test_an_engine_that_reads_its_ids_at_once_returns_once_its_draft_ends():
+    # With a drafter it reads its own draft ids too (the runner's `own_draft`),
+    # so each output forward returns at its device end, its draft's included:
+    # P + R, then a decode and a draft each.
+    R = 2.0**-10
+    record = _record(PREFILL_THEN_DECODES, PREFILL_THEN_DECODES)
+    tars = [(0.0, P + R), (P + R, P + D + 2 * R), (P + D + 2 * R, P + 2 * D + 3 * R)]
+    assert expected_timeline(record, P, D, tars, draft_s=R, defer=False) == tars
+
+
 def test_a_dummy_of_an_engine_that_reads_its_ids_at_once_returns_at_its_entry():
     # Beside its peer's prefill, rank 1's dummy reads no token, so it returns
     # at its entry and the step twice: then, and at the group's device end P.

@@ -14,8 +14,8 @@ the legacy path (``--index-cache-dtype fp8``, #4058); and DeepSeek-R1-0528's in 
 ATOM's `DeepseekV2ForCausalLM`, its attention MLA, as
 `.github/benchmark/models.json` serves it as DeepSeek-R1-0528-MXFP4.
 
-The runs need a driver, as in `test_vertical_slice`, and a model directory
-holding a config and a tokenizer: `ATOM_COMPASS_V4_FLASH_MODEL` and
+The runs start the server as `test_vertical_slice`'s do, on a model
+directory holding a config and a tokenizer: `ATOM_COMPASS_V4_FLASH_MODEL` and
 `ATOM_COMPASS_R1_MODEL`, each its config beside its checkpoint's tokenizer; no
 weight is read. The rest run anywhere: each model's meta build at TP 4, walked
 as `run.runner` walks it, every module classified and its steps priced by the
@@ -28,7 +28,6 @@ import pathlib
 
 import pytest
 import test_dp_slice
-import torch
 from capabilities import capability
 from test_dp_slice import (  # noqa: F401
     MAX_TOKENS,
@@ -76,8 +75,8 @@ def runs(request, tmp_path_factory):
     form, level = request.param
     name = FORMS[form][0]
     model = os.environ.get(name)
-    if not (torch.cuda.is_available() and model):
-        pytest.skip(f"a run needs a driver and {name} naming a model directory")
+    if not model:
+        pytest.skip(f"a run needs {name} naming a model directory")
     backend, machine = LEVELS[level]
     root = tmp_path_factory.mktemp(f"{form}-{level}")
     with pytest.MonkeyPatch.context() as mp:
@@ -116,7 +115,7 @@ def test_each_model_meets_every_scenario_check(runs):
         assert FORMS[form][2] | {"roofline.moe"} <= terms, sorted(terms)
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def _counts(modules) -> dict:

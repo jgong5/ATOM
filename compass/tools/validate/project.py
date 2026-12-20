@@ -181,15 +181,13 @@ def projection(machine: MachineSpec, cells: dict) -> dict:
     """The document of `cells`, each a record to its ATOM arguments and its
     `cell` result, priced on `machine`. An assumed arch also names the compute
     units and stepping its op_graphs were traced at, which chose their kernels."""
-    from compass.engines.atom.capture.driverless import DEVICES, REVISIONS
-
     read = sorted(set().union(*(c["read"] for _, c in cells.values())))
     assumed = {
         p: machine.value(p) for p in read if machine.origin(p)["origin"] == "assumed"
     }
-    if arch := assumed.get("device.arch"):
-        assumed["capture.compute_units"] = DEVICES[arch][0]
-        assumed["capture.revision"] = REVISIONS.get(arch, 0)
+    if "device.arch" in assumed:
+        assumed["capture.compute_units"] = machine.value("device.compute_units")
+        assumed["capture.revision"] = machine.values.get("device.revision", 0)
     return {
         "machine": {"name": machine.values["name"], "digest": machine.digest()},
         "assumed": assumed,

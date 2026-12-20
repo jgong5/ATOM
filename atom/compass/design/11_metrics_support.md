@@ -67,7 +67,7 @@ no rate denominators to correct.
 
 ```python
 # EngineCore.busy_loop and DPEngineCoreProc.busy_loop (atom/model_engine/engine_core.py)
-now = clock.now(time.monotonic)
+now = monotonic()                 # hooked: compass/engines/atom/clock_modules.py
 if now >= next_metrics_push:
     next_metrics_push = now + metrics_interval    # ATOM_METRICS_UPDATE_INTERVAL_S
     self.utility_handler.push_metrics()
@@ -77,17 +77,18 @@ await asyncio.sleep(interval)     # ATOM_METRICS_UPDATE_INTERVAL_S
 await step()                      # _refresh_metrics_once
 
 # AtomMetricsExporter.update (atom/metrics/exporter.py)
-self._last_refresh = time.time()   # through atom.utils.time_shim; "when was this snapshot taken", returned by read()
+self._last_refresh = time.time()   # `time` hooked (clock_modules.py); "when was this snapshot taken", returned by read()
 ```
 
 **Decision (owner ruling, 2026-10-02): the push and the refresh are timers on simulated
 time, marked daemon.** They follow `01` D5's rule like every other timer the CA can
-reach. The push reads the engine LP's clock through `atom.utils.clock.now`. The refresh
+reach. The push reads the engine LP's clock through the `monotonic` the clock hooks rebind
+(`compass/engines/atom/clock_modules.py`). The refresh
 sleeps on the frontend's event loop, whose `time()` is the frontend LP's clock (`01` D5.1),
 and `_last_refresh` stamps the simulated instant of the snapshot. As daemon deadlines they
 fire as usual but never keep a run alive: the run finishes when no essential work is left
-(`01` D3, #533). The frontend names its daemon timers in `DAEMON_TIMERS`
-(`atom/utils/compass_loop.py`).
+(`01` D3, #533). ATOM's adapter names its daemon timers in the loop's `daemon_timers` part
+(`compass/engines/atom/loop.py`).
 
 ### The observer: Prometheus's scrape, on simulated time
 
@@ -101,7 +102,7 @@ response `frontend->traffic:stream` (`01` D3, the channel table). The frontend s
 at its arrival time from the exporter's current snapshot, so it sees the lag of the push
 and the refresh, from the same sources as on a real system. ATOM renders it on the API
 server's thread pool (`AtomMetricsExporter.render_async`); in a simulated run that render
-is an uncharged job on the tokenizer station (`SERVICE_JOBS`, `atom/utils/compass_loop.py`),
+is an uncharged job on the tokenizer station (the loop's `service_jobs` part, `compass/engines/atom/loop.py`),
 so a scrape waits past its arrival only while tokenization holds every thread. Each sample carries its
 simulated scrape time, and `atom:metrics_last_refresh_timestamp_seconds`
 (`_AtomMetricsCollector.collect`) exports `_last_refresh`, so a staleness check compares
@@ -204,8 +205,8 @@ less.
 Classic, through prometheus_client `Histogram` instruments in multiprocess files rather
 than `HistogramMetricFamily` (D71), so the backfill route survives. Each site is handed its
 value (`RequestMetrics.observe_time_to_first_token(interval, streaming)`), and every
-duration the report reads is a delta of `atom.utils.time_shim` reads, which take the LP
-clock in a simulated run: TTFT in `atom/entrypoints/openai/request_timing.py`, inter-token
+duration the report reads is a delta of reads through a `time` the clock hooks rebind
+(`compass/engines/atom/clock_modules.py`), which take the LP clock in a simulated run: TTFT in `atom/entrypoints/openai/request_timing.py`, inter-token
 latency in `atom/entrypoints/openai/streaming_dispatch.py`, queue time and the PD KV
 transfer in `atom/metrics/scheduler.py`. The placement hazard above did not happen. The one
 exception is a worker's forward device time, from device events, which a simulated run
@@ -626,7 +627,7 @@ D72's "valid by construction" holds today, except two frontend clock reads, both
 clock under simulation. `atom:metrics_last_refresh_timestamp_seconds` is **T**: it exports
 `_last_refresh`, a simulated instant (D72). `atom:stream_longest_silence_seconds` is **D**:
 `longest_silence_seconds` (`atom/entrypoints/openai/streaming_dispatch.py`) subtracts two
-`time.monotonic()` reads through `atom.utils.time_shim`, so it is a simulated duration (`01` D5). The classes
+`time.monotonic()` reads through the hooked `time`, so it is a simulated duration (`01` D5). The classes
 exist so that the next metric is classified rather than assumed.
 
 ### How the Prometheus types map — note that one type spans several classes

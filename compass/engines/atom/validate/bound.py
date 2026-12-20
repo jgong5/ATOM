@@ -33,7 +33,7 @@ that step: its `moe_tokens` is the group's scheduled tokens, a dummy rank's
 one, and its `group_prefills` says some rank's line there, not a dummy run,
 holds a prefill row (`step_labels.group_prefills`). Under `--enable-tbo` a
 step's two-batch-overlap split, one rank's included, is the one ATOM's
-prefill rule agrees over its ranks' lines (`_split`).
+prefill rule agrees over its ranks' lines (`features.tbo_split`).
 
 Gate: a step priced above its measured time is a violation, named by its
 costliest term, an op kind (`op.<kind>`) or a module kind (`roofline.<kind>`).
@@ -81,6 +81,7 @@ from compass.cost.cost import fold_parts
 from compass.cost.provenance import Refusal
 from compass.cost.shape import sum_tokens
 from compass.cost.work import COMM, KERNEL
+from compass.engines.atom.features import tbo_split
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_labels import group_prefills, group_tokens
 
@@ -119,7 +120,7 @@ def steps(record, tbo=False, mtp=False):
         whole = None not in lines
         # num_tokens_across_dp: every rank's scheduled tokens, a dummy's one.
         group = group_tokens(lines)
-        split = _split(lines) if tbo and whole else None
+        split = tbo_split(lines) if tbo and whole else None
         for path, s in zip(paths, lines):
             if s is None or s["is_dummy_run"]:
                 continue
@@ -135,14 +136,14 @@ def steps(record, tbo=False, mtp=False):
                 continue
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
-                capture_rung=s["rung"],
-                moe_rows=s.get("moe_rows"),
-                draft_moe_rows=s.get("draft_moe_rows"),
+                graph_rows=s["rung"],
+                moe_routed_rows=s.get("moe_rows"),
+                draft_moe_routed_rows=s.get("draft_moe_rows"),
                 draft_bs=s.get("draft_bs"),
                 draft_rows=s.get("draft_rows"),
                 target_bs=s.get("target_bs"),
                 produces_output=s["produces_output"],
-                tbo_tokens=split,
+                micro_batch_tokens=split,
                 moe_tokens=group if dp else None,
                 group_prefills=dp and step in prefills,
             )
@@ -151,25 +152,6 @@ def steps(record, tbo=False, mtp=False):
                 # A block drafter's draft-KV pass precedes forward_done_event.
                 measured += s.get("d_draft_kv_ns", 0)
             yield name, view, measured * 1e-9
-
-
-def _split(lines):
-    """The two-batch-overlap split ATOM agrees over a DP group's step `lines`,
-    per micro-batch each rank's tokens, or None: each rank's vote on its
-    prefill tokens, cut at their midpoint (`prefill_tbo_vote`), then
-    `sync_dp_metadata`'s OR of the min-token bar, AND of can-split and uniform
-    prefill. A decoding rank, a dummy run among them, casts no prefill vote,
-    so the step does not split."""
-    from atom.utils.tbo import ubatching
-
-    local = []
-    for s in lines:
-        prefill = [q for q, _, d in s["rows"] if not d]
-        if not prefill:
-            return None
-        local.append(ubatching.prefill_tbo_vote(sum(prefill)))
-    meets, can, first, second = zip(*local)
-    return (first, second) if any(meets) and all(can) else None
 
 
 def _phase(view: BatchView) -> str:
@@ -411,6 +393,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
 
     driverless.install(tmpdir, arch)
     driverless._mla_arch_as(arch)
+    driverless._prebuilt_kept(arch)
     config = _config(model, tp, atom_args)
     config.parallel_config.pipeline_parallel_rank = stage
     driverless.group(
@@ -466,9 +449,10 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
     its arch. Refused: a record, or the `measure ops` run
     `ops`, that ran under another engine or other performance variables than
     this process's; two-batch overlap of decode steps."""
+    from compass.cost.deployment import Deployment
     from compass.engines.atom.run import CONTEXT_PARALLEL, ep_width, op_graph, step_grid
     from compass.engines.atom.run.modules import drafter, walk
-    from compass.pricing.roofline.step_roofline import StepRooflineBackend
+    from compass.pricing import build_backend
 
     arch = machine.value("device.arch")
     with tempfile.TemporaryDirectory(prefix="compass-bound-") as tmpdir:
@@ -514,7 +498,10 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
         config,
         ep,
         {
-            "step": StepRooflineBackend(machine, walk(tree, drafted)),
+            "step": build_backend(
+                {"step_roofline": True},
+                Deployment(machine=machine, modules=walk(tree, drafted)),
+            ),
             "op": op_graph({"store": store}, config, machine, ep),
         },
     )

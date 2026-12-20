@@ -22,7 +22,6 @@ from test_fit_samples import edit
 from test_fit_steps import (  # noqa: F401
     clients,
     fit,
-    law_key,
     planted_roots,
     record,
 )
@@ -34,11 +33,9 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
-    Axis,
     GateState,
     Key,
     Kind,
-    Row,
     machine_platform,
 )
 from atom.compass.drive import identity as drive
@@ -141,14 +138,12 @@ def test_a_fit_keys_the_platform_its_records_ran_on(
     assert copy["key"][field] == value
 
 
-def test_the_readings_are_the_spec_s_whatever_order_run_json_lists_the_stack(
-    tmp_path,
-):
+def test_the_readings_key_the_stack_in_the_order_run_json_lists_it(tmp_path):
     a = record(tmp_path / "a", 19, stack=dict(reversed(STACK.items())))
     fit(tmp_path, "fit steps --backend step-linear", a, *clients(a))
 
-    entry = ArtifactStore(tmp_path / "store").read(law_key(tmp_path / "store"))
-    cells = dict(entry.fingerprints[Row.STEP_LINEAR_LAW].cells)
+    key = json.loads((tmp_path / "out" / "step_linear_law.json").read_text())["key"]
     stated = machine_platform(MachineSpec.from_mapping(DOCUMENT))
-    assert cells[Axis.SOFTWARE_STACK].value == stated["software_stack"]
-    assert cells[Axis.DEVICE].value == stated["device"]
+    assert key["software_stack"] == "rccl 2.22.3 / aiter f4e7c7509 / rocm 7.2.4"
+    assert stated["software_stack"] == "rocm 7.2.4 / aiter f4e7c7509 / rccl 2.22.3"
+    assert key["device"] == stated["device"]

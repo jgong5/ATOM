@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Compass PD 配比 + 并行寻优指南
 
-本指南从一份 P/D 分离部署的 recipe 出发，得到 Compass 为它推荐的配置：起几个 prefill 实例、几个 decode 实例（P/D 配比，xPyD），以及每个实例的并行方式。它把 `compass advice` 的参考文档 [ADVICE.md](ADVICE.md) 的步骤按 P/D 寻优的顺序排好，并走完一个完整案例：[最新栈上的 DeepSeek-V4.1-Flash](#完整案例最新栈上的-deepseek-v41-flash)。人和 agent 走同样的步骤；agent 另外加载 [compass-advice skill](../../.claude/skills/compass-advice/SKILL_zh.md)，并遵守 ADVICE.md 的 [With an agent](ADVICE.md#with-an-agent) 规则。[English](PD_CONFIG_SEARCH.md)。
+本指南从一份 P/D 分离部署的 recipe 出发，得到 Compass 为它仿真的各个配置，每个都带 SLO 标记，由你从中选择：起几个 prefill 实例、几个 decode 实例（P/D 配比，xPyD），以及每个实例的并行方式。Compass 不推荐任何配置。它把 `compass advice` 的参考文档 [ADVICE.md](ADVICE.md) 的步骤按 P/D 寻优的顺序排好，并走完一个完整案例：[最新栈上的 DeepSeek-V4.1-Flash](#完整案例最新栈上的-deepseek-v41-flash)。人和 agent 走同样的步骤；agent 另外加载 [compass-advice skill](../../.claude/skills/compass-advice/SKILL_zh.md)，并遵守 ADVICE.md 的 [With an agent](ADVICE.md#with-an-agent) 规则。[English](PD_CONFIG_SEARCH.md)。
 
 ## 寻优依据什么
 
@@ -44,7 +44,7 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 compass advice SPACE OUT
 ```
 
-什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果是 `No recommendation`。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 是这一对 P/D 两侧的 IRSW4 校准：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。它打印的是：
+什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果里每个点的行只有它的状态，没有指标，也没有 SLO 标记。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 是这一对 P/D 两侧的 IRSW4 校准：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。它打印的是：
 
 - 两侧的卡在一个节点内、space 给出 `calibration_config` 时，是一条 [`pair/calibrate.sh`](pair/README.md) 命令（ADVICE.md 第 3 步），它录制这一对并拟合两侧；
 - 这一对超过一个节点时，是 `no calibrate.sh command:`，附它要的卡数和一个节点的卡数。
@@ -94,7 +94,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 4. 寻优
 
-现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真并排序（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
+现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
 
 ## 5. 相信排序之前
 
@@ -103,7 +103,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 6. 汇报
 
-按 `compass advice` 的打印原样给出推荐和结果表（[ADVICE.md 第 4 步](ADVICE.md#4-read-the-results)），加上每一侧的外推占比、基准候选按窗口的误差，以及寻优遇到的每条 departure 和限制。
+按 `compass advice` 的打印原样给出结果表，每个点带它的 SLO 标记，不挑任何一个（[ADVICE.md 第 4 步](ADVICE.md#4-read-the-results)），加上每一侧的外推占比、基准候选按窗口的误差，以及寻优遇到的每条 departure 和限制。
 
 ## 完整案例：最新栈上的 DeepSeek-V4.1-Flash
 
@@ -162,7 +162,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 | 1280 | 5P2D | 26 | 320,687 | 4.70 | 400 / 781 |
 | 1280 | 6P2D | 28 | 298,624 | 4.71 | 344 / 674 |
 
-没有 SLO 时，按每卡吞吐排第一的是：512 并发下的 1P1D，768 并发下的 2P1D（即 recipe 在该并发的形状），以及 1280 并发下的 2P1D；它们的 TTFT p90 分别是 9.5 s、1.4 s 和 12.5 s。加上 TTFT 上限，推荐才会移到 prefill 实例更多的形状。
+每卡吞吐最高的是：512 并发下的 1P1D，768 并发下的 2P1D（即 recipe 在该并发的形状），以及 1280 并发下的 2P1D；它们的 TTFT p90 分别是 9.5 s、1.4 s 和 12.5 s。TTFT p90 上限设为 5 s 时，第一个和最后一个标记为未满足，在这两个并发下满足它的形状都有更多 prefill 实例。
 
 对照 recipe 的真实运行（`analysis/errA*.txt`，仿真除以真实再减一）：c512 2P1D 全程，每卡吞吐 −1.1%，ITL p50 +5.5%，TTFT p50 +9.8%；c1280 3P1D 在 0 到 900 s 和 900 到 1800 s，分别为 −0.4% 和 −0.2%，+0.5% 和 +0.5%，+8.9% 和 +7.7%。真实的 c768 运行，以及 c1280 约 2,000 s 之后，遇到 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），抬高了它们的 TTFT，任何仿真都不建模这一点。
 
@@ -170,10 +170,11 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 上面的步骤仿真的是集成分支头部所带的 ATOM。law 的键包含录制所跑的那棵树的 ATOM digest（`compass/engines/atom/run/__init__.py::atom_digest`），所以 law 只服务于和它的录制相同的 ATOM。完整案例就是这样仿真 recipe 自己的树的。它的记录是案例目录 `/share_nfs/xingjche/c512opt/` 下的 `ALIGNMENT.md`，下面案例的文件路径都相对于这个目录。
 
-**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/pair/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`compass/engines/atom/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
+**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/pair/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`，以及该提交里有的 LP 运行时和时钟 shim `compass/core/{runtime,time_shim,zmq_shim}.py`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`compass/engines/atom/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
 
 ```bash
-mkdir -p $D && git -C $T archive <commit> atom | tar -x -C $D
+mkdir -p $D && git -C $T archive <commit> atom \
+  $(git -C $T ls-tree --name-only <commit> -- compass/core/runtime.py compass/core/time_shim.py compass/core/zmq_shim.py) | tar -x -C $D
 python3 $T/scripts/compass/pair/digest.py $D/atom $T/compass/engines/atom/run/__init__.py
 ```
 
@@ -197,7 +198,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 - **冲突**保留用户的行为和 Compass 的钩子，两边各加各的就都保留。案例里：`protocol.py` 改用 Compass 的 time shim，Mooncake 连接器两边的常量都保留，MoE 和 kernel 文件取用户的。
 - **Compass 路径以外的文件**，按集成分支上改过它的提交分：只有 Compass 的提交，保留；只有其他提交，取用户的版本（`git checkout <commit> -- <file>`，用户树里没有的就删掉）；两类都有，保留 Compass 的部分，其余取用户的。后两类里，Compass 依赖的部分都保留。案例的依赖列在 ALIGNMENT.md 第 2 节：CAP-2（[#150](https://github.com/jgong5/ATOM/pull/150)）、路由的 fan-out 超时（[#478](https://github.com/jgong5/ATOM/pull/478)）、`--spec-decode-acceptance-rates`（[#1523](https://github.com/jgong5/ATOM/pull/1523)）、atomesh 构建戳（[#1153](https://github.com/jgong5/ATOM/pull/1153)）、offload 的 `lookup_would_defer` 时钟（[#3759](https://github.com/jgong5/ATOM/issues/3759)）、连接器工厂的延迟导入、V4.1 连接器拒绝的措辞、路由的 load guard 类型、agent-team 文档和测试。第三条命令什么都没列出的文件，是在某次合并的冲突解决里改的：案例的 `kv_store/scheduler.py` 只有 Compass 的时钟读取，保留。
-- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。按设计会失败的测试只有两种：测集成分支上退回用户版本、又不是 Compass 依赖的功能的测试，以及测头部 digest 下入库 laws 的测试。测 Compass 依赖部分的测试失败，说明对齐丢了这部分：把它加回来。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里修，digest 不变：案例的 `e24b6af82`、`33e0d1fdb` 和 `7c940caa2` 不在头部上，所以带同样功能的树需要类似的修改。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `atom.utils.clock` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
+- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。按设计会失败的测试只有两种：测集成分支上退回用户版本、又不是 Compass 依赖的功能的测试，以及测头部 digest 下入库 laws 的测试。测 Compass 依赖部分的测试失败，说明对齐丢了这部分：把它加回来。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里、LP 运行时实跑代码之外修，digest 不变：案例的 `e24b6af82`、`33e0d1fdb` 和 `7c940caa2` 不在头部上，所以带同样功能的树需要类似的修改。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `atom.utils.clock` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
 
 案例的每个判断都在 ALIGNMENT.md 第 2、4、5 节。对齐不用 GPU；案例的提交从 `a118d04b8` 到 `d235a70fb`，跨 3.5 小时。
 
@@ -206,13 +207,13 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 1. **校准**按[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，卡数和耗时见它的表。每个实例的 `run.json` 记下树的 digest（`host_key.atom`），拟合按它给 laws 建键（`compass/pricing/step/fit/samples.py`），运行按自己的 digest 查找（`compass/engines/atom/drive/runfile.py::law_readings`）。
 2. **单独的 store**，每个 `--store` 都指向它，目标机的平台读数也放进去：案例的 `perry/ours/fitout/cbfit3/store`。用户树新增、而 `compass/engines/atom/run/step_grid.py::keyed_env` 不建键的变量，比如案例的 `ATOM_MEGA_MOE_QUANT`，不改变键：一个 store 的所有录制里它要取同一个值。
 3. **每一侧的显存读数**：在该侧的卡上跑 `compass measure memory`，做法同案例的 `recL.sh`：这里没有检查会打印这条命令。
-4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有排序：案例自己把网格的指标列成表。
+4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有结果表：案例自己把网格的指标列成表。
 
-**保持更新。** 合并只改了 `COMPASS_ONLY` 跳过的内容，或没有改 `atom/` 下的 Python 时，digest 不变，它下面的 laws 都还能用：合并前后各跑一次 `digest.py`。案例的 `a925f8687` 合入 `647be38f0`，只改 Compass 路径，前后都是 `65213876eabd…`；`209a8fcc1`（decode law 的树，`calD/calD_go.sh`）和 `4eb110eb5`（网格的树，`gridq8.sh`）是 `3ba91c202` 之上的 Compass 工作，都打印 `8b5d3fa5abfa…`。合并带进其他 ATOM 文件时，按上面的分类处理；digest 仍然变了，就要重新校准。
+**保持更新。** 合并只改了 `COMPASS_ONLY` 跳过的内容，或既没有改 `atom/` 下的 Python、也没有改 `compass/core/{runtime,time_shim,zmq_shim}.py` 里 LP 运行时和时钟 shim 的实跑代码时，digest 不变，它下面的 laws 都还能用：合并前后各跑一次 `digest.py`。案例的 `a925f8687` 合入 `647be38f0`，只改 Compass 路径，前后都是 `65213876eabd…`；`209a8fcc1`（decode law 的树，`calD/calD_go.sh`）和 `4eb110eb5`（网格的树，`gridq8.sh`）是 `3ba91c202` 之上的 Compass 工作，都打印 `8b5d3fa5abfa…`。合并带进其他 ATOM 文件时，按上面的分类处理；digest 仍然变了，就要重新校准。
 
 **案例遇到的限制。**
 
-- 没有 `compass advice`：没有候选状态、排序和 dashboard。
+- 没有 `compass advice`：没有候选状态、SLO 标记和 dashboard。
 - Compass 的 op 级捕获没有跟上用户的模型代码：`compass measure ops` 和 step roofline 用不了；从录制拟合的 laws 不受影响（ALIGNMENT.md 第 4 节）。
 - 路由是对齐树的 `atom/mesh`，从它构建，不是用户真跑用的二进制（ALIGNMENT.md 第 1 节）。
 

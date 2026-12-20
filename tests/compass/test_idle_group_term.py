@@ -155,11 +155,11 @@ def _idle(rung="1"):
     """An idle group's dummy forward on rank 0 of 2, at `rung`."""
     return BatchView(
         (RequestShape(1, 1, True),),
-        capture_rung=None if rung == EAGER else int(rung),
+        graph_rows=None if rung == EAGER else int(rung),
         dp_dummy=True,
         group_dummies=2,
         dp_rank=0,
-        moe_rows=2,
+        moe_routed_rows=2,
         moe_tokens=0,
         group_max_tokens=1,
     )

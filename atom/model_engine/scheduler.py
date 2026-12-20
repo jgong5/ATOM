@@ -27,6 +27,7 @@ import logging
 import math
 import struct
 import threading
+import time
 from collections import Counter, deque
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, NamedTuple
@@ -73,7 +74,6 @@ from atom.observability import tracing
 from atom.sampling_params import RequiredChannel
 from atom.structured_output import StructuredRequest, is_structured
 from atom.utils import envs, get_hf_text_config
-from atom.utils import time_shim as time
 from atom.utils.selector import attn_family
 
 if TYPE_CHECKING:

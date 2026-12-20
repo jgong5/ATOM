@@ -73,7 +73,7 @@ SPEC = platform_arg(
 
 
 def _price(rows, rung, history=0.0):
-    view = BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=rung)
+    view = BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
     if view.prefill:
         c = PREFILL
         q = np.array([r[0] for r in rows])
@@ -172,7 +172,7 @@ def _record(path, steps, stretch=None):
 
 
 def _view(rows, rung=None):
-    return BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=rung)
+    return BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
 
 
 def _fit(records, form="base", dp=1):
@@ -913,8 +913,13 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
     src, tree = Path(atom.__file__).parent, tmp_path / "atom"
     (tree / "utils").mkdir(parents=True)
     (tree / "model_engine").mkdir()
-    for name in ("clock", "compass_loop", "zmq_shim"):
+    for name in ("clock", "compass_loop", "time_shim", "zmq_shim"):
         shutil.copy(src / f"utils/{name}.py", tree / f"utils/{name}.py")
+    (tmp_path / "compass/core").mkdir(parents=True)
+    for name in ("time_shim", "zmq_shim"):
+        shutil.copy(
+            src / f"../compass/core/{name}.py", tree / f"../compass/core/{name}.py"
+        )
     shutil.copy(src / "model_engine/scheduler.py", tree / "model_engine/scheduler.py")
     monkeypatch.setattr(atom, "__file__", str(tree / "__init__.py"))
     config = SimpleNamespace(
@@ -942,15 +947,17 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
             shutil.copy(src / name, tree / name)
 
     body = "\n    edited = 1\n"
-    assert (
-        edited("utils/clock.py", "class LPRuntime:\n", "class LPRuntime:" + body) == key
-    )
-    assert (
-        edited("utils/zmq_shim.py", "class _Socket:\n", "class _Socket:" + body) == key
-    )
+    assert edited("utils/clock.py", "\n", "\nedited = 1\n") == key
+    assert edited("utils/time_shim.py", "\n", "\nedited = 1\n") == key
+    assert edited("utils/zmq_shim.py", "\n", "\nedited = 1\n") == key
+    core = "../compass/core/"
+    socket = "class _Socket:\n"
+    assert edited(core + "zmq_shim.py", socket, socket[:-1] + body) == key
+    read_time = "def read_time() -> float:\n"
+    assert edited(core + "time_shim.py", read_time, read_time[:-1] + body) == key
     assert edited("utils/compass_loop.py", "\n", "\nedited = 1\n") == key
-    assert edited("utils/clock.py", "\ndef now(", "\nedited = 1\ndef now(") != key
-    assert edited("utils/zmq_shim.py", "def __getattr__", "def _getattr") != key
+    assert edited(core + "zmq_shim.py", "def __getattr__", "def _getattr") != key
+    assert edited(core + "time_shim.py", "def read_monotonic", "def _read") != key
     assert edited("model_engine/scheduler.py", "\n", "\nedited = 1\n") != key
 
 
@@ -962,10 +969,13 @@ def test_the_host_key_hashes_clock_code_by_whether_a_real_run_reaches_it(
 
     import atom
     from atom.compass.run import host_key
+    from compass.core import runtime
 
-    src, tree = Path(atom.__file__).parent, tmp_path / "atom"
-    (tree / "utils").mkdir(parents=True)
-    shutil.copy(src / "utils/clock.py", tree / "utils/clock.py")
+    src, tree = Path(runtime.__file__), tmp_path / "atom"
+    moved = tmp_path / "compass/core/runtime.py"
+    tree.mkdir()
+    moved.parent.mkdir(parents=True)
+    shutil.copy(src, moved)
     monkeypatch.setattr(atom, "__file__", str(tree / "__init__.py"))
     config = SimpleNamespace(
         model=str(tmp_path / "model"),
@@ -980,11 +990,11 @@ def test_the_host_key_hashes_clock_code_by_whether_a_real_run_reaches_it(
         enable_tbo=False,
         enable_tbo_decode=False,
     )
-    text = (src / "utils/clock.py").read_text()
+    text = src.read_text()
 
     def key(old="", new=""):
         assert old in text
-        (tree / "utils/clock.py").write_text(text.replace(old, new, 1))
+        moved.write_text(text.replace(old, new, 1))
         return host_key(config)["atom"]
 
     base = key()
@@ -993,8 +1003,11 @@ def test_the_host_key_hashes_clock_code_by_whether_a_real_run_reaches_it(
     assert key("#: The `torch.distributed` collectives", "\n\n#: The ones") == base
     assert key("return True\n\n\ndef settle", "return False\n\n\ndef settle") == base
     assert key("REPLY_WAIT_S = 10.0", "REPLY_WAIT_S = 20.0") == base
+    assert key('STEP = "step"', 'STEP = "steps"') == base
     assert key(" or (reply.predicted_s,)", "") != base
     assert key('_installed: "LPRuntime | None" = None', "_installed = None") != base
+    assert key("\ndef now(", "\nedited = 1\ndef now(") != base
+    assert key("rt.notify(STEP)", "rt.notify(STEP)\n        rt.notify(STEP)") != base
 
 
 def test_the_host_key_leaves_out_a_listed_files_module_docstring(tmp_path, monkeypatch):
@@ -1018,18 +1031,21 @@ def test_the_host_key_leaves_out_a_listed_files_module_docstring(tmp_path, monke
         enable_tbo_decode=False,
     )
 
+    (tmp_path / "compass/core").mkdir(parents=True)
+    shim = "../compass/core/zmq_shim.py"
+
     def key(name, doc, now=0):
-        body = f"class LPRuntime:\n    x = 1\n\ndef now():\n    return {now}\n"
-        (tree / "utils" / name).write_text(f'"""{doc}"""\n\n{body}')
+        body = f"class _Socket:\n    x = 1\n\ndef now():\n    return {now}\n"
+        (tree / name).write_text(f'"""{doc}"""\n\n{body}')
         try:
             return host_key(config)["atom"]
         finally:
-            (tree / "utils" / name).unlink()
+            (tree / name).unlink()
 
-    base = key("clock.py", "One.")
-    assert key("clock.py", "One,\nthen\ntwo.") == base
-    assert key("clock.py", "One.", now=1) != base
-    assert key("other.py", "One.") != key("other.py", "Two.")
+    base = key(shim, "One.")
+    assert key(shim, "One,\nthen\ntwo.") == base
+    assert key(shim, "One.", now=1) != base
+    assert key("utils/other.py", "One.") != key("utils/other.py", "Two.")
 
 
 def test_a_run_refuses_host_laws_fitted_under_another_key(tmp_path, monkeypatch):
@@ -1400,10 +1416,10 @@ def test_a_dp_law_is_held_out_run_by_run_and_validates_each_steps_costliest_rank
         {t.provenance.validated for t in backend.price(v).terms} == {True}
         for v in views
     )
-    far = BatchView((RequestShape(1, 10**6, True),) * 4, capture_rung=4)
+    far = BatchView((RequestShape(1, 10**6, True),) * 4, graph_rows=4)
     assert not any(t.provenance.validated for t in backend.price(far).terms)
     # The cheaper ranks' rows reach this shape; no step's costliest rank does.
-    cheap = BatchView((RequestShape(1, 10_000, True),) * 3, capture_rung=4)
+    cheap = BatchView((RequestShape(1, 10_000, True),) * 3, graph_rows=4)
     assert not any(t.provenance.validated for t in backend.price(cheap).terms)
 
 
@@ -1415,7 +1431,7 @@ def test_a_dp_law_blind_to_context_hulls_each_step_by_its_rank_of_most_context(
     monkeypatch.setattr(dp, "DP", 2)
 
     def step(context):
-        return BatchView((RequestShape(1, context, True),) * 2, capture_rung=2)
+        return BatchView((RequestShape(1, context, True),) * 2, graph_rows=2)
 
     records = []
     for seed in (0, 1):

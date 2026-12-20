@@ -9,7 +9,7 @@
 
 - **只给前向计价。** ATOM 的调度器、前缀缓存、KV 池、API server 和路由都作为真实代码跑在仿真时钟上，和所有 Compass 运行一样（[设计文档](../../atom/compass/design/README.md)）。
 - **一步是各模块 roofline 之和。** 一个 rank 的每个模块从 ATOM 在 meta 设备上构建的模型中读出，耗时为 `max(t0, F / peak, M / BW(M))` 加上它参与的集合通信，峰值取卡上可达的峰值：在卡上探测的平台读数，没有则取 datasheet（[10_analytical_laws.md，D64](../../atom/compass/design/10_analytical_laws.md#d64-the-attainable-peak-roofline-at-step-and-op-level)）。不拟合任何东西；没有计价公式的模块按名字拒绝。
-- **不计 host 时间。** 没有 host law 的运行把调度、输入准备、kernel 发射、tokenizer、HTTP 接收和转发都记为 0 s，进程之间的每一跳取下限 2^-14 s（`compass/engines/atom/run/__init__.py::HOP_FLOOR_S`）。运行摘要在 `uncharged_host_terms` 和 `unmeasured_hops` 下列出它们。
+- **不计 host 时间。** 没有 host law 的运行把调度、输入准备、kernel 发射、tokenizer、HTTP 接收和转发都记为 0 s，进程之间的每一跳取下限 2^-14 s（`compass/engines/atom/topology.py::HOP_FLOOR_S`）。运行摘要在 `uncharged_host_terms` 和 `unmeasured_hops` 下列出它们。
 - **是下界，不是预测。** roofline 对 GEMM 的 tile 跳变和 attention 的平台段是平滑的（[D65](../../atom/compass/design/10_analytical_laws.md#d65-four-places-roofline-is-known-to-be-wrong-with-numbers)），它自己的门槛是计价不超过实测时间（[D67.1](../../atom/compass/design/10_analytical_laws.md#d671-the-accuracy-goal-for-the-analytical-method)）。所以结果用来在形状之间排序，不拿去和真实运行对比打分。在 2026-12-04 的实验里（[下文](#与-2026-12-04-实验对照)），recipe 的 c512 2P1D 在 roofline 下 P90 交互性为 413 tok/s/user，用真实录制拟合的 step linear law 为 230，真实运行为 225；两种仿真都把一个 D DEP8 排在两个 D DEP4 之前。
 - **显存来自真实启动。** 每一侧的 KV 池按该侧配置真实启动一次时取得的显存读数确定大小，和用 law 时一样。
 
@@ -180,7 +180,7 @@ wait $DEPLOY; echo "deploy.sh exit $?"
 
 ### 5. 读报告
 
-用浏览器打开 `$OUT/report.html`：运行本身，含每一侧的参数和机器规格；负载；主要指标；可信度；以及每个请求拆成排队、prefill、KV 传输和 decode 的耗时。对只用 roofline、带 Store 的运行，页面上有两行读错了：运行的后端显示为 `no backend stated`，请求拆分里 LMCache 存储的 token 数为负（[#4588](https://github.com/jgong5/ATOM/issues/4588)）。页面上的数字都来自 `$OUT` 里的文件，下面两条命令打印做比较需要的那些。主要指标是 InferenceX 的定义，`compass advice` 也按它们排序（[19_adoption.md，D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）：
+用浏览器打开 `$OUT/report.html`：运行本身，含每一侧的参数和机器规格；负载；主要指标；可信度；以及每个请求拆成排队、prefill、KV 传输和 decode 的耗时。对只用 roofline、带 Store 的运行，页面上有两行读错了：运行的后端显示为 `no backend stated`，请求拆分里 LMCache 存储的 token 数为负（[#4588](https://github.com/jgong5/ATOM/issues/4588)）。页面上的数字都来自 `$OUT` 里的文件，下面两条命令打印做比较需要的那些。主要指标是 InferenceX 的定义，`compass advice` 也按它们展示（[19_adoption.md，D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）：
 
 ```bash
 PYTHONPATH=$T python3 -c 'import sys; from atom.compass.validate import curves; print(curves.metrics(sys.argv[1], simulated=True))' $OUT
@@ -226,7 +226,7 @@ unmeasured hops: ['admission_s', 'decode_hops.ipc_out_s', 'decode_hops.ipc_s', '
 
 ### 6. 一次寻优
 
-space 文件用 `"backend": "step_roofline"` 指定 step roofline，`compass advice` 就只凭读数检查、仿真并给候选排序。其余都按 ADVICE.md：字段和把 recipe 抄进 block 的规则（[第 1 步](ADVICE.md#1-fill-the-space-file)）、roofline 下有哪些不同（[A search on the step roofline alone](ADVICE.md#a-search-on-the-step-roofline-alone)），以及结果（[第 4 步](ADVICE.md#4-read-the-results)）。本案例的 space 文件 `$DATA/space.json` 放第 0 到 2 步的输入，两种形状作为一个维度。它的 `common` block 以 recipe 行 `ROCm/ATOM recipes/DeepSeek-V4.1-Flash-PD.md, c256: P DEP4, D DEP8, MegaMoE (#778's sides)` 为 `basis`，并按第 0 步设置两侧：`args` 为去掉 `--model` 的 `ARGS`，`env` 为 shell 里的环境变量，`mooncake_store` 为 Store 的条目，每一侧自己的参数和 `PREFILL_ENV` 放在它的 `prefill` 和 `decode` block 里。其余字段原样如下（路径写作 `<data dir>`）：
+space 文件用 `"backend": "step_roofline"` 指定 step roofline，`compass advice` 就只凭读数检查和仿真候选。其余都按 ADVICE.md：字段和把 recipe 抄进 block 的规则（[第 1 步](ADVICE.md#1-fill-the-space-file)）、roofline 下有哪些不同（[A search on the step roofline alone](ADVICE.md#a-search-on-the-step-roofline-alone)），以及结果（[第 4 步](ADVICE.md#4-read-the-results)）。本案例的 space 文件 `$DATA/space.json` 放第 0 到 2 步的输入，两种形状作为一个维度。它的 `common` block 以 recipe 行 `ROCm/ATOM recipes/DeepSeek-V4.1-Flash-PD.md, c256: P DEP4, D DEP8, MegaMoE (#778's sides)` 为 `basis`，并按第 0 步设置两侧：`args` 为去掉 `--model` 的 `ARGS`，`env` 为 shell 里的环境变量，`mooncake_store` 为 Store 的条目，每一侧自己的参数和 `PREFILL_ENV` 放在它的 `prefill` 和 `decode` block 里。其余字段原样如下（路径写作 `<data dir>`）：
 
 ```json
 {
@@ -262,16 +262,11 @@ the reuse check at 9a1d55e0105a8b8f296aca1e4140228360a288a1 (origin/feature/atom
 然后是结果，表的各列见 ADVICE.md 的[第 4 步](ADVICE.md#4-read-the-results)：
 
 ```
-1p1d | 64 | 37959.4 | 1555.5 | 530.06 | 308.49 | 0.423 | 3.274 | yes | yes | ungraded | analytical 59.4%, declared 40.6% | 0.0% | - | 1p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 64, covered unknown; decode 64, covered unknown | -
-2p1d | 64 | 28797.7 | 1175.5 | 537.03 | 363.91 | 0.286 | 3.227 | yes | yes | ungraded | analytical 59.8%, declared 40.2% | 0.0% | - | 2p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 32, covered unknown; decode 64, covered unknown | -
-Recommended: 1p1d at concurrency 64: 37959.4 tok/s/GPU, 1555.5 computed; p90 interactivity 530.06 tok/s/user, 308.49 E2E-normalized; p90 TTFT 0.423 s; p90 E2E latency 3.274 s.
-Shape: 1p1d; router arguments: --backend atom --disable-health-check --disable-circuit-breaker --disable-retries.
-Runner-up: 2p1d at concurrency 64: 28797.7 tok/s/GPU, 1175.5 computed; p90 interactivity 537.03 tok/s/user, 363.91 E2E-normalized; p90 TTFT 0.286 s; p90 E2E latency 3.227 s; the recommendation's 37959.4 tok/s/GPU against its 28797.7.
-Confidence: ungraded; priced analytical 59.4%, declared 40.6%; 0.0% of steps extrapolated.
-Laws: none; the step roofline alone priced every step.
+1p1d | 64 | 37959.4 | 1555.5 | 530.06 | 308.49 | 0.423 | 3.274 | met | yes | ungraded | analytical 59.4%, declared 40.6% | 0.0% | - | 1p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 64, covered unknown; decode 64, covered unknown | -
+2p1d | 64 | 28797.7 | 1175.5 | 537.03 | 363.91 | 0.286 | 3.227 | met | yes | ungraded | analytical 59.8%, declared 40.2% | 0.0% | - | 2p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 32, covered unknown; decode 64, covered unknown | -
 ```
 
-每个点的指标和第 3、4 步的相同：寻优用同样的参数启动同样的部署。没有 SLO 时它推荐每卡吞吐最高的 1P1D；如果给 P90 TTFT 设一个介于 0.286 s 和 0.423 s 之间的上限，推荐就会变成 2P1D。`covered unknown` 表示没有校准给出覆盖的负载，而只用 roofline 时本来就没有校准。
+每个点的指标和第 3、4 步的相同：寻优用同样的参数启动同样的部署。没有 SLO 时两个点都满足，也都在前沿上：1P1D 的每卡吞吐更高，2P1D 的 P90 TTFT 更低。如果给 P90 TTFT 设一个介于 0.286 s 和 0.423 s 之间的上限，1P1D 的标记会变成 `p90 TTFT 0.423 s over` 该上限，2P1D 仍是 `met`；部署哪个由用户选择。`covered unknown` 表示没有校准给出覆盖的负载，而只用 roofline 时本来就没有校准。
 
 ## 与 2026-12-04 实验对照
 

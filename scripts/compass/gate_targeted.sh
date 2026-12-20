@@ -14,17 +14,24 @@
 #                      the first card in HIP_VISIBLE_DEVICES, which takes a
 #                      driver; else the CPU container. In the GPU container the
 #                      caller sets the driver-run inputs gate_gpu.sh names
-#   the inputs         COMPASS_GATE_INPUTS and ATOMESH, as in gate_cpu.sh
+#   the inputs         COMPASS_GATE_INPUTS and ATOMESH, as in gate_cpu.sh;
+#                      in the GPU container only where COMPASS_GATE_INPUTS is set
 #   the smoke's model  ATOM_COMPASS_CCTRACES_MODEL (GPU)
 #   the harness wheel  COMPASS_AGENTX_HARNESS, as in gate_cpu.sh
+#   the processes      COMPASS_GATE_JOBS, the pytest processes the selection
+#                      runs in, in the CPU container (default as many as
+#                      gate_cpu.sh runs)
 #
 # In the CPU container a selected file runs unless it is under tests/plugin/, in
 # cpu_gate_exclude.txt, or has a test that skipped for want of gate_gpu.sh's
-# driver-run inputs; any of those makes the run exit 98, naming the file. With
-# COMPASS_GATE_INPUTS set, a skip whose reason names only inputs the run set
-# fails it with 92 instead: that test had them and still did not run. In the
-# GPU container every selected file runs but those under tests/plugin/ and those
-# gpu_gate_skip.txt leaves out on the target (98 again), the cc-traces smoke
+# driver-run inputs; any of those makes the run exit 98, naming the file. A
+# tree with the scenario tests refuses to run there without COMPASS_GATE_INPUTS
+# and ATOMESH, as gate_cpu.sh does, and a skip whose reason names only inputs
+# the run set fails it with 92: that test had them and still did not run. In the
+# GPU container every selected file runs but those under tests/plugin/, those
+# gpu_gate_skip.txt leaves out on the target, and, where it says the target's
+# nodes hold no driver-run inputs, those with a capability-marked case, which
+# gate_gpu.sh leaves out there too (98 again), the cc-traces smoke
 # apart, with its own model as its slice model, as in gate_gpu.sh; a driver-run
 # skip fails the run with 92, unless gpu_gate_skip.txt says the target's nodes
 # hold no driver-run inputs. A selected file that collects no test passes. A
@@ -59,23 +66,32 @@ for arg in "$@"; do
     esac
 done
 ARGS=("$@")
+JOBS=${COMPASS_GATE_JOBS:-$((DEFAULT_SHARDS + DEFAULT_REST_SHARDS))}
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || finish 95 "COMPASS_GATE_JOBS=$JOBS is not a count of 1 or more; nothing was run"
 
 ROOT=$(compass_tree_root) || finish $? "the tree to measure could not be resolved; nothing was run"
 cd "$ROOT" || finish 90 "cannot cd into the tree; nothing was run"
 compass_env "$ROOT"
 compass_require_tree "$ROOT" || finish $? "atom does not import from this tree; nothing was run"
 compass_describe "$ROOT"
-compass_gate_inputs "$ROOT" || finish $? "$WHY; nothing was run"
+CARD=${HIP_VISIBLE_DEVICES:-0}
+ARCH=$(compass_gpu_arch "${CARD%%,*}")
+GPU=${ARCH:+1}
+# The CPU container requires the scenario cases' inputs, as gate_cpu.sh does;
+# the GPU container takes the driver-run inputs gate_gpu.sh names instead.
+if [ -z "$GPU" ] || [ -n "${COMPASS_GATE_INPUTS:-}" ]; then
+    compass_gate_inputs "$ROOT" || finish $? "$WHY; nothing was run"
+fi
 
 compass_changed "$ROOT" "${COMPASS_INTEGRATION_REF:-feature/atomcompass_new}" || finish $? "$WHY; nothing was run"
 [ -z "$CHANGED_UNKNOWN" ] || finish 98 "unknown which files this change touches: $CHANGED_UNKNOWN; nothing was run"
 
 # The test files pytest collects (test_*.py, *_test.py) that the change adds or
-# edits; one it deletes has nothing left to run.
+# edits, each once; one it deletes has nothing left to run.
 SEL=()
 while IFS= read -r f; do
     [[ $f =~ ^tests/(.*/)?(test_[^/]*|[^/]*_test)\.py$ ]] && [ -f "$f" ] && SEL+=("$f")
-done <<<"$CHANGED"
+done < <(sort -u <<<"$CHANGED")
 # A change to the compass package or to the root pyproject.toml, which holds
 # its import contracts, also runs the contracts' test.
 LAYERS=tests/compass/test_layers.py
@@ -83,12 +99,13 @@ if grep -qE '^(compass/|pyproject\.toml$)' <<<"$CHANGED" && ! grep -qxF "$LAYERS
     SEL+=("$LAYERS")
 fi
 [ "${#SEL[@]}" -gt 0 ] || { printf 'select: none (%s)\n' "$CHANGED_SRC"; finish 0; }
+# The MLPerf Endpoints client's tests run, or the gate refuses (_lib.sh, compass_mlperf).
+if printf '%s\n' "${SEL[@]}" | grep -qx tests/compass/test_mlperf_endpoints.py; then
+    compass_mlperf "$ROOT" || finish $? "$WHY; nothing was run"
+fi
 
-CARD=${HIP_VISIBLE_DEVICES:-0}
-ARCH=$(compass_gpu_arch "${CARD%%,*}")
-GPU=${ARCH:+1}
 NO_DRIVER_RUN=
-ALONE_FILES=()
+ALONE_FILES=() MARKED=()
 if [ -n "$GPU" ]; then
     printf 'gpu:    %s, card %s\n' "$ARCH" "${CARD%%,*}"
     IGN=(--ignore=tests/plugin)
@@ -97,6 +114,14 @@ if [ -n "$GPU" ]; then
         [ "$f" = driver-run ] && NO_DRIVER_RUN=1 || IGN+=(--ignore="$f")
     done < <(compass_gpu_skip_lines "$ARCH")
     LEFT="gpu_gate_skip.txt leaves it out on $ARCH"
+    # On a target whose nodes hold no driver-run inputs, a selected file with a
+    # capability-marked case is left out too, as gate_gpu.sh leaves it out there.
+    if [ -n "$NO_DRIVER_RUN" ]; then
+        mapfile -t COMPASS_SEL < <(printf '%s\n' "${SEL[@]}" | grep '^tests/compass/')
+        [ "${#COMPASS_SEL[@]}" -eq 0 ] || mapfile -t MARKED < <(compass_marked_files "$ROOT" "${COMPASS_SEL[@]}")
+    fi
+    # One process, as gate_gpu.sh runs its files on the one card.
+    JOBS=1
 else
     compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
     compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"
@@ -111,6 +136,9 @@ for f in "${SEL[@]}"; do
         why=$LEFT
         [ "$i" != tests/plugin ] || why="tests/plugin needs sglang and vllm, in no image"
     done
+    if [ -z "$why" ] && printf '%s\n' "${MARKED[@]}" | grep -qxF -- "$f"; then
+        why="$ARCH's nodes hold no driver-run inputs, so the CPU container runs this scenario file"
+    fi
     [ -z "$why" ] && RUN+=("$f") || NEED+=("$f: $why")
 done
 printf 'select: %s file(s) (%s), %s run here\n' "${#SEL[@]}" "$CHANGED_SRC" "${#RUN[@]}"
@@ -121,8 +149,9 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     compass_harness "$ROOT" || finish $? "$WHY; nothing was run"
     export CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true}
     [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] || compass_cargo_lock "$ROOT/atom/mesh"
-    LOG=$(mktemp) || finish 96 "mktemp failed; nothing was run"
-    trap 'rm -rf "${HARNESS:-}" "$LOG"' EXIT
+    LOGS=$(mktemp -d) || finish 96 "mktemp failed; nothing was run"
+    LOG=$LOGS/log
+    trap 'rm -rf "${HARNESS:-}" "$LOGS"' EXIT
     mapfile -t ALL < <(find tests \( -name 'test_*.py' -o -name '*_test.py' \) | sort)
     # run_tests FILE...: one process that collects all of tests/, as
     # gate_cpu.sh's do, and deselects every test file but FILE...: run alone, a
@@ -140,7 +169,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             scope+=("${desel[@]/#/--deselect=}")
         fi
         python -m pytest "${scope[@]}" -q --no-header -p no:cacheprovider \
-            "${ARGS[@]}" -rfEs 2>&1 | tee -a "$LOG"
+            "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
         rc=${PIPESTATUS[0]}
         printf '\npytest: rc=%s\n' "$rc"
         if [ "$rc" -eq 5 ]; then
@@ -149,6 +178,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             RC=$rc
         fi
     }
+    compass_own "" "$LOGS/t0"
     # The cc-traces smoke replays turns longer than the slice model's context,
     # so in the GPU container it runs alone, as gate_gpu.sh runs it.
     SMOKE=tests/compass/test_cctraces_sim_smoke.py
@@ -162,7 +192,37 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             MAIN+=("$f")
         fi
     done
-    [ "${#MAIN[@]}" -eq 0 ] || run_tests "${MAIN[@]}"
+    # The other selected files run as JOBS processes, never more than they are
+    # files, dealt by cpu_gate_durations.txt as gate_cpu.sh deals its own
+    # (_lib.sh, compass_pack). Process 1 prints as it runs, the others' output
+    # follows. A caller's --junitxml or --basetemp path is process 1's; process
+    # k writes <path>.shard<k>. More than one of them can run cargo in atom/mesh
+    # (_lib.sh, compass_cargo_serial).
+    if [ "${#MAIN[@]}" -gt 0 ]; then
+        [ "$JOBS" -le "${#MAIN[@]}" ] || JOBS=${#MAIN[@]}
+        [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
+            compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
+        mapfile -t PACK < <(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}")
+        PIDS=()
+        for ((j = JOBS - 1; j >= 0; j--)); do
+            mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")
+            compass_own "$([ "$j" -eq 0 ] || printf .shard%s $((j + 1)))" "$LOGS/t$j"
+            if [ "$j" -eq 0 ]; then
+                run_tests "${DEALT[@]}"
+            else
+                (LOG=$LOGS/$j; run_tests "${DEALT[@]}"; exit "$RC") >"$LOGS/out$j" 2>&1 &
+                PIDS[j]=$!
+            fi
+        done
+        for ((j = 1; j < JOBS; j++)); do
+            wait "${PIDS[j]}"
+            c=$?
+            [ "$RC" -ne 0 ] || RC=$c
+            printf '\n== process %s of %s\n' $((j + 1)) "$JOBS"
+            cat "$LOGS/out$j"
+            cat "$LOGS/$j" >>"$LOG"
+        done
+    fi
     [ -z "$ALONE" ] ||
         PYTHONPATH=$ROOT/compass_harness:$PYTHONPATH ATOM_COMPASS_SLICE_MODEL=${ATOM_COMPASS_CCTRACES_MODEL:-} \
             run_tests "$SMOKE"

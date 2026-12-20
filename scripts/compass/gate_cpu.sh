@@ -20,7 +20,8 @@
 # regen_cpu_gate_exclude.sh; never hand-edit the GENERATED section.
 #
 # COMPASS_GATE_INPUTS, a directory gate_inputs.sh built, and ATOMESH give the
-# scenario cases their inputs; each is checked and exported before pytest.
+# scenario cases their inputs; each is checked and exported before pytest, and
+# a tree with the scenario tests refuses to run without both, naming each.
 set -uo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
@@ -94,7 +95,7 @@ cd "$ROOT" || finish 90 "cannot cd into the tree; nothing was run"
 compass_env "$ROOT"
 compass_require_tree "$ROOT" || finish $? "atom does not import from this tree; nothing was run"
 compass_describe "$ROOT"
-# The scenario cases' inputs, where COMPASS_GATE_INPUTS names them.
+# The scenario cases' inputs, which a tree with the scenario tests requires.
 compass_gate_inputs "$ROOT" || finish $? "$WHY; nothing was run"
 
 compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
@@ -147,6 +148,8 @@ HEAD_SHA=$(compass_head_sha "$ROOT") || HEAD_SHA=UNKNOWN
 
 # The compass_harness tests run, or the gate refuses (_lib.sh, compass_harness).
 compass_harness "$ROOT" || finish $? "$WHY; nothing was run"
+# So do the MLPerf Endpoints client's (_lib.sh, compass_mlperf).
+compass_mlperf "$ROOT" || finish $? "$WHY; nothing was run"
 
 # atomesh's unit tests and every Compass cargo target (tests/compass_*.rs) run
 # here, offline, since the gate has no network: from the container's crate
@@ -160,7 +163,7 @@ if [ -r "$MESH/Cargo.toml" ]; then
     # pytest's cargo calls in atom/mesh run under flock (below), so a missing
     # flock is refused here, before any cargo runs.
     if CARGO_BIN=$(command -v cargo); then
-        FLOCK=$(command -v flock) ||
+        command -v flock >/dev/null ||
             finish 96 "flock not found, so cargo in atom/mesh cannot run one process at a time; nothing was run"
     fi
     export CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true}
@@ -189,7 +192,7 @@ fi
 # tests/compass holds most of the suite's time, in model traces that each take
 # one core, so it runs as COMPASS_GATE_SHARDS pytest processes and the rest of
 # tests/ as COMPASS_GATE_REST_SHARDS more, no process running files of both;
-# COMPASS_GATE_SHARDS=0 runs tests/ as one process. pack deals each set to its
+# COMPASS_GATE_SHARDS=0 runs tests/ as one process. Each set is dealt to its
 # processes, never more of them than the set has files. Every process collects
 # all of tests/ and deselects what it does not run, because test files collect
 # only after earlier files have imported engine modules under an aiter stub;
@@ -202,8 +205,8 @@ fi
 # <path>.shard<k>, rest process k <path>.rest<k> and alone file k
 # <path>.alone<k>, since a shared one is overwritten or cleared by every
 # process.
-SHARDS=${COMPASS_GATE_SHARDS:-16}
-RS=${COMPASS_GATE_REST_SHARDS:-4}
+SHARDS=${COMPASS_GATE_SHARDS:-$DEFAULT_SHARDS}
+RS=${COMPASS_GATE_REST_SHARDS:-$DEFAULT_REST_SHARDS}
 [[ $SHARDS =~ ^[0-9]+$ ]] || finish 95 "COMPASS_GATE_SHARDS=$SHARDS is not a count; pytest was not run"
 [[ $RS =~ ^[1-9][0-9]*$ ]] || finish 95 "COMPASS_GATE_REST_SHARDS=$RS is not a count of 1 or more; pytest was not run"
 DURATIONS=$ROOT/scripts/compass/cpu_gate_durations.txt
@@ -239,52 +242,17 @@ fi
 [ "$RS" -le "${#RF[@]}" ] || RS=$((${#RF[@]} > 0 ? ${#RF[@]} : 1))
 LOGS=$(mktemp -d) || finish 96 "mktemp failed; nothing was run"
 trap 'rm -rf "${HARNESS:-}" "$LOGS"' EXIT
-# More than one of these processes runs cargo in atom/mesh, and on NFS cargo
-# takes no lock on atom/mesh/target: two builds there at once delete each
-# other's artifacts (#2587). So every process finds cargo through a wrapper
-# that runs one started in atom/mesh only under a lock they all share, and any
-# other cargo as it is. A cargo started inside a locked one, as atomesh's build
-# script runs `cargo --version`, finds the lock's path in
-# COMPASS_GATE_CARGO_LOCK and runs without it, instead of waiting on its parent.
-if [ -n "$CARGO_BIN" ]; then
-    mkdir "$LOGS/bin" &&
-        printf '#!/usr/bin/env bash\nL=%q\ncase $(pwd -P)/ in %q/*)\n    [ "${COMPASS_GATE_CARGO_LOCK:-}" = "$L" ] ||\n        { exec 9>>"$L" && %q 9 && export COMPASS_GATE_CARGO_LOCK=$L || exit; } ;;\nesac\nexec %q "$@"\n' \
-            "$LOGS/cargo.lock" "$(cd "$MESH" && pwd -P)" "$FLOCK" "$CARGO_BIN" >"$LOGS/bin/cargo" &&
-        chmod +x "$LOGS/bin/cargo" || finish 96 "cannot write the cargo wrapper; pytest was not run"
-    export PATH=$LOGS/bin:$PATH
-fi
-PYTEST=(tests/ "${IGN[@]}" "${ALONE_FILES[@]/#/--ignore=}" -q --no-header -p no:cacheprovider "${UNSEL[@]/#/--deselect=}")
+# More than one of these processes runs cargo in atom/mesh (_lib.sh,
+# compass_cargo_serial).
+[ -z "$CARGO_BIN" ] || compass_cargo_serial "$LOGS" "$MESH" || finish $? "$WHY; pytest was not run"
+PYTEST=(tests/ "${IGN[@]}" "${ALONE_FILES[@]/#/--ignore=}" -q --no-header -p no:cacheprovider -rfE "${UNSEL[@]/#/--deselect=}")
 ARGS=("$@")
-own() {
-    local a prev=
-    OWN=()
-    for a in "${ARGS[@]}"; do
-        case $prev in --junitxml | --junit-xml | --basetemp) a=$a$1 ;; esac
-        case $a in --junitxml=* | --junit-xml=* | --basetemp=*) a=$a$1 ;; esac
-        prev=$a
-        OWN+=("$a")
-    done
-    OWN+=(-rfE)
-}
 REST=()
 for e in tests/*; do
     [ -d "$e" ] && e=$e/
     [ "$e" = tests/compass/ ] || REST+=(--deselect="$e")
 done
-# pack N FILE...: prints "<process> <file>" for each FILE, dealt to processes
-# 0..N-1 longest first, each to the process with the fewest seconds so far by
-# cpu_gate_durations.txt, then the fewest files. An unlisted file counts 0.
-pack() {
-    local n=$1
-    shift
-    printf '%s\n' "$@" |
-        awk -v table="$DURATIONS" 'BEGIN { while ((getline l < table) > 0) if (split(l, a, " ") == 2 && a[1] !~ /^#/) t[a[2]] = a[1] }
-            { print ($0 in t ? t[$0] : 0), $0 }' |
-        sort -k1,1gr -k2,2 |
-        awk -v n="$n" '{ m = 0; for (i = 1; i < n; i++) if (s[i] < s[m] || (s[i] == s[m] && c[i] < c[m])) m = i
-            s[m] += $1; c[m]++; print m, $2 }'
-}
-# others P LINE...: sets OTHERS to a --deselect for each file pack dealt to a
+# others P LINE...: sets OTHERS to a --deselect for each file a LINE deals to a
 # process other than P.
 others() {
     local p=$1 a
@@ -294,12 +262,12 @@ others() {
 }
 CPACK=()
 RPACK=()
-[ "$SHARDS" -eq 0 ] || mapfile -t CPACK < <(pack "$SHARDS" "${CF[@]}")
-[ "$RS" -eq 1 ] || mapfile -t RPACK < <(pack "$RS" "${RF[@]}")
+[ "$SHARDS" -eq 0 ] || mapfile -t CPACK < <(compass_pack "$DURATIONS" "$SHARDS" "${CF[@]}")
+[ "$RS" -eq 1 ] || mapfile -t RPACK < <(compass_pack "$DURATIONS" "$RS" "${RF[@]}")
 PIDS=()
 for ((s = 0; s < SHARDS; s++)); do
     others "$s" "${CPACK[@]}"
-    own ".shard$((s + 1))"
+    compass_own ".shard$((s + 1))" "$LOGS/ts$s"
     python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${REST[@]}" "${OTHERS[@]}" >"$LOGS/$s" 2>&1 &
     PIDS+=($!)
 done
@@ -307,17 +275,17 @@ DROP=()
 [ "$SHARDS" -eq 0 ] || DROP=(--deselect=tests/compass/)
 for ((r = 1; r < RS; r++)); do
     others "$r" "${RPACK[@]}"
-    own ".rest$((r + 1))"
+    compass_own ".rest$((r + 1))" "$LOGS/tr$r"
     python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${DROP[@]}" "${OTHERS[@]}" >"$LOGS/r$r" 2>&1 &
     PIDS+=($!)
 done
 for ((a = 0; a < ${#ALONE[@]}; a++)); do
-    own ".alone$((a + 1))"
-    python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
+    compass_own ".alone$((a + 1))" "$LOGS/ta$a"
+    python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider -rfE "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
     PIDS+=($!)
 done
 others 0 "${RPACK[@]}"
-own ""
+compass_own "" "$LOGS/tr0"
 python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${DROP[@]}" "${OTHERS[@]}"
 CODES=($?)
 for ((r = 1; r < RS; r++)); do

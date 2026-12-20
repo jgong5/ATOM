@@ -144,7 +144,7 @@ def test_a_dp2_step_agrees_the_mode_and_payload_a_real_step_agrees(
         assert payload == real_payload
         assert settled(simulated) == settled(real_mode)
         assert simulated.tbo_collective_active is (split is not None)
-        assert view.tbo_tokens == split
+        assert view.micro_batch_tokens == split
 
 
 def test_a_producer_s_dummy_decode_misses_its_recorded_buckets_on_both_sides(

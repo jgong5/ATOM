@@ -149,14 +149,17 @@ flowchart LR
 
 `roofline_nogpu.sh --device h100` writes the same run file with the device `h100` and
 `build_arch: gfx942`: ATOM builds its meta model at an AMD arch, and the roofline prices
-that model's work on H100's datasheet. The device file states no ROCm, aiter or RCCL
-field; `software_pinned_to` is a map (D132).
+that model's work on H100's datasheet. `h100.json` is a datasheet layer: it states the
+vendor and H100's datasheet values, and no ROCm, aiter, RCCL or other software field. The
+run's machine composes it with MI355X's committed `platform_readings` entry, assumed,
+which states the roofline's derates, bandwidth curve and kernel floor and the
+`software_pinned_to` map (D132).
 
 ```mermaid
 flowchart LR
     A["roofline_nogpu.sh --device h100"] --> B["run file: device h100, build_arch gfx942"]
     B --> C["ATOM builds its meta model at gfx942"]
-    B --> D["h100.json: vendor nvidia, software_pinned_to a map"]
+    B --> D["h100.json datasheet, vendor nvidia, composed with MI355X readings, assumed"]
     C --> E["Qwen3-8B's Modules priced on H100's datasheet"]
     D --> E
     E --> F["ROOFLINE_NOGPU_RC=0"]
@@ -461,9 +464,9 @@ outside the contracts; W4 removes its `atom` imports (D127).
 |---|---|
 | `atom/utils/clock.py` (`LPRuntime`, the wrapped sockets and queues) | `compass/core/runtime.py` |
 | the engine-neutral part of `atom/utils/compass_loop.py` (`CompassEventLoop`, `HttpChannel`) | `compass/core/loop.py` |
-| its ATOM parts (front-end fast paths, the intake and relay terms it reads from `run`, `stamp_router_conn`, the handoff references, `engine_core_mgr`, parity) | `compass/engines/atom/loop.py`, registered with the loop |
+| its ATOM parts (front-end fast paths, the intake and relay terms it reads from `run`, `stamp_router_conn`, the handoff references, `engine_core_mgr`, parity, the API server's executor job names and periodic timers, the shipped admit parameters' directory, `--timeout-keep-alive` and its default, the early-handoff header) | `compass/engines/atom/loop.py`, registered with the loop; an engine without an early handoff registers no header. L0 logs to its own `compass` logger, which ATOM's adapter package (`compass/engines/atom/__init__.py`), imported by every ATOM process, hangs under ATOM's `atom` logger |
 | `atom/utils/time_shim.py`, `atom/utils/zmq_shim.py` | `compass/core/time_shim.py`, `compass/core/zmq_shim.py` (D128) |
-| `run.spec`, `run.ENV`, `run.CLOCK_ENV` (`atom/compass/run/__init__.py`) | `compass/core/runfile.py` |
+| `run.spec` (its checks of the keys every engine reads; ATOM's keys stay checked in `run.spec`), `run.ENV`, `run.CLOCK_ENV` (`atom/compass/run/__init__.py`) | `compass/core/runfile.py` |
 
 `atom/utils/clock.py` imports only `atom.compass.clock` today, and `compass_harness`
 needs exactly the runtime, the transport, the carriers and the run file (its
@@ -475,7 +478,7 @@ installed, which A2 forbids. The environment variables keep their names (`ATOM_C
 `ATOM_COMPASS_CLOCK_ENDPOINT`): the CLI stays compatible.
 
 **LP lifecycle observers.** `LPRuntime.observe(event, fn)` registers `fn(runtime)` for
-one of three events: `start` (the LP's first grant), `step` (before each step the owner
+one of three events: `start` (as the LP enters its run), `step` (before each step the owner
 takes) and `hand_in` (before the final hand-in of a client run's summary). Observers run
 in registration order; an observer's exception fails the run (fail fast). The four direct
 calls in `atom/compass/run/__init__.py` (`metrics.Sampler` with
@@ -525,7 +528,7 @@ existing run file keeps working) and calls that adapter's `topology` module, whi
 imports no engine. It gives the channel table and its members, the DP ranks the table's
 `#dp<r>` tags name (`run/__init__.py`'s `_members`, which moves with the builders), which
 the recording authority reads (D126). Every LP builds its table this way, the traffic LP
-in `compass_harness` included (today `compass_run.channel_table(run)`). The harness then
+in `compass_harness` included. The harness then
 imports only `compass` and `aiperf`, and its `pyproject.toml` depends on `compass`; the
 encoding ingress it prices (`ingress.py`) is a fitted law and sits in
 `compass/pricing/step/`.
@@ -608,7 +611,7 @@ Today's two builders outside `backends/` become registered ones: `run/step_grid.
 read (`keyed`, `keyed_of`), and `run/__init__.py` `op_graph` the `op_graph` builder in
 `compass/pricing/op/`; what each reads of ATOM (the driverless arch install, the config)
 reaches it through `Deployment`. Every construction site then calls `build_backend`:
-`run/__init__.py` `runner` and `least_output_step`; `drive/run.py` `check`;
+`run/__init__.py` `runner`; `topology.py` `least_output_step`; `drive/run.py` `check`;
 `drive/lacking.py` `lacking`; `validate/__main__.py` `_op_graph` and `_grid`;
 `validate/bound.py` `backends`; `calib/columns.py`; `calib/engine.py`;
 `parity/recurrence.py` `priced`; `backends/accuracy.py` `run_accuracy`. A plugin imports
@@ -637,11 +640,21 @@ driver and collective reserve.
 ```python
 class FeatureProvider:
     features: tuple[str, ...]          # what it declares; empty for the default
+    routes: tuple[str, ...]            # the routes a plan may take a step on
     def install(self, runner) -> None  # before a recorded run's first step: watch its path
     def recorded(self, runner) -> dict # the graphs the record names for the run
     def observe(self, runner) -> dict  # on a real step: the path it took
     def predict(self, view, graphs) -> dict  # on a simulated step, from its BatchView
+    def split(self, lines)             # a step's two micro-batches from its ranks' lines, or None
+    def routing(self, graphs)          # the routing plan the graph sets state, or None
+    def routed(self, plan) -> FeatureProvider  # this provider routing under `plan`
+    def route(self, view)              # (target, draft) route of a view under the plan, or None
+    def route_of(self, launch)         # the route a recorded step's features state, or None
 ```
+
+The last five are how the step backends and labels ask the provider for the
+micro-batch split and the mono route; the default answers None, or itself for
+`routed`.
 
 `install` and `recorded` keep `LaunchFeatures`' contract: `parity/__init__.py`'s
 `StepRecording` calls both on a recorded run, and `parity/mono.py`'s `Recording` wraps a
@@ -659,7 +672,7 @@ free-form extras field #4810 rules out.
 ## D131. `BatchView`'s engine-neutral fields
 
 A checked-in script, `scripts/compass/rename_batchview.py`, renames the fields across
-`compass/` and `tests/` at once; its output is generated (#1196). The renames:
+`compass/`, `tests/compass/` and `scripts/compass/*.py` at once; its output is generated (#1196). The renames:
 
 | Today | Neutral name |
 |---|---|
@@ -694,7 +707,7 @@ In `compass/cost/spec/fields.py`:
 |---|---|---|
 | `spec/fields.py` | `PINNED`, the four pin fields, the carrier loop over `rccl` and `gloo` | the map field and named carriers above |
 | `spec/layers.py` | writes each pin from an artifact key's `software_stack` and `torch` | writes the map's entries |
-| `artifacts/keys.py` `platform_of` and the machine key | the pins by `PINNED`, `torch` apart | the map, sorted by name; `torch` an axis only where stated |
+| `artifacts/keys.py` `platform_of` and the machine key | the pins by `PINNED`, `torch` apart | the map in its own order, a device file's as the file lists it; `torch` an axis only where stated; a spec whose map pins no `torch` refuses its platform by name |
 | `run/__init__.py` `with_aiter` | sets `software_pinned_to["aiter"]` | unchanged on a map; refuses a device without an `aiter` entry by name |
 | `drive/identity.py` `_stack` | rocm, aiter, rccl and torch from the process | unchanged: ATOM's stack on an AMD card, written as the map's entries |
 | `report/html.py` `_stack` | the pins as a mapping | none |
@@ -703,8 +716,11 @@ In `compass/cost/spec/fields.py`:
 
 **The roofline keeps its terms.** The per-format derates (`device.compute.derate.<format>`,
 `device.memory.derate`), the bandwidth curve (`device.memory.bandwidth_curve`) and the
-kernel floor (`device.kernel_floor_s`) stay as they are and are stated in `h100.json` too,
-each `datasheet` or `assumed`; no per-op-class constant is added (#4810).
+kernel floor (`device.kernel_floor_s`) stay as they are; no per-op-class constant is added
+(#4810). A device file is a datasheet layer (`spec/layers.py` `DATASHEET`) and states none
+of them: they and `software_pinned_to` come from the `platform_readings` entry the machine
+is composed with (`layers.composed`). H100 has no measured entry, so its run composes
+`h100.json` with MI355X's, every reading `assumed` (`fit_device.assumed_entry`).
 
 `compass/cost/devices/h100.json` states H100 SXM's datasheet values, each `datasheet`
 with its source. *Rejected:* an NVIDIA schema beside the AMD one, two schemas for one
@@ -733,7 +749,6 @@ class EngineAdapter:
     name: str
     topology: Callable[[dict], tuple[ChannelTable, dict | None]]  # run file -> LP channels, members (D127)
     clock_modules: Mapping[str, tuple[str, ...]]       # module -> hooked names (D128)
-    install: Callable[[str], None]                     # process role -> runner replaced
     project: Callable[..., BatchView]                  # scheduled batch -> BatchView
     walk: Callable[..., list[Module]]                  # meta model -> Modules
     features: Mapping[str, FeatureProvider]            # architecture -> provider (D130)
@@ -743,15 +758,18 @@ class EngineAdapter:
 def adapter(name: str) -> EngineAdapter: ...           # imports compass.engines.<name>
 ```
 
-Every part #4810 lists has a field; the frozen dataclass refuses an adapter missing one.
+Every part #4810 lists but the runner has a field; the frozen dataclass refuses an adapter
+missing one. The runner has no field: each engine replaces its model runner through its own
+entry point (ATOM's `run.runner(model_runner, tree)`, vLLM's `--worker-cls`, SGLang's plugin
+entry), and no generic code calls it with a process role ([Ruling on #5114](https://github.com/jgong5/ATOM/pull/5114#issuecomment-7868739834)).
 The optional two stay `None` in the MVP adapters (the Metrics stage and stage 2 are out
 of scope). *Rejected:* an abstract base class each adapter subclasses, which checks
 nothing until a method is called.
 
 The contract each part keeps, so an adapter is held to it rather than to ATOM's code:
 
-- **install** replaces the engine's model runner for the process role it is called in:
-  the model is built on the meta device, no weight byte is read, no device is touched
+- **The runner seam**, each engine's own entry point, keeps this contract though no field
+  holds it: the model is built on the meta device, no weight byte is read, no device is touched
   (principle 2); the readings the engine's own KV sizing takes are substituted from the
   run's `memory_readings`, its arithmetic run unchanged (`03` D14); each forward returns
   a correctly shaped output and charges the backend's seconds on the LP clock.
@@ -764,9 +782,8 @@ The contract each part keeps, so an adapter is held to it rather than to ATOM's 
   an L0 change means the seam is wrong, and is escalated (#4810).
 
 `compass/engines/atom/__init__.py` builds ATOM's `ADAPTER` from what exists:
-`topology.py`, `clock_modules.py`, the runner seam (`runner/model_runner.py`,
-`run.runner`), `runner/projection.py` `batch_view`, `run/modules.py` `walk`, and
-`features.py`.
+`topology.py`, `clock_modules.py`, `runner/projection.py` `batch_view`, `run/modules.py`
+`walk`, and `features.py`. Its runner seam is `run.runner` with `runner/model_runner.py`.
 
 ## D134. The vLLM and SGLang MVP
 
@@ -1001,7 +1018,7 @@ The task's script recomputes the table at its own base: W15 and W16 change what 
 so a definition such as `parity/busy.py`'s `floored`, ATOM-bound today only through
 `capture`'s ATOM reads, leaves with W15. `bench/runner.py`, which the move leaves in L4
 since nothing imports it by name, is ATOM's: a subclass of ATOM's recording runner that
-`bench/engine.py` names by qualname, the runner part of the adapter (D133). W30 moves it to
+`bench/engine.py` names by qualname, part of ATOM's runner seam (D133). W30 moves it to
 `engines/atom/bench/`.
 
 **The tasks** cut #4832 under `split_loc` by subpackage: W28 drive (with the script and
@@ -1125,7 +1142,7 @@ number only: W27 is the last task.
 | D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. | 2026-12-14 (#4815) |
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
 | D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
-| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists, with the contract each part keeps. | 2026-12-14 (#4815) |
+| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). | 2026-12-14 (#4815) |
 | D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. | 2026-12-14 (#4815) |
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. | 2026-12-14 (#4815) |

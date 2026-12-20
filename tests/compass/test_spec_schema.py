@@ -67,6 +67,7 @@ DOCUMENT = {
         "origin": "probed",
     },
     "device": {
+        "vendor": "amd",
         "name": "MI355X",
         "arch": "gfx950",
         "count_per_node": 8,
@@ -799,7 +800,7 @@ def test_a_derate_may_shrink_a_peak_and_never_grow_it(value):
 
 
 def test_a_missing_stack_pin_is_refused():
-    edited = drop(document(), "device", "software_pinned_to", "rccl")
+    edited = drop(document(), "device", "software_pinned_to")
     with pytest.raises(SpecRefusal):
         MachineSpec.from_mapping(edited)
 

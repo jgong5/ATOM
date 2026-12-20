@@ -305,7 +305,9 @@ def test_a_padded_decode_prices_its_model_at_its_width_and_its_sampler_at_its_ro
 ):
     # Rank 0 decodes 3 rows eagerly, padded to 4; at DP2 its MoE gathers 4 from
     # each rank, the default at its width.
-    step = BatchView((RequestShape(1, 90, True),) * 3, moe_rows=moe_rows, target_bs=4)
+    step = BatchView(
+        (RequestShape(1, 90, True),) * 3, moe_routed_rows=moe_rows, target_bs=4
+    )
     graph = {"seq": [g(4, 64, 64), argmax(3)]}
     backend = OpGraphBackend(
         SPEC, lambda *_, **__: graph, kv="bf16", dp=dp, price_list=RUNGS
@@ -342,7 +344,7 @@ def test_a_decode_step_prices_at_its_rows_mean_as_well_as_their_max(
             for m, ns in zip((500, 625, 1000), at)
         ]
     )
-    step = BatchView(tuple(RequestShape(*row) for row in rows), capture_rung=2)
+    step = BatchView(tuple(RequestShape(*row) for row in rows), graph_rows=2)
     graph = g(2, 64, 64)
     backend = OpGraphBackend(SPEC, lambda *_: graph, kv="bf16", price_list=ragged)
     cost = backend.price(step)
@@ -390,7 +392,7 @@ def test_a_mean_line_the_fit_declined_refuses_the_steps_bracketed_by_it():
         ]
     )
     step = BatchView(
-        (RequestShape(1, 2000, True), RequestShape(1, 240, True)), capture_rung=2
+        (RequestShape(1, 2000, True), RequestShape(1, 240, True)), graph_rows=2
     )
     graph = g(2, 64, 64)
     backend = OpGraphBackend(SPEC, lambda *_, **__: graph, kv="bf16", price_list=lines)
@@ -407,6 +409,13 @@ def test_a_mean_line_the_fit_declined_refuses_the_steps_bracketed_by_it():
 FOUR = (RequestShape(3, 90, True),) * 4
 
 
+def _view(requests=None, draft_bs=4, **fields):
+    """A drafted step over `requests`, `DECODE`'s rows by default, its later
+    passes at `draft_bs` rows."""
+    requests = requests or tuple(RequestShape(*row) for row in DECODE)
+    return BatchView(requests, draft_bs=draft_bs, **fields)
+
+
 class AskedG(Asked):
     """`Asked`, with each leaf's G too."""
 
@@ -417,13 +426,13 @@ class AskedG(Asked):
 
 
 @pytest.mark.parametrize(
-    "options,view,graph,asked",
+    "options,step,graph,asked",
     [
         # V4-Pro MTP2 at DP2 beside a peer's 4 rows: its first pass's MoE gathers
         # 9 + 12, every rank's later passes 4 rows each.
         (
             {"dp": 2},
-            {"moe_rows": 24, "target_bs": 4, "draft_moe_rows": 21},
+            _view(moe_routed_rows=24, target_bs=4, draft_moe_routed_rows=21),
             [g(9, 64, 64), g(21, 32, 64), argmax(3), g(4, 64, 64), g(8, 32, 64)],
             [(GEMM, 9, 3, 3, 21), (GEMM, 21, 3, 3, 21), (ARGMAX, 3, 3, 3, 21)]
             + [(GEMM, 4, 4, 4, 8), (GEMM, 8, 4, 4, 8)],
@@ -432,7 +441,7 @@ class AskedG(Asked):
         # a first-pass count too, asked at the rows and the smaller G.
         (
             {"dp": 2},
-            {"requests": FOUR, "draft_moe_rows": 30, "draft_bs": 6},
+            _view(FOUR, draft_moe_routed_rows=30, draft_bs=6),
             [g(12, 64, 64), g(30, 32, 64), g(6, 64, 64), g(12, 32, 64)],
             [(GEMM, 12, 4, 4, 12), (GEMM, 30, 4, 4, 30), (GEMM, 6, 6, 6, 12)]
             + [(GEMM, 12, 4, 4, 12)],
@@ -440,16 +449,16 @@ class AskedG(Asked):
         # At DP2 over 4 rows, its `draft_bs`: a later pass's 4 at its G.
         (
             {"dp": 2},
-            {"requests": FOUR, "draft_moe_rows": 24},
+            _view(FOUR, draft_moe_routed_rows=24),
             [g(12, 64, 64), g(24, 32, 64), g(4, 64, 64), g(8, 32, 64)],
             [(GEMM, 12, 4, 4, None), (GEMM, 24, 4, 4, None), (GEMM, 4, 4, 4, 8)]
             + [(GEMM, 8, 4, 4, 8)],
         ),
         # At DP8 beside peers' 5 and 1 rows: a count of both sides at
-        # `draft_moe_rows`, below every rank's `draft_bs`.
+        # `draft_moe_routed_rows`, below every rank's `draft_bs`.
         (
             {"dp": 8},
-            {"draft_moe_rows": 42, "draft_bs": 6},
+            _view(draft_moe_routed_rows=42, draft_bs=6),
             [g(6, 64, 64), g(48, 32, 64)],
             [(GEMM, 6, 3, 3, 42), (GEMM, 48, 6, 6, 48)],
         ),
@@ -457,7 +466,7 @@ class AskedG(Asked):
         # rows' default G.
         (
             {"dp": 2},
-            {"requests": FOUR[:2], "draft_moe_rows": 24, "draft_bs": 6},
+            _view(FOUR[:2], draft_moe_routed_rows=24, draft_bs=6),
             [g(6, 64, 64)],
             [(GEMM, 6, 2, 2, None)],
         ),
@@ -465,7 +474,7 @@ class AskedG(Asked):
         # leaf over twice the width is no later pass's.
         (
             {"dp": 4},
-            {"moe_rows": 48, "draft_moe_rows": 36},
+            _view(moe_routed_rows=48, draft_moe_routed_rows=36),
             [g(9, 64, 64), g(36, 32, 64), g(4, 64, 64), g(16, 32, 64), g(8, 64, 64)],
             [(GEMM, 9, 3, 3, None), (GEMM, 36, 3, 3, None), (GEMM, 4, 4, 4, 16)]
             + [(GEMM, 16, 4, 4, 16), (GEMM, 8, 3, 3, None)],
@@ -473,7 +482,7 @@ class AskedG(Asked):
         # Replayed at rung 4: its first pass at its rows.
         (
             {},
-            {"capture_rung": 4},
+            _view(graph_rows=4),
             [g(9, 64, 64), g(4, 64, 64)],
             [(GEMM, 9, 3, 3, None), (GEMM, 4, 4, 4, None)],
         ),
@@ -489,10 +498,8 @@ class AskedG(Asked):
     ],
 )
 def test_a_drafter_asks_its_price_list_at_the_rows_and_g_each_pass_ran(
-    options, view, graph, asked
+    options, step, graph, asked
 ):
-    rows = tuple(RequestShape(*row) for row in DECODE)
-    step = BatchView(**{"requests": rows, "draft_bs": 4, **view})
     listing = AskedG()
     graphs = {False: {"seq": []}, True: {"seq": graph}}
     backend = OpGraphBackend(
@@ -519,15 +526,15 @@ GATHERED = listed(
 
 
 @pytest.mark.parametrize(
-    "dp,gathered,params",
-    [(1, {}, RUNGS), (2, {"moe_rows": 24, "draft_moe_rows": 21}, GATHERED)],
+    "dp,step,params",
+    [
+        (1, _view(), RUNGS),
+        (2, _view(moe_routed_rows=24, draft_moe_routed_rows=21), GATHERED),
+    ],
     ids=["one-rank", "dp2"],
 )
-def test_a_drafter_prices_its_later_passes_at_draft_bs(dp, gathered, params):
+def test_a_drafter_prices_its_later_passes_at_draft_bs(dp, step, params):
     # MTP2 over 3 rows; its later passes run 4.
-    step = BatchView(
-        tuple(RequestShape(*row) for row in DECODE), draft_bs=4, **gathered
-    )
     graphs = {False: {"seq": []}, True: {"seq": [g(4, 64, 64)]}}
     backend = OpGraphBackend(
         SPEC,
@@ -752,6 +759,66 @@ def test_cost_accuracy_prices_a_line_where_its_target_and_drafter_ran(
     assert report["refused"] == {}
     assert report["cut"]["untraced"] == 2 * prefills
     assert sum(k["steps"] for k in report["graded"].values()) == len(lines) - prefills
+
+
+#: Under MTP1, a one-row prefill that samples, its LM head padded to a peer's 2
+#: rows (`target_bs`); its drafter's one pass runs at its row, no `draft_bs`.
+SAMPLING = {"rows": [[64, 64, False]], "produces_output": True, "target_bs": 2}
+
+
+@pytest.mark.parametrize(
+    "dp,gathered,shapes",
+    [
+        (1, {}, ["prefill T=64 B=1 W=2", "prefill T=64 B=1"]),
+        # At DP2 its drafter's first pass gathers its target's 100 rows.
+        (
+            2,
+            {"moe_rows": 100, "draft_moe_rows": 100},
+            ["prefill T=64 B=1 W=2 G=100", "prefill T=64 B=1 G=100"],
+        ),
+        # A block drafter's line states neither `draft_moe_rows` nor `draft_bs`:
+        # its drafter is listed at its target's G, where `OpGraphBackend` reads it.
+        (
+            2,
+            {"moe_rows": 100},
+            ["prefill T=64 B=1 W=2 G=100", "prefill T=64 B=1 G=100"],
+        ),
+    ],
+    ids=["one-rank", "dp2", "dp2-block-drafter"],
+)
+def test_a_population_names_a_padded_sampling_prefill_s_drafter_at_its_rows(
+    tmp_path, dp, gathered, shapes
+):
+    record = _record(tmp_path, [SAMPLING | gathered])
+    steps = tmp_path / "steps"
+    for rank in range(1, dp):
+        (steps / f"dp{rank}.jsonl").write_bytes((steps / "dp0.jsonl").read_bytes())
+
+    listed = population_shapes([record], run_drafts=1)
+
+    assert list(map(str, listed)) == shapes * dp
+
+
+def test_the_coverage_check_reads_a_padded_sampling_prefill_s_drafter_as_listed(
+    tmp_path,
+):
+    line = SAMPLING | {"moe_rows": 100, "draft_moe_rows": 100}
+    record = padded_record(tmp_path, [line])
+    shapes = set(population_shapes([str(record)], run_drafts=1))
+
+    # `trace ops` publishes a target's graph and its drafter's at each shape.
+    def graph(phase, tokens, seqs, output=True, gathered=None, draft=False, width=None):
+        if Shape(phase, tokens, seqs, gathered, width).at(2) in shapes:
+            return {"seq": [g(tokens, 64, 64)]}
+
+    backend = OpGraphBackend(
+        SPEC, graph, kv="bf16", dp=2, drafts=1, price_list=Priced()
+    )
+    stamped = json.loads((record / "steps" / "dp0.jsonl").read_text())
+    report = drive_run.op_coverage(backend, [("0", stamped)])
+
+    assert report["left out, by leaf kind"] == {}
+    assert report["covered"] == 1
 
 
 def coverage(record, backend):
