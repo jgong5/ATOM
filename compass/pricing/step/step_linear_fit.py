@@ -2066,16 +2066,16 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
 
     A request is in the loop's hands from its body's first read to its engine
     send's end, counted by its body as `_intakes` counts it; a period opens at
-    the app call of a body read (`records.app_call`) that finds none in hand
-    and closes at the send that leaves none. Its seconds are the loop thread's
-    CPU from that app call to that send, every request's work on the loop with
-    whatever else the loop did meanwhile, plus what a lone request's seconds
-    take in beside the loop's (`_intakes`): the CPU of each template render
-    another thread started in the period, and of each pool job started there
-    whose thread made no tokenizer call other than a decode by the tokenizer
-    record at `calls`, which no tokenizer law prices. A period still open at
-    the record's end is not given. With `windows`, host-clock spans
-    (`within`), only the periods whose app call is within one are given."""
+    the app call of a body read that finds none in hand and closes at the
+    send that leaves none. Its seconds are the loop thread's CPU from that app
+    call to that send, every request's work on the loop with whatever else
+    the loop did meanwhile, plus what a lone request's seconds take in beside
+    the loop's (`_intakes`): the CPU of each template render another thread
+    started in the period, and of each pool job started there whose thread
+    made no tokenizer call other than a decode by the tokenizer record at
+    `calls`, which no tokenizer law prices. A period still open at the
+    record's end is not given. With `windows`, host-clock spans (`within`),
+    only the periods whose app call is within one are given."""
     ev = _stamps(path)
     tokenized = _tokenizing(calls)
     loops = {e[6] for e in ev if e[2] == "app"}
