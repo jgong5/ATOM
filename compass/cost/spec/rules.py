@@ -10,7 +10,7 @@ is most likely to reach for, naming where ATOM configures each instead.
 import enum
 from typing import NoReturn
 
-from compass.cost.refusal import Refusal
+from ..refusal import Refusal
 
 
 class Rule(enum.Enum):
