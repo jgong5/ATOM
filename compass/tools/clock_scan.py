@@ -22,15 +22,20 @@ whose last field is how many such reads the def holds. The scan prints each
 read that is unhooked and on neither list, then `UNHOOKED_TIME_READS=<n>`, and
 exits 1 when `n` is not 0 or `TREE` holds no module.
 
+**How a module is named.** From the scanned root alone, never `sys.path` or the
+working directory: its path below the directory holding the outermost directory
+with an `__init__.py` at or above `TREE`, namespace portions between included,
+or below `TREE` itself when there is none.
+
 **Which reads the installer reaches.** A read is hooked when its module is
-listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` (the
-shim's three), it runs only when a def is called, and the chain of names it is
+listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` or their
+`_ns` forms (the shim's six), it runs only when a def is called, and the chain of names it is
 called through reaches a listed name before an alias bound at import. A listed
 name counts only where it resolves to the module's own global, the one
 `install` rebinds. A listed module hands out whichever clock is current when
 the attribute is read, so a clock read off it counts only when it is read at
-the call. Anything else is unhooked: the other clocks, which the shim does not
-expose; a read that runs at import, before the post-import hook rebinds; an
+the call. Anything else is unhooked: the CPU clocks, which the shim keeps real;
+`clock_gettime`, whose clock is its argument; a read that runs at import, before the post-import hook rebinds; an
 alias such as `now = time.monotonic` at module level, which keeps the real
 clock unless `now` itself is listed; a name a def, a lambda, a class body or a
 comprehension binds for itself -- an import, a parameter, an assignment, a
@@ -73,10 +78,12 @@ because a check whose limits are unstated gets read as a guarantee:
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
 * a def a listed module calls at import, whose reads run before the hook;
-* a module under no `sys.path` entry is named from its path, up through the
-  directories holding an `__init__.py`, so one in a namespace package is
-  named from below it, matches no listed name, and its reads all count as
-  unhooked.
+* a CPU clock read off `compass.core.time_shim` imported as a module, which
+  resolves to the shim and stays real;
+* a scan rooted inside a namespace package that no regular package holds
+  names its modules from below it, so they match no listed name, and their
+  reads all count as unhooked; an `__init__.py` above the project, in turn,
+  names them from above it.
 
 The list is what has been tried against it, not an enumeration of what Python
 allows.
@@ -96,6 +103,8 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 
+from compass.core import time_shim
+
 #: The calls that return real seconds: the wall, monotonic and performance
 #: clocks, the process and thread CPU clocks, and `datetime.datetime`'s current
 #: time however it is asked for. CPU seconds are real seconds too: a step
@@ -112,7 +121,7 @@ from dataclasses import dataclass
 #: a conversion call a reviewer sees. `os.times` and `resource.getrusage` read
 #: CPU seconds and have not been tried. A call through a time shim resolves to
 #: the shim and not to `time`, so a module that imports the shim as `time`
-#: reads the simulated clock at every clock call: the shim exposes no real read.
+#: reads the simulated clock at every wall, monotonic or performance clock call.
 #:
 #: **Every entry is the fully qualified name, because the comparison is exact.**
 #: A tail match would hand the whole list to any receiver whose attribute
@@ -140,7 +149,7 @@ CLOCK_READS = (
 )
 
 #: The reads `compass.core.time_shim` takes onto the run's clock.
-HOOKED_READS = ("time.time", "time.monotonic", "time.perf_counter")
+HOOKED_READS = tuple(f"time.{name}" for name in time_shim.READERS)
 
 #: The names a call is resolved toward: the clocks, and the callable whose first
 #: argument is a clock kept as a value.
@@ -193,8 +202,12 @@ class ClockScan:
                 return path, scope, call
         return None
 
-    def scan_source(self, source: str, path: str) -> tuple[ClockRead, ...]:
+    def scan_source(
+        self, source: str, path: str, root: str | None = None
+    ) -> tuple[ClockRead, ...]:
         """Every unhooked real-clock read in one module's text, in line order.
+        The module is named from `root`, the scanned root, by default the
+        module itself.
 
         A read counts when its resolved name is exactly an entry in the list.
         Matching a tail instead would accuse any receiver whose attribute is
@@ -202,12 +215,13 @@ class ClockScan:
         """
         if self.allowed(path) is not None:
             return ()
+        hooked_names = self.hooked.get(_module_name(path, root or path), ())
         tree = ast.parse(source, filename=path)
         names = _Scopes(tree, source, path)
         deferred = _deferred(tree)
         origins = _origins(tree, deferred, names.binding)
         module = names.module.get_id()
-        listed = {(module, name) for name in self.hooked.get(_module_name(path), ())}
+        listed = {(module, name) for name in hooked_names}
         spelled = [name for scope, name in origins if scope is None]
         longest = max(name.count(".") + 1 for name in (*_WANTED, *spelled))
         cycles = _cycles(origins, names.binding)
@@ -287,7 +301,7 @@ class ClockScan:
         reads = []
         for path in modules:
             with open(path, encoding="utf-8") as handle:
-                reads.extend(self.scan_source(handle.read(), path))
+                reads.extend(self.scan_source(handle.read(), path, root))
         allow_listed = sum(1 for path in modules if self.allowed(path) is not None)
         unlisted = unkept(reads, self.sites, self.site)
         kept = len(reads) - len(unlisted)
@@ -315,23 +329,21 @@ def unkept(reads, sites, site) -> list:
     ]
 
 
-def _module_name(path: str) -> str:
-    """`path`'s dotted module name: its path below the innermost `sys.path`
-    entry holding it, as an import names it, namespace packages included;
-    under none, up through the packages that hold it."""
-    path = os.path.abspath(path)
-    roots = [os.path.abspath(entry or os.curdir) for entry in sys.path]
-    held = [root for root in roots if path.startswith(os.path.join(root, ""))]
-    if held:
-        parts = os.path.relpath(path, max(held, key=len)).split(os.sep)
-        parts[-1] = parts[-1].removesuffix(".py")
-        return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
-    directory, name = os.path.split(path)
-    parts = [] if name == "__init__.py" else [name.removesuffix(".py")]
-    while os.path.isfile(os.path.join(directory, "__init__.py")):
-        directory, package = os.path.split(directory)
-        parts.append(package)
-    return ".".join(reversed(parts))
+def _module_name(path: str, root: str) -> str:
+    """`path`'s dotted module name: its path below the directory holding the
+    outermost directory with an `__init__.py` at or above `root` (a module or
+    a directory), or below `root`'s directory when there is none. A namespace
+    portion inside a package, such as `atom/entrypoints`, is named under it."""
+    base = directory = os.path.abspath(
+        root if os.path.isdir(root) else os.path.dirname(root)
+    )
+    while directory != os.path.dirname(directory):
+        if os.path.isfile(os.path.join(directory, "__init__.py")):
+            base = os.path.dirname(directory)
+        directory = os.path.dirname(directory)
+    parts = os.path.relpath(os.path.abspath(path), base).split(os.sep)
+    parts[-1] = parts[-1].removesuffix(".py")
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
 def _deferred(tree) -> set[int]:

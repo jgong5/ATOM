@@ -15,7 +15,10 @@ holds those `lmcache server` flags, and each of its points
 points started at once each reach their own server. A candidate whose blocks
 set ``mooncake_store`` holds that path, the run file's ``mooncake_store``
 entry, which every one of its points runs with: each starts a Store of its
-own at a port it draws itself. A candidate's ``deployment`` is ``single``,
+own at a port it draws itself. A candidate whose blocks set
+``lmcache_offload`` holds that path, the run file's ``lmcache_offload`` entry,
+which every one of its points runs with: the tier lives in each rank, with no
+address. A candidate's ``deployment`` is ``single``,
 ``<x>p<y>d``, x prefill and y decode instances, each instance of a side taking
 its blocks, or ``pd``, a prefill and a decode side whose numbers of instances
 `compass advice` sizes; each point's ``counts`` holds each side's number of
@@ -34,14 +37,14 @@ Every refusal is a ValueError naming the file and the field: an unknown field,
 a key given twice in one object, a value of the wrong kind, a backend not in
 `BACKENDS`, an lmcache server's ``--host`` or ``--port``; contradictory values,
 two blocks of one candidate that set an argument, a variable, an lmcache server
-flag, a departure's reason, its basis, its deployment, its Store's entry or
-its topology apart, or an argument both fixed and varying with the concurrency;
-a candidate that names no basis; a single-node candidate given a side or a
-topology; a ``pd`` candidate given a topology or on a workload whose ``select``
-is not ``agentx``; ``per_concurrency`` on a shape with more than one instance
-of a side, or on ``pd``; a space with no ``slo`` and no ``pd`` candidate; an
-empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
-excluded combination is never judged.
+flag, a departure's reason, its basis, its deployment, its Store's entry, its
+offload entry or its topology apart, or an argument both fixed and varying with
+the concurrency; a candidate that names no basis; a single-node candidate given
+a side or a topology; a ``pd`` candidate given a topology or on a workload
+whose ``select`` is not ``agentx``; ``per_concurrency`` on a shape with more
+than one instance of a side, or on ``pd``; a space with no ``slo`` and no
+``pd`` candidate; an empty expansion; and more offloading points than
+`LMCACHE_PORTS` holds. An excluded combination is never judged.
 """
 
 import itertools
@@ -72,11 +75,14 @@ BLOCK = (
     "basis",
     "deployment",
     "departures",
+    "lmcache_offload",
     "lmcache_server",
     "mooncake_store",
     "topology",
     *PD_SIDES,
 )
+#: The run file's entries a block names by an absolute path, one a candidate.
+ENTRIES = ("lmcache_offload", "mooncake_store")
 #: The `lmcache server` flags `compass advice` sets itself: its address.
 LMCACHE_OWNED = ("--host", "--port")
 #: Each offloading point's lmcache server port, by its order among them: from
@@ -194,7 +200,7 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
     here, where = Path(where).resolve().parent, f"{where}: candidate {name}"
     once, departures, server = {}, {}, {}
     for source, block in blocks:
-        for field in ("basis", "deployment", "mooncake_store", "topology"):
+        for field in ("basis", "deployment", *ENTRIES, "topology"):
             if field in block:
                 value = block[field]
                 value = str(here / value) if field == "topology" else value
@@ -254,10 +260,9 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
         candidate["lmcache_server"] = [
             w for words, *_ in server.values() for w in words
         ]
-    if "mooncake_store" in once:
-        candidate["mooncake_store"] = once["mooncake_store"][0]
-    if "topology" in once:
-        candidate["topology"] = once["topology"][0]
+    for field in (*ENTRIES, "topology"):
+        if field in once:
+            candidate[field] = once[field][0]
     return candidate
 
 
@@ -410,9 +415,10 @@ def _block(where: str, block, sides: bool = True) -> None:
         _is(f"{at}.{flag}", _count(factor), "a positive integer factor")
     if "basis" in block:
         _is(f"{where}.basis", _text(block["basis"]), "a recipe, as a string")
-    if "mooncake_store" in block:
-        ok = _absolute(block["mooncake_store"])
-        _is(f"{where}.mooncake_store", ok, "its entry file's absolute path")
+    for entry in ENTRIES:
+        if entry in block:
+            ok = _absolute(block[entry])
+            _is(f"{where}.{entry}", ok, "its entry file's absolute path")
     if "topology" in block:
         what = "its topology file's path, absolute or relative to the space file"
         _is(f"{where}.topology", _text(block["topology"]), what)

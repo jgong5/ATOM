@@ -577,7 +577,11 @@ COMPASS_ONLY = {
         *("COLLECTIVES", "_on_host", "settle_before_collectives"),
         *("START", "STEP", "HAND_IN"),
     },
-    "../compass/core/time_shim.py": {"read_time", "read_perf_counter"},
+    "../compass/core/time_shim.py": {
+        *("read_time", "read_perf_counter", "READERS", "_now_ns"),
+        *("read_time_ns", "read_monotonic_ns", "read_perf_counter_ns"),
+        *("_ns", "_clock_gettime", "_LP_CLOCKS", "_CPU_CLOCKS"),
+    },
     "../compass/core/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
 }
 #: The `COMPASS_ONLY` paths outside the package.

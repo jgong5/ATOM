@@ -72,6 +72,9 @@ ATTENTIONS = {
 }
 #: The cache's planes and the tables it fills each ratio's row pointers into.
 PLANES_OF = "attn_metadata_builder.cache.planes"
+#: Where each arch's FP8 attention takes its pool's scales: typed, or raw,
+#: uint8, as gfx950's fused one takes them from ROCm/aiter PR 9115 on.
+SCALES_OF = {"gfx950": "attn_metadata_builder.cache.main_view", "gfx1250": PLANES_OF}
 TABLES = "attn_metadata_builder.cache.indptr_buffers"
 
 
@@ -312,7 +315,7 @@ def test_each_layer_s_fp8_attention_binds_its_ratio_s_pool_and_row_pointers(
         )
         names = {
             "unified_kv": f"{PLANES_OF}.{ratio}.0",
-            "unified_kv_scale": f"{PLANES_OF}.{ratio}.1",
+            "unified_kv_scale": f"{SCALES_OF[arch]}.{ratio}.1",
             **dict(zip(("kv_indptr_prefix", "kv_indptr_extend"), tables)),
         }
         assert r["verdict"] == "reaches launch", r["why"]

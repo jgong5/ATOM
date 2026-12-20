@@ -19,11 +19,17 @@ from atom.compass.parity.served import served
 SAMPLING = {"temperature": 0.0, "top_p": 1.0}
 
 
-def recorded(directory, monkeypatch, groups=((0, 1), (2, 3)), key=None):
-    """`directory/steps`, the record of `groups` served one after another."""
+def recorded(directory, monkeypatch, groups=((0, 1), (2, 3)), key=None, max_tokens=3):
+    """`directory/steps`, the record of `groups` served one after another, each
+    request sampling `max_tokens`."""
     batches = []
     for g, group in enumerate(groups):
-        drive = _drive(directory / f"simulated{g}", monkeypatch, {0: list(group)})
+        drive = _drive(
+            directory / f"simulated{g}",
+            monkeypatch,
+            {0: list(group)},
+            max_tokens=max_tokens,
+        )
         batches += drive[0][0]
     runner_class, device = _recorded(batches[-1])
     monkeypatch.setenv(ENV, str(directory / "steps"))
