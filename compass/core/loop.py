@@ -2517,7 +2517,7 @@ class HttpChannel:
             relay_in = _relay(rt.table.channels_into(rt.me))
             relay_out = _relay(rt.table.channels_from(rt.me))
             send = _stamping_events(
-                send, rt, self.per_event, scope["path"] in GENERATION_PATHS
+                send, rt, self.per_event, scope.get("path") in GENERATION_PATHS
             )
         if relay_out is not None:
             send = _stamping(
