@@ -6,8 +6,9 @@ map and takes a pipeline stage's send terms under any carrier's name: every
 device file validates with its vendor and composes with the committed readings
 into a spec pinning the readings' stack as a map, keyed as before; each device
 file's key, its stack in the file's own order, is pinned; a device of another
-vendor, with no ROCm, aiter or RCCL field, validates; and a reader of a pin or
-a carrier the device does not state refuses it by name."""
+vendor, with no ROCm, aiter or RCCL field, validates, H100's datasheet among
+them; and a reader of a pin or a carrier the device does not state refuses it
+by name."""
 
 import json
 from pathlib import Path
@@ -55,12 +56,13 @@ def nvidia() -> dict:
 def test_each_device_file_validates_with_its_vendor_and_pins_its_stack_as_a_map(
     name, tmp_path
 ):
-    assert datasheet(name).values["device.vendor"] == "amd"
+    vendor = "nvidia" if name == "h100" else "amd"
+    assert datasheet(name).values["device.vendor"] == vendor
     # Another device takes MI355X's measured rates as its datasheet divides them.
     assumed = assumed_entry(ArtifactStore(tmp_path), "MI355X", "disabled")[1]
     machine = spec(name, READINGS if name == "mi355x" else assumed)
 
-    assert machine.value("device.vendor") == "amd"
+    assert machine.value("device.vendor") == vendor
     assert machine.value("device.software_pinned_to") == {
         "rocm": "7.2.4",
         "aiter": "41d4d8d7e",
@@ -128,6 +130,7 @@ ROCM = "rocm 7.2.4 / aiter {} / rccl 2.27.7"
 #: `compass/cost/devices` file composed with the committed readings (`spec`),
 #: a `tests/compass/machines` spec as it stands.
 KEYS = {
+    "h100": (ROCM.format("41d4d8d7e"), "4f7762aaa7ba"),
     "mi308x": (ROCM.format("41d4d8d7e"), "5056acb57d9e"),
     "mi355x": (ROCM.format("41d4d8d7e"), "8f44fdb6fc43"),
     "mi455x-a0": (ROCM.format("41d4d8d7e"), "e900863e4239"),

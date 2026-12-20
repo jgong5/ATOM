@@ -5191,12 +5191,13 @@ def _read_hand_ins(run: dict, where: Path, wait: bool) -> dict:
 
 
 def _write_summary(run: dict, a: _RecordingAuthority, ended: bool = False) -> None:
-    """Write the step table, then the run summary once every server LP has
-    handed in its refusals, or after an early end, from those handed in so far;
-    after the finish, unless a stop brought it, the last client run's summary
-    too."""
+    """Write what the base authority writes at the end, the step table, then
+    the run summary once every server LP has handed in its refusals, or after
+    an early end, from those handed in so far; after the finish, unless a stop
+    brought it, the last client run's summary too."""
     out = Path(run["out_dir"])
-    a.write_step_table()
+    # Every end path writes here, so the base end write runs on each of them.
+    RecordingAuthority.write_at_end(a, ended)
     hand_ins = _read_hand_ins(run, out, not ended)
     summary = _summary(run, a, a, a.wall(), hand_ins, {})
     write_whole(out / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))

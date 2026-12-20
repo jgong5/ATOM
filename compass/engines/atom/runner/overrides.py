@@ -115,7 +115,6 @@ import torch
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 
-from compass.core.recording import write_whole
 from compass.cost.base import CostBackend
 from compass.cost.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from compass.cost.memory.readings import PAGE_BOUND
@@ -1263,15 +1262,19 @@ BUILD_ARCH = "build_arch"
 
 
 def _build_arch() -> str | None:
-    """The arch ATOM builds the run's model at: its simulated device's arch,
-    its machine spec's, or on a device of a vendor other than `BUILT_FOR` the
-    run file's `BUILD_ARCH`; None without a run file."""
-    from compass.cost.spec.machine import MachineSpec
+    """`build_arch` of this process's run file; None without one."""
     from compass.engines.atom import run
 
     spec = run.spec()
-    if spec is None:
-        return None
+    return None if spec is None else build_arch(spec)
+
+
+def build_arch(spec: dict) -> str:
+    """The arch ATOM builds the model of the run file `spec` at: its simulated
+    device's arch, its machine spec's, or on a device of a vendor other than
+    `BUILT_FOR` the run file's `BUILD_ARCH`."""
+    from compass.cost.spec.machine import MachineSpec
+
     machine = MachineSpec.from_mapping(spec["machine"])
     vendor = machine.value("device.vendor")
     stated = spec.get(BUILD_ARCH)
@@ -2153,6 +2156,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
     adds the backend that priced and its side's designed steps' prices
     (`designed_prices`); with no probe, no prices."""
     from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
+    from compass.core.recording import write_whole
     from compass.engines.atom import run
 
     if run.NOW_ENV not in os.environ:
