@@ -38,6 +38,7 @@ from atom.compass.backends.hull import Hull
 from atom.compass.backends.shape import BatchView, RequestShape, sum_context
 from atom.compass.backends.step_linear import dummy_view
 from atom.compass.backends.step_linear_fit import _hull, priced_rank
+from compass.cost.records import group_dummies, group_peaks
 
 
 def steps(run: str):
@@ -49,7 +50,7 @@ def steps(run: str):
         Path(path, "steps").glob("dp*[0-9].jsonl"), key=lambda p: int(p.stem[2:])
     )
     ranks = [[json.loads(x) for x in f.read_text().splitlines()] for f in files]
-    dummies, peaks = step_labels.group_dummies(ranks), step_labels.group_peaks(ranks)
+    dummies, peaks = group_dummies(ranks), group_peaks(ranks)
     tails, at = step_labels.group_tails(ranks), [
         {s["step"]: s for s in r} for r in ranks
     ]

@@ -82,7 +82,7 @@ from atom.compass.validate.curves import (
     percentile,
     profiled,
 )
-from atom.compass.validate.runs import sides
+from compass.cost.records import sides
 
 #: The latency percentiles added to `metrics`', aiperf field and percentile, in ms.
 LATENCIES = {
@@ -608,12 +608,12 @@ FIRST_TOKEN_LATENCIES = {
 
 
 def _first_chunks(run: Path) -> dict:
-    """Per request of `run`'s raw records (`client_run.RAW`, gzipped or not),
+    """Per request of `run`'s raw records (`records.RAW`, gzipped or not),
     by `x_request_id`: the milliseconds from its send to the first chunk of
     its stream that holds a choice, its first token's, and to the first that
     carries text, ``content`` or ``reasoning_content``, aiperf's TTFT; None
     for one it never reached."""
-    from atom.compass.parity.client_run import RAW
+    from compass.cost.records import RAW
 
     path = run / "artifacts" / RAW
     if not path.is_file():

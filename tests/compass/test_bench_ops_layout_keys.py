@@ -24,9 +24,9 @@ from test_bench_ops_ranks import NEG, _dpa_config, _dpa_main
 from atom.compass import cli
 from atom.compass.artifacts import ArtifactStore, Kind, Topology, member_name
 from atom.compass.bench import ops
-from atom.compass.fit import ops as fit_ops
 from atom.compass.run import PRICE_LIST
 from atom.compass.validate.__main__ import _warm_over_cold
+from compass.cost.artifacts.publishing import op_points
 
 MIGRATE = (
     pathlib.Path(__file__).resolve().parents[2] / "scripts/compass/migrate_keys.py"
@@ -206,7 +206,7 @@ def test_fit_ops_refuses_a_line_that_states_no_layout(
     (out / "plan.jsonl").unlink()
 
     with pytest.raises(ValueError, match="with no parallel layout"):
-        fit_ops.read(store, [out])
+        op_points(store, [out])
 
 
 def test_a_run_without_plan_lists_each_point_the_store_held_at_its_own_layout(
@@ -224,7 +224,7 @@ def test_a_run_without_plan_lists_each_point_the_store_held_at_its_own_layout(
     (held,) = [r for r in lines if r["op"] == NEG]
     assert "refused" not in held and held["layout"]["dp"] == 4
     store, *_ = bench
-    assert [p["op"] for p in fit_ops.read(store, [out])[0]] == [NEG]
+    assert [p["op"] for p in op_points(store, [out])[0]] == [NEG]
 
 
 def test_warm_over_cold_reads_a_point_on_a_group_only_at_its_price_list_s_layout(

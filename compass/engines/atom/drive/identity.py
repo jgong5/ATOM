@@ -39,9 +39,6 @@ MODELS = {"0x75a3": "MI355X", "0x75c7": "MI455X"}
 AITER_ABBREV = 9
 #: Where a card's PCI device is, by bus; `/sys/class/drm/card<n>/device` links here.
 PCI = "/sys/bus/pci/devices"
-#: run.json's entry naming each change of its cards' PTL state while the
-#: command served (`ptl_changes`); a run whose cards changed none has none.
-PTL_CHANGES = "ptl_changes"
 #: Seconds between the readings `ptl_changes` takes.
 PTL_POLL_S = 1.0
 

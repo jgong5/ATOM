@@ -50,7 +50,8 @@ import argparse
 import json
 from pathlib import Path
 
-RAW = "profile_export_raw.jsonl"
+from compass.cost.records import RAW
+
 #: The raw records aiperf's record processors write in batches as requests
 #: finish, which aiperf joins into `RAW` once its run ends, and removes.
 PARTS = "raw_records/*.jsonl"

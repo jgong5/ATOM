@@ -13,7 +13,8 @@ the step's ``launch``; a simulated step's are its `predict` from its
 and its cost backend ask of the engine: the micro-batches its ranks' lines
 `split` a step into, and the route a step takes under a routing plan
 (`routing` of the graph sets, `routed` for a plan, `route` of a view,
-`route_of` a step's recorded features).
+`route_of` a step's recorded features), and a trace run's drafter busy
+time less the profiler's floor (`floored`).
 
 Each engine's providers live in its adapter, `compass.engines.<engine>.features`,
 keyed there by architecture; an engine without one, and the default, declare
@@ -71,6 +72,14 @@ class FeatureProvider:
     def route_of(self, launch):
         """The route a recorded step's features (`observe`'s) state, or None."""
         return
+
+    def floored(self, record, floor) -> list[dict]:
+        """Per line of a trace run's `record`, each drafter part's busy time
+        less its kernels' known terms under `floor` (`Floor.term`)."""
+        raise ValueError(
+            f"{record}: this engine reads no trace run's drafter busy time, so "
+            "the profiler's floor takes nothing off its records"
+        )
 
 
 def _adapter(engine: str):

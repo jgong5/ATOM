@@ -39,6 +39,7 @@ from atom.compass.spec import MachineSpec
 from atom.config import Config
 from atom.model_ops.attentions.pool_layout.v4_pool_geometry import WindowParams
 from atom.utils import forward_context as fctx
+from compass.cost.artifacts.publishing import op_points
 
 CONFIG = SimpleNamespace(
     capture_sizes=[1, 2, 4],
@@ -1287,7 +1288,7 @@ def test_a_plan_resumed_into_its_out_keeps_both_runs_points_for_fit_ops(
     tokens = {r["token"] for r in records if "refused" not in r}
     assert {json.loads(x)["token"] for x in first.splitlines()} < tokens
     assert (out / "round0" / "ops.jsonl").read_text()  # the first run's, kept
-    got = fit_ops.read(store, [out])[0]
+    got = op_points(store, [out])[0]
     assert {key(p["shape"], p["context"], p["leaf"]).token() for p in got} == tokens
     fit = tmp_path / "fit"
     cli.main(["fit", "ops", str(out), "--store", root, "--out", str(fit)])

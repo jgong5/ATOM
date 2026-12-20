@@ -98,6 +98,11 @@ class LaunchFeatures(FeatureProvider):
     def route_of(self, launch):
         return of_features(launch)
 
+    def floored(self, record, floor) -> list[dict]:
+        from compass.engines.atom.parity import busy
+
+        return busy.floored(record, floor)
+
 
 class DeepseekV41(LaunchFeatures):
     """DeepSeek-V4.1's prefill launch: its body, the layers before the decoder,

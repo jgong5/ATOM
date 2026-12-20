@@ -80,7 +80,7 @@ def coords(config, rank: int) -> RankCoords:
 def key_fields(config) -> dict:
     """The key of `config`'s readings, less its platform."""
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
-    from compass.engines.atom.run import _file_digest
+    from compass.cost.records import _file_digest
     from compass.engines.atom.run.step_grid import BOUNDS, keyed
 
     engine = keyed(config) | {name: getattr(config, name) for name in BOUNDS}

@@ -68,6 +68,7 @@ from atom.compass.fit.publish import RANK
 from atom.compass.memory.readings import PAGE_BOUND
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
+from compass.cost.records import source_root
 
 #: Rungs 1, 2, 4 and 8 captured within a bound of 8, which the DPA8 law covers.
 COVERED = {"capture_sizes": [1, 2, 4, 8, 16], "max_num_seqs": 8}
@@ -267,7 +268,7 @@ def stored(
     key = {
         "model": compass_run._file_digest(r.config.model, "config.json"),
         "engine_config": json.dumps(keyed(r.config), sort_keys=True),
-        "source_root": compass_run.source_root(atom),
+        "source_root": source_root(atom or compass_run.atom_digest()),
         "form": held["form"],
         "fit_src": step_linear_fit.fit_src(step),
         **keyed_platform(Kind.STEP_LINEAR_LAW, PLATFORM),

@@ -102,12 +102,11 @@ import statistics
 from pathlib import Path
 
 from compass.cost.artifacts import ArtifactStore, Key, Kind
+from compass.cost.artifacts.publishing import conditions, op_points, publish
 from compass.cost.cost import CostTerm
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostSource
 from compass.pricing.op.op_graph import LISTED, PERMILLE, _ran_at_each, band
-from compass.pricing.step.fit import publish
-from compass.pricing.step.fit.samples import run_fields
 
 PROG = "compass fit ops"
 #: What a masked integer reads as in a family's signature.
@@ -136,7 +135,7 @@ def main(argv: list[str]) -> None:
     p.add_argument("--out", required=True, help="where the readable copy goes")
     p.set_defaults(ptl=None)  # every point states its PTL state
     args = p.parse_args(argv)
-    points, config, keyed = read(ArtifactStore(args.store), map(Path, args.dirs))
+    points, config, keyed = op_points(ArtifactStore(args.store), map(Path, args.dirs))
     params = fit(points)
     rows = held_out(params)
     report = {"points": len(points), "families": len(params["families"])}
@@ -145,50 +144,7 @@ def main(argv: list[str]) -> None:
         print(f"{op}: {line}")
     key = Key.of(Kind.PRICE_LIST, **keyed)
     command = " ".join([PROG, *argv])
-    publish.publish(args, command, key, publish.conditions(config), params, report)
-
-
-def read(store, dirs) -> tuple[list[dict], dict, dict]:
-    """The measured points the ops.jsonl of `dirs` list, a `--plan` run's in
-    each round<n> and its plan.jsonl, as `store` holds them, their
-    configuration, and the `price_list` key fields they name: their model,
-    platform and source root at the layout each line states."""
-    points, keys, named, config = {}, {}, {}, None
-    for d in dirs:
-        run = json.loads((d / "run.json").read_text())
-        engine = json.loads((d / "engine.json").read_text())
-        config = {**run_fields(run, d / "run.json"), "engine_config": engine}
-        config |= {k: run[k] for k in ("stack", "host_key", "ptl")}
-        lines = sorted(d.glob("round*/ops.jsonl")) or [d / "ops.jsonl"]
-        lines += [d / "plan.jsonl"] if (d / "plan.jsonl").is_file() else []
-        for line in itertools.chain(*(f.read_text().splitlines() for f in lines)):
-            record = json.loads(line)
-            if "refused" in record:
-                continue
-            if "layout" not in record:
-                raise ValueError(
-                    f"{d} lists {record['op']} at {record['shape']} with no "
-                    "parallel layout: list it again by a `measure ops --plan` "
-                    "run, whose plan.jsonl names each point it finds in the store"
-                )
-            if (token := record["token"]) not in keys:
-                # ponytail: a token is a scan of the kind's folder; index it if
-                # a campaign's thousands of points make the fit slow
-                keys[token] = key = store.key_from_token(Kind.OP_MEASUREMENT, token)
-                entry = store.read(key)
-                rank = entry.topology.ranks()[0]
-                points[key] = json.loads(entry.read_member("point", rank, "json"))
-            fields = {k: v for k, v in keys[token].values.items() if k != "point"}
-            fields |= record["layout"]
-            named.setdefault(json.dumps(fields, sort_keys=True), d)
-    if not points:
-        raise ValueError("these directories list no measured point")
-    if len(named) > 1:
-        raise ValueError(
-            f"the points name {len(named)} price lists, by key fields: "
-            + "; ".join(f"{k} in {d}" for k, d in named.items())
-        )
-    return list(points.values()), config, json.loads(next(iter(named)))
+    publish(args, command, key, conditions(config), params, report)
 
 
 def _walk(x, f, n):

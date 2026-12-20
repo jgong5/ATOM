@@ -40,8 +40,8 @@ from compass.core.carriers import (
     tracestate_with,
 )
 from compass.core.clock_transport import connect
+from compass.cost.records import ARRIVALS
 from compass.engines.atom import run as compass_run
-from compass.engines.atom.parity import ARRIVALS
 
 DONE = "data: [DONE]"
 WALL_S = 3600.0
