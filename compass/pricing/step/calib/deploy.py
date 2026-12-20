@@ -249,11 +249,11 @@ def tokens(spec, dep: Deployment, over: int = 1) -> int:
     return whole(min(sizes), dep)
 
 
-def kv_tokens(spec, block_size: int) -> int:
+def kv_tokens(spec, block_size: int, engine_args=None) -> int:
     """A rank's KV pool in tokens of its sequences: the number, or a run.json's
     engine `num_kvcache_blocks` times its block, times the decode context
-    parallel width its serve line ran (`pool_tokens`; `$VAR`s in the path
-    expand)."""
+    parallel width its serve line ran, as `engine_args` reads it
+    (`_serve_args`, `pool_tokens`; `$VAR`s in the path expand)."""
     if isinstance(spec, int):
         return spec
     path = Path(os.path.expandvars(spec["run_json"]))
@@ -262,7 +262,7 @@ def kv_tokens(spec, block_size: int) -> int:
     return pool_tokens(
         int(engine["num_kvcache_blocks"]),
         int(engine.get("kv_cache_block_size", block_size)),
-        int(_serve_args(run).decode_context_parallel_size),
+        int(_serve_args(run, engine_args).decode_context_parallel_size),
     )
 
 
@@ -279,13 +279,14 @@ def pool_tokens(blocks: int, block_size: int, dcp: int) -> int:
     return blocks * block_size * dcp
 
 
-def _serve_args(run: dict):
+def _serve_args(run: dict, engine_args):
     """A run.json's serve line (``argv`` after ``--``, or all of it) read by
-    ATOM's own parser, so an option the line omits takes ATOM's default."""
-    from compass.engines.atom.drive.runfile import _engine_args
-
+    `engine_args`, the engine's own parser of a serve line, so an option the
+    line omits takes the engine's default; with no parser given, refused."""
+    if engine_args is None:
+        raise ValueError("a record's serve line is read only with the engine's parser")
     argv = [str(a) for a in run.get("argv") or ()]
-    return _engine_args(argv[argv.index("--") + 1 :] if "--" in argv else argv)
+    return engine_args(argv[argv.index("--") + 1 :] if "--" in argv else argv)
 
 
 #: The keys of a routed-expert count and of a top-k in a model's config.json,
@@ -294,14 +295,14 @@ EXPERTS = ("n_routed_experts", "num_local_experts", "num_experts")
 TOP_K = ("num_experts_per_tok", "num_experts_per_token", "moe_topk")
 
 
-def from_record(record) -> dict:
+def from_record(record, engine_args) -> dict:
     """The deployment fields a record states, by the names `parse` reads: its
     run.json's engine (over its rank 0's ``dp0.engine.json``) for the ladder,
     the scheduler's bounds, the block, the KV pool (in sequence tokens, so
     times the DCP width: `pool_tokens`) and the token-graph buckets, the DP and
     TP widths and the drafter's width; its serve command line
-    (run.json ``argv`` after ``--``), read by ATOM's own parser, so an option
-    the line omits takes ATOM's default, for the prefill chunk, the DCP and PCP
+    (run.json ``argv`` after ``--``), read by the engine's own parser
+    `engine_args` (`_serve_args`), for the prefill chunk, the DCP and PCP
     widths and the forced acceptance (else one plus the mean accepted drafts of
     ``dp0.acceptance.json``); and the model's config.json, where it can be
     read, for the routed experts and top-k, and for a model with KDA layers
@@ -320,7 +321,7 @@ def from_record(record) -> dict:
     if (steps / "dp0.engine.json").exists():
         engine = json.loads((steps / "dp0.engine.json").read_text())
     engine |= run.get("engine") or {}
-    args = _serve_args(run)
+    args = _serve_args(run, engine_args)
     out = {}
     for name, key in (
         ("max_num_seqs", "max_num_seqs"),
@@ -406,20 +407,25 @@ def resume_unit(steps: Path, interval: int) -> int:
     return unit
 
 
-def deployment_of(d: dict, record=None) -> dict:
+def deployment_of(d: dict, record=None, engine_args=None) -> dict:
     """A config's deployment block as plain fields: `from_record`'s under the
     block's own (which override it), or, given `record`, that record's over the
-    block's (which it replaces wherever it states a field)."""
+    block's (which it replaces wherever it states a field); a record's serve
+    line read by `engine_args`."""
     d = dict(d)
-    stated = from_record(d.pop("from_record")) if "from_record" in d else {}
+    stated = {}
+    if "from_record" in d:
+        stated = from_record(d.pop("from_record"), engine_args)
     d = {**stated, **d}
     if record is not None:
-        d = {**d, **from_record(record)}
+        d = {**d, **from_record(record, engine_args)}
     return d
 
 
-def parse(raw: dict, record=None) -> Config:
-    d = deployment_of(raw["deployment"], record)
+def parse(raw: dict, record=None, engine_args=None) -> Config:
+    """The config `raw`, its deployment `record`'s where given, a record's serve
+    line read by `engine_args` (`deployment_of`)."""
+    d = deployment_of(raw["deployment"], record, engine_args)
     block = int(d["block_size"])
     routing = d.get("moe_routing")
     deployment = Deployment(
@@ -430,7 +436,7 @@ def parse(raw: dict, record=None) -> Config:
         chunk=int(d["chunk"]),
         block_size=block,
         max_model_len=int(d["max_model_len"]),
-        kv_tokens=kv_tokens(d["kv_tokens"], block),
+        kv_tokens=kv_tokens(d["kv_tokens"], block, engine_args),
         drafts=int(d.get("drafts", 0)),
         acceptance=float(d.get("acceptance", 1.0)),
         prefix_unit=int(d.get("prefix_unit", 0)),
@@ -509,7 +515,9 @@ def resolve(raw: dict, here: Path) -> dict:
     return out
 
 
-def load(path, record=None) -> Config:
+def load(path, record=None, engine_args=None) -> Config:
     """The config at `path`, its deployment `record`'s where given (`parse`)."""
     path = Path(path)
-    return parse(resolve(json.loads(path.read_text()), path.parent), record)
+    return parse(
+        resolve(json.loads(path.read_text()), path.parent), record, engine_args
+    )

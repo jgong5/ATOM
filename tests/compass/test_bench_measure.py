@@ -53,6 +53,7 @@ from atom.compass.bench import measure, replay, window
 from atom.compass.drive import gpu, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.fit import publish
+from atom.compass.fit import steps as fit_steps
 from atom.compass.fit.samples import load
 from atom.compass.parity import read
 from atom.compass.parity.served import served
@@ -386,7 +387,7 @@ def test_grid_points_are_measured_with_origin_plan_and_new_shapes_add_only_their
 
     grid = ["--grid-definition", str(definition), *run.named(token)]
     with monkeypatch.context() as patch:
-        patch.setattr(measure, "plan", prefill)
+        patch.setattr(fit_steps, "plan", prefill)
         store = run("--grid", token, *grid)
     assert set(by_view(store)) == views(first)
     Bench.measured.clear()

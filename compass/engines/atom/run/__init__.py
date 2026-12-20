@@ -3677,7 +3677,7 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
         structure `at` and `shape`, as `capture.graph.to_json` writes it."""
         if (at, shape) in unpublished:
             return unpublished[at, shape]
-        key = lookup(store, at, shape)
+        key = lookup(store, at, shape, traced_source())
         return None if key is None else parsed(key)
 
     @functools.lru_cache(maxsize=64)
@@ -3707,7 +3707,7 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
         shape = Shape(phase, tokens, seqs, gathered, width, micro_batch)
         shape = shape._replace(verifies=verifies).at(dp, drafts)
         at = structure(config, phase, True, arch, output, draft, env, micro_batch)
-        key = lookup(store, at, str(shape))
+        key = lookup(store, at, str(shape), traced_source())
         missing = key is None
         if missing and dp > 1 and phase == "prefill" and not (draft or drafts):
             g = shape.gathered or dp * tokens
@@ -3720,12 +3720,12 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
         if missing and atom_args is not None and shape not in traced:
             traced.add(shape)
             lazily(shape)
-            key = lookup(store, at, str(shape))
+            key = lookup(store, at, str(shape), traced_source())
             missing = key is None
         if (at, str(shape)) in unpublished:
             return unpublished[at, str(shape)]["region"]
         if missing:
-            return missed(store, graph_key(at, str(shape))) or None
+            return missed(store, graph_key(at, str(shape), traced_source())) or None
         return parsed(key)["region"]
 
     if lazy is None:
@@ -3754,7 +3754,7 @@ def graph_readings(model: str) -> dict:
 
     unread = Reading("unread", f"no {Row.OP_GRAPH} depends on it")
     return {a.field: unread for a in Axis if a not in axes_of(Row.OP_GRAPH)} | {
-        **traced_under(),
+        **traced_under(traced_source()),
         "model": _file_digest(model, "config.json"),
     }
 
@@ -3771,7 +3771,7 @@ def load_graph(store, key, readings: dict):
     from compass.pricing.op.capture import source_of
 
     cells = dict(store.read(key).fingerprints[Row.OP_GRAPH].cells)
-    readings = readings | {"atom_src": source_of(store, key)}
+    readings = readings | {"atom_src": source_of(store, key, traced_source())}
     conditions = Conditions.of(**readings, engine_config=cells[Axis.ENGINE_CONFIG])
     return store.load(key, conditions=conditions, gates=GateState.of())
 
@@ -3836,7 +3836,7 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
             unpublished[at.structure, at.shape] = json.loads(to_json(graph))
             continue
         try:
-            publish(store, graph, model, declared, tp, kept, command)
+            publish(store, graph, model, declared, tp, kept, command, traced_source())
         except ArtifactRefusal as refused:
             if refused.rule is not Rule.IMMUTABLE:
                 raise
@@ -4686,6 +4686,15 @@ def atom_source(digest: str | None = None) -> Reading:
     record's run.json ``host_key.atom`` states it in `digest`, a reading of
     kind `ATOM_PY`."""
     return Reading(ATOM_PY, atom_digest() if digest is None else digest)
+
+
+@functools.cache
+def traced_source():
+    """ATOM's source here as `capture` reads it (`capture.Source`):
+    `atom_source`, and its files as `atom_text` reads them."""
+    from compass.pricing.op.capture import Source
+
+    return Source(atom_source(), atom_text)
 
 
 def atom_digest(root: Path | None = None) -> str:

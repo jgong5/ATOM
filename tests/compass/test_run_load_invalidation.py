@@ -40,7 +40,7 @@ from atom.compass.backends import StepLinearBackend
 from atom.compass.capture import graph_key
 from atom.compass.capture.forward import prefill, structure, symbolic_shape
 from atom.compass.fit.publish import RANK
-from atom.compass.run import _op_graphs
+from atom.compass.run import _op_graphs, traced_source
 from atom.compass.run.step_grid import keyed
 
 ARCH = "gfx942"
@@ -122,8 +122,8 @@ def traced(tmp_path, c, conditions, phase="decode", shape="decode B=2", graph=No
     store = ArtifactStore(tmp_path / "store")
     at = structure(c, phase, True, ARCH)
     under = {a.field: conditions.reading(a) for a in (Axis.ATOM_SRC, Axis.TORCH)}
-    with patch.object(capture, "traced_under", lambda: under):
-        key = graph_key(at, shape)
+    with patch.object(capture, "traced_under", lambda source: under):
+        key = graph_key(at, shape, traced_source())
     store.publish(
         key,
         provenance=STANZA,
