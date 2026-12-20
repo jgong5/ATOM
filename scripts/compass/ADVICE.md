@@ -633,6 +633,59 @@ deployments around it
   outcomes OUT holds and simulates only the points they add; nothing is
   checked again.
 
+## A budget search: `budget`
+
+On an AgentX workload a space may state a budget of GPUs and nodes, and no
+shapes or counts: `compass advice` generates each side's layouts, judges
+them, pairs the searchable ones and searches each concurrency within the
+budget
+([19_adoption.md, D140](../../atom/compass/design/19_adoption.md#d140-a-pd-deployments-layouts-and-counts-chosen-within-a-gpu-and-node-budget)).
+`scripts/compass/spaces/*-budget-*.json` are DeepSeek-V4.1-Flash's and
+MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
+
+- **The space.** `budget` is `{"gpus": G, "nodes": N}` in place of
+  `dimensions`; `common` holds the recipe's blocks for each side, as any
+  space's, and `layouts` what the recipe sets by layout. Refused by name:
+  `dimensions`, `exclude`, a block's `deployment`, `topology` or
+  `per_concurrency`, a `workload.select` other than `agentx`, and more GPUs
+  than the nodes of the machine's device hold. `slo` may be left out.
+- **The layouts.** Each side's widths in ATOM's words: TP 1 to 8, attention
+  TP or DP, MoE TP or EP, PP, on the prefill side PCP, DCP over TP's
+  divisors, and `ATOM_M3_INDEXER_CP=1`, an instance within one node and the
+  budget less one. A layout is named `TP<t>`, `DP<t>`, `TEP<t>` or `DEP<t>`,
+  then `.PP<p>`, `.PCP<k>`, `.DCP<d>` and `.ICP`; a pair
+  `<prefill>-<decode>`, then `-mtp` or `-nomtp`.
+- **`layouts` rules.** Each rule is a `when`, naming the `side` and any of
+  `tp`, `pp`, `pcp`, `dcp`, `dp_attention`, `ep`, `indexer_cp` and `mtp`,
+  with the `args` and `env` it sets over that side's `common` block for each
+  layout it matches. A rule under `"mtp": true` holds the speculative words,
+  and each layout is then generated with and without them. Two rules setting
+  one word apart for a layout are refused, naming both; so is a block or rule
+  setting a width's flag or variable, `--data-parallel-size`,
+  `--sequence-parallel-size` or a `-local` or rank flag.
+- **`--layouts`.** `compass advice SPACE OUT --layouts` judges each layout
+  once and starts and simulates nothing. `OUT/layouts.json` holds each side's
+  layouts, their words and state: searchable; lacking readings, with the
+  `compass measure memory` command; refused, with ATOM's or the step
+  roofline's line; or the same as another, which ATOM resolves alike. A space
+  with no `budget` refuses `--layouts`.
+- **The search.** Without `--layouts`, each pair of searchable layouts whose
+  1P1D fits the budget is a `pd` candidate, checked and started once as
+  above, its state added to `OUT/layouts.json`. Per concurrency one cell
+  judges every deployment of every pair that the budget's nodes place and
+  simulates in rounds across the pairs, at most 12 points: up from the
+  smallest GPU count with a stable deployment, or, with none stable, three
+  of the deployments no other beats. `OUT/sizing.json` holds each cell by
+  concurrency, no metric: each pair's inputs and judged rows, the levels,
+  each round's points and why, each simulated deployment's layouts, counts,
+  GPUs of the budget, placement and checks, and each other with why it was
+  not simulated. The lines join each simulated point with its row's metrics
+  and SLO mark; where none meets the SLO, they name the lowest TTFT p90.
+  Nothing is recommended: choose among the rows.
+- **Another SLO.** A rerun changing only `slo` keeps the layouts, the pairs
+  and their starts, plans each cell's rounds again and simulates only what
+  they add.
+
 ## With an agent
 
 An agent loads the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md),
