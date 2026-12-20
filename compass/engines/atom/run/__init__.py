@@ -4073,10 +4073,12 @@ _sim_intake = None
 
 
 def stamp_router_conn(arrival: float, new: bool, conn: int) -> None:
-    """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, stamp a request's router
-    connection (``COMPASS_ROUTER_POOL=1``, `compass.core.loop.RouterPool`)
-    into the intake stamps: ``<LP ns> <thread> conn <its arrival ns> <1 new, 0
-    established> 0 <connection id>``. Writes a line only."""
+    """Where the simulated frontend stamps its intakes (`_stamp_sim_intake`:
+    under ``COMPASS_SIM_INTAKE_STAMPS=1``, or with a run file naming a
+    ``replay``), stamp a request's router connection (``COMPASS_ROUTER_POOL=1``,
+    `compass.core.loop.RouterPool`) into them: ``<LP ns> <thread> conn <its
+    arrival ns> <1 new, 0 established> 0 <connection id>``. Writes a line
+    only."""
     if _sim_intake is None:
         return
     out, lp_ns = _sim_intake

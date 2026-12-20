@@ -27,7 +27,14 @@ import bisect
 from pathlib import Path
 
 from compass.cost.json_file import read_json
-from compass.cost.records import ARRIVALS, INTAKE_RECORD, LOCAL, read, served
+from compass.cost.records import (
+    ARRIVALS,
+    INTAKE_RECORD,
+    LOCAL,
+    app_call,
+    read,
+    served,
+)
 from compass.engines.atom.parity import client_run
 from compass.engines.atom.runner.overrides import RunnerRefusal
 
@@ -119,10 +126,7 @@ def graded_intake(directory) -> int:
 
 def request_intakes(path) -> list[int]:
     """Each request's intake among the HTTP intake stamps at `path`
-    (`INTAKE_RECORD`), in ns, in order: its app call, the last before its
-    body's first read, as the host fits find it (`step_linear_fit._requests`),
-    or at it, since a simulated frontend's LP clock, charged nothing between
-    them, stamps both at one instant; a health probe's app call reads no body."""
+    (`INTAKE_RECORD`), in ns, in order: its app call (`records.app_call`)."""
     apps, reads = [], []
     for line in Path(path).read_text().splitlines():
         _, _, kind, start, *_ = line.split()
@@ -131,8 +135,8 @@ def request_intakes(path) -> list[int]:
         elif kind == "body":
             reads.append(int(start))
     apps.sort()
-    calls = {apps[k - 1] for r in reads if (k := bisect.bisect_right(apps, r)) > 0}
-    return sorted(calls)
+    calls = {app_call(apps, r) for r in reads}
+    return sorted(calls - {None})
 
 
 def _lines(path: Path) -> Path:
