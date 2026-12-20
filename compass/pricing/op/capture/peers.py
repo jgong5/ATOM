@@ -136,20 +136,17 @@ def _declared(recorder, name, fn, kind=ir.NodeKind.DECLARED, stated=None):
     return call
 
 
-def patches(recorder):
-    """`(owner, name, value)` for each patch that answers for the DP peers."""
+def patches(recorder, moe, backend, dp_metadata, ubatching):
+    """`(owner, name, value)` for each patch that answers for the DP peers, in
+    the engine's MoE module `moe`, its comm-fused MoE `backend`, its
+    `dp_metadata` class and its micro-batching module `ubatching`."""
     import torch.distributed as dist
     from aiter.dist.parallel_state import get_dp_group
     from torch._subclasses.fake_tensor import unset_fake_temporarily
 
-    from atom.model_ops import moe
-    from atom.model_ops.fused_moe.comm_fused_moe import CommFusedMoeBackend
-    from atom.utils.forward_context import DPMetadata
-    from atom.utils.tbo import ubatching
-
     sync = ubatching.sync_dp_metadata
     dp = get_dp_group().world_size
-    gather_inputs = CommFusedMoeBackend._gather_dpa_inputs
+    gather_inputs = backend._gather_dpa_inputs
 
     def on_host(fn, *args, **kwargs):
         with unset_fake_temporarily():
@@ -209,8 +206,8 @@ def patches(recorder):
     gathers = (all_gatherv, reduce_scatterv, reduce_scatter_with_unpadding)
     return [
         (ubatching, "sync_dp_metadata", sync_dp_metadata),
-        (DPMetadata, "gather_running_tokens", staticmethod(gather_running_tokens)),
-        (CommFusedMoeBackend, "_gather_dpa_inputs", gather_dpa_inputs),
+        (dp_metadata, "gather_running_tokens", staticmethod(gather_running_tokens)),
+        (backend, "_gather_dpa_inputs", gather_dpa_inputs),
         *(
             (moe, f.__name__, _declared(recorder, f"{moe.__name__}:{f.__name__}", f))
             for f in gathers
@@ -218,10 +215,10 @@ def patches(recorder):
     ]
 
 
-def comm_fused(recorder):
+def comm_fused(recorder, comm_fused_moe):
     """`(owner, name, value)` for each patch that stands in for aiter's
-    comm-fused MoE, which ATOM builds where aiter holds winners for its
-    layer on the declared card.
+    comm-fused MoE, which ATOM's module `comm_fused_moe` builds where aiter
+    holds winners for its layer on the declared card.
 
     Its runners are the winners' configs alone, with no symmetric workspace
     or communicator built, each taking ragged rows where aiter's runner of
@@ -236,8 +233,6 @@ def comm_fused(recorder):
     aiter has no comm-fused MoE, as ATOM then builds none.
     """
     from aiter import ActivationType, QuantType
-
-    from atom.model_ops.fused_moe import comm_fused_moe
 
     if (modules := comm_fused_moe._load_backend()) is None:
         return []

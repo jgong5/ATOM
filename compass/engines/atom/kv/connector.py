@@ -779,10 +779,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
     _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
-    # What `has_pending_work` reads of the serving queues, empty on a connector
-    # built without `__init__` (main's fabric tests build one so); `__init__`
-    # makes each.
+    # What `has_pending_work` reads of the serving queues and the write-request
+    # sockets, empty on a connector built without `__init__` (main's fabric
+    # tests build one so); `__init__` makes each.
     _held = _listening = _released = ()
+    _socks: ClassVar[dict] = {}
 
     def __init__(self, config) -> None:
         import zmq
@@ -2083,6 +2084,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             or (self._fabric_mode == "local" and self._own.busy())
             or self._jobs
             or bool(getattr(self, "_pool_waiting", ()))
+            # A write request in and not yet taken: an idle prefill takes it
+            # at the KV poll this asks for, and one for a retired chunked
+            # transfer fails decode's receive on its arrival (`_retire`).
+            or (self.is_producer and any(s.poll(0) for s in self._socks.values()))
         )
 
     # -- a stage's serving of its own writes (the link's `ServeModel`) --------

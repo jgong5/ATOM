@@ -37,7 +37,7 @@ engine arguments and this process's performance environment, the TP width, the D
 and EP widths when set, the phase, the mode, whether the step produces
 output and whether it is a two-batch-overlap micro-batch), by shape, which
 names the rows a DP group's MoE gathers only off its default, every rank at
-this one's tokens (`forward.Shape`), and by the torch it was traced under and
+this one's tokens (`Shape`), and by the torch it was traced under and
 the digest of its files (`graph_key`): each file under ATOM's and aiter's roots
 its process had run or read when its step was traced, less FlyDSL's cache,
 with its own digest (`files_of`). A lookup reads a graph while each of its
@@ -63,7 +63,6 @@ a reader under another, or one that reads a graph's file otherwise, misses
 it, and its refusal names each field and file that differs.
 """
 
-import argparse
 import dataclasses
 import datetime
 import functools
@@ -72,9 +71,9 @@ import json
 import os
 import pathlib
 import sys
-import tempfile
-import time
+from collections.abc import Callable
 from types import ModuleType
+from typing import NamedTuple
 
 #: The roots whose files an `op_graph` states (`files_of`), by the name it
 #: states each under, to the module that locates it.
@@ -83,77 +82,86 @@ ROOTS = {"atom": "atom", "aiter": "aiter"}
 FILES = "files"
 
 
-def main(argv: list[str]) -> None:
-    split = argv.index("--") if "--" in argv else len(argv)
-    atom_args = argv[split + 1 :]
-    p = argparse.ArgumentParser(prog="compass trace ops", description=__doc__)
-    p.add_argument("--model", required=True, help="a model name or directory")
-    p.add_argument("--tp", type=int, default=1, help="tensor-parallel width")
-    p.add_argument(
-        "--width", type=int, action="append", default=[], help="a decode width"
-    )
-    p.add_argument(
-        "--prefill",
-        type=int,
-        nargs=2,
-        action="append",
-        default=[],
-        metavar=("T", "B"),
-        help="a prefill of T tokens over B sequences",
-    )
-    p.add_argument(
-        "--whole",
-        action="store_true",
-        help="trace each --prefill as one forward where ATOM would split it",
-    )
-    p.add_argument(
-        "--population",
-        action="append",
-        default=[],
-        help="a record directory; every shape its steps hold",
-    )
-    p.add_argument(
-        "--symbolic",
-        action="store_true",
-        help="under DP, also trace each prefill's (T, B) with G a symbol",
-    )
-    p.add_argument("--arch", help="the declared device's arch, gfx942 by default")
-    p.add_argument("--gpu", type=int, help="declare this card as it reads")
-    p.add_argument("--store", required=True, help="the artifact store")
-    args = p.parse_args(argv[:split])
+class Source(NamedTuple):
+    """The engine source a process traces and reads `op_graph`s under, which
+    its engine's adapter reads: its `reading`, an `op_graph`'s
+    ``source_root`` when it states no files, and `text`, a reader of one of
+    its files, ``text(path, relative)``, the bytes `file_reading` digests or
+    None for a file the reading leaves out."""
 
-    from compass.cost import artifacts as a
-    from compass.engines.atom.capture import driverless
-    from compass.engines.atom.capture.forward import capture, decode, prefill
+    reading: object
+    text: Callable
 
-    read = None if args.gpu is None else driverless.card(args.gpu)
-    if read and args.arch not in (None, read["arch"]):
-        raise ValueError(f"card {args.gpu} reads as {read['arch']}, not {args.arch}")
-    arch = read["arch"] if read else args.arch or "gfx942"
 
-    store = a.ArtifactStore(args.store)
-    shapes = [decode(w) for w in args.width] + [prefill(*s) for s in args.prefill]
-    if not shapes and not args.population:
-        p.error("name a shape: --width, --prefill or --population")
-    command = " ".join(["compass", "trace", "ops", *argv])
-    with tempfile.TemporaryDirectory(prefix="compass-capture-") as tmpdir:
-        began = time.perf_counter()  # the first shape's seconds include the build
-        # A card's reading, `--whole` and `--symbolic` only when given: any
-        # other call is as before.
-        on = {"read": read} if read else {}
-        if args.whole:
-            on["whole"] = True
-        if args.symbolic:
-            on["symbolic"] = True
-        captured = capture(
-            args.model, args.tp, shapes, tmpdir, atom_args, arch, args.population, **on
+class Shape(NamedTuple):
+    """A step's shape: `tokens` query tokens over `seqs` sequences, a decode's
+    `tokens` its rows, fewer than `seqs` padded to a rung of `seqs`; under DP
+    `gathered`, the rows the group's MoE gathers, None at every rank's `tokens`;
+    and `width`, the batch a step that replays no graph pads to past its
+    rows, None at its rows. `micro_batch` marks a two-batch-overlap
+    micro-batch, which its structure names (`forward.structure`), not its text.
+    `real` is how many of a padded decode's MoE rows are real, the rest pad
+    rows that route to no expert, None at all of them: a `measure ops` point
+    states it, and a graph is read at its shape without it. `verifies` is
+    the drafts each row of a decode under a drafter verifies where fewer
+    than its drafter's, None at its drafter's: a P/D producer's decode step
+    decodes one token a row (`op_graph.verified`)."""
+
+    phase: str  # "decode" or "prefill"
+    tokens: int
+    seqs: int
+    gathered: int | None = None
+    width: int | None = None
+    micro_batch: bool = False
+    real: int | None = None
+    verifies: int | None = None
+
+    def __str__(self) -> str:
+        text = f"{self.phase} T={self.tokens} B={self.seqs}"
+        if self.phase == "decode" and self.tokens == self.seqs:
+            text = f"decode B={self.seqs}"
+        text += f" W={self.width}" * bool(self.width)
+        text += "" if self.gathered is None else f" G={self.gathered}"
+        text += "" if self.verifies is None else f" V={self.verifies}"
+        return text + ("" if self.real is None else f" R={self.real}")
+
+    def at(self, dp: int, drafts: int = 0) -> "Shape":
+        """This shape in a DP group of `dp` under a drafter of `drafts`:
+        `gathered` only off its default (`gathered_off_default`), its rows
+        verifying `verifies` drafts where it states them."""
+        from compass.pricing.op.op_graph import gathered_off_default
+
+        drafts = drafts if self.verifies is None else self.verifies
+        padded = self.phase == "decode" and self.width or self.tokens
+        g = gathered_off_default(self.phase, padded, self.gathered, dp, drafts)
+        return self._replace(gathered=g)
+
+
+def decode(width: int, gathered: int | None = None, rows: int | None = None) -> Shape:
+    if width < 1:
+        raise ValueError(f"a decode width is at least 1, got {width}")
+    return _gathering(Shape("decode", rows or width, width, gathered))
+
+
+def prefill(
+    tokens: int, seqs: int, gathered: int | None = None, width: int | None = None
+) -> Shape:
+    if not 1 <= seqs <= tokens:
+        raise ValueError(
+            f"a prefill of {tokens} tokens over {seqs} sequences: each sequence "
+            "takes at least one token"
         )
-        for graph, model, declared in captured:
-            seconds = time.perf_counter() - began
-            key = publish(store, graph, model, declared, args.tp, atom_args, command)
-            print(f"captured {graph.applicability.shape} in {seconds:.1f} s")
-            print(f"published {key} as {key.token()}")
-            began = time.perf_counter()
+    width = None if width == seqs else width
+    return _gathering(Shape("prefill", tokens, seqs, gathered, width))
+
+
+def _gathering(shape: Shape) -> Shape:
+    if shape.gathered is not None and shape.gathered < shape.tokens:
+        raise ValueError(
+            f"a {shape.phase} of {shape.tokens} tokens whose MoE gathers "
+            f"{shape.gathered} rows: the gather holds this rank's"
+        )
+    return shape
 
 
 def population_shapes(names, tbo=False, run_drafts=0):
@@ -180,7 +188,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     at that step (`FeatureProvider.split`), is its two micro-batches
     (`work.micro_batches`),
     each a prefill at its own tokens and the group's rows of it, marked a
-    micro-batch (`forward.Shape`), its line holding its own rows and the
+    micro-batch (`Shape`), its line holding its own rows and the
     most tokens a rank runs of it. With
     `drafters`, a drafter's shape follows it where they differ: a decode's
     at its rows padded to `draft_bs`, else to its rung; a sampling prefill's
@@ -193,12 +201,11 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     unsplit step's, where its drafter is read, come before its micro-batches;
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
-    (`forward.Shape.verifies`)."""
+    (`Shape.verifies`)."""
     from compass.cost.features import provider
     from compass.cost.records import group_dummies, group_peaks
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
-    from compass.engines.atom.capture.forward import decode, prefill
     from compass.pricing.op.op_graph import drafter_g, step_shape, verified
 
     tbo_split = provider("atom").split
@@ -265,30 +272,27 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                     yield shape._replace(micro_batch=True), line | own
 
 
-@functools.cache
-def traced_under() -> dict:
-    """This process's ATOM source (`run.atom_source`) and torch, by axis: what
-    every `op_graph` it traces is keyed and fingerprinted under, the ATOM
-    source only for one that states no files, and every one it reads is
-    looked up under. Read once, as a process traces and reads under the code
-    it imported."""
+def traced_under(source: Source) -> dict:
+    """The engine `source`'s reading and this process's torch, by axis: what
+    every `op_graph` it traces is keyed and fingerprinted under, the source
+    only for one that states no files, and every one it reads is looked up
+    under."""
     import torch
 
     from compass.cost.artifacts import Reading
-    from compass.engines.atom.run import atom_source
 
-    return {"atom_src": atom_source(), "torch": Reading.stated(torch.__version__)}
+    return {"atom_src": source.reading, "torch": Reading.stated(torch.__version__)}
 
 
-def graph_key(structure: str, shape: str, files: dict | None = None):
+def graph_key(structure: str, shape: str, source: Source, files: dict | None = None):
     """The key of the `op_graph` at `structure` and `shape` traced under this
     process's torch and, with the `files` its trace ran and read (`files_of`),
-    their digest (`files_reading`), else this process's ATOM source
-    (`traced_under`): a graph traced under another torch or ATOM source, or
-    whose files read otherwise, is another entry."""
+    their digest (`files_reading`), else the engine `source`'s reading
+    (`traced_under`): a graph traced under another torch or source, or whose
+    files read otherwise, is another entry."""
     from compass.cost import artifacts as a
 
-    under = traced_under()
+    under = traced_under(source)
     source = under["atom_src"] if files is None else files_reading(files)
     return a.Key.of(
         a.Kind.OP_GRAPH,
@@ -308,7 +312,7 @@ def files_reading(files: dict):
     return Reading(FILES, hashlib.sha256(text.encode()).hexdigest())
 
 
-def files_of(reads) -> dict:
+def files_of(reads, source: Source) -> dict:
     """The files under `ROOTS` this process has run or read, as
     ``{root: {path under it: file_reading}}``: each module it imported, whose
     body ran, and each file of `reads` (`forward.watch_reads`), less FlyDSL's
@@ -318,7 +322,7 @@ def files_of(reads) -> dict:
     paths = [vars(m).get("__file__") for m in modules]
     held = {}
     for path in sorted({p for p in paths if isinstance(p, str)} | set(reads)):
-        if (place := _place(path)) and (reading := file_reading(*place)):
+        if (place := _place(path)) and (reading := file_reading(*place, source)):
             held.setdefault(place[0], {})[place[1]] = reading
     return {root: dict(sorted(held[root].items())) for root in sorted(held)}
 
@@ -350,18 +354,16 @@ def _place(path: str) -> tuple[str, str] | None:
 
 
 @functools.cache
-def file_reading(root: str, path: str) -> str | None:
+def file_reading(root: str, path: str, source: Source) -> str | None:
     """The sha256 of the file at `path` under the root `root` of `ROOTS` here,
-    an ATOM file's as ATOM's source reading takes it (`run.atom_text`); None
-    for a file that reading leaves out, or that is not there. Read once a
+    an ATOM file's as the engine `source` reads it (`Source.text`); None for
+    a file that reading leaves out, or that is not there. Read once a
     process, which runs the files it read."""
-    from compass.engines.atom.run import atom_text
-
     if (held := _roots().get(root)) is None:
         return None
     try:
         if root == "atom":
-            text = atom_text(held / path, pathlib.Path(path))
+            text = source.text(held / path, pathlib.Path(path))
         else:
             text = (held / path).read_bytes()
     except OSError:
@@ -369,43 +371,43 @@ def file_reading(root: str, path: str) -> str | None:
     return None if text is None else hashlib.sha256(text).hexdigest()
 
 
-def lookup(store, structure: str, shape: str):
+def lookup(store, structure: str, shape: str, source: Source):
     """The key of the `op_graph` `store` holds at `structure` and `shape` that
-    answers in this process, None for none: one traced under its ATOM source
-    and torch (`graph_key`), else one traced under its torch whose files each
-    read here as they did then (`changed`)."""
-    key = graph_key(structure, shape)
+    answers in this process, None for none: one traced under the engine
+    `source` and this torch (`graph_key`), else one traced under this torch
+    whose files each read here as they did then (`changed`)."""
+    key = graph_key(structure, shape, source)
     if store.directory_for(key).exists():
         return key
-    return lookup_by_files(store, structure, shape)
+    return lookup_by_files(store, structure, shape, source)
 
 
-def lookup_by_files(store, structure: str, shape: str):
+def lookup_by_files(store, structure: str, shape: str, source: Source):
     """The key of an `op_graph` `store` holds at `structure` and `shape`,
     traced under this process's torch, whose files each read here as they did
     then (`changed`); None for none."""
-    torch = traced_under()["torch"].value
+    torch = traced_under(source)["torch"].value
     keyed = _keyed_by_files(store).get((structure, shape, torch), ())
-    return next((key for key in keyed if not changed(store, key)), None)
+    return next((key for key in keyed if not changed(store, key, source)), None)
 
 
-def changed(store, key) -> tuple[str, ...]:
+def changed(store, key, source: Source) -> tuple[str, ...]:
     """Each file the `op_graph` at `key` in `store` states whose reading here
     (`file_reading`) is not its trace's, as ``<root>/<path>``."""
-    return _here(str(store.root), key)[1]
+    return _here(str(store.root), key, source)[1]
 
 
-def source_of(store, key):
-    """The ATOM-source reading the `op_graph` at `key` in `store` loads under
-    here: its files' as they read here, for one keyed by them; else this
-    process's ATOM source."""
+def source_of(store, key, source: Source):
+    """The source reading the `op_graph` at `key` in `store` loads under here:
+    its files' as they read here, for one keyed by them; else the engine
+    `source`'s."""
     if key.values["source_root"].startswith(f"{FILES}-"):
-        return _here(str(store.root), key)[0]
-    return traced_under()["atom_src"]
+        return _here(str(store.root), key, source)[0]
+    return traced_under(source)["atom_src"]
 
 
 @functools.cache
-def _here(root: str, key):
+def _here(root: str, key, source: Source):
     """The reading of the files the `op_graph` at `key` in the store at `root`
     states, as they read here (`files_reading`), and each that reads
     otherwise than in its trace; read once a process."""
@@ -414,7 +416,9 @@ def _here(root: str, key):
     entry = ArtifactStore(root).read(key)
     rank = next(iter(Topology().ranks()))
     files = json.loads(entry.read_member("files", rank, "json"))
-    here = {r: {p: file_reading(r, p) for p in held} for r, held in files.items()}
+    here = {
+        r: {p: file_reading(r, p, source) for p in held} for r, held in files.items()
+    }
     moved = [
         f"{r}/{p}" for r, held in files.items() for p in held if here[r][p] != held[p]
     ]
@@ -466,21 +470,21 @@ def _files_key(place: pathlib.Path):
     return None
 
 
-def publish(store, graph, model, declared, tp, atom_args, command):
-    """Publish `graph` of `model` at TP `tp` as one `op_graph` in `store`, at
-    its `graph_key`: keyed by the files `declared` states its trace ran and
-    read (`files_of`) when it states them, which it holds as its ``files``
-    member."""
+def publish(store, graph, model, declared, tp, atom_args, command, source: Source):
+    """Publish `graph` of `model` at TP `tp`, traced under the engine `source`,
+    as one `op_graph` in `store`, at its `graph_key`: keyed by the files
+    `declared` states its trace ran and read (`files_of`) when it states them,
+    which it holds as its ``files`` member."""
     from compass.cost import artifacts as a
     from compass.cost.artifacts.keys import NO_PTL
-    from compass.engines.atom.run import host_cpu
+    from compass.cost.artifacts.provenance import host_cpu
 
     from .graph import to_json
 
     applicability = graph.applicability
     files = declared.get("files")
-    key = graph_key(applicability.structure, applicability.shape, files)
-    under = traced_under()
+    key = graph_key(applicability.structure, applicability.shape, source, files)
+    under = traced_under(source)
     if files is not None:
         under = under | {"atom_src": files_reading(files)}
     roots = a.roots_for({"atom": "atom", "aiter": "aiter"})

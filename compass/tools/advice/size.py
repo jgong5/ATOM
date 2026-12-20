@@ -1129,6 +1129,6 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    from compass.tools.cli import refusing
+    from compass.cost.refusal import refusing
 
     refusing("python -m compass.tools.advice.size", main, sys.argv[1:])

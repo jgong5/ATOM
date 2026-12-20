@@ -276,9 +276,11 @@ def install(tmpdir: str, arch: str, read: dict | None = None) -> dict:
         setattr(torch.cuda, name, value)
     # ATOM's H2D publication reads the current stream's id off `torch._C`, and
     # aiter's top-k the current device and the raw stream.
-    torch._C._cuda_getCurrentStream = lambda *a: (current[0].stream_id, 0, 1)
-    torch._C._cuda_getDevice = lambda: 0
-    torch._C._cuda_getCurrentRawStream = lambda *a: current[0].cuda_stream
+    _answer_getters(
+        _cuda_getCurrentStream=lambda *a: (current[0].stream_id, 0, 1),
+        _cuda_getDevice=lambda: 0,
+        _cuda_getCurrentRawStream=lambda *a: current[0].cuda_stream,
+    )
     # No checkpoint is read, so a parameter's fill is arbitrary either way, and
     # the in-place RNG fills ask the device for a generator.
     torch.Tensor.uniform_ = torch.Tensor.normal_ = lambda self, *a, **k: self
@@ -310,6 +312,22 @@ def install(tmpdir: str, arch: str, read: dict | None = None) -> dict:
     )
 
 
+def _answer_getters(**answers) -> None:
+    """`torch._C`'s device getters `answers` names, each answering as it says,
+    and so every loaded module's own binding of a getter replaced: aiter's
+    FlyDSL and OPUS launchers bind the raw-stream getter as they import, which
+    a process that imported aiter first has done (`on_arch.declare`, as a
+    run's lazy trace process does)."""
+    replaced = [(getattr(torch._C, name, None), new) for name, new in answers.items()]
+    for name, new in answers.items():
+        setattr(torch._C, name, new)
+    for module in list(sys.modules.values()):
+        for attr, value in list(getattr(module, "__dict__", {}).items()):
+            for old, new in replaced:
+                if old is not None and value is old:
+                    setattr(module, attr, new)
+
+
 def answer_as(arch: str) -> None:
     """`install`'s `torch.cuda` answers for a device of `arch`, and `torch._C`'s
     device query, for the life of this process. `is_available` keeps this
@@ -320,7 +338,7 @@ def answer_as(arch: str) -> None:
     del cuda["is_available"]
     for name, value in cuda.items():
         setattr(torch.cuda, name, value)
-    torch._C._cuda_getDevice = lambda: 0
+    _answer_getters(_cuda_getDevice=lambda: 0)
     _mla_arch_as(arch)
     _prebuilt_kept(arch)
 
