@@ -58,6 +58,7 @@ from pathlib import Path
 import atom
 from atom.utils import set_ulimit
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.core.recording import write_whole
 from compass.engines.atom import parity
 from compass.engines.atom.drive import jit_cache
 from compass.engines.atom.drive.gpu import KFD, hip_visible, quiet
@@ -69,7 +70,6 @@ from compass.engines.atom.run import (
     KEEP_ENV,
     KEPT_PREFIX,
     OP_GRAPH,
-    _write_whole,
 )
 from compass.engines.atom.runner.overrides import build_arch
 from compass.pricing.step.step_labels import CLOCK, TRACE
@@ -269,7 +269,7 @@ def serve(
                     _post(host, server_port, "/start_profile", STOP_GRACE_S)
                 ready["pid"] = server.pid
                 ready[CLOCK] = clock_ns()
-                _write_whole(out / READY_FILE, json.dumps(ready))
+                write_whole(out / READY_FILE, json.dumps(ready))
             while not stopped and server.poll() is None:
                 time.sleep(POLL_S)
             if trace and "pid" in ready and server.poll() is None:
@@ -289,9 +289,7 @@ def serve(
             "the server served no step, so no engine file states the engine it "
             f"resolved, and {out / RUN_JSON} is not written"
         )
-    _write_whole(
-        out / RUN_JSON, json.dumps(identity(engines[0], model, sys.argv, gpus))
-    )
+    write_whole(out / RUN_JSON, json.dumps(identity(engines[0], model, sys.argv, gpus)))
 
 
 def drop_compiled(log) -> None:

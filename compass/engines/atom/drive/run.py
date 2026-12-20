@@ -99,6 +99,7 @@ import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from compass.core.recording import write_whole
 from compass.cost.artifacts import ArtifactStore, Kind
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
@@ -604,4 +605,4 @@ def write_grading(out, report, side=None) -> None:
     if first.is_file():
         summary = json.loads(first.read_text())
         written["refusals"] = summary["schedule"]["refusals"]
-    compass_run._write_whole(out / serve.RUN_JSON, json.dumps(written))
+    write_whole(out / serve.RUN_JSON, json.dumps(written))
