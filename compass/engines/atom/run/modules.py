@@ -90,6 +90,12 @@ module's own per-rank parameter shapes and attributes:
   Its in-projection is one GEMM, its beta and forget-gate projections folded
   into it after load; its q, k and v convolutions run as the one. Its
   `KimiRMSNormGated` normalizes each head of a token by its gate.
+- Kimi-K3's `MergedBF16Linears`, a latent MoE block's `front_proj`: nothing.
+  It runs the shared experts' gate-up projection, the router gate and the
+  routed down-projection as one BF16 GEMM over their weights stacked by rows
+  (upstream PR 3637), and those three, still the block's children, are priced
+  as before: the same FLOPs and weight bytes, the input read once, not three
+  times.
 - a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
   GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers and the
@@ -507,6 +513,8 @@ KDA, GATED_NORM = K3 + "model.KimiKDAAttention", K3 + "model.KimiRMSNormGated"
 #: linears leave (`_reduced_after`).
 K3_LAYER, K3_MOE = K3 + "model.KimiDecoderLayer", K3 + "model.KimiSparseMoeBlock"
 ACTS = (OPS + "activation.SiluAndMul", K3 + "model.SituAndMul")
+#: Kimi-K3's merged MoE front, priced as the linears it merges.
+K3_FRONT = K3 + "model.MergedBF16Linears"
 #: What a KDA layer runs inside its own kernels: one causal convolution over
 #: `conv_weight`, the q, k and v kernels concatenated, and the in-projection
 #: its beta and forget-gate tails (and GLM-5.3's output gate) fold into after
@@ -1289,7 +1297,7 @@ def _classify(module, name, parent):
     if _is(module, *ACTS):
         down = [c for c in parent.children() if _is(c, ROW)]
         return len(down) == 1 and Module(name, "act", (_in_width(down[0]),)) or None
-    if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT):
+    if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT, K3_FRONT):
         return NOTHING
     if _is(module, GLM_HC, INDEX_CACHE):
         return NOTHING

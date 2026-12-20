@@ -72,7 +72,7 @@ within each rank's pool sized to its bin of real rows, refused at rows no
 bin holds; the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
-`NM_OUTPUT` slot at
+`NM_OUTPUTS` slots at
 one KV split, a view at the start of twice its span, and aiter's top-k
 scratch (`TOPK_WORKSPACE`), one byte in the graph, built as aiter builds it
 on the device for the call's rows, row stride, k and path
@@ -435,6 +435,9 @@ HCA_DECODE = "aiter.mla_decode_v4_ps_asm.default"
 #: each row's cached tokens, which ATOM uploads apart each step and holds
 #: nowhere: `num_cached_tokens` is the batch's (`Stub._prepare`).
 _NM = "aiter.mla:mla_decode_fwd_v4_nm"
+#: The same decode as aiter's routed operator, which `mla_decode_fwd_v4_nm` calls
+#: from ROCm/aiter PR 9206 on, and which a capture then records.
+_NM_ROUTED = "aiter_routed.mla_decode_fwd_v4_nm.default"
 _INDICES = "atom.model_ops.v4_kernels.paged_decode_indices"
 _WRITE = f"{_INDICES}:write_v4_paged_decode_indices"
 _CSA = "aiter.ops.flydsl.kernels.fused_compress_attn:flydsl_fused_compress_attn"
@@ -447,8 +450,8 @@ _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_
 _PREFILL = "aiter.pa_sparse_prefill_fp8_opus.default"
 _DESTS = {0: "dense", 4: "csa", 128: "hca"}
 V4_METADATA = {
-    (_NM, "kv_indptr"): "kv_indptr_{kind}",
-    (_NM, "split_indptr"): "split_plan_{kind}.1",
+    **{(nm, "kv_indptr"): "kv_indptr_{kind}" for nm in (_NM, _NM_ROUTED)},
+    **{(nm, "split_indptr"): "split_plan_{kind}.1" for nm in (_NM, _NM_ROUTED)},
     (_WRITE, "state_slot_per_seq"): "v4_meta_state_slot_out",
     **{
         (_WRITE, f"dest_rows.{ratio}"): f"v4_swa_dest_{dest}"
@@ -564,6 +567,7 @@ _PLANES = "attn_metadata_builder.cache.planes"
 # (`ring_view`) and each ratio's pool, paged as its compressor writes it
 # (`compressed_rows`) and whole (`main_view`), which the typed planes view
 _RING = "attn_metadata_builder.cache.ring_view"
+_MAIN = "attn_metadata_builder.cache.main_view"
 _ROWS = "attn_metadata_builder.cache.compressed_rows"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
 # its FP8 attention, and gfx950's fused with its query's RoPE and quant and its
@@ -589,12 +593,15 @@ _DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 # the DSpark drafter's window read, which reads its stages' FP8 rings back
 _WINDOWS = "atom.model_ops.attentions.deepseek_v41.planes:gather_windows"
 V41_NAMES = {
-    # its ring at a decode; at a prefill, its staging of the rings and its rows
+    # its ring at a decode; at a prefill, its staging of the rings and its rows;
+    # a scale plane raw too, uint8, as gfx950's fused attention takes its scales
+    # from ROCm/aiter PR 9115 on
     **{
         (f, slot): (
             (f"{_PLANES}.{at}.{i}", f"{_STAGING}.kv.{i}")
+            + ((f"{_RING}.1", f"{_STAGING}.planes.1") if i else ())
             if at == "ring"
-            else f"{_PLANES}.{at}.{i}"
+            else (f"{_PLANES}.{at}.{i}",) + ((f"{_MAIN}.{at}.1",) if i else ())
         )
         for f in _FP8_ATTENTIONS
         for at, slots in zip(("{ratio}", "ring"), _FP8_SLOTS)
@@ -689,6 +696,10 @@ V41_NAMES = {
     ("aten.index_put_.default", "indices", "kv"): "step.slots.long",
     ("aten.index_put_.default", "values", "kv"): (_STAGED, f"{_STAGED}.0"),
     (_GATHER, "rows"): ("plan.tail_rows", "plan.last"),
+    # since upstream PR 4309 the same pointers in one launch, `gather_rows` of
+    # both tables at the queries' pointer rows (`QueryRows.indices`)
+    (_GATHER, "rows", "pointers"): "plan.query_ptrs",
+    **{(_GATHER, f"tensors.{i}", "pointers"): f"{_CACHE}.{i}" for i in (0, 1)},
     **{
         (fn, f"{field}_state"): f"attn_metadata_builder.cache.state.compress_{field}"
         for fn in (_FUSED, _STATE)
@@ -871,10 +882,11 @@ STAGE_LAYERS = _DRAFT_TAIL, "window_layers"
 #: read from the target's vocab shards (`write_peer_stream_state`), as a
 #: capture names it (`_Recorder._held`); `_bind_peer_embedding` binds it.
 DSPARK_PEER = "runner.drafter.model._embed_peer"
-#: The one leaf and slot built past its span: aiter's `mla_decode_fwd_v4_nm`
-#: at one KV split writes its BF16 `output` at the FP32 split stride, twice
-#: the span, and past an exact buffer kills the process (aiter defect, #1977).
-NM_OUTPUT = (_NM, "output")
+#: The one leaf and slot built past its span, under either name: aiter's
+#: `mla_decode_fwd_v4_nm` at one KV split writes its BF16 `output` at the FP32
+#: split stride, twice the span, and past an exact buffer kills the process
+#: (aiter defect, #1977).
+NM_OUTPUTS = {(_NM, "output"), (_NM_ROUTED, "output")}
 #: aiter's top-k leaves, each with whether it is the decode one, whose
 #: `workspace` aiter sizes by host queries into a module built for the
 #: device, which the capture answers 0 (`capture.forward._patches`), so a
@@ -2534,7 +2546,7 @@ class Stub:
                 return (_module_copy(held) if fresh else held) if module else key
             if isinstance(value, dict) and "affine" in value:
                 return ir.Affine(*value["affine"]).at(self.context)
-            if (op["op"], path) == NM_OUTPUT and op["args"].get("num_kv_splits") == 1:
+            if (op["op"], path) in NM_OUTPUTS and op["args"].get("num_kv_splits") == 1:
                 # the captured view at the start of the kernel's write extent
                 n = _span(value["shape"], value["stride"])
                 device = self.runner.device
@@ -3009,7 +3021,18 @@ def _ratio(op, path, known=None):
         ratio = known.get(("compressed", args[path]["shape"][-1]))
     if ratio is None and known and (op["op"], path) == ("aten.index.Tensor", "self"):
         ratio = known.get(("queries", None))
+    if ratio is None and known and op["op"] == _GATHER and _pointers(op):
+        ratio = known.get(("queries", None))
     return ratio
+
+
+def _pointers(op) -> bool:
+    """Whether `op`, a `gather_rows`, gathers a replay's queries' row pointer
+    tables (upstream PR 4309): every table it takes is a KV one."""
+    tables = op["args"].get("tensors") or ()
+    return bool(tables) and all(
+        isinstance(t, dict) and t.get("role") == "kv" for t in tables
+    )
 
 
 def _named(op, path, spec, pool, known=None) -> dict | None:
@@ -3022,6 +3045,8 @@ def _named(op, path, spec, pool, known=None) -> dict | None:
         role = "key" if op["args"]["input"]["shape"][-2] == 1 else "query"
     if _packed(op):  # a top-k whose rows start apart
         role = "packed"
+    if op["op"] == _GATHER and _pointers(op):  # each table by its own slot
+        key, role = (op["op"], path), "pointers"
     wanted = V41_NAMES.get((*key, role), V41_NAMES.get(key, ()))
     wanted = wanted if isinstance(wanted, tuple) else (wanted,)
     ratio = _ratio(op, path, known)

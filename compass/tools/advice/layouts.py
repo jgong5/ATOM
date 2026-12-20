@@ -27,8 +27,6 @@ budget's nodes.
 
 from typing import NamedTuple
 
-#: The sides a layout is generated for.
-SIDES = ("prefill", "decode")
 #: ATOM's bound on ``--tensor-parallel-size``.
 TP_MAX = 8
 #: Each width's ATOM flag, by its field.

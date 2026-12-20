@@ -98,7 +98,10 @@ def run(tmp_path, monkeypatch, model_dir):  # noqa: F811
     the `--client-run` arguments naming the record's two client runs for
     `input`, their requests sent under `sampling`, trace i at session i;
     run.json's identity is `run.identity`."""
-    rec = record(tmp_path, monkeypatch)
+    # Three decodes a request, as max_tokens 3 gave before upstream PR 4289,
+    # whose holds end a request on its last token without one more decode:
+    # the draws by seed and the decode fit below need that many.
+    rec = record(tmp_path, monkeypatch, max_tokens=4)
     config = _config(prefill_context_parallel_size=1)
     config.model, config.trust_remote_code = str(model_dir), False
     config.hf_config = SimpleNamespace(model_type="llama")

@@ -186,6 +186,23 @@ def test_a_layout_measured_into_out_s_readings_store_is_searchable_from_there(
         assert named["TP2"]["made_by"] == []
 
 
+def test_a_side_with_no_speculative_words_keeps_its_layouts_with_and_without(
+    tmp_path, stubbed, resolving  # noqa: F811
+):
+    # The prefill side states speculative words, the decode side none: its
+    # two copies of each layout resolve alike but are paired apart.
+    rule = {"when": {"side": "prefill", "mtp": True}, "args": {"--max-num-seqs": 64}}
+    budget_space(tmp_path, layouts=[rule])
+    publish_readings(tmp_path / "store", tp_alone(stubbed.config, ["-tp", "1"]))
+
+    held = listed(tmp_path)
+
+    decode = {(o["name"], o["mtp"]): o for o in held["sides"]["decode"]}
+    assert decode[("TP1", True)]["state"] == "searchable"
+    assert decode[("TP1", False)]["state"] == "searchable"
+    assert decode[("TP1.ICP", False)]["same_as"] == ["TP1", False]
+
+
 def test_a_layout_the_roofline_leaves_unclassified_is_refused_with_its_line(
     tmp_path, stubbed, resolving  # noqa: F811
 ):

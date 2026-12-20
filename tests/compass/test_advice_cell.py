@@ -20,9 +20,9 @@ from compass.tools.advice import replay, size
 
 #: Two nodes of eight GPUs, twelve in all.
 BUDGET = {"gpus": 12, "nodes": 2, "count_per_node": 8}
-#: Scenario 20's rows at c = 256 within 12 GPUs, each pair's deployments:
+#: DeepSeek-V4.1-Flash's rows at c = 256 within 12 GPUs, each pair's deployments:
 #: their checks (load, working set, slots, KV) and K tokens a second a GPU.
-SCENARIO_20 = {
+DSV41_C256 = {
     "DEP2-DEP4-mtp": {
         (1, 1): ((0.76, 0.16, 0.14, 0.02), 272.4),
         (2, 1): ((0.38, 0.12, 0.14, 0.02), 204.3),
@@ -90,8 +90,8 @@ def _plain(record: dict) -> dict:
     return json.loads(json.dumps(record))
 
 
-def test_scenario_20_walks_up_the_levels_to_the_first_meeting_point():
-    cell = _cell(SCENARIO_20)
+def test_walks_up_the_levels_to_the_first_meeting_point():
+    cell = _cell(DSV41_C256)
 
     assert cell.levels == [6, 8, 10, 12]
     first = cell.plan()
@@ -139,7 +139,7 @@ def test_scenario_20_walks_up_the_levels_to_the_first_meeting_point():
 
 
 def test_while_none_meets_each_round_takes_the_next_level_up_to_none_left():
-    cell = _cell(SCENARIO_20)
+    cell = _cell(DSV41_C256)
     outcomes = {}
     while taken := cell.plan(outcomes):
         outcomes |= {k: (False, 100e3) for k in _keys(taken)}
@@ -195,7 +195,7 @@ def test_a_bracket_point_meeting_becomes_the_pivot_only_with_more_throughput(
 
 
 def test_of_two_meeting_points_of_equal_throughput_the_first_simulated_pivots():
-    cell = _cell(SCENARIO_20)
+    cell = _cell(DSV41_C256)
     outcomes = {}
     for _ in range(3):
         outcomes |= {k: (False, 1.0) for k in _keys(cell.plan(outcomes))}
@@ -209,7 +209,7 @@ def test_of_two_meeting_points_of_equal_throughput_the_first_simulated_pivots():
     assert {t.why for t in taken} <= {f"the bracket of {cell.named(first)}"}
 
 
-def test_scenario_22_with_nothing_stable_takes_the_frontier_s_three_nearest():
+def test_with_nothing_stable_round_1_takes_the_frontier_s_three_nearest():
     m31 = {
         "TP1.PP4-TP4.ICP-mtp": {
             (1, 1): ({"prefill load": 14.79}, 199.4),
@@ -309,7 +309,7 @@ def test_a_cell_plans_at_most_12_points_and_none_twice():
 
 
 def test_an_outcome_of_a_deployment_never_planned_is_refused():
-    cell = _cell(SCENARIO_20)
+    cell = _cell(DSV41_C256)
     cell.plan()
 
     with pytest.raises(ValueError, match="each outcome names a planned deployment"):
