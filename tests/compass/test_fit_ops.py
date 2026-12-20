@@ -21,8 +21,9 @@ from atom.compass.backends.resolver import CostRefused
 from atom.compass.bench import ops as bench
 from atom.compass.capture.forward import prefill
 from atom.compass.capture.peers import MORI
-from atom.compass.fit import ops, publish
+from atom.compass.fit import ops
 from atom.compass.spec import MachineSpec
+from compass.cost.artifacts.publishing import conditions, op_points
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 SPEC = MachineSpec.from_mapping(
@@ -311,12 +312,12 @@ def test_a_price_list_refuses_at_load_on_another_ptl_state_or_source_root(
     got = _fit(tmp_path / "fit", tmp_path / "store", d)
     store = ArtifactStore(str(tmp_path / "store"))
     key = Key.of(Kind.PRICE_LIST, **got["key"])
-    _, config, _ = ops.read(store, [d])
+    _, config, _ = op_points(store, [d])
     gates = GateState.of()
 
-    assert store.load(key, conditions=publish.conditions(config), gates=gates)
+    assert store.load(key, conditions=conditions(config), gates=gates)
     with pytest.raises(ArtifactRefusal, match=f"`price_list` x `{cell}`: recorded"):
-        store.load(key, conditions=publish.conditions(config | moved), gates=gates)
+        store.load(key, conditions=conditions(config | moved), gates=gates)
 
 
 def test_tp2_points_publish_a_tp2_price_list_that_a_tp2_run_loads(
@@ -330,10 +331,10 @@ def test_tp2_points_publish_a_tp2_price_list_that_a_tp2_run_loads(
     got = _fit(tmp_path / "fit", tmp_path / "store", d)
 
     store = ArtifactStore(str(tmp_path / "store"))
-    _, config, _ = ops.read(store, [d])
+    _, config, _ = op_points(store, [d])
     monkeypatch.setattr(
         "atom.compass.run.step_grid.conditions",
-        lambda c, m: publish.conditions(config),
+        lambda c, m: conditions(config),
     )
     loaded = run._price_list(
         {"store": str(tmp_path / "store"), "price_list": got["key"]}, None, None

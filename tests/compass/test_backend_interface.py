@@ -56,6 +56,7 @@ BACKENDS = sorted(
     | {
         "compass.cost.fallback",
         "compass.cost.features",
+        "compass.cost.records",
         "compass.cost.deployment",
         "compass.cost.registry",
         "compass.pricing.step.launch",

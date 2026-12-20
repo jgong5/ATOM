@@ -38,7 +38,8 @@ from atom.compass.drive import run as drive_run
 from atom.compass.memory.check import parts
 from atom.compass.run import LP_FILE, OP_GRAPH, PRICE_LIST
 from atom.compass.validate.__main__ import main
-from atom.compass.validate.runs import CLIENT_RUN, SIDES
+from atom.compass.validate.runs import CLIENT_RUN
+from compass.cost.records import SIDES
 
 TERM = {"method": "measured", "source": "planted"}
 SHARE = {"steps": 3, "fraction_of_predicted_seconds": 0.4}

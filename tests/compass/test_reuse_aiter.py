@@ -63,6 +63,7 @@ from atom.compass.drive import reuse, runfile
 from atom.compass.run import step_grid
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import MachineSpec
+from compass.cost.records import source_root
 
 #: The pair's aiter part, and the other build a side is re-keyed to.
 OWN, OTHER = (f"aiter {AITERS[side]}" for side in ("prefill", "decode"))
@@ -192,7 +193,7 @@ def test_a_store_law_at_another_aiter_build_is_reused_its_readings_read_there(
     key = {
         "model": compass_run._file_digest(r.config.model, "config.json"),
         "engine_config": json.dumps(keyed(r.config), sort_keys=True),
-        "source_root": compass_run.source_root(None),
+        "source_root": source_root(compass_run.atom_digest()),
         "form": held["form"],
         "fit_src": step_linear_fit.fit_src(step),
         **held["platform"],

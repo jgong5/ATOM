@@ -11,7 +11,7 @@ holds run.json; it loads their samples under one configuration
 name no trace they served. A deployment's export names decode's response ids,
 so a RECORD that is one of its prefill instances, `prefill/` or `prefill<k>/`
 with a decode side beside it, has its export's requests renamed as its record
-names them, as grading renames them (`validate.runs.prefill_join`).
+names them, as grading renames them (`records.prefill_join`).
 A fit that reads them (`compass fit steps --ladder-run RECORD EXPORT RUNGS`)
 takes a client run as a calibration ladder: one more client run of RECORD,
 after its `--client-run`s, whose samples state the decode rungs it calibrates
@@ -26,44 +26,35 @@ takes with the inputs' source root, model and engine, under which each
 measurement is loaded. `--ops` takes the profiler's floor from the
 `platform_readings` entry the store holds at the inputs' platform. `--engine` states the engine file the
 records ran under, read from their server logs, in place of each record's own
-(`samples.load`); the report records it as `stated_engine`.
-
-`publish` hands off one store entry whose members are `params`, what a run
-file carries, and `report`, the fit's report, under the readings it is
-given, and writes both, with the entry's key and token, as `<kind>.json` in
-`--out`; its provenance names the command and the ATOM and aiter trees it ran
-from.
+(`samples.load`); the report records it as `stated_engine`. A fit publishes
+what it fitted by `publishing.publish`.
 """
 
 import argparse
-import datetime
 import functools
 import json
 from pathlib import Path
 
 from compass.cost.artifacts import (
-    AXES,
     PLATFORM,
     ArtifactStore,
-    Conditions,
     GateState,
     Kind,
-    Provenance,
     Reading,
     Topology,
     keyed_platform,
-    member_name,
     platform_of,
     provenance,
-    roots_for,
 )
+from compass.cost.artifacts.publishing import op_points, platform, run_fields
+from compass.cost.features import provider
 from compass.cost.json_file import read_json
+from compass.cost.records import named_by_prefill, prefill_join
 from compass.cost.spec.fit_device import readings
 from compass.cost.spec.layers import stack_of
-from compass.engines.atom.parity import busy
-from compass.pricing.step.fit.samples import UNRECORDED, load, run_fields
+from compass.pricing.step.fit.samples import UNRECORDED, load
+from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_labels import Floor
-from compass.tools.validate.runs import named_by_prefill, prefill_join
 
 #: What a trace run's profiler adds to a kernel shorter than it.
 FLOOR = "device.profiler_floor_s"
@@ -87,12 +78,6 @@ SAME_OPS = (
     "speculative",
     "draft_model",
 )
-
-
-def ranks(key) -> tuple:
-    """Every rank of the layout `key` states, one when it states none; a fit
-    has one writer, so each rank holds the same file."""
-    return Topology(**{a: key.values.get(a, 1) for a in AXES}).ranks()
 
 
 def parser(prog: str, description: str) -> argparse.ArgumentParser:
@@ -135,11 +120,9 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
     where `sources` holds `replay`, step measurements, and their configuration;
     a fit taking only `sources` refuses any other input. With `ops`, `measure
     ops --out` directories read as `fit ops` reads them, a trace run's drafter
-    labels lose the profiler's floor (`parity.busy.floored`), `_floor`, each
+    labels lose the profiler's floor (the engine's `FeatureProvider.floored`), `_floor`, each
     kernel's own length from their points, which refuse unless they ran the
     records' model, platform, source root and `SAME_OPS`."""
-    from compass.pricing.op.fit import ops as fit_ops
-
     runs = {
         Path(i): []
         for i in args.inputs
@@ -176,9 +159,9 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
     measurements = [store.key_from_token(Kind.STEP_MEASUREMENT, t) for t in listed]
     floored = None
     if ops:
-        points, measured, keyed = fit_ops.read(store, map(Path, ops))
+        points, measured, keyed = op_points(store, map(Path, ops))
         floor = Floor(_floor(store, runs, measurements, args.ptl), points)
-        floored = functools.partial(busy.floored, floor=floor)
+        floored = functools.partial(provider(ENGINE).floored, floor=floor)
     samples, config = load(
         runs, measurements, args.store, floored, args.engine, ladders
     )
@@ -272,50 +255,3 @@ def runs(samples) -> list[dict]:
         run = held.setdefault(s.provenance["run"], {**first, "traces": set()})
         run["traces"] |= set(s.provenance["traces"])
     return [{**run, "traces": sorted(run["traces"])} for run in held.values()]
-
-
-def platform(config) -> dict:
-    """The platform `config`, the inputs' configuration, states."""
-    return platform_of(config["device"], config["stack"], config["ptl"])
-
-
-def conditions(config) -> Conditions:
-    """The readings `config`, the inputs' configuration, states for every axis."""
-    return Conditions.of(
-        **platform(config),
-        atom_src=Reading(*config["source_root"].split("-", 1)),
-        model=config["model"],
-        host_cpu=config["host_key"]["host_cpu"],
-        engine_config=json.dumps(config["engine_config"], sort_keys=True),
-    )
-
-
-def publish(args, command: str, key, readings: Conditions, params, report):
-    """Hand `params` and `report` off at `key` in `args.store` under `readings`,
-    and write their readable copy in `args.out`."""
-    if args.ptl:
-        report = {**report, "stated_ptl": args.ptl}
-    if engine := getattr(args, "engine", None):  # `fit ops` states none
-        report = {**report, "stated_engine": read_json(engine)}
-    members, at = {"params": params, "report": report}, ranks(key)
-    ArtifactStore(args.store).publish(
-        key,
-        provenance=Provenance(
-            command,
-            datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            roots_for({"atom": "atom", "aiter": "aiter"}),
-        ),
-        topology=at[0].topology,
-        conditions=readings,
-        gates=GateState.of(),
-        members={
-            member_name(stem, rank, "json"): json.dumps(body).encode()
-            for stem, body in members.items()
-            for rank in at
-        },
-    )
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    copy = {"key": key.values, "token": key.token(), **members}
-    (out / f"{key.kind}.json").write_text(json.dumps(copy, indent=1) + "\n")
-    print(f"published {key} as {key.token()}")

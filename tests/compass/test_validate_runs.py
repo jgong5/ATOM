@@ -27,12 +27,11 @@ from test_stop_between_client_runs import CLIENT_RUN as UNREFUSED
 from atom.compass import run as compass_run
 from atom.compass.drive import aiter_jit, serve
 from atom.compass.drive import run as drive_run
-from atom.compass.parity import ARRIVALS, TRANSFERS
+from atom.compass.parity import TRANSFERS
 from atom.compass.validate.__main__ import _warmup
 from atom.compass.validate.runs import (
     ASSUMED,
     CLIENT_RUN,
-    SIDES,
     _requests,
     grade,
     graded,
@@ -40,6 +39,7 @@ from atom.compass.validate.runs import (
     named_by_prefill,
     sides,
 )
+from compass.cost.records import ARRIVALS, SIDES
 
 EXPORT = {
     "request_count": {"unit": "requests", "avg": 3.0},

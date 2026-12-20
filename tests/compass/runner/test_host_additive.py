@@ -26,8 +26,8 @@ from test_memory_readings import META_8B
 from test_run_step_grid import PLATFORM, deployment, host_laws_key, publish
 
 from compass.cost.artifacts import Kind, keyed_platform
+from compass.cost.records import ARRIVALS
 from compass.engines.atom import run as compass_run
-from compass.engines.atom.parity import ARRIVALS
 from compass.engines.atom.runner.overrides import (
     HOST_SEGMENTS,
     MTP_COPY,

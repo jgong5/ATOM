@@ -35,9 +35,9 @@ from atom.compass.fit.samples import (
     graded_steps,
     load,
 )
-from atom.compass.parity import ARRIVALS
 from atom.compass.parity.served import served
 from atom.compass.run.step_grid import keyed_of
+from compass.cost.records import ARRIVALS
 
 HOST = {"host_cpu": "planted cpu", "atom": "0" * 64, "model": "sha256:" + "1" * 64}
 DEVICE = {"index": 7, "name": "MI355X", "arch": "gfx950"}

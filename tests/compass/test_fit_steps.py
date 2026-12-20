@@ -56,6 +56,7 @@ from atom.compass.fit import publish
 from atom.compass.parity import TRANSFERS
 from atom.compass.run.step_grid import BOUNDS
 from atom.compass.spec import MachineSpec
+from compass.cost.artifacts import publishing
 
 ENGINE = {
     "ladder": [],
@@ -78,7 +79,7 @@ PLATFORM = machine_platform(MachineSpec.from_mapping(DOCUMENT))
 
 @pytest.fixture(autouse=True)
 def planted_roots(monkeypatch):
-    monkeypatch.setattr(publish, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
+    monkeypatch.setattr(publishing, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
 
 
 def record(directory, seed, key=HOST, keyed=True, stack=STACK, trace="trace"):

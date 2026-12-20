@@ -194,11 +194,11 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     (`op_graph.verified`), its shapes and its drafter's marked so
     (`forward.Shape.verifies`)."""
     from compass.cost.features import provider
+    from compass.cost.records import group_dummies, group_peaks
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
     from compass.engines.atom.capture.forward import decode, prefill
     from compass.pricing.op.op_graph import drafter_g, step_shape, verified
-    from compass.pricing.step.step_labels import group_dummies, group_peaks
 
     tbo_split = provider("atom").split
     for name in names:

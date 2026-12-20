@@ -428,6 +428,14 @@ from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
 from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
+from compass.cost.records import (
+    ATOM_PY,
+    DP_WAKE,
+    INTAKE_RECORD,
+    LOCAL,
+    TOKENIZER_RECORD,
+    _file_digest,
+)
 from compass.engines.atom.runner import (
     COMPASS_RAPIDSERVE_QUALNAME,
     COMPASS_RUNNER_QUALNAME,
@@ -535,8 +543,6 @@ PLANNED_BLOCK_WAIT_S = 300.0
 #: The format of the run summary; raise it when a field is added, changes
 #: meaning or goes.
 SUMMARY_SCHEMA_VERSION = 16
-#: The reading kind of ATOM's source as `atom_digest` reads it.
-ATOM_PY = "atom_py"
 #: The terms of a ``host`` entry the frontend charges, each 0 s where it is absent.
 HOST_TERMS = ("http_intake", "tokenizer")
 #: A prefill-decode run's prefill host entry's term pricing the relay of its
@@ -941,12 +947,6 @@ _early_end: threading.Thread | None = None
 _member: str | None = None
 #: The SIGTERM handler this engine process set aside as it said READY.
 _sigterm_at_ready: list = []
-#: The files a recorded real run's frontend writes beside its step record:
-#: each served tokenizer call, and each HTTP request's intake stamps.
-TOKENIZER_RECORD, INTAKE_RECORD = "tokenizer.jsonl", "intake.stamps"
-#: Beside one of those, ``<name>.local`` names the file its lines are in until
-#: the server's stop moves them there (`_LineFile`).
-LOCAL = ".local"
 #: This server's ``host`` entry among several, which `tokenizer` resolves.
 _frontend_host: dict | None = None
 #: The laws a pipeline's ``host`` entry holds per stage, in its parts under
@@ -1027,7 +1027,7 @@ def _check_first_compiles(stalls: dict) -> None:
     (`flydsl_signature.SEED_ENV`) selected under another selector. Read where
     the stalls are charged, in their own instance's env: a run file holds every
     instance's host entry, and each instance checks them all (`_check_host`)."""
-    from compass.pricing.op.flydsl_signature import SEED_ENV, Selector, read_seed
+    from compass.cost.flydsl_signature import SEED_ENV, Selector, read_seed
     from compass.pricing.step.step_labels import FLYDSL_KEY, STALLS
 
     for v in stalls.values():
@@ -1445,9 +1445,9 @@ def answers_early() -> bool:
 
 def producer_engine_id() -> str:
     """The engine id this frontend's deployment's simulated producer gives
-    (`kv.connector.engine_id`): frontend ``frontend-P1`` serves engine
+    (`records.engine_id`): frontend ``frontend-P1`` serves engine
     ``engine-P1``."""
-    from compass.engines.atom.kv.connector import engine_id
+    from compass.cost.records import engine_id
 
     rt = clock.installed()
     if rt is None:
@@ -2877,13 +2877,6 @@ def _park_before_dispatch() -> None:
     DPEngineCoreProc._sync_dp_state = synced
 
 
-#: The host laws' term (`fit.host.dp_wake`) for the seconds each DP member of
-#: an engine offloading to a tier it looks requests up in waits back from its
-#: idle point, while its group was idle at its last DP state sync, before its
-#: input pull (`_wake_before_pull`).
-DP_WAKE = "dp_wake_s"
-
-
 def dp_wake_s(host: dict, config) -> float:
     """The host laws `host`'s `DP_WAKE` for a DP member of `config` that
     offloads to ``lmcache_mp`` or ``mooncake_store``; 0.0 for any other engine,
@@ -4113,7 +4106,7 @@ def _record_host(tok, record: Path) -> None:
 
 def _record_routes(record: Path) -> None:
     """Write `parity.ROUTES` into `record` from the first request `CoreManager`
-    routes across DP ranks, a line as each is routed; its key, as `parity.read`
+    routes across DP ranks, a line as each is routed; its key, as `records.read`
     keys an uncached prompt, is digested before the router's lock. Installed
     beneath `parity.carry_response_ids`, which reads its caller's frame."""
     from atom.model_engine.engine_core_mgr import CoreManager
@@ -4695,12 +4688,6 @@ def atom_source(digest: str | None = None) -> Reading:
     return Reading(ATOM_PY, atom_digest() if digest is None else digest)
 
 
-def source_root(digest: str | None = None) -> str:
-    """The ``source_root`` a key holds for `atom_source`, ``<kind>-<value>``."""
-    reading = atom_source(digest)
-    return f"{reading.kind}-{reading.value}"
-
-
 def atom_digest(root: Path | None = None) -> str:
     """The sha256 of ATOM's Python modules here, or in the package directory
     `root`, less `COMPASS_ONLY` and `INSTALL_WRITTEN`, then of each file
@@ -4760,18 +4747,6 @@ def committed_atom_digest(repo: Path, commit: str) -> str:
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(tmp, filter="data")
         return atom_digest(Path(tmp) / "atom")
-
-
-def _file_digest(name: str, filename: str) -> str | None:
-    """``sha256:<hex>`` of a model's `filename`, resolved from `name` as loading
-    does; None when it is not there."""
-    from transformers.utils import cached_file
-
-    try:
-        path = cached_file(name, filename, local_files_only=True)
-    except OSError:
-        return None
-    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 #: The engine hand-in section that notes each Store load past its lease that

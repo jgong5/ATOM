@@ -25,7 +25,7 @@ reads the run file it was handed. It is also refused when an engine's hand-in
 in it, `lp-engine*.json`, states an assumed `memory_readings` member, naming
 each assumption. In one `record` or `run` wrote, whose run.json
 states a `format_version`, the graded client run is the one whose export is
-`artifacts/client_run.json`, split from the record by `parity.served`: only
+`artifacts/client_run.json`, split from the record by `records.served`: only
 its steps are graded, and every run's client must have been given the same
 `traces` and `arguments`, as its export states them; which traces its finished
 requests came from moves with its schedule. A step holding only requests its
@@ -78,7 +78,7 @@ every decode instance's `transfers`, which join prefill's DP rank and request
 id, or under early handoff the prefill request's own transfer id, to the
 decode response id. Above one prefill instance, each numbers its
 request ids on its own, so only the transfers that name it by the instance
-fields `report.split` reads take part (`prefill_join`). A record of several
+fields `report.split` reads take part (`records.prefill_join`). A record of several
 DP ranks is graded over every rank's steps: counts summed over ranks,
 distributions over every rank's steps, and the warmup checks on its steps in
 step order, every rank's step k one forward.
@@ -120,17 +120,20 @@ from __future__ import annotations
 import argparse
 import collections
 import json
-import os
 from itertools import permutations
 from pathlib import Path
 
 from scipy.stats import ks_2samp
 
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import (
+    ARRIVALS,
+    named_by_prefill,
+    prefill_join,
+    served,
+    sides,
+)
 from compass.engines.atom.drive import aiter_jit
-from compass.engines.atom.parity import ARRIVALS, prefill_transfer_ids, read, transfers
-from compass.engines.atom.parity.served import served
-from compass.engines.atom.report.split import _instances
 from compass.engines.atom.run import (
     CLIENT_DIR,
     ENGINE,
@@ -146,8 +149,6 @@ EXPORT = "artifacts/profile_export_aiperf.json"
 CLIENT_RUN = "artifacts/client_run.json"
 #: The export's list of the earlier client runs against its servers.
 AFTER = "after"
-#: A deployment's sides, each its servers' directory in it.
-SIDES = ("prefill", "decode")
 TARGET = {"ttft": 0.15}
 DEFAULT_TARGET = 0.10
 ASSUMED = "its engines read assumed memory_readings members: {}"
@@ -159,23 +160,6 @@ END_TO_END = {
     "request throughput": ("request_throughput", "avg"),
     "output token throughput": ("output_token_throughput", "avg"),
 }
-
-
-def sides(run) -> list[Path]:
-    """Where `run`'s servers wrote their records: the prefill/ and decode/ of a
-    deployment `deploy.sh` wrote, or, above one instance of a side, that side's
-    prefill<k>/ or decode<k>/, in index order, else `run` itself."""
-    run = Path(run)
-    found = []
-    for side in SIDES:
-        if (run / side).is_dir():
-            found.append(run / side)
-            continue
-        indexed = (p for p in run.glob(f"{side}*") if p.name[len(side) :].isdigit())
-        found += sorted(
-            (p for p in indexed if p.is_dir()), key=lambda p: int(p.name[len(side) :])
-        )
-    return found or [run]
 
 
 def _steps(cell) -> list[dict]:
@@ -263,58 +247,6 @@ def _distributions(steps) -> dict:
 
 def _end_to_end(export) -> dict:
     return {name: export[k][stat] for name, (k, stat) in END_TO_END.items()}
-
-
-def named_by_prefill(
-    export, prefill, decode, fields=None, keys=("requests", "warmup")
-) -> dict:
-    """`export`, whose names are decode's response ids, with each request of
-    its mappings at `keys` renamed by the response id `prefill`'s record names
-    it by: its prefill DP rank and request id, or under early handoff its own
-    transfer id (`parity.prefill_transfer_ids`), join the decode response id in
-    `decode`'s `transfers`. `decode` is one decode instance's directory or a
-    list of them; `fields`, the instance fields `prefill_join` gives, keeps
-    only the transfers that came from `prefill`."""
-    decodes = [decode] if isinstance(decode, (str, os.PathLike)) else decode
-    sent = {}
-    for d in decodes:
-        sent |= transfers(Path(d) / "steps", fields)
-    own, names = prefill_transfer_ids(Path(prefill) / "steps"), {}
-    for rank, steps in read(Path(prefill) / "steps").items():
-        for step in steps:
-            for key, request in step.get("request_ids", {}).items():
-                response = step["response_ids"][key]
-                if (name := sent.get((rank, own.get(response, request)))) is not None:
-                    names[name] = response
-
-    def renamed(requests):
-        return {names.get(n, n): r for n, r in (requests or {}).items()}
-
-    return export | {k: renamed(export.get(k)) for k in keys}
-
-
-def prefill_join(record) -> tuple[list[Path], dict] | None:
-    """The decode instances and the instance fields through which `record`, a
-    prefill instance of a deployment, joins its client's export
-    (`named_by_prefill`), as `report.split` reads them: a real instance's
-    handshake port, which the deployment's run.json states, a simulated one's
-    engine id, and none where it is its side's only instance. None for any
-    other record, and for a prefill side with no decode side."""
-    record = Path(record)
-    run = record.parent
-    if record not in sides(run) or not record.name.startswith(SIDES[0]):
-        return None
-    path = run / "run.json"
-    meta = read_json(path) if path.is_file() else {}
-    prefills, decodes = _instances(run, meta, simulated="run_file" in meta)
-    return (decodes, dict(prefills)[record]) if decodes else None
-
-
-def deployment_side(record) -> bool:
-    """Whether `record` is an instance of a side of a deployment with a prefill
-    side, behind its router: one of the directories `sides` finds beside it."""
-    found = sides(Path(record).parent)
-    return Path(record) in found and any(p.name.startswith(SIDES[0]) for p in found)
 
 
 def _earlier(client, export) -> tuple[dict, list[str]]:
