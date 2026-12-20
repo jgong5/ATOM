@@ -16,7 +16,9 @@ disagree, the guide and the code win: say so to the user.
   a step linear law, fitted on records a real server wrote on GPUs, or the step roofline
   alone. The search itself runs on CPU, with no GPU device.
 - Laws are keyed per instance configuration: the model, the platform, the head's ATOM digest,
-  one instance's ATOM arguments and keyed variables. x and y move no key, so one calibration of
+  and the engine config `keyed` reads off one instance's ATOM arguments and variables, which
+  [calib/README.md](../../../scripts/compass/calib/README.md#1-which-variables-re-key-the-laws-and-the-readings)
+  lists; any other moves no key. x and y move no key either, so one calibration of
   a P/D side pair serves every xPyD shape over it
   ([D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
   A side's other TP, DP or EP is another key, and another calibration.
@@ -182,7 +184,7 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | the model directory's files are links to a path the container does not mount | mount the links' target too, read-only |
 | `readings ...: measure, requirement 1: ... ATOM src` | the store's readings were measured on another tree | the printed `compass measure memory` command, on the user's yes |
-| `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | the branch's DeepSeek-V4.1 refuses EPLB | ask the user: a departure without EPLB, or the candidate stays out |
+| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | the branch's DeepSeek-V4.1 refuses decode TBO (`--enable-tbo all`) | ask the user: a departure without it, or the candidate stays out |
 | `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
 | a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | leave early handoff out (Limits) |
 | a run refuses with `0 < router_in_s < router_s` | prefill host laws with no stated router hop | refit them with the stated hops (Step 3) |
