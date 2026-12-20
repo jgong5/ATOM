@@ -4,6 +4,7 @@
 
 import itertools
 import logging
+import time
 from collections import Counter
 from dataclasses import fields, replace
 from typing import Any
@@ -28,7 +29,6 @@ from atom.structured_output.validation import (
     validate_execution_options,
 )
 from atom.utils import clock, envs
-from atom.utils import time_shim as time
 
 logger = logging.getLogger("atom")
 

@@ -73,7 +73,7 @@ SPEC = platform_arg(
 
 
 def _price(rows, rung, history=0.0):
-    view = BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=rung)
+    view = BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
     if view.prefill:
         c = PREFILL
         q = np.array([r[0] for r in rows])
@@ -172,7 +172,7 @@ def _record(path, steps, stretch=None):
 
 
 def _view(rows, rung=None):
-    return BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=rung)
+    return BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=rung)
 
 
 def _fit(records, form="base", dp=1):
@@ -913,8 +913,13 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
     src, tree = Path(atom.__file__).parent, tmp_path / "atom"
     (tree / "utils").mkdir(parents=True)
     (tree / "model_engine").mkdir()
-    for name in ("clock", "compass_loop", "zmq_shim"):
+    for name in ("clock", "compass_loop", "time_shim", "zmq_shim"):
         shutil.copy(src / f"utils/{name}.py", tree / f"utils/{name}.py")
+    (tmp_path / "compass/core").mkdir(parents=True)
+    for name in ("time_shim", "zmq_shim"):
+        shutil.copy(
+            src / f"../compass/core/{name}.py", tree / f"../compass/core/{name}.py"
+        )
     shutil.copy(src / "model_engine/scheduler.py", tree / "model_engine/scheduler.py")
     monkeypatch.setattr(atom, "__file__", str(tree / "__init__.py"))
     config = SimpleNamespace(
@@ -943,11 +948,16 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
 
     body = "\n    edited = 1\n"
     assert edited("utils/clock.py", "\n", "\nedited = 1\n") == key
-    assert (
-        edited("utils/zmq_shim.py", "class _Socket:\n", "class _Socket:" + body) == key
-    )
+    assert edited("utils/time_shim.py", "\n", "\nedited = 1\n") == key
+    assert edited("utils/zmq_shim.py", "\n", "\nedited = 1\n") == key
+    core = "../compass/core/"
+    socket = "class _Socket:\n"
+    assert edited(core + "zmq_shim.py", socket, socket[:-1] + body) == key
+    read_time = "def read_time() -> float:\n"
+    assert edited(core + "time_shim.py", read_time, read_time[:-1] + body) == key
     assert edited("utils/compass_loop.py", "\n", "\nedited = 1\n") == key
-    assert edited("utils/zmq_shim.py", "def __getattr__", "def _getattr") != key
+    assert edited(core + "zmq_shim.py", "def __getattr__", "def _getattr") != key
+    assert edited(core + "time_shim.py", "def read_monotonic", "def _read") != key
     assert edited("model_engine/scheduler.py", "\n", "\nedited = 1\n") != key
 
 
@@ -1021,18 +1031,21 @@ def test_the_host_key_leaves_out_a_listed_files_module_docstring(tmp_path, monke
         enable_tbo_decode=False,
     )
 
+    (tmp_path / "compass/core").mkdir(parents=True)
+    shim = "../compass/core/zmq_shim.py"
+
     def key(name, doc, now=0):
         body = f"class _Socket:\n    x = 1\n\ndef now():\n    return {now}\n"
-        (tree / "utils" / name).write_text(f'"""{doc}"""\n\n{body}')
+        (tree / name).write_text(f'"""{doc}"""\n\n{body}')
         try:
             return host_key(config)["atom"]
         finally:
-            (tree / "utils" / name).unlink()
+            (tree / name).unlink()
 
-    base = key("zmq_shim.py", "One.")
-    assert key("zmq_shim.py", "One,\nthen\ntwo.") == base
-    assert key("zmq_shim.py", "One.", now=1) != base
-    assert key("other.py", "One.") != key("other.py", "Two.")
+    base = key(shim, "One.")
+    assert key(shim, "One,\nthen\ntwo.") == base
+    assert key(shim, "One.", now=1) != base
+    assert key("utils/other.py", "One.") != key("utils/other.py", "Two.")
 
 
 def test_a_run_refuses_host_laws_fitted_under_another_key(tmp_path, monkeypatch):
@@ -1403,10 +1416,10 @@ def test_a_dp_law_is_held_out_run_by_run_and_validates_each_steps_costliest_rank
         {t.provenance.validated for t in backend.price(v).terms} == {True}
         for v in views
     )
-    far = BatchView((RequestShape(1, 10**6, True),) * 4, capture_rung=4)
+    far = BatchView((RequestShape(1, 10**6, True),) * 4, graph_rows=4)
     assert not any(t.provenance.validated for t in backend.price(far).terms)
     # The cheaper ranks' rows reach this shape; no step's costliest rank does.
-    cheap = BatchView((RequestShape(1, 10_000, True),) * 3, capture_rung=4)
+    cheap = BatchView((RequestShape(1, 10_000, True),) * 3, graph_rows=4)
     assert not any(t.provenance.validated for t in backend.price(cheap).terms)
 
 
@@ -1418,7 +1431,7 @@ def test_a_dp_law_blind_to_context_hulls_each_step_by_its_rank_of_most_context(
     monkeypatch.setattr(dp, "DP", 2)
 
     def step(context):
-        return BatchView((RequestShape(1, context, True),) * 2, capture_rung=2)
+        return BatchView((RequestShape(1, context, True),) * 2, graph_rows=2)
 
     records = []
     for seed in (0, 1):

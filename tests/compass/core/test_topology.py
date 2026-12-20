@@ -5,7 +5,8 @@
 
 `topology_base.json.xz` holds each run file the run module's `channel_table`
 read in the tests that build one, with the table and members it gave, or the
-error it raised, recorded before the builders moved to ATOM's adapter.
+error it raised, recorded before the builders moved to ATOM's adapter; each
+run file's machine has since gained the `device.vendor` the schema requires.
 `compass.engines.topology` gives each the same. It is a function of the run
 file, the lmcache lookup thread included, and loads no `atom` module; the
 traffic LP in `compass_harness` builds its table there and imports none.

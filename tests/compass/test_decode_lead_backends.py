@@ -93,7 +93,7 @@ def _batch(rows, moe):
     return BatchView(
         tuple(RequestShape(q, c, False) for q, c in rows),
         produces_output=True,
-        moe_rows=tokens if moe else None,
+        moe_routed_rows=tokens if moe else None,
         moe_tokens=tokens if moe else None,
     )
 

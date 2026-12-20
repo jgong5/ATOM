@@ -437,7 +437,9 @@ def test_logs_that_differ_on_the_state_tier_are_refused(tmp_path):
         fit_offload([half])
 
 
-def test_a_simulated_state_tier_reads_the_lp_clock_with_the_engine_s_bytes_unchanged():
+def test_a_simulated_state_tier_reads_the_lp_clock_with_the_engine_s_bytes_unchanged(
+    monkeypatch,
+):
     # The engine's state tier reads `time.monotonic` itself; a simulated run
     # rebinds each of those names in its process (`run.state_clock.install`),
     # so the engine's source, and ATOM's digest, are the recorded tree's.
@@ -445,9 +447,13 @@ def test_a_simulated_state_tier_reads_the_lp_clock_with_the_engine_s_bytes_uncha
 
     from atom.compass.run.state_clock import STATE_CLOCK_READS, install
     from atom.utils import time_shim
+    from compass.core.runfile import ENV
 
+    monkeypatch.setenv(ENV, "run.json")
     install()
     install()  # idempotent
-    for module, name, reading in STATE_CLOCK_READS:
-        held = getattr(importlib.import_module(module), name)
-        assert held is (time_shim if reading is None else getattr(time_shim, reading))
+    for module, names in STATE_CLOCK_READS.items():
+        held = importlib.import_module(module)
+        for name in names:
+            hook = {"time": time_shim, "monotonic": time_shim.read_monotonic}[name]
+            assert getattr(held, name) is hook

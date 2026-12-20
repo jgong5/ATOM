@@ -32,7 +32,7 @@ MI355X, MI455 = (MACHINES / f"{name}.json" for name in ("mi355x-gpu45", "mi455-b
 #: stands, no datasheet stating it.
 CARRIED = (
     "device.kernel_floor_s",
-    "device.software_pinned_to.",
+    "device.software_pinned_to",
     "interconnect.intra_node.link_latency_s",
     "interconnect.inter_node.link_latency_s",
 )

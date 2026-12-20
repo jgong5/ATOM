@@ -46,6 +46,7 @@ from atom.compass.runner.pp_send import (
 )
 from atom.utils.clock import LPRuntime
 from compass.engines.atom.topology import single_engine_table
+from compass.pricing.step import stage_parts
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
 
 # -- COMPASS_PP_IPC: the stage loops -------------------------------------------------------------------------------
@@ -502,10 +503,10 @@ def test_the_language_model_switch_refuses_a_value_but_1_or_0(monkeypatch):
 
 @pytest.mark.parametrize("vector", [{"stage_prefill": {"a": 1.0}}, {"draft_stage": 3}])
 def test_a_law_stating_stage_parts_beside_stage_vectors_is_refused(vector):
-    assert compass_run.stage_vectors(vector) is True
-    assert compass_run.stage_vectors({"stages": [{}, {}]}) is False
+    assert stage_parts.stage_vectors(vector) is True
+    assert stage_parts.stage_vectors({"stages": [{}, {}]}) is False
     with pytest.raises(ValueError, match="stage_prefill or draft_stage beside them"):
-        compass_run.stage_vectors({"stages": [{}, {}], **vector})
+        stage_parts.stage_vectors({"stages": [{}, {}], **vector})
 
 
 def test_a_host_entry_with_stage_parts_is_refused_under_stage_vectors():

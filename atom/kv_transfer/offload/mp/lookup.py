@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import logging
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,7 +19,6 @@ from atom.kv_transfer.offload.lookup_client import LookupClient
 from atom.kv_transfer.offload.mp.deployment import _mp_session_id
 from atom.kv_transfer.offload.mp.lookup_driver import _DRIVER_POLL_S, _LookupDriver
 from atom.utils import clock
-from atom.utils import time_shim as time
 
 logger = logging.getLogger("atom")
 

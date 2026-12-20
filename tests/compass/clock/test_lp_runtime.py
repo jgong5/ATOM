@@ -343,7 +343,7 @@ def test_an_unhandled_release_prints_one_diagnostic_and_keeps_waiting(caplog):
     rt, call = _runtime(ENGINE, (10.2, {REQ: [(0, 10.1)]}), diag_s=0.05)
     seen = []
     _receiver(rt, REQ, 1, seen, hold=lambda: time.sleep(0.4))
-    with caplog.at_level(logging.WARNING, logger="atom"):
+    with caplog.at_level(logging.WARNING, logger="compass"):
         call(rt.advance_to, 10.2)
     diags = [
         r.getMessage() for r in caplog.records if "still waiting" in r.getMessage()

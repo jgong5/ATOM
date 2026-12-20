@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """DeepSeek-V4.1's mono decode (ROCm/ATOM #4032) as a step's route.
 
-`backends.mono.route` states ATOM's routing from a step's view and a plan
+`features.route` states ATOM's routing from a step's view and a plan
 summary: the c32 recipe's D TP8 (48 rows, the draft's 8 blocks) and the c64
 recipe's D DEP8 with MegaMoE (48 rows a rank, MegaMoE's MoE from 37 rows, the
 draft's 2 blocks a rank). A replayed decode routes by its rung, an eager one by
@@ -41,7 +41,7 @@ def decode(rung=None, requests=1, q=6, **kw):
     """A decode step of `requests` requests of `q` rows each, replaying the
     graph of `rung` (None: eager)."""
     rows = tuple(RequestShape(q, 1000 + q, True) for _ in range(requests))
-    return BatchView(rows, capture_rung=rung, **kw)
+    return BatchView(rows, graph_rows=rung, **kw)
 
 
 @pytest.mark.parametrize(
@@ -67,7 +67,7 @@ def test_a_step_beside_a_prefill_a_split_or_a_refused_width_takes_the_original_p
     assert mono.route(DEP8, decode(2, group_prefills=True))[0] == "std"
     prefill = BatchView((RequestShape(100, 100, False),))
     assert mono.route(TP8, prefill)[0] == "std"
-    split = decode(2, tbo_tokens=((6,), (6,)))
+    split = decode(2, micro_batch_tokens=((6,), (6,)))
     assert mono.route(TP8, split)[0] == "std"
     refused = {**TP8, "target": {**TP8["target"], "refused": [12]}}
     assert mono.route(refused, decode(2)) == ("std", "mono")

@@ -6,6 +6,9 @@
     "date": "2026-10-29",
     "origin": "mixed",
     "origins": {
+      "device.vendor": {
+        "origin": "datasheet"
+      },
       "device.arch": {
         "origin": "probed",
         "source_root": "commit:b71c071d3",
@@ -16,22 +19,7 @@
         "source_root": "commit:b71c071d3",
         "record": "sha256:f264727900f52ebaa1e126f69959cf49ce8595448670b1c0754a832202ce4027"
       },
-      "device.software_pinned_to.rocm": {
-        "origin": "probed",
-        "source_root": "commit:b71c071d3",
-        "record": "sha256:f264727900f52ebaa1e126f69959cf49ce8595448670b1c0754a832202ce4027"
-      },
-      "device.software_pinned_to.aiter": {
-        "origin": "probed",
-        "source_root": "commit:b71c071d3",
-        "record": "sha256:f264727900f52ebaa1e126f69959cf49ce8595448670b1c0754a832202ce4027"
-      },
-      "device.software_pinned_to.rccl": {
-        "origin": "probed",
-        "source_root": "commit:b71c071d3",
-        "record": "sha256:f264727900f52ebaa1e126f69959cf49ce8595448670b1c0754a832202ce4027"
-      },
-      "device.software_pinned_to.torch": {
+      "device.software_pinned_to": {
         "origin": "probed",
         "source_root": "commit:b71c071d3",
         "record": "sha256:f264727900f52ebaa1e126f69959cf49ce8595448670b1c0754a832202ce4027"
@@ -130,6 +118,7 @@
     "notes": "probe_device.py's record at b71c071d3 | MI455X product page and brochure (07/26), read 2026-10-09 | no probe fills these | no card has a ptl directory | probe_device.py: GEMM, read, write, copy, graph and link samples"
   },
   "device": {
+    "vendor": "amd",
     "name": "MI455X",
     "arch": "gfx1250",
     "count_per_node": 4,

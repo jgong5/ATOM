@@ -40,6 +40,7 @@ from test_dp_slice import (  # noqa: F401
 )
 from test_vertical_slice import CONSTANT, TREE
 
+from atom.compass.backends import BatchView, RequestShape
 from atom.compass.detect.scenario import check_run
 
 MOE = "ATOM_COMPASS_MOE_MODEL"
@@ -171,8 +172,10 @@ with FactoriesOnMeta():
 modules = walk(tree, drafter(config))
 roofline = StepRooflineBackend(MachineSpec.from_mapping(machine), modules)
 def priced(rows, view):
-    if "tbo_tokens" in view:
-        view["tbo_tokens"] = tuple(map(tuple, view["tbo_tokens"]))
+    # JSON hands a micro-batch split back as lists; the view takes tuples.
+    view = {
+        k: tuple(map(tuple, v)) if isinstance(v, list) else v for k, v in view.items()
+    }
     try:
         cost = roofline.price(BatchView(tuple(RequestShape(*r) for r in rows), **view))
     except CostRefused as refused:
@@ -190,11 +193,17 @@ DECODE = [[1, 600 + i, True] for i in range(4)]
 ONE_RANK = {"prefill": [PREFILL, {}], "decode": [DECODE, {}]}
 
 
-def _dp_rank_0(rows, moe_rows, **view):
+def _priced(rows, **view):
+    """`rows` and the keywords of the `BatchView` of them `BUILD` prices."""
+    BatchView(tuple(RequestShape(*r) for r in rows), **view)  # no stale keyword
+    return [rows, view]
+
+
+def _dp_rank_0(rows, gathered, **view):
     """`rows` on rank 0 of a DP group of two, the group's gather carrying
-    `moe_rows` real rows."""
-    view |= {"moe_rows": moe_rows, "moe_tokens": moe_rows, "dp_rank": 0}
-    return [rows, view | {"group_prefills": not rows[0][2]}]
+    `gathered` real rows."""
+    group = {"moe_tokens": gathered, "dp_rank": 0, "group_prefills": not rows[0][2]}
+    return _priced(rows, moe_routed_rows=gathered, **group, **view)
 
 
 #: The same on rank 0 of a DP group of two whose other rank schedules half as
@@ -203,7 +212,7 @@ def _dp_rank_0(rows, moe_rows, **view):
 DP_RANK = {
     "prefill": _dp_rank_0(PREFILL, 768),
     "decode": _dp_rank_0(DECODE, 6),
-    "split": _dp_rank_0(PREFILL, 768, tbo_tokens=[[256, 128], [256, 128]]),
+    "split": _dp_rank_0(PREFILL, 768, micro_batch_tokens=[[256, 128], [256, 128]]),
 }
 
 

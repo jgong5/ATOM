@@ -187,7 +187,7 @@ of the offload-tier loads its DP group parked at its step
 that admits a request, and absent from an entry whose ``E`` laws hold them;
 ``skip``, segments zeroed for a what-if run, which the graders refuse;
 ``columns``, per kind and segment, coefficients on launch features
-(`backends.launch_features`), predicted under the graph sets ``key``'s engine
+(`features`), predicted under the graph sets ``key``'s engine
 states, which the run takes as its own, since it records no graphs; a key stating
 other prefill token-graph buckets than its runner's refuses (`refuse_other_buckets`);
 ``tokenizer``, the served tokenizer's ``backend`` (``fast`` or ``slow``), the
@@ -380,7 +380,6 @@ import io
 import json
 import math
 import os
-import platform
 import re
 import shutil
 import signal
@@ -400,28 +399,35 @@ import numpy as np
 import atom
 import compass.engines
 from atom.utils import clock
+from compass.core import hooks
 from compass.core.clock import (
     TAR,
     ClockAbort,
-    ClockAuthority,
     LpId,
     RefusalTally,
     RunSummary,
 )
-from compass.core.clock.authority import (
-    NER_WIDE,
-    PP_QUIET,
-    ROUTER_CAUSE,
-    TAR_CUT,
-    Released,
-)
-from compass.core.clock.channels import EARLY_ANSWER
+from compass.core.clock.channels import EARLY_ANSWER, FRONTEND, TRAFFIC
 from compass.core.clock_transport import connect, connect_here, serve
-from compass.core.runfile import CLOCK_ENV, ENV
+from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported)
+    AUTHORITY_FILE,
+    STEP_TABLE_FILE,
+    RecordingAuthority,
+    write_whole,
+)
+from compass.core.recording import serve as serve_recording
+from compass.core.runfile import (
+    CLOCK_ENV,
+    ENV,
+    IDS_BY_REF,
+    RARE_FULL_GC,
+    SELECT_SERVE,
+    WORKER_ORDER,
+)
+from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
-from compass.core.switches import switch_on
 from compass.cost.artifacts import Reading, provenance
-from compass.engines.atom.detect.determinism import StepTable
+from compass.cost.artifacts.provenance import host_cpu
 from compass.engines.atom.runner import (
     COMPASS_RAPIDSERVE_QUALNAME,
     COMPASS_RUNNER_QUALNAME,
@@ -433,15 +439,12 @@ from compass.engines.atom.topology import (
     KV_CHUNKED,
     KV_EARLY_HANDOFF,
     KV_SERVE,
-    LOCAL_GRANTS,
     LOOKUP_THREAD,
     PREFILL_PP,
     RAPIDSERVE,
     STEP_GRID,
     STEP_LINEAR,
     STEP_STUB,
-    STORE_PAIRED,
-    WIDE_LOCAL_GRANTS,
     _dp,
     _lmcache_engine,
     _pp,
@@ -458,7 +461,7 @@ from compass.pricing.step.ingress import stated as stated_ingress
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.
 NOW_ENV, NOW_FILE = "ATOM_COMPASS_NOW", "now-{}.bin"
-FRONTEND, ENGINE, TRAFFIC = LpId("frontend"), LpId("engine"), LpId("traffic")
+ENGINE = LpId("engine")
 ROUTER, LMCACHE = LpId("router"), LpId("lmcache")
 MOONCAKE_STORE = LpId("mooncake_store")
 #: LP `fabric`, where the run file's ``fabric`` entry runs it.
@@ -467,40 +470,15 @@ FABRIC = LpId("fabric")
 ENTRY_STORE = MOONCAKE_STORE.name
 #: The kv_transfer_config key a deployment names its index among them by.
 INSTANCE_KEY = "compass_instance"
-#: The run-file key of each side's worker order in the router, a per-run outcome.
-WORKER_ORDER = "worker_order"
-#: The run-file key that hands a prompt's ids from prefill to decode by reference.
-IDS_BY_REF = "ids_by_ref"
-#: The run-file key that makes CPython's full collections rare in every
-#: process of the run, and the generation-2 threshold it sets: CPython counts
-#: one per generation-1 collection, and a full one waits for this many.
-RARE_FULL_GC, RARE_FULL_GC_GEN2 = "rare_full_gc", 1_000_000
+#: The generation-2 threshold `RARE_FULL_GC` sets: CPython counts one per
+#: generation-1 collection, and a full one waits for this many.
+RARE_FULL_GC_GEN2 = 1_000_000
 #: The tmpfs root of a run's `ids_dir`.
 IDS_ROOT = "/dev/shm"
-#: The run-file key that serves the authority's connections on one thread.
-SELECT_SERVE = "select_serve"
 #: The run-file key that charges each forward its host segments plus its device time.
 HOST_ADDITIVE = "host_additive"
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
-#: Keys that differ between two runs of one configuration, kept out of its name.
-#: The store is a place: the memory readings a run reads from it are keyed by
-#: the configuration and the machine spec, which the name holds. Local grants
-#: change how many calls a run makes, not its schedule.
-PER_RUN = (
-    "clock_endpoint",
-    "out_dir",
-    "client_runs",
-    "router",
-    "store",
-    WORKER_ORDER,
-    LOCAL_GRANTS,
-    WIDE_LOCAL_GRANTS,
-    IDS_BY_REF,
-    SELECT_SERVE,
-    RARE_FULL_GC,
-    STORE_PAIRED,
-)
 #: The variables a simulated run's code reads a switch from, which no artifact
 #: records, so a bundle carries none.
 RUN_SWITCHES = (
@@ -533,19 +511,14 @@ RUN_SWITCHES = (
     "COMPASS_STORE_OWNER_MODEL",
     "COMPASS_STORE_OWNER_MODEL_FORCE",
 )
-LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
-    "lp-{}.json",  # by LP name, or <lp>.<member> for a member
-    "step_table.txt",
-    "summary.json",
-)
+LP_FILE = "lp-{}.json"  # by LP name, or <lp>.<member> for a member
+SUMMARY_FILE = "summary.json"
 #: Each client run's hand-ins and summary, by its index.
 CLIENT_DIR = "client-{}"
 #: A real run's draft width and accepted-draft histogram, by DP rank.
 ACCEPTANCE_FILE = "dp{}.acceptance.json"
 #: The run-file key naming the record that gave the acceptance rates.
 ACCEPTANCE_RECORD = "acceptance_record"
-#: The endpoint a standalone authority serves at, written to its out_dir.
-AUTHORITY_FILE = "authority_endpoint.txt"
 #: Wall seconds the summary's writer waits for the server LPs' refusals.
 HAND_IN_WAIT_S = 300.0
 #: The hand-in section of an engine whose step a stop's ``+inf`` grant ended
@@ -588,7 +561,8 @@ COMPASS_ONLY = {
     "compass": None,
     "utils/compass_loop.py": None,
     "utils/clock.py": None,
-    "utils/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
+    "utils/time_shim.py": None,
+    "utils/zmq_shim.py": None,
     "../compass/core/runtime.py": {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
         *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
@@ -597,6 +571,8 @@ COMPASS_ONLY = {
         *("COLLECTIVES", "_on_host", "settle_before_collectives"),
         *("START", "STEP", "HAND_IN"),
     },
+    "../compass/core/time_shim.py": {"read_time", "read_perf_counter"},
+    "../compass/core/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
 }
 #: The `COMPASS_ONLY` paths outside the package.
 OUTSIDE = tuple(k for k in COMPASS_ONLY if k.startswith("../"))
@@ -680,7 +656,7 @@ def pick_fitted(run: dict, name: str, config) -> None:
     (`_fitted_here`), host laws' read less the graph sets their key states."""
     if not isinstance(run.get(name), list):
         return
-    from compass.engines.atom.launch_features import GRAPHS
+    from compass.engines.atom.features import GRAPHS
     from compass.engines.atom.run.step_grid import keyed
 
     engines = {
@@ -714,33 +690,13 @@ def host_part(host: dict, config) -> dict:
     return stage_parts.host_part(host, *_pipeline(config), "run file's host laws")
 
 
-def stage_vectors(entry: dict) -> bool:
-    """Whether the run file's step linear law `entry` prices a pipeline's
-    stages by vectors of its own, one entry for every stage (opt-in, `compass
-    fit steps --stage-record` and ``--stage-draft``): no parts under
-    ``stages``, but a later stage's prefill vector (``stage_prefill``) or the
-    stage that runs the drafter (``draft_stage``). Such a run reads its host
-    entry as it is on every stage (`stage_host`). A law stating parts and
-    either is refused: it says both how its stages are priced and that they
-    are not."""
-    vectors = bool(entry.get("stage_prefill")) or entry.get("draft_stage") is not None
-    if vectors and "stages" in entry:
-        raise ValueError(
-            "the run file's step linear law holds a part per stage under stages "
-            "and stage_prefill or draft_stage beside them; a pipeline's law is "
-            "either, the parts of compass fit steps on its stages' records or the "
-            "one entry of its --stage-record and --stage-draft"
-        )
-    return vectors
-
-
 def stage_host(host: dict, law: dict, config) -> dict:
     """The run file's host entry `host` as `config`'s pipeline stage reads it
-    under the step linear law `law`: as it is where `law` prices the stages by
-    vectors of its own (`stage_vectors`), else its `host_part`. Under stage
-    vectors an entry holding parts under ``stages`` is refused: no stage
-    would read them."""
-    if not stage_vectors(law):
+    under the step linear law `law`: as it is on every stage where `law`
+    prices the stages by vectors of its own (`stage_parts.stage_vectors`),
+    else its `host_part`. Under stage vectors an entry holding parts under
+    ``stages`` is refused: no stage would read them."""
+    if not stage_parts.stage_vectors(law):
         return host_part(host, config)
     if "stages" in host:
         raise ValueError(
@@ -885,12 +841,12 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
     sets state others; `run` replaces `spec()`."""
     if not buckets or (run := spec() if run is None else run) is None:
         return
-    from compass.engines.atom import launch_features
+    from compass.engines.atom.features import stated
     from compass.engines.atom.run.step_grid import BUCKETS
 
     pick_fitted(run, "host", config)
     host = run.get("host") or {}
-    graphs = _holds_laws(host) and launch_features.stated(host.get("key"))[1]
+    graphs = _holds_laws(host) and stated(host.get("key"))[1]
     if graphs and (theirs := graphs["token"]["prefill"]) != list(buckets):
         raise ValueError(
             f"the host laws' key states the prefill token-graph buckets {theirs}, "
@@ -944,7 +900,7 @@ def refuse_unfitted_host(host: dict, config, platform: dict) -> None:
     records none, and its engine config read at their ladder where this run's
     is a prefix of it."""
     from compass.cost.artifacts import Kind, keyed_platform
-    from compass.engines.atom.launch_features import GRAPHS, stated
+    from compass.engines.atom.features import GRAPHS, stated
     from compass.pricing.step.step_grid_plan import at_ladder
 
     ours = _holds_laws(host) and {
@@ -994,7 +950,7 @@ LOCAL = ".local"
 #: This server's ``host`` entry among several, which `tokenizer` resolves.
 _frontend_host: dict | None = None
 #: The laws a pipeline's ``host`` entry holds per stage, in its parts under
-#: ``stages``, and never beside them (with `launch_features.PATHS`).
+#: ``stages``, and never beside them (with `pricing.step.launch.PATHS`).
 STAGE_HOST = ("laws", "admit", "columns")
 
 
@@ -1093,7 +1049,6 @@ def _check_host(path, host: dict) -> None:
     entry is with no key or parts of its own, and none of `STAGE_HOST` beside
     them."""
     from compass.cost.cost import IDLE_GROUP_PERIOD
-    from compass.engines.atom.launch_features import LONG_TOKENS, PATHS
     from compass.engines.atom.runner.overrides import (
         ADMISSION_IN_E,
         ADMIT_PARK_WIDTH,
@@ -1103,6 +1058,7 @@ def _check_host(path, host: dict) -> None:
         SEGMENTS,
         launch_pool_entry,
     )
+    from compass.pricing.step.launch import LONG_TOKENS, PATHS
     from compass.pricing.step.step_labels import (
         DECODE_QUEUED,
         FIRST_LAUNCH_KEY,
@@ -1386,11 +1342,21 @@ def aiter_of(stack: str) -> str | None:
 
 def with_aiter(machine, aiter: str):
     """`machine`, a `MachineSpec`, pinned to aiter `aiter`: every other field,
-    the platform readings it was composed from included, as it was."""
+    the platform readings it was composed from included, as it was; a device
+    whose stack pins no aiter refuses."""
     from compass.cost.spec import MachineSpec
+    from compass.cost.spec.rules import Rule, SpecRefusal
 
     document = machine.echo()
-    document["device"]["software_pinned_to"]["aiter"] = aiter
+    pinned = document["device"]["software_pinned_to"]
+    if "aiter" not in pinned:
+        raise SpecRefusal(
+            Rule.TOTALITY,
+            f"`device.software_pinned_to` pins {', '.join(pinned)} and no `aiter`",
+            "pin aiter on a device whose engine runs it, or run without "
+            "`AITER_BY_SIDE`",
+        )
+    pinned["aiter"] = aiter
     return MachineSpec.from_mapping(document)
 
 
@@ -1549,7 +1515,7 @@ def publish_transfer(
         "slot_after_blocks": bool(slot_after_blocks),
         "image_bytes": int(image_bytes),
     }
-    _write_whole(path, json.dumps(planned))
+    write_whole(path, json.dumps(planned))
 
 
 def _published_plans(run: dict, names: list[str]) -> dict:
@@ -2041,7 +2007,7 @@ def fabric_lp() -> None:
     sock.setsockopt(zmq.SNDHWM, 0)
     host = run["clock_endpoint"].rpartition(":")[0]
     port = sock.bind_to_random_port(host)
-    _write_whole(Path(run["out_dir"]) / fabric.ENDPOINT_FILE, f"{host}:{port}")
+    write_whole(Path(run["out_dir"]) / fabric.ENDPOINT_FILE, f"{host}:{port}")
     ended = []
     try:
         fabric.FabricLP.make(rt, sock, state).serve()
@@ -2093,7 +2059,7 @@ def mooncake_store(block_tokens: int) -> None:
     sock = zmq.Context.instance().socket(zmq.ROUTER)
     host = run["clock_endpoint"].rpartition(":")[0]
     port = sock.bind_to_random_port(host)
-    _write_whole(Path(run["out_dir"]) / store.ENDPOINT_FILE, f"{host}:{port}")
+    write_whole(Path(run["out_dir"]) / store.ENDPOINT_FILE, f"{host}:{port}")
     lp = store.MooncakeStoreLP(
         rt,
         sock,
@@ -2136,7 +2102,7 @@ def configuration(run: dict) -> dict:
     `ACCEPTANCE_RECORD`, named instead by the digest of the files it reads."""
     from compass.engines.atom.run.memory import CARRIED
 
-    out = {k: v for k, v in run.items() if k not in PER_RUN}
+    out = run_configuration(run)
     if grid := out.get(STEP_GRID):
         out[STEP_GRID] = {k: v for k, v in grid.items() if k != "store"}
     if CARRIED in out:
@@ -2220,22 +2186,11 @@ def _hand_ins(run: dict) -> list[str]:
     ]
 
 
-class _RecordingAuthority(ClockAuthority):
-    """The authority, recording the step table: a row per grant, each step an
-    LP took on its own below a ceiling included, and a row per message each
-    releases, from the receiver's clock before that grant to
-    the message's arrival; and the wall time of each client run, from its
-    client's first request in `starts` to its end in `ends`, which `wall`
-    sums; the finish sets `finished` and `done`. Each client run that ends
-    before the last has its summary written once every server LP has handed
-    in. A frontend's TAR to ``+inf`` before the finish is a stop: it registers
-    that frontend's send log, finishes the run there and sets `stopped`. Every
-    LP but the client is granted ``+inf``, and the client too while a client
-    run is open, from its bind to its end; outside one it holds no connection.
-    Each such grant releases every message registered for its receiver, and to
-    a member also those a park or a call of later rounds held for it. A stop
-    with none open, on a server whose ``client_runs`` is ``null``, sets
-    `stopped_whole`: the run ended as its run file says, as at the finish."""
+class _RecordingAuthority(RecordingAuthority):
+    """ATOM's recording authority: beside the step table, the tree that runs in
+    `source_root`, each client run's summary but the last, written once every
+    server LP has handed in, and at the end the run summary; an LP that hands
+    in before the finish ends the run early."""
 
     def __init__(self, run: dict) -> None:
         # The tree that runs, read before the run so an unidentifiable one is
@@ -2243,158 +2198,29 @@ class _RecordingAuthority(ClockAuthority):
         self.source_root = provenance.git_tree_root(
             "atom", provenance.module_root("atom")
         )
-        self.steps = StepTable(json.dumps(configuration(run), sort_keys=True))
-        self.run = run
-        self.finished = None
-        self.starts, self.ends = [], []
-        self.stopped = self.stopped_whole = self.client_run_open = False
-        self.done = threading.Event()
-        self._clock_before = {}  # LP -> its clock before its latest grant
+        header = configuration(run)
         # A rerun into the same out_dir starts from none of the last run's files.
         out = Path(run["out_dir"])
-        for name in (
-            LP_FILE,
-            STEP_TABLE_FILE,
-            SUMMARY_FILE,
-            "now-{}.raised",
-            "now-{}.kv_block",
-        ):
+        for name in (LP_FILE, SUMMARY_FILE, "now-{}.raised", "now-{}.kv_block"):
             for f in out.glob(name.format("*")):
                 f.unlink()
         for d in out.glob(CLIENT_DIR.format("*")):
             shutil.rmtree(d)
-        table, members = compass.engines.topology(run)
-        count = run.get("client_runs", 1)
-        local = run.get(LOCAL_GRANTS, True)
-        wide = run.get(WIDE_LOCAL_GRANTS, False)
-        select = run.get(SELECT_SERVE, False)
-        for key, value in (
-            (LOCAL_GRANTS, local),
-            (WIDE_LOCAL_GRANTS, wide),
-            (SELECT_SERVE, select),
-        ):
-            if not isinstance(value, bool):
-                raise TypeError(
-                    f"the run file's {key} is {value!r}; it is true or false"
-                )
-        super().__init__(
-            table,
-            timeline=self,
-            members=members,
-            bound_s=run["bound_s"],
-            client=TRAFFIC,
-            client_runs=math.inf if count is None else count,
-            ceilings=local,
-            wide_ceilings=wide,
-            # The authority's opt-in switches, read here: the clock package
-            # reads no environment.
-            pp_quiet=switch_on(PP_QUIET),
-            ner_wide=switch_on(NER_WIDE),
-            tar_cut=switch_on(TAR_CUT),
-            router_cause=switch_on(ROUTER_CAUSE),
-        )
+        super().__init__(run, *compass.engines.topology(run), header)
 
-    def record(self, lp, time_from, time_to, kind, recovered, released=(), *_):
-        self._clock_before[lp] = time_from
-        record = self.steps.record  # positional: a row per step of every LP
-        record(lp, time_from, time_to, kind, "", "", "recovered" * recovered)
-        for ch, seq, arrival in released:
-            # From the receiver's clock as the grant found it.
-            record(lp, time_from, arrival, "release", ch, seq)
+    def client_run_ended(self, k: int) -> None:
+        threading.Thread(
+            target=_write_client_run,
+            args=(self.run, self, k),
+            name="compass client run summary",
+            daemon=True,
+        ).start()
 
-    def on_bind(self, lp):
-        self.client_run_open |= lp == TRAFFIC
-        return super().on_bind(lp)
+    def ended_early(self) -> bool:
+        return any(Path(self.run["out_dir"]).glob(LP_FILE.format("*")))
 
-    def on_request(
-        self,
-        lp,
-        kind,
-        t,
-        log,
-        t_daemon=math.inf,
-        member=None,
-        steps=(),
-        ahead=False,
-        rounds=(),
-        promises=(),
-        floor=None,
-    ) -> list:
-        first = lp == TRAFFIC and len(self.starts) == len(self.ends)
-        if first and self.final_clocks is None:  # none opens after the finish
-            self.starts.append(time.monotonic())
-        stop = kind == TAR and t == math.inf and lp.name.startswith(FRONTEND.name)
-        if stop and self.final_clocks is None:
-            self.requests_served[lp.name] += 1
-            for ch, seq, arrival in self._catch_up(lp, steps, log, member):
-                self._register(lp, ch, seq, arrival, member)
-            self.stopped = True
-            self.stopped_whole = (
-                self._client_runs == math.inf and not self.client_run_open
-            )
-            replies = []
-            for to, g, held in self._address(self._finish()):
-                if to == TRAFFIC and not self.client_run_open:
-                    continue
-                # What the stop releases, which no recorded grant does, beside
-                # what was held for a member, which its own grant recorded.
-                added = self._release_all(held)
-                i = to[0] if isinstance(to, tuple) else to  # a member's: (lp, member)
-                for ch, msgs in added.items():
-                    for seq, arrival in msgs:
-                        clock = self._clock_before[i]
-                        self.steps.record(i, clock, arrival, "release", ch, seq)
-                released = Released((ch, [*held[ch], *added[ch]]) for ch in held)
-                released.stopped = True
-                replies.append((to, g, released))
-        else:
-            replies = super().on_request(
-                lp,
-                kind,
-                t,
-                log,
-                t_daemon,
-                member,
-                steps,
-                ahead,
-                rounds,
-                promises,
-                floor=floor,
-            )
-        while len(self.ends) < len(self.ended):
-            self.ends.append(time.monotonic())
-            self.client_run_open = False
-            if self.final_clocks is None:  # an end before the last
-                out = Path(self.run["out_dir"])
-                _write_whole(out / STEP_TABLE_FILE, self.steps.text())
-                threading.Thread(
-                    target=_write_client_run,
-                    args=(self.run, self, len(self.ends) - 1),
-                    name="compass client run summary",
-                    daemon=True,
-                ).start()
-        if self.final_clocks is not None and self.finished is None:
-            self.finished = time.monotonic()
-            self.done.set()
-        return replies
-
-    def wall(self, k: int | None = None) -> float:
-        """The wall seconds client runs 0 to `k` served, all of them with `k`
-        None, each from its client's first request to its end: for one still
-        open, the finish a stop brought or, before the finish, now."""
-        if k is None:
-            ends = [*self.ends, self.finished or time.monotonic()]
-        else:
-            ends = self.ends[: k + 1]
-        return sum(end - start for start, end in zip(self.starts, ends))
-
-    def _release_all(self, into: dict) -> dict:
-        """Every message registered on the channels of `into` and not yet
-        released, now released: by channel, its ``(seq, arrival)`` pairs."""
-        released = {ch: [*self._undelivered[ch].items()] for ch in into}
-        for ch in into:
-            self._undelivered[ch].clear()
-        return released
+    def write_at_end(self, ended: bool) -> None:
+        _write_summary(self.run, self, ended)
 
 
 class _PublishedClock(clock.LPRuntime):
@@ -2473,6 +2299,7 @@ def frontend(config):
                 )
             config.runner_qualname = recording[config.runner_qualname]
         return contextlib.nullcontext()
+    hooks.install(compass.engines.adapter("atom").clock_modules)
     rare_full_gc(run)
     _refuse_unserved()
     # Read with a default: bare stand-in configs reach this too.
@@ -2745,9 +2572,7 @@ def _keep_compiled(config, record) -> None:
     path, inputs = kept_cache_dir(config)
     config.compilation_config.cache_dir = path
     if record:
-        _write_whole(
-            Path(record) / f"kept_cache.{os.getpid()}.json", json.dumps(inputs)
-        )
+        write_whole(Path(record) / f"kept_cache.{os.getpid()}.json", json.dumps(inputs))
 
 
 def engine(config):
@@ -2786,6 +2611,7 @@ def engine(config):
 
             holds.install(record / f"dp{rank}{holds.SUFFIX}")
         return contextlib.nullcontext()
+    hooks.install(compass.engines.adapter("atom").clock_modules)
     from compass.engines.atom.kv.connector import serial_slots_on
     from compass.engines.atom.kv.stage_stream import note_at_price
 
@@ -3416,13 +3242,13 @@ def _mono_plan(run: dict, config, machine) -> dict | None:
     stating each step's route), with the widths the run file's host entry
     recorded refused; None where mono does not serve the deployment. A host
     entry recorded under a plan this run would not route by is refused
-    (`backends.mono.with_recorded`)."""
-    from compass.engines.atom import launch_features, mono
+    (`features.with_recorded`)."""
+    from compass.engines.atom.features import KEY, stated, with_recorded
     from compass.engines.atom.run.mono_plan import plan_of
 
     plan = plan_of(config, machine.value("device.arch"))
-    graphs = launch_features.stated((run.get("host") or {}).get("key"))[1]
-    return mono.with_recorded(plan, (graphs or {}).get(mono.KEY), "the host entry")
+    graphs = stated((run.get("host") or {}).get("key"))[1]
+    return with_recorded(plan, (graphs or {}).get(KEY), "the host entry")
 
 
 def runner(model_runner, tree) -> None:
@@ -3435,23 +3261,19 @@ def runner(model_runner, tree) -> None:
         return
     from compass.cost.artifacts import machine_platform
     from compass.cost.cost import IDLE_GROUP_PERIOD
-    from compass.cost.geometry import Parallelism
     from compass.cost.memory import ModelTerms, device_readings
     from compass.cost.memory.check import record
-    from compass.engines.atom.launch_features import LONG_TOKENS, PATHS, stated
+    from compass.cost.registry import priced_key
+    from compass.engines.atom.features import architecture, provider, stated
     from compass.engines.atom.runner.overrides import (
         ADMISSION_IN_E,
         HostDeviceRecurrence,
         install_cost_backend,
         install_device_readings,
     )
-    from compass.pricing.roofline.step_roofline import (
-        StepFallbackBackend,
-        StepRooflineBackend,
-    )
+    from compass.pricing import build_backend
+    from compass.pricing.step.launch import LONG_TOKENS, PATHS
     from compass.pricing.step.step_labels import DECODE_QUEUED, STALLS, WAITS
-    from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
-    from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
     config = model_runner.config
     tp = config.tensor_parallel_size
@@ -3460,23 +3282,8 @@ def runner(model_runner, tree) -> None:
     refuse_renamed_keys(run, "the run file")
     for name in (STEP_LINEAR, "host"):
         pick_fitted(run, name, config)
-    backends = (STEP_STUB, STEP_LINEAR, STEP_GRID, OP_GRAPH)
-    keys = [k for k in backends if k in run]
-    fallback = run.get(STEP_ROOFLINE, False)
-    if not isinstance(fallback, bool):
-        raise TypeError(
-            f"the run file's step_roofline is {fallback!r}; it is true, which "
-            "prices the steps the backend refuses by the step roofline, or every "
-            "step when the run file names no other backend, or false"
-        )
-    # The step roofline alone prices every step; beside one backend, the steps
-    # that backend refuses.
-    if len(keys) > 1 or not (keys or fallback):
-        raise ValueError(
-            f"a run file prices its steps from one of {', '.join(backends)}, or "
-            f"from {STEP_ROOFLINE} alone, and this one has "
-            f"{' and '.join(keys) or 'none'}"
-        )
+    # The rules refuse before anything the backend reads is built.
+    priced_key(run)
     replay = None
     if "replay" in run:
         if "host" in run:
@@ -3502,58 +3309,22 @@ def runner(model_runner, tree) -> None:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
         idle_group_s(run[STEP_LINEAR], config)
-        # Under DP-attention every rank runs at TP 1, and experts shard over the group.
-        dpa = config.enable_dp_attention
-        dp = config.parallel_config.data_parallel_size if dpa else 1
-        entry = run[STEP_LINEAR]
-        if stage_vectors(entry):
-            # A law stating each later stage's own prefill vector, or the stage
-            # that runs the drafter, and no parts (opt-in) prices a stage by its
-            # own vector (`StepLinearLaw.at_stage`); one fitted on a pipelined
-            # prefill's stage records (`compass fit steps --stage-record`)
-            # prices the whole of that stage's work, which the runner's stage
-            # check asks for.
-            law = StepLinearLaw(entry)
-            rank = getattr(config.parallel_config, "pipeline_parallel_rank", 0)
-            backend = StepLinearBackend(law.at_stage(rank), dp)
-            if law.stage_prefill:
-                backend.stage_share = (1.0, 1.0)
-        else:
-            # A pipeline stage is priced by its own part of the law.
-            law = StepLinearLaw(stage_part(entry, config, "step linear law"))
-            backend = StepLinearBackend(law, dp, stage)
-    elif STEP_STUB in run:
-        # A pipeline stage is priced for its own span of the stack.
-        start, end, share = _stage_span(config)
-        backend = StepStubBackend(
-            Coefficients(**run[STEP_STUB]),
-            Parallelism(tp_size=tp, pp_size=pp),
-            stack_layers=end - start,
-            stage_share=share,
-        )
     machine = _machine(run)
     platform = machine_platform(machine)
-    model_runner.compass_mono = _mono_plan(run, config, machine)
-    bundle = None
+    plan = model_runner.compass_mono = _mono_plan(run, config, machine)
     if STEP_GRID in run:
-        from compass.engines.atom.run.step_grid import load
-
         refuse_context_parallel(STEP_GRID, config)
-        backend, bundle = load(run[STEP_GRID], config, machine)
-    if "store" not in run:
-        raise ValueError(
-            "the run file names no store, and a run reads its configuration's "
-            "memory readings from one; compass measure memory takes them"
-        )
     from compass.engines.atom.run import memory
 
     carried = run.get(memory.CARRIED, ())
-    measured = memory.load(run["store"], config, machine, model_runner.rank, carried)
-    # `ModelRunner.warmup_model` sizes its batch from the scheduler bounds and
-    # the DP and PCP widths, all in the readings' key, so the tokens the
-    # reading warmed up with are the ones this deployment's warmup runs.
-    warmup = measured.values["warmup_tokens"]
-    model = ModelTerms.from_tree(tree, activations=measured.activations())
+    if "store" not in run and (OP_GRAPH in run or not carried):
+        needs = (
+            "its op graphs from one"
+            if OP_GRAPH in run
+            else "its configuration's memory readings from one, and it carries "
+            f"none ({memory.CARRIED}); compass measure memory takes them"
+        )
+        raise ValueError(f"the run file names no store, and a run reads {needs}")
     padding = run.get("padding", "executed")
     if padding not in ("executed", "none"):
         raise ValueError(
@@ -3561,46 +3332,35 @@ def runner(model_runner, tree) -> None:
             "replayed graph's real rows, or executed or absent, which prices the "
             "rows it pads to"
         )
+    lazy = None
     if OP_GRAPH in run:
         if run[OP_GRAPH] is not True:
             raise TypeError(
                 f"the run file's op_graph is {run[OP_GRAPH]!r}; it is true, which "
                 "prices each step from the op_graph the store holds at its shape"
             )
-        model_runner.compass_lazy = {"lazy_traces": 0, "lazy_trace_wall_seconds": 0}
-        backend = op_graph(
-            run,
-            config,
-            machine,
-            ep=ep_width(tree),
-            lazy=model_runner.compass_lazy,
-        )
+        lazy = {"lazy_traces": 0, "lazy_trace_wall_seconds": 0}
+        model_runner.compass_lazy = lazy
     elif PRICE_LIST in run:
         raise ValueError(
             "the run file names a price_list and no op_graph, the one backend "
             "that reads it"
         )
-    if fallback or STEP_GRID in run:
-        from compass.engines.atom.run.modules import drafter, walk
-
-        modules = walk(tree, drafter(config))
-        # Alone on a P/D producer, an idle group's dummies take the treatment
-        # the host laws' idle-group period prices (`StepRooflineBackend._idle`).
-        dpa = config.enable_dp_attention
-        dp = config.parallel_config.data_parallel_size if dpa else 1
-        idle = dp if not keys and _pd_side(config) == "P" else None
-        # A stage's walk holds only its own layers; it states their share.
-        hf = config.hf_config
-        roofline = StepRooflineBackend(
-            machine,
-            modules,
-            padded=padding != "none",
-            stage_share=_stage_span(config)[2],
-            tp=tp,
-            hidden=getattr(hf, "text_config", hf).hidden_size,
-            idle_group=idle,
-        )
-        backend = StepFallbackBackend(backend, roofline) if keys else roofline
+    ep = ep_width(tree) if OP_GRAPH in run else 1
+    routed = provider(architecture(config)).routed(plan)
+    backend = build_backend(
+        run, deployment(run, config, machine, tree, ep, lazy, features=routed)
+    )
+    measured = memory.load(
+        run.get("store"), config, machine, model_runner.rank, carried
+    )
+    # `ModelRunner.warmup_model` sizes its batch from the scheduler bounds and
+    # the DP and PCP widths, all in the readings' key, so the tokens the
+    # reading warmed up with are the ones this deployment's warmup runs.
+    warmup = measured.values["warmup_tokens"]
+    model = ModelTerms.from_tree(tree, activations=measured.activations())
+    if lazy is not None:
+        _timed(getattr(backend, "first", backend), lazy)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
         from atom.utils import envs
 
@@ -3680,8 +3440,9 @@ def runner(model_runner, tree) -> None:
     )
     install_device_readings(model_runner, readings)
     model_runner.compass_memory = record(readings, tokens=warmup, memory=measured)
-    if bundle is not None:
-        model_runner.compass_step_grid = {**bundle, "describe": backend.describe()}
+    if STEP_GRID in run:
+        recorded = backend.first.recorded
+        model_runner.compass_step_grid = {**recorded, "describe": backend.describe()}
 
 
 def host_launch_pool(host: dict, config) -> dict | None:
@@ -3715,6 +3476,73 @@ def ep_width(tree) -> int:
     return moe[0].moe_parallel_config.ep_size if moe else 1
 
 
+def deployment(
+    run: dict,
+    config,
+    machine,
+    tree=None,
+    ep: int = 1,
+    lazy: dict | None = None,
+    env: dict | None = None,
+    features=None,
+):
+    """What the backends the run file `run` names read of `config` on
+    `machine` (`Deployment`), each field read only where one of them reads it;
+    with `tree`, the model built on the meta device, the walk the step
+    roofline prices and what it reads beside it, where `run` names the
+    roofline. `ep`, `lazy` and `env` are the op graph's (`op_graph`);
+    `features`, the step feature provider a step linear law routes by."""
+    from compass.cost.deployment import Deployment
+
+    pp, rank = _pipeline(config)
+    fields = {
+        "machine": machine,
+        "tp": config.tensor_parallel_size,
+        "pp": pp,
+        "stage": rank,
+        "dp": config.parallel_config.data_parallel_size,
+        "ep": ep,
+        "padded": run.get("padding", "executed") != "none",
+    }
+    roofline = tree is not None and (run.get(STEP_ROOFLINE) is True or STEP_GRID in run)
+    if STEP_LINEAR in run or roofline:
+        fields["dp_attention"] = config.enable_dp_attention
+    if features is not None:
+        fields["features"] = features
+    if STEP_STUB in run or roofline:
+        # A pipeline stage is priced for its own span of the stack.
+        start, end, fields["stage_share"] = _stage_span(config)
+        fields["stack_layers"] = end - start
+    if roofline:
+        from compass.engines.atom.run.modules import drafter, walk
+
+        # A stage's walk holds only its own layers; it states their share.
+        fields["modules"] = walk(tree, drafter(config))
+        hf = config.hf_config
+        fields["hidden"] = getattr(hf, "text_config", hf).hidden_size
+        fields["side"] = _pd_side(config)
+    if STEP_GRID in run:
+        from compass.engines.atom.run import step_grid
+
+        fields["engine"] = step_grid.keyed(config)
+        fields["eager"] = config.enforce_eager
+        fields["bounds"] = {name: getattr(config, name) for name in step_grid.BOUNDS}
+        fields["conditions"] = lambda at: step_grid.conditions(config, machine, at)
+    if OP_GRAPH in run:
+        drafted = getattr(config, "speculative_config", None)
+        lazily = (run[ATOM_ARGS], lazy) if lazy is not None and ATOM_ARGS in run else ()
+        arch = machine.value("device.arch")
+        fields["graphs"] = _op_graphs(run["store"], config, arch, *lazily, env=env)
+        fields["kv"] = config.kv_cache_dtype
+        fields["split_send_recv"] = config.enable_expert_parallel and getattr(
+            config, "enable_low_latency", False
+        )
+        fields["price_list"] = PRICE_LIST in run and _price_list(run, config, machine)
+        fields["drafts"] = drafted.num_speculative_tokens if drafted else 0
+        fields["block_drafter"] = bool(drafted) and drafted.use_dspark()
+    return Deployment(**fields)
+
+
 def op_graph(
     run: dict,
     config,
@@ -3728,30 +3556,22 @@ def op_graph(
     `lazy`, a shape no graph holds is traced from the run file's `ATOM_ARGS`
     when it holds them (`_op_graphs`), counted in `lazy`, which also sums each
     `price` call's wall seconds, its lookups among them, as
-    ``price_wall_seconds``; with `env`, its graphs are read under that
-    performance environment (`forward.structure`)."""
-    from compass.pricing.op.op_graph import OpGraphBackend
+    ``price_wall_seconds`` (`_timed`); with `env`, its graphs are read under
+    that performance environment (`forward.structure`)."""
+    from compass.pricing import build_backend
 
-    drafter = getattr(config, "speculative_config", None)
-    lazily = (run[ATOM_ARGS], lazy) if lazy is not None and ATOM_ARGS in run else ()
-    backend = OpGraphBackend(
-        machine,
-        _op_graphs(
-            run["store"], config, machine.value("device.arch"), *lazily, env=env
-        ),
-        tp=config.tensor_parallel_size,
-        ep=ep,
-        dp=config.parallel_config.data_parallel_size,
-        kv=config.kv_cache_dtype,
-        padded=run.get("padding", "executed") != "none",
-        split_send_recv=config.enable_expert_parallel
-        and getattr(config, "enable_low_latency", False),
-        price_list=PRICE_LIST in run and _price_list(run, config, machine),
-        drafts=drafter.num_speculative_tokens if drafter else 0,
-        block=bool(drafter) and drafter.use_dspark(),
+    run = {**run, OP_GRAPH: True}
+    backend = build_backend(
+        {OP_GRAPH: True}, deployment(run, config, machine, ep=ep, lazy=lazy, env=env)
     )
-    if lazy is None:
-        return backend
+    if lazy is not None:
+        _timed(backend, lazy)
+    return backend
+
+
+def _timed(backend, lazy: dict) -> None:
+    """`backend` with each `price` call's wall seconds summed in `lazy`'s
+    ``price_wall_seconds``."""
     price = backend.price
 
     def timed(view):
@@ -3763,7 +3583,6 @@ def op_graph(
             lazy["price_wall_seconds"] = lazy.get("price_wall_seconds", 0) + spent
 
     backend.price = timed
-    return backend
 
 
 def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None):
@@ -4121,6 +3940,7 @@ def tokenizer(tok, config) -> None:
         if record := os.environ.get(parity.ENV):
             _record_host(tok, Path(record))
         return
+    hooks.install(compass.engines.adapter("atom").clock_modules)
     # Read by the tokenizers library at each call, so it holds from here on.
     os.environ.update(_PARALLEL_TOKENIZER)
     _stamp_sim_intake()
@@ -4847,18 +4667,9 @@ def _fingerprint(tok) -> str | None:
     return _file_digest(name, "tokenizer.json")
 
 
-def host_cpu() -> str:
-    """This host's CPU model, as /proc/cpuinfo names it, else as
-    `platform.processor` does."""
-    cpu = re.search(
-        r"^model name\s*:\s*(.+)$", Path("/proc/cpuinfo").read_text(), re.MULTILINE
-    )
-    return cpu.group(1) if cpu else platform.processor()
-
-
 def host_key(config) -> dict:
     """What host laws are keyed by: this host's CPU, ATOM's source less
-    `COMPASS_ONLY` with the LP runtime's real-run code (`atom_digest`), the
+    `COMPASS_ONLY` with the real-run code of the LP runtime and the clock shims (`atom_digest`), the
     served config.json and the engine config a step grid
     bundle is keyed by."""
     from compass.engines.atom.run.step_grid import keyed
@@ -4963,14 +4774,6 @@ def _file_digest(name: str, filename: str) -> str | None:
     return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _write_whole(path: Path, text: str) -> None:
-    """Write `path` whole or not at all, so a reader that polls for it never
-    reads it part-written."""
-    part = path.with_name(path.name + ".part")
-    part.write_text(text)
-    part.replace(path)
-
-
 #: The engine hand-in section that notes each Store load past its lease that
 #: asked the master under COMPASS_STORE_PAST_LEASE_GET=1 (served or failed, not a
 #: refusal); `atom.compass.kv.mooncake_store.PAST_LEASE_GETS`.
@@ -5003,9 +4806,7 @@ def _hand_in(
         sections = {**sections, PAST_LEASE_GETS: list(notes)}
     if client_run is None and (cut := getattr(clock.installed(), "cut_off", None)):
         sections = {**sections, CUT_OFF: [list(c) for c in cut]}
-    _write_whole(
-        out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections})
-    )
+    write_whole(out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections}))
 
 
 def _workers_say(engine_core) -> dict:
@@ -5349,28 +5150,13 @@ def _stop_recording(engine_core, previous, signum, frame) -> None:
                 width = config.speculative_config.num_speculative_tokens
                 held = {"draft_tokens": width, "distribution": dict(stats.distribution)}
                 name = ACCEPTANCE_FILE.format(config.parallel_config.data_parallel_rank)
-                _write_whole(Path(os.environ[parity.ENV]) / name, json.dumps(held))
+                write_whole(Path(os.environ[parity.ENV]) / name, json.dumps(held))
     finally:
         previous(signum, frame)
 
 
-def _until_end(run: dict, a: "_RecordingAuthority") -> bool:
-    """Wait for the finish, or for an LP to hand in before it; True for the
-    latter, an early end. Gives up, False, once this process's main thread ends.
-    It looks once a wall second: each look lists the run's directory in the
-    authority's process."""
-    out = Path(run["out_dir"])
-    while not a.done.wait(1.0):
-        # Every LP hands in after the finish sets `done`, so read it second.
-        if any(out.glob(LP_FILE.format("*"))) and not a.done.is_set():
-            return True
-        if not threading.main_thread().is_alive():
-            return False
-    return False
-
-
 def _write_on_early_end(run: dict, a: "_RecordingAuthority") -> None:
-    if _until_end(run, a):
+    if a.until_end():
         _write_summary(run, a, ended=True)
 
 
@@ -5430,15 +5216,16 @@ def _read_hand_ins(run: dict, where: Path, wait: bool) -> dict:
 
 
 def _write_summary(run: dict, a: _RecordingAuthority, ended: bool = False) -> None:
-    """Write the step table, then the run summary once every server LP has
-    handed in its refusals, or after an early end, from those handed in so far;
-    after the finish, unless a stop brought it, the last client run's summary
-    too."""
+    """Write what the base authority writes at the end, the step table, then
+    the run summary once every server LP has handed in its refusals, or after
+    an early end, from those handed in so far; after the finish, unless a stop
+    brought it, the last client run's summary too."""
     out = Path(run["out_dir"])
-    _write_whole(out / STEP_TABLE_FILE, a.steps.text())
+    # Every end path writes here, so the base end write runs on each of them.
+    RecordingAuthority.write_at_end(a, ended)
     hand_ins = _read_hand_ins(run, out, not ended)
     summary = _summary(run, a, a, a.wall(), hand_ins, {})
-    _write_whole(out / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
+    write_whole(out / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
     if not ended and a.ended and not a.stopped:
         _write_client_run(run, a, len(a.ended) - 1, hand_ins)
 
@@ -5464,7 +5251,7 @@ def _write_client_run(run: dict, a: _RecordingAuthority, k: int, hand_ins=None):
     if hits:
         summary["hit_counters"] = hits
     here.mkdir(exist_ok=True)
-    _write_whole(here / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
+    write_whole(here / SUMMARY_FILE, json.dumps(summary, sort_keys=True, indent=1))
 
 
 def _summary(
@@ -5694,9 +5481,7 @@ def authority(endpoint: str) -> None:
     rare_full_gc(run)
     a = _RecordingAuthority(run)
     with _owning_ids_dir(run):
-        _write_whole(Path(run["out_dir"]) / AUTHORITY_FILE, endpoint)
-        serve(a, endpoint, run.get(SELECT_SERVE, False))
-        _write_summary(run, a, _until_end(run, a))
+        serve_recording(a, endpoint)
 
 
 def ids_dir(run: dict) -> str | None:

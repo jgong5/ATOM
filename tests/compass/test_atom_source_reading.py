@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """ATOM's source, as every artifact reads it, is the digest of ATOM's Python
-modules less Compass's own code, then of the LP runtime's real-run code in
-``compass/core/runtime.py``, the host key's ``atom``: not the git tree.
+modules less Compass's own code, then of the real-run code of the LP runtime and the clock shims in
+``compass/core/{runtime,time_shim,zmq_shim}.py``, the host key's ``atom``: not the git tree.
 
 A commit that edits a design doc, a test or other Compass code moves no reading and
 no key, so memory readings and a step grid bundle published before it load
@@ -36,8 +36,9 @@ from atom.compass.artifacts import (
     member_name,
     module_root,
 )
-from atom.compass.run import memory, step_grid
+from atom.compass.run import memory
 from atom.compass.spec import MachineSpec
+from compass.pricing.step import step_grid_load
 
 #: What the checkout holds at its first commit.
 FILES = {
@@ -159,7 +160,7 @@ def test_a_checkout_with_uncommitted_files_still_publishes_nothing(checkout, tmp
             topology=Topology(),
             conditions=readings(r),
             gates=GateState.of(),
-            members={member_name(*step_grid.MEMBER): b"{}"},
+            members={member_name(*step_grid_load.MEMBER): b"{}"},
         )
 
 

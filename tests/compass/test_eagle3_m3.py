@@ -117,7 +117,7 @@ def test_each_draft_pass_is_priced_at_its_rows(tmp_path):
 
     # Two requests decoding at rung 4: the first pass runs their 8 verify
     # rows, each later one a row a request padded to the rung.
-    cost = backend.price(BatchView(rows, capture_rung=4, draft_bs=4))
+    cost = backend.price(BatchView(rows, graph_rows=4, draft_bs=4))
     tokens = {t.name: t.seconds for t in cost.draft_terms if t.name.endswith("tokens")}
     assert tokens == pytest.approx(
         {

@@ -270,7 +270,7 @@ queue, prefill, KV transfer and decode. Two of its rows misread a roofline-alone
 a Store: the run's backend reads `no backend stated`, and the split's LMCache tokens
 stored read negative ([#4588](https://github.com/jgong5/ATOM/issues/4588)). Its figures
 come from files in `$OUT`, and two commands print the ones a comparison needs. The headline metrics are InferenceX's, as
-`compass advice` ranks by them ([19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)):
+`compass advice` shows them ([19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)):
 
 ```bash
 PYTHONPATH=$T python3 -c 'import sys; from atom.compass.validate import curves; print(curves.metrics(sys.argv[1], simulated=True))' $OUT
@@ -330,7 +330,7 @@ unmeasured hops: ['admission_s', 'decode_hops.ipc_out_s', 'decode_hops.ipc_s', '
 ### 6. A search
 
 A space file names the step roofline with `"backend": "step_roofline"`, and `compass
-advice` then checks, simulates and ranks its candidates on readings alone. Everything
+advice` then checks and simulates its candidates on readings alone. Everything
 else is ADVICE.md's: the fields and the rules that copy a recipe into blocks
 ([step 1](ADVICE.md#1-fill-the-space-file)), what changes under the roofline
 ([A search on the step roofline alone](ADVICE.md#a-search-on-the-step-roofline-alone)),
@@ -379,18 +379,15 @@ Then the results, the table's columns as ADVICE.md's
 [step 4](ADVICE.md#4-read-the-results) names them:
 
 ```
-1p1d | 64 | 37959.4 | 1555.5 | 530.06 | 308.49 | 0.423 | 3.274 | yes | yes | ungraded | analytical 59.4%, declared 40.6% | 0.0% | - | 1p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 64, covered unknown; decode 64, covered unknown | -
-2p1d | 64 | 28797.7 | 1175.5 | 537.03 | 363.91 | 0.286 | 3.227 | yes | yes | ungraded | analytical 59.8%, declared 40.2% | 0.0% | - | 2p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 32, covered unknown; decode 64, covered unknown | -
-Recommended: 1p1d at concurrency 64: 37959.4 tok/s/GPU, 1555.5 computed; p90 interactivity 530.06 tok/s/user, 308.49 E2E-normalized; p90 TTFT 0.423 s; p90 E2E latency 3.274 s.
-Shape: 1p1d; router arguments: --backend atom --disable-health-check --disable-circuit-breaker --disable-retries.
-Runner-up: 2p1d at concurrency 64: 28797.7 tok/s/GPU, 1175.5 computed; p90 interactivity 537.03 tok/s/user, 363.91 E2E-normalized; p90 TTFT 0.286 s; p90 E2E latency 3.227 s; the recommendation's 37959.4 tok/s/GPU against its 28797.7.
-Confidence: ungraded; priced analytical 59.4%, declared 40.6%; 0.0% of steps extrapolated.
-Laws: none; the step roofline alone priced every step.
+1p1d | 64 | 37959.4 | 1555.5 | 530.06 | 308.49 | 0.423 | 3.274 | met | yes | ungraded | analytical 59.4%, declared 40.6% | 0.0% | - | 1p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 64, covered unknown; decode 64, covered unknown | -
+2p1d | 64 | 28797.7 | 1175.5 | 537.03 | 363.91 | 0.286 | 3.227 | met | yes | ungraded | analytical 59.8%, declared 40.2% | 0.0% | - | 2p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 32, covered unknown; decode 64, covered unknown | -
 ```
 
 Each point's metrics are steps 3 and 4's: the search starts the same deployments with
-the same arguments. With no SLO it recommends the most throughput per GPU, 1P1D; a
-P90 TTFT bound between 0.286 and 0.423 s would move it to 2P1D. `covered unknown` says no
+the same arguments. With no SLO both meet it and both are on the frontier: 1P1D has
+the more throughput per GPU, 2P1D the lower P90 TTFT. A P90 TTFT bound between 0.286
+and 0.423 s would mark 1P1D `p90 TTFT 0.423 s over` the bound and leave 2P1D `met`;
+which to deploy is the user's choice. `covered unknown` says no
 calibration states a covered load, which under the roofline none does.
 
 ## Beside the 2026-12-04 experiment

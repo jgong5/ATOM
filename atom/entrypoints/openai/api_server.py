@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import sys
+import time
 import uuid
 from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -88,7 +89,6 @@ from atom.structured_output.validation import (
     validate_tool_calls,
 )
 from atom.utils import clock, envs
-from atom.utils import time_shim as time
 from atom.utils.arg_parser import FlexibleArgumentParser
 from atom.utils.gc_utils import (
     arm_reclaim_watch,

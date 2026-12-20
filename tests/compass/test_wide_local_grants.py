@@ -44,6 +44,7 @@ from atom.compass.clock.authority import PATH_SLACK_S
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import CompassEventLoop
+from compass.core.runfile import WIDE_LOCAL_GRANTS
 from compass.engines.atom.topology import add_lmcache, single_engine_table
 from tests.compass.clock import test_grant_rule as generated
 
@@ -291,7 +292,7 @@ def test_a_frontend_walks_a_message_sent_ahead_by_its_own_step(monkeypatch):
 @pytest.mark.parametrize(
     "key, flag",
     [
-        (compass_run.WIDE_LOCAL_GRANTS, "--wide-local-grants"),
+        (WIDE_LOCAL_GRANTS, "--wide-local-grants"),
         (compass_run.SELECT_SERVE, "--select-serve"),
     ],
     ids=["wide", "select"],
