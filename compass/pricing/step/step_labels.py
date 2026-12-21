@@ -280,9 +280,11 @@ import statistics
 import sys
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from compass.cost import node
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.records import group_dummies, group_peaks, join_stamps
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
@@ -2296,3 +2298,50 @@ def write_table(record, table: list[dict]) -> Path:
     lines = [{"version": TABLE_VERSION}, *table]
     path.write_text("".join(json.dumps(line) + "\n" for line in lines))
     return path
+
+
+def builds_since(since_ns: int) -> dict:
+    """run.json's entries for each aiter JIT module or compiled kernel with a
+    file written at or after `since_ns`, wall clock nanoseconds: its name in
+    `BUILDS`, and in `COMPILES` each compile, one per artifact (`NAMES`), with
+    its first and last such file's mtime; {} when none was.
+
+    aiter builds a module the first time a process meets a kernel variant its
+    image did not prebuild, and keeps it for every later process of that aiter
+    tree; the step that meets it waits on the build, about a minute for
+    `mha_varlen_fwd`'s. A module counts, named by its directory under its
+    root's ``build`` (`node._roots`), when a path inside that directory was
+    written at or after `since_ns`, so a build the server's stop cut short
+    counts too, and the modules a start builds, before ``/health`` answers, do
+    not. A module another server of the same aiter tree built meanwhile counts
+    as well, since this server may have waited on it. So does each kernel
+    compiled the same way, each named by its file, FlyDSL's by its directory.
+
+    ATOM's compile cache, ``~/.cache/atom``, is left out: each start derives a
+    directory of its own there, points Triton and Inductor into it, and the
+    stop removes it, so every process pays its compiles. Under
+    ``COMPASS_KEEP_COMPILED=1`` a start reuses a kept directory there
+    (`compass.run.kept_cache_dir`), still left out: what it holds is what
+    every process paid before; a record's listing of compile-cache writes (the
+    kit's) places a new write in its windows for the stall gate."""
+    spans = {}
+    atom_cache = Path(os.path.expanduser("~/.cache/atom"))
+    for root, compiler in node._roots().items():
+        if root.is_relative_to(atom_cache):
+            continue  # ATOM's compiled-graph cache: never a build (docstring)
+        for top, _, files in os.walk(root):
+            for path in (Path(top, f) for f in files):
+                with suppress(FileNotFoundError):  # a temporary since renamed
+                    ns = path.lstat().st_mtime_ns
+                    parts = path.relative_to(root).parts
+                    if ns >= since_ns and (named := node.NAMES[compiler](parts)):
+                        key = (compiler, named[0], str(Path(root, *named[1])))
+                        first, last = spans.get(key, (ns, ns))
+                        spans[key] = (min(first, ns), max(last, ns))
+    if not spans:
+        return {}
+    compiles = [
+        {"compiler": c, "name": n, "artifact": a, "first_ns": f, "last_ns": t}
+        for (c, n, a), (f, t) in sorted(spans.items(), key=lambda kv: kv[1])
+    ]
+    return {BUILDS: sorted({n for _, n, _ in spans}), COMPILES: compiles}

@@ -56,7 +56,6 @@ from test_vertical_slice import (
 from atom.compass import run as compass_run
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.clock_transport import connect, serve
-from atom.compass.drive.gpu import smi_gpus
 from atom.compass.kv.connector import WRITE_REQ_KEY, SimulatedKVConnector
 from atom.compass.kv.lmcache_mp import LMCacheMPShell
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
@@ -77,6 +76,7 @@ from atom.kv_transfer.offload.mp import native_state_worker, transfer
 from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
 from atom.utils import clock, forward_context
 from atom.utils.distributed import utils as dist_utils
+from compass.tools.drive.gpu import smi_gpus
 from tests.compass.held_ports import held_ports
 
 STEP = 0.01  # the step loop's clock calls, one per step
@@ -530,7 +530,7 @@ class Delayed(Traffic):
 def on_cards(gpu: str) -> dict:
     """`MACHINE` at the device, PTL state and stack `compass measure memory`
     reads on the GPUs `gpu` names, as rocm-smi numbers them."""
-    from atom.compass.drive.identity import _device, _ptl, _stack
+    from compass.cost.node import _device, _ptl, _stack
 
     gpus = tuple(int(g) for g in gpu.split(","))
     machine = json.loads(MACHINE.read_text())

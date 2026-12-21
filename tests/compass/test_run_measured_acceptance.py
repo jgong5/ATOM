@@ -22,6 +22,7 @@ from atom.compass import run as compass_run
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile, serve
 from atom.model_engine.engine_stats import EngineStats
+from compass.cost.records import STEPS
 
 
 def mtp(k):
@@ -32,7 +33,7 @@ def recorded(monkeypatch, tmp_path, rates, rank=0):
     """The record directory DP rank `rank`'s engine records into, once it has
     served requests at `rates` and taken SIGTERM inside its loop; its
     scheduler, and the signals the handler ATOM installed before the loop took."""
-    steps = tmp_path / "record" / serve.STEPS
+    steps = tmp_path / "record" / STEPS
     steps.mkdir(parents=True, exist_ok=True)
     monkeypatch.delenv(compass_run.ENV, raising=False)
     monkeypatch.setenv(parity.ENV, str(steps))
@@ -73,7 +74,7 @@ def test_a_record_s_engine_writes_its_histogram_at_sigterm_then_atom_takes_it(
 ):
     record, scheduler, took = recorded(monkeypatch, tmp_path, [0.9, 0.6], rank=1)
 
-    held = (record / serve.STEPS / "dp1.acceptance.json").read_text()
+    held = (record / STEPS / "dp1.acceptance.json").read_text()
     distribution = scheduler.engine_stats.distribution
     assert json.loads(held) == {
         "draft_tokens": 2,
@@ -146,7 +147,7 @@ def test_a_record_with_no_histogram_or_of_another_width_refuses_by_name(
 ):
     if drafted is None:
         record = tmp_path / "record"
-        (record / serve.STEPS).mkdir(parents=True)
+        (record / STEPS).mkdir(parents=True)
     else:
         record, *_ = recorded(monkeypatch, tmp_path, drafted)
     monkeypatch.setattr(serve, "serve", unstarted)
@@ -185,7 +186,7 @@ def test_a_dp_record_missing_a_rank_s_histogram_refuses_by_name(monkeypatch, tmp
 def test_a_record_wider_than_the_run_gives_the_rates_of_the_run_s_ranks_alone(
     monkeypatch, tmp_path
 ):
-    steps = tmp_path / "record" / serve.STEPS
+    steps = tmp_path / "record" / STEPS
     steps.mkdir(parents=True)
     for rank, accepted in ((0, 1), (1, 0)):
         held = {"draft_tokens": 1, "distribution": {str(accepted): 10}}

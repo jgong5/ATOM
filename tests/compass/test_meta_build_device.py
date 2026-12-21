@@ -22,7 +22,7 @@ import torch
 from test_runner_non_allocating import Runner
 from test_vertical_slice import NEEDS_A_RUN, run_slice
 
-from atom.compass.drive.gpu import smi_gpus
+from compass.tools.drive.gpu import smi_gpus
 
 #: The first GPU `HIP_VISIBLE_DEVICES` names, as HIP numbers it.
 GPU = int((os.environ.get("HIP_VISIBLE_DEVICES") or "0").split(",")[0])

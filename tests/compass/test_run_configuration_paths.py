@@ -25,6 +25,7 @@ from atom.compass import run as compass_run
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile, serve
 from atom.compass.run import memory
+from compass.cost.records import STEPS
 
 #: A decode record's accepted-draft histogram, one draft a step.
 HISTOGRAM = {"draft_tokens": 1, "distribution": {"0": 3, "1": 5}}
@@ -38,7 +39,7 @@ def inputs(root) -> str:
     r = deployment(root)
     platforms.flags(root / "store", DOCUMENT, root)
     law_file(root, r, **{memory.LAW_MEMBER: law_member(r)})
-    steps = root / "record" / serve.STEPS
+    steps = root / "record" / STEPS
     steps.mkdir(parents=True)
     (steps / compass_run.ACCEPTANCE_FILE.format(0)).write_text(json.dumps(HISTOGRAM))
     return publish(root, r).key.token()
@@ -129,7 +130,7 @@ def test_each_run_file_holds_each_path_its_run_reads_at(built):
 
 def test_an_acceptance_file_with_other_bytes_reads_as_another_configuration(built):
     (_, run_a), (b, run_b) = built.items()
-    drawn = b / "record" / serve.STEPS / compass_run.ACCEPTANCE_FILE.format(0)
+    drawn = b / "record" / STEPS / compass_run.ACCEPTANCE_FILE.format(0)
     drawn.write_text(json.dumps(HISTOGRAM | {"distribution": {"0": 4, "1": 4}}))
 
     held, moved = map(compass_run.configuration, (run_a, run_b))
