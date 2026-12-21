@@ -61,18 +61,23 @@ its own: per concurrency, one cell (`size.Cell`) over those points' searches
 plans rounds of P/D points across the pairs, simulated as a pd point's are,
 the outcomes it reads its rows' (`results.outcomes`), until a round adds
 nothing; `results.SIZING` gets each cell, printed with its simulated points
-(`results.cells`). An SLO-only rerun keeps the layouts, the pairs and their
-starts, and plans each cell's rounds again from the outcomes OUT holds.
+(`results.cells`). Each cell bounds its deployments under the margins in
+force (`_margins`): `bounds.MARGINS`, each widened by the one SPACE's
+``margins`` states, with its source. A rerun of a budget space differing
+from OUT's search only in its SLO or its margins keeps the layouts, the
+pairs and their starts, and plans each cell's rounds again from the
+outcomes OUT holds, simulating only the points they add.
 
 ``--roofline ROOF_OUT`` names the same budget space's search on the step
 roofline at the same head, refused by name where SPACE states no budget or
 is priced by the step roofline, where ROOF_OUT's expansion differs from
 SPACE's but in its backend, or its `check.LAYOUTS` states another head.
 Each pair with a side lacking a law is sized from ROOF_OUT's start of it,
-each step price lowered by the roofline's margin (`bounds.lowered`), and
-judged and bounded in a cell of its own, never walked, so `results.cells`
-bounds each layout lacking a law against the walked cell's B*; a pair
-ROOF_OUT holds no start of gets ROOF_OUT's state and line, and no bound.
+each step price lowered by the roofline's margin in force
+(`bounds.lowered`), and judged and bounded in a cell of its own under the
+margins in force, never walked, so `results.cells` bounds each layout
+lacking a law against the walked cell's B*; a pair ROOF_OUT holds no start
+of gets ROOF_OUT's state and line, and no bound.
 """
 
 import argparse
@@ -137,7 +142,7 @@ def main(argv: list[str]) -> None:
         earlier = _only_slo_changed(expansion, args.out)
     if earlier:
         # The layouts, the pairs and their starts kept: OUT's expansion.
-        expansion = earlier[0] | {"slo": expansion["slo"]}
+        expansion = earlier[0] | {k: expansion[k] for k in ("slo", "margins")}
         listed = json.loads((args.out / LAYOUTS).read_text())
     elif budgeted:
         listed, seen = layouts(expansion, args.out)
@@ -170,7 +175,8 @@ def main(argv: list[str]) -> None:
         if budgeted:
             again = "nothing checked, each cell's rounds planned again"
         print(
-            f"{args.space} differs from the search in {args.out} only in its SLO: "
+            f"{args.space} differs from the search in {args.out} only in its SLO"
+            f"{' or its margins' if budgeted else ''}: "
             f"its results again, {again}"
         )
         judged, found, outcome = earlier[1:]
@@ -306,8 +312,9 @@ def _cells(
     adds nothing. Each cell by its concurrency; and the points the results
     show: each pair's point not searchable, then each cell's planned points in
     the order its rounds took them. A pair whose estimate refuses a
-    deployment is refused at that point, out of its cell."""
-    searches = _searches(expansion, found, lanes)
+    deployment is refused at that point, out of its cell. Each cell bounds
+    under the margins in force (`_margins`)."""
+    searches, margins = _searches(expansion, found, lanes), _margins(expansion)
     candidates = {c["name"]: c for c in expansion["candidates"]}
     cells, by_pair = {}, {}
     for n in expansion["workload"]["concurrency"]:
@@ -324,7 +331,7 @@ def _cells(
             by_pair[point["candidate"], n] = point
         if held:
             sides = {pair: candidates[pair]["values"] for pair in held}
-            cells[n] = size.Cell(held, sides, expansion["budget"])
+            cells[n] = size.Cell(held, sides, expansion["budget"], margins)
     rounds = {n: taken for n, cell in cells.items() if (taken := cell.plan())}
     ports = {p["lmcache_port"] for p in expansion["points"] if "lmcache_port" in p}
     planned = {n: [] for n in cells}
@@ -469,13 +476,25 @@ def _commit(listed: dict) -> str:
     return listed["head"]["commit"] if listed["head"] else "none"
 
 
+def _margins(expansion: dict) -> dict:
+    """The margins in force for the budget space `expansion`: `bounds.MARGINS`,
+    each one its ``margins`` widens at that value, its source naming the
+    space beside the code's."""
+    held, space = dict(bounds.MARGINS), expansion["space"]
+    for name, value in expansion["margins"].items():
+        if value > (code := held[name]).value:
+            widened = f"{space} widens it from {code.value:g}; {code.source}"
+            held[name] = code._replace(value=value, source=widened)
+    return held
+
+
 def _lacking(expansion: dict, found: dict, lanes: dict, listed: dict, roof: dict):
     """By concurrency, the pairs of `expansion` with a side whose layout
     phase one's `listed` holds lacking a law, a `results.Lacking`, their
     states in `found`: each the step-roofline search `roof` (`_roofline`)
     started sized from that start (`_lowered`), in a `size.Cell` of their
-    own, never walked; each other with why `roof` holds no start of it.
-    Empty without such a pair."""
+    own under the margins in force (`_margins`), never walked; each other
+    with why `roof` holds no start of it. Empty without such a pair."""
     lacking = {
         side: {o["name"] for o in laid if o["state"] == "lacking a law"}
         for side, laid in listed["sides"].items()
@@ -488,28 +507,29 @@ def _lacking(expansion: dict, found: dict, lanes: dict, listed: dict, roof: dict
     }
     if not sides:
         return {}
-    held = {}
+    held, margins = {}, _margins(expansion)
     for n in expansion["workload"]["concurrency"]:
         searches, unstarted = {}, {}
         for pair in sides:
             try:
-                searches[pair] = _lowered(roof, candidates[pair], n, lanes[n])
+                searches[pair] = _lowered(roof, candidates[pair], n, lanes[n], margins)
             except ValueError as why:
                 unstarted[pair] = str(why)
         cell = None
         if searches:
             values = {pair: candidates[pair]["values"] for pair in searches}
-            cell = size.Cell(searches, values, expansion["budget"])
+            cell = size.Cell(searches, values, expansion["budget"], margins)
         states = {pair: found[pair] for pair in sides}
         given = cell, unstarted, sides, states, expansion["budget"]
         held[n] = results.Lacking(*given)
     return held
 
 
-def _lowered(roof: dict, candidate: dict, n: int, lanes) -> size.Search:
+def _lowered(roof: dict, candidate: dict, n: int, lanes, margins: dict) -> size.Search:
     """`candidate`'s search at concurrency `n` on the replay's `lanes`, sized
     from the step-roofline search `roof`'s start of it (`size_inputs.inputs`),
-    each step price lowered by the roofline's margin (`bounds.lowered`).
+    each step price lowered by the roofline's margin in `margins`
+    (`bounds.lowered`).
     Refused with `roof`'s state and line where it holds no start of it, or
     with the refusal of an input or of the estimate."""
     pair, expansion = candidate["name"], roof[CANDIDATES]
@@ -530,8 +550,8 @@ def _lowered(roof: dict, candidate: dict, n: int, lanes) -> size.Search:
     at, machine = Path(state["start"]), expansion["machine"]
     got = size_inputs.inputs(at, machine, candidate, point, ROUTER)
     given = size.inputs(got, lanes, expansion["workload"]["traces"])
-    mu, itl = bounds.lowered(given.mu.value, given.itl.value, bounds.MARGINS)
-    m = f", lowered by the roofline's margin {bounds.MARGINS['roofline'].value:g}"
+    mu, itl = bounds.lowered(given.mu.value, given.itl.value, margins)
+    m = f", lowered by the roofline's margin {margins['roofline'].value:g}"
     search = size.Search(
         given._replace(
             mu=size.Given(mu, given.mu.source + m),
@@ -564,9 +584,11 @@ def _planned(point: dict, deployment: tuple, ports: set) -> dict:
 
 def _only_slo_changed(expansion: dict, out: Path) -> tuple | None:
     """The expansion, verdicts, states and outcomes of the search `out`
-    holds, when `expansion` differs from it in its SLO alone; else None. A
-    budget space's candidates and points are its pairs, which the check's
-    phase one gives, so they are left out of the comparison."""
+    holds, when `expansion` differs from it in its SLO alone, or a budget
+    space's in its SLO or its margins alone, which judge and bound the
+    outcomes OUT holds; else None. A budget space's candidates and points
+    are its pairs, which the check's phase one gives, so they are left out
+    of the comparison."""
     held = [out / n for n in (CANDIDATES, REUSE, STATES, simulate.SIMULATED)]
     if not all(path.is_file() for path in held):
         return None
@@ -576,7 +598,8 @@ def _only_slo_changed(expansion: dict, out: Path) -> tuple | None:
             {k: v for k, v in one.items() if k not in ("candidates", "points")}
             for one in (was, now)
         )
-    if was.pop("slo") == now.pop("slo") or was != now:
+    apart = [was.pop(k, None) != now.pop(k, None) for k in ("slo", "margins")]
+    if not any(apart) or was != now:
         return None
     return tuple(json.loads(path.read_text()) for path in held)
 
