@@ -120,6 +120,8 @@ def test_an_xpub_keeps_each_subscribers_frames_on_its_channel(ctx, table):
         peer_call(xsub.send, b"up%d" % r)
     with pytest.raises(ValueError, match="topic"):
         xsub.send(b"\x01topic")
+    with pytest.raises(ValueError, match="unsubscription"):  # zmq drops it, not last
+        peer_call(xsub.send, b"\x00")
 
     assert _read(xpub, 4) == [
         (UP[0], 0, b"\x01"),

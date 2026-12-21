@@ -986,17 +986,16 @@ class UnsentRelayItem(Exception):
     """The output thread took a stamped item off a `RelayQueue` and never sent it."""
 
 
-def _subscription(frame, topic: bool = False) -> bool:
-    """Whether `frame` is a zmq (un)subscription, with a topic if `topic`."""
-    view = memoryview(frame)
-    return bytes(view[:1]) in (b"\x00", b"\x01") and (not topic or len(view) > 1)
+def _subscription(frame) -> bool:
+    """Whether `frame` is a zmq (un)subscription."""
+    return bytes(memoryview(frame)[:1]) in (b"\x00", b"\x01")
 
 
 class WrappedSocket:
     """One end of a channel's zmq socket, with the ``(channel, arrival, seq)`` header.
 
     The header is its own frame: first, or after the identity frame on a ROUTER.
-    An XSUB's (un)subscription frame follows it, as zmq reads one in any frame;
+    An XSUB's subscription frame follows it, as zmq reads one in any frame;
     the one an XPUB makes itself, as its last subscriber leaves, has none.
     Frames read are held back until the runtime releases them, then handed over
     in ``(arrival, seq)`` order; frames sent outside the run pass straight through,
@@ -1027,10 +1026,16 @@ class WrappedSocket:
         zmq would drop the message to one not subscribed, which then waits on its
         stamp forever."""
         chs = self._out(frames)
-        if self.raw.type == zmq.XSUB and _subscription(frames[0], topic=True):
+        if (
+            self.raw.type == zmq.XSUB
+            and _subscription(frames[0])
+            and bytes(frames[0]) != b"\x01"
+        ):
             raise ValueError(
-                f"{chs[0]}: a subscription with a topic; a message here starts with "
-                "its header, which only the empty topic matches"
+                f"{chs[0]}: an unsubscription or a subscription with a topic; a "
+                "message here starts with its header, which only the empty topic "
+                "matches, and an XPUB with other subscribers never reads an "
+                "unsubscription whole"
             )
         if not self.rt.in_run:  # arrival None
             stamps = [(c, None, None) for c in chs]
@@ -1079,10 +1084,7 @@ class WrappedSocket:
             hdr = mine[0]
         ch, arrival, seq = hdr
         if self.raw.type == zmq.XPUB and frames and _subscription(frames[0]):
-            add = memoryview(frames[0])[:1] == b"\x01"
-            (self.subs.add if add else self.subs.discard)(
-                self.rt.table.channel(ch).source
-            )
+            self.subs.add(self.rt.table.channel(ch).source)  # its XSUB sends no other
         if self.raw.type == zmq.ROUTER and ch in self.outs:
             self.routes[bytes(frames[0])] = ch
         return ch, arrival, seq, frames
