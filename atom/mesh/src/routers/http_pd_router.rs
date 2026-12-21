@@ -488,6 +488,7 @@ impl PrefillError {
     /// Reading the body also records the worker's outcome.
     async fn from_response(response: WorkerResponse) -> Self {
         let status = response.status();
+        crate::compass_router::refused(response.headers(), true);
         let stamp = (response.headers())
             .get(crate::compass_router::ANSWER_HEADER)
             .cloned();
@@ -2259,6 +2260,8 @@ impl PDRouter {
                         ChunkedError::Response(PrefillError::transport(e).into_response())
                     })?;
                 if !response.status().is_success() {
+                    // Pinned while D's future still holds the decode load.
+                    crate::compass_router::refused(response.headers(), true);
                     return Err(ChunkedError::Prefill(response, prefill_guard));
                 }
                 // Under Compass the reply is held at its arrival, where the
@@ -2313,7 +2316,8 @@ impl PDRouter {
             Err(ChunkedError::Prefill(response, _prefill_guard)) => {
                 // D's future, and the decode reservation it holds, were dropped
                 // with the join, so only P stays reserved while its error body
-                // is read.
+                // is read; under the router LP a stamped refusal's loads stay
+                // pinned until its turn.
                 PrefillError::from_response(response).await.into_response()
             }
         }
@@ -2374,6 +2378,7 @@ impl PDRouter {
         decode_guard: impl Send + Unpin + 'static,
         decode: Arc<dyn Worker>,
     ) -> Response {
+        crate::compass_router::refused(res.headers(), false);
         let status = res.status();
 
         if context.is_stream {

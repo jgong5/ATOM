@@ -4,7 +4,7 @@ measured device time on every measured step, at step and at op level.
 
     python -m atom.compass.validate.bound --model M [--tp N] --device DEV
         --ptl PTL [--stack STACK] [--ratios-from DEVICE] --store S [--ops DIR]
-        RECORD... [-- ATOM args]
+        [--law] RECORD... [-- ATOM args]
 
 The spec is DEV's datasheet with the readings S holds for it at PTL
 (`fit.device.compose`). A RECORD is a real run's directory, its step record in
@@ -55,6 +55,15 @@ distribution per op kind and phase, with the points priced above their
 measured time counted. Not gated: the bound holds per step, not per leaf. A
 point whose leaf the analytical price refuses is counted by its reason; one
 the plan refused to measure is counted apart.
+
+Per step, the step linear law over the step roofline (`--law`): each step the
+gate prices at step level is priced too by the step linear law S holds at
+its record's key (`dp0.key.json`: its model, its engine config less its
+graph sets and its ATOM source, on the spec's platform; the newest fit
+there), built as a simulated run builds that backend. Reported per phase,
+with the lowest ratio, its step, and the roofline's margin, 1 less the lowest
+ratio, 0 where no step is below. A step either backend refuses is counted by
+its reason. Not gated: a law below the roofline is no violation.
 
 Refused: a record whose engine block (`dp<r>.engine.json`, else the `engine`
 of `dp<r>.key.json`) states another TP width, KV cache format or
@@ -173,12 +182,9 @@ def gate(records, backends: dict, tbo=False, mtp=False) -> dict:
         for record in records:
             tokens = measured_s = priced_s = 0.0
             for name, view, measured in steps(record, tbo, mtp):
-                try:
-                    if isinstance(view, Refusal):
-                        raise CostRefused(None, [view])
-                    cost = backend.price(view)
-                except CostRefused as e:
-                    refused.update(str(r) for r in dict.fromkeys(e.declined))
+                cost = _priced(backend, view)
+                if isinstance(cost, tuple):
+                    refused.update(str(r) for r in dict.fromkeys(cost))
                     unpriced += 1
                     continue
                 priced = cost.target_seconds
@@ -229,6 +235,58 @@ def gate(records, backends: dict, tbo=False, mtp=False) -> dict:
             "draft_s": dict(drafts),
         }
     return report
+
+
+def _priced(backend, view):
+    """`backend`'s cost of `view`, a step's view or the `Refusal` it is
+    counted by, or the refusals declining it."""
+    if isinstance(view, Refusal):
+        return (view,)
+    try:
+        return backend.price(view)
+    except CostRefused as e:
+        return e.declined
+
+
+def law(records, roofline, laws: dict, tbo=False, mtp=False) -> dict:
+    """Each step of `records` that `steps` yields, `tbo` and `mtp` as it reads
+    them, priced by the step roofline `roofline` and by its record's step
+    linear law, `laws`' backend for that record: per phase the law's price
+    over the roofline's; the lowest ratio, with its step; and the margin, 1
+    less the lowest ratio, 0 where no step is below. A step either refuses is
+    counted by each reason."""
+    ratios, refused, unpriced, lowest = {p: [] for p in PHASES}, Counter(), 0, None
+    for record in records:
+        for name, view, _ in steps(record, tbo, mtp):
+            roof, by_law = (_priced(b, view) for b in (roofline, laws[record]))
+            declined = [c for c in (roof, by_law) if isinstance(c, tuple)]
+            if declined:
+                either = dict.fromkeys(r for c in declined for r in c)
+                refused.update(str(r) for r in either)
+                unpriced += 1
+                continue
+            ratio = by_law.target_seconds / roof.target_seconds
+            ratios[_phase(view)].append(ratio)
+            if lowest is None or ratio < lowest["ratio"]:
+                lowest = {
+                    "step": name,
+                    "phase": _phase(view),
+                    "ratio": ratio,
+                    "law_s": by_law.target_seconds,
+                    "roofline_s": roof.target_seconds,
+                }
+    return {
+        "steps": sum(map(len, ratios.values())),
+        "steps_refused": unpriced,
+        "refused": dict(refused.most_common()),
+        "law_over_roofline": {
+            p: {"steps": len(r), "below": sum(x < 1 for x in r), **_spread(r)}
+            for p, r in ratios.items()
+            if r
+        },
+        "lowest": lowest,
+        "margin": None if lowest is None else max(0.0, 1.0 - lowest["ratio"]),
+    }
 
 
 def _spread(values) -> dict:
@@ -343,14 +401,7 @@ def text(report: dict) -> str:
                 f"  above: {v['step']} ({v['phase']}) measured {v['measured_s'] * 1e3:.3f} ms,"
                 f" priced {v['priced_s'] * 1e3:.3f} ms; costliest {v['named']} {v['named_s'] * 1e3:.3f} ms"
             )
-        # Reasons that differ only in their numbers, a shape or a row count, share a line.
-        census, values = Counter(), Counter()
-        for reason, n in r["refused"].items():
-            census[key := re.sub(r"\b\d+\b", "N", reason)] += n
-            values[key] += 1
-        for reason, n in census.most_common():
-            many = f" ({values[reason]} values of N)" if values[reason] > 1 else ""
-            out.append(f"  refused {n} steps: {reason}{many}")
+        out += _census(r["refused"])
         out.append("  measured over analytical: phase | min | p10 | median | p90 | max")
         for phase, q in r["measured_over_analytical"].items():
             out.append(f"  {phase} | " + " | ".join(f"{x:.3f}" for x in q.values()))
@@ -365,6 +416,45 @@ def text(report: dict) -> str:
                 out.append(
                     f"  {record}: analytical {t['analytical']:.0f}, measured {t['measured']:.0f} tokens/s"
                 )
+    return "\n".join(out)
+
+
+def _census(refused: dict) -> list[str]:
+    """A line per refusal reason of `refused`, reason to steps, those that
+    differ only in their numbers, a shape or a row count, on one line."""
+    census, values = Counter(), Counter()
+    for reason, n in refused.items():
+        census[key := re.sub(r"\b\d+\b", "N", reason)] += n
+        values[key] += 1
+    out = []
+    for reason, n in census.most_common():
+        many = f" ({values[reason]} values of N)" if values[reason] > 1 else ""
+        out.append(f"  refused {n} steps: {reason}{many}")
+    return out
+
+
+def law_text(r: dict) -> str:
+    out = [
+        (
+            f"step linear law over step roofline: {r['steps']} steps priced by "
+            f"both, {r['steps_refused']} refused; reported, not gated"
+        )
+    ]
+    if (low := r["lowest"]) is not None:
+        out.append(
+            f"  margin {r['margin']:.3f}; lowest {low['ratio']:.3f}: {low['step']} "
+            f"({low['phase']}) law {low['law_s'] * 1e3:.3f} ms, roofline "
+            f"{low['roofline_s'] * 1e3:.3f} ms"
+        )
+    out += _census(r["refused"])
+    out.append(
+        "  law over roofline: phase | steps | below | min | p10 | median | p90 | max"
+    )
+    for phase, q in r["law_over_roofline"].items():
+        spread = " | ".join(
+            f"{q[k]:.3f}" for k in ("min", "p10", "median", "p90", "max")
+        )
+        out.append(f"  {phase} | {q['steps']} | {q['below']} | {spread}")
     return "\n".join(out)
 
 
@@ -507,6 +597,57 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
     )
 
 
+def law_at(store, record, config, machine):
+    """The step linear law the `ArtifactStore` `store` holds at `record`'s
+    key, its `dp0.key.json`: its model, its engine config less its graph sets
+    and its ATOM source, on `machine`'s platform, the newest fit there (as
+    `drive.reuse` finds one); built as a simulated run of `config` on
+    `machine` builds that backend, routed by the mono plan, if any, with the
+    widths the record's runners refused. None there, or several, refuse."""
+    from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+    from compass.cost.features import GRAPHS
+    from compass.cost.records import source_root
+    from compass.engines.atom.drive import reuse, runfile
+    from compass.engines.atom.features import (
+        KEY,
+        architecture,
+        provider,
+        with_recorded,
+    )
+    from compass.engines.atom.run import STEP_LINEAR, deployment
+    from compass.engines.atom.run.mono_plan import plan_of
+    from compass.pricing import build_backend
+
+    path = Path(record, "steps", "dp0.key.json")
+    if not path.is_file():
+        raise ValueError(
+            f"{path} is missing: --law prices each step by the step linear law "
+            "at its record's key, which a recording runner writes there"
+        )
+    key = json.loads(path.read_text())
+    engine = {k: v for k, v in key["engine"].items() if k != GRAPHS}
+    platform = keyed_platform(Kind.STEP_LINEAR_LAW, machine_platform(machine))
+    at = {"model": key["model"], "source_root": source_root(key["atom"]), **platform}
+    found = reuse._newest(
+        store, reuse._keyed(store, Kind.STEP_LINEAR_LAW, engine, **at)
+    )
+    if len(found) != 1:
+        held = "; ".join(f"form {k.values['form']} as {k.token()}" for k in found)
+        raise ValueError(
+            f"{path}: the store at {store.root} holds {len(found)} step linear "
+            f"laws at its key, {json.dumps(at)} and its engine config, the "
+            f"newest fit of each form counted{': ' + held if held else ''}"
+        )
+    fitted = runfile._member(store.read(found[0]), "params")
+    fitted["engine_config"] = json.loads(found[0].values["engine_config"])
+    run = {STEP_LINEAR: fitted}
+    recorded = (key["engine"].get(GRAPHS) or {}).get(KEY)
+    arch = machine.value("device.arch")
+    plan = with_recorded(plan_of(config, arch), recorded, str(path))
+    features = provider(architecture(config)).routed(plan)
+    return build_backend(run, deployment(run, config, machine, features=features))
+
+
 def main(argv: list[str]) -> None:
     cut = argv.index("--") if "--" in argv else len(argv)
     p = argparse.ArgumentParser(prog=PROG, description=__doc__)
@@ -534,6 +675,12 @@ def main(argv: list[str]) -> None:
         help="a `measure ops --plan` run's --out, whose points are each priced "
         "at their leaf, shape and rows",
     )
+    p.add_argument(
+        "--law",
+        action="store_true",
+        help="also price each step by the step linear law the store holds at "
+        "its record's key, and report the law over the step roofline",
+    )
     args = p.parse_args(argv[:cut])
 
     from compass.cost.artifacts import ArtifactStore
@@ -558,8 +705,13 @@ def main(argv: list[str]) -> None:
         args.ops,
     )
     mtp = config.speculative_config is not None
+    if args.law:
+        laws = {r: law_at(store, r, config, machine) for r in args.records}
     report = gate(args.records, priced, config.enable_tbo, mtp)
     print(text(report))
+    if args.law:
+        held = law(args.records, priced["step"], laws, config.enable_tbo, mtp)
+        print(law_text(held))
     if args.ops:
         print(
             ops_text(

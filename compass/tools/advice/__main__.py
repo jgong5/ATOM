@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """`compass advice`: a user's configuration space, expanded.
 
-    compass advice SPACE OUT [--layouts]
+    compass advice SPACE OUT [--layouts] [--roofline ROOF_OUT]
 
 SPACE is the space file, expanded by `space.expand`; OUT, made when absent,
 gets `CANDIDATES`, the expansion: SPACE's path, its model, machine, store,
@@ -52,16 +52,32 @@ simulating only the points they add.
 A budget space is searched in two phases. Phase one judges each side's
 layouts (`check.layouts`), written into OUT's `check.LAYOUTS` and printed;
 with ``--layouts`` nothing more runs, and a space with no budget refuses
-it. Phase two takes each pair of searchable layouts whose 1P1D fits the
-budget as a pd candidate (`space.pairs`), its points checked and started
-as above from the configs phase one resolved, each pair's state added to
-`check.LAYOUTS`. Each started pair's point plans no rounds of its own: per
-concurrency, one cell (`size.Cell`) over those points' searches plans
-rounds of P/D points across the pairs, simulated as a pd point's are, the
-outcomes it reads its rows' (`results.outcomes`), until a round adds
+it. Phase two takes each pair of layouts searchable or lacking a law whose
+1P1D fits the budget as a pd candidate (`space.pairs`), its points checked
+and started as above from the configs phase one resolved, each pair's state
+added to `check.LAYOUTS`: a pair with a side lacking a law gets its side
+pair's command and no start. Each started pair's point plans no rounds of
+its own: per concurrency, one cell (`size.Cell`) over those points' searches
+plans rounds of P/D points across the pairs, simulated as a pd point's are,
+the outcomes it reads its rows' (`results.outcomes`), until a round adds
 nothing; `results.SIZING` gets each cell, printed with its simulated points
-(`results.cells`). An SLO-only rerun keeps the layouts, the pairs and their
-starts, and plans each cell's rounds again from the outcomes OUT holds.
+(`results.cells`). Each cell bounds its deployments under the margins in
+force (`_margins`): `bounds.MARGINS`, each widened by the one SPACE's
+``margins`` states, with its source. A rerun of a budget space differing
+from OUT's search only in its SLO or its margins keeps the layouts, the
+pairs and their starts, and plans each cell's rounds again from the
+outcomes OUT holds, simulating only the points they add.
+
+``--roofline ROOF_OUT`` names the same budget space's search on the step
+roofline at the same head, refused by name where SPACE states no budget or
+is priced by the step roofline, where ROOF_OUT's expansion differs from
+SPACE's but in its backend, or its `check.LAYOUTS` states another head.
+Each pair with a side lacking a law is sized from ROOF_OUT's start of it,
+each step price lowered by the roofline's margin in force
+(`bounds.lowered`), and judged and bounded in a cell of its own under the
+margins in force, never walked, so `results.cells` bounds each layout
+lacking a law against the walked cell's B*; a pair ROOF_OUT holds no start
+of gets ROOF_OUT's state and line, and no bound.
 """
 
 import argparse
@@ -73,7 +89,8 @@ from compass.cost.records import LAYOUTS, REUSE, ROUTER, STATES
 from compass.cost.refusal import SizeRefusal
 from compass.engines.atom.advice import size_inputs
 from compass.engines.atom.advice.check import check, layouts, ranks, states
-from compass.tools.advice import dashboard, replay, results, simulate, size
+from compass.engines.atom.run import STEP_ROOFLINE
+from compass.tools.advice import bounds, dashboard, replay, results, simulate, size
 from compass.tools.advice.check import layout_lines, lines, sized, state_lines
 from compass.tools.advice.space import LMCACHE_PORTS, expand, pairs
 from compass.tools.cli import refusing
@@ -83,6 +100,8 @@ PROG = "compass advice"
 CANDIDATES = "candidates.json"
 #: Each pd candidate's probe file, ``<candidate>.json``, in OUT.
 PROBES = "probes"
+#: The states of the layouts phase two pairs.
+PAIRED = ("searchable", "lacking a law")
 
 
 def main(argv: list[str]) -> None:
@@ -99,6 +118,12 @@ def main(argv: list[str]) -> None:
         action="store_true",
         help="a budget space's phase one alone: each side's layouts judged",
     )
+    parser.add_argument(
+        "--roofline",
+        type=Path,
+        help="the same budget space's search on the step roofline at the same head,"
+        " whose starts bound each layout lacking a law",
+    )
     args = parser.parse_args(argv)
     # Whole, so each path and command naming OUT holds from any directory.
     args.out = args.out.resolve()
@@ -108,6 +133,7 @@ def main(argv: list[str]) -> None:
         raise ValueError(
             f"--layouts: {args.space} states no budget, so it generates no layouts"
         )
+    roof = _roofline(args, expansion) if args.roofline else None
     layer = dashboard.reference(args.reference) if args.reference else None
     lanes = {} if budgeted else _lanes(expansion)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -116,19 +142,25 @@ def main(argv: list[str]) -> None:
         earlier = _only_slo_changed(expansion, args.out)
     if earlier:
         # The layouts, the pairs and their starts kept: OUT's expansion.
-        expansion = earlier[0] | {"slo": expansion["slo"]}
+        expansion = earlier[0] | {k: expansion[k] for k in ("slo", "margins")}
+        listed = json.loads((args.out / LAYOUTS).read_text())
     elif budgeted:
         listed, seen = layouts(expansion, args.out)
         print("\n".join(layout_lines(listed)))
         print(f"each side's layouts in {args.out / LAYOUTS}")
         if args.layouts:
             return
-        searchable = {
-            side: {(o["name"], o["mtp"]) for o in laid if o["state"] == "searchable"}
+        paired = {
+            side: {(o["name"], o["mtp"]) for o in laid if o["state"] in PAIRED}
             for side, laid in listed["sides"].items()
         }
-        candidates, points = pairs(expansion, searchable)
+        candidates, points = pairs(expansion, paired)
         expansion |= {"candidates": candidates, "points": points}
+    if roof and roof[LAYOUTS]["head"] != listed["head"]:
+        raise ValueError(
+            f"--roofline {args.roofline}: its {LAYOUTS} states head "
+            f"{_commit(roof[LAYOUTS])}, this search's {_commit(listed)}"
+        )
     if budgeted:
         lanes = _lanes(expansion)
     _probes(expansion, lanes, args.out)
@@ -143,7 +175,8 @@ def main(argv: list[str]) -> None:
         if budgeted:
             again = "nothing checked, each cell's rounds planned again"
         print(
-            f"{args.space} differs from the search in {args.out} only in its SLO: "
+            f"{args.space} differs from the search in {args.out} only in its SLO"
+            f"{' or its margins' if budgeted else ''}: "
             f"its results again, {again}"
         )
         judged, found, outcome = earlier[1:]
@@ -157,7 +190,8 @@ def main(argv: list[str]) -> None:
         expansion | {"points": shown}, judged, found, outcome, args.out
     )
     if budgeted:
-        print("\n".join(results.cells(walked, held, args.out)))
+        lacking = _lacking(expansion, found, lanes, listed, roof) if roof else {}
+        print("\n".join(results.cells(walked, held, args.out, lacking)))
     elif lanes:
         print("\n".join(results.sizing(walked, held, args.out)))
     print("\n".join(results.lines(held)))
@@ -278,8 +312,9 @@ def _cells(
     adds nothing. Each cell by its concurrency; and the points the results
     show: each pair's point not searchable, then each cell's planned points in
     the order its rounds took them. A pair whose estimate refuses a
-    deployment is refused at that point, out of its cell."""
-    searches = _searches(expansion, found, lanes)
+    deployment is refused at that point, out of its cell. Each cell bounds
+    under the margins in force (`_margins`)."""
+    searches, margins = _searches(expansion, found, lanes), _margins(expansion)
     candidates = {c["name"]: c for c in expansion["candidates"]}
     cells, by_pair = {}, {}
     for n in expansion["workload"]["concurrency"]:
@@ -296,7 +331,7 @@ def _cells(
             by_pair[point["candidate"], n] = point
         if held:
             sides = {pair: candidates[pair]["values"] for pair in held}
-            cells[n] = size.Cell(held, sides, expansion["budget"])
+            cells[n] = size.Cell(held, sides, expansion["budget"], margins)
     rounds = {n: taken for n, cell in cells.items() if (taken := cell.plan())}
     ports = {p["lmcache_port"] for p in expansion["points"] if "lmcache_port" in p}
     planned = {n: [] for n in cells}
@@ -404,6 +439,134 @@ def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
     return searches
 
 
+def _roofline(args, expansion: dict) -> dict:
+    """The step-roofline search ``--roofline`` names, its expansion, states
+    and layouts by `CANDIDATES`, `STATES` and `LAYOUTS`; refused by name with
+    ``--layouts``, where SPACE, expanded as `expansion`, states no budget or
+    is priced by the step roofline, or where that search is not on the step
+    roofline or its expansion differs from SPACE's but in its backend."""
+    where, space = f"--roofline {args.roofline}", args.space
+    if args.layouts or "budget" not in expansion:
+        raise ValueError(f"{where}: {space} runs no budget search's phase two")
+    if expansion["backend"] == STEP_ROOFLINE:
+        raise ValueError(f"{where}: {space} is priced by the step roofline itself")
+    held = {
+        n: json.loads((args.roofline / n).read_text())
+        for n in (CANDIDATES, STATES, LAYOUTS)
+    }
+    was, now = held[CANDIDATES], json.loads(json.dumps(expansion))
+    if was["backend"] != STEP_ROOFLINE:
+        raise ValueError(f"{where}: its search is priced by {was['backend']}")
+    # Phase two's pairs and SPACE's own path are no part of what it expands.
+    apart = [
+        k
+        for k in sorted({*was, *now} - {"space", "backend", "candidates", "points"})
+        if was.get(k) != now.get(k)
+    ]
+    if apart:
+        raise ValueError(
+            f"{where}: its expansion differs from {space}'s in {', '.join(apart)}, "
+            "not in its backend alone"
+        )
+    return held
+
+
+def _commit(listed: dict) -> str:
+    """The commit of the head a phase one's `listed` states, or none."""
+    return listed["head"]["commit"] if listed["head"] else "none"
+
+
+def _margins(expansion: dict) -> dict:
+    """The margins in force for the budget space `expansion`: `bounds.MARGINS`,
+    each one its ``margins`` widens at that value, its source naming the
+    space beside the code's."""
+    held, space = dict(bounds.MARGINS), expansion["space"]
+    for name, value in expansion["margins"].items():
+        if value > (code := held[name]).value:
+            widened = f"{space} widens it from {code.value:g}; {code.source}"
+            held[name] = code._replace(value=value, source=widened)
+    return held
+
+
+def _lacking(expansion: dict, found: dict, lanes: dict, listed: dict, roof: dict):
+    """By concurrency, the pairs of `expansion` with a side whose layout
+    phase one's `listed` holds lacking a law, a `results.Lacking`, their
+    states in `found`: each the step-roofline search `roof` (`_roofline`)
+    started sized from that start (`_lowered`), in a `size.Cell` of their
+    own under the margins in force (`_margins`), never walked; each other
+    with why `roof` holds no start of it. Empty without such a pair."""
+    lacking = {
+        side: {o["name"] for o in laid if o["state"] == "lacking a law"}
+        for side, laid in listed["sides"].items()
+    }
+    candidates = {c["name"]: c for c in expansion["candidates"]}
+    sides = {
+        pair: lacked
+        for pair, c in candidates.items()
+        if (lacked := {s: v for s, v in c["values"].items() if v in lacking[s]})
+    }
+    if not sides:
+        return {}
+    held, margins = {}, _margins(expansion)
+    for n in expansion["workload"]["concurrency"]:
+        searches, unstarted = {}, {}
+        for pair in sides:
+            try:
+                searches[pair] = _lowered(roof, candidates[pair], n, lanes[n], margins)
+            except ValueError as why:
+                unstarted[pair] = str(why)
+        cell = None
+        if searches:
+            values = {pair: candidates[pair]["values"] for pair in searches}
+            cell = size.Cell(searches, values, expansion["budget"], margins)
+        states = {pair: found[pair] for pair in sides}
+        given = cell, unstarted, sides, states, expansion["budget"]
+        held[n] = results.Lacking(*given)
+    return held
+
+
+def _lowered(roof: dict, candidate: dict, n: int, lanes, margins: dict) -> size.Search:
+    """`candidate`'s search at concurrency `n` on the replay's `lanes`, sized
+    from the step-roofline search `roof`'s start of it (`size_inputs.inputs`),
+    each step price lowered by the roofline's margin in `margins`
+    (`bounds.lowered`).
+    Refused with `roof`'s state and line where it holds no start of it, or
+    with the refusal of an input or of the estimate."""
+    pair, expansion = candidate["name"], roof[CANDIDATES]
+    if (held := roof[STATES].get(pair)) is None:
+        laid = {(s, o["name"]): o for s, h in roof[LAYOUTS]["sides"].items() for o in h}
+        why = [
+            f"{side} {name} {_line(laid[side, name])}"
+            for side, name in candidate["values"].items()
+            if laid[side, name]["state"] != "searchable"
+        ]
+        raise ValueError(
+            f"the step-roofline search has no pair {pair}: " + "; ".join(why)
+        )
+    name = f"{pair}-c{n}"
+    if (state := held["points"].get(name, held))["state"] != "searchable":
+        raise ValueError(f"the step-roofline search's start of {name}: {_line(state)}")
+    point = next(p for p in expansion["points"] if p["name"] == name)
+    at, machine = Path(state["start"]), expansion["machine"]
+    got = size_inputs.inputs(at, machine, candidate, point, ROUTER)
+    given = size.inputs(got, lanes, expansion["workload"]["traces"])
+    mu, itl = bounds.lowered(given.mu.value, given.itl.value, margins)
+    m = f", lowered by the roofline's margin {margins['roofline'].value:g}"
+    search = size.Search(
+        given._replace(
+            mu=size.Given(mu, given.mu.source + m),
+            itl=size.Given(itl, given.itl.source + m),
+        )
+    )
+    search.row(1, 1)
+    return search
+
+
+def _line(state: dict) -> str:
+    """A state, its reasons and commands."""
+    return ": ".join([state["state"], *state["why"], *state["made_by"]])
+
+
 def _planned(point: dict, deployment: tuple, ports: set) -> dict:
     """The P/D point a round plans at `deployment`, ``(prefill, decode)``,
     for the pd `point`: its instances, named ``<candidate>-<x>p<y>d-c<n>``
@@ -421,9 +584,11 @@ def _planned(point: dict, deployment: tuple, ports: set) -> dict:
 
 def _only_slo_changed(expansion: dict, out: Path) -> tuple | None:
     """The expansion, verdicts, states and outcomes of the search `out`
-    holds, when `expansion` differs from it in its SLO alone; else None. A
-    budget space's candidates and points are its pairs, which the check's
-    phase one gives, so they are left out of the comparison."""
+    holds, when `expansion` differs from it in its SLO alone, or a budget
+    space's in its SLO or its margins alone, which judge and bound the
+    outcomes OUT holds; else None. A budget space's candidates and points
+    are its pairs, which the check's phase one gives, so they are left out
+    of the comparison."""
     held = [out / n for n in (CANDIDATES, REUSE, STATES, simulate.SIMULATED)]
     if not all(path.is_file() for path in held):
         return None
@@ -433,7 +598,8 @@ def _only_slo_changed(expansion: dict, out: Path) -> tuple | None:
             {k: v for k, v in one.items() if k not in ("candidates", "points")}
             for one in (was, now)
         )
-    if was.pop("slo") == now.pop("slo") or was != now:
+    apart = [was.pop(k, None) != now.pop(k, None) for k in ("slo", "margins")]
+    if not any(apart) or was != now:
         return None
     return tuple(json.loads(path.read_text()) for path in held)
 

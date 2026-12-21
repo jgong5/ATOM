@@ -40,7 +40,14 @@ machine's device (``device.count_per_node``) and G less one GPUs, each its
 words: ``common``'s side block, then those of each rule of the space's
 ``layouts`` that matches it, set over that block, then its widths'. Its
 ``slo`` may be left out, as for a ``pd`` candidate. `pairs` gives the pairs
-of the layouts a check finds searchable as ``pd`` candidates.
+of the layouts a check finds searchable as ``pd`` candidates. Its
+``common.mooncake_store`` takes a path, as any space's, or an object from a
+prefill world to a path, each an entry whose ``world`` is its key: each pair
+then holds its prefill layout's world's (`layouts.Layout.store_world`), or
+none where the object names none. Its ``margins``, an object from a name
+`bounds.MARGINS` holds to a number at least that margin's value, widen those
+margins in its cells' bounds (`compass advice`); its expansion holds them,
+an empty object when unset.
 
 Every refusal is a ValueError naming the file and the field: an unknown field,
 a key given twice in one object, a value of the wrong kind, a backend not in
@@ -57,8 +64,12 @@ than one instance of a side, or on ``pd``; a space with no ``slo`` and no
 space, also: ``dimensions``, ``exclude``, and a block's ``deployment``,
 ``topology`` or ``per_concurrency``; a ``workload.select`` other than
 ``agentx``; more GPUs than its nodes hold; a block or rule setting a word the
-layouts own (`layouts.OWNED`, `layouts.OWNED_ENV`); and two rules matching one
-layout that set an argument or a variable apart.
+layouts own (`layouts.OWNED`, `layouts.OWNED_ENV`); two rules matching one
+layout that set an argument or a variable apart; and a Store entry a prefill
+world keyed by no world, at a relative path, or whose ``world`` is not its
+key, or none named; a margin `bounds.MARGINS` does not hold, or one
+narrower than its value, or a roofline margin of 1 or more. Outside a budget
+space, a Store entry a prefill world or ``margins``.
 """
 
 import itertools
@@ -68,7 +79,7 @@ from pathlib import Path
 
 from compass.cost.spec.layers import datasheet
 from compass.engines.atom.run import STEP_LINEAR, STEP_ROOFLINE
-from compass.tools.advice import layouts
+from compass.tools.advice import bounds, layouts
 
 #: What may price each point's steps, by its run-file key, the default first.
 BACKENDS = (STEP_LINEAR, STEP_ROOFLINE)
@@ -84,6 +95,9 @@ SELECT = re.compile(r"(0|[1-9][0-9]*)-(0|[1-9][0-9]*)|agentx")
 SHAPE = re.compile(r"([1-9][0-9]*)p([1-9][0-9]*)d")
 #: A P/D deployment's sides.
 PD_SIDES = ("prefill", "decode")
+#: A prefill world, a key of a budget space's Store entries: a positive
+#: integer with no leading zero.
+WORLD = re.compile(r"[1-9][0-9]*")
 #: What a block sets for one instance, and what it sets for the candidate.
 SIDE = ("args", "env", "per_concurrency")
 BLOCK = (
@@ -198,7 +212,8 @@ def _points(candidates: list, concurrency: list, where: str) -> list:
 def _budgeted(space: dict, path, where: str) -> dict:
     """A budget space's expansion: no candidate and no point; ``budget``
     with its device's ``count_per_node``; ``pd``, what each pair's ``pd``
-    candidate takes of ``common`` beside its instances; ``rule``, why no
+    candidate takes of ``common`` beside its instances, a Store entry a
+    prefill world as the space gives them (`pairs`); ``rule``, why no
     layout is wider (`layouts.ACROSS`); ``speculative``,
     whether a rule names ``mtp`` true; and each side's ``layouts``, each its
     ``name``, ``mtp``, ``gpus``, ``values`` and ``instance``."""
@@ -230,6 +245,7 @@ def _budgeted(space: dict, path, where: str) -> dict:
         "pd": pd,
         "speculative": speculative,
         "layouts": held,
+        "margins": space.get("margins", {}),
         "candidates": [],
         "points": [],
     }
@@ -267,8 +283,12 @@ def pairs(expansion: dict, searchable: dict) -> tuple[list, list]:
     """The budget space `expansion`'s pairs of `searchable` layouts, each
     side's names with their ``mtp``, as ``pd`` candidates (`layouts.pair`),
     each pair's two sides both with or both without the speculative words and
-    its 1P1D placed within the budget (`layouts.place`); and their points."""
-    budget, held = expansion["budget"], {}
+    its 1P1D placed within the budget (`layouts.place`), each with the Store
+    entry of its prefill's world where the space gives one a world; and their
+    points."""
+    budget, held, pd = expansion["budget"], {}, dict(expansion["pd"])
+    store = pd.get("mooncake_store")
+    worlds = pd.pop("mooncake_store") if isinstance(store, dict) else {}
     for side in PD_SIDES:
         held[side] = [
             one
@@ -287,9 +307,10 @@ def pairs(expansion: dict, searchable: dict) -> tuple[list, list]:
             name = layouts.pair(*sides, expansion["speculative"])
             values = {"prefill": p["name"], "decode": d["name"]}
             instances = {"prefill": p["instance"], "decode": d["instance"]}
+            world = str(sides[0].store_world)
+            entry = {"mooncake_store": worlds[world]} if world in worlds else {}
             candidates.append(
-                expansion["pd"]
-                | {"name": name, "values": values, "instances": instances}
+                pd | entry | {"name": name, "values": values, "instances": instances}
             )
     where = expansion["space"]
     return candidates, _points(candidates, expansion["workload"]["concurrency"], where)
@@ -482,7 +503,7 @@ def _check(space: dict, where: str) -> None:
     need = ("model", "machine", "store", "workload")
     need += ("budget",) if budgeted else ("dimensions",)
     given = ("commit", "calibration_config", "backend", "slo", "common")
-    given += ("layouts",) if budgeted else ("exclude",)
+    given += ("layouts", "margins") if budgeted else ("exclude",)
     _object(where, space, need, given)
     _is(f"{where}: model", _text(space["model"]), "a model directory or name")
     machine = _object(
@@ -529,7 +550,7 @@ def _check(space: dict, where: str) -> None:
     slo = _object(f"{where}: slo", space.get("slo", {}), (), bounds)
     for field, value in slo.items():
         _is(f"{where}: slo.{field}", _number(value) and value > 0, "a positive number")
-    _block(f"{where}: common", space.get("common", {}))
+    _block(f"{where}: common", space.get("common", {}), worlds=budgeted)
     if budgeted:
         _budget(space, where)
         return
@@ -562,7 +583,7 @@ def _check(space: dict, where: str) -> None:
 
 def _budget(space: dict, where: str) -> None:
     """A budget space's own checks: its budget, its workload's sessions, its
-    blocks' fields and words, and its rules."""
+    blocks' fields and words, its rules and its margins."""
     budget = _object(f"{where}: budget", space["budget"], BUDGET, ())
     for field, value in budget.items():
         _is(f"{where}: budget.{field}", _count(value), "a positive integer")
@@ -600,6 +621,19 @@ def _budget(space: dict, where: str) -> None:
             )
         _block(at, {k: rule[k] for k in RULE[1:] if k in rule}, sides=False)
         _owned(at, rule)
+    margins = _object(
+        f"{where}: margins", space.get("margins", {}), (), (*bounds.MARGINS,)
+    )
+    for name, value in margins.items():
+        at, code = f"{where}: margins.{name}", bounds.MARGINS[name]
+        # A pair's step prices are lowered over 1 less the roofline's margin.
+        ok = _number(value) and (name != "roofline" or value < 1)
+        _is(at, ok, "a number" + (" below 1" if name == "roofline" else ""))
+        if value < code.value:
+            raise ValueError(
+                f"{at} is {value:g}, narrower than the code's {code.value:g} "
+                f"({code.source}): a space only widens a margin"
+            )
 
 
 def _owned(where: str, block: dict) -> None:
@@ -616,7 +650,9 @@ def _owned(where: str, block: dict) -> None:
         )
 
 
-def _block(where: str, block, sides: bool = True) -> None:
+def _block(where: str, block, sides: bool = True, worlds: bool = False) -> None:
+    """Refuse a malformed field of `block` by name; its ``mooncake_store``
+    may be a Store entry a prefill world where `worlds` (`_worlds`)."""
     block = _object(where, block, (), BLOCK if sides else SIDE)
     _flags(f"{where}.args", block.get("args", {}))
     at = f"{where}.lmcache_server"
@@ -637,9 +673,18 @@ def _block(where: str, block, sides: bool = True) -> None:
     if "basis" in block:
         _is(f"{where}.basis", _text(block["basis"]), "a recipe, as a string")
     for entry in ENTRIES:
-        if entry in block:
-            ok = _absolute(block[entry])
-            _is(f"{where}.{entry}", ok, "its entry file's absolute path")
+        if entry not in block:
+            continue
+        what = "its entry file's absolute path"
+        if entry == "mooncake_store" and isinstance(block[entry], dict):
+            if not worlds:
+                raise ValueError(
+                    f"{where}.{entry} takes {what}: only a budget space's common "
+                    "takes an entry a prefill world"
+                )
+            _worlds(f"{where}.{entry}", block[entry])
+            continue
+        _is(f"{where}.{entry}", _absolute(block[entry]), what)
     if "topology" in block:
         what = "its topology file's path, absolute or relative to the space file"
         _is(f"{where}.topology", _text(block["topology"]), what)
@@ -659,6 +704,22 @@ def _block(where: str, block, sides: bool = True) -> None:
     for side in PD_SIDES:
         if side in block:
             _block(f"{where}.{side}", block[side], sides=False)
+
+
+def _worlds(where: str, given: dict) -> None:
+    """Refuse a Store entry a prefill world, `given`, by name: none named, a
+    key not a world, a path not absolute, or an entry whose ``world`` is not
+    its key."""
+    if not given:
+        raise ValueError(f"{where} names no prefill world's entry")
+    for key, path in given.items():
+        _is(f"{where}: {key!r}", WORLD.fullmatch(key), "a prefill world, from 1")
+        _is(f"{where}.{key}", _absolute(path), "its entry file's absolute path")
+        world = _map(f"{where}.{key}: {path}", _read(Path(path))).get("world")
+        if type(world) is not int or world != int(key):
+            raise ValueError(
+                f"{where}.{key}: {path} is an entry of world {world!r}, not {key}"
+            )
 
 
 def _flags(where: str, given) -> dict:
