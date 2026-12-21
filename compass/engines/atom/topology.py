@@ -71,13 +71,15 @@ DECODE_HOPS = "decode_hops"
 STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
 
 #: LP ``router``'s reactions: each message it handles goes on as one of its own
-#: kind, ``final`` a stream's last event under a stream bypass, and a cancel on
+#: kind, ``final`` a stream's last event under a stream bypass, ``answer`` a
+#: prefill frontend's refusal, and a cancel on
 #: ``http`` goes on as ``http`` or as ``relay`` (``atom/mesh/src/compass_router.rs``).
 ROUTER_REACTIONS = {
     "http": ("http", "relay"),
     "relay": ("relay",),
     "stream": ("stream",),
     "final": ("final",),
+    "answer": ("answer",),
 }
 #: Under a decode lead: the kind of traffic's cancels, on a channel of
 #: their own to LP router, and of a prefill engine's outputs that finish a
@@ -90,14 +92,16 @@ LEAD_ROUTER_REACTIONS = {
     "relay": ("relay",),
     "stream": ("stream",),
     "final": ("final",),
+    "answer": ("answer",),
 }
-#: Traffic answers a stream event, or a stream's last, with a request; it
-#: cancels only at a phase's grace deadline, its own timed event.
-TRAFFIC_LEAD_REACTIONS = {"stream": ("http",), "final": ("http",)}
+#: Traffic answers a stream event, a stream's last, or a refusal with a request;
+#: it cancels only at a phase's grace deadline, its own timed event.
+TRAFFIC_LEAD_REACTIONS = {"stream": ("http",), "final": ("http",), "answer": ("http",)}
 #: A prefill frontend relays a request to decode only once its engine
-#: finished it (`carriers.with_relay_stamp`, `kv.connector.request_finished`).
+#: finished it (`carriers.with_relay_stamp`, `kv.connector.request_finished`),
+#: and refuses one as it comes.
 FRONTEND_P_LEAD_REACTIONS = {
-    "http": ("request", "control"),
+    "http": ("request", "control", "answer"),
     "output": ("request", "control"),
     FINISH: ("relay", "request", "control"),
 }
@@ -400,11 +404,13 @@ def prefill_decode_table(
     each with the channels of its data-parallel ranks: `dp` of them on each
     side, or ``(prefill width, decode width)``.
 
-    Requests enter at frontend-P and the stream leaves from frontend-D. Three
-    paths cross the router -- the request, the stream and the relay from
-    frontend-P to frontend-D -- and each carries its per-request forward cost
-    `router_s`. Without `router_in_s` the router has no choice to make, so it is
-    not a process of its own and each path is one channel. With it the router
+    Requests enter at frontend-P and the stream leaves from frontend-D. Four
+    paths cross the router -- the request, the stream, the relay from
+    frontend-P to frontend-D and frontend-P's refusal to traffic, ``answer``
+    (`carriers.answer_channel`), which `chunked` has not -- and each carries
+    its per-request forward cost `router_s`. Without `router_in_s` the router
+    has no choice to make, so it is not a process of its own and each path is
+    one channel. With it the router
     is LP ``router``, and each path is a hop in, whose lookahead is
     `router_in_s`, and a hop out, which keeps the rest of the path's lookahead;
     both are positive, so `router_in_s` lies strictly between 0 and `router_s`.
@@ -517,6 +523,9 @@ def prefill_decode_table(
             (f"frontend-{p}", f"frontend-{d}", "relay", router_s)
             for p in ps
             for d in ds
+        ]
+        paths += [
+            (f"frontend-{p}", "traffic", "answer", stream_s + router_s) for p in ps
         ]
     # Each deployment's engine LPs and their channels to its frontend.
     engines, rows = {}, []

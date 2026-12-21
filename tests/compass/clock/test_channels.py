@@ -100,10 +100,12 @@ def test_the_single_engine_table_is_exactly_its_channel_list():
 def test_the_prefill_decode_table_is_exactly_its_channel_list():
     table = _pd()
     assert table.registry.ids() == (ED, EP, FD, FP, T)
-    # Behind the router the request, the stream and the relay each carry its cost.
+    # Behind the router the request, the stream, the relay and a prefill
+    # refusal each carry its cost.
     assert _whole(table) == {
         "traffic->frontend-P:http": (T, FP, ADMIT + ROUTER, "inline"),
         "frontend-D->traffic:stream": (FD, T, STREAM + ROUTER, "inline"),
+        "frontend-P->traffic:answer": (FP, T, STREAM + ROUTER, "inline"),
         "frontend-P->frontend-D:relay": (FP, FD, ROUTER, "inline"),
         "engine-D->engine-P:kv_write_req": (ED, EP, KV, "inline"),
         "frontend-P->engine-P:request#dp0": (FP, EP, IPC, "thread"),
@@ -129,6 +131,7 @@ def test_each_side_of_a_prefill_decode_table_takes_its_own_zmq_hops():
     assert whole == {
         "traffic->frontend-P:http": ADMIT + ROUTER,
         "frontend-D->traffic:stream": STREAM + ROUTER,
+        "frontend-P->traffic:answer": STREAM + ROUTER,
         "frontend-P->frontend-D:relay": ROUTER,
         "engine-D->engine-P:kv_write_req": KV,
         "frontend-P->engine-P:request#dp0": IPC,
@@ -171,7 +174,7 @@ def test_the_prefill_decode_table_above_dp_width_one_has_each_ranks_channels_and
 
 R, R_IN = LpId("router"), 1.0e-4
 #: Each path through the router, by channel kind: its sender and receiver.
-PATHS = {"http": (T, FP), "stream": (FD, T), "relay": (FP, FD)}
+PATHS = {"http": (T, FP), "stream": (FD, T), "relay": (FP, FD), "answer": (FP, T)}
 
 
 def _pd_at(dp=1, router_in_s=None):
@@ -197,9 +200,11 @@ def test_with_router_in_s_each_path_is_a_hop_into_the_router_lp_and_one_out():
         "router->traffic:stream": (R, T, STREAM + ROUTER - R_IN, "inline"),
         "frontend-P->router:relay": (FP, R, R_IN, "thread"),
         "router->frontend-D:relay": (R, FD, ROUTER - R_IN, "inline"),
+        "frontend-P->router:answer": (FP, R, R_IN, "thread"),
+        "router->traffic:answer": (R, T, STREAM + ROUTER - R_IN, "inline"),
     }
     assert {n: whole.pop(n) for n in hops} == hops
-    # The rest is the table without the router, less the three paths it crossed.
+    # The rest is the table without the router, less the four paths it crossed.
     assert whole == {
         n: v for n, v in _whole(_pd()).items() if n.partition(":")[2] not in PATHS
     }
@@ -291,8 +296,8 @@ def test_the_prefill_decode_distances_match_the_hand_computed_paths():
     A, S, I, R, K = ADMIT + ROUTER, STREAM + ROUTER, IPC, ROUTER, KV
     expected = {
         (T, FP): A, (T, EP): A + I, (T, FD): A + R, (T, ED): A + R + I,
-        (FP, T): R + S, (FP, EP): I, (FP, FD): R, (FP, ED): R + I,
-        (EP, T): I + R + S, (EP, FP): I, (EP, FD): I + R, (EP, ED): I + R + I,
+        (FP, T): S, (FP, EP): I, (FP, FD): R, (FP, ED): R + I,
+        (EP, T): I + S, (EP, FP): I, (EP, FD): I + R, (EP, ED): I + R + I,
         (FD, T): S, (FD, FP): min(S + A, I + K + I), (FD, EP): min(S + A + I, I + K), (FD, ED): I,
         (ED, T): I + S, (ED, FP): min(I + S + A, K + I), (ED, EP): K, (ED, FD): I,
     }  # fmt: skip

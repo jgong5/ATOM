@@ -317,10 +317,13 @@ class TestTheTimeShim:
     def test_sleep_is_never_swapped(self, module, lp_clock):
         assert importlib.import_module(module).time.sleep is time.sleep
 
-    def test_no_real_read_is_exposed(self, module):
+    def test_the_ns_reads_take_the_lp_clock_and_cpu_time_stays_real(
+        self, module, lp_clock
+    ):
         shim = importlib.import_module(module).time
-        for name in ("time_ns", "monotonic_ns", "perf_counter_ns", "process_time"):
-            assert not hasattr(shim, name), name
+        reads = (shim.time_ns(), shim.monotonic_ns(), shim.perf_counter_ns())
+        assert reads == (7_250_000_000,) * 3
+        assert shim.process_time is time.process_time
 
 
 @pytest.mark.parametrize("module", ON_READ_MONOTONIC)

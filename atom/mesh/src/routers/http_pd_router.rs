@@ -469,6 +469,8 @@ struct PrefillError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    /// P's refusal stamp in a simulated run, which the client answer keeps.
+    stamp: Option<HeaderValue>,
 }
 
 impl PrefillError {
@@ -478,6 +480,7 @@ impl PrefillError {
             status: StatusCode::BAD_GATEWAY,
             code: "prefill_server_error",
             message: format!("Prefill server error: {error}"),
+            stamp: None,
         }
     }
 
@@ -485,6 +488,9 @@ impl PrefillError {
     /// Reading the body also records the worker's outcome.
     async fn from_response(response: WorkerResponse) -> Self {
         let status = response.status();
+        let stamp = (response.headers())
+            .get(crate::compass_router::ANSWER_HEADER)
+            .cloned();
         let body = response
             .text()
             .await
@@ -493,11 +499,16 @@ impl PrefillError {
             status,
             code: "prefill_error",
             message: format!("Prefill server error ({status}): {body}"),
+            stamp,
         }
     }
 
     fn into_response(self) -> Response {
-        error::create_error(self.status, self.code, self.message)
+        let mut response = error::create_error(self.status, self.code, self.message);
+        if let Some(stamp) = self.stamp {
+            (response.headers_mut()).insert(crate::compass_router::ANSWER_HEADER, stamp);
+        }
+        response
     }
 
     /// The SSE frame that ends a stream whose headers were already sent.

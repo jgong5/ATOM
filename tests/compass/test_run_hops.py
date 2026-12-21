@@ -54,6 +54,7 @@ SINGLE = {
 PREFILL_DECODE = {
     "traffic->frontend-P:http": 0.54e-3 + ROUTER,
     "frontend-D->traffic:stream": 159e-6 + ROUTER,
+    "frontend-P->traffic:answer": 159e-6 + ROUTER,
     "frontend-P->frontend-D:relay": ROUTER,
     "engine-D->engine-P:kv_write_req": 106e-6,
     **{
@@ -277,7 +278,8 @@ def test_without_host_laws_every_hop_takes_the_floor(tmp_path):
     assert lookaheads(single) == {name: FLOOR for name in SINGLE}
     assert lookaheads(pd) == pytest.approx(
         {
-            name: FLOOR * (1 + (":http" in name or ":stream" in name))
+            name: FLOOR
+            * (1 + (":http" in name or ":stream" in name or ":answer" in name))
             for name in PREFILL_DECODE
         }
     )

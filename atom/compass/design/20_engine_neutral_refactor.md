@@ -543,8 +543,8 @@ mapping from module name to the names it hooks and, in each listed module's name
 rebinds:
 
 - `time` to `compass.core.time_shim`, and every global bound to `time.time`,
-  `time.monotonic` or `time.perf_counter` (as `from time import monotonic` binds it) to
-  the shim's reader;
+  `time.monotonic` or `time.perf_counter` or their `_ns` forms (as `from time import
+  monotonic` binds it) to the shim's reader;
 - `zmq` to `compass.core.zmq_shim`, whose sockets and pollers are the runtime's wrapped
   ones;
 - the asyncio loop factory the module starts its server with to
@@ -553,7 +553,11 @@ rebinds:
 A module already imported is patched at once; one not yet imported is patched right after
 its import, by a post-import hook. Without a run (`ATOM_COMPASS_RUN` unset) `install`
 returns at once, so a real run's modules are untouched. The shims behave as today's
-`atom/utils` ones: on a real clock read, the LP clock while a runtime is installed.
+`atom/utils` ones: on a real clock read, the LP clock while a runtime is installed. Every
+read of what time it is or how long something took takes it, the nanosecond forms in
+integer nanoseconds and `clock_gettime` for a wall or monotonic clock id; the CPU clocks
+(`process_time`, `thread_time`, the CPU-time clock ids) stay real, as host CPU time is
+not modelled.
 *Rejected:* replacing `sys.modules["time"]` for the process, which reaches every library
 loaded in it and the reads that must stay real (the `DIAG_S` stall diagnostic).
 
@@ -1166,7 +1170,7 @@ number only: W27 is the last task.
 | D125 | Layers L0 core, L1 cost, L2 pricing, L3 engines, L4 tools; `artifacts` in L1 (Ruling on #4816, Q2); contracts `compass-layers`, `compass-no-atom` (direct imports), `compass-pricing-independent`, `compass-engines-independent` (Ruling on #4816), `compass-tools-acyclic` and `compass-drive-not-validate` in `pyproject.toml`, run by a test the task gate selects for any change under `compass/`, landed after the move with shrinking ignore lists, each class of their lines owned by a task. | 2026-12-14 (#4815) |
 | D126 | L0 takes the LP runtime, the engine-neutral event loop, the shims and run-file reading; `LPRuntime.observe` gives three lifecycle events, and ATOM's metrics sampler is one observer; the recording authority and its step table move to L0, ATOM keeping its summaries in a subclass, and an MVP run's authority is the process `python -m compass.tools.authority`. | 2026-12-14 (#4815) |
 | D127 | Each LP's channel table and its members come from its engine's adapter, chosen by the run file's `engine`; `compass_harness` depends only on `compass`. | 2026-12-14 (#4815) |
-| D128 | Clock hooks are installed at run time from each adapter's declared module list, revising `01` D1's change 2, D9's item 2 and D1's detector (3); `compass.tools.clock_scan` reports reads outside it; ATOM's plain clock reads move to the list, its semantic hooks stay and are listed; native clock reads get source changes. | 2026-12-14 (#4815) |
+| D128 | Clock hooks are installed at run time from each adapter's declared module list, revising `01` D1's change 2, D9's item 2 and D1's detector (3); `compass.tools.clock_scan` reports reads outside it; ATOM's plain clock reads move to the list, its semantic hooks stay and are listed; native clock reads get source changes. Revised: the shim takes the nanosecond and `clock_gettime` reads of the wall and monotonic clocks too, the CPU clocks staying real. | 2026-12-14 (#4815); revised 2026-12-20 (#5171, [Ruling](https://github.com/jgong5/sglang/pull/1#issuecomment-7886839059)) |
 | D129 | A dict registry and one `build_backend(run, deployment)` in L1, called at every construction site, with `Deployment` the engine facts a builder reads; `Module`, the shared roofline helpers and `StepFallbackBackend` move to L1; a run file may carry its readings in place of a store. | 2026-12-14 (#4815) |
 | D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. Revised: the interface adds `floored`, a trace run's drafter busy time less the profiler's floor, which ATOM's provider answers from `parity/busy.py` and the default refuses. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
