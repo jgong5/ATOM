@@ -5,7 +5,9 @@
 #   real:OUT:C:D[:LEVEL]   real.sh OUT C D (LEVEL its --level)
 #   memory:OUT             compass measure memory under Cell A's arguments
 #   device:OUT             compass measure device, then compass fit device into OUT.readings
+#   cal:OUT:DESIGN         cal_v1.sh's calibration record of the design at $H/agent_team/5075/in/DESIGN
 # OUT is relative to N=/media/NVME/var/tmp/$USER/5075; the store is N/store unless S is set.
+# The container keeps the node's FlyDSL cache (ctr.sh, FLYDSL_NODE_CACHE=1).
 # Stops at the first failed step. Log: N/logs/NAME.log; last line "lease done rc=<rc>".
 set -u
 NAME=$1 ROCR=$2; shift 2
@@ -20,7 +22,7 @@ CPUS=$([ "$node" = 1 ] && echo 64-127,192-255 || echo 0-63,128-191)
 echo "$(date -u +%FT%TZ) lease start $NAME ROCR=$ROCR numa=$node cpus=$CPUS steps: $*"
 CPUS=${CPUS_OVERRIDE:-$CPUS}
 taskset -cp "$CPUS" $$ > /dev/null
-bash "$B/ctr.sh" "$NAME" "$CPUS" "$ROCR" > "$N/logs/$NAME.ctr" 2>&1 || { echo "ctr failed"; cat "$N/logs/$NAME.ctr"; echo "lease done rc=90"; exit 90; }
+FLYDSL_NODE_CACHE=1 bash "$B/ctr.sh" "$NAME" "$CPUS" "$ROCR" > "$N/logs/$NAME.ctr" 2>&1 || { echo "ctr failed"; cat "$N/logs/$NAME.ctr"; echo "lease done rc=90"; exit 90; }
 # rocm-smi's indexes of the lease's GPUs, in ROCR's order
 G=$(python3 - "$ROCR" "$N/logs/$NAME.ctr" << 'EOF'
 import re, sys
@@ -48,6 +50,9 @@ for step in "$@"; do
     real) "${X[@]}" env LEVEL="${level:-3}" bash "$B/real.sh" "$N/$out" "$a" "$b" ;;
     memory) "${X[@]}" "$T/scripts/compass/compass" measure memory --gpu "$G" --out "$N/$out" --store "$S" -- "${ARGS[@]}" > "$N/$out.log" 2>&1 ;;
     device) "${X[@]}" bash -c "$T/scripts/compass/compass measure device --gpu $G --store $S --out $N/$out && $T/scripts/compass/compass fit device $N/$out --store $S --out $N/$out.readings" > "$N/$out.log" 2>&1 ;;
+    cal) "${X[@]}" env MODEL=/models/dsv41 HARNESS_PYTHON=/opt/agentx-venv/bin/python \
+        bash "$T/scripts/compass/cal_v1.sh" "$H/agent_team/5075/in/$a" "$N/$out" record --gpu "$G" --store "$S" \
+        -- "${ARGS[@]}" > "$N/$out.log" 2>&1 ;;
     *) echo "unknown step $step"; false ;;
     esac
     rc=$?

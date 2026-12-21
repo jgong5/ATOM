@@ -5,7 +5,7 @@
 # (an empty /sys/class/kfd). Mounts: the node's NVMe work dir N at its own path, the AAC home's
 # agent_team (trees, inputs) at its own path, the weights' NVMe copy at /models/dsv41, and N's
 # caches as /root/.cache and /root/.triton, so a later container on the node finds the JIT and
-# Inductor caches an earlier one built. PID 1 is ~/aacspk/reaper.py (no catatonit on AAC).
+# Inductor caches an earlier one built (FlyDSL's too under FLYDSL_NODE_CACHE=1, below). PID 1 is ~/aacspk/reaper.py (no catatonit on AAC).
 set -eu
 NAME=$1 CPUS=$2 ROCR=${3-}
 IMG=docker.io/rocm/atom-dev@sha256:b1dba76e168983ee538bb6aecd7275efdc020dc33638750b3f577c64321bd788
@@ -18,15 +18,18 @@ if [ -n "$ROCR" ]; then
 else
     DEV=(-v "$N/empty_kfd:/sys/class/kfd:ro")
 fi
-# aiter's FlyDSL cache, shared by every container of the node: a trace keys its graph by the files under
-# aiter's root it read, those its own FlyDSL builds wrote there included, so a container that measures
-# the graph must read the same files (the node's copy of the image's cache, then what traces add)
-F=$N/aiter_flydsl_cache
-if [ ! -d "$F" ]; then
-    podman run --rm --entrypoint tar "$IMG" -C /app/aiter-test/aiter/jit -cf - flydsl_cache | tar -C "$N" -xf - &&
-        mv "$N/flydsl_cache" "$F"
+# FLYDSL_NODE_CACHE=1 (lease.sh's serving steps): aiter's FlyDSL cache is the node's copy, kept
+# across containers as the Triton and Inductor caches are, so a real meets the FlyDSL builds an
+# earlier server on the node made, not a build while it serves. Traces and measure-ops units read
+# the image's own cache: an op graph states no FlyDSL cache file.
+if [ "${FLYDSL_NODE_CACHE:-0}" = 1 ]; then
+    F=$N/aiter_flydsl_cache
+    if [ ! -d "$F" ]; then
+        podman run --rm --entrypoint tar "$IMG" -C /app/aiter-test/aiter/jit -cf - flydsl_cache | tar -C "$N" -xf - &&
+            mv "$N/flydsl_cache" "$F"
+    fi
+    DEV+=(-v "$F:/app/aiter-test/aiter/jit/flydsl_cache")
 fi
-DEV+=(-v "$F:/app/aiter-test/aiter/jit/flydsl_cache")
 podman rm -f "$NAME" > /dev/null 2>&1 || true
 podman run -d --name "$NAME" --network host --ulimit nofile=1048576:1048576 --ulimit memlock=-1:-1 \
     --shm-size 256g "${DEV[@]}" -v "$N:$N" -v "$H/agent_team:$H/agent_team" -v "$H/models:$H/models:ro" \
