@@ -58,6 +58,10 @@ COMPASS_WRITES = {
         "torch.distributed's init reads from the environment"
     ),
     "compass/tools/authority.py::main": f"{_ENTRY}: its run file",
+    "compass/engines/vllm/plugin.py::_frontend": (
+        f"{_ENTRY}: a simulated vLLM API server's multiprocessing method, spawn, "
+        "which vLLM reads as it starts the engine core"
+    ),
     "atom/entrypoints/openai/api_server.py::main": (
         "the server's --compass-run and --compass-clock-endpoint, set at its "
         "entrypoint for the engine processes it starts"

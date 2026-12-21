@@ -5,6 +5,7 @@
 the standard library's or pyzmq's, the hooks a run installs rebind each one,
 and the clock scan over ATOM's tree finds no read outside the lists."""
 
+import asyncio
 import importlib
 import os
 import subprocess
@@ -14,6 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import zmq
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from atom.observability import tracing
 from compass.core import runtime, time_shim, zmq_shim
@@ -27,12 +31,14 @@ REAL = {
     "time": time,
     "monotonic": time.monotonic,
     "perf_counter": time.perf_counter,
+    "time_ns": time.time_ns,
     "zmq": zmq,
 }
 HOOKED = {
     "time": time_shim,
     "monotonic": time_shim.read_monotonic,
     "perf_counter": time_shim.read_perf_counter,
+    "time_ns": time_shim.read_time_ns,
     "zmq": zmq_shim,
 }
 
@@ -46,7 +52,8 @@ run.frontend(None)
 run.engine(None)
 run.tokenizer(None, None)
 real = {{"time": time, "monotonic": time.monotonic,
-        "perf_counter": time.perf_counter, "zmq": zmq}}
+        "perf_counter": time.perf_counter, "time_ns": time.time_ns,
+        "zmq": zmq}}
 for module, names in CLOCK_MODULES.items():
     held = importlib.import_module(module)
     for name in names:
@@ -105,3 +112,34 @@ def test_under_a_run_s_hooks_a_request_s_span_times_read_the_lp_clock(monkeypatc
         assert seq._atom_trace_timing.now() == 12_500_000_000
     finally:
         runtime.install(None)
+
+
+def test_under_a_run_s_hooks_a_traced_request_s_spans_start_on_the_lp_clock(
+    monkeypatch,
+):
+    """`TraceMiddleware` opens `atom.request` with no start time, so the SDK
+    stamps it; `finish` opens the sequence's root span under it at receipt.
+    Both start at the LP clock's 12.5 s."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "_ENABLED", True)
+    monkeypatch.setattr(tracing, "_cached_tracer", provider.get_tracer("atom"))
+    monkeypatch.setattr(tracing, "_provider_pid", os.getpid())
+    seq = SimpleNamespace(id=7, num_prompt_tokens=1)
+
+    async def app(scope, receive, send):
+        tracing.bind_sequences([seq])
+        tracing.enqueue(seq)
+        tracing.finish(seq, reason="stop")
+
+    scope = {"type": "http", "method": "POST", "path": "/v1/completions"}
+    runtime.install(SimpleNamespace(read_clock=lambda: 12.5))
+    try:
+        asyncio.run(tracing.TraceMiddleware(app)(scope, None, None))
+    finally:
+        runtime.install(None)
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    request, root = spans["atom.request"], spans["engine.request"]
+    assert root.parent.span_id == request.context.span_id
+    assert request.start_time == root.start_time == 12_500_000_000
