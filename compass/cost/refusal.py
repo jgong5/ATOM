@@ -22,3 +22,7 @@ def refusing(prog: str, main, argv: list[str]) -> None:
         raise
     except (ValueError, OSError, Refusal) as refused:
         raise SystemExit(f"{prog}: {refused}") from refused
+
+
+class SizeRefusal(ValueError):
+    """An input a start, its recipe or its network cannot give."""

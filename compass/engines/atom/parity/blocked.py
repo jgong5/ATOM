@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The launch thread's wall time inside HIP's blocking calls, from `blocked.cpp`.
 
-    python -m atom.compass.parity.blocked DIR
+    python -m compass.tools.parity.blocked DIR
 
 builds the tool, a rocprofiler-sdk tool library, into DIR and prints its path.
 A server started with ``ROCP_TOOL_LIBRARIES`` naming it loads it into each
@@ -14,29 +14,8 @@ spent blocked (`parity.StepRecording`).
 
 import ctypes
 import os
-import subprocess
-import sys
-from pathlib import Path
 
-#: The tool's file and soname, by which a process finds it loaded.
-LIBRARY = "libcompass_blocked.so"
-SOURCE = Path(__file__).with_name("blocked.cpp")
-
-
-def build(directory) -> Path:
-    """Compile the tool into `directory` against ROCm's rocprofiler-sdk."""
-    rocm = os.environ.get("ROCM_PATH", "/opt/rocm")
-    out = Path(directory) / LIBRARY
-    out.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            *("g++", "-std=c++17", "-O2", "-shared", "-fPIC", "-D__HIP_PLATFORM_AMD__"),
-            *(f"-I{rocm}/include", str(SOURCE), f"-L{rocm}/lib", "-lrocprofiler-sdk"),
-            *(f"-Wl,-soname,{LIBRARY},-rpath,{rocm}/lib", "-o", str(out)),
-        ],
-        check=True,
-    )
-    return out
+from compass.cost.node import LIBRARY
 
 
 class Blocked:
@@ -74,7 +53,3 @@ def loaded() -> Blocked | None:
             "it is loaded through ROCP_TOOL_LIBRARIES before HIP initializes"
         )
     return Blocked(lib)
-
-
-if __name__ == "__main__":
-    print(build(sys.argv[1]))

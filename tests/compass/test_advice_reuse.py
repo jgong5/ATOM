@@ -47,8 +47,6 @@ from test_run_step_grid import DOCUMENT, PLATFORM, deployment, host_laws_key, re
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
 from atom.compass import cli
 from atom.compass import run as compass_run
-from atom.compass.advice import check
-from atom.compass.advice.check import REUSE, STATES
 from atom.compass.artifacts import (
     ArtifactStore,
     Axis,
@@ -61,14 +59,15 @@ from atom.compass.artifacts import (
 )
 from atom.compass.backends import step_linear_fit
 from atom.compass.backends.json_file import read_json
-from atom.compass.bench import ops
 from atom.compass.drive import reuse
 from atom.compass.drive import run as drive_run
 from atom.compass.fit.publish import RANK
 from atom.compass.memory.readings import PAGE_BOUND
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
-from compass.cost.records import source_root
+from compass.cost import node
+from compass.cost.records import REUSE, STATES, source_root
+from compass.engines.atom.advice import check
 from compass.pricing.step.accuracy import GATE
 
 #: Rungs 1, 2, 4 and 8 captured within a bound of 8, which the DPA8 law covers.
@@ -162,12 +161,12 @@ def resolved_once(monkeypatch):
 def resolved_here(monkeypatch, resolve):
     """Each instance's config `resolve(atom_args)`, resolved in this process
     rather than in the check's child; any other child stays one."""
-    child = ops._child
+    child = node._child
 
     def here(fn, *args):
         return fn(*args) if args[:1] == (drive_run._declared,) else child(fn, *args)
 
-    monkeypatch.setattr(ops, "_child", here)
+    monkeypatch.setattr(node, "_child", here)
     monkeypatch.setattr(
         drive_run, "_declared", lambda atom_args, arch: resolve(atom_args)
     )

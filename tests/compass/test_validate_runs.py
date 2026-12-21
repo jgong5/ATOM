@@ -535,7 +535,7 @@ def test_a_real_directory_run_wrote_is_refused(tmp_path):
 
 
 def test_a_record_holding_arrivals_is_refused(tmp_path):
-    """`parity.read` leaves out the engine's start, the steps before the first
+    """`records.read` leaves out the engine's start, the steps before the first
     arrival, and renumbers the rest, so its steps no longer pair with the
     record's lines."""
     *real, simulated = (_recorded(c) for c in _four(tmp_path))

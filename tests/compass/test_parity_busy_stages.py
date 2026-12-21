@@ -26,8 +26,8 @@ from atom.compass.parity import (
     SENDER,
     StepRecording,
     busy,
-    read,
 )
+from compass.cost.records import read
 
 #: The stream the planted passes run on, and RCCL's, which runs the handoff's.
 STREAM, RCCL = 3, 4

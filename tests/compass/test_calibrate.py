@@ -165,15 +165,22 @@ def _tree(tmp_path):
     (tmp_path / "ATOM" / ".compass-commit").write_text("cafe\n")
     (tmp_path / "ATOM" / "atom" / "compass").mkdir(parents=True)
     (tmp_path / "ATOM" / "atom" / "compass" / "cli.py").write_text(CLI)
-    (tmp_path / "ATOM" / "atom" / "compass" / "parity").mkdir()
-    (tmp_path / "ATOM" / "atom" / "compass" / "parity" / "blocked.py").write_text(
+    (tmp_path / "ATOM" / "compass" / "tools" / "parity").mkdir(parents=True)
+    (tmp_path / "ATOM" / "compass" / "tools" / "parity" / "blocked.py").write_text(
         BLOCKED
     )
     (tmp_path / "ATOM" / "atom" / "compass" / "drive").mkdir()
     (tmp_path / "ATOM" / "atom" / "compass" / "drive" / "serve.py").write_text(
         f"TRACE_STOP_S = {TRACE_STOP_S}\n"
     )
-    for d in ("atom", "atom/compass", "atom/compass/parity", "atom/compass/drive"):
+    for d in (
+        "atom",
+        "atom/compass",
+        "atom/compass/drive",
+        "compass",
+        "compass/tools",
+        "compass/tools/parity",
+    ):
         (tmp_path / "ATOM" / d / "__init__.py").write_text("")
     shim = tmp_path / "bin" / "python3"
     shim.parent.mkdir()

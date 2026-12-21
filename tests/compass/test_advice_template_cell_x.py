@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 
 from atom.compass import cli
-from atom.compass.advice.check import ranks, serving
 from atom.compass.drive.measure_memory import FRONTEND
 from atom.model_engine.arg_utils import EngineArgs
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.engines.atom.advice.check import ranks, serving
 
 ROOT = Path(__file__).resolve().parents[2]
 SPACE = ROOT / "scripts/compass/spaces/deepseek-v4.1-cell-x-mi355x-pit2.json"
