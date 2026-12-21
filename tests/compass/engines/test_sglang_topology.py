@@ -141,8 +141,10 @@ def test_the_entry_point_returns_at_once_without_a_run(monkeypatch):
         k: v for k, v in project["entry-points"].items() if k.startswith("sglang.")
     }
     assert groups == {
-        "sglang.srt.plugins": {"compass": "compass.engines.sglang.plugin:general"}
+        "sglang.srt.plugins": {"compass": "compass.engines.sglang.plugin:general"},
+        "sglang.srt.platforms": {"compass": "compass.engines.sglang.plugin:platform"},
     }
     finders = list(sys.meta_path)
     assert resolve_name(groups["sglang.srt.plugins"]["compass"])() is None
+    assert resolve_name(groups["sglang.srt.platforms"]["compass"])() is None
     assert sys.meta_path == finders
