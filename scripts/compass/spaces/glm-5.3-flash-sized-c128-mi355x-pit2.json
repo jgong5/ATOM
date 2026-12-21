@@ -1,0 +1,62 @@
+{
+ "model": "/share_nfs/models/zai-org/GLM-5.3-Flash",
+ "machine": {
+  "device": "mi355x",
+  "ptl": "disabled",
+  "network": "/share_nfs/xingjche/roof4/glm/glmB-cal1-link.json"
+ },
+ "store": "/share_nfs/xingjche/roof4/store/glm",
+ "backend": "step_roofline",
+ "workload": {
+  "traces": "/share_nfs/models/datasets--semianalysisai--cc-traces-weka-062126/snapshots/23f152f6f0f9399a85901b89a6458def0ef16729/traces.jsonl",
+  "select": "agentx",
+  "concurrency": [128]
+ },
+ "common": {
+  "basis": "the N* verification run glm_V31a_c128, 3P1D: /share_nfs/xingjche/roof4/results_verify/glm_V31a_c128/run.json, its deploy.sh run command under /share_nfs/xingjche/roof4/binv/env_glm.sh",
+  "deployment": "pd",
+  "args": {
+   "--trust-remote-code": true,
+   "--kv_cache_dtype": "fp8",
+   "--enable_prefix_caching": true,
+   "--max-model-len": 1048576,
+   "--method": "mtp",
+   "--num-speculative-tokens": 3,
+   "--spec-decode-acceptance-length": 2.34,
+   "--timeout-keep-alive": 900,
+   "--max-num-seqs": 512,
+   "--level": 3,
+   "--cudagraph-mode": "FULL"
+  },
+  "env": {
+   "PYTHONHASHSEED": "0",
+   "ATOM_MLA_PAGE_SIZE": "1",
+   "ATOM_MONO_ENABLE": "1",
+   "ATOM_USE_TRITON_MLA": "0"
+  },
+  "prefill": {
+   "args": {
+    "--tensor-parallel-size": 4,
+    "--max-num-batched-tokens": 8192,
+    "--gpu-memory-utilization": 0.85,
+    "--enforce-eager": true
+   }
+  },
+  "decode": {
+   "args": {
+    "--tensor-parallel-size": 4,
+    "--max-num-batched-tokens": 2048,
+    "--gpu-memory-utilization": 0.94,
+    "--cudagraph-capture-sizes": "[1,2,4,8,16,24,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192,200,208,216,224,232,240,248,256]"
+   }
+  },
+  "departures": {
+   "AITER_LOG_LEVEL": "unset: deploy.sh sets WARNING itself"
+  }
+ },
+ "dimensions": {
+  "pair": {
+   "p_tp4_d_tp4": {}
+  }
+ }
+}
