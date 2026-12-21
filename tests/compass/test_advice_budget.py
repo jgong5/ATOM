@@ -18,6 +18,7 @@ import json
 
 import pytest
 import test_advice_sizing
+from test_advice_cell import _margins
 from test_advice_check import starts, stubbed  # noqa: F401  (a fixture)
 from test_advice_check_layouts import (  # noqa: F401  (resolving is a fixture)
     budget_space,
@@ -33,16 +34,17 @@ from atom.compass import cli
 from compass.engines.atom.advice import check
 from compass.engines.atom.runner.overrides import SIZE_PROBE
 from compass.tools.advice import __main__ as advice
-from compass.tools.advice import results, simulate
+from compass.tools.advice import bounds, results, simulate
 
 #: The words no budget search prints.
 PICKS = ("answer", "recommend", "runner-up")
 
 
 @pytest.fixture
-def budgeted(tmp_path, stubbed, resolving, sizing):  # noqa: F811
+def budgeted(tmp_path, monkeypatch, stubbed, resolving, sizing):  # noqa: F811
     """`sizing`'s starts and simulation over `resolving`'s layouts, TP1's and
-    TP2's readings published."""
+    TP2's readings published, the margins in force stated."""
+    monkeypatch.setattr(bounds, "MARGINS", _margins())
     for tp in ("1", "2"):
         publish_readings(tmp_path / "store", tp_alone(stubbed.config, ["-tp", tp]))
     return sizing
@@ -111,11 +113,23 @@ def test_a_budget_space_starts_each_pair_once_and_walks_its_cell_in_rounds(
         if o["state"] == "searchable"
     ]
     assert len(resolving.walked.calls) == len(searchable) == 4
-    # The cell: N*'s round, then the next level, each round simulated apart.
+    # The cell: the walk's first round, the three highest estimates. 2P1D
+    # meets, its throughput per GPU past level 3's closed-loop bound, which
+    # skips the level: the walk ends there.
     record = json.loads((out / results.SIZING).read_text())[f"c{C}"]
     assert record["levels"] == [2, 3]
-    assert record["rounds"][0] == [["TP1-TP1-1p1d-c8", "level 2, N*"]]
-    assert all(why == "level 3" for _, why in record["rounds"][1])
+    assert record["rounds"] == [
+        [
+            ["TP1-TP1-1p1d-c8", "level 2, N*"],
+            ["TP1-TP1-2p1d-c8", "level 3"],
+            ["TP1-TP1-1p2d-c8", "level 3"],
+        ]
+    ]
+    assert record["best"] == "TP1-TP1-2p1d-c8"
+    assert [s["gpus"] for s in record["skipped_levels"]] == [2, 3]
+    assert {r["why"].split(" at most ")[0] for r in record["not_simulated"]} == {
+        f"level 3's closed-loop bound {record['skipped_levels'][1]['bound']:,.0f}"
+    }
     ran = [p for r in record["rounds"] for p, _ in r]
     # A budget space lists no point of its own: each round's points run apart.
     assert [r for r in budgeted["ran"] if r] == [
@@ -212,13 +226,15 @@ def test_a_cell_with_nothing_stable_says_none_meets_and_names_its_lowest_ttft(
 def test_an_slo_only_rerun_starts_no_pair_and_simulates_only_what_its_rounds_add(
     tmp_path, budgeted, resolving, capsys  # noqa: F811
 ):
-    advise(tmp_path, slo=2.5)
+    # None meets: the walk takes every deployment, in two rounds.
+    advise(tmp_path, slo=0.5)
     started, ran, resolved = (
         len(starts(tmp_path)),
         len(budgeted["ran"]),
         len(resolving.resolved),
     )
     before = json.loads((tmp_path / "out" / results.SIZING).read_text())[f"c{C}"]
+    assert [len(r) for r in before["rounds"]] == [3, 2]
     capsys.readouterr()
 
     held = advise(tmp_path, slo=100.0)
@@ -227,15 +243,16 @@ def test_an_slo_only_rerun_starts_no_pair_and_simulates_only_what_its_rounds_add
     assert "nothing checked, each cell's rounds planned again" in printed
     assert len(starts(tmp_path)) == started and len(resolving.resolved) == resolved
     record = json.loads((tmp_path / "out" / results.SIZING).read_text())[f"c{C}"]
-    # Now N*'s point meets: the walk stops there, and nothing more runs.
+    # Now the first round's points meet: 2P1D's B* skips level 3 and the walk
+    # stops there, nothing more run.
     assert record["rounds"] == before["rounds"][:1]
     assert [r for r in budgeted["ran"][ran:] if r] == []
-    assert [r["slo_mark"] for r in held["rows"]] == ["met"]
+    assert [r["slo_mark"] for r in held["rows"]] == ["met"] * 3
     said = cell_lines(printed)
     assert "SLO mark met" in "\n".join(said)
     assert said[-1].startswith(
-        "the most throughput per GPU meeting the SLO: TP1-TP1-1p1d-c8: 1P1D P TP1 + "
-        "D TP1, 2 of 3 GPUs, throughput per GPU "
+        "the most throughput per GPU meeting the SLO: TP1-TP1-2p1d-c8: 2P1D P TP1 + "
+        "D TP1, 3 of 3 GPUs, throughput per GPU "
     )
 
 
