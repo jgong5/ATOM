@@ -20,7 +20,7 @@ from test_fit_samples import edit
 from test_fit_steps import LINEAR, clients, record
 
 from atom.compass import cli
-from atom.compass.drive.gpu import GpuRefusal
+from compass.cost.node import GpuRefusal
 
 VERBS = [
     "record",

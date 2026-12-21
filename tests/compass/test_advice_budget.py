@@ -3,7 +3,9 @@
 searchable ones started once as a `pd` candidate, and each concurrency's
 cell simulated in rounds across the pairs, at most 12 points; the cell's
 record in ``sizing.json``, holding no metric, and its lines, joined with the
-result rows; no answer, recommendation or runner-up; and an SLO-only rerun.
+result rows, the last naming the points meeting the SLO with the most
+throughput per GPU, or that none meets it; no answer, recommendation or
+runner-up; and an SLO-only rerun.
 
 The resolution is `test_advice_check_layouts`' (TP alone), the starts and
 the simulation `test_advice_sizing`'s: each start under the probe leaves its
@@ -60,6 +62,18 @@ def advise(tmp_path, slo: float, *flags) -> dict:
     )
     cli.main(["advice", str(tmp_path / "space.json"), str(tmp_path / "out"), *flags])
     return json.loads((tmp_path / "out" / results.RESULTS).read_text())
+
+
+def most(rows: dict, *named: str) -> str:
+    """The cell's last line naming `named`, each a 3-GPU deployment of the
+    pair TP1-TP1, its row in `rows`."""
+    tied = ", tied" if len(named) > 1 else ""
+    return f"the most throughput per GPU meeting the SLO{tied}: " + "; ".join(
+        f"{p}: {p.split('-')[2].upper()} P TP1 + D TP1, 3 of 3 GPUs, throughput per "
+        f"GPU {results._shown(rows[p], 'throughput per GPU')} tok/s/GPU, p90 TTFT "
+        f"{results._shown(rows[p], 'p90 TTFT')} s"
+        for p in named
+    )
 
 
 def cell_lines(printed: str) -> list[str]:
@@ -144,6 +158,27 @@ def test_a_budget_space_starts_each_pair_once_and_walks_its_cell_in_rounds(
     assert not [w for w in PICKS if w in words]
     marks = {r["point"]: r["slo_mark"] for r in held["rows"]}
     assert marks["TP1-TP1-1p1d-c8"] != "met"
+    # The last line: 2P1D, the one point meeting the SLO.
+    assert [p for p, m in marks.items() if m == "met"] == ["TP1-TP1-2p1d-c8"]
+    assert said[-1] == most({r["point"]: r for r in held["rows"]}, "TP1-TP1-2p1d-c8")
+
+
+def test_a_cell_s_last_line_names_every_point_tied_at_the_most_throughput_per_gpu(
+    tmp_path, budgeted, monkeypatch, capsys
+):
+    # 1P2D runs as 2P1D does: both meet the SLO, at one throughput per GPU.
+    scales = test_advice_sizing.SCALES | {"1p2d": test_advice_sizing.SCALES["2p1d"]}
+    monkeypatch.setattr(test_advice_sizing, "SCALES", scales)
+
+    held = advise(tmp_path, slo=2.5)
+
+    rows = {r["point"]: r for r in held["rows"]}
+    tied = [p for p, r in rows.items() if r["slo_mark"] == "met"]
+    assert sorted(tied) == ["TP1-TP1-1p2d-c8", "TP1-TP1-2p1d-c8"]
+    assert len({rows[p]["throughput per GPU"] for p in tied}) == 1
+    said = cell_lines(capsys.readouterr().out)
+    assert said[-1] == most(rows, *tied)
+    assert not [w for w in PICKS if w in "\n".join(said).lower()]
 
 
 def test_a_cell_with_nothing_stable_says_none_meets_and_names_its_lowest_ttft(
@@ -196,7 +231,12 @@ def test_an_slo_only_rerun_starts_no_pair_and_simulates_only_what_its_rounds_add
     assert record["rounds"] == before["rounds"][:1]
     assert [r for r in budgeted["ran"][ran:] if r] == []
     assert [r["slo_mark"] for r in held["rows"]] == ["met"]
-    assert "SLO mark met" in "\n".join(cell_lines(printed))
+    said = cell_lines(printed)
+    assert "SLO mark met" in "\n".join(said)
+    assert said[-1].startswith(
+        "the most throughput per GPU meeting the SLO: TP1-TP1-1p1d-c8: 1P1D P TP1 + "
+        "D TP1, 2 of 3 GPUs, throughput per GPU "
+    )
 
 
 def test_layouts_alone_writes_phase_one_and_starts_nothing(tmp_path, budgeted):

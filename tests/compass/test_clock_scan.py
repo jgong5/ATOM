@@ -88,8 +88,12 @@ def alias_at_import():
     return later()
 
 
-def other_clock():
+def ns_clock():
     return time.time_ns()
+
+
+def cpu_clock():
+    return time.process_time()
 
 
 def second_import():
@@ -183,7 +187,7 @@ def two_lambdas():
     return (lambda time: time.perf_counter()), (lambda: time.monotonic())
 """
 LISTED = {"scanned.hooked": ("time", "monotonic", "now")}
-HOOKED = {"mono", "module_attribute", "from_import", "listed_alias"}
+HOOKED = {"mono", "module_attribute", "from_import", "listed_alias", "ns_clock"}
 
 #: An unlisted module: one read the adapter keeps by site, the others not.
 PLAIN_MODULE = """\
@@ -259,7 +263,7 @@ UNHOOKED = [
     ),
     ("hooked", "    return perf_counter()", "time.perf_counter", "unlisted_name"),
     ("hooked", "    return later()", "time.monotonic", "alias_at_import"),
-    ("hooked", "    return time.time_ns()", "time.time_ns", "other_clock"),
+    ("hooked", "    return time.process_time()", "time.process_time", "cpu_clock"),
     ("hooked", "    return wall.monotonic()", "time.monotonic", "second_import"),
     ("hooked", "    return time.monotonic()", "time.monotonic", "local_import"),
     (
@@ -397,6 +401,8 @@ READS = {
     "step": ("def step(wall_clock=time.monotonic):", lambda m, w: m.step()),
     "tick": ("TICK = functools.partial(time.monotonic)", lambda m, w: m.TICK()),
     "started": ("STARTED = time.time()", lambda m, w: m.STARTED),
+    "ns_clock": ("    return time.time_ns()", lambda m, w: m.ns_clock() / 10**9),
+    "cpu_clock": ("    return time.process_time()", lambda m, w: m.cpu_clock()),
     "class_default": (
         "        def m(self, c=monotonic):",
         lambda m, w: m.class_default(),
@@ -472,8 +478,6 @@ def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkey
         on_lp_clock = {
             name for name, (_, read) in READS.items() if read(module, window) == LP_NOW
         }
-        with pytest.raises(AttributeError):
-            module.other_clock()
     finally:
         runtime.install(None)
         sys.modules.pop("scanned.hooked", None)
@@ -491,7 +495,6 @@ def test_a_tree_with_only_hooked_reads_prints_zero(tmp_path, adapter, capsys):
     assert clock_scan.main([str(package), "--adapter", "fixture"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "clock-source lint: clean over 2 module(s), 0 file(s) allow-listed",
-        "REFUSED_TIME_READS=0",
         "UNHOOKED_TIME_READS=0",
     ]
 
@@ -577,91 +580,6 @@ def test_paths_that_meet_with_different_verdicts_are_both_followed(
     assert [(read.line, read.call) for read in reads] == [(line, "time.monotonic")]
 
 
-#: A listed module with one read of a clock the shim lacks off the `time` the
-#: hook rebinds; the read at import and the one off `wall` keep the real module.
-REFUSING_MODULE = """\
-import time
-import time as wall
-
-STAMP = time.time_ns()
-
-
-def refused():
-    return time.time_ns()
-
-
-def kept():
-    return wall.time_ns()
-"""
-
-
-@pytest.mark.parametrize(
-    "files, sites, unhooked, first",
-    [
-        ({}, {}, 3, "clock-source lint: 3 real-clock read(s) on the simulated path:"),
-        (
-            {},
-            {("scanned/hooked.py", "refused", "time.time_ns"): ("kept real", 1)},
-            2,
-            "clock-source lint: 2 real-clock read(s) on the simulated path:",
-        ),
-        (
-            {"scanned/hooked.py": "kept real"},
-            {},
-            0,
-            "clock-source lint: no unhooked read over 2 module(s), 1 file(s) allow-listed",
-        ),
-    ],
-    ids=["no_entry", "allow_listed_site", "allow_listed_file"],
-)
-def test_a_listed_module_s_read_the_shim_lacks_is_refused(
-    tmp_path, monkeypatch, capsys, files, sites, unhooked, first
-):
-    package = tmp_path / "scanned"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "hooked.py").write_text(REFUSING_MODULE)
-    declared = SimpleNamespace(
-        CLOCK_MODULES={"scanned.hooked": ("time",)},
-        ALLOW_FILES=files,
-        ALLOW_SITES=sites,
-    )
-    monkeypatch.setitem(sys.modules, "compass.engines.fixture.clock_modules", declared)
-    assert clock_scan.main([str(package), "--adapter", "fixture"]) == 1
-    line = _line(REFUSING_MODULE, "    return time.time_ns()")
-    printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == first
-    assert printed[-4] == f"  {package / 'hooked.py'}:{line}  time.time_ns  in refused"
-    assert printed[-2:] == ["REFUSED_TIME_READS=1", f"UNHOOKED_TIME_READS={unhooked}"]
-
-
-@pytest.mark.parametrize(
-    "source, refused",
-    [
-        (
-            (
-                "import time\n\n\nclass C:\n    def __init__(self):\n"
-                "        self.c = time.perf_counter_ns\n"
-            ),
-            [(6, "time.perf_counter_ns")],
-        ),
-        (
-            "import time\n\n\ndef f():\n    t = time\n    return t.monotonic_ns()\n",
-            [(6, "time.monotonic_ns")],
-        ),
-        ("import time\n\nt = time\n\n\ndef f():\n    return t.time_ns()\n", []),
-        ("from time import time_ns\n\n\ndef f():\n    return time_ns()\n", []),
-    ],
-    ids=["alias_in_a_def", "module_alias_in_a_def", "alias_at_import", "from_import"],
-)
-def test_a_read_off_the_rebound_time_is_refused_and_no_other(tmp_path, source, refused):
-    """An alias taken in a def is taken off the shim; one taken at import, and
-    a name imported from `time`, keep the real module."""
-    scan = clock_scan.ClockScan(modules={"m": ("time",)})
-    reads = scan.reads(source, str(tmp_path / "m.py"))[1]
-    assert [(read.line, read.call) for read in reads] == refused
-
-
 @pytest.mark.parametrize("cwd", ["parent", "package"])
 def test_a_module_is_named_from_the_scanned_root_alone(
     tree, adapter, capsys, monkeypatch, cwd
@@ -681,6 +599,8 @@ def test_a_namespace_portion_in_a_package_is_named_under_it(tmp_path):
     portion = tmp_path / "scanned" / "inner"
     portion.mkdir(parents=True)
     (portion.parent / "__init__.py").write_text("")
-    (portion / "hooked.py").write_text(REFUSING_MODULE)
+    (portion / "hooked.py").write_text(
+        "import time\n\n\ndef f():\n    return time.monotonic()\n"
+    )
     scan = clock_scan.ClockScan(modules={"scanned.inner.hooked": ("time",)})
-    assert len(scan.scan(str(portion))[1]) == 1
+    assert scan.scan(str(portion))[0] == []

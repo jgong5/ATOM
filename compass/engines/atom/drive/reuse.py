@@ -106,6 +106,7 @@ from compass.engines.atom.drive.lacking import AXIS, stale_page_bound, uncovered
 from compass.engines.atom.features import GRAPHS
 from compass.engines.atom.run import STEP_LINEAR, memory
 from compass.engines.atom.run.step_grid import differ, keyed
+from compass.pricing.step.accuracy import GATE, GATED
 from compass.pricing.step.step_grid_plan import at_ladder
 
 #: The tree `atom` resolves under, whose repository the head is read from.
@@ -118,8 +119,6 @@ INTEGRATION = "feature/atomcompass_new"
 #: gate scripts read it (`scripts/compass/_lib.sh`): a branch name, which each
 #: remote's same-named ref resolves, or one remote's ref, ``<remote>/<name>``.
 INTEGRATION_REF = "COMPASS_INTEGRATION_REF"
-#: The cost-accuracy gate, and the figures of a held-out run's kind it holds.
-GATE, GATED = 0.05, ("on_totals", "held_out", "median")
 #: A configuration's verdicts on its laws, the first preferred.
 PREFERRED = ("reuse", "refused", "calibrate")
 #: A store's directory of side pair entries, ``<name>.json`` each, beside its

@@ -64,10 +64,11 @@ record, no metric, in `SIZING` by concurrency; its lines, its pairs' inputs
 and judged deployments, its levels and rounds, each simulated deployment
 with its layouts, counts, GPUs of the budget, placement and checks, joined
 by its point's name with its row's metrics and SLO mark, each other with why
-it was not simulated, and where no simulated point meets the SLO, the one
-with no refusal with the lowest TTFT p90. A cell's outcomes, whether each
-simulated point met the SLO with no refusal and its throughput per GPU, are
-read from the rows (`outcomes`).
+it was not simulated, and last, among the simulated points meeting the SLO
+with no refusal, the one with the most throughput per GPU, every one tied
+named, or, where none meets it, the one with no refusal with the lowest TTFT
+p90. A cell's outcomes, whether each simulated point met the SLO with no
+refusal and its throughput per GPU, are read from the rows (`outcomes`).
 """
 
 import json
@@ -77,11 +78,13 @@ from pathlib import Path
 from compass.cost.artifacts import machine_platform
 from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import RUN_FILE, SIDE_LAW
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
-from compass.engines.atom.drive import lacking, reuse, serve
+from compass.engines.atom.drive import lacking
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.run.step_grid import keyed
+from compass.pricing.step.accuracy import GATE
 from compass.tools.advice import simulate, size
 from compass.tools.validate import curves
 
@@ -135,7 +138,7 @@ COLUMNS = {
     "shape": "shape",
     "router": "router arguments",
     "shares": "share per instance, beside its covered load",
-    "paired": f"verdict on a side pair's laws, figures past {reuse.GATE:.0%}",
+    "paired": f"verdict on a side pair's laws, figures past {GATE:.0%}",
 }
 
 
@@ -244,10 +247,12 @@ def outcomes(written: dict, cell) -> dict:
 def cells(searched: dict, written: dict, out: Path) -> list[str]:
     """Each budget cell in `searched`, its `size.Cell` by concurrency,
     written into `out` as `SIZING`; and its lines, its simulated deployments
-    joined with their rows in the results `written`."""
+    joined with their rows in the results `written`, the last naming those
+    meeting the SLO with the most throughput per GPU, or that none meets it."""
     rows, held, said = {r["point"]: r for r in written["rows"]}, {}, []
     for c, cell in searched.items():
-        record = held[f"c{c}"] = cell.record(outcomes(written, cell))
+        got = outcomes(written, cell)
+        record = held[f"c{c}"] = cell.record(got)
         budget, levels = record["budget"], ", ".join(map(str, record["levels"]))
         said.append(
             f"cell c{c} within {budget['gpus']} GPUs on {budget['nodes']} nodes: "
@@ -271,6 +276,11 @@ def cells(searched: dict, written: dict, out: Path) -> list[str]:
         ]
         if record["none_meets"]:
             said.append(_lowest([rows[one["point"]] for one in record["simulated"]]))
+        else:
+            meeting = {cell.named(k): t or 0.0 for k, (met, t) in got.items() if met}
+            top = max(meeting.values())
+            tied = [o for o in record["simulated"] if meeting.get(o["point"]) == top]
+            said.append(_most(tied, rows, budget))
     (out / SIZING).write_text(json.dumps(held, indent=1) + "\n")
     return said
 
@@ -278,17 +288,38 @@ def cells(searched: dict, written: dict, out: Path) -> list[str]:
 def _deployed(one: dict, budget: dict) -> str:
     """A cell's deployment `one`: its point, counts, layouts, GPUs of the
     `budget`, placement and checks."""
-    (x, y), sides = one["counts"].values(), one["layouts"]
     where = "; ".join(
         f"node {n}: {', '.join(held)}"
         for n, held in enumerate(one["placement"])
         if held
     )
     checks = ", ".join(f"{k} {v:.2f}" for k, v in one["ratios"].items())
+    return f"{_sides(one, budget)}, {where}; {checks}; {one['binds']} binds"
+
+
+def _sides(one: dict, budget: dict) -> str:
+    """A cell's deployment `one`: its point, counts, layouts and GPUs of the
+    `budget`."""
+    (x, y), sides = one["counts"].values(), one["layouts"]
     return (
         f"{one['point']}: {x}P{y}D P {sides['prefill']} + D {sides['decode']}, "
-        f"{one['gpus']} of {budget['gpus']} GPUs, {where}; {checks}; {one['binds']} binds"
+        f"{one['gpus']} of {budget['gpus']} GPUs"
     )
+
+
+def _most(tied: list[dict], rows: dict, budget: dict) -> str:
+    """The simulated deployments `tied` at the most throughput per GPU among
+    those meeting the SLO with no refusal, each with its point, counts,
+    layouts and GPUs of the `budget`, and its row's throughput per GPU and
+    p90 TTFT."""
+    named = "; ".join(
+        f"{_sides(one, budget)}, throughput per GPU "
+        f"{_shown(rows[one['point']], 'throughput per GPU')} tok/s/GPU, p90 TTFT "
+        f"{_shown(rows[one['point']], 'p90 TTFT')} s"
+        for one in tied
+    )
+    tie = ", tied" if len(tied) > 1 else ""
+    return f"the most throughput per GPU meeting the SLO{tie}: {named}"
 
 
 def _joined(row: dict) -> str:
@@ -483,12 +514,12 @@ def _calibrating(
     if candidate["deployment"] != "single":
         fits = lacking.FITS.values()
         return [
-            lacking.SIDE_LAW.format(fit=f, side=side)
+            SIDE_LAW.format(fit=f, side=side)
             for side in point["instances"]
             for f in fits
         ]
     (one,) = point["instances"].values()
-    machine = compass_run._machine(read_json(run / serve.RUN_FILE))
+    machine = compass_run._machine(read_json(run / RUN_FILE))
     traces = {"TRACES": expansion["workload"]["traces"]}
     with check._env(one["env"] | traces):
         config = drive_run._config(one["args"], machine.value("device.arch"))

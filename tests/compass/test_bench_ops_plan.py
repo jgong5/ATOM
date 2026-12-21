@@ -1127,7 +1127,7 @@ def test_measure_ops_without_enforce_eager_refuses_by_name_and_traces_nothing(
     graph_mode.compilation_config = SimpleNamespace(level=0)
     traced = []
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: graph_mode)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(ops, "_child", lambda fn, argv: traced.append(argv))
     out = tmp_path / "out"
@@ -1160,10 +1160,8 @@ def test_measure_ops_learns_its_kfd_pid_before_atom_config_opens_a_gpu(
         raise InterruptedError
 
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", atom_config)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
-    monkeypatch.setattr(
-        "atom.compass.drive.gpu.kfd_pid", lambda: order.append("kfd_pid")
-    )
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
+    monkeypatch.setattr("compass.cost.node.kfd_pid", lambda: order.append("kfd_pid"))
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     argv = ["--plan", "records", "--store", str(tmp_path / "store")]
     argv += ["--out", str(tmp_path / "out"), "--llc-mib", "256", "--gpu", "0"]
@@ -1183,8 +1181,10 @@ def test_measure_ops_plan_hands_plan_the_atom_arguments_after_the_separator(
     config.compilation_config = SimpleNamespace(level=0)
     got = []
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: config)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
-    monkeypatch.setattr("atom.compass.drive.gpu.quiet", lambda g, out: nullcontext())
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
+    monkeypatch.setattr(
+        "compass.engines.atom.drive.gpu.quiet", lambda g, out: nullcontext()
+    )
     monkeypatch.setattr("atom.compass.drive.identity.identity", lambda *a: {})
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(step_grid, "keyed", lambda c: {})

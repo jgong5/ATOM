@@ -95,10 +95,10 @@ class TestEveryDeploymentRuns:
         declared = [
             c.name for lp in table.registry.ids() for c in table.channels_from(lp)
         ]
-        # Control commands come from client disconnects and stats calls, which
-        # this workload has none of.
+        # Control commands come from client disconnects and stats calls, and
+        # answers from refusals, which this workload has none of.
         assert sorted(report.channels) == sorted(
-            c for c in declared if ":control#" not in c
+            c for c in declared if ":control#" not in c and ":answer" not in c
         )
 
 

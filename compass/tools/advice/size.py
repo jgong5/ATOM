@@ -862,8 +862,8 @@ def _deployment(words: list, exported: dict) -> tuple:
     its count, and the router's words. Refused: a run flag set that a point's
     configuration neither reads nor ran by (`READ`, `RAN`), no
     ``--step-roofline``, and a side whose instances run apart."""
+    from compass.cost.records import MARKERS
     from compass.engines.atom.drive import runfile
-    from compass.engines.atom.drive.bundle import MARKERS
 
     parser = runfile.deployment_parser()
     parser.add_argument("--kv-over-network", action="store_true")

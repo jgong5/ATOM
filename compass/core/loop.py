@@ -3140,10 +3140,11 @@ async def _read_body(receive):
 def _stamping_events(send, rt, per_event=None, generation=False):
     """`send`, stamping each event of an SSE response body sent during the run,
     with `per_event`, `IntakeTerms.stream`'s seconds, first charged
-    on the loop for each event of the frame but a ``[DONE]``. A response to a
-    stamped `generation` request that is not streamed, a refusal, is held to
-    its last body message and sent stamped in its header (`answer_header`) on
-    the channel `answer_channel` names, with none sent as it comes.
+    on the loop for each event of the frame but a ``[DONE]``. A refusal (status
+    400 or above) of a stamped `generation` request that is not streamed is
+    held to its last body message and sent stamped in its header
+    (`answer_header`) on the channel `answer_channel` names, with none sent as
+    it comes.
 
     The body message that ends in the ``[DONE]`` event ends the response too,
     and what the app sends after it is dropped. The traffic LP holds its clock
@@ -3167,7 +3168,8 @@ def _stamping_events(send, rt, per_event=None, generation=False):
             events = content_type.startswith(b"text/event-stream")
             # a cancel's own answer has its trigger reset
             stamped = rt.in_run and _TRIGGER.get() is not None
-            if generation and not events and stamped:
+            refused = message.get("status", 200) >= 400
+            if generation and not events and stamped and refused:
                 answer = answer_channel(rt)
         elif events and rt.in_run:
             *sent, tail = message.get("body", b"").decode().split("\n\n")
@@ -3186,7 +3188,7 @@ def _stamping_events(send, rt, per_event=None, generation=False):
         held.append(message)
         if message["type"] == "http.response.body" and not message.get("more_body"):
             start, *body = held
-            line = answer_header(*rt.stamp_send(answer))
+            line = answer_header(*rt.stamp_send(answer), answer)
             await send({**start, "headers": [*start.get("headers", ()), line]})
             for message in body:  # back to back, as a [DONE] ends its response
                 await send(message)

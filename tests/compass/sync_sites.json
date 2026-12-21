@@ -4136,8 +4136,8 @@
    "mechanism_why": "inside the real forward, which the simulated runner replaces whole"
   },
   {
-   "id": "compass/engines/atom/drive/clock_pair.py::main::time.sleep(args.every)::sleep#0",
-   "file": "compass/engines/atom/drive/clock_pair.py",
+   "id": "compass/tools/drive/clock_pair.py::main::time.sleep(args.every)::sleep#0",
+   "file": "compass/tools/drive/clock_pair.py",
    "symbol": "main",
    "call": "time.sleep",
    "expr": "time.sleep(args.every)",
@@ -4148,8 +4148,8 @@
    "mechanism_why": "in clock_pair, which deploy.sh starts beside a real deployment alone (record) to pair another node's CLOCK_MONOTONIC with this one's; a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "compass/engines/atom/drive/clock_pair.py::pair::subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )::thread_start#0",
-   "file": "compass/engines/atom/drive/clock_pair.py",
+   "id": "compass/tools/drive/clock_pair.py::pair::subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )::thread_start#0",
+   "file": "compass/tools/drive/clock_pair.py",
    "symbol": "pair",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )",
@@ -4161,8 +4161,8 @@
    "mechanism_why": "starting a process cannot park; clock_pair is no LP: deploy.sh starts it beside a real deployment alone (record), and a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "compass/engines/atom/drive/clock_pair.py::pair::child.wait(timeout=10)::event_wait#0",
-   "file": "compass/engines/atom/drive/clock_pair.py",
+   "id": "compass/tools/drive/clock_pair.py::pair::child.wait(timeout=10)::event_wait#0",
+   "file": "compass/tools/drive/clock_pair.py",
    "symbol": "pair",
    "call": "child.wait",
    "expr": "child.wait(timeout=10)",
@@ -4173,8 +4173,8 @@
    "mechanism_why": "in clock_pair, which deploy.sh starts beside a real deployment alone (record) to pair another node's CLOCK_MONOTONIC with this one's; a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "compass/engines/atom/drive/clock_pair.py::pair::child.wait()::event_wait#0",
-   "file": "compass/engines/atom/drive/clock_pair.py",
+   "id": "compass/tools/drive/clock_pair.py::pair::child.wait()::event_wait#0",
+   "file": "compass/tools/drive/clock_pair.py",
    "symbol": "pair",
    "call": "child.wait",
    "expr": "child.wait()",
@@ -4282,8 +4282,8 @@
    "mechanism_why": "in the measuring command, which is no LP, before its run starts or after it stops; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/atom/drive/gpu.py::smi::subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )::subprocess_wait#0",
-   "file": "compass/engines/atom/drive/gpu.py",
+   "id": "compass/cost/node.py::smi::subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )::subprocess_wait#0",
+   "file": "compass/cost/node.py",
    "symbol": "smi",
    "call": "subprocess.run",
    "expr": "subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )",
@@ -4585,11 +4585,11 @@
    "mechanism_why": "a process poll returns at once and cannot park; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(POLL_S)::sleep#0",
+   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "time.sleep",
-   "expr": "time.sleep(POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "the serve command's cadence, POLL_S, between its checks on its server: /health while it starts, its exit while it serves",
@@ -4609,11 +4609,11 @@
    "mechanism_why": "a process poll returns at once and cannot park; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(POLL_S)::sleep#1",
+   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(node.POLL_S)::sleep#1",
    "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "time.sleep",
-   "expr": "time.sleep(POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "the serve command's cadence, POLL_S, between its checks on its server: /health while it starts, its exit while it serves",
@@ -4633,8 +4633,8 @@
    "mechanism_why": "after the server has stopped; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "compass/engines/atom/drive/serve.py::_stop::time.sleep(POLL_S)::sleep#0",
-   "file": "compass/engines/atom/drive/serve.py",
+   "id": "compass/cost/node.py::_stop::time.sleep(POLL_S)::sleep#0",
+   "file": "compass/cost/node.py",
    "symbol": "_stop",
    "call": "time.sleep",
    "expr": "time.sleep(POLL_S)",
@@ -4825,11 +4825,11 @@
    "mechanism_why": "the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one, so nothing prices this call"
   },
   {
-   "id": "compass/engines/atom/bench/engine.py::Bench.exit::time.sleep(serve.POLL_S)::sleep#0",
+   "id": "compass/engines/atom/bench/engine.py::Bench.exit::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.exit",
    "call": "time.sleep",
-   "expr": "time.sleep(serve.POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "the bench's stop waits serve.POLL_S at a time, up to a wall bound, for its workers and every process they started to exit, so the measuring command's after-run GPU check does not find them still exiting",
@@ -5239,11 +5239,11 @@
    "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/atom/drive/measure_memory.py::main::engine.wait(serve.POLL_S)::event_wait#0",
+   "id": "compass/engines/atom/drive/measure_memory.py::main::engine.wait(node.POLL_S)::event_wait#0",
    "file": "compass/engines/atom/drive/measure_memory.py",
    "symbol": "main",
    "call": "engine.wait",
-   "expr": "engine.wait(serve.POLL_S)",
+   "expr": "engine.wait(node.POLL_S)",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass measure memory waits for the engine it started to start and stop, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, up to a wall bound past which it kills the engine's session and refuses",
@@ -5300,11 +5300,11 @@
    "mechanism_why": "a process poll returns at once and cannot park; in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/tools/drive/measure_device.py::_child::time.sleep(serve.POLL_S)::sleep#0",
+   "id": "compass/tools/drive/measure_device.py::_child::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/tools/drive/measure_device.py",
    "symbol": "_child",
    "call": "time.sleep",
-   "expr": "time.sleep(serve.POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "compass measure device's cadence, serve.POLL_S, between its checks on a probe process",
@@ -5312,11 +5312,11 @@
    "mechanism_why": "in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so its cadence no simulated clock reads"
   },
   {
-   "id": "compass/tools/drive/measure_device.py::_freed::time.sleep(serve.POLL_S)::sleep#0",
+   "id": "compass/tools/drive/measure_device.py::_freed::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/tools/drive/measure_device.py",
    "symbol": "_freed",
    "call": "time.sleep",
-   "expr": "time.sleep(serve.POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "none",
    "why": "compass measure device's cadence, serve.POLL_S, while it waits, up to SETTLE_S, for the driver to free an exited probe's memory before the next check",
@@ -7045,11 +7045,72 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced tokens only set each rank's own admit price"
   },
   {
-   "id": "compass/engines/atom/advice/check.py::launched::server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())::event_wait#0",
+   "id": "compass/engines/atom/advice/check.py::_at_once.started::turn.wait_for(lambda: free[0] >= wide or _stopping.is_set())::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once.started",
+   "call": "turn.wait_for",
+   "expr": "turn.wait_for(lambda: free[0] >= wide or _stopping.is_set())",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice holds a budget space's pair start until the running starts leave it CPUs for its ranks, or a stop signal comes",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::concurrent.futures.ThreadPoolExecutor(cpus)::thread_start#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "concurrent.futures.ThreadPoolExecutor",
+   "expr": "concurrent.futures.ThreadPoolExecutor(cpus)",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "compass advice runs a budget space's pair starts on threads, as many at once as the host's CPUs hold their ranks",
+   "mechanism": "K9",
+   "mechanism_why": "starting a thread cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::concurrent.futures.wait(running.values(), timeout=node.POLL_S)::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "concurrent.futures.wait",
+   "expr": "concurrent.futures.wait(running.values(), timeout=node.POLL_S)",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice waits for its pair starts' threads, node.POLL_S at a time, so a stop signal reaches each running start",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::f.result()::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "f.result",
+   "expr": "f.result()",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice reads what each pair start said once every start's thread has ended",
+   "mechanism": "K9",
+   "mechanism_why": "the future has resolved, so the call cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::pool.submit(started, command, env, at, min(n, cpus))::executor_handoff#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "pool.submit",
+   "expr": "pool.submit(started, command, env, at, min(n, cpus))",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "compass advice hands each pair start to its thread pool",
+   "mechanism": "K9",
+   "mechanism_why": "a hand-off onto the executor's queue cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::launched::server.wait(int(START_S / node.POLL_S), lambda: ready.is_file() or until())::event_wait#0",
    "file": "compass/engines/atom/advice/check.py",
    "symbol": "launched",
    "call": "server.wait",
-   "expr": "server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())",
+   "expr": "server.wait(int(START_S / node.POLL_S), lambda: ready.is_file() or until())",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass advice waits for a start with no traffic, or a point's server, to name itself in server.json, up to a wall bound",
@@ -7070,11 +7131,11 @@
    "mechanism_why": "starting a process cannot park; the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/engines/atom/advice/check.py::Command.wait::time.sleep(serve.POLL_S)::sleep#0",
+   "id": "compass/engines/atom/advice/check.py::Command.wait::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/engines/atom/advice/check.py",
    "symbol": "Command.wait",
    "call": "time.sleep",
-   "expr": "time.sleep(serve.POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "compass advice's cadence, serve.POLL_S, between its checks on a command it started, up to the bound its caller gives",
@@ -7082,11 +7143,11 @@
    "mechanism_why": "the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command; a bound only decides when a server is reported as not answering"
   },
   {
-   "id": "compass/engines/atom/advice/check.py::Command.end::self.wait(int(START_S / serve.POLL_S), lambda: False)::event_wait#0",
+   "id": "compass/engines/atom/advice/check.py::Command.end::self.wait(int(START_S / node.POLL_S), lambda: False)::event_wait#0",
    "file": "compass/engines/atom/advice/check.py",
    "symbol": "Command.end",
    "call": "self.wait",
-   "expr": "self.wait(int(START_S / serve.POLL_S), lambda: False)",
+   "expr": "self.wait(int(START_S / node.POLL_S), lambda: False)",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass advice waits for a command it started to leave after SIGTERM, up to a wall bound before SIGKILL",
@@ -7131,11 +7192,11 @@
    "mechanism_why": "starting a thread cannot park; the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/tools/advice/simulate.py::simulate::concurrent.futures.wait(running, timeout=serve.POLL_S)::event_wait#0",
+   "id": "compass/tools/advice/simulate.py::simulate::concurrent.futures.wait(running, timeout=node.POLL_S)::event_wait#0",
    "file": "compass/tools/advice/simulate.py",
    "symbol": "simulate",
    "call": "concurrent.futures.wait",
-   "expr": "concurrent.futures.wait(running, timeout=serve.POLL_S)",
+   "expr": "concurrent.futures.wait(running, timeout=node.POLL_S)",
    "shape": "event_wait",
    "peer": "thread",
    "why": "compass advice waits for its points' threads, serve.POLL_S at a time, so a stop signal reaches each point's commands",
