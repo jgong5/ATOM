@@ -302,4 +302,4 @@ the reuse check at 9a1d55e0105a8b8f296aca1e4140228360a288a1 (origin/feature/atom
 - **本案例的输入是占位值**：显存读数、Store 条目和 `nic-400g` 链路都是假设的（第 1 步）。它的数字只用来给两种形状排序，不代表任何真实部署的大小。
 - **在空闲的数据并行 rank 旁边**，一步 MoE 路由到的不同 token 偏少，所以负载轻的 D DEP8 的 MoE 计价偏低（[#4568](https://github.com/jgong5/ATOM/issues/4568)）：64 个并发时，每步 0.690 ms，修正后为 1.054 ms，见 [#4547](https://github.com/jgong5/ATOM/issues/4547) 的测量。
 - **不计 host 时间，每一跳都取下限**，这是设计如此：耗时主要在 host 上的形状，比如大量小的 decode 步，读出来会比实际快。
-- **模型拒绝的形状**，比如本分支上 DeepSeek-V4.1 的 EPLB，在这里和用 law 时一样被拒绝（PD_CONFIG_SEARCH_zh.md 的 [FAQ](PD_CONFIG_SEARCH_zh.md#faq拒绝和卡住)）。
+- **模型拒绝的形状**，比如 DeepSeek-V4.1 的流水线并行，在这里和用 law 时一样被拒绝（PD_CONFIG_SEARCH_zh.md 的 [FAQ](PD_CONFIG_SEARCH_zh.md#faq拒绝和卡住)）。
