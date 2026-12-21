@@ -1,0 +1,35 @@
+{
+ "architecture": "MiniMaxM3SparseForConditionalGeneration",
+ "records": {
+  "store_unit_bytes": 549755813888,
+  "traced": ["trace"],
+  "points": {
+   "trace": [
+    {"point": "c16:120", "seed": 20260707, "traces": "256-392", "store": 1},
+    {"point": "c4:120", "seed": 20260707, "traces": "256-392", "store": 1}
+   ],
+   "cal": [
+    {"point": "c1:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1},
+    {"point": "c2:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1},
+    {"point": "c4:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1},
+    {"point": "c8:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1},
+    {"point": "c16:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1},
+    {"point": "c32:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1},
+    {"point": "c64:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1},
+    {"point": "c128:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1},
+    {"point": "c256:900", "seed": 20260707, "traces": "256-392", "start": [0, 0], "store": 1}
+   ]
+  }
+ },
+ "fits": {
+  "prefill": {
+   "host": {"client_runs": {"cal": ["c1:900", "c2:900", "c4:900", "c8:900", "c16:900", "c32:900", "c64:900", "c128:900", "c256:900"]}},
+   "steps": {"client_runs": {"cal": ["c1:900", "c2:900", "c4:900", "c8:900", "c16:900", "c32:900", "c64:900", "c128:900", "c256:900"], "trace": ["c16:120", "c4:120"]}}
+  },
+  "decode": {
+   "host": {"client_runs": {"cal": ["c1:900", "c2:900", "c4:900", "c8:900", "c16:900", "c32:900", "c64:900", "c128:900", "c256:900"]}},
+   "steps": {"client_runs": {"cal": ["c1:900", "c2:900", "c4:900", "c8:900", "c16:900", "c32:900", "c64:900", "c128:900", "c256:900"]}}
+  }
+ },
+ "run_switches": {}
+}
