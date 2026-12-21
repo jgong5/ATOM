@@ -34,11 +34,11 @@ from test_fit_steps import (  # noqa: F401  planted_roots: autouse
 from test_memory_readings import publish_readings
 
 from atom.compass import run as compass_run
-from atom.compass.advice import check
 from atom.compass.artifacts import ArtifactStore, Kind
 from atom.compass.artifacts.store import ENTRY_FILE
 from atom.compass.backends import step_linear_fit
 from atom.compass.drive import lacking
+from compass.engines.atom.advice import check
 
 
 def refits(tmp_path, monkeypatch, r, cause: str, swapped: bool) -> list[str]:

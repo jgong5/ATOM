@@ -63,7 +63,7 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -193,31 +193,49 @@ class ArtifactStore:
     def key_from_token(self, kind: Kind, token: str) -> Key:
         """The key of the `kind` entry whose directory ends in `token`, the
         digest `Key.token` prints, so a command line can name an entry by it."""
+        return self.keys_by_token(kind)(token)
+
+    def keys_by_token(self, kind: Kind) -> Callable[[str], Key]:
+        """`key_from_token` for `kind` over one listing of its folder, taken
+        now, for a caller that names many entries by token: the names are
+        grouped by their last characters, as many as a token asked holds, so
+        each token reads only the names that end in it."""
         folder = self.root / kind.value
-        found = sorted(
-            place
-            for place in (folder.iterdir() if folder.is_dir() else ())
-            if place.name.endswith(token) and (place / ENTRY_FILE).is_file()
-        )
-        if len(found) != 1:
-            raise ArtifactRefusal(
-                Rule.RESOLUTION,
-                f"{len(found)} {kind} entries in {self.root} end in {token!r}"
-                + "".join(f"; {place.name}" for place in found),
-                f"name one {kind} entry by the token `Key.token` prints for its key",
+        names = [place.name for place in folder.iterdir()] if folder.is_dir() else []
+        ends: dict[int, dict[str, list[str]]] = {}
+
+        def resolve(token: str) -> Key:
+            if (n := len(token)) not in ends:
+                ends[n] = {}
+                for name in names:
+                    ends[n].setdefault(name[max(len(name) - n, 0) :], []).append(name)
+            found = sorted(
+                folder / name
+                for name in ends[n].get(token, ())
+                if (folder / name / ENTRY_FILE).is_file()
             )
-        with _legible(found[0]):
-            document = json.loads((found[0] / ENTRY_FILE).read_bytes())
-            key = Key.of(Kind(document["kind"]), **document["key"])
-        if key.kind is not kind or key.token() != token:
-            raise ArtifactRefusal(
-                Rule.RESOLUTION,
-                f"{found[0]} ends in {token!r} and restates {key}, whose token "
-                f"is {key.token()!r}",
-                "an entry restates its key, so a directory moved or renamed by "
-                "hand is found out rather than believed",
-            )
-        return key
+            if len(found) != 1:
+                raise ArtifactRefusal(
+                    Rule.RESOLUTION,
+                    f"{len(found)} {kind} entries in {self.root} end in {token!r}"
+                    + "".join(f"; {place.name}" for place in found),
+                    f"name one {kind} entry by the token `Key.token` prints for "
+                    "its key",
+                )
+            with _legible(found[0]):
+                document = json.loads((found[0] / ENTRY_FILE).read_bytes())
+                key = Key.of(Kind(document["kind"]), **document["key"])
+            if key.kind is not kind or key.token() != token:
+                raise ArtifactRefusal(
+                    Rule.RESOLUTION,
+                    f"{found[0]} ends in {token!r} and restates {key}, whose token "
+                    f"is {key.token()!r}",
+                    "an entry restates its key, so a directory moved or renamed "
+                    "by hand is found out rather than believed",
+                )
+            return key
+
+        return resolve
 
     def publish(
         self,

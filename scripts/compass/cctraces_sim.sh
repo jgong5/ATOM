@@ -57,7 +57,7 @@
 # server and aiperf logs, aiperf's artifacts at
 # --export-level raw, its raw records with no payload and gzipped
 # (profile_export_raw.jsonl.gz), the client run's export in artifacts/client_run.json
-# (compass/engines/atom/parity/client_run.py), and the step table and run summary.
+# (compass/tools/parity/client_run.py), and the step table and run summary.
 # The last line is the cell's result, with the KV transfer count and mean
 # simulated seconds for a 1P1D cell. It exits non-zero when aiperf or the
 # deployment did, when aiperf's benchmark id is not the one recorded, when the

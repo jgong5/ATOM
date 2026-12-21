@@ -11,6 +11,7 @@ from compass.core.clock import LpId, channels
 from compass.core.clock.authority import PATH_SLACK_S
 from compass.core.clock.registry import LpRegistry
 from compass.engines.atom import topology as atom_topology
+from compass.engines.sglang import topology as sglang_topology
 from compass.engines.vllm import topology as vllm_topology
 from compass.tools.drive import router_queue
 
@@ -40,7 +41,7 @@ def test_a_table_refuses_a_hop_under_twice_the_path_slack(lookahead_s, refused):
         channels.check_hops(table)
 
 
-@pytest.mark.parametrize("adapter", [atom_topology, vllm_topology])
+@pytest.mark.parametrize("adapter", [atom_topology, sglang_topology, vllm_topology])
 def test_every_adapter_reads_the_cores_floor(adapter, monkeypatch):
     monkeypatch.setattr(channels, "HOP_FLOOR_S", 0.25)
     assert adapter.channel_table({}).lookahead(HTTP) == 0.25

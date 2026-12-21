@@ -52,13 +52,15 @@ from atom.compass.backends.step_linear_fit import (
     main,
 )
 from atom.compass.drive import runfile
-from atom.compass.parity import ENV, compare, read, recurrence
+from atom.compass.parity import ENV, recurrence
 from atom.compass.run.step_grid import keyed
 from atom.compass.runner.overrides import (
     FORWARD_KINDS,
     HOST_SEGMENTS,
     HostDeviceRecurrence,
 )
+from compass.cost.records import read
+from compass.tools.parity import compare
 
 ARCH = "PlantedForCausalLM"
 #: A bucket past which a third of `_samples`' prefills launch eagerly: a

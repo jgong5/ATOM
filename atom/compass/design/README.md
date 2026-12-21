@@ -2,7 +2,7 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D120, D122–D140 and D154–D159, and their sub-decisions** are indexed at the
+**Decisions D0–D120, D122–D140 and D154–D173, and their sub-decisions** are indexed at the
 end of this file; D121 is held for the open design PR
 [#3955](https://github.com/jgong5/ATOM/pull/3955), and D141–D153 for the open design PR
 [#5017](https://github.com/jgong5/ATOM/pull/5017). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
@@ -246,7 +246,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L5 | Three bars a cut in calibration time meets; the step bench on several cards, its repeats, the op plan's rungs, and a step grid prediction planned from its simulated runs | [`07`](07_calibration_toolchain.md) | D118 |
 | L5 | A step linear law calibrated from designed load on the real server, every feature it fits, a candidate beside `19` D113's record list | [`07`](07_calibration_toolchain.md) | D119 |
 | L5 | Machine spec layers, their schema, `measure device` and `fit device` | [`05_machine_spec_and_probes.md`](05_machine_spec_and_probes.md) | D24–D26 |
-| L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard; a calibration carried to a CPU machine as one bundle; xPyD deployments, each side pair priced by IRSW4's calibration from designed 1P1D records; on AgentX, the counts of a P/D deployment of listed shapes sized by Compass, and within a GPU and node budget its layouts generated; in every space the points it simulates shown, each with its SLO mark, for the user to choose, none recommended | [`19_adoption.md`](19_adoption.md) | D108–D117, D122, D123, D139, D140 |
+| L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard; a calibration carried to a CPU machine as one bundle; xPyD deployments, each side pair priced by IRSW4's calibration from designed 1P1D records; on AgentX, the counts of a P/D deployment of listed shapes sized by Compass, and within a GPU and node budget its layouts generated at widths 1, 2, 4 and 8, each once with the recipe's MTP, each cell's lines ending with the simulated deployment meeting the SLO with the most throughput per GPU; in every space the points it simulates shown, each with its SLO mark, for the user to choose, the result table recommending none; the budget search pruned only by bounds on either backend, its margins validated, a Store entry per prefill world | [`19_adoption.md`](19_adoption.md) | D108–D117, D122, D123, D139, D140 (+ D140.1, D140.2) |
 | L0 | Artifact store, keys, invalidation | [`07`](07_calibration_toolchain.md) | D41, D43 |
 | — | Validation protocol (judges all of it) | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3, D50.4), D120 |
 | L5 | Configuration surface: flags, precedence, the `compass` commands with their inputs and outputs | [`13_configuration_surface.md`](13_configuration_surface.md) | D78–D81 |
@@ -255,7 +255,8 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | — | Open items, assumptions, gaps | [`12_open_items.md`](12_open_items.md) | — |
 | — | How it gets built: tasks, waves, gates, GPU queue | [`16_execution_plan.md`](16_execution_plan.md) | — |
 | all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the split of the tool modules that run ATOM, the vLLM/SGLang MVP and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D138 |
-| L3/L5 | Empirical op-level pricing on DeepSeek-V4.1-Flash's Cell A v2 D configuration: the graded tree and each grading round's store, gathered-row keys, the indexer's bands, a record real's replay, the full-length run, and each acceptance item mapped to its issues | [`22_op_level_dsv41_cell_a.md`](22_op_level_dsv41_cell_a.md) | D154–D159 |
+| L3/L5 | Empirical op-level pricing on DeepSeek-V4.1-Flash's Cell A v2 D configuration: the graded tree and each grading round's store, gathered-row keys, the indexer's bands, a record real's replay and its limit, A3's terms read off the reals' own records, the full-length run, and each acceptance item mapped to its issues | [`22_op_level_dsv41_cell_a.md`](22_op_level_dsv41_cell_a.md) | D154–D160 |
+| L5 | What-if runs that tune ATOM with no GPU: which runs are what-ifs and how the graders refuse them, the host-skip, KV and device-time switches, what-ifs on a bundle, the what-if skill's route, a Mesh routing policy search and a bottleneck analysis L1 reads, and what L1 needs from a simulated run | [`23_what_if_runs.md`](23_what_if_runs.md) | D161–D173 |
 
 ### B. A simulated step, end to end
 
@@ -611,13 +612,14 @@ The documents use these precisely; a reader will bounce off without them.
 | Doc | Title | What it settles |
 |---|---|---|
 | [`16`](16_execution_plan.md) | The Execution Plan | Tasks are a **pool**, capped at 5 in flight, with context durable in the task's GitHub issue and PR rather than in an agent. Phase 0 de-risks five assumptions before any build work. Effort in lines of code, not dates. Detailed through Wave 3, deliberately sketched beyond. |
-| [`22`](22_op_level_dsv41_cell_a.md) | Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration | #5101's acceptance items walked through the op-level path at a pin before #5048: Compass-only fixes ported onto the pin, each grading round on a store of its own; G keys only the leaves that run on the gathered rows; the indexer timed in ATOM's bands; a `compass record` real replayed by its own client; the rest waits for #5075's tables. |
+| [`22`](22_op_level_dsv41_cell_a.md) | Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration | #5101's acceptance items walked through the op-level path at a pin before #5048: Compass-only fixes ported onto the pin, each grading round on a store of its own; G keys only the leaves that run on the gathered rows; the indexer timed in ATOM's bands; A3's device, host and frontend misprices read off the reals' own records, a `compass record` real's replay kept for scheduling parity; the rest waits for #5075's tables. |
 
 ### Part VIII — How a user searches, after v1
 
 | Doc | Title | What it settles |
 |---|---|---|
-| [`19`](19_adoption.md) | Adoption | One `compass advice` command checks a space the user provides, simulates every candidate whose law exists and shows each point with its SLO mark for the user to choose, recommending none; calibration stays apart, reached through the store, and calibrated data is reused only under the reuse requirements. Every run writes its per-request split and a report. Developed on MiniMax-M3.1-Flash's 1P1D recipe on pit2's MI355X, shown on MiniMax-M3. An xPyD deployment, x prefill and y decode instances, is one more shape, priced by its sides' laws, each side pair calibrated by IRSW4's designed real 1P1D records and run under IRSW4's switches. On AgentX, a space listing shapes and no counts has advice estimate the smallest stable size from Compass's own inputs and simulate only near it, the smallest simulated deployment meeting the SLO bracketed from below. Given a budget of GPUs and nodes and no shapes, advice generates each side's layouts ATOM supports, sizes each pair and searches across them, by GPU level, within the budget, and shows each deployment it simulates for the user to choose, recommending none. |
+| [`19`](19_adoption.md) | Adoption | One `compass advice` command checks a space the user provides, simulates every candidate whose law exists and shows each point with its SLO mark for the user to choose, recommending none; calibration stays apart, reached through the store, and calibrated data is reused only under the reuse requirements. Every run writes its per-request split and a report. Developed on MiniMax-M3.1-Flash's 1P1D recipe on pit2's MI355X, shown on MiniMax-M3. An xPyD deployment, x prefill and y decode instances, is one more shape, priced by its sides' laws, each side pair calibrated by IRSW4's designed real 1P1D records and run under IRSW4's switches. On AgentX, a space listing shapes and no counts has advice estimate the smallest stable size from Compass's own inputs and simulate only near it, the smallest simulated deployment meeting the SLO bracketed from below. Given a budget of GPUs and nodes and no shapes, advice generates each side's layouts ATOM supports at widths 1, 2, 4 and 8, each once with the recipe's MTP, sizes each pair and searches across them, by GPU level, within the budget, and shows each deployment it simulates for the user to choose, each cell's last line naming the one meeting the SLO with the most throughput per GPU, or that none meets it; the result table recommends none. On either backend it skips a level, a deployment or a layout's calibration only where a bound proves it cannot beat the best SLO-meeting point found: the closed-loop bound, the estimate with its validated margin, the estimate's checks past a validated stability margin, and the step roofline below a law's price; a budget space names a Store entry for each prefill world. |
+| [`23`](23_what_if_runs.md) | What-If Runs That Tune ATOM With No GPU | A what-if changes one of Compass's own assumptions and is never graded: one registry of its keys, which `run.json` records and every grader refuses. Three switches A2 names, host time skipped by segment, the KV pool by a factor and device time by a factor per side or forward kind, run on a CPU host or from a bundle. ATOM's own settings are the what-if skill's, linked, and that skill, renamed `compass-whatif`, takes both kinds through the entry skill's route 6. Shown on a Mesh routing policy search and on a bottleneck analysis L1 reads, with what L1 needs from a simulated run. |
 
 ### Part IX — Engine-neutral Compass and its upstream path
 
@@ -648,9 +650,10 @@ The documents use these precisely; a reader will bounce off without them.
 | D95 (+ D95.1, D95.2, D95.3) | `16` The Execution Plan |
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
-| D108 – D117, D122, D123, D139, D140 | `19` Adoption |
+| D108 – D117, D122, D123, D139, D140 (+ D140.1, D140.2) | `19` Adoption |
 | D124 – D138 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
-| D154 – D159 | `22` Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration |
+| D154 – D160 | `22` Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration |
+| D161 – D173 | `23` What-If Runs That Tune ATOM With No GPU |
 
 ### Headline decisions
 

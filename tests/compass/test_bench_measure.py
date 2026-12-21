@@ -54,11 +54,11 @@ from atom.compass.drive import run as drive_run
 from atom.compass.fit import publish
 from atom.compass.fit import steps as fit_steps
 from atom.compass.fit.samples import load
-from atom.compass.parity import read
 from atom.compass.parity.served import served
 from atom.config import Config
 from compass.cost import node
 from compass.cost.artifacts import publishing
+from compass.cost.records import read
 from compass.engines.atom.drive import gpu
 
 

@@ -7,7 +7,8 @@ point, which returns at once without a run.
 
 TP1 and TP2 declare the same LPs, since a rank's TP schedulers belong to its
 LP; DP2 declares a scheduler LP per rank and the DP controller, each its own
-LP, and a request through one rank runs to the finish.
+LP, and a request through one rank runs to the finish. Under a run the DP
+controller refuses the load-aware dispatch methods.
 """
 
 import json
@@ -16,13 +17,15 @@ import subprocess
 import sys
 from pathlib import Path
 from pkgutil import resolve_name
+from types import SimpleNamespace
 
 import pytest
 import tomllib
 
 import compass.engines
-from compass.core import recording, runfile
+from compass.core import hooks, recording, runfile
 from compass.core.clock import NER, TAR, LpId
+from compass.engines.sglang import plugin
 
 ROOT = Path(__file__).resolve().parents[3]
 INF = math.inf
@@ -148,3 +151,35 @@ def test_the_entry_point_returns_at_once_without_a_run(monkeypatch):
     assert resolve_name(groups["sglang.srt.plugins"]["compass"])() is None
     assert resolve_name(groups["sglang.srt.platforms"]["compass"])() is None
     assert sys.meta_path == finders
+
+
+@pytest.mark.parametrize("method", ["total_requests", "total_tokens", "round_robin"])
+def test_the_dp_controller_refuses_a_load_aware_method_under_a_run(
+    monkeypatch, tmp_path, method
+):
+    registered = []
+    hook_registry = SimpleNamespace(
+        HookRegistry=SimpleNamespace(
+            register=lambda target, hook, hook_type: registered.append(
+                (target, hook, hook_type)
+            )
+        ),
+        HookType=SimpleNamespace(BEFORE="before", AROUND="around", REPLACE="replace"),
+    )
+    parallel = SimpleNamespace(load_balance_method=method)
+    context = SimpleNamespace(get_parallel=lambda: parallel)
+    monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", hook_registry)
+    monkeypatch.setitem(sys.modules, "sglang.srt.runtime_context", context)
+    managers = SimpleNamespace(io_struct=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "sglang.srt.managers", managers)
+    monkeypatch.setattr(hooks, "install", lambda modules: None)
+    _run(tmp_path)
+    monkeypatch.setenv(runfile.ENV, str(tmp_path / "run.json"))
+    plugin.general()
+    [(hook, kind)] = [(h, k) for t, h, k in registered if t == plugin.CONTROLLER_INIT]
+    assert kind == "before"
+    if method == "round_robin":
+        assert hook(object()) is None
+    else:
+        with pytest.raises(ValueError, match=f"--load-balance-method {method}:"):
+            hook(object())

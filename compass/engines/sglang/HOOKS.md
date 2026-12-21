@@ -19,3 +19,4 @@ registers with.
 | `TokenizerManager.__init__` (around) | `srt/managers/tokenizer_manager.py` | the frontend's runtime and the event loop's parts (`compass.core.loop.register`): the API server's request jobs (`REQUEST_JOBS`) and the shutdown watchdog's timer that keeps no run alive (`DAEMON_TIMERS`); the HTTP channel middleware; the refusal without `--skip-server-warmup` |
 | `Scheduler.init_tp_model_worker` (replace) | `srt/managers/scheduler.py` | `runner.Worker`, whose model runner is `runner.Runner` |
 | `Scheduler.on_idle` (around) | `srt/managers/scheduler.py` | an idle pass waits on the scheduler LP's clock |
+| `DataParallelController.__init__` (before) | `srt/plugins/__init__.py` `apply_hooks`, after `load_plugins` in each process | `plugin.check_dispatch`: `topology.check_dispatch(get_parallel().load_balance_method)` |

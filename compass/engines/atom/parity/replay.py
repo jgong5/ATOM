@@ -21,6 +21,15 @@ return to the pull, which the engine LP advances before it takes in arrivals;
 without one it is None. A step the record has no line for ends the run: every
 step after it would be refused too, so charging it 0 s and going on stops the
 clock.
+
+A replay holds only while both runs batch alike, under stated arrivals. Step i
+ends at the real step i's return by index, so once the simulated run batches
+otherwise its steps stand for other work. Under a closed-loop client, as
+`client.sh` drives, any difference other than device time re-batches the
+simulated run: the replay then measures how far the two schedules part, with
+host time at its real value and the frontend as its run file prices it, at
+nothing in the one `scripts/compass/parity_one_node.sh` writes, and measures no
+model's error.
 """
 
 import bisect
@@ -31,17 +40,17 @@ from compass.cost.records import (
     ARRIVALS,
     INTAKE_RECORD,
     LOCAL,
+    NAME,
     app_call,
     read,
     served,
 )
-from compass.engines.atom.parity import client_run
 from compass.engines.atom.runner.overrides import RunnerRefusal
 
 SOURCE = "replay"
 #: Where `client.sh` writes a client run's export, from its server's
 #: directory, the parent of the step record.
-EXPORT = Path("artifacts") / client_run.NAME
+EXPORT = Path("artifacts") / NAME
 
 
 class ReplayHost:

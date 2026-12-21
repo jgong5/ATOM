@@ -30,7 +30,7 @@ include = ["compass", "compass.*"]
 # The device and network files sit in directories that are not packages;
 # parity compiles blocked.cpp at run time.
 [tool.setuptools.package-data]
-compass = ["**/*.json", "engines/atom/parity/blocked.cpp"]
+compass = ["**/*.json", "tools/parity/blocked.cpp"]
 
 # vLLM loads Compass through its plugin groups (compass/engines/vllm/README.md).
 [project.entry-points."vllm.general_plugins"]

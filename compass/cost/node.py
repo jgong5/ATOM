@@ -17,14 +17,18 @@ order (`_masked`), and rocm-smi still lists every GPU of the node.
 
 import argparse
 import importlib.util
+import itertools
 import json
+import multiprocessing
 import os
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager, suppress
 from functools import partial
 from importlib.metadata import PackageNotFoundError, version
@@ -32,6 +36,7 @@ from pathlib import Path
 
 from compass.cost.artifacts.keys import NO_PTL
 from compass.cost.artifacts.provenance import _run, module_root
+from compass.cost.records import READY_FILE
 from compass.cost.refusal import Refusal
 
 SMI_TIMEOUT_S = 60
@@ -43,6 +48,8 @@ MASK = "ROCR_VISIBLE_DEVICES"
 KFD = Path("/sys/class/kfd/kfd")
 SCHED = Path("/proc/self/sched")
 DEV_KFD = Path("/dev/kfd")
+#: The blocking-call tool's file and soname, by which a process finds it loaded.
+LIBRARY = "libcompass_blocked.so"
 #: Each process's KFD entry, by `os.getpid()`, once its own open added one.
 _ADDED: dict[int, str] = {}
 
@@ -529,3 +536,87 @@ def _live(group: int, kfd=None) -> bool:
         if int(pgrp) == group and state != "Z":
             return True
     return kfd is not None and bool(_kfd() - kfd)
+
+
+#: Seconds a start has to answer, and its stop to leave: deploy.sh's default
+#: wait for each of its instances and its router.
+START_S = 3 * 600
+
+
+def launched(command: list, env: dict, at: Path, until) -> "Command":
+    """`command` under `env`, run into `at` afresh, its output beside it in
+    ``<at>.log``, and waited for until it leaves, the ``server.json`` it
+    writes in `at` names its server, or `until()` holds, at most `START_S`."""
+    shutil.rmtree(at, ignore_errors=True)
+    at.parent.mkdir(parents=True, exist_ok=True)
+    server = Command(command, env, at.with_name(at.name + ".log"))
+    ready = at / READY_FILE
+    server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())
+    return server
+
+
+class Command:
+    """A command in a process group of its own, run in the caller's directory
+    under this process's environment and `env`, its output in `log`; once
+    reaped, its exit ``status`` and the CPU seconds it and the processes it
+    waited for took."""
+
+    def __init__(self, command: list, env: dict, log: Path):
+        self.log = log
+        with log.open("w") as written:
+            self.process = subprocess.Popen(
+                list(map(str, command)),
+                stdout=written,
+                stderr=subprocess.STDOUT,
+                env=os.environ | env,
+                start_new_session=True,
+            )
+        self.status, self.cpu_s = None, 0.0
+
+    def left(self) -> bool:
+        """Whether it has exited, reaped here for its status and CPU seconds."""
+        if self.status is None:
+            pid, status, usage = os.wait4(self.process.pid, os.WNOHANG)
+            if pid:
+                self.status = os.waitstatus_to_exitcode(status)
+                self.process.returncode = self.status
+                self.cpu_s = usage.ru_utime + usage.ru_stime
+        return self.status is not None
+
+    def wait(self, polls: int | None, until) -> None:
+        """Until it exits or `until()` holds, for at most `polls` polls, or
+        with no bound when None."""
+        for _ in itertools.count() if polls is None else range(polls):
+            if self.left() or until():
+                return
+            time.sleep(POLL_S)
+
+    def end(self) -> None:
+        """Stop it with SIGTERM; SIGKILL its group after `START_S`; and reap
+        it."""
+        # Not Popen's own signalling: its poll would reap the process first.
+        if not self.left():
+            os.kill(self.process.pid, signal.SIGTERM)
+            self.wait(int(START_S / POLL_S), lambda: False)
+        if not self.left():
+            os.killpg(self.process.pid, signal.SIGKILL)
+            self.wait(None, lambda: False)
+
+
+def _child(fn, *args):
+    """`fn(*args)` in a spawned process of its own: the device is free again
+    at its end, and a capture's process-wide patches end with it."""
+    spawn = multiprocessing.get_context("spawn")
+    # A script read on stdin (`python3 -`, as deploy.sh builds its run file) names itself `<stdin>`, a file spawn
+    # cannot re-import in the child (BrokenProcessPool); `fn` is imported by name, so the child needs no main module.
+    main = sys.modules["__main__"]
+    path = getattr(main, "__file__", None)
+    hidden = path is not None and not os.path.exists(path)
+    if hidden:
+        del main.__file__
+    try:
+        with ProcessPoolExecutor(1, mp_context=spawn) as child:
+            return child.submit(fn, *args).result()
+    finally:
+        if hidden:
+            main.__file__ = path
