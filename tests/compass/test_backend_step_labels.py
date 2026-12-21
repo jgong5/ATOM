@@ -202,8 +202,8 @@ def test_a_seed_fixes_the_shuffles_and_the_same_inputs_give_the_same_bytes(tmp_p
 
 
 def test_record_readers_take_rank_records_and_leave_their_tables(tmp_path):
-    from atom.compass.parity import read
     from atom.compass.validate.runs import _steps as graded_steps
+    from compass.cost.records import read
 
     (tmp_path / "steps").mkdir()
     record = _record(tmp_path / "steps" / "dp0.jsonl", _steps(6, n=40))

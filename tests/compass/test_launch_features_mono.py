@@ -30,10 +30,11 @@ from atom.compass.backends.launch_features import (
     Mono,
     ShortLaunch,
 )
-from atom.compass.parity import ENV, StepRecording, read
+from atom.compass.parity import ENV, StepRecording
 from atom.compass.parity import mono as parity_mono
 from atom.compass.runner import projection
 from atom.utils import forward_context
+from compass.cost.records import read
 from compass.pricing.step.launch import SHORT, SHORT_ENV
 
 V41 = "DeepseekV41ForCausalLM"

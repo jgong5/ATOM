@@ -49,7 +49,6 @@ from atom.compass.kv.lmcache_offload import (
     chunk_keys,
     tier_config,
 )
-from atom.compass.parity import read
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import (
@@ -75,6 +74,7 @@ from atom.model_engine.engine_stats import EngineStats
 from atom.utils import clock, forward_context
 from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils as dist_utils
+from compass.cost.records import read
 
 CHUNK, BLOCK, TP = 8, 4, 2
 STEP = 0.01  # the step loop's clock calls, one per step

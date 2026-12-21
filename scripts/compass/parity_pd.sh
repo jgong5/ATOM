@@ -190,7 +190,8 @@ import json, sys
 from collections import Counter
 from pathlib import Path
 
-from atom.compass.parity import _request_ranks, read
+from compass.tools.parity import _request_ranks
+from compass.cost.records import read
 
 
 def ranks_of(record: Path) -> dict:

@@ -58,6 +58,8 @@ ATOM_PY = "atom_py"
 PTL_CHANGES = "ptl_changes"
 #: The raw records aiperf writes beside a client run's export.
 RAW = "profile_export_raw.jsonl"
+#: A client run's export, beside aiperf's raw records.
+NAME = "client_run.json"
 #: The file in a real run's record directory holding when its workload was sent
 #: and when the server admitted each request.
 ARRIVALS = "arrivals.json"
@@ -66,6 +68,11 @@ ARRIVALS = "arrivals.json"
 #: (`parity.carry_response_ids`); under early handoff, in a prefill
 #: instance's too (`prefill_transfer_ids`).
 TRANSFERS = "transfers.jsonl"
+#: The file in a record directory with a line ``{key, rank, reqs, tokens}`` per
+#: request the frontend routed across DP ranks, in routing order: its whole
+#: prompt's digest, its rank, and each rank's in-flight requests and queued
+#: prefill tokens the router weighed (`atom.compass.run._record_routes`).
+ROUTES = "routes.jsonl"
 #: A deployment's sides, each its servers' directory in it.
 SIDES = ("prefill", "decode")
 #: Who served the prefill, as a simulated decode's transfers name it
@@ -467,3 +474,16 @@ MARKERS = ("--prefill", "--decode", "--router")
 SIDE_LAW = (
     "deploy.sh OUT record of the deployment, then compass fit {fit} on each OUT/{side}"
 )
+
+
+def response_id(responses) -> str | None:
+    """The `id` of the first data chunk: an SSE message's `data`, or a body."""
+    for r in responses or ():
+        texts = [p.get("value") for p in r.get("packets", ()) if p["name"] == "data"]
+        texts += [r["text"]] if "text" in r else []
+        if texts:
+            try:
+                return json.loads(texts[0]).get("id")
+            except (TypeError, ValueError, AttributeError):
+                return None
+    return None

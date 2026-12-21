@@ -30,12 +30,9 @@ from atom.compass.backends.step_stub import StepStubBackend
 from atom.compass.parity import (
     ENV,
     RUNNER,
-    TIMESTAMPS,
     StepRecord,
     StepRecording,
     _record,
-    compare,
-    read,
 )
 from atom.compass.run.step_grid import keyed_of
 from atom.compass.runner import overrides, projection
@@ -49,6 +46,8 @@ from atom.model_engine.state_runtime import StateRuntime, StateTransfer
 from atom.sampling_params import SamplingParams
 from atom.utils import clock, forward_context
 from atom.utils.tbo import ubatching
+from compass.cost.records import read
+from compass.tools.parity import TIMESTAMPS, compare
 
 PROMPT, BUDGET, BLOCK = 200, 64, 16
 #: The capture ladder every runner here replays decode steps from.

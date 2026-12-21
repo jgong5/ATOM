@@ -350,7 +350,7 @@ STOPPED=(artifacts/client_run.json '"server_stopped": true')
 BUSY=steps/dp0.busy.jsonl
 ((${#SIDES[@]} == 0)) || BUSY=prefill/$BUSY
 TOOL=$OUT/tool/libcompass_blocked.so
-todo tool "${TOOL##*/}" && step tool python3 -m atom.compass.parity.blocked "$OUT/tool"
+todo tool "${TOOL##*/}" && step tool python3 -m compass.tools.parity.blocked "$OUT/tool"
 todo warm "${STOPPED[@]}" && serve warm 0-7 1 600 ""
 for u in "${units[@]}"; do measure ${u:+"$u"}; done
 k=0 names=() traced=()

@@ -28,7 +28,6 @@ from test_validate_cost import LAW, _record, _steps
 from test_validate_runs import ARGUMENTS, EXPORT, _named_as_deployed
 from test_work import SPEC
 
-from atom.compass import parity
 from atom.compass import run as compass_run
 from atom.compass.backends import json_file, step_labels
 from atom.compass.backends.cost import GROUPS
@@ -39,7 +38,7 @@ from atom.compass.memory.check import parts
 from atom.compass.run import LP_FILE, OP_GRAPH, PRICE_LIST
 from atom.compass.validate.__main__ import main
 from atom.compass.validate.runs import CLIENT_RUN
-from compass.cost.records import SIDES
+from compass.cost.records import SIDES, read
 
 TERM = {"method": "measured", "source": "planted"}
 SHARE = {"steps": 3, "fraction_of_predicted_seconds": 0.4}
@@ -413,7 +412,7 @@ def test_a_malformed_input_refuses_naming_its_path(tmp_path, malformed):
 
 @pytest.mark.parametrize(
     "reader",
-    [step_labels.label, lambda p: parity.read(p.parent), lambda p: parts(p, p)],
+    [step_labels.label, lambda p: read(p.parent), lambda p: parts(p, p)],
 )
 def test_the_readers_it_reaches_refuse_a_malformed_file_naming_it(tmp_path, reader):
     path = tmp_path / "dp0.jsonl"

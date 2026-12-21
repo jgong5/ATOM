@@ -1915,7 +1915,7 @@ store. A record without a store touches no library.
 2. Calibration, alone on the node: per concurrency 1, 4 and 16,
    `compass record --gpu G --out $R/cal/c<C> -- $ATOM` and `client.sh $R/cal/c<C>
    --traces 256-392 --concurrency <C> --stop`, each server started with
-   `ROCP_TOOL_LIBRARIES` naming the tool `python -m atom.compass.parity.blocked
+   `ROCP_TOOL_LIBRARIES` naming the tool `python -m compass.tools.parity.blocked
    $R/tool` prints, so its launches' `W_launch` labels leave out their time in
    HIP's blocking calls (`compass/engines/atom/parity/README.md`); `compass fit host`
    names a record taken without it. Then the trace runs (below), which take no

@@ -26,7 +26,6 @@ from test_memory_readings import DOCUMENT
 from test_parity_record import _drive
 from test_run_step_grid import KEY, deployment, publish
 
-from atom.compass import parity
 from atom.compass.backends import (
     BatchView,
     RequestShape,
@@ -39,6 +38,7 @@ from atom.compass.backends.step_grid_fit import VALUE
 from atom.compass.run.step_grid import load
 from atom.compass.runner import overrides
 from atom.compass.spec import MachineSpec
+from compass.cost.records import read
 
 DEFINITION = {
     "prefill": {"B": [1, 2], "T": [8, 16, 32, 64], "c": [0, 32, 64, 128, 192]},
@@ -81,7 +81,7 @@ def steps(*records):
     """Each record's lines, named, and the engine each of its ranks states."""
     named, engines = [], {}
     for directory in records:
-        for dp, lines in parity.read(directory).items():
+        for dp, lines in read(directory).items():
             rank = f"{directory} dp{dp}"
             engines[rank] = json.loads((directory / f"dp{dp}.engine.json").read_text())
             named += [(f"{rank} step {line['step']}", line) for line in lines]
@@ -117,7 +117,7 @@ def located(tmp_path, planned):
     (directory / "dp0.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
     grid = StepGrid({**planned, "unit": "s"})
     out, counts = defaultdict(list), Counter()
-    for line in parity.read(directory).get(0, []):
+    for line in read(directory).get(0, []):
         rows, rung = line["rows"], line["rung"]
         (n_q, context, decode), b = rows[0], len(rows)
         assert line["origin"] == "plan" and all(row == rows[0] for row in rows)

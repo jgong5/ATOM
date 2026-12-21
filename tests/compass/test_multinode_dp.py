@@ -40,11 +40,11 @@ from test_vertical_slice import (
 from atom.compass import run as compass_run
 from atom.compass.clock import LpId
 from atom.compass.detect.scenario import check_run
-from atom.compass.parity import read
 from atom.compass.runner import COMPASS_RUNNER_QUALNAME
 from atom.config import ParallelConfig
 from atom.model_engine.engine_core_mgr import CoreManager
 from atom.utils import clock
+from compass.cost.records import read
 from tests.compass.held_ports import held_ports
 
 DP = 4

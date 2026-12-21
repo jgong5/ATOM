@@ -23,7 +23,10 @@ from test_parity_record import _config, _drive
 
 from atom.compass.backends.step_labels import host_kind, label
 from atom.compass.backends.step_linear_fit import fit_host, label_records
-from atom.compass.parity import ENV, blocked, compare, read
+from atom.compass.parity import ENV, blocked
+from compass.cost.records import read
+from compass.tools.parity import compare
+from compass.tools.parity.blocked import build
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -74,7 +77,7 @@ def test_the_tool_times_each_thread_s_blocking_hip_calls(tmp_path):
     synchronize on the thread that made them, and the other thread's
     synchronize on that thread alone; an error query is not a blocking call.
     It times synchronous copies and frees, and no async call or launch."""
-    library = blocked.build(tmp_path)
+    library = build(tmp_path)
     run = _child(CHILD, ROCP_TOOL_LIBRARIES=str(library))
     assert run.returncode == 0, run.stderr
     got = json.loads(run.stdout.splitlines()[-1])
@@ -92,7 +95,7 @@ def test_the_tool_times_each_thread_s_blocking_hip_calls(tmp_path):
 def test_a_process_without_the_tool_reads_none_and_one_hip_never_hooked_refuses(
     tmp_path,
 ):
-    library = blocked.build(tmp_path)
+    library = build(tmp_path)
     run = _child("from atom.compass.parity import blocked; print(blocked.loaded())")
     assert (run.returncode, run.stdout.strip()) == (0, "None")
     run = _child(

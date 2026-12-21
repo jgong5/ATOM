@@ -138,7 +138,7 @@
 # aiperf's artifacts at --export-level raw, its raw records with no payload
 # and gzipped (profile_export_raw.jsonl.gz), that scrape's export
 # (server_metrics_export.json) where it ran, and the client run's export,
-# client_run.json (compass/engines/atom/parity/client_run.py), and its workload,
+# client_run.json (compass/tools/parity/client_run.py), and its workload,
 # workload.json, as cctraces_sim.sh writes it into run.json, so
 # `python -m atom.compass.validate` grades the two in one cell. One client run per OUT:
 # an OUT/client/ there refuses. The server keeps serving unless --stop. Exits 2
