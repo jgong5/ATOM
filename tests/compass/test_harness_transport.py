@@ -127,9 +127,8 @@ class Harness:
         self.body_bytes[num] = len(await request.read())
         if num in self.refused:  # answered 400 at its first token's time
             self.frontend.arrival = TOKENS[num][0]
-            name, value = answer_header(
-                *self.frontend.stamp_send(stream_channels(self.frontend)[0])
-            )
+            channel = stream_channels(self.frontend)[0]
+            name, value = answer_header(*self.frontend.stamp_send(channel), channel)
             return web.json_response(
                 {}, status=400, headers={name.decode(): value.decode()}
             )
@@ -398,7 +397,8 @@ def test_a_refused_request_reports_its_answer_s_stamp_final_and_ends_there(
 
     record, report = _run(run())
     assert record.error.code == 400
-    assert report == (_key(1), 0, TOKENS[1][0], True)
+    stream = "frontend->traffic:stream"
+    assert report == (_key(1), 0, TOKENS[1][0], True, stream)
     assert record.start_perf_ns == _ns(SENDS[1][0])
     assert record.end_perf_ns == _ns(TOKENS[1][0]) and record.responses == []
 

@@ -51,7 +51,6 @@ from compass.engines.atom.topology import prefill_decode_table, single_engine_ta
 TABLE = single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002)
 TRAFFIC, FRONTEND, ENGINE = LpId("traffic"), LpId("frontend"), LpId("engine")
 HTTP = "traffic->frontend:http"
-STREAM = "frontend->traffic:stream"
 INF = math.inf
 
 
@@ -123,9 +122,8 @@ def _until(cond) -> None:
         time.sleep(0.001)
 
 
-def _traffic(run, stamps: queue.Queue, before_ner, n=1, answers=0) -> threading.Thread:
-    """The traffic LP: stamps `n` requests at 0, then `before_ner()`, takes
-    `answers` stamped answers on the stream, then idles."""
+def _traffic(run, stamps: queue.Queue, before_ner, n=1) -> threading.Thread:
+    """The traffic LP: stamps `n` requests at 0, then `before_ner()`, then idles."""
 
     def body():
         rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
@@ -133,8 +131,6 @@ def _traffic(run, stamps: queue.Queue, before_ner, n=1, answers=0) -> threading.
         for _ in range(n):
             stamps.put(rt.stamp_send(HTTP))
         before_ner()
-        for seq in range(answers):
-            rt.receive(STREAM, seq)
         rt.next_event(INF)
         rt.close()
 
@@ -284,8 +280,8 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
 ):
     """While a stamped completion is released and unread, an unstamped one and
     an unstamped ``/health`` arrive. The completion is answered 400 by name and
-    reaches no app; ``/health`` and the stamped completion are served, and the
-    traffic LP takes the stamped completion's answer."""
+    reaches no app; ``/health`` and the stamped completion are served; the
+    stamped one's 200 is no refusal, so it is not stamped."""
     stamps, served, got = queue.Queue(), [], {}
 
     async def app(scope, receive, send):
@@ -303,7 +299,7 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
             log_level="warning",
         )
     )
-    traffic = _traffic(run, stamps, before_ner=lambda: None, answers=1)
+    traffic = _traffic(run, stamps, before_ner=lambda: None)
     arrival, seq = stamps.get(timeout=10)
 
     def released():

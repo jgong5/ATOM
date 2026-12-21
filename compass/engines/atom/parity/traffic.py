@@ -192,7 +192,9 @@ class Traffic:
         table, _ = engines.topology(run)
         (http,) = table.channels_from(compass_run.TRAFFIC)
         into = [c.name for c in table.channels_into(compass_run.TRAFFIC)]
-        (self.stream,) = [n for n in into if n.endswith(":final")] or into
+        (self.stream,) = [n for n in into if n.endswith(":final")] or [
+            n for n in into if not n.endswith(":answer")
+        ]
         self.http, self.streams, self.port = http.name, into, port
         conn = connect(compass_run.TRAFFIC, run["clock_endpoint"])
         self.rt = LPRuntime(compass_run.TRAFFIC, table, conn)
