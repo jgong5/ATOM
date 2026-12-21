@@ -536,24 +536,16 @@ def held_out(params) -> list[dict]:
     a coordinate `fit` left out for its points' kernels; and
     its `brackets`, [dimension, the other coordinates, low, high], the
     neighbours each other point was priced from."""
-    mixed: dict[str, list] = {}
+    mixed: dict[str, set] = {}
     for gone in params["left_out"]:
         if "family" in gone:  # its points launched other kernels
-            mixed.setdefault(gone["family"], []).append(tuple(gone["at"]))
+            mixed.setdefault(gone["family"], set()).add(tuple(gone["at"]))
     rows = []
     for name, f in params["families"].items():
         points = {tuple(c): (ns, k) for c, ns, k in f["points"]}
         f["declined"], f["brackets"] = [], []
-        for c in mixed.get(name, ()):  # no one price stands there
-            for i, dim in enumerate(f["dims"]):
-                rest = c[:i] + c[i + 1 :]
-                xs = [x[i] for x in points if x[:i] + x[i + 1 :] == rest]
-                if xs and min(xs) < c[i] < max(xs):
-                    gap = [dim, list(rest), max(x for x in xs if x < c[i])]
-                    gap.append(min(x for x in xs if x > c[i]))
-                    why = f"the points at {dim} = {c[i]} launched other kernels"
-                    f["declined"].append([*gap, why])
-        for c, (ns, own) in points.items():
+        left = mixed.get(name, set())  # no one price stands there
+        for c in [*points, *left]:
             for i, dim in enumerate(f["dims"]):
                 rest = c[:i] + c[i + 1 :]
                 line = {
@@ -564,9 +556,16 @@ def held_out(params) -> list[dict]:
                 xs = [x for (x,) in line]
                 if not (xs and min(xs) < c[i] < max(xs)):
                     continue
+                gap = [dim, list(rest), max(x for x in xs if x < c[i])]
+                gap.append(min(x for x in xs if x > c[i]))
+                if c in left:
+                    why = f"the points at {dim} = {c[i]} launched other kernels"
+                    f["declined"].append([*gap, why])
+                    continue
                 one = f.get("row_bytes") or 1
                 if c[i] - one in xs and c[i] + one in xs:
                     continue
+                ns, own = points[c]
                 row = {"op": f["op"], "phase": json.loads(name)[0], "dim": dim}
                 row |= {"at": list(c), "measured_ns": ns}
                 try:
@@ -579,8 +578,6 @@ def held_out(params) -> list[dict]:
                     "error": priced / ns - 1 if ns else None,
                     "hidden_band": kernels != own,
                 }
-                gap = [dim, list(rest), max(x for x in xs if x < c[i])]
-                gap.append(min(x for x in xs if x > c[i]))
                 bad = row["hidden_band"] and "launched other kernels than"
                 if not bad and abs(row["error"] or 0) > LIMIT:
                     bad = f"reads {row['error']:+.1%} off"
