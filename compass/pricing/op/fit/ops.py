@@ -72,11 +72,8 @@ its leaf (`exchange.exchange`), the rows it moves: a point stored before
 stating G is a family of its own, over EP times the rows its largest rank
 sends (`exchange.exchange_at`), whatever family it stored. Points at one
 coordinate, its other counts or contexts dropped, are one point at their mean
-time when they launched the same kernels. Where they did not, no one price
-stands there: the coordinate is left out, named in ``left_out``, and declines
-the gaps beside it as a hidden band (below) does; a family left with no point
-is dropped, so its leaves are priced as an unmeasured signature's.
-`interpolate` prices a query at a measured point as
+time where they launched the same kernels; else the coordinate is left out
+(`fit`). `interpolate` prices a query at a measured point as
 that point; between points, multilinearly over the neighbours that bracket it
 along each dimension, when they all launched the same kernels. It declines
 any other query: outside the measured range, with a neighbour missing, or
