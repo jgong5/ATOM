@@ -6,7 +6,7 @@ Steps are ATOM's `Scheduler`'s, recorded through the parity step record by
 `test_parity_record._drive` at a 64-token budget, with the simulated runner
 replaying decode on the ladder [1, 2, 4, 8], and planned for the engine file
 each record's rank wrote. A plan's lines are written as a step record, read
-back by `parity.read` and located by the plan's grid. Bundles are published to
+back by `records.read` and located by the plan's grid. Bundles are published to
 an `ArtifactStore` and loaded by `run.step_grid.load` under
 `test_run_step_grid`'s deployment, at the same scheduler's bounds and ladder.
 """
@@ -107,7 +107,7 @@ def view(line):
 
 def located(tmp_path, planned):
     """The plan's lines, written as a step record and read back by
-    `parity.read`, each at the node the plan's grid locates it on: prefill's
+    `records.read`, each at the node the plan's grid locates it on: prefill's
     `[B, T, c]` by grid, decode's `[rung, B, c]` under ``decode``.
 
     Each line is asserted a homogeneous batch whose cell is one corner, the
