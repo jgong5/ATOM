@@ -15,6 +15,7 @@ on the router's messages. Skips by name as ``test_harness_pacing.py`` does.
 """
 
 import asyncio
+import collections
 import contextlib
 import heapq
 import json
@@ -68,6 +69,7 @@ from aiperf.controller.result_join_coordinator import ResultJoinCoordinator
 from aiperf.controller.system_controller import SystemController
 from aiperf.credit.sticky_router import StickyCreditRouter
 from aiperf.plugin.enums import PluginType, ServiceType
+from aiperf.transports.aiohttp_transport import AioHttpTransport
 from compass_harness.aiperf_start import Sent
 from compass_harness.controller import CompassSystemController
 from compass_harness.router import CompassCreditRouter, send_rank
@@ -90,7 +92,7 @@ from compass_harness.traffic_lp import (
     conn_pool_on,
     send_order_aiperf,
 )
-from compass_harness.transport import addresses, credit_key
+from compass_harness.transport import CompassTransport, addresses, credit_key
 
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
@@ -98,6 +100,7 @@ from atom.compass.clock import NER, ClockAbort, ClockAuthority, LpId
 from atom.compass.ingress import Ingress
 from atom.compass.run import ENV as RUN_ENV
 from atom.utils.clock import LPRuntime, Straggler
+from compass.core import loop as compass_loop
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 from compass_harness import ADDRESS_ENV, fingerprint, traffic_lp
 
@@ -149,12 +152,59 @@ def _sent(session: str, final: bool = True) -> Sent:
     return Sent(session, None, session, 0, final, False, 2)
 
 
+class _Refusing(AioHttpTransport):
+    """aiperf's send of a request the frontend refuses: its error record."""
+
+    async def send_request(self, request_info, payload, *, first_token_callback=None):
+        return self.refusal
+
+
+class _Worker(CompassTransport, _Refusing):
+    """The worker's transport, over aiperf's send of a refused request."""
+
+
+async def _refused(rt, key, seq, push) -> None:
+    """The frontend's 400 for request `key`, `seq` on HTTP, sent through its
+    loop's stamping, and the worker's transport taking aiperf's error record
+    of it, which keeps the response headers; its reports go to `push`."""
+    wire = []
+
+    async def socket(message):
+        wire.append(message)
+
+    compass_loop._TRIGGER.set((HTTP, seq))
+    send = compass_loop._stamping_events(socket, rt, generation=True)
+    json_type = [(b"content-type", b"application/json")]
+    await send({"type": "http.response.start", "status": 400, "headers": json_type})
+    await send({"type": "http.response.body", "body": b"{}"})
+    headers = {k.decode(): v.decode() for k, v in wire[0]["headers"]}
+
+    async def report(obj):
+        push.send_pyobj(obj)
+
+    worker = _Worker.__new__(_Worker)  # no sockets: they are stood in for here
+    worker.refusal = SimpleNamespace(
+        error="400", trace_data=SimpleNamespace(response_headers=headers)
+    )
+    worker._sizes, worker._sending, worker._sent = False, {}, {}
+    worker._stamps = {key: asyncio.get_running_loop().create_future()}
+    worker._stamps[key].set_result((rt.now, seq, None, rt.now, False))
+    worker._push = SimpleNamespace(send_pyobj=report)
+    worker.model_endpoint = SimpleNamespace(endpoint=SimpleNamespace(timeout=10))
+    worker.get_url = lambda info: "http://frontend"
+    info = SimpleNamespace(
+        credit_phase=key[0], phase_index=key[1], credit_num=key[2], x_request_id="r"
+    )
+    await worker.send_request(info, b"{}")
+
+
 class Frontend(threading.Thread):
     """The frontend LP, and the worker that carries its stream to the traffic LP."""
 
-    def __init__(self, endpoint, prefix, loop, held, drop=()) -> None:
+    def __init__(self, endpoint, prefix, loop, held, drop=(), refuse=()) -> None:
         super().__init__(name="frontend", daemon=True)
         self.endpoint, self.loop, self.held, self.drop = endpoint, loop, held, drop
+        self.refuse = refuse
         self.stamps, self.reports = addresses(prefix)
         self.rt = None
 
@@ -176,6 +226,13 @@ class Frontend(threading.Thread):
                     key, _, stamped = sub.recv_pyobj()
                     keys[stamped] = key
                 handled.add(seq)
+                if keys[seq] in self.refuse:  # answered 400 before it streams
+                    asyncio.run(_refused(rt, keys[seq], seq, push))
+                    ret = SimpleNamespace(credit=_credit(keys[seq][2]), error="400")
+                    self.loop.call_soon_threadsafe(
+                        asyncio.ensure_future, self.held("worker_0", ret)
+                    )
+                    continue
                 for i, offset in enumerate(EVENTS):
                     final = i == len(EVENTS) - 1
                     if not (final and keys[seq] in self.drop):
@@ -195,7 +252,9 @@ class Frontend(threading.Thread):
                 return
 
 
-async def _trace(endpoint, prefix, monkeypatch, *, requests, drop=(), logged=None):
+async def _trace(
+    endpoint, prefix, monkeypatch, *, requests, drop=(), logged=None, refuse=()
+):
     """Run `requests` turns, each `DELAY` after the last one's return."""
     comms = SimpleNamespace(create_pub_client=lambda address: None)
     monkeypatch.setattr(
@@ -229,7 +288,12 @@ async def _trace(endpoint, prefix, monkeypatch, *, requests, drop=(), logged=Non
 
     router.set_return_callback(on_return)
     frontend = Frontend(
-        endpoint, prefix, asyncio.get_running_loop(), router._on_return_callback, drop
+        endpoint,
+        prefix,
+        asyncio.get_running_loop(),
+        router._on_return_callback,
+        drop,
+        refuse,
     )
     frontend.start()
     await router.wait_for_workers(5)
@@ -304,6 +368,30 @@ def test_a_dropped_response_is_named_at_the_finish(ca, monkeypatch):
     # The router logged it and stopped the loop, which fails the timing manager.
     (message,) = logged
     assert re.search(named, message)
+
+
+def test_a_request_refused_before_it_streams_returns_at_its_answer_s_stamp(
+    ca, monkeypatch
+):
+    logged = []
+    try:
+        run = _run(
+            _trace(
+                ca.endpoint,
+                ca.prefix,
+                monkeypatch,
+                requests=3,
+                refuse={_key(1)},
+                logged=logged,
+            )
+        )
+    finally:
+        assert logged == []
+    assert run.traffic.rt.now == INF and run.sent == [0, 1, 2]
+    sent = ADMIT + EVENTS[-1] + STREAM_S + DELAY
+    refused = sent + ADMIT + STREAM_S  # answered as it is admitted
+    assert run.times[1] == {"sent": sent, "returned": refused}
+    assert run.times[2]["sent"] == refused + DELAY
 
 
 class IdleEngine(threading.Thread):
@@ -497,7 +585,7 @@ class ScriptedRuntime:
 
     def __init__(self, script, stream=STREAM) -> None:
         self.now, self.script, self.seq = 0.0, list(script), 0
-        self.stream, self.released = stream, {stream: set()}
+        self.stream, self.released = stream, collections.defaultdict(set)
         self.calls = []
 
     def stamp_send(self, ch, at=None):
@@ -1207,7 +1295,7 @@ def test_a_1p1d_run_file_sends_to_frontend_p_and_reads_from_frontend_d(
 ):
     """Behind a prefill-decode router, requests enter at frontend-P and the
     stream comes back from frontend-D, over the channels the run file's table
-    declares."""
+    declares; prefill's refusals come on a channel of their own."""
     pd = {"router_s": 2.0**-12, "kv_write_req_s": 2.0**-10}
     endpoint = f"inproc:test-traffic-lp-{uuid.uuid4().hex}"
     table = prefill_decode_table(**RUN, **pd)
@@ -1225,7 +1313,7 @@ def test_a_1p1d_run_file_sends_to_frontend_p_and_reads_from_frontend_d(
             traffic.send(_key(0))
             traffic._stamp_sends()  # as the hold does once aiperf has caught up
             traffic.rt.check_arrival("frontend-D->traffic:stream", 1.0, 0)
-            return traffic.rt.send_log, traffic.rt.unreleased
+            return traffic.rt.send_log, traffic.rt.unreleased, traffic.streams
         finally:
             for task in (*traffic._tasks, traffic.done):
                 task.cancel()
@@ -1233,12 +1321,13 @@ def test_a_1p1d_run_file_sends_to_frontend_p_and_reads_from_frontend_d(
             traffic._pull.close(linger=0)
 
     try:
-        sent, unreleased = _run(main())
+        sent, unreleased, streams = _run(main())
     finally:
         server.close()
     http = "traffic->frontend-P:http"
     assert sent == [(http, 0, table.lookahead(http))]
     assert unreleased == {("frontend-D->traffic:stream", 0): 1.0}
+    assert streams == ("frontend-D->traffic:stream", "frontend-P->traffic:answer")
 
 
 def test_behind_the_router_lp_requests_cancels_and_the_stream_cross_it(

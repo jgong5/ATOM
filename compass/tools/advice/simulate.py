@@ -38,7 +38,9 @@ import os
 import threading
 from pathlib import Path
 
+from compass.cost import node
 from compass.cost.artifacts.provenance import git_tree_root
+from compass.cost.records import READY_FILE, RUN_FILE
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import serve
@@ -58,7 +60,7 @@ UNSET = (
 )
 #: What a finished point's directory holds: the run summary, the run file and
 #: the client export.
-HELD = (compass_run.SUMMARY_FILE, serve.RUN_FILE, "artifacts/client_run.json")
+HELD = (compass_run.SUMMARY_FILE, RUN_FILE, "artifacts/client_run.json")
 
 
 def simulate(expansion: dict, judged: dict, found: dict, out: Path) -> dict:
@@ -79,14 +81,14 @@ def simulate(expansion: dict, judged: dict, found: dict, out: Path) -> dict:
     stopping = threading.Event()
     unset = None if os.environ.get("HARNESS_PYTHON") else UNSET
     with (
-        serve._stop_signals() as got,
+        node._stop_signals() as got,
         concurrent.futures.ThreadPoolExecutor(at_once) as pool,
     ):
         running = [pool.submit(_simulated, plan, stopping, unset) for plan in plans]
         while not all(f.done() for f in running):
             if got:
                 stopping.set()
-            concurrent.futures.wait(running, timeout=serve.POLL_S)
+            concurrent.futures.wait(running, timeout=node.POLL_S)
     if got:
         raise SystemExit(
             f"compass advice: stopped by signal {got[0]}; each finished point keeps "
@@ -192,7 +194,7 @@ def _try(plan: dict, stopping: threading.Event) -> tuple[str | None, float]:
     finished, else why not; and the CPU seconds its commands took."""
     at, ran = plan["at"], plan["ran"]
     server = check.launched(ran["server"], ran["env"], at, stopping.is_set)
-    ready, client_log = at / serve.READY_FILE, at.with_name(at.name + ".client.log")
+    ready, client_log = at / READY_FILE, at.with_name(at.name + ".client.log")
     said, cpu_s = [], 0.0
     served = ready.is_file() and not stopping.is_set()
     if served:

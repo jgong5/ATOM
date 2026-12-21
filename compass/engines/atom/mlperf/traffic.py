@@ -92,7 +92,7 @@ def channels(table):
     if finals:
         (stream,) = finals
     else:
-        (stream,) = names
+        (stream,) = [n for n in names if not n.endswith(":answer")]
     return http, tuple(also), cancel, stream, tuple(n for n in names if n != stream)
 
 

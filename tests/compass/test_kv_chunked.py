@@ -414,6 +414,73 @@ def test_a_write_request_after_prefill_s_timeout_fails_decode_s_receive(
     assert not pd.d.kv_connector.has_pending_work()
 
 
+def _idle_pass(engine, rt, t, **released):
+    """An idle engine's pass (`EngineCore.busy_loop` once `is_finished()`):
+    woken at `t` by an arrival or its own deadline, it runs the KV poll only
+    while `has_pending_kv_work` reports KV work pending."""
+    _at(rt, t, **released)
+    assert engine.is_finished(), "idle: nothing to schedule"
+    if engine.kv_connector.has_pending_work():
+        engine._update_from_kv_xfer_finished(KVConnectorOutput())
+
+
+def test_a_write_request_reaching_an_idle_prefill_fails_decode_s_receive(
+    chunked, seq_factory, monkeypatch
+):
+    """aiperf's teardown: the frontend aborts a chunked request prefill still
+    holds for decode's write request, and prefill goes idle; decode, told of no
+    abort, admits the request later. The write request fails on its arrival,
+    as at a busy prefill's KV poll and at Mooncake's write listener, and decode
+    ends the request. Before, an idle prefill counted no write request in its
+    socket as pending work, never polled, and decode held the request parked
+    for good (a MiniMax-M3.1-Flash 1P1D point at c = 128 never ended)."""
+    monkeypatch.setenv("ATOM_PD_FAILED_WRITE_HOLD_S", "5")
+    pd, tid = chunked, "teardown"
+    x = Sequence(
+        PROMPT,
+        4,
+        sampling_params=SamplingParams(max_tokens=1),
+        kv_transfer_params={
+            "do_remote_decode": True, "chunked_transfer": True, "transfer_id": tid
+        },
+    )  # fmt: skip
+    pd.p.add(x)
+    _forward(pd.p, pd.rt_p, 1.0)
+    assert x.status is SequenceStatus.WAITING, "held for decode's write request"
+    assert pd.p.abort_request(x.id)
+    assert pd.p.take_rejected() == [x]
+    _forward(pd.p, pd.rt_p, 2.0)
+    _idle_pass(pd.p, pd.rt_p, 3.0)
+    assert not pd.p.kv_connector.has_pending_work()
+
+    y = seq_factory(
+        PROMPT,
+        kv_transfer_params={
+            **TEMPLATE, "do_remote_prefill": True, "do_remote_decode": False,
+            "chunked_transfer": True, "transfer_id": tid, "remote_dp_rank": 0,
+        },
+    )  # fmt: skip
+    _at(pd.rt_d, 10.0)
+    pd.d.add(y)
+    pd.d.schedule()
+    pd.d._update_from_kv_xfer_finished(KVConnectorOutput())
+    a = 10.0 + L
+    assert y.status is SequenceStatus.WAITING_FOR_REMOTE_KVS
+
+    _idle_pass(pd.p, pd.rt_p, a, **{REQ: [(0, a)]})  # its arrival wakes prefill
+    notices = [(seq, at) for ch, seq, at in pd.rt_p.send_log if ch == DONE]
+    _at(pd.rt_d, a + 1.0, **({DONE: notices} if notices else {}))
+    pd.d._update_from_kv_xfer_finished(KVConnectorOutput())
+    for t in (a + 6.0, a + 6.5):  # past the failed write hold, then the next poll
+        _at(pd.rt_d, t)
+        pd.d._update_from_kv_xfer_finished(KVConnectorOutput())
+    assert y.status is SequenceStatus.FINISHED, "decode ends the failed receive"
+    assert y not in pd.d.waiting and y not in pd.d.running
+    assert [at for _, at in notices] == [pytest.approx(a + L)]
+    assert not pd.p.kv_connector.has_pending_work()
+    assert not pd.d.kv_connector.has_pending_work()
+
+
 def test_an_aborted_send_tells_decode_its_writer_failed(chunked, seq_factory):
     """A chunked request aborted after allocating stops its reads, and decode,
     which would otherwise wait for a write-done that never comes, hears of it."""

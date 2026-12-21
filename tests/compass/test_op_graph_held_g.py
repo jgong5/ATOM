@@ -35,7 +35,7 @@ from atom.compass.artifacts import (
 from atom.compass.artifacts.store import Recorded
 from atom.compass.capture import forward, graph_key, peers
 from atom.compass.capture.graph import Traced, to_json
-from atom.compass.run import _op_graphs
+from atom.compass.run import _op_graphs, traced_source
 from atom.compass.runner.overrides import PricedSteps
 
 DP, T = 8, 64
@@ -341,7 +341,7 @@ def test_a_graph_the_lookup_reads_is_read_once_and_frozen_out_of_the_collector(
     }
     for shape, graph in graphs.items():
         store.publish(
-            graph_key(at, shape),
+            graph_key(at, shape, traced_source()),
             provenance=stanza("compass trace ops"),
             topology=Topology(),
             conditions=run_readings(config.model),

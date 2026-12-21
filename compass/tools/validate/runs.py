@@ -102,10 +102,11 @@ from the simulated cell to each real run. The families:
   tokens, context tokens, and the cached fraction of a prefill step's context.
   Distance: the two-sample KS statistic. A distribution no run samples, as
   a decode side's cached fraction, is left out.
-- end to end, from the export: TTFT, TPOT (aiperf's inter-token latency) mean
-  and p50, request and output-token throughput. Distance `|a / b - 1|`.
-  `ungradeable` where the real spread exceeds the target (15% TTFT, 10% the
-  others); else `within target` where every result is inside it.
+- end to end, from the export: TTFT and TPOT (aiperf's inter-token latency)
+  at p90, request and output-token throughput. Distance `|a / b - 1|`.
+  `ungradeable` where the real spread exceeds the target, 10% for each;
+  else `within target` where every result is inside it. A run whose export
+  lacks one of them is refused, naming the field.
 
 Every metric is `inside the real spread` where each result is at most the
 spread, else `outside`.
@@ -133,7 +134,6 @@ from compass.cost.records import (
     served,
     sides,
 )
-from compass.engines.atom.drive import aiter_jit
 from compass.engines.atom.run import (
     CLIENT_DIR,
     ENGINE,
@@ -143,20 +143,19 @@ from compass.engines.atom.run import (
     SUMMARY_FILE,
     entries,
 )
+from compass.tools.drive import aiter_jit
 
 EXPORT = "artifacts/profile_export_aiperf.json"
 #: The export of the client run a `record` or `run` directory grades.
 CLIENT_RUN = "artifacts/client_run.json"
 #: The export's list of the earlier client runs against its servers.
 AFTER = "after"
-TARGET = {"ttft": 0.15}
-DEFAULT_TARGET = 0.10
+#: The one target of every end-to-end metric.
+TARGET = 0.10
 ASSUMED = "its engines read assumed memory_readings members: {}"
 END_TO_END = {
-    "ttft mean": ("time_to_first_token", "avg"),
-    "ttft p50": ("time_to_first_token", "p50"),
-    "tpot mean": ("inter_token_latency", "avg"),
-    "tpot p50": ("inter_token_latency", "p50"),
+    "ttft p90": ("time_to_first_token", "p90"),
+    "tpot p90": ("inter_token_latency", "p90"),
     "request throughput": ("request_throughput", "avg"),
     "output token throughput": ("output_token_throughput", "avg"),
 }
@@ -245,7 +244,16 @@ def _distributions(steps) -> dict:
     }
 
 
-def _end_to_end(export) -> dict:
+def _end_to_end(cell, export) -> dict:
+    """The end-to-end metrics `export`, `cell`'s, states; refuses it naming
+    each field it lacks."""
+    lacks = [
+        f"{k} {stat}"
+        for k, stat in END_TO_END.values()
+        if stat not in export.get(k, {})
+    ]
+    if lacks:
+        raise ValueError(f"{cell}'s {EXPORT} states no {lacks}; it is not graded")
     return {name: export[k][stat] for name, (k, stat) in END_TO_END.items()}
 
 
@@ -468,7 +476,7 @@ def _refuse_by_run_file(cell) -> None:
 
 def _read(cell, whole, simulated=False) -> dict:
     export = read_json(Path(cell) / EXPORT)
-    out = {"end to end": _end_to_end(export), "sides": {}}
+    out = {"end to end": _end_to_end(cell, export), "sides": {}}
     for side in sides(cell):
         steps, traces, _warmup = graded(side, cell, whole, simulated)
         out["sides"]["" if side == Path(cell) else f" {side.name}"] = {
@@ -488,21 +496,20 @@ DISTANCE = {
 }
 
 
-def _grade(family, name, real, simulated, d=None) -> dict:
+def _grade(family, real, simulated, d=None) -> dict:
     d = d or DISTANCE[family]
     spread = max(d(a, b) for a, b in permutations(real, 2))
     result = [d(simulated, r) for r in real]
     out = {"spread": spread, "result": result}
     if family != "distributions":
         out.update(real=real, simulated=simulated)
-    target = TARGET.get(name.split()[0], DEFAULT_TARGET)
     if family == "counts" and max(result) == 0:
         verdict = "exact"
-    elif family == "end to end" and spread > target:
+    elif family == "end to end" and spread > TARGET:
         verdict = "ungradeable"
     elif max(result) <= spread:
         verdict = "inside the real spread"
-    elif family == "end to end" and max(result) <= target:
+    elif family == "end to end" and max(result) <= TARGET:
         verdict = "within target"
     else:
         verdict = "outside"
@@ -562,7 +569,7 @@ def grade(real_cells, simulated_cell) -> dict:
 
     def every(family, theirs, mine) -> dict:
         return {
-            name: _grade(family, name, [t[name] for t in theirs], mine[name])
+            name: _grade(family, [t[name] for t in theirs], mine[name])
             for name in mine
             # A distribution no run samples, a decode side's cached fraction.
             if family != "distributions" or any(t[name] for t in (*theirs, mine))
@@ -579,10 +586,8 @@ def grade(real_cells, simulated_cell) -> dict:
         counts = report["counts" + at]
         totals = {k: counts["prefill tokens"][k] for k in ("real", "simulated")}
         requests = [t["requests"] for t in theirs], mine["requests"]
-        counts["prefill tokens"] = (
-            _grade("counts", "prefill tokens", *requests, _both) | totals
-        )
-        once = _grade("counts", "prefill tokens", *requests, _one_run) | totals
+        counts["prefill tokens"] = _grade("counts", *requests, _both) | totals
+        once = _grade("counts", *requests, _one_run) | totals
         one_run["one run" + at] = {"prefill tokens": once | {"verdict": "not gated"}}
     end = [r["end to end"] for r in real], simulated["end to end"]
     report["end to end"] = every("end to end", *end)

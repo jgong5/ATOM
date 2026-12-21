@@ -45,6 +45,7 @@ import time
 from functools import partial
 from pathlib import Path
 
+from compass.cost import node
 from compass.cost.artifacts import (
     ArtifactStore,
     Conditions,
@@ -57,10 +58,8 @@ from compass.cost.artifacts import (
     platform_of,
     roots_for,
 )
+from compass.cost.node import _device, _ptl, _stack, add_gpu_flag, hip_visible, smi
 from compass.cost.spec import SpecRefusal
-from compass.engines.atom.drive import serve
-from compass.engines.atom.drive.gpu import add_gpu_flag, hip_visible, smi
-from compass.engines.atom.drive.identity import _device, _ptl, _stack
 from compass.tools.drive import device_probe, pp_probe
 
 PROG = "compass measure device"
@@ -165,7 +164,7 @@ def _child(out: Path, task: str, gpus: tuple[int, ...], bdfs: list[str]) -> dict
     before, and then `_freed` finds the cards `bdfs` names idle.
     SIGINT and SIGTERM end the wait, never the stop: the process runs in its
     own session, so a command that ends first leaves it running."""
-    kfd = serve._kfd()
+    kfd = node._kfd()
     path = out / f"{task}-{'-'.join(map(str, gpus))}.json"
     argv = [sys.executable, "-m", MODULE, task, str(path)]
     if task == "pp":
@@ -173,15 +172,15 @@ def _child(out: Path, task: str, gpus: tuple[int, ...], bdfs: list[str]) -> dict
         argv[1:1] = run
     env = os.environ | {"HIP_VISIBLE_DEVICES": hip_visible(gpus)}
     log = path.with_suffix(".log")
-    with log.open("w") as f, serve._stop_signals() as stopped:
+    with log.open("w") as f, node._stop_signals() as stopped:
         probe = subprocess.Popen(
             argv, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True
         )
         try:
             while not stopped and probe.poll() is None:
-                time.sleep(serve.POLL_S)
+                time.sleep(node.POLL_S)
         finally:
-            serve._stop(probe.pid, kfd)
+            node._stop(probe.pid, kfd)
             code = probe.wait()
     if stopped:
         name = signal.Signals(stopped[0]).name
@@ -199,8 +198,8 @@ def _freed(bdfs: list[str]) -> None:
     while time.monotonic() - start < SETTLE_S and any(
         c["vram_used"] > device_probe.IDLE_BYTES for c in device_probe.cards(bdfs)
     ):
-        time.sleep(serve.POLL_S)
-    if (waited := time.monotonic() - start) > serve.POLL_S:
+        time.sleep(node.POLL_S)
+    if (waited := time.monotonic() - start) > node.POLL_S:
         print(f"waited {waited:.1f} s for the cards' memory to read idle")
 
 

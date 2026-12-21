@@ -36,11 +36,11 @@ from atom.compass.backends.cost import CostTerm, StepCost
 from atom.compass.backends.resolver import CostRefused, Refusal
 from atom.compass.backends.step_stub import StepStubBackend
 from atom.compass.drive import run as drive_run
-from atom.compass.drive import serve
 from atom.metrics.gpu import GPUForwardMetrics
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.cost.records import STEPS
 
 TIMER = "ATOM_ENABLE_METRICS_DEVICE_TIMER"
 #: Prompts longer than the token budget: ATOM prefills the first in two chunks,
@@ -230,7 +230,7 @@ def test_compass_run_starts_its_server_with_the_timer_on_unless_set(
         argv += ["--out", str(tmp_path / "prefill"), "--", "--model", str(tmp_path)]
         argv += ["--kv-transfer-config", kv]
     else:
-        steps = recorded(tmp_path, monkeypatch, SHORT) / serve.STEPS
+        steps = recorded(tmp_path, monkeypatch, SHORT) / STEPS
         plant(tmp_path, monkeypatch, steps, summary)
         argv = flags(tmp_path, "--step-stub", stub(tmp_path))
     (tmp_path / "planted.py").write_text(TIMED)

@@ -195,7 +195,7 @@ def test_the_earliest_of_each_kind_counts_until_it_is_released():
     assert ca.on_request(FD, NER, INF, pending[:1]) == []
     [(lp, g, released)] = ca.on_request(ROUTER, NER, INF, [])
     assert (lp, g, released[STREAM]) == (ROUTER, 0.002, [(0, 0.002)])
-    assert ca._cfirst[ROUTER] == [INF, 0.003, INF]  # http, relay, stream
+    assert ca._cfirst[ROUTER] == [INF, INF, 0.003, INF]  # answer, http, relay, stream
 
 
 @pytest.mark.parametrize(

@@ -60,13 +60,14 @@ from atom.compass.artifacts import (
     member_name,
     platform_of,
 )
-from atom.compass.drive import aiter_jit, gpu, jit_cache, measure_memory, serve
-from atom.compass.drive.gpu import GpuRefusal
 from atom.compass.memory import ModelTerms, device_readings, reserves
 from atom.compass.memory.check import STORAGE
 from atom.compass.memory.readings import MemoryReadings
 from atom.compass.run import memory
 from atom.compass.spec import MachineSpec, SpecRefusal
+from compass.cost import node
+from compass.cost.node import GpuRefusal
+from compass.engines.atom.drive import gpu, measure_memory, serve
 
 MACHINE = MachineSpec.from_mapping(copy.deepcopy(DOCUMENT))
 PLATFORM = machine_platform(MACHINE)
@@ -138,10 +139,10 @@ def a_start(tmp_path, monkeypatch, stack):
     empty directories of the test's own, so a compile elsewhere in the
     container while it runs reaches no store."""
     r, out = tp2(tmp_path), tmp_path / "out"
-    roots = {tmp_path / "roots" / compiler: compiler for compiler in jit_cache.RULES}
+    roots = {tmp_path / "roots" / compiler: compiler for compiler in node.RULES}
     for root in roots:
         root.mkdir(parents=True)
-    monkeypatch.setattr(aiter_jit, "_roots", lambda: roots)
+    monkeypatch.setattr(node, "_roots", lambda: roots)
 
     class Engine:
         pid = left_group()
@@ -415,7 +416,7 @@ def test_the_after_check_waits_for_kfd_to_free_what_the_engine_left(
     kfd, members = tmp_path / "kfd", tmp_path / "members"
     rank = kfd / "proc" / "3362894"
     rank.parent.mkdir(parents=True)
-    monkeypatch.setattr(serve, "KFD", kfd)
+    monkeypatch.setattr(node, "KFD", kfd)
     smi = tmp_path / "bin" / "rocm-smi"
     listed = f"[ -d {rank} ] && printf 'PID 3362894 is using 1 DRM device(s):\\n5\\n'\n"
     smi.write_text(
@@ -452,7 +453,7 @@ def test_the_after_check_waits_for_kfd_to_free_what_the_engine_left(
 def test_a_member_that_stays_fails_the_after_check_naming_it(
     tmp_path, group_start, monkeypatch
 ):
-    monkeypatch.setattr(serve, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
 
     with pytest.raises(GpuRefusal) as refused:
         measure_memory.main(group_start("stays"))
@@ -494,7 +495,7 @@ def test_a_signal_to_the_command_leaves_no_member_of_the_engine_alive(
     kill = os.killpg
     _, argv = a_start(tmp_path, monkeypatch, STACK)
     monkeypatch.setattr(os, "killpg", kill)
-    monkeypatch.setattr(serve, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
     members, leader, ended = (tmp_path / n for n in ("members", "leader", "ended"))
     group = [sys.executable, "-c", GROUP + "import time\ntime.sleep(600)\n"]
 
