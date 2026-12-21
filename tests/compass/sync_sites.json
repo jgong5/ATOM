@@ -426,11 +426,11 @@
    "mechanism_why": "after the finish, so outside the simulated window; the wall bound only turns a missing hand-in into an error naming it"
   },
   {
-   "id": "compass/engines/atom/run/__init__.py::_trace_process::ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)::thread_start#0",
+   "id": "compass/engines/atom/run/__init__.py::_trace_process::ProcessPoolExecutor( 1, mp_context=spawn, initializer=enable_orphan_reaping )::thread_start#0",
    "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_trace_process",
    "call": "ProcessPoolExecutor",
-   "expr": "ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)",
+   "expr": "ProcessPoolExecutor( 1, mp_context=spawn, initializer=enable_orphan_reaping )",
    "shape": "thread_start",
    "peer": "none",
    "lp": "engine",
