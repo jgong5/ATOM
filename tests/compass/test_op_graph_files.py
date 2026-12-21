@@ -7,8 +7,10 @@ of it answers a run's lookup and `measure ops` while both read as they did:
 an edit to a file of the root it never imported nor read keeps it; an edit to
 the module or to the data file misses, and the run traces the shape again and
 publishes its graph beside the old one. A reader that traces nothing names
-each file that reads otherwise. A real capture states the files it ran and
-read under ATOM's and aiter's roots, Compass's own left out.
+each file that reads otherwise. A file of FlyDSL's cache, which a trace
+fills as it compiles, is none of them: a container without it reads the
+graph. A real capture states the files it ran and read under ATOM's and
+aiter's roots, Compass's own left out.
 
 No device: but for the real capture, the one root is a package this test
 writes, and a run's lazy traces take a stand-in tracer, in a thread of this
@@ -20,6 +22,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -175,6 +178,30 @@ def test_a_reader_that_traces_nothing_names_each_file_that_reads_otherwise(
     assert named in str(bench.value)
     lookup = compass_run._op_graphs(str(store.root), config, ARCH)
     assert named in lookup("decode", 2, 2)
+
+
+def test_a_graph_whose_trace_built_flydsl_cache_files_answers_without_them(
+    monkeypatch, tmp_path, config, root  # noqa: F811
+):
+    """FlyDSL's cache, which aiter points into its own tree, holds an entry
+    the trace compiled and read: the graph states the files it ran and read
+    but that one, and a lookup in a container of the same tree that lacks the
+    cache finds it."""
+    cache = root / "jit" / "flydsl_cache"
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(cache))
+    built = cache / "aot" / "a3b79e68" / "bmm_a8w8_mxscale_gfx950" / "4888.json"
+    built.parent.mkdir(parents=True)
+    built.write_text("{}")
+    forward.watch_reads()
+    built.read_text()
+    store = ArtifactStore(tmp_path / "store")
+    key, files = published(store, config, root)
+    shutil.rmtree(cache)
+    forget()
+
+    at = key.values["structure"]
+    assert capture.lookup(store, at, "decode B=2", traced_source()) == key
+    assert sorted(files["watched"]) == ["__init__.py", "ran.py", "table.json"]
 
 
 def test_a_graph_keyed_by_its_files_answers_under_its_torch_alone(
