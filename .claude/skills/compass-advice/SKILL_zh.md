@@ -64,6 +64,9 @@
 - PD 配比写成一个形状维度，每个值是 `{"deployment": "<x>p<y>d"}`，两侧只在 `common` 里写一次；并行策略写成
   设置某一侧 TP、DP 或 EP 参数的取值；
 - recipe 里某个值随并发变化时，每个并发一个候选：一侧多于一个实例时，`per_concurrency` 会被拒绝；
+- 给定 GPU 和节点预算、不列形状和实例数时：用 `*-budget-*.json` 模板，按
+  [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 填写，`mooncake_store` 每个 prefill
+  world 一个 entry，`margins` 只在用户要放宽某个 margin 时写；
 - `backend` 按用户的选择写：用 step linear law 就不写，用 roofline 写 `step_roofline`。
 
 ## 第 2 步：检查
@@ -109,6 +112,11 @@ cell X 这一对和 IRSW4 录的参数逐项相同，它等 [#4691](https://gith
 每个 GPU 步骤都要在它的机器上单独跑。之后再运行 `compass advice SPACE OUT`，可以过一阵再跑，也可以在新会话里跑，
 SPACE 和 OUT 不变。
 
+预算空间用 step linear law 时，只校准界没有排除的 layout：按
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 加 `--roofline` 运行，把每个 `open`
+layout 的命令按最高界从高到低给用户看；`bounded out` 或 `past 1 + s` 的 layout 不用校准。每次校准之后，先用不变的
+SPACE 重跑，再放宽 margin。
+
 ## 第 4 步：寻优
 
 一对的两侧都在各自的 key 上之后，这一对上的所有形状都可搜索：重新运行 `compass advice SPACE OUT`，让它仿真。重跑会
@@ -127,13 +135,15 @@ SPACE 和 OUT 不变。
 ## 第 6 步：报告
 
 按打印的结果表（每个点带它的 SLO 标记）、`OUT/dashboard.html`、每个点的评分状态和外推占比、第 5 步的误差，以及寻优遇到的每条
-下面列的限制。
+下面列的限制。预算空间还要报告每个 cell 的输出行：每个跳过及其界、注明 `unproven` 的地方、在点数上限处仍 open 的每个
+部署，以及最后一行。
 
 ## 限制
 
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
   （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
+- 预算寻优：见指南[该节](../../../scripts/compass/ADVICE.md#a-budget-search-budget)链接的未决问题。
 
 ## 常见问题
 
