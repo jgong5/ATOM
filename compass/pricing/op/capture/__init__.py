@@ -16,7 +16,10 @@ batch its later passes ran at, `draft_bs`, else to that rung, and the rows its
 first pass gathered, `draft_moe_rows`, and a sampling prefill's or DP middle
 chunk's drafter at its `draft_bs`, else at its rows, where that differs from
 its target's shape; a step that
-replays no graph yet pads past its rows, `target_bs`, at that width. Under
+replays no graph yet pads past its rows, `target_bs`, at that width. A DP
+rank's dummy forward at a step its group prefills is a prefill of one token
+over one row at the group's `moe_rows`, unpadded, as the op-level backend
+prices that rank (`step_linear.dummy_view`). Under
 `--enable-tbo` a step its DP group split is its two
 micro-batches, each a prefill at its own tokens and the group's rows of it,
 by the split ATOM's feature provider rebuilds from every rank's line; a population's
@@ -157,8 +160,9 @@ def main(argv: list[str]) -> None:
 
 
 def population_shapes(names, tbo=False, run_drafts=0):
-    """The shape of each step the record directories `names` hold, DP's dummy
-    runs aside; under two-batch overlap (`tbo`) a split step's two
+    """The shape of each step the record directories `names` hold, a DP
+    rank's dummy forward at a step its group prefills among them; under
+    two-batch overlap (`tbo`) a split step's two
     micro-batches' (`population_steps`), and its whole step's under a drafter
     of `run_drafts` tokens; each drafter's too."""
     steps = population_steps(names, tbo, drafters=True, run_drafts=run_drafts)
@@ -166,8 +170,8 @@ def population_shapes(names, tbo=False, run_drafts=0):
 
 
 def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
-    """Each step the record directories `names` hold, DP's dummy runs aside,
-    of pipeline stage `stage` (above 0, its records ``pp<k>.dp<r>.jsonl``),
+    """Each step the record directories `names` hold, of pipeline stage
+    `stage` (above 0, its records ``pp<k>.dp<r>.jsonl``),
     as its shape, the one the op-level backend prices it at
     (`op_graph.step_shape`), with the rows its DP group's MoE
     gathered (`moe_rows`), and its step-record line, marked with how many of
@@ -193,7 +197,10 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     unsplit step's, where its drafter is read, come before its micro-batches;
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
-    (`forward.Shape.verifies`)."""
+    (`forward.Shape.verifies`). A dummy forward of a rank of a DP group, its
+    line holding a prefill row, is one row of one token that samples, at no
+    padded width, as the op-level backend prices that rank
+    (`step_linear.dummy_view`); any other dummy forward is no step."""
     from compass.cost.features import provider
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
@@ -218,7 +225,11 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                 splits[step] = tbo_split([r[step] for r in at])
         for rank, line in ((r, s) for r, lines in enumerate(ranks) for s in lines):
             if line["is_dummy_run"]:
-                continue
+                held = line.get("rows")
+                if dp < 2 or not held or held[0][2]:
+                    continue
+                line = line | {"rows": [[1, 1, False]], "produces_output": True}
+                line |= {"draft_bs": None, "target_bs": None}
             line["group_dummies"] = dummies[line["step"]]
             if dp > 1:
                 line["group_max_tokens"] = peaks[line["step"]]
