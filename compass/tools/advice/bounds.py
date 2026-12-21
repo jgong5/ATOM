@@ -77,11 +77,6 @@ class Bound(NamedTuple):
         """The lesser bound, the most the deployment can serve."""
         return min(self.closed_loop, self.estimate)
 
-    @property
-    def by(self) -> str:
-        """The margin the lesser bound rests on."""
-        return "closed-loop" if self.closed_loop <= self.estimate else "estimate"
-
 
 def closed_loop(lanes, gpus: int, margin: float = 0.0) -> float:
     """C x (ISL + OSL) / (Z x G), times one plus `margin`: the tokens a
