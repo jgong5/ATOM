@@ -1,0 +1,210 @@
+diff --git a/compass/core/clock_transport/service.py b/compass/core/clock_transport/service.py
+index 43cde4e..20f7e46 100644
+--- a/compass/core/clock_transport/service.py
++++ b/compass/core/clock_transport/service.py
+@@ -33,7 +33,11 @@ client's connection is no longer bound, and its end ends nothing.
+ 
+ Frames and closes reach the serve side as bytes: a carrier hands it encoded
+ frames and it decodes them, so the in-process carrier here moves the same bytes
+-a socket would; a socket's end reaches it as a ``None`` request. An address
++a socket would; a socket's end reaches it as a ``None`` request. The one
++exception is the serving process's own LP (`connect_here`): its requests and
++grants cross as the message tuples their binary frames decode to
++(`_HereConnection`), a frame's encoding and decoding being most of an
++in-process call's own cost (jgong5/ATOM#5151). An address
+ bound with a binary frame (`wire.pack`), as every connection here binds, gets
+ its grants in them; atomesh's router binds with JSON and gets JSON. An LP waits
+ for its reply on its own slot and under no lock shared with another connection,
+@@ -53,7 +57,7 @@ import os
+ import queue
+ import threading
+ 
+-from compass.core.clock import ClockAbort, LpId, lp_table_dump
++from compass.core.clock import ClockAbort, LpId, Released, lp_table_dump
+ from compass.core.runtime import DIAG_S
+ 
+ from .wire import (
+@@ -147,6 +151,17 @@ class _Server:
+             )
+         self._serve(address, message, None)
+ 
++    def _submit_here(self, address, message: tuple) -> None:
++        """Serve one request of the serving process's own LP, bound to
++        `address` by `_HereConnection`: the message tuple a frame of it
++        decodes to (`_here_request`), not the frame."""
++        if message[0] not in REQUESTS:
++            raise MalformedMessage(
++                f"{address} sent {message[0]}; a bound connection sends only "
++                + ", ".join(REQUESTS)
++            )
++        self._serve(address, _here_request(*message), None)
++
+     def _closed(self, address, slot) -> None:
+         """The connection bound to `address`, replying through `slot`, closed."""
+         self._serve(address, None, slot)
+@@ -321,19 +336,65 @@ class _ReadableSlot:
+ class _HereConnection(_Connection):
+     """A connection from the process that serves the endpoint, whatever its
+     scheme: no socket, and `fileno` is readable while a reply waits, as a
+-    socket's is."""
++    socket's is.
++
++    Its requests and grants cross as the message tuples their binary frames
++    decode to, unframed (jgong5/ATOM#5151): a request's lists are the
++    sender's to give (`LPRuntime` builds them for the request and keeps none),
++    and a grant's releases are copied as decoding copies them
++    (`_here_grant`). A refusal still crosses as its frame."""
+ 
+     def __init__(self, server: _Server, lp: LpId, member: str | None = None) -> None:
+         self._server = server
+         self._lp, self._slot, self.joined = server.bind(
+             pack((BIND, lp, member)), _ReadableSlot()
+         )
++        with server._lock:
++            server._framing[self._lp] = _here_grant
+         self.member = member
+ 
++    def send(self, request: tuple) -> None:
++        self._server._submit_here(self._lp, request)
++
++    def recv(self) -> tuple:
++        frame = self._slot.get()
++        if type(frame) is tuple:
++            return frame[1:]
++        _, *reply = _reply(frame)
++        return tuple(reply)
++
+     def fileno(self) -> int:
+         return self._slot.fileno()
+ 
+ 
++def _here_request(kind, t, log, t_daemon, *more) -> tuple:
++    """A request as `wire.decode` reads its binary frame, but for the checks
++    of a peer's frame: the times as floats, the rest the sender's own."""
++    return (kind, float(t), log, float(t_daemon), *more)
++
++
++def _here_grant(message: tuple) -> tuple:
++    """A grant as `wire.decode` reads the binary frame `wire.pack` makes of
++    it: its time and ceiling, never NaN, as floats, its releases in a
++    `Released` of their own, with ``wide``, ``horizon`` and ``stopped`` as
++    the frame carries them."""
++    _, g, released, *ended = message
++    ceiling = getattr(released, "ceiling", None)
++    if math.isnan(g) or ceiling is not None and math.isnan(ceiling):
++        raise MalformedMessage(
++            f"{message!r} is not a message: a grant's time and ceiling are "
++            f"never NaN: {g}, {ceiling}"
++        )
++    out = Released({c: list(msgs) for c, msgs in released.items()})
++    out.ceiling = None if ceiling is None else float(ceiling)
++    for k in ("wide", "horizon"):
++        if (v := getattr(released, k, None)) is not None:
++            setattr(out, k, float(v))
++    if getattr(released, "stopped", False):
++        out.stopped = True
++    return (GRANT, float(g), out, *ended)
++
++
+ def serve(
+     authority, endpoint: str = DEFAULT_ENDPOINT, diag_s: float = DIAG_S
+ ) -> _Server:
+diff --git a/tests/compass/clock/test_here_connection.py b/tests/compass/clock/test_here_connection.py
+new file mode 100644
+index 0000000..c8d2a43
+--- /dev/null
++++ b/tests/compass/clock/test_here_connection.py
+@@ -0,0 +1,93 @@
++# SPDX-License-Identifier: MIT
++# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
++# Copyright (c) 2026 ATOM Project Contributors
++"""The serving process's own LP (`connect_here`) hands its requests and takes
++its grants as the message tuples their binary frames decode to, unframed
++(jgong5/ATOM#5151): each crossing equals the frame's round trip, the grant's
++attributes included, and leaves the authority none of its own objects."""
++
++import math
++
++import pytest
++
++from atom.compass.clock import NER, TAR, ClockAuthority, Released
++from atom.compass.clock_transport import connect, connect_here, decode, serve, service
++from atom.compass.clock_transport.wire import GRANT, MalformedMessage, pack
++
++from .test_clock_transport import AB, A, B, _later, _result, _table
++
++INF = math.inf
++
++
++def _released(ceiling=None, wide=None, horizon=None, stopped=False, **msgs):
++    out = Released(msgs)
++    out.ceiling, out.wide, out.horizon, out.stopped = ceiling, wide, horizon, stopped
++    return out
++
++
++GRANTS = [
++    (GRANT, 0.7, _released()),
++    (GRANT, 2, _released(ceiling=3, **{AB: [(0, 0.7), (1, 1.5)]})),
++    (GRANT, 1.0, _released(ceiling=2.5, wide=4.0, horizon=9.0, **{AB: []})),
++    (GRANT, INF, _released(stopped=True), 3),
++    (GRANT, 5.0, _released(ceiling=-INF), 0),
++]
++
++
++def _same(a: tuple, b: tuple) -> None:
++    assert a == b and [type(x) for x in a] == [type(x) for x in b]
++    for x, y in zip(a, b):
++        if isinstance(x, Released):
++            assert type(y) is Released
++            for k in ("ceiling", "wide", "horizon", "stopped"):
++                assert getattr(x, k) == getattr(y, k)
++                assert type(getattr(x, k)) is type(getattr(y, k))
++
++
++@pytest.mark.parametrize("grant", GRANTS)
++def test_a_grant_crosses_as_its_frame_decodes(grant):
++    here = service._here_grant(grant)
++    _same(here, decode(pack(grant)))
++    released, crossed = grant[2], here[2]
++    assert crossed is not released
++    assert all(crossed[c] is not released[c] for c in released)
++
++
++@pytest.mark.parametrize("ceiling", [math.nan, None])
++def test_a_nan_grant_is_refused_as_its_frame_is(ceiling):
++    grant = (GRANT, math.nan if ceiling is None else 1.0, _released(ceiling=ceiling))
++    with pytest.raises(MalformedMessage):
++        pack(grant)
++    with pytest.raises(MalformedMessage):
++        service._here_grant(grant)
++
++
++@pytest.mark.parametrize(
++    "request_",
++    [
++        (NER, INF, [], INF),
++        (TAR, 1, [(AB, 0, 0.7)], INF),
++        (TAR, 2.0, [(AB, 1, 2.5)], 7, [("TAR", 1.5, 1.5, 0)], False),
++        (TAR, 2.0, [], INF, [], True, [3.0, 4.0], [(AB, 2.0)], 1.5),
++    ],
++)
++def test_a_request_crosses_as_its_frame_decodes(request_):
++    _same(service._here_request(*request_), decode(pack(request_)))
++
++
++def test_an_lp_in_the_serving_process_is_served_and_granted_unframed():
++    """The held NER of the serving process's LP is granted by the other LP's
++    TAR as over a frame, in a `Released` of its own."""
++    server = serve(ClockAuthority(_table()), "tcp://127.0.0.1:0")
++    try:
++        b = connect_here(B, server.endpoint)
++        a = _result(_later(connect, A, server.endpoint))
++        b.send((NER, INF, [], INF))
++        _result(_later(a.send, (TAR, 1.0, [(AB, 0, 0.7)], INF)))
++        got = _result(_later(b.recv))
++        assert got == (0.7, {AB: [(0, 0.7)]}) and type(got[1]) is Released
++        assert _result(_later(a.recv)) == (1.0, {})
++        a.close()
++        b.close()
++    finally:
++        server.close()

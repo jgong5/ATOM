@@ -1,0 +1,122 @@
+diff --git a/compass/core/loop.py b/compass/core/loop.py
+index 24ffbd7..13c1301 100644
+--- a/compass/core/loop.py
++++ b/compass/core/loop.py
+@@ -1236,9 +1236,6 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
+         # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: the two later steps' loop seconds
+         # (`SimExecutor._uv_step`), set by the first HTTP request's channel.
+         self.uv_step_s: tuple[float, float] | None = None
+-        # Under it, a released request not yet read holds the loop's idle
+-        # point (`unread_holds`).
+-        self.uv_unread = intake_uvloop()
+         # Per output thread: its width-1 station, its open job, and the callbacks
+         # that job posted.
+         self.detok = threading.local()
+@@ -1645,15 +1642,16 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
+             )
+ 
+     def unread_holds(self) -> bool:
+-        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, whether a released request
+-        is not yet read, so the loop is not idle at this instant: a poll
+-        phase or a turn that `SimExecutor.placed` lets go on finds every
+-        request released by then waiting, as `_polls` and `_give_turns` state,
+-        however late on the wall the sender's socket brought its bytes (the
+-        router stamps a request as it places it and writes it afterwards, so
+-        the clock can release it first). Without it (the turn path) it holds
+-        nothing, as before."""
+-        return self.uv_unread and self.unread() is not None
++        """Whether a released request is not yet read, so the loop is not idle
++        at this instant: a poll phase (``COMPASS_HTTP_INTAKE_UVLOOP=1``) or a
++        turn that `SimExecutor.placed` lets go on finds every request released
++        by then waiting, as `_polls` and `_give_turns` state, however late on
++        the wall the sender's socket brought its bytes (the router stamps a
++        request as it places it and writes it afterwards, so the clock can
++        release it first). On the turn path too: there a turn given before
++        the bytes came went to the requests already read, and which ones that
++        was depended on the wall (jgong5/ATOM#5151)."""
++        return self.unread() is not None
+ 
+ 
+ class CompassSelector(selectors.DefaultSelector):
+diff --git a/tests/compass/test_compass_event_loop.py b/tests/compass/test_compass_event_loop.py
+index 5429db7..79d3ac6 100644
+--- a/tests/compass/test_compass_event_loop.py
++++ b/tests/compass/test_compass_event_loop.py
+@@ -2433,6 +2433,77 @@ def test_under_uvloop_a_request_released_unread_is_read_in_the_next_poll_however
+     assert [entered[seq] for seq in range(2)] == pytest.approx([e0, e1])
+ 
+ 
++@pytest.mark.parametrize("late", [0.0, 0.5])
++def test_a_request_released_unread_takes_its_turn_however_late_its_bytes_come(
++    run, monkeypatch, tmp_path, late
++):
++    # The turn path: request 1 arrives inside request 0's turn and waits; request
++    # 2, its body smaller, arrives the instant 0's turn ends (exact in binary),
++    # its bytes `late` wall seconds after the start, past its release when
++    # late. The loop is not idle at that instant while 2 is unread, so 2 waits
++    # with 1 for the next turn and takes it, as with its bytes on time. Before,
++    # the loop went idle without it and gave 1 that turn (jgong5/ATOM#5151).
++    monkeypatch.delenv(INTAKE_ORDER_ENV, raising=False)
++    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
++    fixed, per_byte = 0.0, 2.0**-20
++    _intake_run_file(monkeypatch, tmp_path, (fixed, per_byte))
++    sends, stamps = [0.0, 1e-4, 0.5], queue.Queue()
++
++    def traffic():
++        rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
++        rt.start_run()
++        for at in sends:
++            rt.advance_to(at)
++            stamps.put(rt.stamp_send(HTTP))
++        rt.next_event(INF)
++        rt.close()
++
++    thread = threading.Thread(target=traffic, name="traffic", daemon=True)
++    thread.start()
++    arrivals = [at + TABLE.lookahead(HTTP) for at in sends]
++    sizes, entered = [2**19, 600000, 1000], {}
++
++    async def app(scope, receive, send):
++        entered[_stamp(scope)[1]] = asyncio.get_running_loop().time()
++
++    def request(seq):
++        scope = {
++            "type": "http",
++            "headers": [(b"x-test-stamp", b"%r %d" % (arrivals[seq], seq))],
++        }
++
++        async def receive():
++            return {"type": "http.request", "body": b"x" * sizes[seq]}
++
++        return scope, receive, None
++
++    loop = CompassEventLoop()
++
++    async def go():
++        channel = HttpChannel(app, _stamp)
++        came = loop.create_future()
++        threading.Timer(late, loop.call_soon_threadsafe, (came.set_result, None)).start()
++
++        async def third():
++            await came
++            await channel(*request(2))
++
++        await asyncio.gather(channel(*request(0)), channel(*request(1)), third())
++
++    try:
++        loop.run_until_complete(go())
++        loop.run_forever()
++    finally:
++        thread.join(10)
++    loop.close()
++    assert [stamps.get(timeout=10) for _ in sends] == list(zip(arrivals, range(3)))
++    e0 = arrivals[0] + sizes[0] * per_byte
++    e2 = e0 + sizes[2] * per_byte
++    e1 = e2 + sizes[1] * per_byte
++    print(f"\n  late {late}: app entered at {entered}")
++    assert [entered[seq] for seq in (0, 2, 1)] == pytest.approx([e0, e2, e1])
++
++
+ def test_under_uvloop_each_read_takes_the_interpreter_lock(run, monkeypatch, tmp_path):
+     # COMPASS_TOKENIZER_GIL=1: a poll phase's reads are the loop's own work and
+     # hold the lock, each waiting for it as a turn's intake does; here the lock

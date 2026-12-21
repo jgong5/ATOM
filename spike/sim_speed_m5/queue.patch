@@ -1,0 +1,11 @@
+--- a/spike/queue.sh	2026-12-17 21:24:48.000000000 -0600
++++ b/spike/queue.sh	2026-12-21 00:57:52.000000000 -0600
+@@ -11,7 +11,7 @@
+ log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$RUNS/queue.log"; }
+ one() {  # TAG TIMEOUT CMD...
+   local tag=$1 to=$2; shift 2
+-  flock "$LOCK" docker exec -w / -e CPUS="$CPUS" -e SIBS="$SIBS" -e ATOMESH="$ATOMESH" -e RUNS="$RUNS" "$CONTAINER" \
++  flock "$LOCK" docker exec -w / -e CPUS="$CPUS" -e SIBS="$SIBS" -e ATOMESH="$ATOMESH" -e RUNS="$RUNS" -e IN="${IN:-/tmp/xingjche_spk/4921/in}" ${TRACE:+-e COMPASS_TRACE_DIR="$RUNS/$tag/frames" -e COMPASS_TRACE_HZ=${TRACE_HZ:-50}} ${XENV:-} "$CONTAINER" \
+     nice -n 0 timeout "$to" bash "$TREE/spike/$@" > "$RUNS/$tag.out" 2>&1
+ }
+ mkdir -p "$RUNS"

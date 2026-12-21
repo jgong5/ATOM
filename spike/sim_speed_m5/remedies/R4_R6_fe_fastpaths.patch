@@ -1,0 +1,610 @@
+diff --git a/compass/engines/atom/run/fe_fastpaths.py b/compass/engines/atom/run/fe_fastpaths.py
+index 4f64e34..3130165 100644
+--- a/compass/engines/atom/run/fe_fastpaths.py
++++ b/compass/engines/atom/run/fe_fastpaths.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: MIT
+-"""A simulated frontend's streamed body messages through anyio's memory object
+-streams and uvicorn's h11 send, with less generic machinery per call.
++"""A simulated frontend's streamed body messages through Starlette's
++``BaseHTTPMiddleware``, anyio's memory object streams and uvicorn's h11 send,
++with less generic machinery per call.
+ 
+ Starlette's ``BaseHTTPMiddleware`` hands each body message of a response on
+ through an anyio memory object stream, and uvicorn's H11 protocol frames each
+@@ -11,14 +12,22 @@ LP's clock stands still, so every other LP waits on its wall time.
+ `install` replaces, once a process:
+ 
+ - ``MemoryObjectReceiveStream.receive`` and ``MemoryObjectSendStream.send``
+-  with anyio's own code on its asyncio backend, that backend looked up once
+-  rather than for each checkpoint, event and task. A waiting receiver is built
++  with anyio's own code on its asyncio backend, flattened: each checkpoint
++  the bare yield ``sleep(0)`` awaits, each wait the one future
++  ``asyncio.Event.wait`` awaits (`_Event`), and a waiting receiver's task
++  only what anyio reads of it (`_TaskInfo`), so a resumed task steps through
++  fewer coroutine frames (jgong5/ATOM#5151). A waiting receiver is built
+   without calling the subscripted generic, which only records the alias on it.
+ - uvicorn's H11 ``RequestResponseCycle.send``, for a body message with more
+   to come on a chunked response under way: the chunk h11 frames for it,
+   ``<length in hex> CRLF <body> CRLF``, in the one ``transport.write`` uvicorn
+   makes of it. h11 changes no state for such a send. Any other message, and
+   any sent while writing is paused, takes uvicorn's own send.
++- Starlette's ``BaseHTTPMiddleware.__call__`` with its own code, its
++  ``call_next``'s response taking each body message off the memory object
++  stream in its own call, not through the async generator ``body_stream``
++  and the stream's ``__anext__`` (`_middleware_call`); each of ATOM's two
++  middlewares hands every chunk on so (jgong5/ATOM#5151).
+ 
+ Each keeps every await, so the loop's task switches and their order are the
+ libraries' own, and every byte. Each is written against the library versions
+@@ -26,19 +35,28 @@ libraries' own, and every byte. Each is written against the library versions
+ the event loop running, and a simulated frontend runs asyncio's alone.
+ """
+ 
++import asyncio
+ import functools
+ import logging
++import weakref
+ from importlib import metadata
+ 
+ logger = logging.getLogger("atom")
+ 
+-#: The library versions the fast paths are written against.
++#: The library versions the fast paths are written against, each library's
++#: versions whose replaced code is the same.
+ #: uvicorn 0.56.0's ``RequestResponseCycle.send`` differs from 0.54.0's only
+ #: where it starts a response (``Connection: close`` once a connection outlives
+ #: ``limit_connection_max_age``); a body message takes the same path. 0.57.0's
+ #: is 0.56.0's: 0.57.0 adds a lame duck to ``H11Protocol`` (a deadline at
+-#: ``connection_made``, ``retire``), outside the send.
+-CHECKED = {"anyio": "4.16.0", "h11": "0.16.0", "uvicorn": "0.57.0"}
++#: ``connection_made``, ``retire``), outside the send. 0.58.0's ``h11_impl``
++#: is 0.57.0's (the 12-20 nightly image's uvicorn; jgong5/ATOM#5151).
++CHECKED = {
++    "anyio": ("4.16.0",),
++    "h11": ("0.16.0",),
++    "starlette": ("1.11.2",),
++    "uvicorn": ("0.57.0", "0.58.0"),
++}
+ #: The attribute marking a method this module installed; its ``__wrapped__``
+ #: is the method it replaced.
+ _INSTALLED = "compass_fe_fastpath"
+@@ -60,6 +78,10 @@ def install() -> None:
+         from uvicorn.protocols.http.h11_impl import RequestResponseCycle
+ 
+         _replace(RequestResponseCycle, "send", _with_chunk_fast_path)
++    if _checked("starlette"):
++        from starlette.middleware.base import BaseHTTPMiddleware
++
++        _replace(BaseHTTPMiddleware, "__call__", lambda _: _middleware_call())
+ 
+ 
+ @functools.cache
+@@ -71,15 +93,15 @@ def _version(dist: str) -> str | None:
+ 
+ 
+ def _checked(*dists: str) -> bool:
+-    """Whether each of `dists` is installed at its `CHECKED` version."""
+-    off = [d for d in dists if _version(d) != CHECKED[d]]
++    """Whether each of `dists` is installed at one of its `CHECKED` versions."""
++    off = [d for d in dists if _version(d) not in CHECKED[d]]
+     for d in off:
+         logger.info(
+-            "compass: %s is %s, not the %s its fast path is written against; "
+-            "it runs its own code",
++            "compass: %s is %s, not one of the %s its fast path is written "
++            "against; it runs its own code",
+             d,
+             _version(d),
+-            CHECKED[d],
++            ", ".join(CHECKED[d]),
+         )
+     return not off
+ 
+@@ -95,35 +117,106 @@ def _replace(owner, name: str, make) -> None:
+         setattr(owner, name, new)
+ 
+ 
++class _Event:
++    """anyio's asyncio ``Event`` as a memory object stream's waiter uses it:
++    made, then awaited at once by the task that made it, and set by any task
++    or by a stream's close, once or more. Its wait is the one future
++    ``asyncio.Event.wait`` awaits (`_memory_stream_paths`); set, it completes
++    that future as ``asyncio.Event.set`` does."""
++
++    __slots__ = ("_value", "_fut")
++
++    def __init__(self):
++        self._value = False
++        self._fut = None
++
++    def set(self):
++        if not self._value:
++            self._value = True
++            fut = self._fut
++            if fut is not None and not fut.done():
++                fut.set_result(True)
++
++    def is_set(self):
++        return self._value
++
++
++class _TaskInfo:
++    """A waiting receiver's ``task_info``, read only for anyio's
++    ``AsyncIOTaskInfo.has_pending_cancellation``, over the same weak reference
++    to the task, so a waiter holds its task no longer than anyio's does."""
++
++    __slots__ = ("_task",)
++
++    def __init__(self, task_ref):
++        self._task = task_ref
++
++    def has_pending_cancellation(self):
++        if not (task := self._task()):
++            return False
++        if task._must_cancel or (
++            isinstance(task._fut_waiter, asyncio.Future)
++            and task._fut_waiter.cancelled()
++        ):
++            return True
++        if task_state := _task_states().get(task):
++            if cancel_scope := task_state.cancel_scope:
++                return cancel_scope._effectively_cancelled
++        return False
++
++
++@functools.cache
++def _task_states():
++    """anyio's asyncio backend's task states, which `_TaskInfo` reads."""
++    from anyio._backends._asyncio import _task_states as states
++
++    return states
++
++
+ def _memory_stream_paths():
+     """anyio's ``receive`` and ``send`` of a memory object stream, as its
+-    asyncio backend runs them."""
++    asyncio backend runs them: each checkpoint the ``sleep(0)`` it awaits,
++    one bare yield to the task's step; each wait on an `_Event` the one future
++    ``asyncio.Event.wait`` awaits under anyio's ``Event.wait``, or, the event
++    set already, a checkpoint as there; a waiting receiver's task a
++    `_TaskInfo`."""
+     from anyio import (
+         BrokenResourceError,
+         ClosedResourceError,
+         EndOfStream,
+         WouldBlock,
+     )
+-    from anyio._backends._asyncio import AsyncIOBackend as backend
+     from anyio.streams.memory import _MemoryObjectItemReceiver as Receiver
+ 
++    sleep0 = getattr(asyncio.tasks, "__sleep0")
++    current_task, running_loop = asyncio.current_task, asyncio.get_running_loop
++    ref = weakref.ref
++    _task_states()
++
+     async def receive(self):
+-        await backend.checkpoint()
++        await sleep0()
+         try:
+             return self.receive_nowait()
+         except WouldBlock:
+             if self._waiters is None:
+                 self._waiters = set()
+ 
+-            receive_event = backend.create_event()
++            receive_event = _Event()
+             self._waiters.add(receive_event)
+-            # What Receiver's __init__ does, with the task from the backend.
++            # What Receiver's __init__ does, with its task's info (`_TaskInfo`).
+             receiver = object.__new__(Receiver)
+-            receiver.task_info = backend.get_current_task()
++            task = current_task()
++            if task is None:
++                raise RuntimeError("There is no task currently running")
++            receiver.task_info = _TaskInfo(ref(task))
+             self._state.waiting_receivers[receive_event] = receiver
+ 
+             try:
+-                await receive_event.wait()
++                if receive_event._value:
++                    await sleep0()
++                else:
++                    receive_event._fut = fut = running_loop().create_future()
++                    await fut
+             finally:
+                 self._state.waiting_receivers.pop(receive_event, None)
+                 if self._waiters is not None:
+@@ -138,18 +231,22 @@ def _memory_stream_paths():
+                     raise EndOfStream from None
+ 
+     async def send(self, item):
+-        await backend.checkpoint()
++        await sleep0()
+         try:
+             self.send_nowait(item)
+         except WouldBlock:
+             if self._waiters is None:
+                 self._waiters = set()
+ 
+-            send_event = backend.create_event()
++            send_event = _Event()
+             self._waiters.add(send_event)
+             self._state.waiting_senders[send_event] = item
+             try:
+-                await send_event.wait()
++                if send_event._value:
++                    await sleep0()
++                else:
++                    send_event._fut = fut = running_loop().create_future()
++                    await fut
+             finally:
+                 if item_not_consumed := send_event in self._state.waiting_senders:
+                     del self._state.waiting_senders[send_event]
+@@ -193,3 +290,190 @@ def _with_chunk_fast_path(send):
+         await send(cycle, message)
+ 
+     return send_chunk_fast
++
++
++def _middleware_call():
++    """Starlette's ``BaseHTTPMiddleware.__call__``, its ``call_next``'s
++    response a `_Relay`: ``_StreamingResponse`` over ``body_stream``'s
++    messages, each taken from the memory object stream in the response's own
++    call rather than through the async generator ``body_stream`` and the
++    stream's ``__anext__``. Every await is starlette's own, in its order."""
++    import anyio
++    from anyio import EndOfStream
++    from starlette._utils import create_collapsing_task_group
++    from starlette.middleware.base import _CachedRequest, _StreamingResponse
++    from starlette.types import Message
++
++    async def body_stream(recv_stream):
++        # starlette's own, for a dispatch that reads or replaces the
++        # response's body_iterator.
++        async for message in recv_stream:
++            if message["type"] == "http.response.pathsend":
++                yield message
++                break
++            assert (
++                message["type"] == "http.response.body"
++            ), f"Unexpected message: {message}"
++            body = message.get("body", b"")
++            if body:
++                yield body
++            if not message.get("more_body", False):
++                break
++
++    class _Relay(_StreamingResponse):
++        """``_StreamingResponse(content=body_stream())`` as ``call_next``
++        returns it, its ``body_stream`` made only where a dispatch reads
++        ``body_iterator``; set by a dispatch, it is what the response
++        streams, as starlette's."""
++
++        def __init__(self, recv_stream, status_code, raw_headers, info):
++            self.info = info
++            self._recv_stream = recv_stream
++            self._iterator = None
++            self.status_code = status_code
++            self.media_type = None
++            self.raw_headers = raw_headers
++            self.background = None
++
++        @property
++        def body_iterator(self):
++            if self._iterator is None:
++                self._iterator = body_stream(self._recv_stream)
++            return self._iterator
++
++        @body_iterator.setter
++        def body_iterator(self, iterator):
++            self._iterator = iterator
++
++        async def __call__(self, scope, receive, send):
++            if self._iterator is not None:
++                return await _StreamingResponse.__call__(self, scope, receive, send)
++            if self.info is not None:
++                await send({"type": "http.response.debug", "info": self.info})
++            await send(
++                {
++                    "type": "http.response.start",
++                    "status": self.status_code,
++                    "headers": self.raw_headers,
++                }
++            )
++
++            should_close_body = True
++            take = self._recv_stream.receive
++            while True:
++                try:
++                    message = await take()
++                except EndOfStream:
++                    break
++                if message["type"] == "http.response.pathsend":
++                    # We got an ASGI message which is not response body (eg: pathsend)
++                    should_close_body = False
++                    await send(message)
++                    break
++                assert (
++                    message["type"] == "http.response.body"
++                ), f"Unexpected message: {message}"
++                body = message.get("body", b"")
++                if body:
++                    await send(
++                        {"type": "http.response.body", "body": body, "more_body": True}
++                    )
++                if not message.get("more_body", False):
++                    break
++
++            if should_close_body:
++                await send(
++                    {"type": "http.response.body", "body": b"", "more_body": False}
++                )
++
++            if self.background:
++                await self.background()
++
++    async def __call__(self, scope, receive, send):
++        if scope["type"] != "http":
++            await self.app(scope, receive, send)
++            return
++
++        request = _CachedRequest(scope, receive, send)
++        wrapped_receive = request.wrapped_receive
++        response_sent = anyio.Event()
++        app_exc: Exception | None = None
++        exception_already_raised = False
++
++        async def call_next(request):
++            async def receive_or_disconnect():
++                if response_sent.is_set():
++                    return {"type": "http.disconnect"}
++
++                async with anyio.create_task_group() as task_group:
++
++                    async def wrap(func):
++                        result = await func()
++                        task_group.cancel_scope.cancel()
++                        return result
++
++                    task_group.start_soon(wrap, response_sent.wait)
++                    message = await wrap(wrapped_receive)
++
++                if response_sent.is_set():
++                    return {"type": "http.disconnect"}
++
++                return message
++
++            async def send_no_error(message):
++                try:
++                    await send_stream.send(message)
++                except anyio.BrokenResourceError:
++                    # recv_stream has been closed, i.e. response_sent has been set.
++                    return
++
++                if message["type"] == "http.response.pathsend" or (
++                    message["type"] == "http.response.body"
++                    and not message.get("more_body", False)
++                ):
++                    await response_sent.wait()
++
++            async def coro():
++                nonlocal app_exc
++
++                with send_stream:
++                    try:
++                        await self.app(scope, receive_or_disconnect, send_no_error)
++                    except Exception as exc:
++                        app_exc = exc
++
++            task_group.start_soon(coro)
++
++            try:
++                info = None
++                while True:
++                    message = await recv_stream.receive()
++                    if message["type"] == "http.response.debug":
++                        info = message["info"]
++                        continue
++                    elif message["type"] == "http.response.early_hint":
++                        await send(message)
++                        continue
++                    break
++            except anyio.EndOfStream:
++                if app_exc is not None:
++                    nonlocal exception_already_raised
++                    exception_already_raised = True
++                    raise app_exc from app_exc.__cause__ or app_exc.__context__
++                raise RuntimeError("No response returned.")
++
++            assert message["type"] == "http.response.start"
++            headers = message.get("headers", [])
++            return _Relay(recv_stream, message["status"], headers, info)
++
++        send_stream, recv_stream = anyio.create_memory_object_stream[Message]()
++        with recv_stream, send_stream:
++            async with create_collapsing_task_group() as task_group:
++                response = await self.dispatch_func(request, call_next)
++                await response(scope, wrapped_receive, send)
++                response_sent.set()
++                recv_stream.close()
++        if app_exc is not None and not exception_already_raised:
++            raise app_exc
++
++    return __call__
+diff --git a/tests/compass/test_fe_fastpaths.py b/tests/compass/test_fe_fastpaths.py
+index 0a88682..bd7e77c 100644
+--- a/tests/compass/test_fe_fastpaths.py
++++ b/tests/compass/test_fe_fastpaths.py
+@@ -1,11 +1,11 @@
+ # SPDX-License-Identifier: MIT
+-"""anyio's memory streams and uvicorn's h11 body send through `fe_fastpaths`,
+-against the libraries' own code.
++"""Starlette's ``BaseHTTPMiddleware``, anyio's memory streams and uvicorn's h11
++body send through `fe_fastpaths`, against the libraries' own code.
+ 
+-A Starlette streaming response behind a ``BaseHTTPMiddleware``, which hands
+-each body message on through an anyio memory object stream, is served by
+-uvicorn's H11 protocol to several connections at once on one loop, over
+-transports that log what is written to them. The app logs each event as it
++A Starlette streaming response behind two ``BaseHTTPMiddleware`` layers,
++each handing each body message on through an anyio memory object stream, is
++served by uvicorn's H11 protocol to several connections at once on one loop,
++over transports that log what is written to them. The app logs each event as it
+ yields it into the same log, and the callbacks the loop runs are counted: a
+ fast path that added or dropped an await reorders the log or changes the
+ count, and one that framed a chunk otherwise changes its bytes. One connection
+@@ -19,7 +19,7 @@ import pytest
+ import uvicorn
+ from anyio.streams import memory
+ from starlette.applications import Starlette
+-from starlette.middleware import Middleware
++from starlette.middleware import Middleware, base
+ from starlette.middleware.base import BaseHTTPMiddleware
+ from starlette.responses import StreamingResponse
+ from starlette.routing import Route
+@@ -35,6 +35,7 @@ REPLACED = [
+     (memory.MemoryObjectReceiveStream, "receive"),
+     (memory.MemoryObjectSendStream, "send"),
+     (h11_impl.RequestResponseCycle, "send"),
++    (BaseHTTPMiddleware, "__call__"),
+ ]
+ 
+ 
+@@ -42,10 +43,11 @@ REPLACED = [
+ def own_code(monkeypatch):
+     """Each method `install` replaces is the library's own, whatever an
+     earlier `CompassEventLoop` in this process installed, and is put back as
+-    it was after the test. Yields two counts: the body messages with more to
+-    come that reach uvicorn's own send on a connection not lost, and the
+-    receivers anyio's own receive builds to wait on a memory stream."""
+-    calls = {"chunks": 0, "receivers": 0}
++    it was after the test. Yields three counts: the body messages with more to
++    come that reach uvicorn's own send on a connection not lost, the
++    receivers anyio's own receive builds to wait on a memory stream, and the
++    responses Starlette's own ``call_next`` builds over its ``body_stream``."""
++    calls = {"chunks": 0, "receivers": 0, "body_streams": 0}
+     for owner, name in REPLACED:
+         current = getattr(owner, name)
+         if getattr(current, fe_fastpaths._INSTALLED, False):
+@@ -67,6 +69,14 @@ def own_code(monkeypatch):
+         init(self)
+ 
+     monkeypatch.setattr(receiver, "__init__", counted_init)
++    streaming = base._StreamingResponse
++    streaming_init = streaming.__init__
++
++    def counted_streaming_init(self, *args, **kwargs):
++        calls["body_streams"] += 1
++        streaming_init(self, *args, **kwargs)
++
++    monkeypatch.setattr(streaming, "__init__", counted_streaming_init)
+     yield calls
+ 
+ 
+@@ -101,7 +111,11 @@ class _Wire(asyncio.Transport):
+         pass
+ 
+ 
+-def _app(log: list) -> Starlette:
++def _app(log: list, rewraps: bool) -> Starlette:
++    """The app behind two ``BaseHTTPMiddleware`` layers, as ATOM's API server
++    is; with `rewraps`, the outer one's dispatch streams the response through
++    a generator of its own over the ``body_iterator`` it reads."""
++
+     async def events(request):
+         conn = int(request.path_params["conn"])
+ 
+@@ -116,17 +130,33 @@ def _app(log: list) -> Starlette:
+     async def passed_on(request, call_next):
+         return await call_next(request)
+ 
++    async def rewrapped(request, call_next):
++        response = await call_next(request)
++        body = response.body_iterator
++
++        async def relayed():
++            async for chunk in body:
++                yield chunk
++
++        response.body_iterator = relayed()
++        return response
++
+     return Starlette(
+         routes=[Route("/events/{conn}", events)],
+-        middleware=[Middleware(BaseHTTPMiddleware, dispatch=passed_on)],
++        middleware=[
++            Middleware(
++                BaseHTTPMiddleware, dispatch=rewrapped if rewraps else passed_on
++            ),
++            Middleware(BaseHTTPMiddleware, dispatch=passed_on),
++        ],
+     )
+ 
+ 
+-def _served(loop) -> tuple[list, int]:
++def _served(loop, rewraps: bool) -> tuple[list, int]:
+     """`CONNS` streams served on `loop`: the log of every write and event,
+     and how many callbacks the loop ran, task steps included."""
+     log, ran = [], 0
+-    config = uvicorn.Config(_app(log), lifespan="off", log_level="warning")
++    config = uvicorn.Config(_app(log, rewraps), lifespan="off", log_level="warning")
+     state = ServerState()
+     for conn in range(CONNS):
+         protocol = h11_impl.H11Protocol(config, state, {}, _loop=loop)
+@@ -157,37 +187,44 @@ def _served(loop) -> tuple[list, int]:
+     return log, ran
+ 
+ 
++@pytest.mark.parametrize("rewraps", [False, True])
+ def test_a_compass_event_loop_serves_through_the_fast_paths(
+-    own_code, run  # noqa: F811
++    rewraps, own_code, run  # noqa: F811
+ ):
+     """A `CompassEventLoop` installs the fast paths as it is built, and serves
+     the streams with the writes and events of asyncio's own loop with the
+     libraries' own code, in the same order and in as many loop callbacks; no
+-    streamed chunk reaches uvicorn's own send, and anyio's own receive builds
+-    no receiver."""
++    streamed chunk reaches uvicorn's own send, anyio's own receive builds
++    no receiver, and no middleware streams a body through Starlette's own
++    response, a dispatch that rewraps its ``body_iterator`` included."""
+     plain = asyncio.new_event_loop()
+-    own = _served(plain)
++    own = _served(plain, rewraps)
+     plain.close()
+-    assert own_code["chunks"] > 0 and own_code["receivers"] > 0
+-    own_code.update(chunks=0, receivers=0)
++    assert all(own_code.values())
++    own_code.update(chunks=0, receivers=0, body_streams=0)
+     _idle_traffic(run)
+     loop = CompassEventLoop()
+-    assert _served(loop) == own
++    assert _served(loop, rewraps) == own
+     loop.run_forever()  # the run ends at the +inf grant
+     loop.close()
+-    assert own_code == {"chunks": 0, "receivers": 0}
++    assert own_code == {"chunks": 0, "receivers": 0, "body_streams": 0}
+ 
+ 
+-@pytest.mark.parametrize("other", ["anyio", "h11", "uvicorn"])
++@pytest.mark.parametrize("other", ["anyio", "h11", "starlette", "uvicorn"])
+ def test_a_library_at_another_version_keeps_its_own_code(other, monkeypatch):
+     """With `other` at a version the fast paths were not written against,
+     `install` leaves the methods that library's fast path replaces as they
+     were, and replaces the rest once, however often it runs."""
+-    monkeypatch.setitem(fe_fastpaths.CHECKED, other, "0.0.0")
++    monkeypatch.setitem(fe_fastpaths.CHECKED, other, ("0.0.0",))
+     before = {(o, n): getattr(o, n) for o, n in REPLACED}
+     fe_fastpaths.install()
+     fe_fastpaths.install()
+-    kept = {"anyio": REPLACED[:2], "h11": REPLACED[2:], "uvicorn": REPLACED[2:]}
++    kept = {
++        "anyio": REPLACED[:2],
++        "h11": REPLACED[2:3],
++        "starlette": REPLACED[3:],
++        "uvicorn": REPLACED[2:3],
++    }
+     for (owner, name), was in before.items():
+         now = getattr(owner, name)
+         if (owner, name) in kept[other]:

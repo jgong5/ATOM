@@ -1,0 +1,36 @@
+diff --git a/compass/engines/atom/runner/overrides.py b/compass/engines/atom/runner/overrides.py
+index 1db65de..c2489f2 100644
+--- a/compass/engines/atom/runner/overrides.py
++++ b/compass/engines/atom/runner/overrides.py
+@@ -1387,6 +1387,7 @@ def start_on_host(runner: Any, rank: int, config: Any) -> None:
+     torch.cuda.Stream = HostStream
+     torch.cuda.Event = HostEvent
+     runner.device = torch.device("cpu")
++    _one_blas_thread()
+     torch.cuda.mem_get_info = _device_memory(
+         torch.cuda.mem_get_info, runner, lambda r: (r.free.total, r.total.total)
+     )
+@@ -1441,6 +1442,23 @@ def start_on_host(runner: Any, rank: int, config: Any) -> None:
+         shm_collectives.attach(get_dp_group().cpu_group)
+ 
+ 
++def _one_blas_thread() -> None:
++    """Run numpy's BLAS on this worker's own thread.
++
++    A priced step checks its features against each law's hull
++    (`compass.cost.hull.Hull.contains`), a matrix-vector product as wide as the
++    hull's facets, which OpenBLAS splits over its pool, one thread a core of
++    the cpuset; its workers then spin between calls. Under DP attention every
++    rank's worker holds a pool: four workers' fifteen spinning threads held
++    about five of a 16-core lane and queued the critical path behind them
++    (jgong5/ATOM#5151). One thread computes each product whole, as each pool
++    thread computes its rows. The environment, which a law's key reads, is
++    unchanged: the limit is set through the library, here, in this process."""
++    from threadpoolctl import threadpool_limits
++
++    threadpool_limits(limits=1, user_api="blas")
++
++
+ def _config_field(runner: Any, name: str) -> Any:
+     """A config field read with no default; a missing one is refused by name."""
+     try:
