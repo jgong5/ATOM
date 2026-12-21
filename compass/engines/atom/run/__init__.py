@@ -1598,8 +1598,8 @@ def _planned_transfer(config) -> tuple:
     parallelism), a decode at a wider TP than the prefill's lands it instead,
     its TP times its block per prefill block, each stage's write rounded to
     the byte. A prefill above TP1 into a decode at another TP is refused
-    after those checks: ATOM's connector cuts KV heads only from a TP1
-    producer."""
+    after those checks: a write between TP sizes is priced only from a TP1
+    prefill, the one producer ATOM's connector cuts KV heads from."""
     import dataclasses
 
     from atom.kv_transfer.disaggregation.staging_config import (
@@ -1669,18 +1669,20 @@ def _planned_transfer(config) -> tuple:
                     f"of a transfer price one {what.split()[-1]}, so every "
                     "deployment must plan it"
                 )
-    # ATOM's Mooncake connector cuts KV heads between TP sizes only from a TP1
-    # producer, and refuses before any write a prefill above TP1 into a decode
-    # at another TP, landing or not (`MooncakeConnector._unit_plan`). An MLA
-    # latent, which no head splits, skips that rule in ATOM (`_block_plan`) and
-    # is refused here all the same: no write model prices it yet (#5310).
+    # Compass prices a write between TP sizes only from a TP1 prefill, the one
+    # producer ATOM's Mooncake connector cuts KV heads from; for a model whose
+    # regions it splits by head, it refuses any other before a write, landing
+    # or not (`MooncakeConnector._unit_plan`). An MLA latent, which no head
+    # splits, skips that rule in ATOM (`_block_plan`) and is refused here all
+    # the same: no write model prices it yet (#5310).
     tp_p = planned[prefill[0]][0]["tp"]
     for u in planned:
         if tp_p > 1 and u not in prefill and planned[u][0]["tp"] != tp_p:
             raise ValueError(
                 f"{prefill[0]} at TP {tp_p} writes {u} at TP {planned[u][0]['tp']}: "
-                "ATOM's Mooncake connector cuts KV heads between TP sizes only "
-                "from a TP1 producer (`MooncakeConnector._unit_plan`)"
+                "Compass prices a write between TP sizes only from a TP1 prefill, "
+                "the one producer ATOM's Mooncake connector cuts KV heads from "
+                "(`MooncakeConnector._unit_plan`)"
             )
     machine, scope = _machine(run), Scope(run["kv_link"])
     stages = planned[prefill[0]]

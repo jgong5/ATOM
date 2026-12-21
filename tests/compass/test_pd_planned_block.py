@@ -322,7 +322,7 @@ def test_a_decode_a_prefill_rank_writes_once_prices_the_prefill_s_page(
 #: MiniMax-M3.1-Flash's planned block by TP, as #5032's 12-GPU search read
 #: them at 589b8cea1: TP8 replicates TP4's KV heads, so plans its block.
 M31_BLOCK = {1: 6287360, 2: 3420160, 4: 1986560, 8: 1986560}
-REFUSED = "ATOM's Mooncake connector cuts KV heads between TP sizes only from a TP1"
+REFUSED = "Compass prices a write between TP sizes only from a TP1 prefill"
 
 
 @pytest.mark.parametrize(
@@ -344,9 +344,10 @@ REFUSED = "ATOM's Mooncake connector cuts KV heads between TP sizes only from a 
 def test_a_prefill_above_tp1_writes_only_a_decode_at_its_own_tp(
     served, tmp_path, monkeypatch, p, d, landing, outcome
 ):
-    """ATOM's Mooncake connector cuts KV heads between TP sizes only from a
-    TP1 producer, and refuses a write from any other into a decode at another
-    TP before it moves a byte, landing or not (`MooncakeConnector._unit_plan`)."""
+    """Compass prices a write between TP sizes only from a TP1 prefill, the
+    one producer ATOM's Mooncake connector cuts KV heads from; on MiniMax-M3.1
+    it refuses any other before a write, landing or not
+    (`MooncakeConnector._unit_plan`)."""
     served()
     publish(tmp_path, "engine-P", M31_BLOCK[p], tp=p)
     publish(tmp_path, "engine-D", M31_BLOCK[d], tp=d)
