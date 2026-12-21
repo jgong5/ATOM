@@ -443,6 +443,6 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals a search meets.
   measured.
 - **No host time and no hop above its floor**, by design: a shape whose cost is on the
   host, such as many small decode steps, reads faster than it runs.
-- **A shape the model refuses**, such as DeepSeek-V4.1's EPLB on this branch, is
+- **A shape the model refuses**, such as DeepSeek-V4.1's pipeline parallel, is
   refused here as under laws (PD_CONFIG_SEARCH.md's
   [FAQ](PD_CONFIG_SEARCH.md#faq-refusals-and-hangs)).

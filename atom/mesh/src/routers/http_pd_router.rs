@@ -2407,7 +2407,11 @@ impl PDRouter {
             )
         } else {
             // Handle non-streaming error response
-            match res.bytes().await {
+            let stamp = res
+                .headers()
+                .get(crate::compass_router::ANSWER_HEADER)
+                .cloned();
+            let mut response = match res.bytes().await {
                 Ok(error_body) => {
                     // Try to parse error message from body, fallback to status-based error
                     let error_message = if let Ok(error_json) =
@@ -2435,7 +2439,13 @@ impl PDRouter {
                     let error_message = format!("Decode server error: {}", e);
                     error::create_error(status, "decode_read_failed", error_message)
                 }
+            };
+            if let Some(stamp) = stamp {
+                response
+                    .headers_mut()
+                    .insert(crate::compass_router::ANSWER_HEADER, stamp);
             }
+            response
         }
     }
 

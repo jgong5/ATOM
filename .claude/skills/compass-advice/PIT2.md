@@ -26,8 +26,20 @@ traps hit on the M3.1 search (LLM-Booster #781, jgong5/ATOM #4256).
   - A variant of `scripts/compass/spaces/minimax-m31-pd-pit2.json` that changes
     only the concurrencies, the duration, the SLO or the trace selection runs
     with no GPU.
-  - Any other engine argument or performance variable re-keys the laws and
-    needs a calibration.
+  - An engine argument or variable re-keys the laws, and needs a calibration,
+    only where the laws' engine config holds it
+    ([calib/README.md](../../../scripts/compass/calib/README.md#1-which-variables-re-key-the-laws-and-the-readings),
+    section 1); one neither the laws' nor the readings' engine config holds,
+    such as `--gpu-memory-utilization` or `--attn-prefill-chunk-size`, re-keys
+    nothing.
+  - The scheduler's bounds (`--max-num-seqs`, `--max-num-batched-tokens`,
+    `--max-model-len`), the KV offload connectors (`ATOM_KV_OFFLOAD`, or those
+    `--kv-transfer-config` names) and RapidServe (`--enable-rapidserve`) re-key
+    the memory readings, a `compass measure memory` on the GPUs. The bounds
+    re-key the laws only through the capture ladder they bound and the prefill
+    token-graph buckets the runner records, as calib/README.md's section 1 says.
+    A ladder they cut to a non-empty prefix of the laws' re-keys no law, and
+    needs an `eager` decode vector once the batch bound passes its top.
 
 ## 1. Setup, once
 
@@ -246,10 +258,10 @@ What a row's state means:
   `git fetch origin` first, as the check reads the ref as last fetched. Left at
   `compass`'s default `origin/feature/atomcompass_new`, the pit2 tree's digest is
   refused.
-- **`OMP_NUM_THREADS`, `MKL_NUM_THREADS` or `OPENBLAS_NUM_THREADS` set in a
-  search's or calibration's shell:** a law's key holds the performance
-  variables, so every law is looked up at another key and found missing. Use
-  `nice -n 19` and the cpuset for courtesy, never thread caps.
+- **`OMP_NUM_THREADS` set in a search's or calibration's shell:** a law's key
+  holds it among the performance variables (`PERFORMANCE_KEYS`), so every law
+  is looked up at another key and found missing. Use `nice -n 19` and the
+  cpuset for courtesy, never thread caps.
 - **calibrate.sh refuses a resume (`started with other inputs`):** its `inputs`
   hold the commit's SHA as `tree`, `DURATION_S`, the traces, the arguments and
   the store.

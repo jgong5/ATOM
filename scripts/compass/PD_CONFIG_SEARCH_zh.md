@@ -36,7 +36,7 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 - **每个并发一个候选**，当 recipe 在不同并发下设不同的值时：一个 space 里的每个候选都跑 `workload` 列出的每个并发，而一侧多于一个实例时 `per_concurrency` 系数不能表达它，所以每个并发写一个 space 文件。
 - **KV 链路和 Store。** `machine.network` 指定 KV 在节点间走的链路，`mooncake_store` 指定 Store 的计价条目，两者都拟合自这一对的 1P1D 录制（[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)）。
 - **实例从所在节点拿的值**作为 departure 写出，附原因，按 ADVICE.md 的 [What a space file leaves out](ADVICE.md#what-a-space-file-leaves-out)；多节点 recipe 还包括地址、端口、选卡、网卡和 Mooncake 传输变量，[模板](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 逐条列出。
-- **由用户决定的**要问，不能替用户选：recipe 没给的值；集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 EPLB（[FAQ](#faq拒绝和卡住)）；以及它不建模、检查却一声不吭放过的设置，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。问用户是作为 departure 去掉它，让每个 decode 实例只开一个 API server，还是保留它，而本分支没有任何部分建模它。
+- **由用户决定的**要问，不能替用户选：recipe 没给的值；集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 decode TBO（`--enable-tbo all`，[FAQ](#faq拒绝和卡住)）；以及它不建模、检查却一声不吭放过的设置，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。问用户是作为 departure 去掉它，让每个 decode 实例只开一个 API server，还是保留它，而本分支没有任何部分建模它。
 
 ## 2. 检查
 
@@ -111,24 +111,19 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 **space 文件。** 按第 1 步，从 recipe 的 DEP2 `start_p` 和 D 命令得到。D 命令给了两次 `--max-num-batched-tokens`；ATOM 的解析器取第二个，1024。`ATOM_KV_OFFLOAD_EXTRA_CONFIG` 是 prefill 实例 0 的，地址取案例 c512 1P1D 录制的：没有 block 能单独设定某个实例。Store 条目和链路是那次录制的（`fitsL/recP2D8b_c512/`），每个并发都用它，条目容量 256 GiB，即 recipe 在 c512 的 Store。案例给每个并发用了它自己录制的条目、链路和 host laws，并把每个条目的容量设为 recipe 在该并发的 Store（`irsw4/simIR.sh`，取 `gridq8.sh` 的 `STORE_GIB`）：c768 和 c1280 是 2 TiB，而它们的录制跑的是 384 GiB 和 640 GiB。一个 store 在一侧的键上只放一份 host law，所以按案例做 c768 和 c1280 的寻优，要每个并发一个 space 文件，各用自己的 store，以及该并发录制的条目，`capacity_bytes` 设为 2 TiB，并像 `simIR.sh` 写的那样不带 `capacity_by_client_run` 和 `clear_between_client_runs`：`capacity_by_client_run` 的第一个容量不等于 `capacity_bytes` 的条目，运行会拒绝（`compass/engines/atom/kv/mooncake_store_server.py::check_entry`）。
 
-**检查**，在集成分支头部 `23bb3eb94`（2026-12-08），CPU 容器里。每个候选先打印它的 departures，然后：
+**检查**，在集成分支头部 `bb9941e4f`（2026-12-20），CPU 容器里，store 为空（下面的 `<store>`）。每个候选先打印它的 departures，然后：
 
 ```
-  looked up in /share_nfs/xingjche/dsv41pd/cstore
-  law prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-  law decode: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...}, in /share_nfs/xingjche/dsv41pd/cstore, ...
-  readings prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
+  looked up in <store>
+  law prefill: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...} at any aiter build, in <store>, ...
+  law decode: calibrate, requirement 1: no step linear law at its key, ...
+  readings prefill: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
   readings decode: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
-  state: refused
-    refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-```
-
-最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：这也由用户决定（第 1 步）。用户决定把 `--enable-eplb`、`--eplb-config` 和 `ATOM_EPLB_MAX_REBALANCES` 作为 departure 去掉之后，两侧都是 `calibrate`，每个候选：
-
-```
   state: missing a law
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
+
+最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：这由用户决定（第 1 步）。
 
 读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建：用 `--stack` 指定平台时，运行按每一侧自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)），案例的树在头部之前就带了这项改动。
 
@@ -221,7 +216,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 | 现象 | 原因 | 怎么做 |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB` | 本分支的 DeepSeek-V4.1 拒绝 EPLB；ROCm/ATOM PR 3186（`4dd0e47c7`）在上游加了支持，不在本分支 | 问用户：把 `--enable-eplb`、`--eplb-config` 和 `ATOM_EPLB_MAX_REBALANCES` 作为 departure 去掉，或不要这个候选 |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | 模型拒绝这个设置（`atom/models/deepseek_v41/config.py::validate_runtime_config`） | 问用户：把 `--enable-tbo all` 作为 departure 去掉，或不要这个候选 |
 | `refused: ... does not support pipeline parallel` 或 `context parallel` | 模型拒绝这种形状 | 是结果：这个形状不进入寻优 |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，在两个节点上手工做 |

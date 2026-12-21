@@ -10,8 +10,9 @@
 
 - Compass 替换前向计算。每一步的耗时由空间文件的后端给出：step linear law（用真实服务在 GPU 上录的记录拟合），
   或者只用 step roofline。寻优本身在 CPU 上跑，不用 GPU 设备。
-- law 按实例配置建 key：模型、平台、head 的 ATOM digest、单个实例的 ATOM 参数和进 key 的环境变量。x 和 y 不改变
-  key，所以一对 P/D 两侧的一次校准，覆盖这一对上的所有 xPyD 形状
+- law 按实例配置建 key：模型、平台、head 的 ATOM digest，以及 `keyed` 从单个实例的 ATOM 参数和环境变量读出的引擎配置，
+  它读哪些见 [calib/README.md](../../../scripts/compass/calib/README.md#1-which-variables-re-key-the-laws-and-the-readings)；
+  其他参数和变量不改变 law 的 key。x 和 y 也不改变 key，所以一对 P/D 两侧的一次校准，覆盖这一对上的所有 xPyD 形状
   （[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
   某一侧换了 TP、DP 或 EP，就是另一个 key，要另做校准。
 - 用 step roofline 时（`"backend": "step_roofline"`），不查 law：每个点用每一侧的显存读数，不做校准，只和同一次
@@ -142,7 +143,7 @@ SPACE 和 OUT 不变。
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | 模型目录里的文件是链接，指向容器没挂载的路径 | 把链接的目标也只读挂进容器 |
 | `readings ...: measure, requirement 1: ... ATOM src` | store 里的读数是在另一棵树上测的 | 用户同意后，跑打印的 `compass measure memory` 命令 |
-| `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | 分支上的 DeepSeek-V4.1 拒绝 EPLB | 问用户：作为偏离去掉 EPLB，或者这个候选不参加 |
+| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | 分支上的 DeepSeek-V4.1 拒绝 decode TBO（`--enable-tbo all`） | 问用户：作为偏离去掉它，或者这个候选不参加 |
 | `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |
 | 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | 不用提前交接（见限制） |
 | 运行拒绝，报 `0 < router_in_s < router_s` | P 侧 host law 没有 stated router hop | 带上 stated hop 重新拟合（第 3 步） |
