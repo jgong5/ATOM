@@ -39,7 +39,18 @@ class _Socket:
     """A socket of a Compass run: pyzmq's own until it names a channel address."""
 
     # The wrapper's own fields; every other attribute is read from and set on `raw`.
-    _OWN = ("raw", "rt", "ch", "into", "outs", "routes", "relay", "buf", "__class__")
+    _OWN = (
+        "raw",
+        "rt",
+        "ch",
+        "into",
+        "outs",
+        "routes",
+        "subs",
+        "relay",
+        "buf",
+        "__class__",
+    )
 
     def __init__(self, raw: _zmq.Socket) -> None:
         self.raw = raw

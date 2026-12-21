@@ -184,3 +184,30 @@ def test_one_publish_reaches_every_subscriber_each_on_its_channel(ctx, table):
     for r, (rt, peer_call) in enumerate(peers):
         assert peer_call(xsubs[r].recv) == b"START_DP_WAVE"
         assert rt.handled[DOWN[r]] == {0}
+
+
+def test_an_xpub_refuses_a_publish_in_the_run_before_each_lp_subscribed(ctx, table):
+    hub, call = _lp(table, HUB, (L, {UP[1]: [(0, L)]}))
+    peers = [
+        _lp(table, p, (2 * L, {DOWN[r]: [(0, 2 * L)]})) for r, p in enumerate(PEERS)
+    ]
+    kinds = ("up#dp0", "up#dp1", "down#dp0", "down#dp1")
+    xpub = _socket(ctx, hub, kinds, zmq.XPUB, True, XPUB_VERBOSE=1)
+    xsubs = [
+        _socket(ctx, rt, (f"up#dp{r}", f"down#dp{r}"), zmq.XSUB, False)
+        for r, (rt, _) in enumerate(peers)
+    ]
+    xsubs[0].send(b"\x01")  # only peer0 subscribes before the run
+    assert xpub.recv_multipart() == [b"\x01"]
+    for rt in (hub, *(rt for rt, _ in peers)):
+        rt.start_run()
+    with pytest.raises(RuntimeError, match=f"^{DOWN[1]}: a publish in the run"):
+        call(xpub.send, b"START_DP_WAVE")
+    assert hub.send_log == []
+
+    peers[1][1](xsubs[1].send, b"\x01")
+    assert call(xpub.recv) == b"\x01"
+    call(xpub.send, b"START_DP_WAVE")
+    assert hub.send_log == [(DOWN[0], 0, 2 * L), (DOWN[1], 0, 2 * L)]
+    for r, (_, peer_call) in enumerate(peers):
+        assert peer_call(xsubs[r].recv) == b"START_DP_WAVE"
