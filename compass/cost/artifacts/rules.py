@@ -22,6 +22,8 @@ the second into the first would report a change nobody observed.
 
 import enum
 
+from compass.cost.refusal import Refusal
+
 
 class Rule(enum.Enum):
     """The rules an artifact is stored and resolved under, as a refusal names them."""
@@ -37,7 +39,7 @@ class Rule(enum.Enum):
     GATE_STATE = "a gate's state is checked in the artifact, not in the flag in force"
 
 
-class ArtifactRefusal(Exception):
+class ArtifactRefusal(Refusal):
     """A declined answer that names its rule and what would satisfy it."""
 
     def __init__(self, rule: Rule, what: str, remedy: str) -> None:

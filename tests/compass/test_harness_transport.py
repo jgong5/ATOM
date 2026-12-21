@@ -69,6 +69,7 @@ from compass_harness.transport import (
 )
 
 from atom.compass.carriers import (
+    answer_header,
     cancel_body,
     stamp_split_events,
     stream_channels,
@@ -118,11 +119,20 @@ class Harness:
         self.body_bytes: dict[int, int] = {}
         self.unstamped: set[int] = set()
         self.undone: set[int] = set()
+        self.refused: set[int] = set()
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         num = int(request.headers["X-Request-ID"])
         self.tracestate[num] = request.headers["tracestate"]
         self.body_bytes[num] = len(await request.read())
+        if num in self.refused:  # answered 400 at its first token's time
+            self.frontend.arrival = TOKENS[num][0]
+            name, value = answer_header(
+                *self.frontend.stamp_send(stream_channels(self.frontend)[0])
+            )
+            return web.json_response(
+                {}, status=400, headers={name.decode(): value.decode()}
+            )
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await resp.prepare(request)
         stream, final = stream_channels(self.frontend)
@@ -375,6 +385,22 @@ def test_a_stream_without_a_stamped_done_fails_its_request_by_name(
         "stamped [DONE] event"
     )
     assert [r.perf_ns for r in record.responses] == [_ns(t) for t in TOKENS[1]]
+
+
+def test_a_refused_request_reports_its_answer_s_stamp_final_and_ends_there(
+    tmp_path, monkeypatch
+):
+    async def run():
+        async with Harness(tmp_path, monkeypatch) as h:
+            h.refused.add(1)
+            await h.stamp(1)
+            return await h.send(1), await h.pull.recv_pyobj()
+
+    record, report = _run(run())
+    assert record.error.code == 400
+    assert report == (_key(1), 0, TOKENS[1][0], True)
+    assert record.start_perf_ns == _ns(SENDS[1][0])
+    assert record.end_perf_ns == _ns(TOKENS[1][0]) and record.responses == []
 
 
 def test_a_stamp_after_its_request_timed_out_leaves_later_requests_served(
