@@ -81,15 +81,14 @@ def lines(judged: dict) -> list[str]:
 
 def state_lines(state: dict) -> list[str]:
     """A candidate's `states` entry as lines: its state, then each reason and
-    command, a calibrating one's as resuming it, then each point missing
-    readings with its command."""
+    command, a calibrating one's as resuming it, a failed one's each start's
+    line, then each point missing readings with its command."""
     searchable = [p for p, v in state["points"].items() if v["state"] == "searchable"]
     out = [f"  state: {state['state']}"]
     if state["points"]:
         out[0] += f", {len(searchable)} of {len(state['points'])} points searchable"
-    out += [
-        f"    refused: {why}" for why in state["why"] if state["state"] == "refused"
-    ]
+    if state["state"] in ("refused", "failed"):
+        out += [f"    {state['state']}: {why}" for why in state["why"]]
     if "calibration" in state:
         out.append(f"    calibration: {state['calibration']}")
     out += [f"    made by: {command}" for command in state["made_by"]]
