@@ -7045,6 +7045,67 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced tokens only set each rank's own admit price"
   },
   {
+   "id": "compass/engines/atom/advice/check.py::_at_once.started::turn.wait_for(lambda: free[0] >= wide or _stopping.is_set())::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once.started",
+   "call": "turn.wait_for",
+   "expr": "turn.wait_for(lambda: free[0] >= wide or _stopping.is_set())",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice holds a budget space's pair start until the running starts leave it CPUs for its ranks, or a stop signal comes",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::concurrent.futures.ThreadPoolExecutor(cpus)::thread_start#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "concurrent.futures.ThreadPoolExecutor",
+   "expr": "concurrent.futures.ThreadPoolExecutor(cpus)",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "compass advice runs a budget space's pair starts on threads, as many at once as the host's CPUs hold their ranks",
+   "mechanism": "K9",
+   "mechanism_why": "starting a thread cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::concurrent.futures.wait(running.values(), timeout=serve.POLL_S)::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "concurrent.futures.wait",
+   "expr": "concurrent.futures.wait(running.values(), timeout=serve.POLL_S)",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice waits for its pair starts' threads, serve.POLL_S at a time, so a stop signal reaches each running start",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::f.result()::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "f.result",
+   "expr": "f.result()",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice reads what each pair start said once every start's thread has ended",
+   "mechanism": "K9",
+   "mechanism_why": "the future has resolved, so the call cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::pool.submit(started, command, env, at, min(n, cpus))::executor_handoff#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "pool.submit",
+   "expr": "pool.submit(started, command, env, at, min(n, cpus))",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "compass advice hands each pair start to its thread pool",
+   "mechanism": "K9",
+   "mechanism_why": "a hand-off onto the executor's queue cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
    "id": "compass/engines/atom/advice/check.py::launched::server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())::event_wait#0",
    "file": "compass/engines/atom/advice/check.py",
    "symbol": "launched",
