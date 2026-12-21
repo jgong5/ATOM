@@ -224,7 +224,8 @@ class LPRuntime:
         # since is dropped once it is least.
         self.unreleased_order: list[tuple[float, str, int]] = []
         self.taken_by: dict[threading.Thread, tuple[str, int]] = {}
-        self.wakes: dict[threading.Thread, _Wakeup] = {}
+        # A receiving thread's wakeup, or an asyncio channel socket's (`AsyncWrappedSocket`).
+        self.wakes: dict[object, _Wakeup] = {}
         self.endpoints: dict[str, str] = {}  # address -> channel kind it carries
         self.relays: dict[str, RelayQueue] = {}  # channel -> the engine's output relay
         self.calls = 0  # clock calls made, TAR and NER, its own steps included
@@ -1071,6 +1072,9 @@ class WrappedSocket:
     def _recv_inline(self, copy: bool):
         while not self.poll():
             pass
+        return self._take_inline(copy)
+
+    def _take_inline(self, copy: bool):
         ch, arrival, seq, payload = self._take(copy)
         if arrival is not None:
             with self.rt.lock:
@@ -1142,6 +1146,100 @@ class WrappedPoller:
             if ready:
                 return [(s, zmq.POLLIN) for s in ready]
             polled = [p for p, _ in zmq.zmq_poll([*waits, (wake.fd, zmq.POLLIN)])]
+
+
+class AsyncWrappedSocket(WrappedSocket):
+    """A `WrappedSocket` over a `zmq.asyncio` socket, read on the clock owner's
+    event loop: an inline channel, whose released frames the owner takes itself.
+
+    Frames go through pyzmq's sync shadow of the socket. A send is made at once
+    and returns a done future; a read returns a future of the next released
+    frame, the loop idling on the LP clock until then. One coroutine reads a
+    socket at a time, as with pyzmq's.
+    """
+
+    def __init__(self, rt: LPRuntime, aio, ch: str, *more: str) -> None:
+        super().__init__(rt, zmq.Socket.shadow(aio), ch, *more)
+        self.aio, self.wake = aio, _Wakeup()
+        self.wake.channels = frozenset(self.into)
+        with rt.lock:
+            rt.wakes[self] = self.wake
+
+    def send(self, data, *, at: float | None = None, **kw):
+        return self.send_multipart([data], at=at, **kw)
+
+    def send_multipart(self, frames: list, *, at: float | None = None, **kw):
+        import asyncio  # here, not at the top: an import there would move `atom_digest`
+
+        WrappedSocket.send_multipart(self, frames, at=at, **kw)
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        return done
+
+    def recv(self, flags: int = 0, copy: bool = True, track: bool = False):
+        return self._read(flags, copy, lambda frame: frame)
+
+    def recv_multipart(self, flags: int = 0, copy: bool = True, track: bool = False):
+        return self._read(flags, copy, lambda frame: [frame])
+
+    def _read(self, flags: int, copy: bool, shape):
+        import asyncio
+
+        if self.rt.table.recv_mode(self.ch) is not ReceiveMode.INLINE:
+            # The owner would wait in its release for a read only it can make.
+            raise RuntimeError(
+                f"{self.ch} is read on a thread; the owner's event loop reads "
+                "only inline channels"
+            )
+        if not flags & zmq.NOBLOCK:
+            return asyncio.ensure_future(self._next(copy, shape))
+        got = asyncio.get_running_loop().create_future()
+        self.settle()
+        if self.ready():
+            got.set_result(shape(self._take_inline(copy)))
+        else:
+            got.set_exception(zmq.Again())
+        return got
+
+    async def _next(self, copy: bool, shape):
+        await AsyncWrappedPoller(self.rt, [self]).poll()
+        return shape(self._take_inline(copy))
+
+
+class AsyncWrappedPoller(WrappedPoller):
+    """`zmq.asyncio.Poller` for the clock owner's event loop: a channel socket is
+    readable only with a released frame, any other socket once pyzmq's poller
+    has reported it. The loop idles on the LP clock meanwhile, so a timeout
+    runs out in LP time."""
+
+    async def poll(self, timeout: int | None = None) -> list[tuple]:
+        import asyncio
+
+        import zmq.asyncio
+
+        loop = asyncio.get_running_loop()
+        end = None if timeout is None or timeout < 0 else loop.time() + timeout / 1e3
+        wrapped = [s for s in self.socks if isinstance(s, AsyncWrappedSocket)]
+        waits = [getattr(s, "aio", s) for s in self.socks]
+        polled = []
+        while True:
+            for s in wrapped:
+                s.wake.clear()
+                s.settle()  # an earlier frame still in flight is handed over first
+            ready = [
+                s
+                for s, w in zip(self.socks, waits)
+                if (s.ready() if s in wrapped else w in polled)
+            ]
+            if ready or (end is not None and loop.time() >= end):
+                return [(s, zmq.POLLIN) for s in ready]
+            poller = zmq.asyncio.Poller()
+            for w in waits:
+                poller.register(w, zmq.POLLIN)
+            for s in wrapped:  # a release of one of its channels
+                poller.register(s.wake.fd, zmq.POLLIN)
+            left = None if end is None else (end - loop.time()) * 1e3
+            polled = [w for w, _ in await poller.poll(left)]
 
 
 class RelayQueue:

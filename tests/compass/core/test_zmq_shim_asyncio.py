@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""`compass.core.zmq_shim.asyncio`: pyzmq's with no runtime; under one, an
+asyncio socket on a recorded address carries its channel, and its reads and
+poller wait on the LP clock, as vLLM's API server reads its engines' output."""
+
+import asyncio
+import math
+import threading
+import uuid
+from types import SimpleNamespace
+
+import pytest
+import zmq
+import zmq.asyncio
+
+from compass.core import clock_transport, zmq_shim
+from compass.core import runtime as clock
+from compass.core.clock import ChannelTable, ClockAuthority, LpId, LpRegistry
+from compass.core.loop import CompassEventLoop
+from tests.compass.clock.test_lp_runtime import FakeConn
+
+FRONTEND, ENGINE = LpId("frontend"), LpId("engine")
+REQ, OUT = "frontend->engine:request#dp0", "engine->frontend:output#dp0"
+
+
+def test_without_a_runtime_the_asyncio_names_are_pyzmqs():
+    names = ("Context", "Poller", "Socket")
+    assert [getattr(zmq_shim.asyncio, n) for n in names] == [
+        getattr(zmq.asyncio, n) for n in names
+    ]
+
+
+def test_an_asyncio_push_reaches_a_sync_pull_and_replies_wait_on_the_lp_clock(
+    monkeypatch,
+):
+    registry = LpRegistry()
+    for lp in (FRONTEND, ENGINE):
+        registry.register(lp)
+    table = ChannelTable(registry)
+    table.declare(REQ, FRONTEND, ENGINE, 0.001, "inline")
+    table.declare(OUT, ENGINE, FRONTEND, 0.001, "inline")
+    authority = ClockAuthority(table)
+    endpoint = f"inproc:test-zmq-asyncio-{uuid.uuid4().hex}"
+    server = clock_transport.serve(authority, endpoint)
+    rt = clock.LPRuntime(FRONTEND, table, clock_transport.connect(FRONTEND, endpoint))
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    req_addr, out_addr = (f"inproc://{k}-{uuid.uuid4().hex}" for k in ("in", "out"))
+    clock.name_endpoints(0, req_addr, "", out_addr)
+    ctx = zmq_shim.Context()  # vLLM's asyncio context shadows its sync one
+    engine_in, engine_out = zmq.Socket(ctx, zmq.PULL), zmq.Socket(ctx, zmq.PUSH)
+    engine_in.bind(req_addr)
+    engine_out.bind(out_addr)
+    got = []
+
+    def engine():
+        ert = clock.LPRuntime(ENGINE, table, clock_transport.connect(ENGINE, endpoint))
+        ert.start_run()
+        pull = clock.WrappedSocket(ert, engine_in, REQ)
+        push = clock.WrappedSocket(ert, engine_out, OUT)
+        got.append((pull.recv(), ert.now))
+        push.send(b"first")
+        ert.advance_to(0.005)
+        push.send(b"second")
+        ert.next_event(math.inf)
+        ert.close()
+
+    thread = threading.Thread(target=engine, daemon=True)
+    thread.start()
+    loop = CompassEventLoop()
+
+    async def frontend():
+        actx = zmq_shim.asyncio.Context(ctx)
+        push, pull = actx.socket(zmq.PUSH), actx.socket(zmq.PULL)
+        push.connect(req_addr)
+        pull.connect(out_addr)
+        assert isinstance(pull, zmq_shim.asyncio.Socket)
+        assert isinstance(pull, clock.AsyncWrappedSocket)
+        assert isinstance(pull.recv(flags=zmq.NOBLOCK).exception(), zmq.Again)
+        await push.send_multipart([b"request"])
+        poller = zmq_shim.asyncio.Poller()
+        poller.register(pull, zmq.POLLIN)
+        times = [await poller.poll(1), loop.time()]  # times out at LP 0.001
+        first = await pull.recv_multipart(copy=False)
+        times.append(loop.time())
+        events = dict(await poller.poll())
+        second = pull.recv(flags=zmq.NOBLOCK).result()
+        times.append(loop.time())
+        push.close(linger=0)
+        pull.close(linger=0)
+        return first[0].bytes, events == {pull: zmq.POLLIN}, second, times
+
+    try:
+        result = loop.run_until_complete(frontend())
+        loop.run_forever()  # the finish grants +inf and stops the loop
+        loop.close()
+        thread.join(10)
+    finally:
+        server.close()
+        engine_in.close(linger=0)
+        engine_out.close(linger=0)
+    assert got == [(b"request", 0.001)]
+    assert result == (b"first", True, b"second", [[], 0.001, 0.002, 0.006])
+    assert authority.final_clocks is not None and rt.now == math.inf
+
+
+@pytest.mark.parametrize("noblock", [False, True], ids=["await", "noblock"])
+def test_a_frame_released_while_in_flight_is_handed_over_before_a_later_one(noblock):
+    """Two engines send to one asyncio PULL, as on a DP output socket; the
+    earlier frame, on the second channel, is released before it is sent."""
+    out1, engine1 = "engine1->frontend:output#dp1", LpId("engine1")
+    registry = LpRegistry()
+    for lp in (FRONTEND, ENGINE, engine1):
+        registry.register(lp)
+    table = ChannelTable(registry)
+    table.declare(OUT, ENGINE, FRONTEND, 0.001, "inline")
+    table.declare(out1, engine1, FRONTEND, 0.001, "inline")
+    rt = clock.LPRuntime(
+        FRONTEND, table, FakeConn((0.003, {OUT: [(0, 0.002)], out1: [(0, 0.001)]}))
+    )
+    sender = clock.LPRuntime(ENGINE, table, FakeConn())
+    rt.start_run()
+    sender.start_run()
+    ctx, addr = zmq.Context(), f"inproc://test-zmq-asyncio-{uuid.uuid4().hex}"
+
+    def tx(ch, stamp):  # stamped as the channel's relay hands it over
+        ws = clock.WrappedSocket(sender, ctx.socket(zmq.PUSH), ch)
+        ws.relay = SimpleNamespace(take_stamp=lambda: stamp)
+        ws.raw.connect(addr)
+        return ws
+
+    async def frontend():
+        pull = zmq.asyncio.Context(ctx).socket(zmq.PULL)
+        pull.bind(addr)
+        later, earlier = tx(OUT, (0.002, 0)), tx(out1, (0.001, 0))
+        timer = threading.Timer(0.2, earlier.send, (b"earlier",))
+        try:
+            rx = clock.AsyncWrappedSocket(rt, pull, OUT, out1)
+            later.send(b"later")
+            rt.next_event(math.inf)  # releases both
+            timer.start()
+            if noblock:
+                return [rx.recv(flags=zmq.NOBLOCK).result() for _ in range(2)]
+            return [await rx.recv() for _ in range(2)]
+        finally:
+            if timer.is_alive():
+                timer.join()
+            for s in (pull, later.raw, earlier.raw):
+                s.close(linger=0)
+
+    try:
+        assert asyncio.run(frontend()) == [b"earlier", b"later"]
+    finally:
+        ctx.term()
