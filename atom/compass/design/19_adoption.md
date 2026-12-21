@@ -1899,7 +1899,8 @@ would name no configuration until then, and the same rows could give another set
   `--model`, and the flags whose run-file keys are per-run
   (`atom/compass/run/__init__.py::PER_RUN`): `--local-grants`, `--wide-local-grants`,
   `--ids-by-ref`, `--select-serve` and `--store-paired`, each or its `--no-` form, and
-  `--rare-full-gc`. A bundle is
+  `--rare-full-gc`; and, by `23` D169, the what-if flags and the ATOM and router arguments
+  a change keeps every key of, a change that moves a key refused naming it. A bundle is
   checked without serving by `compass run --bundle B --check -- --model DIR`, a `deploy.sh`
   bundle too: `deploy.sh` takes no `--check`, so `compass run` checks each of its instances
   as `deploy.sh run` resolves it, under its side's variables (above).
