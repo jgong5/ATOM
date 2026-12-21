@@ -17,25 +17,21 @@ table is the same at any TP width. A dense model's DP ranks step on their own,
 so each is its own LP and no LP has members.
 """
 
-from compass.core.clock.authority import PATH_SLACK_S
-from compass.core.clock.channels import FRONTEND, TRAFFIC, ChannelTable
+from compass.core.clock.channels import FRONTEND, TRAFFIC, ChannelTable, check_hops
+from compass.core.clock.channels import hop as core_hop
 from compass.core.clock.identity import LpId
 from compass.core.clock.registry import LpRegistry
 
-#: A hop's lookahead where the run file states none: not 0 s, which puts a
-#: serving run on deadlock recovery.
-HOP_FLOOR_S = 2.0**-14
 DETOKENIZER = "detokenizer"
 CONTROLLER = "controller"
 
 
 def hop(run: dict, name: str) -> float:
-    """The run file's hop `name`, `HOP_FLOOR_S` where it states none;
-    ``ipc_out_s`` is ``ipc_s`` where it states none."""
+    """`core_hop`, with ``ipc_out_s`` read as ``ipc_s`` where the run file
+    states none."""
     if name == "ipc_out_s" and name not in run:
         name = "ipc_s"
-    value = run.get(name)
-    return HOP_FLOOR_S if value is None else value
+    return core_hop(run, name)
 
 
 def _rows(run: dict) -> tuple[list[str], list]:
@@ -75,14 +71,10 @@ def channel_table(run: dict) -> ChannelTable:
         registry.register(LpId(lp))
     table = ChannelTable(registry)
     for src, dst, kind, lookahead_s, receive in rows:
-        if lookahead_s < 2 * PATH_SLACK_S:
-            raise ValueError(
-                f"the lookahead of {src}->{dst}:{kind} is {lookahead_s!r} s; every "
-                "LBTS term leaves off PATH_SLACK_S, and a hop takes twice that"
-            )
         table.declare(
             f"{src}->{dst}:{kind}", LpId(src), LpId(dst), lookahead_s, receive
         )
+    check_hops(table)
     return table
 
 
