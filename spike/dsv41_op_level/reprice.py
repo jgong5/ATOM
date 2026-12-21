@@ -340,7 +340,10 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
     }
     if host:
         result["host"] = host_check(samples, run)
-        result["a3"] = a3_terms(record, gates, samples, run)
+        try:  # A3 never holds A1 and A2 back
+            result["a3"] = a3_terms(record, gates, samples, run)
+        except Exception as exc:  # noqa: BLE001
+            result["a3_not_graded"] = f"{type(exc).__name__}: {exc}"
     return result, text
 
 
