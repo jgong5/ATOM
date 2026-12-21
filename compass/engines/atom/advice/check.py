@@ -785,12 +785,14 @@ def _calibration(at: Path, calibrate: list) -> dict:
     return state
 
 
-def _searchable(expansion: dict, candidate: dict, held: dict, out: Path, start) -> dict:
+def _searchable(
+    expansion: dict, candidate: dict, held: dict, out: Path, starting
+) -> dict:
     """The state of `candidate`, whose every law its verdicts `held` reuse:
     each point whose readings a verdict sends to measure ``missing readings``,
     each other ``searchable`` once its start answers; or the candidate
     ``refused`` with what the first start that does not answer says, in its
-    points' order. Each start by `start`, given `_start`'s arguments."""
+    points' order. Each start by `starting`, given `_start`'s arguments."""
     points, started = {}, {}
     for point in expansion["points"]:
         if point["candidate"] != candidate["name"]:
@@ -805,7 +807,7 @@ def _searchable(expansion: dict, candidate: dict, held: dict, out: Path, start) 
         if alike not in started:
             at = out / STARTS / point["name"]
             given = expansion["machine"], candidate, point, verdicts, held["store"]
-            started[alike] = start(*given, at), at
+            started[alike] = starting(*given, at), at
         said, at = started[alike]
         if said:
             return _state("refused", [{"reason": said}], points={})
