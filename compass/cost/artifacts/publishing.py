@@ -60,6 +60,7 @@ def op_points(store, dirs) -> tuple[list[dict], dict, dict]:
     configuration, and the `price_list` key fields they name: their model,
     platform and source root at the layout each line states."""
     points, keys, named, config = {}, {}, {}, None
+    key_of = store.keys_by_token(Kind.OP_MEASUREMENT)
     for d in dirs:
         run = json.loads((d / "run.json").read_text())
         engine = json.loads((d / "engine.json").read_text())
@@ -78,9 +79,7 @@ def op_points(store, dirs) -> tuple[list[dict], dict, dict]:
                     "run, whose plan.jsonl names each point it finds in the store"
                 )
             if (token := record["token"]) not in keys:
-                # ponytail: a token is a scan of the kind's folder; index it if
-                # a campaign's thousands of points make the fit slow
-                keys[token] = key = store.key_from_token(Kind.OP_MEASUREMENT, token)
+                keys[token] = key = key_of(token)
                 entry = store.read(key)
                 rank = entry.topology.ranks()[0]
                 points[key] = json.loads(entry.read_member("point", rank, "json"))
