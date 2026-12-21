@@ -36,6 +36,11 @@ SIZED = {
         ((1, 4, False, False), (4, 1, False, False)),
         128,
     ),
+    "kimi-k3-sized-c128-mi355x-pit2.json": (
+        "p_tp8_dcp8_d_tp8_dcp8",
+        ((8, 1, False, False), (8, 1, False, False)),
+        128,
+    ),
     REFUSED: ("p_dep4_d_dpa4", ((4, 1, True, True), (4, 1, True, False)), 128),
 }
 #: The line `compass run --check` prints for the refusal space's prefill side.
@@ -66,6 +71,18 @@ def test_each_sized_space_is_one_pd_shape_pair_at_its_concurrency_with_no_slo(na
     assert (expansion["slo"], expansion["backend"]) == (
         {"max_ttft_p90_s": 5},
         "step_roofline",
+    )
+
+
+def test_kimi_k3_s_space_starts_each_side_at_dcp8_with_its_lmcache_offload_entry():
+    (one,) = expand(SPACES / "kimi-k3-sized-c128-mi355x-pit2.json")["candidates"]
+
+    parser = EngineArgs.add_cli_args(FlexibleArgumentParser(add_help=False))
+    sides = [one["instances"][side]["args"] for side in ("prefill", "decode")]
+    dcp = [parser.parse_known_args(a)[0].decode_context_parallel_size for a in sides]
+    assert dcp == [8, 8]
+    assert one["lmcache_offload"] == (
+        "/share_nfs/xingjche/roof4/kimi/lmcache_offload_k3cellA_c128fit.json"
     )
 
 

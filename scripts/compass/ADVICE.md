@@ -2,7 +2,9 @@
 # Compass advice: from a space file to its simulated configurations
 
 This page takes a user from the configurations they would deploy to each one
-simulated, with its SLO mark, for the user to choose; Compass recommends none.
+simulated, with its SLO mark, for the user to choose; Compass recommends none,
+but for a budget search's cell, whose last line names the deployment meeting
+the SLO with the most throughput per GPU ([A budget search](#a-budget-search-budget)).
 You write them into a space file, run `compass advice SPACE OUT`, start
 the calibrations it prints for what the store lacks, and run it again until every
 point is simulated. Each step below is one command and the output it prints. A
@@ -656,17 +658,19 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   `dimensions`, `exclude`, a block's `deployment`, `topology` or
   `per_concurrency`, a `workload.select` other than `agentx`, and more GPUs
   than the nodes of the machine's device hold. `slo` may be left out.
-- **The layouts.** Each side's widths in ATOM's words: TP 1 to 8, attention
-  TP or DP, MoE TP or EP, PP, on the prefill side PCP, DCP over TP's
-  divisors, and `ATOM_M3_INDEXER_CP=1`, an instance within one node and the
-  budget less one. A layout is named `TP<t>`, `DP<t>`, `TEP<t>` or `DEP<t>`,
-  then `.PP<p>`, `.PCP<k>`, `.DCP<d>` and `.ICP`; a pair
-  `<prefill>-<decode>`, then `-mtp` or `-nomtp`.
+- **The layouts.** Each side's widths in ATOM's words: TP 1, 2, 4 or 8,
+  attention TP or DP, MoE TP or EP, PP 1, 2, 4 or 8, on the prefill side PCP
+  1, 2, 4 or 8, DCP over TP's divisors, and `ATOM_M3_INDEXER_CP=1`, an
+  instance within one node and the budget less one. A layout is named
+  `TP<t>`, `DP<t>`, `TEP<t>` or `DEP<t>`, then `.PP<p>`, `.PCP<k>`, `.DCP<d>`
+  and `.ICP`; a pair `<prefill>-<decode>`, then `-mtp` where the recipe
+  states speculative words.
 - **`layouts` rules.** Each rule is a `when`, naming the `side` and any of
   `tp`, `pp`, `pcp`, `dcp`, `dp_attention`, `ep`, `indexer_cp` and `mtp`,
   with the `args` and `env` it sets over that side's `common` block for each
   layout it matches. A rule under `"mtp": true` holds the speculative words,
-  and each layout is then generated with and without them. Two rules setting
+  and each layout is then generated once, with them; with no such rule, once
+  without them. Two rules setting
   one word apart for a layout are refused, naming both; so is a block or rule
   setting a width's flag or variable, `--data-parallel-size`,
   `--sequence-parallel-size` or a `-local` or rank flag.
@@ -687,8 +691,11 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   each round's points and why, each simulated deployment's layouts, counts,
   GPUs of the budget, placement and checks, and each other with why it was
   not simulated. The lines join each simulated point with its row's metrics
-  and SLO mark; where none meets the SLO, they name the lowest TTFT p90.
-  Nothing is recommended: choose among the rows.
+  and SLO mark. The cell's last line names, among the simulated points
+  meeting the SLO with no refusal, the one with the most throughput per GPU,
+  each tied one too, with its layouts, counts, GPUs of the budget, throughput
+  per GPU and TTFT p90; where none meets the SLO, it names the lowest TTFT
+  p90. The result table recommends none.
 - **Another SLO.** A rerun changing only `slo` keeps the layouts, the pairs
   and their starts, plans each cell's rounds again and simulates only what
   they add.
