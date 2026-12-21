@@ -69,22 +69,12 @@ import json
 import sys
 from pathlib import Path
 
+from compass.cost.records import LAYOUTS, REUSE, ROUTER, STATES
+from compass.cost.refusal import SizeRefusal
 from compass.engines.atom.advice import size_inputs
-from compass.engines.atom.advice.check import (
-    LAYOUTS,
-    REUSE,
-    ROUTER,
-    STATES,
-    check,
-    layout_lines,
-    layouts,
-    lines,
-    ranks,
-    sized,
-    state_lines,
-    states,
-)
+from compass.engines.atom.advice.check import check, layouts, ranks, states
 from compass.tools.advice import dashboard, replay, results, simulate, size
+from compass.tools.advice.check import layout_lines, lines, sized, state_lines
 from compass.tools.advice.space import LMCACHE_PORTS, expand, pairs
 from compass.tools.cli import refusing
 
@@ -400,7 +390,7 @@ def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
             got = size_inputs.inputs(
                 Path(state["start"]), expansion["machine"], candidate, point, ROUTER
             )
-        except size_inputs.SizeRefusal as refusal:
+        except SizeRefusal as refusal:
             why = {"why": [str(refusal)], "made_by": [], "points": {}}
             found[candidate["name"]] = {"state": "refused"} | why
             searches = {

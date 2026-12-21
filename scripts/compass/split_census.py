@@ -55,8 +55,13 @@ NODE = "compass/cost/node.py"
 #: ``module:name`` entry places that one definition.
 BELOW = {
     "advice/check": RECORDS,
+    "advice/check:Command": NODE,
+    "advice/check:START_S": NODE,
+    "advice/check:launched": NODE,
+    "advice/size_inputs": "compass/cost/refusal.py",
     "bench/measure": RECORDS,
     "bench/ops": "compass/pricing/op/exchange.py",
+    "bench/ops:_child": NODE,
     "drive/aiter_jit": NODE,
     "drive/aiter_jit:builds_since": "compass/pricing/step/step_labels.py",
     "drive/bundle": RECORDS,

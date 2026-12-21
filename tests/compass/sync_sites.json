@@ -4837,8 +4837,8 @@
    "mechanism_why": "the bench is stopping; it measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "compass/tools/bench/runner.py::BenchModelRunner.__init__::end.synchronize()::device_sync#0",
-   "file": "compass/tools/bench/runner.py",
+   "id": "compass/engines/atom/bench/runner.py::BenchModelRunner.__init__::end.synchronize()::device_sync#0",
+   "file": "compass/engines/atom/bench/runner.py",
    "symbol": "BenchModelRunner.__init__",
    "call": "end.synchronize",
    "expr": "end.synchronize()",

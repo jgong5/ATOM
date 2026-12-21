@@ -365,7 +365,7 @@ def remapped(pickled: bytes) -> str:
     remapped as `ModelRunner.__init__` remaps it, in a process of its own: the
     model class's module imports aiter, whose probes need a device, here
     `REMAP_ARCH`, and a class may hold its packed modules in a property."""
-    from compass.engines.atom.bench.ops import _child
+    from compass.cost.node import _child
 
     return _child(_remapped, pickled)
 

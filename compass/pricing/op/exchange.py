@@ -6,13 +6,15 @@ keys its points and `fit ops` reads them back: its `signature`, a collective's
 family and message bytes (`exchange`, `exchange_at`), the rows a routed leaf
 moves (`routed_rows`), and which leaf kinds depend on context (`_dependent`)."""
 
+import hashlib
 import json
 from collections import defaultdict
 
 import torch
 
+from compass.cost.artifacts import Key, Kind
 from compass.cost.work import LAYER
-from compass.pricing.op.capture.peers import MORI
+from compass.pricing.op.capture.peers import COMM_FUSED, MORI
 
 #: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
 #: builds take as its pool places a layer's ring, the capture's pool its own.
@@ -253,3 +255,43 @@ def _launched(point) -> list:
     0 ns, whose graph captured no device work, so that a kernel its profiles
     named was another call's, as `_together`'s all-reduce can be."""
     return point["kernels"] if point["cold_ns"] else []
+
+
+#: How a leaf's `signature`, compact JSON, shows the process group it runs on:
+#: an argument naming it, as aiter's all-reduces and fused all-reduce norms and
+#: torch's functional collectives each take one; or an operator ATOM runs on
+#: its TP group naming none, its all-reduce under two-batch overlap
+#: (`atom.model_ops.module_dispatch_ops.tbo_all_reduce`), or aiter's
+#: comm-fused MoE on its TP or DP group, which states the group's width alone.
+ON_GROUP = ('"group_name":', '"op":"aiter.tbo_all_reduce.', f'"op":"{COMM_FUSED}"')
+
+
+def on_group(leaf: str, collective=False) -> bool:
+    """Whether the leaf of signature `leaf` runs on a process group: a
+    `collective` (`exchange`), some of which the capture lifts with their
+    group dropped, or one its signature shows on a group (`ON_GROUP`)."""
+    return collective or any(mark in leaf for mark in ON_GROUP)
+
+
+def point_key(
+    fields, layout, shape, context, leaf, collective=False, reach=None
+) -> Key:
+    """The `op_measurement` key of the point `(shape, context, leaf)` measured
+    at `fields`, its model, platform and source root, its digest holding the
+    parallel `layout` only when the leaf runs on a process group (`on_group`):
+    a group is named by its role (`tp:0`), not by its ranks, while any other
+    leaf's signature holds the shapes the layout gives it, so its point
+    answers at every layout; and `reach`, the digest of the reach table its
+    expert ids were drawn at, where they were (`at_reach`)."""
+    grouped = on_group(leaf, collective)
+    point = point_digest(shape, context, leaf, layout if grouped else None, reach)
+    return Key.of(Kind.OP_MEASUREMENT, **fields, point=point)
+
+
+def point_digest(shape, context, leaf, layout=None, reach=None) -> str:
+    """The digest of a point an `op_measurement` key holds, of `layout` and
+    `reach` too when they are not None."""
+    point = [str(shape), context, leaf] + ([] if layout is None else [layout])
+    point += [] if reach is None else [{"reach": reach}]
+    text = json.dumps(point, sort_keys=True).encode()
+    return "sha256:" + hashlib.sha256(text).hexdigest()

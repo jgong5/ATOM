@@ -55,7 +55,6 @@ from test_run_step_grid import DOCUMENT, host_laws_key
 from test_runfile_stack_aiter import AITERS, STACK, at_aiter
 
 from atom.compass import run as compass_run
-from atom.compass.advice import check
 from atom.compass.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
 from atom.compass.backends import step_linear_fit
 from atom.compass.backends.json_file import read_json
@@ -64,6 +63,7 @@ from atom.compass.run import step_grid
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import MachineSpec
 from compass.cost.records import source_root
+from compass.engines.atom.advice import check
 
 #: The pair's aiter part, and the other build a side is re-keyed to.
 OWN, OTHER = (f"aiter {AITERS[side]}" for side in ("prefill", "decode"))
