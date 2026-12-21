@@ -7,7 +7,7 @@ image with no GPU device and installs Compass editable from this tree.
 
 | Group | Entry | Under a run | Without one |
 |---|---|---|---|
-| `sglang.srt.plugins` | `compass.engines.sglang.plugin:general` | installs the clock hooks (`HOOKS.md`) in every process SGLang starts | returns at once |
+| `sglang.srt.plugins` | `compass.engines.sglang.plugin:general` | installs the clock hooks (`HOOKS.md`) in every process SGLang starts, and the DP controller's dispatch check | returns at once |
 
 Where `SGLANG_PLUGINS` is set, it names `compass`, or SGLang skips the entry.
 
@@ -28,10 +28,11 @@ Then SGLang serves in the same environment:
     python -m sglang.launch_server --model-path Qwen/Qwen3-8B --tp-size 2
     python -m sglang.launch_server --model-path Qwen/Qwen3-8B --dp-size 2
 
-A DP run keeps SGLang's default `--load-balance-method`, which is round robin
-for a run that is not prefill-decode. The `total_requests` and `total_tokens`
+A DP run dispatches round robin, SGLang's default `--load-balance-method` for
+a run that is not prefill-decode. The `total_requests` and `total_tokens`
 methods pick a rank from loads that the schedulers publish over shared memory,
-and no channel carries them.
+and no channel carries them, so the DP controller refuses any other method as
+it starts, naming it, and the server stops.
 
 This package does not yet hold the rest of a simulated serve: the model runner
 and the LP runtime each process installs. Without them, the SGLang server
