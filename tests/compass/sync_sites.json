@@ -8316,14 +8316,14 @@
    "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/engines/atom/parity/blocked.py::build::subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil::subprocess_wait#0",
-   "file": "compass/engines/atom/parity/blocked.py",
+   "id": "compass/tools/parity/blocked.py::build::subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil::subprocess_wait#0",
+   "file": "compass/tools/parity/blocked.py",
    "symbol": "build",
    "call": "subprocess.run",
    "expr": "subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil",
    "shape": "subprocess_wait",
    "peer": "process",
-   "why": "`python -m atom.compass.parity.blocked DIR` compiles the blocking-call tool with g++, with no bound, before a script starts a recording real server with it",
+   "why": "`python -m compass.tools.parity.blocked DIR` compiles the blocking-call tool with g++, with no bound, before a script starts a recording real server with it",
    "mechanism": "K9",
    "mechanism_why": "a build step before a real server starts; it is no LP and serves no simulated run"
   },

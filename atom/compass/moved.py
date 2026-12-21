@@ -156,7 +156,7 @@ MOVED = {
     "atom.compass.parity.__main__": "compass.tools.parity.__main__",
     "atom.compass.parity.blocked": "compass.engines.atom.parity.blocked",
     "atom.compass.parity.busy": "compass.engines.atom.parity.busy",
-    "atom.compass.parity.client_run": "compass.engines.atom.parity.client_run",
+    "atom.compass.parity.client_run": "compass.tools.parity.client_run",
     "atom.compass.parity.holds": "compass.engines.atom.parity.holds",
     "atom.compass.parity.mono": "compass.engines.atom.parity.mono",
     "atom.compass.parity.recurrence": "compass.tools.parity.recurrence",

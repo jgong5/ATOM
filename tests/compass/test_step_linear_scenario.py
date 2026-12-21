@@ -55,9 +55,9 @@ from atom.compass.carriers import tracestate_with
 from atom.compass.detect.scenario import check_run
 from atom.compass.drive import runfile
 from atom.compass.drive.serve import ON_ARCH, SERVER
-from atom.compass.parity import read
 from atom.compass.parity.traffic import DONE, bodies
 from atom.compass.run.step_grid import READ_OFF_DEFAULT
+from compass.cost.records import read
 from tests.compass.held_ports import held_ports
 
 LAW = (

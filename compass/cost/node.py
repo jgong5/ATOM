@@ -43,6 +43,8 @@ MASK = "ROCR_VISIBLE_DEVICES"
 KFD = Path("/sys/class/kfd/kfd")
 SCHED = Path("/proc/self/sched")
 DEV_KFD = Path("/dev/kfd")
+#: The blocking-call tool's file and soname, by which a process finds it loaded.
+LIBRARY = "libcompass_blocked.so"
 #: Each process's KFD entry, by `os.getpid()`, once its own open added one.
 _ADDED: dict[int, str] = {}
 

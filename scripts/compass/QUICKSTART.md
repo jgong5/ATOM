@@ -275,7 +275,7 @@ DeepSeek-V4.1-Flash TP4
 ([README](README.md#the-stage-2-cell-through-the-compass-cli-from-an-empty-store)).
 
 ```bash
-TOOL=$(PYTHONPATH=$T python3 -m atom.compass.parity.blocked $R/tool)   # the blocking-call tool
+TOOL=$(PYTHONPATH=$T python3 -m compass.tools.parity.blocked $R/tool)   # the blocking-call tool
 for C in 1 4 16; do ROCP_TOOL_LIBRARIES=$TOOL serve $R/cal/c$C 256-392 $C $REAL_PY record --gpu $G || break; done
 for C in 16 4; do D=120 serve $R/trace/c$C 256-392 $C $REAL_PY record --trace --gpu $G || break; done
 ```

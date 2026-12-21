@@ -315,7 +315,7 @@ Before trusting a delta, check the baseline:
    `PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM` (per-metric errors, the real run's tail
    intervals, per-request paired E2E, hits).
 3. Where they part: `python -m atom.compass.report.split OUT` (per request: queue, prefill, kv_transfer,
-   decode); `atom.compass.parity.compare` on the real and simulated `steps/`.
+   decode); `compass.tools.parity.compare` on the real and simulated `steps/`.
 4. The trust table in `summary.json` / `report.html`: coverage report, seconds by method (estimated,
    unvalidated, declared, analytical), treatments, refusals, uncharged host terms, unmeasured hops, and the
    extrapolated share.

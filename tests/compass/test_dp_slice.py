@@ -43,12 +43,12 @@ from atom.compass import run as compass_run
 from atom.compass.carriers import tracestate_with
 from atom.compass.clock import NER, LpId
 from atom.compass.detect.scenario import check_run
-from atom.compass.parity import read
 from atom.compass.report import extrapolation
 from atom.compass.runner.overrides import start_on_host
 from atom.utils import CpuGpuBuffer, clock
 from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils
+from compass.cost.records import read
 from tests.compass.held_ports import held_ports
 
 #: One request per entry, by its max_tokens; unequal, so one rank finishes first.

@@ -111,7 +111,7 @@ class Module:
                     n.id
                     for t in targets
                     for n in ast.walk(t)
-                    if isinstance(n, ast.Name)
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
                 ]
                 self._item(names, node) if names else self.code.append(node)
             else:
@@ -242,13 +242,14 @@ class Census:
                 return ("atom",) if is_atom(".".join([mod, *rest])) else None
             if mod not in self.mods:
                 return None
+            # A tool module under the adapter package is not the package.
+            if rest and f"{mod}.{rest[0]}" in self.mods:
+                mod, rest = f"{mod}.{rest[0]}", rest[1:]
+                continue
             if self.fixed(mod):
                 return ("fixed",)
             if not rest:
                 return None
-            if f"{mod}.{rest[0]}" in self.mods:
-                mod, rest = f"{mod}.{rest[0]}", rest[1:]
-                continue
             target = self.mods[mod]
             if rest[0] in target.defs:
                 return ("def", mod, target.defs[rest[0]])
