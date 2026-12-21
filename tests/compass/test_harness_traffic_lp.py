@@ -15,6 +15,7 @@ on the router's messages. Skips by name as ``test_harness_pacing.py`` does.
 """
 
 import asyncio
+import collections
 import contextlib
 import heapq
 import json
@@ -584,7 +585,7 @@ class ScriptedRuntime:
 
     def __init__(self, script, stream=STREAM) -> None:
         self.now, self.script, self.seq = 0.0, list(script), 0
-        self.stream, self.released = stream, {stream: set()}
+        self.stream, self.released = stream, collections.defaultdict(set)
         self.calls = []
 
     def stamp_send(self, ch, at=None):
@@ -1294,7 +1295,7 @@ def test_a_1p1d_run_file_sends_to_frontend_p_and_reads_from_frontend_d(
 ):
     """Behind a prefill-decode router, requests enter at frontend-P and the
     stream comes back from frontend-D, over the channels the run file's table
-    declares."""
+    declares; prefill's refusals come on a channel of their own."""
     pd = {"router_s": 2.0**-12, "kv_write_req_s": 2.0**-10}
     endpoint = f"inproc:test-traffic-lp-{uuid.uuid4().hex}"
     table = prefill_decode_table(**RUN, **pd)
@@ -1312,7 +1313,7 @@ def test_a_1p1d_run_file_sends_to_frontend_p_and_reads_from_frontend_d(
             traffic.send(_key(0))
             traffic._stamp_sends()  # as the hold does once aiperf has caught up
             traffic.rt.check_arrival("frontend-D->traffic:stream", 1.0, 0)
-            return traffic.rt.send_log, traffic.rt.unreleased
+            return traffic.rt.send_log, traffic.rt.unreleased, traffic.streams
         finally:
             for task in (*traffic._tasks, traffic.done):
                 task.cancel()
@@ -1320,12 +1321,13 @@ def test_a_1p1d_run_file_sends_to_frontend_p_and_reads_from_frontend_d(
             traffic._pull.close(linger=0)
 
     try:
-        sent, unreleased = _run(main())
+        sent, unreleased, streams = _run(main())
     finally:
         server.close()
     http = "traffic->frontend-P:http"
     assert sent == [(http, 0, table.lookahead(http))]
     assert unreleased == {("frontend-D->traffic:stream", 0): 1.0}
+    assert streams == ("frontend-D->traffic:stream", "frontend-P->traffic:answer")
 
 
 def test_behind_the_router_lp_requests_cancels_and_the_stream_cross_it(

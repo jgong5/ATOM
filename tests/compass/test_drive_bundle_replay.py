@@ -32,9 +32,10 @@ from test_run_step_grid import deployment
 
 from atom.compass import run as compass_run
 from atom.compass.artifacts.store import ENTRY_FILE, recording
-from atom.compass.drive import bundle, runfile, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.spec import layers
+from compass.cost.records import RUN_FILE
+from compass.engines.atom.drive import bundle, runfile, serve
 
 #: A server start, which `served` replaces.
 SERVE = serve.serve
@@ -98,7 +99,7 @@ def test_a_copied_bundle_hands_its_server_its_source_run_s_configuration_and_var
         replaying(elsewhere, "--out", str(out), "--ids-by-ref", atom=source.atom[:2])
     )
 
-    handed = json.loads((out / serve.RUN_FILE).read_text())
+    handed = json.loads((out / RUN_FILE).read_text())
     replayed = compass_run.configuration(handed)
     assert replayed.keys() == configuration.keys()
     for key, value in configuration.items():

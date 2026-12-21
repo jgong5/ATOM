@@ -134,7 +134,6 @@ from compass.cost.records import (
     served,
     sides,
 )
-from compass.engines.atom.drive import aiter_jit
 from compass.engines.atom.run import (
     CLIENT_DIR,
     ENGINE,
@@ -144,6 +143,7 @@ from compass.engines.atom.run import (
     SUMMARY_FILE,
     entries,
 )
+from compass.tools.drive import aiter_jit
 
 EXPORT = "artifacts/profile_export_aiperf.json"
 #: The export of the client run a `record` or `run` directory grades.

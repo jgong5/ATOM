@@ -231,7 +231,7 @@ class CompassTransport(AioHttpTransport):
         # A response that is not streamed, a refusal, ends in its header stamp.
         answer = answer_stamp(getattr(record.trace_data, "response_headers", None))
         if answer is not None:
-            await self._push.send_pyobj((key, answer[1], answer[0], True))
+            await self._push.send_pyobj((key, answer[1], answer[0], True, answer[2]))
         if record.error is None and not done and answer is None:
             record.error = ErrorDetails(
                 type="CompassStampError",

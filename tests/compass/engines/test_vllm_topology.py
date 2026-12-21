@@ -3,8 +3,8 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's adapter: its topology, read through `compass.engines.topology` as
 the authority reads it, served by L0's recording authority; its entry
-points, which return at once without a run; and the real reads its clock
-hooks keep.
+points, which return at once without a run; and the reads its clock
+hooks take onto a run's clock.
 
 TP1 and TP2 declare the same LPs, since TP workers belong to their engine
 core's LP; DP2 declares an engine LP per rank and the coordinator, each its
@@ -15,15 +15,18 @@ import json
 import math
 import subprocess
 import sys
+import time
 from pathlib import Path
 from pkgutil import resolve_name
+from types import ModuleType, SimpleNamespace
 
 import pytest
 import tomllib
 
 import compass.engines
-from compass.core import recording, runfile
+from compass.core import hooks, recording, runfile, runtime
 from compass.core.clock import NER, TAR, LpId
+from compass.engines.vllm.clock_modules import CLOCK_MODULES
 
 ROOT = Path(__file__).resolve().parents[3]
 INF = math.inf
@@ -138,3 +141,22 @@ def test_the_platform_entry_names_the_platform_under_a_run(tmp_path, monkeypatch
     from compass.engines.vllm import plugin
 
     assert plugin.platform() == "compass.engines.vllm.plugin.Platform"
+
+
+def test_under_a_run_kv_cache_metrics_reads_the_lp_clock(monkeypatch):
+    """vLLM's KV block residency times read `time.monotonic_ns` through the
+    module's `time` global (`kv_cache_metrics.BlockMetricsState`); vLLM is not
+    installed here, so a module of that name stands in for it."""
+    name = "vllm.v1.core.kv_cache_metrics"
+    monkeypatch.setenv(runfile.ENV, "run.json")
+    held = [f for f in sys.meta_path if not isinstance(f, hooks._PostImport)]
+    monkeypatch.setattr(sys, "meta_path", held)
+    module = ModuleType(name)
+    module.time = time
+    monkeypatch.setitem(sys.modules, name, module)
+    hooks.install({name: CLOCK_MODULES[name]})
+    runtime.install(SimpleNamespace(read_clock=lambda: 12.5))
+    try:
+        assert module.time.monotonic_ns() == 12_500_000_000
+    finally:
+        runtime.install(None)

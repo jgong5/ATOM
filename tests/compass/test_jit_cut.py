@@ -36,9 +36,10 @@ from atom.compass.backends.step_labels import (
     JIT,
     JIT_SLACK_NS,
 )
-from atom.compass.drive import aiter_jit
 from atom.compass.validate.cost import cost_accuracy
 from atom.compass.validate.runs import grade
+from compass.cost import node
+from compass.pricing.step.step_labels import builds_since
 
 #: The wall clock when the step record's monotonic clock read 0.
 WALL = 1_795_000_000_000_000_000
@@ -180,7 +181,7 @@ def test_builds_since_times_each_compile_by_its_artifact(tmp_path, monkeypatch):
     6 min apart, and no file written before."""
     triton, jit, fly = tmp_path / "triton", tmp_path / "jit", tmp_path / "fly"
     roots = {triton: "triton", jit: "aiter", fly: "flydsl"}
-    monkeypatch.setattr(aiter_jit, "_roots", lambda: roots)
+    monkeypatch.setattr(node, "_roots", lambda: roots)
     since = WALL
     topk = fly / "launch_radix_topk_one_block"
     written = {
@@ -201,7 +202,7 @@ def test_builds_since_times_each_compile_by_its_artifact(tmp_path, monkeypatch):
         path.write_text("")
         os.utime(path, ns=(ns, ns))
 
-    got = aiter_jit.builds_since(since)
+    got = builds_since(since)
 
     assert got[BUILDS] == ["_k", "launch_radix_topk_one_block", "mha"]
     expected = [

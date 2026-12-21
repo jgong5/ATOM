@@ -37,8 +37,8 @@ from tokenizers import Tokenizer, models
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
 from atom.compass import run as compass_run
-from atom.compass.drive import bundle
 from atom.compass.drive import run as drive_run
+from compass.engines.atom.drive import bundle
 
 #: The prefill side's variables, as NAME=VALUE words.
 OWN = [f"{k}={v}" for k, v in SIDES["prefill"][1].items()]

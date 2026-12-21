@@ -17,7 +17,7 @@
 #      drained, every instance's atom:requests_running and
 #      atom:requests_waiting at 0, and its JIT gate, OUT/RECORD/jit_<point>.txt,
 #      each compile the servers' JIT roots took since the point began
-#      (compass/engines/atom/drive/aiter_jit.py::builds_since), whose point fit.sh
+#      (compass/pricing/step/step_labels.py::builds_since), whose point fit.sh
 #      leaves out of every fit when it names one;
 #   5. the deployment stopped, and the record's check, OUT/RECORD/check.txt:
 #      each instance at this tree's source, clean, as run.json states it (a
@@ -186,7 +186,7 @@ for line in "${POINTS[@]}"; do
     wait $! || fail "$point: client.sh exited $?; see $D/$point.client.log"
     drain "$point"
     python3 -c 'import sys
-from atom.compass.drive.aiter_jit import COMPILES, builds_since
+from compass.pricing.step.step_labels import COMPILES, builds_since
 for c in builds_since(int(sys.argv[1])).get(COMPILES, []):
     print(c["compiler"], c["name"], c["artifact"])' "$since" >"$D/jit_$point.txt" || fail "$point: no JIT gate"
     [[ ! -s $D/jit_$point.txt ]] || log "$point: its JIT gate names $(wc -l <"$D/jit_$point.txt") compiles, so no fit reads it"

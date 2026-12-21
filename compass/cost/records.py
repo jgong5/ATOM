@@ -28,12 +28,14 @@ own where the client run was renamed to the prefill's ids already (`_named`).
 import argparse
 import bisect
 import hashlib
+import ipaddress
 import json
 import os
 import pathlib
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from compass.cost.json_file import read_json, read_jsonl
 
@@ -105,6 +107,16 @@ def join_stamps(steps: list[dict], path) -> None:
             i = bisect.bisect_left(ts, step["t_exit_ns"])
             if i < len(ts) and ts[i] < end:
                 step[key] = ts[i]
+
+
+def app_call(apps: Sequence[int], read_ns: int) -> int | None:
+    """The app call of the request whose body's first read starts at
+    `read_ns`, among the sorted app-call starts `apps` of an `INTAKE_RECORD`,
+    in ns: the last at or before it, since a simulated frontend's LP clock,
+    charged nothing between them, stamps both at one instant; None where none
+    is. Any other app call, such as a health probe's, reads no body."""
+    k = bisect.bisect_right(apps, read_ns)
+    return int(apps[k - 1]) if k else None
 
 
 def read(directory, stage: int = 0) -> dict[int, list[dict]]:
@@ -426,3 +438,32 @@ def _kind(view: dict) -> str:
         rung = view["rung"]
         return "decode eager" if rung is None else f"decode rung {rung}"
     return f"prefill {'with' if view['produces_output'] else 'without'} output"
+
+
+def node(url: str) -> str | None:
+    """The node an instance serving at `url` ran on: the host the URL names,
+    None for this one, a loopback or unspecified address."""
+    host = urlsplit(url).hostname
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:  # a name
+        return None if host == "localhost" else host
+    return None if address.is_loopback or address.is_unspecified else host
+
+
+READY_FILE, LOG_FILE, RUN_JSON, STEPS = "server.json", "server.log", "run.json", "steps"
+
+
+RUN_FILE = "run_file.json"
+
+
+#: The words that start a deployment's instance or its router.
+MARKERS = ("--prefill", "--decode", "--router")
+
+
+#: The command that makes a prefill or decode instance's law, `fit` its
+#: `compass fit` command: each `deploy.sh record` deployment writes the side's
+#: record in OUT/<side>.
+SIDE_LAW = (
+    "deploy.sh OUT record of the deployment, then compass fit {fit} on each OUT/{side}"
+)
