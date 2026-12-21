@@ -3,7 +3,8 @@
 # measure-ops unit: `compass measure ops --plan PLAN... --llc-mib 256` on the lease's GPUs (ROCR) in a
 # fresh ctr.sh container NAME pinned to CPUS, store S (default N/S), resumed into DIR (relative to N).
 # Past LIMIT_S seconds it stops at the next round boundary (a round publishes its points only when it
-# ends): once the log names a round begun after the limit, the unit is stopped. EXTRA: more ATOM
+# ends): once the log names a round begun after the limit, the unit is stopped; with DEADLINE (epoch s,
+# the lease's Slurm limit) it is stopped 4 min before it whatever its round. EXTRA: more ATOM
 # arguments, after Cell A's (a lower --gpu-memory-utilization: the one-rank runner's KV pool at
 # Cell A's 0.85 leaves a point's weight copies no room). Last line of
 # N/logs/NAME.log: "unit done rc=<rc> <state>", state "complete", "stopped at round <n>" or "failed".
@@ -40,6 +41,14 @@ pid=$!
 state=complete r0=""
 while kill -0 $pid 2> /dev/null; do
     sleep 20
+    # the lease's Slurm limit (DEADLINE, epoch s) ends the job but not a rootless container: stop
+    # the unit 4 min before it, so no container holds the card past its lease
+    if [ -n "${DEADLINE:-}" ] && (($(date +%s) > DEADLINE - 240)); then
+        state="stopped before the lease's limit"
+        echo "$(date -u +%FT%TZ) lease limit near: stopping"
+        podman exec "$NAME" pkill -TERM -f "measure ops"; sleep 30
+        podman exec "$NAME" pkill -KILL -f "compass"; break
+    fi
     ((SECONDS > LIMIT)) || continue
     cur=$(awk '/^round [0-9]+: /{n = $2 + 0} END{print n + 0}' "$LOG")
     if [ -z "$r0" ]; then r0=$cur; echo "$(date -u +%FT%TZ) limit passed during round $r0"; continue; fi
