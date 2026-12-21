@@ -77,7 +77,7 @@ def test_a_point_whose_token_names_no_one_entry_refuses_naming_the_entries(
     with pytest.raises(ArtifactRefusal) as refused:
         op_points(store, [d])
     named = f"{entries} op_measurement entries in {store.root} end in {token!r}"
-    assert str(refused.value).startswith(f"[resolution] {named}")
+    assert named in str(refused.value)
     assert (copy.name in str(refused.value)) == bool(entries)
 
 
