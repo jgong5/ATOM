@@ -52,6 +52,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from compass.core.recording import write_whole
+from compass.cost import node
 from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
@@ -64,12 +66,13 @@ from compass.cost.artifacts import (
     roots_for,
 )
 from compass.cost.memory.check import LOG, READINGS
+from compass.cost.node import _device, _ptl, _stack, add_gpu_flag, hip_visible
 from compass.cost.spec import across_ranks
 from compass.engines.atom import parity
-from compass.engines.atom.drive import jit_cache, serve
-from compass.engines.atom.drive.gpu import add_gpu_flag, hip_visible, quiet
-from compass.engines.atom.drive.identity import _device, _ptl, _stack, identity
-from compass.engines.atom.run import CLOCK_ENV, ENV, _write_whole, memory
+from compass.engines.atom.drive import serve
+from compass.engines.atom.drive.gpu import quiet
+from compass.engines.atom.drive.identity import identity
+from compass.engines.atom.run import CLOCK_ENV, ENV, memory
 
 PROG = "compass measure memory"
 #: Where each rank writes its readings: a directory this command names.
@@ -139,7 +142,7 @@ def main(argv: list[str], again: bool = False) -> None:
         raise ValueError(f"the cards are {' and '.join(devices)}; start on one device")
     stack = _stack()
     platform = platform_of(devices[0], stack, _ptl(args.gpu))
-    library = jit_cache.library(args.store, stack, _device(args.gpu))
+    library = node.library(args.store, stack, _device(args.gpu))
     out = Path(args.out)
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"{out} holds an earlier run's files; one run per directory")
@@ -155,16 +158,16 @@ def main(argv: list[str], again: bool = False) -> None:
     # own session, so a command that ends first leaves it running.
     with (
         serve._held_ports(1) as [dp_port],
-        serve._stop_signals() as stopped,
+        node._stop_signals() as stopped,
         quiet(args.gpu, out),
         (out / LOG).open("w") as log,
     ):
         env["ATOM_DP_MASTER_PORT"] = str(dp_port)
         # KFD lists an exited rank until the driver releases it.
-        kfd = serve._kfd()
+        kfd = node._kfd()
         # The log's creation, on the clock a cache file's mtime reads.
         since = os.fstat(log.fileno()).st_mtime_ns
-        jit_cache.restore(library)
+        node.restore(library)
         engine = subprocess.Popen(
             [sys.executable, "-c", code, *atom_args],
             stdout=log,
@@ -174,21 +177,21 @@ def main(argv: list[str], again: bool = False) -> None:
         )
         exited = f"no exit in {START_TIMEOUT_S} s"
         try:
-            for _ in range(int(START_TIMEOUT_S / serve.POLL_S)):
+            for _ in range(int(START_TIMEOUT_S / node.POLL_S)):
                 if stopped:
                     break
                 try:
-                    exited = engine.wait(serve.POLL_S)
+                    exited = engine.wait(node.POLL_S)
                     break
                 except subprocess.TimeoutExpired:
                     pass
         finally:
             # A member of the engine's process group can outlive its leader:
             # the after-check reads the GPUs once every member has exited.
-            serve._stop(engine.pid, kfd)
+            node._stop(engine.pid, kfd)
             engine.wait()
             serve.drop_compiled(out / LOG)
-            jit_cache.save(library, since)
+            node.save(library, since)
     if stopped:
         raise ValueError(
             f"{signal.Signals(stopped[0]).name} stopped the command; nothing is published"
@@ -208,7 +211,7 @@ def main(argv: list[str], again: bool = False) -> None:
     first = json.loads(min((out / READINGS).glob("*.json")).read_text())
     (out / "engine.json").write_text(json.dumps(first["engine"]))
     identified = identity(out / "engine.json", model, sys.argv, args.gpu)
-    _write_whole(out / "run.json", json.dumps(identified))
+    write_whole(out / "run.json", json.dumps(identified))
     publish(out, platform, args.store, " ".join([PROG, *argv]))
 
 

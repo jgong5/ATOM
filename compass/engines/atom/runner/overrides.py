@@ -158,6 +158,9 @@ RPC_SURFACE: dict[str, bool] = {
     "allocate_kv_cache": True,  # EngineCore.__init__ asserts the reply
     "capture_cudagraph": True,  # EngineCore.__init__ unpacks three values
     "forward": True,  # Scheduler.postprocess reads its attributes
+    # flush_owed_output hands the reply to Scheduler.postprocess (upstream PR 4289).
+    "flush_deferred_output": True,
+    "warmup_kv_cache": True,  # EngineCore.__init__ waits, on an eager deployment
     # Answered by ATOM's own, which needs neither weights nor a device for them.
     "dummy_execution": True,  # DPEngineCoreProc._execute_dummy_batch returns it
     "exit": False,  # EngineCore.exit, the last call of the process's life
@@ -2156,6 +2159,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
     adds the backend that priced and its side's designed steps' prices
     (`designed_prices`); with no probe, no prices."""
     from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
+    from compass.core.recording import write_whole
     from compass.engines.atom import run
 
     if run.NOW_ENV not in os.environ:
@@ -2189,7 +2193,7 @@ def write_size_record(runner: Any, reply: dict) -> None:
         record["steps"] = designed_prices(runner, backend, side, workload)
     now = Path(os.environ[run.NOW_ENV])
     path = now.with_suffix(SIZE_RECORD.format(runner.rank))
-    run._write_whole(path, json.dumps(record))
+    write_whole(path, json.dumps(record))
 
 
 def designed_prices(
@@ -2979,6 +2983,17 @@ class NonAllocatingRunner(
         )
         return 0.0, [], 0
 
+    def warmup_kv_cache(self) -> bool:
+        """Prime nothing: False, ATOM's "a completed no-op".
+
+        ATOM's own runs a mixed forward on the device after the KV is bound,
+        to fill the allocator's cache (`warmup_mixed_cache`, upstream PR 3881).
+        `EngineCore.__init__` sends it on an eager deployment, where no capture
+        primes first, and waits for the reply. This runner binds no KV, holds
+        no weights and runs no forward, so there is no cache to fill, and the
+        base's forward would reach a model that is not there."""
+        return False
+
     @_says_why
     @torch.inference_mode()
     def forward(self, batch: Any) -> Any:
@@ -3163,6 +3178,22 @@ class NonAllocatingRunner(
         if out.pp_send is not None:
             out.predicted_s -= out.pp_send[1]
         return out
+
+    def flush_deferred_output(self) -> Any:
+        """At a step that forwards nothing while a request is held for its
+        in-flight tokens, the tokens this runner's stream holds back
+        (`DeferredTokenStream.flush`), so the held requests finish now, as
+        ATOM's do (`flush_owed_output`, upstream PR 4289). ATOM's own reads
+        the copy its token processor queued, which this runner never queues:
+        it would hand back nothing, and the scheduler would drop the holds and
+        decode those requests one step more than a real run does. Nothing is
+        priced: the step launches nothing."""
+        from atom.model_engine.scheduler import ScheduledBatchOutput
+
+        stream = getattr(self, "_token_stream", None)
+        if stream is None:  # no step reported yet, so none held back
+            stream = DeferredTokenStream([], self.tokenID_processor.is_deferred_out)
+        return ScheduledBatchOutput(**stream.flush())
 
 
 def _start_cost_table(runner: Any, record: Any) -> None:
@@ -3458,7 +3489,7 @@ def first_compiles(runner: Any, view: Any, got: dict) -> float:
     deployment) costs its family's ``first_s``, and joins the set.
     Each pipeline stage is its own runner, so each builds, and is charged,
     its own. Nothing is drawn: aiter's choice decides which forwards build."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     selector = flydsl_signature.Selector.of_entry(got["selector"])
     seen = vars(runner).get("_built_signatures")

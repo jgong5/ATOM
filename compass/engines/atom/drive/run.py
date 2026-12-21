@@ -99,14 +99,15 @@ import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from compass.core.recording import write_whole
 from compass.cost.artifacts import ArtifactStore, Kind
+from compass.cost.records import RUN_FILE, RUN_JSON, STEPS, group_peaks
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
 from compass.engines.atom.features import tbo_split
 from compass.engines.atom.run import OP_GRAPH, PRICE_LIST, STEP_GRID, step_grid
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
-from compass.pricing.step.step_labels import group_peaks
 
 PROG = "compass run"
 #: The engine fields that shape a step's batches: the scheduler's bounds, the
@@ -341,7 +342,7 @@ def measured(record, atom_args, ranks: int) -> list[float]:
                 f"state --spec-decode-acceptance-{knob} too"
             )
     width = engine.num_speculative_tokens if engine.method else 0
-    steps = Path(record) / serve.STEPS
+    steps = Path(record) / STEPS
     drawn = any(steps.glob(compass_run.ACCEPTANCE_FILE.format("*")))
     files = compass_run.acceptance_files(record, ranks) if drawn else []
     if missing := [p.name for p in files if not p.is_file()]:
@@ -498,12 +499,12 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     (`tbo`, ATOM's `enable_tbo`), the split `features.tbo_split` agrees over every
     rank's line at that step, one rank's included, else None; and its
     `group_max_tokens`, in a DP group, the most tokens a rank's line runs at
-    that step (`step_labels.group_peaks`), else None."""
+    that step (`records.group_peaks`), else None."""
     path = Path(name)
-    if (path / serve.RUN_JSON).is_file():
+    if (path / RUN_JSON).is_file():
         records = {
             int(p.stem[2:]): (p.read_text(), p.with_suffix(".engine.json").read_text())
-            for p in (path / serve.STEPS).glob("dp*[0-9].jsonl")
+            for p in (path / STEPS).glob("dp*[0-9].jsonl")
         }
     else:
         entry = store.read(store.key_from_token(Kind.SHAPE_POPULATION, name))
@@ -584,10 +585,10 @@ def write_grading(out, report, side=None) -> None:
     and hand-ins in its run file's ``out_dir``, its own engine's of a
     deployment's prefill (`side` ``P``) or decode (``D``) instance."""
     out = Path(out)
-    run = json.loads((out / serve.RUN_FILE).read_text())
+    run = json.loads((out / RUN_FILE).read_text())
     where = Path(run.get("out_dir", out))
     first = where / compass_run.CLIENT_DIR.format(0) / compass_run.SUMMARY_FILE
-    written = json.loads((out / serve.RUN_JSON).read_text())
+    written = json.loads((out / RUN_JSON).read_text())
     engine = compass_run.ENGINE.name + (f"-{side}" if side else "")
     engines = where.glob(compass_run.LP_FILE.format(f"{engine}*"))
     memory = [json.loads(p.read_text()).get("memory") or {} for p in engines]
@@ -604,4 +605,4 @@ def write_grading(out, report, side=None) -> None:
     if first.is_file():
         summary = json.loads(first.read_text())
         written["refusals"] = summary["schedule"]["refusals"]
-    compass_run._write_whole(out / serve.RUN_JSON, json.dumps(written))
+    write_whole(out / RUN_JSON, json.dumps(written))

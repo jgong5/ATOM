@@ -13,6 +13,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from on_arch_apart import handed_on
 from test_capture_ir import MAIN, _ops
 from test_capture_v41_flash import ARGS, CONFIG, EP4, TP, TREE
 from test_op_work_v41 import MI455
@@ -78,7 +79,14 @@ def _trace(root, argv, where=("--arch", "gfx1250"), prelude="") -> dict:
 
 
 @pytest.mark.parametrize("ep", ["", EP4], ids=["cell_b", "cell_a"])
-def test_a_cell_s_forced_acceptance_traces_and_prices(ep, tmp_path, monkeypatch):
+def test_a_cell_s_forced_acceptance_traces_and_prices(
+    ep, tmp_path, monkeypatch, request
+):
+    # `forward._config` resolves the speculative config, which imports aiter's
+    # Triton fusions; under aiter v0.1.32-44 they read the device's arch at
+    # import, so the test runs in a process that declares one (`on_arch_apart`).
+    if handed_on(request, "gfx1250"):
+        return
     # The cells' environment: aiter shares a rank set's communicators.
     monkeypatch.setenv("AITER_REUSE_IDENTICAL_COMM_GROUPS", "1")
     graphs = _trace(tmp_path, "--width 4 --prefill 512 1" + CELL + ep)

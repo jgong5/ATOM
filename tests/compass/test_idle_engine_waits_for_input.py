@@ -78,6 +78,9 @@ class Scheduler:
     KV work stays pending until `kv_done` is set."""
 
     prefill_delayer = None
+    # A utility command's dispatch reads it (`_drain_refusal`, upstream PR 3961):
+    # admission is open.
+    admission_closed = False
     # The busy loop notes each pass on the engine stats.
     engine_stats = SimpleNamespace(
         note_busy=lambda now: None, note_idle=lambda now: None, bump_step=lambda: None

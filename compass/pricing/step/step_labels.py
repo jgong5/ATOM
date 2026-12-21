@@ -280,10 +280,13 @@ import statistics
 import sys
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from compass.cost import node
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import group_dummies, group_peaks, join_stamps
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
 from compass.pricing.step.launch import path as launch_path
 from compass.pricing.step.launch import with_short
@@ -819,7 +822,7 @@ def signature_prices(
     any family, the median over every family's for each (``shared``), which a
     host entry's `STALLS` charges each new build (`signature_entry`). Nothing
     else is fitted: the builds are aiter's choice, not a rate."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     warm = flydsl_signature.warmed(selector)
     got: dict = defaultdict(lambda: {"forwards": 0, "rows": [], "full_compiles": []})
@@ -897,7 +900,7 @@ def _first_family_s(rows: list[dict], key: str) -> tuple[dict, dict, bool]:
     """Per family the single first compiles' ``key`` values, and ``first_s``:
     each family's median, or with fewer than `MIN_FAMILY_EVENTS` in any family
     the median over all for each (shared)."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     single = {f: [r[key] for r in rows if r["new"] == {f: 1}] for f in flydsl_signature.FAMILIES}
     pooled = [v for vs in single.values() for v in vs] or [
@@ -931,7 +934,7 @@ def stage_signature_prices(
     `FULL_COMPILE_S` over the laws' `W_launch` is a full compile
     (``full_compiles``), one with fewer than `MIN_PEERS` peers is
     ``unbaselined``; neither is priced."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     warm = flydsl_signature.warmed(selector)
     got: dict = defaultdict(
@@ -1026,7 +1029,7 @@ def stall_entry_ok(stalls: dict) -> bool:
     counted on one key of `FIRST_LAUNCH_KEYS`, each `FIRST_LAUNCH_KEY` one a
     non-negative ``first_s``, each `FLYDSL_KEY` one a non-negative ``first_s``
     per family of `flydsl_signature.FAMILIES` and its ``selector``."""
-    from compass.pricing.op import flydsl_signature
+    from compass.cost import flydsl_signature
 
     def number(v):
         return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
@@ -1529,12 +1532,6 @@ def group_tokens(lines) -> int | None:
     return None if None in lines else sum(q for s in lines for q, _, _ in s["rows"])
 
 
-def group_dummies(ranks: Iterable[list[dict]]) -> Counter:
-    """Per step, how many of `ranks`, one run's rank records as their lines,
-    ran it as a DP dummy forward; a record that lacks the step counts none."""
-    return Counter(s["step"] for lines in ranks for s in lines if s["is_dummy_run"])
-
-
 def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
     """The steps at which some rank of `ranks`, one run's rank records as their
     lines, finishes a prompt's prefill: its line names a request (`named`
@@ -1581,19 +1578,6 @@ def prefill_duties(lines: list[dict], prefills) -> list[float | None]:
         out.append(duty.at(enter))
         duty.add(enter, exit_, s["step"] in prefills)
     return out
-
-
-def group_peaks(ranks: Iterable[list[dict]]) -> dict[int, int]:
-    """Per step, the most tokens any of `ranks`, one run's rank records as their
-    lines, runs at it, a dummy rank's its rows': ATOM's largest
-    `num_tokens_across_dp`."""
-    peaks: dict[int, int] = {}
-    for lines in ranks:
-        for s in lines:
-            tokens = sum(q for q, _, _ in s["rows"])
-            peaks[s["step"]] = max(tokens, peaks.get(s["step"], 0))
-    return peaks
-
 
 def _peers(path: Path) -> list[Path]:
     """The rank records of `path`'s run, itself among them: those beside it."""
@@ -1733,22 +1717,6 @@ def _host_cut(lines) -> tuple[set[int], set[int]]:
         if start + min(recent, default=first) < s["t_launch_ns"][1]:
             exposed.add(s["step"])
     return exposed, decodes & host_paced_drafts(lines)
-
-
-def join_stamps(steps: list[dict], path) -> None:
-    """Put into each step the first stamp of each key in `path` at or after
-    its exit and before the next step's entry."""
-    times = defaultdict(list)
-    for stamps in read_jsonl(path):
-        for key, ns in stamps.items():
-            times[key].append(ns)
-    ends = [s["t_enter_ns"] for s in steps[1:]] + [float("inf")]
-    for step, end in zip(steps, ends):
-        for key, ts in times.items():
-            i = bisect.bisect_left(ts, step["t_exit_ns"])
-            if i < len(ts) and ts[i] < end:
-                step[key] = ts[i]
-
 
 def busy_gaps(lines: list[dict]) -> list[bool]:
     """Per line, whether the engine was busy in the gap before it, holding a
@@ -2330,3 +2298,50 @@ def write_table(record, table: list[dict]) -> Path:
     lines = [{"version": TABLE_VERSION}, *table]
     path.write_text("".join(json.dumps(line) + "\n" for line in lines))
     return path
+
+
+def builds_since(since_ns: int) -> dict:
+    """run.json's entries for each aiter JIT module or compiled kernel with a
+    file written at or after `since_ns`, wall clock nanoseconds: its name in
+    `BUILDS`, and in `COMPILES` each compile, one per artifact (`NAMES`), with
+    its first and last such file's mtime; {} when none was.
+
+    aiter builds a module the first time a process meets a kernel variant its
+    image did not prebuild, and keeps it for every later process of that aiter
+    tree; the step that meets it waits on the build, about a minute for
+    `mha_varlen_fwd`'s. A module counts, named by its directory under its
+    root's ``build`` (`node._roots`), when a path inside that directory was
+    written at or after `since_ns`, so a build the server's stop cut short
+    counts too, and the modules a start builds, before ``/health`` answers, do
+    not. A module another server of the same aiter tree built meanwhile counts
+    as well, since this server may have waited on it. So does each kernel
+    compiled the same way, each named by its file, FlyDSL's by its directory.
+
+    ATOM's compile cache, ``~/.cache/atom``, is left out: each start derives a
+    directory of its own there, points Triton and Inductor into it, and the
+    stop removes it, so every process pays its compiles. Under
+    ``COMPASS_KEEP_COMPILED=1`` a start reuses a kept directory there
+    (`compass.run.kept_cache_dir`), still left out: what it holds is what
+    every process paid before; a record's listing of compile-cache writes (the
+    kit's) places a new write in its windows for the stall gate."""
+    spans = {}
+    atom_cache = Path(os.path.expanduser("~/.cache/atom"))
+    for root, compiler in node._roots().items():
+        if root.is_relative_to(atom_cache):
+            continue  # ATOM's compiled-graph cache: never a build (docstring)
+        for top, _, files in os.walk(root):
+            for path in (Path(top, f) for f in files):
+                with suppress(FileNotFoundError):  # a temporary since renamed
+                    ns = path.lstat().st_mtime_ns
+                    parts = path.relative_to(root).parts
+                    if ns >= since_ns and (named := node.NAMES[compiler](parts)):
+                        key = (compiler, named[0], str(Path(root, *named[1])))
+                        first, last = spans.get(key, (ns, ns))
+                        spans[key] = (min(first, ns), max(last, ns))
+    if not spans:
+        return {}
+    compiles = [
+        {"compiler": c, "name": n, "artifact": a, "first_ns": f, "last_ns": t}
+        for (c, n, a), (f, t) in sorted(spans.items(), key=lambda kv: kv[1])
+    ]
+    return {BUILDS: sorted({n for _, n, _ in spans}), COMPILES: compiles}

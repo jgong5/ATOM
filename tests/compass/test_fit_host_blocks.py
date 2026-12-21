@@ -62,7 +62,7 @@ from atom.compass.fit.host_blocks import (
     refit,
     steady_windows,
 )
-from atom.compass.validate.runs import SIDES
+from compass.cost.records import SIDES
 from compass.pricing.step.launch import PATHS, path
 
 SPLIT = 120

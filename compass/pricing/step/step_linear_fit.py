@@ -350,6 +350,7 @@ from compass.cost import features as step_features
 from compass.cost import json_file
 from compass.cost.cost import fold_seconds
 from compass.cost.json_file import read_jsonl
+from compass.cost.records import app_call
 from compass.cost.shape import (
     DUTY_TAU,
     sum_context,
@@ -1834,7 +1835,7 @@ def _span(fitted: dict, name: str) -> list:
 
 
 def _stamps(path) -> list[tuple]:
-    """The HTTP intake stamps `path` holds (`atom.compass.run.INTAKE_RECORD`),
+    """The HTTP intake stamps `path` holds (`records.INTAKE_RECORD`),
     each ``(start ns, end ns, kind, size, start cpu ns, end cpu ns, thread)``,
     in order of start."""
     rows = [line.split() for line in Path(path).read_text().splitlines()]
@@ -1845,15 +1846,11 @@ def _stamps(path) -> list[tuple]:
 
 
 def _requests(ev) -> tuple[list, np.ndarray]:
-    """Each request's app call among the stamps `ev`, in order, and every
-    engine send's end, sorted."""
-    # An array, searched once per body: a list is converted on every search.
-    apps = np.array([e[0] for e in ev if e[2] == "app"], dtype=np.int64)
-    # A request's app call is the last before its body's first read; any
-    # other, such as a health probe's, has no body.
-    calls = sorted(
-        {int(apps[np.searchsorted(apps, e[0]) - 1]) for e in ev if e[2] == "body"}
-    )
+    """Each request's app call (`records.app_call`) among the stamps `ev`, in
+    order, and every engine send's end, sorted."""
+    apps = [e[0] for e in ev if e[2] == "app"]
+    reads = (app_call(apps, e[0]) for e in ev if e[2] == "body")
+    calls = sorted({c for c in reads if c is not None})
     return calls, np.array(sorted(e[1] for e in ev if e[2] == "send"))
 
 
@@ -2064,12 +2061,12 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
 
 def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
     """The loop's busy periods among the HTTP intake stamps `path` holds
-    (`atom.compass.run.INTAKE_RECORD`) that took in two requests or more, each
+    (`records.INTAKE_RECORD`) that took in two requests or more, each
     as ``(requests, body bytes, seconds)``, in order.
 
     A request is in the loop's hands from its body's first read to its engine
     send's end, counted by its body as `_intakes` counts it; a period opens at
-    the app call before a body read that finds none in hand and closes at the
+    the app call of a body read that finds none in hand and closes at the
     send that leaves none. Its seconds are the loop thread's CPU from that app
     call to that send, every request's work on the loop with whatever else
     the loop did meanwhile, plus what a lone request's seconds take in beside
@@ -2082,12 +2079,12 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
     ev = _stamps(path)
     tokenized = _tokenizing(calls)
     loops = {e[6] for e in ev if e[2] == "app"}
-    apps = np.array([e[0] for e in ev if e[2] == "app"], dtype=np.int64)
+    apps = [e[0] for e in ev if e[2] == "app"]
     cpu = {e[0]: e[4] for e in ev if e[2] == "app"}
     marks = []
     for e in ev:
-        if e[2] == "body" and (k := int(np.searchsorted(apps, e[0]))) > 0:
-            marks.append((e[0], 1, e[3], int(apps[k - 1])))
+        if e[2] == "body" and (call := app_call(apps, e[0])) is not None:
+            marks.append((e[0], 1, e[3], call))
         elif e[2] == "send":
             marks.append((e[1], -1, 0, e[5]))
     # Work another thread does that a lone request's seconds hold (`_intakes`).
@@ -2241,7 +2238,7 @@ def fit_relay_joined(pairs) -> tuple[dict, dict]:
 def fit_relay(pairs) -> tuple[dict, dict]:
     """The prefill host entry's ``relay`` term over `pairs`, each a
     prefill-decode deployment's prefill and decode intake stamps
-    (`atom.compass.run.INTAKE_RECORD`), stamped on one host's clock, and its
+    (`records.INTAKE_RECORD`), stamped on one host's clock, and its
     report.
 
     A relayed request leaves prefill's server once its output thread has
@@ -2295,7 +2292,7 @@ def streams(path) -> bool:
 
 
 def _loop_windows(path) -> list[tuple]:
-    """The intake stamps at `path` (`atom.compass.run.INTAKE_RECORD`) as one row
+    """The intake stamps at `path` (`records.INTAKE_RECORD`) as one row
     per `STREAM_WINDOW_S` window: ``(seconds, events, requests, bytes, CPU
     seconds)``. CPU seconds are the API loop thread's, the one stamping app
     calls, read off its stamps' thread CPU clock between its first and last

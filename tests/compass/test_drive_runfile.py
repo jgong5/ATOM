@@ -55,12 +55,14 @@ from atom.compass.clock import NER, LpId
 from atom.compass.detect import scenario
 from atom.compass.detect.determinism import CONFIGURATION_PREFIX
 from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile, serve
-from atom.compass.fit import publish as fit
-from atom.compass.fit.publish import ranks
+from atom.compass.drive import runfile
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import SpecRefusal
 from atom.compass.validate import runs
+from compass.core.runfile import LOCAL_GRANTS
+from compass.cost.artifacts import publishing
+from compass.cost.artifacts.publishing import ranks
+from compass.cost.records import RUN_FILE, RUN_JSON, source_root
 from compass.engines.atom import topology
 
 LAWS = {"decode": {"W_pre": [1e-4, 1e-8, 1e-7]}, "prefill": {"E": [2e-4, 0, 0]}}
@@ -277,13 +279,13 @@ def test_a_token_no_entry_of_the_flags_kind_ends_in_refuses_naming_it(tmp_path, 
 
 def fit_out(tmp_path, r, kind, key, params, out):
     """`params` published at `key` under `r`'s readings as a fit publishes
-    them (`fit.publish`), its copy in ``tmp_path / out``, the fit's --out:
+    them (`publishing.publish`), its copy in ``tmp_path / out``, the fit's --out:
     that directory and the token the fit prints."""
     args = SimpleNamespace(
         store=str(tmp_path / "store"), out=str(tmp_path / out), ptl=None
     )
     key = Key.of(kind, **key)
-    fit.publish(args, "compass fit", key, readings(r), params, REPORT)
+    publishing.publish(args, "compass fit", key, readings(r), params, REPORT)
     return tmp_path / out, key.token()
 
 
@@ -401,7 +403,7 @@ def test_local_grants_are_on_unless_the_command_turns_them_off(tmp_path, flags, 
 
     run = build(tmp_path, "--step-stub", str(stub), *flags)
 
-    assert run[compass_run.LOCAL_GRANTS] is on
+    assert run[LOCAL_GRANTS] is on
 
 
 @pytest.mark.parametrize(
@@ -521,9 +523,9 @@ def test_each_reader_of_host_reads_every_entry_of_a_list(tmp_path):
     ]
 
     run = {"host": hosts, "step_roofline": False, "backend": {}}
-    (tmp_path / serve.RUN_FILE).write_text(json.dumps(run))
+    (tmp_path / RUN_FILE).write_text(json.dumps(run))
     drive_run.write_grading(tmp_path, None)
-    assert json.loads((tmp_path / serve.RUN_JSON).read_text())["skip"] == ["E"]
+    assert json.loads((tmp_path / RUN_JSON).read_text())["skip"] == ["E"]
 
 
 @pytest.mark.parametrize("key", [compass_run.STEP_LINEAR, "host"])
@@ -616,7 +618,7 @@ def price_list_key(tmp_path, **layout):
         "enable_expert_parallel": False,
         "enable_dp_attention": False,
         **keyed_platform(Kind.PRICE_LIST, PLATFORM),
-        "source_root": compass_run.source_root(),
+        "source_root": source_root(compass_run.atom_digest()),
         **layout,
     }
 

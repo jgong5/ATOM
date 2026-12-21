@@ -44,7 +44,7 @@ from atom.compass.backends.work import Work, gemm, price
 from atom.compass.bench.ops import parts
 from atom.compass.capture import graph_key, lookup, population_shapes
 from atom.compass.capture.forward import Shape, structure
-from atom.compass.run import _op_graphs
+from atom.compass.run import _op_graphs, traced_source
 from atom.compass.runner import projection
 from atom.compass.spec import MachineSpec
 
@@ -384,7 +384,7 @@ def test_a_dp_drafter_beside_a_prefilling_peer_gathers_the_step_s_rows(
     root, graphs = capture(1, tmp_path_factory, dp=2)
     [target] = [key for key in graphs if not key.endswith(" draft")]
     store, rank = ArtifactStore(str(root / "store")), Topology().ranks()[0]
-    key = lookup(store, f"{target} draft", "decode B=2 G=20")
+    key = lookup(store, f"{target} draft", "decode B=2 G=20", traced_source())
     drafter = json.loads(store.read(key).read_member("graph", rank, "json"))
 
     # Its first pass gathers this rank's 4 verified tokens and the peer's 16.
@@ -412,7 +412,7 @@ def _lookup(tmp_path, dp, stored, *lazily):
     for (phase, shape, draft), region in stored.items():
         at = structure(config, phase, True, "gfx950", True, draft)
         store.publish(
-            graph_key(at, shape),
+            graph_key(at, shape, traced_source()),
             provenance=stanza("compass trace ops"),
             topology=Topology(),
             conditions=run_readings(config.model),

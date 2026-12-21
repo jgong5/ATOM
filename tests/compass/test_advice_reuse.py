@@ -68,6 +68,8 @@ from atom.compass.fit.publish import RANK
 from atom.compass.memory.readings import PAGE_BOUND
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
+from compass.cost.records import source_root
+from compass.pricing.step.accuracy import GATE
 
 #: Rungs 1, 2, 4 and 8 captured within a bound of 8, which the DPA8 law covers.
 COVERED = {"capture_sizes": [1, 2, 4, 8, 16], "max_num_seqs": 8}
@@ -267,7 +269,7 @@ def stored(
     key = {
         "model": compass_run._file_digest(r.config.model, "config.json"),
         "engine_config": json.dumps(keyed(r.config), sort_keys=True),
-        "source_root": compass_run.source_root(atom),
+        "source_root": source_root(atom or compass_run.atom_digest()),
         "form": held["form"],
         "fit_src": step_linear_fit.fit_src(step),
         **keyed_platform(Kind.STEP_LINEAR_LAW, PLATFORM),
@@ -557,7 +559,7 @@ def test_a_pipeline_s_law_holds_each_stage_s_figures_to_5_percent_the_stage_name
     if verdict[0] == "reuse":
         assert found[0]["reason"] == where
         return
-    (stage,) = [k for k, median in enumerate(medians) if median > reuse.GATE]
+    (stage,) = [k for k, median in enumerate(medians) if median > GATE]
     figure = f"run {held['stages'][stage]['runs'][1]}, prefill, median +5.12%"
     assert found[0]["reason"] == (
         f"{where}: {figure} of pipeline stage {stage}, past 5%, on records run at "

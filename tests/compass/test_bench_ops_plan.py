@@ -33,12 +33,14 @@ from atom.compass.capture.forward import decode, prefill, structure
 from atom.compass.capture.graph import Traced, build, to_json
 from atom.compass.fit import ops as fit_ops
 from atom.compass.ir.nodes import Reduced
-from atom.compass.run import memory, step_grid
+from atom.compass.run import memory, step_grid, traced_source
 from atom.compass.runner.overrides import schedulable_ladder
 from atom.compass.spec import MachineSpec
 from atom.config import Config
 from atom.model_ops.attentions.pool_layout.v4_pool_geometry import WindowParams
 from atom.utils import forward_context as fctx
+from compass.cost.artifacts.publishing import op_points
+from compass.engines.atom import capture as trace_ops
 
 CONFIG = SimpleNamespace(
     capture_sizes=[1, 2, 4],
@@ -1008,7 +1010,9 @@ def test_an_integer_activation_indexes_a_dimension_of_one():
 def _publish_graph(store, config, arch, shape):
     """A graph of `shape` keyed on `arch`, its one leaf named for the arch,
     handed off under this process's readings, as `trace ops` hands one off."""
-    key = graph_key(structure(config, shape.phase, device=arch), str(shape))
+    key = graph_key(
+        structure(config, shape.phase, device=arch), str(shape), traced_source()
+    )
     leaf = _leaf(f"aiter.{arch}", ("x", _t([shape.seqs, 8], "activation")))
     store.publish(
         key,
@@ -1123,7 +1127,7 @@ def test_measure_ops_without_enforce_eager_refuses_by_name_and_traces_nothing(
     graph_mode.compilation_config = SimpleNamespace(level=0)
     traced = []
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: graph_mode)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(ops, "_child", lambda fn, argv: traced.append(argv))
     out = tmp_path / "out"
@@ -1156,10 +1160,8 @@ def test_measure_ops_learns_its_kfd_pid_before_atom_config_opens_a_gpu(
         raise InterruptedError
 
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", atom_config)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
-    monkeypatch.setattr(
-        "atom.compass.drive.gpu.kfd_pid", lambda: order.append("kfd_pid")
-    )
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
+    monkeypatch.setattr("compass.cost.node.kfd_pid", lambda: order.append("kfd_pid"))
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     argv = ["--plan", "records", "--store", str(tmp_path / "store")]
     argv += ["--out", str(tmp_path / "out"), "--llc-mib", "256", "--gpu", "0"]
@@ -1179,8 +1181,10 @@ def test_measure_ops_plan_hands_plan_the_atom_arguments_after_the_separator(
     config.compilation_config = SimpleNamespace(level=0)
     got = []
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: config)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
-    monkeypatch.setattr("atom.compass.drive.gpu.quiet", lambda g, out: nullcontext())
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
+    monkeypatch.setattr(
+        "compass.engines.atom.drive.gpu.quiet", lambda g, out: nullcontext()
+    )
     monkeypatch.setattr("atom.compass.drive.identity.identity", lambda *a: {})
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(step_grid, "keyed", lambda c: {})
@@ -1287,7 +1291,7 @@ def test_a_plan_resumed_into_its_out_keeps_both_runs_points_for_fit_ops(
     tokens = {r["token"] for r in records if "refused" not in r}
     assert {json.loads(x)["token"] for x in first.splitlines()} < tokens
     assert (out / "round0" / "ops.jsonl").read_text()  # the first run's, kept
-    got = fit_ops.read(store, [out])[0]
+    got = op_points(store, [out])[0]
     assert {key(p["shape"], p["context"], p["leaf"]).token() for p in got} == tokens
     fit = tmp_path / "fit"
     cli.main(["fit", "ops", str(out), "--store", root, "--out", str(fit)])
@@ -1360,10 +1364,10 @@ def test_a_plan_traces_a_missing_graph_under_atom_s_arguments_and_reads_it_back(
                 applicability=SimpleNamespace(structure=at, shape=shape)
             ), None, {}
 
-    def publish(store, graph, model, declared, tp, atom_args, command):
+    def publish(store, graph, model, declared, tp, atom_args, command, source):
         at = graph.applicability
         published.append((at.structure, tp))
-        key = graph_key(at.structure, str(at.shape))
+        key = graph_key(at.structure, str(at.shape), traced_source())
         store.publish(
             key,
             provenance=stanza("compass trace ops"),
@@ -1379,7 +1383,7 @@ def test_a_plan_traces_a_missing_graph_under_atom_s_arguments_and_reads_it_back(
         return key
 
     def child(fn, *args):
-        if fn is not capture.main:
+        if fn is not trace_ops.main:
             return _bench(fn, *args)
         with (
             patch.object(forward, "capture", trace),

@@ -65,9 +65,21 @@ for pass in $(seq 1 15); do
     while read -r f; do [ -n "$f" ] && IGN+=(--ignore="$f"); done <"$WORK"
     while read -r f; do [ -n "$f" ] && IGN+=(--ignore="$f"); done <<<"$MAN_FILES"
     LOG=$(mktemp)
-    python -m pytest tests/ "${IGN[@]}" -q --no-header -p no:cacheprovider \
-        --collect-only >"$LOG" 2>&1
+    python -m pytest tests/ --ignore=$COMPASS_GPU_SUITE --ignore=$COMPASS_COMPILE_SUITE "${IGN[@]}" -q --no-header \
+        -p no:cacheprovider --collect-only >"$LOG" 2>&1
     rc=$?
+    # tests/gpu and tests/compile_only collect as gate_cpu.sh collects them,
+    # each in a process of its own, the second under its env; 5, nothing left
+    # to collect there, is not an error.
+    for suite in "$COMPASS_GPU_SUITE" "$COMPASS_COMPILE_SUITE"; do
+        [ -d "$suite" ] || continue
+        envs=()
+        [ "$suite" != "$COMPASS_COMPILE_SUITE" ] || envs=("${COMPASS_COMPILE_ENV[@]}")
+        env "${envs[@]}" python -m pytest "$suite" "${IGN[@]}" -q --no-header -p no:cacheprovider \
+            --collect-only >>"$LOG" 2>&1
+        c=$?
+        [ "$c" -eq 5 ] || [ "$rc" -ne 0 ] || rc=$c
+    done
     new=$(grep '^ERROR ' "$LOG" | awk '{print $2}' | grep -v '^tests/plugin/' | sort -u)
     printf 'pass %s: rc=%s new=%s total=%s\n' \
         "$pass" "$rc" "$(printf '%s' "$new" | grep -c .)" "$(grep -c . "$WORK")"

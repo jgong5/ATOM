@@ -252,6 +252,8 @@ class LPRuntime:
         self._idle_calls = 0  # `calls` when the step loop last passed its idle point
         # The owner took a released inline message since its loop's idle point.
         self.took_inline = False
+        # Its last `settle` since that idle point released a message (`_next_event`).
+        self.settled_input = False
         # Under a decode lead: each promise told the authority, channel ->
         # no send there before it, and those made since, which ride the next
         # request; a prefill engine's channel for its finishing outputs, where
@@ -352,7 +354,7 @@ class LPRuntime:
         ):
             value = self.calls
         self._idle_calls = value
-        self.took_inline = False
+        self.took_inline = self.settled_input = False
 
     def promise(self, ch: str, t: float, at_once: bool = False) -> bool:
         """Promise no send on `ch` before `t`. It rides the next request and
@@ -578,13 +580,15 @@ class LPRuntime:
         """Pay the owed rounds: step through those granted ahead, below the
         owed ceiling, and join the rest in one call that reports the steps, or
         with none left report them without waiting. They end the owing step,
-        so `idle` counts none. After a stop's ``+inf`` grant none is owed: each
-        would fall past the run's end."""
+        so `idle` counts none. Rounds that released a message, after the
+        loop's input pull, set `settled_input`. After a stop's ``+inf`` grant
+        none is owed: each would fall past the run's end."""
         if self.now == math.inf and self.stop_ended:
             self.owed = []
         if not self.owed:
             return
         owed, self.owed, calls = self.owed, [], self.calls
+        released = self.n_released
         ahead = [t for t in owed if t < self.owed_ceiling]
         self.owed_ceiling = -math.inf
         for t in ahead:
@@ -595,6 +599,7 @@ class LPRuntime:
         else:
             self._ca_send("REPORT", self.now, math.inf)
         self.calls = calls
+        self.settled_input = self.n_released != released
         self.paid["rounds"] += len(owed)
         self.paid["ahead"] += len(ahead)
         self.paid["reports"] += not rest
@@ -628,6 +633,12 @@ class LPRuntime:
     def _next_event(self, t: float, t_daemon: float) -> float:
         """`next_event` with no stop."""
         self._require_open("next_event")
+        if self.settled_input and self.calls == self._idle_calls:
+            # The loop's idle point after a settle took in a message its pull
+            # missed: its group's round at its clock, which every member then
+            # passes and it pulls the message. At no target its peers' idle
+            # rounds, the message released, would find the run finished.
+            t = min(t, self.now)
         # A message on a quiet channel is read at the next look, not at its
         # arrival, unless nothing else would wake the LP (the authority's rule).
         quiet = getattr(self.table, "quiet", lambda ch: False)

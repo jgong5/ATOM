@@ -99,12 +99,14 @@ from compass.cost.artifacts import (
 )
 from compass.cost.artifacts.store import ENTRY_FILE
 from compass.cost.json_file import XZ, read_json
+from compass.cost.records import _file_digest, source_root
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import lacking, runfile
 from compass.engines.atom.drive.lacking import AXIS, stale_page_bound, uncovered_rungs
 from compass.engines.atom.features import GRAPHS
 from compass.engines.atom.run import STEP_LINEAR, memory
 from compass.engines.atom.run.step_grid import differ, keyed
+from compass.pricing.step.accuracy import GATE, GATED
 from compass.pricing.step.step_grid_plan import at_ladder
 
 #: The tree `atom` resolves under, whose repository the head is read from.
@@ -117,8 +119,6 @@ INTEGRATION = "feature/atomcompass_new"
 #: gate scripts read it (`scripts/compass/_lib.sh`): a branch name, which each
 #: remote's same-named ref resolves, or one remote's ref, ``<remote>/<name>``.
 INTEGRATION_REF = "COMPASS_INTEGRATION_REF"
-#: The cost-accuracy gate, and the figures of a held-out run's kind it holds.
-GATE, GATED = 0.05, ("on_totals", "held_out", "median")
 #: A configuration's verdicts on its laws, the first preferred.
 PREFERRED = ("reuse", "refused", "calibrate")
 #: A store's directory of side pair entries, ``<name>.json`` each, beside its
@@ -208,7 +208,7 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
     """The verdict on the laws `config`, ATOM's arguments `atom_args` resolved,
     runs under on `machine`, from `LAWS` and `store`, at the head's ATOM digest
     `atom`, a law at another aiter build judged on `machine` pinned to it."""
-    model = compass_run._file_digest(config.model, "config.json")
+    model = _file_digest(config.model, "config.json")
     engine, platform = keyed(config), machine_platform(machine)
     stated = keyed_platform(Kind.STEP_LINEAR_LAW, platform)
     prefill = runfile.pd_side(atom_args) == "P"
@@ -226,7 +226,7 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
     for key in _newest(store, [k for k in laws if _on(k.values, stated)]):
         where = f"{key.kind} {key.token()} in {store.root}"
         stacks[where] = key.values[STACK]
-        if (ran := key.values["source_root"]) != compass_run.source_root(atom):
+        if (ran := key.values["source_root"]) != source_root(atom):
             why = f"ran at {ran}, and a store entry is never re-keyed"
             found.append(_verdict("calibrate", 1, f"{where} {why}", law=where))
             continue

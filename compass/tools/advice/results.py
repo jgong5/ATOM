@@ -44,7 +44,30 @@ its covered load refuses nothing. A row whose laws a side pair entry names
 states, for each side they serve, its law verdict and each figure past the
 reuse check's gate, as the check words them, reported and not refused.
 
-The table has a row per point, in SPACE's order.
+The table has a row per point, in SPACE's order. A pd point sized is shown
+by the P/D points its rounds planned, in their order, each row named
+``<candidate>-<x>p<y>d-c<n>`` with that shape; a pd point refused, by its
+own row, its refusal there.
+
+`sizing` writes each sized pd point's search into OUT as `SIZING`: each input's
+value and source, each judged deployment's checks, the one that binds and
+whether it is stable, N*, and each round's deployments and why
+(`size.Search.record`), no metric. Its lines add each simulated deployment,
+in the order the rounds ran it, joined by its point's name with its row's
+metrics and SLO mark (`met`), then the smallest simulated deployment meeting
+the SLO, with its bracket and whether it is at the top edge
+(`size.Search.pivot`), or that none meets it. Nothing is an answer, a
+recommendation or a runner-up.
+
+`cells` does so for a budget space's cells, each its `size.Cell`: its
+record, no metric, in `SIZING` by concurrency; its lines, its pairs' inputs
+and judged deployments, its levels and rounds, each simulated deployment
+with its layouts, counts, GPUs of the budget, placement and checks, joined
+by its point's name with its row's metrics and SLO mark, each other with why
+it was not simulated, and where no simulated point meets the SLO, the one
+with no refusal with the lowest TTFT p90. A cell's outcomes, whether each
+simulated point met the SLO with no refusal and its throughput per GPU, are
+read from the rows (`outcomes`).
 """
 
 import json
@@ -54,16 +77,20 @@ from pathlib import Path
 from compass.cost.artifacts import machine_platform
 from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import RUN_FILE, SIDE_LAW
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
-from compass.engines.atom.drive import lacking, reuse, serve
+from compass.engines.atom.drive import lacking
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.run.step_grid import keyed
-from compass.tools.advice import simulate
+from compass.pricing.step.accuracy import GATE
+from compass.tools.advice import simulate, size
 from compass.tools.validate import curves
 
 #: The results, in OUT.
 RESULTS = "results.json"
+#: Each sized pd point's search, in OUT.
+SIZING = "sizing.json"
 #: Each metric of a point: its column's label and how the table shows it.
 METRICS = {
     "throughput per GPU": ("throughput per GPU (tok/s/GPU)", "{:.1f}"),
@@ -110,7 +137,7 @@ COLUMNS = {
     "shape": "shape",
     "router": "router arguments",
     "shares": "share per instance, beside its covered load",
-    "paired": f"verdict on a side pair's laws, figures past {reuse.GATE:.0%}",
+    "paired": f"verdict on a side pair's laws, figures past {GATE:.0%}",
 }
 
 
@@ -155,6 +182,138 @@ def lines(written: dict) -> list[str]:
     return out + [f"{_named(held)}, made by: {c}" for (_, c), held in made.items()]
 
 
+def met(written: dict, point: dict, search) -> dict:
+    """Each deployment `search` planned for the pd `point` whose row in the
+    results `written` has an SLO mark: whether it met the SLO, None for a
+    coverage report, whose refusal keeps it from meeting."""
+    rows = {r["point"]: r for r in written["rows"]}
+    marked = {d: rows[size.named(point, d)] for d in search.planned()}
+    return {
+        d: None if r["refusal"] else r["slo_met"]
+        for d, r in marked.items()
+        if r["slo_met"] is not None
+    }
+
+
+def sizing(searches: dict, written: dict, out: Path) -> list[str]:
+    """Each pd point's search in `searches`, by its name, its point and its
+    `size.Search`, with why it was refused or None, written into `out` as
+    `SIZING`; and its lines, its simulated deployments joined with their rows
+    in the results `written`."""
+    held, said, rows = {}, [], {r["point"]: r for r in written["rows"]}
+    for name, (point, search, refused) in searches.items():
+        record = search.record()
+        held[name] = record | ({"refused": refused} if refused else {})
+        said += [f"sizing {name}:", *size.lines(record)]
+        if refused:
+            said.append(f"refused: {refused}")
+            continue
+        said.append("simulated, in the order the rounds ran them:")
+        for d in search.planned():
+            r = rows[size.named(point, d)]
+            gpus = search.row(*d).gpus
+            said.append(f"  {r['point']}, {gpus} GPUs: {_joined(r)}")
+        outcomes = met(written, point, search)
+        if (pivot := search.pivot(outcomes)) is None:
+            said.append("no simulated deployment meets the SLO")
+            continue
+        missed = "; ".join(
+            f"{size.named(point, d)} {why}" for d, why in search.bracket(outcomes)
+        )
+        edge = "at the top edge" if search.edge(outcomes) else "not at the top edge"
+        said.append(
+            "the smallest simulated deployment meeting the SLO: "
+            f"{size.named(point, pivot)}, {search.row(*pivot).gpus} GPUs, "
+            + (f"not bracketed: {missed}" if missed else "bracketed")
+            + f", {edge}"
+        )
+    (out / SIZING).write_text(json.dumps(held, indent=1) + "\n")
+    return said
+
+
+def outcomes(written: dict, cell) -> dict:
+    """Each deployment the budget `cell` planned whose row in the results
+    `written` has an SLO mark, by ``(pair, (x, y))``: whether it met the SLO
+    with no refusal, and its throughput per GPU."""
+    rows, held = {r["point"]: r for r in written["rows"]}, {}
+    for key in cell.planned():
+        r = rows[cell.named(key)]
+        if r["slo_met"] is not None:
+            held[key] = (r["slo_met"] and not r["refusal"], r["throughput per GPU"])
+    return held
+
+
+def cells(searched: dict, written: dict, out: Path) -> list[str]:
+    """Each budget cell in `searched`, its `size.Cell` by concurrency,
+    written into `out` as `SIZING`; and its lines, its simulated deployments
+    joined with their rows in the results `written`."""
+    rows, held, said = {r["point"]: r for r in written["rows"]}, {}, []
+    for c, cell in searched.items():
+        record = held[f"c{c}"] = cell.record(outcomes(written, cell))
+        budget, levels = record["budget"], ", ".join(map(str, record["levels"]))
+        said.append(
+            f"cell c{c} within {budget['gpus']} GPUs on {budget['nodes']} nodes: "
+            + (f"levels {levels}" if levels else "no level, no deployment stable")
+        )
+        for pair, one in record["pairs"].items():
+            said += [f"pair {pair}:", *(f"  {line}" for line in size.lines(one))]
+        said.append("rounds:")
+        for k, taken in enumerate(record["rounds"], 1):
+            said.append(f"  round {k}: " + ", ".join(f"{p} ({w})" for p, w in taken))
+        said.append("simulated, in the order the rounds ran them:")
+        for one in record["simulated"]:
+            said += [
+                f"  {_deployed(one, budget)}",
+                f"    {_joined(rows[one['point']])}",
+            ]
+        said.append("not simulated, each with why:")
+        said += [
+            f"  {_deployed(one, budget)}: {one['why']}"
+            for one in record["not_simulated"]
+        ]
+        if record["none_meets"]:
+            said.append(_lowest([rows[one["point"]] for one in record["simulated"]]))
+    (out / SIZING).write_text(json.dumps(held, indent=1) + "\n")
+    return said
+
+
+def _deployed(one: dict, budget: dict) -> str:
+    """A cell's deployment `one`: its point, counts, layouts, GPUs of the
+    `budget`, placement and checks."""
+    (x, y), sides = one["counts"].values(), one["layouts"]
+    where = "; ".join(
+        f"node {n}: {', '.join(held)}"
+        for n, held in enumerate(one["placement"])
+        if held
+    )
+    checks = ", ".join(f"{k} {v:.2f}" for k, v in one["ratios"].items())
+    return (
+        f"{one['point']}: {x}P{y}D P {sides['prefill']} + D {sides['decode']}, "
+        f"{one['gpus']} of {budget['gpus']} GPUs, {where}; {checks}; {one['binds']} binds"
+    )
+
+
+def _joined(row: dict) -> str:
+    """A simulated point's metrics and SLO mark, as the table shows them,
+    and its refusal."""
+    got = ", ".join(f"{m} {_shown(row, m)}" for m in METRICS)
+    refusal = f"; {row['refusal']}" if row["refusal"] else ""
+    return f"{got}; SLO mark {row['slo_mark'] or 'none'}{refusal}"
+
+
+def _lowest(simulated: list[dict]) -> str:
+    """That no simulated point meets the SLO, and among `simulated` with no
+    refusal, the one with the lowest TTFT p90 and that value."""
+    clean = [r for r in simulated if not r["refusal"] and r["p90 TTFT"] is not None]
+    if not clean:
+        return "no simulated point meets the SLO, and none ran with no refusal"
+    low = min(clean, key=lambda r: r["p90 TTFT"])
+    return (
+        "no simulated point meets the SLO: the lowest TTFT p90 with no refusal, "
+        f"{_shown(low, 'p90 TTFT')} s, is {low['point']}'s"
+    )
+
+
 def _row(
     expansion, judged, found, outcome, candidates, calibrations, point, out: Path
 ) -> dict:
@@ -184,7 +343,10 @@ def _row(
         "run": None,
     }
     if (shape := candidates[configuration]["deployment"]) != "single":
-        row["shape"], row["shares"] = shape, _shares(point, laws)
+        # A pd point sizing planned shows its counts; one refused, none.
+        counts = point["counts"]
+        row["shape"] = "{prefill}p{decode}d".format(**counts) if counts else shape
+        row["shares"] = _shares(point, laws) if counts else None
     state = found[configuration]
     held = state["points"].get(name, state)
     if held["state"] != "searchable":
@@ -323,12 +485,12 @@ def _calibrating(
     if candidate["deployment"] != "single":
         fits = lacking.FITS.values()
         return [
-            lacking.SIDE_LAW.format(fit=f, side=side)
+            SIDE_LAW.format(fit=f, side=side)
             for side in point["instances"]
             for f in fits
         ]
     (one,) = point["instances"].values()
-    machine = compass_run._machine(read_json(run / serve.RUN_FILE))
+    machine = compass_run._machine(read_json(run / RUN_FILE))
     traces = {"TRACES": expansion["workload"]["traces"]}
     with check._env(one["env"] | traces):
         config = drive_run._config(one["args"], machine.value("device.arch"))

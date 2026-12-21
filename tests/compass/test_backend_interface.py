@@ -56,6 +56,7 @@ BACKENDS = sorted(
     | {
         "compass.cost.fallback",
         "compass.cost.features",
+        "compass.cost.records",
         "compass.cost.deployment",
         "compass.cost.registry",
         "compass.pricing.step.launch",
@@ -63,10 +64,10 @@ BACKENDS = sorted(
         "compass.pricing.step.step_grid_load",
     }
 )
-#: Imported by those modules and not read here: the artifact store, under
-#: `compass.cost`, which the compass-layers and compass-no-atom contracts keep
-#: off the engine with no ignore line.
-STORE = "compass.cost.artifacts"
+#: Imported by those modules and not read here: the artifact store and the
+#: node's GPUs and processes, under `compass.cost`, which the compass-layers and
+#: compass-no-atom contracts keep off the engine with no ignore line.
+UNREAD = ("compass.cost.artifacts", "compass.cost.node")
 
 
 class TwoTermBackend(CostBackend):
@@ -135,11 +136,11 @@ def _backend_modules():
 
 def _a_backend(module, node):
     """Whether the import of `module` at `node` reads only backend modules."""
-    if module == STORE:
+    if module in UNREAD:
         return True
     if module in BACKENDS or isinstance(node, ast.Import):
         return module in BACKENDS
-    return all(f"{module}.{alias.name}" in BACKENDS for alias in node.names)
+    return all(f"{module}.{alias.name}" in (*BACKENDS, *UNREAD) for alias in node.names)
 
 
 def test_the_package_was_found():

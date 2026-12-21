@@ -1,0 +1,469 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""The record format: the names of the files and fields a recorded run writes,
+and their readers, for the engine adapters that write them and the fits,
+checks and tools that read them.
+
+A server serves any number of client runs, one client invocation each, and its
+step record holds them all. A client run is stated by its export, a JSON
+document ``{"requests": {NAME: {"trace": TRACE, "sampling": {...}}}}`` naming
+each request it sent by its response ``id``, with the trace it came from and
+its request parameters; or by that ``requests`` mapping itself. A request the
+record names with no response id (`read`) is named by its key instead.
+
+`served` splits a record by them: a step belongs to the client run whose
+requests it holds, a step holding none to no client run, and a step holding two
+client runs' requests refuses the split, and so does a client run whose
+requests no step holds.
+
+A deployment's prefill side names each request by its own response id, and its
+client saw the decode's: where the record's directory holds the prefill's
+`TRANSFERS` and its deployment's decode sides theirs (``deploy.sh``'s
+``OUT/prefill/steps`` beside ``OUT/decode*/steps``), each request is named by
+the decode response id its transfer id joins it to (`decode_names`), or by its
+own where the client run was renamed to the prefill's ids already (`_named`).
+"""
+
+import argparse
+import bisect
+import hashlib
+import ipaddress
+import json
+import os
+import pathlib
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from compass.cost.json_file import read_json, read_jsonl
+
+#: The files a recorded real run's frontend writes beside its step record:
+#: each served tokenizer call, and each HTTP request's intake stamps.
+TOKENIZER_RECORD, INTAKE_RECORD = "tokenizer.jsonl", "intake.stamps"
+#: Beside one of those, ``<name>.local`` names the file its lines are in until
+#: the server's stop moves them there (`run._LineFile`).
+LOCAL = ".local"
+#: The host laws' term (`fit.host.dp_wake`) for the seconds each DP member of
+#: an engine offloading to a tier it looks requests up in waits back from its
+#: idle point, while its group was idle at its last DP state sync, before its
+#: input pull (`run._wake_before_pull`).
+DP_WAKE = "dp_wake_s"
+#: The reading kind of ATOM's source as `run.atom_digest` reads it.
+ATOM_PY = "atom_py"
+#: run.json's entry naming each change of its cards' PTL state while the
+#: command served (`drive.identity.ptl_changes`); a run whose cards changed
+#: none has none.
+PTL_CHANGES = "ptl_changes"
+#: The raw records aiperf writes beside a client run's export.
+RAW = "profile_export_raw.jsonl"
+#: The file in a real run's record directory holding when its workload was sent
+#: and when the server admitted each request.
+ARRIVALS = "arrivals.json"
+#: The file in a decode instance's record directory joining each request's
+#: response id to the prefill request its KV came from
+#: (`parity.carry_response_ids`); under early handoff, in a prefill
+#: instance's too (`prefill_transfer_ids`).
+TRANSFERS = "transfers.jsonl"
+#: A deployment's sides, each its servers' directory in it.
+SIDES = ("prefill", "decode")
+#: Who served the prefill, as a simulated decode's transfers name it
+#: (`engine_id`). An identity, and deliberately not an address.
+SIMULATED_ENGINE_ID = "compass-simulated"
+#: What of a step-record line is the batch it measures; a planned line may also
+#: state the KV blocks its rows share, `shared`.
+VIEW = ("rows", "rung", "produces_output")
+
+
+def source_root(digest: str) -> str:
+    """The ``source_root`` a key holds for ATOM's source at `digest`, as
+    `run.atom_source` reads it: ``<kind>-<value>``."""
+    return f"{ATOM_PY}-{digest}"
+
+
+def _file_digest(name: str, filename: str) -> str | None:
+    """``sha256:<hex>`` of a model's `filename`, resolved from `name` as loading
+    does; None when it is not there."""
+    from transformers.utils import cached_file
+
+    try:
+        path = cached_file(name, filename, local_files_only=True)
+    except OSError:
+        return None
+    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def join_stamps(steps: list[dict], path) -> None:
+    """Put into each step the first stamp of each key in `path` at or after
+    its exit and before the next step's entry."""
+    times = defaultdict(list)
+    for stamps in read_jsonl(path):
+        for key, ns in stamps.items():
+            times[key].append(ns)
+    ends = [s["t_enter_ns"] for s in steps[1:]] + [float("inf")]
+    for step, end in zip(steps, ends):
+        for key, ts in times.items():
+            i = bisect.bisect_left(ts, step["t_exit_ns"])
+            if i < len(ts) and ts[i] < end:
+                step[key] = ts[i]
+
+
+def app_call(apps: Sequence[int], read_ns: int) -> int | None:
+    """The app call of the request whose body's first read starts at
+    `read_ns`, among the sorted app-call starts `apps` of an `INTAKE_RECORD`,
+    in ns: the last at or before it, since a simulated frontend's LP clock,
+    charged nothing between them, stamps both at one instant; None where none
+    is. Any other app call, such as a health probe's, reads no body."""
+    k = bisect.bisect_right(apps, read_ns)
+    return int(apps[k - 1]) if k else None
+
+
+def read(directory, stage: int = 0) -> dict[int, list[dict]]:
+    """A record directory's `stage` as {DP rank: steps}, each named request under its key.
+
+    A request the record never named keeps its request id, so a record that
+    ends inside a request's prefill parts from a full one at that request's
+    first step. With `ARRIVALS`, the worker-clock times a workload was sent,
+    the steps entered before the first send are the engine's start, not the
+    workload's: they are left out and the rest renumbered from 0. A step
+    naming requests with response ids holds them by key in `response_ids`,
+    and their request ids by key in `request_ids`.
+    A real rank's ``dp<rank>.pulls.jsonl`` (`clock.PullStamps`) gives each
+    step the first ``t_pull_ns`` and ``t_put_ns`` at or after its
+    ``t_exit_ns`` and before the next step's ``t_enter_ns``, where there is one.
+    """
+    directory, record, start = pathlib.Path(directory), {}, None
+    if (directory / ARRIVALS).exists():
+        start = min(read_json(directory / ARRIVALS)["sent_ns"])
+    # Each rank's record, and not the cost lines a simulated run writes beside it.
+    prefix = f"pp{stage}." if stage else ""
+    for path in sorted(directory.glob(f"{prefix}dp*[0-9].jsonl")):
+        steps = read_jsonl(path)
+        if (pulls := path.with_suffix(".pulls.jsonl")).exists():
+            join_stamps(steps, pulls)
+        keys = {}
+        for step in steps:
+            for req_id, key, *response_id in step.pop("named"):
+                keys[req_id] = key
+                if response_id:
+                    step.setdefault("response_ids", {})[key] = response_id[0]
+                    step.setdefault("request_ids", {})[key] = req_id
+        if start is not None:
+            steps = [s for s in steps if s["t_enter_ns"] >= start]
+            for i, step in enumerate(steps):
+                step["step"] = i
+        for step in steps:
+            for row in (*step["batch"], *step.get("kv", ())):
+                row[0] = keys.get(row[0], row[0])
+        record[int(path.stem[len(prefix) + 2 :])] = steps
+    return record
+
+
+def transfers(directory, fields=None) -> dict[tuple[int, int], str]:
+    """`TRANSFERS` in `directory` as {(prefill DP rank, prefill request id):
+    decode response id}; empty without it. With `fields`, one prefill
+    instance's `parity.INSTANCE_FIELDS` values, only the transfers that came from it:
+    each of a deployment's prefill instances numbers its transfer ids from its
+    own sequence ids, so two instances' ids meet. Under early handoff a
+    transfer id is the prefill request's own (`prefill_transfer_ids`)."""
+    path = pathlib.Path(directory) / TRANSFERS
+    if not path.exists():
+        return {}
+    return {
+        (t["remote_dp_rank"], t["transfer_id"]): t["response_id"]
+        for t in read_jsonl(path)
+        if all(t.get(f) == v for f, v in (fields or {}).items())
+    }
+
+
+def prefill_transfer_ids(directory) -> dict:
+    """A prefill instance's own `TRANSFERS` in `directory` as {its response
+    id: transfer id}; empty without it. Under early handoff the prefill's
+    server gives its request a transfer id, ``early-<uuid>``, which the
+    decode side's transfers then name in place of the prefill's request id:
+    so a prefill request with a line here joins them by that id, and one
+    without by its request id. A line's ``remote_dp_rank`` is not read: a
+    prefill request names no remote rank, so it is always 0."""
+    path = pathlib.Path(directory) / TRANSFERS
+    if not path.exists():
+        return {}
+    return {t["response_id"]: t["transfer_id"] for t in read_jsonl(path)}
+
+
+def requests(client_run) -> dict[str, dict]:
+    """A client run's requests by name: from its export at a path, or the mapping given."""
+    if isinstance(client_run, Mapping):
+        return dict(client_run)
+    return json.loads(Path(client_run).read_text())["requests"]
+
+
+def served(directory, client_runs: Sequence = ()) -> dict[int, list[dict]]:
+    """The record at `directory` as `read` gives it, each step with `client_run`,
+    the index in `client_runs` of the client run whose requests it holds, or
+    None; `traces`, the traces those requests came from; and `sampling`, their
+    request parameters, each set once, as sorted JSON."""
+    runs = [requests(c) for c in client_runs]
+    owner: dict[str, int] = {}
+    for k, run in enumerate(runs):
+        for name in run:
+            if owner.setdefault(name, k) != k:
+                raise ValueError(
+                    f"request {name} is in client runs {owner[name]} and {k}; "
+                    "a request is sent by one client run"
+                )
+    record = read(directory)
+    seen = decode_names(Path(directory))
+    for rank, steps in record.items():
+        ids = {k: v for s in steps for k, v in s.get("response_ids", {}).items()}
+        for step in steps:
+            names = [n for r in step["batch"] if (n := _named(r[0], ids, seen, owner))]
+            ks = sorted({owner[n] for n in names})
+            if len(ks) > 1:
+                raise ValueError(
+                    f"DP rank {rank} step {step['step']} holds requests of client "
+                    f"runs {ks}; a step belongs to one client run"
+                )
+            sent = [runs[owner[n]][n] for n in names]
+            step["client_run"] = ks[0] if ks else None
+            step["traces"] = sorted({r["trace"] for r in sent})
+            step["sampling"] = sorted(
+                {json.dumps(r["sampling"], sort_keys=True) for r in sent}
+            )
+    owning = {s["client_run"] for steps in record.values() for s in steps}
+    idle = [k for k in range(len(runs)) if k not in owning]
+    if idle:
+        raise ValueError(f"client runs {idle} name no request this record's steps hold")
+    return record
+
+
+def _named(key, ids, seen, owner) -> str | None:
+    """The name a client run gives the request a step names by `key`, or None:
+    the decode response id its transfer joins (`decode_names`), else its own
+    response id, else `key`. An export renamed to the prefill's ids before it
+    is read (`named_by_prefill`, as the fits and grading read a
+    prefill side) is found by the second, so no name is translated twice."""
+    response = ids.get(key, key)
+    return next((n for n in (seen.get(response), response) if n in owner), None)
+
+
+def decode_names(directory: Path) -> dict[str, str]:
+    """A deployment's prefill side's response ids at `directory`, each the
+    response id the decode that took its transfer answered with, which the
+    client saw: joined on the transfer id each side's `TRANSFERS` line names.
+    Empty where `directory` holds no `TRANSFERS` or no decode side beside it
+    does; a transfer id two decode requests name joins neither."""
+    own = directory / TRANSFERS
+    decodes = sorted(
+        directory.parent.parent.glob(f"decode*/{directory.name}/{TRANSFERS}")
+    )
+    if not own.exists() or not decodes:
+        return {}
+    taken: dict[str, set] = {}
+    for path in decodes:
+        for t in read_jsonl(path):
+            taken.setdefault(t["transfer_id"], set()).add(t["response_id"])
+    return {
+        t["response_id"]: next(iter(names))
+        for t in read_jsonl(own)
+        if len(names := taken.get(t["transfer_id"], ())) == 1
+    }
+
+
+def group_dummies(ranks: Iterable[list[dict]]) -> Counter:
+    """Per step, how many of `ranks`, one run's rank records as their lines,
+    ran it as a DP dummy forward; a record that lacks the step counts none."""
+    return Counter(s["step"] for lines in ranks for s in lines if s["is_dummy_run"])
+
+
+def group_peaks(ranks: Iterable[list[dict]]) -> dict[int, int]:
+    """Per step, the most tokens any of `ranks`, one run's rank records as their
+    lines, runs at it, a dummy rank's its rows': ATOM's largest
+    `num_tokens_across_dp`."""
+    peaks: dict[int, int] = {}
+    for lines in ranks:
+        for s in lines:
+            tokens = sum(q for q, _, _ in s["rows"])
+            peaks[s["step"]] = max(tokens, peaks.get(s["step"], 0))
+    return peaks
+
+
+def sides(run) -> list[Path]:
+    """Where `run`'s servers wrote their records: the prefill/ and decode/ of a
+    deployment `deploy.sh` wrote, or, above one instance of a side, that side's
+    prefill<k>/ or decode<k>/, in index order, else `run` itself."""
+    run = Path(run)
+    found = []
+    for side in SIDES:
+        if (run / side).is_dir():
+            found.append(run / side)
+            continue
+        indexed = (p for p in run.glob(f"{side}*") if p.name[len(side) :].isdigit())
+        found += sorted(
+            (p for p in indexed if p.is_dir()), key=lambda p: int(p.name[len(side) :])
+        )
+    return found or [run]
+
+
+def _side(run: Path, side: str) -> list[Path]:
+    """A deployment's instances of `side` as `deploy.sh` lays them out: its one
+    `side/`, or `side0/`, `side1/`, ... above one; none on one server."""
+    if (run / side).is_dir():
+        return [run / side]
+    held = {p.name[len(side) :]: p for p in run.glob(f"{side}[0-9]*") if p.is_dir()}
+    return [held[k] for k in sorted(held, key=int) if k.isdigit()]
+
+
+def _instances(run: Path, meta: dict, simulated: bool) -> tuple[list, list]:
+    """Where `run`'s servers recorded: a deployment's prefill instances, each
+    its directory and the `parity.INSTANCE_FIELDS` its transfers name it by
+    (none where it is the only one), and its decode instances' directories;
+    else `run` itself, one server, and no decode side."""
+    prefills, decodes = _side(run, "prefill"), _side(run, "decode")
+    if not prefills:
+        return [(run, {})], []
+    if len(prefills) == 1:
+        return [(prefills[0], {})], decodes
+    held = {i["name"]: i for i in meta.get("instances", ())}
+    named = []
+    for k, path in enumerate(prefills):
+        if simulated:
+            named.append((path, {"remote_engine_id": engine_id(f"engine-P{k}")}))
+        elif "handshake_port" in held.get(path.name, {}):
+            named.append(
+                (path, {"remote_handshake_port": held[path.name]["handshake_port"]})
+            )
+        else:
+            raise ValueError(f"run.json names no handshake port of {path.name}")
+    return named, decodes
+
+
+def engine_id(lp: str) -> str:
+    """The engine id a producer that is engine LP `lp` gives: one label, with
+    the deployment's index when it is one of several (``engine-P1``), on any
+    of its pipeline stages (``engine-P1-pp0``)."""
+    lp = lp.partition("-pp")[0]
+    index = lp.removeprefix("engine-P") if lp.startswith("engine-P") else ""
+    return f"{SIMULATED_ENGINE_ID}-p{index}" if index else SIMULATED_ENGINE_ID
+
+
+def named_by_prefill(
+    export, prefill, decode, fields=None, keys=("requests", "warmup")
+) -> dict:
+    """`export`, whose names are decode's response ids, with each request of
+    its mappings at `keys` renamed by the response id `prefill`'s record names
+    it by: its prefill DP rank and request id, or under early handoff its own
+    transfer id (`prefill_transfer_ids`), join the decode response id in
+    `decode`'s `transfers`. `decode` is one decode instance's directory or a
+    list of them; `fields`, the instance fields `prefill_join` gives, keeps
+    only the transfers that came from `prefill`."""
+    decodes = [decode] if isinstance(decode, (str, os.PathLike)) else decode
+    sent = {}
+    for d in decodes:
+        sent |= transfers(Path(d) / "steps", fields)
+    own, names = prefill_transfer_ids(Path(prefill) / "steps"), {}
+    for rank, steps in read(Path(prefill) / "steps").items():
+        for step in steps:
+            for key, request in step.get("request_ids", {}).items():
+                response = step["response_ids"][key]
+                if (name := sent.get((rank, own.get(response, request)))) is not None:
+                    names[name] = response
+
+    def renamed(requests):
+        return {names.get(n, n): r for n, r in (requests or {}).items()}
+
+    return export | {k: renamed(export.get(k)) for k in keys}
+
+
+def prefill_join(record) -> tuple[list[Path], dict] | None:
+    """The decode instances and the instance fields through which `record`, a
+    prefill instance of a deployment, joins its client's export
+    (`named_by_prefill`), as `report.split` reads them: a real instance's
+    handshake port, which the deployment's run.json states, a simulated one's
+    engine id, and none where it is its side's only instance. None for any
+    other record, and for a prefill side with no decode side."""
+    record = Path(record)
+    run = record.parent
+    if record not in sides(run) or not record.name.startswith(SIDES[0]):
+        return None
+    path = run / "run.json"
+    meta = read_json(path) if path.is_file() else {}
+    prefills, decodes = _instances(run, meta, simulated="run_file" in meta)
+    return (decodes, dict(prefills)[record]) if decodes else None
+
+
+def deployment_side(record) -> bool:
+    """Whether `record` is an instance of a side of a deployment with a prefill
+    side, behind its router: one of the directories `sides` finds beside it."""
+    found = sides(Path(record).parent)
+    return Path(record) in found and any(p.name.startswith(SIDES[0]) for p in found)
+
+
+def measurement_key(configuration: dict, engine: dict, sampling, view: dict):
+    """The key of `view`'s measurement under `configuration` (model, source
+    root, platform), `engine`, `keyed`'s fields, and `sampling`."""
+    from compass.cost.artifacts import Key, Kind
+
+    return Key.of(
+        Kind.STEP_MEASUREMENT,
+        **configuration,
+        engine_config=json.dumps(engine, sort_keys=True),
+        sampling=json.dumps(sampling, sort_keys=True),
+        step_kind=_kind(view),
+        view=_digest(view),
+    )
+
+
+def _span(text: str) -> tuple[int, int]:
+    a, colon, b = text.partition(":")
+    if colon and a.isdigit() and b.isdigit() and int(a) <= int(b):
+        return int(a), int(b)
+    raise argparse.ArgumentTypeError(f"{text!r} is not A:B, with A at most B")
+
+
+def view_of(line: dict) -> dict:
+    """The batch `line` states, as its measurement's key digests it."""
+    view = {k: line[k] for k in VIEW}
+    return view | {"shared": line["shared"]} if "shared" in line else view
+
+
+def _digest(document) -> str:
+    text = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+def _kind(view: dict) -> str:
+    """`decode rung R`, `decode eager`, or `prefill with output` or `without`."""
+    if all(decode for *_, decode in view["rows"]):
+        rung = view["rung"]
+        return "decode eager" if rung is None else f"decode rung {rung}"
+    return f"prefill {'with' if view['produces_output'] else 'without'} output"
+
+
+def node(url: str) -> str | None:
+    """The node an instance serving at `url` ran on: the host the URL names,
+    None for this one, a loopback or unspecified address."""
+    host = urlsplit(url).hostname
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:  # a name
+        return None if host == "localhost" else host
+    return None if address.is_loopback or address.is_unspecified else host
+
+
+READY_FILE, LOG_FILE, RUN_JSON, STEPS = "server.json", "server.log", "run.json", "steps"
+
+
+RUN_FILE = "run_file.json"
+
+
+#: The words that start a deployment's instance or its router.
+MARKERS = ("--prefill", "--decode", "--router")
+
+
+#: The command that makes a prefill or decode instance's law, `fit` its
+#: `compass fit` command: each `deploy.sh record` deployment writes the side's
+#: record in OUT/<side>.
+SIDE_LAW = (
+    "deploy.sh OUT record of the deployment, then compass fit {fit} on each OUT/{side}"
+)

@@ -13,6 +13,29 @@
 # that collects all of tests/ already holds aiter_mla imported against the
 # image's aiter by an earlier upstream file's collection:
 # tests/test_dcp_sparse_filter.py, and with it ignored tests/test_dcp_topk.py or
-# tests/test_gdn_state_relocation.py. Alone, 111 pass and 13 skip, as at pure
+# tests/test_gdn_state_relocation.py (the first two moved under tests/gpu/ in
+# upstream PR 4514, which the CPU-suite processes no longer collect). Alone, 111 pass and 13 skip, as at pure
 # upstream a62134f99, nightly_202611240650, 3f5f624a7
 tests/test_dcp_sparse_prefill_kv.py
+# 2 tests (test_builder_preallocates_a_fallback_set_for_decode_and_verify, bf16
+# and fp8) fail in the gate with `No HIP GPUs are available` in aiter's
+# `_mla_resolve_arch`, through `mla_dcp_sparse_prefill_num_heads`. The test
+# loads aiter_mla under tests/aiter_stub.py's stand-ins, which keep an
+# attention_mla already imported, and a process that collects all of tests/
+# holds one imported against the image's aiter by
+# tests/compass/test_prefill_host_reads.py's collection (its gdn_attn import,
+# which tests/compass/test_bench_ops_gdn_state.py repeats). Alone, 91 pass, as
+# in pure upstream cb55b491b's CPU suite run as one process;
+# nightly_202612151512, dd45f3429
+tests/test_dcp_merge_ops.py
+# 8 tests (test_deferred_free_counts_shared_blocks_once,
+# test_cache_tiers_preserve_admitted_reuse_through_snapshots and the 6
+# test_large_batch_contexts_have_finite_buckets_through_exposition cases) fail
+# in a gate process with "Set PROMETHEUS_MULTIPROC_DIR before importing
+# prometheus_client": upstream's tests/test_lmcache_raw_bytes_lifecycle.py
+# imports the image's LMCache, whose observability module sets
+# PROMETHEUS_MULTIPROC_DIR=/tmp/lmcache_prometheus for the process after the
+# collection imported prometheus_client single-process. Pure upstream cb55b491b's
+# CPU suite run as one process fails the same 8. Alone, 43 pass;
+# nightly_202612151512, 6fa25ae6b, #5119
+tests/test_scheduler_metrics.py

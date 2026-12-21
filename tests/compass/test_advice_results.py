@@ -32,6 +32,7 @@ from atom.compass.advice.space import expand
 from atom.compass.backends.cost import GROUPS
 from atom.compass.drive import lacking
 from atom.compass.validate import curves
+from compass.cost.records import SIDE_LAW
 
 TOKENS, CACHED = 127300 + 693, 1000
 I, TTFT = INFERENCEX["p90 interactivity"], INFERENCEX["p90 TTFT"]
@@ -228,7 +229,7 @@ def test_the_frontier_holds_exactly_the_points_no_other_dominates(tmp_path):
     assert d["refusal"] == f"coverage report: {REFUSED}, 3 times"
     # A 1P1D point's: a record of the deployment, then each side's fits.
     assert d["made_by"] == [
-        lacking.SIDE_LAW.format(fit=f, side=s)
+        SIDE_LAW.format(fit=f, side=s)
         for s in ("prefill", "decode")
         for f in lacking.FITS.values()
     ]

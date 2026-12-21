@@ -50,13 +50,16 @@ from atom.compass.artifacts import (
 )
 from atom.compass.backends.step_grid_plan import plan
 from atom.compass.bench import measure, replay, window
-from atom.compass.drive import gpu, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.fit import publish
+from atom.compass.fit import steps as fit_steps
 from atom.compass.fit.samples import load
 from atom.compass.parity import read
 from atom.compass.parity.served import served
 from atom.config import Config
+from compass.cost import node
+from compass.cost.artifacts import publishing
+from compass.engines.atom.drive import gpu
 
 
 class Bench:
@@ -97,7 +100,10 @@ def run(tmp_path, monkeypatch, model_dir):  # noqa: F811
     the `--client-run` arguments naming the record's two client runs for
     `input`, their requests sent under `sampling`, trace i at session i;
     run.json's identity is `run.identity`."""
-    rec = record(tmp_path, monkeypatch)
+    # Three decodes a request, as max_tokens 3 gave before upstream PR 4289,
+    # whose holds end a request on its last token without one more decode:
+    # the draws by seed and the decode fit below need that many.
+    rec = record(tmp_path, monkeypatch, max_tokens=4)
     config = _config(prefill_context_parallel_size=1)
     config.model, config.trust_remote_code = str(model_dir), False
     config.hf_config = SimpleNamespace(model_type="llama")
@@ -385,7 +391,7 @@ def test_grid_points_are_measured_with_origin_plan_and_new_shapes_add_only_their
 
     grid = ["--grid-definition", str(definition), *run.named(token)]
     with monkeypatch.context() as patch:
-        patch.setattr(measure, "plan", prefill)
+        patch.setattr(fit_steps, "plan", prefill)
         store = run("--grid", token, *grid)
     assert set(by_view(store)) == views(first)
     Bench.measured.clear()
@@ -1046,7 +1052,7 @@ def test_the_bundle_fitted_from_ragged_s_out_is_the_one_its_tokens_fit(
     marked as a dummy run's, so it holds decode points alone; the record's
     steps are the residual's targets. A rerun's --out lists the same views,
     each read once."""
-    monkeypatch.setattr(publish, "roots_for", lambda _: (ATOM_ROOT, AITER_ROOT))
+    monkeypatch.setattr(publishing, "roots_for", lambda _: (ATOM_ROOT, AITER_ROOT))
     rec, decode = str(run.record), run.tmp / "decode"
     shutil.copytree(run.record, decode)
     steps = (decode / "steps/dp0.jsonl").read_text().splitlines()
@@ -1163,7 +1169,7 @@ def test_the_after_check_waits_for_a_bench_workers_child_that_outlives_its_kill(
 def test_a_bench_workers_child_that_stays_fails_the_after_check_naming_it(
     run, leaves, monkeypatch
 ):
-    monkeypatch.setattr(serve, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
 
     with pytest.raises(SystemExit) as refused:
         run(*leaves("stays"))
@@ -1210,7 +1216,7 @@ def test_the_after_check_waits_for_the_child_of_a_bench_worker_that_died(run, or
 def test_the_child_of_a_bench_worker_that_died_fails_the_after_check_if_it_stays(
     run, orphans, monkeypatch
 ):
-    monkeypatch.setattr(serve, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
 
     with pytest.raises(SystemExit) as refused:
         run(*orphans("stays"))

@@ -25,14 +25,13 @@ from test_client_run_summary import CLIENT_RUNS, _serve
 from test_stop_between_client_runs import CLIENT_RUN as UNREFUSED
 
 from atom.compass import run as compass_run
-from atom.compass.drive import aiter_jit, serve
+from atom.compass.drive import aiter_jit
 from atom.compass.drive import run as drive_run
-from atom.compass.parity import ARRIVALS, TRANSFERS
+from atom.compass.parity import TRANSFERS
 from atom.compass.validate.__main__ import _warmup
 from atom.compass.validate.runs import (
     ASSUMED,
     CLIENT_RUN,
-    SIDES,
     _requests,
     grade,
     graded,
@@ -40,11 +39,12 @@ from atom.compass.validate.runs import (
     named_by_prefill,
     sides,
 )
+from compass.cost.records import ARRIVALS, RUN_FILE, SIDES
 
 EXPORT = {
     "request_count": {"unit": "requests", "avg": 3.0},
-    "time_to_first_token": {"unit": "ms", "avg": 1000.0, "p50": 900.0},
-    "inter_token_latency": {"unit": "ms", "avg": 25.0, "p50": 24.0},
+    "time_to_first_token": {"unit": "ms", "avg": 1000.0, "p50": 900.0, "p90": 1100.0},
+    "inter_token_latency": {"unit": "ms", "avg": 25.0, "p50": 24.0, "p90": 30.0},
     "request_throughput": {"unit": "requests/sec", "avg": 0.5},
     "output_token_throughput": {"unit": "tokens/sec", "avg": 100.0},
 }
@@ -145,15 +145,15 @@ def test_counts_match_across_runs_whose_request_ids_differ(tmp_path):
 
 def test_a_metric_is_graded_against_the_real_spread(tmp_path):
     keys = {7: "ka", 8: "kb"}
-    ttft = [1000.0, 1050.0, 1100.0]  # spread 10%, inside the 15% target
+    ttft = [1000.0, 1040.0, 1080.0]  # spread 8%, inside the 10% target
     tpot = [25.0, 25.5, 30.0]  # spread 20%, beyond 10%
     real = [
         _cell(
             tmp_path / f"r{i}",
             _schedule(),
             keys,
-            time_to_first_token=("avg", t),
-            inter_token_latency=("avg", p),
+            time_to_first_token=("p90", t),
+            inter_token_latency=("p90", p),
         )
         for i, (t, p) in enumerate(zip(ttft, tpot))
     ]
@@ -163,22 +163,21 @@ def test_a_metric_is_graded_against_the_real_spread(tmp_path):
             tmp_path / name,
             schedule or _schedule(),
             keys,
-            time_to_first_token=("avg", t),
-            inter_token_latency=("avg", tpot),
+            time_to_first_token=("p90", t),
+            inter_token_latency=("p90", tpot),
         )
 
     report = grade(real, simulated("at", 1040.0))
-    g = report["end to end"]["ttft mean"]
-    assert g["result"] == pytest.approx([0.04, 1 - 1040 / 1050, 1 - 1040 / 1100])
-    assert g["spread"] == pytest.approx(0.1)
+    g = report["end to end"]["ttft p90"]
+    assert g["result"] == pytest.approx([0.04, 0.0, 1 - 1040 / 1080])
+    assert g["spread"] == pytest.approx(0.08)
     assert g["verdict"] == "inside the real spread"
-    assert report["end to end"]["tpot mean"]["verdict"] == "ungradeable"
-    assert report["end to end"]["ttft p50"]["verdict"] == "inside the real spread"
+    assert report["end to end"]["tpot p90"]["verdict"] == "ungradeable"
 
-    report = grade(real, simulated("high", 1140.0))
-    assert report["end to end"]["ttft mean"]["verdict"] == "within target"
+    report = grade(real, simulated("high", 1090.0))
+    assert report["end to end"]["ttft p90"]["verdict"] == "within target"
     report = grade(real, simulated("higher", 1300.0))
-    assert report["end to end"]["ttft mean"]["verdict"] == "outside"
+    assert report["end to end"]["ttft p90"]["verdict"] == "outside"
 
     # One more decode step: a count off by one where the real runs agree.
     longer = _schedule() + [[(7, 1, 205, True)]]
@@ -189,18 +188,85 @@ def test_a_metric_is_graded_against_the_real_spread(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "ttft, tpot, verdict",
+    [(1131.2, 28.28, "outside"), (1080.0, 27.0, "within target")],
+)
+def test_ttft_and_tpot_are_graded_at_p90_against_one_10_percent_target(
+    tmp_path, ttft, tpot, verdict
+):
+    """The reals' spread is 1%. A simulated p90 12% above the higher real's,
+    and more above the other's, grades outside; one 8% above the lower real's,
+    and less above the other's, within target. Every run states the same mean
+    and p50, which would grade inside the real spread: no row grades them."""
+    keys = {7: "ka", 8: "kb"}
+    p90 = {
+        "time_to_first_token": [1000.0, 1010.0],
+        "inter_token_latency": [25.0, 25.25],
+    }
+    real = [
+        _cell(
+            tmp_path / f"r{i}",
+            _schedule(),
+            keys,
+            **{k: ("p90", v[i]) for k, v in p90.items()},
+        )
+        for i in range(2)
+    ]
+    simulated = _cell(
+        tmp_path / "sim",
+        _schedule(),
+        keys,
+        time_to_first_token=("p90", ttft),
+        inter_token_latency=("p90", tpot),
+    )
+
+    end = grade(real, simulated)["end to end"]
+
+    assert set(end) == {
+        "ttft p90",
+        "tpot p90",
+        "request throughput",
+        "output token throughput",
+    }
+    for name, k in (
+        ("ttft p90", "time_to_first_token"),
+        ("tpot p90", "inter_token_latency"),
+    ):
+        assert end[name]["real"] == p90[k]
+        assert end[name]["spread"] == pytest.approx(0.01)
+        assert end[name]["verdict"] == verdict, name
+
+
+@pytest.mark.parametrize("field", ["time_to_first_token", "inter_token_latency"])
+def test_a_run_whose_export_states_no_p90_is_refused_naming_the_field(tmp_path, field):
+    keys = {7: "ka", 8: "kb"}
+    real = [_cell(tmp_path / f"r{i}", _schedule(), keys) for i in range(2)]
+    simulated = _cell(tmp_path / "sim", _schedule(), keys)
+    path = real[1] / "artifacts" / "profile_export_aiperf.json"
+    export = json.loads(path.read_text())
+    del export[field]["p90"]
+    path.write_text(json.dumps(export))
+
+    named = (
+        f"{real[1]}'s artifacts/profile_export_aiperf.json states no ['{field} p90']"
+    )
+    with pytest.raises(ValueError, match=re.escape(named)):
+        grade(real, simulated)
+
+
 def test_the_command_prints_every_metric_and_needs_two_real_runs(tmp_path, capsys):
     keys = {7: "ka", 8: "kb"}
-    ttft = [1000.0, 1000.0, 1000.0, 1200.0]  # the real spread, 20%, swamps 15%
+    ttft = [1000.0, 1000.0, 1000.0, 1200.0]  # the real spread, 20%, swamps 10%
     cells = [
-        _cell(tmp_path / f"c{i}", _schedule(), keys, time_to_first_token=("avg", t))
+        _cell(tmp_path / f"c{i}", _schedule(), keys, time_to_first_token=("p90", t))
         for i, t in enumerate(ttft)
     ]
     main([str(c) for c in cells])
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "family | metric | spread | result | verdict"
     assert "counts | preemptions | 0 | 0 0 0 | exact" in out
-    assert "end to end | ttft mean | 0.2 | 0 0 0.1667 | ungradeable" in out
+    assert "end to end | ttft p90 | 0.2 | 0 0 0.1667 | ungradeable" in out
     assert any(row.startswith("end to end | output token throughput |") for row in out)
     with pytest.raises(ValueError, match="two or more real runs"):
         grade(cells[:1], cells[1])
@@ -1127,7 +1193,7 @@ def _ran(monkeypatch, tmp_path, served, assumed=None):
     sim = _serve(monkeypatch, tmp_path / "sim", None, served, stop="bound")
     run = json.loads((sim / "run.json").read_text()) | GRADED["run_file"]
     run |= {"step_roofline": False, "backend": GRADED["provenance"]}
-    (sim / serve.RUN_FILE).write_text(json.dumps(run))
+    (sim / RUN_FILE).write_text(json.dumps(run))
     *real, simulated = (_recorded(c) for c in _four(tmp_path))
     if assumed:
         engine = simulated / compass_run.LP_FILE.format("engine")
@@ -1372,7 +1438,7 @@ def test_a_deployment_is_graded_per_side_over_every_dp_rank(tmp_path):
             "requests completed": 3.0,
         }
         assert {g["verdict"] for g in counts.values()} == {"exact"}
-    assert report["end to end"]["ttft mean"]["verdict"] == "inside the real spread"
+    assert report["end to end"]["ttft p90"]["verdict"] == "inside the real spread"
 
 
 def test_a_prefill_side_takes_an_earlier_client_run_s_steps_by_its_transfers(tmp_path):

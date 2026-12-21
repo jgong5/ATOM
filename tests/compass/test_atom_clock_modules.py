@@ -11,10 +11,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import zmq
 
-from compass.core import time_shim, zmq_shim
+from atom.observability import tracing
+from compass.core import runtime, time_shim, zmq_shim
 from compass.core.runfile import ENV
 from compass.engines.atom.clock_modules import CLOCK_MODULES
 
@@ -90,3 +92,16 @@ def test_the_clock_scan_over_atom_s_tree_finds_no_unhooked_read():
     done = _python("-m", "compass.tools.clock_scan", "atom", "--adapter", "atom")
     assert done.returncode == 0, done.stdout[-3000:]
     assert done.stdout.splitlines()[-1] == "UNHOOKED_TIME_READS=0"
+
+
+def test_under_a_run_s_hooks_a_request_s_span_times_read_the_lp_clock(monkeypatch):
+    """`enqueue` stamps a traced sequence and `SequenceTiming.now` reads its
+    span times, both on the LP clock."""
+    monkeypatch.setattr(tracing, "_ENABLED", True)
+    seq = SimpleNamespace(_atom_trace_carrier={"traceparent": "00"})
+    runtime.install(SimpleNamespace(read_clock=lambda: 12.5))
+    try:
+        tracing.enqueue(seq)
+        assert seq._atom_trace_timing.now() == 12_500_000_000
+    finally:
+        runtime.install(None)

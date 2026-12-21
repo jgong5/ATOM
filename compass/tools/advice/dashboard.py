@@ -14,7 +14,9 @@ Top to bottom:
   each one's definition (`AXES`): InferenceX's, of the tokens served, or of
   the tokens computed; p90 interactivity or the E2E-normalized one. Its four
   views are drawn here and switched with no script. Each configuration is a
-  line through its points by concurrency, named at its last. A point's shape
+  line through its points by concurrency, named at its last, and one whose
+  rows hold several shapes, as a sized pd point's deployments do, a line a
+  shape, named with it (`_lines`). A point's shape
   is its grading state (`SHAPES`), its fill's slices its pricing-method shares
   under `GROUPS`' names; a point with a refusal is grey and off its line. The
   frontier the results hold is joined by p90 interactivity. A point's hover
@@ -36,12 +38,11 @@ from pathlib import Path
 
 from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json
+from compass.cost.records import RUN_JSON, sides
 from compass.engines.atom.advice.check import REUSE
-from compass.engines.atom.drive.serve import RUN_JSON
 from compass.tools.advice import results
 from compass.tools.report.html import FILE as REPORT
 from compass.tools.validate import curves
-from compass.tools.validate.runs import sides
 
 #: The dashboard, in OUT.
 FILE = "dashboard.html"
@@ -283,6 +284,19 @@ def _pie(shares: dict | None) -> str:
     return "".join(out)
 
 
+def _line(row: dict) -> tuple:
+    return row["configuration"], row["shape"]
+
+
+def _lines(rows: list[dict]) -> dict:
+    """Each line of the chart, its rows' configuration and shape, in their
+    order, and its name: the configuration's, with the shape where the
+    configuration's rows hold several."""
+    keys = list(dict.fromkeys(map(_line, rows)))
+    named = [configuration for configuration, _ in keys]
+    return {k: k[0] if named.count(k[0]) == 1 else " ".join(k) for k in keys}
+
+
 def _dash(i: int) -> str:
     """The dashes of the `i`th configuration's line."""
     return DASHES[i] if i < len(DASHES) else ""
@@ -370,10 +384,9 @@ def _view(rows: list[dict], layer: dict | None, x: str, y: str) -> str:
     )
     if frontier:
         svg.append(line([(r[x], r[y]) for r in frontier], "frontier"))
-    configurations = list(dict.fromkeys(r["configuration"] for r in rows))
-    for i, name in enumerate(configurations):
+    for i, (key, name) in enumerate(_lines(rows).items()):
         own = sorted(
-            (r for r in placed if r["configuration"] == name and not r["refusal"]),
+            (r for r in placed if _line(r) == key and not r["refusal"]),
             key=lambda r: r["concurrency"],
         )
         if own:
@@ -410,7 +423,6 @@ def _legend(rows: list[dict], layer: dict | None) -> str:
     def glyph(inner: str, width: int = 22) -> str:
         return f'<svg width="{width}" height="20" viewBox="-11 -10 {width} 20">{inner}</svg>'
 
-    configurations = dict.fromkeys(r["configuration"] for r in rows)
     lines = {
         "Configurations": [
             glyph(
@@ -418,7 +430,7 @@ def _legend(rows: list[dict], layer: dict | None) -> str:
                 44,
             )
             + f" {escape(name)}"
-            for i, name in enumerate(configurations)
+            for i, name in enumerate(_lines(rows).values())
         ],
         "Shape, the grading state": [
             glyph(f'<g class="outline">{shape}</g>') + f" {state}"

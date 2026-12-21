@@ -294,12 +294,14 @@ def test_fit_steps_model_turns_the_columns_on_for_a_model_with_kda_layers(tmp_pa
     from test_memory_readings import CONFIG_JSON
 
     from atom.compass.fit.steps import _model_kda
+    from compass.engines.atom.fit import model_config
 
     kimi, other = tmp_path / "kimi", tmp_path / "other"
     for directory, config in ((kimi, KIMI_JSON), (other, CONFIG_JSON)):
         directory.mkdir()
         (directory / "config.json").write_text(config.read_text())
-    assert _model_kda(str(kimi)) and not _model_kda(str(other))
+    assert _model_kda(str(kimi), model_config)
+    assert not _model_kda(str(other), model_config)
 
 
 def test_a_data_parallel_dummy_runs_no_state_work_beside_a_kda_peer():
@@ -359,9 +361,9 @@ def test_compass_fit_steps_model_fits_a_kda_model_s_columns_and_states_their_chu
     import test_fit_steps as command
     from test_artifact_store import AITER_ROOT, ATOM_ROOT
 
-    from atom.compass.fit import publish
+    from compass.cost.artifacts import publishing
 
-    monkeypatch.setattr(publish, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
+    monkeypatch.setattr(publishing, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
     steps = _steps(8)
     kimi = command.kimi(linear_attn_config={"kda_layers": [1, 2, 3]})
     for name, config, kda in (("kimi", kimi, True), ("moe", command.MOE, False)):

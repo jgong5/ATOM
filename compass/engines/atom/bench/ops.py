@@ -24,8 +24,9 @@ follow `--context` cached tokens each, none when it is not given; there
 the planes of DeepSeek-V4.1's FP8 indexer, which the capture sized to its own
 rows' KV blocks, are as wide as the point's rows' (`PAGE_WIDE`), a top-k on
 aiter's kernel at that width and rows (`_dispatched`), and a scorer's or a
-top-k's plane ATOM's score workspace cannot hold whole is timed in the bands
-of rows ATOM scores it in, one record (`Stub._bands`). Rows the KV
+top-k's plane ATOM's score workspace cannot hold whole is timed as the calls
+ATOM scores its pass's rows in, each once, in the record of the leaf holding
+its last row (`Stub._bands`). Rows the KV
 pool cannot hold at once are ragged (`point_rows`), and the point records its
 rows; under `--plan` over ragged decode steps a decode point
 the pool cannot hold refuses instead, past the first round (`RAGGED`).
@@ -72,7 +73,7 @@ within each rank's pool sized to its bin of real rows, refused at rows no
 bin holds; the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
-`NM_OUTPUT` slot at
+`NM_OUTPUTS` slots at
 one KV split, a view at the start of twice its span, and aiter's top-k
 scratch (`TOPK_WORKSPACE`), one byte in the graph, built as aiter builds it
 on the device for the call's rows, row stride, k and path
@@ -231,13 +232,15 @@ group split as its two micro-batches, as `trace ops --population` traces it
 as it reads, a prefill as one forward (`_capture`), or, before any point,
 refusing one only that call traces:
 every leaf at every rung of ATOM's decode ladder, at the drafts the steps'
-decode rows verify, none for a P/D producer's (`forward.Shape.verifies`), a
+decode rows verify, none for a P/D producer's (`capture.Shape.verifies`), a
 producer's width captured at none too, and under a speculative
 drafter each leaf of its own decode shape past a step's (`parts`) that the
 graphs at its width, its B, do not hold, at its rows padded to that width,
 and under DP each leaf of a decode's drafter's graphs a run asks at its
 later passes' G at that G and the rows it ran there (`_drafter_at`), in
-place of its own shape's point,
+place of its own shape's point, and each leaf of a decode step's shape
+stating G that the graphs at its width do not hold, those that hold G
+(`fit.ops.holds_g`) among them, at that shape,
 at the steps' lowest and highest row context (`_rows`); then each rung's
 routed leaf whose ids are every row its MoE runs, a drafter's aside, at each
 count of real rows its steps' MoE ran (`_real`) and at one row's tokens; then
@@ -252,7 +255,8 @@ hold too, at its rows padded to its W, and under DP each leaf of a prefill's
 drafter's graphs at each G a run asks it at, its later passes' among them
 (`_drafter_at`), and at its shape only where its target runs it too or a run
 asks it there, over a ladder of their token counts, chunk remainders among them,
-its shapes that state the rows a DP group gathers apart, as `fit ops` prices them,
+a leaf at a shape stating the rows a DP group gathers apart where it holds
+them, as `fit ops` prices it,
 one of a kind that depends on context at each at the most cached tokens of
 steps of its rows, and over a ladder of them once those points and the fresh
 ones show the kind still does; then the point halfway between two neighbours
@@ -267,10 +271,11 @@ as a decode width does; and then, at the rows of each prefill family of a kind
 that depends on context or moves with its rows, each token count its leaf's families at other rows hold
 between its own least and most, at each of its cached-token counts but those
 halving over cached tokens placed on one token count's line (`_filled`),
-densifying again after. A family whose shapes state the rows a DP group gathers
-is not halved over its tokens, and is filled only at a token count its own
-points hold, on their graph, as `trace ops` traces such a shape only at a
-record's step. DIR gets each round's ops.jsonl in `round<n>`, a run
+densifying again after. A family of leaves that hold the rows a DP group
+gathers is not halved over its tokens, and is filled only at a token count its
+own points hold, on their graph, as `trace ops` traces a shape stating them
+only at a record's step; any other prefill family is halved and filled at
+shapes stating none. DIR gets each round's ops.jsonl in `round<n>`, a run
 resumed into DIR numbering on from the last round there, and after each round
 every point held, a measured one with its store token and the run's layout,
 in plan.jsonl, those S held before the run among them.
@@ -327,11 +332,29 @@ from compass.cost.artifacts import (
     member_name,
     roots_for,
 )
+from compass.cost.node import add_gpu_flag
 from compass.engines.atom.bench.routing import Reach, uniform_ids
-from compass.engines.atom.drive.gpu import add_gpu_flag
-from compass.engines.atom.run.modules import LAYER
 from compass.pricing.op import ir
 from compass.pricing.op.capture.peers import COMM_FUSED, MORI
+from compass.pricing.op.exchange import (
+    COLLECTIVES,
+    DP_GROUP,
+    GATHERV,
+    RING,
+    _dependent,
+    _dtype,
+    _launched,
+    _mori_counts,
+    _ref,
+    _specs,
+    _split,
+    _values,
+    _widest,
+    exchange,
+    exchange_at,
+    routed_rows,
+    signature,
+)
 from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, KV, PERMILLE
 
 PROG = "compass measure ops"
@@ -435,6 +458,9 @@ HCA_DECODE = "aiter.mla_decode_v4_ps_asm.default"
 #: each row's cached tokens, which ATOM uploads apart each step and holds
 #: nowhere: `num_cached_tokens` is the batch's (`Stub._prepare`).
 _NM = "aiter.mla:mla_decode_fwd_v4_nm"
+#: The same decode as aiter's routed operator, which `mla_decode_fwd_v4_nm` calls
+#: from ROCm/aiter PR 9206 on, and which a capture then records.
+_NM_ROUTED = "aiter_routed.mla_decode_fwd_v4_nm.default"
 _INDICES = "atom.model_ops.v4_kernels.paged_decode_indices"
 _WRITE = f"{_INDICES}:write_v4_paged_decode_indices"
 _CSA = "aiter.ops.flydsl.kernels.fused_compress_attn:flydsl_fused_compress_attn"
@@ -447,8 +473,8 @@ _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_
 _PREFILL = "aiter.pa_sparse_prefill_fp8_opus.default"
 _DESTS = {0: "dense", 4: "csa", 128: "hca"}
 V4_METADATA = {
-    (_NM, "kv_indptr"): "kv_indptr_{kind}",
-    (_NM, "split_indptr"): "split_plan_{kind}.1",
+    **{(nm, "kv_indptr"): "kv_indptr_{kind}" for nm in (_NM, _NM_ROUTED)},
+    **{(nm, "split_indptr"): "split_plan_{kind}.1" for nm in (_NM, _NM_ROUTED)},
     (_WRITE, "state_slot_per_seq"): "v4_meta_state_slot_out",
     **{
         (_WRITE, f"dest_rows.{ratio}"): f"v4_swa_dest_{dest}"
@@ -564,6 +590,7 @@ _PLANES = "attn_metadata_builder.cache.planes"
 # (`ring_view`) and each ratio's pool, paged as its compressor writes it
 # (`compressed_rows`) and whole (`main_view`), which the typed planes view
 _RING = "attn_metadata_builder.cache.ring_view"
+_MAIN = "attn_metadata_builder.cache.main_view"
 _ROWS = "attn_metadata_builder.cache.compressed_rows"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
 # its FP8 attention, and gfx950's fused with its query's RoPE and quant and its
@@ -589,12 +616,15 @@ _DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 # the DSpark drafter's window read, which reads its stages' FP8 rings back
 _WINDOWS = "atom.model_ops.attentions.deepseek_v41.planes:gather_windows"
 V41_NAMES = {
-    # its ring at a decode; at a prefill, its staging of the rings and its rows
+    # its ring at a decode; at a prefill, its staging of the rings and its rows;
+    # a scale plane raw too, uint8, as gfx950's fused attention takes its scales
+    # from ROCm/aiter PR 9115 on
     **{
         (f, slot): (
             (f"{_PLANES}.{at}.{i}", f"{_STAGING}.kv.{i}")
+            + ((f"{_RING}.1", f"{_STAGING}.planes.1") if i else ())
             if at == "ring"
-            else f"{_PLANES}.{at}.{i}"
+            else (f"{_PLANES}.{at}.{i}",) + ((f"{_MAIN}.{at}.1",) if i else ())
         )
         for f in _FP8_ATTENTIONS
         for at, slots in zip(("{ratio}", "ring"), _FP8_SLOTS)
@@ -689,6 +719,10 @@ V41_NAMES = {
     ("aten.index_put_.default", "indices", "kv"): "step.slots.long",
     ("aten.index_put_.default", "values", "kv"): (_STAGED, f"{_STAGED}.0"),
     (_GATHER, "rows"): ("plan.tail_rows", "plan.last"),
+    # since upstream PR 4309 the same pointers in one launch, `gather_rows` of
+    # both tables at the queries' pointer rows (`QueryRows.indices`)
+    (_GATHER, "rows", "pointers"): "plan.query_ptrs",
+    **{(_GATHER, f"tensors.{i}", "pointers"): f"{_CACHE}.{i}" for i in (0, 1)},
     **{
         (fn, f"{field}_state"): f"attn_metadata_builder.cache.state.compress_{field}"
         for fn in (_FUSED, _STATE)
@@ -824,9 +858,6 @@ LISTS |= {(f, s): i for f in _FP8_ATTENTIONS for (_, s), i in LISTS.items()}
 #: each step (`PagedAttentionCache.read_windows`, `Stub._windows`); its rings,
 #: their pointers and its layers' ids are its cache's (`V41_NAMES`).
 WINDOWS = {(_WINDOWS, "layers"), (_WINDOWS, "slots")}
-#: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
-#: builds take as its pool places a layer's ring, the capture's pool its own.
-RING = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"
 #: DeepSeek-V4.1's output inverse RoPE: aiter's kernel, or the routed operator
 #: aiter launches for a call that passes no output buffers, as V4.1's does.
 INVERSE = (
@@ -871,10 +902,11 @@ STAGE_LAYERS = _DRAFT_TAIL, "window_layers"
 #: read from the target's vocab shards (`write_peer_stream_state`), as a
 #: capture names it (`_Recorder._held`); `_bind_peer_embedding` binds it.
 DSPARK_PEER = "runner.drafter.model._embed_peer"
-#: The one leaf and slot built past its span: aiter's `mla_decode_fwd_v4_nm`
-#: at one KV split writes its BF16 `output` at the FP32 split stride, twice
-#: the span, and past an exact buffer kills the process (aiter defect, #1977).
-NM_OUTPUT = (_NM, "output")
+#: The one leaf and slot built past its span, under either name: aiter's
+#: `mla_decode_fwd_v4_nm` at one KV split writes its BF16 `output` at the FP32
+#: split stride, twice the span, and past an exact buffer kills the process
+#: (aiter defect, #1977).
+NM_OUTPUTS = {(_NM, "output"), (_NM_ROUTED, "output")}
 #: aiter's top-k leaves, each with whether it is the decode one, whose
 #: `workspace` aiter sizes by host queries into a module built for the
 #: device, which the capture answers 0 (`capture.forward._patches`), so a
@@ -920,10 +952,11 @@ REACH = "COMPASS_OPS_REACH"
 
 def main(argv: list[str]) -> None:
     from atom.model_engine.arg_utils import EngineArgs
+    from compass.cost.node import hip_visible, kfd_pid
     from compass.engines.atom.bench import ranks
     from compass.engines.atom.bench.measure import atom_config
     from compass.engines.atom.capture.forward import decode, prefill
-    from compass.engines.atom.drive.gpu import hip_visible, kfd_pid, quiet
+    from compass.engines.atom.drive.gpu import quiet
     from compass.engines.atom.drive.identity import identity
     from compass.engines.atom.run.step_grid import keyed
 
@@ -1072,7 +1105,7 @@ def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
     stating its real MoE rows the graph of all of them."""
     from compass.cost.artifacts import ArtifactRefusal, Rule
     from compass.engines.atom.capture.forward import missed, structure
-    from compass.engines.atom.run import graph_readings, load_graph
+    from compass.engines.atom.run import graph_readings, load_graph, traced_source
     from compass.pricing.op.capture import graph_key, lookup_by_files
 
     shape = shape._replace(real=None)
@@ -1084,9 +1117,9 @@ def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
         draft=draft,
         micro_batch=shape.micro_batch,
     )
-    key = graph_key(at, str(shape))
+    key = graph_key(at, str(shape), traced_source())
     if not store.directory_for(key).exists():
-        key = lookup_by_files(store, at, str(shape)) or key
+        key = lookup_by_files(store, at, str(shape), traced_source()) or key
     if not store.directory_for(key).exists() and (why := missed(store, key)):
         part = " that produces no output" * (not output)
         part += " as a two-batch-overlap micro-batch" * shape.micro_batch
@@ -1143,75 +1176,16 @@ def leaves_at(
     return found
 
 
-def _ref(value) -> bool:
-    return isinstance(value, dict) and value.keys() in ({"context"}, {"module"})
-
-
-def signature(op: dict) -> str:
-    """A leaf's identity across instances: its operator, arguments and outputs,
-    a context key or module path by its kind alone, and so a string that names
-    a layer or the call (`_unnamed`), a kernel's arguments less where its
-    layer starts in one pool (`_unplaced`), and what the capture states beside
-    its arguments when it states anything."""
-    kernel = not op["op"].startswith("aten.")
-    args = {
-        s: _unplaced(_unnamed(s, v)) if kernel else _unnamed(s, v)
-        for s, v in op["args"].items()
-    }
-    leaf = {"op": op["op"], "args": args, "out": op["out"]}
-    leaf |= {"stated": op["stated"]} if "stated" in op else {}
-    return json.dumps(leaf, sort_keys=True, separators=(",", ":"))
-
-
-def _unnamed(slot, value):
-    """`value`, the argument at `slot`, less the name of where its call runs: a
-    context key or module path by its kind alone, and as ``{"layer": None}`` a
-    string that holds a layer's path (`run.modules.LAYER`) or that the call
-    passes as ``prefix``, the name ATOM's trace marker (`mark_trace`) gives it,
-    which DeepSeek-V4.1's compressor writes make of their layer's index. A
-    kernel reaches a layer's state by a context key, which the capture records
-    as one, so such a string only names the call; an empty ``prefix`` names
-    nothing, and it and any other string, a mode a kernel runs in among them,
-    stay as they are."""
-    if _ref(value):
-        return {k: None for k in value}
-    if isinstance(value, str) and value and (slot == "prefix" or LAYER.search(value)):
-        return {"layer": None}
-    return value
-
-
-def _unplaced(value):
-    """`value`, an argument, less where its layer starts in one pool: each KV
-    tensor in it sized None along its widest-strided dimension, the one a pool
-    sizes (`_widest`), and a DeepSeek-V4.1 window ring (`RING`) with no
-    ``ring_start``. A kernel reaches its KV by index, and DeepSeek-V4's layers
-    each view one pool from a base row of their own on, so that size is where a
-    layer starts in the pool, as a V4.1 layer's ring starts past the last
-    one's: `_kv` binds the view by its layout alone, `_ring` the ring as its
-    layer's of the point's pool, and a kernel's work (`op_work`) reads neither.
-    An aten operator's KV argument is its whole operand, which `signature`
-    keeps."""
-    if isinstance(value, list):
-        return [_unplaced(v) for v in value]
-    if isinstance(value, dict) and value.get("object") == RING:
-        state = [[k, None if k == "ring_start" else v] for k, v in value["state"]]
-        return value | {"state": state}
-    if isinstance(value, dict) and "object" in value:
-        return value | {"state": _unplaced(value["state"])}
-    if isinstance(value, dict) and value.get("role") == "kv" and value.get("shape"):
-        shape = list(value["shape"])
-        shape[_widest(shape, value["stride"])] = None
-        return value | {"shape": shape}
-    return value
-
-
 def leaves(region: dict, env=None, found=None) -> dict[str, tuple[dict, list]]:
     """Each leaf of a graph's JSON region by `signature`: one of its ops, its
     times in the step under ``occurrences``, and its instances in run order,
     each the key or path every reference slot binds; one that takes a
     DeepSeek-V4.1 window ring (`RING`) with, under ``rings``, every ring the
     instances of `found`'s leaves take, which the capture's one pool placed
-    (`_captured`)."""
+    (`_captured`); and a scorer's or a top-k's on a logits plane
+    (`_plane_rows`) with, under ``alike``, each leaf of `found` alike but in
+    its rows (`_with_rows`), `(rows, occurrences)` the widest first, which
+    `Stub._bands` reads for the capture's bands of one call."""
     top, env, found = env is None, env or {}, {} if found is None else found
     if "op" in region:
         bound = {}
@@ -1234,9 +1208,28 @@ def leaves(region: dict, env=None, found=None) -> dict[str, tuple[dict, list]]:
             leaves(item, env, found)
     if top:  # before any caller cuts `found` to the leaves it measures
         rings = frozenset(r for op, _ in found.values() for r in op.get("rings", ()))
-        for op, _ in found.values():
+        kinds = defaultdict(list)  # each plane's leaves, by their signature less rows
+        for s, (op, _) in found.items():
             op |= {"rings": rings} if _rings(op) else {}
+            if (rows := _plane_rows(op)) is not None:
+                kind = json.dumps(_with_rows(json.loads(s), None), sort_keys=True)
+                kinds[kind].append((rows, op))
+        for kind in kinds.values():
+            alike = sorted(((n, o["occurrences"]) for n, o in kind), reverse=True)
+            for _, op in kind:
+                op["alike"] = alike
     return found
+
+
+def _plane_rows(op) -> int | None:
+    """The rows of `op`'s logits plane, a scorer's or a top-k's (`BANDED`);
+    None for any other leaf, or one whose rows are packed in one flat run."""
+    plane = op["args"].get(PAGE_WIDE.get(op["op"], ("", ""))[1])
+    if op["op"] not in BANDED or not isinstance(plane, dict):
+        return None
+    if len(plane["shape"]) != 2 or not plane["stride"][0]:  # packed rows
+        return None
+    return plane["shape"][0]
 
 
 def _rings(op) -> list[tuple]:
@@ -1445,6 +1438,9 @@ class Stub:
         self.later = {}
         # by leaf, the cache and pass step whose indptrs it reads (`_prepare`)
         self.fills = {}
+        # by leaf, the placements its copies read (`point`): `_prepare` clones
+        # none of its views past them
+        self.reads = {}
         self.cold_copies, self.clones, self.kv, self.state = {}, {}, {}, {}
         self.sizes = {}  # by leaf, its bytes a call (`_plan`)
         # `once`: by leaf, the bytes of a buffer every copy launches
@@ -1573,7 +1569,13 @@ class Stub:
         # step first, so a tie takes its own, its real rows' count the context's
         scorer = getattr(getattr(md, "cache", None), "workspace", None)
         plan = getattr(getattr(md, "step", None), "decoder", None)
-        live |= _bound("workspace", scorer, set(), device)
+        workspace = _bound("workspace", scorer, set(), device)
+        # V4.1's score workspace, as tall as the batched tokens and as wide as
+        # `max_model_len`, taken live as ATOM passes every pass the one: a
+        # pass writes what it reads of it first (`unit_tiles`, its scorers),
+        # and the tables a placement wrote are bound apart and cloned (`_index`)
+        kept = {t.untyped_storage().data_ptr() for t in workspace.values() if t.numel()}
+        live |= workspace
         live |= _bound("plan", plan, set(), device)
         passes, running = _passes(fc), getattr(fc.context, "running_tokens", None)
         if running in passes or len(passes) < (1 if plan is None else 3):
@@ -1625,6 +1627,7 @@ class Stub:
         untold = len(set(self.pages.values())) > 1  # V4.1 compressing at several
         for sig, (op, _) in self.leaves.items():
             writes, rows = _writes(op["op"]), _pass_rows(op)
+            read = len(self.placed) < self.reads.get(sig, len(self.placed) + 1)
             # a band's rows past its first (`_band_op`), but its plane: ATOM
             # scores each band at the front of its workspace
             first = op.get("band", (0,))[0]
@@ -1729,10 +1732,14 @@ class Stub:
                         clones = self.clones
                         if field in writes:
                             clones = self.written.setdefault(op["op"], {})
-                        meta[sig, path] = name, _deep(view, {}, clones)
+                        if view.untyped_storage().data_ptr() in kept and not index:
+                            meta[sig, path] = name, view
+                        elif read:
+                            meta[sig, path] = name, _deep(view, {}, clones)
                         later = QUERIED.get(key)  # live where a decoder plan is
                         if (
-                            later in live
+                            read
+                            and later in live
                             and op["occurrences"] > 1
                             and at == plan.tail_rows.numel()
                         ):
@@ -1744,7 +1751,13 @@ class Stub:
         # one clone across placements of what none changed: a leaf may cache
         # what it prepares on the host by its identity (linear attention's
         # chunk indices), and a graph over placements replays all of it
-        memo: dict = {}
+        # but the score workspace, as each pass's step holds it, taken as it is
+        memo: dict = {
+            id(t): t
+            for step, _ in (passes.values() if kept else ())
+            for t in _bound("step", step, set(), device).values()
+            if t.untyped_storage().data_ptr() in kept
+        }
         snap = copy.copy(fc)
         snap.attn_metadata = _deep(fc.attn_metadata, memo, self.clones)
         snap.context = _deep(fc.context, memo, self.clones)
@@ -1939,18 +1952,18 @@ class Stub:
         rows = point_rows(batch, context, pool, rule.block_size, bool(uncut), drafts)
         if rows is None:
             return refuse(f"its rows need more than the pool's {pool} KV blocks")
-        bands = {}  # by leaf, the bands of rows ATOM scores its plane in
+        bands = {}  # by leaf, ATOM's calls on its plane its record holds
         if shape.phase != "decode" and self.paged:
             wide = [-(-max(r[i] for r in rows) // rule.block_size) for i in (0, 1)]
-            found = {s: (_widened(op, wide), at) for s, (op, at) in found.items()}
-            bands = {s: b for s, (op, _) in found.items() if (b := self._bands(op))}
+            wider = {s: (_widened(op, wide), at) for s, (op, at) in found.items()}
+            bands, found = self._bands(found, wider), wider
         found = {s: (_own_rows(_summed(op, rows)), at) for s, (op, at) in found.items()}
-        timed = {}  # each leaf, a banded one a call a band (`_band_op`)
+        timed = {}  # each leaf, a banded one once a call it holds (`_band_op`)
         for s, (op, at) in found.items():
             if s not in bands:
                 timed[s] = op, at
-            for a, b in bands.get(s, ()):
-                timed[s, a, b] = _band_op(op, a, b), at
+            for a, b, n in bands.get(s, ()):
+                timed[s, a, b] = _band_op(op, a, b, n), at
         view = {"rows": rows, "produces_output": True}
         blocks = sum(-(-row[1] // rule.block_size) for row in rows)
         kv = _forward_kv_cache_context.kv_cache_data
@@ -2006,7 +2019,7 @@ class Stub:
         }
         tokens = sum(row[0] for row in rows)  # a drafter's rows verify its drafts
         self.leaves, self.placed, self.clones = timed, [], {}
-        self.written, self.later, self.fills = {}, {}, {}
+        self.written, self.later, self.fills, self.reads = {}, {}, {}, {}
         plans, p, need = None, 0, 1
         ladder = contextlib.nullcontext
         if shape.width or shape.phase == "decode" and batch.tokens < shape.seqs:
@@ -2043,6 +2056,9 @@ class Stub:
                     for s, (op, i) in timed.items()
                 }
                 need = max(n for _, _, n, _ in plans.values())
+                # the placements `_copy` takes a leaf's copies from
+                for s, (_, instances) in timed.items():
+                    self.reads[s] = -(-self._copies(s, plans[s][0]) // len(instances))
             p += 1
         self.sizes = {s: size for s, (_, size, *_) in plans.items()}
         self.cold_copies = {s: self._cold(size) for s, size in self.sizes.items()}
@@ -2057,12 +2073,12 @@ class Stub:
             record |= {"reach": self.reach_table.digest} if sig in self.pooled else {}
             # its text leaves a micro-batch's mark out, which `_densify` reads back
             record |= {"micro_batch": True} if shape.micro_batch else {}
-            if sig in bands:  # one record of its bands' calls
+            if sig in bands:  # one record of the calls it holds
                 record |= _merged(
                     [
                         {"rows": [a, b]}
                         | self._timed_leaf(shape, (sig, a, b), plans[sig, a, b], taken)
-                        for a, b in bands[sig]
+                        for a, b, _ in bands[sig]
                     ]
                 )
             else:
@@ -2081,9 +2097,10 @@ class Stub:
         names = {p: m[0] for (s, p), m in self.placed[0][1].items() if s == key}
         later = {k[2]: m[0] for k, m in self.later.items() if k[:2] == (0, key)}
         record = {"metadata": names} | ({"later": later} if later else {})
-        if later:  # as many copies of each occurrence, cold ones too
+        n = self._copies(key, n)
+        if later:  # as many cold copies of each occurrence too
             o, m = op["occurrences"], self.cold_copies[key]
-            n, self.cold_copies[key] = -(-n // o) * o, -(-m // o) * o
+            self.cold_copies[key] = -(-m // o) * o
         try:
             if "refuses" in op:  # its operator at its width (`_dispatched`)
                 raise ValueError(op["refuses"])
@@ -2123,21 +2140,54 @@ class Stub:
         print(f"{shape}: {op['op']} over {copies} copies {names or ''}", flush=True)
         return record
 
-    def _bands(self, op) -> list[tuple[int, int]]:
-        """The bands of rows ATOM scores `op`'s logits plane in, a scorer's or
-        a top-k's, where its live score workspace holds fewer of them than the
-        plane has (`LogitsWorkspace.logits_rows`, as `fp8_rows` cuts them);
-        else none."""
+    def _copies(self, key, n) -> int:
+        """Leaf `key`'s copies its plan's `n` give: as many of each
+        occurrence where its later occurrences take a buffer of their own
+        (`QUERIED`), as the first placement bound them."""
+        o = self.leaves[key][0].get("occurrences", 1)
+        later = any(k[:2] == (0, key) for k in self.later)
+        return -(-n // o) * o if later else n
+
+    def _bands(self, found, wider) -> dict[str, list[tuple[int, int, int]]]:
+        """By leaf of `found` as captured and `wider` at a prefill point, a
+        scorer's or a top-k's, ATOM's calls on its logits plane that its
+        record holds, each `(first, end, rows)` of its pass's rows, where ATOM
+        scores them in more than its one call. ATOM scores a pass's rows in
+        bands its live score workspace holds at the plane's width
+        (`LogitsWorkspace.logits_rows`, as `fp8_rows` cuts them), so the
+        capture's bands of one call are the leaves of the step's graph alike
+        but in their rows (`leaves`' ``alike``), each as many times a step,
+        the widest first, ATOM's cut of their sum at its width; each holds
+        the calls at the point's width that end in its rows, whether or not
+        the point measures the others. Any other leaf's rows are a pass of
+        their own: a leaf that is several bands of one call a layer occurs
+        more often than the call's last band."""
+        from atom.model_ops.indexer.rows import _plane_bands
+
         builder = getattr(self.runner, "attn_metadata_builder", None)
         work = getattr(getattr(builder, "cache", None), "workspace", None)
-        plane = op["args"].get(PAGE_WIDE.get(op["op"], ("", ""))[1])
-        if work is None or op["op"] not in BANDED or not isinstance(plane, dict):
-            return []
-        if len(plane["shape"]) != 2 or not plane["stride"][0]:  # packed rows
-            return []
-        rows, width = plane["shape"]
-        n = work.logits_rows(rows, width)
-        return [(a, min(a + n, rows)) for a in range(0, rows, n)] if n < rows else []
+        if work is None:
+            return {}
+
+        def calls(rows, op):  # ATOM's cut at `op`'s width, as `fp8_rows` takes it
+            width = op["args"][PAGE_WIDE[op["op"]][1]]["shape"][1]
+            return _plane_bands(0, rows, width, work)
+
+        out = {}
+        for s, (op, _) in found.items():
+            if (own := _plane_rows(op)) is None:
+                continue
+            bands = op["alike"]  # its pass's leaves, the widest first
+            cut = [b - a for a, b in calls(sum(n for n, _ in bands), op)]
+            if len({o for _, o in bands}) > 1 or cut != [n for n, _ in bands]:
+                bands = [(own, op["occurrences"])]  # no one call's bands
+            rows = sum(n for n, _ in bands)
+            first = sum(n for n, _ in bands if n > own)  # the wider leaves'
+            at = calls(rows, wider[s][0])
+            held = [(a, b, rows) for a, b in at if first < b <= first + own]
+            if held != [(0, rows, rows)]:
+                out[s] = held
+        return out
 
     def _plan(
         self, op, instances, kv, blocks, rows, tokens=None, sig=None, decode=False
@@ -2534,7 +2584,7 @@ class Stub:
                 return (_module_copy(held) if fresh else held) if module else key
             if isinstance(value, dict) and "affine" in value:
                 return ir.Affine(*value["affine"]).at(self.context)
-            if (op["op"], path) == NM_OUTPUT and op["args"].get("num_kv_splits") == 1:
+            if (op["op"], path) in NM_OUTPUTS and op["args"].get("num_kv_splits") == 1:
                 # the captured view at the start of the kernel's write extent
                 n = _span(value["shape"], value["stride"])
                 device = self.runner.device
@@ -2779,21 +2829,6 @@ def _alive(device) -> None:
         os._exit(1)
 
 
-def routed_rows(leaf: dict) -> int | None:
-    """The rows of the expert ids a routed leaf reads or writes (`Stub._route`):
-    its first two-dimensional int32 or int64 activation or metadata argument's;
-    None where it has none."""
-    for _, spec in _specs(leaf["args"]):
-        ids = spec["dtype"] in ("torch.int32", "torch.int64")
-        if (
-            ids
-            and spec["role"] in ("activation", "metadata")
-            and len(spec["shape"]) == 2
-        ):
-            return spec["shape"][0]
-    return None
-
-
 def _routing(loads, drawn=None) -> dict:
     """The drawn copies' imbalance, recorded and not priced: each copy's
     experts that took a token, and the most tokens one expert took; of copies
@@ -2871,18 +2906,6 @@ def point_rows(
     return rows
 
 
-def _split(context) -> tuple:
-    """A point's context and its rows' mean context in permille of it, None
-    when its rows hold it alike: a ragged decode point's context is the
-    pair."""
-    return tuple(context) if isinstance(context, (tuple, list)) else (context, None)
-
-
-def _specs(args):
-    """Each tensor argument in `args`, by its slot path."""
-    return [(p, v) for p, v in _values(args) if isinstance(v, dict) and "role" in v]
-
-
 def _writes(name: str) -> set[str]:
     """The slots the operator `name` writes, as its schema marks them: an
     in-place operator's or an `out` argument; none for a lifted function."""
@@ -2911,20 +2934,6 @@ def _keyed(args, path) -> str:
     if rest and isinstance(value, dict) and value.get("object") == "builtins:dict":
         return f"{slot}.{value['state'][int(rest[0])][0]}"
     return slot
-
-
-def _values(args, path=""):
-    """Each argument value in `args` by its slot path, `slot`, `slot.i` in a
-    list, `slot.i.1` for an object's i-th attribute or item."""
-    items = args.items() if isinstance(args, dict) else enumerate(args)
-    for slot, value in items:
-        where = f"{path}.{slot}" if path else str(slot)
-        if isinstance(value, dict) and "object" in value:
-            value = value["state"]
-        if isinstance(value, list):
-            yield from _values(value, where)
-        else:
-            yield where, value
 
 
 class PassRows(ValueError):
@@ -2961,7 +2970,7 @@ def _pass_rows(op) -> int | None:
     """The rows a leaf runs: its positions', its batch ids', its row pointers'
     (`kv_indptr_prefix`) less one, DeepSeek-V4.1's window staging's past each
     request's ring (`_STAGE`), or its first activation's; a band's, its
-    leaf's (`_band_op`)."""
+    pass's (`_band_op`)."""
     if "band" in op:
         return op["band"][1]
     specs = dict(_specs(op["args"]))
@@ -3009,7 +3018,18 @@ def _ratio(op, path, known=None):
         ratio = known.get(("compressed", args[path]["shape"][-1]))
     if ratio is None and known and (op["op"], path) == ("aten.index.Tensor", "self"):
         ratio = known.get(("queries", None))
+    if ratio is None and known and op["op"] == _GATHER and _pointers(op):
+        ratio = known.get(("queries", None))
     return ratio
+
+
+def _pointers(op) -> bool:
+    """Whether `op`, a `gather_rows`, gathers a replay's queries' row pointer
+    tables (upstream PR 4309): every table it takes is a KV one."""
+    tables = op["args"].get("tensors") or ()
+    return bool(tables) and all(
+        isinstance(t, dict) and t.get("role") == "kv" for t in tables
+    )
 
 
 def _named(op, path, spec, pool, known=None) -> dict | None:
@@ -3022,6 +3042,8 @@ def _named(op, path, spec, pool, known=None) -> dict | None:
         role = "key" if op["args"]["input"]["shape"][-2] == 1 else "query"
     if _packed(op):  # a top-k whose rows start apart
         role = "packed"
+    if op["op"] == _GATHER and _pointers(op):  # each table by its own slot
+        key, role = (op["op"], path), "pointers"
     wanted = V41_NAMES.get((*key, role), V41_NAMES.get(key, ()))
     wanted = wanted if isinstance(wanted, tuple) else (wanted,)
     ratio = _ratio(op, path, known)
@@ -3114,19 +3136,26 @@ def _dispatched(op) -> dict:
     return op | {"op": kernel, "args": called}
 
 
-def _band_op(op, first, end) -> dict:
-    """`op`'s call on its plane's rows `[first, end)` alone (`Stub._bands`):
-    each tensor a row a plane row and each row count cut to the band's, on the
-    operator aiter dispatches at its rows (`_dispatched`); `band` its first
-    row and its plane's rows, its leaf's pass's (`_pass_rows`)."""
-    band = copy.deepcopy(op)
+def _band_op(op, first, end, rows) -> dict:
+    """`op`'s call on rows `[first, end)` of its pass's `rows` (`Stub._bands`),
+    its rows cut to the call's (`_with_rows`), on the operator aiter
+    dispatches at them (`_dispatched`); `band` its first row and its pass's
+    rows (`_pass_rows`)."""
+    band = _with_rows(op, end - first)
     band.pop("refuses", None)
-    rows = band["args"][PAGE_WIDE[op["op"]][1]]["shape"][0]
-    for _, spec in _specs(band["args"]):
-        if spec["shape"][:1] == [rows]:
-            spec["shape"][0] = end - first
-    band["args"] |= {s: end - first for s in ROW_COUNTS if s in band["args"]}
     return _dispatched(band | {"band": (first, rows)})
+
+
+def _with_rows(op, rows) -> dict:
+    """A copy of `op`, a scorer's or a top-k's (`BANDED`), with each tensor a
+    row a plane row, and each row count, at `rows`."""
+    op = copy.deepcopy(op)
+    own = op["args"][PAGE_WIDE[op["op"]][1]]["shape"][0]
+    for _, spec in _specs(op["args"]):
+        if spec["shape"][:1] == [own]:
+            spec["shape"][0] = rows
+    op["args"] |= {s: rows for s in ROW_COUNTS if s in op["args"]}
+    return op
 
 
 def _merged(bands) -> dict:
@@ -3206,15 +3235,6 @@ def _mori_rows(op) -> dict:
         if isinstance(t, dict) and "shape" in t and not (combines and slot == "input")
     }
     return {**op, "args": args | sent}
-
-
-def _mori_counts(op) -> tuple[int, int, int]:
-    """MORI's dispatch or combine `op`'s rows from this rank, its ids', its EP
-    width and the rows a rank receives at most, a dispatch's output's or a
-    combine's input's."""
-    args, combines = op["args"], op["op"].endswith(".combine")
-    most = args["input"]["shape"][0] if combines else op["out"][0][0]
-    return args["indices"]["shape"][0], args["num_ep_ranks"], most
 
 
 def _written(op, path) -> str | None:
@@ -3429,12 +3449,6 @@ def _extent(path, spec, cols) -> int:
     if path in cols:
         return spec["shape"][0] * spec["shape"][1]
     return _span(spec["shape"], spec["stride"]) * _dtype(spec["dtype"]).itemsize
-
-
-def _widest(shape, stride) -> int:
-    """The dimension of the widest stride, on a tie the first of size above one."""
-    dims = [(s, n > 1, -i) for i, (n, s) in enumerate(zip(shape, stride))]
-    return -max(dims, default=(0, 0, 0))[2]
 
 
 @functools.cache
@@ -3967,7 +3981,7 @@ def _release() -> None:
 def _vram_used() -> int | None:
     """The bytes in use on this process's GPU as its driver counts them, or
     None when the process has no GPU in use."""
-    from compass.engines.atom.drive.identity import PCI
+    from compass.cost.node import PCI
 
     if not torch.cuda.is_initialized():
         return None
@@ -4072,10 +4086,6 @@ def _span(shape, stride) -> int:
 
 def _room(t) -> int:
     return t.untyped_storage().nbytes() // t.element_size() - t.storage_offset()
-
-
-def _dtype(text: str) -> torch.dtype:
-    return getattr(torch, text.removeprefix("torch."))
 
 
 def _on_meta(spec: dict | None) -> torch.Tensor | None:
@@ -4317,7 +4327,7 @@ def keys(config, run: dict):
     """`point_key` of a point measured under `config` on the platform `run`
     reads: `key(shape, context, leaf, collective=False, reach=None)`."""
     from compass.cost.artifacts.keys import keyed_platform, platform_of
-    from compass.pricing.step.fit.samples import run_fields
+    from compass.cost.artifacts.publishing import run_fields
 
     fields = run_fields(run)
     platform = platform_of(fields["device"], run["stack"], run["ptl"])
@@ -4372,7 +4382,7 @@ def _reach(runner, moe) -> Reach | None:
     EP width or drafts."""
     if (reach := _reach_table()) is None:
         return None
-    from compass.engines.atom.run import _file_digest
+    from compass.cost.records import _file_digest
 
     ep = sorted(
         {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
@@ -4435,9 +4445,8 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
     one of `results` to `store` at its `key`; one another process published
     after it was planned is held as `store` holds it, in its place in
     `results` too, and named."""
+    from compass.cost.artifacts.publishing import conditions, ranks, run_fields
     from compass.engines.atom.run.step_grid import keyed
-    from compass.pricing.step.fit.publish import conditions, ranks
-    from compass.pricing.step.fit.samples import run_fields
 
     readings = conditions(
         {**run_fields(run), "engine_config": keyed(config)}
@@ -4484,10 +4493,6 @@ LADDER_STEP = 1.25
 #: max. At 16, MI308X decode attention at 6 rows and 212k tokens read 5.5% off
 #: its neighbours at a mean of 438 permille, past `fit ops`'s 5%.
 GRID = 32
-#: The spread of a leaf's cold times across contexts, or a prefill leaf's
-#: across rows, over the largest, past which its kind depends on them; a
-#: repeat's spread stays within 4%.
-CONTEXT_MOVES = 0.10
 #: How far the line through a decode point's two neighbours may price it off its
 #: measured cold time, over that time as `fit ops` reads a held-out error, when
 #: the three launched one kernel, before the plan halves the gaps either side;
@@ -4495,11 +4500,6 @@ CONTEXT_MOVES = 0.10
 #: plan halves it where the leaf's kind steps (`_apart`). A collective's point
 #: over its message bytes is read as a decode one.
 BENDS = 0.05
-#: The spread of a leaf's cold times across contexts, or a prefill leaf's
-#: across rows, in ns, at or under which its kind does not depend on them
-#: whatever its share: one 3.5 us elementwise kernel on MI308X reads in two
-#: modes about 0.5 us apart, either one at any shape.
-CONTEXT_FLOOR_NS = 1000
 
 
 def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -> None:
@@ -4547,14 +4547,23 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             step_tokens[s.seqs].add(s.tokens)
     # one that is a step's shape too is measured whole, as that step's
     own = {s: outputs for s, outputs in own.items() if s not in prefills}
+    # a decode step stating G: the leaves its width's graphs lack, those that
+    # hold G among them, at its shape; a run prices the others at the width.
+    # Both ordered as found, not by a per-process string hash
+    gathered = dict.fromkeys(
+        s for s, _ in steps if s.phase == "decode" and s.gathered is not None
+    )
+    apart = dict.fromkeys([*own, *gathered])
     # first, so a graph only `trace ops --population` traces refuses before any
     # point; the rungs too, which a decode's drafter's leaf below may join
     widths = {
-        decode(s.seqs)._replace(verifies=s.verifies) for s in own if s.phase == "decode"
+        decode(s.seqs)._replace(verifies=s.verifies)
+        for s in apart
+        if s.phase == "decode"
     }
-    shapes = prefills | set(own) | widths | set(rungs)
+    shapes = prefills | set(apart) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
-    for s in own:
+    for s in apart:
         if s.phase == "prefill":
             prefills.add(s)
             continue
@@ -4628,7 +4637,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
 
     decodes = [
         *rungs,
-        *sorted({s for s in [*own, *moved] if s.phase == "decode"}, key=str),
+        *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
     ]
     measure_round(
         {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
@@ -5039,71 +5048,6 @@ def _shape(text: str):
     return shape._replace(width=n.get("W"), real=n.get("R"), verifies=n.get("V"))
 
 
-#: Leaf kinds that exchange rows between ranks (`exchange`).
-COLLECTIVES = (
-    "atom.model_ops.moe:",
-    "mori.ops.dispatch_combine:",
-    "aiter.all_reduce_.",
-    "_c10d_functional.all_",
-    "_c10d_functional.broadcast.",
-    "_c10d_functional.reduce_scatter",
-)
-#: The DP all-gather, whose `x` holds the calling rank's rows (`_own_rows`).
-GATHERV = "atom.model_ops.moe:all_gatherv"
-#: Lifted collectives every ATOM caller passes aiter's DP group.
-DP_GROUP = (GATHERV, "atom.model_ops.moe:reduce_scatterv")
-
-
-def exchange(op: dict) -> list | None:
-    """A collective leaf's family, decode and prefill alike, and its message
-    bytes, the axis it is priced over: the family is its kind, each tensor
-    argument's dtype and row width, its output rows' widths and its arguments
-    neither tensors nor numbers; the bytes the largest of its tensors and its
-    outputs, at its first tensor's dtype, but a MORI combine's its input's,
-    the rows it moves, since it returns MORI's whole buffer, as many rows at
-    every width. None for any other leaf."""
-    import math
-
-    if not op["op"].startswith(COLLECTIVES):
-        return None
-    tensors = [s for _, s in _specs(op["args"])]
-    size = _dtype(tensors[0]["dtype"]).itemsize
-    sized, outs = tensors, op["out"]
-    if op["op"] == f"{MORI}.combine":
-        sized, outs = [op["args"]["input"]], []
-    nbytes = max(
-        [math.prod(t["shape"]) * _dtype(t["dtype"]).itemsize for t in sized]
-        + [math.prod(o) * size for o in outs]
-    )
-    fam = {
-        "op": op["op"],
-        "tensors": [[t["dtype"], t["shape"][1:], t["stride"][1:]] for t in tensors],
-        "out": [o[1:] for o in op["out"]],
-        "flags": {s: v for s, v in op["args"].items() if isinstance(v, (bool, str))},
-    }
-    return [json.dumps(["exchange", fam], sort_keys=True), nbytes]
-
-
-def exchange_at(op: dict, ex: list, gathered, largest=None) -> list:
-    """`op`'s `exchange`, `ex`, at a shape whose MoE gathers `gathered` rows,
-    G, or states none (None). MORI's dispatch or combine at a G is a family
-    of its own (``exchange G``): its ranks send unlike rows, and it takes
-    about what its largest sender sends, not G. Its bytes are those of EP
-    times that sender's rows: `largest` where the caller states them, a
-    run's step its DP group's most tokens, but never under this rank's; else
-    the most `peers.split` gives a rank of G, as the capture splits it. `ex`
-    for any other leaf or shape."""
-    if gathered is None or not op["op"].startswith(MORI):
-        return ex
-    from compass.pricing.op.capture.peers import split
-
-    rows, ep, most = _mori_counts(op)
-    if largest is None:  # the peers split the rest evenly
-        largest = max(split(gathered, rows, gathered * ep // most))
-    fam, nbytes = json.loads(ex[0])[1], ex[1] // most * ep * max(largest, rows)
-    return [json.dumps(["exchange G", fam], sort_keys=True), nbytes]
-
-
 def _exchanged(fam: str) -> bool:
     return json.loads(fam)[0].startswith("exchange")
 
@@ -5114,20 +5058,23 @@ def _family(shape, context, op: str, sig: str, dependent: dict, largest=None):
     a prefill leaf over its tokens, at its rows unless its kind's prefill
     points show it does not move with them, and at its rows and cached tokens
     when its kind depends on context, as its prefill points read it, else its
-    decode points, else by default, a shape that states G apart from one that
-    does not, as `fit ops` keeps them; a collective over its message bytes
+    decode points, else by default; at a shape stating G, a leaf that holds
+    it apart, and any other at the shape less its G, as `fit ops` keys them
+    (`fit.ops.holds_g`); a collective over its message bytes
     (`exchange`), MORI's at a G apart, at its group's `largest` rank where
     stated (`exchange_at`). A prefill leaf reads as `fit.ops.prefill_leaf`
     reads it."""
+    from compass.pricing.op.fit.ops import holds_g, prefill_leaf
+
+    leaf = json.loads(sig)
     if op.startswith(COLLECTIVES):
-        leaf = json.loads(sig)
         return tuple(exchange_at(leaf, exchange(leaf), shape.gathered, largest))
+    if not holds_g(leaf, shape.gathered):  # on its own rows, at any G
+        shape = shape._replace(gathered=None)
     if shape.phase == "decode":
         context, mean = _split(context)
         return json.dumps([str(shape), sig] + ([mean] if mean else [])), context
-    from compass.pricing.op.fit.ops import prefill_leaf
-
-    leaf = prefill_leaf(json.loads(sig), shape.tokens)[0]
+    leaf = prefill_leaf(leaf, shape.tokens)[0]
     head = "prefill" if shape.gathered is None else "prefill G"
     if not dependent.get(("prefill", op), dependent.get(op, True)):
         rows = shape.seqs if dependent.get(("rows", op), True) else None
@@ -5141,48 +5088,6 @@ def _cut(fam: str):
     every cached-token count, and its count; None for any other."""
     *base, cached = json.loads(fam)
     return (json.dumps(base, sort_keys=True), cached) if len(base) == 3 else None
-
-
-def _dependent(records) -> dict:
-    """Whether each leaf kind timed at two contexts of one shape depends on
-    context: its kernels differ there, or its cold times by more than
-    `CONTEXT_MOVES` of the largest and `CONTEXT_FLOOR_NS`. A decode kind, read
-    at two row contexts, is keyed by its name; a prefill kind, read fresh and
-    over cached tokens, by ``("prefill", name)``. Keyed ``("rows", name)``,
-    whether a prefill kind timed at two row counts of one token count and
-    cached tokens moves with its rows, its points there compared by their
-    leaves as their family reads them (`fit.ops.prefill_leaf`): ATOM's runner
-    sizes a kernel's metadata from the rows, so one family's leaves differ by
-    B."""
-    from compass.pricing.op.fit.ops import prefill_leaf
-
-    by = defaultdict(list)
-    for r in records:
-        if "refused" in r:
-            continue
-        if r["shape"].startswith("decode"):
-            by[r["op"], r["shape"], r["leaf"]].append(r)
-        else:
-            by[("prefill", r["op"]), r["shape"], r["leaf"]].append(r)
-            at = _shape(r["shape"]).tokens, r["context"]
-            leaf = prefill_leaf(json.loads(r["leaf"]), at[0])[0]
-            by[("rows", r["op"]), at, json.dumps(leaf, sort_keys=True)].append(r)
-    kinds = {}
-    for (kind, *_), points in by.items():
-        if len(points) > 1:
-            cold = [p["cold_ns"] for p in points]
-            kernels = {tuple(_launched(p)) for p in points}
-            spread = max(cold) - min(cold)
-            moved = spread > max(CONTEXT_MOVES * max(cold), CONTEXT_FLOOR_NS)
-            kinds[kind] = kinds.get(kind, False) or moved or len(kernels) > 1
-    return kinds
-
-
-def _launched(point) -> list:
-    """The kernels a measured point's leaf launched: none at a point timed at
-    0 ns, whose graph captured no device work, so that a kernel its profiles
-    named was another call's, as `_together`'s all-reduce can be."""
-    return point["kernels"] if point["cold_ns"] else []
 
 
 def _families(records, dependent) -> dict:
@@ -5253,12 +5158,13 @@ def _densify(
     cached-token count both hold, at a count halving placed at neither: a
     switch that moves with cached tokens, as one at a fixed sum of the two
     does, is halved over cached tokens at each token count alone, where `fit
-    ops` reads it after the token count. A prefill family whose shapes state G
-    is not halved over its tokens, nor a collective's family whose shapes
-    state G (`exchange_at`): `trace ops` traces such a shape only at a record's
-    step. Any other is `_bent` on its line as `fit ops` reads it, taking
-    in a gap beside a bend each count of a step (`step_tokens`) at its rows, or
-    at any for a family stating none. A compressor's decode family
+    ops` reads it after the token count. A prefill family of leaves that hold
+    G (`_family`) is not halved over its tokens, nor a collective's family
+    whose shapes state G (`exchange_at`): `trace ops` traces such a shape only
+    at a record's step. Any other is `_bent` on its line as `fit ops` reads
+    it, taking in a gap beside a bend each count of a step (`step_tokens`) at
+    its rows, or at any for a family stating none; a prefill family is halved
+    at a shape stating no G, wherever its points ran. A compressor's decode family
     (`_compressor`) is a line for each way its points' rows complete a
     compressed entry, as `fit ops` reads it (`fit.ops.completion`), each
     halved at the context nearest halfway at which a point's rows
@@ -5386,7 +5292,7 @@ def _densify(
                 want[step, other["context"]].add(fam)
             elif shape.phase == "decode":
                 want[shape, (mid, *ragged) if ragged else mid].add(fam)
-            elif shape.gathered is None:
+            elif tokened:  # at a shape stating no G, wherever its points ran
                 want[prefill(mid, shape.seqs), record["context"]].add(fam)
     return want
 
@@ -5400,11 +5306,12 @@ def _filled(families, tried: set, max_model_len: int) -> dict:
     its first row has room for under `max_model_len`, unless `tried`. `fit
     ops` reads such a leaf over T, then its rows, then cached tokens: a step's
     rows are bracketed only where the token counts either side of it hold
-    them. A family whose shapes state G reads the token counts of families
-    whose shapes state G, as `fit ops` does, and is filled only at a token
-    count its own points hold, on their graph: `trace ops` traces such a
-    shape only at a record's step. So too a family of a kind free of cached
-    tokens that its rows move (`_dependent`)."""
+    them. So too a family of a kind free of cached tokens that its rows move
+    (`_dependent`). A family of leaves that hold G (`_family`) reads the token
+    counts of such families, as `fit ops` does, and is filled only at a token
+    count its own points hold, on their graph: `trace ops` traces a shape
+    stating G only at a record's step. Any other is filled at a shape stating
+    no G."""
     from compass.engines.atom.capture.forward import prefill
     from compass.pricing.op.fit.ops import skeleton
 
@@ -5546,8 +5453,8 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     from atom.kv_transfer.disaggregation.types import kv_config_has_producer
     from atom.model_engine.arg_utils import EngineArgs
     from compass.cost.artifacts import ArtifactRefusal, Rule
+    from compass.engines.atom import capture
     from compass.engines.atom.capture.forward import decode, device_arch, prefill
-    from compass.pricing.op import capture
 
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser()).parse_args(atom_args)
     argv = ["--model", config.model, "--tp", str(engine.tensor_parallel_size)]

@@ -130,8 +130,22 @@ while IFS= read -r line || [ -n "$line" ]; do
     IGN+=(--ignore="$line")
 done <"$EXCLUDE"
 
-COLLECT=$(python -m pytest tests/ "${IGN[@]}" --collect-only -q -p no:cacheprovider 2>&1)
-N_COLLECTED=$(printf '%s' "$COLLECT" | grep -oE '[0-9]+ tests? collected' | grep -oE '^[0-9]+')
+# collect: the CPU gate's files as gate_cpu.sh collects them, tests/gpu and
+# tests/compile_only each in a process of its own, the second under its env
+# (_lib.sh).
+collect() {
+    local suite envs
+    python -m pytest tests/ --ignore=$COMPASS_GPU_SUITE --ignore=$COMPASS_COMPILE_SUITE "${IGN[@]}" \
+        --collect-only -q -p no:cacheprovider 2>&1
+    for suite in "$COMPASS_GPU_SUITE" "$COMPASS_COMPILE_SUITE"; do
+        [ -d "$suite" ] || continue
+        envs=()
+        [ "$suite" != "$COMPASS_COMPILE_SUITE" ] || envs=("${COMPASS_COMPILE_ENV[@]}")
+        env "${envs[@]}" python -m pytest "$suite" "${IGN[@]}" --collect-only -q -p no:cacheprovider 2>&1
+    done
+}
+COLLECT=$(collect)
+N_COLLECTED=$(printf '%s' "$COLLECT" | grep -oE '[0-9]+ tests? collected' | grep -oE '^[0-9]+' | awk '{ n += $1 } END { print n }')
 [ -n "$N_COLLECTED" ] && [ "$N_COLLECTED" -gt 0 ] || {
     printf 'REFUSED: pytest --collect-only reported no test count.\n' >&2
     printf '         Without it, "the file collects nothing" cannot be told apart\n' >&2
@@ -211,8 +225,12 @@ parsed() { # import text on stdin, as `kind<TAB>dotted` lines
                 print "sym\t" base "." a[j]; got = 1
             }
             if (!got) print "mod\t" base
-        }' | sort -u
+        }' | grep -vE $'^[a-z]+\tatom\\.compass(\\.|$)' | sort -u
 }
+# atom.compass is the shim atom/compass/moved.py keeps for Compass's old names:
+# Compass lives in compass/ and its tests in tests/compass run in the CPU gate,
+# so its references are no atom/ path and are dropped. Read as atom/ paths, the
+# 671 at df4a37f50 resolved to none and refused the derivation.
 
 refs() { # $1 = the import-keyword prefix regex. The difference between the two
          # call sites is entirely here, so get it wrong and the asymmetry that
@@ -394,8 +412,8 @@ mv -f "$TMP" "$OUT"
 # f3f584ea4 -- and a count taken before the rewrite describes the previous
 # list, not this one. That is not a quirk to work around; it is why the number
 # is re-taken rather than reused.
-COLLECT2=$(python -m pytest tests/ "${IGN[@]}" --collect-only -q -p no:cacheprovider 2>&1)
-N_COLLECTED2=$(printf '%s' "$COLLECT2" | grep -oE '[0-9]+ tests? collected' | grep -oE '^[0-9]+')
+COLLECT2=$(collect)
+N_COLLECTED2=$(printf '%s' "$COLLECT2" | grep -oE '[0-9]+ tests? collected' | grep -oE '^[0-9]+' | awk '{ n += $1 } END { print n }')
 [ -n "$N_COLLECTED2" ] && [ "$N_COLLECTED2" -gt 0 ] || {
     printf 'REFUSED: %s was rewritten, but the re-measure of the collected count\n' "$OUT" >&2
     printf '         failed, so the header cannot state the suite this list now\n' >&2

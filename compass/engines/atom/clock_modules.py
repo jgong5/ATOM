@@ -42,6 +42,7 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "atom.model_engine.pp_engine_core",
             "atom.model_engine.prefill_delayer",
             "atom.model_engine.scheduler",
+            "atom.observability.tracing",
         ),
         ("time",),
     ),
@@ -77,6 +78,10 @@ _PLUGIN = (
     "ATOM's vLLM or SGLang plugin, which runs inside another engine; a "
     "simulated ATOM run never loads it"
 )
+_WALL = (
+    "each client run's wall seconds, from its client's first request to its end: "
+    "the speed result, which no simulated time reads"
+)
 
 #: Files whose real-clock reads are deliberate, and why. A path matches on whole
 #: directory names ending at the entry, so the same entry works from any root
@@ -84,10 +89,9 @@ _PLUGIN = (
 #: does not collect the exemption.
 ALLOW_FILES: dict[str, str] = {
     "compass/engines/atom/run/__init__.py": (
-        "the run summary's wall seconds, each client run's from its client's "
-        "first request to its end, and each lazy trace's: the speed result, "
-        "which no simulated time reads; and a recorded real run's tokenizer-call "
-        "and HTTP intake stamps, which a simulated run never installs"
+        "each lazy trace's wall seconds: the speed result, which no simulated "
+        "time reads; and a recorded real run's tokenizer-call and HTTP intake "
+        "stamps, which a simulated run never installs"
     ),
     "compass/engines/atom/parity/runner.py": (
         "a real runner's step timestamps; a simulated run runs its own runner "
@@ -106,7 +110,7 @@ ALLOW_FILES: dict[str, str] = {
         "when trace steps published its population, for the entry's provenance; "
         "the command reads it after its simulated server has stopped"
     ),
-    "compass/pricing/step/fit/publish.py": (
+    "compass/cost/artifacts/publishing.py": (
         "when a fit published its entry, for the entry's provenance; a fit runs "
         "offline on recorded steps and never inside a simulated run"
     ),
@@ -128,9 +132,14 @@ ALLOW_FILES: dict[str, str] = {
         "op bench runs on a GPU and never inside a simulated run"
     ),
     "compass/pricing/op/capture/__init__.py": (
-        "when trace ops published each graph, for the entry's provenance, and how "
-        "long each shape took; a capture runs no device, and in a simulated run "
-        "only in a process of its own, whose clock no simulated time reads"
+        "when trace ops published each graph, for the entry's provenance; a "
+        "capture runs no device, and in a simulated run only in a process of its "
+        "own, whose clock no simulated time reads"
+    ),
+    "compass/engines/atom/capture/__init__.py": (
+        "how long trace ops took on each shape; a capture runs no device, and in "
+        "a simulated run only in a process of its own, whose clock no simulated "
+        "time reads"
     ),
     "compass/engines/atom/drive/measure_memory.py": (
         "when measure memory published its entry, for the entry's provenance; it "
@@ -150,7 +159,7 @@ ALLOW_FILES: dict[str, str] = {
         "provenance; it prices recorded steps offline and never runs inside a "
         "simulated run"
     ),
-    "compass/engines/atom/drive/clock_pair.py": (
+    "compass/tools/drive/clock_pair.py": (
         "another node's CLOCK_MONOTONIC paired with this one's for a real "
         "record's split, which deploy.sh pairs beside a real deployment alone; "
         "a simulated run's instances share the run's clock and pair nothing"
@@ -160,6 +169,7 @@ ALLOW_FILES: dict[str, str] = {
             "atom/benchmarks/backend_request_func.py",
             "atom/benchmarks/benchmark_serving.py",
             "atom/benchmarks/results/io.py",
+            "atom/benchmarks/results/lifecycle.py",
             "atom/benchmarks/results/records.py",
             "atom/benchmarks/results/telemetry.py",
         ),
@@ -191,10 +201,6 @@ ALLOW_FILES: dict[str, str] = {
 _REPLACED_RUNNER = "the real model runner, which a simulated run replaces"
 _REPLACED_TRANSFER = "a transfer backend the simulator replaces with a priced one"
 _LOG_ONLY = "times real work for a log line; nothing in the simulated record reads it"
-_TRACE = (
-    "a request's OpenTelemetry span times, exported only when tracing is "
-    "configured; no simulated result reads them"
-)
 _COMPILE = "torch.compile at startup, before the simulated window"
 _LOAD = "loads or warms up the model at startup, before the simulated window"
 _WORKER_RPC = (
@@ -221,6 +227,15 @@ _ASYNC_RENEW = (
 _UMBP = (
     "the MORI-UMBP shared KV pool (umbp_pool connector), which Compass does not "
     "model: a simulated run has no mori_umbp_l1 to fetch from or stamp for"
+)
+_UMBP_STORE = (
+    "the Mori UMBP standalone-server KV offload (umbp_store connector, upstream "
+    "PR 3194), which a simulated runner refuses (NonAllocatingRunner."
+    "allocate_kv_cache): it has no UMBP server to look up in or probe"
+)
+_DEBUG_DUMP = (
+    "times the state_checksum debug command's dump of a runner's loaded state, "
+    "sent by hand to diff two real runs; no simulated result reads it"
 )
 _EPLB = "plans and moves expert weights inside the real forward, which a simulated run replaces"
 _CONTROL_DEADLINE = (
@@ -270,6 +285,13 @@ _KEPT_REAL = (
     ("atom/model_engine/engine_core_mgr.py", "_broadcast_and_wait", "time.monotonic",
      "K8", _CONTROL_DEADLINE, 3),
     ("atom/model_engine/engine_core_mgr.py", "_broadcast_and_wait", "time.time",
+     "K8", _CONTROL_DEADLINE, 1),
+    # A dp_sync command's budget and a drain's deadline (upstream PRs 4000, 3961).
+    ("atom/model_engine/engine_core_mgr.py", "broadcast_utility_command_sync",
+     "time.monotonic", "K8", _CONTROL_DEADLINE, 2),
+    ("atom/model_engine/engine_core_mgr.py", "drained", "time.monotonic",
+     "K8", _CONTROL_DEADLINE, 3),
+    ("atom/model_engine/engine_core.py", "_sync_dp_state", "time.time",
      "K8", _CONTROL_DEADLINE, 1),
     ("atom/model_engine/engine_utility.py", "_execute_utility_command", "time.monotonic",
      "K9", _LOG_ONLY, 2),
@@ -413,11 +435,13 @@ _KEPT_REAL = (
                 ("_state_transfer_deadline", "monotonic", 1))),
             ("offload/mooncake_store/scheduler.py", (
                 ("_connect", "monotonic", 1), ("_exists_on", "monotonic", 1),
-                ("lookup", "perf_counter", 2), ("_pause", "monotonic", 1),
-                ("_pools_to_ask", "monotonic", 1), ("_warn", "monotonic", 1))),
+                ("lookup", "perf_counter", 2), ("_pools_to_ask", "monotonic", 1))),
+            # The Store's lookup pause and warning, shared by the stores since
+            # upstream main moved them here from mooncake_store's `_pause`, `_warn`.
             ("offload/kv_store/scheduler.py", (
                 ("_build_save_request", "monotonic", 1), ("_count_lookup", "monotonic", 1),
-                ("__init__", "monotonic", 1))),
+                ("__init__", "monotonic", 1), ("pause_lookups", "monotonic", 1),
+                ("warn", "monotonic", 1))),
             ("offload/kv_store/worker.py", (
                 ("_do_load_req", "perf_counter", 6), ("_do_save_req", "monotonic", 1),
                 ("_do_save_req", "perf_counter", 8), ("_maybe_log_store_stats", "monotonic", 1),
@@ -430,6 +454,11 @@ _KEPT_REAL = (
     ),
     ("atom/model_engine/segment_tokenizer.py", "_encode_cached", "time.perf_counter",
      "K9", _LOG_ONLY, 2),
+    # The prefix-owner session policy's clock (upstream PR 3644), a parameter
+    # default the hooks cannot rebind.
+    ("atom/model_engine/dp_routing/prefix_owner.py", "__init__", "time.monotonic", "K9",
+     ("paces the prefix-owner session policy's counters log line; nothing in the "
+      "simulated record reads it"), 1),
     ("atom/model_loader/expert_staging.py", "_ensure_staging", "time.perf_counter",
      "K9", _LOAD, 2),
     ("atom/model_loader/loader.py", "load_model", "time.perf_counter", "K9", _LOAD, 2),
@@ -498,6 +527,29 @@ _KEPT_REAL = (
             ("flush", "monotonic_ns", 1), ("poll_fetches", "perf_counter", 1),
             ("writes_issued", "monotonic_ns", 1))
     ),
+    *(
+        (f"atom/kv_transfer/offload/umbp_store/{path}", scope, f"time.{call}", "K9",
+         _UMBP_STORE, n)
+        for path, scope, call, n in (
+            ("scheduler.py", "lookup", "perf_counter", 2),
+            ("scheduler.py", "lookup", "monotonic", 2),
+            ("scheduler.py", "_client_to_ask", "monotonic", 2),
+            ("worker.py", "_probe_store", "monotonic", 2))
+    ),
+    *(
+        ("atom/utils/debug_helper/state_checksum.py", scope, "time.perf_counter", "K9",
+         _DEBUG_DUMP, 2)
+        for scope in ("write_state_checksum", "snapshot")
+    ),
+    # The V4.1 standalone indexer's width precompile (upstream PR 4117) and a
+    # mono runner's AOT kernel preload, both where the real runner is built.
+    ("atom/models/deepseek_v41/mono/indexer.py", "_precompile", "time.monotonic",
+     "K9", _REPLACED_RUNNER, 2),
+    *(
+        ("atom/mono/runtime/aot_preload.py", scope, "time.monotonic", "K9",
+         _REPLACED_RUNNER, n)
+        for scope, n in (("_build_one", 2), ("start", 1), ("_work", 2), ("launchers", 1))
+    ),
     ("atom/ec_transfer/mooncake.py", "__init__", "time.monotonic", "K9",
      ("the lease clock of an encoder-only instance's image-embedding pool, which "
       "loads its vision modules on a GPU; a simulated run starts no such instance"), 1),
@@ -520,9 +572,6 @@ _KEPT_REAL = (
     ("atom/model_ops/eplb.py", "plan", "time.perf_counter", "K9", _EPLB, 2),
     ("atom/model_ops/eplb.py", "_migrate", "time.perf_counter", "K9", _EPLB, 2),
     ("atom/model_ops/eplb_swap.py", "plan", "time.perf_counter", "K9", _EPLB, 2),
-    ("atom/observability/tracing.py", "now", "time.perf_counter_ns", "K9", _TRACE, 1),
-    ("atom/observability/tracing.py", "enqueue", "time.perf_counter_ns", "K9", _TRACE, 1),
-    ("atom/observability/tracing.py", "enqueue", "time.time_ns", "K9", _TRACE, 1),
     ("atom/structured_output/validation.py", "_prepare", "time.monotonic", "K8", (
         "the 60 s bound on structured-output admission's worker grammar "
         "preflight; a simulated run does not model structured output"), 3),
@@ -536,6 +585,8 @@ _KEPT_REAL = (
      "times a stall's diagnostic in wall seconds; the LP clock stands still", 1),
     ("compass/core/loop.py", "_flush_writes", "time.monotonic", "K9",
      "times the unsent-bytes diagnostic in wall seconds; no LP time passes", 2),
+    ("compass/core/recording.py", "on_request", "time.monotonic", "K9", _WALL, 3),
+    ("compass/core/recording.py", "wall", "time.monotonic", "K9", _WALL, 1),
     ("atom/utils/decorators.py", "start_monitoring_torch_compile", "time.time",
      "K9", _COMPILE, 1),
     ("atom/utils/gc_utils.py", "_log", "time.perf_counter", "K9", _LOG_ONLY, 2),
