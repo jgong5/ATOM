@@ -14,14 +14,11 @@ from contextlib import nullcontext
 
 import pytest
 
-from atom.compass.drive import gpu as drive_gpu
-from atom.compass.drive.gpu import (
-    PREFLIGHT,
-    GpuRefusal,
-    add_gpu_flag,
-    hip_visible,
-    quiet,
-)
+from compass.cost import node as cost_node
+from compass.cost.node import GpuRefusal, add_gpu_flag, hip_visible
+from compass.engines.atom.drive import gpu as drive_gpu
+from compass.engines.atom.drive.gpu import PREFLIGHT, quiet
+from compass.tools.drive.gpu import smi_gpus
 
 FREE = "No KFD PIDs currently running\n"
 #: As node 18's rocm-smi prints it, a process on GPU 7 added; a process on no
@@ -285,7 +282,7 @@ def test_a_hip_ordinal_names_the_rocm_smi_gpu_at_its_place_among_hip_s_gpus(
 ):
     _plant_unique(tmp_path, monkeypatch, mask)
     ordinals = tuple(int(k) for k in hip.split(","))
-    assert drive_gpu.smi_gpus(ordinals) == ",".join(map(str, gpus))
+    assert smi_gpus(ordinals) == ",".join(map(str, gpus))
 
 
 @pytest.mark.parametrize(
@@ -302,7 +299,7 @@ def test_a_hip_ordinal_past_the_gpus_hip_numbers_refuses(
 ):
     _plant_unique(tmp_path, monkeypatch, mask)
     with pytest.raises(GpuRefusal) as refused:
-        drive_gpu.smi_gpus(ordinals)
+        smi_gpus(ordinals)
     assert str(refused.value) == (
         f"HIP numbers rocm-smi GPUs {seen} alone, and the run names HIP device {past}"
     )
@@ -441,7 +438,7 @@ def _kfd(tmp_path, monkeypatch, gpu, vram, table=TEN):
         (kfd / f"topology/nodes/{node}/gpu_id").write_text(f"{gpu_id}\n")
         if gpu_id:
             (proc / f"vram_{gpu_id}").write_text(f"{vram if node - 2 == gpu else 0}\n")
-    monkeypatch.setattr(drive_gpu, "KFD", kfd)
+    monkeypatch.setattr(cost_node, "KFD", kfd)
 
 
 @pytest.mark.parametrize(
@@ -475,7 +472,7 @@ def test_the_caller_holding_a_named_gpu_is_left_out_and_others_are_not(
     _kfd(tmp_path, monkeypatch, gpu=9, vram=2 << 20)
     sched = tmp_path / "sched"
     sched.write_text("python3 (3362894, #threads: 66)\n-------\n")
-    monkeypatch.setattr(drive_gpu, "SCHED", sched)
+    monkeypatch.setattr(cost_node, "SCHED", sched)
     with quiet((8, 9), out):
         pass
     refused = "^GPU 7 has PID 4242 on it before the run, so it was not started$"
@@ -498,11 +495,11 @@ def test_the_caller_is_the_kfd_entry_its_first_open_of_dev_kfd_added(
             (tmp_path / "entry").rename(entry)
             return nullcontext()
 
-    monkeypatch.setattr(drive_gpu, "DEV_KFD", Device())
-    monkeypatch.setattr(drive_gpu, "_ADDED", {})
-    assert drive_gpu.kfd_pid() == "3362894"
+    monkeypatch.setattr(cost_node, "DEV_KFD", Device())
+    monkeypatch.setattr(cost_node, "_ADDED", {})
+    assert cost_node.kfd_pid() == "3362894"
     # Once the process holds a GPU its opens add nothing; it is still left out.
-    monkeypatch.setattr(drive_gpu, "DEV_KFD", tmp_path / "held")
+    monkeypatch.setattr(cost_node, "DEV_KFD", tmp_path / "held")
     with quiet((8, 9), out):
         pass
 
@@ -513,7 +510,7 @@ def test_the_test_session_names_its_kfd_entry_by_its_first_open():
     # asks torch for a GPU). Opened there first, this process could not name
     # its own entry, and an in-process `compass measure memory` would refuse
     # it as a process on the GPUs.
-    assert drive_gpu.kfd_pid() == drive_gpu._ADDED.get(os.getpid())
+    assert cost_node.kfd_pid() == cost_node._ADDED.get(os.getpid())
 
 
 def test_memory_is_read_on_the_kfd_node_of_the_named_rocm_smi_gpu(

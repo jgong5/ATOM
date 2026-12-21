@@ -44,7 +44,7 @@
 #   STORE           with REAL=1, an artifact store: the server's start merges
 #                   its JIT cache library for this stack into the container's
 #                   caches, and its stop writes back what the server finished
-#                   compiling (compass/engines/atom/drive/jit_cache.py); unset, no
+#                   compiling (compass/cost/node.py, `library`); unset, no
 #                   library is touched
 #
 # A run file with `router_s` makes the cell 1P1D: the deployment is pd_sim.sh's,
@@ -72,7 +72,7 @@
 # `jit_compiles`, and states in `clock_ns` its host's wall clock and monotonic
 # nanoseconds read together when its server first answered, which place the
 # compiles among its steps: the fits and `validate.cost` cut the steps they
-# overlap, and grading refuses the run (compass/engines/atom/drive/aiter_jit.py).
+# overlap, and grading refuses the run (compass/pricing/step/step_labels.py).
 # It keeps Triton's autotune results in TRITON_CACHE_DIR, the caller's or the
 # directory Triton resolves (~/.triton/cache by default), as `compass record`
 # does, and its run.json's `env` states both variables, so a kernel tuned by a

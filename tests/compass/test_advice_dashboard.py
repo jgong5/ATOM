@@ -41,8 +41,8 @@ from test_run_step_grid import DOCUMENT
 from atom.compass import cli
 from atom.compass.advice import check, dashboard, results, simulate
 from atom.compass.advice.space import expand
-from atom.compass.drive.serve import RUN_JSON
 from atom.compass.validate.runs import sides
+from compass.cost.records import RUN_JSON
 
 #: A drawn point: its link, place, hover text and mark.
 POINT = re.compile(

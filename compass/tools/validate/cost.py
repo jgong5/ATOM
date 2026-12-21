@@ -83,10 +83,10 @@ import json
 from pathlib import Path
 
 from compass.cost.json_file import read_json, read_jsonl
-from compass.engines.atom.drive import aiter_jit
 from compass.engines.atom.features import tbo_split
 from compass.pricing.step import step_labels
 from compass.pricing.step.accuracy import PRICED, run_accuracy
+from compass.tools.drive import aiter_jit
 
 REASONS = 3  # a declined band names this many of its most frequent reasons
 

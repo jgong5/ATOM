@@ -27,11 +27,11 @@ from test_runner_step_semantics import _drive
 
 from atom.compass import parity
 from atom.compass.carriers import EPOCH_NS
-from atom.compass.drive import clock_pair
 from atom.compass.parity.client_run import NAME
 from atom.compass.report import split
 from atom.compass.runner import overrides
 from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.drive.clock_pair import FILE
 
 DECODE_S = 1000.0
 #: How far a second node's clock runs ahead of the client's node's.
@@ -439,7 +439,7 @@ def _pairs(run, offsets, node="10.0.0.2", error_ns=20_000) -> None:
         | {"error_ns": error_ns}
         for t, o in offsets
     ]
-    (run / clock_pair.FILE).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (run / FILE).write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
 def test_a_two_node_deployment_joins_each_instance_by_its_nodes_offset(tmp_path):

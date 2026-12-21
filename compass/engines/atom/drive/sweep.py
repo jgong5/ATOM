@@ -57,9 +57,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from compass.core.carriers import tracestate_with
+from compass.cost import node
+from compass.cost.node import _stack
 from compass.cost.records import read
-from compass.engines.atom.drive import jit_cache, runfile, sweep_plan
-from compass.engines.atom.drive.identity import _stack
+from compass.engines.atom.drive import runfile, sweep_plan
 from compass.engines.atom.drive.sweep_plan import (
     OUTPUT_TOKENS,
     Point,
@@ -308,7 +309,7 @@ def _library(server: dict, run: dict | None) -> Path:
     if "library" in server:
         return Path(server["library"])
     if run is not None:
-        return jit_cache.library(run["store"], _stack(), [])
+        return node.library(run["store"], _stack(), [])
     raise ValueError(
         "server.json names no JIT cache library, which keeps a sweep's coverage: "
         "start the server with --store"

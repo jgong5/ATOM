@@ -55,7 +55,7 @@ os.environ.pop("ATOM_DP_LM_HEAD_MODE", None)
 # its first open of /dev/kfd adds. `atom.utils.region_graph` below opens it
 # (`atom.utils.forward_context` asks torch whether a GPU is available), so the
 # session takes that first open here.
-from atom.compass.drive.gpu import kfd_pid
+from compass.cost.node import kfd_pid
 
 # A compass test that skips for want of a driver-run input fails unless
 # scripts/compass/gpu_gate_driver_run.txt lists its file. Its hooks load as a

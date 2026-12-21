@@ -77,10 +77,6 @@ export and check resolve each instance as ``--check prefill|decode`` resolves
 its side, under its own ``--env`` too (`_deployed`), into
 `runfile.deployment`'s run file; its replay refuses ``--prefill``,
 ``--decode`` and ``--router`` beside ``--bundle``.
-
-`recorded_platform` names the ``--device`` and ``--ptl`` a calibration's
-records ran under, with which ``scripts/compass/calibrate.sh`` exports its
-bundle.
 """
 
 import argparse
@@ -97,13 +93,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from compass.core.runfile import PER_RUN
+from compass.cost import node
 from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Kind
 from compass.cost.artifacts.provenance import _run, _stamp
 from compass.cost.artifacts.store import recording
+from compass.cost.records import MARKERS
 from compass.cost.spec import SpecRefusal
-from compass.cost.spec.layers import ROOT, _locate, datasheet
+from compass.cost.spec.layers import _locate
 from compass.engines.atom import run as compass_run
-from compass.engines.atom.drive import identity, lacking, runfile, serve
+from compass.engines.atom.drive import lacking, runfile, serve
 from compass.engines.atom.run.step_grid import TABLES, keyed_env
 
 SCHEMA_VERSION = 1
@@ -154,8 +152,6 @@ DEPLOYED = (
     "SEED",
     "COMPASS_SIM_ROUTER_LOG",
 )
-#: The words that start a deployment's instance or its router.
-MARKERS = ("--prefill", "--decode", "--router")
 #: Why a replay's ``machine`` moves where its entries all resolve.
 MOVED = (
     "; machine moves with a datasheet, network file or committed platform "
@@ -259,28 +255,6 @@ def configuration_digests(run: dict) -> dict:
         ).hexdigest()[:16]
         for key, value in compass_run.configuration(run).items()
     }
-
-
-def recorded_platform(runs) -> tuple[str, str] | None:
-    """The ``--device`` and ``--ptl`` of the records whose run.json files are
-    `runs`: the one datasheet under `compass/cost/devices/` stating the name
-    and arch their GPUs state (`identity.identity`'s ``device``), by its name,
-    and their PTL state; None where the records state other GPUs or PTL
-    states, or no datasheet or several state their GPU."""
-    stated = set()
-    for path in runs:
-        run = json.loads(Path(path).read_text())
-        stated |= {(gpu["name"], gpu["arch"], run["ptl"]) for gpu in run["device"]}
-    if len(stated) != 1:
-        return None
-    [(name, arch, ptl)] = sorted(stated)
-    sheets = {p.stem: datasheet(p).values for p in (ROOT / "devices").glob("*.json")}
-    named = [
-        stem
-        for stem, sheet in sheets.items()
-        if (sheet["device.name"], sheet["device.arch"]) == (name, arch)
-    ]
-    return (named[0], ptl) if len(named) == 1 else None
 
 
 def replay(parser_of, words, atom_args) -> tuple | None:
@@ -787,5 +761,5 @@ def _made() -> dict:
             "commit": commit if not code and commit else _stamp(str(TREE)),
             "atom": compass_run.atom_digest(),
         },
-        "stack": identity._stack(),
+        "stack": node._stack(),
     }

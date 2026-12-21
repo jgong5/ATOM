@@ -389,7 +389,7 @@ for n in "${names[@]}"; do
     for side in "${SIDES[@]:-}"; do ran+=("$OUT/$n${side:+/$side}/run.json"); done
 done
 platform=$(python3 -c 'import sys
-from atom.compass.drive.bundle import recorded_platform
+from compass.tools.drive.bundle import recorded_platform
 print(*recorded_platform(sys.argv[1:]) or ())' "${ran[@]}") || platform=
 read -r device ptl <<<"${platform:-DATASHEET PTL}"
 left=() vars=() flags=(--device "$device" --ptl "$ptl" "${M[@]}")
