@@ -296,12 +296,10 @@ import dataclasses
 import datetime
 import functools
 import gc
-import hashlib
 import importlib
 import inspect
 import itertools
 import json
-import multiprocessing
 import os
 import re
 import shlex
@@ -311,7 +309,6 @@ import tempfile
 import time
 import warnings
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from unittest.mock import patch
@@ -324,7 +321,6 @@ from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     GateState,
-    Key,
     Kind,
     Provenance,
     Rule,
@@ -332,7 +328,7 @@ from compass.cost.artifacts import (
     member_name,
     roots_for,
 )
-from compass.cost.node import add_gpu_flag
+from compass.cost.node import _child, add_gpu_flag
 from compass.engines.atom.bench.routing import Reach, uniform_ids
 from compass.pricing.op import ir
 from compass.pricing.op.capture.peers import COMM_FUSED, MORI
@@ -352,6 +348,7 @@ from compass.pricing.op.exchange import (
     _widest,
     exchange,
     exchange_at,
+    point_key,
     routed_rows,
     signature,
 )
@@ -4344,22 +4341,6 @@ def layout_of(config) -> dict:
     return {k: v for k, v in key_fields(config).items() if k in LAYOUT}
 
 
-#: How a leaf's `signature`, compact JSON, shows the process group it runs on:
-#: an argument naming it, as aiter's all-reduces and fused all-reduce norms and
-#: torch's functional collectives each take one; or an operator ATOM runs on
-#: its TP group naming none, its all-reduce under two-batch overlap
-#: (`atom.model_ops.module_dispatch_ops.tbo_all_reduce`), or aiter's
-#: comm-fused MoE on its TP or DP group, which states the group's width alone.
-ON_GROUP = ('"group_name":', '"op":"aiter.tbo_all_reduce.', f'"op":"{COMM_FUSED}"')
-
-
-def on_group(leaf: str, collective=False) -> bool:
-    """Whether the leaf of signature `leaf` runs on a process group: a
-    `collective` (`exchange`), some of which the capture lifts with their
-    group dropped, or one its signature shows on a group (`ON_GROUP`)."""
-    return collective or any(mark in leaf for mark in ON_GROUP)
-
-
 def at_reach(reach, shape, op) -> str | None:
     """The digest of the reach table `reach` where the leaf `op` draws its
     expert ids at it at `shape`: a decode point of a leaf of the target's that
@@ -4403,30 +4384,6 @@ def _reach(runner, moe) -> Reach | None:
             drafts=spec.num_speculative_tokens if spec else 0,
         )
     return reach
-
-
-def point_key(
-    fields, layout, shape, context, leaf, collective=False, reach=None
-) -> Key:
-    """The `op_measurement` key of the point `(shape, context, leaf)` measured
-    at `fields`, its model, platform and source root, its digest holding the
-    parallel `layout` only when the leaf runs on a process group (`on_group`):
-    a group is named by its role (`tp:0`), not by its ranks, while any other
-    leaf's signature holds the shapes the layout gives it, so its point
-    answers at every layout; and `reach`, the digest of the reach table its
-    expert ids were drawn at, where they were (`at_reach`)."""
-    grouped = on_group(leaf, collective)
-    point = point_digest(shape, context, leaf, layout if grouped else None, reach)
-    return Key.of(Kind.OP_MEASUREMENT, **fields, point=point)
-
-
-def point_digest(shape, context, leaf, layout=None, reach=None) -> str:
-    """The digest of a point an `op_measurement` key holds, of `layout` and
-    `reach` too when they are not None."""
-    point = [str(shape), context, leaf] + ([] if layout is None else [layout])
-    point += [] if reach is None else [{"reach": reach}]
-    text = json.dumps(point, sort_keys=True).encode()
-    return "sha256:" + hashlib.sha256(text).hexdigest()
 
 
 def _stored(store, at, shape) -> dict:
@@ -5539,22 +5496,3 @@ def _measured(config, todo, llc: int, gpus: int = 1) -> list[dict]:
                 )
                 todo = todo if found else todo[1:]
     return got
-
-
-def _child(fn, *args):
-    """`fn(*args)` in a spawned process of its own: the device is free again
-    at its end, and a capture's process-wide patches end with it."""
-    spawn = multiprocessing.get_context("spawn")
-    # A script read on stdin (`python3 -`, as deploy.sh builds its run file) names itself `<stdin>`, a file spawn
-    # cannot re-import in the child (BrokenProcessPool); `fn` is imported by name, so the child needs no main module.
-    main = sys.modules["__main__"]
-    path = getattr(main, "__file__", None)
-    hidden = path is not None and not os.path.exists(path)
-    if hidden:
-        del main.__file__
-    try:
-        with ProcessPoolExecutor(1, mp_context=spawn) as child:
-            return child.submit(fn, *args).result()
-    finally:
-        if hidden:
-            main.__file__ = path

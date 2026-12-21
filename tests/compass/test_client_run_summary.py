@@ -34,11 +34,11 @@ from test_report_extrapolation import DP2, plant
 from atom.compass import run as compass_run
 from atom.compass.clock import ClientRun
 from atom.compass.clock_transport import connect
-from atom.compass.report import extrapolation
 from atom.model_engine.engine_stats import EngineStats
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils
+from compass.cost import extrapolation
 
 INF = math.inf
 HTTP, STREAM = "traffic->frontend:http", "frontend->traffic:stream"

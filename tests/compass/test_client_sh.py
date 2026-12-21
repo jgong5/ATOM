@@ -31,8 +31,8 @@ import pytest
 from test_parity_client_run import ARGUMENTS, CONFIG, PARAMETERS, raw, sse
 from test_smoke_cell import _alive
 
-from atom.compass.parity.client_run import NAME, RAW
 from atom.compass.validate.__main__ import WORKLOAD, _odd_workloads
+from compass.cost.records import NAME, RAW
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/client.sh"

@@ -53,16 +53,18 @@ def test_a_decode_side_takes_every_width_combination_up_to_its_gpus():
     ] + [f"{kind}2{dcp}{i}" for kind in kinds for dcp in ("", ".DCP2") for i in icp]
 
 
-def test_each_layout_stays_within_its_gpus_tp_at_most_eight_dcp_dividing_tp():
-    held = layouts.generate("prefill", 8, speculative=True)
+@pytest.mark.parametrize("speculative", [True, False])
+def test_each_layout_once_its_widths_1_2_4_or_8_with_the_recipe_s_mtp(speculative):
+    held = layouts.generate("prefill", 8, speculative)
 
-    assert all(one.gpus <= 8 and one.tp <= layouts.TP_MAX for one in held)
-    assert all(one.tp % one.dcp == 0 for one in held)
-    assert {one.pcp for one in held} == set(range(1, 9))
-    assert {one.pcp for one in layouts.generate("decode", 8, False)} == {1}
-    # With the speculative words and without them, each the same widths.
-    assert len({one._replace(mtp=False) for one in held}) * 2 == len(held)
-    assert {one.mtp for one in layouts.generate("decode", 8, False)} == {False}
+    for field in ("tp", "pp", "pcp", "dcp"):
+        assert {getattr(one, field) for one in held} == {1, 2, 4, 8}, field
+    assert all(one.gpus <= 8 and one.tp % one.dcp == 0 for one in held)
+    assert len({one.name for one in held}) == len(held)
+    assert {one.mtp for one in held} == {speculative}
+    assert {one.pcp for one in layouts.generate("decode", 8, speculative)} == {1}
+    # Within 7 GPUs, no width of 8 and none between.
+    assert {one.gpus for one in layouts.generate("decode", 7, speculative)} == {1, 2, 4}
 
 
 def test_a_layout_is_named_by_its_widths_and_a_pair_by_its_sides():
@@ -146,8 +148,9 @@ def test_a_budget_space_expands_each_side_s_layouts_and_no_candidate(tmp_path):
     assert expansion["slo"] == {"max_ttft_p90_s": 5}
     assert expansion["speculative"] is True
     assert expansion["rule"] == layouts.ACROSS.format(2, 3)
-    named = {(o["name"], o["mtp"]): o for o in expansion["layouts"]["decode"]}
-    tp2 = named[("TP2.ICP", True)]["instance"]
+    assert {o["mtp"] for o in expansion["layouts"]["decode"]} == {True}
+    named = {o["name"]: o for o in expansion["layouts"]["decode"]}
+    tp2 = named["TP2.ICP"]["instance"]
     # common's words, then each rule's over them, then the layout's own.
     assert tp2["args"] == [
         "--model",
@@ -160,11 +163,13 @@ def test_a_budget_space_expands_each_side_s_layouts_and_no_candidate(tmp_path):
         "2",
     ]
     assert tp2["env"] == {"X": "1", "ATOM_M3_INDEXER_CP": "1"}
-    assert named[("TP1", False)]["instance"]["args"] == [
+    assert named["TP1"]["instance"]["args"] == [
         "--model",
         "/m",
         "--max-num-seqs",
         "64",
+        "--method",
+        "dspark",
         "--tensor-parallel-size",
         "1",
     ]
@@ -172,19 +177,19 @@ def test_a_budget_space_expands_each_side_s_layouts_and_no_candidate(tmp_path):
     assert expansion["pd"]["basis"] == "a recipe"
 
 
-def test_a_budget_s_pairs_are_pd_candidates_both_sides_with_or_without_mtp(tmp_path):
+def test_a_budget_s_pairs_are_pd_candidates_their_1p1d_within_the_budget(tmp_path):
     rules = [
         {"when": {"side": s, "mtp": True}, "args": {"--x": 1}} for s in space.PD_SIDES
     ]
     expansion = budgeted(tmp_path, layouts=rules, budget={"gpus": 3, "nodes": 2})
     searchable = {
-        "prefill": {("TP1", True), ("TP2", True), ("TP1", False)},
+        "prefill": {("TP1", True), ("TP2", True)},
         "decode": {("TP1", True), ("TP2", True)},
     }
 
     candidates, points = space.pairs(expansion, searchable)
 
-    # TP2 + TP2 passes 3 GPUs; TP1 with no speculative words has no partner.
+    # TP2 + TP2 passes 3 GPUs.
     assert [c["name"] for c in candidates] == [
         "TP1-TP1-mtp",
         "TP1-TP2-mtp",

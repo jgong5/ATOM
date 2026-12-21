@@ -435,6 +435,7 @@ from compass.cost.records import (
     DP_WAKE,
     INTAKE_RECORD,
     LOCAL,
+    ROUTES,
     TOKENIZER_RECORD,
     _file_digest,
 )
@@ -4139,12 +4140,11 @@ def _record_host(tok, record: Path) -> None:
 
 
 def _record_routes(record: Path) -> None:
-    """Write `parity.ROUTES` into `record` from the first request `CoreManager`
+    """Write `ROUTES` into `record` from the first request `CoreManager`
     routes across DP ranks, a line as each is routed; its key, as `records.read`
     keys an uncached prompt, is digested before the router's lock. Installed
     beneath `parity.carry_response_ids`, which reads its caller's frame."""
     from atom.model_engine.engine_core_mgr import CoreManager
-    from compass.engines.atom import parity
 
     add, select = CoreManager.add_request, CoreManager._select_dp_rank_for_seq_locked
     lines = []
@@ -4153,7 +4153,7 @@ def _record_routes(record: Path) -> None:
         if self.pp_size > 1 or self._routable_engine_count == 1:
             return add(self, seqs)
         if not lines:
-            lines.append(_LineFile(record / parity.ROUTES))
+            lines.append(_LineFile(record / ROUTES))
         keys = {}
         for seq in seqs:
             prompt = memoryview(seq.token_ids)[: seq.num_prompt_tokens]
@@ -5348,7 +5348,7 @@ def _summary(
     # The steps extrapolated on each DP group step's critical rank, apart from
     # every rank's, off the step records in out_dir, over a client run's own
     # span; or why there are none.
-    from compass.engines.atom.report import extrapolation
+    from compass.cost import extrapolation
 
     span = None if record is a else (record.start, record.end)
     try:

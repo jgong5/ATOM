@@ -275,7 +275,7 @@ def _warm_over_cold(run_file: dict):
     platform and source root, one on a process group at its layout too
     (`bench.ops.point_key`)."""
     from compass.cost.artifacts.keys import LAYOUT
-    from compass.engines.atom.bench.ops import point_key
+    from compass.pricing.op.exchange import point_key
 
     store, fields, by = ArtifactStore(run_file["store"]), run_file.get(PRICE_LIST), {}
     folder = store.root / Kind.OP_MEASUREMENT.value
@@ -313,7 +313,7 @@ def _atom_args(where: Path, run: dict, why: str) -> list[str]:
 
 def _modules(atom_args: list[str], machine) -> list:
     """`bound.walked` of `atom_args` on `machine`'s arch, in a process of its own."""
-    from compass.engines.atom.bench.ops import _child
+    from compass.cost.node import _child
     from compass.engines.atom.validate.bound import walked
 
     return _child(walked, atom_args, machine.value("device.arch"))

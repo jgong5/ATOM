@@ -40,17 +40,17 @@ from compass.cost.records import (
     ARRIVALS,
     INTAKE_RECORD,
     LOCAL,
+    NAME,
     app_call,
     read,
     served,
 )
-from compass.engines.atom.parity import client_run
 from compass.engines.atom.runner.overrides import RunnerRefusal
 
 SOURCE = "replay"
 #: Where `client.sh` writes a client run's export, from its server's
 #: directory, the parent of the step record.
-EXPORT = Path("artifacts") / client_run.NAME
+EXPORT = Path("artifacts") / NAME
 
 
 class ReplayHost:

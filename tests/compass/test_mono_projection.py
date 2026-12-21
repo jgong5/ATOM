@@ -19,8 +19,8 @@ from test_runner_projection import _drive, runner, view
 
 from atom.compass import run as compass_run
 from atom.compass.backends import mono
-from atom.compass.parity import read
 from atom.compass.run import mono_plan
+from compass.cost.records import read
 
 
 def test_a_runner_with_a_plan_builds_the_plain_view_its_provider_routes():

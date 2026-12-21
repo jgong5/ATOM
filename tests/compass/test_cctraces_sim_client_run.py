@@ -23,8 +23,8 @@ from test_validate_cost import LAW, _record, _steps
 from atom.compass.backends import step_labels
 from atom.compass.backends.step_labels import ACCEPT_BUILDS_ENV, CLOCK, JIT
 from atom.compass.drive.aiter_jit import BUILDS
-from atom.compass.parity.client_run import NAME, RAW
 from atom.compass.validate.cost import cost_accuracy
+from compass.cost.records import NAME, RAW
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/cctraces_sim.sh"
