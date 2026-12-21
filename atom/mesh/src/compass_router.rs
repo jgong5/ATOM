@@ -52,8 +52,13 @@
 //! on the channel its stamp names after its seq, `c:traffic->router:cancel`. A request is handled apart from its client's connection, so
 //! a hang-up drops only the response; a prefill response read after its
 //! request's cancel sends nothing on. The cancel drops the loads its request
-//! still holds, as a hang-up drops them in a router outside a run. A request
-//! answered with a failure once its relay has gone to decode ends the run,
+//! still holds, as a hang-up drops them in a router outside a run.
+//!
+//! A frontend's refusal carries its stamp in a `compass` header
+//! (`compass/core/carriers.py`), naming its channel to the router, `answer`
+//! from prefill, else decode's stream kind: it is held there and goes on to
+//! traffic, restamped in the header ([`Lp::answered`]). A request answered
+//! with any other failure once its relay has gone to decode ends the run,
 //! naming the failure: decode would wait on the clock for it.
 
 use std::{
@@ -69,7 +74,7 @@ use std::{
 use axum::{
     body::Body,
     extract::Request,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -297,6 +302,9 @@ struct Timer {
 }
 
 static LP: OnceLock<Lp> = OnceLock::new();
+
+/// The response header a frontend stamps its refusal in (`compass/core/carriers.py`).
+pub const ANSWER_HEADER: &str = "compass";
 
 /// The request being handled: its seq on `traffic->router:http`, its turn
 /// until it is placed, then its prefill stamp, its (prefill, decode)
@@ -556,11 +564,30 @@ impl Lp {
     }
 
     /// `response`, the answer to the request with seq `seq` on
-    /// `traffic->router:http`, unless it fails a request whose relay went to
-    /// decode: decode then waits on the clock for the request that relay
-    /// names, which never comes, so the run ends here, naming the failure.
-    async fn answered(&self, seq: u64, response: Response) -> Response {
+    /// `traffic->router:http`. A refusal a frontend stamped in its
+    /// [`ANSWER_HEADER`], `a=<arrival>;s=<seq>;c=<channel>`, is held as the
+    /// message it stamps on that channel, and goes on to traffic on the
+    /// router's channel of its kind, restamped in the same header; its request
+    /// ends. Any other failure of a request whose relay went to decode ends
+    /// the run, naming it: decode then waits on the clock for the request that
+    /// relay names, which never comes.
+    async fn answered(&self, seq: u64, mut response: Response) -> Response {
         if response.status().is_success() {
+            return response;
+        }
+        let stamped = (response.headers().get(ANSWER_HEADER))
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+        if let Some(text) = stamped {
+            let Some(from) = text.split(';').find_map(|part| part.strip_prefix("c=")) else {
+                fail(format!("refusal stamp {text:?} names no channel"));
+            };
+            let mut turn = self.hold(from, stamp(&text).1).await;
+            let to = format!("router->traffic:{}", kind(from));
+            let (arrival, sent) = turn.send_after(&to, Some(Job::Event));
+            self.requests.lock().remove(&seq);
+            let value = format!("a={arrival:?};s={sent};c={to}");
+            let value = HeaderValue::from_str(&value).expect("a stamp is a header value");
+            response.headers_mut().insert(ANSWER_HEADER, value);
             return response;
         }
         let relayed = (self.requests.lock().get(&seq))

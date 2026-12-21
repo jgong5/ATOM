@@ -19,16 +19,8 @@ not on the day a number taken off it is argued about.
 under a run, with the names it rebinds; `ALLOW_FILES`, file -> the reason its
 reads stay real; and `ALLOW_SITES`, (file, innermost def, call) -> a tuple
 whose last field is how many such reads the def holds. The scan prints each
-read that is unhooked and on neither list, then each refused read (below),
-`REFUSED_TIME_READS=<m>` and `UNHOOKED_TIME_READS=<n>`, and exits 1 when `m` or
-`n` is not 0 or `TREE` holds no module.
-
-**Which reads the installer refuses.** A listed module's `time` is
-`compass.core.time_shim` under a run, which has only the clocks it hooks. A
-read of another clock off it -- `time.time_ns`, `time.perf_counter_ns` --
-reached the way a hooked read is, raises AttributeError under a run, whatever
-either list says; such a read is refused, and counted apart. One reached
-through an alias taken in a def counts too: the alias is taken off the shim.
+read that is unhooked and on neither list, then `UNHOOKED_TIME_READS=<n>`, and
+exits 1 when `n` is not 0 or `TREE` holds no module.
 
 **How a module is named.** From the scanned root alone, never `sys.path` or the
 working directory: its path below the directory holding the outermost directory
@@ -36,14 +28,14 @@ with an `__init__.py` at or above `TREE`, namespace portions between included,
 or below `TREE` itself when there is none.
 
 **Which reads the installer reaches.** A read is hooked when its module is
-listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` (the
-shim's three), it runs only when a def is called, and the chain of names it is
+listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` or their
+`_ns` forms (the shim's six), it runs only when a def is called, and the chain of names it is
 called through reaches a listed name before an alias bound at import. A listed
 name counts only where it resolves to the module's own global, the one
 `install` rebinds. A listed module hands out whichever clock is current when
 the attribute is read, so a clock read off it counts only when it is read at
-the call. Anything else is unhooked: the other clocks, which the shim does not
-expose; a read that runs at import, before the post-import hook rebinds; an
+the call. Anything else is unhooked: the CPU clocks, which the shim keeps real;
+`clock_gettime`, whose clock is its argument; a read that runs at import, before the post-import hook rebinds; an
 alias such as `now = time.monotonic` at module level, which keeps the real
 clock unless `now` itself is listed; a name a def, a lambda, a class body or a
 comprehension binds for itself -- an import, a parameter, an assignment, a
@@ -86,6 +78,8 @@ because a check whose limits are unstated gets read as a guarantee:
   a tuple unpacking, a dict entry read back by subscript, an argument to any
   other call;
 * a def a listed module calls at import, whose reads run before the hook;
+* a CPU clock read off `compass.core.time_shim` imported as a module, which
+  resolves to the shim and stays real;
 * a scan rooted inside a namespace package that no regular package holds
   names its modules from below it, so they match no listed name, and their
   reads all count as unhooked; an `__init__.py` above the project, in turn,
@@ -127,7 +121,7 @@ from compass.core import time_shim
 #: a conversion call a reviewer sees. `os.times` and `resource.getrusage` read
 #: CPU seconds and have not been tried. A call through a time shim resolves to
 #: the shim and not to `time`, so a module that imports the shim as `time`
-#: reads the simulated clock at every clock call: the shim exposes no real read.
+#: reads the simulated clock at every wall, monotonic or performance clock call.
 #:
 #: **Every entry is the fully qualified name, because the comparison is exact.**
 #: A tail match would hand the whole list to any receiver whose attribute
@@ -155,14 +149,7 @@ CLOCK_READS = (
 )
 
 #: The reads `compass.core.time_shim` takes onto the run's clock.
-HOOKED_READS = ("time.time", "time.monotonic", "time.perf_counter")
-
-#: The `time` reads `compass.core.time_shim` has no name for.
-REFUSED_READS = tuple(
-    call
-    for call in CLOCK_READS
-    if call.startswith("time.") and not hasattr(time_shim, call.removeprefix("time."))
-)
+HOOKED_READS = tuple(f"time.{name}" for name in time_shim.READERS)
 
 #: The names a call is resolved toward: the clocks, and the callable whose first
 #: argument is a clock kept as a value.
@@ -215,23 +202,20 @@ class ClockScan:
                 return path, scope, call
         return None
 
-    def scan_source(self, source: str, path: str) -> tuple[ClockRead, ...]:
+    def scan_source(
+        self, source: str, path: str, root: str | None = None
+    ) -> tuple[ClockRead, ...]:
         """Every unhooked real-clock read in one module's text, in line order.
+        The module is named from `root`, the scanned root, by default the
+        module itself.
 
         A read counts when its resolved name is exactly an entry in the list.
         Matching a tail instead would accuse any receiver whose attribute is
         spelled like a module.
         """
-        return self.reads(source, path)[0]
-
-    def reads(self, source: str, path: str, root: str | None = None) -> tuple:
-        """One module's unhooked reads, as `scan_source` gives them, and its
-        refused reads, each in line order. The module is named from `root`,
-        the scanned root, by default the module itself."""
+        if self.allowed(path) is not None:
+            return ()
         hooked_names = self.hooked.get(_module_name(path, root or path), ())
-        allowed = self.allowed(path) is not None
-        if allowed and not hooked_names:
-            return (), ()
         tree = ast.parse(source, filename=path)
         names = _Scopes(tree, source, path)
         deferred = _deferred(tree)
@@ -248,23 +232,6 @@ class ClockScan:
             )
 
         spans = scopes(tree)
-        refused = []
-        for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.Attribute)
-                and f"time.{node.attr}" in REFUSED_READS
-                and id(node) in deferred
-            ):
-                continue
-            # The attribute read itself, called or not, raises off the shim.
-            for call, hooked in resolve(node):
-                if call in REFUSED_READS and hooked[1]:
-                    scope = scope_at(spans, node.lineno)
-                    refused.append(ClockRead(path, node.lineno, call, scope))
-                    break
-        refused.sort(key=lambda read: read.line)
-        if allowed:
-            return (), tuple(refused)
         found = []
         for node, called in _clock_values(tree, resolve):
             for call, hooked in resolve(node):
@@ -275,8 +242,7 @@ class ClockScan:
                 scope = scope_at(spans, node.lineno)
                 found.append(ClockRead(path, node.lineno, call, scope))
                 break
-        found.sort(key=lambda read: (read.path, read.line, read.call))
-        return tuple(found), tuple(refused)
+        return tuple(sorted(found, key=lambda read: (read.path, read.line, read.call)))
 
     @staticmethod
     def modules(root: str) -> tuple[str, ...]:
@@ -295,27 +261,19 @@ class ClockScan:
             )
         return tuple(found)
 
-    def report(
-        self,
-        reads,
-        scanned: int,
-        allow_listed: int = 0,
-        kept: int = 0,
-        refused: int = 0,
-    ) -> str:
+    def report(self, reads, scanned: int, allow_listed: int = 0, kept: int = 0) -> str:
         """What the check prints. Clean is a line; dirty is the list and the fix.
 
         `allow_listed` is how many of the files in this scan were passed over,
         and `kept` how many reads a site entry kept real, not how long either
         list is. The line reads as a statement about the scan, so it has to be
         one: a tree containing none of the listed files is a tree where nothing
-        was exempted, and one with `refused` reads is not clean.
+        was exempted.
         """
         if not reads:
             by_site = f", {kept} read(s) kept real by site" if kept else ""
-            verdict = "no unhooked read" if refused else "clean"
             return (
-                f"clock-source lint: {verdict} over {scanned} module(s), "
+                f"clock-source lint: clean over {scanned} module(s), "
                 f"{allow_listed} file(s) allow-listed{by_site}"
             )
         lines = [
@@ -331,50 +289,28 @@ class ClockScan:
         )
         return "\n".join(lines)
 
-    def scan(self, root: str) -> tuple[list[ClockRead] | None, list[ClockRead], str]:
-        """The unhooked reads under `root` no entry keeps and the refused
-        reads, beside the report.
+    def scan(self, root: str) -> tuple[list[ClockRead] | None, str]:
+        """The unhooked reads under `root` no entry keeps, beside the report.
 
         A root holding no module gives None: a scan of nothing has checked
         nothing, and a mistyped path would otherwise read as clean.
         """
         modules = self.modules(root)
         if not modules:
-            return (
-                None,
-                [],
-                f"clock-source lint: no module under {root}, nothing checked",
-            )
-        reads, refused = [], []
+            return None, f"clock-source lint: no module under {root}, nothing checked"
+        reads = []
         for path in modules:
             with open(path, encoding="utf-8") as handle:
-                unhooked, refusals = self.reads(handle.read(), path, root)
-            reads.extend(unhooked)
-            refused.extend(refusals)
+                reads.extend(self.scan_source(handle.read(), path, root))
         allow_listed = sum(1 for path in modules if self.allowed(path) is not None)
         unlisted = unkept(reads, self.sites, self.site)
         kept = len(reads) - len(unlisted)
-        report = self.report(unlisted, len(modules), allow_listed, kept, len(refused))
-        if refused:
-            lines = [
-                report,
-                (
-                    f"clock-source lint: {len(refused)} read(s) of a clock "
-                    "compass.core.time_shim does not have, off a `time` it replaces:"
-                ),
-            ]
-            lines.extend(f"  {read}" for read in refused)
-            lines.append(
-                "Each raises AttributeError under a run. Read it off a `time` the "
-                "hook does not rebind, or do not list the module's `time`."
-            )
-            report = "\n".join(lines)
-        return unlisted, refused, report
+        return unlisted, self.report(unlisted, len(modules), allow_listed, kept)
 
     def check(self, root: str) -> tuple[int, str]:
         """Scan `root` and return an exit code beside the report. Non-zero fails CI."""
-        reads, refused, report = self.scan(root)
-        return (1 if reads is None or reads or refused else 0), report
+        reads, report = self.scan(root)
+        return (1 if reads is None or reads else 0), report
 
 
 def unkept(reads, sites, site) -> list:
@@ -837,15 +773,14 @@ def main(argv=None) -> int:
     parser.add_argument("--adapter", required=True, help="compass.engines.<NAME>")
     args = parser.parse_args(argv)
     declared = importlib.import_module(f"compass.engines.{args.adapter}.clock_modules")
-    reads, refused, report = ClockScan(
+    reads, report = ClockScan(
         declared.CLOCK_MODULES, declared.ALLOW_FILES, declared.ALLOW_SITES
     ).scan(args.tree)
     print(report)
     if reads is None:
         return 1
-    print(f"REFUSED_TIME_READS={len(refused)}")
     print(f"UNHOOKED_TIME_READS={len(reads)}")
-    return 1 if reads or refused else 0
+    return 1 if reads else 0
 
 
 if __name__ == "__main__":
