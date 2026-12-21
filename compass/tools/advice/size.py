@@ -709,7 +709,7 @@ class Cell:
             return {"why": self._off_frontier(key)}
         s, ratio = 1 + self.margins["stability"].value, r.ratios[r.binds]
         if ratio > s:
-            return {"why": f"past 1 + s, {s:.2f}: {r.binds} {ratio:.2f}"}
+            return {"why": f"past 1 + s, {s:.2f}: {r.binds} {above(ratio, s)}"}
         b = self.bound(key)
         held = {"bounds": {"closed-loop": b.closed_loop, "estimate": b.estimate}}
         if star is None or b.least > star:
@@ -774,6 +774,15 @@ class Cell:
                 self.row(k).prefill,
             ),
         )
+
+
+def above(value: float, bar: float) -> str:
+    """`value`, above `bar`, at the fewest decimals from two that print it
+    above `bar`: a ratio of 1.192 past 1 + s of 1.19 prints as 1.192."""
+    k = 2
+    while float(f"{value:.{k}f}") <= bar and k < 9:
+        k += 1
+    return f"{value:.{k}f}"
 
 
 def _shown(value):
