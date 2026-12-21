@@ -458,11 +458,11 @@ def _roofline(args, expansion: dict) -> dict:
     if was["backend"] != STEP_ROOFLINE:
         raise ValueError(f"{where}: its search is priced by {was['backend']}")
     # Phase two's pairs and SPACE's own path are no part of what it expands.
-    apart = sorted(
+    apart = [
         k
-        for k in {*was, *now} - {"space", "backend", "candidates", "points"}
+        for k in sorted({*was, *now} - {"space", "backend", "candidates", "points"})
         if was.get(k) != now.get(k)
-    )
+    ]
     if apart:
         raise ValueError(
             f"{where}: its expansion differs from {space}'s in {', '.join(apart)}, "
