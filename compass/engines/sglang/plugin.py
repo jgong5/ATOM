@@ -6,9 +6,12 @@
 `general`, a ``sglang.srt.plugins`` entry, installs the clock hooks; SGLang
 calls it in every process it starts. Under a run it also registers, with
 SGLang's hook registry, the LP runtime each process installs as its manager is
-constructed: the tokenizer manager's (``frontend``), the detokenizer's and the
-scheduler's, each wiring its sockets to its channels. The scheduler builds the
-simulated worker (`runner.Worker`) and idles on its LP's clock. `platform`, a
+constructed: the tokenizer manager's (``frontend``), the detokenizer's, the
+data-parallel controller's, and each data-parallel rank's scheduler's, each
+wiring its sockets to its channels. A rank's schedulers past TP rank 0 open no
+socket and step on the input rank 0 broadcasts each pass, so they join its LP
+and hold no clock. The schedulers build the simulated worker (`runner.Worker`);
+the scheduler and the controller idle on their LP's clock. `platform`, a
 ``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang
 platform answering the run's device from its machine spec, so a simulated run
 needs no driver. Without a run file (`compass.core.runfile.ENV`) both return
@@ -24,24 +27,8 @@ from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.core.clock.identity import LpId
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
-from compass.engines.sglang.topology import DETOKENIZER
+from compass.engines.sglang.topology import CONTROLLER, DETOKENIZER
 
-SCHEDULER = LpId("scheduler")
-#: The run's channel kind of each of a process's socket addresses, by the
-#: `PortArgs` field that holds it. The tokenizer manager's own socket takes two
-#: channels, the detokenizer's and the scheduler's replies, so it names none.
-ENDPOINTS = {
-    "scheduler": {
-        "scheduler_input_ipc_name": "request#dp0",
-        "detokenizer_ipc_name": "output#dp0",
-        "tokenizer_ipc_name": "reply#dp0",
-    },
-    DETOKENIZER: {
-        "detokenizer_ipc_name": "output#dp0",
-        "tokenizer_ipc_name": "output",
-    },
-    "frontend": {"scheduler_input_ipc_name": "request#dp0"},
-}
 MANAGERS = "sglang.srt.managers."
 OPENAI = "sglang.srt.entrypoints.openai."
 #: The jobs a chat or completion request hands the API server's pool: its
@@ -63,12 +50,6 @@ def general() -> None:
     run = runfile.spec()
     if run is None:
         return
-    if run.get("data_parallel_size", 1) != 1:
-        raise ValueError(
-            f"the run file's data_parallel_size is {run['data_parallel_size']}; "
-            "the SGLang adapter installs no runtime in the DP controller, so it "
-            "serves one scheduler"
-        )
     from sglang.srt.managers import io_struct
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
@@ -85,40 +66,126 @@ def general() -> None:
         "sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup",
         lambda server_args: None,
     )
-    around(MANAGERS + "scheduler.Scheduler.__init__", _lp(SCHEDULER, run))
+    # A simulated rank computes nothing on the host: its threads bind to no
+    # NUMA node, so two ranks run on a host with one.
+    replace(
+        "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
+        lambda *, device: None,
+    )
+    around(MANAGERS + "scheduler.Scheduler.__init__", _lp(run, _scheduler))
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
     around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle)
     around(
         MANAGERS + "detokenizer_manager.DetokenizerManager.__init__",
-        _lp(LpId(DETOKENIZER), run),
+        _lp(run, _detokenizer, _detokenizer_wired),
     )
+    controller = MANAGERS + "data_parallel_controller.DataParallelController."
+    around(controller + "__init__", _lp(run, _controller, _controller_wired))
+    replace(controller + "event_loop", _controller_loop)
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
 
 
-def _runtime(lp: LpId, run: dict, port_args) -> clock.LPRuntime:
+def _runtime(lp: LpId, endpoints: dict[str, str], run: dict) -> clock.LPRuntime:
+    """`lp`'s runtime, installed, with the channel kind of each socket address
+    in `endpoints`."""
     from compass.core.clock_transport import connect
 
     table, _ = compass.engines.topology(run)
     rt = clock.LPRuntime(lp, table, connect(lp, run["clock_endpoint"]))
     clock.install(rt)
-    rt.endpoints |= {
-        getattr(port_args, field): kind for field, kind in ENDPOINTS[lp.name].items()
-    }
+    rt.endpoints |= endpoints
     return rt
 
 
-def _lp(lp: LpId, run: dict):
-    """A manager's constructor that installs `lp`'s runtime before it opens its
-    sockets, and starts the run once they are open."""
+def _lp(run: dict, wiring, wired=lambda manager, rt: None):
+    """A manager's constructor that installs its LP's runtime before it opens
+    its sockets, and starts the run once they are open. `wiring(run,
+    port_args)` is the LP and the channel kind of each address its sockets
+    open, or None where the process holds no clock; `wired(manager, rt)` wraps
+    the sockets whose channels no address names."""
 
     def init(orig, self, server_args, port_args, *args, **kwargs):
-        rt = _runtime(lp, run, port_args)
+        named = wiring(run, port_args)
+        if named is None:
+            return orig(self, server_args, port_args, *args, **kwargs)
+        rt = _runtime(*named, run)
         orig(self, server_args, port_args, *args, **kwargs)
+        wired(self, rt)
         rt.start_run()
 
     return init
+
+
+def _into(rt: clock.LPRuntime) -> tuple[str, ...]:
+    return tuple(c.name for c in rt.table.channels_into(rt.me))
+
+
+def _scheduler(run: dict, port_args):
+    """A DP rank's TP rank 0 is that rank's LP. A rank past it opens no socket
+    and steps on the input rank 0 broadcasts each pass: it joins the LP and
+    holds no clock, so its step is charged once, by rank 0."""
+    from sglang.srt.runtime_context import get_parallel
+
+    p, dp = get_parallel(), run.get("data_parallel_size", 1)
+    if p.dp_size != dp:
+        raise ValueError(
+            f"the server serves DP {p.dp_size} and the run file's "
+            f"data_parallel_size is {dp}: the topology is the run file's"
+        )
+    if p.tp_rank:
+        return None
+    r = p.dp_rank or 0
+    return LpId("scheduler" if dp == 1 else f"scheduler-dp{r}"), {
+        port_args.scheduler_input_ipc_name: f"request#dp{r}",
+        port_args.detokenizer_ipc_name: f"output#dp{r}",
+        port_args.tokenizer_ipc_name: f"reply#dp{r}",
+    }
+
+
+def _detokenizer(run: dict, port_args):
+    return LpId(DETOKENIZER), {port_args.tokenizer_ipc_name: "output"}
+
+
+def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
+    # Every DP rank's scheduler sends its outputs to the one socket it binds.
+    manager.recv_from_scheduler._wrap(rt, _into(rt))
+
+
+def _controller(run: dict, port_args):
+    return LpId(CONTROLLER), {port_args.scheduler_input_ipc_name: "request"}
+
+
+def _controller_wired(manager, rt: clock.LPRuntime) -> None:
+    from sglang.srt.managers.data_parallel_controller import LoadBalanceMethod
+
+    if manager.load_balance_method is not LoadBalanceMethod.ROUND_ROBIN:
+        raise ValueError(
+            f"the DP controller balances by {manager.load_balance_method.name}, "
+            "which reads its schedulers' load through shared memory, outside "
+            "the run's channels: serve with --load-balance-method round_robin"
+        )
+    # A rank's socket is bound at an address SGLang draws as it starts the rank.
+    for r, socket in enumerate(manager.workers):
+        socket._wrap(rt, (clock.channel_of(rt, f"request#dp{r}"),))
+
+
+def _controller_loop(self) -> None:
+    """`DataParallelController.event_loop`, which never blocks, with an idle
+    point on its LP's clock before each drain of the tokenizer's socket; after
+    the run it waits for the harness to stop it."""
+    import zmq
+
+    while not clock.idle(lambda: math.inf):
+        while True:
+            self.soft_watchdog.feed()
+            try:
+                recv_req = _sock_recv(self.recv_from_tokenizer, flags=zmq.NOBLOCK)
+            except zmq.ZMQError:
+                break
+            self._request_dispatcher(recv_req)
+    threading.Event().wait()
 
 
 def _sock_recv(socket, flags: int = 0):
@@ -202,10 +269,14 @@ def _frontend(run: dict):
             server_keep_alive=lambda: float(envs.SGLANG_TIMEOUT_KEEP_ALIVE.get()),
             early_handoff_header=None,
         )
-        rt = _runtime(FRONTEND, run, port_args)
+        # Under DP the tokenizer sends to the controller, else to the scheduler.
+        dp = run.get("data_parallel_size", 1)
+        request = "request#dp0" if dp == 1 else "request"
+        rt = _runtime(FRONTEND, {port_args.scheduler_input_ipc_name: request}, run)
         orig(self, server_args, port_args, *args, **kwargs)
-        channels = (clock.channel_of(rt, "output"), clock.channel_of(rt, "reply#dp0"))
-        self.recv_from_detokenizer._wrap(rt, channels)
+        # The detokenizer's outputs and every DP rank's replies reach one socket.
+        http = clock.channel_of(rt, "http")
+        self.recv_from_detokenizer._wrap(rt, tuple(c for c in _into(rt) if c != http))
         http_server.app.add_middleware(loop.HttpChannel, stamp=stamp)
         rt.start_run()
 

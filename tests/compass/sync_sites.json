@@ -10157,6 +10157,18 @@
    "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
   },
   {
+   "id": "compass/engines/sglang/plugin.py::_controller_loop::threading.Event().wait()::event_wait#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "_controller_loop",
+   "call": "threading.Event().wait",
+   "expr": "threading.Event().wait()",
+   "shape": "event_wait",
+   "peer": "none",
+   "why": "the DP controller's loop once the run has ended: it parks for good on an event nothing sets, until the harness stops the server",
+   "mechanism": "K9",
+   "mechanism_why": "after the run's end, outside the simulated window"
+  },
+  {
    "id": "compass/engines/sglang/plugin.py::_frontend.init::envs.SGLANG_TIMEOUT_KEEP_ALIVE.get()::queue_get#0",
    "file": "compass/engines/sglang/plugin.py",
    "symbol": "_frontend.init",
@@ -10215,6 +10227,18 @@
    "why": "a read of a socket that carries no channel: the scheduler's RPC socket, read without blocking, to which nothing sends under a run",
    "mechanism": "K9",
    "mechanism_why": "a non-blocking read of a socket outside the run's channels raises at once and cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/runner.py::_least::torch.distributed.all_reduce( free, op=torch.distributed.ReduceOp.MIN, group=cpu_group )::collective#0",
+   "file": "compass/engines/sglang/runner.py",
+   "symbol": "_least",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce( free, op=torch.distributed.ReduceOp.MIN, group=cpu_group )",
+   "shape": "collective",
+   "peer": "process",
+   "why": "a startup reduction, as SGLang's own, that agrees the least free memory across a scheduler's TP ranks before the KV pool is sized from the readings",
+   "mechanism": "K9",
+   "mechanism_why": "before the run starts, outside the simulated window"
   }
  ],
  "anchors": [
