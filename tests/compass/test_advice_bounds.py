@@ -113,11 +113,12 @@ def _rows() -> dict:
     return stated
 
 
-def _walked(meets_at: float):
-    """The case's cell, its first round's third point meeting the SLO at
-    `meets_at`, each other point missing at 50,000 a GPU, walked to its end:
-    the cell, its outcomes and its rounds after the first."""
-    cell = _cell(_rows(), LANES, BUDGET, margins=CASE)
+def _walked(meets_at: float, margins: dict = CASE):
+    """The case's cell under `margins`, its first round's third point
+    meeting the SLO at `meets_at`, each other point missing at 50,000 a GPU,
+    walked to its end: the cell, its outcomes and its rounds after the
+    first."""
+    cell = _cell(_rows(), LANES, BUDGET, margins=margins)
     first = _keys(cell.plan())
     outcomes = {k: (False, 50e3) for k in first} | {first[2]: (True, meets_at)}
     later = []
@@ -132,7 +133,7 @@ def test_the_closed_loop_bound_and_a_deployment_s_bounds_under_stated_margins():
     assert bounds.closed_loop(LANES, 6, 0.048) == pytest.approx(85_699, abs=1)
     held = bounds.bound(LANES, 8, 44_395.2, 1.18, CASE)
     assert held == pytest.approx((64_274, 53_851, 1.18), abs=1)
-    assert (held.least, held.by) == (held.estimate, "estimate")
+    assert held.least == held.estimate
     assert bounds.within(1.19, CASE) and not bounds.within(1.20, CASE)
     roofline = CASE | {"roofline": bounds.Margin(0.2, "stated", "a test", "a test")}
     mu, itl = bounds.lowered(1e5, [0.01, 0.02], roofline)
@@ -202,15 +203,22 @@ def test_a_deployment_at_ratio_1_20_is_skipped_past_1_plus_s():
 
 
 @pytest.mark.parametrize(
-    "meets_at, passed",
-    [(75_000.0, {"estimate"}), (90_000.0, {"closed-loop", "estimate"})],
+    "meets_at, estimate, passed, unproven",
+    [
+        (75_000.0, 0.213, {"estimate"}, {6}),
+        (90_000.0, 0.213, {"closed-loop", "estimate"}, {6, 8, 9, 10, 11, 12}),
+        # Past its closed-loop bound alone: each skip its estimate's bound
+        # also makes stands.
+        (86_000.0, 0.5, {"closed-loop"}, {6}),
+    ],
 )
 def test_a_level_6_point_meeting_at_75000_ends_the_walk_and_a_bound_passed_marks_its_skips(
-    meets_at, passed
+    meets_at, estimate, passed, unproven
 ):
-    cell, outcomes, later = _walked(meets_at)
+    margins = CASE | {"estimate": bounds.Margin(estimate, "stated", "a test", "a test")}
+    cell, outcomes, later = _walked(meets_at, margins)
 
-    # B* at 75,000 passes level 8's B1 x 1.048, 64,275, and every bound left
+    # B* at 75,000 passes level 8's B1 x 1.048, 64,274, and every bound left
     # at level 6, at most 74,714: the walk ends after its first plan.
     assert later == [] and len(cell.planned()) == 3
     record = _plain(cell.record(outcomes))
@@ -219,14 +227,13 @@ def test_a_level_6_point_meeting_at_75000_ends_the_walk_and_a_bound_passed_marks
     assert set(violated) == passed and {v["point"] for v in violated.values()} == {
         point
     }
-    estimate = violated["estimate"]
-    assert estimate["value"] == pytest.approx(61_595.4 * 1.213, abs=1)
-    assert estimate["ratio"] == pytest.approx(meets_at / (61_595.4 * 1.213))
-    # A skip is unproven where it rests on a bound some point passed.
+    if "estimate" in passed:
+        held = violated["estimate"]
+        assert held["value"] == pytest.approx(61_595.4 * 1.213, abs=1)
+        assert held["ratio"] == pytest.approx(meets_at / (61_595.4 * 1.213))
+    # A skip is unproven where a point passed each of its bounds at most B*.
     skips = [r for r in record["not_simulated"] if "unproven" in r]
-    assert skips and all(
-        r["unproven"] == ("closed-loop" in passed or r["gpus"] == 6) for r in skips
-    )
+    assert skips and all(r["unproven"] == (r["gpus"] in unproven) for r in skips)
     assert all(r["why"].endswith(", unproven") == r["unproven"] for r in skips)
     assert all(
         r["unproven"] == ("closed-loop" in passed) for r in record["skipped_levels"]

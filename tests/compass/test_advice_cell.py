@@ -326,6 +326,82 @@ def test_deepseek_s_c1024_on_12_gpus_takes_the_frontier_s_three():
     assert left["DEP4-DEP8-mtp-1p1d-c1024"] == on.format("DEP4-DEP4-mtp-1p1d-c1024")
 
 
+#: One pair whose deployments are each past 1 + s at s = 0, each on the
+#: frontier: the larger, the nearer to stable and the lower in throughput.
+UNSTABLE = {
+    "DEP2-DEP4-mtp": {
+        (1, 1): ({"prefill load": 1.50}, 200.0),
+        (2, 1): ({"prefill load": 1.40}, 190.0),
+        (1, 2): ({"prefill load": 1.30}, 180.0),
+        (3, 1): ({"prefill load": 1.20}, 170.0),
+        (2, 2): ({"prefill load": 1.05}, 150.0),
+        (4, 1): ({"prefill load": 1.02}, 140.0),
+    }
+}
+
+
+@pytest.mark.parametrize("bracket_tput, then", [(200e3, ()), (400e3, ((1, 1),))])
+def test_a_frontier_point_meeting_brings_its_bracket_and_a_bracket_point_with_more_throughput_its_own(
+    bracket_tput, then
+):
+    cell = _cell(UNSTABLE, _lanes(256), margins=_margins())
+    pair = "DEP2-DEP4-mtp"
+
+    assert cell.levels == []
+    first = cell.plan()
+    assert _keys(first) == [(pair, (4, 1)), (pair, (2, 2)), (pair, (3, 1))]
+    outcomes = {(pair, d): (False, 1.0) for d in ((4, 1), (3, 1))}
+    outcomes[(pair, (2, 2))] = (True, 300e3)
+    bracket = cell.plan(outcomes)
+    assert _keys(bracket) == [(pair, (1, 2)), (pair, (2, 1))]
+    assert {t.why for t in bracket} == {"the bracket of DEP2-DEP4-mtp-2p2d-c256"}
+    outcomes |= {(pair, (1, 2)): (False, 1.0), (pair, (2, 1)): (True, bracket_tput)}
+
+    # Less throughput per GPU leaves 2P2D B*'s point, its bracket run: nothing
+    # more. More makes 2P1D B*'s point, which brings its own bracket.
+    assert _keys(cell.plan(outcomes)) == [(pair, d) for d in then]
+    left = {
+        r["point"]: r["why"] for r in _plain(cell.record(outcomes))["not_simulated"]
+    }
+    if not then:
+        assert left == {f"{pair}-1p1d-c256": "a place after the frontier's three"}
+
+
+def test_a_frontier_cell_s_brackets_stop_at_the_12_point_cut():
+    # At c = 6, one pair of 1-GPU sides: each deployment past 1 + s, the
+    # larger nearer to stable, so each is on the frontier. Each round's last
+    # point meets with more throughput than any before and brings its bracket.
+    rows = {
+        (x, y): ({"prefill load": 1 + 1 / (x + y)}, 100 / (x + y))
+        for x in range(1, 7)
+        for y in range(1, 7)
+    }
+    cell = _cell({"TP1-TP1": rows}, _lanes(6), margins=_margins())
+
+    outcomes, taken = {}, cell.plan()
+    while taken:
+        keys = _keys(taken)
+        outcomes |= {k: (k == keys[-1], len(outcomes) + 1.0) for k in keys}
+        taken = cell.plan(outcomes)
+
+    assert cell.levels == []
+    assert [len(r) for r in cell.rounds] == [3, 2, 2, 2, 2, 1]
+    assert [r[0].why for r in cell.rounds[1:]] == [
+        f"the bracket of TP1-TP1-6p{y}d-c6" for y in (5, 4, 3, 2, 1)
+    ]
+    planned = cell.planned()
+    assert len(planned) == size.CELL_POINTS == len(set(planned))
+    left = {
+        r["point"]: r["why"] for r in _plain(cell.record(outcomes))["not_simulated"]
+    }
+    # 5P1D met last: its bracket, 4P1D, is cut.
+    assert left["TP1-TP1-4p1d-c6"] == "the 12-point cut"
+    assert set(left.values()) == {
+        "the 12-point cut",
+        "a place after the frontier's three",
+    }
+
+
 def test_a_cell_plans_at_most_12_points_and_none_twice():
     # At c = 1, one deployment a pair: three pairs at each of five GPU
     # counts, each stable, none meeting. Four rounds of three, the highest

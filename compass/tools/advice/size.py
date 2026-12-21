@@ -702,8 +702,8 @@ class Cell:
     def _passed(self, key, best, star, passed: set) -> dict:
         """Why the deployment at `key` was not simulated and, within the
         stability margin, its bounds, against B* `star`, `best`'s; a skip by
-        a bound is unproven where a simulated point passed a bound of the
-        margin it rests on, one of `passed`."""
+        a bound is unproven where a simulated point passed each of its bounds
+        at most B*, every one in `passed`."""
         r = self.row(key)
         if not self.levels:
             return {"why": self._off_frontier(key)}
@@ -719,15 +719,14 @@ class Cell:
             return held | {"why": f"{at}: its bound {b.least:,.0f}"}
         of = f"at most B*, {self.named(best)}'s"
         if b.closed_loop <= star:
-            by = "closed-loop"
             why = f"level {r.gpus}'s closed-loop bound {b.closed_loop:,.0f} {of}"
         else:
-            by = b.by
             why = (
                 f"its bound {b.least:,.0f} {of}: closed-loop {b.closed_loop:,.0f},"
                 f" estimate {b.estimate:,.0f}"
             )
-        unproven = by in passed
+        each = (("closed-loop", b.closed_loop), ("estimate", b.estimate))
+        unproven = {name for name, v in each if v <= star} <= passed
         why += ", unproven" if unproven else ""
         return held | {"why": why, "unproven": unproven}
 
