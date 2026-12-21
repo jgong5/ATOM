@@ -99,11 +99,11 @@ LEAD_ROUTER_REACTIONS = {
 TRAFFIC_LEAD_REACTIONS = {"stream": ("http",), "final": ("http",), "answer": ("http",)}
 #: A prefill frontend relays a request to decode only once its engine
 #: finished it (`carriers.with_relay_stamp`, `kv.connector.request_finished`),
-#: and refuses one as it comes.
+#: and refuses one as it comes or once its engine stepped on it.
 FRONTEND_P_LEAD_REACTIONS = {
     "http": ("request", "control", "answer"),
-    "output": ("request", "control"),
-    FINISH: ("relay", "request", "control"),
+    "output": ("request", "control", "answer"),
+    FINISH: ("relay", "request", "control", "answer"),
 }
 
 
