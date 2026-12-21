@@ -18,9 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 PAIR = ROOT / "scripts" / "compass" / "pair"
 CONFIG = PAIR / "m31.json"
 BUDGET = ROOT / "scripts/compass/spaces/minimax-m31-budget-mi355x-pit2.json"
-#: Calibration A's client points and trace points, by concurrency, in the order it served them, as the
-#: minimax-m31-pd package's laws name their runs; and the capacity of the world-4 Mooncake Store entry they ran under.
-CAL, TRACE = (1, 2, 4, 8, 16, 32, 64, 128, 256), (16, 4)
+#: Calibration A's client points, by concurrency, and its trace points, each a traced record of its own, in the
+#: order the minimax-m31-pd package's laws name their runs; and the capacity of the world-4 Mooncake Store entry
+#: they ran under.
+CAL, TRACED = (1, 2, 4, 8, 16, 32, 64, 128, 256), (("trace16", 16), ("trace4", 4))
 STORE_BYTES = 549755813888
 #: deploy.sh in the stub tree: the stub, its WAIT_S logged first, and at its stop the decode side's acceptance
 #: written at the forced length MiniMax-M3.1-Flash's sides state, 4.04 (1 + (3 x 24 + 4) / 25).
@@ -100,31 +101,31 @@ def test_calibrate_sh_records_and_fits_the_case_s_pair_with_no_design_or_params_
     logged = _logged(
         tmp_path, "compass", "store", "wait", "deploy", "client", "warm", "stop"
     )
+    # Each trace point on a deployment of its own, as calibration A's were: on one, the
+    # second would resend the first's prompts, which the prefix cache serves.
     assert logged[:-4] == [
         f"compass measure memory --gpu 0,1,2,3 --store {store} --out {o}/memory_prefill",
         f"compass measure memory --gpu 4,5 --store {store} --out {o}/memory_decode",
-        *served(4200, " --trace", TRACE, 120, ""),
+        *[line for _, c in TRACED for line in served(4200, " --trace", [c], 120, "")],
         *served("unset", "", CAL, 900, first),
     ]
-    # The traced record in the prefill step fit alone.
-    assert [(line.split()[2], f"{o}/trace/" in line) for line in logged[-4:]] == [
-        ("host", False),
-        ("steps", True),
-        ("host", False),
-        ("steps", False),
-    ]
+    # The traced records in the prefill step fit alone.
+    traced = [[f"{o}/{r}/" in line for r, _ in TRACED] for line in logged[-4:]]
+    assert [line.split()[2] for line in logged[-4:]] == ["host", "steps"] * 2
+    assert traced == [[False, False], [True, True], [False, False], [False, False]]
     tools = ("design.py", "derive_start.py", "derive_admit.py", "fit_admit.py")
     assert _logged(tmp_path, *tools, "pwfit.py") == []
     assert _status(o) == [
-        *_took("memory_prefill", "memory_decode", "record_trace", "record_cal"),
-        *_took("fit", "pair"),
+        *_took("memory_prefill", "memory_decode", "record_trace16", "record_trace4"),
+        *_took("record_cal", "fit", "pair"),
         "end calibration",
     ]
     pair = json.loads((store / "pairs" / "o.json").read_text())
     assert pair["run_switches"] == {}
     assert pair["covered"] == {"prefill": 256, "decode": 256}
-    assert pair["records"] == {"cal": f"{o}/cal", "trace": f"{o}/trace"}
-    assert (o / "trace" / "check.txt").read_text().endswith("check: passed\n")
+    assert pair["records"] == {r: f"{o}/{r}" for r in ("cal", "trace16", "trace4")}
+    for record, _ in TRACED:
+        assert (o / record / "check.txt").read_text().endswith("check: passed\n")
 
 
 def recorded(tmp_path: Path, decode_ranks: int) -> tuple[Path, Path]:
@@ -173,7 +174,8 @@ def test_fit_sh_takes_cold_peer_rows_on_a_side_of_several_ranks_alone(
     for name in FITS:
         side, kind = name.split("/")
         read = [("cal", CAL, 900)]
-        read += [("trace", TRACE, 120)] if name == "prefill/steps" else []
+        if name == "prefill/steps":
+            read += [(record, [c], 120) for record, c in TRACED]
         head = []
         if kind == "steps":
             head = ["--backend", "step-linear", "--form", "history", "--model", MODEL]
@@ -193,11 +195,11 @@ def test_fit_sh_refuses_a_traced_record_in_another_fit(tmp_path, name):
     tree, out = recorded(tmp_path, 2)
     config = json.loads(CONFIG.read_text())
     side, kind = name.split("/")
-    config["fits"][side][kind]["client_runs"]["trace"] = ["c4:120"]
+    config["fits"][side][kind]["client_runs"]["trace4"] = ["c4:120"]
     (tmp_path / "c.json").write_text(json.dumps(config))
     p = run(PAIR / "fit.sh", out, tmp_path / "c.json", tree)
     assert p.returncode == 1, p.stderr
-    assert f"{name} fit reads traced records ['trace']" in p.stderr
+    assert f"{name} fit reads traced records ['trace4']" in p.stderr
     assert not (out / "fit").exists()
 
 

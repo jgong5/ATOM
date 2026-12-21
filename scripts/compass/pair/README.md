@@ -202,14 +202,16 @@ IRSW4's 2P2D set.
 recorded 2026-11-25 under `/share_nfs/xingjche/m31pd/search/cal/`). Its first use is the case of jgong5/ATOM#5247,
 whose budget space names it as `calibration_config` for each pair lacking a law (jgong5/ATOM#5285).
 
-- `records`: `trace`, traced, calibration A's trace points, concurrency 16 then 4 for 120 s; then `cal`, its client
-  points, concurrency 1 to 256, doubling, 900 s each, every trajectory from its first turn. Each is `client.sh`'s base
+- `records`: `trace16` and `trace4`, traced, calibration A's trace points, concurrency 16 and 4 for 120 s, each on a
+  deployment of its own as A's were: on one, c4's lanes would resend c16's first prompts, which the prefix cache
+  serves. Then `cal`, its client points, concurrency 1 to 256, doubling, 900 s each, every trajectory from its first
+  turn. Each is `client.sh`'s base
   mode over traces 256 to 392 at seed 20260707, as A's client runs were. The Store stays at the capacity of the
   world-4 entry the records ran under (`/share_nfs/xingjche/roof4/m31/mooncake_store.json`, `capacity_bytes`):
-  `store_unit_bytes` is that capacity and each point's `store` 1. `trace` goes first: `compass record --trace` refuses
-  a prefill running data-parallel ranks, so such a pair's calibration stops before `cal`'s hours.
-- `fits`: each side's step linear and host law on `cal`'s points, and the prefill step law on `trace`'s too, as the
-  package's were fitted, under no `COMPASS_` switch.
+  `store_unit_bytes` is that capacity and each point's `store` 1. The traced records go first: `compass record
+  --trace` refuses a prefill running data-parallel ranks, so such a pair's calibration stops before `cal`'s hours.
+- `fits`: each side's step linear and host law on `cal`'s points, and the prefill step law on the traced records'
+  too, as the package's were fitted, under no `COMPASS_` switch.
 - No `design`, `params` or switch in `run_switches`: no record sends a designed segment, and the package's laws were
   fitted and searched under none.
 
