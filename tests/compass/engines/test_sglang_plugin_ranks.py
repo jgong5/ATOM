@@ -5,12 +5,10 @@
 sockets to channels its LP holds in the adapter's topology, and a scheduler
 past TP rank 0 installs no runtime.
 
-SGLang is in no gate image, so the two modules the hooks read are stand-ins:
-`get_parallel` with the rank's coordinates, and the controller's
-`LoadBalanceMethod`.
+SGLang is in no gate image, so the module the hooks read is a stand-in:
+`get_parallel` with the rank's coordinates.
 """
 
-import enum
 import sys
 import types
 
@@ -26,11 +24,6 @@ PORTS = types.SimpleNamespace(
     detokenizer_ipc_name="ipc://output",
     tokenizer_ipc_name="ipc://reply",
 )
-
-
-class Balance(enum.Enum):
-    ROUND_ROBIN = 1
-    TOTAL_REQUESTS = 2
 
 
 class Socket:
@@ -49,11 +42,8 @@ def sglang(monkeypatch):
         "sglang": types.ModuleType("sglang"),
         "sglang.srt": types.ModuleType("sglang.srt"),
         "sglang.srt.runtime_context": types.ModuleType("rc"),
-        "sglang.srt.managers": types.ModuleType("managers"),
-        "sglang.srt.managers.data_parallel_controller": types.ModuleType("dpc"),
     }
     modules["sglang.srt.runtime_context"].get_parallel = lambda: parallel
-    modules["sglang.srt.managers.data_parallel_controller"].LoadBalanceMethod = Balance
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     return parallel
@@ -125,9 +115,7 @@ def test_a_server_dp_width_other_than_the_run_file_refuses(sglang, runtimes):
 
 
 def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
-    controller = types.SimpleNamespace(
-        load_balance_method=Balance.ROUND_ROBIN, workers=[Socket(), Socket()]
-    )
+    controller = types.SimpleNamespace(workers=[Socket(), Socket()])
     _construct(
         plugin._lp(_run(2), plugin._controller, plugin._controller_wired), controller
     )
@@ -138,15 +126,6 @@ def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
         {"controller->scheduler-dp0:request#dp0"},
         {"controller->scheduler-dp1:request#dp1"},
     ]
-
-
-def test_the_controller_refuses_a_load_aware_balance(sglang, runtimes):
-    controller = types.SimpleNamespace(
-        load_balance_method=Balance.TOTAL_REQUESTS, workers=[Socket(), Socket()]
-    )
-    hook = plugin._lp(_run(2), plugin._controller, plugin._controller_wired)
-    with pytest.raises(ValueError, match="round_robin"):
-        _construct(hook, controller)
 
 
 def test_the_detokenizer_takes_every_rank_s_outputs(sglang, runtimes):

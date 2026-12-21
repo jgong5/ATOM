@@ -75,8 +75,8 @@ def general() -> None:
         "sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup",
         lambda server_args: None,
     )
-    # A simulated rank computes nothing on the host: its threads bind to no
-    # NUMA node, so two ranks run on a host with one.
+    # SGLang binds threads only where the device is "cpu": the GPU serve a run
+    # models binds none, and only `Platform.device_type` makes this one bind.
     replace(
         "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
         lambda *, device: None,
@@ -175,14 +175,6 @@ def _controller(run: dict, port_args):
 
 
 def _controller_wired(manager, rt: clock.LPRuntime) -> None:
-    from sglang.srt.managers.data_parallel_controller import LoadBalanceMethod
-
-    if manager.load_balance_method is not LoadBalanceMethod.ROUND_ROBIN:
-        raise ValueError(
-            f"the DP controller balances by {manager.load_balance_method.name}, "
-            "which reads its schedulers' load through shared memory, outside "
-            "the run's channels: serve with --load-balance-method round_robin"
-        )
     # A rank's socket is bound at an address SGLang draws as it starts the rank.
     for r, socket in enumerate(manager.workers):
         socket.wrap(rt, (clock.channel_of(rt, f"request#dp{r}"),))

@@ -68,8 +68,7 @@ on their own, so no LP has members. A scheduler sends its outputs through the
 detokenizer, and sends aborts, control replies and health-check answers to the
 frontend directly. Each hop's lookahead is the run file's `admission_s`,
 `ipc_s`, `ipc_out_s` or `stream_s`. The DP controller hands requests to the
-ranks round robin; it refuses the load-aware methods, which read the ranks'
-load through shared memory, outside the run's channels.
+ranks round robin.
 
 ## Checking the clock hooks
 
