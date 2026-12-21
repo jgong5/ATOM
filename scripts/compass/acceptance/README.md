@@ -70,3 +70,23 @@ measure memory` took of this configuration on an MI308X, each stating
 `assumed`; the script keys them at the run's platform and this tree's ATOM, so
 they are assumed on every device. `h100.json` runs on the H100 datasheet,
 building the model at `build_arch` `gfx942`.
+
+## `standalone.sh`
+
+```
+scripts/compass/acceptance/standalone.sh
+```
+
+Prints `STANDALONE_RC=<rc>`.
+
+It needs no GPU and no ATOM, and runs in the CPU gate container with access to
+PyPI and download.pytorch.org. It makes a fresh virtualenv, installs torch's
+CPU wheel into it, then the `compass` distribution (`compass/pyproject.toml`)
+from a copy of `compass/`, so the build writes nothing into the tree. With the
+tree off `sys.path`, it imports every module under `compass.core`,
+`compass.cost` and `compass.pricing`, found by `pkgutil.walk_packages`, and
+fails on a module that does not import and on any `atom` module in
+`sys.modules`, naming each. A third-party import those modules need and the
+distribution does not declare fails the import. `OUT` names the directory that
+gets the virtualenv and keeps it; by default it is a new temporary directory,
+deleted on exit.
