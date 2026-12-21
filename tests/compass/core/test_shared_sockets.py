@@ -65,7 +65,7 @@ def _read(sock, n):
     while len(sock.buf) < n:
         assert sock.raw.poll(5000)
         sock.pull()
-    return sorted((ch, seq, bytes(payload)) for ch, _, seq, payload in sock.buf)
+    return sorted((ch, seq, bytes(payload)) for ch, _, seq, (payload,) in sock.buf)
 
 
 def test_a_router_sends_on_the_channel_its_peer_named(ctx, table):
@@ -78,7 +78,8 @@ def test_a_router_sends_on_the_channel_its_peer_named(ctx, table):
     ]
     for dealer in dealers:  # the handshake, outside the run
         dealer.send(b"ready")
-    got = sorted(router.recv_multipart() for _ in dealers)
+    shadow = zmq_shim._Socket.shadow(router)  # read as vLLM's asyncio ROUTER is
+    got = sorted(shadow.recv_multipart() for _ in dealers)
     assert got == [[b"\x00\x00", b"ready"], [b"\x01\x00", b"ready"]]
 
     for rt in (hub, *(rt for rt, _ in peers)):

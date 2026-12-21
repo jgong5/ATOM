@@ -18,6 +18,9 @@ What each group defends:
   the declaration changes nothing.
 * **The cycle.** A decode frontend whose engine waits in TAR has its ceiling
   at its grant plus the stream's way back, 3.06 ms past it, not 1.5 ms.
+* **A prefill frontend's answer under the decode lead.** A request it refuses
+  after its engine stepped reaches traffic on ``answer`` through the router,
+  whether its engine's output or its finish provoked the refusal.
 * **Nothing else changes, on generated runs.** LPs whose sends follow a
   declaration get every grant, and the authority keeps the timeline, of a run
   without local grants, in fewer calls than without the declaration.
@@ -37,7 +40,8 @@ from atom.compass.clock import (
 )
 from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import kind_of
-from compass.engines.atom.topology import prefill_decode_table
+from compass.core.clock.channels import DecodeLead
+from compass.engines.atom.topology import FINISH, prefill_decode_table
 from tests.compass.clock import test_grant_rule as generated
 
 INF = math.inf
@@ -54,11 +58,11 @@ STREAM, RELAY_IN = "frontend-D0->router:stream", "frontend-P0->router:relay"
 HTTP_IN = "traffic->router:http"
 
 
-def _table(reactions=None, stream_bypass=False):
+def _table(reactions=None, stream_bypass=False, lead=None):
     """The 8P16D C1228 table: 4 prefill deployments at DP 2 and 4 decode ones
-    at DP 4 behind LP router, with `stream_bypass` as the run file gives it.
-    `reactions` replaces the router's declaration when given; ``{}`` declares
-    that every kind reacts on every channel."""
+    at DP 4 behind LP router, with `stream_bypass` and the decode lead `lead`
+    as the run file gives them. `reactions` replaces the router's declaration
+    when given; ``{}`` declares that every kind reacts on every channel."""
     table = prefill_decode_table(
         admission_s=FLOOR,
         ipc_s=1e-5,
@@ -71,6 +75,7 @@ def _table(reactions=None, stream_bypass=False):
         prefill=4,
         decode=4,
         stream_bypass=stream_bypass,
+        decode_lead=lead,
     )
     if reactions is not None:
         table.mark_reactions(ROUTER, reactions)
@@ -261,6 +266,28 @@ def test_a_decode_frontend_s_ceiling_passes_the_router_s_relay_hop(reactions, ba
     [(lp, g, released)] = ca.on_request(FD, TAR, 0.002, [])
     assert (lp, g) == (FD, 0.002)
     assert released.ceiling == pytest.approx(0.002 + back)
+
+
+# --- a prefill frontend's answer under the decode lead ------------------------
+
+
+@pytest.mark.parametrize("kind", ["output", FINISH])
+def test_under_the_decode_lead_a_prefill_frontend_answers_after_its_engine_stepped(
+    kind,
+):
+    """A prefill that fails once its engine stepped answers with a refusal on
+    ``answer``: from its engine's output or finish, traffic is that path's
+    lookahead away, the stream's hop plus the router's, where without the
+    declaration a finish reached it only through a relay and a decode stream
+    (3.06 ms), and an output through a prefill step before them (32 ms)."""
+    table = _table(lead=DecodeLead(0.029, 0.0018))
+    answer = table.lookahead("frontend-P0->router:answer") + table.lookahead(
+        "router->traffic:answer"
+    )
+    assert answer == pytest.approx(FLOOR + ROUTER_S)
+    assert table.reach(f"engine-P0->frontend-P0:{kind}#dp0", TRAFFIC) == (
+        pytest.approx(answer)
+    )
 
 
 # --- nothing else changes, on generated runs ----------------------------------

@@ -173,7 +173,7 @@ def test_the_relay_sends_every_put_stamped_at_its_put(ctx):
     while len(rx.buf) < 4:
         assert pull.poll(5000)
         rx.pull()
-    assert [f[3].bytes for f in rx.buf] == [b"ready", b"a", b"b", b"c"]
+    assert [f[3][0].bytes for f in rx.buf] == [b"ready", b"a", b"b", b"c"]
     stamps = {(OUT, 0): IPC, (OUT, 1): 0.5 + IPC, (OUT, 2): 0.7 + IPC}
     assert rx_rt.unreleased == stamps
     assert _requests(rt) == [
@@ -225,7 +225,7 @@ def test_a_router_puts_the_header_after_the_identity_frame(ctx):
     assert dealer.poll(5000)
     rx.pull()
     assert rt.unreleased == {(REQ, 0): IPC}
-    assert [f[3].bytes for f in rx.buf] == [b"req"]
+    assert [f[3][0].bytes for f in rx.buf] == [b"req"]
 
 
 def test_a_duplicate_seq_is_refused_on_read(ctx):
@@ -406,7 +406,7 @@ def test_reading_a_socket_stops_at_its_last_frame_without_a_failed_read(ctx):
     assert pull.poll(5000)
     rx.pull()
     rx.pull()
-    assert [f[3].bytes for f in rx.buf] == [b"p0", b"p1"]
+    assert [f[3][0].bytes for f in rx.buf] == [b"p0", b"p1"]
     assert reads.empty == 0
 
 
