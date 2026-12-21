@@ -186,21 +186,23 @@ def test_a_layout_measured_into_out_s_readings_store_is_searchable_from_there(
         assert named["TP2"]["made_by"] == []
 
 
-def test_a_side_with_no_speculative_words_keeps_its_layouts_with_and_without(
+def test_a_side_with_no_speculative_words_takes_the_recipe_s_mtp_each_layout_once(
     tmp_path, stubbed, resolving  # noqa: F811
 ):
-    # The prefill side states speculative words, the decode side none: its
-    # two copies of each layout resolve alike but are paired apart.
+    # The prefill side states speculative words, the decode side none: each
+    # side's layouts are listed once, with them.
     rule = {"when": {"side": "prefill", "mtp": True}, "args": {"--max-num-seqs": 64}}
     budget_space(tmp_path, layouts=[rule])
     publish_readings(tmp_path / "store", tp_alone(stubbed.config, ["-tp", "1"]))
 
     held = listed(tmp_path)
 
-    decode = {(o["name"], o["mtp"]): o for o in held["sides"]["decode"]}
-    assert decode[("TP1", True)]["state"] == "searchable"
-    assert decode[("TP1", False)]["state"] == "searchable"
-    assert decode[("TP1.ICP", False)]["same_as"] == ["TP1", False]
+    for laid in held["sides"].values():
+        assert {o["mtp"] for o in laid} == {True}
+        assert len(_named(laid)) == len(laid)
+    decode = _named(held["sides"]["decode"])
+    assert decode["TP1"]["state"] == "searchable"
+    assert decode["TP1.ICP"]["same_as"] == ["TP1", True]
 
 
 def test_a_layout_the_roofline_leaves_unclassified_is_refused_with_its_line(
