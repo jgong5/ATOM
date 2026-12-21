@@ -91,6 +91,7 @@ class Module:
         self.tree = ast.parse(path.read_text())
         self.items = []  # (names, node, lines)
         self.defs = {}  # name -> item index
+        self.rebound = []  # (item index, index of its name's earlier binding)
         self.code = []  # other top-level statements
         self.main = None
         imports = []
@@ -129,6 +130,8 @@ class Module:
             [node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])]
         )
         for name in names:
+            if name in self.defs:
+                self.rebound.append((len(self.items), self.defs[name]))
             self.defs[name] = len(self.items)
         self.items.append((names, node, node.end_lineno - first + 1))
 
@@ -189,6 +192,10 @@ class Census:
         for m, mod in self.mods.items():
             for i, (_, node, _) in enumerate(mod.items):
                 self.reads[m, i] = self._reads(m, node, own=i)
+            # Code between two bindings of a name reads the earlier, and a read
+            # resolves to the later: the later reads the earlier, so both go together.
+            for later, earlier in mod.rebound:
+                self.reads[m, later][1].add((m, earlier))
         self.readers = defaultdict(set)
         self.mains = {}  # module -> (direct, deps) of its __main__ block
         for key, (_, deps) in self.reads.items():
