@@ -4547,18 +4547,22 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     # one that is a step's shape too is measured whole, as that step's
     own = {s: outputs for s, outputs in own.items() if s not in prefills}
     # a decode step stating G: the leaves its width's graphs lack, those that
-    # hold G among them, at its shape; a run prices the others at the width
-    gathered = {s for s, _ in steps if s.phase == "decode" and s.gathered is not None}
+    # hold G among them, at its shape; a run prices the others at the width.
+    # Both ordered as found, not by a per-process string hash
+    gathered = dict.fromkeys(
+        s for s, _ in steps if s.phase == "decode" and s.gathered is not None
+    )
+    apart = dict.fromkeys([*own, *gathered])
     # first, so a graph only `trace ops --population` traces refuses before any
     # point; the rungs too, which a decode's drafter's leaf below may join
     widths = {
         decode(s.seqs)._replace(verifies=s.verifies)
-        for s in {*own, *gathered}
+        for s in apart
         if s.phase == "decode"
     }
-    shapes = prefills | set(own) | gathered | widths | set(rungs)
+    shapes = prefills | set(apart) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
-    for s in {*own, *gathered}:
+    for s in apart:
         if s.phase == "prefill":
             prefills.add(s)
             continue
