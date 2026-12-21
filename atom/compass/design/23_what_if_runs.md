@@ -62,7 +62,7 @@ what-if (D161): only a switch does; a run on a copy of a stated input is a confi
 | No host laws | every host term 0 s and each hop at its floor | `compass run` without `--host-laws` | refused by the graders, outside the registry (D162) | yes | none |
 | Host and device time added | each forward charges its host segments plus its device time | `--host-additive`, run-file `host_additive` | a what-if | yes ([#4920](https://github.com/jgong5/ATOM/issues/4920)) | T1 moves it into the registry |
 | More KV cache, to unbounded | each engine's KV pool times a factor | `--kv-blocks-factor F`, or `prefill=F,decode=G` | a what-if | no | T3 (D166) |
-| Faster prefill or decode | each forward's device seconds of a kind times a factor | `--device-time-factor prefill=F[,decode=G]` | a what-if | no | T4 (D167) |
+| Faster prefill or decode | each forward's device seconds of a kind times a factor | `--device-time-factor prefill=F`, `decode=G`, or `prefill=F,decode=G` | a what-if | no | T4 (D167) |
 | The KV link | latency, bandwidth, derate, NIC rate | a `--network` file; `--kv-over-network` | a configuration | yes | none (D168) |
 | The Store's speed and size | the entry's terms, capacity, lease and eviction | a copy of the entry | a configuration | yes | none (D168) |
 | The router's CPU | a fitted queue in front of the router | `deploy.sh`'s `COMPASS_ROUTER_QUEUE` | a configuration | yes (`compass/tools/drive/router_queue.py`) | none (D168) |
@@ -312,7 +312,9 @@ side key there is refused by name. "Unbounded" is a factor large enough that the
 
 ### D167. `--device-time-factor` scales device time by side or forward kind
 
-`compass run --device-time-factor prefill=F[,decode=G]`, each above 0 and not 1, is one
+`compass run --device-time-factor prefill=F,decode=G` scales both kinds; either key alone
+scales its kind, and the kind not named keeps its device time, as a side not named keeps
+its pool under `--kv-blocks-factor` (D166). Each factor is above 0 and not 1, one
 registered what-if key. `compass/cost/registry.py: build_backend` composes a wrapper over
 the run's backend, as it composes `StepFallbackBackend`. The wrapper multiplies each
 forward's device seconds by its factor (below), a decode's target and draft passes alike,
@@ -323,7 +325,8 @@ roofline alike.
 Which factor a forward takes:
 
 - Under P/D, its side's (`compass/cost/deployment.py: Deployment.side`): the prefill
-  factor on the prefill side, the decode factor on the decode side.
+  factor on the prefill side, the decode factor on the decode side; a side whose kind is
+  not named keeps its device time.
 - On one server, its kind's. A forward with a prefill row takes the prefill factor, a
   middle chunk among them (`compass/engines/atom/runner/overrides.py: FORWARD_KINDS`, a
   prefill chunk that produces no output). A DP rank's dummy forward (`overrides.py:
@@ -332,19 +335,21 @@ Which factor a forward takes:
   Every other forward takes the decode factor.
 
 The wrapper's `least_output_step_s` is the inner backend's times the least factor it
-applies. The decode lead (`01` D3.7) declares from `compass/engines/atom/topology.py:
-least_output_step`, which builds each law's backend apart from the run's; T4 passes the
-run file's factor key to that `build_backend` too, so the step it declares is the
-wrapper's and never exceeds a scaled one.
+applies, 1 for a kind not named. The decode lead (`01` D3.7) declares from
+`compass/engines/atom/topology.py: least_output_step`, which builds each law's backend
+apart from the run's; T4 passes the run file's factor key to that `build_backend` too, so
+the step it declares is the wrapper's and never exceeds a scaled one.
 
 LLM-Booster#841 scaled a kind's fixed and per-token work apart (prefill per-token x0.8 gave +5.9%
 throughput, prefill fixed x0.5 +1%). That split is a later extension of this flag's
 syntax, a kind's key split into parts, which only a step linear law's form can price; no
 task builds it now.
 
-- Basis. The owner on #5150, 2026-12-21 (answer 2). principle: `01` D4 (a forward's charge
-  composes the backend's device time with host time, by one recurrence per runner), so
-  device time has one seam whatever the backend. code: `compass/cost/fallback.py:
+- Basis. The owner on #5150, 2026-12-21: answer 2 names the flag and gives the KV factor
+  Q8's syntax, a side not named keeping its own; answer 3 has S2 scale prefill or decode,
+  so either key stands alone. principle: `01` D4 (a forward's charge composes the
+  backend's device time with host time, by one recurrence per runner), so device time has
+  one seam whatever the backend. code: `compass/cost/fallback.py:
   StepFallbackBackend` wraps a backend and replaces its terms' provenance; `compass/cost/base.py:
   CostBackend.least_output_step_s` is the bound a wrapper must keep;
   `compass/engines/atom/topology.py: least_output_step` calls `build_backend({STEP_LINEAR:
@@ -353,12 +358,15 @@ task builds it now.
   priced at 0 s, which a factor of 0 makes of the roofline term a step grid run falls
   through to. README glossary: declared is "the method of a term some input of which is
   assumed".
-- Rejected: port `COMPASS_WHATIF`'s parts: fixed, per-token, draft and host per side; Store
-  load, save and master; the P/D link. Its split exists only in a step linear law's form,
-  it is a variable (D163), and its Store and link factors repeat what an entry copy or
-  network file states (D168). Also rejected: refuse the factor beside `--decode-lead`. A
-  what-if compares a variant with its baseline under the same configuration (the skill's
-  Steps 4 to 6), so no deployment run with the decode lead could take the factor.
+- Rejected: port `COMPASS_WHATIF`'s parts: fixed, per-token, draft and host per side;
+  Store load, save and master; the P/D link. Its split exists only in a step linear
+  law's form, it is a variable (D163), and its Store and link factors repeat what an
+  entry copy or network file states (D168). Also rejected: both keys required, a
+  decode-only change writing `prefill=1`. A factor of 1 takes no effect, so it is
+  refused, as `--kv-blocks-factor` refuses one. Also rejected: refuse the factor beside
+  `--decode-lead`. A what-if compares a variant with its baseline under the same
+  configuration (the skill's Steps 4 to 6), so no deployment run with the decode lead
+  could take the factor.
 
 ### D168. Every other assumption stays a stated input
 
@@ -559,7 +567,7 @@ what-if blocks in a space (D163); any change in jgong5/atom_profiling_skills.
 | T1 the registry (D162) | `compass/engines/atom/run/__init__.py`, `compass/engines/atom/drive/run.py`, `scripts/compass/deploy.sh`, `compass/tools/validate/runs.py`, `scripts/compass/one_real.py`, `scripts/compass/compare_dashboard.py`, `compass/tools/report/html.py`, `compass/tools/report/prometheus.py` | a run, `compass run`'s and `deploy.sh`'s, holding each registered key, `host.skip` and `host_additive` among them, refused by each reader naming the key, and titled a what-if |
 | T2 `--host-skip` (D165) | `compass/engines/atom/drive/runfile.py` | the named segments cost 0 s in every host entry, both sides of a P/D run; refused with no host laws and for an unknown segment |
 | T3 `--kv-blocks-factor` (D166) | `compass/engines/atom/drive/runfile.py`, `compass/engines/atom/runner/overrides.py` | each side's pool, and the whole deployment's, times its factor; a side key refused on one server; a start at F = 10 on S1's deployment with its CPU and memory |
-| T4 `--device-time-factor` (D167) | `compass/cost/registry.py`, a wrapper module under `compass/cost/`, `runfile.py`, `compass/engines/atom/topology.py` | each kind's device seconds times its factor, `declared`, a middle chunk's and a DP dummy's as D167 says; its least output step and the decode lead's scaled; a factor of 0 refused; host time unchanged |
+| T4 `--device-time-factor` (D167) | `compass/cost/registry.py`, a wrapper module under `compass/cost/`, `runfile.py`, `compass/engines/atom/topology.py` | each kind's device seconds times its factor, `declared`, a middle chunk's and a DP dummy's as D167 says; `decode=G` alone leaves prefill unscaled, and `prefill=F` alone decode; its least output step and the decode lead's scaled; a factor of 0 refused; host time unchanged |
 | T5 advice's `router` field (D171), as [#3496](https://github.com/jgong5/ATOM/issues/3496) | `compass/tools/advice/space.py`, `compass/tools/advice/simulate.py` | a block's router arguments reach the point's router after Compass's own; two blocks setting them apart refused |
 | T6 advice's `seeds` (D171) | `compass/tools/advice/space.py`, `simulate.py`, the result table | each point once per seed under its send-order seed; seed means and each seed's value |
 | T7 the clock axes (D173) | `scripts/compass/client.sh` | `client_run.json` states the records' epoch and the series' origin |
@@ -583,7 +591,7 @@ setting listed here with how to set it, and S1 and S2 linked with their runs.
 | D164 | ATOM's settings are listed one row per family, linking the what-if skill's coverage.md; tasks only for what this topic adds and the scenarios need; a refused or unverified setting is listed with its issue. | 2026-12-21 (#5150) |
 | D165 | `--host-skip SEG[,SEG...]` writes `skip` into every host entry, taking no side; refused with no host laws and for a segment outside `SEGMENTS`. | 2026-12-21 (#5150) |
 | D166 | `--kv-blocks-factor F` or `prefill=F,decode=G` multiplies each engine's KV pool after ATOM's budget arithmetic; a side key is refused on one server. | 2026-12-21 (#5150) |
-| D167 | `--device-time-factor prefill=F[,decode=G]`, each above 0, scales each forward's device seconds by side under P/D and by kind on one server through a wrapper `build_backend` composes, its terms `declared` and its least output step scaled, the decode lead's too; the fixed and per-token split is a later extension. | 2026-12-21 (#5150) |
+| D167 | `--device-time-factor prefill=F,decode=G`, either key alone too, the kind not named unscaled, each above 0, scales each forward's device seconds by side under P/D and by kind on one server through a wrapper `build_backend` composes, its terms `declared` and its least output step scaled, the decode lead's too; the fixed and per-token split is a later extension. | 2026-12-21 (#5150) |
 | D168 | The KV link, the Store, acceptance, the router's CPU and the card stay stated inputs; a run on a copy of one is a configuration. | 2026-12-21 (#5150) |
 | D169 | A bundle's replay takes the what-if flags and changes that keep its keys, refusing a change that moves one, its comparison leaving the registry's keys out; amends `19` D122. | 2026-12-21 (#5150) |
 | D170 | Route 6 sends both kinds to one what-if skill, which gains the assumption switches and is renamed `compass-whatif`. | 2026-12-21 (#5150) |
