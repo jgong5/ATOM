@@ -488,6 +488,7 @@ impl PrefillError {
     /// Reading the body also records the worker's outcome.
     async fn from_response(response: WorkerResponse) -> Self {
         let status = response.status();
+        crate::compass_router::refused(response.headers(), true);
         let stamp = (response.headers())
             .get(crate::compass_router::ANSWER_HEADER)
             .cloned();
@@ -2374,6 +2375,7 @@ impl PDRouter {
         decode_guard: impl Send + Unpin + 'static,
         decode: Arc<dyn Worker>,
     ) -> Response {
+        crate::compass_router::refused(res.headers(), false);
         let status = res.status();
 
         if context.is_stream {

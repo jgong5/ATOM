@@ -57,7 +57,9 @@
 //! A frontend's refusal carries its stamp in a `compass` header
 //! (`compass/core/carriers.py`), naming its channel to the router, `answer`
 //! from prefill, else decode's stream kind: it is held there and goes on to
-//! traffic, restamped in the header ([`Lp::answered`]). A request answered
+//! traffic, restamped in the header ([`Lp::answered`]). The loads its request
+//! holds stay held until that turn drops them, as a cancel's does ([`refused`]).
+//! A request answered
 //! with any other failure once its relay has gone to decode ends the run,
 //! naming the failure: decode would wait on the clock for it.
 
@@ -74,7 +76,7 @@ use std::{
 use axum::{
     body::Body,
     extract::Request,
-    http::{HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -278,9 +280,9 @@ struct Lp {
 
 /// Where a request is: the outbound channel it last went on, the worker's
 /// base URL and its seq there, its decode's base URL until it goes there, and
-/// the loads it holds ([`cancellable`]). Under a chunked transfer it is at its
-/// decode too until its prefill reply is drained: `also`, that channel, base
-/// URL and seq.
+/// the loads it holds ([`cancellable`]), those its refusal ends kept held
+/// ([`refused`]). Under a chunked transfer it is at its decode too until its
+/// prefill reply is drained: `also`, that channel, base URL and seq.
 #[derive(Default)]
 struct Placed {
     channel: String,
@@ -289,6 +291,16 @@ struct Placed {
     decode: String,
     also: Option<(String, String, u64)>,
     loads: Vec<Weak<parking_lot::Mutex<Option<WorkerLoadGuard>>>>,
+    refused: Vec<Load>,
+}
+
+impl Placed {
+    /// Drop the loads the request still holds.
+    fn drop_loads(&self) {
+        for load in self.loads.iter().filter_map(Weak::upgrade) {
+            load.lock().take();
+        }
+    }
 }
 
 /// A load a request holds, which its cancel drops if it is still held then.
@@ -537,9 +549,7 @@ impl Lp {
     fn cancel(&self, mut turn: Turn, seq: u64, path: &str) -> Response {
         let placed = self.requests.lock().remove(&seq);
         if let Some(at) = placed {
-            for load in at.loads.iter().filter_map(Weak::upgrade) {
-                load.lock().take();
-            }
+            at.drop_loads();
             for (to, url, seq) in std::iter::once((at.channel, at.url, at.seq)).chain(at.also) {
                 // On a relay the stamp rides in the body, elsewhere in `tracestate`.
                 let stamp = entry(turn.send(&to));
@@ -568,8 +578,8 @@ impl Lp {
     /// [`ANSWER_HEADER`], `a=<arrival>;s=<seq>;c=<channel>`, is held as the
     /// message it stamps on that channel, and goes on to traffic on the
     /// router's channel of its kind, restamped in the same header; its request
-    /// ends. Any other failure of a request whose relay went to decode ends
-    /// the run, naming it: decode then waits on the clock for the request that
+    /// ends, dropping the loads it still holds. Any other failure of a request
+    /// whose relay went to decode ends the run, naming it: decode then waits on the clock for the request that
     /// relay names, which never comes.
     async fn answered(&self, seq: u64, mut response: Response) -> Response {
         if response.status().is_success() {
@@ -584,7 +594,9 @@ impl Lp {
             let mut turn = self.hold(from, stamp(&text).1).await;
             let to = format!("router->traffic:{}", kind(from));
             let (arrival, sent) = turn.send_after(&to, Some(Job::Event));
-            self.requests.lock().remove(&seq);
+            if let Some(at) = self.requests.lock().remove(&seq) {
+                at.drop_loads();
+            }
             let value = format!("a={arrival:?};s={sent};c={to}");
             let value = HeaderValue::from_str(&value).expect("a stamp is a header value");
             response.headers_mut().insert(ANSWER_HEADER, value);
@@ -743,6 +755,25 @@ pub fn cancellable(loads: [WorkerLoadGuard; 2]) -> [Load; 2] {
         }
     }
     loads
+}
+
+/// The request being handled got a worker answer with `headers`: where they
+/// carry a refusal's [`ANSWER_HEADER`], the loads that refusal ends, both
+/// from prefill (`by_prefill`), else decode's, stay held past the handler's
+/// return until the refusal's turn drops them ([`Lp::answered`]). A prefill
+/// load a decode refusal leaves is not kept: it drops at its own turn, or at
+/// the refusal's if still held then.
+pub fn refused(headers: &HeaderMap, by_prefill: bool) {
+    let Some(lp) = LP.get().filter(|_| headers.contains_key(ANSWER_HEADER)) else {
+        return;
+    };
+    let Ok(seq) = REQUEST.try_with(|h| h.borrow().seq) else {
+        return;
+    };
+    if let Some(at) = lp.requests.lock().get_mut(&seq) {
+        let ended = at.loads.iter().skip(usize::from(!by_prefill));
+        at.refused = ended.filter_map(Weak::upgrade).collect();
+    }
 }
 
 /// Request header `name`'s `value` as it goes to the worker at base URL `to`:
