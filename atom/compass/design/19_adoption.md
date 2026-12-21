@@ -679,7 +679,7 @@ router policy the replay does not model.
    last, the one meeting the SLO with the most throughput per GPU: 2P1D P DEP2 +
      D DEP4 (DEP2-DEP4-mtp-2p1d-c256), 8 of 12 GPUs, its throughput per GPU, <t>
    no answer, recommendation or runner-up by name; in D111's table these three rows
-     with their SLO marks, none marked
+     with their SLO marks, none recommended
 ```
 
 The rows are the requirement's rules on the prototype's inputs for these pairs (estimator
