@@ -222,7 +222,7 @@ def _frontend(run: dict):
         rt = _runtime(FRONTEND, run, port_args)
         orig(self, server_args, port_args, *args, **kwargs)
         channels = (clock.channel_of(rt, "output"), clock.channel_of(rt, "reply#dp0"))
-        self.recv_from_detokenizer._wrap(rt, channels)
+        self.recv_from_detokenizer.wrap(rt, channels)
         http_server.app.add_middleware(loop.HttpChannel, stamp=stamp)
         rt.start_run()
 
