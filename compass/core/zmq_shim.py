@@ -63,6 +63,17 @@ class _Socket:
     def __exit__(self, *exc) -> None:
         self.close()
 
+    @staticmethod
+    def shadow(sock) -> "_Socket":
+        """A sync socket over `sock`'s; of a channel socket, asyncio's among
+        them, that channel's, holding the same messages read."""
+        if not isinstance(sock, clock.WrappedSocket):
+            return _Socket(_zmq.Socket.shadow(sock))
+        view = _Socket(sock.raw)
+        view._wrap(sock.rt, sock.into)
+        view.buf, view.relay = sock.buf, sock.relay
+        return view
+
     def bind(self, addr: str) -> None:
         self.raw.bind(addr)
         self._name(addr)
