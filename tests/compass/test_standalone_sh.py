@@ -13,6 +13,7 @@ reaches an index.
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -25,19 +26,21 @@ PYTHON3 = f"""#!/usr/bin/env bash
 set -e
 [ "$1 $2" = "-m venv" ]
 "{sys.executable}" -m venv --without-pip "$3"
-# bin/python links to the interpreter: written in place, it would overwrite it.
-cat > "$3/bin/python.planted" <<'EOF'
+# bin/python links to the interpreter, and under an interpreter named python
+# bin/python3 links to bin/python: moved aside, the stub written in its place
+# neither overwrites the interpreter nor execs itself.
+mv "$3/bin/python" "$3/bin/python.real"
+cat > "$3/bin/python" <<'EOF'
 #!/usr/bin/env bash
 bin=$(dirname -- "$0")
 if [ "$1 $2 $3" = "-m pip install" ]; then
     src=${{@: -1}}
-    [ ! -d "$src" ] || cp -r "$src" "$("$bin/python3" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+    [ ! -d "$src" ] || cp -r "$src" "$("$bin/python.real" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
     exit 0
 fi
-exec "$bin/python3" "$@"
+exec "$bin/python.real" "$@"
 EOF
-chmod +x "$3/bin/python.planted"
-mv -f "$3/bin/python.planted" "$3/bin/python"
+chmod +x "$3/bin/python"
 """
 
 LOADS_ATOM = "import sys, types\nsys.modules['atom'] = types.ModuleType('atom')\n"
@@ -58,14 +61,21 @@ def planted(tmp_path):
 
 
 def run(root, env, out):
-    return subprocess.run(
+    # Its own session, so a timeout kills the script's children too.
+    with subprocess.Popen(
         ["bash", str(root / "scripts/compass/acceptance/standalone.sh")],
         env={**env, "OUT": str(out)},
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        check=False,
-        timeout=300,
-    )
+        start_new_session=True,
+    ) as script:
+        try:
+            stdout, stderr = script.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
+            os.killpg(script.pid, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(script.args, script.returncode, stdout, stderr)
 
 
 def test_a_rerun_in_its_own_out_checks_the_current_tree_and_names_a_loaded_atom(
