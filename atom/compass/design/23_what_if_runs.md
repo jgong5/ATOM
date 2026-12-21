@@ -257,7 +257,7 @@ leaves unverified at the head gets a row with its tier and existing issue, no A2
 - Rejected: one row and one task per ATOM setting. Two copies drift, and several refused
   settings are engine-coverage projects of their own that A2 does not name.
 
-### D165. `--host-skip` sets the host entry's `skip`
+### D165. `--host-skip` sets every host entry's `skip`
 
 `compass run --host-skip SEG[,SEG...]` writes `skip` into every host entry the run file
 holds, a registered what-if key: the named forward segments cost 0 s on every instance,
@@ -271,9 +271,9 @@ host laws, where it would take no effect, and for a segment outside `SEGMENTS`
   entry per engine config, not per side (`compass/engines/atom/run/__init__.py: entries`,
   `_host_term`; `compass/engines/atom/topology.py: least_intake` tells the decode side's
   entries apart only by their DP width), so a side's skip has no entry of its own where
-  both sides share one. principle: `13` D79 rule 2 and D80 (no user writes the run file); agent-team's default principles, *Make illegal
-  states unrepresentable; fail fast* ("a setting that would take no effect is refused when
-  it is validated"). [#5034](https://github.com/jgong5/ATOM/pull/5034)
+  both sides share one. principle: `13` D79 rule 2 and D80 (no user writes the run file);
+  agent-team's default principles, *Make illegal states unrepresentable; fail fast* ("a
+  setting that would take no effect is refused when it is validated"). [#5034](https://github.com/jgong5/ATOM/pull/5034)
   measured no host laws at 8.5/4.5/1.9% mean error (TTFT p90, TPOT p90, throughput per
   GPU) against the max form's 4.5/3.5/1.6%: segment and whole-host answers differ.
 - Rejected: document the law-file edit. The user then edits a calibrated artifact by hand,
@@ -310,12 +310,12 @@ side key there is refused by name. "Unbounded" is a factor large enough that the
   `--kv-unbounded` switch loses as well: a pool no admission waits for still evicts a
   prefix cache the workload outgrows.
 
-### D167. `--device-time-factor` scales device time by forward kind
+### D167. `--device-time-factor` scales device time by side or forward kind
 
 `compass run --device-time-factor prefill=F[,decode=G]`, each above 0 and not 1, is one
 registered what-if key. `compass/cost/registry.py: build_backend` composes a wrapper over
 the run's backend, as it composes `StepFallbackBackend`. The wrapper multiplies each
-forward's device seconds by its kind's factor, a decode's target and draft passes alike,
+forward's device seconds by its factor (below), a decode's target and draft passes alike,
 and states each scaled term `declared`, its note naming the factor. Host segments, hops,
 the KV link and the Store keep their prices. It serves step linear laws and the step
 roofline alike.
@@ -332,8 +332,7 @@ Which factor a forward takes:
   Every other forward takes the decode factor.
 
 The wrapper's `least_output_step_s` is the inner backend's times the least factor it
-applies. The
-decode lead (`01` D3.7) declares from `compass/engines/atom/topology.py:
+applies. The decode lead (`01` D3.7) declares from `compass/engines/atom/topology.py:
 least_output_step`, which builds each law's backend apart from the run's; T4 passes the
 run file's factor key to that `build_backend` too, so the step it declares is the
 wrapper's and never exceeds a scaled one.
@@ -345,8 +344,8 @@ task builds it now.
 
 - Basis. The owner on #5150, 2026-12-21 (answer 2). principle: `01` D4 (a forward's charge
   composes the backend's device time with host time, by one recurrence per runner), so
-  device time has one seam whatever the backend. code: `compass/cost/fallback.py: StepFallbackBackend` wraps a
-  backend and replaces its terms' provenance; `compass/cost/base.py:
+  device time has one seam whatever the backend. code: `compass/cost/fallback.py:
+  StepFallbackBackend` wraps a backend and replaces its terms' provenance; `compass/cost/base.py:
   CostBackend.least_output_step_s` is the bound a wrapper must keep;
   `compass/engines/atom/topology.py: least_output_step` calls `build_backend({STEP_LINEAR:
   law}, Deployment())`, so a wrapper only the run's backend holds never reaches the decode
