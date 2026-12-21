@@ -58,10 +58,10 @@
 //! (`compass/core/carriers.py`), naming its channel to the router, `answer`
 //! from prefill, else decode's stream kind: it is held there and goes on to
 //! traffic, restamped in the header ([`Lp::answered`]). The loads its request
-//! holds stay held until that turn drops them, as a cancel's does ([`refused`]).
-//! A request answered
-//! with any other failure once its relay has gone to decode ends the run,
-//! naming the failure: decode would wait on the clock for it.
+//! holds stay held until that turn drops them, as a cancel's does
+//! ([`refused`]). A request answered with any other failure once its relay has
+//! gone to decode ends the run, naming the failure: decode would wait on the
+//! clock for it.
 
 use std::{
     cell::RefCell,
@@ -579,8 +579,8 @@ impl Lp {
     /// message it stamps on that channel, and goes on to traffic on the
     /// router's channel of its kind, restamped in the same header; its request
     /// ends, dropping the loads it still holds. Any other failure of a request
-    /// whose relay went to decode ends the run, naming it: decode then waits on the clock for the request that
-    /// relay names, which never comes.
+    /// whose relay went to decode ends the run, naming it: decode then waits on
+    /// the clock for the request that relay names, which never comes.
     async fn answered(&self, seq: u64, mut response: Response) -> Response {
         if response.status().is_success() {
             return response;
@@ -762,7 +762,8 @@ pub fn cancellable(loads: [WorkerLoadGuard; 2]) -> [Load; 2] {
 /// from prefill (`by_prefill`), else decode's, stay held past the handler's
 /// return until the refusal's turn drops them ([`Lp::answered`]). A prefill
 /// load a decode refusal leaves is not kept: it drops at its own turn, or at
-/// the refusal's if still held then.
+/// the refusal's if still held then. A second call for a request pins those
+/// loads again: the first pin keeps them.
 pub fn refused(headers: &HeaderMap, by_prefill: bool) {
     let Some(lp) = LP.get().filter(|_| headers.contains_key(ANSWER_HEADER)) else {
         return;
