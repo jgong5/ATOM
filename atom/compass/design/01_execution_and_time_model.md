@@ -1023,7 +1023,7 @@ side's from its own instance's entry, the one fitted under that instance's engin
 the top-level keys are prefill's, `decode_hops` holds decode's `ipc_s`, `ipc_out_s` and
 `stream_s`, and the write request, received by prefill, and the router's forward are
 prefill's. A hop no entry
-states takes one floor, 2^-14 s (`compass.engines.atom.topology.HOP_FLOOR_S`), and the run summary lists it under
+states takes one floor, 2^-14 s (`compass.core.clock.channels.HOP_FLOOR_S`), and the run summary lists it under
 `unmeasured_hops`. Not 0 s: a zero lookahead puts every serving run on the
 deadlock-recovery path (Invariants). Each hop is one value, the delay it charges.
 
@@ -1870,9 +1870,9 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
 
    | LP | provokes, at delay 0 unless named | promise | basis |
    |---|---|---|---|
-   | traffic | `stream`, `final`: `http` | `cancel`, to the earliest grace deadline of its running phases, kept while none runs; ends at its `+inf` grant | `compass_harness/strategy.py::ClockPhaseRunner._wait_for_event_with_timeout` cancels only when a phase's grace deadline fires, a timed event |
-   | `router` | `http`: `http`; `cancel`: `http`, `relay`; `relay`, `stream`, `final`: their own | none | first Ruling; `compass_router.rs` |
-   | `frontend-P<k>` | `http`, `output`: `request`, `control`; `finish`: `relay`, `request`, `control` | none | a relay is stamped only on a body with `kv_transfer_params` (`carriers.py::with_relay_stamp`), set at a request's finish (`kv/connector.py::request_finished`), absent from a rejected seq's output (`CoreManager._deliver_terminal_output`) |
+   | traffic | `stream`, `final`, `answer`: `http` | `cancel`, to the earliest grace deadline of its running phases, kept while none runs; ends at its `+inf` grant | `compass_harness/strategy.py::ClockPhaseRunner._wait_for_event_with_timeout` cancels only when a phase's grace deadline fires, a timed event |
+   | `router` | `http`: `http`; `cancel`: `http`, `relay`; `relay`, `stream`, `final`, `answer`: their own | none | first Ruling; `compass_router.rs` |
+   | `frontend-P<k>` | `http`: `request`, `control`, `answer`; `output`: `request`, `control`; `finish`: `relay`, `request`, `control` | none | a refusal is sent on `answer` as its request comes (`loop.py::_stamping_events`); a relay is stamped only on a body with `kv_transfer_params` (`carriers.py::with_relay_stamp`), set at a request's finish (`kv/connector.py::request_finished`), absent from a rejected seq's output (`CoreManager._deliver_terminal_output`) |
    | `frontend-D<k>` | `relay`: `request` and `control` after the least intake, `stream`, `final`; `output`: `stream`, `final` | none | `HttpChannel` charges a relayed request its service and intake before the app runs, and a cancel as decision 8 says; the output thread's engine sends are refused off the clock owner (`LPRuntime._require_owner`); the loop aborts only a stream that did not reach its end (`api_server.py::cleanup_stream`) |
    | `engine-P<k>` | every kind: `finish` after the least output step | decision 6 | a finish leaves only `postprocess`, after an output step's pull |
 
@@ -4044,7 +4044,7 @@ get disabled — not virtualized.
    |---|---|---|
    | `traffic->frontend-P:http` | Parses the body into a typed request and re-serializes it. `CompletionRequest` keeps unknown fields (`#[serde(flatten)]` on `CompletionRequest.other`, `completion.rs`); `ChatCompletionRequest` (`chat.rs`) has no such field, so **an unknown top-level chat field is dropped**. Request headers are forwarded by allow-list, `tracestate` included (`header_utils.rs::should_forward_request_header`), to decode as well. | The `compass` entry of the W3C `tracestate` header, e.g. `tracestate: compass=a:12.345;s:17`, added before any existing entry, as W3C Trace Context adds a new entry, so real tracing is unaffected. The same for chat and completion. |
    | `frontend-P->frontend-D:relay` | Takes `kv_transfer_params` from prefill's JSON, lets the ATOM adapter insert fields, and writes it into the decode body (`http_pd_router.rs::PDRouter::dispatch_atom_relay_internal`). | A field inside `kv_transfer_params`, added by frontend-P after the connector has emitted its blob (D6). frontend-D also receives the original `tracestate`, so a request carrying `kv_transfer_params` takes its stamp from there (relay channel), any other from `tracestate` (traffic channel). |
-   | `frontend-D->traffic:stream` | Streamed: passes the ATOM stream through byte for byte; `PDRouter::create_streaming_response` rewrites only with `return_logprob` and prefill logprobs, and the ATOM path has neither. Not streamed: returns decode's body unchanged with decode's response headers, less hop-by-hop ones (`header_utils.rs::preserve_response_headers`). | Streamed: an SSE comment line before each event, e.g. `: compass a=12.345 s=18`; SSE clients ignore lines starting with a colon. Not streamed: a `compass` response header, e.g. `compass: a=12.345;s=18`. |
+   | `frontend-D->traffic:stream` | Streamed: passes the ATOM stream through byte for byte; `PDRouter::create_streaming_response` rewrites only with `return_logprob` and prefill logprobs, and the ATOM path has neither. Not streamed: returns decode's body unchanged with decode's response headers, less hop-by-hop ones (`header_utils.rs::preserve_response_headers`). | Streamed: an SSE comment line before each event, e.g. `: compass a=12.345 s=18`; SSE clients ignore lines starting with a colon. A refusal not streamed: a `compass` response header naming its channel, e.g. `compass: a=12.345;s=18;c=frontend-D->traffic:stream`. |
 
    A single deployment (M1's stage 1 and M2's first gate, no router) uses the same carriers.
 
@@ -4070,7 +4070,10 @@ own process with the policy code untouched. It is (owner ruling on
   `ATOM_COMPASS_CLOCK_ENDPOINT` is set. A request (ingress layer), a prefill response
   (`PDRouter::dispatch_atom_relay_internal`) and each decode stream event
   (`PDRouter::create_streaming_response`) wait until released, and are handled one at a
-  time in (arrival, channel, seq) order. Each sends exactly one message on, stamped at
+  time in (arrival, channel, seq) order. So does a frontend's refusal, as the message
+  its `compass` response header names (`06`); it goes on to traffic on the router's
+  channel of its kind, `router->traffic:answer` from a prefill frontend, restamped in
+  the same header, and ends its request (`compass_router.rs::Lp::answered`). Each sends exactly one message on, stamped at
   its arrival plus the hop out's lookahead, which keeps every path's total, except a
   prefill response read after its request's cancel and a cancel whose request is
   nowhere (below), which send nothing; and, under a chunked transfer (below), a request

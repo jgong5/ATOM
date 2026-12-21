@@ -220,9 +220,11 @@ a part under ``stages``, which that stage reads (`host_part`)),
 or in its place ``replay`` (a real run's parity record directory, or for a
 prefill-decode run one holding each deployment's as ``prefill/`` and
 ``decode/``, ``prefill<k>/`` and ``decode<k>/`` above one of a side, and for a
-RapidServe run each engine's as ``prefill/`` and ``decode/``: each step
-ends when the real one did, by `atom.compass.parity.replay`, and the cost
-backend's price reaches only the cost record),
+RapidServe run each engine's as ``prefill/`` and ``decode/``, or a `compass
+record` real's ``steps/``, whose graded client run its own client sends again:
+each step ends when the real one did, by `atom.compass.parity.replay`, and the
+cost backend's price reaches only the cost record; its frontend stamps each
+HTTP intake, `_stamp_sim_intake`),
 ``machine`` (a machine spec mapping), ``store`` (the artifact
 store's root, where `memory` reads the configuration's memory readings) and
 ``backend`` (the backend's ``digest``
@@ -3294,6 +3296,7 @@ def runner(model_runner, tree) -> None:
                 f"this one also has {HOST_ADDITIVE}, which adds host and device "
                 "time the replay does not price"
             )
+        from compass.engines.atom import parity
         from compass.engines.atom.parity.replay import ReplayHost
 
         dp_rank = config.parallel_config.data_parallel_rank
@@ -3302,6 +3305,9 @@ def runner(model_runner, tree) -> None:
         name = _engine_name(config, run) or ""
         side = {"P": "prefill", "D": "decode"}.get(name[:1], "") + name[1:]
         replay = ReplayHost(Path(run["replay"]) / side, dp_rank, pp_rank)
+        # This run's own record's intake stamps, which its frontend writes.
+        if own := os.environ.get(parity.ENV):
+            replay.intake = Path(own) / INTAKE_RECORD
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
@@ -3681,7 +3687,7 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
         structure `at` and `shape`, as `capture.graph.to_json` writes it."""
         if (at, shape) in unpublished:
             return unpublished[at, shape]
-        key = lookup(store, at, shape)
+        key = lookup(store, at, shape, traced_source())
         return None if key is None else parsed(key)
 
     @functools.lru_cache(maxsize=64)
@@ -3711,7 +3717,7 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
         shape = Shape(phase, tokens, seqs, gathered, width, micro_batch)
         shape = shape._replace(verifies=verifies).at(dp, drafts)
         at = structure(config, phase, True, arch, output, draft, env, micro_batch)
-        key = lookup(store, at, str(shape))
+        key = lookup(store, at, str(shape), traced_source())
         missing = key is None
         if missing and dp > 1 and phase == "prefill" and not (draft or drafts):
             g = shape.gathered or dp * tokens
@@ -3724,12 +3730,12 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
         if missing and atom_args is not None and shape not in traced:
             traced.add(shape)
             lazily(shape)
-            key = lookup(store, at, str(shape))
+            key = lookup(store, at, str(shape), traced_source())
             missing = key is None
         if (at, str(shape)) in unpublished:
             return unpublished[at, str(shape)]["region"]
         if missing:
-            return missed(store, graph_key(at, str(shape))) or None
+            return missed(store, graph_key(at, str(shape), traced_source())) or None
         return parsed(key)["region"]
 
     if lazy is None:
@@ -3758,7 +3764,7 @@ def graph_readings(model: str) -> dict:
 
     unread = Reading("unread", f"no {Row.OP_GRAPH} depends on it")
     return {a.field: unread for a in Axis if a not in axes_of(Row.OP_GRAPH)} | {
-        **traced_under(),
+        **traced_under(traced_source()),
         "model": _file_digest(model, "config.json"),
     }
 
@@ -3775,7 +3781,7 @@ def load_graph(store, key, readings: dict):
     from compass.pricing.op.capture import source_of
 
     cells = dict(store.read(key).fingerprints[Row.OP_GRAPH].cells)
-    readings = readings | {"atom_src": source_of(store, key)}
+    readings = readings | {"atom_src": source_of(store, key, traced_source())}
     conditions = Conditions.of(**readings, engine_config=cells[Axis.ENGINE_CONFIG])
     return store.load(key, conditions=conditions, gates=GateState.of())
 
@@ -3785,14 +3791,33 @@ def _trace_process():
     capture's process-wide patches stay in it, and the runner its first trace
     builds steps every later one. It ends when the process that spawned it
     does, however that ends: the runner takes SIGTERM for its own exit, not
-    the process's."""
+    the process's, and a spawned process's exit, a raise's included, stops
+    it before joining its children (`_stop_trace_process`)."""
     import multiprocessing
+    import weakref
     from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing.util import Finalize
 
     from atom.utils import enable_orphan_reaping
 
     spawn = multiprocessing.get_context("spawn")
-    return ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)
+    tracing = ProcessPoolExecutor(
+        1, mp_context=spawn, initializer=enable_orphan_reaping
+    )
+    # A spawned process's exit runs its finalizers, joins its children, and
+    # only then runs the hook that stops an executor: its worker, waiting for
+    # work, would be joined for ever. A finalizer stops it, ahead of the one
+    # at priority 10 that stops its call queue's feeder, which carries the
+    # stop to the worker.
+    Finalize(tracing, _stop_trace_process, (weakref.ref(tracing),), exitpriority=15)
+    return tracing
+
+
+def _stop_trace_process(tracing):
+    """Shut down the executor `tracing` refers to while it lives, after the
+    trace it runs, if any."""
+    if (executor := tracing()) is not None:
+        executor.shutdown()
 
 
 @functools.cache
@@ -3840,7 +3865,7 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
             unpublished[at.structure, at.shape] = json.loads(to_json(graph))
             continue
         try:
-            publish(store, graph, model, declared, tp, kept, command)
+            publish(store, graph, model, declared, tp, kept, command, traced_source())
         except ArtifactRefusal as refused:
             if refused.rule is not Rule.IMMUTABLE:
                 raise
@@ -3940,7 +3965,7 @@ def tokenizer(tok, config) -> None:
     hooks.install(compass.engines.adapter("atom").clock_modules)
     # Read by the tokenizers library at each call, so it holds from here on.
     os.environ.update(_PARALLEL_TOKENIZER)
-    _stamp_sim_intake()
+    _stamp_sim_intake(run)
     from tokenizers import Tokenizer
 
     from compass.core.loop import wrap_decode, wrap_encode, wrap_encode_batch
@@ -4021,8 +4046,10 @@ def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:
 SIM_INTAKE_STAMPS_ENV = "COMPASS_SIM_INTAKE_STAMPS"
 
 
-def _stamp_sim_intake() -> None:
-    """Under ``COMPASS_SIM_INTAKE_STAMPS=1`` on a simulated frontend that
+def _stamp_sim_intake(run: dict) -> None:
+    """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, or with the run file `run`
+    naming a ``replay``, whose steps a record without arrivals places from the
+    first intake (`parity.replay.ReplayHost`), on a simulated frontend that
     records its steps, `_stamp_intake` on the LP clock (a station job's thread
     reads its job's time), so a simulated burst's path through the frontend
     (``app``, ``body``, ``tmpl``, ``prep``, ``send``, ``out``) reads as a
@@ -4031,7 +4058,8 @@ def _stamp_sim_intake() -> None:
     from compass.engines.atom import parity
 
     record = os.environ.get(parity.ENV)
-    if (os.environ.get(SIM_INTAKE_STAMPS_ENV) or "0") != "1" or not record:
+    stamped = (os.environ.get(SIM_INTAKE_STAMPS_ENV) or "0") == "1" or "replay" in run
+    if not stamped or not record:
         return
 
     def lp_ns() -> int:
@@ -4049,10 +4077,12 @@ _sim_intake = None
 
 
 def stamp_router_conn(arrival: float, new: bool, conn: int) -> None:
-    """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, stamp a request's router
-    connection (``COMPASS_ROUTER_POOL=1``, `compass.core.loop.RouterPool`)
-    into the intake stamps: ``<LP ns> <thread> conn <its arrival ns> <1 new, 0
-    established> 0 <connection id>``. Writes a line only."""
+    """Where the simulated frontend stamps its intakes (`_stamp_sim_intake`:
+    under ``COMPASS_SIM_INTAKE_STAMPS=1``, or with a run file naming a
+    ``replay``), stamp a request's router connection (``COMPASS_ROUTER_POOL=1``,
+    `compass.core.loop.RouterPool`) into them: ``<LP ns> <thread> conn <its
+    arrival ns> <1 new, 0 established> 0 <connection id>``. Writes a line
+    only."""
     if _sim_intake is None:
         return
     out, lp_ns = _sim_intake
@@ -4690,6 +4720,15 @@ def atom_source(digest: str | None = None) -> Reading:
     record's run.json ``host_key.atom`` states it in `digest`, a reading of
     kind `ATOM_PY`."""
     return Reading(ATOM_PY, atom_digest() if digest is None else digest)
+
+
+@functools.cache
+def traced_source():
+    """ATOM's source here as `capture` reads it (`capture.Source`):
+    `atom_source`, and its files as `atom_text` reads them."""
+    from compass.pricing.op.capture import Source
+
+    return Source(atom_source(), atom_text)
 
 
 def atom_digest(root: Path | None = None) -> str:

@@ -55,12 +55,12 @@ roofline and no artifact store, twice through `cctraces_sim.sh` (`MODEL`,
 `traces.jsonl`, and `HARNESS_PYTHON` has compass-harness installed).
 `DIGESTS_EQUAL` is 1 when both runs wrote the same step table, by sha256.
 `OUT` names the directory that gets the run file and both runs, a new
-temporary one by default; `FIRST_SESSION` (default 128), `SESSIONS` (default
+temporary one by default; `FIRST_SESSION`, `SESSIONS` (default
 1), `DURATION_S` (default 60) and `AIPERF_EXTRA_ARGS` (default: every
-trajectory starts at its first turn) pass through. Every cc-traces trace
-outgrows Qwen3-8B's 40960-token context at some turn, and a request ATOM
-refuses for it stalls the simulated run. Trace 128 peaks lowest, and its
-first turn to outgrow it starts 1506 s into the trace.
+trajectory starts at its first turn) pass through. A turn that outgrows
+Qwen3-8B's 40960-token context is refused with a 400. aiperf ends its
+trajectory there and keeps the 400 out of its errors and metrics, as a
+context overflow.
 
 The run file is `roofline_nogpu/D.json` (default `mi308x`) with its machine
 composed from D's datasheet and MI355X's committed platform readings, every

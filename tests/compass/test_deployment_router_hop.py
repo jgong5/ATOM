@@ -34,7 +34,7 @@ SHAPES = {
 #: Each path's whole lookahead through the router with every hop the floor:
 #: the request's admission and the stream each plus the router's forward, the
 #: relay the forward alone.
-PATHS = {"http": 2 * FLOOR, "stream": 2 * FLOOR, "relay": FLOOR}
+PATHS = {"http": 2 * FLOOR, "stream": 2 * FLOOR, "answer": 2 * FLOOR, "relay": FLOOR}
 
 
 def deployed(tmp_path, prefill, decode, router, *flags):
