@@ -17,7 +17,9 @@ from test_drive_record import BUILDS, SERVING, planted_gpu  # noqa: F401
 from test_validate_runs import _aiter
 
 from atom.compass import cli
-from atom.compass.drive import aiter_jit, jit_cache
+from atom.compass.drive import aiter_jit
+from compass.cost import node
+from compass.pricing.step.step_labels import builds_since
 
 JIT = "site/aiter/jit"
 #: The cache roots below the test's directory: the installed aiter's JIT
@@ -97,17 +99,17 @@ def test_a_library_saved_and_restored_into_empty_roots_holds_the_finished_artifa
     _caches(tmp_path, monkeypatch)
     since = time.time_ns() - 10 * 10**9
     _write(tmp_path, FINISHED + UNFINISHED, since + 5 * 10**9)
-    library = tmp_path / "store" / jit_cache.ROOT / "stack"
-    jit_cache.save(library, since)
+    library = tmp_path / "store" / node.ROOT / "stack"
+    node.save(library, since)
     for root in ROOTS:
         shutil.rmtree(tmp_path / root)
 
     restored = time.time_ns()
-    jit_cache.restore(library)
+    node.restore(library)
 
     assert _files(tmp_path) == sorted(FINISHED)
     assert all((tmp_path / name).read_text() == name for name in FINISHED)
-    assert aiter_jit.builds_since(restored) == {}
+    assert builds_since(restored) == {}
 
 
 def test_a_restore_leaves_every_file_a_root_has(tmp_path, monkeypatch):
@@ -115,13 +117,13 @@ def test_a_restore_leaves_every_file_a_root_has(tmp_path, monkeypatch):
     now = time.time_ns()
     _write(tmp_path, FINISHED, now)
     library = tmp_path / "library"
-    jit_cache.save(library, now)
+    node.save(library, now)
     for root in ROOTS:
         shutil.rmtree(tmp_path / root)
     _write(tmp_path, ["triton/K1/k1.hsaco"], now)
     (tmp_path / "triton" / "K1" / "k1.hsaco").write_text("the container's")
 
-    jit_cache.restore(library)
+    node.restore(library)
 
     assert (tmp_path / "triton" / "K1" / "k1.hsaco").read_text() == "the container's"
     assert _files(tmp_path) == sorted(FINISHED)
@@ -137,7 +139,7 @@ def test_two_saves_at_once_leave_the_union_of_their_artifacts(tmp_path, monkeypa
         [f"triton/K{i}/{f}" for i in keys for f in ("k.hsaco", "__grp__k.json")],
         now,
     )
-    finished = jit_cache._finished
+    finished = node._finished
     holds = {"a": lambda i: i % 3 != 0, "b": lambda i: i % 3 != 1}
 
     def _held(root, compiler):
@@ -145,13 +147,13 @@ def test_two_saves_at_once_leave_the_union_of_their_artifacts(tmp_path, monkeypa
         artifacts = finished(root, compiler) if compiler == "triton" else ()
         return (f for f in artifacts if held(int(f[0].parent.name[1:])))
 
-    monkeypatch.setattr(jit_cache, "_finished", _held)
+    monkeypatch.setattr(node, "_finished", _held)
     library = tmp_path / "library"
     start = threading.Barrier(2)
 
     def _save():
         start.wait()
-        jit_cache.save(library, now)
+        node.save(library, now)
 
     savers = [threading.Thread(target=_save, name=name) for name in holds]
     for saver in savers:
@@ -159,7 +161,7 @@ def test_two_saves_at_once_leave_the_union_of_their_artifacts(tmp_path, monkeypa
     for saver in savers:
         saver.join()
 
-    mirror = jit_cache._mirror(library, tmp_path / "triton")
+    mirror = node._mirror(library, tmp_path / "triton")
     held = sorted(str(p.relative_to(mirror)) for p in mirror.rglob("*") if p.is_file())
     assert held == sorted(
         f"K{i}/{f}" for i in keys for f in ("k.hsaco", "__grp__k.json")
@@ -189,7 +191,7 @@ def test_a_record_s_stop_saves_what_it_finished_and_the_next_container_restores_
     cli.main(record.format(tmp_path / "first").split())
     first = json.loads((tmp_path / "first" / "run.json").read_text())
     assert first[aiter_jit.BUILDS] == ["k1"]
-    [library] = (store / jit_cache.ROOT).iterdir()
+    [library] = (store / node.ROOT).iterdir()
     aiter = _git(tmp_path / "aiter", "rev-parse", "--short=9", "HEAD")
     assert library.name.startswith(f"rocm-7.2.4_aiter-{aiter}_rccl-")
     assert library.name.endswith("_gfx942")

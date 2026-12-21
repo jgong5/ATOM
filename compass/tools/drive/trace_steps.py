@@ -44,6 +44,7 @@ from compass.cost.artifacts import (
     member_name,
     roots_for,
 )
+from compass.cost.records import RUN_JSON, STEPS
 from compass.cost.shape import RequestShape
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import runfile, serve
@@ -76,8 +77,8 @@ def _parser() -> argparse.ArgumentParser:
 def publish(out, run: dict, command: str) -> Key:
     """Publish what the stopped server in `out` served, under the run file's
     mapping `run`, as one `shape_population` in the store the run file names."""
-    steps = Path(out) / serve.STEPS
-    identity = json.loads((Path(out) / serve.RUN_JSON).read_text())
+    steps = Path(out) / STEPS
+    identity = json.loads((Path(out) / RUN_JSON).read_text())
     host = identity["host_key"]
     topology, members, requests = Topology(dp=run["data_parallel_size"]), {}, []
     for rank in topology.ranks():

@@ -10,9 +10,9 @@ import json
 import pytest
 
 from compass.cost.artifacts import ArtifactRefusal
+from compass.cost.node import GpuRefusal
 from compass.cost.refusal import Refusal, refusing
 from compass.cost.spec.rules import SpecRefusal
-from compass.engines.atom.drive.gpu import GpuRefusal
 
 
 class Planted(Refusal):

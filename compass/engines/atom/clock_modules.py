@@ -158,7 +158,7 @@ ALLOW_FILES: dict[str, str] = {
         "provenance; it prices recorded steps offline and never runs inside a "
         "simulated run"
     ),
-    "compass/engines/atom/drive/clock_pair.py": (
+    "compass/tools/drive/clock_pair.py": (
         "another node's CLOCK_MONOTONIC paired with this one's for a real "
         "record's split, which deploy.sh pairs beside a real deployment alone; "
         "a simulated run's instances share the run's clock and pair nothing"

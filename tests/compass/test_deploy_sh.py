@@ -486,7 +486,7 @@ def test_a_record_pairs_the_clock_of_each_other_node_it_starts_an_instance_on(
     assert (d / "run.json").exists()
     ran = (tmp_path / "on.log").read_text().splitlines()
     assert ran[0] == f"bash {d}/prefill1.sh"
-    serve = f"python3 -I -u {TREE}/compass/engines/atom/drive/clock_pair.py serve"
+    serve = f"python3 -I -u {TREE}/compass/tools/drive/clock_pair.py serve"
     paired = d / "clock_pairs.jsonl"
     if node is None:
         assert not paired.exists() and serve not in ran
@@ -555,7 +555,7 @@ def test_a_node_whose_prefix_carries_no_stdin_is_paired_through_its_override(
 
     assert script.returncode == 0, err
     assert (d / "run.json").exists()
-    serve = f"python3 -I -u {TREE}/compass/engines/atom/drive/clock_pair.py serve"
+    serve = f"python3 -I -u {TREE}/compass/tools/drive/clock_pair.py serve"
     relayed = (tmp_path / "on.log").read_text().splitlines()
     assert relayed[0] == f"bash {d}/prefill1.sh"
     paired = d / "clock_pairs.jsonl"
