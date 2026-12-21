@@ -2991,7 +2991,11 @@ throughput per GPU) and the cap of 12 points; this decision fixes how Compass bu
   prefill writes rank by rank or ATOM lands a write
   (`compass/engines/atom/run/__init__.py::_planned_transfer`, `_rank_writes`), the pairs
   ATOM's Mooncake connector carries. A refused pair is listed
-  with the start's line.
+  with the start's line. The pairs' starts run at once, as many as the check's CPUs
+  (`os.sched_getaffinity`) hold their ranks, one CPU a rank, a start wider than them
+  alone, each drawing its own ports; each pair's state is the one a check starting them
+  one after another gives it (`compass/engines/atom/advice/check.py::states`). SIGINT or
+  SIGTERM stops every running start, and `compass advice` exits naming the signal.
 - **The cell**, one concurrency within the budget. The estimate (D139) judges each
   deployment of each pair, x prefill and y decode instances, that the budget's nodes
   place: N nodes of `device.count_per_node` GPUs, each instance within one node and G GPUs
@@ -3074,8 +3078,10 @@ throughput per GPU) and the cap of 12 points; this decision fixes how Compass bu
   the rerun.
 - **Cost.** Phase one resolves each generated layout of both sides, a config ATOM builds,
   and builds on the meta device each layout with readings; phase two makes one 1P1D start
-  a pair, minutes of CPU each; a cell simulates at most 12 points, a MiniMax-M3.1-Flash
-  point at c = 256 about 5 h of CPU.
+  a pair, minutes of CPU each (2 to 3 in MiniMax-M3.1-Flash's 12-GPU search,
+  [#5233](https://github.com/jgong5/ATOM/issues/5233)), as many at once as the CPUs hold;
+  a cell simulates at most 12 points, a MiniMax-M3.1-Flash point at c = 256 about 5 h of
+  CPU.
 
 **Reason.** The requirement asks advice for every layout ATOM supports for the model and
 its recipe, simulating only what the estimate favours, so the generator holds only ATOM's
