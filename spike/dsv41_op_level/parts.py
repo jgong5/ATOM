@@ -12,8 +12,10 @@
     python3 parts.py split PART K OUT
         OUT/<part>_<i>/ for i below K: PART's steps cut into K runs of about
         as many steps each by the most context a step's rows hold, so each
-        measure-ops unit of one reads a context range of its own; each holds
-        all of its steps' rank lines, as PART does.
+        measure-ops unit of one reads a context range of its own; a prefill
+        part's by the most tokens a rank's rows hold, each run with the
+        part's decode steps too; each holds all of its steps' rank lines, as
+        PART does.
     python3 parts.py trace OUT K RECORD...
         OUT/t<k>/ for k below K (OUT/t<k>_<j>/ for the j-th RECORD a part
         holds lines of): each distinct shape key of a rank line (`line_key`),
@@ -117,19 +119,26 @@ def plan(record: Path, out: Path) -> None:
 
 def split(part: Path, k: int, out: Path) -> None:
     lines = ranks(part)
-    most = defaultdict(int)
+    most, tokens = defaultdict(int), defaultdict(int)
     for held in lines.values():
         for line in held:
             if not line["is_dummy_run"] and "rows" in line:
-                c = max(r[1] for r in line["rows"])
-                most[line["step"]] = max(most[line["step"]], c)
-    order = sorted(most, key=lambda step: (most[step], step))
+                rows = line["rows"]
+                most[line["step"]] = max(most[line["step"]], max(r[1] for r in rows))
+                if not all(r[2] for r in rows):
+                    tokens[line["step"]] = max(tokens[line["step"]], sum(r[0] for r in rows))
+    # a prefill part is cut by its steps' tokens, each child holding its
+    # decode steps too, which `measure ops --plan` reads contexts off
+    by = tokens or most
+    keep = set(most) - set(tokens) if tokens else set()
+    order = sorted(by, key=lambda step: (by[step], step))
     for i in range(k):
         steps = set(order[i * len(order) // k : (i + 1) * len(order) // k])
         into = out / f"{part.name}_{i}"
-        n = write(part, into, lines, steps)
-        held = [most[s] for s in steps]
-        print(f"{into}: {len(steps)} steps, {n} rank lines, context {min(held)} to {max(held)}")
+        n = write(part, into, lines, steps | keep)
+        held = [by[s] for s in steps]
+        what = "tokens" if tokens else "context"
+        print(f"{into}: {len(steps)} steps (+{len(keep)}), {n} rank lines, {what} {min(held)} to {max(held)}")
 
 
 def trace(out: Path, k: int, records: list[Path]) -> None:
