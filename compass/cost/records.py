@@ -109,6 +109,16 @@ def join_stamps(steps: list[dict], path) -> None:
                 step[key] = ts[i]
 
 
+def app_call(apps: Sequence[int], read_ns: int) -> int | None:
+    """The app call of the request whose body's first read starts at
+    `read_ns`, among the sorted app-call starts `apps` of an `INTAKE_RECORD`,
+    in ns: the last at or before it, since a simulated frontend's LP clock,
+    charged nothing between them, stamps both at one instant; None where none
+    is. Any other app call, such as a health probe's, reads no body."""
+    k = bisect.bisect_right(apps, read_ns)
+    return int(apps[k - 1]) if k else None
+
+
 def read(directory, stage: int = 0) -> dict[int, list[dict]]:
     """A record directory's `stage` as {DP rank: steps}, each named request under its key.
 

@@ -12,6 +12,7 @@ import dataclasses
 import math
 import queue
 import threading
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -165,6 +166,50 @@ def test_after_settling_a_pass_that_ran_nothing_waits_at_its_idle_point(monkeypa
 
     clock.idle(lambda: 1.0)
 
+    assert rt.conn.sent[-1] == (NER, 1.0)
+
+
+class _Releasing(Conn):
+    """`Conn`, whose grant of `at` releases the request sent at `SENDS[1]`."""
+
+    def __init__(self, at):
+        super().__init__()
+        self.at = at
+
+    def recv(self):
+        t = self.sent[-1][1]
+        return t, {REQUEST: [(0, SENDS[1])]} if t == self.at else {}
+
+
+def test_a_settle_that_takes_in_a_request_has_the_idle_point_ask_at_the_clock(
+    monkeypatch,
+):
+    # dp1's pass after its step pulls nothing, then settles the owed round in
+    # its collective, which releases a request sent inside it: the next idle
+    # point asks the group's round at dp1's clock, so its group passes and dp1
+    # pulls the request, then the pass after waits again.
+    rt = LPRuntime(ENGINE, TABLE, _Releasing(TARGETS[1]))
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+
+    def take():  # the engine's input thread: the request handled once released
+        while True:
+            with rt.lock:
+                if 0 in rt.released[REQUEST]:
+                    rt.count_done_locked(REQUEST, 0)
+                    return
+            time.sleep(0.001)
+
+    taker = _thread(take)
+    rt.advance_group(TARGETS, TARGETS[0])
+    clock.idle(lambda: math.inf)
+    rt.settle()
+    taker.join(timeout=10)
+
+    clock.idle(lambda: math.inf)
+
+    assert rt.conn.sent[-1] == (NER, TARGETS[1])
+    clock.idle(lambda: 1.0)
     assert rt.conn.sent[-1] == (NER, 1.0)
 
 
