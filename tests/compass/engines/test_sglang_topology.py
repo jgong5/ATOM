@@ -153,6 +153,11 @@ def test_the_entry_point_returns_at_once_without_a_run(monkeypatch):
     assert sys.meta_path == finders
 
 
+def test_sglang_reads_platform_as_the_built_class(monkeypatch):
+    monkeypatch.setattr(plugin, "_platform", lambda: "built")
+    assert plugin.Platform == "built"
+
+
 @pytest.mark.parametrize("method", ["total_requests", "total_tokens", "round_robin"])
 def test_the_dp_controller_refuses_a_load_aware_method_under_a_run(
     monkeypatch, tmp_path, method

@@ -279,3 +279,4 @@ def __getattr__(name: str):
     # first read, not at entry-point load.
     if name != "Platform":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return _platform()
