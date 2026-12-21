@@ -1004,7 +1004,8 @@ because at their ATOM parts the finder would also map `compass.tools.drive.gpu` 
 `compass.tools.drive.bundle` there, hiding those tools modules. Old-name imports of what
 those ATOM parts keep (`gpu`'s `quiet`, `bundle`'s `deploy`) break; the tree has none.
 The old names are temporary: #5219 deletes the alias and `moved.py`, so a short-lived
-exception beats renaming either part. Where that part imports the L1 definitions it reads at module level, an old
+exception beats renaming either part. Where the part an old name resolves to imports the
+L1 definitions it reads at module level, an old
 `from atom.compass.<module> import <name>` of those still works. Any other moved
 definition, and a patch target on one, has no alias: the task rewrites those test and
 script lines to the new module, import lines and patch targets only, as #4810's second

@@ -19,7 +19,8 @@ TREE = {
         "def bound():\n    return atom.config.X\n\n\n"
         "def helper():\n    return 1\n\n\n"
         "def free():\n    return 2\n\n\n"
-        "def shared():\n    return 3\n"
+        "def shared():\n    return 3\n\n\n"
+        'if __name__ == "__main__":\n    free()\n'
     ),
     "compass/engines/atom/drive/names.py": "STEPS = 4\n",
     # `assist` is read only by a __main__ block that reads an ATOM-bound
