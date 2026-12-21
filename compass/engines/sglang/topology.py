@@ -15,6 +15,9 @@ hands it to a rank. A rank's tensor-parallel schedulers step together on the
 input its first rank broadcasts, so they belong to that rank's LP and the
 table is the same at any TP width. A dense model's DP ranks step on their own,
 so each is its own LP and no LP has members.
+
+`check_dispatch` refuses a DP controller dispatch method whose inputs no
+channel of the table carries.
 """
 
 from compass.core.clock.authority import PATH_SLACK_S
@@ -27,6 +30,11 @@ from compass.core.clock.registry import LpRegistry
 HOP_FLOOR_S = 2.0**-14
 DETOKENIZER = "detokenizer"
 CONTROLLER = "controller"
+#: The DP controller's ``--load-balance-method`` values a run holds. Round
+#: robin reads nothing but its own counter; ``total_requests`` and
+#: ``total_tokens`` pick a rank from the loads each scheduler publishes over
+#: shared memory, which no channel carries.
+DISPATCH_METHODS = ("round_robin",)
 
 
 def hop(run: dict, name: str) -> float:
@@ -84,6 +92,18 @@ def channel_table(run: dict) -> ChannelTable:
             f"{src}->{dst}:{kind}", LpId(src), LpId(dst), lookahead_s, receive
         )
     return table
+
+
+def check_dispatch(method: str) -> None:
+    """Refuse the DP controller's dispatch method `method` unless it is one of
+    `DISPATCH_METHODS`."""
+    if method not in DISPATCH_METHODS:
+        raise ValueError(
+            f"--load-balance-method {method}: under a Compass run the DP "
+            f"controller dispatches only by {', '.join(DISPATCH_METHODS)}; the "
+            "load-aware methods read the loads the schedulers publish over "
+            "shared memory, which no channel carries"
+        )
 
 
 def topology(run: dict) -> tuple[ChannelTable, None]:
