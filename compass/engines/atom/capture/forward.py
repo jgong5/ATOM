@@ -1728,6 +1728,9 @@ def _build_runner(config, fake_mode):
     shard opened, under `_patches`), the declared device's memory is all
     free, and the graphs' keys state the quantization pinned as the target's
     build leaves it, before ATOM builds the drafter (`pin_quantization`).
+    Its GPU forward timer is off whatever the environment sets, a simulated
+    server's included: a capture's events have no elapsed time to time a
+    forward by.
     """
     from aiter.ops import attention
 
@@ -1777,7 +1780,9 @@ def _build_runner(config, fake_mode):
         ),
         torch.inference_mode(),
     ):
-        return _CapturedRunner(0, config)
+        runner = _CapturedRunner(0, config)
+    runner.gpu_forward_metrics = None
+    return runner
 
 
 def _drafter(runner, recorder):
