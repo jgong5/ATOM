@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 import test_advice_sizing
 from test_advice_calibrating import _config
-from test_advice_cell import _margins
+from test_advice_cell import BUDGET, _cell, _lanes, _margins
 from test_advice_check import starts, stubbed  # noqa: F401  (a fixture)
 from test_advice_check_layouts import (  # noqa: F401  (resolving is a fixture)
     budget_space,
@@ -368,8 +368,11 @@ def test_with_roofline_each_layout_lacking_a_law_is_open_by_bound_or_bounded_out
     """With no law, no pair is walked and each layout is open, the highest
     bound first; with TP1's, B* is TP1-TP1's 2P1D, and of TP2's layouts the
     prefill's bound passes it, the decode's, at a decode six times as slow,
-    does not."""
-    monkeypatch.setattr(bounds, "MARGINS", _margins(closed=10.0, estimate=2.0))
+    does not. At a roofline margin of 0.5 each pair's step prices are half
+    the step roofline search's."""
+    roofline = {"roofline": bounds.Margin(0.5, "stated", "a test", "a test")}
+    margins = _margins(closed=10.0, estimate=2.0) | roofline
+    monkeypatch.setattr(bounds, "MARGINS", margins)
     started(monkeypatch, "TP1-TP2")
     if lawful:
         law(tmp_path, stubbed.config)
@@ -413,6 +416,18 @@ def test_with_roofline_each_layout_lacking_a_law_is_open_by_bound_or_bounded_out
         assert str(lacking.PAIR_CALIBRATE) in lines[at + 1]
     left = tmp_path / "out" / check.STARTS
     assert not [p for p in ("TP1-TP2", "TP2-TP1") if (left / f"{p}-c{C}").exists()]
+    # Each pair bounded at the step roofline search's own inputs of it, its
+    # prices lowered by the margin: mu_P over 0.5, each ITL(b) times 0.5.
+    lowered = json.loads((tmp_path / "out" / results.SIZING).read_text())[f"c{C}"]
+    roof = json.loads((tmp_path / "roof" / results.SIZING).read_text())[f"c{C}"]
+    assert set(lowered["lacking_pairs"]) == {"TP1-TP2", "TP2-TP1"} | (
+        set() if lawful else {"TP1-TP1"}
+    )
+    for pair, one in lowered["lacking_pairs"].items():
+        given, was = one["inputs"], roof["pairs"][pair]["inputs"]
+        assert given["mu"]["value"] == pytest.approx(2 * was["mu"]["value"])
+        half = [0.5 * t for t in was["itl"]["value"]]
+        assert given["itl"]["value"] == pytest.approx(half)
     if lawful:
         (out,) = [o for o in laid if o["state"] == "bounded out"]
         assert lines[-1] == (
@@ -500,3 +515,33 @@ def test_a_roofline_search_of_another_space_or_head_or_on_the_roofline_is_refuse
     ):
         advise(tmp_path, 2.5, *roofline, backend=linear)
     assert not (tmp_path / "out" / advice.CANDIDATES).exists()
+
+
+def test_a_pair_with_no_start_keeps_its_layout_from_being_bounded_out():
+    """D DEP8 in two pairs: DEP4-DEP8's one deployment bounded at 158K a GPU,
+    and DEP2-DEP8, which the step roofline search did not start."""
+    cell = _cell(
+        {"DEP4-DEP8": {(1, 1): ((0.43, 0.07, 0.04, 0.01), 158.0)}},
+        _lanes(256, 2.4e6),
+        margins=_margins(),
+    )
+    both = {"DEP4-DEP8": {"decode": "DEP8"}, "DEP2-DEP8": {"decode": "DEP8"}}
+    states = {p: {"state": "missing a law", "why": [], "made_by": ["c"]} for p in both}
+    unstarted = {"DEP2-DEP8": "its start: refused"}
+
+    def state(sides: dict, star: float) -> str:
+        lack = results.Lacking(cell, unstarted, sides, states, BUDGET)
+        (one,) = results._unlaid(lack, "DEP4-DEP8-1p1d-c256", star)
+        return one["state"]
+
+    # Above B* the bounded pair opens the layout; at most B*, the pair with
+    # no start keeps it from being bounded out.
+    assert state(both, 100e3) == "open"
+    assert state(both, 250e3) == "no bound"
+    assert state({"DEP4-DEP8": both["DEP4-DEP8"]}, 250e3) == "bounded out"
+
+
+def test_a_ratio_past_its_bar_prints_with_the_decimals_that_show_it():
+    assert size.above(1.192, 1.19) == "1.192"
+    assert size.above(1.20, 1.19) == "1.20"
+    assert size.above(1.0004, 1.0) == "1.0004"
