@@ -38,6 +38,7 @@ D87.1, and, for D139, `20` (D129, D138), for D140, D140.1 and D140.2, `20` D138,
 | D139: a `pd` point searched alone, at most 8 points | a budget space's pairs searched together at each concurrency, at most 12 points | D140 |
 | D111: a recommendation and a runner-up over every point | none in a budget space's results, each simulated point shown with its SLO mark; none in any space's since the [Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746) (D111) | D140 |
 | D140: a cell's level rounds from N* and its pivot's bracket | one walk in the estimate's order, a level, a deployment or a layout's calibration skipped only by a bound; on step linear laws each layout lacking a law paired and bounded by the roofline search's starts | D140.1 |
+| D110: the space file's fields | `margins`, each a margin `bounds.MARGINS` names, widened and never narrowed | D140.1 |
 | D110: one `mooncake_store` path a candidate | in a budget space, a path for each prefill world | D140.2 |
 
 ---
@@ -918,23 +919,23 @@ yet).
    |
    v
  each level G: B1(G) x (1 + closed-loop margin) <= B*  ->  G and every larger G skipped
- each stable deployment, highest estimate first:
+ each deployment within 1 + s, its binding ratio at most 1.19, highest estimate first:
    bound = min(B1 x (1 + m_cl), estimate x (1 + m_est)) <= B*  ->  skipped, with both
    |
    v
  rounds of three open deployments, until none is open or 12 points are simulated
 ```
 
-| G | B1 | Placed | Stable | Best stable estimate | B1 x 1.048 | At B* 59,505 |
-|---|---|---|---|---|---|---|
-| 5 | 98,129 | 8 | 0 | none (width-1 decode, decode KV 7.46) | 102,839 | unstable |
-| 6 | 81,774 | 20 | 8 | 61,678, 1P1D P TP1.PP4 + D DEP2 | 85,699 | open |
-| 7 | 70,092 | 8 | 0 | none | 73,456 | unstable |
-| 8 | 61,331 | 48 | 20 | 52,851, 1P1D P TP1.PP4 + D TEP4.ICP | 64,275 | 1P1D open, 1P2D B3 |
-| 9 | 54,516 | 16 | 2 | 41,255 | 57,133 | B1 |
-| 10 | 49,065 | 40 | 28 | 40,967 | 51,420 | B1 |
-| 11 | 44,604 | 16 | 8 | 36,427 | 46,745 | B1 |
-| 12 | 40,887 | 112 | 76 | 37,769 | 42,850 | B1 |
+| G | B1 | Placed | Stable | Within 1 + s | Best estimate within | B1 x 1.048 | At B* 59,505 |
+|---|---|---|---|---|---|---|---|
+| 5 | 98,129 | 8 | 0 | 0 | none (each ratio past 1.5) | 102,839 | past 1 + s |
+| 6 | 81,774 | 20 | 8 | 8 | 61,678, 1P1D P TP1.PP4 + D DEP2 | 85,699 | open |
+| 7 | 70,092 | 8 | 0 | 0 | none (each ratio past 1.5) | 73,456 | past 1 + s |
+| 8 | 61,331 | 48 | 20 | 22 | 52,851, 1P1D P TP1.PP4 + D TEP4.ICP | 64,275 | 1P1D open, 1P2D and 1P4D B3 |
+| 9 | 54,516 | 16 | 2 | 8 | 41,255 | 57,133 | B1 |
+| 10 | 49,065 | 40 | 28 | 28 | 40,967 | 51,420 | B1 |
+| 11 | 44,604 | 16 | 8 | 8 | 36,427 | 46,745 | B1 |
+| 12 | 40,887 | 112 | 76 | 78 | 37,769 | 42,850 | B1 |
 
 The margins here are the c = 64 evidence alone, until V1 and V2 measure them over every
 point: the roof4 grid's m31_M5_c64 (2P1D P PP4 + D TP4 with indexer CP, 12 GPUs) ran 42,836
@@ -944,9 +945,17 @@ a GPU, 4.8% over B1(12) (its 12,198 requests averaged 152,097 tokens against the
 point on record within the budget: the grid's m31_M2_c64, 1P1D P PP4 + D DEP4 on 8 GPUs,
 59,505 a GPU at TTFT p90 4.16 s, simulated at an older tree.
 
+The stability margin s is #5159's 0.19 here, until V2 measures it. Within 1 + s and
+unstable are ten deployments, each with width-1 decodes on P TP1.PP4 or TEP1.PP4, decode
+KV binding: two 1P4D on D DEP1 at level 8 (ratio 1.180, estimate 44,395, bound 53,829), six
+1P5D on D TP1, DP1 or TEP1 at level 9 (1.001 to 1.003) and two 2P4D on D DEP1 at level 12
+(1.184). The next ratios are 1.42 and up. So s opens nothing new: each of the ten is
+skipped by B3 or B1, and no level gains a deployment.
+
 At that B*, B1 skips levels 9 to 12 whole, and B3 the eight 1P2D deployments of level 8,
-whose bounds reach 58,694. Open are level 6's eight and level 8's twelve 1P1D, more than the
-ceiling, so the cell would stop at 12 points and list the rest as not proven. A level-6
+whose bounds reach 58,694, and its two 1P4D. Open are level 6's eight and level 8's twelve
+1P1D, more than the ceiling, so the cell would stop at 12 points and list the rest as not
+proven. A level-6
 point meeting the SLO at 64,275 or more, 79% of its B1, closes level 8 by B1; at 74,785 or
 more, 91%, B3 closes the rest of level 6 and the walk ends after its first round. The grid's
 c = 64 points ran at 97% to 99% of their B1 (m31_M1_c64 at 0.994, M2 0.970, M3 0.989, M4
@@ -957,15 +966,15 @@ TP1.PP4 + D TP4.ICP missed at 6.98 s, a coverage report, at 27596c864.
 The calibration bound on the same rows, the roofline's margin 0 for the illustration (a
 positive one raises every bound):
 
-| Layout | Highest bound of a stable deployment using it | At B* 59,505 |
+| Layout | Highest bound of a deployment using it within 1 + s | At B* 59,505 |
 |---|---|---|
 | P TP1.PP4, TEP1.PP4 | 74,785 (G 6) | open |
 | P TP2.PP2, TEP2.PP2 | 43,786 (G 10) | bounded out |
 | P TP4, TEP4, TP4.ICP, TEP4.ICP | 42,715 (G 12) | bounded out |
 | D DEP2, DP2, TEP2, TP2 | 72,997 to 74,785 (G 6) | open |
 | D TEP4.ICP, TP4.ICP, TEP4, TP4, DEP4, DP4 | 63,099 to 64,082 (G 8) | open, out once B* reaches 64,082 |
-| D DEP1 | 50,022 (G 9) | bounded out |
-| D TP1, DP1, TEP1 | 46,930 (G 10) | bounded out |
+| D DEP1 | 53,829 (G 8, 1P4D at 1.180) | bounded out |
+| D TP1, DP1, TEP1 | 50,022 (G 9, 1P5D at 1.00) | bounded out |
 | D TP8, DP8, TEP8, DEP8 | 42,850 (G 12, B1) | bounded out |
 
 With B* at 64,082 or more, the open layouts are the two P TP1.PP4 forms and the four width-2
@@ -992,8 +1001,9 @@ step-roofline search under D140.2's entries.
      open -> calibrate.sh on a perf node under gpool, fits on CPU -> the same command again
    once no layout is open: the cell's walk on laws, its last line
                                     |
- spot check: the three stable deployments ranked next at the last line's level  } A6
+ spot check: the three within 1 + s ranked next at the last line's level      } A6
  the two bounded-out layouts closest to B*, calibrated anyway and simulated      }
+ one past 1 + s meeting the SLO: s widens, the cell reruns                       }
                                     |
  real runs: the top 3 by the last line's rule, seeds 42 and 43, 12 GPUs on 2 nodes,
  one lease a run                                                           A2, A3, A4
@@ -3312,9 +3322,12 @@ backend a budget cell skips a GPU level, a deployment or a layout's calibration 
 a stated bound proves it cannot beat the best SLO-meeting point found, and prints each skip
 with its bound; a ranking alone skips nothing. The requirement fixes the bounds' forms, the
 walk's order by the estimate, the 12-point ceiling, calibration best roofline price first,
-the margins' sources and the case; this decision fixes how Compass builds them. It amends
-D140's cell, whose level rounds and pivot bracket give way to one bounded walk, and phase
-two on step linear laws. D140's placement, frontier, last line and lines stand.
+the margins' sources and the case; this decision fixes how Compass builds them. By the
+owner's [Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomment-7915495371)
+a deployment the estimate calls unstable is skipped only past a stability margin V2
+measures. It amends D140's cell, whose level rounds and pivot bracket give way to one
+bounded walk, and phase two on step linear laws. D140's placement, frontier, last line and
+lines stand.
 
 **Rule.**
 
@@ -3331,43 +3344,51 @@ two on step linear laws. D140's placement, frontier, last line and lines stand.
   can pass the replay's mean (scenario 26). A level G whose bound is at most B* is skipped
   whole, and every larger level with it, the bound falling as G grows. The cell prints each
   skipped level once: C, Z, ISL, OSL, G, the margin, the bound and B*'s point.
+- **The stability margin (s).** A deployment is within the margin when its binding check's
+  ratio (D139) is at most 1 + s, and only such a deployment is walked, bounded and counted
+  for calibration, a stable one or not. One past 1 + s is skipped with its binding check,
+  its ratio and 1 + s. The levels are the GPU counts holding a deployment within the
+  margin, the least N*.
 - **The estimate's bound (B3).** A deployment's bound is the lesser of its level's B1 and
   its estimated throughput per GPU (`compass/tools/advice/size.py::Cell.throughput`) times
-  (1 + the estimate's margin). The walk ranks the deployments the estimate calls stable
-  (D139's checks), as the requirement's V2 bounds a stable deployment's throughput; an
-  unstable one is skipped with its binding check and ratio, as D140 prints it.
+  (1 + the estimate's margin).
 - **The walk.** One order over every level not skipped: the estimated throughput per GPU,
   highest first, ties as D140 breaks them (`Cell._order`). A deployment is open while it is
-  stable, not simulated, and its bound is above B*, or with no B* yet. Each round takes the
-  next three open deployments (`AT_LEVEL`), and the walk ends when none is open. At 12
-  points (`CELL_POINTS`) it stops: the cell says it stopped at the ceiling and lists each
-  open deployment with its bound as not proven. A one-smaller deployment of a meeting point
-  sits in the order like any other, so D140's bracket goes. A cell with no stable
-  deployment keeps D140's frontier rounds.
+  within the stability margin, not simulated, and its bound is above B*, or with no B* yet.
+  Each round takes the next three open deployments (`AT_LEVEL`), and the walk ends when none
+  is open. At 12 points (`CELL_POINTS`) it stops: the cell says it stopped at the ceiling
+  and lists each open deployment with its bound as not proven. A one-smaller deployment of
+  a meeting point sits in the order like any other, so D140's bracket goes. A cell with no
+  deployment within the margin keeps D140's frontier rounds.
 - **A bound violated.** A simulated point whose throughput per GPU passes its own bound, or
   its level's B1, is printed with both and their ratio, and the cell's lines mark each of
   its skips unproven. No margin widens at run time: a wider margin comes from the
   validation below, and the cell reruns under it.
 - **The margins.** `compass/tools/advice/bounds.py::MARGINS` holds the closed-loop margin,
-  the estimate's (V2) and the roofline's (V1), each with its worst case, where it was found
-  and its report; each cell's lines print them. A space may state `margins` to widen any of
-  them, refused by name where it narrows one. A rerun changing only the SLO or the margins
-  re-plans each cell from OUT's outcomes and simulates only what its rounds add, as D140's
-  SLO-only rerun does.
+  the estimate's and the stability margin (V2) and the roofline's (V1), each with its worst
+  case, where it was found and its report; each cell's lines print them. A space may state
+  `margins` (D110) to widen any of them, refused by name where it narrows one or names
+  another, its check in `compass/tools/advice/space.py`. A rerun changing only the SLO or
+  the margins re-plans each cell from OUT's outcomes and simulates only what its rounds add,
+  as D140's SLO-only rerun does.
 - **V1, the roofline's margin.** `compass/engines/atom/validate/bound.py --law` prices each
   step of a law's records as `bound` does, by the step roofline, and by the store's step
   linear law at the record's key, and reports the law over the roofline per step, the
   lowest and where. The margin is 1 less the lowest ratio, 0 where no step is below. It runs
   over every calibrated law whose records are present (MiniMax-M3.1-Flash, GLM-5.3-Flash,
   Kimi-K3, DeepSeek-V4.1-Flash), then over each law the case calibrates, as it lands.
-- **V2, the estimate's and the closed-loop margins.** `compass/tools/advice/margins.py`
-  reads each simulated point beside its estimate and its level's B1: #4881's points through
-  the backtest's `backtest.json` and the summaries they come from, and #5032's through its
-  budget outputs, each cell rebuilt as `compass advice` builds it
-  (`compass/tools/advice/__main__.py::_searches`, `size.Cell`) beside its result rows. It
-  prints each with its point: the worst simulated over estimated throughput among stable
-  points, the estimate's margin; the worst over B1 among all, the closed-loop margin; and
-  each point the estimate called unstable that met the SLO.
+- **V2, the estimate's, the closed-loop and the stability margins.**
+  `compass/tools/advice/margins.py` reads each simulated point beside its estimate and its
+  level's B1: #4881's points through the backtest's `backtest.json` and the summaries they
+  come from, and #5032's through its budget outputs, each cell rebuilt as `compass advice`
+  builds it (`compass/tools/advice/__main__.py::_searches`, `size.Cell`) beside its result
+  rows. It prints each with its point: the worst simulated over estimated throughput among
+  the points within the stability margin, the estimate's margin; the worst over B1 among
+  all, the closed-loop margin; and the largest binding ratio less 1 among the points that
+  met the SLO, the stability margin, at least 0.19, kimi_K3_c64's (a 2P1D called unstable
+  at prefill load 1.19 that met at TTFT p90 3.82 s, #5159's A1).
+- **A6 widens s.** A deployment past 1 + s that the spot check or A6's two calibrations
+  show meeting the SLO sets s to its ratio less 1, through `margins`, and the cell reruns.
 - **Bounded calibration, on step linear laws.** `compass advice SPACE OUT --roofline
   ROOF_OUT` names the same space's step-roofline search at the same head; it is refused by
   name where ROOF_OUT's expansion differs from SPACE's but in `backend`, or its `layouts.json`
@@ -3378,7 +3399,8 @@ two on step linear laws. D140's placement, frontier, last line and lines stand.
   (`compass/engines/atom/advice/size_inputs.py::inputs`), each step price lowered by the
   roofline's margin m: mu_P over (1 - m), ITL(b) times (1 - m). It is judged and bounded
   as above and never walked. A layout lacking a law is bounded out of a cell when every
-  stable deployment using it has its bound at most B*, printed with the deployment holding
+  deployment using it within the stability margin at those prices has its bound at most
+  B*, printed with the deployment holding
   its highest bound, that bound and B*'s point. Else it is open: open layouts print highest
   bound first, each with the command of the pair holding that bound.
 - **If #5236 or #5237 move.** B* is read from the rows by its own rule, not from the last
@@ -3387,9 +3409,10 @@ two on step linear laws. D140's placement, frontier, last line and lines stand.
   time alone. Should #5236 land with another last-line rule, B* is restated with it.
 - **Where the code goes** (topic 20 D138). `compass/tools/advice/bounds.py` (new) holds the
   bounds' arithmetic, the lowered prices and `MARGINS`, and reads nothing of ATOM;
-  `size.py`'s `Cell` the walk; `__main__.py` `--roofline`, the pairs lacking a law and
-  `margins`; `results.py` each skip's and each layout's lines; `margins.py` (new) V2;
-  `validate/bound.py`, in the ATOM part, V1.
+  `size.py`'s `Cell` the walk; `__main__.py` `--roofline`, the pairs lacking a law and the
+  margins-only rerun; `space.py` the `margins` field and its refusals; `results.py` each
+  skip's and each layout's lines; `margins.py` (new) V2; `validate/bound.py`, in the ATOM
+  part, V1.
 - **Cost.** CPU only. B1 and B3 read the rows the cell judges already; V1 prices each
   recorded step on the roofline, as `bound` does now; V2 runs the backtest's starts (item
   26) and rebuilds each budget output's cells; bounded calibration takes one step-roofline
@@ -3400,7 +3423,10 @@ two on step linear laws. D140's placement, frontier, last line and lines stand.
 closes every level above it: at c = 64 the grid's points ran at 97% to 99% of it (scenario
 26). That does what D140's "stop at the first level meeting the SLO" did, with a proof, so
 the levels give way to one order, the estimate's, which ordered a level as its simulations
-did (scenario 20). The margins are measured facts, so they live in code with their sources,
+did (scenario 20). The estimate's checks are thresholds #4881 fitted, and kimi_K3_c64 met
+the SLO at 1.19, so a skip for instability is a bound only past a margin measured as the
+others are, by the Ruling (c); within it, a deployment is one more the bounds judge. The
+margins are measured facts, so they live in code with their sources,
 and a space may only widen them, which is A6's rerun with nothing simulated again: a code
 change would make every finished point run again (`simulate` reuses a point on its tree
 alone). A roofline price exists for any layout with readings and a law only after its
@@ -3409,8 +3435,10 @@ runs anyway; taking its starts leaves `check.py` as it is, where #4869 and #5237
 V1 reuses `bound`'s roofline over recorded steps, the steps a law was fitted on, which its
 hull guard lets it price.
 
-**Basis.** The requirement on #5247 (goals 1 and 2, W1 to W3, A1, A6, A7) and the
-owner's answers quoted there; D111, D139, D140, topic 20 D138, `10` D67.1 (the roofline
+**Basis.** The requirement on #5247 (goals 1 and 2, goal 2's three bounds, its Scope, A1,
+A6, A7) and the owner's answers quoted there; the
+[Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomment-7915495371) and
+#5159's A1 (kimi_K3_c64); D110, D111, D139, D140, topic 20 D138, `10` D67.1 (the roofline
 at most the measured step); `compass/tools/advice/size.py` (`Cell`, `throughput`, `_order`,
 `AT_LEVEL`, `CELL_POINTS`), `replay.py::lanes`, `validate/curves.py::metrics`,
 `compass/engines/atom/validate/bound.py` (`steps`, `gate`, `backends`),
@@ -3420,10 +3448,12 @@ summaries (scenario 26); README principles 6, 7, 8 and 10.
 
 **Rejected.**
 
-- Every placed deployment walked, the estimate bounding an unstable one too: at c = 64 the
-  5-GPU 1P1D with a width-1 decode estimates 62,798 a GPU (decode KV at 7.46 its bound) and
-  tops the order, and no layout with a width-1 or width-2 neighbour is ever bounded out,
-  about 38 calibrations against the requirement's 6 to 10.
+- Every placed deployment walked, the estimate bounding an unstable one too, the Ruling's
+  (b): at c = 64 the 5-GPU 1P1D with a width-1 decode estimates 62,798 a GPU (decode KV at
+  7.46 its bound) and tops the order, and no layout with a width-1 or width-2 neighbour is
+  ever bounded out, about 38 calibrations against the requirement's 6 to 10.
+- Every deployment the estimate calls unstable skipped, the Ruling's (a): the checks are
+  fitted thresholds, and kimi_K3_c64 met the SLO past one.
 - B1 with the replay's means taken as exact: the grid's m31_M5_c64 ran 4.8% above it
   (scenario 26). The window's own lanes at zero service time as B1: a slower deployment's
   window sits later in each trajectory, where prompts are longer, so it is no exact bound
@@ -3432,7 +3462,8 @@ summaries (scenario 26); README principles 6, 7, 8 and 10.
   meeting the SLO, a ranking skip.
 - Margins widened at run time from the cell's own points: the margin would rest on which
   points one search ran (principle 10). Margins in the space alone: a user could narrow
-  one below what was measured.
+  one below what was measured. The `margins` check in `__main__.py`: `space._check`
+  refuses a field it does not list, so the field is the space's.
 - V1 at the size probe's designed steps: a start a law, its arguments rebuilt from its
   key. V2 inside `size.py`'s backtest: the walk's task edits that file.
 - Each pair lacking a law started on the roofline inside the step-linear search: the
@@ -3621,19 +3652,16 @@ against the config file
   alternative, a recipe file a model in the tree, holds the same settings in a second
   place.
 
-- **D140.1's walk ranks stable deployments alone.** #5247's V2 bounds a stable deployment's
-  throughput and its calibration count rests on it, but goal 2 reads that a skip needs a
-  bound's proof, and the estimate's checks are its fitted thresholds (#4881's backtest),
-  not proofs. Walking every deployment instead bounds nothing at c = 64 (D140.1,
-  *Rejected*). V2 prints each point the estimate called unstable that met the SLO, so the
-  owner sees what this reading risks; no measurement settles the reading.
-- **D140.1's calibration bound counts the deployments stable at roofline prices.** A
-  slower decode law with an unchanged prefill lowers the request rate and with it the
-  prefill load, so a deployment unstable at roofline prices can be stable on laws. #5247's
-  W2 states the bound this way; A6's two layouts calibrated anyway are its check.
-- **The estimate's margin, measured on step-roofline simulations, bounds step-linear
-  ones.** #4881's and #5032's points ran on the step roofline; the case's walk prints each
-  of its own points against its bound, so a violation shows in the cell that meets it.
+- **D140.1's calibration bound counts the deployments within the stability margin at
+  roofline prices.** A slower decode law with an unchanged prefill lowers the request rate
+  and with it the prefill load, so a deployment past 1 + s at roofline prices can be within
+  it on laws. #5247's goal 2 names the roofline as the bound on a calibrated price and its
+  Scope puts that bound on calibration; the margin s absorbs part of the shift, and A6's two
+  layouts calibrated anyway are its check.
+- **The estimate's and the stability margins, measured on step-roofline simulations, bound
+  step-linear ones.** #4881's and #5032's points ran on the step roofline; the case's walk
+  prints each of its own points against its bound, so a violation shows in the cell that
+  meets it, and A6 checks s.
 - **The case may stop at the ceiling.** Scenario 26: with B* below 64,082, at least 20
   deployments stay open at c = 64. Whether a 6-GPU deployment meets TTFT p90 5 s decides
   it, which the cell's round 1 shows.
@@ -3726,7 +3754,9 @@ No spike for D140.1 and D140.2: #5247's requirement fixes the bounds and their s
 #5032's output and the grids' summaries are the evidence (scenario 26). No sync with
 ROCm/ATOM: every interface they read is in this tree. They are written on #5237's head,
 which carries #5236: the walk's task stacks on #5237, whose `size.py` and `results.py` it
-edits, and the Store's task on #5236, whose `layouts.py` it edits. Of #4814's tasks, #4869
+edits, the Store's task on #5236, whose `layouts.py` it edits, and the `margins` field on
+the Store's task and the lines task, whose `space.py` and `__main__.py` it edits. Of #4814's
+tasks, #4869
 (`check`, `results`, `simulate` and `__main__` split) meets the wiring's edits of
 `__main__.py` and `results.py` in a merge, whichever lands second. #5032 keeps its own
 acceptance on the step roofline; the case reads its output and the margins read its points.
@@ -3760,9 +3790,10 @@ most 12 points; it shows each deployment it simulated with the GPUs it uses, its
 its results, then the one meeting the SLO with the most throughput per GPU, or that none
 meets the SLO; its result table recommends none (D140).
 `compass advice`'s budget search skips a GPU level, a deployment or a layout's calibration
-only by a bound: the closed-loop bound, the estimate times its margin, and on step linear
-laws the step roofline lowered by its margin, each margin validated with its worst case and
-printed; a layout lacking a law is bounded out or calibrated, highest bound first; a space
+only by a bound: the closed-loop bound, the estimate times its margin, the estimate's
+checks past a stability margin, and on step linear laws the step roofline lowered by its
+margin, each margin validated with its worst case and printed, a space widening one, never
+narrowing it; a layout lacking a law is bounded out or calibrated, highest bound first; a space
 names a Store entry for each prefill world (D140.1, D140.2).
 
 **Scope and non-goals.** How a user finds the configuration to deploy, what each run
@@ -3838,7 +3869,8 @@ widened at run time, and a Store entry at world 8.
 | `scripts/compass/spaces/` | DeepSeek-V4.1-Flash's and MiniMax-M3.1-Flash's budget spaces, their rules the grids' arguments, and A2's reference spaces, each cell's grid deployments as listed counts | D140 |
 | `compass/tools/advice/results.py`, `dashboard.py`, `__main__.py`, the guides under `scripts/compass/` and `.claude/skills/compass-advice/` | no recommendation, runner-up or text in any space's results, dashboard or guide; each row's SLO mark, met or each bound missed with its value | D111, D115 |
 | `compass/tools/advice/bounds.py` (new), `compass/tools/advice/size.py` | the closed-loop bound and the estimate's, the lowered prices, `MARGINS` with their sources; `Cell`'s walk in the estimate's order over the levels B1 leaves, each round the next three open deployments, the ceiling, each skip and violation in its record | D140.1 |
-| `compass/tools/advice/__main__.py`, `results.py` | `--roofline ROOF_OUT` and its refusals; layouts lacking a law paired; each pair lacking a law bounded from ROOF_OUT's start; `margins` and its rerun; each cell's lines: each skip with its bound and inputs, the ceiling, each violation, each layout lacking a law bounded out or open with its command | D140.1 |
+| `compass/tools/advice/__main__.py`, `results.py` | `--roofline ROOF_OUT` and its refusals; layouts lacking a law paired; each pair lacking a law bounded from ROOF_OUT's start; each cell's lines: each skip with its bound and inputs, the ceiling, each violation, each layout lacking a law bounded out or open with its command | D140.1 |
+| `compass/tools/advice/space.py`, `__main__.py` | the space's `margins`, each a margin `bounds.MARGINS` names, refused by name where it narrows one; a rerun changing only the SLO or the margins re-planning each cell from OUT's outcomes | D110, D140.1 |
 | `compass/tools/advice/margins.py` (new), `compass/engines/atom/validate/bound.py` | V2's report and margins over the backtest's and the budget outputs' points; V1's `--law`, a law's price beside the roofline's on each recorded step | D140.1 |
 | `compass/tools/advice/space.py`, `layouts.py` | a budget space's `mooncake_store` by prefill world, each pair taking its world's path | D140.2 |
 | `scripts/compass/pair/m31.json` (new), `scripts/compass/pair/README.md` | MiniMax-M3.1-Flash's side-pair calibration config | D140.1 |
@@ -4048,12 +4080,14 @@ widened at run time, and a Store entry at world 8.
     and 43 each, read by D111's rule from their aiperf exports, each real value the two
     seeds' mean and the spread their difference: the best is the real best or within 2% of
     it; the SLO verdicts and the order match but for pairs closer than the spread; each
-    simulated TTFT p90 and throughput per GPU within 10% of its real mean (27).
+    simulated TTFT p90 and throughput per GPU within 10% of its real mean; each real run
+    starts its deployment at the placement the cell printed for it (27).
 39. #5247's A5: the same three and the step-roofline search's last line, each priced by the
     step roofline beside its real runs with its errors, not graded (27).
 40. #5247's A6: no spot-check point meets the SLO and beats the last line by more than 2%,
     and neither of the two bounded-out layouts closest to B*, calibrated anyway, beats the
-    point B* was; else the margins widen through `margins` and the cell reruns (27).
+    point B* was, and no deployment past 1 + s among them meets the SLO; else the margins
+    widen through `margins`, s to that deployment's ratio less 1, and the cell reruns (27).
 41. #5247's A7: V1's and V2's reports each state the worst case, where and the margin,
     `MARGINS` holds them, and each cell's lines print them (26, 27).
 42. #5247's A8: the report states each calibration's records, fits, GPU node-hours and CPU
@@ -4153,13 +4187,14 @@ this decision states and lands after it.
 
 | Task | Files | Code | Tests | Named result | Depends on |
 |---|---|---|---|---|---|
-| The bounded walk | `compass/tools/advice/bounds.py` (new: B1, B3, the lowered prices, `MARGINS` with scenario 26's evidence as their first source), `compass/tools/advice/size.py` (`Cell`: the walk, the ceiling, each skip and violation in its record), `tests/compass/test_advice_bounds.py` (new), `tests/compass/test_advice_cell.py` | 150 to 250 | 150 to 250 | on scenario 26's rows given as the estimate's and B* 59,505: levels 9 to 12 skipped by B1, level 8's 1P2D by B3, 20 open and the ceiling named at 12; with a level-6 outcome at 75,000 meeting, the walk ending after its first round; a point above its bound marking the cell; no plan past 12 | #5237 |
-| The cell's lines and bounded calibration | `compass/tools/advice/__main__.py` (`--roofline`, its refusals; layouts lacking a law paired; each such pair's search from ROOF_OUT's start, lowered; `margins` and its rerun), `compass/tools/advice/results.py` (`cells`: each skip, the ceiling, each violation, each layout lacking a law), `tests/compass/test_advice_budget.py` | 150 to 250 | 150 to 250 | on a step-stub budget space whose start records a fixture states, run twice, once as ROOF_OUT: each layout lacking a law bounded out or open, highest bound first, with its pair's command; each skip printed with its bound and inputs; a ROOF_OUT of another head refused by name; a `margins` narrower than the code's refused, a wider one re-planning with nothing simulated again | the bounded walk |
+| The bounded walk | `compass/tools/advice/bounds.py` (new: B1, B3, the stability margin, the lowered prices, `MARGINS` with scenario 26's evidence and kimi_K3_c64's 0.19 as their first sources), `compass/tools/advice/size.py` (`Cell`: the walk over the deployments within the stability margin, the ceiling, each skip and violation in its record), `tests/compass/test_advice_bounds.py` (new), `tests/compass/test_advice_cell.py` | 150 to 250 | 150 to 250 | on scenario 26's rows given as the estimate's and B* 59,505: levels 9 to 12 skipped by B1, level 8's 1P2D and its 1P4D at ratio 1.18 by B3, 20 open and the ceiling named at 12; a deployment at ratio 1.20 skipped with 1 + s; with a level-6 outcome at 75,000 meeting, the walk ending after its first round; a point above its bound marking the cell; no plan past 12 | #5237 |
+| The cell's lines and bounded calibration | `compass/tools/advice/__main__.py` (`--roofline`, its refusals; layouts lacking a law paired; each such pair's search from ROOF_OUT's start, lowered), `compass/tools/advice/results.py` (`cells`: each skip, the ceiling, each violation, each layout lacking a law), `tests/compass/test_advice_budget.py` | 150 to 250 | 150 to 250 | on a step-stub budget space whose start records a fixture states, run twice, once as ROOF_OUT: each layout lacking a law bounded out or open, highest bound first, with its pair's command; each skip printed with its bound and inputs; a ROOF_OUT of another head refused by name | the bounded walk |
+| The `margins` field | `compass/tools/advice/space.py` (`margins` in `_check`: each key a margin `bounds.MARGINS` names, refused by name where narrower or unknown), `compass/tools/advice/__main__.py` (a rerun changing only the SLO or the margins re-plans each cell from OUT's outcomes), `tests/compass/test_advice_space_margins.py` (new) | 30 to 60 | 50 to 90 | a `margins` narrower than `MARGINS`, or naming another margin, refused by name; a wider one in each cell's bounds and lines with its source; a rerun changing only `margins` re-planning with nothing simulated again; `test_advice_space.py` unchanged and passing | the Store entry by world, the cell's lines and bounded calibration |
 | The Store entry by world | `compass/tools/advice/space.py` (`mooncake_store` an object by world, its refusals, each pair's path), `compass/tools/advice/layouts.py` (a layout's writer world), `tests/compass/test_advice_space_store.py` (new) | 40 to 80 | 60 to 100 | the case's budget space naming entries at worlds 1, 2 and 4: each pair's path its prefill's world's (P DEP2 1, P TP2 and TP1.PP2 2, P TP1.PP4 and TP4 4); a key that is not the entry's `world` refused by name; `test_advice_space.py` and `test_advice_layouts.py` unchanged and passing | #5236 |
 | V1's law beside the roofline | `compass/engines/atom/validate/bound.py` (`--law`), `tests/compass/test_validate_bound_law.py` (new) | 80 to 140 | 80 to 140 | on a record fixture and a step-stub law: each step's law over roofline, the lowest and where, the margin; a law pricing a step under the roofline named | none |
-| V2's report | `compass/tools/advice/margins.py` (new), `tests/compass/test_advice_margins.py` (new) | 120 to 200 | 100 to 160 | on fixtures of a `backtest.json` with its summaries and a budget output: each point's simulated throughput over its estimate and over its B1, the worst of each with its point, and each point called unstable that met the SLO | the bounded walk |
-| MiniMax-M3.1-Flash's side-pair config | `scripts/compass/pair/m31.json` (new), `scripts/compass/pair/README.md` (its section) | 100 to 200 | 0 | on the functional-test node's CPU: `design.py` writes the design of P TP1.PP4 + D DEP2 under the case's recipe, and the case's step-linear space, naming the config, gives that pair a `pair/calibrate.sh` command, not "no command" | none |
-| The guide | `scripts/compass/ADVICE.md`, `.claude/skills/compass-advice/` (the bounds, `--roofline`, `margins`, the Store entry by world) | 0 | 0 | prose only; lands with no gate | the bounded walk, the cell's lines, the Store entry by world |
+| V2's report | `compass/tools/advice/margins.py` (new), `tests/compass/test_advice_margins.py` (new) | 120 to 200 | 100 to 160 | on fixtures of a `backtest.json` with its summaries and a budget output: each point's simulated throughput over its estimate and over its B1, the worst of each with its point, and the stability margin, the largest binding ratio less 1 among the points that met the SLO, with its point | the bounded walk |
+| MiniMax-M3.1-Flash's side-pair config | `scripts/compass/pair/m31.json` (new), `scripts/compass/pair/README.md` (its section) | 100 to 200 | 0 | on the functional-test node's CPU: `design.py` writes the design of P TP1.PP4 + D DEP2 under the case's recipe, and the tip's `scripts/compass/spaces/minimax-m31-budget-mi355x-pit2.json` with `backend` left out and `calibration_config` naming the new config gives that pair a `pair/calibrate.sh` command, not "no command" | none |
+| The guide | `scripts/compass/ADVICE.md`, `.claude/skills/compass-advice/` (the bounds, the stability margin, `--roofline`, `margins`, the Store entry by world) | 0 | 0 | prose only; lands with no gate | the bounded walk, the cell's lines, the `margins` field, the Store entry by world |
 
 **The case's runs**, the acceptance of items 36 to 42, each after the code it names has
 landed; no code task waits on any of them. GPU work goes through gpool as the run's
@@ -4170,12 +4205,12 @@ CPUs.
 | Run | What | GPU | Waits on |
 |---|---|---|---|
 | V1 | `bound.py --law` over every calibrated law with records present; `MARGINS`' roofline margin set with its report, a one-line PR | none | V1's law beside the roofline |
-| V2 | the backtest at the tip (item 26's command) and #5032's budget outputs through `margins.py`; `MARGINS`' closed-loop and estimate margins set with the report, a one-line PR | none | V2's report |
+| V2 | the backtest at the tip (item 26's command) and #5032's budget outputs through `margins.py`; `MARGINS`' closed-loop, estimate and stability margins set with the report, s at least 0.19, a one-line PR | none | V2's report |
 | The Store entries | P DEP2 and P TP2 records with `OFFLOAD_PROFILE=1` beside D TP4, `fit_offload` on CPU; the entries published, the case's spaces naming them | a whole perf node a world, about 3 h each | none to record; the Store entry by world to use them |
 | The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world and the side-pair config, one with `backend: step_roofline`; that one's search (ROOF_OUT), A5's column | none | the bounded walk, the cell's lines, the Store entry by world, V2, the Store entries |
 | The calibrations | the case's step-linear search with `--roofline ROOF_OUT`, each open pair's `pair/calibrate.sh` highest bound first, then the search again, until no layout is open | a whole perf node a pair, about 3.5 h each | the roofline search, V1, MiniMax-M3.1-Flash's side-pair config |
-| The final search, spot check and A6 | the walk on laws to its last line; the spot check's three as a listed space at the same head, store and SLO; the two bounded-out layouts closest to B* calibrated and their best deployments simulated | two pair recordings | the calibrations |
-| The real runs | the top 3 by the last line's rule, seeds 42 and 43, 12 GPUs on 2 nodes, `gpool acquire -g 4,8` or `-n 2 -g 8` with `-t 3h`, one lease a run | 6 runs of about 1.5 to 2 h | the final search |
+| The final search, spot check and A6 | the walk on laws to its last line; the spot check's three as a listed space at the same head, store and SLO; the two bounded-out layouts closest to B* calibrated and their best deployments simulated; a deployment past 1 + s among them meeting the SLO widens s and the cell reruns | two pair recordings | the calibrations |
+| The real runs | the top 3 by the last line's rule, seeds 42 and 43, 12 GPUs on 2 nodes, each started at the placement the cell printed for it, `gpool acquire -g 4,8` or `-n 2 -g 8` with `-t 3h`, one lease a run | 6 runs of about 1.5 to 2 h | the final search |
 | The report | items 36 to 42 on #5247, with each run's commit, space, CPU hours and lease | none | every run above |
 
 ---
@@ -4198,7 +4233,7 @@ CPUs.
 | D123 | xPyD deployments: a block's `deployment` takes `<x>p<y>d`, every instance of a side taking its block, `per_concurrency` refused above one instance a side; laws looked up by key, which x and y move not, the reuse check judging one instance a side, adding a fifth requirement, a P/D prefill side's `relay` term, and holding a side pair's laws, those its `pair.json` names, to IRSW4's Cell C validation in place of the fourth's 5% gate, their figures reported; cell X's side pair priced by IRSW4's laws re-keyed to the head and checked by one real `hi` c307:900 record, the reproduction, passing when the record is within 5% of IRSW4's own and its replay's TTFT p90 within 7.1% of the record's, the prefill step law gaining the `idle_group_s` the head's fit states on IRSW4's records, IRSW4's four records re-recorded only on a failure; each side pair calibrated by IRSW4 (#4479): designed real 1P1D records of the pair on one node and both sides' fits, recorded and fitted by one command of the tree, `scripts/compass/pair/calibrate.sh`, IRSW4's tools taken beyond DeepSeek-V4.1 by a config a model, which writes the pair's run switches, params and covered load into `pair.json`; `compass advice` printing that command once a side pair, into the shared store or the calibration's own, and no `calibrate.sh` record list; a P/D point run under IRSW4's 2P2D switches from its pair's `pair.json` and under its shape's topology, a block field; each point's C/x and C/y reported beside its side's covered load; the block field `router` optional, left out Compass's flags and atomesh's default policy; one Store a point from prefill instance 0; D111's GPU count over every instance; results D111's, rows naming the shape and router. Amends D109, D110, D111, D112, D113 and `07` D119. | 2026-12-06 ([#4483](https://github.com/jgong5/ATOM/issues/4483), [first Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7454167831)); IRSW4's calibration the same day ([second Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129), [#4492](https://github.com/jgong5/ATOM/issues/4492)); a pair's laws against requirement 4, 2026-12-07 ([Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973)); cell X's side pair re-keyed from IRSW4's laws and checked by one real record, not recalibrated at the head, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)); the reproduction as that re-key and check, its band from IRSW4's Cell B validation, re-recording IRSW4's four records outside it, 2026-12-08 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7488043905)); both conditions gated, real against real within 5% and the replay within TTFT p90 ±7.1%, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7508139871)); the prefill step law given one measured term, `idle_group_s`, at the re-key, no coefficient refitted, as #4380 (#4518, landed after the 12-08 Ruling) makes the head refuse it without one, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7509688365)); M3 cut to one code task, the reuse check admitting a side pair's laws, and one CPU case, cell X's 4P4D at c = 512 on IRSW4's re-keyed laws equal to a hand-run `deploy.sh run`, the rest backlog, 2026-12-09 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7537305242)) |
 | D139 | A P/D deployment sized by Compass: `deployment` `pd`, a listed shape pair with no counts, on AgentX alone, `slo` optional there; the replay's lanes write its probe file first, and the check gives it its one start, 1P1D under that probe; the estimate, #4881's checks on inputs read from Compass (the start's pool record and its side's step prices through the backend its run installed, the connector's record and price of a transfer, the recipe, a replay of the space's traces), gives N*; round 1 simulates N*'s stable splits and their one-smaller and one-larger neighbours, later rounds the bracket of the smallest simulated deployment meeting the SLO and one step up a search, at most 8 points a shape pair, each `pd` point showing its simulated deployments with their SLO marks and that one's bracket and edge, recommending none; every judged deployment's checks, binding check and sources written and printed; a backtest command for the grid points. An `lmcache_offload` prefill's tier is the entry's chunks that fit in a rank's LMCache pool less the state tier's bytes, times the chunk size; the backtest rebuilds a grid point with its run file's offload entry and, where its env script defines `role_env`, each side's variables as its sim script exports them. Amends D110 (`slo`), D109 (the SLO-only rerun) and D123's rejected range of x and y, for `pd` alone. | 2026-12-15 ([#4882](https://github.com/jgong5/ATOM/issues/4882), the requirement on [#4881](https://github.com/jgong5/ATOM/issues/4881)); the `lmcache_offload` tier and Kimi-K3's rebuild 2026-12-18 ([#5007](https://github.com/jgong5/ATOM/issues/5007)); the point its rounds read and no recommendation the same day ([Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746)) |
 | D140 | A P/D deployment's layouts and counts chosen within a GPU and node budget: a space states `budget` and lists no shapes or counts; each side's layouts generated from ATOM's parallel dimensions at widths 1, 2, 4 and 8 within one node and the budget, the recipe's settings by layout from `layouts` rules, each layout once with the recipe's draft where it states one; phase one judges each layout once (ATOM's resolution, the readings, the roofline's classification, layouts ATOM resolves alike grouped), `--layouts` listing them; phase two pairs the searchable sides as `pd` candidates, each judged by its one 1P1D start; each concurrency's cell walks the GPU levels holding a stable deployment from N*, at most three a level by estimated throughput per GPU, then the bracket of its pivot, the simulated point with the most throughput per GPU among those meeting the SLO, the frontier's three nearest where none is stable, at most 12 points, each deployment not simulated with why; any placement on the budget's nodes; each cell's simulated deployments shown with the GPUs each uses of the budget, its checks and its result row, its last line the one meeting the SLO with the most throughput per GPU, every tied one, or that none meets the SLO, with the lowest TTFT p90; nothing else printed as an answer, recommendation or runner-up. Amends D110 (`dimensions`), D109 (`--layouts`), D111 (no recommendation or runner-up) and D139's search, for budget spaces alone. | 2026-12-17 ([#5016](https://github.com/jgong5/ATOM/issues/5016), the requirement on [#5015](https://github.com/jgong5/ATOM/issues/5015)); each cell's simulated deployments shown and none recommended, the same day ([Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089), [#5035](https://github.com/jgong5/ATOM/issues/5035)); widths 1, 2, 4 and 8, each layout once with the recipe's MTP, and each cell's last line its SLO-meeting deployment with the most throughput per GPU, 2026-12-21 ([Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900014043), [Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900126890), [#5232](https://github.com/jgong5/ATOM/issues/5232)) |
-| D140.1 | The budget search pruned only by bounds, on either backend: the closed-loop bound skips a GPU level, the estimate times its validated margin a stable deployment, both against the best SLO-meeting simulated point; one walk in the estimate's order, three open deployments a round, the 12-point ceiling named; a bound a point passes printed, its cell's skips unproven; margins in code with their sources, widened only by a space; V1 a law beside the roofline on its records, V2 the estimate and the closed-loop bound against #4881's and #5032's points; on step linear laws each layout lacking a law bounded by the same space's roofline search, its prices lowered by V1's margin, or calibrated highest bound first. Amends D140's cell and phase two. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), the requirement on [#5247](https://github.com/jgong5/ATOM/issues/5247)) |
+| D140.1 | The budget search pruned only by bounds, on either backend: the closed-loop bound skips a GPU level, the estimate times its validated margin a deployment, both against the best SLO-meeting simulated point, and the estimate's checks a deployment only past the stability margin s V2 measures, at least 0.19; one walk in the estimate's order, three open deployments a round, the 12-point ceiling named; a bound a point passes printed, its cell's skips unproven; margins in code with their sources, widened only by a space; V1 a law beside the roofline on its records, V2 the estimate and the closed-loop bound against #4881's and #5032's points; on step linear laws each layout lacking a law bounded by the same space's roofline search, its prices lowered by V1's margin, or calibrated highest bound first. Amends D140's cell and phase two. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), the requirement on [#5247](https://github.com/jgong5/ATOM/issues/5247)); the stability margin the same day ([Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomment-7915495371)) |
 | D140.2 | A Mooncake Store entry per prefill world: a budget space's `mooncake_store` by prefill world, each pair taking its prefill's world's entry; worlds 1 and 2 recorded at P DEP2 and P TP2. Amends D110 for budget spaces. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), [#5244](https://github.com/jgong5/ATOM/issues/5244)) |
 
 ---
