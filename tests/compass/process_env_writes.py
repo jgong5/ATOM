@@ -19,7 +19,7 @@ _CAPTURE = (
 )
 
 COMPASS_WRITES = {
-    "compass/engines/atom/advice/check.py::_env": (
+    "compass/cost/records.py::_env": (
         f"{_SCOPED}: a check side's variables, the saved environment restored"
     ),
     "compass/engines/atom/bench/measure.py::main": f"{_ENTRY}: the GPU it measures on",
