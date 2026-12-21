@@ -11,9 +11,6 @@ OUT=$1 C=$2 D=$3
 : "${S:?S, the store}" "${HOST:?HOST, the host laws token}"
 export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
 export AITER_LOG_LEVEL=WARNING ATOM_MONO_ENABLE=1
-# ATOM's GPU forward timer off, as the reals' servers ran: on, a lazy trace fails at its second
-# forward (#5246)
-export ATOM_ENABLE_METRICS_DEVICE_TIMER=0
 ARGS=(--model /models/dsv41 --trust-remote-code -tp 4 --enable-dp-attention --moe-backend standard
     --all2all-backend high-throughput --kv_cache_dtype fp8 --index-cache-dtype fp8
     --gpu-memory-utilization 0.85 --max-num-seqs 64 --max-num-batched-tokens 32768
