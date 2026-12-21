@@ -1020,29 +1020,32 @@ class WrappedSocket:
     def send_multipart(self, frames: list, *, at: float | None = None, **kw) -> None:
         """Send `frames` stamped as arriving at `at`, by default after the
         channel's lookahead (`LPRuntime.stamp_send`); a relay's stamp is the
-        one its queue took."""
-        ch = self._out(frames)
+        one its queue took. An XPUB several LPs subscribe to stamps a send once
+        per channel out, and each subscriber reads its own channel's stamp."""
+        chs = self._out(frames)
         if self.raw.type == zmq.XSUB and _subscription(frames[0], topic=True):
             raise ValueError(
-                f"{ch}: a subscription with a topic; a message here starts with "
+                f"{chs[0]}: a subscription with a topic; a message here starts with "
                 "its header, which only the empty topic matches"
             )
-        if not self.rt.in_run:
-            stamp = (None, None)
+        if not self.rt.in_run:  # arrival None
+            stamps = [(c, None, None) for c in chs]
         elif self.relay is not None:  # and the channel it stamped the item on
             stamp = self.relay.take_stamp()
-            ch = getattr(self.relay, "taken_ch", self.ch)
+            stamps = [(getattr(self.relay, "taken_ch", self.ch), *stamp)]
         else:
-            stamp = self.rt.stamp_send(ch, at)
-        hdr = pickle.dumps((ch, *stamp))  # arrival None: outside the run
+            stamps = [(c, *self.rt.stamp_send(c, at)) for c in chs]
+        hdr = pickle.dumps(stamps[0] if len(stamps) == 1 else tuple(stamps))
         k = 1 if self.raw.type == zmq.ROUTER else 0
         self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
 
-    def _out(self, frames: list) -> str:
+    def _out(self, frames: list) -> tuple[str, ...]:
         if len(self.outs) <= 1:
-            return self.outs[0] if self.outs else self.ch
+            return self.outs or (self.ch,)
+        if self.raw.type == zmq.XPUB:
+            return self.outs
         if self.raw.type == zmq.ROUTER and bytes(frames[0]) in self.routes:
-            return self.routes[bytes(frames[0])]
+            return (self.routes[bytes(frames[0])],)
         raise RuntimeError(
             f"{self.rt.me}: no one channel of {', '.join(self.outs)} for this send; "
             "only a ROUTER picks one, by the identity of a peer it has read"
@@ -1053,9 +1056,14 @@ class WrappedSocket:
         frames = self.raw.recv_multipart(*args, **kw)
         if self.raw.type == zmq.XPUB and _subscription(frames[0]):
             return self.ch, None, None, frames  # the XPUB's own
-        ch, arrival, seq = pickle.loads(
-            frames.pop(1 if self.raw.type == zmq.ROUTER else 0)
-        )
+        hdr = pickle.loads(frames.pop(1 if self.raw.type == zmq.ROUTER else 0))
+        if isinstance(hdr[0], tuple):  # an XPUB's, one stamp per subscriber
+            mine = [h for h in hdr if h[0] in self.into]
+            if not mine:
+                chs = ", ".join(h[0] for h in hdr)
+                raise RuntimeError(f"{self.rt.me}: a publish on {chs}, none into it")
+            hdr = mine[0]
+        ch, arrival, seq = hdr
         if self.raw.type == zmq.ROUTER and ch in self.outs:
             self.routes[bytes(frames[0])] = ch
         return ch, arrival, seq, frames

@@ -160,3 +160,27 @@ def test_an_xpub_passes_its_own_unsubscription_unstamped(ctx, table):
 
     assert _read(xpub, 1) == [(UP[0], None, b"\x00")]
     assert call(xpub.recv) == b"\x00"
+
+
+def test_one_publish_reaches_every_subscriber_each_on_its_channel(ctx, table):
+    hub, call = _lp(table, HUB)
+    peers = [_lp(table, p, (L, {DOWN[r]: [(0, L)]})) for r, p in enumerate(PEERS)]
+    kinds = ("up#dp0", "up#dp1", "down#dp0", "down#dp1")
+    xpub = _socket(ctx, hub, kinds, zmq.XPUB, True, XPUB_VERBOSE=1)
+    xsubs = [
+        _socket(ctx, rt, (f"up#dp{r}", f"down#dp{r}"), zmq.XSUB, False)
+        for r, (rt, _) in enumerate(peers)
+    ]
+    for xsub in xsubs:  # subscribed and published to outside the run
+        xsub.send(b"\x01")
+    assert [xpub.recv_multipart() for _ in xsubs] == [[b"\x01"]] * 2
+    xpub.send(b"READY")
+    assert [xsub.recv_multipart() for xsub in xsubs] == [[b"READY"]] * 2
+
+    for rt in (hub, *(rt for rt, _ in peers)):
+        rt.start_run()
+    call(xpub.send, b"START_DP_WAVE")
+    assert hub.send_log == [(DOWN[0], 0, L), (DOWN[1], 0, L)]
+    for r, (rt, peer_call) in enumerate(peers):
+        assert peer_call(xsubs[r].recv) == b"START_DP_WAVE"
+        assert rt.handled[DOWN[r]] == {0}
