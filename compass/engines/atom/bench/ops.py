@@ -1445,6 +1445,9 @@ class Stub:
         self.later = {}
         # by leaf, the cache and pass step whose indptrs it reads (`_prepare`)
         self.fills = {}
+        # by leaf, the placements its copies read (`point`): `_prepare` clones
+        # none of its views past them
+        self.reads = {}
         self.cold_copies, self.clones, self.kv, self.state = {}, {}, {}, {}
         self.sizes = {}  # by leaf, its bytes a call (`_plan`)
         # `once`: by leaf, the bytes of a buffer every copy launches
@@ -1573,7 +1576,13 @@ class Stub:
         # step first, so a tie takes its own, its real rows' count the context's
         scorer = getattr(getattr(md, "cache", None), "workspace", None)
         plan = getattr(getattr(md, "step", None), "decoder", None)
-        live |= _bound("workspace", scorer, set(), device)
+        workspace = _bound("workspace", scorer, set(), device)
+        # V4.1's score workspace, as tall as the batched tokens and as wide as
+        # `max_model_len`, taken live as ATOM passes every pass the one: a
+        # pass writes what it reads of it first (`unit_tiles`, its scorers),
+        # and the tables a placement wrote are bound apart and cloned (`_index`)
+        kept = {t.untyped_storage().data_ptr() for t in workspace.values() if t.numel()}
+        live |= workspace
         live |= _bound("plan", plan, set(), device)
         passes, running = _passes(fc), getattr(fc.context, "running_tokens", None)
         if running in passes or len(passes) < (1 if plan is None else 3):
@@ -1625,6 +1634,7 @@ class Stub:
         untold = len(set(self.pages.values())) > 1  # V4.1 compressing at several
         for sig, (op, _) in self.leaves.items():
             writes, rows = _writes(op["op"]), _pass_rows(op)
+            read = len(self.placed) < self.reads.get(sig, len(self.placed) + 1)
             # a band's rows past its first (`_band_op`), but its plane: ATOM
             # scores each band at the front of its workspace
             first = op.get("band", (0,))[0]
@@ -1729,10 +1739,14 @@ class Stub:
                         clones = self.clones
                         if field in writes:
                             clones = self.written.setdefault(op["op"], {})
-                        meta[sig, path] = name, _deep(view, {}, clones)
+                        if view.untyped_storage().data_ptr() in kept and not index:
+                            meta[sig, path] = name, view
+                        elif read:
+                            meta[sig, path] = name, _deep(view, {}, clones)
                         later = QUERIED.get(key)  # live where a decoder plan is
                         if (
-                            later in live
+                            read
+                            and later in live
                             and op["occurrences"] > 1
                             and at == plan.tail_rows.numel()
                         ):
@@ -1744,7 +1758,13 @@ class Stub:
         # one clone across placements of what none changed: a leaf may cache
         # what it prepares on the host by its identity (linear attention's
         # chunk indices), and a graph over placements replays all of it
-        memo: dict = {}
+        # but the score workspace, as each pass's step holds it, taken as it is
+        memo: dict = {
+            id(t): t
+            for step, _ in (passes.values() if kept else ())
+            for t in _bound("step", step, set(), device).values()
+            if t.untyped_storage().data_ptr() in kept
+        }
         snap = copy.copy(fc)
         snap.attn_metadata = _deep(fc.attn_metadata, memo, self.clones)
         snap.context = _deep(fc.context, memo, self.clones)
@@ -2006,7 +2026,7 @@ class Stub:
         }
         tokens = sum(row[0] for row in rows)  # a drafter's rows verify its drafts
         self.leaves, self.placed, self.clones = timed, [], {}
-        self.written, self.later, self.fills = {}, {}, {}
+        self.written, self.later, self.fills, self.reads = {}, {}, {}, {}
         plans, p, need = None, 0, 1
         ladder = contextlib.nullcontext
         if shape.width or shape.phase == "decode" and batch.tokens < shape.seqs:
@@ -2043,6 +2063,9 @@ class Stub:
                     for s, (op, i) in timed.items()
                 }
                 need = max(n for _, _, n, _ in plans.values())
+                # the placements `_copy` takes a leaf's copies from
+                for s, (_, instances) in timed.items():
+                    self.reads[s] = -(-self._copies(s, plans[s][0]) // len(instances))
             p += 1
         self.sizes = {s: size for s, (_, size, *_) in plans.items()}
         self.cold_copies = {s: self._cold(size) for s, size in self.sizes.items()}
@@ -2081,9 +2104,10 @@ class Stub:
         names = {p: m[0] for (s, p), m in self.placed[0][1].items() if s == key}
         later = {k[2]: m[0] for k, m in self.later.items() if k[:2] == (0, key)}
         record = {"metadata": names} | ({"later": later} if later else {})
-        if later:  # as many copies of each occurrence, cold ones too
+        n = self._copies(key, n)
+        if later:  # as many cold copies of each occurrence too
             o, m = op["occurrences"], self.cold_copies[key]
-            n, self.cold_copies[key] = -(-n // o) * o, -(-m // o) * o
+            self.cold_copies[key] = -(-m // o) * o
         try:
             if "refuses" in op:  # its operator at its width (`_dispatched`)
                 raise ValueError(op["refuses"])
@@ -2122,6 +2146,14 @@ class Stub:
         copies = record.get("copies", n)
         print(f"{shape}: {op['op']} over {copies} copies {names or ''}", flush=True)
         return record
+
+    def _copies(self, key, n) -> int:
+        """Leaf `key`'s copies its plan's `n` give: as many of each
+        occurrence where its later occurrences take a buffer of their own
+        (`QUERIED`), as the first placement bound them."""
+        o = self.leaves[key][0].get("occurrences", 1)
+        later = any(k[:2] == (0, key) for k in self.later)
+        return -(-n // o) * o if later else n
 
     def _bands(self, op) -> list[tuple[int, int]]:
         """The bands of rows ATOM scores `op`'s logits plane in, a scorer's or
