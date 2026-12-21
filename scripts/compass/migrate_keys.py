@@ -184,7 +184,7 @@ def _unlayered(values: dict, topology: Topology, members: dict) -> tuple:
     today: the layout in the point digest of a leaf on a group alone, and the point at
     one rank, its first rank's member; refused when the point's digest is not
     its record's."""
-    from atom.compass.bench.ops import on_group, point_digest
+    from compass.pricing.op.exchange import on_group, point_digest
 
     layout = {f: values[f] for f in LAYOUT}
     values = {k: v for k, v in values.items() if k not in LAYOUT}

@@ -26,7 +26,6 @@ from transformers import PretrainedConfig
 from atom.compass import run as compass_run
 from atom.compass.artifacts import Axis, Kind, keyed_platform
 from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
-from atom.compass.bench import ops
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile, serve
 from atom.compass.fit import device
@@ -34,6 +33,7 @@ from atom.compass.kv.lmcache_offload import OffloadShell, tier_config
 from atom.compass.validate import bound
 from atom.model_engine import llm_engine
 from atom.utils import clock
+from compass.cost import node
 from compass.cost.records import STEPS
 
 #: Capture sizes whose rungs `step_linear`'s law has decode vectors for: rung 2,
@@ -399,7 +399,7 @@ def test_modules_the_step_roofline_leaves_unclassified_print_apart(
     served(monkeypatch, deployment(tmp_path).config)
     walked = [Module("gemm at a", "gemm"), Module("Mystery at b", UNCLASSIFIED)]
     monkeypatch.setattr(bound, "walked", lambda atom_args, arch, stage=0: walked)
-    monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
 
     flags = ["--step-stub", stub(tmp_path), "--step-roofline"]
     assert checked(tmp_path, *flags) == 0

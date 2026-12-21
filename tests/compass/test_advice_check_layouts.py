@@ -24,8 +24,8 @@ from test_run_step_grid import DOCUMENT
 
 from atom.compass import cli
 from atom.compass import run as compass_run
+from compass.cost import node
 from compass.engines.atom.advice import check
-from compass.engines.atom.bench import ops
 from compass.engines.atom.drive import lacking, reuse, runfile
 from compass.engines.atom.drive import run as drive_run
 from compass.tools.advice import layouts, simulate, space
@@ -62,7 +62,7 @@ def resolving(stubbed, walked, monkeypatch):  # noqa: F811
         held.resolved.append(tuple(atom_args))
         return tp_alone(stubbed.config, atom_args)
 
-    here = ops._child
+    here = node._child
 
     def child(fn, *args):
         if fn is check._resolving_many:
@@ -70,7 +70,7 @@ def resolving(stubbed, walked, monkeypatch):  # noqa: F811
         return here(fn, *args)
 
     monkeypatch.setattr(drive_run, "_declared", resolve)
-    monkeypatch.setattr(ops, "_child", child)
+    monkeypatch.setattr(node, "_child", child)
     return held
 
 

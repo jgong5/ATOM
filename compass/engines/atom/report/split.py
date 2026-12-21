@@ -95,13 +95,18 @@ from atom.benchmarks.results.records import from_aiperf
 from compass.core.carriers import EPOCH_NS
 from compass.cost import records
 from compass.cost.json_file import read_json, read_jsonl
-from compass.cost.records import RAW, TRANSFERS, _instances, prefill_transfer_ids
+from compass.cost.records import (
+    FILE,
+    RAW,
+    STEPS,
+    TRANSFERS,
+    _instances,
+    prefill_transfer_ids,
+    response_id,
+)
 from compass.engines.atom.drive import clock_pair
-from compass.engines.atom.parity.client_run import response_id
 
-FILE = "request_split.json"
 RECORDS = "artifacts/profile_export.jsonl"
-STEPS = "steps"
 #: Where an instance names the URL it served at (`drive.serve.READY_FILE`).
 READY = "server.json"
 #: The clocks' resolution, a nanosecond stamp, in seconds.

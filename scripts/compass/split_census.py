@@ -55,8 +55,13 @@ NODE = "compass/cost/node.py"
 #: ``module:name`` entry places that one definition.
 BELOW = {
     "advice/check": RECORDS,
+    "advice/check:Command": NODE,
+    "advice/check:START_S": NODE,
+    "advice/check:launched": NODE,
+    "advice/size_inputs": "compass/cost/refusal.py",
     "bench/measure": RECORDS,
     "bench/ops": "compass/pricing/op/exchange.py",
+    "bench/ops:_child": NODE,
     "drive/aiter_jit": NODE,
     "drive/aiter_jit:builds_since": "compass/pricing/step/step_labels.py",
     "drive/bundle": RECORDS,
@@ -91,6 +96,7 @@ class Module:
         self.tree = ast.parse(path.read_text())
         self.items = []  # (names, node, lines)
         self.defs = {}  # name -> item index
+        self.rebound = []  # (item index, index of its name's earlier binding)
         self.code = []  # other top-level statements
         self.main = None
         imports = []
@@ -111,7 +117,7 @@ class Module:
                     n.id
                     for t in targets
                     for n in ast.walk(t)
-                    if isinstance(n, ast.Name)
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
                 ]
                 self._item(names, node) if names else self.code.append(node)
             else:
@@ -129,6 +135,8 @@ class Module:
             [node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])]
         )
         for name in names:
+            if name in self.defs:
+                self.rebound.append((len(self.items), self.defs[name]))
             self.defs[name] = len(self.items)
         self.items.append((names, node, node.end_lineno - first + 1))
 
@@ -189,6 +197,10 @@ class Census:
         for m, mod in self.mods.items():
             for i, (_, node, _) in enumerate(mod.items):
                 self.reads[m, i] = self._reads(m, node, own=i)
+            # Code between two bindings of a name reads the earlier, and a read
+            # resolves to the later: the later reads the earlier, so both go together.
+            for later, earlier in mod.rebound:
+                self.reads[m, later][1].add((m, earlier))
         self.readers = defaultdict(set)
         self.mains = {}  # module -> (direct, deps) of its __main__ block
         for key, (_, deps) in self.reads.items():
@@ -242,13 +254,14 @@ class Census:
                 return ("atom",) if is_atom(".".join([mod, *rest])) else None
             if mod not in self.mods:
                 return None
+            # A tool module under the adapter package is not the package.
+            if rest and f"{mod}.{rest[0]}" in self.mods:
+                mod, rest = f"{mod}.{rest[0]}", rest[1:]
+                continue
             if self.fixed(mod):
                 return ("fixed",)
             if not rest:
                 return None
-            if f"{mod}.{rest[0]}" in self.mods:
-                mod, rest = f"{mod}.{rest[0]}", rest[1:]
-                continue
             target = self.mods[mod]
             if rest[0] in target.defs:
                 return ("def", mod, target.defs[rest[0]])

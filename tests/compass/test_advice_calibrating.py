@@ -57,7 +57,6 @@ from test_pair_calibrate import _logged, _setup
 from test_run_step_grid import DOCUMENT, PLATFORM
 
 from atom.compass import run as compass_run
-from atom.compass.advice import check
 from atom.compass.artifacts import (
     ArtifactStore,
     Axis,
@@ -72,6 +71,7 @@ from atom.compass.drive import lacking, reuse
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
 from compass.cost.records import source_root
+from compass.engines.atom.advice import check
 
 #: A candidate with no readings at its key in the store, and one with them,
 #: whose argument the stubbed resolution reads none of; the first's

@@ -24,8 +24,9 @@ from test_run_step_grid import B37, decode, deployment, publish, run_file
 
 from atom.compass import run as compass_run
 from atom.compass.backends.step_labels import HOST_SEGMENTS, label
-from atom.compass.parity import ENV, read, recurrence
+from atom.compass.parity import ENV, recurrence
 from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.cost.records import read
 
 OUTPUT = SimpleNamespace(
     total_seqs_num_prefill=0,

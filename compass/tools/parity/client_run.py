@@ -50,7 +50,7 @@ import argparse
 import json
 from pathlib import Path
 
-from compass.cost.records import RAW
+from compass.cost.records import NAME, RAW, response_id
 
 #: The raw records aiperf's record processors write in batches as requests
 #: finish, which aiperf joins into `RAW` once its run ends, and removes.
@@ -59,7 +59,6 @@ PARTS = "raw_records/*.jsonl"
 METRICS = "profile_export.jsonl"
 #: aiperf's export, whose `input_config` names the dataset aiperf was given.
 AIPERF = "profile_export_aiperf.json"
-NAME = "client_run.json"
 #: aiperf's phases, as a raw record's `benchmark_phase` states them.
 WARMUP, PROFILING = "warmup", "profiling"
 #: Payload fields that are not request parameters.
@@ -80,19 +79,6 @@ NOT_SAMPLING = frozenset(
 #: counts its tokens. The others say where and how it connects, or shape a
 #: request as no documented client run does (`template`, `headers`).
 ENDPOINT = ("type", "streaming", "use_server_token_count", "extra", "timeout")
-
-
-def response_id(responses) -> str | None:
-    """The `id` of the first data chunk: an SSE message's `data`, or a body."""
-    for r in responses or ():
-        texts = [p.get("value") for p in r.get("packets", ()) if p["name"] == "data"]
-        texts += [r["text"]] if "text" in r else []
-        if texts:
-            try:
-                return json.loads(texts[0]).get("id")
-            except (TypeError, ValueError, AttributeError):
-                return None
-    return None
 
 
 def given(artifacts) -> dict:

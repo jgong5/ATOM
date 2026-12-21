@@ -17,7 +17,7 @@ from test_memory_readings import DOCUMENT
 from test_mooncake_store_lp import ENTRY, STORE, _config
 
 from atom.compass import run as compass_run
-from atom.compass.advice import check, space
+from atom.compass.advice import space
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.clock import LpId
 from atom.compass.drive import runfile
@@ -26,6 +26,7 @@ from atom.model_engine.arg_utils import (
     compose_kv_offload_config,
     kv_offload_connector_config,
 )
+from compass.engines.atom.advice import check
 
 #: The prefill side's variables for the Store, as a recipe gives them.
 OFFLOAD = {

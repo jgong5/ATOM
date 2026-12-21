@@ -13,8 +13,9 @@ import pytest
 from test_parity_device_window import BUSY, _recorded
 from test_parity_record import _config, _drive, _key, _prompt
 
-from atom.compass.parity import ENV, read
+from atom.compass.parity import ENV
 from atom.compass.parity.served import served
+from compass.cost.records import read
 
 SAMPLING = {"temperature": 0.0, "top_p": 1.0}
 
