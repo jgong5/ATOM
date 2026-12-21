@@ -312,9 +312,9 @@ class TestTheStreamWriter:
         assert stamps == [(a, s) for _, s, a in rt.send_log]
 
 
-def _answered(rt, trigger, generation=True):
-    """What a 400 answer to a request served with `trigger`, a `generation`
-    request or not (a scrape), reaches the socket as."""
+def _answered(rt, trigger, generation=True, status=400):
+    """What a `status` answer to a request served with `trigger`, a
+    `generation` request or not (a scrape), reaches the socket as."""
     sent = []
 
     async def socket(message):
@@ -323,7 +323,7 @@ def _answered(rt, trigger, generation=True):
     async def answer():
         compass_loop._TRIGGER.set(trigger)
         send = compass_loop._stamping_events(socket, rt, generation=generation)
-        await send({"type": "http.response.start", "status": 400, "headers": []})
+        await send({"type": "http.response.start", "status": status, "headers": []})
         await send({"type": "http.response.body", "body": b"{", "more_body": True})
         await send({"type": "http.response.body", "body": b"}"})
 
@@ -334,8 +334,9 @@ def _answered(rt, trigger, generation=True):
 class TestAnswer:
     @pytest.mark.parametrize("arrival", [0.0, 12.345, 0.1 + 0.2, float("inf")])
     def test_round_trip(self, arrival):
-        name, value = answer_header(arrival, 17)
-        assert answer_stamp({name.decode().title(): value.decode()}) == (arrival, 17)
+        name, value = answer_header(arrival, 17, "router->traffic:answer")
+        got = answer_stamp({name.decode().title(): value.decode()})
+        assert got == (arrival, 17, "router->traffic:answer")
 
     @pytest.mark.parametrize("headers", [None, {}, {"content-type": "x"}])
     def test_no_compass_header_reads_as_none(self, headers):
@@ -343,33 +344,68 @@ class TestAnswer:
 
     def test_a_malformed_header_is_refused_by_name(self):
         with pytest.raises(ValueError, match="^malformed compass response header"):
-            answer_stamp({"compass": "a=1.0"})
+            answer_stamp({"compass": "a=1.0;s=0"})
 
     def test_a_stamped_request_s_answer_is_stamped_once_whole(self):
         rt = _runtime(1.0)
         start, *body = _answered(rt, ("traffic->frontend:http", 0))
         assert rt.send_log == [(STREAM, 0, 1.0 + STREAM_S)]
-        assert start["headers"] == [answer_header(1.0 + STREAM_S, 0)]
+        assert start["headers"] == [answer_header(1.0 + STREAM_S, 0, STREAM)]
         assert [m["body"] for m in body] == [b"{", b"}"]
 
     @pytest.mark.parametrize(
-        "trigger, in_run, generation",
+        "trigger, in_run, generation, status",
         [
-            (None, True, True),
-            (("traffic->frontend:http", 0), False, True),
-            (("traffic->frontend:http", 0), True, False),
+            (None, True, True, 400),
+            (("traffic->frontend:http", 0), False, True, 400),
+            (("traffic->frontend:http", 0), True, False, 400),
+            (("traffic->frontend:http", 0), True, True, 200),
         ],
-        ids=["unstamped", "off-run", "scrape"],
+        ids=["unstamped", "off-run", "scrape", "served"],
     )
-    def test_an_unstamped_answer_a_scrape_or_one_off_the_run_is_unchanged(
-        self, trigger, in_run, generation
+    def test_an_unstamped_answer_a_scrape_one_off_the_run_or_a_200_is_unchanged(
+        self, trigger, in_run, generation, status
     ):
         rt = _runtime(1.0, in_run=in_run)
-        start, *_ = _answered(rt, trigger, generation)
+        start, *_ = _answered(rt, trigger, generation, status)
         assert start["headers"] == [] and rt.send_log == []
 
-    @pytest.mark.parametrize("me", ["frontend-P", "frontend-D"])
-    def test_behind_the_router_lp_no_answer_is_stamped(self, me):
+    @pytest.mark.parametrize(
+        "me, pd, channel",
+        [
+            ("frontend-P", {"router_in_s": 0.001}, "frontend-P->router:answer"),
+            ("frontend-D", {"router_in_s": 0.001}, "frontend-D->router:stream"),
+            (
+                "frontend-D",
+                {"router_in_s": 0.001, "stream_bypass": True},
+                "frontend-D->router:final",
+            ),
+            ("frontend-P", {}, "frontend-P->traffic:answer"),
+            ("frontend-D", {}, "frontend-D->traffic:stream"),
+        ],
+        ids=["P-router", "D-router", "D-bypass", "P", "D"],
+    )
+    def test_a_pd_refusal_is_stamped_on_its_way_to_traffic(self, me, pd, channel):
+        """With the router LP or without it, under a stream bypass or not."""
+        table = prefill_decode_table(
+            admission_s=0.54e-3,
+            ipc_s=0.001,
+            stream_s=STREAM_S,
+            router_s=0.004,
+            kv_write_req_s=0.001,
+            **pd,
+        )
+        rt = LPRuntime(LpId(me), table, conn=None)
+        rt.now = 1.0
+        rt.start_run()
+        start, *_ = _answered(rt, ("router->frontend-D:relay", 0))
+        arrival = 1.0 + table.lookahead(channel)
+        assert rt.send_log == [(channel, 0, arrival)]
+        assert start["headers"] == [answer_header(arrival, 0, channel)]
+
+    def test_a_chunked_prefill_s_refusal_is_not_stamped(self):
+        """Under a chunked transfer the router drains prefill's reply, so its
+        refusal has no channel to traffic."""
         table = prefill_decode_table(
             admission_s=0.54e-3,
             ipc_s=0.001,
@@ -377,10 +413,11 @@ class TestAnswer:
             router_s=0.004,
             kv_write_req_s=0.001,
             router_in_s=0.001,
+            chunked=True,
         )
-        rt = LPRuntime(LpId(me), table, conn=None)
+        rt = LPRuntime(LpId("frontend-P"), table, conn=None)
         rt.start_run()
-        start, *_ = _answered(rt, ("router->frontend-D:relay", 0))
+        start, *_ = _answered(rt, ("router->frontend-P:http", 0))
         assert start["headers"] == [] and rt.send_log == []
 
 

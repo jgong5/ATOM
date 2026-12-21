@@ -14,11 +14,12 @@ body is read as if it were longer, ``compass=a:<arrival>;s:<seq>;j:<bytes>``
 comment line before each SSE event, ``: compass a=<arrival> s=<seq>``, which
 names the event's channel, ``c=<channel>``, after the seq where a stream bypass
 takes it past the router (`stamp_split_events`); SSE clients skip lines that
-start with a colon. A response that is not streamed, a refusal, carries its
-stamp in a ``compass`` header, ``compass: a=<arrival>;s=<seq>``
-(`answer_header`). Both pass a router that forwards headers and the stream
-unchanged. A prefill response the router relays to decode carries its stamp as
-the ``compass`` field of its ``kv_transfer_params``, ``a:<arrival>;s:<seq>``,
+start with a colon. A refusal that is not streamed carries its stamp and
+channel in a ``compass`` header, ``compass: a=<arrival>;s=<seq>;c=<channel>``
+(`answer_header`), which the router LP restamps for its own channel to
+traffic. Both pass a router that forwards headers and the stream unchanged. A
+prefill response the router relays to decode carries its stamp as the
+``compass`` field of its ``kv_transfer_params``, ``a:<arrival>;s:<seq>``,
 which the router copies onto the decode request. The arrival is written as
 ``repr(float)``, so it parses back exactly. Beside it, ``compass_relay_s``
 holds the seconds the relay serves the response on decode's API server loop
@@ -57,7 +58,7 @@ _TRACE_ENTRY = re.compile(rf"a:{_NUM};s:(\d+)(?:;j:{_NUM})?(?:;c:([^;,\s]+))?(;n
 _COMMENT = re.compile(rf": compass a={_NUM} s=(\d+)(?: c=(\S+))?")
 #: The response header a response that is not streamed carries its stamp in.
 ANSWER_HEADER = "compass"
-_ANSWER = re.compile(rf"a={_NUM};s=(\d+)")
+_ANSWER = re.compile(rf"a={_NUM};s=(\d+);c=(\S+)")
 #: The seq of a stream event that carries its stamp and is no clock message.
 UNSENT = "-"
 _UNSENT_COMMENT = re.compile(rf": compass a={_NUM} s=-")
@@ -215,27 +216,34 @@ def stream_channels(rt) -> tuple[str, str | None]:
 
 
 def answer_channel(rt) -> str | None:
-    """The channel `rt`'s LP stamps a response that is not streamed on
-    (`answer_header`): its stream channel where that leads to the traffic LP
-    and no stream bypass is there; None elsewhere."""
-    names = [c.name for c in rt.table.channels_from(rt.me)]
-    if any(n.endswith(":final") for n in names):
-        return None
-    return next((n for n in names if n.endswith("->traffic:stream")), None)
+    """The channel `rt`'s LP stamps a refusal on (`answer_header`), among its
+    channels to the router LP or traffic: a stream bypass's ``final``, else a
+    prefill frontend's ``answer``, else its stream; None where it has none."""
+    names = [
+        c.name
+        for c in rt.table.channels_from(rt.me)
+        if c.target.name in ("router", "traffic")
+    ]
+    for kind in ("final", "answer", "stream"):
+        if named := [n for n in names if n.endswith(f":{kind}")]:
+            return named[0]
+    return None
 
 
-def answer_header(arrival: float, seq: int) -> tuple[bytes, bytes]:
-    """The ASGI header line that stamps a response that is not streamed."""
-    return ANSWER_HEADER.encode(), f"a={arrival!r};s={seq}".encode()
+def answer_header(arrival: float, seq: int, channel: str) -> tuple[bytes, bytes]:
+    """The ASGI header line that stamps a refusal sent on `channel`."""
+    return ANSWER_HEADER.encode(), f"a={arrival!r};s={seq};c={channel}".encode()
 
 
-def answer_stamp(headers) -> tuple[float, int] | None:
-    """The ``(arrival, seq)`` in the `ANSWER_HEADER` of `headers`, a response's
-    header mapping; None without one."""
+def answer_stamp(headers) -> tuple[float, int, str] | None:
+    """The ``(arrival, seq, channel)`` in the `ANSWER_HEADER` of `headers`, a
+    response's header mapping; None without one."""
     value = next(
         (v for k, v in (headers or {}).items() if k.lower() == ANSWER_HEADER), None
     )
-    return None if value is None else _parse(_ANSWER, value, "response header")
+    if value is None:
+        return None
+    return (*_parse(_ANSWER, value, "response header"), _ANSWER.fullmatch(value)[3])
 
 
 def sse_stamp(line: str) -> tuple[float, int | None] | None:

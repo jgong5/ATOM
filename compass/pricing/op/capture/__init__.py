@@ -16,7 +16,10 @@ batch its later passes ran at, `draft_bs`, else to that rung, and the rows its
 first pass gathered, `draft_moe_rows`, and a sampling prefill's or DP middle
 chunk's drafter at its `draft_bs`, else at its rows, where that differs from
 its target's shape; a step that
-replays no graph yet pads past its rows, `target_bs`, at that width. Under
+replays no graph yet pads past its rows, `target_bs`, at that width. A DP
+rank's dummy forward at a step its group prefills is a prefill of one token
+over one row at the group's `moe_rows`, unpadded, as the op-level backend
+prices that rank (`step_linear.dummy_view`). Under
 `--enable-tbo` a step its DP group split is its two
 micro-batches, each a prefill at its own tokens and the group's rows of it,
 by the split ATOM's feature provider rebuilds from every rank's line; a population's
@@ -39,10 +42,11 @@ output and whether it is a two-batch-overlap micro-batch), by shape, which
 names the rows a DP group's MoE gathers only off its default, every rank at
 this one's tokens (`Shape`), and by the torch it was traced under and
 the digest of its files (`graph_key`): each file under ATOM's and aiter's roots
-its process had run or read when its step was traced, with its own digest
-(`files_of`). A lookup reads a graph while each of its files reads here as it
-did then (`lookup`), so an edit to a file no trace ran misses no graph, and a
-trace whose files read otherwise publishes its graph beside the old one.
+its process had run or read when its step was traced, less FlyDSL's cache,
+with its own digest (`files_of`). A lookup reads a graph while each of its
+files reads here as it did then (`lookup`), so an edit to a file no trace ran
+misses no graph, and a trace whose files read otherwise publishes its graph
+beside the old one.
 A prefill shape is published twice, as a middle chunk, which samples nothing,
 and as a final one. ATOM's engine arguments after `--`
 configure the engine as they would a server's; `--arch` names the declared
@@ -164,8 +168,9 @@ def _gathering(shape: Shape) -> Shape:
 
 
 def population_shapes(names, tbo=False, run_drafts=0):
-    """The shape of each step the record directories `names` hold, DP's dummy
-    runs aside; under two-batch overlap (`tbo`) a split step's two
+    """The shape of each step the record directories `names` hold, a DP
+    rank's dummy forward at a step its group prefills among them; under
+    two-batch overlap (`tbo`) a split step's two
     micro-batches' (`population_steps`), and its whole step's under a drafter
     of `run_drafts` tokens; each drafter's too."""
     steps = population_steps(names, tbo, drafters=True, run_drafts=run_drafts)
@@ -173,8 +178,8 @@ def population_shapes(names, tbo=False, run_drafts=0):
 
 
 def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
-    """Each step the record directories `names` hold, DP's dummy runs aside,
-    of pipeline stage `stage` (above 0, its records ``pp<k>.dp<r>.jsonl``),
+    """Each step the record directories `names` hold, of pipeline stage
+    `stage` (above 0, its records ``pp<k>.dp<r>.jsonl``),
     as its shape, the one the op-level backend prices it at
     (`op_graph.step_shape`), with the rows its DP group's MoE
     gathered (`moe_rows`), and its step-record line, marked with how many of
@@ -200,7 +205,10 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     unsplit step's, where its drafter is read, come before its micro-batches;
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
-    (`Shape.verifies`)."""
+    (`Shape.verifies`). A dummy forward of a rank of a DP group, its
+    line holding a prefill row, is one row of one token that samples, at no
+    padded width, as the op-level backend prices that rank
+    (`step_linear.dummy_view`); any other dummy forward is no step."""
     from compass.cost.features import provider
     from compass.cost.records import group_dummies, group_peaks
     from compass.cost.shape import BatchView, RequestShape
@@ -224,7 +232,11 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                 splits[step] = tbo_split([r[step] for r in at])
         for rank, line in ((r, s) for r, lines in enumerate(ranks) for s in lines):
             if line["is_dummy_run"]:
-                continue
+                held = line.get("rows")
+                if dp < 2 or not held or held[0][2]:
+                    continue
+                line = line | {"rows": [[1, 1, False]], "produces_output": True}
+                line |= {"draft_bs": None, "target_bs": None}
             line["group_dummies"] = dummies[line["step"]]
             if dp > 1:
                 line["group_max_tokens"] = peaks[line["step"]]
@@ -314,8 +326,9 @@ def files_reading(files: dict):
 def files_of(reads, source: Source) -> dict:
     """The files under `ROOTS` this process has run or read, as
     ``{root: {path under it: file_reading}}``: each module it imported, whose
-    body ran, and each file of `reads` (`forward.watch_reads`). A module's
-    path is read off its own namespace, past any `__getattr__` it defines."""
+    body ran, and each file of `reads` (`forward.watch_reads`), less FlyDSL's
+    cache (`_place`). A module's path is read off its own namespace, past any
+    `__getattr__` it defines."""
     modules = [m for m in list(sys.modules.values()) if isinstance(m, ModuleType)]
     paths = [vars(m).get("__file__") for m in modules]
     held = {}
@@ -336,8 +349,15 @@ def _roots() -> dict:
 @functools.cache
 def _place(path: str) -> tuple[str, str] | None:
     """The root of `ROOTS` that holds the file at `path`, and its path under
-    that root; None for a file of no root, or one Python compiled."""
+    that root; None for a file of no root, one Python compiled, or one in
+    FlyDSL's cache (``FLYDSL_RUNTIME_CACHE_DIR``), which aiter points into its
+    own tree: a trace fills it as it compiles kernels from files a graph
+    states, so another container of the same image and tree lacks what it
+    built."""
     real = pathlib.Path(path).resolve()
+    cache = os.environ.get("FLYDSL_RUNTIME_CACHE_DIR")
+    if cache and real.is_relative_to(pathlib.Path(cache).resolve()):
+        return None
     for name, root in _roots().items():
         if real.is_relative_to(root) and real.suffix not in (".pyc", ".so"):
             return name, str(real.relative_to(root))

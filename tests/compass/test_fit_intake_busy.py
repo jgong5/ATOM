@@ -3,7 +3,8 @@
 (`step_linear_fit.fit_intake`'s ``busy``, `step_linear_fit._busy`): a chat
 prefill server's burst, its templates rendered and its pool jobs run off the
 loop, after `test_fit_host.stamped`'s eight lone requests. Without ``busy``
-the term is as it was.
+the term is as it was. A body read at its app call's instant, as a simulated
+frontend stamps it, is that request's (`records.app_call`).
 """
 
 import json
@@ -14,7 +15,7 @@ from test_fit_steps import clients, fit, member, planted_roots, record  # noqa: 
 from test_run_step_grid import deployment, publish
 
 from atom.compass import run as compass_run
-from atom.compass.backends.step_linear_fit import _busy, fit_intake
+from atom.compass.backends.step_linear_fit import _busy, _requests, _stamps, fit_intake
 from atom.compass.parity.client_run import RAW
 
 #: The burst's start, after the lone requests', and its loop thread's CPU clock
@@ -26,9 +27,9 @@ SIZES = (2000, 3000, 2500, 1500)
 LOOP_NS, RENDER_NS, POOL_NS = 3_000_000, 40_000, 100_000
 
 
-def _burst(intake) -> None:
+def _burst(intake, lag=100) -> None:
     """Append a burst of `SIZES` to the stamps at `intake`: each app call with
-    its body's read begun at once, the bodies read, each template rendered on
+    its body's read begun `lag` ns on, the bodies read, each template rendered on
     `RENDER` and each pool job run on `POOLED` (which makes no tokenizer call,
     so no tokenizer law prices it), then the sends, the last at `LOOP_NS` of
     the loop's CPU after the first app call."""
@@ -36,7 +37,7 @@ def _burst(intake) -> None:
     for k, size in enumerate(SIZES):
         a = T + 1000 * k
         lines += [_stamp("app", a, a, cpu=(C0 + 30_000 * k,) * 2)]
-        lines += [_stamp("body", a + 100, T + 10_000 + 1000 * k, size)]
+        lines += [_stamp("body", a + lag, T + 10_000 + 1000 * k, size)]
         r = T + 20_000 + 1000 * k
         lines += [_stamp("tmpl", r, r + 200, size, (0, RENDER_NS), RENDER)]
         p = T + 30_000 + 1000 * k
@@ -63,6 +64,20 @@ def test_a_busy_period_holds_the_loop_s_cpu_and_the_off_loop_work(stamps):
     assert _busy(intake, calls) == [(4, sum(SIZES), pytest.approx(seconds))]
     # The period begins at the first app call: a window from after it has none.
     assert _busy(intake, calls, [(T + 1, T + 10**9)]) == []
+
+
+def test_a_body_read_at_its_app_call_s_instant_is_that_request_s(tmp_path):
+    # A simulated frontend's LP clock, charged nothing between them, stamps a
+    # request's app call and its body's first read at one instant.
+    (tmp_path / "steps").mkdir()
+    stamped(tmp_path)
+    intake = tmp_path / "steps" / compass_run.INTAKE_RECORD
+    _burst(intake, lag=0)
+    calls = intake.with_name(compass_run.TOKENIZER_RECORD)
+    seconds = (LOOP_NS + len(SIZES) * (RENDER_NS + POOL_NS)) * 1e-9
+    assert _busy(intake, calls) == [(4, sum(SIZES), pytest.approx(seconds))]
+    apps, _ = _requests(_stamps(intake))
+    assert apps[-len(SIZES) :] == [T + 1000 * k for k in range(len(SIZES))]
 
 
 def test_busy_fits_fixed_s_on_the_periods_and_leaves_the_rest(stamps):

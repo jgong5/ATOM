@@ -147,7 +147,7 @@ dedicated one.
 | Direction | Field | Meaning |
 |---|---|---|
 | request -> | the `compass` entry of the `tracestate` header, `compass=a:<arrival_s>;s:<seq>` | when this request counts as arriving, on the run's simulated timeline, and its sequence number on the channel |
-| <- response | an SSE comment line before each streamed event, `: compass a=<t> s=<seq>`; not streamed, a `compass` response header, `compass: a=<t>;s=<seq>` | when that event reaches the harness on the simulated timeline: the first content event's is `first_token_s`, the last event's `finish_s` |
+| <- response | an SSE comment line before each streamed event, `: compass a=<t> s=<seq>`; a refusal not streamed, a `compass` response header naming the channel it was sent on, `compass: a=<t>;s=<seq>;c=<channel>` | when that event reaches the harness on the simulated timeline: the first content event's is `first_token_s`, the last event's, or a refusal's, `finish_s` |
 
 **Revised 2026-09-28 (#443): a header entry and SSE comment lines, not body fields.**
 Atomesh re-serializes a chat request through a typed struct that keeps no unknown
