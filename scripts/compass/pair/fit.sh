@@ -9,20 +9,25 @@
 #           point's client run; OUT/<record>/jit_<point>.txt each point's JIT
 #           gate, and a point whose gate names a file is left out of every fit,
 #           a record all of whose client and ladder runs are left out with it
-#   CONFIG  the pair's config, whose `fits` this reads
+#   CONFIG  the pair's config, whose `fits` this reads, and its `records`'
+#           `traced`: each record whose prefill side ran `compass record
+#           --trace`, which only the prefill step fit reads
 #   TREE    the tree `compass fit` runs from (default the tree this script
 #           lives in), refused unless its ATOM digest is the one every record
 #           the fits read ran at (its run.json's host_key.atom)
 #   MODEL   the checkpoint the records served (required)
 #   STORE   the store the laws are published into (default OUT/store)
+# A step fit opens with --cold-peer-rows unless its records' engine configs
+# (<side>/steps/dp0.engine.json, as `compass fit steps` reads them) state one
+# data-parallel rank, where the fit refuses it.
 # Each fit runs under its config `env` and COMPASS_ACCEPT_JIT_BUILDS=1, every
 # other COMPASS_ variable unset. Out: OUT/fit/<side>/<kind>/{argv.txt,env.txt,
 # log,DONE,out/}; DONE is "rc=<rc> <s> s token=<the published entry's token>".
 # A rerun keeps each fit whose DONE holds rc=0, as the store refuses a second
 # publish at one key, and takes the others again. Refuses a kept fit that ran
-# another command or environment, a missing record or client run and a config
-# key it does not read before any fit runs, and stops at the first fit that
-# fails.
+# another command or environment, a missing record or client run, a config
+# key it does not read and a traced record another fit names before any fit
+# runs, and stops at the first fit that fails.
 set -u
 USAGE="usage: fit.sh OUT CONFIG [TREE]"
 O=${1:?$USAGE}; CONFIG=${2:?$USAGE}
@@ -87,7 +92,18 @@ def runs(name, fit, side, kind, records):
     return words
 
 
-fits = json.loads(Path(config).read_text())["fits"]
+def one_rank(inputs):
+    """Whether every record of `inputs` states one data-parallel rank in its
+    engine config, where `compass fit steps` refuses --cold-peer-rows."""
+    engines = [Path(rec, "steps", "dp0.engine.json") for rec in inputs]
+    widths = {json.loads(e.read_text())["data_parallel_size"] for e in engines if e.is_file()}
+    return widths == {1}
+
+
+held = json.loads(Path(config).read_text())
+fits, traced = held["fits"], set(held["records"].get("traced", []))
+if stray := traced - set(held["records"]["points"]):
+    refuse(f"{config}'s records.traced names {sorted(stray)}, which its records lack")
 both = {side: {"steps", "host"} for side in ("prefill", "decode")}
 if {side: set(kinds) for side, kinds in fits.items()} != both:
     refuse(f"{config}'s fits are not prefill's and decode's steps and host")
@@ -100,6 +116,9 @@ for side, kinds in fits.items():
         env = {"COMPASS_ACCEPT_JIT_BUILDS": "1", **fit.get("env", {})}
         if bad := [k for k, v in env.items() if not (SWITCH.fullmatch(k) and isinstance(v, str) and "\n" not in v)]:
             refuse(f"{config}'s {name} fit sets {bad}, which are not COMPASS_ switches")
+        named = {record for key in RUNS[kind] for record in fit.get(key, {})}
+        if name != "prefill/steps" and (wrong := sorted(named & traced)):
+            refuse(f"{config}'s {name} fit reads traced records {wrong}, which only the prefill step fit reads")
         inputs = [  # a server the gates leave no client or ladder run of is not one
             str(out / record / "real" / side)
             for record, points in fit["client_runs"].items()
@@ -107,7 +126,8 @@ for side, kinds in fits.items():
         ]
         argv = runs(name, fit, side, kind, records)
         if kind == "steps":
-            head = ["--backend", "step-linear", "--form", "history", "--model", model, "--cold-peer-rows"]
+            head = ["--backend", "step-linear", "--form", "history", "--model", model]
+            head += [] if one_rank(inputs) else ["--cold-peer-rows"]
             argv = head + inputs + argv + fit.get("flags", [])
         else:
             argv = inputs + argv

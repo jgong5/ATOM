@@ -6,13 +6,14 @@ read by none of them (`compass/engines/atom/drive/reuse.py` reads its `tokens`):
 
 - `tokens`: the four laws' tokens as given, each side's step linear law then its host laws, prefill first; each names
   one entry of its kind in STORE, keyed by that token (`ArtifactStore.key_from_token`).
-- `run_switches`: CONFIG's `run_switches`, then COMPASS_HTTP_ADMIT, COMPASS_HARNESS_AIPERF_START and COMPASS_P_WAKE
-  naming the pair's params, OUT/params/admit.json, aiperf_start.json and p_wake.json, by absolute path.
+- `run_switches`: CONFIG's `run_switches`, then, where CONFIG has `params`, COMPASS_HTTP_ADMIT,
+  COMPASS_HARNESS_AIPERF_START and COMPASS_P_WAKE naming the pair's params, OUT/params/admit.json, aiperf_start.json and
+  p_wake.json, by absolute path.
 - `covered`: each side's covered load, the most requests a point CONFIG's `fits` name for that side held in flight,
   its client's concurrency, as the point's client run export states it.
 - `config`: CONFIG; `records`: OUT/<record> for each record a fit or a params fit of CONFIG reads; by absolute path.
 
-Refuses a token that names no entry of its kind keyed by it, a params file OUT lacks, a run switch that is no switch
+Refuses a token that names no entry of its kind keyed by it, a params file OUT lacks where CONFIG has `params`, a run switch that is no switch
 `atom.compass.run` reads (`RUN_SWITCHES`) set to a string or sets one of the params, a record OUT lacks, a client run
 that states no concurrency, and an entry already at that name holding another pair. $T is the tree whose store and
 switches it reads. `pair` and `write` are this writer for `rekey.py --pair` too, whose params are the tree's named ones.
@@ -62,7 +63,8 @@ def concurrency(out, record, point):
 
 def pair(out, config, store, tokens, params=None) -> dict:
     """The pair entry of OUT's records, CONFIG and STORE's four `tokens`; `params`, each of PARAMS' switches to its
-    value, in place of OUT/params/'s files."""
+    value, in place of OUT/params/'s files, which a CONFIG without `params` has none of.
+    """
     for token, kind in zip(tokens, KINDS):
         try:
             ArtifactStore(store).key_from_token(kind, token)
@@ -80,19 +82,21 @@ def pair(out, config, store, tokens, params=None) -> dict:
         refuse(f"{config}'s run_switches set {both}, which name the pair's params")
     if params is None:
         params = {}
-        for switch, name in PARAMS.items():
+        for switch, name in PARAMS.items() if "params" in cfg else ():
             if not (path := out / "params" / name).is_file():
                 refuse(f"no {path}")
             params[switch] = str(path)
     switches = switches | params
-    fits, given = cfg["fits"], cfg["params"]
+    fits = cfg["fits"]
     read = {record for kinds in fits.values() for record, _ in points(kinds)}
-    read |= {
-        *given["admit"]["runs"],
-        *given["loop"]["runs"],
-        *given["aiperf_start"]["runs"],
-        *given["p_wake"]["records"],
-    }
+    if "params" in cfg:
+        given = cfg["params"]
+        read |= {
+            *given["admit"]["runs"],
+            *given["loop"]["runs"],
+            *given["aiperf_start"]["runs"],
+            *given["p_wake"]["records"],
+        }
     if missing := sorted(r for r in read if not (out / r / "real").is_dir()):
         refuse(f"{out} holds no record {missing}")
     covered = {

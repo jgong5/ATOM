@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2026 ATOM Project Contributors
+//! A refused request holds its worker loads until its refusal's turn on the
+//! router LP, against a scripted clock authority and two workers on the side
+//! placed by `least_load`. Request a is placed at 0.5 and refused at 1.5;
+//! request b is placed at 1.0 between them, so it sees a's load wherever the
+//! wall clock puts a's refusal. Three cases: prefill refuses a, with two
+//! prefill workers; prefill refuses a under a chunked transfer, which sent a to
+//! decode too, with two decode workers; decode refuses a's relay, with two
+//! decode workers. Each run is a process of its own (the router LP is one per
+//! process): in one, a's refusal reaches the router before b is sent; in the
+//! other, only after b has reached its prefill. Both place b alike.
+
+use std::{
+    process::Command,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    body::{Body, Bytes},
+    extract::State,
+    http::{Request, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use mesh::{
+    app_context::AppContext,
+    compass_clock::ENDPOINT_ENV,
+    compass_router::{self, ANSWER_HEADER, LOOKAHEADS_ENV, SEED_ENV},
+    config::{types::BackendType, PolicyConfig, RouterConfig, RoutingMode},
+    core::{BasicWorkerBuilder, Worker, WorkerType},
+    routers::RouterFactory,
+    server::{build_app, AppState},
+};
+use serde_json::{json, Value};
+use tokio::{net::TcpListener, sync::Notify};
+use tower::ServiceExt;
+
+mod compass_frames;
+use compass_frames::{read_frame, write_frame};
+
+/// Set in a child run: `<case> <fast|slow>`, the case and how soon a's
+/// refusal comes back.
+const RUN_ENV: &str = "COMPASS_REFUSED_LOADS_RUN";
+
+/// Who refuses a and b, and so which side's placement is read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Case {
+    Prefill,
+    Chunked,
+    Decode,
+}
+
+/// What the workers share: (prefill, worker index, prompt) for each request
+/// sent, whether a's refusal waits for b, and b's arrival at prefill.
+type Shared = (Arc<Mutex<Vec<(bool, usize, String)>>>, bool, Arc<Notify>);
+
+/// A worker on the prefill side or not, `index` on its side. The refusing
+/// side refuses a as seq 0 at 1.5 and b as seq 1 at 2.5, on
+/// `frontend-P->router:answer` from prefill, else `frontend-D->router:stream`.
+/// Under a decode refusal prefill relays each; under a chunked transfer
+/// decode never answers.
+async fn worker(
+    State((prefill, index, case, (seen, slow, b_in))): State<(bool, usize, Case, Shared)>,
+    body: Bytes,
+) -> axum::response::Response {
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let prompt = body["prompt"].as_str().unwrap().to_owned();
+    seen.lock().unwrap().push((prefill, index, prompt.clone()));
+    let a = prompt == "a";
+    if prefill && !a {
+        b_in.notify_one();
+    }
+    let refuses = prefill == (case != Case::Decode);
+    if refuses && a && slow {
+        b_in.notified().await;
+    }
+    if case == Case::Decode && prefill {
+        let stamp = if a { "a:0.75;s:0" } else { "a:1.75;s:1" };
+        let params = json!({"kv_transfer_params": {"compass": stamp, "dp_rank": 0}});
+        return Json(params).into_response();
+    }
+    if !refuses {
+        return std::future::pending().await;
+    }
+    let channel = if prefill {
+        "frontend-P->router:answer"
+    } else {
+        "frontend-D->router:stream"
+    };
+    let stamp = if a { "a=1.5;s=0" } else { "a=2.5;s=1" };
+    let stamp = format!("{stamp};c={channel}");
+    let body = Json(json!({"error": {"message": "too long"}}));
+    (StatusCode::BAD_REQUEST, [(ANSWER_HEADER, stamp)], body).into_response()
+}
+
+async fn serve(app: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}")
+}
+
+fn registered(context: &AppContext, url: &str, kind: WorkerType) -> Arc<dyn Worker> {
+    let worker: Arc<dyn Worker> = Arc::new(
+        BasicWorkerBuilder::new(url)
+            .model_id("m")
+            .worker_type(kind)
+            .build(),
+    );
+    context.worker_registry.register(worker.clone());
+    worker
+}
+
+/// One run: prints the worker index a and b went to on the placed side.
+async fn run(case: Case, slow: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+    let released = match case {
+        Case::Decode => json!({
+            "traffic->router:http": [[0, 0.5], [1, 1.0]],
+            "frontend-P->router:relay": [[0, 0.75], [1, 1.75]],
+            "frontend-D->router:stream": [[0, 1.5], [1, 2.5]],
+        }),
+        _ => json!({
+            "traffic->router:http": [[0, 0.5], [1, 1.0]],
+            "frontend-P->router:answer": [[0, 1.5], [1, 2.5]],
+        }),
+    };
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let grant = json!({"kind": "GRANT", "G": 5.0, "released": released});
+        for reply in [json!({"kind": "JOINED", "now": 0.0, "seqs": {}}), grant] {
+            read_frame(&mut sock).await;
+            write_frame(&mut sock, reply).await;
+        }
+        // Nothing more is released: the router's next ask waits here.
+        read_frame(&mut sock).await;
+        std::future::pending::<()>().await
+    });
+    std::env::set_var(ENDPOINT_ENV, &endpoint);
+    std::env::set_var(SEED_ENV, "7");
+    // An `http` channel to decode makes the transfer chunked.
+    let (answer, to_decode) = match case {
+        Case::Prefill => ("answer", "relay\": 0.5"),
+        Case::Chunked => ("answer", "http\": 0.0625"),
+        Case::Decode => ("stream", "relay\": 0.5"),
+    };
+    let lookaheads = format!(
+        r#"{{"router->traffic:{answer}": 0.25, "router->frontend-P:http": 0.125,
+            "router->frontend-D:{to_decode}}}"#
+    );
+    std::env::set_var(LOOKAHEADS_ENV, lookaheads);
+    compass_router::start();
+
+    let least_load = || {
+        Some(PolicyConfig::LeastLoad {
+            request_token_equivalent: 512,
+        })
+    };
+    // The placed side has two workers and a load-reading policy.
+    let by_prefill = case == Case::Prefill;
+    let (prefill_policy, decode_policy) = match by_prefill {
+        true => (least_load(), None),
+        false => (None, least_load()),
+    };
+    let config = RouterConfig {
+        backend: BackendType::Atom,
+        mode: RoutingMode::PrefillDecode {
+            prefill_urls: vec![],
+            decode_urls: vec![],
+            prefill_policy,
+            decode_policy,
+            encode: Default::default(),
+        },
+        disable_retries: true,
+        ..Default::default()
+    };
+    let prepare_runtime =
+        mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
+            .unwrap();
+    let context = Arc::new(
+        AppContext::from_config(config, 5, prepare_runtime.handle())
+            .await
+            .unwrap(),
+    );
+    let shared: Shared = (Arc::default(), slow, Arc::new(Notify::new()));
+    let mut info = json!({"tp_size": 1, "kv_role": "kv_producer"});
+    if case == Case::Chunked {
+        info["chunked_transfer"] = json!({
+            "remote_host": "compass-simulated.invalid", "remote_handshake_port": 6301,
+            "remote_pp_size": 1, "block_size": 16, "dcp_size": 1,
+        });
+    }
+    let mut workers = vec![];
+    for prefill in [true, false] {
+        for index in 0..1 + usize::from(prefill == by_prefill) {
+            let info = info.clone();
+            let app = Router::new()
+                .route("/v1/completions", post(worker))
+                .route("/kv_transfer_info", get(move || async move { Json(info) }))
+                .with_state((prefill, index, case, shared.clone()));
+            let kind = match prefill {
+                true => WorkerType::Prefill {
+                    bootstrap_port: None,
+                },
+                false => WorkerType::Decode,
+            };
+            let url = serve(app).await;
+            workers.push((prefill, registered(&context, &url, kind)));
+        }
+    }
+    let router = RouterFactory::create_router(&context).await.unwrap();
+    let state = Arc::new(AppState {
+        router: Arc::from(router),
+        context: context.clone(),
+        router_manager: None,
+    });
+    let app = build_app(state, 1 << 20, vec![]);
+
+    let send = |prompt: &str, stamp: &str| {
+        let request = Request::post("/v1/completions")
+            .header("content-type", "application/json")
+            .header("tracestate", format!("compass={stamp}"))
+            .body(Body::from(
+                json!({"model": "m", "prompt": prompt, "stream": true}).to_string(),
+            ))
+            .unwrap();
+        tokio::spawn(tokio::time::timeout(
+            Duration::from_secs(60),
+            app.clone().oneshot(request),
+        ))
+    };
+    let a = send("a", "a:0.5;s:0");
+    if !slow {
+        // a is refused at once; its handler has returned well before b is sent.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let b = send("b", "a:1.0;s:1");
+    for (sent, stamp) in [(a, "a=1.75;s=0"), (b, "a=2.75;s=1")] {
+        let response = sent
+            .await
+            .unwrap()
+            .expect("the refusal is answered")
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let stamp = format!("{stamp};c=router->traffic:{answer}");
+        assert_eq!(response.headers()[ANSWER_HEADER], stamp.as_str());
+    }
+    for (_, worker) in &workers {
+        assert_eq!(worker.load(), 0, "{} holds no load", worker.url());
+    }
+    // A worker by its place in the router's order, by base URL: alike in each run.
+    let url = |prefill: bool, index: usize| {
+        let mut side = workers.iter().filter(|(p, _)| *p == prefill);
+        side.nth(index).unwrap().1.url().to_owned()
+    };
+    let place = |prefill: bool, index: usize| {
+        let own = url(prefill, index);
+        (workers.iter())
+            .filter(|(p, w)| *p == prefill && w.url() < own.as_str())
+            .count()
+    };
+    let mut seen: Vec<_> = (shared.0.lock().unwrap().iter())
+        .filter(|(prefill, ..)| *prefill == by_prefill)
+        .cloned()
+        .collect();
+    seen.sort_by(|x, y| x.2.cmp(&y.2));
+    let placed: Vec<String> = (seen.iter())
+        .map(|(prefill, i, p)| format!("{p}->{}", place(*prefill, *i)))
+        .collect();
+    println!("placed: {}", placed.join(" "));
+}
+
+/// Runs `test` in a child process for `case` twice, a's refusal fast and
+/// slow, and checks b is placed alike; in a child run, runs the run it names.
+fn two_runs(test: &str, case: Case) {
+    if let Ok(run_env) = std::env::var(RUN_ENV) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        return runtime.block_on(run(case, run_env.ends_with(" slow")));
+    }
+    let placed = |mode: &str| {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture"])
+            .env(RUN_ENV, format!("{case:?} {mode}"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "the {mode} run failed:\n{stdout}\n{stderr}"
+        );
+        let line = stdout.lines().find_map(|l| l.strip_prefix("placed: "));
+        line.expect("the run prints its placements").to_owned()
+    };
+    let (fast, slow) = (placed("fast"), placed("slow"));
+    assert_eq!(
+        fast, slow,
+        "b is placed alike however soon a's refusal comes back"
+    );
+    assert_eq!(fast, "a->0 b->1", "b sees a's load");
+}
+
+#[test]
+fn a_refused_request_places_the_next_alike_in_two_runs() {
+    two_runs(
+        "a_refused_request_places_the_next_alike_in_two_runs",
+        Case::Prefill,
+    );
+}
+
+#[test]
+fn a_chunked_prefill_refusal_places_the_next_decode_alike_in_two_runs() {
+    two_runs(
+        "a_chunked_prefill_refusal_places_the_next_decode_alike_in_two_runs",
+        Case::Chunked,
+    );
+}
+
+#[test]
+fn a_decode_refusal_places_the_next_alike_in_two_runs() {
+    two_runs(
+        "a_decode_refusal_places_the_next_alike_in_two_runs",
+        Case::Decode,
+    );
+}

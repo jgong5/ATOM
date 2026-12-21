@@ -11,7 +11,8 @@ the recipe's speculative words. TP, PP and PCP each take a width of
 `WIDTHS`. An instance takes TP x PP x PCP GPUs; `generate` keeps it within
 one node and the budget less one, the other side's least, since Compass does
 not simulate an instance across nodes (`ACROSS`), and gives each layout the
-recipe's speculative words where it states some.
+recipe's speculative words where it states some. A prefill layout's Store
+world (`Layout.store_world`) picks its pairs' Mooncake Store entry.
 
 A rule of the space's ``layouts`` is a ``when``, naming the side and any of a
 layout's values (`WHEN`), and the ``args`` and ``env`` it sets for each
@@ -125,6 +126,13 @@ class Layout(NamedTuple):
     @property
     def env(self) -> dict:
         return {INDEXER_CP: "1"} if self.indexer_cp else {}
+
+    @property
+    def store_world(self) -> int:
+        """Its writer ranks on a Mooncake Store, as Compass's Store check
+        counts a DP replica's (``_launch_mooncake_store`` in
+        `compass.engines.atom.run`): 1 under attention DP, else TP, times PP."""
+        return (1 if self.dp_attention else self.tp) * self.pp
 
 
 def width(per_node: int, gpus: int) -> int:

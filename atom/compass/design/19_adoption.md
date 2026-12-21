@@ -3113,7 +3113,14 @@ throughput per GPU) and the cap of 12 points; this decision fixes how Compass bu
   with the start's line. The pairs' starts run at once, as many as the check's CPUs
   (`os.sched_getaffinity`) hold their ranks, one CPU a rank, a start wider than them
   alone, each drawing its own ports; each pair's state is the one a check starting them
-  one after another gives it (`compass/engines/atom/advice/check.py::states`). SIGINT or
+  one after another gives it (`compass/engines/atom/advice/check.py::states`). A start
+  whose line names a port already in use, as ATOM's processes, ZMQ and the router word it
+  (`Address already in use`, `AddrInUse`, OS error 98: `check.IN_USE`), starts once more
+  into its emptied directory, drawing its ports again, its first attempt's logs kept
+  beside it; a second such line gives the pair the state `failed`, with both lines, in
+  `states.json` and `layouts.json`, never `refused`, since a port another process holds
+  proves nothing of the pair ([#5174](https://github.com/jgong5/ATOM/issues/5174)). A
+  start failing otherwise, the first or the second, refuses the pair with its line. SIGINT or
   SIGTERM stops every running start, and `compass advice` exits naming the signal.
 - **The cell**, one concurrency within the budget. The estimate (D139) judges each
   deployment of each pair, x prefill and y decode instances, that the budget's nodes
