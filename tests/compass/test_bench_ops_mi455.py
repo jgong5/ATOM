@@ -16,10 +16,10 @@ from types import SimpleNamespace
 import pytest
 from test_capture_mi455_cells import A0, CELL, TREE, _trace
 
-from atom.compass import capture
 from atom.compass.bench import ops
 from atom.compass.capture import driverless
 from atom.compass.capture.forward import decode
+from compass.engines.atom import capture
 
 
 @pytest.fixture

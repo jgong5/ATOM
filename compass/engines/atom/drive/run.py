@@ -101,7 +101,7 @@ from pathlib import Path
 
 from compass.core.recording import write_whole
 from compass.cost.artifacts import ArtifactStore, Kind
-from compass.cost.records import group_peaks
+from compass.cost.records import RUN_FILE, RUN_JSON, STEPS, group_peaks
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
 from compass.engines.atom.features import tbo_split
@@ -342,7 +342,7 @@ def measured(record, atom_args, ranks: int) -> list[float]:
                 f"state --spec-decode-acceptance-{knob} too"
             )
     width = engine.num_speculative_tokens if engine.method else 0
-    steps = Path(record) / serve.STEPS
+    steps = Path(record) / STEPS
     drawn = any(steps.glob(compass_run.ACCEPTANCE_FILE.format("*")))
     files = compass_run.acceptance_files(record, ranks) if drawn else []
     if missing := [p.name for p in files if not p.is_file()]:
@@ -419,7 +419,7 @@ def _ep_width(atom_args, machine) -> int:
     """`run.ep_width` of the model ATOM's arguments `atom_args` build on the meta
     device of `machine`'s arch, in a process of its own: the build declares a
     device process-wide, which the server this process starts must not inherit."""
-    from compass.engines.atom.bench.ops import _child
+    from compass.cost.node import _child
 
     return _child(_built_ep_width, atom_args, machine.value("device.arch"))
 
@@ -501,10 +501,10 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     `group_max_tokens`, in a DP group, the most tokens a rank's line runs at
     that step (`records.group_peaks`), else None."""
     path = Path(name)
-    if (path / serve.RUN_JSON).is_file():
+    if (path / RUN_JSON).is_file():
         records = {
             int(p.stem[2:]): (p.read_text(), p.with_suffix(".engine.json").read_text())
-            for p in (path / serve.STEPS).glob("dp*[0-9].jsonl")
+            for p in (path / STEPS).glob("dp*[0-9].jsonl")
         }
     else:
         entry = store.read(store.key_from_token(Kind.SHAPE_POPULATION, name))
@@ -552,7 +552,7 @@ def _config(atom_args, arch: str | None = None):
     if arch is not None:
         from transformers.dynamic_module_utils import init_hf_modules
 
-        from compass.engines.atom.bench.ops import _child
+        from compass.cost.node import _child
 
         # A model's remote code loads in the child, which writes it to
         # transformers' module cache; its config classes load here from there.
@@ -585,10 +585,10 @@ def write_grading(out, report, side=None) -> None:
     and hand-ins in its run file's ``out_dir``, its own engine's of a
     deployment's prefill (`side` ``P``) or decode (``D``) instance."""
     out = Path(out)
-    run = json.loads((out / serve.RUN_FILE).read_text())
+    run = json.loads((out / RUN_FILE).read_text())
     where = Path(run.get("out_dir", out))
     first = where / compass_run.CLIENT_DIR.format(0) / compass_run.SUMMARY_FILE
-    written = json.loads((out / serve.RUN_JSON).read_text())
+    written = json.loads((out / RUN_JSON).read_text())
     engine = compass_run.ENGINE.name + (f"-{side}" if side else "")
     engines = where.glob(compass_run.LP_FILE.format(f"{engine}*"))
     memory = [json.loads(p.read_text()).get("memory") or {} for p in engines]
@@ -605,4 +605,4 @@ def write_grading(out, report, side=None) -> None:
     if first.is_file():
         summary = json.loads(first.read_text())
         written["refusals"] = summary["schedule"]["refusals"]
-    write_whole(out / serve.RUN_JSON, json.dumps(written))
+    write_whole(out / RUN_JSON, json.dumps(written))

@@ -36,6 +36,7 @@ from atom.compass.runner.overrides import (
     HostDeviceRecurrence,
 )
 from atom.compass.validate import runs
+from compass.cost.records import read
 
 BACKEND = StepStubBackend()
 
@@ -44,7 +45,10 @@ BACKEND = StepStubBackend()
 def streak():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(overrides, "_group_step_seconds", lambda *_: 0.0)
-        return _drive().batches
+        # Four decodes, as max_tokens 4 gave before upstream PR 4289: a
+        # request whose last token is in flight is now held for it, and it
+        # lands at a flush instead of one more decode.
+        return _drive(max_tokens=5).batches
 
 
 def prices(batches):
@@ -181,7 +185,7 @@ def test_each_cost_line_reproduces_the_charge_of_its_step(
     }
     lines, charged = cost_lines(streak, tmp_path, monkeypatch, laws, ["W_launch"])
 
-    steps = [s["step"] for s in parity.read(tmp_path)[0]]
+    steps = [s["step"] for s in read(tmp_path)[0]]
     assert [line["step"] for line in lines] == steps == list(range(len(streak)))
     # Charged again from the lines alone: each segment a constant, and the
     # device time, each called at the clock the lines before it moved.

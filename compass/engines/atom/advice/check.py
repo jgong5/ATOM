@@ -112,6 +112,20 @@ refuses the candidate with the start's last line and each log's first raised
 error. Points whose instances run alike start once. Nothing is calibrated or
 measured.
 
+`layouts`, phase one of a budget space, judges each layout of each side
+once, as one instance of its side, before any pair, written into OUT as
+`LAYOUTS` with its lines (`layout_lines`): its arguments resolved as above,
+many layouts a child, each group of one variables (`_resolving_many`), a
+refusal verbatim; layouts ATOM resolves alike, by their readings key less
+their variables (`_alike`), both with or both without the speculative words,
+are one, the first generated, each other the same as it. Under step linear laws, each other is judged as an instance of a
+point is; under the step roofline, its readings first, and the meta build's
+classification only where they are at their key, so no layout lacking
+readings is built. A layout is ``searchable`` when nothing refuses it and
+its readings are at their key; else ``lacking readings`` or ``lacking a
+law``, with what makes it, or ``refused``. The configs and the roofline's
+verdicts it took serve the pairs' check (`check`'s `seen`).
+
 A pd point, whose counts `compass advice` sizes, is judged one instance a
 side, as every P/D point is, and starts 1P1D under its candidate's size probe
 (`serving`), its start's directory, which its ranks' size records are written
@@ -123,21 +137,16 @@ Each P/D point sizing plans takes the pd point's verdicts and state
 (`sized`).
 """
 
-import contextlib
 import functools
 import hashlib
-import itertools
 import json
 import os
 import shlex
-import shutil
-import signal
-import subprocess
-import time
 import traceback
 from pathlib import Path
 
 from atom.utils import envs
+from compass.cost import node
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -146,7 +155,28 @@ from compass.cost.artifacts import (
     machine_platform,
 )
 from compass.cost.artifacts.store import ENTRY_FILE
-from compass.cost.records import _file_digest, source_root
+from compass.cost.records import (
+    BORROWED,
+    CAL,
+    INPUTS,
+    LAYOUTS,
+    READY_FILE,
+    REUSE,
+    ROOFLINE,
+    ROUTER,
+    STARTS,
+    STATES,
+    STATUS,
+    _candidate,
+    _env,
+    _file_digest,
+    _said,
+    _started_input,
+    calibrating,
+    source_root,
+    started_store,
+    switches,
+)
 from compass.cost.spec import SpecRefusal
 from compass.cost.spec.fit_device import compose
 from compass.cost.spec.layers import stack_of
@@ -160,16 +190,10 @@ from compass.engines.atom.run.step_grid import keyed
 from compass.engines.atom.runner.overrides import SIZE_PROBE
 from compass.engines.atom.topology import LOOKUP_THREAD
 
-#: The verdicts, in OUT.
-REUSE = "reuse.json"
 #: What a refusal of an input raises, recorded as its verdict.
 REFUSALS = (ArtifactRefusal, SpecRefusal, ValueError, OSError)
 #: Compass's own code: anything else raised in it resolving a config is a defect.
 OWN = Path(__file__).resolve().parents[3]
-#: Each candidate's state, in OUT.
-STATES = "states.json"
-#: Where each candidate's calibration writes, and each point starts, in OUT.
-CAL, STARTS = "cal", "starts"
 #: Beside what, in `CAL`, readings meeting a stale entry at their key are
 #: measured into a new store (`lacking.readings_store`); no candidate's name
 #: holds the ``@`` its store's directory name does.
@@ -181,29 +205,12 @@ MOVED = (
     "candidate's readings keys, so they go into {} with the others: a run "
     "reads one store"
 )
-#: The file a calibration appends each step's start, end or failure to, in its
-#: directory, and ``end calibration`` once it has fitted both laws.
-STATUS = "status"
-#: What makes a law an earlier candidate's calibration makes at its key: that
-#: calibration, named by its candidate and its directory, and the store it
-#: publishes into.
-BORROWED = (
-    "{}'s calibration in {}, whose law is at this configuration's key, "
-    "publishing into {}"
-)
 #: What stands for a borrower's readings command into the calibration's own
 #: store until that calibration starts.
 PENDING = (
     "its readings, into {}, once {}'s calibration in {} has started: compass "
     "advice then prints their command"
 )
-#: The file a calibration writes its inputs to, in its directory: a line
-#: ``store <path>`` names the store it publishes into, when one was named; a
-#: side pair's, a line ``STORE=<path>``.
-INPUTS = "inputs"
-#: A candidate's calibration directory after its first, in OUT's `CAL`, by
-#: its count from 2: no candidate's name holds a ``+``.
-AGAIN = "{}+{}"
 #: The step linear law a calibration fits, in its directory, as `calibrate.sh`
 #: writes it; a side pair's, each side's, as `scripts/compass/pair/fit.sh` does.
 FITTED = Path("fit_steps", "step_linear_law.json")
@@ -234,53 +241,29 @@ REFITS = (
 COMPASS, DEPLOY = (
     serve.TREE / "scripts" / "compass" / n for n in ("compass", "deploy.sh")
 )
-#: Seconds a start has to answer, and its stop to leave: deploy.sh's default
-#: wait for each of its instances and its router.
-START_S = 3 * 600
-#: The router arguments of an xPyD start: ATOM's adapter, which asks the
-#: prefill side for the KV transfer the decode side takes, where the router's
-#: default is SGLang's; and none of the wall-clock failure detectors, which
-#: `deploy.sh run` leaves its caller to switch off.
-ROUTER = (
-    "--backend",
-    "atom",
-    "--disable-health-check",
-    "--disable-circuit-breaker",
-    "--disable-retries",
-)
 #: The variable ATOM reads its KV offload connector's extra config from, which
 #: names the lmcache server an offloading point reaches.
 EXTRA = "ATOM_KV_OFFLOAD_EXTRA_CONFIG"
 #: The variable that runs ATOM's lmcache lookup driver in a thread of its own,
 #: which every process of a deployment checks against the run file.
 LOOKUP_SWITCH = "OFFLOAD_MP_LOOKUP_THREAD"
-#: Where a point's verdicts on the step roofline go, in place of law verdicts,
-#: when SPACE names it the backend; and why one serves.
-ROOFLINE = "roofline"
 CLASSIFIED = "the step roofline classifies every module of the model it builds"
 #: Each side's KV settings, which `deploy.sh` reads from its own environment
 #: alone and merges into that side's instances' kv config, such as a prefill's
 #: chunked transfer: the variable of each side.
 KV_EXTRAS = {"prefill": "PREFILL_KV_EXTRA", "decode": "DECODE_KV_EXTRA"}
-#: The run switches of a side pair's entry its client reads, which go into the
-#: client's variables too.
-CLIENT_SWITCHES = ("COMPASS_HARNESS_AIPERF_START",)
 
 
-def check(expansion: dict, out: Path) -> dict:
+def check(expansion: dict, out: Path, seen: dict | None = None) -> dict:
     """`expansion`'s verdicts, written into `out`: the ``head``, the reason
     the tree is ``refused``, if it is, and per candidate the ``store`` it is
     looked up in and each point's ``law`` and ``readings`` verdicts per
     instance; judged again where a calibration not yet started would publish
     into a store holding a stale entry at a borrower's readings key, that
-    calibration then publishing into its own."""
-    try:
-        head = reuse.head(expansion["commit"])
-        reuse.refuse_another_tree(head)
-        refused = None
-    except ValueError as error:
-        head, refused = None, _refused(error, 1)
-    seen = {}
+    calibration then publishing into its own. `seen` holds each instance's
+    config and roofline verdict a phase one took (`layouts`)."""
+    head, refused = _head(expansion)
+    seen = {} if seen is None else seen
     judged, alone = _judging(expansion, out, head, refused, seen, set())
     if alone:
         # A calibration into its own store meets no entry there: once is enough.
@@ -288,6 +271,184 @@ def check(expansion: dict, out: Path) -> dict:
     written = {"head": head, "refused": refused, "candidates": judged}
     (out / REUSE).write_text(json.dumps(written, indent=1) + "\n")
     return written
+
+
+def _head(expansion: dict) -> tuple:
+    """The head the check takes and None, or None and the verdict refusing
+    the tree, requirement 1."""
+    try:
+        head = reuse.head(expansion["commit"])
+        reuse.refuse_another_tree(head)
+    except ValueError as error:
+        return None, _refused(error, 1)
+    return head, None
+
+
+def layouts(expansion: dict, out: Path) -> tuple[dict, dict]:
+    """Phase one of the budget space `expansion`, written into `out` as
+    `LAYOUTS`: the ``head``, the ``store``, the ``rule`` no layout is wider
+    than a node by, as the expansion states it, and each side's layouts, each
+    its name, ``mtp``,
+    ``gpus``, words, ``state``, each reason ``why``, each command
+    ``made_by`` and, the same as another, that one's ``same_as``; and each
+    instance's config and roofline verdict, as `check` keeps them in `seen`."""
+    head, refused = _head(expansion)
+    machine, seen = expansion["machine"], {}
+    stores = reuse.stores(expansion["store"], out)
+    store = stores[-1]
+    given = machine["device"], store, machine["ptl"]
+    spec = refused or _or_refused(
+        compose, *given, machine.get("stack"), machine.get("network")
+    )
+    listed = {
+        "head": head,
+        "store": str(store.root),
+        "rule": expansion["rule"],
+        "speculative": expansion["speculative"],
+        "sides": {},
+        "pairs": {},
+    }
+    roofline = expansion["backend"] == compass_run.STEP_ROOFLINE
+    for side, held in expansion["layouts"].items():
+        laid = [_laid(one) for one in held]
+        if isinstance(spec, dict):
+            for one in laid:
+                one |= _state("refused", [spec])
+        else:
+            _laying(side, held, laid, stores, spec, head["atom"], seen, roofline)
+            _named_commands(side, laid, store, head["atom"], out)
+        listed["sides"][side] = laid
+    (out / LAYOUTS).write_text(json.dumps(listed, indent=1) + "\n")
+    return listed, seen
+
+
+def _laid(one: dict) -> dict:
+    """A layout's entry in `LAYOUTS`, before it is judged."""
+    words = {k: one["instance"][k] for k in ("args", "env")}
+    return {k: one[k] for k in ("name", "mtp", "gpus")} | words | {"same_as": None}
+
+
+def _laying(side, held, laid, stores, spec, atom, seen, roofline) -> None:
+    """Judge each of `held`, `side`'s layouts, into its entry in `laid`, on
+    `spec` at the head's ATOM digest `atom`: each resolved once, in batches,
+    into `seen`; those ATOM resolves alike one, with the speculative words
+    alike; each first judged under step linear laws as `_judged` judges an
+    instance, or under the `roofline`, its readings first; in the first of
+    `stores` (`reuse.stores`) where nothing it reads is missing, else in the
+    last, the space's."""
+    arch = spec.value("device.arch")
+    words, groups = {}, {}
+    for k, one in enumerate(held):
+        args, env = _side(side, one["instance"], drive_run.SIMULATED)
+        if isinstance(args, dict):
+            laid[k] |= _state("refused", [args])
+            continue
+        try:
+            _parsed(args)
+        except ValueError as error:
+            laid[k] |= _state("refused", [_refused(error)])
+            continue
+        words[k] = args, env
+        if (instance := (tuple(args), tuple(env.items()))) not in seen:
+            groups.setdefault(tuple(env.items()), []).append((k, instance))
+    for env, group in groups.items():
+        with _env(dict(env)):
+            given = [list(instance[0]) for _, instance in group]
+            got = _resolving_many_here(given, arch)
+        for (k, instance), resolved in zip(group, got):
+            seen[instance] = resolved
+    firsts = {}
+    for k, (args, env) in words.items():
+        config = seen[(tuple(args), tuple(env.items()))]
+        if isinstance(config, dict):
+            laid[k] |= _state("refused", [config])
+            continue
+        with _env(env):
+            alike = _alike(config), held[k]["mtp"]
+        if alike in firsts:
+            first = laid[firsts[alike]]
+            laid[k] |= _state("the same as") | {
+                "same_as": [first["name"], first["mtp"]]
+            }
+            continue
+        firsts[alike] = k
+        one = held[k]["instance"]
+        if roofline:
+            laid[k] |= _laid_on_roofline(
+                stores, config, spec, side, one, args, env, seen
+            )
+            continue
+        made = None, None, None, None
+        for store in stores:
+            law, read = _judged(store, spec, atom, seen, made, False, side, one)
+            if all(v["requirement"] != 1 for v in (law, read)):
+                break
+        laid[k] |= _laid_by_law(side, law, read)
+
+
+def _laid_on_roofline(stores, config, spec, side, one, args, env, seen) -> dict:
+    """A layout's state under the step roofline alone: its readings
+    verdict, in the first of `stores` where they are not missing, else in
+    the last; and only where they are at their key, the meta build's
+    classification, walked once an instance and kept in `seen`."""
+    with _env(env):
+        for store in stores:
+            read = _readings(store, config, spec, None, side, one, env)
+            if read["requirement"] != 1:
+                break
+    if read["verdict"] != "reuse":
+        return _layout_state([read], read)
+    walked = (ROOFLINE, tuple(args), tuple(env.items()))
+    if walked not in seen:
+        with _env(env):
+            seen[walked] = _or_refused(_classified, args, spec.value("device.arch"))
+    return _layout_state([seen[walked]], read)
+
+
+def _laid_by_law(side: str, law: dict, read: dict) -> dict:
+    """A layout's state under step linear laws, from its law and readings
+    verdicts as `_judged` gives them: a lacking law made by its side's fits
+    after a record of the deployment, as each side of a P/D point is."""
+    law = {k: v for k, v in law.items() if k not in ("side", "calibration")}
+    if law["verdict"] == "calibrate":
+        fits = lacking.FITS.values()
+        law["made_by"] = [lacking.SIDE_LAW.format(fit=f, side=side) for f in fits]
+    return _layout_state([law], read)
+
+
+def _layout_state(verdicts: list, read: dict) -> dict:
+    """A layout's state from its law or roofline `verdicts` and its readings
+    verdict `read`, which keeps what names its command (`_measuring`)."""
+    if refused := [v for v in [*verdicts, read] if v["verdict"] == "refused"]:
+        return _state("refused", refused)
+    if calibrate := [v for v in verdicts if v["verdict"] == "calibrate"]:
+        return _state("lacking a law", calibrate) | {"readings": read}
+    if read["verdict"] == "measure":
+        return _state("lacking readings", [read]) | {"readings": read}
+    return _state("searchable") | {"readings": read}
+
+
+def _named_commands(side: str, laid: list, store, atom: str, out: Path) -> None:
+    """Name the command of each of `laid`'s readings verdicts that sends them
+    to measure, into `store`, the space's, as `_measuring` names a
+    candidate's, each layout one instance alone; and drop the verdicts."""
+    new = lacking.readings_store(out / CAL / READINGS, atom)
+    for one in laid:
+        if (read := one.pop("readings", None)) is None:
+            continue
+        held = {"store": str(store.root), "points": {0: {"readings": {side: read}}}}
+        _measuring(held, new)
+        made = held["points"][0]["readings"][side].get("made_by", [])
+        one["made_by"] = list(dict.fromkeys(one["made_by"] + made))
+
+
+def _alike(config) -> str:
+    """`config`'s readings key less its platform and its variables
+    (`memory.key_fields`), by which two layouts ATOM resolves alike are one."""
+    fields = memory.key_fields(config)
+    engine = json.loads(fields["engine_config"])
+    engine.pop("env", None)
+    return json.dumps(fields | {"engine_config": engine}, sort_keys=True)
 
 
 def _judging(
@@ -355,24 +516,6 @@ def _unpriced(verdicts: dict, points: list) -> None:
                 held[ROOFLINE][side] = v | {"reason": why}
 
 
-def lines(judged: dict) -> list[str]:
-    """A candidate's `check` verdicts as lines: where it is looked up, and each
-    distinct verdict per input and instance, naming its points where they
-    differ."""
-    out = [f"  looked up in {judged['store']}"]
-    for what in ("law", ROOFLINE, "readings"):
-        held = {}
-        for point, verdicts in judged["points"].items():
-            for side, v in verdicts.get(what, {}).items():
-                held.setdefault((side, json.dumps(v)), []).append(point)
-        for (side, v), points in held.items():
-            v, every = json.loads(v), len(points) == len(judged["points"])
-            at = "" if every else " at " + ", ".join(points)
-            n = f", requirement {v['requirement']}" if v["requirement"] else ""
-            out.append(f"  {what} {side}{at}: {v['verdict']}{n}: {v['reason']}")
-    return out
-
-
 def states(expansion: dict, judged: dict, out: Path) -> dict:
     """Each candidate's one state from its `check` verdicts `judged`, written
     into `out` as `STATES`: its ``state``, each distinct reason ``why`` and
@@ -392,55 +535,6 @@ def states(expansion: dict, judged: dict, out: Path) -> dict:
         found[candidate["name"]] = state
     (out / STATES).write_text(json.dumps(found, indent=1) + "\n")
     return found
-
-
-def state_lines(state: dict) -> list[str]:
-    """A candidate's `states` entry as lines: its state, then each reason and
-    command, a calibrating one's as resuming it, then each point missing
-    readings with its command."""
-    searchable = [p for p, v in state["points"].items() if v["state"] == "searchable"]
-    out = [f"  state: {state['state']}"]
-    if state["points"]:
-        out[0] += f", {len(searchable)} of {len(state['points'])} points searchable"
-    out += [
-        f"    refused: {why}" for why in state["why"] if state["state"] == "refused"
-    ]
-    if "calibration" in state:
-        out.append(f"    calibration: {state['calibration']}")
-    out += [f"    made by: {command}" for command in state["made_by"]]
-    out += [
-        f"    resumed, once no calibrate.sh runs, by: {command}"
-        for command in state.get("resumed_by", [])
-    ]
-    for point, held in state["points"].items():
-        out += [f"    {point}: {held['state']}, made by: {c}" for c in held["made_by"]]
-    return out
-
-
-def calibrating(out: Path, name: str) -> tuple[Path, Path | None]:
-    """Where candidate `name`'s calibration runs, in `out`'s `CAL`: its latest
-    directory, ``<name>`` or the last of ``<name>+2``, ``<name>+3``, ... there,
-    and None; or, once the calibration there has ended, the next, and that
-    one, since `calibrate.sh` records nothing more where one has ended."""
-    cal, k = Path(out) / CAL, 2
-    while (cal / AGAIN.format(name, k)).is_dir():
-        k += 1
-    latest = cal / (AGAIN.format(name, k - 1) if k > 2 else name)
-    return (cal / AGAIN.format(name, k), latest) if _ended(latest) else (latest, None)
-
-
-def _ended(directory: Path) -> bool:
-    """Whether the calibration in `directory` has ended: its status file's
-    last line is the ``end calibration`` a run that fits both laws writes."""
-    status = directory / STATUS
-    said = status.read_text().splitlines() if status.is_file() else []
-    return bool(said) and said[-1].split()[1:3] == ["end", "calibration"]
-
-
-def _candidate(directory: Path) -> str:
-    """The candidate whose calibration runs in `directory`, ``<name>`` or one
-    `AGAIN` names after it."""
-    return directory.name.partition("+")[0]
 
 
 def _calibration(at: Path, calibrate: list) -> dict:
@@ -494,16 +588,6 @@ def _searchable(expansion: dict, candidate: dict, held: dict, out: Path) -> dict
         start = {"start": str(at)} if point["counts"] is None else {}
         points[point["name"]] = _state("searchable", **start)
     return _state("searchable", points=points)
-
-
-def sized(judged: dict, found: dict, point: dict, planned: dict) -> None:
-    """Judge `planned`, a P/D point sizing plans for the pd `point`, as every
-    P/D point is judged, one instance a side, in the verdicts `judged` and
-    the states `found`: `point`'s verdicts and state, its instances, the
-    same, started once."""
-    for held in (judged["candidates"], found):
-        points = held[point["candidate"]]["points"]
-        points[planned["name"]] = points[point["name"]]
 
 
 def _start(machine, candidate, point, verdicts, store, at: Path) -> str | None:
@@ -594,33 +678,6 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     if point["counts"] is None:
         switched[SIZE_PROBE] = candidate["size_probe"]
     return command + ["--router", "--", *ROUTER], kv | switched
-
-
-def switches(candidate: dict, verdicts: dict) -> dict:
-    """The run switches a point of `candidate` whose law `verdicts` these are
-    runs under: on xPyD, the ``run_switches`` of the side pair entry the reuse
-    check found naming its sides' laws (``pair``); none where it found none or
-    the entry states none, and on one server. A ValueError refuses sides whose
-    laws two entries name, or an entry and none, as a deployment runs under one
-    set, and ``run_switches`` that are no map of variables to strings."""
-    if candidate["deployment"] == "single":
-        return {}
-    pairs = {side: law.get("pair") for side, law in verdicts["law"].items()}
-    if len(set(pairs.values())) > 1:
-        each = ", ".join(f"its {s} side's by {p or 'none'}" for s, p in pairs.items())
-        raise ValueError(
-            "a deployment runs under one side pair's run switches, and side pair "
-            f"entries name its laws apart: {each}"
-        )
-    if not (pair := next(iter(pairs.values()), None)):
-        return {}
-    held = json.loads(Path(pair).read_text()).get("run_switches", {})
-    if not isinstance(held, dict) or not all(isinstance(v, str) for v in held.values()):
-        raise ValueError(
-            f"{pair}'s run_switches are no map of each variable to its string "
-            "value, which a point on the laws it names runs under"
-        )
-    return held
 
 
 def ranks(point: dict) -> int:
@@ -726,93 +783,21 @@ def _reached(candidate: dict, points: list) -> list:
     return reached
 
 
-def launched(command: list, env: dict, at: Path, until) -> "Command":
-    """`command` under `env`, run into `at` afresh, its output beside it in
-    ``<at>.log``, and waited for until it leaves, the ``server.json`` it
-    writes in `at` names its server, or `until()` holds, at most `START_S`."""
-    shutil.rmtree(at, ignore_errors=True)
-    at.parent.mkdir(parents=True, exist_ok=True)
-    server = Command(command, env, at.with_name(at.name + ".log"))
-    ready = at / serve.READY_FILE
-    server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())
-    return server
-
-
 def _started(command: list, env: dict, at: Path) -> str | None:
     """Run `command` under `env` until the ``server.json`` it writes in `at`
     names its server, then stop it with SIGTERM, as each is stopped: None.
     When it leaves first or does not answer in `START_S`, its last line and
     the first error raised in each log under `at`."""
-    server = launched(command, env, at, lambda: False)
-    ready = at / serve.READY_FILE
+    server = node.launched(command, env, at, lambda: False)
+    ready = at / READY_FILE
     answered, left = ready.is_file(), server.left()
     server.end()
     if answered:
         return None
-    said = [] if left else [f"no {ready} in {START_S} s"]
+    said = [] if left else [f"no {ready} in {node.START_S} s"]
     said += [_said(server.log, last=True)]
     said += [_said(p) for p in sorted(at.rglob("*.log"))]
     return "; ".join(dict.fromkeys(filter(None, said)))
-
-
-class Command:
-    """A command in a process group of its own, run in the caller's directory
-    under this process's environment and `env`, its output in `log`; once
-    reaped, its exit ``status`` and the CPU seconds it and the processes it
-    waited for took."""
-
-    def __init__(self, command: list, env: dict, log: Path):
-        self.log = log
-        with log.open("w") as written:
-            self.process = subprocess.Popen(
-                list(map(str, command)),
-                stdout=written,
-                stderr=subprocess.STDOUT,
-                env=os.environ | env,
-                start_new_session=True,
-            )
-        self.status, self.cpu_s = None, 0.0
-
-    def left(self) -> bool:
-        """Whether it has exited, reaped here for its status and CPU seconds."""
-        if self.status is None:
-            pid, status, usage = os.wait4(self.process.pid, os.WNOHANG)
-            if pid:
-                self.status = os.waitstatus_to_exitcode(status)
-                self.process.returncode = self.status
-                self.cpu_s = usage.ru_utime + usage.ru_stime
-        return self.status is not None
-
-    def wait(self, polls: int | None, until) -> None:
-        """Until it exits or `until()` holds, for at most `polls` polls, or
-        with no bound when None."""
-        for _ in itertools.count() if polls is None else range(polls):
-            if self.left() or until():
-                return
-            time.sleep(serve.POLL_S)
-
-    def end(self) -> None:
-        """Stop it with SIGTERM; SIGKILL its group after `START_S`; and reap
-        it."""
-        # Not Popen's own signalling: its poll would reap the process first.
-        if not self.left():
-            os.kill(self.process.pid, signal.SIGTERM)
-            self.wait(int(START_S / serve.POLL_S), lambda: False)
-        if not self.left():
-            os.killpg(self.process.pid, signal.SIGKILL)
-            self.wait(None, lambda: False)
-
-
-def _said(log: Path, last: bool = False) -> str | None:
-    """The exception line of the first traceback in `log`, else an argument
-    parser's error line, else, with `last`, its last line."""
-    lines = [line for line in log.read_text("utf-8", "replace").splitlines() if line]
-    for i, line in enumerate(lines):
-        if line.startswith("Traceback (most recent call last):"):
-            return next((a for a in lines[i + 1 :] if not a[0].isspace()), None)
-    if error := next((line for line in lines if ": error: " in line), None):
-        return error
-    return lines[-1] if last and lines else None
 
 
 def _state(state: str, verdicts=(), **more) -> dict:
@@ -891,7 +876,7 @@ def _judged(
                     law = seen[walked] = _or_refused(_classified, args, arch)
                 machine = runfile.at_own_aiter(machine, law)
                 given = store, config, machine, None if roofline else law
-                readings = _or_refused(reuse.readings, *given)
+                readings = _readings(*given, side, one, env)
                 refused = "refused" in (law["verdict"], readings["verdict"])
                 if side in drive_run.ROLES and not refused and not roofline:
                     given = one["args"], config, one["env"]
@@ -916,17 +901,27 @@ def _judged(
                         law["made_by"] = [REFITS.format(ended, held)]
                         refitting = {"in": str(ended), "into": held, "refits": True}
                         law["calibration"] |= refitting
-                if readings["verdict"] != "refused":
-                    real = _side(side, one, drive_run.REAL)[0]
-                    readings["measuring"] = (
-                        memory.key_of(config, machine),
-                        real,
-                        env,
-                        one.get("beside"),
-                    )
                 verdicts = law, readings
         seen[at] = verdicts
     return seen[at]
+
+
+def _readings(store, config, machine, law, side: str, one: dict, env: dict) -> dict:
+    """The readings verdict on `config` in `store` on `machine` under its law
+    verdict `law`, None under the step roofline (`reuse.readings`); one not
+    refused holds as ``measuring`` its key, the real ATOM arguments of the
+    instance `one` on `side`, its variables `env` and the command it holds
+    as ``beside``, which `_measuring` names its command from."""
+    readings = _or_refused(reuse.readings, store, config, machine, law)
+    if readings["verdict"] != "refused":
+        real = _side(side, one, drive_run.REAL)[0]
+        readings["measuring"] = (
+            memory.key_of(config, machine),
+            real,
+            env,
+            one.get("beside"),
+        )
+    return readings
 
 
 def _classified(args, arch: str) -> dict:
@@ -1194,23 +1189,6 @@ def _publishing(store, made, law: dict, readings: dict) -> str | None:
     return shared if shared and store.root == Path(shared) and not held else None
 
 
-def started_store(directory: Path) -> str | None:
-    """The store the `INPUTS` of the calibration started in `directory` name,
-    None when they name none or no calibration started there."""
-    return _started_input(directory, "store")
-
-
-def _started_input(directory: Path, field: str) -> str | None:
-    """What the line of the `INPUTS` of the calibration started in `directory`
-    that `field` and a space, or a side pair's that `field` and ``=``, opens
-    holds after it, None when they hold none or no calibration started
-    there."""
-    inputs = directory / INPUTS
-    given = inputs.read_text().splitlines() if inputs.is_file() else []
-    opens = (f"{field} ", f"{field}=")
-    return next((s[len(field) + 1 :] for s in given if s.startswith(opens)), None)
-
-
 def _refits(ended: Path, command: str, keys: dict) -> bool:
     """Whether the `calibrate.sh` `command`, or a side pair's, refits the laws
     the calibration that ended in `ended` fitted: it takes what that one took,
@@ -1272,23 +1250,50 @@ def _resolved(args, arch: str):
     runtime error holding the child's traceback, which no verdict records."""
     from transformers.dynamic_module_utils import init_hf_modules
 
+    _parsed(args)
+    # As `drive_run._config`: the child writes a model's remote code to
+    # transformers' module cache, whose config classes then load here.
+    init_hf_modules()
+    return _config(args, node._child(_resolving, drive_run._declared, args, arch))
+
+
+def _parsed(args) -> None:
+    """Read ATOM's arguments `args` as `runfile._engine_args` does, a value
+    ATOM's parser rejects raising its error as a value error."""
     from atom.utils.arg_parser import FlexibleArgumentParser
-    from compass.engines.atom.bench import ops
 
     class Refusing(FlexibleArgumentParser):
         def error(self, message):
             raise ValueError(f"ATOM's parser: {message}")
 
     runfile._engine_args(args, Refusing)
-    # As `drive_run._config`: the child writes a model's remote code to
-    # transformers' module cache, whose config classes then load here.
-    init_hf_modules()
-    config, raised, said = ops._child(_resolving, drive_run._declared, args, arch)
+
+
+def _config(args, resolved: tuple):
+    """The config `_resolving` handed back for `args`, its refusal raised as
+    a value error, Compass's own defect as a runtime error."""
+    config, raised, said = resolved
     if raised == "defect":
         raise RuntimeError(f"Compass's own code raised resolving {args}:\n{said}")
     if raised:
         raise ValueError(said)
     return config
+
+
+def _resolving_many_here(many: list, arch: str) -> list:
+    """Each of `many`, ATOM's arguments the parser reads, resolved as
+    `_resolved` resolves one, all in one child under this process's
+    variables: its config, or the verdict its refusal gives."""
+    from transformers.dynamic_module_utils import init_hf_modules
+
+    init_hf_modules()
+    got = node._child(_resolving_many, drive_run._declared, many, arch)
+    return [_or_refused(_config, args, one) for args, one in zip(many, got)]
+
+
+def _resolving_many(declared, many: list, arch: str) -> list:
+    """In the child: `_resolving` of each of `many`."""
+    return [_resolving(declared, args, arch) for args in many]
 
 
 def _resolving(declared, args, arch: str, of: str = "config") -> tuple:
@@ -1325,16 +1330,3 @@ def _each(verdicts: dict):
 
 def _refused(error: Exception, requirement: int | None = None) -> dict:
     return {"verdict": "refused", "requirement": requirement, "reason": str(error)}
-
-
-@contextlib.contextmanager
-def _env(env: dict):
-    """This process's environment with `env` set, as the instance's server
-    runs under; restored after."""
-    saved = dict(os.environ)
-    os.environ.update(env)
-    try:
-        yield
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)

@@ -17,6 +17,7 @@ from atom.compass.bench import ops, ranks
 from atom.compass.capture.peers import COMM_FUSED
 from atom.compass.fit import ops as fit
 from atom.utils import forward_context as fctx
+from compass.pricing.op import exchange
 
 #: The leaf's device time on the fake device, in ns, and the rows its stage 2
 #: gives back: this rank's of a reduce-scatter.
@@ -260,7 +261,7 @@ def test_its_point_keys_the_layout_and_fit_ops_prices_it_at_each_width():
         for b in COLD_NS
     ]
 
-    assert all(ops.on_group(p["leaf"]) for p in points)
+    assert all(exchange.on_group(p["leaf"]) for p in points)
     assert [g.seconds for g in got] == pytest.approx(
         [ns * 1e-9 for ns in COLD_NS.values()]
     )

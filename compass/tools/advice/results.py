@@ -58,6 +58,16 @@ metrics and SLO mark (`met`), then the smallest simulated deployment meeting
 the SLO, with its bracket and whether it is at the top edge
 (`size.Search.pivot`), or that none meets it. Nothing is an answer, a
 recommendation or a runner-up.
+
+`cells` does so for a budget space's cells, each its `size.Cell`: its
+record, no metric, in `SIZING` by concurrency; its lines, its pairs' inputs
+and judged deployments, its levels and rounds, each simulated deployment
+with its layouts, counts, GPUs of the budget, placement and checks, joined
+by its point's name with its row's metrics and SLO mark, each other with why
+it was not simulated, and where no simulated point meets the SLO, the one
+with no refusal with the lowest TTFT p90. A cell's outcomes, whether each
+simulated point met the SLO with no refusal and its throughput per GPU, are
+read from the rows (`outcomes`).
 """
 
 import json
@@ -67,11 +77,22 @@ from pathlib import Path
 from compass.cost.artifacts import machine_platform
 from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import (
+    BORROWED,
+    RUN_FILE,
+    SIDE_LAW,
+    _candidate,
+    _ended,
+    _env,
+    calibrating,
+    started_store,
+)
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
-from compass.engines.atom.drive import lacking, reuse, serve
+from compass.engines.atom.drive import lacking
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.run.step_grid import keyed
+from compass.pricing.step.accuracy import GATE
 from compass.tools.advice import simulate, size
 from compass.tools.validate import curves
 
@@ -125,7 +146,7 @@ COLUMNS = {
     "shape": "shape",
     "router": "router arguments",
     "shares": "share per instance, beside its covered load",
-    "paired": f"verdict on a side pair's laws, figures past {reuse.GATE:.0%}",
+    "paired": f"verdict on a side pair's laws, figures past {GATE:.0%}",
 }
 
 
@@ -199,11 +220,8 @@ def sizing(searches: dict, written: dict, out: Path) -> list[str]:
         said.append("simulated, in the order the rounds ran them:")
         for d in search.planned():
             r = rows[size.named(point, d)]
-            got = ", ".join(f"{m} {_shown(r, m)}" for m in METRICS)
-            mark = r["slo_mark"] or "none"
-            refusal = f"; {r['refusal']}" if r["refusal"] else ""
             gpus = search.row(*d).gpus
-            said.append(f"  {r['point']}, {gpus} GPUs: {got}; SLO mark {mark}{refusal}")
+            said.append(f"  {r['point']}, {gpus} GPUs: {_joined(r)}")
         outcomes = met(written, point, search)
         if (pivot := search.pivot(outcomes)) is None:
             said.append("no simulated deployment meets the SLO")
@@ -220,6 +238,89 @@ def sizing(searches: dict, written: dict, out: Path) -> list[str]:
         )
     (out / SIZING).write_text(json.dumps(held, indent=1) + "\n")
     return said
+
+
+def outcomes(written: dict, cell) -> dict:
+    """Each deployment the budget `cell` planned whose row in the results
+    `written` has an SLO mark, by ``(pair, (x, y))``: whether it met the SLO
+    with no refusal, and its throughput per GPU."""
+    rows, held = {r["point"]: r for r in written["rows"]}, {}
+    for key in cell.planned():
+        r = rows[cell.named(key)]
+        if r["slo_met"] is not None:
+            held[key] = (r["slo_met"] and not r["refusal"], r["throughput per GPU"])
+    return held
+
+
+def cells(searched: dict, written: dict, out: Path) -> list[str]:
+    """Each budget cell in `searched`, its `size.Cell` by concurrency,
+    written into `out` as `SIZING`; and its lines, its simulated deployments
+    joined with their rows in the results `written`."""
+    rows, held, said = {r["point"]: r for r in written["rows"]}, {}, []
+    for c, cell in searched.items():
+        record = held[f"c{c}"] = cell.record(outcomes(written, cell))
+        budget, levels = record["budget"], ", ".join(map(str, record["levels"]))
+        said.append(
+            f"cell c{c} within {budget['gpus']} GPUs on {budget['nodes']} nodes: "
+            + (f"levels {levels}" if levels else "no level, no deployment stable")
+        )
+        for pair, one in record["pairs"].items():
+            said += [f"pair {pair}:", *(f"  {line}" for line in size.lines(one))]
+        said.append("rounds:")
+        for k, taken in enumerate(record["rounds"], 1):
+            said.append(f"  round {k}: " + ", ".join(f"{p} ({w})" for p, w in taken))
+        said.append("simulated, in the order the rounds ran them:")
+        for one in record["simulated"]:
+            said += [
+                f"  {_deployed(one, budget)}",
+                f"    {_joined(rows[one['point']])}",
+            ]
+        said.append("not simulated, each with why:")
+        said += [
+            f"  {_deployed(one, budget)}: {one['why']}"
+            for one in record["not_simulated"]
+        ]
+        if record["none_meets"]:
+            said.append(_lowest([rows[one["point"]] for one in record["simulated"]]))
+    (out / SIZING).write_text(json.dumps(held, indent=1) + "\n")
+    return said
+
+
+def _deployed(one: dict, budget: dict) -> str:
+    """A cell's deployment `one`: its point, counts, layouts, GPUs of the
+    `budget`, placement and checks."""
+    (x, y), sides = one["counts"].values(), one["layouts"]
+    where = "; ".join(
+        f"node {n}: {', '.join(held)}"
+        for n, held in enumerate(one["placement"])
+        if held
+    )
+    checks = ", ".join(f"{k} {v:.2f}" for k, v in one["ratios"].items())
+    return (
+        f"{one['point']}: {x}P{y}D P {sides['prefill']} + D {sides['decode']}, "
+        f"{one['gpus']} of {budget['gpus']} GPUs, {where}; {checks}; {one['binds']} binds"
+    )
+
+
+def _joined(row: dict) -> str:
+    """A simulated point's metrics and SLO mark, as the table shows them,
+    and its refusal."""
+    got = ", ".join(f"{m} {_shown(row, m)}" for m in METRICS)
+    refusal = f"; {row['refusal']}" if row["refusal"] else ""
+    return f"{got}; SLO mark {row['slo_mark'] or 'none'}{refusal}"
+
+
+def _lowest(simulated: list[dict]) -> str:
+    """That no simulated point meets the SLO, and among `simulated` with no
+    refusal, the one with the lowest TTFT p90 and that value."""
+    clean = [r for r in simulated if not r["refusal"] and r["p90 TTFT"] is not None]
+    if not clean:
+        return "no simulated point meets the SLO, and none ran with no refusal"
+    low = min(clean, key=lambda r: r["p90 TTFT"])
+    return (
+        "no simulated point meets the SLO: the lowest TTFT p90 with no refusal, "
+        f"{_shown(low, 'p90 TTFT')} s, is {low['point']}'s"
+    )
 
 
 def _row(
@@ -393,25 +494,25 @@ def _calibrating(
     if candidate["deployment"] != "single":
         fits = lacking.FITS.values()
         return [
-            lacking.SIDE_LAW.format(fit=f, side=side)
+            SIDE_LAW.format(fit=f, side=side)
             for side in point["instances"]
             for f in fits
         ]
     (one,) = point["instances"].values()
-    machine = compass_run._machine(read_json(run / serve.RUN_FILE))
+    machine = compass_run._machine(read_json(run / RUN_FILE))
     traces = {"TRACES": expansion["workload"]["traces"]}
-    with check._env(one["env"] | traces):
+    with _env(one["env"] | traces):
         config = drive_run._config(one["args"], machine.value("device.arch"))
         key = [config.model, machine_platform(machine), keyed(config)]
-        made, ended = check.calibrating(out, candidate["name"])
+        made, ended = calibrating(out, candidate["name"])
         latest = ended or made
         lender = calibrations.setdefault(json.dumps(key, sort_keys=True), latest)
-        started = check.started_store(lender)
+        started = started_store(lender)
         into = started or str(lender / "store")
         # The point's own calibration, or one whose store it was looked up in.
         store = judged["candidates"][candidate["name"]]["store"]
         reads = lender == latest or Path(into) == Path(store)
-        if reads and check._ended(lender):
+        if reads and _ended(lender):
             why = (
                 f"the calibration in {lender} has ended, so calibrate.sh records "
                 "nothing more there, and its records taken again in a new directory "
@@ -420,7 +521,7 @@ def _calibrating(
             return [f"no calibrate.sh command: {why}"]
         if lender == latest:
             return [lacking.calibration(made, one["args"], config, started, one["env"])]
-        borrowed = [check.BORROWED.format(check._candidate(lender), lender, into)]
+        borrowed = [BORROWED.format(_candidate(lender), lender, into)]
         return borrowed + ([] if reads else [check._readings_by(lender, into, one)])
 
 

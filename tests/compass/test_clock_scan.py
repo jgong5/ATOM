@@ -88,8 +88,12 @@ def alias_at_import():
     return later()
 
 
-def other_clock():
+def ns_clock():
     return time.time_ns()
+
+
+def cpu_clock():
+    return time.process_time()
 
 
 def second_import():
@@ -183,7 +187,7 @@ def two_lambdas():
     return (lambda time: time.perf_counter()), (lambda: time.monotonic())
 """
 LISTED = {"scanned.hooked": ("time", "monotonic", "now")}
-HOOKED = {"mono", "module_attribute", "from_import", "listed_alias"}
+HOOKED = {"mono", "module_attribute", "from_import", "listed_alias", "ns_clock"}
 
 #: An unlisted module: one read the adapter keeps by site, the others not.
 PLAIN_MODULE = """\
@@ -259,7 +263,7 @@ UNHOOKED = [
     ),
     ("hooked", "    return perf_counter()", "time.perf_counter", "unlisted_name"),
     ("hooked", "    return later()", "time.monotonic", "alias_at_import"),
-    ("hooked", "    return time.time_ns()", "time.time_ns", "other_clock"),
+    ("hooked", "    return time.process_time()", "time.process_time", "cpu_clock"),
     ("hooked", "    return wall.monotonic()", "time.monotonic", "second_import"),
     ("hooked", "    return time.monotonic()", "time.monotonic", "local_import"),
     (
@@ -397,6 +401,8 @@ READS = {
     "step": ("def step(wall_clock=time.monotonic):", lambda m, w: m.step()),
     "tick": ("TICK = functools.partial(time.monotonic)", lambda m, w: m.TICK()),
     "started": ("STARTED = time.time()", lambda m, w: m.STARTED),
+    "ns_clock": ("    return time.time_ns()", lambda m, w: m.ns_clock() / 10**9),
+    "cpu_clock": ("    return time.process_time()", lambda m, w: m.cpu_clock()),
     "class_default": (
         "        def m(self, c=monotonic):",
         lambda m, w: m.class_default(),
@@ -472,8 +478,6 @@ def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkey
         on_lp_clock = {
             name for name, (_, read) in READS.items() if read(module, window) == LP_NOW
         }
-        with pytest.raises(AttributeError):
-            module.other_clock()
     finally:
         runtime.install(None)
         sys.modules.pop("scanned.hooked", None)
@@ -574,3 +578,29 @@ def test_paths_that_meet_with_different_verdicts_are_both_followed(
     scan = clock_scan.ClockScan(modules={"m": (listed,)})
     reads = scan.scan_source(source, str(tmp_path / "m.py"))
     assert [(read.line, read.call) for read in reads] == [(line, "time.monotonic")]
+
+
+@pytest.mark.parametrize("cwd", ["parent", "package"])
+def test_a_module_is_named_from_the_scanned_root_alone(
+    tree, adapter, capsys, monkeypatch, cwd
+):
+    """The working directory is on `sys.path` as a CLI run has it; run from
+    inside the package it would name `hooked`, which no list holds."""
+    monkeypatch.syspath_prepend("")
+    monkeypatch.chdir(tree.parent if cwd == "parent" else tree)
+    assert clock_scan.main([str(tree), "--adapter", "fixture"]) == 1
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-1] == f"UNHOOKED_TIME_READS={len(UNHOOKED)}"
+
+
+def test_a_namespace_portion_in_a_package_is_named_under_it(tmp_path):
+    """Scanned alone, a directory with no `__init__.py` inside a package, as
+    `atom/entrypoints` is, names its modules under the package."""
+    portion = tmp_path / "scanned" / "inner"
+    portion.mkdir(parents=True)
+    (portion.parent / "__init__.py").write_text("")
+    (portion / "hooked.py").write_text(
+        "import time\n\n\ndef f():\n    return time.monotonic()\n"
+    )
+    scan = clock_scan.ClockScan(modules={"scanned.inner.hooked": ("time",)})
+    assert scan.scan(str(portion))[0] == []

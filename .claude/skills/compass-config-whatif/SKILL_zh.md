@@ -1,0 +1,193 @@
+> 本文件是同目录 `SKILL.md`（英文，agent 加载的版本）的中文翻译，内容一致。
+
+# compass-config-whatif：用 Compass 做配置类 what-if
+
+本 skill 把"如果把 X 改了会怎样"变成一个站得住的仿真答案。它负责其他 Compass skill 不管的这些事：
+- 哪些 ATOM 配置影响性能、怎么影响（`reference/` 下的参数目录）；
+- 每种改动在 Compass 里要花什么代价、Compass 到底会不会给它计价（`reference/coverage.md`）；
+- 怎么读一个 what-if 的差值。
+
+命令仍以指南为准：
+- 单个 server：[USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md)；
+- 手工 P/D：[PD_CONFIG_SEARCH.md](../../../scripts/compass/PD_CONFIG_SEARCH.md)；
+- 搜索：[ADVICE.md](../../../scripts/compass/ADVICE.md) 加 [`compass-advice`](../compass-advice/SKILL.md) skill。
+
+入口 skill [`compass`](../compass/SKILL.md) 负责问用户选哪个后端；用户还没选就先问。本 skill、指南和代码不一致时，以代码为准，并告诉用户。
+
+## what-if 的前提
+
+- **Compass 只替换前向计算。** 调度器、KV 块管理、前缀缓存、API server 和 router 都是真实的 ATOM 代码，跑在仿真时钟上。所以改它们时，结果由代码本身仿真出来。
+- **改动前向成本的设置，只能通过有计价的输入影响结果。** 这些输入包括：按配置键控的 step law、host law、显存读数（memory readings）、KV 链路文件、Store entry、接受率。
+- **what-if 是两次仿真之差**，两次的 law、代码树、负载和 seed 都相同。它永远不是仿真减实测。基线（baseline）要先和它自己的那次实测对上。
+- **每种改动都有一个档位**（tier）。代码依据见 `reference/coverage.md`：
+
+| 档位 | 第一次仿真前要做的 GPU 工作 | 例子 |
+|---|---|---|
+| **free**（免费） | 无 | 负载、并发、P/D 实例数、router 策略和阈值、`--dp-aware`、调度开关（`--long-prefill-token-threshold`、prefill delayer、`--dp-load-balance`）、`--gpu-memory-utilization`、前缀缓存、强制接受长度、early handoff、`pd_admission`、chunked transfer、Store 容量、KV 链路 |
+| **unpriced**（不计价） | 无，但也得不到答案 | `--cudagraph-mode`（模型支持 TR_HYBRID 时）、`--attn-prefill-chunk-size`、confidence schedule 以外的 `--dspark-config` 选项、`--spec-decode-kv-cache-dtype`、MoRI high-throughput 与 low-latency 之别、`--eplb-config` 的内容、`ATOM_MEGA_*`、不在键控列表里的 kernel 环境变量，它们改动 DeepSeek-V4.1 的 mono 条目时除外（见下）；Mooncake 传输层设置、多于一个 API server、Store owner 争用、EPLB 重平衡 |
+| **readings**（读数） | 每侧起一次引擎：几分钟 | `--max-num-seqs`、`--max-model-len`、`--max-num-batched-tokens`（不改变录制时的 prefill token-graph 桶时）、截成前缀的 capture 列表（batch 上限仍在新列表之内时）、开关某个 offload connector，改动 DeepSeek-V4.1 的 mono 条目时除外（见下） |
+| **calibration**（校准） | 录制加拟合：几个小时 | TP、DP、EP、DP attention、PP、DCP、PCP、TBO、KV dtype、block size、量化、投机方法或 K、扩大的 capture 列表、`--enforce-eager`、`--level`、MoE 后端、EPLB、键控环境变量（含 `AITER_LOG_LEVEL`、`OMP_NUM_THREADS`）、会改动 DeepSeek-V4.1 mono 条目的设置（见下）、换 ATOM 树、换平台或 host CPU |
+| **refused**（拒绝） | 当前 head 上做不了 | mixed prefill-decode、dynamic chunking、SP > 1、decode 侧 PP、MoRI-IO 或 UMBP 传输、`power_of_two` 路由、router 限流器、前向中途发起 Store 加载、异步 Store 续租、保存模型逐请求状态的 Store（Kimi-K3；开了 `draft_window_state` 的 MiniMax-M3）、DSpark 的 confidence schedule（与强制接受长度互斥）；ATOM 自身还按模型拒绝某些设置（DeepSeek-V4.1：PP、PCP、DCP、decode TBO、不开 DP attention 的 DP、level 3 下的 TR_HYBRID 图模式、K 不等于 5 的 DSpark、relaxed MTP、`--spec-decode-kv-cache-dtype`；见 `reference/parallel.md` 的 "Model support"） |
+
+  **DeepSeek-V4.1 的 mono 条目跨越各档。** 只有 ATOM 自己的 mono decode（不是 hi monokernels）生效时，它的键里才有这个条目；所以一个设置只要启用或停掉这条 decode 路径，或者改动条目里的某个字段，就会改变键，不管它在别处是哪一档：EPLB 下冗余专家大于 0 或 `ATOM_EPLB_DECODE_STATS=1`、`ATOM_DSV41_SIDE_STREAMS`、`ATOM_DSV41_MONO_HI`、KV connector（例如单个 server 上的 offload 层）、`ATOM_MONO_POLL_SLEEP_UNITS`、`ATOM_USE_CUSTOM_ALL_GATHER`、`--dspark-config` 的 `draft_kv_dtype`。改动了条目，就是 calibration；在哪些情况下会改动条目，见 `reference/coverage.md` 第 1 节。
+
+  在 step roofline 后端下：凡是 calibration 档的改动都降为 readings 档；host 侧的改动完全不计价。
+
+- **结果能说什么**：
+  - 均值、中位数和吞吐可以直接说；
+  - p90/p99 只能用多 seed 的均值说，而且要落在实测自身的区间里；
+  - 饱和区可以说吞吐，不能说调度细节；
+  - roofline 只能给排序，不能给绝对值。
+
+## 规则
+
+入口 skill 的规则照样适用：
+- 问用户，不替用户选；
+- 没有用户同意不做 GPU 工作（pit2 上要持 gpool 租约）；
+- 开跑前说清仿真要多久；
+- 被拒绝本身就是结果；
+- 按打印原样报告。
+
+另外：
+
+1. **先给每个改动定档，再承诺任何事。** 用 `compass run --check` 证明档位：它会列出每个缺的输入和每个变了的键字段。
+2. **"unpriced"要明说。** 跑起来不等于有答案。不计价设置上跑出"没变化"，不能报告成"这个设置不重要"。
+3. **一次只改一处。** 对照基线时，law、代码树、负载和 seed 都相同，每次都用全新的 server。交互作用单独跑一次。
+4. **开跑前先说预期方向**（来自参数目录）。结果和预期相反，就是要用逐请求拆分去解释的发现，不能丢掉。
+5. **注意代码树。** 只有 ROCm/ATOM main 才有的设置，在这里仿真不了。两棵树默认值不同的设置会改变 law 的键，例如 `ATOM_TOKEN_GRAPH_SIZES`。
+
+## 第 0 步：阅读
+
+在 `origin/feature/atomcompass_new` 的 head 上，给用户看任何东西之前：
+
+1. 通读 `reference/coverage.md`。
+2. 用户提到的每个设置，读它在目录里的条目，以及 `reference/evidence.md` 里对应的行：
+   - `reference/engine.md`：调度、批处理、CUDA graph、KV cache、投机解码、DP 放置、host 侧设置；
+   - `reference/parallel.md`：TP、DP、EP、PP、DCP、PCP、EPLB、TBO、MoE 后端、量化、kernel 开关，以及各模型支持什么；
+   - `reference/pd_store.md`：P/D 配比、KV 传输、Mooncake Store 和其他 KV 层；
+   - `reference/router.md`：router 策略、前端，以及怎样给路由改动做归因。
+3. 读对应路线的指南：
+   - 单个 server：USER_QUICKSTART.md；
+   - 手工 P/D：PD_CONFIG_SEARCH.md；
+   - 搜索：ADVICE.md 和 `compass-advice` skill。
+
+这些参考文件是在 65eb826a54 上核对的。head 有变化时，先读下面这条 diff，再引用档位：
+`git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py atom/models/deepseek_v41/mono/config.py atom/models/deepseek_v41/mono/hi_gate.py atom/mono/runtime/deployment.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
+
+## 第 1 步：写清 what-if
+
+和用户一起写下以下各项，取值都用用户给的：
+- **基线**：
+  - 模型；
+  - 部署形态（单 server、1P1D、xPyD）；
+  - 每侧的 ATOM 参数和环境变量（来自 recipe 或某次实测）；
+  - 后端，以及它用的 law 或 store；
+  - 平台。
+- **负载**：负载本身、并发、时长。
+- **改动**：每个写成 `设置: 原值 → 新值`。
+- **指标**：回答问题要看的指标（每卡吞吐、TTFT p50/p90、TPOT 或 ITL p50/p90、interactivity、命中率），有 SLO 就写上。
+
+要搜很多 P/D 配比或并行布局，是 `compass-advice` skill 的事。本 skill 处理少数几个点名的改动，以及任何 what-if 的解读。
+
+## 第 2 步：查每个设置
+
+按目录条目告诉用户：
+- 它控制什么、机制是什么；
+- 对每个指标的预期方向；
+- 它和哪些设置有交互；
+- 依据是什么：实测、仿真，还是只读了代码。
+
+最常出问题的交互：
+- `--max-num-seqs` 和 `--max-num-batched-tokens` 决定可调度的 capture 梯子上限 min(max_num_seqs, MNBT // (1+K))。改动可能去掉某些 graph 档位，也可能需要新档位。
+- batch 上限按每个 DP rank 计。
+- early handoff 和 chunked transfer 互斥。仿真里 early handoff 需要 router LP：不带 `--dp-aware` 的 1P1D 会卡住（jgong5/ATOM#4426）；它报出的缓存命中 token 数不对（#4430）；PP prefill 会拒绝它。
+- `--dp-aware` 会绕过引擎的 `--dp-load-balance`；P 池和 D 池共用一组 cache_aware 阈值。
+- DeepSeek-V4 和 V4.1 会强制自己的 block size，不管 `--block-size` 怎么设。
+
+## 第 3 步：定档和代价
+
+按 `reference/coverage.md` 给每个改动定档，再在应用改动后对每一侧跑 `compass run <run flags> --check -- <ATOM args>` 证明它（P/D 的一侧用 `--check prefill` 或 `--check decode`，写法见 USER_QUICKSTART.md）。在同一次回复里给出这条命令，还没定的值留作占位符，并写明它要打印出什么才对应这个档位。告诉用户：
+- **free**：不用跑任何 GPU 工作；
+- **unpriced**：为什么不计价，以及怎样才能计价。通常要在新值下录一次校准并单独存放，因为没有任何键能把新旧两者区分开；或者明说做不到；
+- **readings** 或 **calibration**：每条 GPU 命令按指南的写法给出，并写明占几张卡、要多久；
+- **refused**：原样转述拒绝信息。
+
+## 第 4 步：设计运行
+
+- **先跑基线。** 仿真录制时的配置和负载，再和它的实测比较：
+  `PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM`
+  如果基线在要回答的指标上就对不上，先说清楚，再做任何 what-if。
+- **除改动外一切相同**：law、代码树、负载、并发、时长、seed 都不变，每次都用全新的 server。
+- **seed。** 看尾延迟，或者做任何路由 what-if，都要跑成对的 seed（4 到 5 个），比较均值。只有同时满足以下条件才算有变化：
+  - 每一对的方向一致；
+  - |Δ| > 约 2%；
+  - 超过已验证的误差。
+- **覆盖范围。** 并发、上下文长度或命中率离录制数据太远时，Compass 会外推而不会拒绝。要读出外推比例并说出来：
+  `python -m atom.compass.report.extrapolation OUT/runs/<point>`
+- **怎样表达改动**，详见 `reference/coverage.md` 第 5 节：
+  - ATOM 参数放在 `--` 之后；
+  - 一侧的环境变量放 `PREFILL_ENV` / `DECODE_ENV`，或某个实例的 `--env`；
+  - `pd_admission` 和 chunked transfer 放 `PREFILL_KV_EXTRA` / `DECODE_KV_EXTRA`；
+  - router 参数放在 `--router --` 之后；
+  - KV 链路用 `--network`；
+  - Store 容量改在 entry 的副本里；
+  - 接受率用 `--spec-decode-acceptance-*` 或 `--acceptance-record`。
+- **开跑前说墙钟时间**：用指南案例的时间，或者说"未知，一个点可能要几个小时"。
+
+仿真跑在 CPU 上。在 pit2 上，纯 CPU 任务只能跑在 `gpool status` 的 `node groups` 行列出的功能测试节点上（gpu-pool 规则 15）。
+
+## 第 5 步：读结果
+
+1. 每个指标列出基线、变体和 Δ，标明后端和它能说什么。
+2. 把每个 Δ 和第 2 步的预期方向对比。
+3. 做归因：
+   - 两次运行都跑 `python -m atom.compass.report.split OUT`，得到每个请求的 queue、prefill、kv_transfer、decode；
+   - 路由改动按 `reference/router.md` 的"How to attribute a routing change"：总命中、HBM 与 Store 的命中拆分、排队、各 rank 的均衡。
+4. 读每次运行的信任表（`summary.json`、`report.html`）：
+   - 覆盖报告；
+   - 按方法分的秒数；
+   - 拒绝项；
+   - 未计入的 host 项；
+   - 未测的跳；
+   - 外推比例；
+   - `memory_readings_assumed`。
+5. 和预期方向相反的 Δ，或者依赖仿真没建模的东西的 Δ，本身就是发现，要按发现报告。
+
+## 第 6 步：报告
+
+按打印原样报告，每个数旁边标明后端和档位：
+- 每个指标的基线、变体、Δ 和 seed；
+- 拆分显示的机制，以及它是否符合预期方向；
+- 用到的每个 unpriced 或未验证的设置，以及每处外推；
+- 怎样能让结论更强：实测 A/B、在新值下校准，或者更多 seed。
+
+## FAQ
+
+| 情况 | 怎么做 |
+|---|---|
+| "我的部署里哪些设置重要？" | 按用户的模型和部署形态读目录的 Summary 表。先列有实测效果的设置，再列 free 的，最后列只能靠校准的，每个都标档位。先提议对 free 的做 what-if |
+| `--check` 对一个用户没打算改的变量报 `stale (env.X)` | 某个键控变量和 law 的录制值不同，常见的是 `AITER_LOG_LEVEL`。改成录制时的值，否则这个改动就算 calibration |
+| 对 `--cudagraph-mode`（或其他 unpriced 设置）做 what-if，没有变化 | 正常：law 计的是录制时跑的 kernel。不在新值下校准，Compass 给不出答案 |
+| 用户要的设置当前 head 没有：`git grep` 只在 ROCm/ATOM main、某个分支或未合入的 PR 里找到它（`--engine-decode-rank`，未合入的 ROCm/ATOM#4174） | 当前 head 仿真不了，要说清楚。可以提议最接近的、能仿真的设置，并标明它是另一个设置 |
+| `reference/router.md` 标为未验证的 router 设置（`agentic`、`least_load`、`--dp-aware-pools`、session 相关参数、`--kv-events`、gRPC worker） | 开跑前说明：没有任何东西拒绝它，但当前 head 上还没有仿真用过它，或者它的路径仍走墙钟时间。结果按未验证报告 |
+| 只有一个 seed 的尾延迟（p90/p99）变了 | 不算结果。跑成对 seed、比较均值，并引用实测自身的区间 |
+| 变体更快，但拆分显示收益落在这个改动碰不到的阶段 | 检查两次运行是否只差这一个改动：全新 server、相同 seed、相同的负载片段。否则前缀缓存状态和预热会不同 |
+| 一次要改好几处 | 先逐个改，再一起改；交互作用单独跑一次 |
+| 问题是 P/D 配比 | x 和 y 都是 free。读 `reference/pd_store.md` 的"Choosing the P/D ratio"；要比较很多配比就用 `compass-advice` |
+
+## 例子：路由加调度的 what-if（LLM-Booster #945）
+
+- **基线**：DeepSeek-V4.1-Flash 2P1D（P 为 2× DEP2 带 EPLB，D 为 DEP8），Mooncake Store，gRPC Session，AgentX c512。A 组是 recipe 的 router：cache_aware 1.0/0/1.0，DP rank 由引擎选。
+- **问题**：按前缀亲和路由，再加上限制长 prefill，能不能降低 TTFT 尾延迟？
+- **档位**：每个改动都是 router 参数，或者 P 侧的 `--long-prefill-token-threshold`，所以都是 free，沿用同一套 law 和读数。gRPC 路径是在本地分支上跑的，当前 head 不仿真 gRPC，所以这里算未验证。
+- **预期**（来自 `reference/router.md` 和 `reference/engine.md`）：
+  - `--dp-aware` 配合亲和阈值，会把命中从 Store 挪到 HBM，总命中不变；
+  - 由 router 选 decode rank，会因为 D rank 不均衡而推高 ITL；
+  - 限制长 prefill 可以让排在长请求后面的短请求更早开始。
+- **仿真结果**（4 到 5 对 seed，以 #945 报告的为准）：
+  - HBM/Store 命中拆分从 56.8/39.2 变成 75.7/20.3，总命中和吞吐不变，和真机相差 1 到 1.9 个点；
+  - B 组（`--dp-aware` 0.8/2/2.0）的 ITL 升高 +3.4/+4.3%（真机 +3.4/+3.1%）；
+  - BE 组（同 B，但 decode rank 交给引擎选）消除了 ITL 的升高；
+  - BE 再加 P 侧 `--long-prefill-token-threshold 4096`，3600 s 的 TTFT p90 降了 25.9%，5 个 seed 全部改善，吞吐和总命中不变；
+  - 同样的阈值加在 A 组上，p90 反而升高 +5.7%。
+- **解读**：尾延迟的变化来自突发期间排队的重新分布，不是 Store 等待。"Store 等待减少"的解释在统计 `[LOAD-WAIT]` 行之后已撤回。真机 A/B 还没做完，所以 p90 的收益目前只是仿真结论。

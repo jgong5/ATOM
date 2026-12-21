@@ -49,7 +49,9 @@ F32, FP8, FP4 = "torch.float32", "torch.float8_e4m3fn", "torch.float4_e2m1fn_x2"
 E8M0, U8 = "torch.float8_e8m0fnu", "torch.uint8"
 ATTENTION = "aiter.v4_attention_with_output.default"
 MORI = "mori.ops.dispatch_combine:EpDispatchCombineOp."
-DECODE = "aiter.mla:mla_decode_fwd_v4_nm"
+#: The fp8 KV cache's decode attention, aiter's routed operator from ROCm/aiter
+#: PR 9206 on.
+DECODE = "aiter_routed.mla_decode_fwd_v4_nm.default"
 #: A machine stating an fp4 rate, as gfx950 does: V4-Pro's experts run at it.
 SPEC = machine(fp4_flops=10e15)
 #: The 8 decode rows of the MoE leaves below, each a token of its own.
@@ -489,7 +491,7 @@ def test_v4_pro_s_triton_experts_price_at_the_format_their_kernels_run(
 def test_a_v4_pro_mtp2_drafter_prices_its_pick_and_its_later_passes(captures):
     # The drafter of `MTP2`'s prefill picks each pass's token from the
     # vocabulary shards, and attends its later passes through the decode
-    # kernel alone.
+    # operator, which holds its kernels since ROCm/aiter PR 9206.
     root, done = captures["mtp2"].result()
     store = ArtifactStore(str(root / "store"))
     rank = next(iter(Topology().ranks()))
@@ -501,8 +503,8 @@ def test_a_v4_pro_mtp2_drafter_prices_its_pick_and_its_later_passes(captures):
         graphs[structure.endswith(" draft"), " no output" not in structure] = graph
     drafter = graphs.get((True, True))
     assert drafter, done.stderr[-4000:]
-    pick, asm = "aiter.lm_head_argmax_pack.default", "aiter.mla_decode_v4_asm.default"
-    later = [op for op in _ops(drafter["region"]) if op["op"] == asm]
+    pick = "aiter.lm_head_argmax_pack.default"
+    later = [op for op in _ops(drafter["region"]) if op["op"] == DECODE]
     assert later and all("stated" in op for op in later)
     assert pick in {op["op"] for op in _ops(drafter["region"])}
 

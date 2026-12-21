@@ -25,6 +25,8 @@ import json
 import os
 from pathlib import Path
 
+from compass.core.clock.channels import hop
+
 ENV = "COMPASS_ROUTER_QUEUE"
 ROUTER_QUEUE_PARAMS_ENV = "COMPASS_ROUTER_QUEUE_PARAMS"
 MODE_ENV = "COMPASS_ROUTER_QUEUE_MODE"
@@ -63,6 +65,6 @@ def build_entry(run: dict, environ=None) -> dict | None:
         raise ValueError(f"{MODE_ENV} is {entry['mode']!r}, not wait or replace")
     if not (int(entry["workers"]) > 0 and entry["chunk_s"] >= 0):
         raise ValueError(f"router queue parameters {path}: workers and chunk_s")
-    entry["router_s"] = run["router_s"] if run["router_s"] is not None else 2.0**-14
+    entry["router_s"] = hop(run, "router_s")
     entry["params"] = doc.get("name", str(path))
     return entry

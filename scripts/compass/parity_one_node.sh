@@ -294,7 +294,7 @@ done
 python3 - "$OUT" <<'EOF'
 import json, statistics, sys
 from pathlib import Path
-from atom.compass.parity import read
+from compass.cost.records import read
 
 out = sys.argv[1]
 arrivals = json.loads(Path(f"{out}/real/record/arrivals.json").read_text())

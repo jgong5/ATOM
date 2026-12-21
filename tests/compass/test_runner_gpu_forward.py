@@ -36,11 +36,11 @@ from atom.compass.backends.cost import CostTerm, StepCost
 from atom.compass.backends.resolver import CostRefused, Refusal
 from atom.compass.backends.step_stub import StepStubBackend
 from atom.compass.drive import run as drive_run
-from atom.compass.drive import serve
 from atom.metrics.gpu import GPUForwardMetrics
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.cost.records import STEPS
 
 TIMER = "ATOM_ENABLE_METRICS_DEVICE_TIMER"
 #: Prompts longer than the token budget: ATOM prefills the first in two chunks,
@@ -130,10 +130,17 @@ def drive(r):
     for n in PROMPTS:
         params = SamplingParams(max_tokens=4, ignore_eos=True)
         scheduler.add(Sequence(list(range(5, 5 + n)), BLOCK, sampling_params=params))
-    steps = []
+    steps, passes = [], 0
     while scheduler.has_unfinished_requests():
-        assert len(steps) < 100, "the driven requests do not finish"
+        passes += 1
+        assert passes < 100, "the driven requests do not finish"
         batch, seqs = scheduler.schedule()
+        if not batch.req_ids:
+            # Every running request is held for its in-flight tokens: ATOM's
+            # `flush_owed_output` (upstream PR 4289) lands them, no forward.
+            if scheduler.owes_output():
+                scheduler.postprocess((), r.flush_deferred_output(), batch=None)
+            continue
         reply = r.forward(batch)
         metrics = getattr(r, "gpu_forward_metrics", None)
         steps.append((batch, reply, metrics and count(metrics.steps)))
@@ -223,7 +230,7 @@ def test_compass_run_starts_its_server_with_the_timer_on_unless_set(
         argv += ["--out", str(tmp_path / "prefill"), "--", "--model", str(tmp_path)]
         argv += ["--kv-transfer-config", kv]
     else:
-        steps = recorded(tmp_path, monkeypatch, SHORT) / serve.STEPS
+        steps = recorded(tmp_path, monkeypatch, SHORT) / STEPS
         plant(tmp_path, monkeypatch, steps, summary)
         argv = flags(tmp_path, "--step-stub", stub(tmp_path))
     (tmp_path / "planted.py").write_text(TIMED)

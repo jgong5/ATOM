@@ -71,7 +71,7 @@ def test_a_shape_states_its_real_rows_and_its_graph_is_its_rung_s(monkeypatch):
     asked = []
     monkeypatch.setattr("atom.compass.capture.forward.structure", lambda *a, **k: "")
     monkeypatch.setattr(
-        "atom.compass.capture.graph_key", lambda at, text: asked.append(text)
+        "atom.compass.capture.graph_key", lambda at, text, source: asked.append(text)
     )
     store = SimpleNamespace(
         directory_for=lambda key: pathlib.Path("/"),

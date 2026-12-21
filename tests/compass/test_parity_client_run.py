@@ -21,12 +21,13 @@ import pytest
 from test_parity_record import _config, _key, _prompt, _Runner
 from test_parity_response_ids import SAMPLING, _frontend, engine  # noqa: F401
 
-from atom.compass.parity.client_run import AIPERF, NAME, RAW, response_id, write
+from atom.compass.parity.client_run import AIPERF, write
 from atom.compass.parity.served import served
 from atom.compass.validate.runs import CLIENT_RUN
 from atom.entrypoints.openai import api_server
 from atom.entrypoints.openai.protocol import CompletionRequest
 from atom.model_engine.scheduler import Scheduler
+from compass.cost.records import NAME, RAW, response_id
 
 #: The payload's request parameters, beside what the export leaves out.
 PARAMETERS = {"ignore_eos": True, **SAMPLING}
@@ -170,6 +171,11 @@ def test_a_record_splits_by_the_exports_aiperf_s_raw_records_give(
         while scheduler.has_unfinished_requests():
             scheduled = scheduler.schedule()
             if scheduled is None or scheduled[0] is None or not scheduled[0].req_ids:
+                # ATOM's `flush_owed_output` (upstream PR 4289)
+                if scheduler.owes_output():
+                    scheduler.postprocess(
+                        (), runner.flush_deferred_output(), batch=None
+                    )
                 continue
             batch, seqs = scheduled
             scheduler.postprocess(

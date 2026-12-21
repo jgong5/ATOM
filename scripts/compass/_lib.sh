@@ -275,12 +275,39 @@ compass_list_paths() {
     done <"$list"
 }
 
+# ATOM's three unit suites (upstream PR 4514), by directory. tests/gpu needs a
+# GPU and fails, rather than skips, without one: gate_cpu.sh collects it in a
+# process of its own, so its imports are checked, and runs none of it, and
+# gate_gpu.sh runs it. No CPU-suite process collects it, as upstream's CPU
+# runner does not: a file it imports leaves aiter's real modules where a CPU
+# test expects its stand-ins. tests/compile_only needs the GPU stack and no
+# visible GPU, with the arch and CU count
+# .github/scripts/run_compile_only_unit_tests.sh sets (COMPASS_COMPILE_ENV):
+# the CPU gates run it in a process of its own under that environment, and
+# gate_gpu.sh, with a GPU visible, leaves it out. The rest of tests/ is the
+# CPU suite.
+COMPASS_GPU_SUITE=tests/gpu
+COMPASS_COMPILE_SUITE=tests/compile_only
+COMPASS_COMPILE_ENV=(HIP_VISIBLE_DEVICES= CUDA_VISIBLE_DEVICES= ARCH=gfx950 FLYDSL_GPU_ARCH=gfx950
+    GPU_ARCHS=gfx950 AITER_AOT_REPLAY=1 CU_NUM=256)
+# The multi_gpu(n) tests need n GPUs in one process; gate_gpu.sh runs the rest
+# of the suite on one card, as upstream's GPU runner does, so it leaves them out.
+COMPASS_GPU_MARKS=(-m "not multi_gpu")
+
 # compass_cpu_ignores ROOT: sets IGN to the --ignore arguments for what the CPU
-# gate leaves out, tests/plugin and each file cpu_gate_exclude.txt lists, and
-# NEX to how many files the list names; returns as compass_list_paths does.
+# gate's processes leave out, tests/plugin, tests/gpu and tests/compile_only
+# (each apart) and each file cpu_gate_exclude.txt lists, GPU_IGN and COMPILE_IGN
+# to the listed files under tests/gpu and tests/compile_only, and NEX to how
+# many files the list names; returns as compass_list_paths does.
 compass_cpu_ignores() {
     compass_list_paths "$1" cpu_gate_exclude.txt "Re-run regen_cpu_gate_exclude.sh." || return
-    IGN=(--ignore=tests/plugin "${LISTED[@]/#/--ignore=}")
+    IGN=(--ignore=tests/plugin --ignore=$COMPASS_GPU_SUITE --ignore=$COMPASS_COMPILE_SUITE "${LISTED[@]/#/--ignore=}")
+    GPU_IGN=() COMPILE_IGN=()
+    local f
+    for f in "${LISTED[@]}"; do
+        [[ $f != $COMPASS_GPU_SUITE/* ]] || GPU_IGN+=(--ignore="$f")
+        [[ $f != $COMPASS_COMPILE_SUITE/* ]] || COMPILE_IGN+=(--ignore="$f")
+    done
     NEX=${#LISTED[@]}
 }
 
@@ -531,7 +558,8 @@ compass_gpu_skips() {
             COMPASS_LEFT+=("$file")
             continue
         fi
-        n=$(python -m pytest "$file" --collect-only -q -p no:cacheprovider 2>&1 | sed -nE 's/^([0-9]+) tests? collected.*/\1/p')
+        n=$(python -m pytest "$file" "${COMPASS_GPU_MARKS[@]}" --collect-only -q -p no:cacheprovider 2>&1 |
+            sed -nE 's/^([0-9]+)(\/[0-9]+)? tests? collected.*/\1/p')
         [ -n "$n" ] || { SKIP_WHY="cannot count the tests of $file, which gpu_gate_skip.txt leaves out on $1"; return 1; }
         printf 'left out on %s: %s (%s tests)\n' "$1" "$file" "$n"
         SKIP_ARGS+=("--ignore=$file") SKIP_N=$((SKIP_N + n))
@@ -781,8 +809,9 @@ compass_wait_up() {
 
 # compass_gpus hip|smi LIST: the comma-separated GPUs LIST names, as HIP's
 # ordinals (`hip`, LIST in rocm-smi's indexes) or as rocm-smi's indexes (`smi`,
-# LIST in HIP's ordinals), mapped by `compass/engines/atom/drive/gpu.py`'s
-# `hip_visible` and `smi_gpus`, which read ROCR_VISIBLE_DEVICES. A GPU they
+# LIST in HIP's ordinals), mapped by `compass/cost/node.py`'s `hip_visible`
+# and `compass/tools/drive/gpu.py`'s `smi_gpus`, which read
+# ROCR_VISIBLE_DEVICES. A GPU they
 # cannot map, or one the mask hides from HIP, fails, naming why. Runs this
 # tree's atom from /, so neither the caller's directory nor its PYTHONPATH
 # picks another checkout's.
@@ -790,7 +819,8 @@ compass_gpus() {
     local root
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
     (cd / && PYTHONPATH=$root python3 -c 'import argparse, sys
-from atom.compass.drive.gpu import GpuRefusal, _gpus, hip_visible, smi_gpus
+from compass.cost.node import GpuRefusal, _gpus, hip_visible
+from compass.tools.drive.gpu import smi_gpus
 try:
     print({"hip": hip_visible, "smi": smi_gpus}[sys.argv[1]](_gpus(sys.argv[2])))
 except (GpuRefusal, argparse.ArgumentTypeError) as refused:

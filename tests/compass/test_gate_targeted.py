@@ -319,6 +319,21 @@ def test_the_gpu_container_runs_the_smoke_alone_with_its_own_model(tree):
     assert out.stdout.count("1 passed") == 2, out.stdout
 
 
+def test_the_gpu_container_leaves_out_the_multi_gpu_tests_as_gate_gpu_does(tree):
+    """A multi_gpu(n) test fails where fewer than n GPUs are visible, so
+    gate_gpu.sh runs a tests/gpu file without it, and so does this gate."""
+    _gpu(tree)
+    (tree / "tests" / "gpu").mkdir()
+    (tree / "tests" / "gpu" / "test_cards.py").write_text(
+        "import pytest\n\n\n@pytest.mark.multi_gpu(2)\ndef test_two():\n"
+        "    pytest.fail('needs 2 GPUs in one process')\n\n\n"
+        "def test_one():\n    pass\n"
+    )
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/gpu/test_cards.py"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "1 passed" in out.stdout and "1 failed" not in out.stdout, out.stdout
+
+
 def test_a_selected_file_holding_no_test_passes_saying_so(tree):
     (tree / "tests" / "test_empty.py").write_text("")
     out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_empty.py"))

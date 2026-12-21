@@ -6,7 +6,7 @@ Steps are ATOM's `Scheduler`'s, recorded through the parity step record by
 `test_parity_record._drive` at a 64-token budget, with the simulated runner
 replaying decode on the ladder [1, 2, 4, 8], and planned for the engine file
 each record's rank wrote. A plan's lines are written as a step record, read
-back by `parity.read` and located by the plan's grid. Bundles are published to
+back by `records.read` and located by the plan's grid. Bundles are published to
 an `ArtifactStore` and loaded by `run.step_grid.load` under
 `test_run_step_grid`'s deployment, at the same scheduler's bounds and ladder.
 """
@@ -26,7 +26,6 @@ from test_memory_readings import DOCUMENT
 from test_parity_record import _drive
 from test_run_step_grid import KEY, deployment, publish
 
-from atom.compass import parity
 from atom.compass.backends import (
     BatchView,
     RequestShape,
@@ -39,6 +38,7 @@ from atom.compass.backends.step_grid_fit import VALUE
 from atom.compass.run.step_grid import load
 from atom.compass.runner import overrides
 from atom.compass.spec import MachineSpec
+from compass.cost.records import read
 
 DEFINITION = {
     "prefill": {"B": [1, 2], "T": [8, 16, 32, 64], "c": [0, 32, 64, 128, 192]},
@@ -56,7 +56,7 @@ ENGINE = {
     "ladder": LADDER,
 }
 #: Prompt lengths. Their decode steps replay rung 4: MIXED's at B = 3 on
-#: cached context 90 to 92, SHORT's at B = 4 on 42.5 to 44.5.
+#: cached context 90 to 91, SHORT's at B = 4 on 42.5 to 43.5.
 MIXED, SHORT = (200, 20, 50), (40, 30, 90, 10)
 
 
@@ -81,7 +81,7 @@ def steps(*records):
     """Each record's lines, named, and the engine each of its ranks states."""
     named, engines = [], {}
     for directory in records:
-        for dp, lines in parity.read(directory).items():
+        for dp, lines in read(directory).items():
             rank = f"{directory} dp{dp}"
             engines[rank] = json.loads((directory / f"dp{dp}.engine.json").read_text())
             named += [(f"{rank} step {line['step']}", line) for line in lines]
@@ -107,7 +107,7 @@ def view(line):
 
 def located(tmp_path, planned):
     """The plan's lines, written as a step record and read back by
-    `parity.read`, each at the node the plan's grid locates it on: prefill's
+    `records.read`, each at the node the plan's grid locates it on: prefill's
     `[B, T, c]` by grid, decode's `[rung, B, c]` under ``decode``.
 
     Each line is asserted a homogeneous batch whose cell is one corner, the
@@ -117,7 +117,7 @@ def located(tmp_path, planned):
     (directory / "dp0.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
     grid = StepGrid({**planned, "unit": "s"})
     out, counts = defaultdict(list), Counter()
-    for line in parity.read(directory).get(0, []):
+    for line in read(directory).get(0, []):
         rows, rung = line["rows"], line["rung"]
         (n_q, context, decode), b = rows[0], len(rows)
         assert line["origin"] == "plan" and all(row == rows[0] for row in rows)
@@ -212,8 +212,8 @@ def test_planned_points_measured_and_published_cover_every_step_and_name_a_dropp
     out = coverage(tmp_path, measured(planned, points), *records)
 
     assert out == {
-        "steps": 15,
-        "covered": 15,
+        "steps": 13,
+        "covered": 13,
         "share": 1.0,
         "extrapolated": 0,
         "fallback": 0,
@@ -235,7 +235,7 @@ def test_planned_points_measured_and_published_cover_every_step_and_name_a_dropp
         declined = [d["step"] for d in out["declined"]]
         assert declined == refusing(backend, named) != []
         assert out["fallback"] == len(declined)
-        assert out["covered"] == 15 - len(declined)
+        assert out["covered"] == 13 - len(declined)
 
 
 def test_a_step_outside_the_residuals_hull_is_extrapolated_and_counted(
@@ -532,7 +532,7 @@ def test_a_step_off_the_targets_ladder_is_listed_unplaced(tmp_path, monkeypatch)
 
     assert planned["unplaced"] == [
         {"step": f"{directory} dp0 step {n}", "reason": "no decode rung 4"}
-        for n in (5, 6, 7)
+        for n in (5, 6)
     ]
     assert "decode" not in located(tmp_path, planned)
 

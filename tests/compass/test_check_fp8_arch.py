@@ -36,7 +36,7 @@ from test_step_grid_plan import LADDER, MIXED, located, measured, plan
 
 from atom.compass.artifacts import Key, Kind
 from atom.compass.drive import run as drive_run
-from atom.compass.drive import serve
+from compass.cost.records import STEPS
 
 #: MiniMax-M3's online FP8 quantization, as its MI355X submission serves it.
 PTPC_FP8 = (
@@ -113,7 +113,7 @@ def test_a_check_s_coverage_loads_the_bundle_its_machine_s_worker_keys(
 ):
     # The record's engine: `test_step_grid_plan`'s bounds and ladder at TP 1.
     directory = recorded(tmp_path, monkeypatch, MIXED)
-    planned = plan(directory / serve.STEPS)
+    planned = plan(directory / STEPS)
     member = measured(planned, located(tmp_path, planned))
     args = ["--online_quant_config", '{"global_quant_config":"ptpc_fp8"}']
     args += ["--max-num-seqs", "8", "--max-num-batched-tokens", "64"]

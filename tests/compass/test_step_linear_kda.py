@@ -49,8 +49,8 @@ from atom.compass.backends.step_linear_fit import (
     main,
     mark_held_out,
 )
-from atom.compass.parity import read
 from atom.compass.runner.projection import kda_counts
+from compass.cost.records import read
 
 PREFILL = {
     "step": 0.02,
@@ -294,12 +294,14 @@ def test_fit_steps_model_turns_the_columns_on_for_a_model_with_kda_layers(tmp_pa
     from test_memory_readings import CONFIG_JSON
 
     from atom.compass.fit.steps import _model_kda
+    from compass.engines.atom.fit import model_config
 
     kimi, other = tmp_path / "kimi", tmp_path / "other"
     for directory, config in ((kimi, KIMI_JSON), (other, CONFIG_JSON)):
         directory.mkdir()
         (directory / "config.json").write_text(config.read_text())
-    assert _model_kda(str(kimi)) and not _model_kda(str(other))
+    assert _model_kda(str(kimi), model_config)
+    assert not _model_kda(str(other), model_config)
 
 
 def test_a_data_parallel_dummy_runs_no_state_work_beside_a_kda_peer():

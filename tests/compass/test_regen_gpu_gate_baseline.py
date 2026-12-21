@@ -110,6 +110,8 @@ def _setup(tmp_path):
                 f"atom/compass/artifacts/{name}": (artifacts / name).read_text()
                 for name in ("provenance.py", "rules.py")
             },
+            # rules.py's refusal is the cost layer's.
+            "compass/cost/refusal.py": (REPO / "compass/cost/refusal.py").read_text(),
             f"{COMPASS}/gpu_gate_skip.txt": f"{ARCH} tests/test_stall.py\n",
             "torch/__init__.py": _torch(ARCH),
             "aiter/__init__.py": "raise RuntimeError('aiter was executed')\n",

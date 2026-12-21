@@ -93,14 +93,20 @@ from pathlib import Path
 
 from atom.benchmarks.results.records import from_aiperf
 from compass.core.carriers import EPOCH_NS
+from compass.cost import records
 from compass.cost.json_file import read_json, read_jsonl
-from compass.cost.records import RAW, TRANSFERS, _instances, prefill_transfer_ids
+from compass.cost.records import (
+    FILE,
+    RAW,
+    STEPS,
+    TRANSFERS,
+    _instances,
+    prefill_transfer_ids,
+    response_id,
+)
 from compass.engines.atom.drive import clock_pair
-from compass.engines.atom.parity.client_run import response_id
 
-FILE = "request_split.json"
 RECORDS = "artifacts/profile_export.jsonl"
-STEPS = "steps"
 #: Where an instance names the URL it served at (`drive.serve.READY_FILE`).
 READY = "server.json"
 #: The clocks' resolution, a nanosecond stamp, in seconds.
@@ -227,8 +233,8 @@ def _record(side: Path, simulated: bool, every: bool) -> tuple[dict, dict, dict]
 
 def _node(path: Path) -> str | None:
     """The node the instance at `path` ran on: the host its `READY` URL names,
-    None for the client's (`clock_pair.node`)."""
-    return clock_pair.node(read_json(path / READY)["url"])
+    None for the client's (`records.node`)."""
+    return records.node(read_json(path / READY)["url"])
 
 
 def _join(

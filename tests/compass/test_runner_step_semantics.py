@@ -134,10 +134,20 @@ def _drive(stream=None, ignore_eos=True, stop_token_ids=(), **overrides):
         if not scheduler.has_unfinished_requests():
             break
         scheduled = scheduler.schedule()
-        if scheduled is None:
-            continue
-        batch, seqs = scheduled
+        batch, seqs = (None, None) if scheduled is None else scheduled
         if batch is None or not batch.req_ids:
+            # ATOM's `flush_owed_output` (upstream PR 4289): a step with
+            # nothing to forward lands the tokens a held request waits for.
+            if scheduler.owes_output():
+                scheduler.postprocess(
+                    (),
+                    runner.flush_deferred_output(),
+                    stream_output_queue=stream_queue,
+                    batch=None,
+                )
+                while not stream_queue.empty():
+                    for req_id, _output in stream_queue.get_nowait():
+                        offered_to.setdefault(req_id, []).append(step)
             continue
         batches.append(batch)
         if batch.is_final_chunk is not None:
@@ -200,10 +210,13 @@ def run():
 
 
 def test_the_driven_sequence_is_a_prefill_streak_and_then_decode(run):
-    assert len(run.batches) == 20
+    # Three decodes of all four: their last tokens are in flight after the
+    # third, so each is held for them and lands at a flush, with no fourth
+    # decode (upstream PR 4289).
+    assert len(run.batches) == 19
     assert run.middle_steps == [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15]
     assert run.final_chunk_at == {0: 4, 1: 8, 2: 12, 3: 16}
-    assert [b.total_seqs_num_decode for b in run.batches[16:]] == [4, 4, 4, 4]
+    assert [b.total_seqs_num_decode for b in run.batches[16:]] == [4, 4, 4]
     assert all(s.leave_reason == "max_tokens" for s in run.sequences)
 
 
@@ -483,10 +496,11 @@ def _decorators(path, class_name, name):
 
 # The methods the reply is handed to whole. `postprocess` reads it under
 # `fwd_output` and `EngineCore._postprocess` under `fwd_out`, which the walk
-# below sees; `send_completion` pickles it and reads nothing. A hand-off to any
-# other method is refused: it would read the reply under a name this walk does
-# not follow.
-HANDED_TO = ("postprocess", "_postprocess", "send_completion")
+# below sees; `send_completion` pickles it and reads nothing; the scheduler's
+# `_settle_deferred_holds` (upstream PR 4289) reads it under `fwd_output` too. A
+# hand-off to any other method is refused: it would read the reply under a name
+# this walk does not follow.
+HANDED_TO = ("postprocess", "_postprocess", "send_completion", "_settle_deferred_holds")
 # The forms that read no attribute and hand the reply to no other name. The
 # pipeline's last stage over IPC (`PPEngineCoreProc`) tests whether a forward
 # deferred its output (a str marker; the simulated forward defers none), and

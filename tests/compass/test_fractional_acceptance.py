@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import MockConfig
+from on_arch_apart import handed_on
 from test_run_refusal_summary import STAGE1, summary
 from transformers import PretrainedConfig
 
@@ -42,7 +43,13 @@ pytestmark = pytest.mark.usefixtures("unpriced")
 
 
 def speculative_config(monkeypatch, length):
-    """The speculative config ATOM's arguments resolve for `length`."""
+    """The speculative config ATOM's arguments resolve for `length`.
+
+    Resolving it imports ATOM's rejection sampler, whose sampler imports
+    aiter's Triton fusions; under aiter v0.1.32-44 those read the device's
+    arch at import, which a process with no device declared cannot answer.
+    So each test resolving it runs in a process that declares one
+    (`on_arch_apart`)."""
     monkeypatch.setattr(
         atom.config, "get_hf_config", lambda *a, **k: PretrainedConfig()
     )
@@ -108,10 +115,12 @@ def serve(monkeypatch, spec, dp_rank=0):
     return scheduler, steps
 
 
-def test_a_fractional_length_is_accepted_on_average(monkeypatch, tmp_path):
+def test_a_fractional_length_is_accepted_on_average(monkeypatch, tmp_path, request):
     """At 2.78 the summary's mean acceptance length is within 1% of 2.78, and
     each position is accepted at the rate ATOM resolved for it, within 4
     standard errors, on two DP ranks whose seeds draw differently."""
+    if handed_on(request, "gfx950"):  # see `speculative_config`
+        return
     spec = speculative_config(monkeypatch, 2.78)
     ranks = [serve(monkeypatch, spec, dp_rank=r)[0] for r in (0, 1)]
     said = summary(
@@ -136,9 +145,11 @@ def test_a_fractional_length_is_accepted_on_average(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("length", [1, 2, 3, 4])
-def test_an_integer_length_is_accepted_on_every_row(monkeypatch, length):
+def test_an_integer_length_is_accepted_on_every_row(monkeypatch, length, request):
     """At an integer length every verify row accepts `length - 1` drafts,
     whatever the stream's seed, so two DP ranks take the same steps."""
+    if handed_on(request, "gfx950"):  # see `speculative_config`
+        return
     spec = speculative_config(monkeypatch, length)
     ranks = [serve(monkeypatch, spec, dp_rank=r) for r in (0, 1)]
     for scheduler, _ in ranks:

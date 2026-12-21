@@ -84,9 +84,10 @@ from compass.cost.artifacts import (
 )
 from compass.cost.artifacts.store import ENTRY_FILE
 from compass.cost.memory.readings import PAGE_BOUND
+from compass.cost.records import SIDE_LAW, STEPS
 from compass.cost.spec import SpecRefusal
 from compass.engines.atom import run as compass_run
-from compass.engines.atom.drive import runfile, serve, shard_headers
+from compass.engines.atom.drive import runfile, shard_headers
 from compass.engines.atom.kv.lmcache_offload import ENTRY as OFFLOAD
 from compass.engines.atom.kv.lmcache_offload import tier_config
 from compass.engines.atom.run import (
@@ -158,12 +159,6 @@ PAIR_CALIBRATE = PAIR / "calibrate.sh"
 #: that empties its Store and the rail count its NICs give; stated or named as
 #: `CLIENT_ENV` is.
 PAIR_ENV = ("TRACES", "HARNESS_PYTHON", "STORE_ENTRY", "STORE_RESET", "RAILS")
-#: The command that makes a prefill or decode instance's law, `fit` its
-#: `compass fit` command: each `deploy.sh record` deployment writes the side's
-#: record in OUT/<side>.
-SIDE_LAW = (
-    "deploy.sh OUT record of the deployment, then compass fit {fit} on each OUT/{side}"
-)
 #: Each law a side fits from its own records, by its `compass fit` command.
 FITS = {STEP_LINEAR: "steps --backend step-linear", "host": "host"}
 #: Each side by the letter `runfile.pd_side` gives it.
@@ -348,7 +343,7 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
                 f"its analytical law; made by {made}"
             )
     if record := args.acceptance_record:
-        steps = Path(record) / serve.STEPS
+        steps = Path(record) / STEPS
         drawn = list(steps.glob(compass_run.ACCEPTANCE_FILE.format("*")))
         ranks = runfile._dp_width(atom_args)
         check, given = drive_run.measured, (record, atom_args, ranks)
@@ -855,8 +850,8 @@ def _unclassified(atom_args, arch: str) -> list[str]:
     stage's, which refuses every step it is asked for; none when it classifies
     all. Above one stage, a module is named with the stage it sits in. Each
     build declares a device process-wide, so it runs in a process of its own."""
+    from compass.cost.node import _child
     from compass.cost.work import UNCLASSIFIED
-    from compass.engines.atom.bench.ops import _child
     from compass.engines.atom.validate.bound import walked
 
     names, stages = [], runfile._engine_args(atom_args).pipeline_parallel_size

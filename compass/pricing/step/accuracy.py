@@ -357,3 +357,7 @@ def _group(terms: list) -> str:
     if any(t.provenance.method is Method.DECLARED for t in terms):
         return "declared"
     return "validated" if terms and all(map(_validated, terms)) else "unvalidated"
+
+
+#: The cost-accuracy gate, and the figures of a held-out run's kind it holds.
+GATE, GATED = 0.05, ("on_totals", "held_out", "median")

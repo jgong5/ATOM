@@ -8,7 +8,7 @@ the ones aiperf's own transport builds under the environment it handed aiperf,
 and ATOM's API server reads its session key from them. Requests are then routed
 by ATOM's `CoreManager`, built bare as ``tests/test_dp_load_balance.py`` builds
 it, behind the frontend `run.frontend` sets up on a recording server, and
-`parity.compare` reads the routes it recorded.
+`compass.tools.parity.compare` reads the routes it recorded.
 """
 
 import json
@@ -26,10 +26,12 @@ from test_dp_load_balance import _make_mgr
 from test_parity_record import BLOCK, _drive, _key
 
 from atom.compass import run
-from atom.compass.parity import ENV, ROUTES, compare
+from atom.compass.parity import ENV
 from atom.entrypoints.openai.api_server import _get_dp_session_affinity_ids
 from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.model_engine.sequence import Sequence
+from compass.cost.records import ROUTES
+from compass.tools.parity import compare
 
 #: aiperf's transport building one request's headers under this environment:
 #: a root's and a subagent child's, whose parent is "p".

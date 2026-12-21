@@ -16,11 +16,12 @@ from test_parity_record import GRAPHABLE, LADDER, _config, _drive
 
 from atom.compass.backends import step_labels
 from atom.compass.clock import LpId
-from atom.compass.parity import ENV, StepRecording, read, recurrence
+from atom.compass.parity import ENV, StepRecording, recurrence
 from atom.compass.runner import pp_send
 from atom.compass.runner.overrides import HostDeviceRecurrence
 from atom.compass.runner.pp_send import CarrierModel, StageSends
 from atom.utils.clock import LPRuntime
+from compass.cost.records import read
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
 

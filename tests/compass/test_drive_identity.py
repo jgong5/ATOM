@@ -16,10 +16,10 @@ import torch
 from test_parity_record import _drive
 
 from atom.compass.drive import identity as drive
-from atom.compass.drive.gpu import GpuRefusal
-from atom.compass.drive.jit_cache import stack_key
 from atom.compass.fit.samples import run_fields
 from atom.compass.run import host_key
+from compass.cost import node
+from compass.cost.node import GpuRefusal, stack_key
 
 GIT = shutil.which("git")
 CARD = {
@@ -62,7 +62,8 @@ def planted(tmp_path, monkeypatch):
         "aiter": _checkout(tmp_path / "aiter", "v0"),
     }
     monkeypatch.setattr(drive, "module_root", lambda module: str(trees[module]))
-    monkeypatch.setattr(drive, "PCI", str(tmp_path / "pci"))
+    monkeypatch.setattr(node, "module_root", lambda module: str(trees[module]))
+    monkeypatch.setattr(node, "PCI", str(tmp_path / "pci"))
     (tmp_path / "rocm" / ".info").mkdir(parents=True)
     (tmp_path / "rocm" / ".info" / "version").write_text("7.2.4\n")
     monkeypatch.setenv("ROCM_PATH", str(tmp_path / "rocm"))
@@ -141,7 +142,7 @@ def test_aiter_s_commit_is_read_at_the_length_every_machine_spec_pins(planted):
         json.loads(spec.read_text())["device"]["software_pinned_to"]["aiter"]
         for spec in MACHINES.glob("*.json")
     }
-    assert {len(pin) for pin in pins} == {drive.AITER_ABBREV}
+    assert {len(pin) for pin in pins} == {node.AITER_ABBREV}
     # This checkout's own abbreviation is shorter, as a shallow clone's is.
     assert len(_git(trees["aiter"], "rev-parse", "--short", "HEAD")) < len(pins.pop())
 
@@ -155,7 +156,7 @@ def test_an_aiter_root_git_cannot_name_refuses_naming_it(
     trees, _, served = planted
     roots = {**trees, "aiter": tmp_path / "plain"}
     roots["aiter"].mkdir()
-    monkeypatch.setattr(drive, "module_root", lambda module: str(roots[module]))
+    monkeypatch.setattr(node, "module_root", lambda module: str(roots[module]))
 
     named = f"git names no commit at {roots['aiter']}: "
     with pytest.raises(ValueError, match="^" + re.escape(named)):
@@ -204,10 +205,10 @@ def test_each_machine_s_listing_names_the_device_its_spec_states(
 ):
     listing = {"--showbus": {"card0": {"PCI Bus": "0000:0A:00.0"}}}
     monkeypatch.setattr(
-        drive, "smi", lambda *args: json.dumps(listing.get(args[0], {"card0": card}))
+        node, "smi", lambda *args: json.dumps(listing.get(args[0], {"card0": card}))
     )
     spec = json.loads((MACHINES / f"{machine}.json").read_text())["device"]
-    assert drive._device((0,)) == [
+    assert node._device((0,)) == [
         {"index": 0, "name": spec["name"], "arch": spec["arch"], "bus": "0000:0a:00.0"}
     ]
 
@@ -232,9 +233,9 @@ def test_a_card_neither_its_series_nor_its_model_names_refuses_naming_both(
     monkeypatch,
 ):
     card = {**GPU45_CARD, "Card Model": "0x75a0"}
-    monkeypatch.setattr(drive, "smi", lambda *args: json.dumps({"card3": card}))
+    monkeypatch.setattr(node, "smi", lambda *args: json.dumps({"card3": card}))
     with pytest.raises(GpuRefusal) as refused:
-        drive._device((3,))
+        node._device((3,))
     assert str(refused.value) == (
         "GPU 3 is AMD Radeon Graphics with model 0x75a0, which no machine spec names"
     )
@@ -258,7 +259,7 @@ def test_a_phase_is_recorded_in_wall_and_monotonic_time_and_ends_when_it_does():
 
 def read_marked(monkeypatch, marker):
     """`identity._ptl` as it is, touching the file `marker` once it has read."""
-    real = drive._ptl
+    real = node._ptl
 
     def ptl(*args):
         try:
@@ -266,7 +267,7 @@ def read_marked(monkeypatch, marker):
         finally:
             Path(marker).touch()
 
-    monkeypatch.setattr(drive, "_ptl", ptl)
+    monkeypatch.setattr(node, "_ptl", ptl)
 
 
 @pytest.mark.parametrize("gpus, to", [((7,), "enabled"), ((6, 7), "mixed")])

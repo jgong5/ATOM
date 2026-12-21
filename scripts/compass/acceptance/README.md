@@ -55,12 +55,12 @@ roofline and no artifact store, twice through `cctraces_sim.sh` (`MODEL`,
 `traces.jsonl`, and `HARNESS_PYTHON` has compass-harness installed).
 `DIGESTS_EQUAL` is 1 when both runs wrote the same step table, by sha256.
 `OUT` names the directory that gets the run file and both runs, a new
-temporary one by default; `FIRST_SESSION` (default 128), `SESSIONS` (default
+temporary one by default; `FIRST_SESSION`, `SESSIONS` (default
 1), `DURATION_S` (default 60) and `AIPERF_EXTRA_ARGS` (default: every
-trajectory starts at its first turn) pass through. Every cc-traces trace
-outgrows Qwen3-8B's 40960-token context at some turn, and a request ATOM
-refuses for it stalls the simulated run. Trace 128 peaks lowest, and its
-first turn to outgrow it starts 1506 s into the trace.
+trajectory starts at its first turn) pass through. A turn that outgrows
+Qwen3-8B's 40960-token context is refused with a 400. aiperf ends its
+trajectory there and keeps the 400 out of its errors and metrics, as a
+context overflow.
 
 The run file is `roofline_nogpu/D.json` (default `mi308x`) with its machine
 composed from D's datasheet and MI355X's committed platform readings, every
@@ -70,3 +70,24 @@ measure memory` took of this configuration on an MI308X, each stating
 `assumed`; the script keys them at the run's platform and this tree's ATOM, so
 they are assumed on every device. `h100.json` runs on the H100 datasheet,
 building the model at `build_arch` `gfx942`.
+
+## `standalone.sh`
+
+```
+scripts/compass/acceptance/standalone.sh
+```
+
+Prints `STANDALONE_RC=<rc>`.
+
+It needs no GPU and no ATOM, and runs in the CPU gate container with access to
+PyPI and download.pytorch.org. It makes a fresh virtualenv, installs torch's
+CPU wheel into it, then the `compass` distribution (`compass/pyproject.toml`)
+from a copy of `compass/`, so the build writes nothing into the tree. With the
+tree off `sys.path`, it imports every module under `compass.core`,
+`compass.cost` and `compass.pricing`, found by `pkgutil.walk_packages`, and
+fails on a module that does not import and on any `atom` module in
+`sys.modules`, naming each. A third-party import those modules need and the
+distribution does not declare fails the import. `OUT` names the directory that
+gets the virtualenv and keeps it; by default it is a new temporary directory,
+deleted on exit. Each run first deletes the `venv` and `src` an earlier run left
+in `OUT`, so a rerun checks the current tree.
