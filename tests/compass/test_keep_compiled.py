@@ -8,6 +8,8 @@ from pathlib import Path
 
 from atom.compass import run
 from atom.compass.drive import serve
+from compass.cost import node
+from compass.pricing.step.step_labels import builds_since
 
 
 class _Config:
@@ -78,10 +80,10 @@ def test_the_jit_gate_counts_no_write_in_atoms_cache(monkeypatch, tmp_path):
         d.mkdir(parents=True)
         (d / "k.hsaco").write_text("x")
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(aiter_jit, "_roots", lambda: {kept: "triton", other: "triton"})
-    built = aiter_jit.builds_since(0)
+    monkeypatch.setattr(node, "_roots", lambda: {kept: "triton", other: "triton"})
+    built = builds_since(0)
     assert built[aiter_jit.BUILDS] == ["k"]
     # The other root's compile only: none of the kept cache's files is one.
     assert [c["artifact"] for c in built[aiter_jit.COMPILES]] == [str(other)]
-    monkeypatch.setattr(aiter_jit, "_roots", lambda: {kept: "triton"})
-    assert aiter_jit.builds_since(0) == {}
+    monkeypatch.setattr(node, "_roots", lambda: {kept: "triton"})
+    assert builds_since(0) == {}

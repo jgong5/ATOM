@@ -185,7 +185,7 @@
 # address that instance's server.json URL gives (none for a loopback or
 # unspecified one, which the split takes as this node), has its CLOCK_MONOTONIC
 # paired with this one's over that prefix, or CLOCK_PAIR_PREFIX_<node>'s
-# (compass/engines/atom/drive/clock_pair.py):
+# (compass/tools/drive/clock_pair.py):
 # as the router answers and every CLOCK_PAIR_S while the deployment serves and
 # stops, apart from it, and once it has stopped, each pair a line of
 # OUT/clock_pairs.jsonl, by which the split joins that node's instances to the
@@ -228,7 +228,7 @@ ARGV=("$0" "$@")
 [[ $2 == run || $2 == record || $2 == export ]] || bad "the command after OUT is run or record, or export to write a bundle"
 OUT=$1 cmd=$2 state=flags seen= head=0 KV_OVER_NETWORK=0
 shift 2
-BUNDLE=(python3 -c 'import sys; from atom.compass.drive.bundle import deploy; deploy(sys.argv[1:])')
+BUNDLE=(python3 -c 'import sys; from compass.engines.atom.drive.bundle import deploy; deploy(sys.argv[1:])')
 # run --bundle B: the bundle's check, which then runs this script with the words
 # and variables it replays in place of its own.
 if [[ $cmd == run ]]; then

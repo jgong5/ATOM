@@ -134,13 +134,6 @@ def _engine_args(argv):
     at = argv.index("--spec-decode-acceptance-length") + 1
     return SimpleNamespace(spec_decode_acceptance_length=float(argv[at]))
 """,
-    "compass/drive/aiter_jit.py": """import os
-from pathlib import Path
-COMPILES = "jit_compiles"
-def builds_since(ns):
-    made = [p for p in Path(os.environ["JIT_ROOT"]).iterdir() if p.stat().st_mtime_ns >= ns]
-    return {COMPILES: [{"compiler": "aiter", "name": p.stem, "artifact": str(p)} for p in made]}
-""",
     "compass/artifacts/__init__.py": """import enum
 from .rules import ArtifactRefusal
 from .store import ArtifactStore
@@ -161,6 +154,14 @@ class ArtifactStore:
         return key
 """,
 }
+#: The step labels' JIT gate, as record.sh reads it.
+STEP_LABELS = """import os
+from pathlib import Path
+COMPILES = "jit_compiles"
+def builds_since(ns):
+    made = [p for p in Path(os.environ["JIT_ROOT"]).iterdir() if p.stat().st_mtime_ns >= ns]
+    return {COMPILES: [{"compiler": "aiter", "name": p.stem, "artifact": str(p)} for p in made]}
+"""
 #: The pair tools the stub tree's TOOL stands in for, and the tree's own it runs.
 TOOLS = "design derive_start derive_admit fit_admit fit_loop mk_admit_params aps_fit mk_aps_params pwfit"
 TREES = "record.sh calibrate.sh fit.sh write_pair.py digest.py derive_common.py"
@@ -187,6 +188,11 @@ def _setup(tmp_path, **more) -> dict:
         shutil.copy(
             ROOT / "compass/cost/artifacts" / name, tree / "atom/compass/artifacts"
         )
+    # rules.py's refusal is the cost layer's.
+    (tree / "compass/cost").mkdir(parents=True)
+    shutil.copy(ROOT / "compass/cost/refusal.py", tree / "compass/cost")
+    (tree / "compass/pricing/step").mkdir(parents=True)
+    (tree / "compass/pricing/step/step_labels.py").write_text(STEP_LABELS)
     (tree / ".compass-commit").write_text("cafe\n")
     # The ATOM digest reads Compass's run package by its path.
     run_init = tree / "compass/engines/atom/run/__init__.py"

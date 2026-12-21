@@ -15,7 +15,7 @@ as `run_file`, and `client.sh` the workload in `artifacts/workload.json`; a refu
 names each field the runs do not share. `validate.runs` decides which client run is
 graded, and whether one is, in a run `record` or `run` wrote and in a `cctraces_sim.sh`
 run holding `artifacts/client_run.json`, and grades every run whole when a real run
-holds none. Rows: `validate.runs`' grades, TTFT p50 per band of
+holds none. Rows: `validate.runs`' grades, TTFT p90 per band of
 uncached prompt tokens graded alike; per such run, its warmup: how many requests
 its export names as such and how many steps hold only those, and of the steps
 before it holding requests no export names, how many, of how many requests,
@@ -110,7 +110,7 @@ def _ttft(run: Path) -> dict[str, float]:
             n = m["usage_prompt_tokens"]["value"]
             n -= m["usage_prompt_cache_read_tokens"]["value"]
             by.setdefault(token_band(n), []).append(m["time_to_first_token"]["value"])
-    return {band: median(v) for band, v in by.items()}
+    return {band: curves.percentile(v, 90) for band, v in by.items()}
 
 
 def _graded(family: str, name: str, g: dict) -> tuple:
@@ -128,12 +128,12 @@ def _runs(real: list[Path], sim: Path):
     every = (*real, sim)
     ttft = [_ttft(r) for r in every]
     for band in BANDS:
-        v, name = [t.get(band) for t in ttft], f"ttft p50 {band} uncached"
+        v, name = [t.get(band) for t in ttft], f"ttft p90 {band} uncached"
         if None in v:
             missing = [r.name for r, x in zip(every, v) if x is None]
             yield "end to end", name, f"no request in {missing}", "-"
         else:
-            g = runs._grade("end to end", "ttft", v[:-1], v[-1])
+            g = runs._grade("end to end", v[:-1], v[-1])
             yield _graded("end to end", name, g)
 
 

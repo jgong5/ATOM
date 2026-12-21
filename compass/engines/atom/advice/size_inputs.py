@@ -58,9 +58,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
+from compass.cost.records import RUN_FILE
 from compass.engines.atom import run
 from compass.engines.atom.advice import check
-from compass.engines.atom.drive import runfile, serve
+from compass.engines.atom.drive import runfile
 from compass.engines.atom.kv import lmcache_offload, mooncake_store_server
 from compass.engines.atom.kv.lmcache_server import LMCacheRefusal, parse_server_flags
 from compass.engines.atom.kv.mooncake_store_server import MooncakeStoreRefusal
@@ -432,7 +433,7 @@ def _transfer(at: Path, prefill: dict) -> Input:
     a block: each prefill stage's `TransferModel` over the start's machine
     spec and KV link, from what its TP rank 0 planned, the slowest stage's
     terms, as the stages write at once."""
-    ran = json.loads((at / serve.RUN_FILE).read_text())
+    ran = json.loads((at / RUN_FILE).read_text())
     machine, scope = run._machine(ran), Scope(ran["kv_link"])
     terms = []
     for path, r in prefill.items():
@@ -455,6 +456,6 @@ def _transfer(at: Path, prefill: dict) -> Input:
     fixed, a_token = (max(t) for t in zip(*terms))
     return Input(
         (fixed, a_token),
-        f"TransferModel on the {scope.value} link of {at / serve.RUN_FILE}, "
+        f"TransferModel on the {scope.value} link of {at / RUN_FILE}, "
         "each prefill stage's planned block, slot and staging row",
     )

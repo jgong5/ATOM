@@ -15,6 +15,7 @@ from test_calib_v1 import _record_dir
 
 from atom.compass.backends.step_linear import GDN_STATE_MODELS, kda_layers
 from atom.compass.calib import deploy
+from atom.compass.drive.runfile import _engine_args
 
 LAYERS = ["linear_attention"] * 3 + ["full_attention"]
 FLASH_NEXT = SimpleNamespace(model_type="qwen4_exp_text", layer_types=LAYERS * 12)
@@ -45,7 +46,7 @@ def test_a_qwen38_flash_next_record_states_kda_state(tmp_path):
     text = {"model_type": "qwen4_exp_text", "layer_types": LAYERS * 12}
     text |= {"num_experts": 512, "num_experts_per_tok": 10}
     model.write_text(json.dumps({"model_type": "qwen4_exp", "text_config": text}))
-    got = deploy.from_record(rec)
+    got = deploy.from_record(rec, _engine_args)
     assert got["kda_state"] is True
     assert got["moe_routing"] == [512, 10]
     dense = _record_dir(tmp_path / "dense")
@@ -53,4 +54,4 @@ def test_a_qwen38_flash_next_record_states_kda_state(tmp_path):
     config.write_text(
         json.dumps({"text_config": text | {"model_type": "qwen3_5_text"}})
     )
-    assert "kda_state" not in deploy.from_record(dense)
+    assert "kda_state" not in deploy.from_record(dense, _engine_args)

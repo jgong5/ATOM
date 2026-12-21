@@ -7,8 +7,10 @@ of it answers a run's lookup and `measure ops` while both read as they did:
 an edit to a file of the root it never imported nor read keeps it; an edit to
 the module or to the data file misses, and the run traces the shape again and
 publishes its graph beside the old one. A reader that traces nothing names
-each file that reads otherwise. A real capture states the files it ran and
-read under ATOM's and aiter's roots, Compass's own left out.
+each file that reads otherwise. A file of FlyDSL's cache, which a trace
+fills as it compiles, is none of them: a container without it reads the
+graph. A real capture states the files it ran and read under ATOM's and
+aiter's roots, Compass's own left out.
 
 No device: but for the real capture, the one root is a package this test
 writes, and a run's lazy traces take a stand-in tracer, in a thread of this
@@ -20,6 +22,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +47,7 @@ from atom.compass.capture import forward
 from atom.compass.capture.forward import decode, structure
 from atom.compass.capture.graph import Traced
 from atom.compass.ir import Graph, Op
+from atom.compass.run import traced_source
 
 ARCH = "gfx942"
 RANK = next(iter(Topology().ranks()))
@@ -95,7 +99,13 @@ def tracer(config, leaf, package):  # noqa: F811
         (package / "table.json").read_text()
         (package / "written.txt").write_text("written, not read")
         graph = Graph(Traced(at, str(shapes[0])), Op(leaf, "opaque_leaf", (), ()))
-        return [(graph, model, {"arch": ARCH, "files": capture.files_of(reads)})]
+        return [
+            (
+                graph,
+                model,
+                {"arch": ARCH, "files": capture.files_of(reads, traced_source())},
+            )
+        ]
 
     return SimpleNamespace(trace=trace)
 
@@ -104,7 +114,9 @@ def published(store, config, package, leaf="aiter.held"):  # noqa: F811
     """The key `trace ops` publishes the stand-in's decode B=2 graph at, and
     the files it states."""
     [(graph, model, declared)] = tracer(config, leaf, package).trace([decode(2)])
-    key = capture.publish(store, graph, model, declared, 1, [], "trace ops")
+    key = capture.publish(
+        store, graph, model, declared, 1, [], "trace ops", traced_source()
+    )
     return key, declared["files"]
 
 
@@ -132,7 +144,7 @@ def test_a_graph_states_each_file_of_its_roots_it_ran_or_read_and_no_other(
 
     assert files == {
         "watched": {
-            name: capture.file_reading("watched", name)
+            name: capture.file_reading("watched", name, traced_source())
             for name in ("__init__.py", "ran.py", "table.json")
         }
     }
@@ -153,7 +165,9 @@ def test_a_run_reads_a_graph_while_each_file_it_ran_or_read_reads_as_it_did(
 
     assert run("decode", 2, 2)["op"] == ("aiter.held" if answers else "aiter.here")
     assert lazy["lazy_traces"] == (not answers)
-    here = capture.lookup(store, held.values["structure"], "decode B=2")
+    here = capture.lookup(
+        store, held.values["structure"], "decode B=2", traced_source()
+    )
     assert (here == held) == answers
     if not answers:  # traced again and published beside it
         assert store.read(held).key == held and store.read(here).key == here
@@ -177,20 +191,44 @@ def test_a_reader_that_traces_nothing_names_each_file_that_reads_otherwise(
     assert named in lookup("decode", 2, 2)
 
 
+def test_a_graph_whose_trace_built_flydsl_cache_files_answers_without_them(
+    monkeypatch, tmp_path, config, root  # noqa: F811
+):
+    """FlyDSL's cache, which aiter points into its own tree, holds an entry
+    the trace compiled and read: the graph states the files it ran and read
+    but that one, and a lookup in a container of the same tree that lacks the
+    cache finds it."""
+    cache = root / "jit" / "flydsl_cache"
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(cache))
+    built = cache / "aot" / "a3b79e68" / "bmm_a8w8_mxscale_gfx950" / "4888.json"
+    built.parent.mkdir(parents=True)
+    built.write_text("{}")
+    forward.watch_reads()
+    built.read_text()
+    store = ArtifactStore(tmp_path / "store")
+    key, files = published(store, config, root)
+    shutil.rmtree(cache)
+    forget()
+
+    at = key.values["structure"]
+    assert capture.lookup(store, at, "decode B=2", traced_source()) == key
+    assert sorted(files["watched"]) == ["__init__.py", "ran.py", "table.json"]
+
+
 def test_a_graph_keyed_by_its_files_answers_under_its_torch_alone(
     monkeypatch, tmp_path, config, root  # noqa: F811
 ):
     store = ArtifactStore(tmp_path / "store")
-    under = capture.traced_under()
+    under = capture.traced_under(traced_source())
     with monkeypatch.context() as m:
         other = {**under, "torch": Reading.stated("2.0.0+other")}
-        m.setattr(capture, "traced_under", lambda: other)
+        m.setattr(capture, "traced_under", lambda source: other)
         published(store, config, root, "aiter.other")
     at = structure(config, "decode", True, ARCH)
 
-    assert capture.lookup(store, at, "decode B=2") is None
+    assert capture.lookup(store, at, "decode B=2", traced_source()) is None
     key, _ = published(store, config, root)
-    assert capture.lookup(store, at, "decode B=2") == key
+    assert capture.lookup(store, at, "decode B=2", traced_source()) == key
     assert ops.graph(store, config, decode(2), ARCH)["region"]["op"] == "aiter.held"
 
 
@@ -227,7 +265,7 @@ def test_a_capture_states_the_files_it_ran_and_read_and_answers_while_they_do(
     assert entry.key.values["source_root"] == f"{reading.kind}-{reading.value}"
     assert "model_engine/model_runner.py" in files["atom"] and data
     assert not [p for p in files["atom"] if p.startswith(("compass/", "entrypoints/"))]
-    assert capture.lookup(store, at, shape) == entry.key
+    assert capture.lookup(store, at, shape, traced_source()) == entry.key
     real = capture.file_reading
     for edited, answers in (
         (("atom", "entrypoints/openai_server.py"), True),
@@ -235,9 +273,11 @@ def test_a_capture_states_the_files_it_ran_and_read_and_answers_while_they_do(
         (("aiter", data[0]), False),
     ):
 
-        def reading_here(root, path, edited=edited):
-            return "0" * 64 if (root, path) == edited else real(root, path)
+        def reading_here(root, path, source, edited=edited):
+            return "0" * 64 if (root, path) == edited else real(root, path, source)
 
         monkeypatch.setattr(capture, "file_reading", functools.cache(reading_here))
         capture._here.cache_clear()
-        assert (capture.lookup(store, at, shape) == entry.key) == answers, edited
+        assert (
+            capture.lookup(store, at, shape, traced_source()) == entry.key
+        ) == answers, edited

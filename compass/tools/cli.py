@@ -4,18 +4,14 @@
 Each command in `COMMANDS` runs its module's `main` with the arguments after
 its words; a module not yet built refuses as not built. Each command in
 `REFUSED` refuses with its reason.
-A refusal a command raises (`ValueError`, `OSError`, `ArtifactRefusal`,
-`GpuRefusal`, `SpecRefusal`) exits with its message rather than a traceback;
-a `json.JSONDecodeError` names no file, so it keeps its traceback.
+A refusal a command raises exits with its message rather than a traceback
+(`refusing`).
 """
 
 import importlib
-import json
 import sys
 
-from compass.cost.artifacts import ArtifactRefusal
-from compass.cost.spec import SpecRefusal
-from compass.engines.atom.drive.gpu import GpuRefusal
+from compass.cost.refusal import refusing
 
 #: Each command, to its module and what it does.
 COMMANDS = {
@@ -25,7 +21,7 @@ COMMANDS = {
         "the steps a simulated run schedules, published as a shape_population",
     ),
     "trace ops": (
-        "atom.compass.capture",
+        "compass.engines.atom.capture",
         "steps traced with no device, an op_graph per shape",
     ),
     "measure steps": (
@@ -44,7 +40,7 @@ COMMANDS = {
         "atom.compass.drive.measure_device",
         "one node's probe record: its cards' attainable rates and floors [GPU]",
     ),
-    "fit steps": ("atom.compass.fit.steps", "a step-level backend's fit"),
+    "fit steps": ("compass.engines.atom.fit", "a step-level backend's fit"),
     "fit ops": (
         "atom.compass.fit.ops",
         "a price_list from measure ops's measurements",
@@ -72,7 +68,6 @@ COMMANDS = {
         "a space file's candidates and their points, written into OUT",
     ),
 }
-OPS = "the op-level half of the toolchain is not built yet"
 #: Each command that refuses, to why and where its work is.
 REFUSED = {
     "trace": "there is no bare trace: use compass trace steps or compass trace ops",
@@ -111,13 +106,3 @@ def main(argv=None) -> None:
             raise
         raise SystemExit(f"compass {name}: not built yet") from missing
     refusing(f"compass {name}", command.main, argv[len(name.split()) :])
-
-
-def refusing(prog: str, main, argv: list[str]) -> None:
-    """`main(argv)`, a refusal it raises exiting with `prog` and its message."""
-    try:
-        main(argv)
-    except json.JSONDecodeError:  # it names no file, so it keeps its traceback
-        raise
-    except (ValueError, OSError, ArtifactRefusal, GpuRefusal, SpecRefusal) as refused:
-        raise SystemExit(f"{prog}: {refused}") from refused

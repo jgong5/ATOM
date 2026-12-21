@@ -19,6 +19,7 @@ import time
 import pytest
 
 from atom.compass.drive import clock_pair
+from compass.engines.atom.drive import clock_pair as read_back
 
 #: A prefix as `ssh <node>`: its first word the node, the rest run in a shell.
 ON = '#!/bin/sh\nshift\necho "$*" >>"$0.log"\nexec sh -c "$*"\n'
@@ -50,7 +51,7 @@ def test_an_offset_linear_in_this_node_s_clock_is_linear_in_that_one_s():
     instant of this one's it is: the same line between the same two pairs."""
     pairs = [(100.0, 1.056), (160.0, 1.058), (220.0, 1.0575), (280.0, 1.0601)]
     rows = [(round(t * 1e9), round(o * 1e9), 20_000) for t, o in pairs]
-    offsets = clock_pair.Offsets(rows)
+    offsets = read_back.Offsets(rows)
 
     for k in range(400):
         here = 90.0 + 0.5 * k
@@ -61,7 +62,7 @@ def test_an_offset_linear_in_this_node_s_clock_is_linear_in_that_one_s():
 
 
 def test_each_instant_takes_the_larger_error_of_the_pairs_either_side():
-    offsets = clock_pair.Offsets([(10**9, 0, 5_000), (3 * 10**9, 0, 30_000)])
+    offsets = read_back.Offsets([(10**9, 0, 5_000), (3 * 10**9, 0, 30_000)])
 
     assert offsets.at(0.5) == pytest.approx((0.0, 5e-6))
     assert offsets.at(2.0) == pytest.approx((0.0, 3e-5))
@@ -73,7 +74,7 @@ def test_of_two_pairs_out_of_order_on_that_node_s_clock_the_smaller_error_stays(
     their errors can make them: the one of smaller error is kept."""
     rows = [(10**9, 3_000, 40_000), (10**9 + 1_000, 0, 20_000), (2 * 10**9, 0, 9)]
 
-    offsets = clock_pair.Offsets(rows)
+    offsets = read_back.Offsets(rows)
 
     assert offsets.rows == [(10**9 + 1_000, 0, 20_000), (2 * 10**9, 0, 9)]
 
@@ -81,7 +82,7 @@ def test_of_two_pairs_out_of_order_on_that_node_s_clock_the_smaller_error_stays(
 def test_a_file_of_pairs_reads_as_each_node_s_offsets_and_refuses_a_line_of_none(
     tmp_path,
 ):
-    path = tmp_path / clock_pair.FILE
+    path = tmp_path / read_back.FILE
     rows = [
         {"node": "10.0.0.2", "mono_ns": 2 * 10**9, "offset_ns": 7, "error_ns": 1},
         {"node": "10.0.0.3", "mono_ns": 10**9, "offset_ns": 5, "error_ns": 1},
@@ -89,14 +90,14 @@ def test_a_file_of_pairs_reads_as_each_node_s_offsets_and_refuses_a_line_of_none
     ]
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
-    read = clock_pair.read(path)
+    read = read_back.read(path)
 
     assert list(read) == ["10.0.0.2", "10.0.0.3"]
     assert read["10.0.0.2"].rows == [(10**9, 3, 1), (2 * 10**9, 7, 1)]
     with open(path, "a") as more:
         more.write('{"node": "10.0.0.2", "mono_ns": 1}\n')
     with pytest.raises(ValueError, match=f"{path} line 4 is no clock pair"):
-        clock_pair.read(path)
+        read_back.read(path)
 
 
 def test_a_pair_over_a_prefix_runs_this_file_there_and_states_its_error(on):
@@ -117,7 +118,7 @@ def test_a_pair_over_a_prefix_runs_this_file_there_and_states_its_error(on):
 def _main(tmp_path, *words, env=None):
     """The command's run on `words` after its file, under `env` or this
     process's environment, and the pairs it wrote."""
-    out = tmp_path / clock_pair.FILE
+    out = tmp_path / read_back.FILE
     command = [sys.executable, "-m", "atom.compass.drive.clock_pair", str(out)]
     done = subprocess.run(
         [*command, *words],
@@ -199,7 +200,7 @@ def test_a_node_its_prefix_cannot_reach_writes_no_pair_and_fails_naming_it(
 def test_every_s_seconds_from_its_start_it_pairs_each_node_until_a_sigterm(
     tmp_path, on
 ):
-    out = tmp_path / clock_pair.FILE
+    out = tmp_path / read_back.FILE
     command = [sys.executable, "-m", "atom.compass.drive.clock_pair", str(out)]
     command += ["--every", "3", "--", "http://10.0.0.2:8000", "2", str(on), "b"]
     started = time.clock_gettime_ns(time.CLOCK_MONOTONIC)

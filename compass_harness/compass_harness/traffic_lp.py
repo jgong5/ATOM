@@ -141,6 +141,10 @@ runs; its promise rides its next clock call (`LPRuntime.promise`), and a phase
 that starts with an earlier deadline lowers it, which the Clock Authority
 checks.
 
+A request the frontend refuses before it streams reports its answer's stamp as
+its final event, which closes it with its return (`compass.core.carriers`). A
+prefill-decode run's prefill frontend refuses on a channel of its own,
+``answer``, through the router LP where there is one, and the report names it.
 A request that errors mid-stream never reports the events after its last read.
 When released events stay unreported for ``DIAG_S`` wall seconds while an
 errored request is still open, the hold fails, naming those requests.
@@ -321,9 +325,10 @@ class TrafficLP:
         # seed: the send order's (`SEND_ORDER_SEED_ENV`), or None.
         # jitter_median: of a seeded request's intake jitter, in bytes.
         # ingress: the encoding ingress in front of the HTTP channel, or None.
-        # bypass: the channels a stream bypass takes decode streams in on;
-        # `stream` then carries each one's last event, and a report that names
-        # no channel.
+        # bypass: the channels into traffic but `stream`: a stream bypass's,
+        # which take decode streams in, `stream` then carrying each one's last
+        # event, and a prefill frontend's refusals' (`answer`). A report that
+        # names no channel is on `stream`.
         # cancel: a decode lead's channel for cancels, promised; else they go
         # on `http`.
         self.rt, self.http, self.stream = rt, http, stream
@@ -436,14 +441,17 @@ class TrafficLP:
         # sends each request to both frontends at once: it takes both, each
         # request stamped alike on each (`also`). Under a stream bypass, the
         # router's `final` and each decode frontend's own; under a decode lead,
-        # the router's `cancel` beside `http`.
+        # the router's `cancel` beside `http`. A prefill frontend's refusals come
+        # on `answer`.
         outs, into = table.channels_from(TRAFFIC), table.channels_into(TRAFFIC)
         http, *also = sorted(
             (c for c in outs if not c.name.endswith(":cancel")),
             key=lambda c: c.name != PREFILL_HTTP,
         )
         cancel = next((c.name for c in outs if c.name.endswith(":cancel")), None)
-        (stream,) = [c for c in into if c.name.endswith(":final")] or into
+        (stream,) = [c for c in into if c.name.endswith(":final")] or [
+            c for c in into if not c.name.endswith(":answer")
+        ]
         entry = compass_ingress.stated(run)
         lp = cls(
             LPRuntime(TRAFFIC, table, conn),

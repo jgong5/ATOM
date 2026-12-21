@@ -61,9 +61,9 @@ import triton
 import triton.language as tl
 
 from compass.cost.artifacts.keys import NO_PTL
+from compass.cost.node import kfd_pid
 from compass.cost.spec import SpecRefusal
 from compass.cost.spec.rules import Rule
-from compass.engines.atom.drive.gpu import kfd_pid
 
 #: GEMM shapes (m, n, k), every format timed at each: hipBLASLt's rate moves by
 #: up to 2.7x between neighbouring large shapes, and each format peaks at another.
