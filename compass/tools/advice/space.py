@@ -44,7 +44,10 @@ of the layouts a check finds searchable as ``pd`` candidates. Its
 ``common.mooncake_store`` takes a path, as any space's, or an object from a
 prefill world to a path, each an entry whose ``world`` is its key: each pair
 then holds its prefill layout's world's (`layouts.Layout.store_world`), or
-none where the object names none.
+none where the object names none. Its ``margins``, an object from a name
+`bounds.MARGINS` holds to a number at least that margin's value, widen those
+margins in its cells' bounds (`compass advice`); its expansion holds them,
+an empty object when unset.
 
 Every refusal is a ValueError naming the file and the field: an unknown field,
 a key given twice in one object, a value of the wrong kind, a backend not in
@@ -64,7 +67,9 @@ space, also: ``dimensions``, ``exclude``, and a block's ``deployment``,
 layouts own (`layouts.OWNED`, `layouts.OWNED_ENV`); two rules matching one
 layout that set an argument or a variable apart; and a Store entry a prefill
 world keyed by no world, at a relative path, or whose ``world`` is not its
-key, or none named. Outside a budget space, a Store entry a prefill world.
+key, or none named; a margin `bounds.MARGINS` does not hold, or one
+narrower than its value, or a roofline margin of 1 or more. Outside a budget
+space, a Store entry a prefill world or ``margins``.
 """
 
 import itertools
@@ -74,7 +79,7 @@ from pathlib import Path
 
 from compass.cost.spec.layers import datasheet
 from compass.engines.atom.run import STEP_LINEAR, STEP_ROOFLINE
-from compass.tools.advice import layouts
+from compass.tools.advice import bounds, layouts
 
 #: What may price each point's steps, by its run-file key, the default first.
 BACKENDS = (STEP_LINEAR, STEP_ROOFLINE)
@@ -240,6 +245,7 @@ def _budgeted(space: dict, path, where: str) -> dict:
         "pd": pd,
         "speculative": speculative,
         "layouts": held,
+        "margins": space.get("margins", {}),
         "candidates": [],
         "points": [],
     }
@@ -497,7 +503,7 @@ def _check(space: dict, where: str) -> None:
     need = ("model", "machine", "store", "workload")
     need += ("budget",) if budgeted else ("dimensions",)
     given = ("commit", "calibration_config", "backend", "slo", "common")
-    given += ("layouts",) if budgeted else ("exclude",)
+    given += ("layouts", "margins") if budgeted else ("exclude",)
     _object(where, space, need, given)
     _is(f"{where}: model", _text(space["model"]), "a model directory or name")
     machine = _object(
@@ -577,7 +583,7 @@ def _check(space: dict, where: str) -> None:
 
 def _budget(space: dict, where: str) -> None:
     """A budget space's own checks: its budget, its workload's sessions, its
-    blocks' fields and words, and its rules."""
+    blocks' fields and words, its rules and its margins."""
     budget = _object(f"{where}: budget", space["budget"], BUDGET, ())
     for field, value in budget.items():
         _is(f"{where}: budget.{field}", _count(value), "a positive integer")
@@ -615,6 +621,19 @@ def _budget(space: dict, where: str) -> None:
             )
         _block(at, {k: rule[k] for k in RULE[1:] if k in rule}, sides=False)
         _owned(at, rule)
+    margins = _object(
+        f"{where}: margins", space.get("margins", {}), (), (*bounds.MARGINS,)
+    )
+    for name, value in margins.items():
+        at, code = f"{where}: margins.{name}", bounds.MARGINS[name]
+        # A pair's step prices are lowered over 1 less the roofline's margin.
+        ok = _number(value) and (name != "roofline" or value < 1)
+        _is(at, ok, "a number" + (" below 1" if name == "roofline" else ""))
+        if value < code.value:
+            raise ValueError(
+                f"{at} is {value:g}, narrower than the code's {code.value:g} "
+                f"({code.source}): a space only widens a margin"
+            )
 
 
 def _owned(where: str, block: dict) -> None:
