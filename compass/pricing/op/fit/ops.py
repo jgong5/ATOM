@@ -337,8 +337,10 @@ def fit(points) -> dict:
     ``all_gather_with_padding`` and ``reduce_scatter_with_unpadding`` pad
     every rank to the same rows and keep it; and ``left_out``, each point
     whose leaf may have run at two places in its family (`ran_counts`) or a
-    compressor's stating no rows, by its shape, operator and why; and
-    ``tokens`` (`_tokens_at`)."""
+    compressor's stating no rows, by its shape, operator and why, and each
+    coordinate whose points launched other kernels, by its family, operator
+    and why (a family left with no point is dropped, its leaves priced as an
+    unmeasured signature's); and ``tokens`` (`_tokens_at`)."""
     from compass.engines.atom.bench.ops import (
         DP_GROUP,
         _dependent,
@@ -474,16 +476,20 @@ def fit(points) -> dict:
                 f["points"] = {c[:i] + c[i + 1 :]: v for c, v in f["points"].items()}
         merged = []
         for c, got in f["points"].items():
-            if any(k != got[0][1] for _, k in got):
-                raise ValueError(
-                    f"{name} launched {got[0][1]} and other kernels at {f['dims']} "
-                    f"= {list(c)}: no one price stands there"
+            if any(k != got[0][1] for _, k in got):  # no one price stands there
+                why = (
+                    f"its points launched {len({tuple(k) for _, k in got})} kernel "
+                    f"sets at {f['dims']} = {list(c)}: no one price stands there"
                 )
+                left_out.append({"family": name, "op": f["op"], "why": why})
+                continue
             merged.append([list(c), statistics.mean(ns for ns, _ in got), got[0][1]])
         f["points"] = merged
         if "row_bytes" in f:
             one = f["row_bytes"]
             f["row_bytes"] = one.pop() if len(one) == 1 else None
+    for name in [n for n, f in families.items() if not f["points"]]:
+        del families[name]  # its leaves are priced as an unmeasured signature's
     return {"free": free_of, "tokens": t_at, "families": families, "left_out": left_out}
 
 

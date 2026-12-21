@@ -488,11 +488,18 @@ def test_a_stated_gathered_count_is_a_dimension_its_points_kept_apart():
     ]
 
 
-def test_points_at_one_coordinate_that_launched_other_kernels_refuse():
+def test_points_at_one_coordinate_that_launched_other_kernels_are_left_out():
     points = [_point(2, 10.0), _point(2, 10.0, "x") | {"rows": [[1, 1024, True]] * 2}]
 
-    with pytest.raises(ValueError, match=r"launched \['k'\] and other kernels at"):
-        ops.fit(points)
+    kept = ops.fit([*points, _point(8, 16.0)])
+    alone = ops.fit(points)
+
+    assert [p[1] for f in kept["families"].values() for p in f["points"]] == [16.0]
+    (why,) = kept["left_out"]
+    assert why["op"] == "aiter.gemm"
+    assert why["why"].startswith("its points launched 2 kernel sets at")
+    assert why["why"].endswith("no one price stands there")
+    assert alone["families"] == {} and len(alone["left_out"]) == 1
 
 
 @pytest.mark.parametrize(
