@@ -183,7 +183,7 @@ DRAFT = {
 BUILD = """
 import json, sys
 root = sys.argv[1]
-from atom.compass.validate.bound import _build
+from atom.compass.run.modules import _build
 args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--draft-model",
         root + "/draft", "--num-speculative-tokens", "7"]
 config, tree = _build(root + "/model", 4, args, "gfx950", root)

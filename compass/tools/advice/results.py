@@ -3,7 +3,7 @@
 SLO mark, the frontier and the result table, written into OUT as `RESULTS`.
 
 A simulated point's metrics come from its run directory. InferenceX's are
-`validate.curves.metrics`': throughput per GPU of the input and output tokens,
+`report.curves.metrics`': throughput per GPU of the input and output tokens,
 p90 interactivity, p90 E2E-normalized interactivity and p90 TTFT. The search
 adds two over the same records (`curves.profiled`): the throughput per GPU of
 the tokens the engine computed, the input and output tokens less
@@ -94,7 +94,7 @@ from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.run.step_grid import keyed
 from compass.pricing.step.accuracy import GATE
 from compass.tools.advice import simulate, size
-from compass.tools.validate import curves
+from compass.tools.report import curves
 
 #: The results, in OUT.
 RESULTS = "results.json"

@@ -150,6 +150,18 @@ name = "compass-engines-independent"
 type = "independence"
 modules = ["compass.engines.*"]
 
+[[tool.importlinter.contracts]]
+name = "compass-tools-acyclic"
+type = "acyclic_siblings"
+ancestors = ["compass.tools"]
+depth = 0
+
+[[tool.importlinter.contracts]]
+name = "compass-drive-not-validate"
+type = "forbidden"
+source_modules = ["compass.engines.atom.drive"]
+forbidden_modules = ["compass.engines.atom.validate"]
+
 [tool.pytest.ini_options]
 # Test modules import the helper modules in tests/ (wait_helpers, aiter_stub,
 # conftest, ...) by bare name. Declared here, not left to tests/conftest.py
