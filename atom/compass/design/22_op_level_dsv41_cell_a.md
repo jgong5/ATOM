@@ -7,6 +7,10 @@ through the op-level path. The [Ruling on #5102](https://github.com/jgong5/ATOM/
 sets its targets. Code is cited at `origin/feature/atomcompass_new` @ `65eb826a5` and at
 the pin `2169599ae` (#5115), which the spike [#5075](https://github.com/jgong5/ATOM/issues/5075)
 chose; where the two differ, the text says which. Its tasks are cut from *Summary*.
+Revised 2026-12-21 for the design issue [#5225](https://github.com/jgong5/ATOM/issues/5225)
+by the [Ruling on #5206](https://github.com/jgong5/ATOM/issues/5206#issuecomment-7899419392):
+A3 reads e, h and f off the reals' own records (D160), and the record replay leaves A3
+(D157); that revision cites code at `ee0d8f8c7e` and at the pin.
 
 #5101 asks that Compass's empirical op-level backend price every step of
 DeepSeek-V4.1-Flash's Cell A v2 D configuration (four MI355X, `-tp 4
@@ -44,7 +48,8 @@ CELL` grades A4 and A5.
   fallback); else the step is refused
     |
     +-- re-price each real's own steps (validate.cost.cost_accuracy) ... A1 reals, A2
-    +-- replay run of each real (D157): r; with A2's e ......................... A3
+    +-- its host labels and frontend stamps priced by the host laws (D160);
+    |     e, h and f off the reals, no run of the simulator .................... A3
     +-- compass run --op-graph at c8 and c128, 1800 s, three times ...... A1 sims, A4
     +-- compass run --op-graph at c8 and c128, 3600 s, once (D158) ............. A5
 ```
@@ -115,18 +120,48 @@ against leaves measured at `--level 0` [#3667], measured by step 0.3's level-0 r
 the DSpark draft-KV tail at a replayed prefill [#4606]; the DP group's prefill phase
 premium, which no op term carries (D159), binned by step 0.5.
 
-### A3. Residual: |r + e| at most 10% per cell and metric
+### A3. Residual: |e + h + f| at most 10% per cell and metric
 
 ```
-  e: A2's error, prefill and mixed -> TTFT p90, decode -> TPOT p90,
-     every step -> both throughputs
-  r: replay run of the real [#5129: D157] against the real, per metric
-     (every step ends where the real one did; what differs is not device time)
+  a cell's graded reals, each on its own record (D160): the steps of the
+  client run validate grades; the intake stamps and tokenizer calls of its window
+    |
+    +-- device: each step's price - label, target and draft (cost_accuracy) --> e
+    +-- host: W_pre, W_launch, E_out, W_inputs, law - label, rank mean -------> h
+    +-- frontend: http_intake and tokenizer against their fits' samples ------> f
+    |   each over B, the same samples' real seconds added
+    v
+  each metric's population           steps (e, h)        frontend (f)
+    TTFT p90                         prefill, mixed      intakes, calls but decode
+    TPOT p90                         decode              none
+    request, output-token throughput every step          intakes, every call
     |
     v
-  per cell (c8, c128): |r + e| <= 10% for TTFT p90, TPOT p90,
-  request throughput, output-token throughput
+  per cell (c8, c128): |e + h + f| <= 10% for each metric; beside it, derived and
+  not gated, A4's error less e + h + f [#5075 step 0.5]
 ```
+
+Worked by hand on #5075's c8 real1 at the pin, round 0's store and the re-keyed host
+laws `f0181b0013ab`: one decode step and one request. Round 0 has no price list (#5187), so
+e here is the roofline's; the figures show the arithmetic and grade nothing, and c8 real1
+is a void real (#5208: in-window compiles), its step outside them. The step is the middle
+one of the graded client run's decode steps that two or more ranks ran: step 77412, ranks
+1 to 3 each decoding one request at rung 1. The request is the first lone one
+(`_intakes`) after that step's entry whose intake holds a lone tokenizer call other than
+a decode: 3.44 s later, a 404,003-byte body. Inputs, script and output: #5225's PR.
+
+| sample | real, ms | priced, ms | priced less real, ms | term |
+|---|---|---|---|---|
+| device: target, draft | 8.752, 0.696 | 5.152, 0.360 | -3.937 | e |
+| host, mean of the three ranks: `W_pre`, `W_launch`, `E_out`, `W_inputs` | 0.697, 2.126, 0.282, 0.202 (3.306) | 0.599, 2.452, 0.302, 0.464 (3.818) | +0.512 | h |
+| frontend: intake (loop CPU and its template render), `encode_batch` of 192 tokens, `segment`'s own work | 3.949, 0.387, 0.558 (4.894) | 3.193, 0.906, 1.155 (5.255) | +0.360 | f |
+
+- TPOT p90 reads the step alone: B = 9.448 + 3.306 = 12.754 ms; e = -3.937 / 12.754 =
+  -30.9%, h = +0.512 / 12.754 = +4.0%, e + h = -26.9%.
+- The throughputs read the step and the request: B = 17.649 ms; e = -22.3%, h = +2.9%,
+  f = +2.0%; e + h + f = -17.4%, which is 14.584 / 17.649 - 1, the three models' priced
+  seconds over the real ones.
+- TTFT p90 reads the request beside the prefill and mixed steps, not beside this step.
 
 ### A4. Short simulations: four metrics within 10% of the fresh reals
 
@@ -197,8 +232,8 @@ again".
         [CPU] fit ops -> S[k+1]'s price list
           |
           v
-        round k+1: the same reals; re-pricing, replay runs, simulations and
-        validate CELL again, over S[k+1] -----------------------> back to the top
+        round k+1: the same reals; re-pricing with e, h and f, simulations
+        and validate CELL again, over S[k+1] -------------------> back to the top
 ```
 
 The reals stay through every round: a port leaves `atom_digest`, under which they
@@ -301,21 +336,36 @@ as three (#5099).
 
 ### D157. A record real is replayed by its own client, aligned at its first intake
 
-A3's r comes from a simulated run whose run file names the real's `steps/` as
+A record real's replay is a simulated run whose run file names the real's `steps/` as
 `replay`, as `scripts/compass/parity_one_node.sh` writes one, with the real's own
 `client.sh` command as its client. The replay cuts the record's steps before the graded
 client run's first HTTP intake (`intake.stamps`) and aligns that intake with the
 simulated run's own first, in place of `arrivals.json`. The graded window is the client
-run `validate.runs` splits. No real holds `arrivals.json`. #5129 builds it.
+run `validate.runs` splits. No real holds `arrivals.json`. #5129 built it (#5207).
+
+Revised 2026-12-21 (#5225, Ruling on #5206): the replay no longer serves A3, which reads
+e, h and f off the reals' own records (D160). A replay holds only while both runs batch
+alike, under stated arrivals. `ReplayHost.charge` ends step i at the real step i's return,
+by index; under a closed-loop client, as `client.sh` drives, any difference other than
+device time re-batches the simulated run, so its steps part from the real ones and the
+replay measures how far the two schedules part, with host time at its real value and the
+frontend charged nothing. On c8 real1 (#5206) the batches part at step 0, where the
+replay's warmup sends its eight requests to all four ranks at once, and 25,265 of a DP
+rank's 138,118 steps end late, the worst by 19.44 s. The replay stays for scheduling
+parity (#5221).
 
 - Basis. code: `compass/engines/atom/parity/replay.py: ReplayHost` takes its origin from
-  `arrivals.json`; `compass/cost/records.py: read` (at the pin
+  `arrivals.json`, or without it from `graded_intake` (#5207), and its `charge` ends
+  step i at real step i's return; `compass/cost/records.py: read` (at the pin
   `compass/engines/atom/parity/__init__.py: read`) cuts the steps before the first send
-  only with it; `compass/tools/validate/runs.py` refuses a record holding it;
+  only with `arrivals.json`; `compass/tools/validate/runs.py` refuses a record holding it;
   `compass/engines/atom/drive/record.py` writes `steps/intake.stamps`, and
   `compass/engines/atom/run/__init__.py: _stamp_sim_intake` stamps a simulated run's
-  intakes on its LP clock. A record keeps each request's body size, not its body, so
-  only aiperf can send the same AgentX requests again.
+  intakes on its LP clock; `scripts/compass/parity_one_node.sh`'s run file names
+  `replay` and `step_stub` and no host laws, and `compass/core/loop.py: HttpChannel`
+  charges no intake where no `http_intake` term is stated. A record keeps each
+  request's body size, not its body, so only aiperf can send the same AgentX requests
+  again. The revision: the Ruling on #5206.
 - Rejected: write `arrivals.json` from the intake stamps and send open loop through
   `parity.traffic`. Its LP sends its own synthetic prompts, not the AgentX sessions, and
   `validate` would refuse the real holding the file.
@@ -355,15 +405,94 @@ run of #5101's acts on it.
   at this cell is what step 0.3's level-0 records measure; the others key on bins only
   step 0.5 prints.
 
+### D160. A3 reads e, h and f off the reals' own records
+
+Per cell and metric, A3 reads three terms off the cell's graded reals, with no run of the
+simulator, each the seconds one model misprices over one base B, the real seconds of the
+same samples, device, host and frontend added:
+
+```
+  e = sum(device price - device label) / B
+  h = sum(host price - host label) / B
+  f = sum(frontend price - frontend seconds) / B
+  B = sum(device labels) + sum(host labels) + sum(frontend seconds)
+  so e + h + f = the three models' priced seconds / B - 1
+```
+
+A3 is met when |e + h + f| is at most 10% in each cell and metric. Beside it, derived
+and not gated: A4's error less e + h + f, A4's error being the simulation's value over
+the mean of the same reals' values, less one, signed (`validate.runs._grade` keeps each
+value). The populations are the Ruling's:
+
+| metric | steps (e, h) | frontend samples (f) |
+|---|---|---|
+| TTFT p90 | prefill and mixed | intakes; tokenizer calls but `decode` |
+| TPOT p90 | decode | none |
+| request and output-token throughput | every step | intakes; every tokenizer call |
+
+- Reals and steps. Each graded real of the cell, on its own record, at the steps of the
+  client run `validate` grades (`_client_run`, its warmup left out). Numerators and B
+  add over the cell's reals; each real's own terms print beside.
+- Device. `cost_accuracy`'s priced group on those steps, graded and declared as a run
+  charges them: a DP group's step labelled by its smallest rank and priced as one step,
+  target and draft both. A refused, warm or paused step enters no term and no B; its
+  real seconds print beside, as `cost_accuracy` counts them, and A1 fails on a refused one.
+- Host. The four segments the Ruling names, `W_pre`, `W_launch`, `E_out` and `W_inputs`:
+  `_host_rows`' labels priced by `_host_price` with the run's host laws, each segment the
+  mean over the step's ranks that ran a forward, so a group's step counts once, as on the
+  device. The segments the laws also price (`E`, `W_post`, `L_mtp`, admission's `E`) enter
+  no term; #5075 step 0.4's host check, every segment's priced over real, prints beside h.
+- Frontend. The samples each frontend law's own fit reads: for `http_intake`, `_intakes`'
+  lone requests, priced `idle_s + per_byte_s x bytes`, and its bursts' later requests,
+  `fixed_s + per_byte_s x bytes`, or `_busy`'s periods where the law's report says it was
+  fitted on them; for the tokenizer, `tokenizer_rows`' lone calls and segment calls' own
+  work, each by its kind's term. TTFT p90's f leaves out `decode` calls, which detokenize
+  output after the first token. A sample counts when it starts in the client run's
+  window: from the first intake after every step before its first graded step returned
+  (`parity/replay.py: graded_intake`'s rule, over its own requests) to its last graded
+  step's exit. The window's requests and calls no reader isolates enter no term; their
+  count prints beside f.
+- Queueing does not count in TTFT p90's base. B holds only seconds a model prices, each
+  once; the wait a queue adds is the schedule's answer to them, A4's rest. A request
+  waits through other requests' prefills, so its TTFT's error follows the error of that
+  work, which e, h and f state; a base holding the wait would shrink them by its share,
+  most of a tail TTFT at c128 (inferred from its reals' TTFT p90 of 7.96 s against c8's
+  0.87 s on the same traces, #5208).
+- #5075's script computes them at step 0.5, in place of the replay run; no Compass code.
+
+- Basis. The Ruling on #5206 sets the terms, their populations, the gate and the derived
+  rest. code: `compass/tools/validate/__main__.py: _cost` prices `_client_run`'s steps with
+  `cost_accuracy`, which measures a DP step as its smallest rank's label and prices it as
+  one group step; `compass/pricing/step/step_linear_fit.py: _host_rows` gives one row per
+  rank that ran a step and `_host_price` its law's price; `fit_intake` and `fit_tokenizer`
+  read `_intakes` (or `_busy`) and `tokenizer_rows`, within host-clock windows (`within`);
+  `compass/core/loop.py: HttpChannel` charges `idle_s` to a request that finds no intake
+  under way and `fixed_s` otherwise; a stamp names no request (`_stamps`), and a request's
+  wall in the stamps holds other requests' loop work (`_intakes`). principle: README
+  principles 7 and 8 (a decomposition that adds to its total, each part from a named
+  reader); KISS and YAGNI (the readers A2 and step 0.4 already run; a table with one
+  user stays in the spike's script, as D158's does).
+- Rejected: charge each step through the host/device recurrence with one model's prices
+  in place (`compass/tools/parity/recurrence.py: priced`), each term the change in the
+  step's wall. That tool prices with a step-linear law only and counts a DP dummy forward
+  as idle (`_kind`), so it needs new code for an op graph over DP groups, and its own
+  check is provisional (`01` D4, #827): a wait-rule error would sit inside e and h. Nor is
+  the wall a base for plain misprices: device and host overlap inside a step, so their sum
+  over the wall is the error of nothing. Nor each graded request's TTFT, queueing
+  included, with each term summing the steps inside it: that counts a step once per
+  request waiting through it, the queue's weighting, which is the schedule's, and reads
+  the decode steps the Ruling maps to TPOT p90 and the throughputs.
+
 ---
 
 ## Simpler alternative
 
 The simplest design is none: the spike as briefed, with only the issues already briefed
-(#5125, #5126, #5148). It fails A3, since no replay of a `compass record` real exists
-(`ReplayHost` needs `arrivals.json`). It fails A1, A4 and A5 at the pin, since those fixes
-land after #5048 and no merge brings them to it without moving the ATOM digest (D154).
-It also leaves the Rulings on #3702 and #5099 unmet: each is briefed once this topic lands.
+(#5125, #5126, #5148). It fails A1, A4 and A5 at the pin, since those fixes land after
+#5048 and no merge brings them to it without moving the ATOM digest (D154). It also
+leaves the Rulings on #3702 and #5099 unmet: each is briefed once this topic lands. For
+A3 the simplest is A2's e alone, mapped by stage as before the replay's r: it fails the
+Ruling on #5206, which gates |e + h + f|.
 
 ## Low confidence
 
@@ -372,14 +501,17 @@ None.
 ## Dependencies
 
 No spike result is an input here: #5075 runs the checks, and its verdict feeds D159.
-No sync issue: every interface this topic uses is in this repository at the pin.
+A3's worked example reads #5075's round-0 store and c8 real1 at the pin, as its inputs
+alone. No sync issue: every interface this topic uses is in this repository at the pin.
 
 ---
 
 ## Summary
 
 **Deliverable.** This topic; README's acceptance targets, `08` D45 and `16`'s TTFT line
-restated at 10% and p90; their index rows. No code.
+restated at 10% and p90; their index rows. Its revision for #5225: D160, D157 revised,
+the A3 scenario worked by hand, and the replay's limit in
+`compass/engines/atom/parity/replay.py`'s module docstring. No code.
 
 **Scope and non-goals.** #5101's, unchanged: the P configuration, other models and other
 hardware; "waiting for #5047's upstream merge (#5048)"; per-kernel attribution and new
@@ -392,7 +524,7 @@ named by a FIX verdict only when #5075's tables trace a failed gate to it.
 |---|---|---|---|
 | A1 | #4788, #5072 (they rule #3007's kinds), #4283, #5106, #5069, #3935, #3220 | #5125, #5126, #3702 per D155, #5075 steps 0.5 and 0.6 | refusals step 0.5 or 0.6 names |
 | A2 | #5089, #3220, #3935, #5069, #4788, #5072 | #5099 per D156, #5075 steps 0.3 and 0.5 | #3667, #4606, the DP phase premium, #4282's decode rows on the reals |
-| A3 | | #5129 per D157, #5075 steps 0.4 and 0.5 | what r or e traces to |
+| A3 | | #5075 step 0.4 (the host laws) and step 0.5 (e, h and f per D160) | what e, h or f traces to |
 | A4 | | #5148, #5125, #5126, #5075 step 0.6 | as A1 to A3 |
 | A5 | | #5075 step 0.8, #5148, #5125 | the fallback past the 1800 s plan (D158) |
 
@@ -403,13 +535,15 @@ store of its own (D154.1). #5130 is no task: it is ATOM's own (principle 9,
 **What plan cuts.** No new issue: the gaps are briefs of issues already filed. What each
 brief holds:
 
-- #5129: D157's replay, a run file naming a real's `steps/` as `replay` under its own
-  `client.sh` command, cut and aligned at the graded client run's first intake.
+- #5129: D157's replay, landed as #5207; no longer A3's, kept for scheduling parity
+  (#5221).
 - #3702: D155, answering #4282 too; the round after its port measures the G-keyed
   leaves over the G range the graded steps reach, one measure-ops unit.
 - #5099: D156; the round after its port drops the T = 32768 prefill indexer points from
   its store and measures them again (D154.1).
-- #5075: D154's port rule, D154.1's round stores and D158.
+- #5075: D154's port rule, D154.1's round stores, D158, and D160: step 0.5 computes e,
+  h and f in its script in place of the replay run, and its per-cell table's r column
+  becomes e, h, f, e + h + f, pass and the derived rest.
 - #5125, #5126 and #5148: nothing from this topic; each reaches the graded tree as a
   port.
 
@@ -423,6 +557,7 @@ brief holds:
 | D154.1 | Grading round k reads its own store S[k], S[0] being #5075's store S; S[k+1] is S[k]'s entries copied less those port k+1 re-makes (the price list always, the op graphs when it changes a trace, the points of the leaves it re-times), which round k+1 makes again into it; S[k] stays as round k's grades read it. | 2026-12-20 (#5102) |
 | D155 | In a DP step whose MoE gathers off its default, a leaf is keyed by G only where its signature holds the gathered rows, at prefill and decode alike; every other leaf prices from its G-free family; the plan measures the G-keyed leaves over the G range graded steps reach (#3702, #4282). | 2026-12-20 (#5102) |
 | D156 | `measure ops` times a 32768-token prefill's indexer band leaves as ATOM's two calls over the step's rows (#5099). | 2026-12-20 (#5102) |
-| D157 | A `compass record` real is replayed by a run naming its steps as `replay` under its own `client.sh` command, cut and aligned at the graded client run's first HTTP intake in place of `arrivals.json` (#5129). | 2026-12-20 (#5102) |
+| D157 | A `compass record` real is replayed by a run naming its steps as `replay` under its own `client.sh` command, cut and aligned at the graded client run's first HTTP intake in place of `arrivals.json` (#5129); it no longer serves A3, and holds only while both runs batch alike, under stated arrivals. | 2026-12-20 (#5102); revised 2026-12-21 (#5225) |
 | D158 | A5's simulation prices from its round's price list, which the 1800 s reals' plans measured, its fallback share printed beside its grade; the spike's script reports TTFT per 150 s window and the trace's wrap. | 2026-12-20 (#5102) |
 | D159 | #3667, #4606, the op-level DP prefill phase premium and decode error by ranks running wait for #5075's tables and a FIX verdict; a DP bias a runner rule could carry waits for the owner; another owner's issue is reassigned first. | 2026-12-20 (#5102) |
+| D160 | A3 reads, off the cell's graded reals with no simulator run, e, h and f, the device, the four ruled host segments' and the frontend laws' priced less real seconds over one base, those samples' real seconds added; queueing is not in TTFT p90's base; met when \|e + h + f\| <= 10% per cell and metric, A4's error less e + h + f printed beside it, derived. | 2026-12-21 (#5225) |
