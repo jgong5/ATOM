@@ -1,0 +1,203 @@
+{
+ "model": "/share_nfs/models/deepseek-ai/DeepSeek-V4.1-Flash-1017-chat",
+ "machine": {
+  "device": "mi355x",
+  "ptl": "disabled",
+  "stack": "rocm 7.2.4 / aiter 977531f13 / rccl 2.27.7 / torch 2.10.0+rocm7.2.4.git3d3aa833",
+  "network": "/share_nfs/xingjche/c512opt/fitsL/recL1_c512_c/link.json"
+ },
+ "store": "/share_nfs/xingjche/agent_team/scratch/5068/stores/dsv41_977531f13",
+ "backend": "step_roofline",
+ "workload": {
+  "traces": "/share_nfs/models/datasets--semianalysisai--cc-traces-weka-062126/snapshots/23f152f6f0f9399a85901b89a6458def0ef16729/traces.jsonl",
+  "select": "agentx",
+  "concurrency": [
+   1,
+   16,
+   64,
+   128,
+   256,
+   512,
+   1024
+  ],
+  "duration_s": 3600
+ },
+ "budget": {
+  "gpus": 12,
+  "nodes": 2
+ },
+ "common": {
+  "basis": "the dsv41roof grid's recipe (dsv41roof/envR.sh and the c512opt/envL.sh it sources): ROCm/ATOM recipes/DeepSeek-V4.1-Flash-PD.md, lirzhang's c512-latest launcher, P DEP and D DEP on mega MoE, and envR.sh's D TP8",
+  "mooncake_store": "/share_nfs/xingjche/autolayout/dsv41/mooncake_store.json",
+  "args": {
+   "--trust-remote-code": true,
+   "--kv_cache_dtype": "fp8",
+   "--block-size": 16,
+   "--gpu-memory-utilization": 0.9,
+   "--state-checkpoint-interval-tokens": 8192,
+   "--max-num-seqs": 128,
+   "--cudagraph-mode": "FULL",
+   "--level": 3,
+   "--disable-uvicorn-access-log": true,
+   "--index-cache-dtype": "fp4",
+   "--attn-prefill-chunk-size": 16384,
+   "--tool-call-parser": "dsml_v41"
+  },
+  "env": {
+   "AITER_LOG_LEVEL": "WARNING",
+   "MC_GID_INDEX": "1",
+   "MC_DISABLE_HIP": "1",
+   "MOONCAKE_DISABLE_HIP_DMABUF": "1",
+   "ATOM_MOONCAKE_MATCHED_RAILS": "auto",
+   "HSA_ENABLE_IPC_MODE_LEGACY": "1",
+   "NCCL_IB_DISABLE": "0",
+   "ATOM_DISABLE_MMAP": "true",
+   "ATOM_MONO_ENABLE": "1",
+   "ATOM_DSV41_MOE_FP8_ACTIVATIONS": "0",
+   "ATOM_DSPARK_DISABLE_COMPILE": "1",
+   "ATOM_USE_CUSTOM_ALL_GATHER": "0",
+   "ATOM_FRONTEND_PREFIX_HASH": "1",
+   "ATOM_DP_SESSION_AFFINITY": "0",
+   "MORI_SHMEM_HEAP_SIZE": "17179869184",
+   "PYTHONUNBUFFERED": "1",
+   "NCCL_DEBUG": "WARN",
+   "ATOM_PROMPT_IDS_B64": "1",
+   "ATOM_ENABLE_PREFILL_DELAYER": "0",
+   "MC_TRANSFER_TIMEOUT": "300",
+   "MC_RDMA_NOTIFY_ENABLED": "0",
+   "ATOM_ENABLE_METRICS_DEVICE_TIMER": "1",
+   "MC_NUM_QP_PER_EP": "1"
+  },
+  "prefill": {
+   "args": {
+    "--max-num-batched-tokens": 16384,
+    "--cudagraph-capture-sizes": "[1,2,4,8,16,24,32,48,64,96,128]",
+    "--dp-load-balance": "share_cache",
+    "--long-prefill-token-threshold": 8192,
+    "--enable-eplb": true
+   },
+   "env": {
+    "OFFLOAD_LOAD_WORKERS": "1",
+    "ATOM_OFFLOAD_PRESTART_LOAD_WAIT_MS": "20",
+    "ATOM_PD_EARLY_HANDOFF": "0",
+    "ATOM_DP_IDLE_WHEN_BLOCKED": "1",
+    "MC_MAX_MR_SIZE": "1073741824",
+    "ATOM_EPLB_MAX_REBALANCES": "1",
+    "ATOM_MEGA_MOE_QUANT": "a4w4",
+    "AITER_MEGA_EP2_REDUNDANT": "1",
+    "ATOM_KV_OFFLOAD": "mooncake_store",
+    "ATOM_KV_OFFLOAD_EXTRA_CONFIG": "{\"mooncake_store.local_hostname\":\"10.19.0.152\",\"mooncake_store.protocol\":\"rdma\",\"mooncake_store.master\":\"10.19.0.152:20151\",\"mooncake_store.metadata\":\"http://10.19.0.152:20180/metadata\",\"mooncake_store.owner_rdma_devices\":\"rdma7\"}"
+   }
+  },
+  "decode": {
+   "args": {
+    "--max-num-batched-tokens": 1024,
+    "--cudagraph-capture-sizes": "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,68,72,76,80,84,85,88,92,96,100,104,108,112,116,120,124,128]",
+    "--api-server-count": 1
+   }
+  },
+  "departures": {
+   "ATOM_KV_OFFLOAD_EXTRA_CONFIG": "the P DEP4 record's Store addresses (recL1_c512_c) on every prefill layout, where the grid's P DEP2 points ran recL2_c256_d's; a simulated point runs a Store of its own"
+  }
+ },
+ "layouts": [
+  {
+   "when": {
+    "side": "prefill",
+    "mtp": true
+   },
+   "args": {
+    "--method": "dspark",
+    "--num-speculative-tokens": 5,
+    "--spec-decode-acceptance-length": 3.51,
+    "--dspark-config": "{\"confidence_schedule\":false}"
+   }
+  },
+  {
+   "when": {
+    "side": "decode",
+    "mtp": true
+   },
+   "args": {
+    "--method": "dspark",
+    "--num-speculative-tokens": 5,
+    "--spec-decode-acceptance-length": 3.51,
+    "--dspark-config": "{\"confidence_schedule\":false}"
+   }
+  },
+  {
+   "when": {
+    "side": "prefill",
+    "dp_attention": true,
+    "ep": true
+   },
+   "args": {
+    "--moe-backend": "mega",
+    "--all2all-backend": "high-throughput"
+   }
+  },
+  {
+   "when": {
+    "side": "prefill",
+    "tp": 2,
+    "dp_attention": true,
+    "ep": true
+   },
+   "args": {
+    "--eplb-config": "{\"load_window_size\":128,\"rebalance_interval\":4096,\"num_redundant_experts\":32}"
+   },
+   "env": {
+    "AITER_MEGA_EP2_LARGE_TUNE": "bnt0ep1"
+   }
+  },
+  {
+   "when": {
+    "side": "prefill",
+    "tp": 4,
+    "dp_attention": true,
+    "ep": true
+   },
+   "args": {
+    "--eplb-config": "{\"load_window_size\":128,\"rebalance_interval\":4096,\"num_redundant_experts\":64}"
+   },
+   "env": {
+    "AITER_MEGA_EP4_A4W4_T8985": "1"
+   }
+  },
+  {
+   "when": {
+    "side": "decode",
+    "dp_attention": true,
+    "ep": true
+   },
+   "args": {
+    "--moe-backend": "mega",
+    "--all2all-backend": "high-throughput",
+    "--dp-load-balance": "least_requests"
+   },
+   "env": {
+    "ATOM_MEGA_MOE_QUANT": "a4w4",
+    "ATOM_MEGA_CAPTURE_LARGE": "1"
+   }
+  },
+  {
+   "when": {
+    "side": "decode",
+    "tp": 8,
+    "dp_attention": false,
+    "ep": false
+   },
+   "args": {
+    "--gpu-memory-utilization": 0.65,
+    "--max-num-seqs": 64,
+    "--cudagraph-capture-sizes": "[1,2,4,6,8,10,12,14,16,18,20,22,24,28,32,36,40,44,48,64]",
+    "--moe-backend": "standard",
+    "--all2all-backend": "none"
+   },
+   "env": {
+    "ATOM_DISABLE_MORI_EP": "1",
+    "ATOM_MONO_POLL_SLEEP_UNITS": "16"
+   }
+  }
+ ]
+}

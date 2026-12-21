@@ -376,7 +376,7 @@ graded, not that every metric met its target; an `outside` row is a result.
 The rows hold three results, read side by side and never as one number: cost
 accuracy (`cost` rows, on each real run's own steps), schedule agreement
 (`counts`, `distributions`) and end to end (`ttft`, `tpot`, throughput). Each
-metric's verdict is `within target` (15% for TTFT, 10% otherwise), `inside the
+metric's verdict is `within target` (the targets `validate.runs` states), `inside the
 real spread`, `outside`, or `ungradeable` when the real runs disagree by more than
 the target. A graded row's value is the `spread`, the largest distance between
 two real runs, and the `result`, the simulated run's distance to each real run:

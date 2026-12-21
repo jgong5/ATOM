@@ -187,6 +187,9 @@ def _setup(tmp_path, **more) -> dict:
         shutil.copy(
             ROOT / "compass/cost/artifacts" / name, tree / "atom/compass/artifacts"
         )
+    # rules.py's refusal is the cost layer's.
+    (tree / "compass/cost").mkdir(parents=True)
+    shutil.copy(ROOT / "compass/cost/refusal.py", tree / "compass/cost")
     (tree / ".compass-commit").write_text("cafe\n")
     # The ATOM digest reads Compass's run package by its path.
     run_init = tree / "compass/engines/atom/run/__init__.py"

@@ -33,7 +33,7 @@ from atom.compass.backends.work import gemm, price
 from atom.compass.capture import graph_key
 from atom.compass.capture.forward import decode, prefill, structure
 from atom.compass.drive import run as drive_run
-from atom.compass.run import OP_GRAPH
+from atom.compass.run import OP_GRAPH, traced_source
 from atom.compass.run.step_grid import BUCKETS
 from atom.compass.spec import MachineSpec
 
@@ -84,7 +84,7 @@ def _traced(monkeypatch, store, config, stated: dict, shapes) -> None:
         for shape in shapes:
             at = structure(config, shape.phase, True, MACHINE["device"]["arch"])
             store.publish(
-                graph_key(at, str(shape)),
+                graph_key(at, str(shape), traced_source()),
                 provenance=stanza("compass trace ops"),
                 topology=Topology(),
                 conditions=run_readings(config.model),

@@ -132,9 +132,14 @@ ALLOW_FILES: dict[str, str] = {
         "op bench runs on a GPU and never inside a simulated run"
     ),
     "compass/pricing/op/capture/__init__.py": (
-        "when trace ops published each graph, for the entry's provenance, and how "
-        "long each shape took; a capture runs no device, and in a simulated run "
-        "only in a process of its own, whose clock no simulated time reads"
+        "when trace ops published each graph, for the entry's provenance; a "
+        "capture runs no device, and in a simulated run only in a process of its "
+        "own, whose clock no simulated time reads"
+    ),
+    "compass/engines/atom/capture/__init__.py": (
+        "how long trace ops took on each shape; a capture runs no device, and in "
+        "a simulated run only in a process of its own, whose clock no simulated "
+        "time reads"
     ),
     "compass/engines/atom/drive/measure_memory.py": (
         "when measure memory published its entry, for the entry's provenance; it "

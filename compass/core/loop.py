@@ -200,6 +200,8 @@ from typing import NamedTuple
 from compass.core import runtime as clock
 from compass.core.carriers import (
     RELAYED_JSON,
+    answer_channel,
+    answer_header,
     cancel_seq,
     decode_relayed,
     stamp_split_events,
@@ -2514,7 +2516,9 @@ class HttpChannel:
         if rt is not None and scope["type"] == "http":
             relay_in = _relay(rt.table.channels_into(rt.me))
             relay_out = _relay(rt.table.channels_from(rt.me))
-            send = _stamping_events(send, rt, self.per_event)
+            send = _stamping_events(
+                send, rt, self.per_event, scope.get("path") in GENERATION_PATHS
+            )
         if relay_out is not None:
             send = _stamping(
                 send,
@@ -3133,10 +3137,14 @@ async def _read_body(receive):
     return body, replay
 
 
-def _stamping_events(send, rt, per_event=None):
+def _stamping_events(send, rt, per_event=None, generation=False):
     """`send`, stamping each event of an SSE response body sent during the run,
     with `per_event`, `IntakeTerms.stream`'s seconds, first charged
-    on the loop for each event of the frame but a ``[DONE]``.
+    on the loop for each event of the frame but a ``[DONE]``. A refusal (status
+    400 or above) of a stamped `generation` request that is not streamed is
+    held to its last body message and sent stamped in its header
+    (`answer_header`) on the channel `answer_channel` names, with none sent as
+    it comes.
 
     The body message that ends in the ``[DONE]`` event ends the response too,
     and what the app sends after it is dropped. The traffic LP holds its clock
@@ -3149,14 +3157,20 @@ def _stamping_events(send, rt, per_event=None):
     """
     events = ended = False
     stream = final = None  # the LP's stream channels, looked up at the first event
+    held, answer = [], None  # a response that is not streamed, and its channel
 
     async def stamping(message):
-        nonlocal events, ended, stream, final
+        nonlocal events, ended, stream, final, answer
         if ended:
             return
         if message["type"] == "http.response.start":
             content_type = dict(message.get("headers", [])).get(b"content-type", b"")
             events = content_type.startswith(b"text/event-stream")
+            # a cancel's own answer has its trigger reset
+            stamped = rt.in_run and _TRIGGER.get() is not None
+            refused = message.get("status", 200) >= 400
+            if generation and not events and stamped and refused:
+                answer = answer_channel(rt)
         elif events and rt.in_run:
             *sent, tail = message.get("body", b"").decode().split("\n\n")
             if per_event:
@@ -3169,7 +3183,15 @@ def _stamping_events(send, rt, per_event=None):
             message = {**message, "body": text.encode()}
             if text.endswith("\ndata: [DONE]\n\n"):
                 ended, message["more_body"] = True, False
-        await send(message)
+        if answer is None:
+            return await send(message)
+        held.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            start, *body = held
+            line = answer_header(*rt.stamp_send(answer), answer)
+            await send({**start, "headers": [*start.get("headers", ()), line]})
+            for message in body:  # back to back, as a [DONE] ends its response
+                await send(message)
 
     return stamping
 

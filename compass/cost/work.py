@@ -33,6 +33,7 @@ from __future__ import annotations
 import bisect
 import dataclasses
 import functools
+import re
 from collections.abc import Mapping, Sequence
 from itertools import cycle
 from math import comb
@@ -41,6 +42,8 @@ import numpy as np
 
 from compass.cost.shape import BatchView, RequestShape, sum_context, sum_tokens
 
+#: A module path's layer index, `layers.N` in it.
+LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 #: Bytes per element, and so the width that decides a mixed pair's rate.
 ELEMENT_BYTES = {"fp32": 4, "bf16": 2, "fp8": 1, "fp4": 0.5}
 

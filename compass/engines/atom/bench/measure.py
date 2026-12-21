@@ -81,12 +81,10 @@ are taken and dropped; any other flag ATOM's engine lacks refuses.
 
 import argparse
 import datetime
-import hashlib
 import json
 import os
 import random
 import statistics
-import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -106,24 +104,29 @@ from compass.cost.artifacts import (
     roots_for,
 )
 from compass.cost.artifacts.publishing import conditions, platform, run_fields
-from compass.cost.records import served
+from compass.cost.records import (  # noqa: F401  VIEW re-exported
+    VIEW,
+    _digest,
+    _kind,
+    _span,
+    measurement_key,
+    view_of,
+)
 from compass.engines.atom.bench import ragged
 from compass.engines.atom.drive.gpu import add_gpu_flag, hip_visible, kfd_pid, quiet
 from compass.engines.atom.drive.identity import identity, phase
-from compass.engines.atom.run.step_grid import BOUNDS, keyed, keyed_of
+from compass.engines.atom.run.step_grid import BOUNDS, keyed
 from compass.pricing.step.fit.publish import MEASUREMENTS
 from compass.pricing.step.fit.samples import MEMBER
-from compass.pricing.step.step_grid_plan import plan
-from compass.pricing.step.step_labels import digest as file_digest
-from compass.pricing.step.step_linear_fit import recorded_level, token_band
+from compass.pricing.step.fit.steps import (  # noqa: F401  _read re-exported
+    _read,
+    grid_plan,
+    read_inputs,
+)
+from compass.pricing.step.step_labels import digest as file_digest  # noqa: F401
+from compass.pricing.step.step_linear_fit import token_band
 
 PROG = "compass measure steps"
-#: What of a step-record line is the batch it measures; a planned line may also
-#: state the KV blocks its rows share, `shared`.
-VIEW = ("rows", "rung", "produces_output")
-#: What an input's engine and sampling are compared with, as a refusal names
-#: each: here ATOM's arguments and `--sampling`.
-AGAINST = ("ATOM's arguments resolve", "--sampling states")
 
 
 def main(argv: list[str]) -> None:
@@ -296,19 +299,6 @@ def _in_order(kind: str) -> tuple:
     return (words, int(last)) if last.isdigit() else (kind.split(), 0)
 
 
-def measurement_key(configuration: dict, engine: dict, sampling, view: dict) -> Key:
-    """The key of `view`'s measurement under `configuration` (model, source
-    root, platform), `engine`, `keyed`'s fields, and `sampling`."""
-    return Key.of(
-        Kind.STEP_MEASUREMENT,
-        **configuration,
-        engine_config=json.dumps(engine, sort_keys=True),
-        sampling=json.dumps(sampling, sort_keys=True),
-        step_kind=_kind(view),
-        view=_digest(view),
-    )
-
-
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
     p.add_argument(
@@ -357,13 +347,6 @@ def _count(text: str):
     if text == "all" or text.isdigit() and int(text) > 0:
         return text if text == "all" else int(text)
     raise argparse.ArgumentTypeError(f"{text!r} is neither a positive count nor all")
-
-
-def _span(text: str) -> tuple[int, int]:
-    a, colon, b = text.partition(":")
-    if colon and a.isdigit() and b.isdigit() and int(a) <= int(b):
-        return int(a), int(b)
-    raise argparse.ArgumentTypeError(f"{text!r} is not A:B, with A at most B")
 
 
 def _check(args) -> None:
@@ -551,120 +534,6 @@ def _ragged(points: dict, read: list, seed) -> dict:
     return out
 
 
-def read_inputs(args, names, store, engine: dict, sampling: dict, against=AGAINST):
-    """Each input of `names`, read with the client runs `args.client_run` names
-    for it under `args.sessions`, refusing as `_read` does."""
-    read = {}
-    for n in dict.fromkeys(names):
-        runs = [e for r, e in args.client_run if Path(r) == Path(n)]
-        read[n] = _read(n, store, runs, args.sessions, engine, sampling, against)
-    return read
-
-
-def grid_plan(args, read: dict, views=()) -> dict:
-    """The step grid: the `definition` `args.grid_definition` holds and its
-    digest, `grid`; the `plan` over the lines of the `--grid` inputs, as
-    `read_inputs` read them into `read`, for the engine they state, and over
-    the ragged `views`, named lines; and the plan's `provenance`: its digest,
-    `run`, those inputs as sources and the traces their lines served."""
-    definition = json.loads(Path(args.grid_definition).read_text())
-    steps = [(f"{n} step {x['step']}", x) for n in args.grid for x in read[n][1]]
-    engines = {f"{n} dp0": read[n][2] for n in args.grid}
-    planned = plan(definition, steps, engines, views)
-    provenance = {
-        "source": "plan",
-        "run": _digest(planned),
-        "inputs": sorted({read[n][0] for n in args.grid}),
-        "traces": sorted({t for _, x in steps for t in x["traces"]}),
-    }
-    grid = {"definition": definition, "grid": _digest(definition), "plan": planned}
-    return grid | {"provenance": provenance}
-
-
-def _read(name: str, store, client_runs, sessions, engine, sampling, against=AGAINST):
-    """The input `name`: what names it as a source, its kept lines, and the
-    engine its rank states. One whose engine, a record's over its level
-    (`recorded_level`), or sampling is not `engine` or `sampling` refuses,
-    naming what states those as `against` does; a `sampling` of None is
-    checked by the caller."""
-    path = Path(name)
-    with tempfile.TemporaryDirectory() as unpacked:
-        if (path / "run.json").is_file():
-            steps = path / "steps"
-            files = sorted(steps.glob("dp*[0-9].jsonl"), key=lambda p: int(p.stem[2:]))
-            source = ", ".join(map(file_digest, files))
-        else:
-            key = store.key_from_token(Kind.SHAPE_POPULATION, name)
-            entry, steps, source = store.read(key), Path(unpacked), str(key)
-            for rank in entry.topology.ranks():
-                for stem, extension, file in (
-                    ("steps", "jsonl", f"dp{rank.dp}.jsonl"),
-                    ("engine", "json", f"dp{rank.dp}.engine.json"),
-                ):
-                    (steps / file).write_bytes(entry.read_member(stem, rank, extension))
-        record = served(steps, client_runs)
-        if len(record) != 1:
-            raise ValueError(
-                f"{name} holds {len(record)} DP ranks, and the bench measures one"
-            )
-        ((rank, lines),) = record.items()
-        stated = json.loads((steps / f"dp{rank}.engine.json").read_text())
-    ran = recorded_level(path / "steps" / "dp0.jsonl") | keyed_of(stated)
-    differ = [
-        k for k in sorted(ran.keys() | engine.keys()) if ran.get(k) != engine.get(k)
-    ]
-    if differ:
-        raise ValueError(
-            f"{name} ran under another engine than {against[0]}: "
-            + "; ".join(
-                f"{k} {ran.get(k)!r} there, {engine.get(k)!r} here" for k in differ
-            )
-        )
-    if sessions:
-        exports = [json.loads(Path(c).read_text()) for c in client_runs]
-        pairs = sorted(
-            {(t, s) for e in exports for t, s in e.get("sessions", {}).items()}
-        )
-        given = dict(pairs)
-        if twice := sorted({t for t, s in pairs if given[t] != s}):
-            raise ValueError(
-                f"the client runs naming {name} give "
-                + "; ".join(
-                    f"{t} sessions {' and '.join(str(s) for u, s in pairs if u == t)}"
-                    for t in twice
-                )
-                + ", and --sessions selects a trace by its one session"
-            )
-        traces = sorted({r["trace"] for e in exports for r in e["requests"].values()})
-        if unnumbered := [t for t in traces if t not in given]:
-            raise ValueError(
-                f"--sessions selects traces by the session their client run's "
-                f"export states, and {name} served {', '.join(unnumbered)}, which "
-                "no export gives one"
-            )
-        chosen = {t for t in traces if sessions[0] <= given[t] <= sessions[1]}
-    lines = [
-        line
-        for line in lines
-        if not line["is_dummy_run"]
-        and (not sessions or line["traces"] and set(line["traces"]) <= chosen)
-    ]
-    wanted = json.dumps(sampling, sort_keys=True)
-    sent = sorted({p for line in lines for p in line["sampling"]} - {wanted})
-    if sampling is not None and sent:
-        raise ValueError(
-            f"{name} served requests under {' and '.join(sent)}, and {against[1]} "
-            f"{wanted}"
-        )
-    return source, lines, stated
-
-
-def view_of(line: dict) -> dict:
-    """The batch `line` states, as its measurement's key digests it."""
-    view = {k: line[k] for k in VIEW}
-    return view | {"shared": line["shared"]} if "shared" in line else view
-
-
 def _add(points: dict, line: dict, origin: str, sources, traces, plan=None):
     view = view_of(line)
     point = points.setdefault(
@@ -677,19 +546,6 @@ def _add(points: dict, line: dict, origin: str, sources, traces, plan=None):
     point["traces"].update(traces)
     if plan:
         point["plan"] = plan
-
-
-def _digest(document) -> str:
-    text = json.dumps(document, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
-
-
-def _kind(view: dict) -> str:
-    """`decode rung R`, `decode eager`, or `prefill with output` or `without`."""
-    if all(decode for *_, decode in view["rows"]):
-        rung = view["rung"]
-        return "decode eager" if rung is None else f"decode rung {rung}"
-    return f"prefill {'with' if view['produces_output'] else 'without'} output"
 
 
 def _stratum(view: dict) -> str:

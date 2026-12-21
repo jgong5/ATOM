@@ -36,7 +36,7 @@ from atom.compass.backends.work import activated_experts, gemm, price
 from atom.compass.capture import graph_key, population_shapes
 from atom.compass.capture.forward import Shape, structure
 from atom.compass.capture.forward import prefill as prefill_shape
-from atom.compass.run import _op_graphs
+from atom.compass.run import _op_graphs, traced_source
 from atom.compass.runner import projection
 
 DP = 8
@@ -94,7 +94,7 @@ def backend(config, tmp_path):
                 micro_batch=shape.micro_batch,
             )
             store.publish(
-                graph_key(at, str(shape)),
+                graph_key(at, str(shape), traced_source()),
                 provenance=stanza("compass trace ops"),
                 topology=Topology(),
                 conditions=run_readings(config.model),
