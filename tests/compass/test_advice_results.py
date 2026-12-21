@@ -27,12 +27,13 @@ from test_run_step_grid import DOCUMENT
 from test_validate_curves import INFERENCEX, _deployment, _run
 
 from atom.compass import cli
-from atom.compass.advice import check, results, simulate
+from atom.compass.advice import results, simulate
 from atom.compass.advice.space import expand
 from atom.compass.backends.cost import GROUPS
 from atom.compass.drive import lacking
 from atom.compass.validate import curves
 from compass.cost.records import SIDE_LAW
+from compass.engines.atom.advice import check
 
 TOKENS, CACHED = 127300 + 693, 1000
 I, TTFT = INFERENCEX["p90 interactivity"], INFERENCEX["p90 TTFT"]

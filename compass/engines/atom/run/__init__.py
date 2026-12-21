@@ -5348,7 +5348,7 @@ def _summary(
     # The steps extrapolated on each DP group step's critical rank, apart from
     # every rank's, off the step records in out_dir, over a client run's own
     # span; or why there are none.
-    from compass.engines.atom.report import extrapolation
+    from compass.cost import extrapolation
 
     span = None if record is a else (record.start, record.end)
     try:

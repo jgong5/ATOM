@@ -28,6 +28,14 @@ TREE = {
         'if __name__ == "__main__":\n    free()\n'
     ),
     "compass/engines/atom/drive/names.py": "STEPS = 4\n",
+    # A name bound twice: code between the two reads the first binding.
+    "compass/engines/atom/drive/rebind.py": (
+        "import atom.config\n\n"
+        'NAME = "a"\n'
+        'FULL = f"{NAME}:b"\n'
+        'NAME = "c"\n\n\n'
+        "def bound():\n    return atom.config.X[NAME] + FULL\n"
+    ),
     # A subscript assignment binds no name: it is top-level code.
     "compass/engines/atom/drive/table.py": (
         "import atom.config\n\n"
@@ -93,4 +101,5 @@ def test_parts(tmp_path):
     ]
     assert "drive/__init__.py: stay 4, below 0, tools 0" in out
     assert "drive/table.py: stay 3, below 0, tools 0" in out
-    assert out[-1] == "total: stay 15, below 5, tools 2"
+    assert "drive/rebind.py: stay 5, below 0, tools 0" in out
+    assert out[-1] == "total: stay 20, below 5, tools 2"

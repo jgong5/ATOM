@@ -29,7 +29,7 @@ from test_run_step_grid import DOCUMENT
 
 from atom.compass import cli
 from atom.compass import run as compass_run
-from atom.compass.advice import check, space
+from atom.compass.advice import space
 from atom.compass.artifacts import Kind
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.clock import LpId
@@ -37,6 +37,7 @@ from atom.compass.drive import measure_memory, runfile
 from atom.compass.kv.lmcache_server import DECLARED_LAWS, parse_server_flags
 from atom.model_engine.arg_utils import kv_offload_connector_config
 from compass.core.runfile import ENV
+from compass.engines.atom.advice import check
 from compass.engines.atom.topology import LOOKUP_THREAD
 
 ROOT = Path(__file__).resolve().parents[2]

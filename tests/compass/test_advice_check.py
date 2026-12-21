@@ -42,12 +42,13 @@ from test_run_step_grid import DOCUMENT, deployment
 
 from atom.compass import cli
 from atom.compass import run as compass_run
-from atom.compass.advice import check, space
+from atom.compass.advice import space
 from atom.compass.artifacts import Kind
-from atom.compass.bench import ops
 from atom.compass.drive import reuse
 from atom.compass.drive import run as drive_run
 from atom.compass.spec.layers import stack_of
+from compass.cost import node
+from compass.engines.atom.advice import check
 
 #: The ATOM arguments the stubbed resolution reads, by the config field each sets.
 CHANGED = {
@@ -101,7 +102,7 @@ CELL_X = {
     "decode": {"args": {"--tensor-parallel-size": 4, "--enable-dp-attention": True}},
 }
 #: The check's child and the resolution it runs, which the fixture keeps here.
-CHILD, DECLARED = ops._child, drive_run._declared
+CHILD, DECLARED = node._child, drive_run._declared
 #: Why Compass refuses `compass_refusing`'s side.
 REFUSING = (
     f"{drive_run.KV_FLAG} is among the prefill side's ATOM arguments; --check "
@@ -164,7 +165,7 @@ def stubbed(tmp_path, monkeypatch):
     stub.chmod(0o755)
     monkeypatch.setattr(check, "COMPASS", stub)
     monkeypatch.setattr(check, "DEPLOY", stub)
-    monkeypatch.setattr(check, "START_S", 60)
+    monkeypatch.setattr(node, "START_S", 60)
     monkeypatch.setenv("STUB_CALLS", str(tmp_path / "calls.jsonl"))
     monkeypatch.delenv("STUB_STALL", raising=False)
     monkeypatch.delenv("HARNESS_PYTHON", raising=False)
@@ -272,7 +273,7 @@ def test_each_candidate_gets_one_state_and_each_point_missing_readings_its_comma
 def test_a_start_that_does_not_answer_in_start_s_refuses_its_candidate(
     tmp_path, stubbed, monkeypatch
 ):
-    monkeypatch.setattr(check, "START_S", 2)
+    monkeypatch.setattr(node, "START_S", 2)
     law_file(tmp_path, law(stubbed))
 
     found = advise(tmp_path, {"d": {"env": {"STUB_STALL": "1"}}})
@@ -381,7 +382,7 @@ def test_what_the_child_raises_resolving_refuses_its_candidate_as_its_line(
 ):
     # A real child; ATOM's own resolution reads DeepSeek-V4-Pro and fails in
     # the standard library at {bad, or in atom/config.py at DCP 3 of TP 8.
-    monkeypatch.setattr(ops, "_child", CHILD)
+    monkeypatch.setattr(node, "_child", CHILD)
     monkeypatch.setattr(drive_run, "_declared", declared)
     shutil.copy(V4_PRO, tmp_path / "config.json")
 
@@ -394,7 +395,7 @@ def test_what_the_child_raises_resolving_refuses_its_candidate_as_its_line(
 def test_compass_s_own_defect_resolving_fails_compass_advice_with_its_traceback(
     tmp_path, stubbed, monkeypatch
 ):
-    monkeypatch.setattr(ops, "_child", CHILD)
+    monkeypatch.setattr(node, "_child", CHILD)
     monkeypatch.setattr(drive_run, "_declared", compass_failing)
 
     with pytest.raises(RuntimeError) as failed:

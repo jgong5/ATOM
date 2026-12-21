@@ -77,7 +77,16 @@ from pathlib import Path
 from compass.cost.artifacts import machine_platform
 from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json, read_jsonl
-from compass.cost.records import RUN_FILE, SIDE_LAW
+from compass.cost.records import (
+    BORROWED,
+    RUN_FILE,
+    SIDE_LAW,
+    _candidate,
+    _ended,
+    _env,
+    calibrating,
+    started_store,
+)
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import lacking
@@ -492,18 +501,18 @@ def _calibrating(
     (one,) = point["instances"].values()
     machine = compass_run._machine(read_json(run / RUN_FILE))
     traces = {"TRACES": expansion["workload"]["traces"]}
-    with check._env(one["env"] | traces):
+    with _env(one["env"] | traces):
         config = drive_run._config(one["args"], machine.value("device.arch"))
         key = [config.model, machine_platform(machine), keyed(config)]
-        made, ended = check.calibrating(out, candidate["name"])
+        made, ended = calibrating(out, candidate["name"])
         latest = ended or made
         lender = calibrations.setdefault(json.dumps(key, sort_keys=True), latest)
-        started = check.started_store(lender)
+        started = started_store(lender)
         into = started or str(lender / "store")
         # The point's own calibration, or one whose store it was looked up in.
         store = judged["candidates"][candidate["name"]]["store"]
         reads = lender == latest or Path(into) == Path(store)
-        if reads and check._ended(lender):
+        if reads and _ended(lender):
             why = (
                 f"the calibration in {lender} has ended, so calibrate.sh records "
                 "nothing more there, and its records taken again in a new directory "
@@ -512,7 +521,7 @@ def _calibrating(
             return [f"no calibrate.sh command: {why}"]
         if lender == latest:
             return [lacking.calibration(made, one["args"], config, started, one["env"])]
-        borrowed = [check.BORROWED.format(check._candidate(lender), lender, into)]
+        borrowed = [BORROWED.format(_candidate(lender), lender, into)]
         return borrowed + ([] if reads else [check._readings_by(lender, into, one)])
 
 

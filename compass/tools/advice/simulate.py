@@ -40,10 +40,11 @@ from pathlib import Path
 
 from compass.cost import node
 from compass.cost.artifacts.provenance import git_tree_root
-from compass.cost.records import READY_FILE, RUN_FILE
+from compass.cost.records import READY_FILE, RUN_FILE, _said, switches
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import serve
+from compass.tools.advice.check import CLIENT_SWITCHES
 
 #: Each point's run directory, under OUT; and the record of what ran in it.
 RUNS, RAN = "runs", "point.json"
@@ -142,8 +143,8 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
     client = [CLIENT, at, *select, "--concurrency", point["concurrency"]]
     client += ["--duration", workload["duration_s"]] if "duration_s" in workload else []
     client_env = {"MODEL": expansion["model"], "TRACES": workload["traces"]}
-    switched = check.switches(candidate, verdicts).items()
-    client_env |= {k: v for k, v in switched if k in check.CLIENT_SWITCHES}
+    switched = switches(candidate, verdicts).items()
+    client_env |= {k: v for k, v in switched if k in CLIENT_SWITCHES}
     ran = {
         "tree": {"revision": tree.revision, "dirty": tree.dirty},
         "server": list(map(str, server)),
@@ -193,27 +194,27 @@ def _try(plan: dict, stopping: threading.Event) -> tuple[str | None, float]:
     """One try of `plan`'s point from a fresh directory: None once it
     finished, else why not; and the CPU seconds its commands took."""
     at, ran = plan["at"], plan["ran"]
-    server = check.launched(ran["server"], ran["env"], at, stopping.is_set)
+    server = node.launched(ran["server"], ran["env"], at, stopping.is_set)
     ready, client_log = at / READY_FILE, at.with_name(at.name + ".client.log")
     said, cpu_s = [], 0.0
     served = ready.is_file() and not stopping.is_set()
     if served:
-        client = check.Command(ran["client"], ran["client_env"], client_log)
+        client = node.Command(ran["client"], ran["client_env"], client_log)
         client.wait(None, stopping.is_set)
         client.end()
         cpu_s += client.cpu_s
         if client.status:
             exited = f"client.sh exited {client.status}"
-            said.append(check._said(client_log, last=True) or exited)
+            said.append(_said(client_log, last=True) or exited)
     elif not ready.is_file() and not server.left():
-        said.append(f"no {ready} in {check.START_S} s")
+        said.append(f"no {ready} in {node.START_S} s")
     server.end()
     cpu_s += server.cpu_s
     if server.status or not served:
         exited = f"{ran['server'][0]} exited {server.status}"
-        said.append(check._said(server.log, last=True) or exited)
+        said.append(_said(server.log, last=True) or exited)
     if not said:
         lacking = [name for name in HELD if not (at / name).is_file()]
         return (f"no {', '.join(lacking)} in {at}" if lacking else None), cpu_s
-    said += [check._said(p) for p in sorted(at.rglob("*.log"))]
+    said += [_said(p) for p in sorted(at.rglob("*.log"))]
     return "; ".join(dict.fromkeys(filter(None, said))), cpu_s

@@ -16,7 +16,8 @@ import json
 import pytest
 
 from atom.compass.report import extrapolation
-from atom.compass.report.extrapolation import of_run
+from compass.cost.extrapolation import of_run
+from compass.cost.provenance import EXTRAPOLATED
 
 #: Each group step of a DP 2 record: each rank's kind, ``t_s``, ``device_s``
 #: and ``draft_s``, and whether its target and its draft were extrapolated.
@@ -42,7 +43,7 @@ SOURCE = "step-linear"
 
 
 def _term(name, seconds, extrapolated):
-    source = SOURCE + extrapolation.EXTRAPOLATED if extrapolated else SOURCE
+    source = SOURCE + EXTRAPOLATED if extrapolated else SOURCE
     return {
         "name": name,
         "seconds": seconds,
