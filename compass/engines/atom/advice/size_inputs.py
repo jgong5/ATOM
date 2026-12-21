@@ -58,7 +58,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
+from compass.cost import node, records
 from compass.cost.records import RUN_FILE
+from compass.cost.refusal import SizeRefusal
 from compass.engines.atom import run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import runfile
@@ -69,7 +71,7 @@ from compass.engines.atom.kv.transfer import Scope, TransferModel
 from compass.engines.atom.runner.overrides import SIZE_PROBE, SIZE_RECORD
 
 #: The verdicts a point starts under on the step roofline alone, no law named.
-ROOFLINE = {"law": {}, check.ROOFLINE: {}}
+ROOFLINE = {"law": {}, records.ROOFLINE: {}}
 #: Each side's name in the point's ``instances`` and in its size records.
 SIDES = {"prefill": "P", "decode": "D"}
 #: atomesh's defaults for the router words read here, as
@@ -82,10 +84,6 @@ POLICY, THRESHOLD = "cache_aware", 0.3
 NOW = Path(run.NOW_FILE).suffix
 #: Where atomesh's defaults are declared, as a source names them.
 CLIARGS = "atomesh's default (atom/mesh/src/cliargs.rs::CliArgs)"
-
-
-class SizeRefusal(ValueError):
-    """An input a start, its recipe or its network cannot give."""
 
 
 class Input(NamedTuple):
@@ -105,7 +103,7 @@ def start(
     command, env = check.serving(machine, candidate, point, ROOFLINE, store, at)
     ranks = check.ranks(point)
     env |= {SIZE_PROBE: str(probe)}
-    server = check.launched(command, env, at, lambda: len(_records(at)) >= ranks)
+    server = node.launched(command, env, at, lambda: len(_records(at)) >= ranks)
     server.end()
 
 
@@ -277,7 +275,7 @@ def _balance(decode: dict, dp: Input) -> Input:
     every balance the estimate takes spreads a session's requests over them."""
     from atom.utils import envs
 
-    with check._env(decode["env"]):
+    with records._env(decode["env"]):
         affinity = envs.ATOM_DP_SESSION_AFFINITY
     if affinity and dp.value > 1:
         why = (
@@ -308,7 +306,7 @@ def _tier(point: dict, candidate: dict, prefill: dict) -> Input:
     from atom.utils import envs
 
     one = point["instances"]["prefill"]
-    with check._env(one["env"]):
+    with records._env(one["env"]):
         selected = kv_offload_connector_config(
             envs.ATOM_KV_OFFLOAD, envs.ATOM_KV_OFFLOAD_EXTRA_CONFIG
         )

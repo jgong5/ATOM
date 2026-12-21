@@ -36,7 +36,8 @@ from atom.compass.backends import (
 from atom.compass.backends.step_labels import DRAFT_PASSES, label
 from atom.compass.backends.step_linear import serial_passes
 from atom.compass.backends.step_linear_fit import fit, label_records, mark_held_out
-from atom.compass.parity import ENV, read
+from atom.compass.parity import ENV
+from compass.cost.records import read
 
 #: The draft forwards each step's propose runs, `--num-speculative-tokens`.
 K = 3

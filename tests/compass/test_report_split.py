@@ -27,10 +27,10 @@ from test_runner_step_semantics import _drive
 
 from atom.compass import parity
 from atom.compass.carriers import EPOCH_NS
-from atom.compass.parity.client_run import NAME
 from atom.compass.report import split
 from atom.compass.runner import overrides
 from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.cost.records import NAME
 from compass.engines.atom.drive.clock_pair import FILE
 
 DECODE_S = 1000.0

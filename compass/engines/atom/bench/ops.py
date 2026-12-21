@@ -238,7 +238,9 @@ drafter each leaf of its own decode shape past a step's (`parts`) that the
 graphs at its width, its B, do not hold, at its rows padded to that width,
 and under DP each leaf of a decode's drafter's graphs a run asks at its
 later passes' G at that G and the rows it ran there (`_drafter_at`), in
-place of its own shape's point,
+place of its own shape's point, and each leaf of a decode step's shape
+stating G that the graphs at its width do not hold, those that hold G
+(`fit.ops.holds_g`) among them, at that shape,
 at the steps' lowest and highest row context (`_rows`); then each rung's
 routed leaf whose ids are every row its MoE runs, a drafter's aside, at each
 count of real rows its steps' MoE ran (`_real`) and at one row's tokens; then
@@ -253,7 +255,8 @@ hold too, at its rows padded to its W, and under DP each leaf of a prefill's
 drafter's graphs at each G a run asks it at, its later passes' among them
 (`_drafter_at`), and at its shape only where its target runs it too or a run
 asks it there, over a ladder of their token counts, chunk remainders among them,
-its shapes that state the rows a DP group gathers apart, as `fit ops` prices them,
+a leaf at a shape stating the rows a DP group gathers apart where it holds
+them, as `fit ops` prices it,
 one of a kind that depends on context at each at the most cached tokens of
 steps of its rows, and over a ladder of them once those points and the fresh
 ones show the kind still does; then the point halfway between two neighbours
@@ -268,10 +271,11 @@ as a decode width does; and then, at the rows of each prefill family of a kind
 that depends on context or moves with its rows, each token count its leaf's families at other rows hold
 between its own least and most, at each of its cached-token counts but those
 halving over cached tokens placed on one token count's line (`_filled`),
-densifying again after. A family whose shapes state the rows a DP group gathers
-is not halved over its tokens, and is filled only at a token count its own
-points hold, on their graph, as `trace ops` traces such a shape only at a
-record's step. DIR gets each round's ops.jsonl in `round<n>`, a run
+densifying again after. A family of leaves that hold the rows a DP group
+gathers is not halved over its tokens, and is filled only at a token count its
+own points hold, on their graph, as `trace ops` traces a shape stating them
+only at a record's step; any other prefill family is halved and filled at
+shapes stating none. DIR gets each round's ops.jsonl in `round<n>`, a run
 resumed into DIR numbering on from the last round there, and after each round
 every point held, a measured one with its store token and the run's layout,
 in plan.jsonl, those S held before the run among them.
@@ -292,12 +296,10 @@ import dataclasses
 import datetime
 import functools
 import gc
-import hashlib
 import importlib
 import inspect
 import itertools
 import json
-import multiprocessing
 import os
 import re
 import shlex
@@ -307,7 +309,6 @@ import tempfile
 import time
 import warnings
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from unittest.mock import patch
@@ -320,7 +321,6 @@ from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     GateState,
-    Key,
     Kind,
     Provenance,
     Rule,
@@ -328,7 +328,7 @@ from compass.cost.artifacts import (
     member_name,
     roots_for,
 )
-from compass.cost.node import add_gpu_flag
+from compass.cost.node import _child, add_gpu_flag
 from compass.engines.atom.bench.routing import Reach, uniform_ids
 from compass.pricing.op import ir
 from compass.pricing.op.capture.peers import COMM_FUSED, MORI
@@ -348,6 +348,7 @@ from compass.pricing.op.exchange import (
     _widest,
     exchange,
     exchange_at,
+    point_key,
     routed_rows,
     signature,
 )
@@ -4340,22 +4341,6 @@ def layout_of(config) -> dict:
     return {k: v for k, v in key_fields(config).items() if k in LAYOUT}
 
 
-#: How a leaf's `signature`, compact JSON, shows the process group it runs on:
-#: an argument naming it, as aiter's all-reduces and fused all-reduce norms and
-#: torch's functional collectives each take one; or an operator ATOM runs on
-#: its TP group naming none, its all-reduce under two-batch overlap
-#: (`atom.model_ops.module_dispatch_ops.tbo_all_reduce`), or aiter's
-#: comm-fused MoE on its TP or DP group, which states the group's width alone.
-ON_GROUP = ('"group_name":', '"op":"aiter.tbo_all_reduce.', f'"op":"{COMM_FUSED}"')
-
-
-def on_group(leaf: str, collective=False) -> bool:
-    """Whether the leaf of signature `leaf` runs on a process group: a
-    `collective` (`exchange`), some of which the capture lifts with their
-    group dropped, or one its signature shows on a group (`ON_GROUP`)."""
-    return collective or any(mark in leaf for mark in ON_GROUP)
-
-
 def at_reach(reach, shape, op) -> str | None:
     """The digest of the reach table `reach` where the leaf `op` draws its
     expert ids at it at `shape`: a decode point of a leaf of the target's that
@@ -4399,30 +4384,6 @@ def _reach(runner, moe) -> Reach | None:
             drafts=spec.num_speculative_tokens if spec else 0,
         )
     return reach
-
-
-def point_key(
-    fields, layout, shape, context, leaf, collective=False, reach=None
-) -> Key:
-    """The `op_measurement` key of the point `(shape, context, leaf)` measured
-    at `fields`, its model, platform and source root, its digest holding the
-    parallel `layout` only when the leaf runs on a process group (`on_group`):
-    a group is named by its role (`tp:0`), not by its ranks, while any other
-    leaf's signature holds the shapes the layout gives it, so its point
-    answers at every layout; and `reach`, the digest of the reach table its
-    expert ids were drawn at, where they were (`at_reach`)."""
-    grouped = on_group(leaf, collective)
-    point = point_digest(shape, context, leaf, layout if grouped else None, reach)
-    return Key.of(Kind.OP_MEASUREMENT, **fields, point=point)
-
-
-def point_digest(shape, context, leaf, layout=None, reach=None) -> str:
-    """The digest of a point an `op_measurement` key holds, of `layout` and
-    `reach` too when they are not None."""
-    point = [str(shape), context, leaf] + ([] if layout is None else [layout])
-    point += [] if reach is None else [{"reach": reach}]
-    text = json.dumps(point, sort_keys=True).encode()
-    return "sha256:" + hashlib.sha256(text).hexdigest()
 
 
 def _stored(store, at, shape) -> dict:
@@ -4543,14 +4504,23 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             step_tokens[s.seqs].add(s.tokens)
     # one that is a step's shape too is measured whole, as that step's
     own = {s: outputs for s, outputs in own.items() if s not in prefills}
+    # a decode step stating G: the leaves its width's graphs lack, those that
+    # hold G among them, at its shape; a run prices the others at the width.
+    # Both ordered as found, not by a per-process string hash
+    gathered = dict.fromkeys(
+        s for s, _ in steps if s.phase == "decode" and s.gathered is not None
+    )
+    apart = dict.fromkeys([*own, *gathered])
     # first, so a graph only `trace ops --population` traces refuses before any
     # point; the rungs too, which a decode's drafter's leaf below may join
     widths = {
-        decode(s.seqs)._replace(verifies=s.verifies) for s in own if s.phase == "decode"
+        decode(s.seqs)._replace(verifies=s.verifies)
+        for s in apart
+        if s.phase == "decode"
     }
-    shapes = prefills | set(own) | widths | set(rungs)
+    shapes = prefills | set(apart) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
-    for s in own:
+    for s in apart:
         if s.phase == "prefill":
             prefills.add(s)
             continue
@@ -4624,7 +4594,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
 
     decodes = [
         *rungs,
-        *sorted({s for s in [*own, *moved] if s.phase == "decode"}, key=str),
+        *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
     ]
     measure_round(
         {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
@@ -5045,20 +5015,23 @@ def _family(shape, context, op: str, sig: str, dependent: dict, largest=None):
     a prefill leaf over its tokens, at its rows unless its kind's prefill
     points show it does not move with them, and at its rows and cached tokens
     when its kind depends on context, as its prefill points read it, else its
-    decode points, else by default, a shape that states G apart from one that
-    does not, as `fit ops` keeps them; a collective over its message bytes
+    decode points, else by default; at a shape stating G, a leaf that holds
+    it apart, and any other at the shape less its G, as `fit ops` keys them
+    (`fit.ops.holds_g`); a collective over its message bytes
     (`exchange`), MORI's at a G apart, at its group's `largest` rank where
     stated (`exchange_at`). A prefill leaf reads as `fit.ops.prefill_leaf`
     reads it."""
+    from compass.pricing.op.fit.ops import holds_g, prefill_leaf
+
+    leaf = json.loads(sig)
     if op.startswith(COLLECTIVES):
-        leaf = json.loads(sig)
         return tuple(exchange_at(leaf, exchange(leaf), shape.gathered, largest))
+    if not holds_g(leaf, shape.gathered):  # on its own rows, at any G
+        shape = shape._replace(gathered=None)
     if shape.phase == "decode":
         context, mean = _split(context)
         return json.dumps([str(shape), sig] + ([mean] if mean else [])), context
-    from compass.pricing.op.fit.ops import prefill_leaf
-
-    leaf = prefill_leaf(json.loads(sig), shape.tokens)[0]
+    leaf = prefill_leaf(leaf, shape.tokens)[0]
     head = "prefill" if shape.gathered is None else "prefill G"
     if not dependent.get(("prefill", op), dependent.get(op, True)):
         rows = shape.seqs if dependent.get(("rows", op), True) else None
@@ -5142,12 +5115,13 @@ def _densify(
     cached-token count both hold, at a count halving placed at neither: a
     switch that moves with cached tokens, as one at a fixed sum of the two
     does, is halved over cached tokens at each token count alone, where `fit
-    ops` reads it after the token count. A prefill family whose shapes state G
-    is not halved over its tokens, nor a collective's family whose shapes
-    state G (`exchange_at`): `trace ops` traces such a shape only at a record's
-    step. Any other is `_bent` on its line as `fit ops` reads it, taking
-    in a gap beside a bend each count of a step (`step_tokens`) at its rows, or
-    at any for a family stating none. A compressor's decode family
+    ops` reads it after the token count. A prefill family of leaves that hold
+    G (`_family`) is not halved over its tokens, nor a collective's family
+    whose shapes state G (`exchange_at`): `trace ops` traces such a shape only
+    at a record's step. Any other is `_bent` on its line as `fit ops` reads
+    it, taking in a gap beside a bend each count of a step (`step_tokens`) at
+    its rows, or at any for a family stating none; a prefill family is halved
+    at a shape stating no G, wherever its points ran. A compressor's decode family
     (`_compressor`) is a line for each way its points' rows complete a
     compressed entry, as `fit ops` reads it (`fit.ops.completion`), each
     halved at the context nearest halfway at which a point's rows
@@ -5275,7 +5249,7 @@ def _densify(
                 want[step, other["context"]].add(fam)
             elif shape.phase == "decode":
                 want[shape, (mid, *ragged) if ragged else mid].add(fam)
-            elif shape.gathered is None:
+            elif tokened:  # at a shape stating no G, wherever its points ran
                 want[prefill(mid, shape.seqs), record["context"]].add(fam)
     return want
 
@@ -5289,11 +5263,12 @@ def _filled(families, tried: set, max_model_len: int) -> dict:
     its first row has room for under `max_model_len`, unless `tried`. `fit
     ops` reads such a leaf over T, then its rows, then cached tokens: a step's
     rows are bracketed only where the token counts either side of it hold
-    them. A family whose shapes state G reads the token counts of families
-    whose shapes state G, as `fit ops` does, and is filled only at a token
-    count its own points hold, on their graph: `trace ops` traces such a
-    shape only at a record's step. So too a family of a kind free of cached
-    tokens that its rows move (`_dependent`)."""
+    them. So too a family of a kind free of cached tokens that its rows move
+    (`_dependent`). A family of leaves that hold G (`_family`) reads the token
+    counts of such families, as `fit ops` does, and is filled only at a token
+    count its own points hold, on their graph: `trace ops` traces a shape
+    stating G only at a record's step. Any other is filled at a shape stating
+    no G."""
     from compass.engines.atom.capture.forward import prefill
     from compass.pricing.op.fit.ops import skeleton
 
@@ -5521,22 +5496,3 @@ def _measured(config, todo, llc: int, gpus: int = 1) -> list[dict]:
                 )
                 todo = todo if found else todo[1:]
     return got
-
-
-def _child(fn, *args):
-    """`fn(*args)` in a spawned process of its own: the device is free again
-    at its end, and a capture's process-wide patches end with it."""
-    spawn = multiprocessing.get_context("spawn")
-    # A script read on stdin (`python3 -`, as deploy.sh builds its run file) names itself `<stdin>`, a file spawn
-    # cannot re-import in the child (BrokenProcessPool); `fn` is imported by name, so the child needs no main module.
-    main = sys.modules["__main__"]
-    path = getattr(main, "__file__", None)
-    hidden = path is not None and not os.path.exists(path)
-    if hidden:
-        del main.__file__
-    try:
-        with ProcessPoolExecutor(1, mp_context=spawn) as child:
-            return child.submit(fn, *args).result()
-    finally:
-        if hidden:
-            main.__file__ = path

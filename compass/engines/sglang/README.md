@@ -7,7 +7,7 @@ image with no GPU device and installs Compass editable from this tree.
 
 | Group | Entry | Under a run | Without one |
 |---|---|---|---|
-| `sglang.srt.plugins` | `compass.engines.sglang.plugin:general` | installs the clock hooks and registers the run's hooks with SGLang's hook registry (`HOOKS.md`) in every process SGLang starts | returns at once |
+| `sglang.srt.plugins` | `compass.engines.sglang.plugin:general` | installs the clock hooks and registers the run's hooks with SGLang's hook registry (`HOOKS.md`) in every process SGLang starts, the DP controller's dispatch check among them | returns at once |
 | `sglang.srt.platforms` | `compass.engines.sglang.plugin:platform` | names `Platform`, an out-of-tree platform answering the device of the run file's `machine` | returns None |
 
 Where `SGLANG_PLUGINS` is set, it names `compass`, or SGLang skips the entries.
@@ -33,6 +33,12 @@ Then SGLang serves in the same environment:
 
 The server's warmup request is not the run's traffic, so a run refuses to start
 without `--skip-server-warmup`.
+
+A DP run dispatches round robin, SGLang's default `--load-balance-method` for
+a run that is not prefill-decode. The `total_requests` and `total_tokens`
+methods pick a rank from loads that the schedulers publish over shared memory,
+and no channel carries them, so the DP controller refuses any other method as
+it starts, naming it, and the server stops.
 
 ## The simulated serve
 

@@ -990,24 +990,40 @@ class WrappedSocket:
     """One end of a channel's zmq socket, with the ``(channel, arrival, seq)`` header.
 
     The header is its own frame: first, or after the identity frame on a ROUTER.
-    Frames read are held back until the runtime releases them, then handed over
-    in ``(arrival, seq)`` order; frames sent outside the run pass straight through,
-    in the run only once `LPRuntime.holds_unstamped` lets them.
+    A message read, every frame but the header, is held back until the runtime
+    releases it, then handed over in ``(arrival, seq)`` order; one sent outside
+    the run passes straight through, in the run only once
+    `LPRuntime.holds_unstamped` lets it.
     A socket that several LPs send to receives each of `more`'s channels too.
     """
 
     def __init__(self, rt: LPRuntime, raw: zmq.Socket, ch: str, *more: str) -> None:
         self.rt, self.raw, self.ch, self.into = rt, raw, ch, (ch, *more)
         self.relay: RelayQueue | None = None
-        self.buf: list[tuple] = []  # (ch, arrival, seq, payload frame) read, not taken
+        self.buf: list[tuple] = []  # (ch, arrival, seq, frames) read, not taken
+        self.sndmore: list[bytes] = []  # a message's frames before its last send
 
-    def send(self, data, *, at: float | None = None, **kw) -> None:
-        self.send_multipart([data], at=at, **kw)
+    def _header_at(self) -> int:
+        return 1 if self.raw.type == zmq.ROUTER else 0
 
-    def send_multipart(self, frames: list, *, at: float | None = None, **kw) -> None:
-        """Send `frames` stamped as arriving at `at`, by default after the
-        channel's lookahead (`LPRuntime.stamp_send`); a relay's stamp is the
-        one its queue took."""
+    def send(self, data, flags: int = 0, *, at: float | None = None, **kw):
+        """pyzmq's `send`. A frame sent with `SNDMORE` is copied and held until
+        the send that ends its message, so the message goes out with one
+        header; the caller may reuse its buffer at once, and its tracker, under
+        `track=True`, is done."""
+        if flags & zmq.SNDMORE:
+            self.sndmore.append(bytes(data))
+            return zmq.MessageTracker() if kw.get("track") else None
+        if flags:  # a send without flags reaches the raw socket as it always did
+            kw["flags"] = flags
+        return self.send_multipart([data], at=at, **kw)
+
+    def send_multipart(self, frames: list, *, at: float | None = None, **kw):
+        """Send the frames held by `send` and `frames` as one message, stamped
+        as arriving at `at`, by default after the channel's lookahead
+        (`LPRuntime.stamp_send`); a relay's stamp is the one its queue took.
+        Returns pyzmq's tracker or None."""
+        frames, self.sndmore = [*self.sndmore, *frames], []
         ch = self.ch
         if not self.rt.in_run:
             stamp = (None, None)
@@ -1017,28 +1033,19 @@ class WrappedSocket:
         else:
             stamp = self.rt.stamp_send(self.ch, at)
         hdr = pickle.dumps((ch, *stamp))  # arrival None: outside the run
-        k = 1 if self.raw.type == zmq.ROUTER else 0
-        self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
-
-    def recv_multipart(self, *args, **kw) -> list:
-        """A frame sent outside the run, ATOM's connect handshake: the frames, header removed."""
-        frames = self.raw.recv_multipart(*args, **kw)
-        ch, arrival, seq = pickle.loads(
-            frames.pop(1 if self.raw.type == zmq.ROUTER else 0)
-        )
-        if arrival is not None:
-            raise RuntimeError(f"{ch} seq {seq} read by recv_multipart, past the clock")
-        return frames
+        k = self._header_at()
+        return self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
 
     def pull(self) -> None:
-        """Read every frame already here, without blocking; check and buffer each.
-        The socket's events say when it is empty, so no read fails with `zmq.Again`."""
+        """Read every message already here, without blocking; check and buffer
+        each. The socket's events say when it is empty, so no read fails with
+        `zmq.Again`."""
         while self.raw.get(zmq.EVENTS) & zmq.POLLIN:
-            hdr, payload = self.raw.recv_multipart(zmq.NOBLOCK, copy=False)
-            ch, arrival, seq = pickle.loads(hdr.bytes)
+            frames = self.raw.recv_multipart(zmq.NOBLOCK, copy=False)
+            ch, arrival, seq = pickle.loads(frames.pop(self._header_at()).bytes)
             if arrival is not None:
                 self.rt.check_arrival(ch, arrival, seq)
-            self.buf.append((ch, arrival, seq, payload))
+            self.buf.append((ch, arrival, seq, frames))
             self.buf.sort(key=lambda f: (-math.inf, 0) if f[1] is None else f[1:3])
 
     def _first_ready(self) -> int | None:
@@ -1055,19 +1062,33 @@ class WrappedSocket:
         return self._first_ready() is not None
 
     def _take(self, copy: bool):
-        ch, arrival, seq, payload = self.buf.pop(self._first_ready())
-        return ch, arrival, seq, payload.bytes if copy else payload
+        ch, arrival, seq, frames = self.buf.pop(self._first_ready())
+        return ch, arrival, seq, [f.bytes for f in frames] if copy else frames
+
+    @staticmethod
+    def _single(frames: list):
+        if len(frames) != 1:
+            raise RuntimeError(
+                f"recv of a {len(frames)}-frame message; read it with recv_multipart"
+            )
+        return frames[0]
 
     def recv(self, copy: bool = True):
-        """A receiving thread's wait point, or the clock owner's on an inline channel."""
+        """`recv_multipart` of a one-frame message: that frame."""
+        return self._single(self.recv_multipart(copy=copy))
+
+    def recv_multipart(self, *, copy: bool = True) -> list:
+        """A receiving thread's wait point, or the clock owner's on an inline
+        channel: the next message's frames, header removed. A connect
+        handshake's, sent outside the run, is read the same way."""
         if self.rt.table.recv_mode(self.ch) is ReceiveMode.INLINE:
             return self._recv_inline(copy)
         if not self.ready():  # nothing to take: the poller is the wait point
             WrappedPoller(self.rt, [self]).poll()
-        ch, arrival, seq, payload = self._take(copy)
+        ch, arrival, seq, frames = self._take(copy)
         if arrival is not None:
             self.rt.handed_over(ch, seq)
-        return payload
+        return frames
 
     # ---- inline receive: the clock owner takes released frames itself ----
 
@@ -1076,7 +1097,8 @@ class WrappedSocket:
         while True:
             self.pull()
             with self.rt.lock:
-                if not any(self.rt.unread[c] for c in self.into):
+                # A channel this LP sends on brings it only a handshake, never released.
+                if not any(self.rt.unread.get(c) for c in self.into):
                     return
             self.raw.poll()
 
@@ -1086,14 +1108,14 @@ class WrappedSocket:
         return self._take_inline(copy)
 
     def _take_inline(self, copy: bool):
-        ch, arrival, seq, payload = self._take(copy)
+        ch, arrival, seq, frames = self._take(copy)
         if arrival is not None:
             with self.rt.lock:
                 self.rt.count_done_locked(ch, seq)
                 self.rt.took_inline = True
-        return payload
+        return frames
 
-    def poll(self, timeout_ms: int | None = None) -> bool:
+    def poll(self, timeout: int | None = None) -> bool:
         """A bounded poll is an idle point until an arrival or its bound. The
         bound is an essential deadline while the owner holds work, else a daemon
         one, which paces the loop without keeping the run alive. Zero never idles.
@@ -1101,13 +1123,13 @@ class WrappedSocket:
         Outside the run there is no clock to ask: it waits on the socket itself.
         """
         self.settle()
-        if not self.ready() and timeout_ms != 0:
+        if not self.ready() and timeout != 0:
             if not self.rt.in_run:
-                self.raw.poll(timeout_ms)
-            elif timeout_ms is None:
+                self.raw.poll(timeout)
+            elif timeout is None:
                 self.rt.next_event(math.inf)
             else:
-                bound = self.rt.now + timeout_ms / 1000.0
+                bound = self.rt.now + timeout / 1000.0
                 self.rt.next_event(bound if self.rt.holds_work() else math.inf, bound)
             self.settle()
         return self.ready()
@@ -1188,10 +1210,10 @@ class AsyncWrappedSocket(WrappedSocket):
         return done
 
     def recv(self, flags: int = 0, copy: bool = True, track: bool = False):
-        return self._read(flags, copy, lambda frame: frame)
+        return self._read(flags, copy, self._single)
 
     def recv_multipart(self, flags: int = 0, copy: bool = True, track: bool = False):
-        return self._read(flags, copy, lambda frame: [frame])
+        return self._read(flags, copy, list)
 
     def _read(self, flags: int, copy: bool, shape):
         import asyncio

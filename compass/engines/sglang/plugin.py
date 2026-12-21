@@ -11,11 +11,13 @@ data-parallel controller's, and each data-parallel rank's scheduler's, each
 wiring its sockets to its channels. A rank's schedulers past TP rank 0 open no
 socket and step on the input rank 0 broadcasts each pass, so they join its LP
 and hold no clock. The schedulers build the simulated worker (`runner.Worker`);
-the scheduler and the controller idle on their LP's clock. `platform`, a
-``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang
-platform answering the run's device from its machine spec, so a simulated run
-needs no driver. Without a run file (`compass.core.runfile.ENV`) both return
-at once and SGLang runs as it would.
+the scheduler and the controller idle on their LP's clock. Before the DP
+controller starts, it refuses a dispatch method the run's channels do not
+carry (`topology.check_dispatch`). `platform`, a ``sglang.srt.platforms``
+entry, names `Platform`, an out-of-tree SGLang platform answering the run's
+device from its machine spec, so a simulated run needs no driver. Without a
+run file (`compass.core.runfile.ENV`) both return at once and SGLang runs as
+it would.
 """
 
 import functools
@@ -26,6 +28,7 @@ import compass.engines
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.core.clock.identity import LpId
+from compass.engines.sglang import topology
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
 from compass.engines.sglang.topology import CONTROLLER, DETOKENIZER
 
@@ -44,6 +47,10 @@ REQUEST_JOBS = frozenset(
 #: a timer that does not keep the run alive.
 DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 
+CONTROLLER_INIT = (
+    "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
+)
+
 
 def general() -> None:
     hooks.install(CLOCK_MODULES)
@@ -52,6 +59,8 @@ def general() -> None:
         return
     from sglang.srt.managers import io_struct
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    HookRegistry.register(CONTROLLER_INIT, check_dispatch, HookType.BEFORE)
 
     # A pickled frame goes out on pyzmq's own socket, past its channel's stamp:
     # a run's sockets carry SGLang's msgpack frames, whatever the environment.
@@ -85,6 +94,14 @@ def general() -> None:
     around(controller + "__init__", _lp(run, _controller, _controller_wired))
     replace(controller + "event_loop", _controller_loop)
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
+
+
+def check_dispatch(*args, **kwargs) -> None:
+    """Refuse the DP controller's ``--load-balance-method`` unless the run's
+    channels carry what it reads."""
+    from sglang.srt.runtime_context import get_parallel
+
+    topology.check_dispatch(get_parallel().load_balance_method)
 
 
 def _runtime(lp: LpId, endpoints: dict[str, str], run: dict) -> clock.LPRuntime:
@@ -150,7 +167,7 @@ def _detokenizer(run: dict, port_args):
 
 def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
     # Every DP rank's scheduler sends its outputs to the one socket it binds.
-    manager.recv_from_scheduler._wrap(rt, _into(rt))
+    manager.recv_from_scheduler.wrap(rt, _into(rt))
 
 
 def _controller(run: dict, port_args):
@@ -168,7 +185,7 @@ def _controller_wired(manager, rt: clock.LPRuntime) -> None:
         )
     # A rank's socket is bound at an address SGLang draws as it starts the rank.
     for r, socket in enumerate(manager.workers):
-        socket._wrap(rt, (clock.channel_of(rt, f"request#dp{r}"),))
+        socket.wrap(rt, (clock.channel_of(rt, f"request#dp{r}"),))
 
 
 def _controller_loop(self) -> None:
@@ -276,7 +293,7 @@ def _frontend(run: dict):
         orig(self, server_args, port_args, *args, **kwargs)
         # The detokenizer's outputs and every DP rank's replies reach one socket.
         http = clock.channel_of(rt, "http")
-        self.recv_from_detokenizer._wrap(rt, tuple(c for c in _into(rt) if c != http))
+        self.recv_from_detokenizer.wrap(rt, tuple(c for c in _into(rt) if c != http))
         http_server.app.add_middleware(loop.HttpChannel, stamp=stamp)
         rt.start_run()
 
@@ -333,4 +350,3 @@ def __getattr__(name: str):
     # first read, not at entry-point load.
     if name != "Platform":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return _platform()

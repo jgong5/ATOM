@@ -74,6 +74,10 @@ key `store_paired`, D3.7's decision 12 has LP `mooncake_store` answer calls in p
 prefill frontend's LBTS holds on the Store only while a call of its own engine is on its
 way or unanswered.
 
+**Revised 2026-12-21 by [#5150](https://github.com/jgong5/ATOM/issues/5150):** D4's
+*What-ifs* are the keys of one registry, which `run.json` records and every grader refuses,
+`host.skip` set by `--host-skip` (`23` D162, D165).
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -1872,7 +1876,7 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    |---|---|---|---|
    | traffic | `stream`, `final`, `answer`: `http` | `cancel`, to the earliest grace deadline of its running phases, kept while none runs; ends at its `+inf` grant | `compass_harness/strategy.py::ClockPhaseRunner._wait_for_event_with_timeout` cancels only when a phase's grace deadline fires, a timed event |
    | `router` | `http`: `http`; `cancel`: `http`, `relay`; `relay`, `stream`, `final`, `answer`: their own | none | first Ruling; `compass_router.rs` |
-   | `frontend-P<k>` | `http`: `request`, `control`, `answer`; `output`: `request`, `control`; `finish`: `relay`, `request`, `control` | none | a refusal is sent on `answer` as its request comes (`loop.py::_stamping_events`); a relay is stamped only on a body with `kv_transfer_params` (`carriers.py::with_relay_stamp`), set at a request's finish (`kv/connector.py::request_finished`), absent from a rejected seq's output (`CoreManager._deliver_terminal_output`) |
+   | `frontend-P<k>` | `http`: `request`, `control`, `answer`; `output`: `request`, `control`, `answer`; `finish`: `relay`, `request`, `control`, `answer` | none | a refusal is sent on `answer` as its request comes or once its engine stepped on it (`loop.py::_stamping_events`); a relay is stamped only on a body with `kv_transfer_params` (`carriers.py::with_relay_stamp`), set at a request's finish (`kv/connector.py::request_finished`), absent from a rejected seq's output (`CoreManager._deliver_terminal_output`) |
    | `frontend-D<k>` | `relay`: `request` and `control` after the least intake, `stream`, `final`; `output`: `stream`, `final` | none | `HttpChannel` charges a relayed request its service and intake before the app runs, and a cancel as decision 8 says; the output thread's engine sends are refused off the clock owner (`LPRuntime._require_owner`); the loop aborts only a stream that did not reach its end (`api_server.py::cleanup_stream`) |
    | `engine-P<k>` | every kind: `finish` after the least output step | decision 6 | a finish leaves only `postprocess`, after an output step's pull |
 
@@ -2365,12 +2369,14 @@ its launch (#4647). Under DP, each forward's
 `target_end` joins the device end's `all_reduce(MAX)` under MTP, and each rank writes the
 group's latest back as its output end. Its accepted drafts are `14` D83's draw.
 
-**What-ifs.** The run-file key `host.skip` zeroes the named segments, and
-`host_additive` (`13`'s `--host-additive`, refused on a pipeline stage) starts each
-forward's device no earlier than its `launch_end` and holds its exit until its `end`,
-so it charges its host segments plus its device time, where the recurrence above
-overlaps them ([#4920](https://github.com/jgong5/ATOM/issues/4920)). Such a run is a
-what-if: never graded, and refused by the graders.
+**What-ifs.** The run-file key `host.skip` (`13`'s `--host-skip`) zeroes the named
+segments, and `host_additive` (`13`'s `--host-additive`, refused on a pipeline stage)
+starts each forward's device no earlier than its `launch_end` and holds its exit until
+its `end`, so it charges its host segments plus its device time, where the recurrence
+above overlaps them ([#4920](https://github.com/jgong5/ATOM/issues/4920)). Such a run is a
+what-if: never graded, and refused by the graders. Both are keys of `23` D162's registry,
+beside the KV and device-time factors (`23` D166, D167), which `run.json` records as
+`what_if`.
 
 **Measured, not hooked.** The parity recorder, `RecordingModelRunner`
 (`atom/compass/parity/runner.py`), stamps host time around the staging gate, the launch

@@ -37,7 +37,7 @@ class Socket:
     def __init__(self):
         self.channels = None
 
-    def _wrap(self, rt, channels):
+    def wrap(self, rt, channels):
         self.channels = set(channels)
 
 

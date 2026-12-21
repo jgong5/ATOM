@@ -154,7 +154,6 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "vllm.v1.metrics.stats",
             "vllm.v1.request",
             "vllm.v1.spec_decode.metrics",
-            "vllm.v1.utils",
             "vllm.v1.worker.cpu.encoder_runner",
             "vllm.v1.worker.cpu.standalone_model_runner",
             "vllm.v1.worker.gpu.kv_connector",
@@ -206,6 +205,10 @@ _ALIAS = (
     "reads the run's clock: an alias of the hooked `time`'s clock, taken on each "
     "call, which the scan cannot tell from one taken once"
 )
+_SHUTDOWN = (
+    "the wall-time grace a shutdown gives a child process to exit, which "
+    "comes after the run's +inf grant, where the run's clock times no wait"
+)
 # fmt: off
 _KEPT_REAL = (
     ("vllm/logger.py", "_trace_calls", "datetime.datetime.now", _LOG, 1),
@@ -228,6 +231,8 @@ _KEPT_REAL = (
      _FLYDSL, 2),
     ("vllm/v1/attention/ops/flydsl_ultraquant_decode.py", "_get_kernel", "time.perf_counter",
      _FLYDSL, 2),
+    ("vllm/v1/utils.py", "shutdown", "time.monotonic", _SHUTDOWN, 2),
+    ("vllm/v1/utils.py", "_shutdown_subprocesses", "time.monotonic", _SHUTDOWN, 2),
 )
 # fmt: on
 ALLOW_SITES: dict[tuple[str, str, str], tuple[str, int]] = {

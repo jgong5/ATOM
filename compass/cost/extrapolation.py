@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """How much of a simulated run its cost sources priced past their support
 domains, on the rank that sets each step's time as well as on every rank:
 `python -m atom.compass.report.extrapolation OUT [T0 T1]`
@@ -50,7 +52,6 @@ not JSON or cannot be placed in the window.
 """
 
 import json
-import sys
 from pathlib import Path
 
 from compass.cost.provenance import EXTRAPOLATED
@@ -70,7 +71,6 @@ SHARES = {
 }
 #: How a draft term is named, on a line that states no ``target_terms``.
 DRAFT_NAMES = ("draft.", "draft ")
-USAGE = "usage: python -m atom.compass.report.extrapolation OUT [T0 T1]"
 
 
 class _Tally:
@@ -245,17 +245,3 @@ def of_run(out, window: tuple[float, float] | None = None) -> dict:
         "every_rank": every.as_record(),
         "by_rank": by_rank,
     }
-
-
-def main(argv: list[str]) -> None:
-    if len(argv) not in (1, 3):
-        sys.exit(USAGE)
-    try:
-        window = (float(argv[1]), float(argv[2])) if len(argv) == 3 else None
-        print(json.dumps(of_run(argv[0], window), indent=1, sort_keys=True))
-    except (OSError, ValueError) as refused:
-        sys.exit(f"extrapolation: {argv[0]}: refused: {refused}")
-
-
-if __name__ == "__main__":
-    main(sys.argv[1:])

@@ -42,7 +42,7 @@ class _Socket:
 
     # The wrapper's own fields; every other attribute is read from and set on
     # the pyzmq socket it holds, its `_TO`.
-    _OWN = ("raw", "rt", "ch", "into", "relay", "buf", "__class__")
+    _OWN = ("raw", "rt", "ch", "into", "relay", "buf", "sndmore", "__class__")
     _TO = "raw"
 
     def __init__(self, raw: _zmq.Socket) -> None:
@@ -63,6 +63,17 @@ class _Socket:
     def __exit__(self, *exc) -> None:
         self.close()
 
+    @staticmethod
+    def shadow(sock) -> "_Socket":
+        """A sync socket over `sock`'s; of a channel socket, asyncio's among
+        them, that channel's, holding the same messages read."""
+        if not isinstance(sock, clock.WrappedSocket):
+            return _Socket(_zmq.Socket.shadow(sock))
+        view = _Socket(sock.raw)
+        view.wrap(sock.rt, sock.into)
+        view.buf, view.relay = sock.buf, sock.relay
+        return view
+
     def bind(self, addr: str) -> None:
         self.raw.bind(addr)
         self._name(addr)
@@ -77,12 +88,14 @@ class _Socket:
         if kind is None or isinstance(self, clock.WrappedSocket):
             return
         # The object the framework already holds becomes the channel's socket in place.
-        self._wrap(rt, clock.socket_channels(rt, kind))
+        self.wrap(rt, clock.socket_channels(rt, kind))
         relay = rt.relays.get(self.ch)
         if relay is not None:
             relay.wsock, self.relay = self, relay
 
-    def _wrap(self, rt, channels) -> None:
+    def wrap(self, rt, channels) -> None:
+        """Make this socket, in place, `rt`'s socket of `channels`: an adapter
+        calls it for a socket whose channels no one address kind names."""
         self.__class__ = _ChannelSocket
         clock.WrappedSocket.__init__(self, rt, self.raw, *channels)
 
@@ -112,7 +125,7 @@ class _AsyncSocket(_Socket):
     def __init__(self, aio: _zmq.asyncio.Socket) -> None:
         self.aio = self.raw = aio
 
-    def _wrap(self, rt, channels) -> None:
+    def wrap(self, rt, channels) -> None:
         self.__class__ = _AsyncChannelSocket
         clock.AsyncWrappedSocket.__init__(self, rt, self.aio, *channels)
 

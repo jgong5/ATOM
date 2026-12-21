@@ -467,16 +467,21 @@ def real_rows(own: int, gathered: int | None, tokens: int | None, dummies: int):
 
 def _ran_at(leaf: dict, bound: tuple) -> tuple:
     """`bound` at the rows `leaf` ran: a padded target's or drafter's
-    (`_bound`) at its width where an activation, metadata or output of the
-    leaf leads with the width's counts and none with the rows', at both
-    (`_bound`) where it leads with both's, else at its rows."""
+    (`_bound`) at its width where the leaf leads with the width's counts and
+    none with the rows' (`leading_counts`), at both (`_bound`) where it leads
+    with both's, else at its rows."""
     if len(bound) != 4:
         return bound
     rows, wide, both, (counts, wides) = bound
-    args = _tensors(list(leaf["args"].values()))
-    shapes = [a["shape"] for a in args if a["role"] in ("activation", "metadata")]
-    leads = {n for s in shapes + leaf["out"] for n in s[:1]}
+    leads = leading_counts(leaf)
     return (both if leads & counts else wide) if leads & wides else rows
+
+
+def leading_counts(leaf: dict) -> set:
+    """The counts an activation, metadata or output of `leaf` leads with."""
+    args = _tensors(list(leaf["args"].values()))
+    shapes = [a["shape"] for a in args if a.get("role") in ("activation", "metadata")]
+    return {n for s in shapes + leaf["out"] for n in s[:1]}
 
 
 def _ran_at_each(leaf: dict, bound: tuple) -> list:
