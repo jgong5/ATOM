@@ -138,7 +138,8 @@ premium, which no op term carries (D159), binned by step 0.5.
     |
     v
   per cell (c8, c128): |e + h + f| <= 10% for each metric; beside it, derived and
-  not gated, A4's error less e + h + f [#5075 step 0.5]
+  not gated, A4's error less e + h + f, a throughput's error taken on its
+  reciprocal, the reals' mean over the simulation's value [#5075 step 0.5]
 ```
 
 Worked by hand on #5075's c8 real1 at the pin, round 0's store and the re-keyed host
@@ -160,7 +161,9 @@ a decode: 3.44 s later, a 404,003-byte body. Inputs, script and output: #5225's 
   -30.9%, h = +0.512 / 12.754 = +4.0%, e + h = -26.9%.
 - The throughputs read the step and the request: B = 17.649 ms; e = -22.3%, h = +2.9%,
   f = +2.0%; e + h + f = -17.4%, which is 14.584 / 17.649 - 1, the three models' priced
-  seconds over the real ones.
+  seconds over the real ones. Run at those seconds alone, a simulation's throughput would
+  read 17.649 / 14.584 - 1 = +21.0% over the real; its A4 error on the reciprocal is
+  -17.4%, and the rest 0.
 - TTFT p90 reads the request beside the prefill and mixed steps, not beside this step.
 
 ### A4. Short simulations: four metrics within 10% of the fresh reals
@@ -420,9 +423,11 @@ same samples, device, host and frontend added:
 ```
 
 A3 is met when |e + h + f| is at most 10% in each cell and metric. Beside it, derived
-and not gated: A4's error less e + h + f, A4's error being the simulation's value over
-the mean of the same reals' values, less one, signed (`validate.runs._grade` keeps each
-value). The populations are the Ruling's:
+and not gated: A4's error less e + h + f, A4's error signed and taken in seconds, as the
+terms are (`validate.runs._grade` keeps each value). For TTFT p90 and TPOT p90 it is the
+simulation's value over the mean of the same reals' values, less one; for both
+throughputs, the reals' mean over the simulation's value, less one, since a rate is work
+over seconds: seconds priced under real raise it. The populations are the Ruling's:
 
 | metric | steps (e, h) | frontend samples (f) |
 |---|---|---|
@@ -456,8 +461,8 @@ value). The populations are the Ruling's:
   once; the wait a queue adds is the schedule's answer to them, A4's rest. A request
   waits through other requests' prefills, so its TTFT's error follows the error of that
   work, which e, h and f state; a base holding the wait would shrink them by its share,
-  most of a tail TTFT at c128 (inferred from its reals' TTFT p90 of 7.96 s against c8's
-  0.87 s on the same traces, #5208).
+  most of a tail TTFT at c128 (inferred from its graded 1800 s reals' TTFT p90 of 8.92 and
+  9.36 s against c8's 0.83 and 0.94 s on the same traces, #5208 at `a84450a31`).
 - #5075's script computes them at step 0.5, in place of the replay run; no Compass code.
 
 - Basis. The Ruling on #5206 sets the terms, their populations, the gate and the derived
@@ -481,7 +486,10 @@ value). The populations are the Ruling's:
   over the wall is the error of nothing. Nor each graded request's TTFT, queueing
   included, with each term summing the steps inside it: that counts a step once per
   request waiting through it, the queue's weighting, which is the schedule's, and reads
-  the decode steps the Ruling maps to TPOT p90 and the throughputs.
+  the decode steps the Ruling maps to TPOT p90 and the throughputs. Nor a throughput's
+  A4 error taken as a latency's, the simulation's value over the reals' mean: it runs
+  opposite in sign to e + h + f, so on the worked example's -17.4% its rest would read
+  about +38% where the terms explain the whole error.
 
 ---
 
@@ -500,9 +508,12 @@ None.
 
 ## Dependencies
 
-No spike result is an input here: #5075 runs the checks, and its verdict feeds D159.
-A3's worked example reads #5075's round-0 store and c8 real1 at the pin, as its inputs
-alone. No sync issue: every interface this topic uses is in this repository at the pin.
+- #5075, the spike running the checks: PR [#5208](https://github.com/jgong5/ATOM/pull/5208)
+  at `a84450a31`, verdict FIX, with no decode point measured at the pin (#5187). No
+  decision rests on its verdict, which feeds D159. D160 quotes its graded reals' TTFT
+  p90 to size the wait a TTFT base would hold, and A3's worked example reads its round-0
+  store and c8 real1 at the pin, as inputs alone.
+- No sync issue: every interface this topic uses is in this repository at the pin.
 
 ---
 
@@ -560,4 +571,4 @@ brief holds:
 | D157 | A `compass record` real is replayed by a run naming its steps as `replay` under its own `client.sh` command, cut and aligned at the graded client run's first HTTP intake in place of `arrivals.json` (#5129); it no longer serves A3, and holds only while both runs batch alike, under stated arrivals. | 2026-12-20 (#5102); revised 2026-12-21 (#5225) |
 | D158 | A5's simulation prices from its round's price list, which the 1800 s reals' plans measured, its fallback share printed beside its grade; the spike's script reports TTFT per 150 s window and the trace's wrap. | 2026-12-20 (#5102) |
 | D159 | #3667, #4606, the op-level DP prefill phase premium and decode error by ranks running wait for #5075's tables and a FIX verdict; a DP bias a runner rule could carry waits for the owner; another owner's issue is reassigned first. | 2026-12-20 (#5102) |
-| D160 | A3 reads, off the cell's graded reals with no simulator run, e, h and f, the device, the four ruled host segments' and the frontend laws' priced less real seconds over one base, those samples' real seconds added; queueing is not in TTFT p90's base; met when \|e + h + f\| <= 10% per cell and metric, A4's error less e + h + f printed beside it, derived. | 2026-12-21 (#5225) |
+| D160 | A3 reads, off the cell's graded reals with no simulator run, e, h and f, the device, the four ruled host segments' and the frontend laws' priced less real seconds over one base, those samples' real seconds added; queueing is not in TTFT p90's base; met when \|e + h + f\| <= 10% per cell and metric, A4's error less e + h + f printed beside it, derived, a throughput's error taken on its reciprocal. | 2026-12-21 (#5225) |
