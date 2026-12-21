@@ -14,7 +14,7 @@
         as many steps each by the most context a step's rows hold, so each
         measure-ops unit of one reads a context range of its own; a prefill
         part's by the most tokens a rank's rows hold, each run with the
-        part's decode steps too; each holds all of its steps' rank lines, as
+        part's decode step of fewest rows at the least context; each holds all of its steps' rank lines, as
         PART does.
     python3 parts.py trace OUT K RECORD...
         OUT/t<k>/ for k below K (OUT/t<k>_<j>/ for the j-th RECORD a part
@@ -127,10 +127,17 @@ def split(part: Path, k: int, out: Path) -> None:
                 most[line["step"]] = max(most[line["step"]], max(r[1] for r in rows))
                 if not all(r[2] for r in rows):
                     tokens[line["step"]] = max(tokens[line["step"]], sum(r[0] for r in rows))
-    # a prefill part is cut by its steps' tokens, each child holding its
-    # decode steps too, which `measure ops --plan` reads contexts off
+    # a prefill part is cut by its steps' tokens, each run holding one decode
+    # step, the one of fewest rows at the least context, which `measure ops
+    # --plan` reads contexts off: the decode parts measure the decode points
     by = tokens or most
-    keep = set(most) - set(tokens) if tokens else set()
+    rows = defaultdict(int)
+    for held in lines.values():
+        for line in held:
+            if not line["is_dummy_run"] and "rows" in line:
+                rows[line["step"]] += len(line["rows"])
+    decodes = set(most) - set(tokens)
+    keep = {min(decodes, key=lambda s: (rows[s], most[s], s))} if tokens else set()
     order = sorted(by, key=lambda step: (by[step], step))
     for i in range(k):
         steps = set(order[i * len(order) // k : (i + 1) * len(order) // k])
