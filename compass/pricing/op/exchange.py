@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""A captured leaf's identity and its exchange between ranks, as `measure ops`
+keys its points and `fit ops` reads them back: its `signature`, a collective's
+family and message bytes (`exchange`, `exchange_at`), the rows a routed leaf
+moves (`routed_rows`), and which leaf kinds depend on context (`_dependent`)."""
+
+import json
+from collections import defaultdict
+
+import torch
+
+from compass.cost.work import LAYER
+from compass.pricing.op.capture.peers import MORI
+
+#: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
+#: builds take as its pool places a layer's ring, the capture's pool its own.
+RING = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"
+#: The spread of a leaf's cold times across contexts, or a prefill leaf's
+#: across rows, over the largest, past which its kind depends on them; a
+#: repeat's spread stays within 4%.
+CONTEXT_MOVES = 0.10
+#: The spread of a leaf's cold times across contexts, or a prefill leaf's
+#: across rows, in ns, at or under which its kind does not depend on them
+#: whatever its share: one 3.5 us elementwise kernel on MI308X reads in two
+#: modes about 0.5 us apart, either one at any shape.
+CONTEXT_FLOOR_NS = 1000
+#: Leaf kinds that exchange rows between ranks (`exchange`).
+COLLECTIVES = (
+    "atom.model_ops.moe:",
+    "mori.ops.dispatch_combine:",
+    "aiter.all_reduce_.",
+    "_c10d_functional.all_",
+    "_c10d_functional.broadcast.",
+    "_c10d_functional.reduce_scatter",
+)
+#: The DP all-gather, whose `x` holds the calling rank's rows (`_own_rows`).
+GATHERV = "atom.model_ops.moe:all_gatherv"
+#: Lifted collectives every ATOM caller passes aiter's DP group.
+DP_GROUP = (GATHERV, "atom.model_ops.moe:reduce_scatterv")
+
+
+def _ref(value) -> bool:
+    return isinstance(value, dict) and value.keys() in ({"context"}, {"module"})
+
+
+def signature(op: dict) -> str:
+    """A leaf's identity across instances: its operator, arguments and outputs,
+    a context key or module path by its kind alone, and so a string that names
+    a layer or the call (`_unnamed`), a kernel's arguments less where its
+    layer starts in one pool (`_unplaced`), and what the capture states beside
+    its arguments when it states anything."""
+    kernel = not op["op"].startswith("aten.")
+    args = {
+        s: _unplaced(_unnamed(s, v)) if kernel else _unnamed(s, v)
+        for s, v in op["args"].items()
+    }
+    leaf = {"op": op["op"], "args": args, "out": op["out"]}
+    leaf |= {"stated": op["stated"]} if "stated" in op else {}
+    return json.dumps(leaf, sort_keys=True, separators=(",", ":"))
+
+
+def _unnamed(slot, value):
+    """`value`, the argument at `slot`, less the name of where its call runs: a
+    context key or module path by its kind alone, and as ``{"layer": None}`` a
+    string that holds a layer's path (`LAYER`) or that the call
+    passes as ``prefix``, the name ATOM's trace marker (`mark_trace`) gives it,
+    which DeepSeek-V4.1's compressor writes make of their layer's index. A
+    kernel reaches a layer's state by a context key, which the capture records
+    as one, so such a string only names the call; an empty ``prefix`` names
+    nothing, and it and any other string, a mode a kernel runs in among them,
+    stay as they are."""
+    if _ref(value):
+        return {k: None for k in value}
+    if isinstance(value, str) and value and (slot == "prefix" or LAYER.search(value)):
+        return {"layer": None}
+    return value
+
+
+def _unplaced(value):
+    """`value`, an argument, less where its layer starts in one pool: each KV
+    tensor in it sized None along its widest-strided dimension, the one a pool
+    sizes (`_widest`), and a DeepSeek-V4.1 window ring (`RING`) with no
+    ``ring_start``. A kernel reaches its KV by index, and DeepSeek-V4's layers
+    each view one pool from a base row of their own on, so that size is where a
+    layer starts in the pool, as a V4.1 layer's ring starts past the last
+    one's: `_kv` binds the view by its layout alone, `_ring` the ring as its
+    layer's of the point's pool, and a kernel's work (`op_work`) reads neither.
+    An aten operator's KV argument is its whole operand, which `signature`
+    keeps."""
+    if isinstance(value, list):
+        return [_unplaced(v) for v in value]
+    if isinstance(value, dict) and value.get("object") == RING:
+        state = [[k, None if k == "ring_start" else v] for k, v in value["state"]]
+        return value | {"state": state}
+    if isinstance(value, dict) and "object" in value:
+        return value | {"state": _unplaced(value["state"])}
+    if isinstance(value, dict) and value.get("role") == "kv" and value.get("shape"):
+        shape = list(value["shape"])
+        shape[_widest(shape, value["stride"])] = None
+        return value | {"shape": shape}
+    return value
+
+
+def routed_rows(leaf: dict) -> int | None:
+    """The rows of the expert ids a routed leaf reads or writes (`Stub._route`):
+    its first two-dimensional int32 or int64 activation or metadata argument's;
+    None where it has none."""
+    for _, spec in _specs(leaf["args"]):
+        ids = spec["dtype"] in ("torch.int32", "torch.int64")
+        if (
+            ids
+            and spec["role"] in ("activation", "metadata")
+            and len(spec["shape"]) == 2
+        ):
+            return spec["shape"][0]
+    return None
+
+
+def _split(context) -> tuple:
+    """A point's context and its rows' mean context in permille of it, None
+    when its rows hold it alike: a ragged decode point's context is the
+    pair."""
+    return tuple(context) if isinstance(context, (tuple, list)) else (context, None)
+
+
+def _specs(args):
+    """Each tensor argument in `args`, by its slot path."""
+    return [(p, v) for p, v in _values(args) if isinstance(v, dict) and "role" in v]
+
+
+def _values(args, path=""):
+    """Each argument value in `args` by its slot path, `slot`, `slot.i` in a
+    list, `slot.i.1` for an object's i-th attribute or item."""
+    items = args.items() if isinstance(args, dict) else enumerate(args)
+    for slot, value in items:
+        where = f"{path}.{slot}" if path else str(slot)
+        if isinstance(value, dict) and "object" in value:
+            value = value["state"]
+        if isinstance(value, list):
+            yield from _values(value, where)
+        else:
+            yield where, value
+
+
+def _mori_counts(op) -> tuple[int, int, int]:
+    """MORI's dispatch or combine `op`'s rows from this rank, its ids', its EP
+    width and the rows a rank receives at most, a dispatch's output's or a
+    combine's input's."""
+    args, combines = op["args"], op["op"].endswith(".combine")
+    most = args["input"]["shape"][0] if combines else op["out"][0][0]
+    return args["indices"]["shape"][0], args["num_ep_ranks"], most
+
+
+def _widest(shape, stride) -> int:
+    """The dimension of the widest stride, on a tie the first of size above one."""
+    dims = [(s, n > 1, -i) for i, (n, s) in enumerate(zip(shape, stride))]
+    return -max(dims, default=(0, 0, 0))[2]
+
+
+def _dtype(text: str) -> torch.dtype:
+    return getattr(torch, text.removeprefix("torch."))
+
+
+def exchange(op: dict) -> list | None:
+    """A collective leaf's family, decode and prefill alike, and its message
+    bytes, the axis it is priced over: the family is its kind, each tensor
+    argument's dtype and row width, its output rows' widths and its arguments
+    neither tensors nor numbers; the bytes the largest of its tensors and its
+    outputs, at its first tensor's dtype, but a MORI combine's its input's,
+    the rows it moves, since it returns MORI's whole buffer, as many rows at
+    every width. None for any other leaf."""
+    import math
+
+    if not op["op"].startswith(COLLECTIVES):
+        return None
+    tensors = [s for _, s in _specs(op["args"])]
+    size = _dtype(tensors[0]["dtype"]).itemsize
+    sized, outs = tensors, op["out"]
+    if op["op"] == f"{MORI}.combine":
+        sized, outs = [op["args"]["input"]], []
+    nbytes = max(
+        [math.prod(t["shape"]) * _dtype(t["dtype"]).itemsize for t in sized]
+        + [math.prod(o) * size for o in outs]
+    )
+    fam = {
+        "op": op["op"],
+        "tensors": [[t["dtype"], t["shape"][1:], t["stride"][1:]] for t in tensors],
+        "out": [o[1:] for o in op["out"]],
+        "flags": {s: v for s, v in op["args"].items() if isinstance(v, (bool, str))},
+    }
+    return [json.dumps(["exchange", fam], sort_keys=True), nbytes]
+
+
+def exchange_at(op: dict, ex: list, gathered, largest=None) -> list:
+    """`op`'s `exchange`, `ex`, at a shape whose MoE gathers `gathered` rows,
+    G, or states none (None). MORI's dispatch or combine at a G is a family
+    of its own (``exchange G``): its ranks send unlike rows, and it takes
+    about what its largest sender sends, not G. Its bytes are those of EP
+    times that sender's rows: `largest` where the caller states them, a
+    run's step its DP group's most tokens, but never under this rank's; else
+    the most `peers.split` gives a rank of G, as the capture splits it. `ex`
+    for any other leaf or shape."""
+    if gathered is None or not op["op"].startswith(MORI):
+        return ex
+    from compass.pricing.op.capture.peers import split
+
+    rows, ep, most = _mori_counts(op)
+    if largest is None:  # the peers split the rest evenly
+        largest = max(split(gathered, rows, gathered * ep // most))
+    fam, nbytes = json.loads(ex[0])[1], ex[1] // most * ep * max(largest, rows)
+    return [json.dumps(["exchange G", fam], sort_keys=True), nbytes]
+
+
+def _dependent(records) -> dict:
+    """Whether each leaf kind timed at two contexts of one shape depends on
+    context: its kernels differ there, or its cold times by more than
+    `CONTEXT_MOVES` of the largest and `CONTEXT_FLOOR_NS`. A decode kind, read
+    at two row contexts, is keyed by its name; a prefill kind, read fresh and
+    over cached tokens, by ``("prefill", name)``. Keyed ``("rows", name)``,
+    whether a prefill kind timed at two row counts of one token count and
+    cached tokens moves with its rows, its points there compared by their
+    leaves as their family reads them (`fit.ops.prefill_leaf`): ATOM's runner
+    sizes a kernel's metadata from the rows, so one family's leaves differ by
+    B."""
+    from compass.pricing.op.fit.ops import prefill_leaf, shape_counts
+
+    by = defaultdict(list)
+    for r in records:
+        if "refused" in r:
+            continue
+        if r["shape"].startswith("decode"):
+            by[r["op"], r["shape"], r["leaf"]].append(r)
+        else:
+            by[("prefill", r["op"]), r["shape"], r["leaf"]].append(r)
+            at = shape_counts(r["shape"])["T"], r["context"]
+            leaf = prefill_leaf(json.loads(r["leaf"]), at[0])[0]
+            by[("rows", r["op"]), at, json.dumps(leaf, sort_keys=True)].append(r)
+    kinds = {}
+    for (kind, *_), points in by.items():
+        if len(points) > 1:
+            cold = [p["cold_ns"] for p in points]
+            kernels = {tuple(_launched(p)) for p in points}
+            spread = max(cold) - min(cold)
+            moved = spread > max(CONTEXT_MOVES * max(cold), CONTEXT_FLOOR_NS)
+            kinds[kind] = kinds.get(kind, False) or moved or len(kernels) > 1
+    return kinds
+
+
+def _launched(point) -> list:
+    """The kernels a measured point's leaf launched: none at a point timed at
+    0 ns, whose graph captured no device work, so that a kernel its profiles
+    named was another call's, as `_together`'s all-reduce can be."""
+    return point["kernels"] if point["cold_ns"] else []

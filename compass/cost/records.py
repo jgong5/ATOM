@@ -25,6 +25,7 @@ the decode response id its transfer id joins it to (`decode_names`), or by its
 own where the client run was renamed to the prefill's ids already (`_named`).
 """
 
+import argparse
 import bisect
 import hashlib
 import json
@@ -68,6 +69,9 @@ SIDES = ("prefill", "decode")
 #: Who served the prefill, as a simulated decode's transfers name it
 #: (`engine_id`). An identity, and deliberately not an address.
 SIMULATED_ENGINE_ID = "compass-simulated"
+#: What of a step-record line is the batch it measures; a planned line may also
+#: state the KV blocks its rows share, `shared`.
+VIEW = ("rows", "rung", "produces_output")
 
 
 def source_root(digest: str) -> str:
@@ -101,6 +105,16 @@ def join_stamps(steps: list[dict], path) -> None:
             i = bisect.bisect_left(ts, step["t_exit_ns"])
             if i < len(ts) and ts[i] < end:
                 step[key] = ts[i]
+
+
+def app_call(apps: Sequence[int], read_ns: int) -> int | None:
+    """The app call of the request whose body's first read starts at
+    `read_ns`, among the sorted app-call starts `apps` of an `INTAKE_RECORD`,
+    in ns: the last at or before it, since a simulated frontend's LP clock,
+    charged nothing between them, stamps both at one instant; None where none
+    is. Any other app call, such as a health probe's, reads no body."""
+    k = bisect.bisect_right(apps, read_ns)
+    return int(apps[k - 1]) if k else None
 
 
 def read(directory, stage: int = 0) -> dict[int, list[dict]]:
@@ -381,3 +395,44 @@ def deployment_side(record) -> bool:
     side, behind its router: one of the directories `sides` finds beside it."""
     found = sides(Path(record).parent)
     return Path(record) in found and any(p.name.startswith(SIDES[0]) for p in found)
+
+
+def measurement_key(configuration: dict, engine: dict, sampling, view: dict):
+    """The key of `view`'s measurement under `configuration` (model, source
+    root, platform), `engine`, `keyed`'s fields, and `sampling`."""
+    from compass.cost.artifacts import Key, Kind
+
+    return Key.of(
+        Kind.STEP_MEASUREMENT,
+        **configuration,
+        engine_config=json.dumps(engine, sort_keys=True),
+        sampling=json.dumps(sampling, sort_keys=True),
+        step_kind=_kind(view),
+        view=_digest(view),
+    )
+
+
+def _span(text: str) -> tuple[int, int]:
+    a, colon, b = text.partition(":")
+    if colon and a.isdigit() and b.isdigit() and int(a) <= int(b):
+        return int(a), int(b)
+    raise argparse.ArgumentTypeError(f"{text!r} is not A:B, with A at most B")
+
+
+def view_of(line: dict) -> dict:
+    """The batch `line` states, as its measurement's key digests it."""
+    view = {k: line[k] for k in VIEW}
+    return view | {"shared": line["shared"]} if "shared" in line else view
+
+
+def _digest(document) -> str:
+    text = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+def _kind(view: dict) -> str:
+    """`decode rung R`, `decode eager`, or `prefill with output` or `without`."""
+    if all(decode for *_, decode in view["rows"]):
+        rung = view["rung"]
+        return "decode eager" if rung is None else f"decode rung {rung}"
+    return f"prefill {'with' if view['produces_output'] else 'without'} output"

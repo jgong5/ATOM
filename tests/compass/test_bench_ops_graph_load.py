@@ -36,6 +36,7 @@ from atom.compass.artifacts import (
 from atom.compass.bench import ops
 from atom.compass.capture import graph_key
 from atom.compass.capture.forward import decode, structure
+from atom.compass.run import traced_source
 
 ARCH = "gfx942"
 #: The axes of the op_graph row the bench reads off this process; the engine
@@ -67,7 +68,7 @@ def traced(store, c, conditions, leaf, draft=False):
     at = structure(c, "decode", True, ARCH, True, draft)
     x = ("x", _t([2, 8], "activation"))
     store.publish(
-        graph_key(at, "decode B=2"),
+        graph_key(at, "decode B=2", traced_source()),
         provenance=stanza("compass trace ops"),
         topology=Topology(),
         conditions=conditions,

@@ -40,8 +40,9 @@ verdict (`LAUNCH` with the kernels it launched, `REFUSED` with the reason,
 or `UNTOLD`, which a fake tensor's missing values stopped), the buffers its
 KV and metadata arguments bound, each one's identity (`identity`), and that
 of each its later occurrences take apart (`later`, `ops.QUERIED`); a leaf
-timed in bands of its plane's rows (`ops.Stub._bands`), each band's rows,
-verdict, buffers and identities (`bands`), its own those of its first band.
+timed as ATOM's calls on bands of its pass's rows (`ops.Stub._bands`), each
+call's rows, verdict, buffers and identities (`bands`), its own those of its
+first call.
 """
 
 import contextlib

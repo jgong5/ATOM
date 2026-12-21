@@ -22,6 +22,7 @@ import argparse
 from pathlib import Path
 
 from atom.compass.calib import deploy, design
+from atom.compass.drive.runfile import _engine_args
 
 
 def main(argv=None) -> None:
@@ -34,7 +35,7 @@ def main(argv=None) -> None:
         help="the deployment this record ran, over the config's own fields",
     )
     a = p.parse_args(argv)
-    cfg = deploy.load(a.config, a.record)
+    cfg = deploy.load(a.config, a.record, _engine_args)
     doc = design.write(design.generate(cfg), cfg, a.out)
     print(f"{cfg.name}: {len(doc['segments'])} segments in {a.out}")
     for name, need in doc["skipped"].items():

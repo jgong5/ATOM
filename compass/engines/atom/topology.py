@@ -15,14 +15,16 @@ channel vocabulary they declare over is `compass.core.clock.channels`.
 
 import re
 
-from compass.core.clock.authority import PATH_SLACK_S
 from compass.core.clock.channels import (
     ANY,
     EARLY_ANSWER,
+    HOP_FLOOR_S,  # noqa: F401  # callers read it from here too
     ChannelTable,
     DecodeLead,
+    check_hops,
     kind_of,
 )
+from compass.core.clock.channels import hop as core_hop
 from compass.core.clock.identity import LpId
 from compass.core.clock.registry import LpRegistry
 from compass.core.runfile import LOCAL_GRANTS, STORE_PAIRED, WIDE_LOCAL_GRANTS
@@ -65,9 +67,6 @@ LOOKUP_THREAD = "lookup_thread"
 #: forward. Such a run states its decode side's under `DECODE_HOPS`.
 HOPS = ("admission_s", "ipc_s", "ipc_out_s", "stream_s", "kv_write_req_s", "router_s")
 DECODE_HOPS = "decode_hops"
-#: A hop's lookahead where the run file states none: not 0 s, which puts a
-#: serving run on deadlock recovery.
-HOP_FLOOR_S = 2.0**-14
 #: The run-file key of each backend a flag names (`atom.compass.drive.runfile`).
 STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
 
@@ -695,13 +694,7 @@ def channel_table(run: dict) -> ChannelTable:
             "and the run file holds no mooncake_store entry"
         )
     _add_fabric(run, table)
-    for lp in table.registry.ids():
-        for c in table.channels_from(lp):
-            if c.lookahead_s < 2 * PATH_SLACK_S:
-                raise ValueError(
-                    f"the lookahead of {c.name} is {c.lookahead_s!r} s; every "
-                    "LBTS term leaves off PATH_SLACK_S, and a hop takes twice that"
-                )
+    check_hops(table)
     return table
 
 
@@ -898,8 +891,10 @@ def hops(run: dict) -> dict:
 
 def hop(run: dict, name: str) -> float:
     """The hop `name` of `hops`, `HOP_FLOOR_S` where the run file states none."""
-    value = hops(run)[name]
-    return HOP_FLOOR_S if value is None else value
+    stated = hops(run)
+    if name not in stated:
+        raise KeyError(name)
+    return core_hop(stated, name)
 
 
 def _members(table, dp: int | tuple[int, int]) -> dict | None:
