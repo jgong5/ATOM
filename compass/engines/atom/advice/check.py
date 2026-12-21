@@ -109,7 +109,11 @@ own port; a point of a candidate naming a Mooncake Store's entry or an
 A point answers once the start's ``server.json`` names it, and is
 ``searchable``; a start that leaves first, or does not answer in `START_S`,
 refuses the candidate with the start's last line and each log's first raised
-error. Points whose instances run alike start once. Nothing is calibrated or
+error, or, in a log raising none, its first line naming a port already in use
+(`IN_USE`). A start whose line names one starts once more, on the ports it
+draws again, its first attempt's directory and log kept beside it under
+`CLASHED`; a second such line gives the candidate ``failed`` with both lines,
+not ``refused``. Points whose instances run alike start once. Nothing is calibrated or
 measured. A budget space's starts run at once, as many as this process's
 CPUs hold their ranks (`ranks`), each rank one CPU, a start wider than them
 alone, each drawing its own ports; the states are those of a check starting
@@ -146,7 +150,9 @@ import functools
 import hashlib
 import json
 import os
+import re
 import shlex
+import shutil
 import threading
 import traceback
 from pathlib import Path
@@ -250,6 +256,14 @@ COMPASS, DEPLOY = (
 #: Set while a signal stops a budget space's starts (`_at_once`): each running
 #: start stops, as a signal stops the whole process.
 _stopping = threading.Event()
+#: A bind to a port already in use, as Python's OSError and uvicorn, ZMQ, and
+#: the atomesh router (Rust's `AddrInUse`, "os error 98") word it.
+IN_USE = re.compile(
+    r"address already in use|addrinuse|errno 98|os error 98", re.IGNORECASE
+)
+#: What names a start's first attempt, its directory and its log, once its
+#: line names a port already in use and it starts again.
+CLASHED = ".clashed"
 #: The variable ATOM reads its KV offload connector's extra config from, which
 #: names the lmcache server an offloading point reaches.
 EXTRA = "ATOM_KV_OFFLOAD_EXTRA_CONFIG"
@@ -586,7 +600,7 @@ def _at_once(expansion: dict, judged: dict, candidates: list, out: Path):
                 return None
             free[0] -= wide
         try:
-            return _started(command, env, at)
+            return _started_again_on_clash(command, env, at)
         finally:
             with turn:
                 free[0] += wide
@@ -650,7 +664,9 @@ def _searchable(
     each point whose readings a verdict sends to measure ``missing readings``,
     each other ``searchable`` once its start answers; or the candidate
     ``refused`` with what the first start that does not answer says, in its
-    points' order. Each start by `starting`, given `_start`'s arguments."""
+    points' order, or ``failed`` with both lines of a start that found a port
+    already in use twice. Each start by `starting`, given `_start`'s
+    arguments."""
     points, started = {}, {}
     for point in expansion["points"]:
         if point["candidate"] != candidate["name"]:
@@ -667,6 +683,8 @@ def _searchable(
             given = expansion["machine"], candidate, point, verdicts, held["store"]
             started[alike] = starting(*given, at), at
         said, at = started[alike]
+        if isinstance(said, tuple):
+            return _state("failed", points={}) | {"why": list(said)}
         if said:
             return _state("refused", [{"reason": said}], points={})
         start = {"start": str(at)} if point["counts"] is None else {}
@@ -674,15 +692,15 @@ def _searchable(
     return _state("searchable", points=points)
 
 
-def _start(machine, candidate, point, verdicts, store, at: Path) -> str | None:
+def _start(machine, candidate, point, verdicts, store, at: Path) -> str | tuple | None:
     """Start `point` of `candidate` with no traffic, on `machine` from `store`
     under the laws its `verdicts` name, into `at`: None once it answers, else
-    why not."""
+    why not, as `_started_again_on_clash` says it."""
     try:
         command, env = serving(machine, candidate, point, verdicts, store, at)
     except ValueError as refused:
         return str(refused)
-    return _started(command, env, at)
+    return _started_again_on_clash(command, env, at)
 
 
 def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list, dict]:
@@ -867,12 +885,37 @@ def _reached(candidate: dict, points: list) -> list:
     return reached
 
 
+def _started_again_on_clash(command: list, env: dict, at: Path) -> str | tuple | None:
+    """`_started`, and where what it says names a port already in use
+    (`IN_USE`), once more into `at` emptied, as a start draws its ports anew,
+    the first attempt's directory and log moved beside it under `CLASHED`:
+    what the second says, or both lines where it names one too."""
+    said = _started(command, env, at)
+    if not (said and IN_USE.search(said)):
+        return said
+    first = at.with_name(at.name + CLASHED)
+    shutil.rmtree(first, ignore_errors=True)
+    log = at.with_name(at.name + ".log")
+    for was, kept in ((at, first), (log, first.with_name(first.name + ".log"))):
+        if was.exists():
+            was.replace(kept)
+    again = _started(command, env, at)
+    return (said, again) if again and IN_USE.search(again) else again
+
+
+def _in_use(log: Path) -> str | None:
+    """The first line of `log` naming a port already in use (`IN_USE`)."""
+    lines = log.read_text("utf-8", "replace").splitlines()
+    return next((line for line in lines if IN_USE.search(line)), None)
+
+
 def _started(command: list, env: dict, at: Path) -> str | None:
     """Run `command` under `env` until the ``server.json`` it writes in `at`
     names its server, then stop it with SIGTERM, as each is stopped: None.
     When it leaves first, does not answer in `START_S` or a signal stops it
     (`_stopping`), its last line and the first error raised in each log
-    under `at`."""
+    under `at`, or, raising none, its first line naming a port already in
+    use."""
     server = node.launched(command, env, at, _stopping.is_set)
     ready = at / READY_FILE
     answered, left = ready.is_file(), server.left()
@@ -881,7 +924,7 @@ def _started(command: list, env: dict, at: Path) -> str | None:
         return None
     said = [] if left else [f"no {ready} in {node.START_S} s"]
     said += [_said(server.log, last=True)]
-    said += [_said(p) for p in sorted(at.rglob("*.log"))]
+    said += [_said(p) or _in_use(p) for p in sorted(at.rglob("*.log"))]
     return "; ".join(dict.fromkeys(filter(None, said)))
 
 

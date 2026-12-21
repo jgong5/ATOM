@@ -67,6 +67,8 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
         ("zmq",),
     ),
     "atom.model_engine.engine_core": ("monotonic", "perf_counter", "zmq"),
+    # The SDK stamps a span opened or ended without a time, as `atom.request` is.
+    "opentelemetry.sdk.trace": ("time_ns",),
 }
 
 _BENCH_CLIENT = (

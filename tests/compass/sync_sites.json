@@ -511,6 +511,30 @@
    "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, and the sending task's own wait for the engine is listed at its site"
   },
   {
+   "id": "compass/engines/vllm/plugin.py::_engine.process_output_sockets::relayed.wait()::event_wait#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_engine.process_output_sockets",
+   "call": "relayed.wait",
+   "expr": "relayed.wait()",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "a simulated vLLM engine core's output thread waits once, as it starts, for its input thread to put the run's relay queue in place of the output queue",
+   "mechanism": "K6",
+   "mechanism_why": "a wait between two threads of the engine core, inside the engine LP and never reported to the clock authority; the input thread sets the event before it reads its first request"
+  },
+  {
+   "id": "compass/engines/vllm/plugin.py::_frontend.submit::executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)::executor_handoff#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_frontend.submit",
+   "call": "executor.submit",
+   "expr": "executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "a simulated vLLM API server's renderer hands its chat template, tokenization and detokenization jobs to the event loop's executor in place of its own pool",
+   "mechanism": "K9",
+   "mechanism_why": "a hand-off onto the loop's SimExecutor cannot park; the executor times the job on the frontend LP's clock, and the renderer awaits its result on the loop"
+  },
+  {
    "id": "compass/engines/atom/run/fe_fastpaths.py::_memory_stream_paths.send::send_event.wait()::event_wait#0",
    "file": "compass/engines/atom/run/fe_fastpaths.py",
    "symbol": "_memory_stream_paths.send",

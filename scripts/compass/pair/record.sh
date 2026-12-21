@@ -6,7 +6,10 @@
 #   1. the Store mounted at the first point's capacity, by STORE_RESET;
 #   2. `deploy.sh record --kv-over-network` of the pair into OUT/RECORD/real/,
 #      the prefill side on PREFILL_GPU, the decode side on DECODE_GPU, and with
-#      STORE set each server's JIT cache library from it (--store);
+#      STORE set each server's JIT cache library from it (--store); a record
+#      CONFIG's `records.traced` names runs its prefill side as `compass record
+#      --trace`, which writes its trace as it stops, so deploy.sh's WAIT_S
+#      takes serve's TRACE_STOP_S more;
 #   3. a warm client run no fit reads, the agentx workload at concurrency 8
 #      into OUT/RECORD/warm/, until the prefill side's server logs hold RAILS
 #      PD_RAIL_READY lines, then stopped and the deployment drained;
@@ -27,7 +30,11 @@
 #      mean acceptance length within 0.05 of a forced one; and no point's
 #      request without a response id.
 # A point `c<C>:<S>` is the agentx workload at concurrency C for S graded
-# seconds, its `warmup` requests a lane; any other is the designed segment
+# seconds, its `warmup` requests a lane; or, with `traces` A-B in place of a
+# warmup, client.sh's base mode over TRACES' traces A to B at concurrency C
+# for S seconds, each trajectory starting between `start`'s two ratios of it
+# where the point states them ([0, 0]: at its first turn). Any other is the
+# designed segment
 # OUT/design/plan.json's `segments` names, OUT/design/<point>.jsonl, every
 # trace sent once at the plan's concurrency, each from its first turn, with the
 # chat template. Each sends with --random-seed, its `seed`, after CLIENT_ARGS,
@@ -82,16 +89,31 @@ if record not in records["points"]:
 plan = Path(design, "plan.json")
 segments = json.loads(plan.read_text())["segments"] if plan.is_file() else {}
 held = None
+print(int(record in records.get("traced", [])))
 for p in records["points"][record]:
     name, seed, size = p["point"], p["seed"], p["store"] * records["store_unit_bytes"]
-    if stray := set(p) - {"point", "seed", "store", "warmup", "keep_store"}:
+    if stray := set(p) - {"point", "seed", "store", "warmup", "keep_store", "traces", "start"}:
         sys.exit(f"record: {record}'s {name} holds {sorted(stray)}, which record.sh does not read")
     if held is not None and size > held:
         sys.exit(f"record: {record}'s {name} grows the Store from {held} to {size} B, once the deployment serves")
     if p.get("keep_store") and size != held:
         sys.exit(f"record: {record}'s {name} keeps the Store the point before left, at {held} B, not {size} B")
     held, seed = size, f"--random-seed {seed}"
-    if (agentx := re.fullmatch(r"c([1-9]\d*):([1-9]\d*)", name)) and "warmup" in p:
+    agentx = re.fullmatch(r"c([1-9]\d*):([1-9]\d*)", name)
+    if "start" in p and "traces" not in p:
+        sys.exit(f"record: {record}'s {name} states a start without traces: the agentx workload sets its own")
+    if "traces" in p:
+        span, start = re.fullmatch(r"(\d+)-(\d+)", str(p["traces"])), p.get("start")
+        if not (agentx and "warmup" not in p and span and int(span[1]) <= int(span[2])):
+            sys.exit(f"record: {record}'s {name} is not c<C>:<S> over traces A-B, A at most B, without a warmup")
+        ratios = isinstance(start, list) and len(start) == 2 and all(isinstance(r, (int, float)) for r in start)
+        if start is not None and not (ratios and 0 <= start[0] <= start[1] <= 1):
+            sys.exit(f"record: {record}'s {name} starts at {start}, not two ratios, 0 <= the first <= the second <= 1")
+        c, s = agentx.groups()
+        if start is not None:
+            seed += f" --trajectory-start-min-ratio {start[0]} --trajectory-start-max-ratio {start[1]}"
+        how = [os.environ["TRACES"], seed, f"--traces {p['traces']} --concurrency {c} --duration {s}"]
+    elif agentx and "warmup" in p:
         c, s = agentx.groups()
         how = [os.environ["TRACES"], seed, f"--agentx --concurrency {c} --duration {s} --warmup-per-lane {p['warmup']}"]
     elif name in segments and "warmup" not in p:
@@ -105,6 +127,7 @@ for p in records["points"][record]:
 EOF
 ) || exit 2
 mapfile -t POINTS <<<"$plan"
+traced=${POINTS[0]} POINTS=("${POINTS[@]:1}")
 read -ra PA <<<"$PREFILL_ARGS"
 read -ra DA <<<"$DECODE_ARGS"
 read -ra RA <<<"$ROUTER_ARGS"
@@ -149,10 +172,15 @@ drain() {
 
 IFS=$'\t' read -r _ first _ <<<"${POINTS[0]}"
 store "$first"
-flags=(--kv-over-network)
+flags=(--kv-over-network) trace=() waits=()
 [[ -z ${STORE-} ]] || flags+=(--store "$STORE")
-"$ROOT/scripts/compass/deploy.sh" "$D/real" record "${flags[@]}" --prefill --gpu "$PREFILL_GPU" -- --model "$MODEL" \
-    "${PA[@]}" --decode --gpu "$DECODE_GPU" -- --model "$MODEL" "${DA[@]}" --router -- "${RA[@]}" >"$D/deploy.log" 2>&1 &
+if ((traced)); then
+    stop_s=$(python3 -c 'from atom.compass.drive.serve import TRACE_STOP_S as s; print(s)') || fail "no serve TRACE_STOP_S"
+    trace=(--trace) waits=(WAIT_S=$((${WAIT_S:-600} + stop_s)))  # 600: deploy.sh's default
+fi
+env "${waits[@]}" "$ROOT/scripts/compass/deploy.sh" "$D/real" record "${flags[@]}" --prefill --gpu "$PREFILL_GPU" \
+    "${trace[@]}" -- --model "$MODEL" "${PA[@]}" --decode --gpu "$DECODE_GPU" -- --model "$MODEL" "${DA[@]}" \
+    --router -- "${RA[@]}" >"$D/deploy.log" 2>&1 &
 deploy=$!
 until [[ -s $D/real/server.json ]]; do
     kill -0 $deploy 2>/dev/null || fail "deploy.sh exited before its router answered; see $D/deploy.log"
