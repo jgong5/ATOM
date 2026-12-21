@@ -5,9 +5,10 @@
 server's start turns it on (`drive.run.timer_env`).
 
 The lazy-trace process inherits the server's environment, and the runner it
-builds once steps every trace. Its forwards time nothing: a capture's events
-have no elapsed time, so a timer polling the first forward's events at the
-second would end the run.
+builds at its first trace steps every later one. A step under a drafter is no
+dummy run, so ATOM's timer would time it on a capture's events, which have no
+elapsed time: polled at the next forward, they would end the run. A capture's
+runner times nothing.
 """
 
 import dataclasses
@@ -21,7 +22,9 @@ from compass.engines.atom import run
 from compass.engines.atom.drive.run import DEVICE_TIMER, timer_env
 from compass.pricing.op.capture import decode
 
-QWEN3 = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
+#: Qwen3.5-35B-A3B-FP8, traced under its MTP drafter.
+CONFIG = pathlib.Path(__file__).with_name("qwen3_5_35b_a3b_fp8_config.json")
+MTP1 = "--method", "mtp", "--num-speculative-tokens", "1"
 
 
 def _counted_clean() -> None:
@@ -47,8 +50,8 @@ def test_a_lazy_trace_process_publishes_two_shapes_with_the_server_s_timer_on(
     for name, value in timer_env(os.environ).items():
         monkeypatch.setenv(name, value)
     (tmp_path / "model").mkdir()
-    (tmp_path / "model" / "config.json").write_bytes(QWEN3.read_bytes())
-    args, store = ["--model", str(tmp_path / "model")], tmp_path / "store"
+    (tmp_path / "model" / "config.json").write_bytes(CONFIG.read_bytes())
+    args, store = ["--model", str(tmp_path / "model"), *MTP1], tmp_path / "store"
     shapes = decode(1), decode(2)
     tracing = run._trace_process()
     try:
@@ -61,4 +64,5 @@ def test_a_lazy_trace_process_publishes_two_shapes_with_the_server_s_timer_on(
 
     entries = (store / Kind.OP_GRAPH.value).glob(f"[!.]*/{ENTRY_FILE}")
     published = [json.loads(path.read_bytes())["key"]["shape"] for path in entries]
-    assert sorted(published) == sorted(map(str, shapes))
+    # Each shape's target graph and its drafter's.
+    assert sorted(published) == sorted(2 * [str(shape) for shape in shapes])
