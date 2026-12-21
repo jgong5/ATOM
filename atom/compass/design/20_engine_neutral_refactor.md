@@ -792,7 +792,11 @@ The contract each part keeps, so an adapter is held to it rather than to ATOM's 
   norm), never its model classes, to L1 `Module`s; a layer with parameters it does not
   match refuses the run by its class name.
 - **topology** declares the engine's processes as LPs over L0's constructs; DP2 needing
-  an L0 change means the seam is wrong, and is escalated (#4810).
+  an L0 change means the seam is wrong, and is escalated (#4810). *Revised (2026-12-21, #5220,
+  [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)):* a socket several of those LPs share, a ROUTER, a PULL
+  or an XPUB with its XSUBs, is L0's job, not a seam error: `WrappedSocket` keeps each
+  message on its sender's channel, and a ROUTER sends on the channel its peer's identity
+  named; the address is recorded in `LPRuntime.endpoints` with each kind it carries.
 
 `compass/engines/atom/__init__.py` builds ATOM's `ADAPTER` from what exists:
 `topology.py`, `clock_modules.py`, `runner/projection.py` `batch_view`, `run/modules.py`
@@ -832,6 +836,8 @@ audits.
 **DP2.** vLLM's data-parallel engines with their coordinator, and SGLang's controller
 with its schedulers, are declared in each `topology.py` over L0's DP-group and
 independent-LP constructs. An adapter needing an L0 change stops and escalates.
+*Revised (2026-12-21, #5220, [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)):* a
+socket several LPs share is not such a change; L0 carries it (D133).
 
 **Containers.** `scripts/compass/acceptance/mvp_env.sh <engine>` starts the pinned
 image with no GPU device, installs `compass` and `compass_harness` editable from the tree
@@ -1168,8 +1174,8 @@ number only: W27 is the last task.
 | D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. Revised: the interface adds `floored`, a trace run's drafter busy time less the profiler's floor, which ATOM's provider answers from `parity/busy.py` and the default refuses. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
 | D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
-| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). | 2026-12-14 (#4815) |
-| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. | 2026-12-14 (#4815) |
+| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). Revised: a socket several LPs share, a ROUTER, a PULL or an XPUB with its XSUBs, is L0's job, not a seam error. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) |
+| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) |
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |
 | D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |

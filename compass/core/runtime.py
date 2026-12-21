@@ -225,7 +225,8 @@ class LPRuntime:
         self.unreleased_order: list[tuple[float, str, int]] = []
         self.taken_by: dict[threading.Thread, tuple[str, int]] = {}
         self.wakes: dict[threading.Thread, _Wakeup] = {}
-        self.endpoints: dict[str, str] = {}  # address -> channel kind it carries
+        # address -> the channel kind it carries, or each kind of a shared socket
+        self.endpoints: dict[str, str | tuple[str, ...]] = {}
         self.relays: dict[str, RelayQueue] = {}  # channel -> the engine's output relay
         self.calls = 0  # clock calls made, TAR and NER, its own steps included
         self.ceiling = -math.inf  # the latest grant's, below which it answers itself
@@ -985,18 +986,31 @@ class UnsentRelayItem(Exception):
     """The output thread took a stamped item off a `RelayQueue` and never sent it."""
 
 
+def _subscription(frame, topic: bool = False) -> bool:
+    """Whether `frame` is a zmq (un)subscription, with a topic if `topic`."""
+    view = memoryview(frame)
+    return bytes(view[:1]) in (b"\x00", b"\x01") and (not topic or len(view) > 1)
+
+
 class WrappedSocket:
     """One end of a channel's zmq socket, with the ``(channel, arrival, seq)`` header.
 
     The header is its own frame: first, or after the identity frame on a ROUTER.
+    An XSUB's (un)subscription frame follows it, as zmq reads one in any frame;
+    the one an XPUB makes itself, as its last subscriber leaves, has none.
     Frames read are held back until the runtime releases them, then handed over
     in ``(arrival, seq)`` order; frames sent outside the run pass straight through,
     in the run only once `LPRuntime.holds_unstamped` lets them.
-    A socket that several LPs send to receives each of `more`'s channels too.
+    A socket several LPs share carries each of `more`'s channels too: each frame
+    read stays on its sender's channel, and a ROUTER sends on the channel its
+    peer's identity named in a frame it read. An XPUB several LPs subscribe to
+    needs ``XPUB_VERBOSE``, which hands up each subscription with its header.
     """
 
     def __init__(self, rt: LPRuntime, raw: zmq.Socket, ch: str, *more: str) -> None:
         self.rt, self.raw, self.ch, self.into = rt, raw, ch, (ch, *more)
+        self.outs = tuple(c for c in self.into if rt.table.channel(c).source == rt.me)
+        self.routes: dict[bytes, str] = {}  # a ROUTER's peer identity -> its channel
         self.relay: RelayQueue | None = None
         self.buf: list[tuple] = []  # (ch, arrival, seq, payload frame) read, not taken
 
@@ -1007,24 +1021,48 @@ class WrappedSocket:
         """Send `frames` stamped as arriving at `at`, by default after the
         channel's lookahead (`LPRuntime.stamp_send`); a relay's stamp is the
         one its queue took."""
-        ch = self.ch
+        ch = self._out(frames)
+        if self.raw.type == zmq.XSUB and _subscription(frames[0], topic=True):
+            raise ValueError(
+                f"{ch}: a subscription with a topic; a message here starts with "
+                "its header, which only the empty topic matches"
+            )
         if not self.rt.in_run:
             stamp = (None, None)
         elif self.relay is not None:  # and the channel it stamped the item on
             stamp = self.relay.take_stamp()
             ch = getattr(self.relay, "taken_ch", self.ch)
         else:
-            stamp = self.rt.stamp_send(self.ch, at)
+            stamp = self.rt.stamp_send(ch, at)
         hdr = pickle.dumps((ch, *stamp))  # arrival None: outside the run
         k = 1 if self.raw.type == zmq.ROUTER else 0
         self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
 
-    def recv_multipart(self, *args, **kw) -> list:
-        """A frame sent outside the run, ATOM's connect handshake: the frames, header removed."""
+    def _out(self, frames: list) -> str:
+        if len(self.outs) <= 1:
+            return self.outs[0] if self.outs else self.ch
+        if self.raw.type == zmq.ROUTER and bytes(frames[0]) in self.routes:
+            return self.routes[bytes(frames[0])]
+        raise RuntimeError(
+            f"{self.rt.me}: no one channel of {', '.join(self.outs)} for this send; "
+            "only a ROUTER picks one, by the identity of a peer it has read"
+        )
+
+    def _read(self, *args, **kw) -> tuple:
+        """One message's header and its other frames."""
         frames = self.raw.recv_multipart(*args, **kw)
+        if self.raw.type == zmq.XPUB and _subscription(frames[0]):
+            return self.ch, None, None, frames  # the XPUB's own
         ch, arrival, seq = pickle.loads(
             frames.pop(1 if self.raw.type == zmq.ROUTER else 0)
         )
+        if self.raw.type == zmq.ROUTER and ch in self.outs:
+            self.routes[bytes(frames[0])] = ch
+        return ch, arrival, seq, frames
+
+    def recv_multipart(self, *args, **kw) -> list:
+        """A frame sent outside the run, ATOM's connect handshake: the frames, header removed."""
+        ch, arrival, seq, frames = self._read(*args, **kw)
         if arrival is not None:
             raise RuntimeError(f"{ch} seq {seq} read by recv_multipart, past the clock")
         return frames
@@ -1033,8 +1071,7 @@ class WrappedSocket:
         """Read every frame already here, without blocking; check and buffer each.
         The socket's events say when it is empty, so no read fails with `zmq.Again`."""
         while self.raw.get(zmq.EVENTS) & zmq.POLLIN:
-            hdr, payload = self.raw.recv_multipart(zmq.NOBLOCK, copy=False)
-            ch, arrival, seq = pickle.loads(hdr.bytes)
+            ch, arrival, seq, (payload,) = self._read(zmq.NOBLOCK, copy=False)
             if arrival is not None:
                 self.rt.check_arrival(ch, arrival, seq)
             self.buf.append((ch, arrival, seq, payload))
@@ -1075,7 +1112,7 @@ class WrappedSocket:
         while True:
             self.pull()
             with self.rt.lock:
-                if not any(self.rt.unread[c] for c in self.into):
+                if not any(self.rt.unread.get(c) for c in self.into):
                     return
             self.raw.poll()
 
@@ -1237,13 +1274,18 @@ def _of_kind(rt: LPRuntime, kind: str) -> list[str]:
     ]
 
 
-def socket_channels(rt: LPRuntime, kind: str) -> tuple[str, ...]:
+def socket_channels(rt: LPRuntime, kind: str | tuple[str, ...]) -> tuple[str, ...]:
     """The channels one socket of `rt`'s LP carries for `kind`: its one channel,
     or every one of that kind into the LP, when several LPs send to one socket
     it binds, as each downstream pipeline stage sends the head its KV status.
     A frontend's output socket also takes its engine's ``finish#dp<r>``, a
     decode lead's (`RelayQueue`), and its early-answer socket every DP rank's
-    ``early_answer#dp<r>``, one socket ATOM's API server binds for them all."""
+    ``early_answer#dp<r>``, one socket ATOM's API server binds for them all.
+    A tuple of kinds is a socket several LPs share, carrying each kind's
+    channels, those into the LP first."""
+    if isinstance(kind, tuple):
+        names = [n for k in kind for n in socket_channels(rt, k)]
+        return tuple(sorted(names, key=lambda n: rt.table.channel(n).source == rt.me))
     from compass.core.clock.channels import EARLY_ANSWER
 
     names = _of_kind(rt, kind)
