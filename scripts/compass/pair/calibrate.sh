@@ -9,16 +9,18 @@
 #                   cards, under its variables and the connector a real start
 #                   of it takes, into OUT/memory_<side>/
 #   design          design.py's segments and plans, sized from each side's
-#                   arguments, into OUT/design/
+#                   arguments, into OUT/design/, where a record sends a segment
+#                   (a point not c<C>:<S>)
 #   record_<r>      record.sh OUT CONFIG <r>, for each record a fit or a params
 #                   fit of CONFIG reads, in CONFIG's order
 #   fit             fit.sh OUT CONFIG: both sides' step linear and host laws
 #   derive          the params fits' inputs, derived from the records into
 #                   OUT/derived/ (derive_start.py, derive_admit.py, at
-#                   derive_common.py::derived)
+#                   derive_common.py::derived), where CONFIG has `params`
 #   params          fit_admit.py, fit_loop.py on the prefill host laws fit.sh
 #                   published, mk_admit_params.py, aps_fit.py, mk_aps_params.py
-#                   and pwfit.py on STORE_ENTRY, into OUT/params/
+#                   and pwfit.py on STORE_ENTRY, into OUT/params/, where CONFIG
+#                   has `params`
 #   pair            write_pair.py, the four laws' tokens from fit.sh's DONE
 #                   files: STORE/pairs/<OUT's name>.json
 #   STORE           the store the readings, the laws and pair.json are
@@ -50,20 +52,27 @@ CONFIG=$(realpath "$2") || bad "no CONFIG $2"
 STORE=$(realpath -m "${STORE:-$OUT/store}") MODEL=$(realpath -m "$MODEL") TRACES=$(realpath -m "$TRACES")
 STORE_ENTRY=$(realpath -m "$STORE_ENTRY")
 export STORE MODEL TRACES STORE_ENTRY
-# The records, in CONFIG's order, that a fit or a params fit reads.
-records=$(python3 - "$CONFIG" <<'EOF'
+# The records, in CONFIG's order, that a fit or a params fit reads; then
+# whether one sends a designed segment, and whether CONFIG has params.
+plan=$(python3 - "$CONFIG" <<'EOF'
 import json
+import re
 import sys
 
 config = json.load(open(sys.argv[1]))
-params, held = config["params"], config["records"]["points"]
+held = config["records"]["points"]
 read = {r for side in config["fits"].values() for fit in side.values() for k, runs in fit.items() if k.endswith("_runs") for r in runs}
-read |= {*params["admit"]["runs"], *params["loop"]["runs"], *params["aiperf_start"]["runs"], *params["p_wake"]["records"]}
+if "params" in config:
+    params = config["params"]
+    read |= {*params["admit"]["runs"], *params["loop"]["runs"], *params["aiperf_start"]["runs"], *params["p_wake"]["records"]}
 if missing := sorted(read - set(held)):
     sys.exit(f"calibrate: {sys.argv[1]}'s fits read {missing}, which its records lack")
-print(*(r for r in held if r in read))
+records = [r for r in held if r in read]
+print(*records)
+print(int(any(not re.fullmatch(r"c[1-9]\d*:[1-9]\d*", p["point"]) for r in records for p in held[r])), int("params" in config))
 EOF
 ) || exit 2
+{ read -r records; read -r sends_segment has_params; } <<<"$plan"
 inputs=$(
     echo "tree $(compass_head_sha "$ROOT")"
     echo "config $CONFIG $(sha256sum <"$CONFIG")"
@@ -180,11 +189,13 @@ for side in prefill decode; do
         --gpu "${!cards}" --store "$STORE" --out "$OUT/memory_$side" -- --model "$MODEL" "${atom[@]}" \
         --kv-transfer-config "{\"kv_role\": \"$role\", \"kv_connector\": \"mooncake\"}"
 done
-step design "$OUT/design" python3 "$HERE/design.py" "$OUT/design" "$CONFIG" --prefill "${PA[@]}" --decode "${DA[@]}"
+((sends_segment)) && step design "$OUT/design" python3 "$HERE/design.py" "$OUT/design" "$CONFIG" --prefill "${PA[@]}" --decode "${DA[@]}"
 for r in $records; do step "record_$r" "$OUT/$r" "$HERE/record.sh" "$OUT" "$CONFIG" "$r"; done
 step fit "" "$HERE/fit.sh" "$OUT" "$CONFIG"
-step derive "$OUT/derived" derive
-step params "$OUT/params" params
+if ((has_params)); then
+    step derive "$OUT/derived" derive
+    step params "$OUT/params" params
+fi
 step pair "" python3 "$HERE/write_pair.py" "$OUT" "$CONFIG" "$STORE" \
     "$(token prefill/steps)" "$(token prefill/host)" "$(token decode/steps)" "$(token decode/host)"
 status end calibration
