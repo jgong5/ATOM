@@ -2,8 +2,8 @@
 # sim.sh OUT C D: inside ctr.sh's CPU container (no GPU), one Cell A v2 DPA4 simulation as real.sh
 # records a real: `compass run --op-graph` of the tree T against store S (its price list, by key) with
 # host laws HOST, refusals aborting the run, then client.sh's agentx client at concurrency C for D
-# seconds, stopped by the client. Logs OUT.run.log, OUT.client.log. Exit: the client's status, else
-# the run's.
+# seconds, stopped by the client, the tree's compass-harness installed into the client's Python.
+# Logs OUT.run.log, OUT.client.log. Exit: the client's status, else the run's.
 set -u
 H=/shared/amdgpu/home/xingjche_qle
 T=${T:-$H/agent_team/trees/5075@2169599ae/ATOM}
@@ -31,6 +31,8 @@ until [ -s "$OUT/server.json" ]; do
     sleep 5
 done
 echo "$(date -u +%FT%TZ) server up"
+# a simulated server is paced by the tree's compass-harness plugin, which the image's agentx venv lacks
+(cd /tmp && "$HARNESS_PYTHON" -m pip install -q --no-deps --no-build-isolation "$T/compass_harness")
 "$T/scripts/compass/client.sh" "$OUT" --agentx --concurrency "$C" --duration "$D" --stop > "$OUT.client.log" 2>&1
 crc=$?
 if ((crc)) && kill -0 $pid 2> /dev/null; then kill -TERM $pid; fi
