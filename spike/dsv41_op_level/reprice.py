@@ -47,6 +47,8 @@ built into the run file a `compass run --op-graph` server would read
   does with the re-keyed entry in place of a refit), with p10 and p90.
 
 Writes DIR/<NAME>.json and DIR/<NAME>.cost.txt; prints the gates table.
+With ``--host-only``, only ``host``, into DIR/<NAME>.host.json, for host laws
+refitted after the device re-pricing.
 """
 
 from __future__ import annotations
@@ -156,31 +158,41 @@ def share(seconds: dict) -> dict:
     return out
 
 
-def reprice(name, record: Path, run, config, machine, points, host: bool) -> dict:
+def labelled(record: Path):
+    """A record's run.json, rank files, their lines and `label_run`'s samples,
+    refused where `cost_accuracy` refuses it (`aiter_jit.cut_refusal`, rank
+    records of unequal length)."""
     from compass.cost.json_file import read_json, read_jsonl
-    from compass.engines.atom import run as compass_run
     from compass.engines.atom.drive import aiter_jit
     from compass.engines.atom.features import tbo_split
-    from compass.pricing.op.op_graph import gathered_off_default
-    from compass.pricing.step import accuracy, step_labels, step_linear_fit
-    from compass.pricing.step.step_linear import dummy_view
-    from compass.tools.validate import cost as validate_cost
+    from compass.pricing.step import step_labels
 
     steps_dir = record / "steps"
-    env = read_json(steps_dir / "dp0.engine.json")["env"]
-    backend = compass_run.op_graph(run, config, machine, 1, env=env)
     identity = read_json(record / "run.json")
     ranks = sorted(steps_dir.glob("dp*[0-9].jsonl"))
     records = [read_jsonl(r) for r in ranks]
-    # `cost_accuracy`'s refusals, before it labels the run
     if built := aiter_jit.cut_refusal(identity, records):
         raise ValueError(f"{steps_dir} is not costed: {built}")
     held = {r.name: len(x) for r, x in zip(ranks, records)}
     if not ranks or max(held.values()) - min(held.values()) > 1:
         raise ValueError(f"{steps_dir} holds rank records of {held} lines")
     spans = step_labels.cut_spans(identity)
-    labelled = step_labels.label_run(ranks, split_rule=tbo_split, spans=spans)
-    samples = [got for got, _ in labelled]
+    got = step_labels.label_run(ranks, split_rule=tbo_split, spans=spans)
+    return identity, ranks, records, [samples for samples, _ in got]
+
+
+def reprice(name, record: Path, run, config, machine, points, host: bool) -> dict:
+    from compass.cost.json_file import read_json
+    from compass.engines.atom import run as compass_run
+    from compass.pricing.op.op_graph import gathered_off_default
+    from compass.pricing.step import accuracy, step_linear_fit
+    from compass.pricing.step.step_linear import dummy_view
+    from compass.tools.validate import cost as validate_cost
+
+    steps_dir = record / "steps"
+    env = read_json(steps_dir / "dp0.engine.json")["env"]
+    backend = compass_run.op_graph(run, config, machine, 1, env=env)
+    identity, ranks, records, samples = labelled(record)
     dummies = [frozenset(s["step"] for s in x if s["is_dummy_run"]) for x in records]
     number = [int(r.name[2:-6]) for r in ranks]
     cards = validate_cost._cards(identity, number)
@@ -389,10 +401,23 @@ def main(argv: list[str]) -> None:
     p.add_argument("--out", required=True)
     p.add_argument("--real", action="append", required=True, metavar="NAME=RECORD")
     p.add_argument("--host", action="store_true")
+    p.add_argument("--host-only", action="store_true")
     p.add_argument("--price-points", action="append", default=[])
     runfile.add_arguments(p)
     args, atom_args = p.parse_args(argv[:split]), argv[split + 1 :]
     run = runfile.build(args, atom_args)
+    if args.host_only:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        for named in args.real:
+            name, record = named.split("=", 1)
+            checked = {"record": record, "host": host_check(labelled(Path(record))[3], run)}
+            (out / f"{name}.host.json").write_text(json.dumps(checked, indent=1))
+            print(f"== {name}: {record}")
+            for seg, h in checked["host"].items():
+                if h["checked"]:
+                    print(f"host {seg}: median {h['median']:.3f} (p10 {h['p10']:.3f}, p90 {h['p90']:.3f}, {h['rows']} rows)")
+        return
     machine = compass_run._machine(run)
     config = drive_run._config(atom_args, machine.value("device.arch"))
     points = measured_g(args.price_points)
