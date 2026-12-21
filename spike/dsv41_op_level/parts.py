@@ -9,6 +9,11 @@
         group's, as DP pads every rank to it); each part holds all of its
         steps' rank lines, dummy runs included, as `measure ops --plan`
         reads a record (`population_steps`).
+    python3 parts.py split PART K OUT
+        OUT/<part>_<i>/ for i below K: PART's steps cut into K runs of about
+        as many steps each by the most context a step's rows hold, so each
+        measure-ops unit of one reads a context range of its own; each holds
+        all of its steps' rank lines, as PART does.
     python3 parts.py trace OUT K RECORD...
         OUT/t<k>/ for k below K (OUT/t<k>_<j>/ for the j-th RECORD a part
         holds lines of): each distinct shape key of a rank line (`line_key`),
@@ -110,6 +115,23 @@ def plan(record: Path, out: Path) -> None:
         print(f"{out / name}: {len(part[name])} steps, {n} rank lines")
 
 
+def split(part: Path, k: int, out: Path) -> None:
+    lines = ranks(part)
+    most = defaultdict(int)
+    for held in lines.values():
+        for line in held:
+            if not line["is_dummy_run"] and "rows" in line:
+                c = max(r[1] for r in line["rows"])
+                most[line["step"]] = max(most[line["step"]], c)
+    order = sorted(most, key=lambda step: (most[step], step))
+    for i in range(k):
+        steps = set(order[i * len(order) // k : (i + 1) * len(order) // k])
+        into = out / f"{part.name}_{i}"
+        n = write(part, into, lines, steps)
+        held = [most[s] for s in steps]
+        print(f"{into}: {len(steps)} steps, {n} rank lines, context {min(held)} to {max(held)}")
+
+
 def trace(out: Path, k: int, records: list[Path]) -> None:
     """Each distinct `line_key` once, its first rank line, dealt round-robin
     into K parts, each a record of those lines alone in their rank files: a
@@ -146,6 +168,8 @@ if __name__ == "__main__":
     verb, *rest = sys.argv[1:] or [""]
     if verb == "plan" and len(rest) == 2:
         plan(Path(rest[0]), Path(rest[1]))
+    elif verb == "split" and len(rest) == 3:
+        split(Path(rest[0]), int(rest[1]), Path(rest[2]))
     elif verb == "trace" and len(rest) >= 3:
         trace(Path(rest[0]), int(rest[1]), [Path(r) for r in rest[2:]])
     else:
