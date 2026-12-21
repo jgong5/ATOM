@@ -11,7 +11,10 @@ per-step p50 (p10, p90), and pass: no refused step, roofline share at most
 reals' steps together and the roofline share over their summed seconds.
 Then, per cell and stage, the target op kinds with the largest share of the
 real seconds (each JSON's `terms`, `on_totals`), the mean over the cell's
-reals, `TOP` of them. Stdlib only.
+reals, `TOP` of them. Then A3's terms per cell and metric where the JSONs hold
+them (`reprice.py --host`'s ``a3``): e and h over the cell's reals' summed
+seconds, each real's own beside; f is not computed, so A3 is not graded.
+Stdlib only.
 """
 
 import json
@@ -33,10 +36,12 @@ def percentile(values: list[float], q: float) -> float:
 
 
 def main(argv: list[str]) -> None:
-    rows, kinds = defaultdict(list), defaultdict(list)
+    rows, kinds, a3 = defaultdict(list), defaultdict(list), defaultdict(list)
     for arg in argv:
         cell, path = arg.split("=", 1)
         r = json.loads(Path(path).read_text())
+        for metric, t in r.get("a3", {}).items():
+            a3[cell, metric].append(t)
         for stage, held in r["terms"].items():
             kinds[cell, stage].append({k: v["on_totals"] for k, v in held.items()})
         refused = sum(b["steps"] for b in r["refused"].values())
@@ -74,6 +79,18 @@ def main(argv: list[str]) -> None:
         mean = {k: sum(h.get(k, 0.0) for h in held) / len(held) for k in set().union(*held)}
         for kind in sorted(mean, key=mean.get, reverse=True)[:TOP]:
             print(f"| {cell} | {stage} | `{kind}` | {mean[kind]:.3f} |")
+
+    if not a3:
+        return
+    print("\n| cell | metric | steps | e | h | f | e + h | each real's e + h |")
+    print("|---|---|---|---|---|---|---|---|")
+    for (cell, metric), held in sorted(a3.items()):
+        base = sum(t["device_real_s"] + t["host_real_s"] for t in held)
+        e = sum(t["device_priced_s"] - t["device_real_s"] for t in held) / base
+        h = sum(t["host_priced_s"] - t["host_real_s"] for t in held) / base
+        own = ", ".join(f"{t['e'] + t['h']:+.1%}" for t in held)
+        n = sum(t["steps"] for t in held)
+        print(f"| {cell} | {metric} | {n} | {e:+.1%} | {h:+.1%} | not computed | {e + h:+.1%} | {own} |")
 
 
 if __name__ == "__main__":

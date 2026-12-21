@@ -238,7 +238,7 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
         return {i: priced(views[i].get(step) or dummy_view(peer)) for i in group}
 
     gates = defaultdict(
-        lambda: {"real": [], "price": [], "methods": defaultdict(float), "off": 0}
+        lambda: {"real": [], "price": [], "step": [], "methods": defaultdict(float), "off": 0}
     )
     by_g = defaultdict(lambda: defaultdict(float))
     by_ranks = defaultdict(lambda: defaultdict(list))
@@ -251,6 +251,7 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
             gate = gates[stage, label]
             gate["real"].append(real)
             gate["price"].append(price_s)
+            gate["step"].append(step)
             group, costs = groups[step], costs_at(step)
             # the rank `run_accuracy` prices the step as, and its draft at
             top = step_linear_fit.priced_rank(
@@ -339,7 +340,73 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
     }
     if host:
         result["host"] = host_check(samples, run)
+        result["a3"] = a3_terms(record, gates, samples, run)
     return result, text
+
+
+#: Each A3 metric's steps by stage: TTFT p90 the prefill and mixed steps, TPOT
+#: p90 the decode steps, both throughputs every step.
+A3_STAGES = {
+    "ttft p90": ("prefill", "mixed"),
+    "tpot p90": ("decode",),
+    "throughput": ("prefill", "mixed", "decode"),
+}
+#: The host segments A3's h prices.
+A3_SEGMENTS = ("W_pre", "W_launch", "E_out", "W_inputs")
+
+
+def a3_terms(record, gates, samples, run) -> dict:
+    """A3's device and host terms of one real on the steps of the client run
+    `validate` grades (`validate.runs.graded`, its warmup left out): per
+    metric, the priced and real seconds of the device (target and draft, the
+    priced group as `cost_accuracy` charges a DP group's step once) and of the
+    host's `A3_SEGMENTS` (`_host_price` over `_host_rows`, each segment the
+    mean over the step's ranks that ran a forward), with e and h over
+    B = device + host real seconds. The frontend's f is not computed here."""
+    from compass.pricing.step import step_linear_fit as f
+    from compass.tools.validate import runs
+
+    graded = {line["step"] for rank in runs.graded(record)[0] for line in rank}
+    device = defaultdict(lambda: [0.0, 0.0])  # step -> [priced, real]
+    stage_of = {}
+    for (stage, _), g in gates.items():
+        for step, price, real in zip(g["step"], g["price"], g["real"]):
+            device[step][0] += price
+            device[step][1] += real
+            stage_of[step] = stage
+    host = run["host"]
+    host = host[0] if isinstance(host, list) else host
+    hosted = defaultdict(lambda: defaultdict(list))  # step -> segment -> [(p, r)]
+    for rank in samples:
+        for sample in rank:
+            if getattr(sample.view, "dp_dummy", False):
+                continue
+            for kind, seg, x, seconds, _, launch in f._host_rows([sample]):
+                if seg in A3_SEGMENTS and seconds > 0:
+                    p = f._host_price(host, kind, seg, x, launch)
+                    if p is not None:
+                        hosted[sample.step][seg].append((p, seconds))
+    out = {}
+    for metric, stages in A3_STAGES.items():
+        steps = [s for s in device if s in graded and stage_of[s] in stages]
+        dp = sum(device[s][0] for s in steps)
+        dr = sum(device[s][1] for s in steps)
+        hp = hr = 0.0
+        for s in steps:
+            for pairs in hosted.get(s, {}).values():
+                hp += sum(p for p, _ in pairs) / len(pairs)
+                hr += sum(r for _, r in pairs) / len(pairs)
+        base = dr + hr
+        out[metric] = {
+            "steps": len(steps),
+            "device_priced_s": dp,
+            "device_real_s": dr,
+            "host_priced_s": hp,
+            "host_real_s": hr,
+            "e": (dp - dr) / base if base else None,
+            "h": (hp - hr) / base if base else None,
+        }
+    return out
 
 
 def host_check(samples, run) -> dict:
