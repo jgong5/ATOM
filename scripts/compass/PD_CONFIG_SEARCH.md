@@ -97,9 +97,10 @@ P/D ones. For a P/D recipe:
   Mooncake transport variables, as the
   [template](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) lists them.
 - **What the user decides** is asked, never picked: a value no recipe gives;
-  each setting the head refuses, such as DeepSeek-V4.1's EPLB
-  ([FAQ](#faq-refusals-and-hangs)); and each it does not model, which the check
-  passes without a word, such as a decode side's `--api-server-count` above 1
+  each setting the head refuses, such as DeepSeek-V4.1's decode TBO
+  (`--enable-tbo all`, [FAQ](#faq-refusals-and-hangs)); and each it does not
+  model, which the check passes without a word, such as a decode side's
+  `--api-server-count` above 1
   ([Limits](#limits)). Ask whether to depart from it, each decode instance then
   running one API server, or to keep it, which no part of the branch models.
 
@@ -272,28 +273,22 @@ its own store and its record's entry with `capacity_bytes` at 2 TiB and, as
 a run refuses an entry whose `capacity_by_client_run` starts at another size
 (`compass/engines/atom/kv/mooncake_store_server.py::check_entry`).
 
-**The check**, at the integration head `23bb3eb94` (2026-12-08), in a CPU
-container. Each candidate prints its departures, then:
+**The check**, at the integration head `bb9941e4f` (2026-12-20), in a CPU
+container, on an empty store (`<store>`). Each candidate prints its departures,
+then:
 
 ```
-  looked up in /share_nfs/xingjche/dsv41pd/cstore
-  law prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-  law decode: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...}, in /share_nfs/xingjche/dsv41pd/cstore, ...
-  readings prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
+  looked up in <store>
+  law prefill: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...} at any aiter build, in <store>, ...
+  law decode: calibrate, requirement 1: no step linear law at its key, ...
+  readings prefill: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
   readings decode: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
-  state: refused
-    refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-```
-
-It ends `0 points searchable`. D's `--api-server-count 4` passes without a word,
-though the branch does not model it: the user's decision too (step 1). With
-`--enable-eplb`, `--eplb-config` and `ATOM_EPLB_MAX_REBALANCES` departed, the
-user's decision, both sides read `calibrate`, and every candidate:
-
-```
   state: missing a law
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
+
+It ends `0 points searchable`. D's `--api-server-count 4` passes without a word,
+though the branch does not model it: the user's decision (step 1).
 
 The platform read is the committed copy's, whose aiter is not the latest stack's,
 so the target's platform readings go into the store before the first calibration.
@@ -494,7 +489,7 @@ classification above; if the digest still moves, a new calibration.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB` | the branch's DeepSeek-V4.1 refuses EPLB; ROCm/ATOM PR 3186 (`4dd0e47c7`) brings it upstream and is not on the branch | ask the user: depart from `--enable-eplb`, `--eplb-config` and `ATOM_EPLB_MAX_REBALANCES`, or leave the candidate out |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | the model refuses the setting (`atom/models/deepseek_v41/config.py::validate_runtime_config`) | ask the user: depart from `--enable-tbo all`, or leave the candidate out |
 | `refused: ... does not support pipeline parallel` or `context parallel` | the model refuses the shape | a result: the shape stays out |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-irsw4), by hand on two nodes |

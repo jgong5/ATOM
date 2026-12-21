@@ -50,7 +50,6 @@ from atom.compass.artifacts import (
 )
 from atom.compass.backends.step_grid_plan import plan
 from atom.compass.bench import measure, replay, window
-from atom.compass.drive import gpu, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.fit import publish
 from atom.compass.fit import steps as fit_steps
@@ -58,7 +57,9 @@ from atom.compass.fit.samples import load
 from atom.compass.parity import read
 from atom.compass.parity.served import served
 from atom.config import Config
+from compass.cost import node
 from compass.cost.artifacts import publishing
+from compass.engines.atom.drive import gpu
 
 
 class Bench:
@@ -1168,7 +1169,7 @@ def test_the_after_check_waits_for_a_bench_workers_child_that_outlives_its_kill(
 def test_a_bench_workers_child_that_stays_fails_the_after_check_naming_it(
     run, leaves, monkeypatch
 ):
-    monkeypatch.setattr(serve, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
 
     with pytest.raises(SystemExit) as refused:
         run(*leaves("stays"))
@@ -1215,7 +1216,7 @@ def test_the_after_check_waits_for_the_child_of_a_bench_worker_that_died(run, or
 def test_the_child_of_a_bench_worker_that_died_fails_the_after_check_if_it_stays(
     run, orphans, monkeypatch
 ):
-    monkeypatch.setattr(serve, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
 
     with pytest.raises(SystemExit) as refused:
         run(*orphans("stays"))

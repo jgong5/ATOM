@@ -92,12 +92,7 @@ def _capture(tmp_path, smi, cells, gpus="6", showhw=SHOWHW, **env):
         (d / "__init__.py").write_text("")
     (drive / "identity.py").write_text(IDENTITY)
     # compass_gpus maps the GPUs with the tree's own.
-    shutil.copy(
-        COMPASS.parents[1] / "compass/engines/atom/drive/gpu.py", drive / "gpu.py"
-    )
-    # gpu.py's refusal is the cost layer's.
-    (tree / "compass" / "cost").mkdir(parents=True)
-    shutil.copy(COMPASS.parents[1] / "compass/cost/refusal.py", tree / "compass/cost")
+    (tree / "compass").symlink_to(COMPASS.parents[1] / "compass")
     for name in ("calib_capture.sh", "_lib.sh"):
         shutil.copy(COMPASS / name, tree / "scripts" / "compass" / name)
     (tree / "scripts" / "compass" / "cctraces_sim.sh").write_text(CELL)

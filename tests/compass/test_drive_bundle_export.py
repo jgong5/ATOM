@@ -27,9 +27,11 @@ from test_run_step_grid import deployment
 
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactStore, Kind
-from atom.compass.drive import bundle, identity, lacking, runfile, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.run.step_grid import TABLES as TABLES_PREFIX
+from compass.cost import node
+from compass.cost.records import STEPS
+from compass.engines.atom.drive import bundle, lacking, runfile
 
 #: The stack the export records, as `identity._stack` reads one.
 STACK = {"rocm": "7.2.4", "aiter": "183a6ce66", "rccl": "2.27.7", "torch": "2.10.0"}
@@ -46,7 +48,7 @@ TABLES = {
 def stack_and_no_switch(monkeypatch):
     """`STACK` as this process's, and no aiter table or run switch set,
     whatever the environment sets."""
-    monkeypatch.setattr(identity, "_stack", lambda: STACK)
+    monkeypatch.setattr(node, "_stack", lambda: STACK)
     for name in [*os.environ]:
         if name.startswith(TABLES_PREFIX) or name in compass_run.RUN_SWITCHES:
             monkeypatch.delenv(name)
@@ -73,7 +75,7 @@ def source(tmp_path, monkeypatch):
         host_laws(tmp_path, other).directory,
     }
     law, host = step_linear(tmp_path, r), host_laws(tmp_path, r)
-    steps = tmp_path / "record" / serve.STEPS
+    steps = tmp_path / "record" / STEPS
     steps.mkdir(parents=True)
     (steps / compass_run.ACCEPTANCE_FILE.format(0)).write_text(json.dumps(HISTOGRAM))
     platform = platforms.flags(store, DOCUMENT, tmp_path)

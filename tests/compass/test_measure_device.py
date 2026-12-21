@@ -18,6 +18,7 @@ from atom.compass.artifacts import ArtifactStore, Key, Kind, Topology, member_na
 from atom.compass.drive import device_probe, measure_device, pp_probe, serve
 from atom.compass.spec import SpecRefusal
 from atom.compass.spec.rules import Rule
+from compass.cost import node as cost_node
 
 STACK = {"rocm": "7.2.4", "aiter": "09d256420", "rccl": "2.27.7", "torch": "2.10.0"}
 PLATFORM = {
@@ -63,9 +64,9 @@ def node(monkeypatch, tmp_path):
     saw and the formats it was asked for; no MXFP4 GEMM runs on `no_fp4`. KFD
     lists each probe's process, on every card, for two polls after it exits."""
     seen = {"pairs": [], "busy": {}, "no_fp4": set(), "exited": [], "killed": []}
-    monkeypatch.setattr(serve, "POLL_S", 0.001)
+    monkeypatch.setattr(cost_node, "POLL_S", 0.001)
     monkeypatch.setattr(
-        serve, "_kfd", lambda: set(seen["exited"] and seen["exited"].pop())
+        cost_node, "_kfd", lambda: set(seen["exited"] and seen["exited"].pop())
     )
     monkeypatch.setattr(
         measure_device,
@@ -224,14 +225,12 @@ def test_a_busy_card_refuses_naming_it_and_nothing_is_published(node, tmp_path):
 
 
 def test_cards_on_two_ptl_states_refuse_naming_each(node, monkeypatch, tmp_path):
-    from atom.compass.drive import identity
-
     for gpu, state in ((0, "disabled"), (1, "enabled")):
         (tmp_path / "pci" / BUS[gpu] / "ptl").mkdir(parents=True)
         (tmp_path / "pci" / BUS[gpu] / "ptl" / "ptl_enable").write_text(state)
-    monkeypatch.setattr(identity, "PCI", str(tmp_path / "pci"))
-    monkeypatch.setattr(identity, "smi", measure_device.smi)
-    monkeypatch.setattr(measure_device, "_ptl", identity._ptl)
+    monkeypatch.setattr(cost_node, "PCI", str(tmp_path / "pci"))
+    monkeypatch.setattr(cost_node, "smi", measure_device.smi)
+    monkeypatch.setattr(measure_device, "_ptl", cost_node._ptl)
     with pytest.raises(SystemExit) as refused:
         measure(tmp_path, "0,1")
     assert "disagree on PTL: GPU 0 disabled, GPU 1 enabled" in str(refused.value)

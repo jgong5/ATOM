@@ -152,6 +152,7 @@ import traceback
 from pathlib import Path
 
 from atom.utils import envs
+from compass.cost import node
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -160,7 +161,7 @@ from compass.cost.artifacts import (
     machine_platform,
 )
 from compass.cost.artifacts.store import ENTRY_FILE
-from compass.cost.records import _file_digest, source_root
+from compass.cost.records import READY_FILE, _file_digest, source_root
 from compass.cost.spec import SpecRefusal
 from compass.cost.spec.fit_device import compose
 from compass.cost.spec.layers import stack_of
@@ -969,8 +970,8 @@ def launched(command: list, env: dict, at: Path, until) -> "Command":
     shutil.rmtree(at, ignore_errors=True)
     at.parent.mkdir(parents=True, exist_ok=True)
     server = Command(command, env, at.with_name(at.name + ".log"))
-    ready = at / serve.READY_FILE
-    server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())
+    ready = at / READY_FILE
+    server.wait(int(START_S / node.POLL_S), lambda: ready.is_file() or until())
     return server
 
 
@@ -980,7 +981,7 @@ def _started(command: list, env: dict, at: Path) -> str | None:
     When it leaves first or does not answer in `START_S`, its last line and
     the first error raised in each log under `at`."""
     server = launched(command, env, at, lambda: False)
-    ready = at / serve.READY_FILE
+    ready = at / READY_FILE
     answered, left = ready.is_file(), server.left()
     server.end()
     if answered:
@@ -1025,7 +1026,7 @@ class Command:
         for _ in itertools.count() if polls is None else range(polls):
             if self.left() or until():
                 return
-            time.sleep(serve.POLL_S)
+            time.sleep(node.POLL_S)
 
     def end(self) -> None:
         """Stop it with SIGTERM; SIGKILL its group after `START_S`; and reap
@@ -1033,7 +1034,7 @@ class Command:
         # Not Popen's own signalling: its poll would reap the process first.
         if not self.left():
             os.kill(self.process.pid, signal.SIGTERM)
-            self.wait(int(START_S / serve.POLL_S), lambda: False)
+            self.wait(int(START_S / node.POLL_S), lambda: False)
         if not self.left():
             os.killpg(self.process.pid, signal.SIGKILL)
             self.wait(None, lambda: False)

@@ -104,6 +104,7 @@ from compass.cost.artifacts import (
     roots_for,
 )
 from compass.cost.artifacts.publishing import conditions, platform, run_fields
+from compass.cost.node import add_gpu_flag, hip_visible, kfd_pid
 from compass.cost.records import (  # noqa: F401  VIEW re-exported
     VIEW,
     _digest,
@@ -113,7 +114,7 @@ from compass.cost.records import (  # noqa: F401  VIEW re-exported
     view_of,
 )
 from compass.engines.atom.bench import ragged
-from compass.engines.atom.drive.gpu import add_gpu_flag, hip_visible, kfd_pid, quiet
+from compass.engines.atom.drive.gpu import quiet
 from compass.engines.atom.drive.identity import identity, phase
 from compass.engines.atom.run.step_grid import BOUNDS, keyed
 from compass.pricing.step.fit.publish import MEASUREMENTS

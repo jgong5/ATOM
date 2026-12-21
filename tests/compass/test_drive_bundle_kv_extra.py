@@ -20,7 +20,7 @@ import pytest
 from test_memory_readings import DOCUMENT
 
 from atom.compass import run as compass_run
-from atom.compass.drive import bundle
+from compass.engines.atom.drive import bundle
 
 SPACE = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "spaces"
 #: MiniMax-M3.1's 1P1D space's common variables.

@@ -809,8 +809,9 @@ compass_wait_up() {
 
 # compass_gpus hip|smi LIST: the comma-separated GPUs LIST names, as HIP's
 # ordinals (`hip`, LIST in rocm-smi's indexes) or as rocm-smi's indexes (`smi`,
-# LIST in HIP's ordinals), mapped by `compass/engines/atom/drive/gpu.py`'s
-# `hip_visible` and `smi_gpus`, which read ROCR_VISIBLE_DEVICES. A GPU they
+# LIST in HIP's ordinals), mapped by `compass/cost/node.py`'s `hip_visible`
+# and `compass/tools/drive/gpu.py`'s `smi_gpus`, which read
+# ROCR_VISIBLE_DEVICES. A GPU they
 # cannot map, or one the mask hides from HIP, fails, naming why. Runs this
 # tree's atom from /, so neither the caller's directory nor its PYTHONPATH
 # picks another checkout's.
@@ -818,7 +819,8 @@ compass_gpus() {
     local root
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
     (cd / && PYTHONPATH=$root python3 -c 'import argparse, sys
-from atom.compass.drive.gpu import GpuRefusal, _gpus, hip_visible, smi_gpus
+from compass.cost.node import GpuRefusal, _gpus, hip_visible
+from compass.tools.drive.gpu import smi_gpus
 try:
     print({"hip": hip_visible, "smi": smi_gpus}[sys.argv[1]](_gpus(sys.argv[2])))
 except (GpuRefusal, argparse.ArgumentTypeError) as refused:
