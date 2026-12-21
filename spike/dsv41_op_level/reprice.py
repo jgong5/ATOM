@@ -366,7 +366,7 @@ def a3_terms(record, gates, samples, run) -> dict:
     from compass.pricing.step import step_linear_fit as f
     from compass.tools.validate import runs
 
-    graded = {line["step"] for rank in runs.graded(record)[0] for line in rank}
+    graded = {line["step"] for line in runs.graded(record)[0]}
     device = defaultdict(lambda: [0.0, 0.0])  # step -> [priced, real]
     stage_of = {}
     for (stage, _), g in gates.items():
