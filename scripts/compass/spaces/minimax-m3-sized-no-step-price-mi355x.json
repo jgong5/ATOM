@@ -1,0 +1,33 @@
+{
+ "model": "/share_nfs/models/amd/MiniMax-M3-MXFP4",
+ "machine": {
+  "device": "mi355x",
+  "ptl": "disabled"
+ },
+ "store": "/share_nfs/xingjche/roof4/store/m31",
+ "backend": "step_roofline",
+ "workload": {
+  "traces": "/share_nfs/models/datasets--semianalysisai--cc-traces-weka-062126/snapshots/23f152f6f0f9399a85901b89a6458def0ef16729/traces.jsonl",
+  "select": "agentx",
+  "concurrency": [128]
+ },
+ "common": {
+  "basis": "a shape pair whose prefill side the step roofline cannot price: expert parallelism under DP attention, whose FusedMoE it leaves unclassified",
+  "deployment": "pd",
+  "args": {
+   "--trust-remote-code": true,
+   "--tensor-parallel-size": 4,
+   "--enable-dp-attention": true
+  },
+  "prefill": {
+   "args": {
+    "--enable-expert-parallel": true
+   }
+  }
+ },
+ "dimensions": {
+  "pair": {
+   "p_dep4_d_dpa4": {}
+  }
+ }
+}

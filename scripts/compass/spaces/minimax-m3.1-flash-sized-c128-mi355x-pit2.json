@@ -1,0 +1,85 @@
+{
+ "model": "/share_nfs/models/amd/MiniMax-M3.1-Flash-Quark-MXFP4",
+ "machine": {
+  "device": "mi355x",
+  "ptl": "disabled",
+  "network": "/share_nfs/xingjche/roof4/m31/link.json"
+ },
+ "store": "/share_nfs/xingjche/roof4/store/m31",
+ "backend": "step_roofline",
+ "workload": {
+  "traces": "/share_nfs/xingjche/roof4/m31/traces.jsonl",
+  "select": "agentx",
+  "concurrency": [128]
+ },
+ "common": {
+  "basis": "the N* verification run m31_V41_c256, 4P1D, at c = 128 as the grid's c128 runs kept its arguments: /share_nfs/xingjche/roof4/results_verify/m31_V41_c256/run.json, its deploy.sh run command under /share_nfs/xingjche/roof4/binv/env_m31.sh",
+  "deployment": "pd",
+  "mooncake_store": "/share_nfs/xingjche/agent_team/entries/m31_V41_c256.mooncake_store.json",
+  "args": {
+   "--trust-remote-code": true,
+   "--kv-cache-dtype": "nvfp4",
+   "--index-cache-dtype": "nvfp4",
+   "--block-size": 128,
+   "--max-model-len": 1048576,
+   "--gpu-memory-utilization": 0.9,
+   "--method": "dspark",
+   "--draft-model": "/share_nfs/models/amd/MiniMax-M3.1-Flash-Quark-MXFP4/dspark",
+   "--num-speculative-tokens": 7,
+   "--spec-decode-acceptance-length": 4.04,
+   "--timeout-keep-alive": 900
+  },
+  "env": {
+   "PYTHONHASHSEED": "0",
+   "HF_HUB_OFFLINE": "1",
+   "MC_NUM_QP_PER_EP": "1",
+   "MC_DISABLE_HIP": "1",
+   "ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4": "0",
+   "NCCL_IB_DISABLE": "1",
+   "RCCL_IB_DISABLE": "1",
+   "NCCL_NET_PLUGIN": "none",
+   "GLOO_SOCKET_IFNAME": "lo",
+   "MORI_SOCKET_IFNAME": "lo",
+   "NCCL_SOCKET_IFNAME": "lo",
+   "PREFILL_KV_EXTRA": "{\"handshake_port\":6301,\"protocol\":\"rdma\",\"enable_chunked_transfer\":true,\"chunked_admission_timeout_s\":1500}",
+   "DECODE_KV_EXTRA": "{\"handshake_port\":6301,\"protocol\":\"rdma\",\"ib_device\":\"rdma4,rdma5,rdma6,rdma7\",\"pd_admission\":{\"enabled\":true,\"max_pending_kv_fraction\":0.15,\"num_reserved_decode_tokens\":512}}"
+  },
+  "prefill": {
+   "args": {
+    "--tensor-parallel-size": 1,
+    "--pipeline-parallel-size": 4,
+    "--enforce-eager": true,
+    "--max-num-seqs": 128,
+    "--max-num-batched-tokens": 8192
+   },
+   "env": {
+    "VLLM_PP_LAYER_PARTITION": "16,16,16,12",
+    "ATOM_KV_OFFLOAD": "mooncake_store",
+    "ATOM_KV_OFFLOAD_EXTRA_CONFIG": "{\"mooncake_store.master\":\"10.19.0.127:26051\",\"mooncake_store.metadata\":\"http://10.19.0.127:26080/metadata\",\"mooncake_store.owner_rdma_devices\":\"rdma4,rdma5,rdma6,rdma7\",\"mooncake_store.local_hostname\":\"10.19.0.127\",\"mooncake_store.protocol\":\"rdma\"}",
+    "OFFLOAD_LOAD_WORKERS": "1",
+    "OFFLOAD_MIN_LOAD_TOKENS": "0",
+    "OFFLOAD_PROFILE": "1",
+    "MC_MAX_MR_SIZE": "1073741824"
+   }
+  },
+  "decode": {
+   "args": {
+    "--tensor-parallel-size": 4,
+    "--max-num-seqs": 256,
+    "--max-num-batched-tokens": 16384,
+    "--cudagraph-capture-sizes": "[1,2,4,8,16,32,64,128,256]"
+   },
+   "env": {
+    "ATOM_M3_INDEXER_CP": "1"
+   }
+  },
+  "departures": {
+   "AITER_LOG_LEVEL": "unset: deploy.sh sets WARNING itself"
+  }
+ },
+ "dimensions": {
+  "pair": {
+   "p_pp4_d_tp4_cp": {}
+  }
+ }
+}
