@@ -3959,14 +3959,33 @@ def _trace_process():
     capture's process-wide patches stay in it, and the runner its first trace
     builds steps every later one. It ends when the process that spawned it
     does, however that ends: the runner takes SIGTERM for its own exit, not
-    the process's."""
+    the process's, and a spawned process's exit, a raise's included, stops
+    it before joining its children (`_stop_trace_process`)."""
     import multiprocessing
+    import weakref
     from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing.util import Finalize
 
     from atom.utils import enable_orphan_reaping
 
     spawn = multiprocessing.get_context("spawn")
-    return ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)
+    tracing = ProcessPoolExecutor(
+        1, mp_context=spawn, initializer=enable_orphan_reaping
+    )
+    # A spawned process's exit runs its finalizers, joins its children, and
+    # only then runs the hook that stops an executor: its worker, waiting for
+    # work, would be joined for ever. A finalizer stops it, ahead of the one
+    # at priority 10 that stops its call queue's feeder, which carries the
+    # stop to the worker.
+    Finalize(tracing, _stop_trace_process, (weakref.ref(tracing),), exitpriority=15)
+    return tracing
+
+
+def _stop_trace_process(tracing):
+    """Shut down the executor `tracing` refers to while it lives, after the
+    trace it runs, if any."""
+    if (executor := tracing()) is not None:
+        executor.shutdown()
 
 
 @functools.cache
