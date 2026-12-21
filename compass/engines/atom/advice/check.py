@@ -110,7 +110,11 @@ A point answers once the start's ``server.json`` names it, and is
 ``searchable``; a start that leaves first, or does not answer in `START_S`,
 refuses the candidate with the start's last line and each log's first raised
 error. Points whose instances run alike start once. Nothing is calibrated or
-measured.
+measured. A budget space's starts run at once, as many as this process's
+CPUs hold their ranks (`ranks`), each rank one CPU, a start wider than them
+alone, each drawing its own ports; the states are those of a check starting
+them one after another. SIGINT or SIGTERM stops every running start, and the
+check exits naming the signal.
 
 `layouts`, phase one of a budget space, judges each layout of each side
 once, as one instance of its side, before any pair, written into OUT as
@@ -137,6 +141,7 @@ Each P/D point sizing plans takes the pd point's verdicts and state
 (`sized`).
 """
 
+import concurrent.futures
 import contextlib
 import functools
 import hashlib
@@ -147,6 +152,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -255,6 +261,9 @@ COMPASS, DEPLOY = (
 #: Seconds a start has to answer, and its stop to leave: deploy.sh's default
 #: wait for each of its instances and its router.
 START_S = 3 * 600
+#: Set while a signal stops a budget space's starts (`_at_once`): each running
+#: start stops, as a signal stops the whole process.
+_stopping = threading.Event()
 #: The router arguments of an xPyD start: ATOM's adapter, which asks the
 #: prefill side for the KV transfer the decode side takes, where the router's
 #: default is SGLang's; and none of the wall-clock failure detectors, which
@@ -613,8 +622,9 @@ def states(expansion: dict, judged: dict, out: Path) -> dict:
     """Each candidate's one state from its `check` verdicts `judged`, written
     into `out` as `STATES`: its ``state``, each distinct reason ``why`` and
     command ``made_by`` of the verdicts that decide it, and its ``points``,
-    each with its own state, for a searchable candidate."""
-    found = {}
+    each with its own state, for a searchable candidate. A budget space's
+    starts run at once (`_at_once`), any other's one after another."""
+    found, searching = {}, []
     for candidate in expansion["candidates"]:
         held = judged["candidates"][candidate["name"]]
         laws = [v for point in held["points"].values() for v in point["law"].values()]
@@ -624,10 +634,81 @@ def states(expansion: dict, judged: dict, out: Path) -> dict:
             directory, _ = calibrating(out, candidate["name"])
             state = _calibration(directory, calibrate)
         else:
-            state = _searchable(expansion, candidate, held, out)
+            state = None  # Once its starts have run, below.
+            searching.append(candidate)
         found[candidate["name"]] = state
+    start = _start
+    if "budget" in expansion:
+        start = _at_once(expansion, judged, searching, out)
+    for candidate in searching:
+        held = judged["candidates"][candidate["name"]]
+        found[candidate["name"]] = _searchable(expansion, candidate, held, out, start)
     (out / STATES).write_text(json.dumps(found, indent=1) + "\n")
     return found
+
+
+def _at_once(expansion: dict, judged: dict, candidates: list, out: Path):
+    """Run each start `_searchable` makes of `candidates`, whose `check`
+    verdicts `judged` hold, at once while the running starts' ranks (`ranks`,
+    each rank one CPU) sum within this process's CPUs, a start wider than
+    them alone; each as `_start` starts it, every command made first, here,
+    as `serving` sets this process's variables to read an instance's. What
+    gives a start, by `_start`'s arguments, what it said. SIGINT or SIGTERM
+    stops every running start, and the check exits naming the signal."""
+    plans, said = [], {}
+
+    def planned(machine, candidate, point, verdicts, store, at):
+        try:
+            command, env = serving(machine, candidate, point, verdicts, store, at)
+        except ValueError as refused:
+            said[at] = str(refused)
+            return said[at]
+        plans.append((command, env, at, ranks(point)))
+        return None
+
+    for candidate in candidates:
+        held = judged["candidates"][candidate["name"]]
+        _searchable(expansion, candidate, held, out, planned)
+    cpus = len(os.sched_getaffinity(0))
+    free, turn = [cpus], threading.Condition()
+
+    def started(command, env, at, wide):
+        with turn:
+            turn.wait_for(lambda: free[0] >= wide or _stopping.is_set())
+            if _stopping.is_set():
+                return None
+            free[0] -= wide
+        try:
+            return _started(command, env, at)
+        finally:
+            with turn:
+                free[0] += wide
+                turn.notify_all()
+
+    try:
+        with (
+            serve._stop_signals() as got,
+            concurrent.futures.ThreadPoolExecutor(cpus) as pool,
+        ):
+            running = {
+                at: pool.submit(started, command, env, at, min(n, cpus))
+                for command, env, at, n in plans
+            }
+            while not all(f.done() for f in running.values()):
+                if got:
+                    with turn:
+                        _stopping.set()
+                        turn.notify_all()
+                concurrent.futures.wait(running.values(), timeout=serve.POLL_S)
+    finally:
+        _stopping.clear()
+    if got:
+        raise SystemExit(
+            f"compass advice: stopped by signal {got[0]}; each running start "
+            "stopped, and no state written"
+        )
+    said |= {at: f.result() for at, f in running.items()}
+    return lambda *given: said[given[-1]]
 
 
 def state_lines(state: dict) -> list[str]:
@@ -704,11 +785,12 @@ def _calibration(at: Path, calibrate: list) -> dict:
     return state
 
 
-def _searchable(expansion: dict, candidate: dict, held: dict, out: Path) -> dict:
+def _searchable(expansion: dict, candidate: dict, held: dict, out: Path, start) -> dict:
     """The state of `candidate`, whose every law its verdicts `held` reuse:
     each point whose readings a verdict sends to measure ``missing readings``,
     each other ``searchable`` once its start answers; or the candidate
-    ``refused`` with what a start that does not answer says."""
+    ``refused`` with what the first start that does not answer says, in its
+    points' order. Each start by `start`, given `_start`'s arguments."""
     points, started = {}, {}
     for point in expansion["points"]:
         if point["candidate"] != candidate["name"]:
@@ -723,7 +805,7 @@ def _searchable(expansion: dict, candidate: dict, held: dict, out: Path) -> dict
         if alike not in started:
             at = out / STARTS / point["name"]
             given = expansion["machine"], candidate, point, verdicts, held["store"]
-            started[alike] = _start(*given, at), at
+            started[alike] = start(*given, at), at
         said, at = started[alike]
         if said:
             return _state("refused", [{"reason": said}], points={})
@@ -977,9 +1059,10 @@ def launched(command: list, env: dict, at: Path, until) -> "Command":
 def _started(command: list, env: dict, at: Path) -> str | None:
     """Run `command` under `env` until the ``server.json`` it writes in `at`
     names its server, then stop it with SIGTERM, as each is stopped: None.
-    When it leaves first or does not answer in `START_S`, its last line and
-    the first error raised in each log under `at`."""
-    server = launched(command, env, at, lambda: False)
+    When it leaves first, does not answer in `START_S` or a signal stops it
+    (`_stopping`), its last line and the first error raised in each log
+    under `at`."""
+    server = launched(command, env, at, _stopping.is_set)
     ready = at / serve.READY_FILE
     answered, left = ready.is_file(), server.left()
     server.end()
