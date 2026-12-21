@@ -82,6 +82,7 @@ def test_a_bypassed_stream_arrives_at_the_lookahead_of_the_router_s_hops():
     assert sorted(c.name for c in bypass.channels_into(TRAFFIC)) == [
         "frontend-D0->traffic:stream",
         "frontend-D1->traffic:stream",
+        "router->traffic:answer",
         FINAL,
     ]
 
@@ -278,7 +279,11 @@ def test_behind_a_bypass_the_traffic_lp_takes_each_report_on_its_channel(
     finally:
         server.close()
     assert streams[0] == FINAL
-    assert sorted(streams[1:]) == ["frontend-D0->traffic:stream", d1]
+    assert sorted(streams[1:]) == [
+        "frontend-D0->traffic:stream",
+        d1,
+        "router->traffic:answer",
+    ]
     assert unreleased == {(d1, 0): 1.0, (FINAL, 0): 2.0}
 
 

@@ -543,8 +543,8 @@ mapping from module name to the names it hooks and, in each listed module's name
 rebinds:
 
 - `time` to `compass.core.time_shim`, and every global bound to `time.time`,
-  `time.monotonic` or `time.perf_counter` (as `from time import monotonic` binds it) to
-  the shim's reader;
+  `time.monotonic` or `time.perf_counter` or their `_ns` forms (as `from time import
+  monotonic` binds it) to the shim's reader;
 - `zmq` to `compass.core.zmq_shim`, whose sockets and pollers are the runtime's wrapped
   ones;
 - the asyncio loop factory the module starts its server with to
@@ -553,7 +553,11 @@ rebinds:
 A module already imported is patched at once; one not yet imported is patched right after
 its import, by a post-import hook. Without a run (`ATOM_COMPASS_RUN` unset) `install`
 returns at once, so a real run's modules are untouched. The shims behave as today's
-`atom/utils` ones: on a real clock read, the LP clock while a runtime is installed.
+`atom/utils` ones: on a real clock read, the LP clock while a runtime is installed. Every
+read of what time it is or how long something took takes it, the nanosecond forms in
+integer nanoseconds and `clock_gettime` for a wall or monotonic clock id; the CPU clocks
+(`process_time`, `thread_time`, the CPU-time clock ids) stay real, as host CPU time is
+not modelled.
 *Rejected:* replacing `sys.modules["time"]` for the process, which reaches every library
 loaded in it and the reads that must stay real (the `DIAG_S` stall diagnostic).
 
@@ -998,14 +1002,20 @@ part, which `compass-layers` checks.
 the part holding the module's entry point, its `__main__` block or the `main` the CLI
 dispatches to, so `python -m` and the CLI still run it by that name; a module with
 neither resolves to its ATOM part where there is one, else its tools part, else its L1
-part. Three exceptions ([Ruling on #5200](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)):
+part. Four exceptions. The first three ([Ruling on #5200](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)):
 `atom.compass.drive.gpu`, `atom.compass.drive.bundle` and `atom.compass.advice.check`
 resolve to their tools parts, because at their ATOM parts the finder would also map
 `compass.tools.drive.gpu`, `compass.tools.drive.bundle` and `compass.tools.advice.check`
 there, hiding those tools modules. Old-name imports of what those ATOM parts keep
 (`gpu`'s `quiet`, `bundle`'s `deploy`, `check`'s `check` and `serving`) break; W30
 rewrites the tests that made them to the ATOM part's new name.
-The old names are temporary: #5219 deletes the alias and `moved.py`, so a short-lived
+The fourth goes the other way ([Ruling on #5238](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)):
+`atom.compass.parity.blocked` resolves to its ATOM part, though its `__main__` is in the
+tools part, because at the tools part the finder would also map
+`compass.engines.atom.parity.blocked` there, hiding `Blocked` and `loaded`, which
+`parity/runner.py` imports. `python -m atom.compass.parity.blocked` no longer builds the
+library; the tree's scripts run `compass.tools.parity.blocked`. The old names are
+temporary: #5219 deletes the alias and `moved.py`, so a short-lived
 exception beats renaming either part. Where the part an old name resolves to imports the
 L1 definitions it reads at module level, an old
 `from atom.compass.<module> import <name>` of those still works. Any other moved
@@ -1168,7 +1178,7 @@ number only: W27 is the last task.
 | D125 | Layers L0 core, L1 cost, L2 pricing, L3 engines, L4 tools; `artifacts` in L1 (Ruling on #4816, Q2); contracts `compass-layers`, `compass-no-atom` (direct imports), `compass-pricing-independent`, `compass-engines-independent` (Ruling on #4816), `compass-tools-acyclic` and `compass-drive-not-validate` in `pyproject.toml`, run by a test the task gate selects for any change under `compass/`, landed after the move with shrinking ignore lists, each class of their lines owned by a task. | 2026-12-14 (#4815) |
 | D126 | L0 takes the LP runtime, the engine-neutral event loop, the shims and run-file reading; `LPRuntime.observe` gives three lifecycle events, and ATOM's metrics sampler is one observer; the recording authority and its step table move to L0, ATOM keeping its summaries in a subclass, and an MVP run's authority is the process `python -m compass.tools.authority`. | 2026-12-14 (#4815) |
 | D127 | Each LP's channel table and its members come from its engine's adapter, chosen by the run file's `engine`; `compass_harness` depends only on `compass`. | 2026-12-14 (#4815) |
-| D128 | Clock hooks are installed at run time from each adapter's declared module list, revising `01` D1's change 2, D9's item 2 and D1's detector (3); `compass.tools.clock_scan` reports reads outside it; ATOM's plain clock reads move to the list, its semantic hooks stay and are listed; native clock reads get source changes. | 2026-12-14 (#4815) |
+| D128 | Clock hooks are installed at run time from each adapter's declared module list, revising `01` D1's change 2, D9's item 2 and D1's detector (3); `compass.tools.clock_scan` reports reads outside it; ATOM's plain clock reads move to the list, its semantic hooks stay and are listed; native clock reads get source changes. Revised: the shim takes the nanosecond and `clock_gettime` reads of the wall and monotonic clocks too, the CPU clocks staying real. | 2026-12-14 (#4815); revised 2026-12-20 (#5171, [Ruling](https://github.com/jgong5/sglang/pull/1#issuecomment-7886839059)) |
 | D129 | A dict registry and one `build_backend(run, deployment)` in L1, called at every construction site, with `Deployment` the engine facts a builder reads; `Module`, the shared roofline helpers and `StepFallbackBackend` move to L1; a run file may carry its readings in place of a store. | 2026-12-14 (#4815) |
 | D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. Revised: the interface adds `floored`, a trace run's drafter busy time less the profiler's floor, which ATOM's provider answers from `parity/busy.py` and the default refuses. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
@@ -1178,4 +1188,4 @@ number only: W27 is the last task.
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |
 | D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |
-| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). Revised: `parity/busy.py`'s `floored` stays in ATOM's part, read by ATOM's feature provider. Revised: `bench/measure`'s `grid_plan`, `read_inputs`, `_read` and `AGAINST` leave for `pricing/step/fit/steps.py`, not `records`, since they read L2's step plan (D136). Revised: the old names `atom.compass.drive.gpu` and `.bundle` resolve to their tools parts, exceptions to the Old names rule until #5219 deletes the alias. Revised: `atom.compass.advice.check` resolves to its tools part on the same ground. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)); revised 2026-12-21 ([#4832](https://github.com/jgong5/ATOM/issues/4832), [Ruling](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)); revised 2026-12-21 ([#4869](https://github.com/jgong5/ATOM/issues/4869)) |
+| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). Revised: `parity/busy.py`'s `floored` stays in ATOM's part, read by ATOM's feature provider. Revised: `bench/measure`'s `grid_plan`, `read_inputs`, `_read` and `AGAINST` leave for `pricing/step/fit/steps.py`, not `records`, since they read L2's step plan (D136). Revised: the old names `atom.compass.drive.gpu` and `.bundle` resolve to their tools parts, exceptions to the Old names rule until #5219 deletes the alias. Revised: the old name `atom.compass.parity.blocked` resolves to its ATOM part, a third exception, since at its tools part the finder would hide the ATOM part. Revised: `atom.compass.advice.check` resolves to its tools part, as `drive.gpu` does. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)); revised 2026-12-21 ([#4832](https://github.com/jgong5/ATOM/issues/4832), [Ruling](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)); revised 2026-12-21 ([#4868](https://github.com/jgong5/ATOM/issues/4868), [Ruling](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)); revised 2026-12-21 ([#4869](https://github.com/jgong5/ATOM/issues/4869)) |

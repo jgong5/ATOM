@@ -8,7 +8,7 @@ the ones aiperf's own transport builds under the environment it handed aiperf,
 and ATOM's API server reads its session key from them. Requests are then routed
 by ATOM's `CoreManager`, built bare as ``tests/test_dp_load_balance.py`` builds
 it, behind the frontend `run.frontend` sets up on a recording server, and
-`parity.compare` reads the routes it recorded.
+`compass.tools.parity.compare` reads the routes it recorded.
 """
 
 import json
