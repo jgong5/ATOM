@@ -2127,7 +2127,7 @@ def configuration(run: dict) -> dict:
 def acceptance_files(record, ranks: int) -> list[Path]:
     """The accepted-draft histograms a run over DP ranks ``0..ranks-1`` reads
     from the record `record`, in rank order."""
-    from compass.engines.atom.drive.serve import STEPS
+    from compass.cost.records import STEPS
 
     return [Path(record) / STEPS / ACCEPTANCE_FILE.format(r) for r in range(ranks)]
 

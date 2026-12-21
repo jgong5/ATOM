@@ -773,9 +773,9 @@ def _dpa_main(argv, bench, tmp_path, monkeypatch, config):  # noqa: F811
     _atom_runner(monkeypatch)
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: config)
     monkeypatch.setattr("atom.compass.run.memory.key_fields", _layout)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
     monkeypatch.setattr(
-        "atom.compass.drive.gpu.quiet", lambda *a: contextlib.nullcontext()
+        "compass.engines.atom.drive.gpu.quiet", lambda *a: contextlib.nullcontext()
     )
     monkeypatch.setattr("atom.compass.drive.identity.identity", lambda *a: run)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")

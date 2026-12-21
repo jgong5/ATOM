@@ -55,10 +55,10 @@ from atom.compass.artifacts import (
 )
 from atom.compass.backends import StepLinearBackend
 from atom.compass.backends.json_file import read_json
-from atom.compass.drive import identity
-from atom.compass.drive.gpu import GpuRefusal
 from atom.compass.run import host_key_of
 from atom.compass.spec import MachineSpec
+from compass.cost import node
+from compass.cost.node import GpuRefusal
 
 ROOT = Path(__file__).resolve().parents[2] / "scripts" / "compass"
 MACHINES = Path(__file__).resolve().parent / "machines"
@@ -271,16 +271,16 @@ def test_cards_read_ptl_under_their_pci_device_and_none_reads_disabled(
 ):
     buses = {"card0": "0000:0A:00.0", "card1": "0000:80:00.0", "card2": "0001:0B:00.0"}
     listing = {card: {"PCI Bus": bus} for card, bus in buses.items()}
-    monkeypatch.setattr(identity, "smi", lambda *args: json.dumps(listing))
-    monkeypatch.setattr(identity, "PCI", str(tmp_path))
+    monkeypatch.setattr(node, "smi", lambda *args: json.dumps(listing))
+    monkeypatch.setattr(node, "PCI", str(tmp_path))
     for card in ("card0", "card2"):
         (tmp_path / buses[card].lower() / "ptl").mkdir(parents=True)
         (tmp_path / buses[card].lower() / "ptl" / "ptl_enable").write_text("enabled\n")
 
-    assert identity._ptl((0, 2)) == "enabled"
-    assert identity._ptl((1,)) == "disabled"
+    assert node._ptl((0, 2)) == "enabled"
+    assert node._ptl((1,)) == "disabled"
     with pytest.raises(GpuRefusal) as refused:
-        identity._ptl((2, 1, 0))
+        node._ptl((2, 1, 0))
     assert str(refused.value) == (
         "the cards of this run disagree on PTL: GPU 2 enabled, GPU 1 disabled, "
         "GPU 0 enabled"

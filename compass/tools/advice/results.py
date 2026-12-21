@@ -78,11 +78,13 @@ from pathlib import Path
 from compass.cost.artifacts import machine_platform
 from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import RUN_FILE, SIDE_LAW
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
-from compass.engines.atom.drive import lacking, reuse, serve
+from compass.engines.atom.drive import lacking
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.run.step_grid import keyed
+from compass.pricing.step.accuracy import GATE
 from compass.tools.advice import simulate, size
 from compass.tools.validate import curves
 
@@ -136,7 +138,7 @@ COLUMNS = {
     "shape": "shape",
     "router": "router arguments",
     "shares": "share per instance, beside its covered load",
-    "paired": f"verdict on a side pair's laws, figures past {reuse.GATE:.0%}",
+    "paired": f"verdict on a side pair's laws, figures past {GATE:.0%}",
 }
 
 
@@ -512,12 +514,12 @@ def _calibrating(
     if candidate["deployment"] != "single":
         fits = lacking.FITS.values()
         return [
-            lacking.SIDE_LAW.format(fit=f, side=side)
+            SIDE_LAW.format(fit=f, side=side)
             for side in point["instances"]
             for f in fits
         ]
     (one,) = point["instances"].values()
-    machine = compass_run._machine(read_json(run / serve.RUN_FILE))
+    machine = compass_run._machine(read_json(run / RUN_FILE))
     traces = {"TRACES": expansion["workload"]["traces"]}
     with check._env(one["env"] | traces):
         config = drive_run._config(one["args"], machine.value("device.arch"))

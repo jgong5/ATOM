@@ -8,7 +8,7 @@ their values, so a bundle would replay without them. No device."""
 import pytest
 
 from atom.compass import run as compass_run
-from atom.compass.drive import bundle
+from compass.engines.atom.drive import bundle
 
 SWITCHES = (
     "COMPASS_HTTP_INTAKE_UVLOOP",

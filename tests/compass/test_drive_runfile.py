@@ -55,14 +55,14 @@ from atom.compass.clock import NER, LpId
 from atom.compass.detect import scenario
 from atom.compass.detect.determinism import CONFIGURATION_PREFIX
 from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile, serve
+from atom.compass.drive import runfile
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import SpecRefusal
 from atom.compass.validate import runs
 from compass.core.runfile import LOCAL_GRANTS
 from compass.cost.artifacts import publishing
 from compass.cost.artifacts.publishing import ranks
-from compass.cost.records import source_root
+from compass.cost.records import RUN_FILE, RUN_JSON, source_root
 from compass.engines.atom import topology
 
 LAWS = {"decode": {"W_pre": [1e-4, 1e-8, 1e-7]}, "prefill": {"E": [2e-4, 0, 0]}}
@@ -523,9 +523,9 @@ def test_each_reader_of_host_reads_every_entry_of_a_list(tmp_path):
     ]
 
     run = {"host": hosts, "step_roofline": False, "backend": {}}
-    (tmp_path / serve.RUN_FILE).write_text(json.dumps(run))
+    (tmp_path / RUN_FILE).write_text(json.dumps(run))
     drive_run.write_grading(tmp_path, None)
-    assert json.loads((tmp_path / serve.RUN_JSON).read_text())["skip"] == ["E"]
+    assert json.loads((tmp_path / RUN_JSON).read_text())["skip"] == ["E"]
 
 
 @pytest.mark.parametrize("key", [compass_run.STEP_LINEAR, "host"])
