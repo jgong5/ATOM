@@ -1,4 +1,4 @@
-# ATOM Compass — Design Topic 22: Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration
+# ATOM Compass — Design Topic 22: Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration and Its 1P1D
 
 **Status:** drafted 2026-12-20 by an AI assistant for the design issue
 [#5102](https://github.com/jgong5/ATOM/issues/5102), under the umbrella
@@ -11,6 +11,10 @@ Revised 2026-12-21 for the design issue [#5225](https://github.com/jgong5/ATOM/i
 by the [Ruling on #5206](https://github.com/jgong5/ATOM/issues/5206#issuecomment-7899419392):
 A3 reads e, h and f off the reals' own records (D160), and the record replay leaves A3
 (D157); that revision cites code at `ee0d8f8c7e` and at the pin.
+Revised 2026-12-22 for the design issue [#5382](https://github.com/jgong5/ATOM/issues/5382)
+by the [Ruling on #5101](https://github.com/jgong5/ATOM/issues/5101#issuecomment-7947848781):
+the 1P1D under A6 to A8 (D174, D175; D154, D154.1 and D159 extended to the spike #5384);
+that revision cites code at `ebb603787` and at the pin.
 
 #5101 asks that Compass's empirical op-level backend price every step of
 DeepSeek-V4.1-Flash's Cell A v2 D configuration (four MI355X, `-tp 4
@@ -18,6 +22,15 @@ DeepSeek-V4.1-Flash's Cell A v2 D configuration (four MI355X, `-tp 4
 3.51, `--level 3`) at cells c8 and c128, within its acceptance items A1 to A5. The spike
 #5075 runs every check and owns its steps, data paths and GPU budget; this topic says
 what carries each item, settles what no issue settles yet, and maps the rest to issues.
+
+The Ruling on #5101 adds the 1P1D under A6 to A8, per side and against each fresh real
+alone: P on Cell A v2's P configuration (DEPA2: two cards, `-tp 2 --enable-dp-attention
+--enable-expert-parallel`, MoRI), D on the D configuration above, Mooncake KV transfer
+and Store, c8 and c128, at the same pin and ports. The spike
+[#5384](https://github.com/jgong5/ATOM/issues/5384) runs those checks and owns its steps,
+placement (pit2 for measure-ops units after its cross-cluster check, AAC for the pair's
+records) and GPU budget; [#5383](https://github.com/jgong5/ATOM/issues/5383) lets one run
+price each side from its own price list. Both run ahead of this revision, by the Ruling.
 
 Principles in force: agent-team's default list and this design's own (`README.md`,
 *Design principles*). Principle 6 (refuse rather than guess, and report every fallback's
@@ -52,6 +65,33 @@ CELL` grades A4 and A5.
     |     e, h and f off the reals, no run of the simulator .................... A3
     +-- compass run --op-graph at c8 and c128, 1800 s, three times ...... A1 sims, A4
     +-- compass run --op-graph at c8 and c128, 3600 s, once (D158) ............. A5
+```
+
+The 1P1D reads a second path, at the same pin, its tables the spike #5384's script under
+`spike/dsv41_pd_op_level/`:
+
+```
+  pin 2169599ae, #5075's ports, #5213, #5276 and #5383 ported (D154);
+  grading round k on its own store SPD[k], seeded with #5075's D entries (D154.1)
+    |
+    +-- [GPU, AAC] the pair's calibration records, then two c8 and two c128 1P1D
+    |     reals, 1800 s: P on two cards of one node, D on four of another, Mooncake
+    |     KV and Store over RDMA between them
+    |
+    +-- [CPU] pair/fit.sh over pd.json: each side's host laws, P's admission and
+    |     start; the KV link, its NIC rate and the Store entry (D175)
+    +-- [CPU] trace ops per side -> SPD[k]
+    +-- [GPU] measure ops --plan: P's kinds and D's top-up on pit2 where #5384's
+    |     cross-cluster check passes, P's collectives on AAC
+    |     [CPU] fit ops -> P's price list (dp 2, EP on), D's (dp 4: #5075's key)
+    v
+  each side's OpGraphBackend from its own layout's list (D174); else the leaf's
+  roofline; else the step is refused
+    |
+    +-- re-price each real's steps, side by side (cost_accuracy) ...... A6 reals, A7
+    +-- compass run --op-graph, the pair, c8 and c128, 1800 s, three times:
+          KV on inter_node, a D rank's NIC shared; LP mooncake_store; LP fabric
+          off (D175) ................................................. A6 sims, A8
 ```
 
 ## Targets
@@ -202,6 +242,80 @@ no inputs (`compass/engines/atom/drive/runfile.py: _backend` reads them from it;
   spike script: TTFT per 150 s window; when c128's 393-session trace wraps
 ```
 
+### A6. PD coverage: per side, no refused step, roofline at most 5% of priced seconds
+
+```
+  a 1P1D real's step (re-priced) or a pair simulation's step, P's or D's
+    |
+    v
+  its side's graphs in SPD[k]? ----no---> lazy trace in its own process [#5125]
+    |
+    v
+  each leaf: an op-work rule?  --no--> refused step: A6 fails, its kind is filed
+    |   P's leaves at DEPA2 [#5384 gap 2]: the router and top-k at a rank's
+    |   rows, the shared expert at TP 2, MoRI's quantization and exchange,
+    |   fused_moe_ on 192 local experts, heads sharded two ways
+    v
+  its side's price list (D174) answers at the leaf's point?
+    |-- yes ------------------------------------------> measured or estimated
+    '-- no, or the side has no list ------------------> roofline: analytical
+    v
+  per side, per real and per simulation run: refused = 0 and
+  analytical / priced <= 5% [#5384 table 1 for the reals, table 3 for the runs]
+```
+
+A point measured on pit2 prices an AAC real only for the kinds #5384's cross-cluster
+check passes (its step 0.4); the others are measured on AAC. A point's key holds its
+platform fields, so a pit2 point that keys apart would not answer at all.
+
+### A7. PD device accuracy: total and per-step p50 within 5%, per side, on each real
+
+```
+  a 1P1D real: P's steps (prefill: target and the drafter's pass),
+  D's steps (decode: target and draft)
+    |
+    v
+  step_labels.label_run: label = the side's smallest DP rank's device time
+  its side's price list: price = the side's costliest rank's
+    |
+    v
+  error = price / label - 1, per step
+    |
+    v
+  per real alone x cell x side x stage x label: total error and per-step p50
+  within 5% [#5384 table 1; its attribution table beside, by op kind]
+```
+
+D runs no prefill row in the pair, so the decode wait through a colocated prefill, most
+of Cell A's c128 TPOT miss (#5208), does not arise. P's MoE runs at EP 2 through MoRI,
+so a reach table at D's width does not serve P's `fused_moe_` (#5384, its Reuse table).
+
+### A8. PD short simulations: four metrics within 10% of each real alone
+
+```
+  compass run --op-graph, the pair, c8 and c128, 1800 s, --on-refusal abort,
+  three runs a cell; each side's host laws (pair/fit.sh over pd.json)
+    |   P's forwards from P's list, D's from D's (D174)
+    |   KV: each P rank's writes into a D rank on inter_node, its NIC shared;
+    |   Store: LP mooncake_store, P's puts and gets on its own lanes (D175)
+    v
+  CELL = one run + the cell's two 1800 s 1P1D reals; validate CELL once per run
+    |
+    v
+  runs._grade: the run's distance to each real apart; "inside the real
+  spread" or "within target" only when each distance is within 10%
+    |
+    v
+  per cell, metric and run, against each real: TTFT p90, TPOT p90, request
+  and output-token throughput within 10% [#5384 table 2]; beside, not gated:
+  KV write-done per D rank, replayed against real; Store hits and loads
+```
+
+`compass/tools/validate/runs.py: _grade` keeps the distance to each real (`result`),
+calls a cell whose reals spread past 10% `ungradeable`, and passes a run inside the spread
+or within 10% of every real, so its verdict is A8's bar for that run; table 2 prints the
+distances.
+
 ### The FIX loop: each fix ported and the gates graded again
 
 #5101's Scope takes in "the issues a FIX verdict files, each fixed and the gates graded
@@ -242,6 +356,10 @@ again".
 The reals stay through every round: a port leaves `atom_digest`, under which they
 recorded, as it was.
 
+The 1P1D runs the same loop on #5384's tables and its own stores SPD[k], with A6 to A8
+in place of A1 to A5 (D154, D154.1, D159). A FIX round of the pair takes every port
+landed since, #5075's D-side fixes included, and grades the same 1P1D reals again.
+
 ---
 
 ## Decisions
@@ -271,6 +389,19 @@ again", reach it only as ports.
 - Rejected: re-pin at a tip holding the fixes. It holds #5048, which moves the digest:
   reals, readings, host laws and price list refuse, and stages A and B run again, 65 to
   148 GPU-h by #5075's budget, plus the kinds #5048's standalone indexer renames.
+
+**The 1P1D (#5382).** #5384 grades at the same pin and #5075's ports, plus the landed
+#5213 and #5276, which P's fit needs, and #5383 once it lands (its step 6 prices with it),
+each a port naming its PR. D's price list key is then #5075's, and D's decode points
+answer the pair's D steps as they stand.
+
+- Basis. code: none of #5383's files (`compass/engines/atom/drive/runfile.py`,
+  `compass/engines/atom/run/__init__.py`, `compass/tools/validate/__main__.py`) is one
+  `atom_digest` reads, and `_price_list_key` keys by the digest. The Ruling on #5101: "at
+  the same pin and ports".
+- Rejected: grade the pair at the integration tip, where #5383 lands. The rejection
+  above holds: the digest moves, and D's list and decode points, #5075's, would be
+  measured again for the pair alone.
 
 ### D154.1. Each grading round reads a store of its own
 
@@ -304,6 +435,23 @@ grades read it. The copy may hard-link, since a published entry is never written
   reproduction from the stores its PR names fails for every round but the last. Keying
   the three kinds by the Compass source too costs more: a key change every campaign's
   store reads, after which every port re-makes every entry, its GPU points included.
+
+**The 1P1D (#5382).** The pair's rounds read stores of their own, SPD[k], never #5075's.
+SPD[0] holds #5075's latest graded store's D entries (D's price list, op graphs and decode
+points), copied as above, less those the pair's ports beyond that round re-make, so D's
+list is fitted again over the same points where the ports differ; P's op graphs, points
+and price list are made into it. A FIX round of the pair makes SPD[k+1] from SPD[k] by
+the rule above.
+
+- Basis. code: `ArtifactStore.publish` refuses a second entry at a key, and D's list key
+  holds no Compass source (`_price_list_key`), so a refit of D's list under the pair's
+  ports would be refused in #5075's store at #5075's own key. A non-collective point
+  answers at every layout (`compass/pricing/op/exchange.py: point_key`, at the pin in
+  `bench/ops.py`), so #5075's points serve P's leaves of the same signature. principle:
+  README principle 8, as above.
+- Rejected: publish P's entries into #5075's current store. P's keys are new and would
+  be taken, but D's refit would not, and each campaign's reproduction would hang on when
+  the other wrote.
 
 ### D155. G keys a leaf only where its signature holds the gathered rows
 
@@ -408,6 +556,19 @@ run of #5101's acts on it.
   at this cell is what step 0.3's level-0 records measure; the others key on bins only
   step 0.5 prints.
 
+**The 1P1D (#5382).** The same holds for #5384's tables. P's `fused_moe_` beyond its
+routing-capture points, MoRI's overlap with the experts (#4646's subject), the router
+hops and the pair's KV and Store terms (D175) get an issue, and the open #5352, #5355 and
+#5356 a brief for P's graphs where they keep a DP gather, only when a failed A6 to A8
+gate traces to them. A P decode step under `ATOM_MONO_ENABLE=1` at DP 2, which has no
+extractor or bench binding, is filed if one appears.
+
+- Basis. As above: op level sums the leaves, so an overlap or a gather's kernel choice
+  shows only as a residual the tables bin by side, stage and op kind. #5075's routing
+  correction, whose form P's live-load points take, is still queued (#5208).
+- Rejected: brief P's holes with #5384. Their size at P's rows is unmeasured, and a
+  brief would guess the correction's form.
+
 ### D160. A3 reads e, h and f off the reals' own records
 
 Per cell and metric, A3 reads three terms off the cell's graded reals, with no run of the
@@ -491,6 +652,78 @@ over seconds: seconds priced under real raise it. The populations are the Ruling
   opposite in sign to e + h + f, so on the worked example's -17.4% its rest would read
   about +38% where the terms explain the whole error.
 
+### D174. A prefill-decode op-graph run prices each side from its own layout's price list
+
+A prefill-decode run file built with `--op-graph` names as `price_list` the key of each
+side's price list the store holds, one entry per engine config, as `--step-linear` and
+`--host-laws` repeat; each engine process loads the entry whose layout fields equal its
+own config's (`run._price_list`), or none. A side whose list the store lacks prices by
+its leaves' rooflines, its share counted by the coverage gate (A6), and is not refused
+for that alone. `backend`'s digest is over every list named, in any order, their
+provenance `entries`; `_warm_over_cold` and `check` (`--coverage`) read each side's. A
+pair whose two sides share a layout keeps its run file as it is. #5383 builds it.
+
+- Basis. code: `compass/engines/atom/drive/runfile.py: prefill_decode` refuses two lists
+  ("one run file names one"), and `_built` names a list only at the prefill side's key,
+  so a store holding D's list alone builds a run file with none and D prices by the
+  roofline; `_price_list_key` keys by DP width, EP, DP attention and the rest, so DEPA2
+  and DPA4 never share a key; the module docstring states the per-config rule for
+  `--step-linear` and `--host-laws`. No design states the one-list rule this replaces.
+  principle: High cohesion, low coupling (one job done the way the code beside it does
+  it); README principle 6 (the roofline is the fallback along method, its share
+  reported).
+- Rejected: one list fitted over both sides' points under one key. A list's key names
+  one layout, and a collective's points are keyed by their group's layout (`point_key`),
+  so the merged list's key would name neither side and its collective families would mix
+  EP 2 with TP 4. Nor refuse a side with no list: every pair run would stop until both
+  lists exist, #5384's CPU smoke (P by the roofline) included, while A6 already fails a
+  side whose roofline share passes 5%.
+
+### D175. The pair's KV link and Store are fitted on its own AAC nodes; LP `fabric` stays off
+
+The 1P1D runs on two AAC nodes and prices its KV transfer and Store as `01` does, with
+values from the pair's own nodes and records:
+
+- KV transfer: the simulated Mooncake connector ([`01` D6](01_execution_and_time_model.md#d6-kv-transfer-simulated-not-carried))
+  on the run file's `inter_node` link, its NIC rate stated, so the writes into one D rank
+  share its NIC ([`01`, fan-in](01_execution_and_time_model.md#fan-in-on-a-decode-ranks-nic-4307)).
+  The link's latency, port rate and derate come from `scripts/compass/rdma_link.py fit`
+  over a TransferEngine bench on the two nodes and the pair's calibration record, its NIC
+  rate from `rdma_link.py nic` on that link. Each graded real's writes are replayed by
+  `nic ROUND --check`, per D rank, reported and not gated.
+- Store: LP `mooncake_store` plays the master ([`01` D6.2](01_execution_and_time_model.md#d62-kv-offload-to-a-shared-mooncake-store-the-master-an-lp-of-its-own)),
+  each P rank's puts and gets on its own lanes, its entry from
+  `step_linear_fit.fit_offload` on the calibration record's Store lines, its capacity the
+  owners' mounted bytes the reals ran. The master runs on P's node and the owner on D's,
+  as the reals place them: two NICs of one AAC node do not reach each other over RDMA
+  (#5333).
+- LP `fabric` off: `COMPASS_NIC_MODEL` and `COMPASS_STORE_OWNER_MODEL` unset. The other
+  run switches of `pair/dsv41.json` stay set; those with no op-level counterpart
+  (`COMPASS_COPY_CONTENTION`, `--peer-share`) are inert and named so.
+- Router hops: `pair/dsv41.json`'s stated `router_s` and `kv_write_req_s`, a pit2 node's,
+  named as stated beside the host check, and fitted when a FIX verdict traces TTFT to
+  them (D159).
+
+- Basis. code: `compass/engines/atom/kv/fabric.py: PARAMS_FILE` is
+  `pit2-mi355x-fabric-b12.json`, the b12 bench on a pit2 node, and `NODE_KINDS` holds
+  `pit2-mi355x` alone; `scripts/compass/pair/dsv41_1p1d_topology.json` places P and D on
+  one pit2 node, where AAC's pair spans two nodes with ionic NICs. `rdma_link.py: nic`
+  reads `link_latency_s`, `link_bandwidth_bytes_per_s` and `derate` from its `--network`
+  and fits `nic_bandwidth_bytes_per_s` alone; the network files in
+  `compass/cost/networks/` are pit2's, Crusoe's (`crs005-013-ionic.json`) or assumed
+  (`nic-400g.json`). Fan-in over pair links: on M3's cell X, pair links read the writes
+  20% short at p50, the NIC at its fitted rate within 0.8% (#4467). The hops: 1.5 ms is
+  about 0.2% of colocated c8's graded TTFT p90 (0.83 and 0.94 s, #5208). principle:
+  README principles 6 and 10 (no bench of one cluster prices another's NICs unstated);
+  Measure first.
+- Rejected: LP `fabric` on, over a two-node topology written out
+  (`Topology.from_mapping` takes explicit `gpus` and `nics`). The topology could be
+  written, but every path-class ratio, link cap and Store owner cap would still be pit2's
+  bench on another cluster's NICs; an AAC bench of them is a measurement no acceptance
+  item gates, asked for when a FIX verdict traces a gate to the KV wait or the Store
+  (D159). Nor #5333's AAC link fit: another search's records, D at DEP8, another digest;
+  the owner keeps them a reference, printed beside the pair's own.
+
 ---
 
 ## Simpler alternative
@@ -501,6 +734,11 @@ The simplest design is none: the spike as briefed, with only the issues already 
 leaves the Rulings on #3702 and #5099 unmet: each is briefed once this topic lands. For
 A3 the simplest is A2's e alone, mapped by stage as before the replay's r: it fails the
 Ruling on #5206, which gates |e + h + f|.
+
+For the 1P1D the simplest is the run file as it is: one price list, D's, and P by the
+roofline. It fails A6 on every P row, whose roofline share is then all of P's priced
+seconds. Grading each side in a run of its own fails A8, which grades the pair's
+end-to-end metrics, KV wait and Store included, in one run.
 
 ## Low confidence
 
@@ -513,6 +751,11 @@ None.
   decision rests on its verdict, which feeds D159. D160 quotes its graded reals' TTFT
   p90 to size the wait a TTFT base would hold, and A3's worked example reads its round-0
   store and c8 real1 at the pin, as inputs alone.
+- #5384, the 1P1D spike, and #5383, its per-side price lists: no PR yet; both run ahead
+  of this revision by the Ruling on #5101, and no decision rests on their data. D174 is
+  #5383's brief; D154, D154.1, D159 and D175 state what #5384's brief runs, but for the
+  KV link's latency and port rate, which `rdma_link.py nic` reads and does not fit (D175;
+  noted on #5384).
 - No sync issue: every interface this topic uses is in this repository at the pin.
 
 ---
@@ -522,14 +765,21 @@ None.
 **Deliverable.** This topic; README's acceptance targets, `08` D45 and `16`'s TTFT line
 restated at 10% and p90; their index rows. Its revision for #5225: D160, D157 revised,
 the A3 scenario worked by hand, and the replay's limit in
-`compass/engines/atom/parity/replay.py`'s module docstring. No code.
+`compass/engines/atom/parity/replay.py`'s module docstring. No code. Its revision for
+#5382: the 1P1D path, A6 to A8, D154, D154.1 and D159 extended to #5384, D174, D175, and
+README's rows for this topic.
 
-**Scope and non-goals.** #5101's, unchanged: the P configuration, other models and other
-hardware; "waiting for #5047's upstream merge (#5048)"; per-kernel attribution and new
-c64 reals. `08` D45.1 and `07` D119 are not changed (#5176).
+**Scope and non-goals.** #5101's, as the Ruling on #5101 revised it. In scope: the D
+configuration's cells (A1 to A5) and the 1P1D's (A6 to A8). Non-goals: Cell A v2's P
+configuration outside the pair; other PD shapes (2P1D and wider); 3600 s PD cells and
+A3's terms for the pair; other models and other hardware; "waiting for #5047's upstream
+merge (#5048)"; per-kernel attribution and new c64 reals. The pair's placement and the
+cross-cluster check are #5384's, by the Ruling; this topic records them. `08` D45.1 and
+`07` D119 are not changed (#5176).
 
 **Acceptance to issues.** "Pin" is landed at `2169599ae`; "open" needs work; "FIX" is
-named by a FIX verdict only when #5075's tables trace a failed gate to it.
+named by a FIX verdict only when #5075's tables, or #5384's for A6 to A8, trace a failed gate
+to it.
 
 | Item | Pin | Open | FIX |
 |---|---|---|---|
@@ -538,9 +788,12 @@ named by a FIX verdict only when #5075's tables trace a failed gate to it.
 | A3 | | #5075 step 0.4 (the host laws) and step 0.5 (e, h and f per D160) | what e, h or f traces to |
 | A4 | | #5148, #5125, #5126, #5075 step 0.6 | as A1 to A3 |
 | A5 | | #5075 step 0.8, #5148, #5125 | the fallback past the 1800 s plan (D158) |
+| A6 | as A1; MoRI's exchange family (`exchange_at`) | #5384 tables 1 and 3: P's kinds and the CPU pair smoke (step 0.3), traces and units per side (steps 4 and 5); #5383 per D174 | refusals steps 6 or 7 name; P's `fused_moe_` past its routing capture (D159) |
+| A7 | as A2 | #5384 table 1 per real (step 6), P's units and memory readings, D's top-up | #3667, #4606, MoRI's overlap with the experts (#4646), #5352, #5355, #5356 where P's graphs keep a DP gather (D159) |
+| A8 | | #5384 table 2 (step 7): each side's host laws, the KV link and the Store entry per D175 (step 2); #5383 per D174; #5148, #5125 and #5126 as #5075's ports | as A6 and A7; the router hops, the KV wait or the Store (D175) |
 
 Every open fix that lands reaches the spike as a port (D154), graded in a round on a
-store of its own (D154.1). #5130 is no task: it is ATOM's own (principle 9,
+store of its own (D154.1); for the pair, #5384's tree and SPD[k]. #5130 is no task: it is ATOM's own (principle 9,
 `atom-issue`), and a fix in ATOM would move the pin's digest.
 
 **What plan cuts.** No new issue: the gaps are briefs of issues already filed. What each
@@ -557,6 +810,10 @@ brief holds:
   becomes e, h, f, e + h + f, pass and the derived rest.
 - #5125, #5126 and #5148: nothing from this topic; each reaches the graded tree as a
   port.
+- #5383: D174, as briefed.
+- #5384: D154's tree for the pair, D154.1's SPD rounds, D159 for P's holes, and D175;
+  its gap 8 takes the link's latency and port rate from `rdma_link.py fit` before `nic`
+  fits the NIC rate on it (D175).
 
 ---
 
@@ -564,11 +821,13 @@ brief holds:
 
 | # | Decision | Date |
 |---|---|---|
-| D154 | Every check of #5101 runs at the pin `2169599ae` plus each Compass-only fix ported onto the spike branch, `atom_digest` unchanged and each port naming its landed PR; `validate` runs there too; a fix that moves the digest is a re-pin, the owner's call. | 2026-12-20 (#5102) |
-| D154.1 | Grading round k reads its own store S[k], S[0] being #5075's store S; S[k+1] is S[k]'s entries copied less those port k+1 re-makes (the price list always, the op graphs when it changes a trace, the points of the leaves it re-times), which round k+1 makes again into it; S[k] stays as round k's grades read it. | 2026-12-20 (#5102) |
+| D154 | Every check of #5101 runs at the pin `2169599ae` plus each Compass-only fix ported onto the spike branch, `atom_digest` unchanged and each port naming its landed PR; `validate` runs there too; a fix that moves the digest is a re-pin, the owner's call. The 1P1D spike #5384 grades at the same pin and ports, plus #5213, #5276 and #5383 as ports. | 2026-12-20 (#5102); extended 2026-12-22 (#5382) |
+| D154.1 | Grading round k reads its own store S[k], S[0] being #5075's store S; S[k+1] is S[k]'s entries copied less those port k+1 re-makes (the price list always, the op graphs when it changes a trace, the points of the leaves it re-times), which round k+1 makes again into it; S[k] stays as round k's grades read it. The 1P1D's rounds read stores of their own, SPD[k], SPD[0] seeded with #5075's latest graded store's D entries, never #5075's store. | 2026-12-20 (#5102); extended 2026-12-22 (#5382) |
 | D155 | In a DP step whose MoE gathers off its default, a leaf is keyed by G only where its signature holds the gathered rows, at prefill and decode alike; every other leaf prices from its G-free family; the plan measures the G-keyed leaves over the G range graded steps reach (#3702, #4282). | 2026-12-20 (#5102) |
 | D156 | `measure ops` times a 32768-token prefill's indexer band leaves as ATOM's two calls over the step's rows (#5099). | 2026-12-20 (#5102) |
 | D157 | A `compass record` real is replayed by a run naming its steps as `replay` under its own `client.sh` command, cut and aligned at the graded client run's first HTTP intake in place of `arrivals.json` (#5129); it no longer serves A3, and holds only while both runs batch alike, under stated arrivals. | 2026-12-20 (#5102); revised 2026-12-21 (#5225) |
 | D158 | A5's simulation prices from its round's price list, which the 1800 s reals' plans measured, its fallback share printed beside its grade; the spike's script reports TTFT per 150 s window and the trace's wrap. | 2026-12-20 (#5102) |
-| D159 | #3667, #4606, the op-level DP prefill phase premium and decode error by ranks running wait for #5075's tables and a FIX verdict; a DP bias a runner rule could carry waits for the owner; another owner's issue is reassigned first. | 2026-12-20 (#5102) |
+| D159 | #3667, #4606, the op-level DP prefill phase premium and decode error by ranks running wait for #5075's tables and a FIX verdict; a DP bias a runner rule could carry waits for the owner; another owner's issue is reassigned first. The same for #5384's tables: P's holes, the router hops and the pair's KV and Store terms wait for a FIX verdict that traces a gate to them. | 2026-12-20 (#5102); extended 2026-12-22 (#5382) |
 | D160 | A3 reads, off the cell's graded reals with no simulator run, e, h and f, the device, the four ruled host segments' and the frontend laws' priced less real seconds over one base, those samples' real seconds added; queueing is not in TTFT p90's base; met when \|e + h + f\| <= 10% per cell and metric, A4's error less e + h + f printed beside it, derived, a throughput's error taken on its reciprocal. | 2026-12-21 (#5225) |
+| D174 | A prefill-decode `--op-graph` run file names each side's price list the store holds, one entry per engine config; each process loads its own layout's or none, a side with none priced by the roofline and counted by coverage; `backend`'s digest is over every list (#5383). | 2026-12-22 (#5382) |
+| D175 | The 1P1D on AAC's two nodes prices KV on its own `inter_node` link, latency and port rate from `rdma_link.py fit`, the NIC rate from `nic`, writes into a D rank sharing its NIC; the Store as LP `mooncake_store` from `fit_offload`; LP `fabric` off, its bench and topologies being pit2's; router hops stated, fitted on a FIX verdict. | 2026-12-22 (#5382) |
