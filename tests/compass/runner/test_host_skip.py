@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """`compass run --host-skip SEG[,SEG...]`: every host entry of the run file,
-one per engine config, and each pipeline stage's part of one, skips the named
-segments beside those it skips already, so each costs 0 s on every forward and
-every other segment what it costs without the flag. A prefill-decode
+one per engine config, skips the named segments beside those it skips
+already, and so does each pipeline stage, whether its part holds a skip of its
+own or inherits its entry's: each costs 0 s on every forward, and every other
+segment what it costs without the flag. A prefill-decode
 deployment's entries skip them alike: the flag names no side. It is refused,
 naming the flag, beside no ``--host-laws`` and for a segment outside
 `SEGMENTS`. A run under it is a what-if, its run.json stating ``host.skip``,
@@ -35,6 +36,7 @@ from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, runfile
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.runner.overrides import HOST_SEGMENTS, SEGMENTS
+from compass.pricing.step.stage_parts import stage_part
 
 #: The segments skipped, as `run.what_if` states them.
 SKIP = ["E", "W_post"]
@@ -84,12 +86,14 @@ def test_a_forward_charges_each_skipped_segment_0_s_and_the_rest_as_without_it(
     assert {s: under[s] for s in rest} == {s: without[s] for s in rest}
 
 
-def test_every_entry_and_stage_part_skips_them_and_compass_run_states_the_key(
+def test_every_entry_and_each_pipeline_stage_skips_them_and_run_json_states_them(
     tmp_path,
 ):
-    """Two entries through `compass run`'s own parser: one bare, and one of a
-    pipeline that skips E, whose first stage's part skips W_pre of its own."""
-    piped = {"key": {}, "laws": {}, "skip": ["E"], "stages": [{"skip": ["W_pre"]}, {}]}
+    """Two entries through `compass run`'s own parser: one bare, and a
+    pipeline's that skips W_launch, whose first stage's part skips W_pre of its
+    own and whose second holds none; each stage as the runner reads it."""
+    stages = [{"skip": ["W_pre"]}, {}]
+    piped = {"key": {}, "laws": {}, "skip": ["W_launch"], "stages": stages}
     laws = []
     for name, host in (("bare", {"key": {}, "laws": {}}), ("piped", piped)):
         (law := tmp_path / f"{name}.json").write_text(json.dumps({"host": host}))
@@ -100,14 +104,17 @@ def test_every_entry_and_stage_part_skips_them_and_compass_run_states_the_key(
         drive_run._parser().parse_args(argv), ["--model", str(tmp_path)]
     )
 
-    parts = [[p["skip"] for p in (h, *h.get("stages", ()))] for h in run["host"]]
-    assert parts == [[SKIP], [SKIP, ["E", "W_post", "W_pre"], SKIP]]
+    bare, pipeline = run["host"]
+    assert bare["skip"] == SKIP
+    read = [stage_part(pipeline, 2, s, "host laws")["skip"] for s in (0, 1)]
+    assert read == [["E", "W_post", "W_pre"], ["E", "W_launch", "W_post"]]
     # What compass run adds to its run.json once its server stops.
     (tmp_path / RUN_JSON).write_text("{}")
     (tmp_path / RUN_FILE).write_text(json.dumps(run))
     drive_run.write_grading(tmp_path, None)
     written = json.loads((tmp_path / RUN_JSON).read_text())
-    assert written["what_if"] == {compass_run.HOST_SKIP: ["E", "W_post", "W_pre"]}
+    every = ["E", "W_launch", "W_post", "W_pre"]
+    assert written["what_if"] == {compass_run.HOST_SKIP: every}
 
 
 def test_a_deployment_s_two_sides_entries_skip_them_alike(tmp_path, monkeypatch):
