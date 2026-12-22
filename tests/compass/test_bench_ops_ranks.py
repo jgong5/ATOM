@@ -520,6 +520,11 @@ def _gatherv_rank(config, todo, rank):
     rank 0's 13 rows of `sizes` [13, 1], on aiter's DP group of both ranks,
     failing as aiter's does where a rank's rows are not its entry; with the
     shapes of every `x` it took."""
+    # The gather's family reads aiter's all-gatherv limit from this module,
+    # which a real rank imported at its distributed init, before
+    # `_measuring_rank` stands in for the `parallel_state` it imports from.
+    import aiter.dist.device_communicators.custom_all_reduce  # noqa: F401
+
     measure, shapes = ops.measure, set()
 
     def gatherv(x, sizes, group):
