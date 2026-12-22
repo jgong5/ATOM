@@ -3,6 +3,9 @@
 # tree's own scripts/compass/pair/rekey.py to its ATOM digest (each store's software stack kept), into IN/laws/SET/,
 # and IN/laws/SET.env naming STORE and the new tokens. The sources are read only (a copy is re-keyed). Terms rekey.py
 # adds where the tree keys a field the old laws lack are named per set below, as the refusals that asked for them did.
+# HOSTS_FROM, spike/refit.sh's OUT (#5228): each named host token's additive refit, HOSTS_FROM/<token>/additive/store's
+# entry, takes its graded entry's place in the copy, and its token the old one's in the arguments and ENGINE_TERMS; cell
+# B's refit entries then take #4291's host terms (HOST_TERMS), which the graded ones already hold.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); T=${T:-$(cd "$HERE/.." && pwd)}; IN=${IN:?inputs}
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$T
@@ -18,14 +21,22 @@ rekey() {  # SET SRC STACK STEP... -- HOST...: SRC re-keyed into IN/laws/SET; EN
   for o in ${OTHER-}; do rm -r "/tmp/rekey_$set/$o"; echo "left out: $o"; done
   # a spike/ script the caller names in PREP, run on the copy before the re-key
   if [ -n "${PREP-}" ]; then python3 -I "$HERE/$PREP" "/tmp/rekey_$set"; fi
-  (cd / && python3 "$T/scripts/compass/pair/rekey.py" "/tmp/rekey_$set" "$IN/laws/$set" "$D" "$stack" "$@") | tee "$IN/laws/$set.rekey.log"
+  local args=() a host=0 new
+  for a in "$@"; do
+    if ((host)) && [ -n "${HOSTS_FROM-}" ]; then
+      new=$(echo "$HOSTS_FROM/$a"/additive/store/host_laws/*); rm -r "/tmp/rekey_$set"/host_laws/*-"$a"
+      cp -a "$new" "/tmp/rekey_$set/host_laws/"; ENGINE_TERMS=${ENGINE_TERMS-}; ENGINE_TERMS=${ENGINE_TERMS//$a/${new##*-}}; a=${new##*-}
+    fi
+    [ "$a" = -- ] && host=1; args+=("$a")
+  done
+  (cd / && python3 "$T/scripts/compass/pair/rekey.py" "/tmp/rekey_$set" "$IN/laws/$set" "$D" "$stack" "${args[@]}") | tee "$IN/laws/$set.rekey.log"
   rm -rf "/tmp/rekey_$set"
 }
 for set in "$@"; do case $set in
   R)  # DSv4.1_1P1D: store R (IRSW4 laws v2gA_h0bsq_r3kpsC as #4571 re-keyed them), prefill DP2 EP + Store: mono 16
     rm -rf /tmp/storeR && mkdir /tmp/storeR && tar -xzf "$IN/m3/storeR.tgz" -C /tmp/storeR
     ENGINE_TERMS="{\"bdac7a7b2224\": $MONO, \"4f21f709f5f7\": $MONO, \"dfe54062f24b\": $MONO}" \
-      rekey R /tmp/storeR/R 'rocm 7.2.4 / aiter 82b6b4f19 / rccl 2.27.7' bdac7a7b2224 625d28a96c4d -- 4f21f709f5f7 edd307f548bb
+      HOST_TERMS=${HOSTS_FROM:+'{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}'} rekey R /tmp/storeR/R 'rocm 7.2.4 / aiter 82b6b4f19 / rccl 2.27.7' bdac7a7b2224 625d28a96c4d -- 4f21f709f5f7 edd307f548bb
     rm -rf /tmp/storeR
     read -r _ a b c d < <(grep '^TOKENS' "$IN/laws/R.rekey.log")
     echo "STORE=$IN/laws/R STEP_P=$a STEP_D=$b HOST_P=$c HOST_D=$d" > "$IN/laws/R.env" ;;
