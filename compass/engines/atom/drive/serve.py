@@ -33,7 +33,9 @@ read together then (`step_labels.CLOCK`), for a simulated server its clock
 endpoint and run file, and, given an artifact store, the JIT cache library's
 absolute path.
 SIGINT or SIGTERM to the command, or the server's exit, stops the whole group:
-SIGTERM first, SIGKILL for what is left after `STOP_GRACE_S`.
+SIGTERM first, SIGKILL for what is left after `STOP_GRACE_S`, or, for a server
+that co-hosts its authority, once it has also written the run summary or left
+(`node._stop`).
 A real server's stop, for the GPU check after it, lasts until KFD, which
 frees a process's GPU memory after it exits, lists no process it did not list
 before the server started. Then ``<out>/run.json`` gets the run's identity,
@@ -71,6 +73,7 @@ from compass.engines.atom.run import (
     KEEP_ENV,
     KEPT_PREFIX,
     OP_GRAPH,
+    SUMMARY_FILE,
 )
 from compass.engines.atom.runner.overrides import build_arch
 from compass.pricing.step.step_labels import CLOCK, TRACE
@@ -213,6 +216,8 @@ def serve(
         argv += [PROFILER, str(out / TRACE)]
         (out / KINETO_FILE).write_text(KINETO_CONF)
         env.update(TRACE_ENV, KINETO_CONFIG=str((out / KINETO_FILE).absolute()))
+    # The run summary the authority a server co-hosts writes as it stops.
+    summary = None
     if run is None:
         env["HIP_VISIBLE_DEVICES"] = hip_visible(gpus)
         env |= log_more(atom_args)
@@ -225,6 +230,7 @@ def serve(
         else:
             endpoint = f"tcp://{host}:{clock_port}"
             run = {**run, "out_dir": str(out), "clock_endpoint": endpoint}
+            summary = out / SUMMARY_FILE
         run_file.write_text(json.dumps(run))
         argv += ["--compass-run", str(run_file)]
         if "machine" in run:
@@ -274,7 +280,7 @@ def serve(
             if trace and "pid" in ready and server.poll() is None:
                 _post(host, server_port, "/stop_profile", TRACE_STOP_S)
         finally:
-            node._stop(server.pid, kfd)
+            node._stop(server.pid, kfd, summary)
             server.wait()
             drop_compiled(out / LOG_FILE)
             if library:
