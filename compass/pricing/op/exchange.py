@@ -172,7 +172,11 @@ def gatherv_path(op: dict) -> str:
     times its tensors' row bytes are at most aiter's bytes a rank times its
     ranks; else "rccl", which aiter leaves a larger gather to
     (`CustomAllreduce.custom_all_gatherv`). A leaf stating no `sizes` holds
-    its own rows at every rank, as many ranks as its output's rows hold."""
+    its own rows at every rank, as many ranks as its output's rows hold.
+    It reads aiter's byte switch alone, so it names the kernel only off
+    gfx1250 and on a group of 2, 4 or 8 ranks: elsewhere aiter has no
+    all-gatherv kernel and RCCL runs every gather, which it still names
+    "aiter"."""
     import math
 
     from aiter.dist.device_communicators.custom_all_reduce import CustomAllreduce
