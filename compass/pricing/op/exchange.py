@@ -277,10 +277,13 @@ def _dependent(records) -> dict:
 
 
 def _launched(point) -> list:
-    """The kernels a measured point's leaf launched: none at a point timed at
-    0 ns, whose graph captured no device work, so that a kernel its profiles
-    named was another call's, as `_together`'s all-reduce can be."""
-    return point["kernels"] if point["cold_ns"] else []
+    """The kernels a measured point's leaf launched, each once, in the order
+    of its first launch: none at a point timed at 0 ns, whose graph captured
+    no device work, so that a kernel its profiles named was another call's, as
+    `_together`'s all-reduce can be. How often a kernel launched is no kernel
+    change: a banded scorer or top-k launches its kernel once a band, and its
+    bands grow with the context (`bench.ops._merged`)."""
+    return list(dict.fromkeys(point["kernels"])) if point["cold_ns"] else []
 
 
 #: How a leaf's `signature`, compact JSON, shows the process group it runs on:
