@@ -1,6 +1,6 @@
 ---
 name: compass-advice
-description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes) or a parallel strategy (each instance's TP, DP and EP) - under step linear laws or the step roofline, from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. The `compass` entry skill routes a search here once the user has chosen the backend. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, or 配置寻优, PD 配比, 并行策略, 并行配置.
+description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP) or a budget of GPUs and nodes (the layouts and counts generated) - under step linear laws or the step roofline, from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. The `compass` entry skill routes a search here once the user has chosen the backend. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, a GPU budget, or 配置寻优, PD 配比, 并行策略, 并行配置.
 ---
 
 # compass-advice
@@ -87,6 +87,9 @@ Start from the template under `scripts/compass/spaces/` nearest the ask; cell X'
   `common`; a parallel strategy as values that set a side's TP, DP or EP arguments;
 - one candidate per concurrency where the recipe varies a value with it: above one instance a
   side, `per_concurrency` is refused;
+- a budget of GPUs and nodes in place of shapes and counts: a `*-budget-*.json` template, filled
+  as [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) says, with
+  `mooncake_store` one entry a prefill world and `margins` only where the user widens one;
 - `backend` as the user chose it: left out for step linear laws, `step_roofline` for the
   roofline.
 
@@ -144,6 +147,12 @@ Show the user the by-hand route, each step with its cards and its time in the co
 Run each GPU step alone on its node. Then run `compass advice SPACE OUT` again, later or in a
 new session, with the same SPACE and OUT.
 
+A budget space under step linear laws calibrates only the layouts a bound leaves open: run it
+with `--roofline` as
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) says, and show
+the user each `open` layout's command, highest bound first; a layout `bounded out` or
+`past 1 + s` takes none. After each calibration, rerun SPACE unchanged before widening a margin.
+
 ## Step 4. The search
 
 Once both sides of a pair are at their keys, every shape over it is searchable: rerun
@@ -167,7 +176,8 @@ SLO alone marks the rows again in seconds.
 
 The result table as printed, each point with its SLO mark, `OUT/dashboard.html`, each
 point's grading state and extrapolated share, Step 5's errors, and each limit below that the
-search met.
+search met. For a budget space, each cell's lines too: each skip with its bound, `unproven`
+where it reads so, each deployment left open at the ceiling, and the last line.
 
 ## Limits
 
@@ -175,6 +185,8 @@ search met.
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430)).
 - A side pair wider than one node: no command is printed; the records run on two nodes by hand.
+- A budget search: the open items its
+  [guide section](../../../scripts/compass/ADVICE.md#a-budget-search-budget) links.
 
 ## FAQ
 

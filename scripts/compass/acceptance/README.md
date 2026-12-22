@@ -90,4 +90,6 @@ fails on a module that does not import and on any `atom` module in
 distribution does not declare fails the import. `OUT` names the directory that
 gets the virtualenv and keeps it; by default it is a new temporary directory,
 deleted on exit. Each run first deletes the `venv` and `src` an earlier run left
-in `OUT`, so a rerun checks the current tree.
+in `OUT`, so a rerun checks the current tree. An `OUT` holding a `venv` or `src`
+no run made (each run marks its own with a `.standalone` file) exits 2 before
+deleting anything, keeping both.

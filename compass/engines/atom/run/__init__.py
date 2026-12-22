@@ -576,7 +576,7 @@ COMPASS_ONLY = {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
         *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
         *("AsyncWrappedSocket", "AsyncWrappedPoller"),
-        *("RelayQueue", "channel_of", "_of_kind", "socket_channels"),
+        *("RelayQueue", "channel_of", "_of_kind", "socket_channels", "_subscription"),
         *("REPLY_WAIT_S", "_WaitingReplyQueue"),
         *("COLLECTIVES", "_on_host", "settle_before_collectives"),
         *("START", "STEP", "HAND_IN"),
