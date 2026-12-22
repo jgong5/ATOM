@@ -80,6 +80,11 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   above 0 and not 1 (`device_time_factor.checked`), as
   `device_time_factor.KEY`: each forward's device seconds times its kind's
   factor, a prefill-decode side's on that side, a what-if.
+- ``--kv-blocks-factor F``, every engine's, or ``prefill=F,decode=G``, either
+  key alone, each P/D side's, as `run.KV_BLOCKS_FACTOR`, refused as
+  `run.kv_blocks_factor` refuses it, a side's on a single server among them
+  (`build`): each engine's KV pool, the block count ATOM's budget arithmetic
+  gives, times its factor, a side not named keeping its own, a what-if.
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -202,6 +207,12 @@ def add_arguments(parser) -> None:
         metavar="prefill=F,decode=G",
         type=_factor_flag,
         help="each forward's device seconds times its kind's factor, a what-if",
+    )
+    parser.add_argument(
+        "--kv-blocks-factor",
+        metavar="F|prefill=F,decode=G",
+        type=_kv_factor_flag,
+        help="each engine's KV pool, or each P/D side's, times its factor, a what-if",
     )
 
 
@@ -326,13 +337,17 @@ def build(args, atom_args, across: bool = False) -> dict:
     """The run file of `args`, parsed with `add_arguments`, for a server
     started with ATOM's arguments `atom_args`, across nodes when `across`. A
     model lacking a shard's header, which ATOM's config reads, refuses
-    (`shard_headers.refuse`)."""
+    (`shard_headers.refuse`), as does a side's KV blocks factor: a single
+    server has no side."""
     return _built(args, atom_args, across)[0]
 
 
-def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
+def _built(
+    args, atom_args, across: bool, instances=None, sides: bool = False
+) -> tuple[dict, dict]:
     """`build`'s run file, its hops and ingress those of the host entry its
-    `instances` pick (`_picked`), and that entry, {} without host laws."""
+    `instances` pick (`_picked`), and that entry, {} without host laws; its
+    KV blocks factor a side's only where the run has P/D `sides`."""
     if args.host_skip and not args.host_laws:
         raise ValueError(
             f"--host-skip {','.join(args.host_skip)}: a run without --host-laws "
@@ -376,6 +391,8 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     if args.device_time_factor:  # and this
         factors = _side_factors(args.device_time_factor)
         out[run.DEVICE_TIME_FACTOR] = device_time_factor.checked(factors)
+    if args.kv_blocks_factor:  # and this
+        out[run.KV_BLOCKS_FACTOR] = _kv_factors(args.kv_blocks_factor, sides)
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
     machine = run._machine(out)
@@ -513,7 +530,7 @@ def prefill_decode(
     decode_args = side_args("decode", decode_args, SIMULATED)
     shard_headers.refuse(_engine_args(decode_args).model)
     across = kv_link == "inter_node"
-    out, picked = _built(args, prefill_args, across, instances.get("prefill"))
+    out, picked = _built(args, prefill_args, across, instances.get("prefill"), True)
     if args.ids_by_ref is None:
         out[IDS_BY_REF] = one_host
     if run.PRICE_LIST in out:
@@ -785,6 +802,31 @@ def _factor_flag(value: str) -> str:
     flags give back to its replay."""
     try:
         device_time_factor.checked(_side_factors(value))
+    except ValueError as refused:
+        raise argparse.ArgumentTypeError(str(refused)) from refused
+    return value
+
+
+def _kv_factors(value: str, sides: bool) -> float | dict[str, float]:
+    """``F``, or ``prefill=F,decode=G`` as `_side_factors` reads it, as the run
+    file holds it, refused as `run.kv_blocks_factor` refuses it in a run with
+    P/D `sides`, or with none."""
+    if "=" in value:
+        return run.kv_blocks_factor(_side_factors(value), sides)
+    try:
+        factor = float(value)
+    except ValueError:
+        raise ValueError(f"{value!r} is no factor") from None
+    return run.kv_blocks_factor(factor, sides)
+
+
+def _kv_factor_flag(value: str) -> str:
+    """The argparse type of ``--kv-blocks-factor``: `value`, refused as
+    `_kv_factors` refuses it; a side's on a single server is refused where
+    the run file is built (`build`). The flag keeps its text, as
+    ``--device-time-factor`` does."""
+    try:
+        _kv_factors(value, True)
     except ValueError as refused:
         raise argparse.ArgumentTypeError(str(refused)) from refused
     return value
