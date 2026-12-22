@@ -35,14 +35,18 @@ mkdir -p "$OUT" "$STORE"
 cd /
 log() { echo "$(date -u +%FT%TZ) rec: $*" | tee -a "$OUT/rec.log"; }
 # The tree's record.sh across two nodes: each side's own flags on deploy.sh's line, no --kv-over-network
-# (the decode side's --on makes the KV link inter_node), the warm client at WARM_C.
+# (the decode side's --on makes the KV link inter_node), the warm client at WARM_C, and a point's files
+# named with _ for its : (AAC's NFS refuses a : in a name).
 R2=$T/scripts/compass/pair/record_2node.sh
 sed -e 's/^flags=(--kv-over-network) /eval "PO=($PREFILL_OWN)"; eval "DO=($DECODE_OWN)"\nflags=() /' \
     -e 's/--prefill --gpu "\$PREFILL_GPU" \\/--prefill --gpu "$PREFILL_GPU" "${PO[@]}" \\/' \
     -e 's/--decode --gpu "\$DECODE_GPU" --/--decode --gpu "$DECODE_GPU" "${DO[@]}" --/' \
     -e 's/--agentx --concurrency 8 --duration 1800/--agentx --concurrency $WARM_C --duration 1800/' \
-    "$T/scripts/compass/pair/record.sh" > "$R2"
-[ "$(diff "$T/scripts/compass/pair/record.sh" "$R2" | grep -c '^>')" = 5 ] || { log "record_2node.sh: the patch did not apply"; exit 1; }
+    -e 's/\$D\/\$point/$D\/${point\/\/:\/_}/g; s/jit_\$point\.txt/jit_${point\/\/:\/_}.txt/g' \
+    -e 's/pts+=("\$point")/pts+=("${point\/\/:\/_}")/' "$T/scripts/compass/pair/record.sh" > "$R2"
+for w in 'eval "PO=' '"${PO[@]}" \' '"${DO[@]}" --' 'concurrency $WARM_C' '$D/${point//:/_}/dataset_mmap' 'jit_${point//:/_}.txt' 'pts+=("${point//:/_}")'; do
+    grep -qF "$w" "$R2" || { log "record_2node.sh: the patch did not apply ($w)"; exit 1; }
+done
 memory() {  # SIDE GPUS ROLE PREFIX...: the command as a script in OUT, so a prefix's shell parses no JSON
     local side=$1 gpus=$2 role=$3 words args vars
     shift 3
@@ -83,7 +87,7 @@ for step in "$@"; do
             rm -rf $F/writes; python3 -I $K/tools/writes_clean.py $OUT/$r/real $F/writes > $F/writes_clean.txt 2>&1 &&
             python3 -I $K/tools/writes_fit.py $F/writes --out $F/link.json --name aac-$PNODE-$DNODE-1p1d-$r > $F/writes_fit.txt 2>&1"
         rc=$? ;;
-    *) "$R2" "$OUT" "$K/s1.json" "$step"; rc=$? ;;
+    *) bash "$R2" "$OUT" "$K/s1.json" "$step"; rc=$? ;;
     esac
     log "$step: rc=$rc"
     [ $rc = 0 ] || exit $rc
