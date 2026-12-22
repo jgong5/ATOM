@@ -14,7 +14,7 @@ MVP_CONTAINER=my_sglang scripts/compass/acceptance/mvp_env.sh sglang
 Prints `MVP_ENV_RC=<rc> CONTAINER=<name>`.
 
 Run it on a docker host with git and access to github.com and PyPI. It starts the
-engine's ROCm image, pinned by digest, detached, with no GPU device and 16 GiB of `/dev/shm`, as the
+engine's ROCm image, pinned by digest, detached and with no GPU device, as the
 container `MVP_CONTAINER` names (default `compass_mvp_<engine>`), with the tree
 mounted at its own path, leaving no file there owned by the container's root. Into the engine's Python it installs `compass` and
 `compass_harness` editable from the tree, and the aiperf `compass_harness` pins.
@@ -60,7 +60,8 @@ when both runs wrote the same step table, by sha256.
 
 The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json` with
 `roofline_nogpu/readings.json`), for the engine and with `on_refusal` `abort`,
-since neither adapter writes a run summary to mark a refused step in. A server
+since neither adapter writes a run summary to mark a refused step in. Those
+readings are TP1's: each rank of a TP2 or DP2 serve takes a copy. A server
 takes a context of 262144 tokens, past Qwen3-8B's 40960, so no turn of a trace
 is refused.
 

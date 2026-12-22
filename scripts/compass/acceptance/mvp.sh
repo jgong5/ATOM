@@ -31,11 +31,11 @@ trap 'rc=$?; echo "MVP_RC=$rc DIGESTS_EQUAL=$equal UNHOOKED_TIME_READS=$unhooked
 trap "exit 143" TERM INT
 engine=${1:-} config=${2:-}
 case $engine:$config in
-vllm:tp1 | sglang:tp1) width=() dp=1 ;;
-vllm:tp2) width=(--tensor-parallel-size 2) dp=1 ;;
-vllm:dp2) width=(--data-parallel-size 2) dp=2 ;;
-sglang:tp2) width=(--tp-size 2) dp=1 ;;
-sglang:dp2) width=(--dp-size 2) dp=2 ;;
+vllm:tp1 | sglang:tp1) width=() dp=1 tp=1 ;;
+vllm:tp2) width=(--tensor-parallel-size 2) dp=1 tp=2 ;;
+vllm:dp2) width=(--data-parallel-size 2 --api-server-count 1) dp=2 tp=1 ;;
+sglang:tp2) width=(--tp-size 2) dp=1 tp=2 ;;
+sglang:dp2) width=(--dp-size 2) dp=2 tp=1 ;;
 *)
     echo "usage: $0 vllm|sglang tp1|tp2|dp2" >&2
     exit 2
@@ -72,20 +72,25 @@ head -n "${SESSIONS:-1}" "$TRACES" |
     docker exec -i "$name" awk -v d="$work/traces" '{f = sprintf("%s/%05d.json", d, NR - 1); print > f; close(f)}'
 
 docker exec -i -w / "$name" python3 - "$here/roofline_nogpu/mi308x.json" "$here/roofline_nogpu/readings.json" \
-    "$engine" "$dp" "$work/run.json" <<'EOF'
+    "$engine" "$dp" "$tp" "$work/run.json" <<'EOF'
 import json, sys, tempfile
 
 from compass.cost.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
+from compass.cost.artifacts.naming import Topology, member_name
 from compass.cost.spec.fit_device import assumed_entry
 from compass.cost.spec.layers import composed, datasheet
 
-template, readings, engine, dp, out = sys.argv[1:]
+template, readings, engine, dp, tp, out = sys.argv[1:]
 spec = json.load(open(template))
 with tempfile.TemporaryDirectory() as empty:  # no store: the committed copy
     key, document, _, where = assumed_entry(ArtifactStore(empty), "MI355X", "disabled")
 machine = composed(datasheet(spec.pop("device")), key, document, source=where)
 held = json.load(open(readings))
 held["key"] |= keyed_platform(Kind.MEMORY_READINGS, machine_platform(machine))
+# The readings are TP1's; each rank of a wider serve takes a copy of them.
+(member,) = held["members"].values()
+ranks = Topology(dp=int(dp), tp=int(tp)).ranks()
+held["members"] = {member_name("readings", rank, "json"): member for rank in ranks}
 spec |= {
     "engine": engine,
     # Neither adapter writes a run summary to mark a refused step in.
@@ -125,25 +130,21 @@ if [ "$engine" = vllm ]; then
     VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 setsid vllm serve "$work/model" --host 127.0.0.1 --port "$port" \
         --worker-cls compass.engines.vllm.runner.Worker --enforce-eager --attention-backend ROCM_ATTN \
         --max-model-len 262144 "$@" >server.log 2>&1 &
-    # Its API server starts its run once its engine client is built, and serves
-    # once the run has started, which waits for aiperf to join.
-    ready="init engine"
 else
     SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 setsid python3 -m sglang.launch_server \
         --model-path "$work/model" --host 127.0.0.1 --port "$port" --skip-server-warmup \
         --context-length 262144 "$@" >server.log 2>&1 &
-    ready="Application startup complete"
 fi
 server=$!
 trap 'kill -- -$server $auth >>kill.log 2>&1' EXIT
 # waited PID S: PID has left within S seconds.
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
 for ((i = 0; i < wait_s; i++)); do
-    grep -q "$ready" server.log && break
+    grep -q "Application startup complete" server.log && break
     kill -0 $server >>kill.log 2>&1 || break
     sleep 1
 done
-grep -q "$ready" server.log || { echo "mvp: no server in $dir after $i s" >&2; exit 1; }
+grep -q "Application startup complete" server.log || { echo "mvp: no server in $dir after $i s" >&2; exit 1; }
 # aiperf reads the tokenizer from the model directory, which it refuses offline.
 (unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
     AIPERF_DATASET_MMAP_BASE_PATH=$dir AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec timeout "$wait_s" \
