@@ -441,7 +441,7 @@ from compass.core.runfile import (
 )
 from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
-from compass.cost import device_time_factor
+from compass.cost import device_time_factor, first_calls
 from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
@@ -1109,13 +1109,30 @@ def _check_first_compiles(stalls: dict) -> None:
     """Refuse this runner's process where it would charge `step_labels.FLYDSL_KEY`
     stalls under another selection than they were counted under: another aiter
     revision or bf16 table (`flydsl_signature.Selector.check`), or a seed file
-    (`flydsl_signature.SEED_ENV`) selected under another selector. Read where
+    (`flydsl_signature.SEED_ENV`) selected under another selector; or a table of
+    first calls (`first_calls`) beside a real run's stalls replayed
+    (`overrides.REPLAY_STALLS`), which hold its seconds already, or beside a seed
+    file, which no table reads. Read where
     the stalls are charged, in their own instance's env: a run file holds every
     instance's host entry, and each instance checks them all (`_check_host`)."""
     from compass.cost.flydsl_signature import SEED_ENV, Selector, read_seed
+    from compass.engines.atom.runner.overrides import REPLAY_STALLS
     from compass.pricing.step.step_labels import FLYDSL_KEY, STALLS
 
     for v in stalls.values():
+        table = v.get("key") == first_calls.KEY
+        if table and os.environ.get(REPLAY_STALLS):
+            raise ValueError(
+                f"host's {STALLS}: a table of first calls beside {REPLAY_STALLS}, "
+                "whose stalls, a real run's, hold that run's first calls: each would "
+                "be charged twice"
+            )
+        if table and os.environ.get(SEED_ENV):
+            raise ValueError(
+                f"host's {STALLS}: a table of first calls beside {SEED_ENV}, which "
+                "it does not read: a run whose real server had served before leaves "
+                "--first-calls out"
+            )
         if v.get("key") != FLYDSL_KEY:
             continue
         selector = Selector.of_entry(v["selector"])
@@ -1125,6 +1142,54 @@ def _check_first_compiles(stalls: dict) -> None:
                 read_seed(seed, selector)
         except ValueError as e:
             raise ValueError(f"host's {STALLS}: {e}") from None
+
+
+def check_first_calls(entry: dict, key: dict | None) -> None:
+    """Refuse the host entry `entry` on `first_calls.KEY` unless it holds a table
+    (`first_calls.checked`) and its file's ``sha256``, and the host laws `key`
+    keys were fitted on what the table was measured on
+    (`first_calls.MEASURED_ON`), run a rank's step whole, as a table's bands
+    count it, on one pipeline stage and one context-parallel rank and in one
+    batch, and predict the forwards it charges, `first_calls.PATH`."""
+    from compass.engines.atom.features import stated
+
+    table = {k: v for k, v in entry.items() if k not in ("key", "sha256")}
+    first_calls.checked(table)
+    if not entry.get("sha256"):
+        raise ValueError("a table of first calls states no sha256, its file's")
+    named = f"the table of first calls {table['name']!r}"
+    key = key or {}
+    engine = key.get("engine") or {}
+    fitted = {
+        "device": key.get("device"),
+        "aiter": aiter_of(key.get("software_stack") or ""),
+        "model": key.get("model"),
+        "tensor_parallel_size": engine.get("tensor_parallel_size"),
+    }
+    differ = [n for n in first_calls.MEASURED_ON if table[n] != fitted[n]]
+    if differ:
+        each = "; ".join(f"{n} {table[n]!r}, not {fitted[n]!r}" for n in differ)
+        raise ValueError(
+            f"{named} was measured on another {' and '.join(differ)} than the host "
+            f"laws beside it: {each}"
+        )
+    whole = {
+        "pipeline_parallel_size": 1,
+        "prefill_context_parallel_size": 1,
+        "enable_tbo": False,
+    }
+    if split := {n: engine[n] for n, v in whole.items() if engine.get(n, v) != v}:
+        raise ValueError(
+            f"{named} is by the tokens of a rank that runs its step whole, and the "
+            f"host laws beside it are of {split}"
+        )
+    provider, graphs = stated(key)
+    if first_calls.PATH not in provider.features:
+        raise ValueError(
+            f"{named} charges a forward by its {first_calls.PATH}, which the host "
+            f"laws beside it predict of none: their key's graph sets are {graphs}, "
+            f"and their model's launch provider is {type(provider).__name__}"
+        )
 
 
 def _check_host(path, host: dict) -> None:
@@ -1235,7 +1300,9 @@ def _check_host(path, host: dict) -> None:
             f"non-negative constants, {STALLS}, mapping launch paths to the "
             "non-negative first_s a first launch of a shape costs and the key "
             f"{FIRST_LAUNCH_KEY} it was counted on, or to each FlyDSL family's "
-            f"first_s, the key {FLYDSL_KEY} and its selector, one key for all, "
+            f"first_s, the key {FLYDSL_KEY} and its selector, one key for all, or "
+            f"{first_calls.PATH} alone to a table of first calls, the key "
+            f"{first_calls.KEY} and its file's sha256, "
             f"{WAITS}, a list of the kinds "
             "whose launch waits for the device end of the forward before it, "
             f"{LONG_TOKENS}, the positive context bound of the long_context feature, "
@@ -1255,6 +1322,12 @@ def _check_host(path, host: dict) -> None:
             launch_pool_entry(host[LAUNCH_POOL])
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from None
+    for entry in stalls.values():
+        if entry["key"] == first_calls.KEY:
+            try:
+                check_first_calls(entry, host.get("key"))
+            except ValueError as e:
+                raise ValueError(f"{path}: host's {STALLS}: {e}") from None
     keys = {v["key"] for v in stalls.values()}
     want = first_launch_key_name(default=None)
     if want is not None and keys and keys != {want}:

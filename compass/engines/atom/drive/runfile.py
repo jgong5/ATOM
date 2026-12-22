@@ -41,6 +41,13 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   config ATOM's arguments resolve, as `drive.run.check` resolves one,
   and ``backend``'s digest is over every law's in any order, their provenance
   ``entries``; so is the ``ingress`` term.
+- ``--first-calls FILE``, a table of what a kernel's first call in a prefill
+  rank's process costs its data-parallel group (`compass.cost.first_calls`), in
+  each host entry that prices a prefill, as its ``stalls``, by the table's
+  ``name`` and the file's ``sha256`` (`charge_first_calls`). It is for a run
+  whose real server had served nothing before it: a simulated server starts with
+  no kernel called, so a run of a later segment, or of a warmed engine, leaves
+  the flag out. No what-if: its seconds are measured ones.
 - ``--lmcache-offload FILE``, the ``lmcache_offload`` entry
   `step_linear_fit`'s offload form writes, at that key; ``--lmcache FILE``,
   the ``lmcache`` entry of a deployment offloading to an lmcache server, as
@@ -110,7 +117,7 @@ from compass.core.runfile import (
     STORE_PAIRED,
     WIDE_LOCAL_GRANTS,
 )
-from compass.cost import device_time_factor
+from compass.cost import device_time_factor, first_calls
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -130,6 +137,7 @@ from compass.engines.atom.drive import shard_headers
 from compass.engines.atom.run import memory
 from compass.engines.atom.run.step_grid import readings
 from compass.pricing.step.fit.publish import RANK
+from compass.pricing.step.step_labels import STALLS
 
 #: Each backend flag's store kind; the step stub's coefficients are a file.
 KINDS = {run.STEP_LINEAR: Kind.STEP_LINEAR_LAW, run.STEP_GRID: Kind.STEP_GRID_BUNDLE}
@@ -165,6 +173,12 @@ def add_arguments(parser) -> None:
         action="append",
         type=_copy_token(Kind.HOST_LAWS, "--host-laws"),
         help=FIT_OUT + LAW_FILE,
+    )
+    parser.add_argument(
+        "--first-calls",
+        metavar="FILE",
+        type=_first_calls_file,
+        help="a table of kernels' first calls, for a run whose server is fresh",
     )
     parser.add_argument("--lmcache", metavar="FILE", help="the lmcache entry")
     for entry in ("lmcache_offload", "mooncake_store"):
@@ -353,6 +367,11 @@ def _built(
             f"--host-skip {','.join(args.host_skip)}: a run without --host-laws "
             "charges no host time, so skipping a segment would take no effect"
         )
+    if args.first_calls and not args.host_laws:
+        raise ValueError(
+            f"--first-calls {args.first_calls}: a run without --host-laws predicts "
+            "no forward's launch, so it would charge none"
+        )
     shard_headers.refuse(_engine_args(atom_args).model)
     named = named_backend(args)
     store = ArtifactStore(Path(args.store).resolve())
@@ -441,6 +460,8 @@ def _built(
             held = [p for h in hosts for p in h.get("stages") or () if "skip" in p]
             for part in (*hosts, *held):
                 part["skip"] = sorted({*part.get("skip", ()), *args.host_skip})
+        if args.first_calls:
+            charge_first_calls(hosts, args.first_calls)
         picked = _picked(hosts, atom_args, machine.value("device.arch"), instances)
         # A run file's router_s makes it prefill-decode: `prefill_decode` writes it.
         out |= {k: v for k, v in picked.get("hops", {}).items() if k != "router_s"}
@@ -460,6 +481,34 @@ def _built(
     if (pp := _engine_args(atom_args).pipeline_parallel_size) > 1:
         out["pipeline_parallel_size"] = pp
     return out, picked
+
+
+def charge_first_calls(hosts: list[dict], path: str) -> None:
+    """Have each of the host entries `hosts` that prices a prefill charge the
+    table of first calls in the file `path`, as its ``stalls``; refused, naming
+    the file, where none does, one charges first launches of its own, as a fit
+    under `step_labels.STALL_ENV` states them, or `run.check_first_calls`
+    refuses the table beside one."""
+    entry = first_calls.read(path)
+    charged = [
+        h
+        for h in hosts
+        if any("prefill" in p.get("laws", {}) for p in (h, *h.get("stages", ())))
+    ]
+    if not charged:
+        raise ValueError(f"--first-calls {path}: no --host-laws prices a prefill")
+    for host in charged:
+        if host.get(STALLS):
+            raise ValueError(
+                f"--first-calls {path}: the host laws charge first launches of "
+                f"their own ({STALLS} on {', '.join(sorted(host[STALLS]))}), which "
+                "would count one call twice"
+            )
+        try:
+            run.check_first_calls(entry, host.get("key"))
+        except ValueError as refused:
+            raise ValueError(f"--first-calls {path}: {refused}") from None
+        host[STALLS] = {first_calls.PATH: entry}
 
 
 def priced_by(args) -> list[str]:
@@ -777,6 +826,17 @@ def _segments(value: str) -> list[str]:
             f"of {', '.join(SEGMENTS)}"
         )
     return named
+
+
+def _first_calls_file(value: str) -> str:
+    """The argparse type of ``--first-calls``: `value`, refused unless it names
+    a file `first_calls.read` reads. The run file holds its table
+    (`charge_first_calls`); the flag keeps the path, which a bundle copies."""
+    try:
+        first_calls.read(value)
+    except (OSError, ValueError) as refused:
+        raise argparse.ArgumentTypeError(str(refused)) from refused
+    return value
 
 
 def _side_factors(value: str) -> dict[str, float]:

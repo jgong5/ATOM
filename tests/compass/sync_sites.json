@@ -752,6 +752,18 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
   },
   {
+   "id": "compass/engines/atom/runner/overrides.py::first_call_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
+   "symbol": "first_call_wait",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "every data-parallel rank's worker takes the group's longest first call of a kernel, on the group's CPU group, once per simulated step some rank prefills under host laws that state a table of first calls",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
+  },
+  {
    "id": "compass/engines/atom/runner/pp_send.py::StageSends.__call__::self.send(t0 + ready_s, parts)::p2p#0",
    "file": "compass/engines/atom/runner/pp_send.py",
    "symbol": "StageSends.__call__",

@@ -353,7 +353,9 @@ STALLED = "stalled"
 #: path, ``first_s``, what a rank's first launch of a `first_launch_key` costs,
 #: and ``key``, `FIRST_LAUNCH_KEY`, which a run refuses any other of; or, on
 #: `FLYDSL_KEY` (`signature_prices`), ``first_s`` per FlyDSL family and the
-#: ``selector`` it was counted under.
+#: ``selector`` it was counted under. No fit writes the third form, on
+#: `first_calls.KEY` at `first_calls.PATH` alone: a table of kernels' first
+#: calls, which `compass run --first-calls` states.
 STALLS = "stalls"
 #: The variable that, set to ``1``, has a host fit state `DECODE_QUEUED`
 #: (`decode_queued`) in its entry, which a run then charges; unset or ``0``,
@@ -1028,13 +1030,17 @@ def stall_entry_ok(stalls: dict) -> bool:
     """Whether `stalls` is a host entry's `STALLS`: launch paths to entries
     counted on one key of `FIRST_LAUNCH_KEYS`, each `FIRST_LAUNCH_KEY` one a
     non-negative ``first_s``, each `FLYDSL_KEY` one a non-negative ``first_s``
-    per family of `flydsl_signature.FAMILIES` and its ``selector``."""
-    from compass.cost import flydsl_signature
+    per family of `flydsl_signature.FAMILIES` and its ``selector``; or
+    `first_calls.PATH` alone to one on `first_calls.KEY`, whose table
+    `run.check_first_calls` checks, naming what is wrong."""
+    from compass.cost import first_calls, flydsl_signature
 
     def number(v):
         return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
 
-    def one(v):
+    def one(path, v):
+        if isinstance(v, dict) and v.get("key") == first_calls.KEY:
+            return path == first_calls.PATH
         if not isinstance(v, dict) or v.get("key") not in FIRST_LAUNCH_KEYS:
             return False
         if v["key"] == FIRST_LAUNCH_KEY:
@@ -1051,7 +1057,7 @@ def stall_entry_ok(stalls: dict) -> bool:
             and all(number(s) for s in first.values())
         )
 
-    return isinstance(stalls, dict) and all(one(v) for v in stalls.values()) and (
+    return isinstance(stalls, dict) and all(one(*v) for v in stalls.items()) and (
         len({v["key"] for v in stalls.values()}) <= 1
     )
 

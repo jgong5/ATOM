@@ -12,7 +12,8 @@ datasheet and readings (`runfile.spec`); a step stub's file, read as
 absence, held to this deployment as the engine holds it
 (`run.refuse_offload_tier`, `lmcache_offload.tier_config`);
 each store key or law file a flag
-names (`runfile.resolve`); a step linear law and host laws held against this
+names (`runfile.resolve`); a table of first calls beside the host laws that
+charge it (`runfile.charge_first_calls`); a step linear law and host laws held against this
 run's engine config, widths, platform and host key
 (`run.pick_fitted`, `run.refuse_unfitted_law`, `run.refuse_unfitted_host`),
 and to the prefill token-graph buckets it records (`run.refuse_other_buckets`),
@@ -122,6 +123,8 @@ MADE_BY = {
     STEP_GRID: "compass trace steps, compass measure steps --grid, then compass "
     "fit steps --backend step-grid",
     "host": "compass record, then compass fit host",
+    "first calls": "a JSON table as compass.cost.first_calls states one, measured "
+    "on records of servers of this configuration that had served nothing before",
     "memory readings": "compass measure memory --gpu G --out D "
     "--store {store}{beside} -- {atom}",
     PRICE_LIST: "compass trace ops --population, compass measure ops --plan, then "
@@ -270,6 +273,9 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
                 held.append(found[0])
         if held and len(held) == len(tokens):
             run[name] = held if len(held) > 1 else held[0]
+    if args.first_calls and "host" in run:
+        given = compass_run.entries(run, "host"), args.first_calls
+        met("first calls", made_by["first calls"], runfile.charge_first_calls, *given)
     law, host = NAMES[STEP_LINEAR], NAMES["host"]
     try:
         buckets = {STEP_LINEAR, "host"} & run.keys() and recorded_buckets(config, arch)

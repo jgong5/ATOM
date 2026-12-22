@@ -27,8 +27,8 @@ GPU and starts no server. B, absent or empty, then holds:
   config its step linear law or step grid bundle and its host laws, the memory
   readings, and the platform readings when a store held them;
 - ``inputs/``, a copy of each file the command names outside the tree, each
-  under a name unique in B: the files of ``--step-stub``, ``--lmcache``,
-  ``--lmcache-offload`` and ``--mooncake-store``, a law file ``--step-linear``
+  under a name unique in B: the files of ``--step-stub``, ``--first-calls``,
+  ``--lmcache``, ``--lmcache-offload`` and ``--mooncake-store``, a law file ``--step-linear``
   or ``--host-laws`` names, ``--device`` or ``--network`` given as a path, the
   acceptance files of ``--acceptance-record`` under ``<name>/steps/``, and the
   table of each ``AITER_CONFIG_*`` variable;
@@ -125,7 +125,13 @@ PREFIXES, NAMES = ("ATOM_", "OFFLOAD_", "LMCACHE_"), ("VLLM_PP_LAYER_PARTITION",
 UNCARRIED = ("ATOM_HOST_IP", "ATOM_BASE_IMAGE")
 #: The run flags, by dest, that name a file; a law file or a token; and a
 #: datasheet or network file, by path or by name.
-FILES = (compass_run.STEP_STUB, "lmcache", "lmcache_offload", "mooncake_store")
+FILES = (
+    compass_run.STEP_STUB,
+    "first_calls",
+    "lmcache",
+    "lmcache_offload",
+    "mooncake_store",
+)
 LAWS, NAMED = (compass_run.STEP_LINEAR, "host_laws"), ("device", "network")
 #: The flags export refuses, by dest: each flag and why.
 REFUSED = {

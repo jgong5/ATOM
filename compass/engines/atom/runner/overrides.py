@@ -501,7 +501,8 @@ class HostDeviceRecurrence:
     place of its law's own; a path it does not name keeps the law's. A
     pipeline stage refuses them, as it does columns. `stalls`, a host entry's
     `step_labels.STALLS`, maps a launch path to ``first_s``, what a rank's
-    first launch of a shape on it costs (`launch_stall`); `path` then names a
+    first launch of a shape on it costs (`launch_stall`), or an eager body to a
+    table of kernels' first calls (`first_call_wait`); `path` then names a
     forward's path for them too. `waits`, a host entry's `step_labels.WAITS`
     from a host fit under `COMPASS_FIT_LAUNCH_WAIT=1`, names the kinds whose
     launch starts no earlier than the device end of the forward before it,
@@ -3346,7 +3347,9 @@ def launch_stall(runner: Any, view: Any, host: Any) -> float:
     collectives wait on a rank whose host was late issuing its kernels. It
     draws nothing at random: a run's charges follow from its own forwards.
     Stalls counted on `step_labels.FLYDSL_KEY` charge each new FlyDSL build
-    instead (`first_compiles`)."""
+    instead (`first_compiles`), and a table of first calls charges the group
+    (`first_call_wait`), so none here."""
+    from compass.cost import first_calls
     from compass.pricing.step.step_labels import FLYDSL_KEY, first_launch_key
 
     stalls = getattr(host, "stalls", None)
@@ -3354,7 +3357,7 @@ def launch_stall(runner: Any, view: Any, host: Any) -> float:
         return 0.0
     path = host.path(view)
     got = stalls.get(path)
-    if got is None:
+    if got is None or got["key"] == first_calls.KEY:
         return 0.0
     if got["key"] == FLYDSL_KEY:
         return first_compiles(runner, view, got)
@@ -3404,6 +3407,47 @@ def history_phase_wait(terms: Any, group: Any) -> float:
     top = torch.tensor([own], dtype=torch.float64)
     torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)
     return k * (top.item() - own)
+
+
+def first_call_wait(runner: Any, view: Any, host: Any, group: Any) -> float:
+    """The seconds this rank's step waits for a kernel some rank of its DP group
+    calls for the first time in its process, from its host laws' table of first
+    calls (`compass.cost.first_calls`, their `step_labels.STALLS` on
+    `first_calls.KEY`); 0.0, with nothing exchanged, where they state none.
+
+    A rank calls every kernel whose band holds its new tokens, on a launch path
+    (`HostDeviceRecurrence.path`) that names `first_calls.PATH`, and pays for
+    those this runner, one process, had not called: its set starts empty at each
+    server start and keeps through the client runs of one server. A DP dummy,
+    or a refused step, whose `view` is None, calls none.
+
+    The group reaches its first collectives once the rank that calls has traced,
+    then runs for its longest work: the wait is the group's longest, one
+    `all_reduce(MAX)` on `group`, for each rank to add to its own price. The
+    rank that calls has few tokens, so its seconds on its own price alone, where
+    `launch_stall` adds a first launch's, would vanish in the group's max.
+    `group` is the DP group of a step some rank prefills, or None, which waits
+    on no other rank; every rank of the group calls this at the same steps."""
+    from compass.cost import first_calls
+
+    table = (getattr(host, "stalls", None) or {}).get(first_calls.PATH)
+    if table is None or table["key"] != first_calls.KEY:
+        return 0.0
+    seconds = 0.0
+    runs = view is not None and not view.dp_dummy
+    if runs and first_calls.PATH in host.path(view).split("+"):
+        called = vars(runner).setdefault("_first_calls", set())
+        tokens = sum(r.query_tokens for r in view.prefill)
+        for band in table["bands"]:
+            kernel = band["kernel"]
+            if band["from"] <= tokens <= band["to"] and kernel not in called:
+                called.add(kernel)
+                seconds += band["seconds"]
+    if group is None:
+        return seconds
+    top = torch.tensor([seconds], dtype=torch.float64)
+    torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)
+    return top.item()
 
 
 def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
@@ -3700,7 +3744,8 @@ def _group_step_seconds(
     target and draft price, the target's with any `replayed_stall`, which
     ``replayed_stall_s`` then states, and any `history_phase_wait`, which
     ``phase_wait_s`` states, and with any `launch_stall`, which
-    ``launch_stall_s`` states, and with any copy contention
+    ``launch_stall_s`` states, and with any `first_call_wait`, which
+    ``first_call_s`` states, and with any copy contention
     (`_copy_contention`), which ``copy_contention_s`` states beside
     ``copy_bytes``, its bytes per kind, wherever the law prices it;
     `charge_s`, those composed with host time (their sum with no host);
@@ -3835,7 +3880,10 @@ def _group_step_seconds(
     # collectives (`history_phase_wait`).
     prefilling = many and not mode.running_tokens_are_unified
     phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
-    device_s += phase_s
+    called_s = first_call_wait(
+        runner, None if refused else view, host, group if prefilling else None
+    )
+    device_s += phase_s + called_s
     copy_s, copy_bytes = 0.0, None
     if not refused:
         copy_s, copy_bytes = _copy_contention(
@@ -3954,6 +4002,7 @@ def _group_step_seconds(
         **({"replayed_stall_s": stall_s} if stall_s else {}),
         **({"phase_wait_s": phase_s} if phase_s else {}),
         **({"launch_stall_s": first_s} if first_s else {}),
+        **({"first_call_s": called_s} if called_s else {}),
         # Under a law pricing copy contention (`_copy_contention`).
         **(
             {"copy_contention_s": copy_s, "copy_bytes": copy_bytes}

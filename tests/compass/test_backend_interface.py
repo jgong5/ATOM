@@ -15,7 +15,8 @@ engine code; `compass.cost.fallback`, where the step fallback moved to from
 one of them; the step feature providers' interface and the launch features
 read off a view alone; and the registry, the `Deployment` its
 builders read, the device time factor's wrapper it composes, and the step
-grid and stage-part loaders those builders import.
+grid and stage-part loaders those builders import; and the table of first
+calls a host entry states.
 It reads nothing else, which is the limit
 worth stating: the property is a property of a *package*, not something a type
 inherits by being passed across the seam. Whoever defines the projection type
@@ -60,6 +61,7 @@ BACKENDS = sorted(
         "compass.cost.records",
         "compass.cost.deployment",
         "compass.cost.device_time_factor",
+        "compass.cost.first_calls",
         "compass.cost.registry",
         "compass.pricing.step.launch",
         "compass.pricing.step.stage_parts",
