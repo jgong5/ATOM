@@ -1241,9 +1241,6 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: the two later steps' loop seconds
         # (`SimExecutor._uv_step`), set by the first HTTP request's channel.
         self.uv_step_s: tuple[float, float] | None = None
-        # Under it, a released request not yet read holds the loop's idle
-        # point (`unread_holds`).
-        self.uv_unread = intake_uvloop()
         # Per output thread: its width-1 station, its open job, and the callbacks
         # that job posted.
         self.detok = threading.local()
@@ -1650,15 +1647,13 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             )
 
     def unread_holds(self) -> bool:
-        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, whether a released request
-        is not yet read, so the loop is not idle at this instant: a poll
-        phase or a turn that `SimExecutor.placed` lets go on finds every
-        request released by then waiting, as `_polls` and `_give_turns` state,
-        however late on the wall the sender's socket brought its bytes (the
-        router stamps a request as it places it and writes it afterwards, so
-        the clock can release it first). Without it (the turn path) it holds
-        nothing, as before."""
-        return self.uv_unread and self.unread() is not None
+        """Whether a released request is not yet read, so the loop is not idle
+        at this instant: a poll phase or a turn that `SimExecutor.placed` lets
+        go on finds every request released by then waiting, as `_polls` and
+        `_give_turns` state, however late on the wall the sender's socket
+        brought its bytes (the router stamps a request as it places it and
+        writes it afterwards, so the clock can release it first)."""
+        return self.unread() is not None
 
 
 class CompassSelector(selectors.DefaultSelector):
@@ -2248,7 +2243,9 @@ class HttpChannel:
     the same in every run (`compass_harness.traffic_lp`). Each turn goes to the
     first of those waiting once the loop is idle at its instant
     (`CompassEventLoop.turn`), and the loop is not idle until every request
-    released by then is waiting (`CompassEventLoop.handing_over`): a request
+    released by then is waiting (`CompassEventLoop.handing_over`), its bytes
+    read however late on the wall the router writes them
+    (`CompassEventLoop.unread_holds`): a request
     released while others wait, such as a burst's part the traffic LP sends
     after a grant at the same instant, takes its place among them, and which
     requests are ordered together never depends on the wall. So a burst sent
