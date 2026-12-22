@@ -27,6 +27,7 @@ if [ "${3:-}" != inner ]; then
   exec podman run -d --rm --name "xingjche_5372_rl791_${ARM}_$TAG" --shm-size 64g --ulimit nofile=1048576:1048576 \
     -e PYTHONDONTWRITEBYTECODE=1 \
     -v "$IN/perzhang_rl791/dsv41/back15:$D/back15:ro" -v "$IN/perzhang_rl791/dsv41/back23:$D/back23:ro" \
+    -v "$IN/perzhang_rl791/dsv41/runs:$D/runs791:ro" \
     -v "$R/tree:$D/tree:ro" -v "$R/stores/$ARM/stores:$D/stores" -v "$OUT:$D/runs" \
     -v "$(cd "$(dirname "$0")" && pwd):/spike:ro" -v "$HOME/models/DeepSeek-V4.1-Flash:/models/dsv41:ro" \
     -v "$HOME/agent_team/5372/in/share_nfs:/share_nfs:ro" \
@@ -35,7 +36,8 @@ fi
 L=$D/runs/$TAG.logs
 log() { echo "$(date -u +%FT%TZ) rl791 $ARM/$TAG: $*" | tee -a "$L/sim.log"; }
 BASE=$(sed -E 's/_r[0-9]+$//' <<< "$TAG")   # the #791 run TAG repeats
-B=$D/back23; [ -f "$B/$BASE.env" ] || B=$D/back15
+# The run as #791 kept it: back23 or back15, else runs (DEPA2 c1, whose two runs left one directory).
+for B in $D/back23 $D/back15 $D/runs791; do [ -f "$B/$BASE/run.json" ] && break; done
 T=$D/tree/$ARM/ATOM C=$(sed -n 's/.* c=\([0-9]*\) .*/\1/p' "$B/$BASE.env")
 # The .env's variables: the words after the price flags that set one.
 ENVW=$(tr ' ' '\n' < "$B/$BASE.env" | grep -E '^[A-Z][A-Z0-9_]*=' | grep -v -E '^T=' | tr '\n' ' ')
