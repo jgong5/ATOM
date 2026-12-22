@@ -10,6 +10,7 @@ frontend LP is in the serving process: its connection holds no socket, and its
 import json
 import os
 import stat
+import sys
 
 import pytest
 from held_ports import held_ports
@@ -49,7 +50,9 @@ def tcp_run(monkeypatch, tmp_path):
             "broadcast_utility_command_sync",
             CoreManager.broadcast_utility_command_sync,
         )
+        interval = sys.getswitchinterval()
         yield run
+        sys.setswitchinterval(interval)
         # End the co-hosted run, so neither the early-end poller nor the
         # authority's server outlives the test.
         if compass_run._authority is not None:
@@ -65,3 +68,15 @@ def test_a_frontend_cohosting_a_tcp_authority_holds_no_socket_to_it(tcp_run):
     assert rt.me == compass_run.FRONTEND
     assert not stat.S_ISSOCK(os.fstat(rt.conn.fileno()).st_mode)
     assert stat.S_ISFIFO(os.fstat(rt.conn.fileno()).st_mode)
+
+
+def test_a_frontend_cohosting_the_authority_hands_the_lock_on_every_millisecond(
+    tcp_run,
+):
+    """The threads serving the other LPs wait for the interpreter lock at most
+    1 ms, not CPython's 5 ms (jgong5/ATOM#5262)."""
+    with compass_run.frontend(_deployment()):
+        pass
+    assert sys.getswitchinterval() == pytest.approx(
+        compass_run.AUTHORITY_SWITCH_INTERVAL_S
+    )

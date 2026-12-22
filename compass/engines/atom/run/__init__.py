@@ -484,6 +484,10 @@ INSTANCE_KEY = "compass_instance"
 #: The generation-2 threshold `RARE_FULL_GC` sets: CPython counts one per
 #: generation-1 collection, and a full one waits for this many.
 RARE_FULL_GC_GEN2 = 1_000_000
+#: The interpreter's switch interval in an API server that hosts the clock
+#: authority: a thread serving the other LPs' requests waits for the lock at most
+#: this long, not CPython's 5 ms (jgong5/ATOM#5262).
+AUTHORITY_SWITCH_INTERVAL_S = 0.001
 #: The tmpfs root of a run's `ids_dir`.
 IDS_ROOT = "/dev/shm"
 #: The run-file key that charges each forward its host segments plus its device time.
@@ -2413,6 +2417,7 @@ def frontend(config):
     authority = None
     if not standalone:
         _authority = authority = _RecordingAuthority(run)
+        sys.setswitchinterval(AUTHORITY_SWITCH_INTERVAL_S)
         serve(_authority, run["clock_endpoint"], run.get(SELECT_SERVE, False))
         # Not a daemon: the API server's main thread may die of the early end
         # before this thread has written the summary.
