@@ -2796,8 +2796,7 @@ class NonAllocatingRunner(
         written down anywhere in this package. The two methods above are, and
         `super()` does the rest.
 
-        The reply is the base's, its block count and entries alone changed
-        below, and `EngineCore.__init__`
+        The reply is the base's, altered only below, and `EngineCore.__init__`
         (`atom/model_engine/engine_core.py`) fixes its four keys:
         `num_kvcache_blocks` and `state_runtime` are subscripted, `pool_entries`
         and `pool_entries_per_req` are taken with a `{}` default. The block
@@ -2811,21 +2810,22 @@ class NonAllocatingRunner(
         forwarding the base's would put all of those failures on the first RPC
         of the engine's life, so it is not built here.
 
-        What this adds is one record and no budget arithmetic. The count the
-        scheduler receives is an integer with nothing attached, and most of what
-        produced it is a coefficient somebody wrote down rather than a
-        measurement of the card being modelled; `kv_pool_sizing` keeps the count beside the
+        What this adds is one record and no arithmetic. The count the scheduler
+        receives is an integer with nothing attached, and most of what produced
+        it is a coefficient somebody wrote down rather than a measurement of
+        the card being modelled; `kv_pool_sizing` keeps the count beside the
         readings, so which terms those were is recoverable from the runner and
-        not only from a log line somebody kept. A run file's KV blocks factor,
-        a what-if, then multiplies the count, the pinned one included
-        (`KV_BLOCKS`), by this engine's factor (`run.kv_pool_factor`), and
-        the paged class's entry with it: a request's state slots stay as
-        sized. On a prefill-decode run, and on one offloading to an lmcache
-        server, the planned block, transferred state slot, staging row and
-        saved state image are published as well
+        not only from a log line somebody kept. On a prefill-decode run, and on
+        one offloading to an lmcache server, the planned block, transferred
+        state slot, staging row and saved state image are published as well
         (`publish_planned_transfer`). On a simulated engine each rank writes
         its pool record too, and under a sizing probe its side's designed
         steps priced (`write_size_record`).
+
+        Before that record, a run file's KV blocks factor, a what-if,
+        multiplies the count, the pinned one included (`KV_BLOCKS`), by this
+        engine's factor (`run.kv_pool_factor`), and the paged class's entry
+        with it: a request's state slots stay as sized.
 
         The decode process of intra-GPU prefill/decode disaggregation is
         refused rather than sized. ATOM's own runner for that answers a block
