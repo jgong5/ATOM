@@ -2016,6 +2016,11 @@ def _segments(s: dict, output: bool) -> dict:
 
 
 def status_wait_after_launch(s: dict, output: bool) -> tuple[int, int] | None:
+    import os
+
+    if os.environ.get("COMPASS_DIAG_KEEP_STATUS_WAIT"):
+        # jgong5/ATOM#5377 control fit, not for landing: every label keeps its wait, as before #4682.
+        return None
     """Line `s`'s MTP status wait, its start and end in ns, where it began after
     the launch's start on a forward with `output` whose line states no
     `blocked_ns`; else None. ATOM waits there for the previous output forward
