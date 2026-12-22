@@ -3,17 +3,23 @@
 (dp<r>.cost.jsonl), step record (steps/dp<r>.jsonl) and frontend station trace (station.trace, under
 COMPASS_STATION_TRACE=1) both runs' sim/ hold, at the same path, its first line that differs: its number and, for a JSON
 line, its step, each run's t_s and the keys whose values differ, each with both values (200 characters at most);
-otherwise both lines. Prints "same" for a file that does not differ. Stdlib only.
+otherwise both lines. Request ids (chatcmpl-<hex>), which each run draws at random, are masked before comparing.
+Prints "same" for a file that does not differ. Stdlib only.
 """
 import json
+import re
 import sys
 from pathlib import Path
+
+
+def masked(line: str) -> str:
+    return re.sub(r"chatcmpl-[0-9a-f]+", "chatcmpl-*", line)
 
 
 def first_diff(a: Path, b: Path) -> str:
     n = 0
     with a.open() as fa, b.open() as fb:
-        for n, (la, lb) in enumerate(zip(fa, fb), 1):
+        for n, (la, lb) in enumerate(zip(map(masked, fa), map(masked, fb)), 1):
             if la != lb:
                 break
         else:

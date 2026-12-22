@@ -2,9 +2,10 @@
 """pairs.py RUNS A B [A B ...]: whether two of spike/run.sh's runs of one point repeat, a line a pair: the client records
 (aiperf's profile_export_aiperf.csv byte for byte, and its profile_export.jsonl as a multiset of records less the ids
 aiperf draws at random per process) and the step tables (sim/step_table.txt byte for byte, else the rows only in either).
-Where a pair differs: its first differing step-table row, the differing rows by LP and event, and, for up to 5 unmatched
-client records with a counterpart (same phase, conversation and turn), the fields that differ. Then each run's profiling-window metrics, scripts/compass/one_real.py's run_metrics, a JSON line a run. Run from / with
-PYTHONPATH naming the tree.
+Where a pair differs: its first differing step-table row, the differing rows by LP and event (each row, up to 20 a side,
+in time order), and, for up to 5 unmatched client records with a counterpart (same phase, conversation and turn), the
+fields that differ. Then each run's profiling-window metrics, scripts/compass/one_real.py's run_metrics, a JSON line a
+run. Run from / with PYTHONPATH naming the tree.
 """
 
 import importlib.util
@@ -62,6 +63,14 @@ def explain(ta, tb, ca, cb, ra, rb):
         for side, d in (("A", ca - cb), ("B", cb - ca)):
             g = Counter(" ".join(r.decode().split()[0:4:3]) for r in d.elements())
             print(f"  rows only in {side}, by LP and event: {dict(g.most_common(8))}")
+            if d.total() <= 20:
+                print(
+                    "".join(
+                        f"    {r[:200].decode()}\n"
+                        for r in sorted(d.elements(), key=lambda r: float(r.split()[2]))
+                    ),
+                    end="",
+                )
     if ra != rb:
 
         def key(r):
