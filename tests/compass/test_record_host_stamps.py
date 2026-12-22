@@ -16,7 +16,7 @@ import json
 import pathlib
 import sys
 import threading
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from starlette.applications import Starlette
@@ -165,9 +165,9 @@ def test_a_recorded_segment_tokenizer_call_writes_what_its_stored_prefix_search_
     assert searched == [0, 13, 26]
 
 
-def _server(tok):
+def _server(tok, server=api_server):
     """A chat handler as the API server's: the body, the template through the
-    server's binding, the tokenizer pool job through the server's own await of
+    server's binding, the tokenizer pool job through `server`'s own await of
     it, the engine send."""
     processor = InputOutputProcessor(
         SimpleNamespace(
@@ -188,7 +188,7 @@ def _server(tok):
         def do_preprocess():
             return processor.preprocess(prompt, SamplingParams())
 
-        seq = await api_server._preprocess_off_loop(do_preprocess)
+        seq = await server._preprocess_off_loop(do_preprocess)
         manager.add_request([seq])
         return JSONResponse({"prompt_tokens": seq.num_prompt_tokens})
 
@@ -260,6 +260,36 @@ def test_a_recorded_server_stamps_each_request_s_intake_as_the_probe_does(record
     ]
     # The lone-request reader of the probe's stamps reads the record as it is.
     assert probe.idle(str(record / "intake.stamps"))["requests"] == len(bodies)
+
+
+def test_a_recorded_server_run_as_main_stamps_its_pool_job_s_wait(
+    record, tok, monkeypatch
+):
+    # `python -m` runs the API server as __main__, beside its copy by name.
+    main = ModuleType("__main__")
+    main.__spec__ = importlib.util.spec_from_loader(api_server.__name__, None)
+    main._preprocess_off_loop = api_server._preprocess_off_loop
+    monkeypatch.setitem(sys.modules, "__main__", main)
+    app = _server(tok, main)
+    compass_run.tokenizer(tok, None)
+    body = json.dumps({"messages": [{"role": "user", "content": "hi there"}]})
+    asyncio.run(_post(app, body.encode()))
+    compass_run._move_line_files()  # as the server exits
+    stamps = (record / "intake.stamps").read_text().splitlines()
+    kinds = [line.split()[2] for line in stamps]
+    assert kinds == ["app", "recv", "body", "tmpl", "prep", "wait", "send"]
+
+
+def test_a_recording_process_without_the_api_server_is_refused(
+    record, tok, monkeypatch
+):
+    monkeypatch.delitem(sys.modules, api_server.__name__)
+    monkeypatch.setitem(sys.modules, "__main__", ModuleType("__main__"))
+    try:
+        with pytest.raises(RuntimeError, match=f"no {api_server.__name__} module"):
+            compass_run.tokenizer(tok, None)
+    finally:
+        compass_run._move_line_files()
 
 
 def test_a_recorded_server_stamps_each_output_row_taken_in_and_each_stream_head(

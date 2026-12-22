@@ -227,6 +227,8 @@ def seg(name, steps: Path, cohort_path, at, win, out):
         checks["prep-in-wait"] += not (
             w["start"] <= p["start"] and p["end"] <= w["end"]
         )
+    if joined == "prep":  # each prep stands in for its own wait: nothing to check
+        del checks["prep-in-wait"]
     # a template's result resumes the handler, which starts its wait
     for t, k in zip(tmpls, sorted(range(len(waits)), key=lambda k: waits[k]["start"])):
         req[k]["tmpl"] = t

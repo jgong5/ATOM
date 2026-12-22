@@ -4477,8 +4477,9 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
     ``wait``, the API server's tokenizer pool job, from its submit; ``out``,
     each row of an engine output its output thread took in, and
     ``head``, an SSE response's head sent, size 0. Patches the
-    classes, every loaded module's binding of ``apply_chat_template`` and the
-    API server's ``_preprocess_off_loop``, for the rest of the process.
+    classes, every loaded module's binding of ``apply_chat_template`` and each
+    API server module's ``_preprocess_off_loop`` (`handoff._servers`), for the
+    rest of the process; refuses a process with no API server module.
 
     `now_ns`, given, is the clock the stamps read (a simulated frontend's LP
     clock, `_stamp_sim_intake`), and the pool job's ``wait`` is not stamped."""
@@ -4612,20 +4613,30 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
 
     if sim:  # a simulated frontend's executor is its tokenizer station
         return
-    from atom.entrypoints.openai import api_server
+    from compass.engines.atom.run import handoff
 
-    off_loop = api_server._preprocess_off_loop
+    def pool_waited(off_loop):
+        async def preprocess_off_loop(do_preprocess):
+            # Each handler awaits its pool job here, through a shield that never
+            # awaits the job's own future: stamped from the submit to the resume.
+            start, cpu = now_ns(), time.thread_time_ns()
+            try:
+                return await off_loop(do_preprocess)
+            finally:
+                stamp("wait", start, 0, cpu)
 
-    async def preprocess_off_loop(do_preprocess):
-        # Each handler awaits its pool job here, through a shield that never
-        # awaits the job's own future: stamped from the submit to the resume.
-        start, cpu = now_ns(), time.thread_time_ns()
-        try:
-            return await off_loop(do_preprocess)
-        finally:
-            stamp("wait", start, 0, cpu)
+        return preprocess_off_loop
 
-    api_server._preprocess_off_loop = preprocess_off_loop
+    # The server's handlers read their own module's binding: `python -m` runs
+    # them in ``__main__``, which an import by name would not reach.
+    servers = handoff._servers()
+    if not servers:
+        raise RuntimeError(
+            f"no {handoff.SERVER} module is loaded, whose tokenizer pool waits "
+            "the intake stamps would hold"
+        )
+    for server in servers:
+        server._preprocess_off_loop = pool_waited(server._preprocess_off_loop)
 
 
 def _end_before_serving(run: dict, e: BaseException) -> None:
