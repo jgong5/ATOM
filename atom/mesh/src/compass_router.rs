@@ -59,7 +59,10 @@
 //! from prefill, else decode's stream kind: it is held there and goes on to
 //! traffic, restamped in the header ([`Lp::answered`]). The loads its request
 //! holds stay held until that turn drops them, as a cancel's does
-//! ([`refused`]). A request answered with any other failure once its relay has
+//! ([`refused`]). Under a chunked transfer each leg's refusal is held as its
+//! leg reads it ([`chunked_refused`]): the first goes on to traffic, and its
+//! turn sends a cancel to the other leg where the request still is; a later
+//! one sends nothing on. A request answered with any other failure once its relay has
 //! gone to decode ends the run, naming the failure: decode would wait on the
 //! clock for it.
 
@@ -295,6 +298,11 @@ struct Placed {
 }
 
 impl Placed {
+    /// Each place the request is, (outbound channel, base URL, seq there).
+    fn at(self) -> impl Iterator<Item = (String, String, u64)> {
+        std::iter::once((self.channel, self.url, self.seq)).chain(self.also)
+    }
+
     /// Drop the loads the request still holds.
     fn drop_loads(&self) {
         for load in self.loads.iter().filter_map(Weak::upgrade) {
@@ -550,27 +558,38 @@ impl Lp {
         let placed = self.requests.lock().remove(&seq);
         if let Some(at) = placed {
             at.drop_loads();
-            for (to, url, seq) in std::iter::once((at.channel, at.url, at.seq)).chain(at.also) {
-                // On a relay the stamp rides in the body, elsewhere in `tracestate`.
-                let stamp = entry(turn.send(&to));
-                let body = match kind(&to) {
-                    "relay" => format!(
-                        r#"{{"compass_cancel": {seq}, "kv_transfer_params": {{"compass": "{stamp}"}}}}"#
-                    ),
-                    _ => format!(r#"{{"compass_cancel": {seq}}}"#),
-                };
-                let post = (self.client.post(format!("{url}{path}")))
-                    .header("content-type", "application/json")
-                    .header("tracestate", format!("compass={stamp}"))
-                    .body(body);
-                tokio::spawn(async move {
-                    if let Err(error) = post.send().await {
-                        fail(format!("a cancel on {to} was not delivered: {error}"));
-                    }
-                });
-            }
+            self.forward_cancel(&mut turn, at.at(), path);
         }
         StatusCode::NO_CONTENT.into_response()
+    }
+
+    /// Send a cancel, posted to `path`, on to each of `places`, (outbound
+    /// channel, worker base URL, seq there), in `turn`.
+    fn forward_cancel(
+        &self,
+        turn: &mut Turn,
+        places: impl IntoIterator<Item = (String, String, u64)>,
+        path: &str,
+    ) {
+        for (to, url, seq) in places {
+            // On a relay the stamp rides in the body, elsewhere in `tracestate`.
+            let stamp = entry(turn.send(&to));
+            let body = match kind(&to) {
+                "relay" => format!(
+                    r#"{{"compass_cancel": {seq}, "kv_transfer_params": {{"compass": "{stamp}"}}}}"#
+                ),
+                _ => format!(r#"{{"compass_cancel": {seq}}}"#),
+            };
+            let post = (self.client.post(format!("{url}{path}")))
+                .header("content-type", "application/json")
+                .header("tracestate", format!("compass={stamp}"))
+                .body(body);
+            tokio::spawn(async move {
+                if let Err(error) = post.send().await {
+                    fail(format!("a cancel on {to} was not delivered: {error}"));
+                }
+            });
+        }
     }
 
     /// `response`, the answer to the request with seq `seq` on
@@ -581,26 +600,16 @@ impl Lp {
     /// ends, dropping the loads it still holds. Any other failure of a request
     /// whose relay went to decode ends the run, naming it: decode then waits on
     /// the clock for the request that relay names, which never comes.
-    async fn answered(&self, seq: u64, mut response: Response) -> Response {
+    async fn answered(&self, seq: u64, response: Response) -> Response {
         if response.status().is_success() {
             return response;
         }
-        let stamped = (response.headers().get(ANSWER_HEADER))
-            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
-        if let Some(text) = stamped {
-            let Some(from) = text.split(';').find_map(|part| part.strip_prefix("c=")) else {
-                fail(format!("refusal stamp {text:?} names no channel"));
-            };
-            let mut turn = self.hold(from, stamp(&text).1).await;
-            let to = format!("router->traffic:{}", kind(from));
-            let (arrival, sent) = turn.send_after(&to, Some(Job::Event));
-            if let Some(at) = self.requests.lock().remove(&seq) {
-                at.drop_loads();
+        if let Some(text) = stamped(&response) {
+            // A chunked leg's refusal was sent on in its own turn.
+            if refusal_channel(&text).starts_with("router->") {
+                return response;
             }
-            let value = format!("a={arrival:?};s={sent};c={to}");
-            let value = HeaderValue::from_str(&value).expect("a stamp is a header value");
-            response.headers_mut().insert(ANSWER_HEADER, value);
-            return response;
+            return self.refusal(seq, &text, response, None).await;
         }
         let relayed = (self.requests.lock().get(&seq))
             .filter(|at| kind(&at.channel) == "relay")
@@ -614,6 +623,71 @@ impl Lp {
             "request {seq} failed {status} after its relay went on {channel} as seq {relay}: {}",
             String::from_utf8_lossy(&body.unwrap_or_default())
         ))
+    }
+
+    /// Hold the refusal `response` of the request with seq `seq`, stamped
+    /// `text`, and send it on to traffic, restamped; its request ends,
+    /// dropping the loads it still holds. Under a chunked transfer, `chunked`
+    /// the path a cancel is posted to: a request that has ended already sends
+    /// nothing on and loses its stamp, and else a cancel goes on to where the
+    /// request is but the refusing frontend.
+    async fn refusal(
+        &self,
+        seq: u64,
+        text: &str,
+        mut response: Response,
+        chunked: Option<&str>,
+    ) -> Response {
+        let from = refusal_channel(text);
+        let mut turn = self.hold(from, stamp(text).1).await;
+        let placed = self.requests.lock().remove(&seq);
+        if chunked.is_some() && placed.is_none() {
+            response.headers_mut().remove(ANSWER_HEADER);
+            return response;
+        }
+        let to = format!("router->traffic:{}", kind(from));
+        let (arrival, sent) = turn.send_after(&to, Some(Job::Event));
+        if let Some(at) = placed {
+            at.drop_loads();
+            if let Some(path) = chunked {
+                let refuser = format!("router->{}:", from.split("->").next().unwrap_or_default());
+                let rest = at.at().filter(|(to, ..)| !to.starts_with(&refuser));
+                self.forward_cancel(&mut turn, rest, path);
+            }
+        }
+        let value = format!("a={arrival:?};s={sent};c={to}");
+        let value = HeaderValue::from_str(&value).expect("a stamp is a header value");
+        response.headers_mut().insert(ANSWER_HEADER, value);
+        response
+    }
+}
+
+/// The refusal stamp in `response`'s [`ANSWER_HEADER`], if it carries one.
+fn stamped(response: &Response) -> Option<String> {
+    (response.headers().get(ANSWER_HEADER))
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+}
+
+/// The channel a refusal stamp `a=<arrival>;s=<seq>;c=<channel>` names.
+fn refusal_channel(text: &str) -> &str {
+    let channel = text.split(';').find_map(|part| part.strip_prefix("c="));
+    channel.unwrap_or_else(|| fail(format!("refusal stamp {text:?} names no channel")))
+}
+
+/// Under a chunked transfer: a leg's answer `response`, held before the other
+/// leg ends where it is a refusal stamped in its [`ANSWER_HEADER`]. The first
+/// refusal of a request the router takes goes on to traffic as
+/// [`Lp::answered`] sends one, and a cancel, posted to `path`, goes on to the
+/// other leg's frontend if the request is still there, as the real router's
+/// join drops that leg's connection. A later one sends nothing on and loses
+/// its stamp. `response` as it is without the clock or a stamp.
+pub async fn chunked_refused(response: Response, path: &str) -> Response {
+    let (Some(lp), Ok(seq)) = (LP.get(), REQUEST.try_with(|h| h.borrow().seq)) else {
+        return response;
+    };
+    match stamped(&response) {
+        Some(text) => lp.refusal(seq, &text, response, Some(path)).await,
+        None => response,
     }
 }
 
