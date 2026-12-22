@@ -9,6 +9,10 @@ file's fields, each candidate's state, what a calibration prints, the results.
 This file adds what pit2 needs on top: the containers, gpool, the Store, the
 scripts in `scripts/compass/pit2/` (each says its usage in its header), and the
 traps hit on the M3.1 search (LLM-Booster #781, jgong5/ATOM #4256).
+MiniMax-M3.1-Flash's budget search on the integration branch,
+`scripts/compass/spaces/minimax-m31-budget-mi355x-pit2.json`, takes ADVICE.md's
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)
+instead: its layouts, counts, bounds and one Store entry a prefill world.
 
 ## 0. What it costs, and what is already there
 
@@ -301,6 +305,7 @@ What a row's state means:
   9fa2fa45e, 2c11a9979 and 96d7c7e93; a tree without them stalls A c=256 and
   B c=64 to 256. A `BackdatedEvent` on `engine-P-pp0->mooncake_store:lookup` is
   fixed by 719738582.
-- **Deployments:** a space file states `single` or `1p1d` only, so there is no
-  xPyD (1P2D) and no multi-node. Each parallel configuration is a block you write;
-  advice does not expand TP/DP/EP sizes itself.
+- **Deployments:** on `pit2/m31pd` a space file states `single` or `1p1d` only,
+  so there is no xPyD (1P2D) and no multi-node. Each parallel configuration is a
+  block you write; advice does not expand TP/DP/EP sizes itself, as a budget
+  space does on the integration branch (above).

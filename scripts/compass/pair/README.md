@@ -46,11 +46,11 @@ line of `OUT/status` as it starts, ends or fails:
 | Step | What it runs | Writes |
 |---|---|---|
 | `memory_prefill`, `memory_decode` | `compass measure memory` of each side, on its cards, under its variables and Mooncake's connector | `OUT/memory_<side>/`, the readings into `STORE` |
-| `design` | `design.py OUT/design CONFIG --prefill PREFILL_ARGS --decode DECODE_ARGS` | `OUT/design/` |
+| `design` | `design.py OUT/design CONFIG --prefill PREFILL_ARGS --decode DECODE_ARGS`, where a record sends a designed segment | `OUT/design/` |
 | `record_<r>` | `record.sh OUT CONFIG <r>`, for each record a fit or a params fit reads, in `records`' order | `OUT/<r>/` |
 | `fit` | `fit.sh OUT CONFIG` | `OUT/fit/`, the four laws into `STORE` (default `OUT/store`) |
-| `derive` | `derive_start.py` and `derive_admit.py` on each input `params` names (sections 7 and 8) | `OUT/derived/` |
-| `params` | the params fits, `fit_loop.py` on the prefill host laws `fit.sh` published, `pwfit.py` on `STORE_ENTRY` | `OUT/params/` |
+| `derive` | `derive_start.py` and `derive_admit.py` on each input `params` names (sections 7 and 8), where the config has `params` | `OUT/derived/` |
+| `params` | the params fits, `fit_loop.py` on the prefill host laws `fit.sh` published, `pwfit.py` on `STORE_ENTRY`, where the config has `params` | `OUT/params/` |
 | `pair` | `write_pair.py`, the four tokens from `fit.sh`'s `DONE` files | `STORE/pairs/<OUT's name>.json` |
 
 A rerun skips each step whose last line in `OUT/status` is its end and takes each other again, its directory removed
@@ -61,10 +61,13 @@ their paths.
 
 `record.sh OUT CONFIG RECORD` takes one record into `OUT/RECORD/`: the Store mounted at the first point's capacity;
 `deploy.sh record --kv-over-network` of the pair into `real/` (with `STORE` set, the servers' JIT cache library from
-it); a warm client run no fit reads, the agentx workload at concurrency 8, until the prefill side's logs hold `RAILS`
+it; a record the config's `records.traced` names, its prefill side under `compass record --trace`, given serve's
+`TRACE_STOP_S` more to stop); a warm client run no fit reads, the agentx workload at concurrency 8, until the prefill side's logs hold `RAILS`
 `PD_RAIL_READY` lines, then drained; each point one `client.sh` run into `<point>/`; and the record's check. A point
-`c<C>:<S>` is the agentx workload at concurrency C for S graded seconds, its `warmup` requests a lane; any other is
-the designed segment `OUT/design/plan.json`'s `segments` names, every trace sent once at the plan's concurrency, each
+`c<C>:<S>` is the agentx workload at concurrency C for S graded seconds, its `warmup` requests a lane; or, with
+`traces` A-B in place of a warmup, `client.sh`'s base mode over `TRACES`' traces A to B at concurrency C for S seconds,
+each trajectory starting between `start`'s two ratios of it where the point states them. Any other is the designed
+segment `OUT/design/plan.json`'s `segments` names, every trace sent once at the plan's concurrency, each
 from its first turn, with the chat template. Each sends with `--random-seed`, its `seed`, after `CLIENT_ARGS`. Before
 a point the Store is emptied, or shrunk, at its capacity, unless the point keeps the Store; after it the deployment is
 drained, every instance's running and waiting requests at 0, and its JIT gate, `jit_<point>.txt`, lists each compile
@@ -107,6 +110,9 @@ the four that fitted `v2gA_h0bsq_r3kpsC`'s entries: the prefill side's, run by `
   (default `OUT/store`).
 - Each fit runs under its `env` and `COMPASS_ACCEPT_JIT_BUILDS=1`, every other `COMPASS_` variable unset, into
   `OUT/fit/<side>/<kind>/`: `argv.txt` and `env.txt`, what it ran; `log`; `DONE`, `rc=<rc> <s> s token=<token>`; `out/`.
+- A traced record, one the config's `records.traced` names, is read by the prefill step fit alone: its prefill
+  steps carry their trace's busy time, the only labels a pipeline stage's prefill takes (`step_labels`), and a host or
+  decode fit naming it is refused.
 - A rerun keeps each fit whose `DONE` holds `rc=0`, as the store refuses a second publish at one key, and takes the
   others again. Before any fit runs it refuses a kept fit that ran another command or environment, a missing record
   or client run, and a config key it does not read; it stops at the first fit that fails.
@@ -121,11 +127,12 @@ The config's `fits`, per side (`prefill`, `decode`) and kind (`host`, `steps`):
 | `stated_hops` | host | `{name: seconds}`: `--stated-hop name=seconds` |
 | `ladder_runs` | steps | `{record: {point: [rung, ...]}}`: `--ladder-run` |
 | `contention_runs` | steps | `{record: [point, ...]}`: `--contention-run` |
-| `flags` | steps | words after the runs; a step fit opens with `--backend step-linear --form history --model MODEL --cold-peer-rows` |
+| `flags` | steps | words after the runs; a step fit opens with `--backend step-linear --form history --model MODEL`, then `--cold-peer-rows` unless every record's `steps/dp0.engine.json` states one data-parallel rank, which `compass fit steps` refuses it at |
 
 The config's `records` hold `points`: per record, its points in the order they are served, each with its `seed`, an
 agentx point's `warmup` (requests a lane), `store`, the Store's capacity in units of concurrency of
-`store_unit_bytes` each, and `keep_store` where the point keeps the objects the point before it left. `dsv41.json`'s
+`store_unit_bytes` each, `keep_store` where the point keeps the objects the point before it left, and a base-mode
+point's `traces` and `start`; and `traced`, the records whose prefill side runs under `--trace`. `dsv41.json`'s
 are IRSW4's records
 ([how they were designed and recorded](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7453753263)), and
 `check`, the reproduction's own record, `hi`'s c307:900 alone.
@@ -187,6 +194,26 @@ on inputs derived from its records (sections 7 and 8), each where the fits read 
 
 `dsv41.json`'s `params` name the inputs IRSW4's params were fitted on (sections 2 to 4), and its `run_switches` are
 IRSW4's 2P2D set.
+
+## MiniMax-M3.1-Flash's config: `m31.json`
+
+`m31.json` calibrates a MiniMax-M3.1-Flash side pair as the `minimax-m31-pd` package's laws were calibrated
+(`/share_nfs/xingjche/compass_store/minimax-m31-pd/SOURCE.md`: calibration A, P PP4 + D TP4, and B, P PP4 + D DEP4,
+recorded 2026-11-25 under `/share_nfs/xingjche/m31pd/search/cal/`). Its first use is the case of jgong5/ATOM#5247,
+whose budget space names it as `calibration_config` for each pair lacking a law (jgong5/ATOM#5285).
+
+- `records`: `trace16` and `trace4`, traced, calibration A's trace points, concurrency 16 and 4 for 120 s, each on a
+  deployment of its own as A's were: on one, c4's lanes would resend c16's first prompts, which the prefix cache
+  serves. Then `cal`, its client points, concurrency 1 to 256, doubling, 900 s each, every trajectory from its first
+  turn. Each is `client.sh`'s base
+  mode over traces 256 to 392 at seed 20260707, as A's client runs were. The Store stays at the capacity of the
+  world-4 entry the records ran under (`/share_nfs/xingjche/roof4/m31/mooncake_store.json`, `capacity_bytes`):
+  `store_unit_bytes` is that capacity and each point's `store` 1. The traced records go first: `compass record
+  --trace` refuses a prefill running data-parallel ranks, so such a pair's calibration stops before `cal`'s hours.
+- `fits`: each side's step linear and host law on `cal`'s points, and the prefill step law on the traced records'
+  too, as the package's were fitted, under no `COMPASS_` switch.
+- No `design`, `params` or switch in `run_switches`: no record sends a designed segment, and the package's laws were
+  fitted and searched under none.
 
 ## 1. The law set `v2gA_h0bsq_r3kpsC`
 

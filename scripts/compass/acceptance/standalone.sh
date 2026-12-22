@@ -9,7 +9,8 @@
 # compass.pricing, and checks that no `atom` module was loaded.
 #
 # Takes OUT, a directory that gets the virtualenv and is kept; by default a new
-# temporary directory, deleted on exit. A run replaces OUT's venv and src.
+# temporary directory, deleted on exit. A run replaces the venv and src an
+# earlier run made in OUT, and refuses an OUT holding a venv or src it did not.
 # Prints STANDALONE_RC=<rc> and exits with <rc>.
 set -euo pipefail
 
@@ -18,9 +19,14 @@ trap 'rc=$?; [ -n "${OUT:-}" ] || rm -rf "$out"; echo "STANDALONE_RC=$rc"; exit 
 [ $# -eq 0 ] || { echo "usage: $0" >&2; exit 2; }
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 root=$(cd "$here/../../.." && pwd)
-# A kept OUT from an earlier run would install its copy and keep its packages.
+# A kept OUT from an earlier run would install its copy and keep its packages,
+# so a run deletes them; a src or venv without the mark a run leaves is not one.
+for d in src venv; do
+    [ ! -e "$out/$d" ] || [ -e "$out/$d/.standalone" ] ||
+        { echo "standalone: $out/$d was not made by this script; not deleting it" >&2; exit 2; }
+done
 rm -rf "$out/src" "$out/venv"
-mkdir -p "$out/src"
+for d in src venv; do mkdir -p "$out/$d" && touch "$out/$d/.standalone"; done
 
 python3 -m venv "$out/venv"
 py=$out/venv/bin/python

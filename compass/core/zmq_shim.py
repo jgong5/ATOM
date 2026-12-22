@@ -42,7 +42,19 @@ class _Socket:
 
     # The wrapper's own fields; every other attribute is read from and set on
     # the pyzmq socket it holds, its `_TO`.
-    _OWN = ("raw", "rt", "ch", "into", "relay", "buf", "sndmore", "__class__")
+    _OWN = (
+        "raw",
+        "rt",
+        "ch",
+        "into",
+        "outs",
+        "routes",
+        "subs",
+        "relay",
+        "buf",
+        "sndmore",
+        "__class__",
+    )
     _TO = "raw"
 
     def __init__(self, raw: _zmq.Socket) -> None:
@@ -72,6 +84,7 @@ class _Socket:
         view = _Socket(sock.raw)
         view.wrap(sock.rt, sock.into)
         view.buf, view.relay = sock.buf, sock.relay
+        view.routes, view.subs = sock.routes, sock.subs  # either sends by what one read
         return view
 
     def bind(self, addr: str) -> None:
