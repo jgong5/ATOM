@@ -36,6 +36,42 @@ engine is the image's own.
 A container of that name already present is refused; remove it yourself to
 start again.
 
+## `mvp.sh vllm|sglang tp1|tp2|dp2`
+
+```
+MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> scripts/compass/acceptance/mvp.sh vllm tp1
+MVP_CONTAINER=my_sglang MODEL=... TRACES=... scripts/compass/acceptance/mvp.sh sglang dp2
+```
+
+Prints `MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n>`.
+
+Run it on the docker host. It works in the engine's container, `MVP_CONTAINER`
+(default `compass_mvp_<engine>`), which `mvp_env.sh` makes when it is absent;
+one already present must import `compass` from this tree. First it scans the
+engine's installed package with `compass.tools.clock_scan` (into
+`clock_scan.txt`; `UNHOOKED_TIME_READS` is its count, `?` when the scan did not
+finish). Then it serves Qwen3-8B at the width the second argument names, on the
+adapter's simulated worker with no GPU, twice: each time the run's authority
+(`python -m compass.tools.authority`), the server, and aiperf under
+compass-harness, at concurrency 1 with every trajectory starting at its first
+turn, as `roofline_nogpu.sh` drives ATOM. The run is one client run, so every
+process leaves at its end, once the step table is written. `DIGESTS_EQUAL` is 1
+when both runs wrote the same step table, by sha256.
+
+The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json` with
+`roofline_nogpu/readings.json`), for the engine and with `on_refusal` `abort`,
+since neither adapter writes a run summary to mark a refused step in. A server
+takes a context of 262144 tokens, past Qwen3-8B's 40960, so no turn of a trace
+is refused.
+
+`MODEL` is Qwen3-8B's directory; its files but the weights are copied into the
+container. `TRACES` is cc-traces-256k's `traces.jsonl`. `SESSIONS` (default
+1) and `DURATION_S` (default 60) are aiperf's as in `roofline_nogpu.sh`;
+`WAIT_S` (default 600) is how long a server has to start and each process to
+leave once aiperf has. `OUT` (default a new temporary directory) gets
+`clock_scan.txt` and each run's directory, `run1` and `run2`, with its run
+file, logs, aiperf's artifacts and step table.
+
 ## `roofline_nogpu.sh [--device D]`
 
 ```
