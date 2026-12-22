@@ -3,6 +3,9 @@
 # as an LP; r8's laws as c1 holds them (laws_c1), re-keyed to this tree's digest (IN/laws/X8.env); a fresh copy of the
 # tip-warmed token store tok_c1 a run; the record's railwarm (agentx c64, seed 100, 2 warmup requests a lane, for the
 # record's railwarm span, IN/x8/rw_s.txt) and then the graded client (c1228 for 900 s). POINT: c1228.
+# ATOM_PD_EARLY_HANDOFF=0 on both sides, as r8's ATOM ran and as _pd_m3.sh sets it: r8 was recorded before ATOM's early
+# handoff (ROCm/ATOM#3773, 11-30; on by default from ROCm/ATOM#3976, 12-02), and Compass simulates a prefill that
+# answers early since 18b6fba2f (12-14) whenever the variable is unset (jgong5/ATOM#5264).
 . "$IN/laws/X8.env"
 X=$IN/x8
 export MODEL=$IN/models/dsv41 TRACES=$IN/traces/cc.jsonl HARNESS_PYTHON=$IN/venv-sim/bin/python WAIT_S=3600
@@ -13,6 +16,7 @@ COMMON="AITER_LOG_LEVEL=WARNING ATOM_MONO_ENABLE=1 ATOM_FRONTEND_PREFIX_HASH=1 A
  NCCL_IB_GID_INDEX=1 NCCL_IB_TC=104 ATOM_ENABLE_METRICS_DEVICE_TIMER=1"
 for kv in $COMMON; do export "$kv"; done
 export PREFILL_ENV=$(echo $COMMON) DECODE_ENV=$(echo $COMMON)
+export ATOM_PD_EARLY_HANDOFF=0 PREFILL_ENV="$PREFILL_ENV ATOM_PD_EARLY_HANDOFF=0" DECODE_ENV="$DECODE_ENV ATOM_PD_EARLY_HANDOFF=0"
 export AIPERF_DATASET_WEKA_LIVE_ASSISTANT_RESPONSES=0 AIPERF_HTTP_X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID=1 \
   AIPERF_DATASET_CONFIGURATION_TIMEOUT=1800 AIPERF_SERVICE_PROFILE_CONFIGURE_TIMEOUT=1800 \
   AIPERF_TIMING_CANCEL_DRAIN_TIMEOUT=300 AIPERF_HTTP_TCP_USER_TIMEOUT=900000 TOKENIZERS_PARALLELISM=false
