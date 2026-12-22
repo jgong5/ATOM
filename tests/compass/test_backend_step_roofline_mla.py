@@ -50,7 +50,7 @@ def test_an_absorbed_decode_step_by_hand(spec):
     attn = Module("attn", "mla_attention", MLA, "fp8")
     up = Module("up", "mla_up", (2, 6, 5, 8), "fp8", act="fp8")
     rows = [(1, 10, True), (2, 7, True)]
-    step = BatchView(tuple(RequestShape(*r) for r in rows), capture_rung=4)
+    step = BatchView(tuple(RequestShape(*r) for r in rows), graph_rows=4)
     # Four kernel heads score each pair at 8 + 4 and sum values at 8: Q of 3
     # tokens and the 10 + 7 entries at a byte, the latent output in bf16.
     pairs = _causal_pairs(rows)
@@ -95,7 +95,7 @@ def test_a_fused_shared_expert_takes_every_row_the_experts_run_by_hand(spec):
     experts = Work({"bf16": 2 * 30 * (32 + 16) * 32}, hit * 816 + 10 * (128 + 24))
     gather = 2e-6 + 10 * (32 + 8) * 2 / 2 / LINK
     scatter = 2e-6 + 10 * 32 * 2 / 2 / LINK
-    step = view((3, 3, False), moe_rows=10)
+    step = view((3, 3, False), moe_routed_rows=10)
     assert _price([group], step, spec)["roofline.moe"] == pytest.approx(
         _module(experts, spec) + gather + scatter
     )
@@ -104,7 +104,7 @@ def test_a_fused_shared_expert_takes_every_row_the_experts_run_by_hand(spec):
     # each and the shared one, a pad row none, and no all-reduce.
     hit = activated_experts(8, 2, 3) + 1
     experts = Work({"bf16": 2 * 9 * (32 + 16) * 32}, hit * 816 + 3 * (128 + 24))
-    one = BatchView((RequestShape(1, 4, True),) * 3, capture_rung=8)
+    one = BatchView((RequestShape(1, 4, True),) * 3, graph_rows=8)
     assert _price([deferred], one, spec)["roofline.moe"] == pytest.approx(
         _module(experts, spec)
     )
@@ -272,7 +272,7 @@ def test_the_v3_build_refuses_a_fused_shared_expert_under_an_all_to_all():
 
 def test_the_v3_tp8_ep8_decode_step_at_batch_64_and_context_4096_by_hand():
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
-    step = BatchView((RequestShape(1, 4096, True),) * 64, capture_rung=64)
+    step = BatchView((RequestShape(1, 4096, True),) * 64, graph_rows=64)
     cost = StepRooflineBackend(machine, _v3("tp8ep8")).price(step)
     moe = {t.name: t.seconds for t in cost.terms}["roofline.moe"]
     # The busiest rank's routed rows, and 8 of the 64 rows dealt round robin
@@ -294,7 +294,7 @@ def test_the_v3_tp8_ep8_decode_step_at_batch_64_and_context_4096_by_hand():
 
 def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
-    step = BatchView((RequestShape(1, 4096, True),) * 64, capture_rung=64)
+    step = BatchView((RequestShape(1, 4096, True),) * 64, graph_rows=64)
     cost = StepRooflineBackend(machine, _v3("tp8")).price(step)
     by_name = {t.name: t.seconds for t in cost.terms}
     # 16 heads, each of 64 queries scoring 4096 keys at 512 + 64 and summing

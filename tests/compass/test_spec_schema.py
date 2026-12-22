@@ -67,6 +67,7 @@ DOCUMENT = {
         "origin": "probed",
     },
     "device": {
+        "vendor": "amd",
         "name": "MI355X",
         "arch": "gfx950",
         "count_per_node": 8,
@@ -799,7 +800,7 @@ def test_a_derate_may_shrink_a_peak_and_never_grow_it(value):
 
 
 def test_a_missing_stack_pin_is_refused():
-    edited = drop(document(), "device", "software_pinned_to", "rccl")
+    edited = drop(document(), "device", "software_pinned_to")
     with pytest.raises(SpecRefusal):
         MachineSpec.from_mapping(edited)
 
@@ -911,13 +912,22 @@ def test_the_package_imports_only_the_standard_library_it_names(module):
         "pathlib",
         "typing",
     }
-    tree = ast.parse(module.read_text())
+    # `Refusal`, the base every layer's refusals subclass. A named module is
+    # read in turn, so its own imports are held to the same list.
+    named = {"compass.cost.refusal"}
+    files = [module]
     roots = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            roots += [alias.name.split(".")[0] for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and not node.level:
-            roots.append((node.module or "").split(".")[0])
+    for path in files:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                roots += [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                if node.module in named:
+                    files.append(
+                        REPO.joinpath(*node.module.split(".")).with_suffix(".py")
+                    )
+                else:
+                    roots.append((node.module or "").split(".")[0])
     strays = sorted({root for root in roots if root not in allowed})
     assert not strays, f"{_named(module)} imports {strays}; allowed: {sorted(allowed)}"
 

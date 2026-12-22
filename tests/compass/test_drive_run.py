@@ -61,6 +61,7 @@ from atom.compass.capture.forward import Shape, structure
 from atom.compass.clock import RefusalTally
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import serve, trace_steps
+from compass.cost.records import READY_FILE, RUN_FILE, RUN_JSON, STEPS
 
 #: `test_drive_trace_steps`'s planted server, which first copies the summary
 #: `PLANTED_SUMMARY` names as client run 0's into the out_dir of the run file it
@@ -80,8 +81,8 @@ def recorded(tmp_path, monkeypatch, lengths, **drive):
     `drive` goes to `record`."""
     directory = tmp_path / ("record-" + "-".join(map(str, lengths)))
     directory.mkdir()
-    record(tmp_path, monkeypatch, *lengths, **drive).rename(directory / serve.STEPS)
-    (directory / serve.RUN_JSON).write_text(json.dumps(IDENTITY))
+    record(tmp_path, monkeypatch, *lengths, **drive).rename(directory / STEPS)
+    (directory / RUN_JSON).write_text(json.dumps(IDENTITY))
     return directory
 
 
@@ -138,14 +139,14 @@ def test_steps_the_grid_cannot_answer_start_the_run_and_are_counted_by_name(
     tmp_path, monkeypatch
 ):
     directory = recorded(tmp_path, monkeypatch, MIXED)
-    planned = plan(directory / serve.STEPS)
+    planned = plan(directory / STEPS)
     points = located(tmp_path, planned)
     member = measured(planned, points, drop=("decode", points["decode"][0]))
     token, backend = bundle(tmp_path, monkeypatch, member)
     (tmp_path / "authority").mkdir()
     summary = tmp_path / "authority" / compass_run.SUMMARY_FILE
     summary.write_text(json.dumps({"schedule": {"refusals": RefusalTally().record()}}))
-    plant(tmp_path, monkeypatch, directory / serve.STEPS, summary)
+    plant(tmp_path, monkeypatch, directory / STEPS, summary)
 
     drive_run.main(flags(tmp_path, "--step-grid", token, "--coverage", str(directory)))
 
@@ -153,7 +154,7 @@ def test_steps_the_grid_cannot_answer_start_the_run_and_are_counted_by_name(
     named = [(f"{directory} dp0 step {line['step']}", line) for line in lines]
     declined = refusing(backend, named)
     assert 0 < len(declined) < len(named)
-    coverage = json.loads((tmp_path / "out" / serve.RUN_JSON).read_text())["coverage"]
+    coverage = json.loads((tmp_path / "out" / RUN_JSON).read_text())["coverage"]
     assert [d["step"] for d in coverage["declined"]] == declined
     assert coverage["fallback"] == len(declined)
     assert coverage["covered"] == len(named) - len(declined)
@@ -163,7 +164,7 @@ def test_a_bundle_measured_under_another_engine_config_refuses_before_any_server
     tmp_path, monkeypatch
 ):
     directory = recorded(tmp_path, monkeypatch, MIXED)
-    planned = plan(directory / serve.STEPS)
+    planned = plan(directory / STEPS)
     member = measured(planned, located(tmp_path, planned))
     token, _ = bundle(tmp_path, monkeypatch, member, kv_cache_dtype="fp8")
     monkeypatch.setattr(serve, "serve", unstarted)
@@ -180,7 +181,7 @@ def test_an_input_recorded_at_another_token_budget_refuses_naming_that_field(
     directory = recorded(tmp_path, monkeypatch, MIXED, budget=2048)
     # Planned for this run's 8192 tokens, the bundle covers the input's steps.
     target = {"max_num_batched_tokens": 8192, "max_model_len": 16384}
-    planned = plan(directory / serve.STEPS, engine=target)
+    planned = plan(directory / STEPS, engine=target)
     member = measured(planned, located(tmp_path, planned))
     token, _ = bundle(tmp_path, monkeypatch, member, max_num_batched_tokens=8192)
     monkeypatch.setattr(serve, "serve", unstarted)
@@ -204,13 +205,13 @@ def test_a_population_on_another_ladder_and_tp_width_refuses_naming_both(
     )
     served = recorded(tmp_path, monkeypatch, SHORT, ladder=[1, 2, 4])
     # A TP-2 rank's engine file, which this suite's runner does not write.
-    engine = served / serve.STEPS / "dp0.engine.json"
+    engine = served / STEPS / "dp0.engine.json"
     stated = json.loads(engine.read_text())
     engine.write_text(json.dumps(stated | {"tensor_parallel_size": 2}))
     run = build(tmp_path, "--step-stub", stub(tmp_path))
     population = trace_steps.publish(served, run, "compass trace steps").token()
     # Planned from the population's steps, the bundle covers them.
-    planned = plan(served / serve.STEPS)
+    planned = plan(served / STEPS)
     member = measured(planned, located(tmp_path, planned))
     token, _ = bundle(tmp_path, monkeypatch, member)
     monkeypatch.setattr(serve, "serve", unstarted)
@@ -264,13 +265,13 @@ def test_run_json_records_the_summarys_refusals_the_roofline_and_the_backend(
 ):
     summary = refused_summary(tmp_path / "authority", monkeypatch)
     directory = recorded(tmp_path, monkeypatch, MIXED)
-    plant(tmp_path, monkeypatch, directory / serve.STEPS, summary)
+    plant(tmp_path, monkeypatch, directory / STEPS, summary)
 
     drive_run.main(flags(tmp_path, "--step-stub", stub(tmp_path), "--step-roofline"))
 
     out = tmp_path / "out"
-    written = json.loads((out / serve.RUN_JSON).read_text())
-    handed = json.loads((out / serve.RUN_FILE).read_text())
+    written = json.loads((out / RUN_JSON).read_text())
+    handed = json.loads((out / RUN_FILE).read_text())
     refusals = json.loads(summary.read_text())["schedule"]["refusals"]
     assert written["refusals"] == refusals
     assert [reason for reason, _ in refusals["reasons"]] == [REFUSED]
@@ -292,25 +293,25 @@ def test_a_covered_run_starts_and_records_its_check_over_a_record_and_a_populati
     served = recorded(tmp_path, monkeypatch, SHORT)
     run = build(tmp_path, "--step-stub", stub(tmp_path))
     population = trace_steps.publish(served, run, "compass trace steps").token()
-    planned = plan(directory / serve.STEPS, served / serve.STEPS)
+    planned = plan(directory / STEPS, served / STEPS)
     token, _ = bundle(
         tmp_path, monkeypatch, measured(planned, located(tmp_path, planned))
     )
     (tmp_path / "authority").mkdir()
     summary = tmp_path / "authority" / compass_run.SUMMARY_FILE
     summary.write_text(json.dumps({"schedule": {"refusals": RefusalTally().record()}}))
-    plant(tmp_path, monkeypatch, directory / serve.STEPS, summary)
+    plant(tmp_path, monkeypatch, directory / STEPS, summary)
 
     inputs = [str(directory), population]
     drive_run.main(flags(tmp_path, "--step-grid", token, "--coverage", *inputs))
 
     out = tmp_path / "out"
-    written = json.loads((out / serve.RUN_JSON).read_text())
+    written = json.loads((out / RUN_JSON).read_text())
     coverage = written["coverage"]
     assert coverage["inputs"] == inputs
-    assert coverage["covered"] == coverage["steps"] == 15
+    assert coverage["covered"] == coverage["steps"] == 13
     assert coverage["declined"] == [] and written["step_roofline"] is False
-    handed = json.loads((out / serve.RUN_FILE).read_text())
+    handed = json.loads((out / RUN_FILE).read_text())
     provenance = handed["backend"] | {"memory_readings_assumed": []}
     assert written["provenance"] == provenance
     assert handed["step_grid"]["grid"] == KEY["grid"]
@@ -320,7 +321,7 @@ def beside_an_idle_rank(directory, idle):
     """Move `directory`'s record, served by DP rank 0, to rank ``1 - idle``,
     and write rank `idle` as a DP rank no request reached: at each served step,
     the dummy forward it runs to keep step with its group."""
-    steps = directory / serve.STEPS
+    steps = directory / STEPS
     lines = [json.loads(x) for x in (steps / "dp0.jsonl").open()]
     engine = (steps / "dp0.engine.json").read_text()
     dummy = {"is_dummy_run": True, "batch": [], "named": []}
@@ -341,7 +342,7 @@ def test_coverage_counts_each_dp_rank_s_served_steps_by_name_and_no_dummy_run(
     )
     directory = recorded(tmp_path, monkeypatch, MIXED)
     served = recorded(tmp_path, monkeypatch, SHORT)
-    planned = plan(directory / serve.STEPS, served / serve.STEPS)
+    planned = plan(directory / STEPS, served / STEPS)
     points = located(tmp_path, planned)
     member = measured(planned, points, drop=("decode", points["decode"][0]))
     token, backend = bundle(tmp_path, monkeypatch, member)
@@ -352,7 +353,7 @@ def test_coverage_counts_each_dp_rank_s_served_steps_by_name_and_no_dummy_run(
     (tmp_path / "authority").mkdir()
     summary = tmp_path / "authority" / compass_run.SUMMARY_FILE
     summary.write_text(json.dumps({"schedule": {"refusals": RefusalTally().record()}}))
-    plant(tmp_path, monkeypatch, directory / serve.STEPS, summary)
+    plant(tmp_path, monkeypatch, directory / STEPS, summary)
 
     inputs = [str(directory), population]
     drive_run.main(flags(tmp_path, "--step-grid", token, "--coverage", *inputs))
@@ -360,11 +361,11 @@ def test_coverage_counts_each_dp_rank_s_served_steps_by_name_and_no_dummy_run(
     named = [
         (f"{name} dp{rank} step {line['step']}", line)
         for name, record, rank in ((inputs[0], directory, 0), (population, served, 1))
-        for line in map(json.loads, (record / serve.STEPS / f"dp{rank}.jsonl").open())
+        for line in map(json.loads, (record / STEPS / f"dp{rank}.jsonl").open())
     ]
     declined = refusing(backend, named)
     assert 0 < len(declined) < len(named)
-    coverage = json.loads((tmp_path / "out" / serve.RUN_JSON).read_text())["coverage"]
+    coverage = json.loads((tmp_path / "out" / RUN_JSON).read_text())["coverage"]
     assert coverage["steps"] == len(named)
     assert [d["step"] for d in coverage["declined"]] == declined
     assert coverage["covered"] == len(named) - len(declined)
@@ -393,7 +394,7 @@ def test_run_json_names_the_assumed_memory_readings_its_engine_read(
     (tmp_path / "authority").mkdir()
     summary = tmp_path / "authority" / compass_run.SUMMARY_FILE
     summary.write_text(json.dumps({"schedule": {"refusals": RefusalTally().record()}}))
-    steps = recorded(tmp_path, monkeypatch, SHORT) / serve.STEPS
+    steps = recorded(tmp_path, monkeypatch, SHORT) / STEPS
     plant(tmp_path, monkeypatch, steps, summary)
     (tmp_path / "planted.py").write_text(HANDING_IN)
     hand_in = worker / compass_run.LP_FILE.format("engine")
@@ -402,8 +403,8 @@ def test_run_json_names_the_assumed_memory_readings_its_engine_read(
     drive_run.main(flags(tmp_path, "--step-stub", stub(tmp_path)))
 
     out = tmp_path / "out"
-    written = json.loads((out / serve.RUN_JSON).read_text())
-    handed = json.loads((out / serve.RUN_FILE).read_text())
+    written = json.loads((out / RUN_JSON).read_text())
+    handed = json.loads((out / RUN_FILE).read_text())
     provenance = handed["backend"] | {"memory_readings_assumed": [ASSUMED]}
     assert written["provenance"] == provenance
 
@@ -424,17 +425,17 @@ def deployed(tmp_path, monkeypatch, summary):
     d.mkdir()
     run = build(tmp_path, "--step-stub", stub(tmp_path))
     run |= {"out_dir": str(d), "clock_endpoint": "tcp://127.0.0.1:1"}
-    (d / serve.RUN_FILE).write_text(json.dumps(run))
+    (d / RUN_FILE).write_text(json.dumps(run))
     for side in ("P", "D"):
         hand_in = {"refusals": [], "memory": {"assumed": f"assumed on {side}"}}
         (d / compass_run.LP_FILE.format(f"engine-{side}")).write_text(
             json.dumps(hand_in)
         )
-    steps = recorded(tmp_path, monkeypatch, SHORT) / serve.STEPS
+    steps = recorded(tmp_path, monkeypatch, SHORT) / STEPS
     plant(tmp_path, monkeypatch, steps, summary)
     (tmp_path / "planted.py").write_text(SEEING)
     monkeypatch.setenv("PLANTED_ARGV", str(tmp_path / "argv.json"))
-    return d / serve.RUN_FILE
+    return d / RUN_FILE
 
 
 def test_a_joined_instance_joins_its_deployment_s_authority_and_grades_from_there(
@@ -453,12 +454,12 @@ def test_a_joined_instance_joins_its_deployment_s_authority_and_grades_from_ther
     run = json.loads(joined.read_text())
     seen = json.loads((tmp_path / "argv.json").read_text())
     handed = seen[seen.index("--compass-run") + 1]
-    assert handed == str(out / serve.RUN_FILE)
+    assert handed == str(out / RUN_FILE)
     assert json.loads(Path(handed).read_text()) == run
     assert seen[seen.index("--compass-clock-endpoint") + 1] == run["clock_endpoint"]
-    ready = json.loads((out / serve.READY_FILE).read_text())
+    ready = json.loads((out / READY_FILE).read_text())
     assert ready["clock_endpoint"] == run["clock_endpoint"]
-    written = json.loads((out / serve.RUN_JSON).read_text())
+    written = json.loads((out / RUN_JSON).read_text())
     refusals = json.loads(summary.read_text())["schedule"]["refusals"]
     assert written["refusals"] == refusals
     assert written["run_file"] == run
@@ -570,11 +571,11 @@ def test_an_op_graph_run_records_its_price_list_s_coverage_in_run_json(
         for line in decode
     }
     points = [pt(g(2, 64, 64), f"decode B={b}", 1e3, c) for b, c in widths]
-    op_graph_run(tmp_path, monkeypatch, directory / serve.STEPS, listed(*points))
+    op_graph_run(tmp_path, monkeypatch, directory / STEPS, listed(*points))
 
     drive_run.main(flags(tmp_path, "--op-graph", "--coverage", str(directory)))
 
-    coverage = json.loads((tmp_path / "out" / serve.RUN_JSON).read_text())["coverage"]
+    coverage = json.loads((tmp_path / "out" / RUN_JSON).read_text())["coverage"]
     left_out = coverage.pop("left out, by leaf kind")
     prefill = len(lines) - len(decode)
     assert 0 < len(decode) < len(lines)
@@ -596,7 +597,7 @@ def test_coverage_of_an_op_graph_run_with_no_price_list_refuses_before_any_serve
     tmp_path, monkeypatch
 ):
     directory = recorded(tmp_path, monkeypatch, SHORT)
-    op_graph_run(tmp_path, monkeypatch, directory / serve.STEPS, None)
+    op_graph_run(tmp_path, monkeypatch, directory / STEPS, None)
     monkeypatch.setattr(serve, "serve", unstarted)
 
     with pytest.raises(ValueError, match="^--coverage: the store holds no price_list"):
@@ -721,8 +722,8 @@ def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches
     # record, all priced.
     monkeypatch.setenv("ATOM_TBO_PREFILL_MIN_TOKENS", "8192")
     directory = tmp_path / "record"
-    (directory / serve.STEPS).mkdir(parents=True)
-    (directory / serve.RUN_JSON).write_text(json.dumps(IDENTITY))
+    (directory / STEPS).mkdir(parents=True)
+    (directory / RUN_JSON).write_text(json.dumps(IDENTITY))
     for rank, steps in enumerate(ranks):
         lines = [
             {"step": n, "dp_rank": rank, "is_dummy_run": dummy, "rows": rows}
@@ -730,7 +731,7 @@ def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches
             | ({} if gathered is None else {"moe_rows": gathered})
             for n, (rows, gathered, dummy) in enumerate(steps)
         ]
-        path = directory / serve.STEPS / f"dp{rank}.jsonl"
+        path = directory / STEPS / f"dp{rank}.jsonl"
         path.write_text("".join(json.dumps(line) + "\n" for line in lines))
         engine = ENGINE | {"tensor_parallel_size": 1}
         path.with_suffix(".engine.json").write_text(json.dumps(engine))
@@ -761,9 +762,9 @@ def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches
 
 def test_coverage_under_tbo_reads_one_rank_s_split_step_as_split(tmp_path):
     # ALONE's 9000 tokens clear the default 8192-token bar; no peer vetoes it.
-    steps = tmp_path / serve.STEPS
+    steps = tmp_path / STEPS
     steps.mkdir()
-    (tmp_path / serve.RUN_JSON).write_text(json.dumps(IDENTITY))
+    (tmp_path / RUN_JSON).write_text(json.dumps(IDENTITY))
     rows, _, _ = ALONE[0][0]
     line = {"step": 0, "dp_rank": 0, "is_dummy_run": False, "rows": rows}
     (steps / "dp0.jsonl").write_text(json.dumps(line) + "\n")

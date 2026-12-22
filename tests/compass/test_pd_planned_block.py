@@ -319,6 +319,51 @@ def test_a_decode_a_prefill_rank_writes_once_prices_the_prefill_s_page(
     assert [m.bytes_per_block for m in _connector("kv_consumer")._transfer] == [3000]
 
 
+#: MiniMax-M3.1-Flash's planned block by TP, as #5032's 12-GPU search read
+#: them at 589b8cea1: TP8 replicates TP4's KV heads, so plans its block.
+M31_BLOCK = {1: 6287360, 2: 3420160, 4: 1986560, 8: 1986560}
+REFUSED = "Compass prices a write between TP sizes only from a TP1 prefill"
+
+
+@pytest.mark.parametrize(
+    "p, d, landing, outcome",
+    [
+        (4, 8, False, f"engine-P at TP 4 writes engine-D at TP 8: {REFUSED}"),
+        (4, 8, True, f"engine-P at TP 4 writes engine-D at TP 8: {REFUSED}"),
+        # ATOM lands a TP1 prefill's write alone.
+        (2, 4, True, f"engine-P at TP 2 writes engine-D at TP 4: {REFUSED}"),
+        # Unequal blocks keep their own line.
+        (4, 2, False, "engine-D at TP 2 plans a KV block of 3420160 B and engine-P"),
+        (1, 4, False, [4 * M31_BLOCK[4]]),
+        (2, 2, False, [M31_BLOCK[2]]),
+        (4, 4, True, [M31_BLOCK[4]]),
+    ],
+    ids=["tp4-tp8", "tp4-tp8-landing", "tp2-tp4-landing", "tp4-tp2", "tp1-tp4"]
+    + ["tp2-tp2", "tp4-tp4-landing"],
+)
+def test_a_prefill_above_tp1_writes_only_a_decode_at_its_own_tp(
+    served, tmp_path, monkeypatch, p, d, landing, outcome
+):
+    """Compass prices a write between TP sizes only from a TP1 prefill, the
+    one producer ATOM's Mooncake connector cuts KV heads from; on MiniMax-M3.1
+    it refuses any other before a write, landing or not
+    (`MooncakeConnector._unit_plan`)."""
+    served()
+    publish(tmp_path, "engine-P", M31_BLOCK[p], tp=p)
+    publish(tmp_path, "engine-D", M31_BLOCK[d], tp=d)
+    config = {}
+    if landing:
+        monkeypatch.setenv("ATOM_PD_MINIMAX_LANDING", "1")
+        m3 = SimpleNamespace(architectures=["MiniMaxM3SparseForCausalLM"])
+        config = {"hf_config": m3, "decode_context_parallel_size": 1}
+    if isinstance(outcome, str):
+        with pytest.raises(ValueError, match=f"^{outcome}"):
+            _connector("kv_consumer", **config)
+        return
+    half = _connector("kv_consumer", **config)
+    assert [m.bytes_per_block for m in half._transfer] == outcome
+
+
 def test_an_engine_waits_a_bounded_time_for_the_others_blocks(
     served, tmp_path, monkeypatch
 ):

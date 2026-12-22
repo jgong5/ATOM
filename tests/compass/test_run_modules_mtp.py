@@ -298,8 +298,8 @@ def test_a_dp_middle_chunk_runs_every_pass_with_its_head(built):
     then each later one, a row a request."""
     chunk = BatchView(
         (RequestShape(512, 512, False),),
-        moe_rows=1024,
-        draft_moe_rows=1024,
+        moe_routed_rows=1024,
+        draft_moe_routed_rows=1024,
         produces_output=False,
     )
     cost = built["qwen3.5-mtp3"]["installed"].price(chunk)
@@ -478,7 +478,7 @@ def test_v4_pro_s_final_norm_and_lm_head_run_on_the_rows_atom_hands_them(built):
     )
     assert now == was
     decode = BatchView(
-        (RequestShape(3, 4096, True),) * 60, capture_rung=64, produces_output=True
+        (RequestShape(3, 4096, True),) * 60, graph_rows=64, produces_output=True
     )
     padded = terms(installed, decode)["roofline.lm_head"]
     unpadded = terms(real, decode)["roofline.lm_head"]
@@ -586,8 +586,8 @@ def test_a_v4_dp8_target_shards_its_lm_head_and_its_drafts_do_not(built, monkeyp
     rows = [(3, 600 + i, True) for i in range(3)]
     alike = settled(monkeypatch, rows, [(3, 9, False)] * 7)
     beside = settled(monkeypatch, rows, [(3, 9, False)] * 6 + [(1, 16, True)])
-    assert (alike.capture_rung, alike.group_prefills) == (4, False)
-    assert (beside.capture_rung, beside.group_prefills) == (None, True)
+    assert (alike.graph_rows, alike.group_prefills) == (4, False)
+    assert (beside.graph_rows, beside.group_prefills) == (None, True)
 
 
 class _Refuses(CostBackend):

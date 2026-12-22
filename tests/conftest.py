@@ -22,12 +22,22 @@ import types
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import NonCallableMock
 
 import pytest
 import torch
 import unit_test_shard
-from aiter_stub import gpu_stack_missing
+from torch.overrides import _get_current_function_mode_stack
+
+# Checks shared by a CPU-suite test file and its tests/gpu twin live in these
+# modules; their asserts report their operands as a test module's do.
+pytest.register_assert_rewrite(
+    "pd_mla_helpers",
+    "qwen4_exp_sequence_parallel_helpers",
+    "rdma_weight_stream_multiprocess_harness",
+    "structured_output_helpers",
+)
 
 # ── 1. Resolve ATOM root and ensure it's on sys.path ──────────────────────
 
@@ -45,7 +55,7 @@ os.environ.pop("ATOM_DP_LM_HEAD_MODE", None)
 # its first open of /dev/kfd adds. `atom.utils.region_graph` below opens it
 # (`atom.utils.forward_context` asks torch whether a GPU is available), so the
 # session takes that first open here.
-from atom.compass.drive.gpu import kfd_pid
+from compass.cost.node import kfd_pid
 
 # A compass test that skips for want of a driver-run input fails unless
 # scripts/compass/gpu_gate_driver_run.txt lists its file. Its hooks load as a
@@ -58,17 +68,29 @@ kfd_pid()
 
 from atom import quant_spec
 from atom.config import Config
+from atom.metrics.exporter import AtomMetricsExporter
 from atom.model_engine.block_manager import BlockManager
+from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils.region_graph import ReqGraph
+from compass.core import hooks
+from compass.core.runfile import ENV
 from compass.engines.atom import loop as atom_loop
+from compass.engines.atom.clock_modules import CLOCK_MODULES
 
 # A simulated frontend's `run.frontend` registers ATOM's parts with the event
 # loop before its API server makes the loop; a test that makes one directly
 # gets the same parts.
 atom_loop.register()
+
+# A simulated run's process entries (`run.frontend`, `engine`, `tokenizer`)
+# install ATOM's clock hooks; a test that runs ATOM's modules under an LP
+# runtime in this process gets the same hooks. They read the standard
+# library's clock and pyzmq's sockets while no runtime is installed.
+with mock.patch.dict(os.environ, {ENV: "tests/conftest.py"}):
+    hooks.install(CLOCK_MODULES)
 
 
 def pytest_configure(config):
@@ -83,44 +105,6 @@ def pytest_configure(config):
 
 
 # ── 3. MockConfig ──────────────────────────────────────────────────────────
-
-
-def require_gpu_stack(*packages: str, reason: str | None = None):
-    """Skip unless the aiter/triton GPU stack runs here (`gpu_stack_missing`);
-    at a test module's top level it skips the module. Then each of
-    `packages` is `pytest.importorskip`ed, and the last one returned.
-    `reason`, what needs them, heads either skip's line."""
-    # A skip reports the caller's line: one per test file, which pytest-xdist
-    # does not fold into another file's skip of the same message.
-    __tracebackhide__ = True
-    missing = gpu_stack_missing()
-    if missing is not None:
-        pytest.skip(
-            f"{reason}: {missing}" if reason else missing, allow_module_level=True
-        )
-    imported = None
-    for name in packages:
-        imported = pytest.importorskip(name, reason=reason)
-    return imported
-
-
-def gpu_stack_import(name):
-    """Import an atom module that may need the aiter/triton GPU stack.
-
-    Tries the import first, so a module that imports fine without the stack
-    still runs on the CPU-only CI runner. A failure is turned into a skip
-    where `gpu_stack_missing` says the stack cannot run here (no aiter /
-    triton, or no GPU for aiter's arch probe). At a test module's top level it
-    skips the module. On a GPU host any import error FAILS.
-    """
-    __tracebackhide__ = True  # as in `require_gpu_stack`
-    try:
-        return importlib.import_module(name)
-    except Exception:
-        missing = gpu_stack_missing()
-        if missing is None:
-            raise
-        pytest.skip(f"{name} {missing}", allow_module_level=True)
 
 
 class _MockHFConfig:
@@ -280,6 +264,26 @@ def unpriced():
         yield
 
 
+@pytest.fixture
+def aiter_shape(monkeypatch):
+    """The MLA decode tests' fake aiter get_mla_decode_shape_support
+    (``mla_decode_layers``). Imported on first use, so a session that builds
+    no MLA layer never loads attention_mla under the stand-ins."""
+    import mla_decode_layers
+
+    return mla_decode_layers.fake_shape_support(monkeypatch)
+
+
+@pytest.fixture
+def native(monkeypatch, aiter_shape):
+    """The configuration a 12-head MLA decode layer is built in
+    (``mla_decode_layers.native_config``); a test module's own ``native``
+    fixture takes precedence."""
+    import mla_decode_layers
+
+    return mla_decode_layers.native_config(monkeypatch)
+
+
 @pytest.fixture(autouse=True)
 def reset_sequence_counter():
     """Reset Sequence.counter before each test for predictable IDs."""
@@ -373,6 +377,26 @@ def keep_envs_lazy():
             delattr(envs, name)
 
 
+_SAMPLED = ((AtomMetricsExporter, "update"), (EngineUtilityHandler, "push_metrics"))
+
+
+@pytest.fixture(autouse=True)
+def keep_metrics_unsampled():
+    """Undo the metrics samplers a simulated LP started in this process leaves.
+
+    A frontend or engine LP started in-process (`run.frontend`, `run.engine`)
+    wraps `AtomMetricsExporter.update` or `EngineUtilityHandler.push_metrics`
+    with its sampler for the rest of the process, as a real run needs. A later
+    test that pushes metrics through its own doubles then runs that sampler and
+    fails, files away from the test that started the LP; every test that starts
+    one would otherwise have to put both back itself.
+    """
+    held = [(cls, name, vars(cls)[name]) for cls, name in _SAMPLED]
+    yield
+    for cls, name, own in held:
+        setattr(cls, name, own)
+
+
 _SHIM_SWAPPED = ("Context", "Poller", "Socket")
 
 
@@ -381,7 +405,7 @@ def keep_zmq_shim_choosing():
     """Fail the test that leaves `zmq_shim` a fixed `Context`, `Poller` or
     `Socket`, and undo it.
 
-    `atom.utils.zmq_shim` picks each of the three on every read, through a
+    `compass.core.zmq_shim` picks each of the three on every read, through a
     module-level `__getattr__`: pyzmq's with no LP runtime installed, the
     runtime's own with one. `monkeypatch.setattr` on the shim restores by
     `setattr`, so the pyzmq class it read stays in the module dict, and a later
@@ -394,7 +418,7 @@ def keep_zmq_shim_choosing():
     after monkeypatch's undo.
     """
     yield
-    shim = sys.modules.get("atom.utils.zmq_shim")
+    shim = sys.modules.get("compass.core.zmq_shim")
     fixed = [n for n in _SHIM_SWAPPED if shim is not None and n in vars(shim)]
     for name in fixed:
         delattr(shim, name)
@@ -530,7 +554,12 @@ def projection(monkeypatch):
     cls = next(
         n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MLAAttention"
     )
-    method_names = {"_q_proj_and_k_up_proj", "forward_impl"}
+    method_names = {
+        "_q_proj_and_k_up_proj",
+        "forward_impl",
+        "decode_q_out",
+        "_write_q_out",
+    }
     methods = [
         n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in method_names
     ]
@@ -549,6 +578,7 @@ def projection(monkeypatch):
         "qrep_for_step": lambda *args: False,
         "pcp_is_enabled": lambda: False,
         "_MLA_Q_OUT_PADDED_DIM": 16,
+        "AttentionMetaData": object,
     }
     exec(  # noqa: S102 - checked-in production bodies, following the V-up CPU test
         compile(
@@ -768,6 +798,23 @@ def kernel_stand_ins_stay_in_their_module(request):
     yield
     left = _stand_ins_left(before)
     assert not left, _leftover_message(f"the tests of {request.node.nodeid}", left)
+
+
+@pytest.fixture(autouse=True)
+def torch_function_modes_stay_in_their_test(request):
+    """Fail the test that ends with a torch function mode it entered still
+    active -- a default device (`torch.set_default_device`, which pushes one
+    even to set `cpu` back), a `torch.device` entered and never exited: every
+    later test in its process runs under it, and a mode re-dispatches each
+    tensor method it sees (a test patching `Tensor.cpu` then counts it twice).
+    Enter `with torch.device(...)` instead; it pops on exit."""
+    before = _get_current_function_mode_stack()
+    yield
+    after = _get_current_function_mode_stack()
+    assert [id(m) for m in after] == [id(m) for m in before], (
+        f"{request.node.nodeid} left torch function modes behind: "
+        f"{after[len(before):] or after}"
+    )
 
 
 # ── 6. CI shards ───────────────────────────────────────────────────────────

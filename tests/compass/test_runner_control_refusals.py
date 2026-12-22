@@ -133,6 +133,8 @@ def _send(runner, *cmds, scheduler=None):
         prepare_kv_change=lambda weights, deadline: None,
         pause_generation=lambda deadline: None,
         resume_generation=lambda: None,
+        # No DP group: upstream PR 4000's group commands are dispatched at once.
+        hold_group_command=lambda cmd, args: False,
     )
     handler.process_queue(pending, engine)
     return handler.runner_mgr.calls, [out.get_nowait() for _ in range(out.qsize())]
@@ -197,7 +199,10 @@ def test_the_summary_counts_each_refusal_read_back_over_the_worker_rpc():
 
 def test_the_commands_that_reach_no_worker_run_as_in_atom():
     seq = SimpleNamespace(id="r0", status=SequenceStatus.RUNNING)
-    scheduler = SimpleNamespace(running=[seq], waiting=[], engine_stats=None)
+    # No drain under way (upstream PR 3961), so no command is refused for one.
+    scheduler = SimpleNamespace(
+        running=[seq], waiting=[], engine_stats=None, admission_closed=False
+    )
     runner = Runner()
     calls, responses = _send(
         runner, *(c for c, m in REACHES.items() if not m), scheduler=scheduler

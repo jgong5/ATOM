@@ -4,13 +4,12 @@
 """A simulated runner's DeepSeek-V4.1 mono route on its steps' views.
 
 `run._mono_plan` gives a runner the plan summary of its engine config on its
-machine's arch (`run.mono_plan.plan_of`); `projection.batch_view` then states
-each step's route on its view (`BatchView.mono`), the view otherwise the one a
-runner without a plan builds, and a simulated record's line states it
+machine's arch (`run.mono_plan.plan_of`); `projection.batch_view` builds the
+view a runner without a plan builds, the deployment's provider under the plan
+(`features.Mono`) routes it, and a simulated record's line states its route
 (`mono`). ATOM's own scheduler drives the steps.
 """
 
-import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -20,21 +19,20 @@ from test_runner_projection import _drive, runner, view
 
 from atom.compass import run as compass_run
 from atom.compass.backends import mono
-from atom.compass.parity import read
 from atom.compass.run import mono_plan
+from compass.cost.records import read
 
 
-def test_a_runner_with_a_plan_states_each_steps_route_on_its_view():
+def test_a_runner_with_a_plan_builds_the_plain_view_its_provider_routes():
     steps = _drive()
     assert any(not s.batch.total_seqs_num_prefill for s in steps)
+    routed_by = mono.provider(None).routed(TP8)
     for step in steps:
         plain = view(step.batch, runner())
-        assert plain.mono is None
         routed_runner = runner()
         routed_runner.compass_mono = TP8
-        routed = view(step.batch, routed_runner)
-        assert routed.mono == mono.route(TP8, plain)
-        assert dataclasses.replace(routed, mono=None) == plain
+        assert view(step.batch, routed_runner) == plain
+        assert routed_by.route(plain) == mono.route(TP8, plain) is not None
 
 
 def test_a_simulated_runner_routes_by_its_configs_plan_on_its_machines_arch(

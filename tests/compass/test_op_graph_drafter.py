@@ -44,7 +44,7 @@ from atom.compass.backends.work import Work, gemm, price
 from atom.compass.bench.ops import parts
 from atom.compass.capture import graph_key, lookup, population_shapes
 from atom.compass.capture.forward import Shape, structure
-from atom.compass.run import _op_graphs
+from atom.compass.run import _op_graphs, traced_source
 from atom.compass.runner import projection
 from atom.compass.spec import MachineSpec
 
@@ -375,7 +375,7 @@ def test_a_balanced_dp_verify_step_prices_from_its_population_s_graphs(
     assert cost.target_seconds > 0 and cost.draft_seconds > 0
     # The drafter's first pass gathers every rank's verified tokens.
     first = next(op for op in _ops(drafter["region"]) if op["op"].endswith("gatherv"))
-    assert sum(first["args"]["sizes"]) == step.draft_moe_rows == 8
+    assert sum(first["args"]["sizes"]) == step.draft_moe_routed_rows == 8
 
 
 def test_a_dp_drafter_beside_a_prefilling_peer_gathers_the_step_s_rows(
@@ -384,7 +384,7 @@ def test_a_dp_drafter_beside_a_prefilling_peer_gathers_the_step_s_rows(
     root, graphs = capture(1, tmp_path_factory, dp=2)
     [target] = [key for key in graphs if not key.endswith(" draft")]
     store, rank = ArtifactStore(str(root / "store")), Topology().ranks()[0]
-    key = lookup(store, f"{target} draft", "decode B=2 G=20")
+    key = lookup(store, f"{target} draft", "decode B=2 G=20", traced_source())
     drafter = json.loads(store.read(key).read_member("graph", rank, "json"))
 
     # Its first pass gathers this rank's 4 verified tokens and the peer's 16.
@@ -412,7 +412,7 @@ def _lookup(tmp_path, dp, stored, *lazily):
     for (phase, shape, draft), region in stored.items():
         at = structure(config, phase, True, "gfx950", True, draft)
         store.publish(
-            graph_key(at, shape),
+            graph_key(at, shape, traced_source()),
             provenance=stanza("compass trace ops"),
             topology=Topology(),
             conditions=run_readings(config.model),
@@ -444,7 +444,7 @@ def test_a_dp_verify_step_reads_its_drafter_at_its_rows_padded_too(tmp_path):
     at_rung = dp_view(4, 4, dp=8, counts=[8] + [6] * 7)
     padded = dp_view(3, 4, dp=8)
 
-    assert (at_rung.moe_rows, at_rung.draft_moe_rows) == (64, 50)
+    assert (at_rung.moe_routed_rows, at_rung.draft_moe_routed_rows) == (64, 50)
     # The price list holds the target's GEMM at `decode B=4`, no rows named.
     assert by_name(backend.price(at_rung)) == {
         f"op.{GEMM}.price_list": pytest.approx(7e-6),
@@ -452,7 +452,7 @@ def test_a_dp_verify_step_reads_its_drafter_at_its_rows_padded_too(tmp_path):
     }
     # Padded, its drafter is its 3 rows' at rung 4, every rank's 6 tokens its
     # default G; `decode B=4 G=48`'s first pass would trace 8.
-    assert (padded.moe_rows, padded.draft_moe_rows) == (64, 48)
+    assert (padded.moe_routed_rows, padded.draft_moe_routed_rows) == (64, 48)
     cost = backend.price(padded)
     assert by_name(cost)[f"draft op.{GEMM}"] == price(gemm(4096 * 47, 128, 128), SPEC)
     assert cost.draft_terms[-1].provenance.detail.endswith("decode T=3 B=4 G=48")
@@ -468,7 +468,7 @@ def test_a_dp_prefill_under_a_drafter_reads_its_graphs_at_their_default(tmp_path
             ("prefill", "prefill T=9 B=1", True): g(9, 128, 128),
         },
     )
-    step = replace(FINAL, moe_rows=18, draft_moe_rows=18)
+    step = replace(FINAL, moe_routed_rows=18, draft_moe_routed_rows=18)
 
     cost = OpGraphBackend(SPEC, lookup, kv="bf16", dp=2, drafts=1).price(step)
 
@@ -667,7 +667,7 @@ def test_a_split_step_prices_its_drafter_after_both_micro_batches_whole(
         asked.append((*at, draft, micro_batch))
         return g(16, 64, 64) if draft else g(4, 8, 8)
 
-    split = replace(batch, tbo_tokens=halves)
+    split = replace(batch, micro_batch_tokens=halves)
     cost = OpGraphBackend(SPEC, graph, kv="bf16", drafts=1).price(split)
 
     assert [t.name for t in cost.terms] == ["op.tbo"]
@@ -685,7 +685,7 @@ def test_a_split_step_prices_its_block_drafter_s_draft_kv_pass_whole():
         asked.append((*at, draft, micro_batch))
         return g(8, 32, 32) if draft == KV else g(16, 64, 64) if draft else g(4, 8, 8)
 
-    split = replace(FINAL, tbo_tokens=((5,), (4,)))
+    split = replace(FINAL, micro_batch_tokens=((5,), (4,)))
     cost = OpGraphBackend(SPEC, graph, kv="bf16", drafts=1, block=True).price(split)
 
     terms = {t.name: t for t in cost.terms}
@@ -719,7 +719,7 @@ def test_a_split_step_s_listed_shapes_hold_every_graph_its_drafter_is_priced_fro
     split = BatchView(
         tuple(RequestShape(*r) for r in rows),
         produces_output=True,
-        tbo_tokens=((4500,), (4500,)),
+        micro_batch_tokens=((4500,), (4500,)),
     )
     OpGraphBackend(SPEC, graph, kv="bf16", drafts=1, block=True).price(split)
 

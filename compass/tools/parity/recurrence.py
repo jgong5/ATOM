@@ -61,11 +61,12 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from compass.cost.deployment import Deployment
 from compass.cost.json_file import read_json
+from compass.cost.records import ARRIVALS, read
 from compass.cost.shape import sum_tokens
 from compass.cost.spec import MachineSpec
-from compass.engines.atom import launch_features
-from compass.engines.atom.parity import ARRIVALS, read
+from compass.engines.atom.features import stated
 from compass.engines.atom.runner.overrides import (
     ADMISSION_IN_E,
     FORWARD_KINDS,
@@ -74,8 +75,10 @@ from compass.engines.atom.runner.overrides import (
     forward_shape,
 )
 from compass.engines.atom.runner.pp_send import carrier_models, recv_done
-from compass.pricing import CostRefused, StepLinearBackend, StepLinearLaw
+from compass.pricing import CostRefused, build_backend
 from compass.pricing.step import step_labels
+from compass.pricing.step.accuracy import RecordedRoutes
+from compass.pricing.step.launch import LONG_TOKENS, PATHS
 from compass.pricing.step.step_linear_fit import WARM_FACTOR
 
 STEP_BAND, TOTAL_BAND, SHOWN = 2, 0.5, 10  # bands in percent
@@ -315,16 +318,15 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
     compile: each and the forward after it, whose period takes up the stall,
     are charged and not graded, and the report's `jit` holds their count and
     the measured time their charges leave out, in seconds."""
-    backend = StepLinearBackend(StepLinearLaw(law))
+    routes = Deployment(features=RecordedRoutes(samples))
+    backend = build_backend({"step_linear": law}, routes)
     hosts, views = law["host"]["laws"], {s.step: s.view for s in samples}
     mtp = any("d_target_ns" in s for s in steps)
     clock, exit_, out_s, prev, rows, refused = [0.0], 0.0, 0.0, None, [], {}
     apart, uncharged = {*jit, *(n + 1 for n in jit)}, 0.0
     admit = law["host"].get("admit", ADMISSION_IN_E)
     columns = law["host"].get("columns") or {}
-    launch = launch_features.stated(
-        law["host"].get("key"), law["host"].get(launch_features.LONG_TOKENS)
-    )
+    launch = stated(law["host"].get("key"), law["host"].get(LONG_TOKENS))
     defer = not any("t_read_ns" in s for s in steps)
     rec = HostDeviceRecurrence(
         {},
@@ -335,7 +337,7 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
         columns=columns,
         launch=launch,
         defer=defer,
-        paths=law["host"].get(launch_features.PATHS),
+        paths=law["host"].get(PATHS),
         waits=law["host"].get(step_labels.WAITS, ()),
     )
     rec.own_draft = any("t_draft_read_ns" in s for s in steps)

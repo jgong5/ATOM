@@ -281,7 +281,8 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
 ):
     """While a stamped completion is released and unread, an unstamped one and
     an unstamped ``/health`` arrive. The completion is answered 400 by name and
-    reaches no app; ``/health`` and the stamped completion are served."""
+    reaches no app; ``/health`` and the stamped completion are served; the
+    stamped one's 200 is no refusal, so it is not stamped."""
     stamps, served, got = queue.Queue(), [], {}
 
     async def app(scope, receive, send):

@@ -42,11 +42,13 @@ from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT, host_laws_key
 
 from atom.compass import cli
-from atom.compass.advice import check, simulate
+from atom.compass.advice import simulate
 from atom.compass.artifacts import Key, Kind
 from atom.compass.artifacts.provenance import SourceRoot
 from atom.compass.drive import reuse, serve
 from atom.compass.kv import fabric
+from compass.engines.atom.advice import check
+from compass.tools.advice.check import CLIENT_SWITCHES
 
 SERVER = """#!{python}
 import json, os, signal, sys, time
@@ -463,7 +465,7 @@ def test_an_xpyd_point_on_a_side_pair_s_laws_runs_under_its_switches_and_topolog
     assert list(found["points"]) == ["placed-c1", "placed-c4"]
     for point in ran.values():
         assert point["env"] == switches | topology
-        start = {k: switches[k] for k in check.CLIENT_SWITCHES}
+        start = {k: switches[k] for k in CLIENT_SWITCHES}
         assert point["client_env"] == client | start
     states = json.loads((tmp_path / "out" / check.STATES).read_text())
     assert states["bare"]["state"] == "refused"

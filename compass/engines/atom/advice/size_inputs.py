@@ -31,8 +31,11 @@ with the point's instances, its candidate and the router's words:
   `compass advice`, a point's recorded words for the backtest), atomesh's
   defaults where they are unset; the decode side's ``--dp-load-balance``,
   refused under ``ATOM_DP_SESSION_AFFINITY`` above one DP rank;
-  the tokens of the prefill instance's CPU tier, its lmcache server's L1
-  under ``ATOM_KV_OFFLOAD=lmcache_mp``, and of the Store the prefill side
+  the tokens of the prefill instance's CPU tier, from the offload connector
+  ATOM selects under its variables: its lmcache server's L1 under
+  ``lmcache_mp``; under ``lmcache_offload`` the candidate's entry's chunks
+  that fit in a rank's LMCache pool less its state tier, times the chunk
+  size, refused for a pipelined prefill; and of the Store the prefill side
   shares, the candidate's Mooncake Store entry's ``capacity_bytes`` at the
   master's ``--eviction_high_watermark_ratio``; ``pd_admission``'s byte
   fraction and reserved tokens, as ATOM's controller reads the decode
@@ -55,17 +58,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
+from compass.cost import node, records
+from compass.cost.records import RUN_FILE
+from compass.cost.refusal import SizeRefusal
 from compass.engines.atom import run
 from compass.engines.atom.advice import check
-from compass.engines.atom.drive import runfile, serve
-from compass.engines.atom.kv import mooncake_store_server
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.kv import lmcache_offload, mooncake_store_server
 from compass.engines.atom.kv.lmcache_server import LMCacheRefusal, parse_server_flags
 from compass.engines.atom.kv.mooncake_store_server import MooncakeStoreRefusal
 from compass.engines.atom.kv.transfer import Scope, TransferModel
 from compass.engines.atom.runner.overrides import SIZE_PROBE, SIZE_RECORD
 
 #: The verdicts a point starts under on the step roofline alone, no law named.
-ROOFLINE = {"law": {}, check.ROOFLINE: {}}
+ROOFLINE = {"law": {}, records.ROOFLINE: {}}
 #: Each side's name in the point's ``instances`` and in its size records.
 SIDES = {"prefill": "P", "decode": "D"}
 #: atomesh's defaults for the router words read here, as
@@ -78,10 +84,6 @@ POLICY, THRESHOLD = "cache_aware", 0.3
 NOW = Path(run.NOW_FILE).suffix
 #: Where atomesh's defaults are declared, as a source names them.
 CLIARGS = "atomesh's default (atom/mesh/src/cliargs.rs::CliArgs)"
-
-
-class SizeRefusal(ValueError):
-    """An input a start, its recipe or its network cannot give."""
 
 
 class Input(NamedTuple):
@@ -101,7 +103,7 @@ def start(
     command, env = check.serving(machine, candidate, point, ROOFLINE, store, at)
     ranks = check.ranks(point)
     env |= {SIZE_PROBE: str(probe)}
-    server = check.launched(command, env, at, lambda: len(_records(at)) >= ranks)
+    server = node.launched(command, env, at, lambda: len(_records(at)) >= ranks)
     server.end()
 
 
@@ -273,7 +275,7 @@ def _balance(decode: dict, dp: Input) -> Input:
     every balance the estimate takes spreads a session's requests over them."""
     from atom.utils import envs
 
-    with check._env(decode["env"]):
+    with records._env(decode["env"]):
         affinity = envs.ATOM_DP_SESSION_AFFINITY
     if affinity and dp.value > 1:
         why = (
@@ -296,15 +298,26 @@ def _bytes_a_token(prefill: dict) -> float:
 
 
 def _tier(point: dict, candidate: dict, prefill: dict) -> Input:
-    """The tokens the prefill instance's CPU tier holds, from its offload
-    configuration: its lmcache server's L1 under ``lmcache_mp``; none under
-    no offload or the Store, which is its own input."""
+    """The tokens the prefill instance's CPU tier holds, from the offload
+    connector ATOM selects under its variables: its lmcache server's L1
+    under ``lmcache_mp``; under ``lmcache_offload``, `_offload_tier`'s; none
+    under no offload or the Store, which is its own input."""
+    from atom.model_engine.arg_utils import kv_offload_connector_config
+    from atom.utils import envs
+
     one = point["instances"]["prefill"]
-    offload = one["env"].get("ATOM_KV_OFFLOAD")
-    if offload in (None, "", "mooncake_store"):
-        return Input(0, f"ATOM_KV_OFFLOAD={offload or ''}: no CPU tier")
-    if offload != "lmcache_mp":
-        why = f"ATOM_KV_OFFLOAD={offload}: compass advice starts a CPU tier as lmcache_mp alone"
+    with records._env(one["env"]):
+        selected = kv_offload_connector_config(
+            envs.ATOM_KV_OFFLOAD, envs.ATOM_KV_OFFLOAD_EXTRA_CONFIG
+        )
+        connector = selected and selected["kv_connector"]
+        if connector == lmcache_offload.ENTRY:
+            path = candidate[lmcache_offload.ENTRY]
+            return _offload_tier(one["args"], selected, path, prefill)
+    if connector in (None, "mooncake_store"):
+        return Input(0, f"{connector or 'no offload'} connector: no CPU tier")
+    if connector != "lmcache_mp":
+        why = f"the {connector} connector holds no tier this reads"
         raise _refusal("prefill", one["args"], "CPU tier", why)
     try:
         l1 = parse_server_flags(candidate["lmcache_server"]).l1_size_gb
@@ -317,6 +330,38 @@ def _tier(point: dict, candidate: dict, prefill: dict) -> Input:
     return Input(
         l1 * 2**30 / _bytes_a_token(prefill),
         f"the lmcache server's --l1-size-gb {l1} over the prefill pool's bytes a token",
+    )
+
+
+def _offload_tier(args, selected: dict, path: str, prefill: dict) -> Input:
+    """Under the variables of a prefill instance offloading through
+    `selected`, an ``lmcache_offload`` connector, the tokens a rank's CPU
+    tier holds: the chunks of the entry at `path` that fit in LMCache's pool
+    as ATOM's workers build its config, less the state tier ATOM carves from
+    that pool where the entry prices one, each chunk the entry's largest a
+    rank, times its chunk size. Refused for a pipelined prefill, whose pool
+    ATOM shares over its stages by their layers."""
+    from atom.kv_transfer.offload.config import build_lmcache_config
+    from atom.model_engine.state_offload import state_tier_cpu_bytes
+
+    if any(r["stage"] for r in prefill.values()):
+        why = "a pipelined prefill's lmcache_offload pool is shared over its stages"
+        raise _refusal("prefill", args, "CPU tier", why)
+    entry = json.loads(Path(path).read_text())
+    pool = build_lmcache_config(selected).max_local_cpu_size * 2**30
+    state = state_tier_cpu_bytes() if lmcache_offload.STATE_FIELDS[0] in entry else 0
+    width = range(entry["tensor_parallel_size"])
+    chunk = max(lmcache_offload.chunk_bytes(entry, k) for k in width)
+    chunks = int((pool - state) // chunk)
+    said = f"LMCACHE_MAX_LOCAL_CPU_SIZE {pool / 2**30:g} GiB"
+    said += f" less OFFLOAD_STATE_CPU_SIZE {state / 2**30:g} GiB" if state else ""
+    if chunks < 1:
+        why = f"{said} holds no {chunk}-byte chunk of {path}"
+        raise _refusal("prefill", args, "CPU tier", why)
+    tokens = entry["chunk_size"]
+    return Input(
+        chunks * tokens,
+        f"{said}, over {path}'s chunk_bytes {chunk}: {chunks} chunks x {tokens}",
     )
 
 
@@ -386,7 +431,7 @@ def _transfer(at: Path, prefill: dict) -> Input:
     a block: each prefill stage's `TransferModel` over the start's machine
     spec and KV link, from what its TP rank 0 planned, the slowest stage's
     terms, as the stages write at once."""
-    ran = json.loads((at / serve.RUN_FILE).read_text())
+    ran = json.loads((at / RUN_FILE).read_text())
     machine, scope = run._machine(ran), Scope(ran["kv_link"])
     terms = []
     for path, r in prefill.items():
@@ -409,6 +454,6 @@ def _transfer(at: Path, prefill: dict) -> Input:
     fixed, a_token = (max(t) for t in zip(*terms))
     return Input(
         (fixed, a_token),
-        f"TransferModel on the {scope.value} link of {at / serve.RUN_FILE}, "
+        f"TransferModel on the {scope.value} link of {at / RUN_FILE}, "
         "each prefill stage's planned block, slot and staging row",
     )

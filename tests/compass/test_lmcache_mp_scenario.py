@@ -69,7 +69,7 @@ from atom.compass.detect.scenario import check_run, expected_timeline
 from atom.compass.drive.serve import ON_ARCH, SERVER
 from atom.compass.kv.lmcache_server import reply_channel
 from atom.compass.parity import ENV as RECORD
-from atom.compass.parity import StepRecording, read
+from atom.compass.parity import StepRecording
 from atom.compass.parity.traffic import bodies
 from atom.compass.run import metrics
 from atom.compass.runner import overrides
@@ -82,6 +82,7 @@ from atom.kv_transfer.offload.metadata import (
 from atom.model_engine.dp_routing.share_cache import ShareCacheRouter
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
+from compass.cost.records import read
 from tests.compass.held_ports import held_ports
 
 PREFIX_WORDS = 600  # two whole 256-token chunks
@@ -201,7 +202,10 @@ def run_scenario(
         body["data_parallel_rank"] = rank
     # As `serve` starts one: on its machine's arch, so it needs no driver.
     arch = machine["device"]["arch"]
-    with open(out / "server.log", "w") as log:
+    # A DP master port of its own: ATOM's default, 29500, is every DP run's on
+    # the host, and the CPU gate runs several at once.
+    with held_ports(1) as [dp_port], open(out / "server.log", "w") as log:
+        env["ATOM_DP_MASTER_PORT"] = str(dp_port)
         server = subprocess.Popen(
             [sys.executable, *ON_ARCH, arch, *SERVER[1:], *argv]
             + ["--host", "127.0.0.1", "--server-port", str(port)]

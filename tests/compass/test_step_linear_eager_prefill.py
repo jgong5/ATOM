@@ -65,7 +65,7 @@ def test_a_prefill_its_group_runs_eagerly_pads_nothing_in_a_fit_or_a_price(tmp_p
         assert cost.seconds == pytest.approx(_unpadded(rows), rel=1e-6)
         assert [t.seconds for t in cost.terms if t.name == "prefill.padding"] == [0.0]
     # A data-parallel step run eagerly has no bucket, so needs no largest rank.
-    dp = backend.price(_view(EAGER[0], moe_rows=4000, group_needs_eager=True))
+    dp = backend.price(_view(EAGER[0], moe_routed_rows=4000, group_needs_eager=True))
     assert [t.seconds for t in dp.terms if t.name == "prefill.padding"] == [0.0]
 
 

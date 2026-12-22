@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""ATOM's channel sockets, pollers and output queue, made through `atom.utils.zmq_shim`.
+"""ATOM's channel sockets, pollers and output queue, made through `compass.core.zmq_shim`.
 
 Every channel send and receive row of the sync inventory (K4, K5) sits in a
-module that imports the shim as `zmq`, and the kinds its call carries are named
+module whose `zmq` the clock hooks rebind to the shim, and the kinds its call carries are named
 by the function that records its addresses. Then ATOM's own threads and
 transport run over real zmq sockets with a runtime installed: the PP stages, the
 engine's input and output threads and the frontend's READY wait and output
@@ -27,6 +27,7 @@ from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import get_exit_sequence
 from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
 from atom.utils.clock import LPRuntime, WrappedPoller, WrappedSocket
+from compass.engines.atom.clock_modules import CLOCK_MODULES
 from compass.engines.atom.topology import single_engine_table
 from tests.compass import sync_scan
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
@@ -104,19 +105,6 @@ class _Naming(ast.NodeVisitor):
         if isinstance(f, ast.Attribute) and f.attr in ("name_endpoints", "relay_queue"):
             self.calls.setdefault(".".join(self.scope), []).append(node)
         self.generic_visit(node)
-
-
-def _imports_the_shim(tree) -> bool:
-    shim = plain = False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            plain |= any(a.name.split(".")[0] == "zmq" for a in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            plain |= (node.module or "").split(".")[0] == "zmq"
-            shim |= node.module == "atom.utils" and any(
-                (a.name, a.asname) == ("zmq_shim", "zmq") for a in node.names
-            )
-    return shim and not plain
 
 
 def _kinds_named(monkeypatch, *config):
@@ -203,7 +191,8 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
         if not any(covers(c, kind) for c in naming.calls.get(fn, ()))
     ]
     assert not unnamed
-    assert [f for f, tree in trees.items() if not _imports_the_shim(tree)] == []
+    hooked = {m for m, names in CLOCK_MODULES.items() if "zmq" in names}
+    assert [f for f in trees if f[:-3].replace("/", ".") not in hooked] == []
 
 
 @pytest.fixture
@@ -245,11 +234,7 @@ def test_the_shim_is_pyzmq_until_a_runtime_is_installed(monkeypatch):
     real = zmq.Context.instance()
     swapped = (zmq_shim.Context, zmq_shim.Poller, zmq_shim.Socket)
     assert swapped == (zmq.Context, zmq.Poller, zmq.Socket)
-    assert (zmq_shim.PUSH, zmq_shim.error, zmq_shim.asyncio) == (
-        zmq.PUSH,
-        zmq.error,
-        zmq.asyncio,
-    )
+    assert (zmq_shim.PUSH, zmq_shim.error) == (zmq.PUSH, zmq.error)
     assert type(clock.relay_queue(SimpleNamespace(data_parallel_rank=0))) is queue.Queue
     monkeypatch.setattr(
         clock, "_installed", LPRuntime(LpId("engine"), _engine_table(), None)
@@ -397,19 +382,6 @@ def test_the_engine_input_thread_takes_a_request_sent_by_the_frontend(
     mgr._send_control(0, pickle.dumps((EngineCoreRequestType.SHUTDOWN, None)))
     thread.join(5)
     assert not thread.is_alive()
-
-
-def test_a_stamped_frame_is_refused_by_recv_multipart(ctx):
-    pull = ctx.socket(zmq.PULL)
-    address = f"tcp://127.0.0.1:{pull.bind_to_random_port('tcp://127.0.0.1')}"
-    push = ctx.socket(zmq.PUSH)
-    push.connect(address)
-    frontend = LPRuntime(LpId("frontend"), _engine_table(), None)
-    frontend.start_run()
-    WrappedSocket(frontend, push, REQ).send(b"")
-    rx = WrappedSocket(LPRuntime(LpId("engine"), _engine_table(), None), pull, REQ)
-    with pytest.raises(RuntimeError, match="seq 0 read by recv_multipart"):
-        rx.recv_multipart()
 
 
 def test_the_engine_output_thread_sends_each_item_with_its_put_stamp(monkeypatch, ctx):

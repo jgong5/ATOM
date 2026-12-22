@@ -19,7 +19,7 @@ _CAPTURE = (
 )
 
 COMPASS_WRITES = {
-    "compass/engines/atom/advice/check.py::_env": (
+    "compass/cost/records.py::_env": (
         f"{_SCOPED}: a check side's variables, the saved environment restored"
     ),
     "compass/engines/atom/bench/measure.py::main": f"{_ENTRY}: the GPU it measures on",
@@ -56,6 +56,11 @@ COMPASS_WRITES = {
     "compass/engines/atom/runner/overrides.py::start_on_host": (
         "a simulated rank on the host: the rendezvous address "
         "torch.distributed's init reads from the environment"
+    ),
+    "compass/tools/authority.py::main": f"{_ENTRY}: its run file",
+    "compass/engines/vllm/plugin.py::_frontend": (
+        f"{_ENTRY}: a simulated vLLM API server's multiprocessing method, spawn, "
+        "which vLLM reads as it starts the engine core"
     ),
     "atom/entrypoints/openai/api_server.py::main": (
         "the server's --compass-run and --compass-clock-endpoint, set at its "

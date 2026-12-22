@@ -429,7 +429,7 @@ class StepGrid:
     def longest(self, view: BatchView, at) -> tuple[float, tuple] | None:
         """A decode batch's alpha and where its lookup also reads, B rows of
         its longest row's cached context; None where it reads `at` alone."""
-        terms = None if view.prefill else self.alpha.get(view.capture_rung)
+        terms = None if view.prefill else self.alpha.get(view.graph_rows)
         alpha = alpha_of(terms, view.requests) if terms else 0.0
         if not alpha:
             return None
@@ -464,7 +464,7 @@ class StepGrid:
         counts = [n for row in rows for n in (row.query_tokens, row.context_tokens)]
         odd = [
             n
-            for n in counts + [view.capture_rung]
+            for n in counts + [view.graph_rows]
             if n is not None and type(n) is not int
         ]
         if odd:
@@ -494,16 +494,16 @@ class StepGrid:
                 )
             if self.graph_mode == "eager":
                 cells = self.decode
-            elif view.capture_rung is None:
+            elif view.graph_rows is None:
                 raise _refused(
                     view,
                     "a decode step replays no graph, "
                     "and a replay bundle has no eager decode",
                 )
             else:
-                cells = self.decode.get(view.capture_rung)
+                cells = self.decode.get(view.graph_rows)
                 if cells is None:
-                    raise _refused(view, f"no decode rung {view.capture_rung}")
+                    raise _refused(view, f"no decode rung {view.graph_rows}")
         return cells, at
 
 
@@ -513,6 +513,10 @@ class StepGridBackend(CostBackend):
     Under a drafter, `drafter` is the grid read for the drafter's value and
     the drafter's residual, which price the step's draft term alike. Every
     step it prices from its grid names `treatments`."""
+
+    #: The bundle's key and digest, as a run summary records them, where it
+    #: was loaded under a deployment's checks (`step_grid_load.load`).
+    recorded: dict | None = None
 
     def __init__(
         self,

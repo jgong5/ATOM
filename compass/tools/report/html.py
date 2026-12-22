@@ -51,8 +51,9 @@ import sys
 from html import escape
 from pathlib import Path
 
+from compass.cost import records
 from compass.cost.json_file import read_json
-from compass.engines.atom.report import split
+from compass.cost.records import sides
 from compass.engines.atom.run import (
     OP_GRAPH,
     STEP_GRID,
@@ -62,7 +63,7 @@ from compass.engines.atom.run import (
 )
 from compass.tools.report import ops, prometheus
 from compass.tools.validate import curves
-from compass.tools.validate.runs import CLIENT_RUN, EXPORT, sides
+from compass.tools.validate.runs import CLIENT_RUN, EXPORT
 
 FILE = "report.html"
 #: The rows grading printed for a cell, in that cell, with the runs it graded.
@@ -310,7 +311,7 @@ def _segments(counted: list[dict]) -> dict:
 
 
 def _split(run: Path) -> str:
-    made = read_json(run / split.FILE)
+    made = read_json(run / records.FILE)
     if "refused" in made:
         return _none(f"None: {made['refused']}")
     requests, unsplit = made["requests"], made["unsplit"]
@@ -406,7 +407,7 @@ def _beside(run: Path) -> str:
     shown, why = {}, []
     for name in (run.name, *real):
         try:
-            made = read_json(run.parent / name / split.FILE)
+            made = read_json(run.parent / name / records.FILE)
         except (OSError, ValueError) as missing:
             why.append((name, str(missing)))
             continue

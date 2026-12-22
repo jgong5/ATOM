@@ -155,6 +155,23 @@ class DeferredTokenStream:
         # sequence holds a placeholder for.
         return self._reply(prev, deferred=True)
 
+    def flush(self) -> dict[str, Any]:
+        """What ATOM's runner hands over at a step that forwards nothing while
+        a request is held for its in-flight tokens (`flush_deferred_output`,
+        upstream PR 4289): the held batch's tokens, deferred, after which none
+        is held; with none held, no request and no token."""
+        prev, self.prev_batch = self.prev_batch, None
+        if prev is not None:
+            return self._reply(prev, deferred=True)
+        return {
+            "req_ids": [],
+            "token_ids": [],
+            "num_rejected": None,
+            "num_bonus": None,
+            "draft_token_ids": None,
+            "is_deferred_out": self.deferred,
+        }
+
     def _reply(self, source: Any, deferred: bool) -> dict[str, Any]:
         """One token per request of *source*, which may be no batch at all."""
         req_ids = [] if source is None else list(source.req_ids)

@@ -40,8 +40,8 @@ a callable bound there. A block is one entry of decode's block table,
 ``block_size x dcp`` tokens under DCP. A TP1 producer's is priced at what it
 sends for it to every decode rank (`atom.compass.run._planned_transfer`): to a
 TP4 DCP4 decode four of its pages, one a rank, and to a TP4 MLA decode without
-DCP four copies of one. A producer rank above TP1 keeps one decode rank's
-block, though it may serve several (#4639).
+DCP four copies of one. A producer above TP1 writes only a decode at its own
+TP, one decode rank's block a rank.
 Both ends feed the model the same writes in the
 same order, so write-done is not a message: both already know its time. The write
 request travels over the zmq address at ``kv_transfer_config[WRITE_REQ_KEY]``,
@@ -184,11 +184,8 @@ from atom.kv_transfer.disaggregation.base import (
 )
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata
 from compass.core.switches import switch_on
-from compass.engines.atom.kv.handoff import (
-    SIMULATED_ENGINE_ID,
-    transfer_params,
-    whole_number,
-)
+from compass.cost.records import engine_id
+from compass.engines.atom.kv.handoff import transfer_params, whole_number
 from compass.engines.atom.kv.transfer import (
     CALL_GAP,
     CALL_LAW,
@@ -240,15 +237,6 @@ RETIRED_LIMIT = 1 << 16
 #: How far back a serving stage keeps its forwards before its earliest
 #: undecided call: a write request is taken well within it of its arrival.
 SERVE_HORIZON_S = 5.0
-
-
-def engine_id(lp: str) -> str:
-    """The engine id a producer that is engine LP `lp` gives: one label, with
-    the deployment's index when it is one of several (``engine-P1``), on any
-    of its pipeline stages (``engine-P1-pp0``)."""
-    lp = lp.partition("-pp")[0]
-    index = lp.removeprefix("engine-P") if lp.startswith("engine-P") else ""
-    return f"{SIMULATED_ENGINE_ID}-p{index}" if index else SIMULATED_ENGINE_ID
 
 
 def _later_stage(lp: str) -> bool:
@@ -791,10 +779,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
     _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
-    # What `has_pending_work` reads of the serving queues, empty on a connector
-    # built without `__init__` (main's fabric tests build one so); `__init__`
-    # makes each.
+    # What `has_pending_work` reads of the serving queues and the write-request
+    # sockets, empty on a connector built without `__init__` (main's fabric
+    # tests build one so); `__init__` makes each.
     _held = _listening = _released = ()
+    _socks: ClassVar[dict] = {}
 
     def __init__(self, config) -> None:
         import zmq
@@ -2095,6 +2084,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             or (self._fabric_mode == "local" and self._own.busy())
             or self._jobs
             or bool(getattr(self, "_pool_waiting", ()))
+            # A write request in and not yet taken: an idle prefill takes it
+            # at the KV poll this asks for, and one for a retired chunked
+            # transfer fails decode's receive on its arrival (`_retire`).
+            or (self.is_producer and any(s.poll(0) for s in self._socks.values()))
         )
 
     # -- a stage's serving of its own writes (the link's `ServeModel`) --------

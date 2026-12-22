@@ -47,7 +47,6 @@ import os
 import random
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -58,10 +57,13 @@ from pathlib import Path
 import atom
 from atom.utils import set_ulimit
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.core.recording import write_whole
+from compass.cost import node
+from compass.cost.node import _device, _stack, hip_visible
+from compass.cost.records import LOG_FILE, READY_FILE, RUN_FILE, RUN_JSON, STEPS
 from compass.engines.atom import parity
-from compass.engines.atom.drive import jit_cache
-from compass.engines.atom.drive.gpu import KFD, hip_visible, quiet
-from compass.engines.atom.drive.identity import _device, _stack, clock_ns, identity
+from compass.engines.atom.drive.gpu import quiet
+from compass.engines.atom.drive.identity import clock_ns, identity
 from compass.engines.atom.run import (
     ATOM_ARGS,
     CLOCK_ENV,
@@ -69,9 +71,8 @@ from compass.engines.atom.run import (
     KEEP_ENV,
     KEPT_PREFIX,
     OP_GRAPH,
-    _machine,
-    _write_whole,
 )
+from compass.engines.atom.runner.overrides import build_arch
 from compass.pricing.step.step_labels import CLOCK, TRACE
 
 SERVER = (sys.executable, "-m", "atom.entrypoints.openai.api_server")
@@ -113,12 +114,6 @@ KINETO_FILE, KINETO_CONF = "kineto.conf", "ROCTRACER_MAX_EVENTS=2147483647\n"
 #: As `cctraces_sim.sh` sets it, so a pooling client's idle connection is not
 #: closed under it; before ATOM's arguments, so one there wins.
 KEEP_ALIVE = ("--timeout-keep-alive", "1000000")
-READY_FILE, LOG_FILE, RUN_JSON, STEPS = "server.json", "server.log", "run.json", "steps"
-RUN_FILE = "run_file.json"
-POLL_S = 0.5
-#: Seconds the group has to leave after SIGTERM. ATOM's server waits
-#: ATOM_SHUTDOWN_TIMEOUT_S for its engines, and they as long for their workers.
-STOP_GRACE_S = 60
 #: ATOM_SHUTDOWN_TIMEOUT_S for a server this driver starts: a worker writes its
 #: step record at its exit, and one blocked in a Mooncake sync write at SIGTERM
 #: exits only once the write returns, within Mooncake's default 30 s timeout
@@ -193,7 +188,7 @@ def serve(
         raise ServeError(
             "a trace run profiles a real server, and this one is simulated"
         )
-    library = jit_cache.library(store, _stack(), _device(gpus)) if store else None
+    library = node.library(store, _stack(), _device(gpus)) if store else None
     out = Path(out)
     if out.exists() and any(out.iterdir()):
         raise ServeError(f"{out} holds an earlier run's files; one run per directory")
@@ -233,12 +228,16 @@ def serve(
         run_file.write_text(json.dumps(run))
         argv += ["--compass-run", str(run_file)]
         if "machine" in run:
-            argv[1:1] = [*ON_ARCH, _machine(run).value("device.arch")]
+            argv[1:1] = [*ON_ARCH, build_arch(run)]
         ready |= {"clock_endpoint": run["clock_endpoint"], "run_file": str(run_file)}
-    with held, _stop_signals() as stopped, quiet(gpus, out) if gpus else nullcontext():
-        kfd = _kfd() if gpus else None
+    with (
+        held,
+        node._stop_signals() as stopped,
+        quiet(gpus, out) if gpus else nullcontext(),
+    ):
+        kfd = node._kfd() if gpus else None
         if library:
-            jit_cache.restore(library)
+            node.restore(library)
         # The server inherits this process's open-file limit. A simulated run's
         # client opens a second connection for each request it cancels while
         # the request's own is open, about twice its concurrency at the grace
@@ -263,23 +262,23 @@ def serve(
                         f"the server exited {server.returncode} before /health "
                         f"answered; see {out / LOG_FILE}"
                     )
-                time.sleep(POLL_S)
+                time.sleep(node.POLL_S)
             if not stopped:
                 if trace:
-                    _post(host, server_port, "/start_profile", STOP_GRACE_S)
+                    _post(host, server_port, "/start_profile", node.STOP_GRACE_S)
                 ready["pid"] = server.pid
                 ready[CLOCK] = clock_ns()
-                _write_whole(out / READY_FILE, json.dumps(ready))
+                write_whole(out / READY_FILE, json.dumps(ready))
             while not stopped and server.poll() is None:
-                time.sleep(POLL_S)
+                time.sleep(node.POLL_S)
             if trace and "pid" in ready and server.poll() is None:
                 _post(host, server_port, "/stop_profile", TRACE_STOP_S)
         finally:
-            _stop(server.pid, kfd)
+            node._stop(server.pid, kfd)
             server.wait()
             drop_compiled(out / LOG_FILE)
             if library:
-                jit_cache.save(library, since)
+                node.save(library, since)
     if not stopped and server.returncode:
         raise ServeError(f"the server exited {server.returncode}; see {out / LOG_FILE}")
     # Any rank's: every DP rank resolves one engine configuration.
@@ -289,9 +288,7 @@ def serve(
             "the server served no step, so no engine file states the engine it "
             f"resolved, and {out / RUN_JSON} is not written"
         )
-    _write_whole(
-        out / RUN_JSON, json.dumps(identity(engines[0], model, sys.argv, gpus))
-    )
+    write_whole(out / RUN_JSON, json.dumps(identity(engines[0], model, sys.argv, gpus)))
 
 
 def drop_compiled(log) -> None:
@@ -401,59 +398,3 @@ def _answers(host: str, port: int) -> bool:
         return False
     finally:
         conn.close()
-
-
-@contextmanager
-def _stop_signals():
-    """A list SIGINT and SIGTERM append to instead of ending the command, so
-    the server is stopped before the command goes on."""
-    got = []
-    old = {
-        s: signal.signal(s, lambda signum, frame: got.append(signum))
-        for s in (signal.SIGINT, signal.SIGTERM)
-    }
-    try:
-        yield got
-    finally:
-        for s, handler in old.items():
-            signal.signal(s, handler)
-
-
-def _stop(group: int, kfd=None) -> None:
-    """SIGTERM the process group `group`; SIGKILL what is left after
-    `STOP_GRACE_S`. Given `kfd`, the processes KFD listed before the server
-    started, the group has left only once KFD lists none it did not, as it
-    lists an exited process until the driver releases it; its memory can
-    read as used a while longer, while the driver clears it. KFD names a
-    process by a PID a container's /proc may not show, so no PID is mapped:
-    another tenant's process that opened a GPU since holds the stop as long."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(group, sig)
-        except ProcessLookupError:
-            pass
-        for _ in range(int(STOP_GRACE_S / POLL_S)):
-            if not _live(group, kfd):
-                return
-            time.sleep(POLL_S)
-
-
-def _kfd() -> set[str]:
-    """The processes KFD lists, by name; none where there is no KFD."""
-    try:
-        return {p.name for p in (KFD / "proc").iterdir()}
-    except FileNotFoundError:
-        return set()
-
-
-def _live(group: int, kfd=None) -> bool:
-    """Whether a process of `group` has not exited, a zombie has, or, given
-    `kfd`, KFD lists a process `kfd` does not."""
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            state, _, pgrp = stat.read_text().rsplit(")", 1)[1].split()[:3]
-        except OSError:
-            continue
-        if int(pgrp) == group and state != "Z":
-            return True
-    return kfd is not None and bool(_kfd() - kfd)

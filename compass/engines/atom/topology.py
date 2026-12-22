@@ -15,16 +15,19 @@ channel vocabulary they declare over is `compass.core.clock.channels`.
 
 import re
 
-from compass.core.clock.authority import PATH_SLACK_S
 from compass.core.clock.channels import (
     ANY,
     EARLY_ANSWER,
+    HOP_FLOOR_S,  # noqa: F401  # callers read it from here too
     ChannelTable,
     DecodeLead,
+    check_hops,
     kind_of,
 )
+from compass.core.clock.channels import hop as core_hop
 from compass.core.clock.identity import LpId
 from compass.core.clock.registry import LpRegistry
+from compass.core.runfile import LOCAL_GRANTS, STORE_PAIRED, WIDE_LOCAL_GRANTS
 
 #: Run-file keys for how many deployments of each prefill-decode side run.
 INSTANCES = {"P": "prefill_instances", "D": "decode_instances"}
@@ -47,18 +50,11 @@ KV_SERVE = "kv_serve"
 #: it): `prefill_decode_table`'s `early_handoff`. A run file without it runs
 #: no early handoff, whatever the variable says (`run.answers_early`).
 KV_EARLY_HANDOFF = "kv_early_handoff"
-#: The run-file key that gives grants their ceilings.
-LOCAL_GRANTS = "local_grants"
-#: The run-file key that widens those ceilings.
-WIDE_LOCAL_GRANTS = "wide_local_grants"
 #: The run-file key that takes a decode stream's events but its last past LP
 #: ``router``.
 STREAM_BYPASS = "stream_bypass"
 #: The run-file key of the decode lead's declarations and promises.
 DECODE_LEAD = "decode_lead"
-#: The run-file key that declares LP mooncake_store's calls answered in pairs
-#: (`channels.ChannelTable.mark_paired`); it rides the decode lead.
-STORE_PAIRED = "store_paired"
 #: The run-file key that says the deployment runs RapidServe.
 RAPIDSERVE = "rapidserve"
 #: The ``lmcache`` entry's key that ATOM's lookup driver thread runs
@@ -71,20 +67,19 @@ LOOKUP_THREAD = "lookup_thread"
 #: forward. Such a run states its decode side's under `DECODE_HOPS`.
 HOPS = ("admission_s", "ipc_s", "ipc_out_s", "stream_s", "kv_write_req_s", "router_s")
 DECODE_HOPS = "decode_hops"
-#: A hop's lookahead where the run file states none: not 0 s, which puts a
-#: serving run on deadlock recovery.
-HOP_FLOOR_S = 2.0**-14
 #: The run-file key of each backend a flag names (`atom.compass.drive.runfile`).
 STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
 
 #: LP ``router``'s reactions: each message it handles goes on as one of its own
-#: kind, ``final`` a stream's last event under a stream bypass, and a cancel on
+#: kind, ``final`` a stream's last event under a stream bypass, ``answer`` a
+#: prefill frontend's refusal, and a cancel on
 #: ``http`` goes on as ``http`` or as ``relay`` (``atom/mesh/src/compass_router.rs``).
 ROUTER_REACTIONS = {
     "http": ("http", "relay"),
     "relay": ("relay",),
     "stream": ("stream",),
     "final": ("final",),
+    "answer": ("answer",),
 }
 #: Under a decode lead: the kind of traffic's cancels, on a channel of
 #: their own to LP router, and of a prefill engine's outputs that finish a
@@ -97,16 +92,18 @@ LEAD_ROUTER_REACTIONS = {
     "relay": ("relay",),
     "stream": ("stream",),
     "final": ("final",),
+    "answer": ("answer",),
 }
-#: Traffic answers a stream event, or a stream's last, with a request; it
-#: cancels only at a phase's grace deadline, its own timed event.
-TRAFFIC_LEAD_REACTIONS = {"stream": ("http",), "final": ("http",)}
+#: Traffic answers a stream event, a stream's last, or a refusal with a request;
+#: it cancels only at a phase's grace deadline, its own timed event.
+TRAFFIC_LEAD_REACTIONS = {"stream": ("http",), "final": ("http",), "answer": ("http",)}
 #: A prefill frontend relays a request to decode only once its engine
-#: finished it (`carriers.with_relay_stamp`, `kv.connector.request_finished`).
+#: finished it (`carriers.with_relay_stamp`, `kv.connector.request_finished`),
+#: and refuses one as it comes or once its engine stepped on it.
 FRONTEND_P_LEAD_REACTIONS = {
-    "http": ("request", "control"),
-    "output": ("request", "control"),
-    FINISH: ("relay", "request", "control"),
+    "http": ("request", "control", "answer"),
+    "output": ("request", "control", "answer"),
+    FINISH: ("relay", "request", "control", "answer"),
 }
 
 
@@ -407,11 +404,13 @@ def prefill_decode_table(
     each with the channels of its data-parallel ranks: `dp` of them on each
     side, or ``(prefill width, decode width)``.
 
-    Requests enter at frontend-P and the stream leaves from frontend-D. Three
-    paths cross the router -- the request, the stream and the relay from
-    frontend-P to frontend-D -- and each carries its per-request forward cost
-    `router_s`. Without `router_in_s` the router has no choice to make, so it is
-    not a process of its own and each path is one channel. With it the router
+    Requests enter at frontend-P and the stream leaves from frontend-D. Four
+    paths cross the router -- the request, the stream, the relay from
+    frontend-P to frontend-D and frontend-P's refusal to traffic, ``answer``
+    (`carriers.answer_channel`), which `chunked` has not -- and each carries
+    its per-request forward cost `router_s`. Without `router_in_s` the router
+    has no choice to make, so it is not a process of its own and each path is
+    one channel. With it the router
     is LP ``router``, and each path is a hop in, whose lookahead is
     `router_in_s`, and a hop out, which keeps the rest of the path's lookahead;
     both are positive, so `router_in_s` lies strictly between 0 and `router_s`.
@@ -524,6 +523,9 @@ def prefill_decode_table(
             (f"frontend-{p}", f"frontend-{d}", "relay", router_s)
             for p in ps
             for d in ds
+        ]
+        paths += [
+            (f"frontend-{p}", "traffic", "answer", stream_s + router_s) for p in ps
         ]
     # Each deployment's engine LPs and their channels to its frontend.
     engines, rows = {}, []
@@ -692,13 +694,7 @@ def channel_table(run: dict) -> ChannelTable:
             "and the run file holds no mooncake_store entry"
         )
     _add_fabric(run, table)
-    for lp in table.registry.ids():
-        for c in table.channels_from(lp):
-            if c.lookahead_s < 2 * PATH_SLACK_S:
-                raise ValueError(
-                    f"the lookahead of {c.name} is {c.lookahead_s!r} s; every "
-                    "LBTS term leaves off PATH_SLACK_S, and a hop takes twice that"
-                )
+    check_hops(table)
     return table
 
 
@@ -841,7 +837,8 @@ def least_output_step(run: dict) -> float:
     prefill vector; 0 s under ``step_roofline``, whose roofline only an
     engine's meta build can price, under any other backend, and on a
     pipelined prefill side, whose stages promise nothing."""
-    from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
+    from compass.cost.deployment import Deployment
+    from compass.pricing import build_backend
 
     if run.get("step_roofline") or STEP_LINEAR not in run or _pp(run, "P") > 1:
         return 0.0
@@ -850,7 +847,7 @@ def least_output_step(run: dict) -> float:
     )
     return min(
         (
-            StepLinearBackend(StepLinearLaw(law)).least_output_step_s()
+            build_backend({STEP_LINEAR: law}, Deployment()).least_output_step_s()
             for law in laws
             if law.get("prefill")
         ),
@@ -894,8 +891,10 @@ def hops(run: dict) -> dict:
 
 def hop(run: dict, name: str) -> float:
     """The hop `name` of `hops`, `HOP_FLOOR_S` where the run file states none."""
-    value = hops(run)[name]
-    return HOP_FLOOR_S if value is None else value
+    stated = hops(run)
+    if name not in stated:
+        raise KeyError(name)
+    return core_hop(stated, name)
 
 
 def _members(table, dp: int | tuple[int, int]) -> dict | None:

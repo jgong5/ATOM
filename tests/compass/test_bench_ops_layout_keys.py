@@ -24,9 +24,10 @@ from test_bench_ops_ranks import NEG, _dpa_config, _dpa_main
 from atom.compass import cli
 from atom.compass.artifacts import ArtifactStore, Kind, Topology, member_name
 from atom.compass.bench import ops
-from atom.compass.fit import ops as fit_ops
 from atom.compass.run import PRICE_LIST
 from atom.compass.validate.__main__ import _warm_over_cold
+from compass.cost.artifacts.publishing import op_points
+from compass.pricing.op import exchange
 
 MIGRATE = (
     pathlib.Path(__file__).resolve().parents[2] / "scripts/compass/migrate_keys.py"
@@ -106,7 +107,9 @@ def _as_keyed_before(store_root, old_root, layout):
         (member,) = document["members"]
         body = (entry.parent / member).read_bytes()
         record = json.loads(body)
-        point = ops.point_digest(record["shape"], record["context"], record["leaf"])
+        point = exchange.point_digest(
+            record["shape"], record["context"], record["leaf"]
+        )
         document["key"] |= layout | {"point": point}
         document["topology"] = ranks.widths
         names = [member_name("point", r, "json") for r in ranks.ranks()]
@@ -150,7 +153,7 @@ def test_a_point_keys_the_layout_only_when_its_leaf_is_a_collective(
     assert key["off"](*on_group) != key["on"](*on_group)
     assert key["off"](*tbo) != key["on"](*tbo)
     # a leaf's digest is the one its point had when every key stated the layout
-    assert key["on"](*point).values["point"] == ops.point_digest(*point)
+    assert key["on"](*point).values["point"] == exchange.point_digest(*point)
     assert not set(EP_ON) & set(key["on"](*point, True).values)
 
 
@@ -206,7 +209,7 @@ def test_fit_ops_refuses_a_line_that_states_no_layout(
     (out / "plan.jsonl").unlink()
 
     with pytest.raises(ValueError, match="with no parallel layout"):
-        fit_ops.read(store, [out])
+        op_points(store, [out])
 
 
 def test_a_run_without_plan_lists_each_point_the_store_held_at_its_own_layout(
@@ -224,7 +227,7 @@ def test_a_run_without_plan_lists_each_point_the_store_held_at_its_own_layout(
     (held,) = [r for r in lines if r["op"] == NEG]
     assert "refused" not in held and held["layout"]["dp"] == 4
     store, *_ = bench
-    assert [p["op"] for p in fit_ops.read(store, [out])[0]] == [NEG]
+    assert [p["op"] for p in op_points(store, [out])[0]] == [NEG]
 
 
 def test_warm_over_cold_reads_a_point_on_a_group_only_at_its_price_list_s_layout(

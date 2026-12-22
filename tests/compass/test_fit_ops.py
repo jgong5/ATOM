@@ -21,9 +21,9 @@ from atom.compass.backends.resolver import CostRefused
 from atom.compass.bench import ops as bench
 from atom.compass.capture.forward import prefill
 from atom.compass.capture.peers import MORI
-from atom.compass.fit import ops, publish
+from atom.compass.fit import ops
 from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import PINNED
+from compass.cost.artifacts.publishing import conditions, op_points
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 SPEC = MachineSpec.from_mapping(
@@ -57,7 +57,7 @@ def _point(b, ns, kernel="k", n=128, context=1024, cu=False):
 
 
 def _run(ptl="disabled", root="a" * 40):
-    stack = {c: SPEC.value(f"device.software_pinned_to.{c}") for c in PINNED}
+    stack = SPEC.value("device.software_pinned_to")
     card = {"index": 6, "name": SPEC.value("device.name")}
     return {
         "device": [card | {"arch": SPEC.value("device.arch")}],
@@ -312,12 +312,12 @@ def test_a_price_list_refuses_at_load_on_another_ptl_state_or_source_root(
     got = _fit(tmp_path / "fit", tmp_path / "store", d)
     store = ArtifactStore(str(tmp_path / "store"))
     key = Key.of(Kind.PRICE_LIST, **got["key"])
-    _, config, _ = ops.read(store, [d])
+    _, config, _ = op_points(store, [d])
     gates = GateState.of()
 
-    assert store.load(key, conditions=publish.conditions(config), gates=gates)
+    assert store.load(key, conditions=conditions(config), gates=gates)
     with pytest.raises(ArtifactRefusal, match=f"`price_list` x `{cell}`: recorded"):
-        store.load(key, conditions=publish.conditions(config | moved), gates=gates)
+        store.load(key, conditions=conditions(config | moved), gates=gates)
 
 
 def test_tp2_points_publish_a_tp2_price_list_that_a_tp2_run_loads(
@@ -331,10 +331,10 @@ def test_tp2_points_publish_a_tp2_price_list_that_a_tp2_run_loads(
     got = _fit(tmp_path / "fit", tmp_path / "store", d)
 
     store = ArtifactStore(str(tmp_path / "store"))
-    _, config, _ = ops.read(store, [d])
+    _, config, _ = op_points(store, [d])
     monkeypatch.setattr(
         "atom.compass.run.step_grid.conditions",
-        lambda c, m: publish.conditions(config),
+        lambda c, m: conditions(config),
     )
     loaded = run._price_list(
         {"store": str(tmp_path / "store"), "price_list": got["key"]}, None, None
@@ -489,11 +489,56 @@ def test_a_stated_gathered_count_is_a_dimension_its_points_kept_apart():
     ]
 
 
-def test_points_at_one_coordinate_that_launched_other_kernels_refuse():
-    points = [_point(2, 10.0), _point(2, 10.0, "x") | {"rows": [[1, 1024, True]] * 2}]
+# B = 4 launched k and x; the N = 256 leaf launched both at its one B
+MIXED = [_point(b, ns) for b, ns in ((2, 10.0), (4, 12.0), (8, 16.0), (16, 24.0))]
+MIXED += [_point(4, 12.0, "x"), _point(2, 20.0, n=256), _point(2, 20.0, "x", n=256)]
 
-    with pytest.raises(ValueError, match=r"launched \['k'\] and other kernels at"):
-        ops.fit(points)
+
+def test_points_at_one_coordinate_that_launched_other_kernels_are_left_out():
+    params = ops.fit(MIXED)
+
+    (f,) = params["families"].values()
+    assert [p[:2] for p in f["points"]] == [
+        [[2, 1024], 10.0],
+        [[8, 1024], 16.0],
+        [[16, 1024], 24.0],
+    ]
+    why = "its points at ['B', 'context'] = [{}, 1024] launched 2 kernel sets: "
+    why += "no one price stands there"
+    assert [(p["op"], p["at"], p["why"]) for p in params["left_out"]] == [
+        ("aiter.gemm", [b, 1024], why.format(b)) for b in (4, 2)
+    ]
+
+
+LEFT_OUT = (
+    "the fit declined B at context = 1024: the points at B = 4 launched other kernels"
+)
+
+
+@pytest.mark.parametrize(
+    "b, n, priced",
+    [
+        (2, 128, 10e-9),
+        (3, 128, LEFT_OUT),
+        (4, 128, LEFT_OUT),
+        (8, 128, 16e-9),
+        (12, 128, 20e-9),
+        (2, 256, "no point of its signature was measured"),
+    ],
+)
+def test_a_left_out_coordinate_declines_the_gaps_beside_it_and_an_empty_family_refuses(
+    b, n, priced
+):
+    params = ops.fit(MIXED)
+    ops.held_out(params)
+    leaf = json.loads(_leaf(b, n))
+
+    got = ops.PriceList(params).price((leaf, ("decode", None, b, None, 1024, 1024), 0))
+
+    if isinstance(priced, str):
+        assert got.reason == f"aiter.gemm: {priced}"
+    else:
+        assert got.seconds == pytest.approx(priced)
 
 
 @pytest.mark.parametrize(

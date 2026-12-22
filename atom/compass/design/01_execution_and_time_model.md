@@ -74,6 +74,10 @@ key `store_paired`, D3.7's decision 12 has LP `mooncake_store` answer calls in p
 prefill frontend's LBTS holds on the Store only while a call of its own engine is on its
 way or unanswered.
 
+**Revised 2026-12-21 by [#5150](https://github.com/jgong5/ATOM/issues/5150):** D4's
+*What-ifs* are the keys of one registry, which `run.json` records and every grader refuses,
+`host.skip` set by `--host-skip` (`23` D162, D165).
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -1023,7 +1027,7 @@ side's from its own instance's entry, the one fitted under that instance's engin
 the top-level keys are prefill's, `decode_hops` holds decode's `ipc_s`, `ipc_out_s` and
 `stream_s`, and the write request, received by prefill, and the router's forward are
 prefill's. A hop no entry
-states takes one floor, 2^-14 s (`compass.engines.atom.topology.HOP_FLOOR_S`), and the run summary lists it under
+states takes one floor, 2^-14 s (`compass.core.clock.channels.HOP_FLOOR_S`), and the run summary lists it under
 `unmeasured_hops`. Not 0 s: a zero lookahead puts every serving run on the
 deadlock-recovery path (Invariants). Each hop is one value, the delay it charges.
 
@@ -1870,9 +1874,9 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
 
    | LP | provokes, at delay 0 unless named | promise | basis |
    |---|---|---|---|
-   | traffic | `stream`, `final`: `http` | `cancel`, to the earliest grace deadline of its running phases, kept while none runs; ends at its `+inf` grant | `compass_harness/strategy.py::ClockPhaseRunner._wait_for_event_with_timeout` cancels only when a phase's grace deadline fires, a timed event |
-   | `router` | `http`: `http`; `cancel`: `http`, `relay`; `relay`, `stream`, `final`: their own | none | first Ruling; `compass_router.rs` |
-   | `frontend-P<k>` | `http`, `output`: `request`, `control`; `finish`: `relay`, `request`, `control` | none | a relay is stamped only on a body with `kv_transfer_params` (`carriers.py::with_relay_stamp`), set at a request's finish (`kv/connector.py::request_finished`), absent from a rejected seq's output (`CoreManager._deliver_terminal_output`) |
+   | traffic | `stream`, `final`, `answer`: `http` | `cancel`, to the earliest grace deadline of its running phases, kept while none runs; ends at its `+inf` grant | `compass_harness/strategy.py::ClockPhaseRunner._wait_for_event_with_timeout` cancels only when a phase's grace deadline fires, a timed event |
+   | `router` | `http`: `http`; `cancel`: `http`, `relay`; `relay`, `stream`, `final`, `answer`: their own | none | first Ruling; `compass_router.rs` |
+   | `frontend-P<k>` | `http`: `request`, `control`, `answer`; `output`: `request`, `control`, `answer`; `finish`: `relay`, `request`, `control`, `answer` | none | a refusal is sent on `answer` as its request comes or once its engine stepped on it (`loop.py::_stamping_events`); a relay is stamped only on a body with `kv_transfer_params` (`carriers.py::with_relay_stamp`), set at a request's finish (`kv/connector.py::request_finished`), absent from a rejected seq's output (`CoreManager._deliver_terminal_output`) |
    | `frontend-D<k>` | `relay`: `request` and `control` after the least intake, `stream`, `final`; `output`: `stream`, `final` | none | `HttpChannel` charges a relayed request its service and intake before the app runs, and a cancel as decision 8 says; the output thread's engine sends are refused off the clock owner (`LPRuntime._require_owner`); the loop aborts only a stream that did not reach its end (`api_server.py::cleanup_stream`) |
    | `engine-P<k>` | every kind: `finish` after the least output step | decision 6 | a finish leaves only `postprocess`, after an output step's pull |
 
@@ -2365,12 +2369,14 @@ its launch (#4647). Under DP, each forward's
 `target_end` joins the device end's `all_reduce(MAX)` under MTP, and each rank writes the
 group's latest back as its output end. Its accepted drafts are `14` D83's draw.
 
-**What-ifs.** The run-file key `host.skip` zeroes the named segments, and
-`host_additive` (`13`'s `--host-additive`, refused on a pipeline stage) starts each
-forward's device no earlier than its `launch_end` and holds its exit until its `end`,
-so it charges its host segments plus its device time, where the recurrence above
-overlaps them ([#4920](https://github.com/jgong5/ATOM/issues/4920)). Such a run is a
-what-if: never graded, and refused by the graders.
+**What-ifs.** The run-file key `host.skip` (`13`'s `--host-skip`) zeroes the named
+segments, and `host_additive` (`13`'s `--host-additive`, refused on a pipeline stage)
+starts each forward's device no earlier than its `launch_end` and holds its exit until
+its `end`, so it charges its host segments plus its device time, where the recurrence
+above overlaps them ([#4920](https://github.com/jgong5/ATOM/issues/4920)). Such a run is a
+what-if: never graded, and refused by the graders. Both are keys of `23` D162's registry,
+beside the KV and device-time factors (`23` D166, D167), which `run.json` records as
+`what_if`.
 
 **Measured, not hooked.** The parity recorder, `RecordingModelRunner`
 (`atom/compass/parity/runner.py`), stamps host time around the staging gate, the launch
@@ -2570,7 +2576,7 @@ The only requirement is that these stay on the *same* clock as each other:
 is not, so virtualizing only the former makes the two halves of shutdown disagree.
 
 The control-command reply deadline stays real too (K8, ruling on #964, 2026-10-14; its
-reads are in `_KEPT_REAL`, `tests/compass/clock_source.py`): a control command is
+reads are in `_KEPT_REAL`, `compass/engines/atom/clock_modules.py`): a control command is
 out-of-band and produces no simulated event (#886), and the LP clock moves only while
 its owner takes a grant, so a deadline on it would never expire while the owner waits.
 
@@ -3658,9 +3664,9 @@ for ROCm/ATOM #3772's offload load wait, which the engine runs on the LP clock
 | `prefetch_lookups`, `detach_lookup`, `_fresh_tier_lookup` through `AsyncStoreLookup.lookup` | K4 | sent at the submit |
 | a query's future: `pump`, `is_pending`, `poll`, `answered`, `lookup` | K5 | released replies taken at the poll |
 | `AsyncStoreLookup.renew`'s `future.result(timeout=RENEW_TIMEOUT_S)` | K3 | idle point; the park in a DP group |
-| `MooncakeStoreOffloadScheduler._fresh_tier_lookup` (`_looked_up_at`), `_ensure_lookup_pin`'s reuse window | K2 | `clock.now(time.monotonic)` |
-| `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `clock.now(time.monotonic)` |
-| `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on `clock.now`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `clock.now(time.monotonic)`; `lookup_would_defer` reads it since #3759 |
+| `MooncakeStoreOffloadScheduler._fresh_tier_lookup` (`_looked_up_at`), `_ensure_lookup_pin`'s reuse window | K2 | `monotonic`, hooked (`clock_modules.py`) |
+| `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `monotonic`, hooked (`clock_modules.py`) |
+| `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on the hooked `monotonic`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `monotonic`, hooked (`clock_modules.py`); `lookup_would_defer` reads it since #3759 |
 | `_StoreLookup`'s pool pauses and reconnects, `_build_save_request`'s `dispatched_at`, perf counters, stats and warnings, and everything in `worker.py`, `client.py`, `pool.py`, `taint.py` | K9 | the worker is replaced; no simulated call fails |
 | `load_wait.py::OffloadLoadWait` (#3772), the engine step hook `load_wait_hook` builds where the tier loads early: its hold before `schedule()` for the loads it started, on a `threading.Event` to a bound of one forward's wall time, and its fresh answer after a doorbell ring | K3 (the hold), K5 (the answer) | `kv/load_wait.py::ClockedLoadWait`, ATOM's decisions on the engine LP's clock: the hold is an idle point to its bound, the next load's priced end (`StoreShell.next_load_end`) or an arrival, the doorbell rung as each load lands, the tick the forward's span on the clock. Under the Store owner model a load lands when LP fabric's quiet answer is read, so past its priced end, the answer still due, the hold looks again every `ANSWER_LOOK_S`, never past its bound: it ends at most one look after the answer, where ATOM's hold wakes on the doorbell at the load's end. At DP width above 1 beside the prefill delayer, whose all_reduce in `schedule()` holds the peers outside the clock while a holding member waits for them to park, no hook is built, as with `ATOM_OFFLOAD_LOAD_EVENT_WAIT=0`, and the run states `load-wait hold off: prefill delayer on, #4672`. The run summary states each engine's hold totals over the run (`load_wait`), which ATOM's wall-clock log windows reset. Refused by name: `ATOM_OFFLOAD_MIDFORWARD_LOAD` |
 | `progress_doorbell.serve`, the engine's doorbell channel and its listener | K9 | not opened: a simulated engine's rings are its shell's, on the step loop |
@@ -4044,7 +4050,7 @@ get disabled — not virtualized.
    |---|---|---|
    | `traffic->frontend-P:http` | Parses the body into a typed request and re-serializes it. `CompletionRequest` keeps unknown fields (`#[serde(flatten)]` on `CompletionRequest.other`, `completion.rs`); `ChatCompletionRequest` (`chat.rs`) has no such field, so **an unknown top-level chat field is dropped**. Request headers are forwarded by allow-list, `tracestate` included (`header_utils.rs::should_forward_request_header`), to decode as well. | The `compass` entry of the W3C `tracestate` header, e.g. `tracestate: compass=a:12.345;s:17`, added before any existing entry, as W3C Trace Context adds a new entry, so real tracing is unaffected. The same for chat and completion. |
    | `frontend-P->frontend-D:relay` | Takes `kv_transfer_params` from prefill's JSON, lets the ATOM adapter insert fields, and writes it into the decode body (`http_pd_router.rs::PDRouter::dispatch_atom_relay_internal`). | A field inside `kv_transfer_params`, added by frontend-P after the connector has emitted its blob (D6). frontend-D also receives the original `tracestate`, so a request carrying `kv_transfer_params` takes its stamp from there (relay channel), any other from `tracestate` (traffic channel). |
-   | `frontend-D->traffic:stream` | Streamed: passes the ATOM stream through byte for byte; `PDRouter::create_streaming_response` rewrites only with `return_logprob` and prefill logprobs, and the ATOM path has neither. Not streamed: returns decode's body unchanged with decode's response headers, less hop-by-hop ones (`header_utils.rs::preserve_response_headers`). | Streamed: an SSE comment line before each event, e.g. `: compass a=12.345 s=18`; SSE clients ignore lines starting with a colon. Not streamed: a `compass` response header, e.g. `compass: a=12.345;s=18`. |
+   | `frontend-D->traffic:stream` | Streamed: passes the ATOM stream through byte for byte; `PDRouter::create_streaming_response` rewrites only with `return_logprob` and prefill logprobs, and the ATOM path has neither. Not streamed: returns decode's body unchanged with decode's response headers, less hop-by-hop ones (`header_utils.rs::preserve_response_headers`). | Streamed: an SSE comment line before each event, e.g. `: compass a=12.345 s=18`; SSE clients ignore lines starting with a colon. A refusal not streamed: a `compass` response header naming its channel, e.g. `compass: a=12.345;s=18;c=frontend-D->traffic:stream`. |
 
    A single deployment (M1's stage 1 and M2's first gate, no router) uses the same carriers.
 
@@ -4070,7 +4076,10 @@ own process with the policy code untouched. It is (owner ruling on
   `ATOM_COMPASS_CLOCK_ENDPOINT` is set. A request (ingress layer), a prefill response
   (`PDRouter::dispatch_atom_relay_internal`) and each decode stream event
   (`PDRouter::create_streaming_response`) wait until released, and are handled one at a
-  time in (arrival, channel, seq) order. Each sends exactly one message on, stamped at
+  time in (arrival, channel, seq) order. So does a frontend's refusal, as the message
+  its `compass` response header names (`06`); it goes on to traffic on the router's
+  channel of its kind, `router->traffic:answer` from a prefill frontend, restamped in
+  the same header, and ends its request (`compass_router.rs::Lp::answered`). Each sends exactly one message on, stamped at
   its arrival plus the hop out's lookahead, which keeps every path's total, except a
   prefill response read after its request's cancel and a cancel whose request is
   nowhere (below), which send nothing; and, under a chunked transfer (below), a request

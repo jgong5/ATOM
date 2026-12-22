@@ -32,7 +32,7 @@ MI355X, MI455 = (MACHINES / f"{name}.json" for name in ("mi355x-gpu45", "mi455-b
 #: stands, no datasheet stating it.
 CARRIED = (
     "device.kernel_floor_s",
-    "device.software_pinned_to.",
+    "device.software_pinned_to",
     "interconnect.intra_node.link_latency_s",
     "interconnect.inter_node.link_latency_s",
 )
@@ -104,7 +104,7 @@ def _priced_here(monkeypatch, drafter=None):
     monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
     monkeypatch.setattr("atom.compass.run.modules.drafter", lambda config: None)
     monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
-    monkeypatch.setattr("atom.compass.run._file_digest", lambda *a: "sha256:m")
+    monkeypatch.setattr("compass.cost.records._file_digest", lambda *a: "sha256:m")
     monkeypatch.setattr("atom.compass.run.step_grid.keyed", lambda *a, **k: {})
     monkeypatch.setattr(project, "_each", lambda jobs: [project.cell(*j) for j in jobs])
     monkeypatch.setattr(project, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))

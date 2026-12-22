@@ -24,12 +24,13 @@ from atom.compass.backends.launch_features import GRAPHS, REGISTRY, stated
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.backends.step_labels import Sample, label
 from atom.compass.backends.step_linear_fit import fit_host
-from atom.compass.parity import ENV, read
+from atom.compass.parity import ENV
 from atom.compass.runner.overrides import HostDeviceRecurrence
 from atom.compass.runner.projection import forward_mode
 from atom.utils.tbo import ubatch_wrapper
 from atom.utils.tbo.ubatch_splitting import cut_decode_ubatches, cut_prefill_ubatches
 from atom.utils.tbo.ubatching import prefill_tbo_vote
+from compass.cost.records import read
 
 ARCH = "DeepseekV4ForCausalLM"
 V4 = REGISTRY[ARCH]
@@ -139,7 +140,7 @@ def _middle(tokens, split):
     return BatchView(
         (RequestShape(tokens, 2 * tokens, False),),
         produces_output=False,
-        tbo_tokens=halves if split else None,
+        micro_batch_tokens=halves if split else None,
     )
 
 

@@ -24,9 +24,9 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts import Kind, keyed_platform
 from atom.compass.backends import StepLinearBackend
 from atom.compass.drive import run as drive_run
-from atom.compass.drive import serve
 from atom.compass.run.step_grid import keyed
 from atom.compass.validate import runs
+from compass.cost.records import RUN_FILE, RUN_JSON
 
 #: The `atom` digest of the tree a law's records ran at, before its re-key.
 RECORDS = "829f117e" * 8
@@ -134,11 +134,11 @@ def test_grading_takes_a_law_files_run_and_refuses_a_fit_on_a_trace_it_served(
         path, _ = law_file(tmp_path, r, f"law{i}.json")
         step = step_linear(tmp_path, r).key.token() if form == "token" else path
         flags += ["--step-linear", step, "--host-laws", path]
-    (tmp_path / serve.RUN_FILE).write_text(json.dumps(build(tmp_path, *flags)))
-    (tmp_path / serve.RUN_JSON).write_text("{}")
+    (tmp_path / RUN_FILE).write_text(json.dumps(build(tmp_path, *flags)))
+    (tmp_path / RUN_JSON).write_text("{}")
 
     drive_run.write_grading(tmp_path, None)
 
-    written = json.loads((tmp_path / serve.RUN_JSON).read_text())
+    written = json.loads((tmp_path / RUN_JSON).read_text())
     written["refusals"] = {"count": 0, "steps": 1}
     assert runs._not_graded(written, served) == why

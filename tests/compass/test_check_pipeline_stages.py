@@ -20,9 +20,9 @@ import pytest
 from test_backend_step_roofline_dsa import GLM53, MTP3, PRODUCER
 
 from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
-from atom.compass.bench import ops
 from atom.compass.drive import lacking
 from atom.compass.validate import bound
+from compass.cost import node
 
 LEFT = (
     "the step roofline refuses each step it is asked for, leaving these modules "
@@ -46,9 +46,9 @@ def test_a_pp_side_under_its_partition_walks_every_layer_once_on_its_stage(
     (tmp_path / "config.json").write_text(json.dumps(GLM53))
     monkeypatch.setenv("VLLM_PP_LAYER_PARTITION", ",".join(map(str, partition)))
     args = ["--model", str(tmp_path), *widths, *MTP3, *PRODUCER]
-    child, stages = ops._child, []
+    child, stages = node._child, []
     monkeypatch.setattr(
-        ops, "_child", lambda fn, *a: stages.append(child(fn, *a)) or stages[-1]
+        node, "_child", lambda fn, *a: stages.append(child(fn, *a)) or stages[-1]
     )
 
     assert lacking._unclassified(args, "gfx950") == []
@@ -73,7 +73,7 @@ def stand_in(monkeypatch):
             Module(f"Mystery at model.layers.{stage}.mixer", UNCLASSIFIED),
         ]
 
-    monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
     monkeypatch.setattr(bound, "walked", walked)
     return built
 

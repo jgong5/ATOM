@@ -22,6 +22,7 @@ from atom.compass import run as compass_run
 from atom.compass.clock import NER, TAR
 from atom.compass.run import ENGINE, FRONTEND, TRAFFIC
 from atom.utils import clock
+from compass.core import recording
 
 INF = math.inf
 HTTP, STREAM = "traffic->frontend:http", "frontend->traffic:stream"
@@ -38,7 +39,7 @@ def _serve(monkeypatch, out: Path, client_runs, stop: float, late=None) -> Path:
     run.update(bound_s=100.0, client_runs=None, out_dir=str(out))
     wall = [100.0]
     fake = SimpleNamespace(monotonic=lambda: wall[0], sleep=time.sleep)
-    monkeypatch.setattr(compass_run, "time", fake)
+    monkeypatch.setattr(recording, "time", fake)
     monkeypatch.setattr(clock, "_installed", None)
     authority = compass_run._RecordingAuthority(run)
     now = 0.0  # the client's clock

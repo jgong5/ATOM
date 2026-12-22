@@ -43,12 +43,12 @@ from atom.compass import run as compass_run
 from atom.compass.carriers import tracestate_with
 from atom.compass.clock import NER, LpId
 from atom.compass.detect.scenario import check_run
-from atom.compass.parity import read
-from atom.compass.report import extrapolation
 from atom.compass.runner.overrides import start_on_host
 from atom.utils import CpuGpuBuffer, clock
 from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils
+from compass.cost import extrapolation
+from compass.cost.records import read
 from tests.compass.held_ports import held_ports
 
 #: One request per entry, by its max_tokens; unequal, so one rank finishes first.
@@ -130,7 +130,9 @@ def run_dp_slice(
     (`cost_overrides`), its readings entry published on the machine's arch
     (`publish_entry_on_arch`); the parity record holds every stage's."""
     out.mkdir()
-    with held_ports(2) as (clock_port, port):
+    # A DP master port of its own: ATOM's default, 29500, is every DP run's on
+    # the host, and the CPU gate runs several at once.
+    with held_ports(3) as (clock_port, port, dp_port):
         run_file = _run_file(
             out,
             clock_endpoint=f"tcp://127.0.0.1:{clock_port}",
@@ -144,6 +146,7 @@ def run_dp_slice(
             PYTHONPATH=str(TREE),
             AITER_LOG_LEVEL="WARNING",
             ATOM_COMPASS_PARITY_RECORD=str(out / "parity"),
+            ATOM_DP_MASTER_PORT=str(dp_port),
         )
         args = ["--model", MODEL, "--host", "127.0.0.1", "--server-port", str(port)]
         args += width

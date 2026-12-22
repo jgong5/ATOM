@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 """`compass advice SPACE OUT`'s results: each point's metrics from its client
-export, the frontier, the recommendation, the runner-up, the result table and
-the recommendation's text.
+export, its SLO mark, the frontier and the result table, recommending none.
 
 Each run's client export is `test_validate_curves`' `RECORDS`, every time
 scaled by the run's ``scale`` (`_run`, `_deployment`), with
@@ -13,7 +12,6 @@ at p90 interactivity `I` and p90 TTFT `TTFT`; their p90 end-to-end latency is
 
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -29,11 +27,13 @@ from test_run_step_grid import DOCUMENT
 from test_validate_curves import INFERENCEX, _deployment, _run
 
 from atom.compass import cli
-from atom.compass.advice import check, results, simulate
+from atom.compass.advice import results, simulate
 from atom.compass.advice.space import expand
 from atom.compass.backends.cost import GROUPS
 from atom.compass.drive import lacking
 from atom.compass.validate import curves
+from compass.cost.records import SIDE_LAW
+from compass.engines.atom.advice import check
 
 TOKENS, CACHED = 127300 + 693, 1000
 I, TTFT = INFERENCEX["p90 interactivity"], INFERENCEX["p90 TTFT"]
@@ -230,84 +230,87 @@ def test_the_frontier_holds_exactly_the_points_no_other_dominates(tmp_path):
     assert d["refusal"] == f"coverage report: {REFUSED}, 3 times"
     # A 1P1D point's: a record of the deployment, then each side's fits.
     assert d["made_by"] == [
-        lacking.SIDE_LAW.format(fit=f, side=s)
+        SIDE_LAW.format(fit=f, side=s)
         for s in ("prefill", "decode")
         for f in lacking.FITS.values()
     ]
 
 
+#: The SLO the marks below are read against: a-c2 and c-c1 miss both bounds,
+#: e-c2, with no interactivity, misses that one, and every other point meets it.
+SLO = {"max_ttft_p90_s": 1.7, "min_interactivity_p90": 23}
+
+
 @pytest.mark.parametrize(
-    "slo, best, runner",
-    [
-        # TTFT at most 1.7 s and interactivity at least 23, which e-c2, with
-        # none, misses; at c-c2's concurrency, b-c2, though a-c1 has more
-        # throughput.
-        ({"max_ttft_p90_s": 1.7, "min_interactivity_p90": 23}, "c-c2", "b-c2"),
-        # a-c1 and e-c1 tie on throughput: the first in SPACE's order leads.
-        ({"max_ttft_p90_s": 1.2}, "a-c1", "e-c1"),
-        # No bound: d-c1 would lead, but has a refusal; a-c2 now meets it, and
-        # e-c2 with no interactivity.
-        ({}, "c-c2", "a-c2"),
-        ({"min_interactivity_p90": 2.1 * I}, None, None),
-    ],
+    "slo",
+    [SLO, {"max_ttft_p90_s": 1.2}, {}, {"min_interactivity_p90": 2.1 * I}],
 )
-def test_the_recommendation_and_runner_up_meet_the_slo_and_have_no_refusal(
-    tmp_path, slo, best, runner
+def test_a_point_meets_the_slo_when_it_meets_each_bound_and_its_mark_says_so(
+    tmp_path, slo
 ):
     held = search(tmp_path, CONFIGS, [1, 2], POINTS, slo)
 
-    assert (held["recommendation"], held["runner_up"]) == (best, runner)
-    met = {r["point"] for r in held["rows"] if r["slo_met"]}
+    assert set(held) == {"slo", "backend", "rows"}
     for r in held["rows"]:
         if r["grading"]:
             meets = r["p90 TTFT"] <= slo.get("max_ttft_p90_s", 1e9)
             if (lowest := slo.get("min_interactivity_p90")) is not None:
                 got = r["p90 interactivity"]
                 meets = meets and got is not None and got >= lowest
-            assert (r["point"] in met) == meets, r["point"]
-    assert rows(held)["d-c2"]["slo_met"] is None
-    text = held["text"].splitlines()
-    if best:
-        assert text[0].startswith(f"Recommended: {best[0]} at concurrency {best[-1]}: ")
-        assert text[1].startswith(
-            f"Runner-up: {runner[0]} at concurrency {runner[-1]}: "
-        )
-        assert text[2] == (
-            "Confidence: ungraded; priced estimated 75.0%, unvalidated 25.0%; 7.5% "
-            "of steps extrapolated."
-        )
-        assert text[3] == f"Laws: server {LAW}."
-    else:
-        assert text[0] == "No recommendation: no point meets the SLO with no refusal."
-    assert text[-2:] == [
-        f"Left out: d at concurrency 1: coverage report: {REFUSED}, 3 times",
-        "Left out: d at concurrency 2: failed after 2 tries: client.sh exited 1",
-    ]
+            assert r["slo_met"] == meets, r["point"]
+            assert (r["slo_mark"] == "met") == meets, r["point"]
+    # d-c2 failed: no metrics, so no mark.
+    assert rows(held)["d-c2"]["slo_met"] is rows(held)["d-c2"]["slo_mark"] is None
 
 
-def _numbers(text: str) -> set[str]:
-    """Each number standing alone in `text`, not part of a name or a path."""
-    return set(
-        re.findall(r"(?:(?<=\s)|^)(\d+(?:\.\d+)?%?)(?=[\s,;:)]|\.\s|\.$|$)", text)
-    )
+def test_each_row_s_mark_names_each_bound_it_misses_with_its_value(tmp_path):
+    held = search(tmp_path, CONFIGS, [1, 2], POINTS, SLO)
+
+    # Values as the table shows them: a-c2 at scale 2 and c-c1 at 4, so I/2,
+    # 2 TTFT and I/4, 4 TTFT.
+    under, over = "tok/s/user under 23 tok/s/user", "s over 1.7 s"
+    assert {r["point"]: r["slo_mark"] for r in held["rows"]} == {
+        "a-c1": "met",
+        "a-c2": f"p90 interactivity 19.23 {under}; p90 TTFT 2.230 {over}",
+        "b-c1": "met",
+        "b-c2": "met",
+        "c-c1": f"p90 interactivity 9.62 {under}; p90 TTFT 4.460 {over}",
+        "c-c2": "met",
+        # A coverage report: its mark beside its refusal.
+        "d-c1": "met",
+        "d-c2": None,
+        "e-c1": "met",
+        "e-c2": "p90 interactivity no value, bound 23 tok/s/user",
+    }
+    assert rows(held)["d-c1"]["refusal"] == f"coverage report: {REFUSED}, 3 times"
 
 
-@pytest.mark.parametrize("slo", [{"max_ttft_p90_s": 1.7}, {"max_ttft_p90_s": 1.2}])
-def test_every_number_in_the_text_is_in_the_table(tmp_path, slo):
+@pytest.mark.parametrize(
+    "slo, said",
+    [
+        (SLO, "SLO: p90 interactivity at least 23 tok/s/user, p90 TTFT at most 1.7 s"),
+        ({"max_ttft_p90_s": 1.2}, "SLO: p90 TTFT at most 1.2 s"),
+    ],
+)
+def test_the_lines_are_the_slo_the_table_with_each_mark_and_each_command(
+    tmp_path, slo, said
+):
     held = search(tmp_path, CONFIGS, [1, 2], POINTS, slo)
 
     printed = results.lines(held)
+    assert printed[0] == said
+    assert printed[1] == " | ".join(results.COLUMNS.values())
+    marked = results.COLUMNS["slo_mark"]
+    at = printed[1].split(" | ").index(marked)
     table = printed[2 : 2 + len(held["rows"])]
-    said = _numbers(held["text"])
-    assert {"75.0%", "25.0%", "7.5%", "384", "3"} <= said
-    assert said <= _numbers("\n".join(table))
-    assert printed[0] == f"SLO: p90 TTFT at most {slo['max_ttft_p90_s']:g} s"
-    assert printed[1].split(" | ")[:3] == [
-        "configuration",
-        "concurrency",
-        "throughput per GPU (tok/s/GPU)",
+    assert [line.split(" | ")[at] for line in table] == [
+        r["slo_mark"] or "-" for r in held["rows"]
     ]
-    assert printed[-len(held["text"].splitlines()) :] == held["text"].splitlines()
+    # Then each command that makes what d-c1 lacks, and nothing after them.
+    made = rows(held)["d-c1"]["made_by"]
+    assert printed[2 + len(held["rows"]) :] == [
+        f"d at concurrency 1, made by: {c}" for c in made
+    ]
     assert json.loads((tmp_path / "out" / results.RESULTS).read_text()) == held
 
 
@@ -331,13 +334,8 @@ def test_each_point_not_simulated_is_left_out_with_its_reason_and_command(tmp_pa
         ("f-c1", "missing readings: no entry", [measure]),
         ("g-c1", "refused: RunnerRefusal: no", []),
     ]
-    assert held["text"].splitlines() == [
-        "No recommendation: no point meets the SLO with no refusal.",
-        "Left out: e at concurrency 1: missing a law: no decode vector for rung eager",
-        "Left out: f at concurrency 1: missing readings: no entry",
-        "Left out: g at concurrency 1: refused: RunnerRefusal: no",
-    ]
     assert all(r[k] is None for r in held["rows"] for k in results.METRICS)
+    assert all(r["slo_met"] is r["slo_mark"] is None for r in held["rows"])
     printed = results.lines(held)
     assert f"e at concurrency 1, made by: {calibrate}" in printed
     assert f"f at concurrency 1, made by: {measure}" in printed
@@ -422,7 +420,9 @@ def test_a_search_ends_in_its_results_and_a_changed_slo_simulates_nothing(
     first = advise({"max_ttft_p90_s": 2})
 
     held = rows(first)
-    assert (first["recommendation"], first["runner_up"]) == ("a-c1", "b-c1")
+    assert set(first) == {"slo", "backend", "rows"}
+    marks = [r["slo_mark"] for r in first["rows"]]
+    assert marks == ["met", "met", "met", "met", None, None]
     assert held["a-c1"]["throughput per GPU"] == pytest.approx(TOKENS / 11.65)
     assert held["b-c4"]["refusal"] == f"coverage report: {REFUSED}, 3 times"
     (calibration,) = held["b-c4"]["made_by"]
@@ -441,10 +441,21 @@ def test_a_search_ends_in_its_results_and_a_changed_slo_simulates_nothing(
         "only in its SLO: its results again, nothing checked or simulated\n" in printed
     )
     assert len(starts(tmp_path)) == ran
-    assert (second["recommendation"], second["runner_up"]) == ("b-c1", None)
     met = [r["slo_met"] for r in second["rows"]]
     assert met == [False, False, True, True, None, None]
-    assert "No runner-up: no other configuration's point at concurrency 1" in printed
+    # a-c1's TTFT over the new bound; a-c4, at scale 1.5, misses both.
+    under = "p90 interactivity 25.64 tok/s/user under 30 tok/s/user"
+    assert [r["slo_mark"] for r in second["rows"]] == [
+        "p90 TTFT 1.115 s over 1 s",
+        f"{under}; p90 TTFT 1.672 s over 1 s",
+        "met",
+        "met",
+        None,
+        None,
+    ]
+    # Printed as the lines, then where the results and the dashboard are.
+    said = "\n".join(results.lines(second))
+    assert f"{said}\nthe results in {out / results.RESULTS}\n" in printed
 
     again = advise({"max_ttft_p90_s": 1, "min_interactivity_p90": 30})
 
@@ -856,14 +867,10 @@ def test_a_4p3d_row_names_its_shape_router_each_side_s_share_covered_load_and_pa
     # Neither the decode share past its covered load nor the prefill law's
     # figures past 5% refuse anything: x dominates s.
     assert (x["refusal"], x["frontier"], x["slo_met"]) == (None, True, True)
-    assert (held["recommendation"], held["runner_up"]) == ("x-c512", "s-c512")
+    assert (x["slo_mark"], s["frontier"]) == ("met", False)
     printed = dict(zip([r["point"] for r in held["rows"]], results.lines(held)[2:]))
     router = shlex.join(check.ROUTER)
     assert printed["x-c512"].split(" | ")[-4:] == ["4p3d", router, shares, paired]
-    text = held["text"].splitlines()
-    assert text[0].startswith("Recommended: x at concurrency 512: ")
-    assert text[1] == f"Shape: 4p3d; router arguments: {router}."
-    assert text[2].startswith("Runner-up: s at concurrency 512: ")
     # The one-node row names none of them.
     assert (s["shape"], s["router"], s["shares"], s["paired"]) == (None,) * 4
     assert printed["s-c512"].split(" | ")[-4:] == ["-"] * 4

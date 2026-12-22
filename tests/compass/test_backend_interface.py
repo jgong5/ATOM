@@ -10,8 +10,13 @@ driver, which is where a cheap test stops being run.
 
 The scan reads every module the package held before it moved into the
 layered `compass/` package, each at its new place, as the `atom.compass`
-alias's table names them. It reads nothing else, which is the limit worth
-stating: the property is a property of a *package*, not something a type
+alias's table names them, except those now under `compass.engines`, which are
+engine code; `compass.cost.fallback`, where the step fallback moved to from
+one of them; the step feature providers' interface and the launch features
+read off a view alone; and the registry, the `Deployment` its
+builders read and the step grid and stage-part loaders those builders import.
+It reads nothing else, which is the limit
+worth stating: the property is a property of a *package*, not something a type
 inherits by being passed across the seam. Whoever defines the projection type
 somewhere else owns the same assertion over the package that defines it.
 
@@ -42,10 +47,27 @@ from atom.compass.moved import MOVED
 PACKAGE = pathlib.Path(__file__).resolve().parents[2]
 #: The backend package's modules, by their names under `compass`.
 BACKENDS = sorted(
-    new
-    for old, new in MOVED.items()
-    if old == "atom.compass.backends" or old.startswith("atom.compass.backends.")
+    {
+        new
+        for old, new in MOVED.items()
+        if (old == "atom.compass.backends" or old.startswith("atom.compass.backends."))
+        and not new.startswith("compass.engines.")
+    }
+    | {
+        "compass.cost.fallback",
+        "compass.cost.features",
+        "compass.cost.records",
+        "compass.cost.deployment",
+        "compass.cost.registry",
+        "compass.pricing.step.launch",
+        "compass.pricing.step.stage_parts",
+        "compass.pricing.step.step_grid_load",
+    }
 )
+#: Imported by those modules and not read here: the artifact store and the
+#: node's GPUs and processes, under `compass.cost`, which the compass-layers and
+#: compass-no-atom contracts keep off the engine with no ignore line.
+UNREAD = ("compass.cost.artifacts", "compass.cost.node")
 
 
 class TwoTermBackend(CostBackend):
@@ -114,9 +136,11 @@ def _backend_modules():
 
 def _a_backend(module, node):
     """Whether the import of `module` at `node` reads only backend modules."""
+    if module in UNREAD:
+        return True
     if module in BACKENDS or isinstance(node, ast.Import):
         return module in BACKENDS
-    return all(f"{module}.{alias.name}" in BACKENDS for alias in node.names)
+    return all(f"{module}.{alias.name}" in (*BACKENDS, *UNREAD) for alias in node.names)
 
 
 def test_the_package_was_found():

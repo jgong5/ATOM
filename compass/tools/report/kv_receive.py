@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 from compass.cost.json_file import read_jsonl
-from compass.engines.atom.report.split import STEPS, _side
+from compass.cost.records import STEPS, _side
 from compass.tools.validate.curves import percentile
 
 FILE = "kv_receive.json"

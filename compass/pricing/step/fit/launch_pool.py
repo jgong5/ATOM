@@ -177,12 +177,6 @@ def _covered(iv, a: float, b: float) -> float:
 CAP = 16
 
 
-def _event_constants() -> tuple[int, int]:
-    from compass.engines.atom.runner.pp_send import ipc_constants
-
-    return ipc_constants()
-
-
 def _serve_spans(path: Path) -> tuple[np.ndarray, np.ndarray]:
     """A stage's write tasks ``t_serve_ns`` spans in seconds, by start, and the running maximum of their ends."""
     out = []
@@ -205,11 +199,14 @@ def _in_service(a: np.ndarray, b: np.ndarray, t: float) -> int:
     return int(np.sum(b[lo:j] > t))
 
 
-def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP, clean=None) -> dict:
-    """The labels of one segment: ``stage``, ``kind`` (0 middle, 1 prefill), ``label`` (s) and ``tasks`` arrays; with
-    `clean` (`clean_intervals`), each label less its stage's intervals inside ``[own start, l1]`` and a ``cleaned``
-    array of the seconds taken off."""
-    slots, uses = _event_constants()
+def labels(
+    steps: Path, window: tuple[float, float], events: tuple[int, int], cut=(), cap: int = CAP, clean=None
+) -> dict:
+    """The labels of one segment: ``stage``, ``kind`` (0 middle, 1 prefill), ``label`` (s) and ``tasks`` arrays, a
+    stage's replacement frames left out by the engine's `events`, its ``(SLOTS, EVENT_USES)``; with `clean`
+    (`clean_intervals`), each label less its stage's intervals inside ``[own start, l1]`` and a ``cleaned`` array of
+    the seconds taken off."""
+    slots, uses = events
     period = slots * uses
     files = stage_files(steps)
     lines = [[json.loads(l) for l in open(f) if '"d_busy_ns"' in l] for f in files]
@@ -301,9 +298,9 @@ def fit(segments: dict, how: str, cap: int = CAP) -> tuple[dict, dict]:
     return {**term, "centring": how}, report
 
 
-def of_spec(spec: dict) -> dict:
-    """`labels` of each segment a spec states, at the spec's ``cap`` or `CAP`: each segment's ``name``, ``steps`` (the
-    record's prefill steps directory), ``window`` (``{"raw": <profile_export_raw.jsonl.gz>}``, `raw_window`;
+def of_spec(spec: dict, events: tuple[int, int]) -> dict:
+    """`labels` of each segment a spec states, under the engine's `events` (`labels`), at the spec's ``cap`` or
+    `CAP`: each segment's ``name``, ``steps`` (the record's prefill steps directory), ``window`` (``{"raw": <profile_export_raw.jsonl.gz>}``, `raw_window`;
     ``{"export": <profile_export.jsonl>, "first_step": n}``, `aligned_window`; or ``[t0, t1]`` on the step clock),
     ``cut`` (steps left out) and, under `CLEAN_ENV`, ``clean``."""
     out = {}
@@ -323,5 +320,5 @@ def of_spec(spec: dict) -> dict:
             clean = clean_intervals(Path(seg["clean"]), Path(seg["steps"]))
         elif "clean" in seg:
             raise ValueError(f"segment {seg['name']} names a clean file and {CLEAN_ENV} is unset")
-        out[seg["name"]] = labels(Path(seg["steps"]), window, set(seg.get("cut", ())), cap, clean)
+        out[seg["name"]] = labels(Path(seg["steps"]), window, events, set(seg.get("cut", ())), cap, clean)
     return out

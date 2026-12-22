@@ -7,6 +7,7 @@ Graphs are built by `trace ops`'s own folding; points are published to and
 read back from a real store.
 """
 
+import dataclasses
 import json
 import os
 from concurrent.futures.process import BrokenProcessPool
@@ -31,12 +32,15 @@ from atom.compass.capture import driverless, forward, graph_key
 from atom.compass.capture.forward import decode, prefill, structure
 from atom.compass.capture.graph import Traced, build, to_json
 from atom.compass.fit import ops as fit_ops
-from atom.compass.run import memory, step_grid
+from atom.compass.ir.nodes import Reduced
+from atom.compass.run import memory, step_grid, traced_source
 from atom.compass.runner.overrides import schedulable_ladder
 from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import PINNED
 from atom.config import Config
+from atom.model_ops.attentions.pool_layout.v4_pool_geometry import WindowParams
 from atom.utils import forward_context as fctx
+from compass.cost.artifacts.publishing import op_points
+from compass.engines.atom import capture as trace_ops
 
 CONFIG = SimpleNamespace(
     capture_sizes=[1, 2, 4],
@@ -107,7 +111,7 @@ def bench(tmp_path, monkeypatch):
     )
     run = {
         "device": [{"index": 6, "name": spec.value("device.name")}],
-        "stack": {c: spec.value(f"device.software_pinned_to.{c}") for c in PINNED},
+        "stack": spec.value("device.software_pinned_to"),
         "ptl": "disabled",
         "host_key": {"model": "sha256:" + "0" * 64, "host_cpu": "cpu", "atom": "a"},
         "source": {"revision_kind": "tree", "revision": "a" * 40},
@@ -401,6 +405,54 @@ def test_layers_whose_calls_differ_only_in_a_string_plan_one_point_per_mode(
         rows = shape.tokens if shape.phase == "prefill" else shape.seqs
         kv = ("kv", _t([rows, 8], "activation"))
         calls = [_leaf("atom.swa_write", kv, (slot, value)) for value in values]
+        traced = Traced(f"x tp=1 {shape.phase} eager", str(shape))
+        return json.loads(to_json(build(list(enumerate(calls)), traced)))
+
+    monkeypatch.setattr(ops, "graph", graph)
+    plan = _records(
+        tmp_path / "plan", ([[1, 1000, True]], 2), ([[100, 2100, False]], None)
+    )
+
+    records = _plan(bench, tmp_path, plan)
+
+    points = [(r["shape"], json.dumps(r["context"])) for r in records]
+    assert {points.count(p) for p in points} == {leaves}
+
+
+def _ring(start, slots=133):
+    """A DeepSeek-V4.1 window ring of `slots` rows from row `start` of its
+    pool, as the capture states it."""
+    ring = WindowParams(start, 4096, slots, slots, slots)
+    return Reduced(ops.RING, tuple(dataclasses.asdict(ring).items()))
+
+
+@pytest.mark.parametrize(
+    "op, slot, values, leaves",
+    [
+        ("atom.swa_write", "window", (_ring(1000), _ring(1133)), 1),
+        (
+            "atom.update_compressor_states",
+            "prefix",
+            ("csa2.compress_state_2", "csa2.compress_state_8"),
+            1,
+        ),
+        ("atom.swa_write", "window", (_ring(1000), _ring(1133, 136)), 2),
+    ],
+    ids=["ring_start", "prefix", "ring_slots"],
+)
+def test_v41_writes_differing_only_in_where_a_ring_starts_or_a_name_plan_one_point(
+    bench, tmp_path, monkeypatch, op, slot, values, leaves
+):
+    """DeepSeek-V4.1 passes each layer's window write its layer's ring, which
+    starts past the last layer's in one pool, and each compressor write a
+    `prefix` naming its layer by index: one layer's leaf differs from the next
+    one's only there, so the plan measures one point for both. A ring of
+    another width keeps its writes apart."""
+
+    def graph(store, config, shape, arch=None):
+        rows = shape.tokens if shape.phase == "prefill" else shape.seqs
+        kv = ("kv", _t([rows, 8], "activation"))
+        calls = [_leaf(op, kv, (slot, value)) for value in values]
         traced = Traced(f"x tp=1 {shape.phase} eager", str(shape))
         return json.loads(to_json(build(list(enumerate(calls)), traced)))
 
@@ -958,7 +1010,9 @@ def test_an_integer_activation_indexes_a_dimension_of_one():
 def _publish_graph(store, config, arch, shape):
     """A graph of `shape` keyed on `arch`, its one leaf named for the arch,
     handed off under this process's readings, as `trace ops` hands one off."""
-    key = graph_key(structure(config, shape.phase, device=arch), str(shape))
+    key = graph_key(
+        structure(config, shape.phase, device=arch), str(shape), traced_source()
+    )
     leaf = _leaf(f"aiter.{arch}", ("x", _t([shape.seqs, 8], "activation")))
     store.publish(
         key,
@@ -1073,7 +1127,7 @@ def test_measure_ops_without_enforce_eager_refuses_by_name_and_traces_nothing(
     graph_mode.compilation_config = SimpleNamespace(level=0)
     traced = []
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: graph_mode)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(ops, "_child", lambda fn, argv: traced.append(argv))
     out = tmp_path / "out"
@@ -1106,10 +1160,8 @@ def test_measure_ops_learns_its_kfd_pid_before_atom_config_opens_a_gpu(
         raise InterruptedError
 
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", atom_config)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
-    monkeypatch.setattr(
-        "atom.compass.drive.gpu.kfd_pid", lambda: order.append("kfd_pid")
-    )
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
+    monkeypatch.setattr("compass.cost.node.kfd_pid", lambda: order.append("kfd_pid"))
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     argv = ["--plan", "records", "--store", str(tmp_path / "store")]
     argv += ["--out", str(tmp_path / "out"), "--llc-mib", "256", "--gpu", "0"]
@@ -1129,8 +1181,10 @@ def test_measure_ops_plan_hands_plan_the_atom_arguments_after_the_separator(
     config.compilation_config = SimpleNamespace(level=0)
     got = []
     monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: config)
-    monkeypatch.setattr("atom.compass.drive.gpu.hip_visible", lambda g: "0")
-    monkeypatch.setattr("atom.compass.drive.gpu.quiet", lambda g, out: nullcontext())
+    monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
+    monkeypatch.setattr(
+        "compass.engines.atom.drive.gpu.quiet", lambda g, out: nullcontext()
+    )
     monkeypatch.setattr("atom.compass.drive.identity.identity", lambda *a: {})
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(step_grid, "keyed", lambda c: {})
@@ -1237,7 +1291,7 @@ def test_a_plan_resumed_into_its_out_keeps_both_runs_points_for_fit_ops(
     tokens = {r["token"] for r in records if "refused" not in r}
     assert {json.loads(x)["token"] for x in first.splitlines()} < tokens
     assert (out / "round0" / "ops.jsonl").read_text()  # the first run's, kept
-    got = fit_ops.read(store, [out])[0]
+    got = op_points(store, [out])[0]
     assert {key(p["shape"], p["context"], p["leaf"]).token() for p in got} == tokens
     fit = tmp_path / "fit"
     cli.main(["fit", "ops", str(out), "--store", root, "--out", str(fit)])
@@ -1310,10 +1364,10 @@ def test_a_plan_traces_a_missing_graph_under_atom_s_arguments_and_reads_it_back(
                 applicability=SimpleNamespace(structure=at, shape=shape)
             ), None, {}
 
-    def publish(store, graph, model, declared, tp, atom_args, command):
+    def publish(store, graph, model, declared, tp, atom_args, command, source):
         at = graph.applicability
         published.append((at.structure, tp))
-        key = graph_key(at.structure, str(at.shape))
+        key = graph_key(at.structure, str(at.shape), traced_source())
         store.publish(
             key,
             provenance=stanza("compass trace ops"),
@@ -1329,7 +1383,7 @@ def test_a_plan_traces_a_missing_graph_under_atom_s_arguments_and_reads_it_back(
         return key
 
     def child(fn, *args):
-        if fn is not capture.main:
+        if fn is not trace_ops.main:
             return _bench(fn, *args)
         with (
             patch.object(forward, "capture", trace),

@@ -29,9 +29,12 @@ from test_validate_runs import _aiter
 
 from atom.compass import cli
 from atom.compass.backends.step_labels import CLOCK, TABLE_VERSION, label
-from atom.compass.drive import aiter_jit, gpu, identity, record, serve
+from atom.compass.drive import aiter_jit, identity, record, serve
 from atom.compass.fit.samples import load
 from atom.compass.parity import WRITE_THROUGH
+from compass.cost import node
+from compass.cost.records import PTL_CHANGES, READY_FILE
+from compass.engines.atom.drive import gpu
 
 PLANTED = """\
 import http.server, os, shutil, sys
@@ -321,7 +324,8 @@ def planted_gpu(tmp_path, monkeypatch):
         m: _checkout(tmp_path / m, tag) for m, tag in (("atom", None), ("aiter", "v0"))
     }
     monkeypatch.setattr(identity, "module_root", lambda module: str(trees[module]))
-    monkeypatch.setattr(identity, "PCI", str(tmp_path / "pci"))
+    monkeypatch.setattr(node, "module_root", lambda module: str(trees[module]))
+    monkeypatch.setattr(node, "PCI", str(tmp_path / "pci"))
     (tmp_path / "rocm" / ".info").mkdir(parents=True)
     (tmp_path / "rocm" / ".info" / "version").write_text("7.2.4\n")
     monkeypatch.setenv("ROCM_PATH", str(tmp_path / "rocm"))
@@ -425,7 +429,7 @@ def test_a_record_binds_the_host_it_names_which_its_url_names(tmp_path, planted_
         f"record --gpu 7 --host 127.0.0.2 --out {out} -- --model {planted_gpu}".split()
     )
 
-    url = json.loads((out / serve.READY_FILE).read_text())["url"]
+    url = json.loads((out / READY_FILE).read_text())["url"]
     assert url.startswith("http://127.0.0.2:")
 
 
@@ -563,7 +567,7 @@ def test_a_record_whose_card_flips_ptl_while_it_serves_is_refused_by_both_fits(
     cli.main(f"record --gpu 7 --out {out} -- --model {planted_gpu}".split())
 
     run = json.loads((out / "run.json").read_text())
-    [change] = run[identity.PTL_CHANGES]
+    [change] = run[PTL_CHANGES]
     assert (change["from"], change["to"], run["ptl"]) == (
         "enabled",
         "disabled",

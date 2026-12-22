@@ -163,6 +163,9 @@ def drive(directory, monkeypatch, kept):
         assert len(replies) < 400, "the driven sequence does not terminate"
         scheduled = scheduler.schedule()
         if scheduled is None or scheduled[0] is None or not scheduled[0].req_ids:
+            # ATOM's `flush_owed_output` (upstream PR 4289)
+            if scheduler.owes_output():
+                scheduler.postprocess((), r.flush_deferred_output(), batch=None)
             continue
         batch, seqs = scheduled
         if not kept:
@@ -219,7 +222,7 @@ def test_a_term_is_taken_back_only_at_the_same_count_and_hull_verdicts():
 
     def priced(*contexts):
         rows = tuple(RequestShape(1, c, True) for c in contexts)
-        return {t.name: t for t in backend.price(BatchView(rows, capture_rung=2)).terms}
+        return {t.name: t for t in backend.price(BatchView(rows, graph_rows=2)).terms}
 
     inside, again = priced(20, 20), priced(20, 20)
     deeper = priced(21, 20)

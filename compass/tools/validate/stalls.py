@@ -70,7 +70,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from compass.cost.json_file import read_jsonl
-from compass.engines.atom.parity.client_run import RAW
+from compass.cost.records import RAW
 from compass.engines.atom.report.split import _client
 from compass.pricing.step.step_linear_fit import PAUSE_S
 

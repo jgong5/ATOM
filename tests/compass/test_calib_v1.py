@@ -26,6 +26,7 @@ from atom.compass.backends.step_linear import (
     hull_axes,
 )
 from atom.compass.calib import columns, deploy, design
+from atom.compass.drive.runfile import _engine_args
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -226,10 +227,13 @@ def test_the_kv_pool_is_a_number_or_a_run_json_engines(tmp_path, monkeypatch):
     (tmp_path / "run.json").write_text(json.dumps(run))
     monkeypatch.setenv("CALIB_RUN", str(tmp_path))
     assert deploy.kv_tokens(5000, 128) == 5000
-    assert deploy.kv_tokens({"run_json": "$CALIB_RUN/run.json"}, 128) == 64000
+    assert (
+        deploy.kv_tokens({"run_json": "$CALIB_RUN/run.json"}, 128, _engine_args)
+        == 64000
+    )
     raw = _config()
     raw["deployment"] = {**DEPLOYMENT, "kv_tokens": {"run_json": "$CALIB_RUN/run.json"}}
-    cfg = deploy.parse(raw)
+    cfg = deploy.parse(raw, engine_args=_engine_args)
     assert cfg.deployment.kv_tokens == 64000
     assert cfg.raw["deployment"]["kv_tokens"] == 64000  # stated plain
 
@@ -338,7 +342,7 @@ def _record_dir(
 
 
 def test_a_record_states_its_deployment(tmp_path):
-    got = deploy.from_record(_record_dir(tmp_path))
+    got = deploy.from_record(_record_dir(tmp_path), _engine_args)
     assert got == {
         "max_num_seqs": 32,
         "max_num_batched_tokens": 8192,
@@ -372,20 +376,26 @@ def test_a_dcp_record_s_kv_pool_holds_its_width_times_one_gpu_s_tokens(
     run = json.loads((rec / "run.json").read_text())
     run["engine"] |= {"num_kvcache_blocks": 5929, "kv_cache_block_size": 128}
     (rec / "run.json").write_text(json.dumps(run))
-    got = deploy.from_record(rec)
+    got = deploy.from_record(rec, _engine_args)
     assert (got["dcp"], got["block_size"]) == (8, 128)
     assert got["kv_tokens"] == 5929 * 128 * 8 == 6_071_296
     assert deploy.pool_tokens(5929, 128, 1) == 758_912
     monkeypatch.setenv("CALIB_RUN", str(rec))
-    assert deploy.kv_tokens({"run_json": "$CALIB_RUN/run.json"}, 64) == 6_071_296
+    assert (
+        deploy.kv_tokens({"run_json": "$CALIB_RUN/run.json"}, 64, _engine_args)
+        == 6_071_296
+    )
     raw = _config()
     raw["deployment"] = {"from_record": str(rec), "trace_model": "k"}
-    assert deploy.parse(raw).deployment.kv_tokens == 6_071_296
+    assert deploy.parse(raw, engine_args=_engine_args).deployment.kv_tokens == 6_071_296
     one = _record_dir(tmp_path / "dcp1", serve=["-tp", "4"])
-    got = deploy.from_record(one)
+    got = deploy.from_record(one, _engine_args)
     assert (got["dcp"], got["kv_tokens"]) == (1, 1000 * 64)
     monkeypatch.setenv("CALIB_RUN", str(one))
-    assert deploy.kv_tokens({"run_json": "$CALIB_RUN/run.json"}, 128) == 64000
+    assert (
+        deploy.kv_tokens({"run_json": "$CALIB_RUN/run.json"}, 128, _engine_args)
+        == 64000
+    )
 
 
 #: The engine of a DeepSeek-V4-Flash record at ``-tp 1 -pcp 2``: one DP rank, no
@@ -423,14 +433,16 @@ def test_a_pcp_record_states_its_width_and_one_gpu_s_kv_pool(tmp_path):
     from atom.model_engine.arg_utils import EngineArgs
 
     rec = _pcp_record(tmp_path / "pcp2")
-    got = deploy.from_record(rec)
+    got = deploy.from_record(rec, _engine_args)
     assert (got["pcp"], got["dcp"], got["dp"], got["tp"]) == (2, 1, 1, 1)
     assert got["kv_tokens"] == 168969 * 256
     assert got["drafts"] == 0 and got["prefill_buckets"] == []
     raw = _config()
     raw["deployment"] = {"from_record": str(rec), "trace_model": "v"}
-    assert deploy.parse(raw).deployment.pcp == 2
-    one = deploy.from_record(_record_dir(tmp_path / "pcp1", serve=["-tp", "4"]))
+    assert deploy.parse(raw, engine_args=_engine_args).deployment.pcp == 2
+    one = deploy.from_record(
+        _record_dir(tmp_path / "pcp1", serve=["-tp", "4"]), _engine_args
+    )
     assert one["pcp"] == EngineArgs.prefill_context_parallel_size == 1
 
 
@@ -443,7 +455,7 @@ def test_the_pcp_config_generates_against_a_pcp_record(tmp_path):
     run["engine"] |= {"max_num_seqs": 64, "ladder": [1, 2, 4, 8, 16, 32, 64]}
     (rec / "run.json").write_text(json.dumps(run))
     path = ROOT / "scripts" / "compass" / "calib" / "cellP_v4flash.json"
-    cfg = deploy.load(path, record=rec)
+    cfg = deploy.load(path, record=rec, engine_args=_engine_args)
     dep = cfg.deployment
     assert (dep.pcp, dep.dp, dep.max_num_seqs) == (2, 1, 64)
     assert dep.kv_tokens == 168969 * 256
@@ -456,7 +468,9 @@ def test_the_pcp_config_generates_against_a_pcp_record(tmp_path):
 
 
 def test_a_kda_model_hits_at_its_state_checkpoint_and_acceptance_falls_back(tmp_path):
-    got = deploy.from_record(_record_dir(tmp_path, kda=True, forced=False, cal=True))
+    got = deploy.from_record(
+        _record_dir(tmp_path, kda=True, forced=False, cal=True), _engine_args
+    )
     assert got["moe_routing"] == [32, 8] and got["prefix_unit"] == 4096
     assert got["acceptance"] == pytest.approx(1 + (1 * 1 + 2 * 3) / 4)
 
@@ -467,10 +481,12 @@ def test_a_serve_line_reads_as_atoms_parser_reads_it(tmp_path):
     from atom.model_engine.arg_utils import EngineArgs
 
     short = ["-tp", "4", "-dcp", "2", "--attn_prefill_chunk_size=8192"]
-    got = deploy.from_record(_record_dir(tmp_path / "short", kda=True, serve=short))
+    got = deploy.from_record(
+        _record_dir(tmp_path / "short", kda=True, serve=short), _engine_args
+    )
     assert (got["dcp"], got["chunk"]) == (2, 8192)
     assert got["prefix_unit"] == EngineArgs.state_checkpoint_interval_tokens
-    got = deploy.from_record(_record_dir(tmp_path / "bare", serve=[]))
+    got = deploy.from_record(_record_dir(tmp_path / "bare", serve=[]), _engine_args)
     assert got["chunk"] == EngineArgs.attn_prefill_chunk_size
     assert got["dcp"] == EngineArgs.decode_context_parallel_size
     assert "prefix_unit" not in got  # not a KDA model: the block
@@ -485,7 +501,7 @@ def test_a_kda_model_refuses_a_checkpoint_interval_below_one_token(tmp_path):
         flags = ["--state-checkpoint-interval-tokens", interval]
         rec = _record_dir(tmp_path / interval, kda=True, serve=flags)
         with pytest.raises(ValueError, match="no fixed unit"):
-            deploy.from_record(rec)
+            deploy.from_record(rec, _engine_args)
 
 
 def test_a_field_beside_from_record_overrides_it_and_a_given_record_replaces_the_config(
@@ -498,17 +514,24 @@ def test_a_field_beside_from_record_overrides_it_and_a_given_record_replaces_the
         "max_num_seqs": 16,
         "trace_model": "m",
     }
-    cfg = deploy.parse(raw)
+    cfg = deploy.parse(raw, engine_args=_engine_args)
     dep = cfg.deployment
     assert dep.max_num_seqs == 16 and dep.trace_model == "m"
     assert dep.rungs == (1, 2, 4, 8, 16, 32) and dep.dcp == 2
     assert cfg.raw["deployment"]["kv_tokens"] == 128000  # stated plain, at DCP 2
     raw["deployment"] = dict(DEPLOYMENT)
-    followed = deploy.parse(raw, record=rec).deployment
+    followed = deploy.parse(raw, record=rec, engine_args=_engine_args).deployment
+    with pytest.raises(ValueError, match="engine's parser"):
+        deploy.parse(raw, record=rec)
     assert followed.max_num_seqs == 32 and followed.dp == 4 and followed.dcp == 2
     assert followed.trace_block == 64  # what a record does not state stays the config's
     (tmp_path / "cfg.json").write_text(json.dumps(raw))
-    assert deploy.load(tmp_path / "cfg.json", record=rec).deployment == followed
+    assert (
+        deploy.load(
+            tmp_path / "cfg.json", record=rec, engine_args=_engine_args
+        ).deployment
+        == followed
+    )
 
 
 # -- the columns --------------------------------------------------------------
@@ -556,15 +579,15 @@ def test_a_column_the_backend_prices_takes_the_backends_value_on_the_same_step()
     dep = _dep()
     decode = BatchView(
         tuple(RequestShape(2, c, True) for c in (1000, 2000, 3000)),
-        capture_rung=4,
-        moe_rows=16,
+        graph_rows=4,
+        moe_routed_rows=16,
         moe_tokens=10,
         produces_output=True,
         dp_rank=0,
     )
     prefill = BatchView(
         (RequestShape(300, 1300, False), RequestShape(100, 100, False)),
-        moe_rows=900,
+        moe_routed_rows=900,
         group_max_tokens=450,
         prefill_duty=0.25,
         produces_output=True,
@@ -593,8 +616,8 @@ def test_an_opt_in_column_the_backend_lacks_is_counted_by_its_provisional_defini
     dep = _dep()
     view = BatchView(
         (RequestShape(2, 1000, True), RequestShape(2, 3000, True)),
-        capture_rung=4,
-        moe_rows=4 * 2 * 2,
+        graph_rows=4,
+        moe_routed_rows=4 * 2 * 2,
         moe_tokens=10,
         produces_output=True,
         dp_rank=0,
@@ -612,7 +635,7 @@ def test_an_opt_in_column_the_backend_lacks_is_counted_by_its_provisional_defini
     gather = ["step", "gather_rows", "moe_imbalance"]
     eager = BatchView(
         (RequestShape(2000, 2000, False),),
-        moe_rows=3000,
+        moe_routed_rows=3000,
         group_max_tokens=2000,  # past the largest bucket: the variable-length gather
         produces_output=True,
         dp_rank=0,
@@ -621,7 +644,7 @@ def test_an_opt_in_column_the_backend_lacks_is_counted_by_its_provisional_defini
     assert columns.values(eager, "prefill", gather, dep, 0.5) == (1.0, 3000.0, 0.0)
     graphed = BatchView(
         (RequestShape(450, 450, False),),
-        moe_rows=800,
+        moe_routed_rows=800,
         group_max_tokens=450,
         produces_output=True,
         dp_rank=0,
@@ -642,7 +665,7 @@ def test_a_provisional_gather_counts_no_rows_on_one_rank_as_the_backend_does():
     for peak, moe in ((450, 800), (2000, 3000)):  # a token graph, then eager
         group = BatchView(
             (RequestShape(peak, peak, False),),
-            moe_rows=moe,
+            moe_routed_rows=moe,
             group_max_tokens=peak,
             produces_output=True,
             dp_rank=0,
@@ -682,7 +705,7 @@ def test_the_peer_share_and_eager_dummy_indicators_are_counted_as_the_backend_pr
     def own(peers, tokens=2000):
         return BatchView(
             (RequestShape(tokens, tokens, False),),
-            moe_rows=tokens + peers,
+            moe_routed_rows=tokens + peers,
             group_max_tokens=tokens,  # past the largest bucket: the step runs eagerly
             produces_output=True,
             group_tail=True,
@@ -731,7 +754,7 @@ def test_rowmod_is_the_backends_column_and_refuses_without_its_laws_modulus():
     assert columns.provisional("decode", ["step", "context", "rowmod"]) == []
     view = BatchView(
         (RequestShape(2, 1000, True), RequestShape(2, 3000, True)),
-        capture_rung=2,
+        graph_rows=2,
         produces_output=True,
         dp_rank=0,
     )

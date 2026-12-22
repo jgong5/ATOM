@@ -6,7 +6,7 @@ every forward, saved at midstep checkpoints, forked off a prefix-cache hit and
 moved between slots, and their prefill recurrence runs each row in chunks of
 `KDA_CHUNK` tokens. `runner.projection.kda_counts` reads that work off the
 scheduled batch for a real record and a simulated run alike, as the view's
-`kda`, and `compass fit steps --model` adds the prefill vector's `KDA` columns
+`recurrent_state`, and `compass fit steps --model` adds the prefill vector's `KDA` columns
 over it for a model with KDA layers.
 
 The records are written from a known law whose prefill pays a cost per chunk,
@@ -49,8 +49,8 @@ from atom.compass.backends.step_linear_fit import (
     main,
     mark_held_out,
 )
-from atom.compass.parity import read
 from atom.compass.runner.projection import kda_counts
+from compass.cost.records import read
 
 PREFILL = {
     "step": 0.02,
@@ -160,11 +160,13 @@ def test_the_fit_recovers_the_kda_state_work_and_the_chunks_padding(tmp_path):
     backend = StepLinearBackend(StepLinearLaw(law))
     for rows, rung, seconds, counts in steps[:-1]:
         view = BatchView(
-            tuple(RequestShape(*r) for r in rows), capture_rung=rung, kda=counts
+            tuple(RequestShape(*r) for r in rows),
+            graph_rows=rung,
+            recurrent_state=counts,
         )
         assert backend.price(view).seconds == pytest.approx(seconds, rel=1e-6)
     priced = backend.price(
-        BatchView((RequestShape(100, 100, False),), kda=(1, 0, 0, 0))
+        BatchView((RequestShape(100, 100, False),), recurrent_state=(1, 0, 0, 0))
     )
     assert priced.terms[-1].name == "prefill.kda_pad_blocks"
     assert priced.terms[-1].seconds == pytest.approx(CHUNK_S * 28 / KDA_CHUNK, rel=1e-5)
@@ -292,21 +294,25 @@ def test_fit_steps_model_turns_the_columns_on_for_a_model_with_kda_layers(tmp_pa
     from test_memory_readings import CONFIG_JSON
 
     from atom.compass.fit.steps import _model_kda
+    from compass.engines.atom.fit import model_config
 
     kimi, other = tmp_path / "kimi", tmp_path / "other"
     for directory, config in ((kimi, KIMI_JSON), (other, CONFIG_JSON)):
         directory.mkdir()
         (directory / "config.json").write_text(config.read_text())
-    assert _model_kda(str(kimi)) and not _model_kda(str(other))
+    assert _model_kda(str(kimi), model_config)
+    assert not _model_kda(str(other), model_config)
 
 
 def test_a_data_parallel_dummy_runs_no_state_work_beside_a_kda_peer():
     from atom.compass.backends.step_linear import dummy_view, kda_columns
 
-    peer = BatchView((RequestShape(300, 300, False),), kda=(1, 1, 0, 2))
-    assert dummy_view(peer).kda == (0, 0, 0, 0)
+    peer = BatchView((RequestShape(300, 300, False),), recurrent_state=(1, 1, 0, 2))
+    assert dummy_view(peer).recurrent_state == (0, 0, 0, 0)
     assert kda_columns(dummy_view(peer)) == (0, 0, 0, 0, 0.0)
-    assert dummy_view(BatchView((RequestShape(300, 300, False),))).kda is None
+    assert (
+        dummy_view(BatchView((RequestShape(300, 300, False),))).recurrent_state is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -314,9 +320,9 @@ def test_a_data_parallel_dummy_runs_no_state_work_beside_a_kda_peer():
 )
 def test_a_view_refuses_kda_that_is_not_four_counts(kda):
     with pytest.raises(ValueError, match="is not four counts"):
-        BatchView((RequestShape(100, 100, False),), kda=kda)
-    view = BatchView((RequestShape(100, 100, False),), kda=[1, 0, 0, 2])
-    assert view.kda == (1, 0, 0, 2)
+        BatchView((RequestShape(100, 100, False),), recurrent_state=kda)
+    view = BatchView((RequestShape(100, 100, False),), recurrent_state=[1, 0, 0, 2])
+    assert view.recurrent_state == (1, 0, 0, 2)
 
 
 def test_each_held_out_run_is_priced_by_the_kda_columns_of_the_others_law(tmp_path):
@@ -355,9 +361,9 @@ def test_compass_fit_steps_model_fits_a_kda_model_s_columns_and_states_their_chu
     import test_fit_steps as command
     from test_artifact_store import AITER_ROOT, ATOM_ROOT
 
-    from atom.compass.fit import publish
+    from compass.cost.artifacts import publishing
 
-    monkeypatch.setattr(publish, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
+    monkeypatch.setattr(publishing, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
     steps = _steps(8)
     kimi = command.kimi(linear_attn_config={"kda_layers": [1, 2, 3]})
     for name, config, kda in (("kimi", kimi, True), ("moe", command.MOE, False)):

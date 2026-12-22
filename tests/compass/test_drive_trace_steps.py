@@ -30,7 +30,6 @@ from test_drive_runfile import build
 from test_memory_readings import DOCUMENT
 from test_parity_record import LADDER, _drive
 
-from atom.compass import parity
 from atom.compass.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -47,6 +46,8 @@ from atom.compass.bench import measure
 from atom.compass.drive import serve, trace_steps
 from atom.compass.parity.served import served
 from atom.compass.run.step_grid import keyed_of
+from compass.cost import records
+from compass.cost.records import READY_FILE, RUN_FILE, RUN_JSON, STEPS
 
 TREE = Path(__file__).resolve().parents[2]
 #: run.json's identity, as `serve` writes it once its server stops.
@@ -100,16 +101,16 @@ def stub(tmp_path, k: int) -> Path:
 def stopped(tmp_path, monkeypatch, ranks, **drive) -> tuple[Path, dict]:
     """A stopped server's `--out`: the record `ranks` drives, and run.json."""
     out = tmp_path / "out"
-    built = _drive(out / serve.STEPS, monkeypatch, ranks, **drive)
+    built = _drive(out / STEPS, monkeypatch, ranks, **drive)
     # Each request is named with the response id its client saw, as the API
     # server's requests are.
-    for path in (out / serve.STEPS).glob("dp*[0-9].jsonl"):
+    for path in (out / STEPS).glob("dp*[0-9].jsonl"):
         lines = [json.loads(line) for line in path.read_text().splitlines()]
         for line in lines:
             for named in line["named"]:
                 named.append(f"cmpl-{named[0]}")
         path.write_text("".join(json.dumps(line) + "\n" for line in lines))
-    (out / serve.RUN_JSON).write_text(json.dumps(IDENTITY))
+    (out / RUN_JSON).write_text(json.dumps(IDENTITY))
     return out, built
 
 
@@ -206,10 +207,10 @@ def test_each_dp_rank_publishes_its_steps_engine_and_requests(tmp_path, monkeypa
             ("engine", "json", f"dp{rank.dp}.engine.json"),
         ):
             body = read.read_member(stem, rank, extension)
-            assert body == (out / serve.STEPS / name).read_bytes()
+            assert body == (out / STEPS / name).read_bytes()
             (unpacked / name).write_bytes(body)
-    record = parity.read(out / serve.STEPS)
-    assert parity.read(unpacked) == record
+    record = records.read(out / STEPS)
+    assert records.read(unpacked) == record
     named = {
         r: sorted({row[0] for step in steps for row in step["batch"]})
         for r, steps in record.items()
@@ -222,7 +223,7 @@ def test_each_dp_rank_publishes_its_steps_engine_and_requests(tmp_path, monkeypa
     assert len(named[0]) == 2 and len(named[1]) == 1
     every = json.dumps(sorted(named[0] + named[1])).encode()
     assert key.values["workload"] == "sha256:" + hashlib.sha256(every).hexdigest()
-    engine = json.loads((out / serve.STEPS / "dp0.engine.json").read_text())
+    engine = json.loads((out / STEPS / "dp0.engine.json").read_text())
     stated = json.loads(key.values["engine_config"])
     assert stated == {k: engine[k] for k in stated}
     assert {"max_num_seqs", "num_kvcache_blocks"}.isdisjoint(stated)
@@ -237,8 +238,8 @@ def test_measure_steps_reads_a_published_population_by_its_token(tmp_path, monke
     store, engine = ArtifactStore(run["store"]), json.loads(key.values["engine_config"])
     source, lines, stated = measure._read(key.token(), store, [], None, engine, {})
     assert source == str(key)
-    assert stated == json.loads((out / serve.STEPS / "dp0.engine.json").read_text())
-    assert lines == served(out / serve.STEPS)[0]
+    assert stated == json.loads((out / STEPS / "dp0.engine.json").read_text())
+    assert lines == served(out / STEPS)[0]
 
 
 def test_a_population_loads_under_its_runs_readings_and_not_another_engine(
@@ -248,7 +249,7 @@ def test_a_population_loads_under_its_runs_readings_and_not_another_engine(
     run = build(tmp_path, "--step-stub", str(stub(tmp_path, 0)))
     key = trace_steps.publish(out, run, "compass trace steps")
 
-    stated = json.loads((out / serve.STEPS / "dp0.engine.json").read_text())
+    stated = json.loads((out / STEPS / "dp0.engine.json").read_text())
     # The row reads the source, the model and the engine config; the rest is any.
     readings = Conditions.of(
         software_stack="any",
@@ -312,7 +313,7 @@ def test_trace_steps_serves_simulated_and_publishes_what_its_server_recorded(
     trace_steps.main([*flags, "--", "--model", str(tmp_path)])
 
     out = tmp_path / "out"
-    run = json.loads((out / serve.RUN_FILE).read_text())
+    run = json.loads((out / RUN_FILE).read_text())
     assert run["client_runs"] is None and run["out_dir"] == str(out)
     printed = capsys.readouterr().out
     token = printed.rsplit(" as ", 1)[1].strip()
@@ -351,11 +352,11 @@ def test_a_simulated_server_serves_a_client_and_publishes_its_steps(tmp_path):
     )
     try:
         for _ in range(1800):
-            if (out / serve.READY_FILE).exists():
+            if (out / READY_FILE).exists():
                 break
             assert driver.poll() is None, driver.communicate()[1][-4000:]
             time.sleep(0.5)
-        ready = json.loads((out / serve.READY_FILE).read_text())
+        ready = json.loads((out / READY_FILE).read_text())
         run = json.loads(Path(ready["run_file"]).read_text())
         port = int(ready["url"].rsplit(":", 1)[1])
         Traffic(run, port, driver).run()

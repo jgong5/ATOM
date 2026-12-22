@@ -99,14 +99,15 @@ import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from compass.core.recording import write_whole
 from compass.cost.artifacts import ArtifactStore, Kind
+from compass.cost.records import RUN_FILE, RUN_JSON, STEPS, group_peaks
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
+from compass.engines.atom.features import tbo_split
 from compass.engines.atom.run import OP_GRAPH, PRICE_LIST, STEP_GRID, step_grid
-from compass.engines.atom.validate.bound import _split
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
-from compass.pricing.step.step_labels import group_peaks
 
 PROG = "compass run"
 #: The engine fields that shape a step's batches: the scheduler's bounds, the
@@ -341,7 +342,7 @@ def measured(record, atom_args, ranks: int) -> list[float]:
                 f"state --spec-decode-acceptance-{knob} too"
             )
     width = engine.num_speculative_tokens if engine.method else 0
-    steps = Path(record) / serve.STEPS
+    steps = Path(record) / STEPS
     drawn = any(steps.glob(compass_run.ACCEPTANCE_FILE.format("*")))
     files = compass_run.acceptance_files(record, ranks) if drawn else []
     if missing := [p.name for p in files if not p.is_file()]:
@@ -418,7 +419,7 @@ def _ep_width(atom_args, machine) -> int:
     """`run.ep_width` of the model ATOM's arguments `atom_args` build on the meta
     device of `machine`'s arch, in a process of its own: the build declares a
     device process-wide, which the server this process starts must not inherit."""
-    from compass.engines.atom.bench.ops import _child
+    from compass.cost.node import _child
 
     return _child(_built_ep_width, atom_args, machine.value("device.arch"))
 
@@ -452,14 +453,14 @@ def op_coverage(backend, steps) -> dict:
         split = line.get("tbo_tokens")
         view = BatchView(
             tuple(RequestShape(*row) for row in line["rows"]),
-            capture_rung=line["rung"],
-            moe_rows=line.get("moe_rows"),
-            draft_moe_rows=line.get("draft_moe_rows"),
+            graph_rows=line["rung"],
+            moe_routed_rows=line.get("moe_rows"),
+            draft_moe_routed_rows=line.get("draft_moe_rows"),
             draft_bs=line.get("draft_bs"),
             draft_rows=line.get("draft_rows"),
             target_bs=line.get("target_bs"),
             produces_output=line["produces_output"],
-            tbo_tokens=split and tuple(map(tuple, split)),
+            micro_batch_tokens=split and tuple(map(tuple, split)),
             dp_rank=split and line.get("dp_rank"),
             group_max_tokens=line.get("group_max_tokens"),
         )
@@ -495,15 +496,15 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     less DP's dummy runs, each named `<name> dp<r> step <n>`; a rank whose
     engine states other `SHAPING` fields than `here` refuses, naming each.
     Whatever a line states, its `tbo_tokens` is, under two-batch overlap
-    (`tbo`, ATOM's `enable_tbo`), the split `bound._split` agrees over every
+    (`tbo`, ATOM's `enable_tbo`), the split `features.tbo_split` agrees over every
     rank's line at that step, one rank's included, else None; and its
     `group_max_tokens`, in a DP group, the most tokens a rank's line runs at
-    that step (`step_labels.group_peaks`), else None."""
+    that step (`records.group_peaks`), else None."""
     path = Path(name)
-    if (path / serve.RUN_JSON).is_file():
+    if (path / RUN_JSON).is_file():
         records = {
             int(p.stem[2:]): (p.read_text(), p.with_suffix(".engine.json").read_text())
-            for p in (path / serve.STEPS).glob("dp*[0-9].jsonl")
+            for p in (path / STEPS).glob("dp*[0-9].jsonl")
         }
     else:
         entry = store.read(store.key_from_token(Kind.SHAPE_POPULATION, name))
@@ -531,7 +532,7 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     # Dummy runs join the split, and a step some rank lacks splits none, as
     # `trace ops --population` reads it.
     every = set.intersection(*map(set, at.values())) if tbo and at else ()
-    splits = {n: _split([r[n] for r in at.values()]) for n in every}
+    splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
     ran = ([s for s in r.values() if "rows" in s] for r in at.values())
     peaks = group_peaks(ran) if len(at) > 1 else {}
     return [
@@ -551,7 +552,7 @@ def _config(atom_args, arch: str | None = None):
     if arch is not None:
         from transformers.dynamic_module_utils import init_hf_modules
 
-        from compass.engines.atom.bench.ops import _child
+        from compass.cost.node import _child
 
         # A model's remote code loads in the child, which writes it to
         # transformers' module cache; its config classes load here from there.
@@ -584,10 +585,10 @@ def write_grading(out, report, side=None) -> None:
     and hand-ins in its run file's ``out_dir``, its own engine's of a
     deployment's prefill (`side` ``P``) or decode (``D``) instance."""
     out = Path(out)
-    run = json.loads((out / serve.RUN_FILE).read_text())
+    run = json.loads((out / RUN_FILE).read_text())
     where = Path(run.get("out_dir", out))
     first = where / compass_run.CLIENT_DIR.format(0) / compass_run.SUMMARY_FILE
-    written = json.loads((out / serve.RUN_JSON).read_text())
+    written = json.loads((out / RUN_JSON).read_text())
     engine = compass_run.ENGINE.name + (f"-{side}" if side else "")
     engines = where.glob(compass_run.LP_FILE.format(f"{engine}*"))
     memory = [json.loads(p.read_text()).get("memory") or {} for p in engines]
@@ -604,4 +605,4 @@ def write_grading(out, report, side=None) -> None:
     if first.is_file():
         summary = json.loads(first.read_text())
         written["refusals"] = summary["schedule"]["refusals"]
-    compass_run._write_whole(out / serve.RUN_JSON, json.dumps(written))
+    write_whole(out / RUN_JSON, json.dumps(written))

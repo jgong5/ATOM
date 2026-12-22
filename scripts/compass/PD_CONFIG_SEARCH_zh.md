@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Compass PD 配比 + 并行寻优指南
 
-本指南从一份 P/D 分离部署的 recipe 出发，得到 Compass 为它推荐的配置：起几个 prefill 实例、几个 decode 实例（P/D 配比，xPyD），以及每个实例的并行方式。它把 `compass advice` 的参考文档 [ADVICE.md](ADVICE.md) 的步骤按 P/D 寻优的顺序排好，并走完一个完整案例：[最新栈上的 DeepSeek-V4.1-Flash](#完整案例最新栈上的-deepseek-v41-flash)。人和 agent 走同样的步骤；agent 另外加载 [compass-advice skill](../../.claude/skills/compass-advice/SKILL_zh.md)，并遵守 ADVICE.md 的 [With an agent](ADVICE.md#with-an-agent) 规则。[English](PD_CONFIG_SEARCH.md)。
+本指南从一份 P/D 分离部署的 recipe 出发，得到 Compass 为它仿真的各个配置，每个都带 SLO 标记，由你从中选择：起几个 prefill 实例、几个 decode 实例（P/D 配比，xPyD），以及每个实例的并行方式。Compass 不推荐任何配置。它把 `compass advice` 的参考文档 [ADVICE.md](ADVICE.md) 的步骤按 P/D 寻优的顺序排好，并走完一个完整案例：[最新栈上的 DeepSeek-V4.1-Flash](#完整案例最新栈上的-deepseek-v41-flash)。人和 agent 走同样的步骤；agent 另外加载 [compass-advice skill](../../.claude/skills/compass-advice/SKILL_zh.md)，并遵守 ADVICE.md 的 [With an agent](ADVICE.md#with-an-agent) 规则。[English](PD_CONFIG_SEARCH.md)。
 
 ## 寻优依据什么
 
@@ -36,7 +36,7 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 - **每个并发一个候选**，当 recipe 在不同并发下设不同的值时：一个 space 里的每个候选都跑 `workload` 列出的每个并发，而一侧多于一个实例时 `per_concurrency` 系数不能表达它，所以每个并发写一个 space 文件。
 - **KV 链路和 Store。** `machine.network` 指定 KV 在节点间走的链路，`mooncake_store` 指定 Store 的计价条目，两者都拟合自这一对的 1P1D 录制（[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)）。
 - **实例从所在节点拿的值**作为 departure 写出，附原因，按 ADVICE.md 的 [What a space file leaves out](ADVICE.md#what-a-space-file-leaves-out)；多节点 recipe 还包括地址、端口、选卡、网卡和 Mooncake 传输变量，[模板](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 逐条列出。
-- **由用户决定的**要问，不能替用户选：recipe 没给的值；集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 EPLB（[FAQ](#faq拒绝和卡住)）；以及它不建模、检查却一声不吭放过的设置，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。问用户是作为 departure 去掉它，让每个 decode 实例只开一个 API server，还是保留它，而本分支没有任何部分建模它。
+- **由用户决定的**要问，不能替用户选：recipe 没给的值；集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 decode TBO（`--enable-tbo all`，[FAQ](#faq拒绝和卡住)）；以及它不建模、检查却一声不吭放过的设置，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。问用户是作为 departure 去掉它，让每个 decode 实例只开一个 API server，还是保留它，而本分支没有任何部分建模它。
 
 ## 2. 检查
 
@@ -44,7 +44,7 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 compass advice SPACE OUT
 ```
 
-什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果是 `No recommendation`。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 是这一对 P/D 两侧的 IRSW4 校准：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。它打印的是：
+什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果里每个点的行只有它的状态，没有指标，也没有 SLO 标记。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 是这一对 P/D 两侧的 IRSW4 校准：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。它打印的是：
 
 - 两侧的卡在一个节点内、space 给出 `calibration_config` 时，是一条 [`pair/calibrate.sh`](pair/README.md) 命令（ADVICE.md 第 3 步），它录制这一对并拟合两侧；
 - 这一对超过一个节点时，是 `no calibrate.sh command:`，附它要的卡数和一个节点的卡数。
@@ -94,7 +94,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 4. 寻优
 
-现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真并排序（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
+现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
 
 ## 5. 相信排序之前
 
@@ -103,7 +103,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 6. 汇报
 
-按 `compass advice` 的打印原样给出推荐和结果表（[ADVICE.md 第 4 步](ADVICE.md#4-read-the-results)），加上每一侧的外推占比、基准候选按窗口的误差，以及寻优遇到的每条 departure 和限制。
+按 `compass advice` 的打印原样给出结果表，每个点带它的 SLO 标记，不挑任何一个（[ADVICE.md 第 4 步](ADVICE.md#4-read-the-results)），加上每一侧的外推占比、基准候选按窗口的误差，以及寻优遇到的每条 departure 和限制。
 
 ## 完整案例：最新栈上的 DeepSeek-V4.1-Flash
 
@@ -111,24 +111,19 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 **space 文件。** 按第 1 步，从 recipe 的 DEP2 `start_p` 和 D 命令得到。D 命令给了两次 `--max-num-batched-tokens`；ATOM 的解析器取第二个，1024。`ATOM_KV_OFFLOAD_EXTRA_CONFIG` 是 prefill 实例 0 的，地址取案例 c512 1P1D 录制的：没有 block 能单独设定某个实例。Store 条目和链路是那次录制的（`fitsL/recP2D8b_c512/`），每个并发都用它，条目容量 256 GiB，即 recipe 在 c512 的 Store。案例给每个并发用了它自己录制的条目、链路和 host laws，并把每个条目的容量设为 recipe 在该并发的 Store（`irsw4/simIR.sh`，取 `gridq8.sh` 的 `STORE_GIB`）：c768 和 c1280 是 2 TiB，而它们的录制跑的是 384 GiB 和 640 GiB。一个 store 在一侧的键上只放一份 host law，所以按案例做 c768 和 c1280 的寻优，要每个并发一个 space 文件，各用自己的 store，以及该并发录制的条目，`capacity_bytes` 设为 2 TiB，并像 `simIR.sh` 写的那样不带 `capacity_by_client_run` 和 `clear_between_client_runs`：`capacity_by_client_run` 的第一个容量不等于 `capacity_bytes` 的条目，运行会拒绝（`compass/engines/atom/kv/mooncake_store_server.py::check_entry`）。
 
-**检查**，在集成分支头部 `23bb3eb94`（2026-12-08），CPU 容器里。每个候选先打印它的 departures，然后：
+**检查**，在集成分支头部 `bb9941e4f`（2026-12-20），CPU 容器里，store 为空（下面的 `<store>`）。每个候选先打印它的 departures，然后：
 
 ```
-  looked up in /share_nfs/xingjche/dsv41pd/cstore
-  law prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-  law decode: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...}, in /share_nfs/xingjche/dsv41pd/cstore, ...
-  readings prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
+  looked up in <store>
+  law prefill: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...} at any aiter build, in <store>, ...
+  law decode: calibrate, requirement 1: no step linear law at its key, ...
+  readings prefill: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
   readings decode: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
-  state: refused
-    refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-```
-
-最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：这也由用户决定（第 1 步）。用户决定把 `--enable-eplb`、`--eplb-config` 和 `ATOM_EPLB_MAX_REBALANCES` 作为 departure 去掉之后，两侧都是 `calibrate`，每个候选：
-
-```
   state: missing a law
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
+
+最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：这由用户决定（第 1 步）。
 
 读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建：用 `--stack` 指定平台时，运行按每一侧自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)），案例的树在头部之前就带了这项改动。
 
@@ -162,7 +157,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 | 1280 | 5P2D | 26 | 320,687 | 4.70 | 400 / 781 |
 | 1280 | 6P2D | 28 | 298,624 | 4.71 | 344 / 674 |
 
-没有 SLO 时，按每卡吞吐排第一的是：512 并发下的 1P1D，768 并发下的 2P1D（即 recipe 在该并发的形状），以及 1280 并发下的 2P1D；它们的 TTFT p90 分别是 9.5 s、1.4 s 和 12.5 s。加上 TTFT 上限，推荐才会移到 prefill 实例更多的形状。
+每卡吞吐最高的是：512 并发下的 1P1D，768 并发下的 2P1D（即 recipe 在该并发的形状），以及 1280 并发下的 2P1D；它们的 TTFT p90 分别是 9.5 s、1.4 s 和 12.5 s。TTFT p90 上限设为 5 s 时，第一个和最后一个标记为未满足，在这两个并发下满足它的形状都有更多 prefill 实例。
 
 对照 recipe 的真实运行（`analysis/errA*.txt`，仿真除以真实再减一）：c512 2P1D 全程，每卡吞吐 −1.1%，ITL p50 +5.5%，TTFT p50 +9.8%；c1280 3P1D 在 0 到 900 s 和 900 到 1800 s，分别为 −0.4% 和 −0.2%，+0.5% 和 +0.5%，+8.9% 和 +7.7%。真实的 c768 运行，以及 c1280 约 2,000 s 之后，遇到 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），抬高了它们的 TTFT，任何仿真都不建模这一点。
 
@@ -170,11 +165,11 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 上面的步骤仿真的是集成分支头部所带的 ATOM。law 的键包含录制所跑的那棵树的 ATOM digest（`compass/engines/atom/run/__init__.py::atom_digest`），所以 law 只服务于和它的录制相同的 ATOM。完整案例就是这样仿真 recipe 自己的树的。它的记录是案例目录 `/share_nfs/xingjche/c512opt/` 下的 `ALIGNMENT.md`，下面案例的文件路径都相对于这个目录。
 
-**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/pair/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`，以及该提交里有的 LP 运行时 `compass/core/runtime.py`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`compass/engines/atom/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
+**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/pair/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`，以及该提交里有的 LP 运行时和时钟 shim `compass/core/{runtime,time_shim,zmq_shim}.py`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`compass/engines/atom/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
 
 ```bash
 mkdir -p $D && git -C $T archive <commit> atom \
-  $(git -C $T ls-tree --name-only <commit> -- compass/core/runtime.py) | tar -x -C $D
+  $(git -C $T ls-tree --name-only <commit> -- compass/core/runtime.py compass/core/time_shim.py compass/core/zmq_shim.py) | tar -x -C $D
 python3 $T/scripts/compass/pair/digest.py $D/atom $T/compass/engines/atom/run/__init__.py
 ```
 
@@ -207,13 +202,13 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 1. **校准**按[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，卡数和耗时见它的表。每个实例的 `run.json` 记下树的 digest（`host_key.atom`），拟合按它给 laws 建键（`compass/pricing/step/fit/samples.py`），运行按自己的 digest 查找（`compass/engines/atom/drive/runfile.py::law_readings`）。
 2. **单独的 store**，每个 `--store` 都指向它，目标机的平台读数也放进去：案例的 `perry/ours/fitout/cbfit3/store`。用户树新增、而 `compass/engines/atom/run/step_grid.py::keyed_env` 不建键的变量，比如案例的 `ATOM_MEGA_MOE_QUANT`，不改变键：一个 store 的所有录制里它要取同一个值。
 3. **每一侧的显存读数**：在该侧的卡上跑 `compass measure memory`，做法同案例的 `recL.sh`：这里没有检查会打印这条命令。
-4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有排序：案例自己把网格的指标列成表。
+4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有结果表：案例自己把网格的指标列成表。
 
-**保持更新。** 合并只改了 `COMPASS_ONLY` 跳过的内容，或既没有改 `atom/` 下的 Python、也没有改 `compass/core/runtime.py` 里 LP 运行时的实跑代码时，digest 不变，它下面的 laws 都还能用：合并前后各跑一次 `digest.py`。案例的 `a925f8687` 合入 `647be38f0`，只改 Compass 路径，前后都是 `65213876eabd…`；`209a8fcc1`（decode law 的树，`calD/calD_go.sh`）和 `4eb110eb5`（网格的树，`gridq8.sh`）是 `3ba91c202` 之上的 Compass 工作，都打印 `8b5d3fa5abfa…`。合并带进其他 ATOM 文件时，按上面的分类处理；digest 仍然变了，就要重新校准。
+**保持更新。** 合并只改了 `COMPASS_ONLY` 跳过的内容，或既没有改 `atom/` 下的 Python、也没有改 `compass/core/{runtime,time_shim,zmq_shim}.py` 里 LP 运行时和时钟 shim 的实跑代码时，digest 不变，它下面的 laws 都还能用：合并前后各跑一次 `digest.py`。案例的 `a925f8687` 合入 `647be38f0`，只改 Compass 路径，前后都是 `65213876eabd…`；`209a8fcc1`（decode law 的树，`calD/calD_go.sh`）和 `4eb110eb5`（网格的树，`gridq8.sh`）是 `3ba91c202` 之上的 Compass 工作，都打印 `8b5d3fa5abfa…`。合并带进其他 ATOM 文件时，按上面的分类处理；digest 仍然变了，就要重新校准。
 
 **案例遇到的限制。**
 
-- 没有 `compass advice`：没有候选状态、排序和 dashboard。
+- 没有 `compass advice`：没有候选状态、SLO 标记和 dashboard。
 - Compass 的 op 级捕获没有跟上用户的模型代码：`compass measure ops` 和 step roofline 用不了；从录制拟合的 laws 不受影响（ALIGNMENT.md 第 4 节）。
 - 路由是对齐树的 `atom/mesh`，从它构建，不是用户真跑用的二进制（ALIGNMENT.md 第 1 节）。
 
@@ -221,7 +216,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 | 现象 | 原因 | 怎么做 |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB` | 本分支的 DeepSeek-V4.1 拒绝 EPLB；ROCm/ATOM PR 3186（`4dd0e47c7`）在上游加了支持，不在本分支 | 问用户：把 `--enable-eplb`、`--eplb-config` 和 `ATOM_EPLB_MAX_REBALANCES` 作为 departure 去掉，或不要这个候选 |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | 模型拒绝这个设置（`atom/models/deepseek_v41/config.py::validate_runtime_config`） | 问用户：把 `--enable-tbo all` 作为 departure 去掉，或不要这个候选 |
 | `refused: ... does not support pipeline parallel` 或 `context parallel` | 模型拒绝这种形状 | 是结果：这个形状不进入寻优 |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，在两个节点上手工做 |

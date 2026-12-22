@@ -36,7 +36,7 @@ from atom.compass.backends.work import activated_experts, gemm, price
 from atom.compass.capture import graph_key, population_shapes
 from atom.compass.capture.forward import Shape, structure
 from atom.compass.capture.forward import prefill as prefill_shape
-from atom.compass.run import _op_graphs
+from atom.compass.run import _op_graphs, traced_source
 from atom.compass.runner import projection
 
 DP = 8
@@ -94,7 +94,7 @@ def backend(config, tmp_path):
                 micro_batch=shape.micro_batch,
             )
             store.publish(
-                graph_key(at, str(shape)),
+                graph_key(at, str(shape), traced_source()),
                 provenance=stanza("compass trace ops"),
                 topology=Topology(),
                 conditions=run_readings(config.model),
@@ -362,7 +362,7 @@ def test_a_mori_exchange_at_gathered_rows_spans_the_ep_width(call):
 def test_a_gather_s_pad_rows_route_to_no_expert():
     # Sixteen rows gathered over the group, five of them real tokens.
     padded = BatchView(
-        (RequestShape(1, 9, True),), capture_rung=2, moe_rows=16, moe_tokens=5
+        (RequestShape(1, 9, True),), graph_rows=2, moe_routed_rows=16, moe_tokens=5
     )
     hit = activated_experts(16, 2, 5)
 

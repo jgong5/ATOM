@@ -63,6 +63,7 @@ from atom.compass.kv.stage_stream import (
     save_steps,
 )
 from atom.kv_transfer.offload.mooncake_store.keys import chunk_group_ids, chunk_keys
+from compass.core.runfile import ENV
 from compass.engines.atom.topology import add_mooncake_store, single_engine_table
 
 SAVE_LAW = [0.0001, 0.0001, 0.0003, 0.00015]  # fixed, a window's lookup, a pack kernel, a chunk's put
@@ -849,6 +850,7 @@ def test_the_kv_store_scheduler_reads_the_lp_clock_only_under_its_switch(
     from atom.kv_transfer.offload.kv_store import scheduler
 
     monkeypatch.setattr(scheduler, "time", time)
+    monkeypatch.setenv(ENV, "run.json")
     if switch is None:
         monkeypatch.delenv(ms.LP_CLOCK, raising=False)
     else:

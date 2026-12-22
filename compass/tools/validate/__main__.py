@@ -3,7 +3,7 @@
 
 A CELL holds runs of one workload: `step_linear/` (at its run file's step linear law, or
 of several the one fitted under the engine config each real run states) or `step_grid/`
-(at its run file's bundle, which `run.step_grid.read` reads by key with no check against
+(at its run file's bundle, which `step_grid_load.read` reads by key with no check against
 this process, refused unless its digest is the one the run summary records, and the
 step roofline below it as the run composed them, its modules built on the grid's first
 decline from the ATOM arguments the run.json's `argv` names after `--`) or `op_graph/`
@@ -15,7 +15,7 @@ as `run_file`, and `client.sh` the workload in `artifacts/workload.json`; a refu
 names each field the runs do not share. `validate.runs` decides which client run is
 graded, and whether one is, in a run `record` or `run` wrote and in a `cctraces_sim.sh`
 run holding `artifacts/client_run.json`, and grades every run whole when a real run
-holds none. Rows: `validate.runs`' grades, TTFT p50 per band of
+holds none. Rows: `validate.runs`' grades, TTFT p90 per band of
 uncached prompt tokens graded alike; per such run, its warmup: how many requests
 its export names as such and how many steps hold only those, and of the steps
 before it holding requests no export names, how many, of how many requests,
@@ -51,7 +51,6 @@ simulated curves as charts in OUT, and a verdict per point and metric, as
 
 from __future__ import annotations
 
-import functools
 import json
 import os
 import sys
@@ -60,10 +59,11 @@ from statistics import median
 
 from compass.cost.artifacts import ArtifactStore, Key, Kind
 from compass.cost.artifacts.store import ENTRY_FILE
-from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import GROUPS
+from compass.cost.deployment import Deployment
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.memory.check import MemoryRefusal, parts, place, spread
+from compass.cost.records import sides
 from compass.engines.atom.run import (
     CLIENT_DIR,
     ENGINE,
@@ -78,11 +78,8 @@ from compass.engines.atom.run import (
     entries,
     refuse_renamed_keys,
 )
-from compass.engines.atom.run.step_grid import keyed_of, read
-from compass.pricing.roofline.step_roofline import (
-    StepFallbackBackend,
-    StepRooflineBackend,
-)
+from compass.pricing import build_backend
+from compass.pricing.step.step_grid_plan import keyed_of
 from compass.pricing.step.step_linear_fit import TOKEN_BANDS, token_band
 from compass.tools.report import html
 from compass.tools.validate import cost, curves, runs
@@ -113,7 +110,7 @@ def _ttft(run: Path) -> dict[str, float]:
             n = m["usage_prompt_tokens"]["value"]
             n -= m["usage_prompt_cache_read_tokens"]["value"]
             by.setdefault(token_band(n), []).append(m["time_to_first_token"]["value"])
-    return {band: median(v) for band, v in by.items()}
+    return {band: curves.percentile(v, 90) for band, v in by.items()}
 
 
 def _graded(family: str, name: str, g: dict) -> tuple:
@@ -131,12 +128,12 @@ def _runs(real: list[Path], sim: Path):
     every = (*real, sim)
     ttft = [_ttft(r) for r in every]
     for band in BANDS:
-        v, name = [t.get(band) for t in ttft], f"ttft p50 {band} uncached"
+        v, name = [t.get(band) for t in ttft], f"ttft p90 {band} uncached"
         if None in v:
             missing = [r.name for r, x in zip(every, v) if x is None]
             yield "end to end", name, f"no request in {missing}", "-"
         else:
-            g = runs._grade("end to end", "ttft", v[:-1], v[-1])
+            g = runs._grade("end to end", v[:-1], v[-1])
             yield _graded("end to end", name, g)
 
 
@@ -278,7 +275,7 @@ def _warm_over_cold(run_file: dict):
     platform and source root, one on a process group at its layout too
     (`bench.ops.point_key`)."""
     from compass.cost.artifacts.keys import LAYOUT
-    from compass.engines.atom.bench.ops import point_key
+    from compass.pricing.op.exchange import point_key
 
     store, fields, by = ArtifactStore(run_file["store"]), run_file.get(PRICE_LIST), {}
     folder = store.root / Kind.OP_MEASUREMENT.value
@@ -316,38 +313,19 @@ def _atom_args(where: Path, run: dict, why: str) -> list[str]:
 
 def _modules(atom_args: list[str], machine) -> list:
     """`bound.walked` of `atom_args` on `machine`'s arch, in a process of its own."""
-    from compass.engines.atom.bench.ops import _child
+    from compass.cost.node import _child
     from compass.engines.atom.validate.bound import walked
 
     return _child(walked, atom_args, machine.value("device.arch"))
-
-
-class _Roofline(CostBackend):
-    """The step roofline `build()` returns, built on its first step: the meta
-    build behind its modules is costly, and an older cell names no ATOM
-    arguments to build it from."""
-
-    granularity = Granularity.STEP
-
-    def __init__(self, build) -> None:
-        self.build = build
-
-    @functools.cached_property
-    def built(self) -> StepRooflineBackend:
-        return self.build()
-
-    def price(self, batch_view):
-        return self.built.price(batch_view)
-
-    def describe(self) -> str:
-        return "step roofline, built on its first step"
 
 
 def _grid(sim: Path, run: dict, summary: dict):
     """The backend `sim`'s run priced with, `run` its run.json: the bundle its
     run file names, read with the digest `summary`, its run summary, records
     for it, and below it the step roofline, as `run.runner` composes them, on
-    the modules of the ATOM arguments `run`'s argv names after --."""
+    the modules of the ATOM arguments `run`'s argv names after --, built on
+    the grid's first decline: the meta build behind them is costly, and an
+    older cell names no ATOM arguments to build it from."""
     recorded = summary.get(STEP_GRID, {}).values()
     digests = sorted({g["digest"] for g in recorded if "digest" in g})
     if len(digests) != 1:
@@ -356,15 +334,19 @@ def _grid(sim: Path, run: dict, summary: dict):
             "and grading reads the one bundle its run priced with"
         )
     run_file = run.get("run_file", run)
+    machine = _machine(run_file)
 
-    def roofline():
-        machine = _machine(run_file)
+    def modules():
         why = "the step roofline below the grid is built from the ones its server ran"
-        modules = _modules(_atom_args(sim, run, why), machine)
-        padded = run_file.get("padding") != "none"
-        return StepRooflineBackend(machine, modules, padded=padded)
+        return _modules(_atom_args(sim, run, why), machine)
 
-    return StepFallbackBackend(read(run_file[STEP_GRID], *digests), _Roofline(roofline))
+    deployment = Deployment(
+        machine=machine,
+        modules=modules,
+        padded=run_file.get("padding") != "none",
+        grid_digest=digests[0],
+    )
+    return build_backend({STEP_GRID: run_file[STEP_GRID]}, deployment)
 
 
 def _odd_workloads(cell: Path, run: dict) -> dict:
@@ -441,11 +423,11 @@ def rows(cell) -> list[tuple]:
     grid = _grid(sim, run[STEP_GRID], summary) if sim.name == STEP_GRID else None
     op = sim.name == OP_GRAPH
     # Each side of a deployment served under its own ATOM arguments.
-    graphs = {s.relative_to(sim): _op_graph(s) for s in runs.sides(sim)} if op else {}
+    graphs = {s.relative_to(sim): _op_graph(s) for s in sides(sim)} if op else {}
     whole = runs.graded_whole(real)
     # A deployment's runs per side, each at its law and against its engine's hand-in.
     for r in real:
-        for side in runs.sides(r):
+        for side in sides(r):
             name = " ".join(side.relative_to(cell).parts)
             backend = grid or graphs.get(side.relative_to(r)) or _law(run_file, side)
             steps, _traces, warmup = runs.graded(side, r, whole)
@@ -453,7 +435,7 @@ def rows(cell) -> list[tuple]:
             out += _cost(name, side, backend, steps, op)
             out += _memory(name, sim, HAND_IN.get(side.name, ENGINE.name), side)
     out += _warm_over_cold(run_file) if op else ()
-    for side in runs.sides(sim):
+    for side in sides(sim):
         name = " ".join(side.relative_to(cell).parts)
         out += _warmup(name, runs.graded(side, sim, whole, simulated=True)[2])
     out += _summary(sim, summary)

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """The sizing estimate over the replay's caches: each deployment's fixed
-point and checks."""
+point and checks, N*, and the rounds of simulations near it."""
 
 import json
+import random
 import subprocess
 import sys
 
@@ -137,6 +138,100 @@ def test_minimax_m31_c256_judges_each_deployment_as_its_computation(m31):
     assert (len(record["rows"]), record["inputs"]["mu"]["value"]) == (len(TABLE), 185e3)
 
 
+def _names(points):
+    return ["{}P{}D".format(*p.deployment) for p in points]
+
+
+def test_minimax_m31_c256_s_nstar_is_20_gpus_and_its_first_round_four_points(m31):
+    assert m31.nstar() == 20
+    assert _names(m31.plan()) == ["4P1D", "3P1D", "5P1D", "4P2D"]
+
+
+def test_minimax_m31_c256_s_outcomes_take_the_pivot_s_bracket_and_one_step_up(m31):
+    m31.plan()
+    met = {(4, 1): False, (3, 1): False, (5, 1): True, (4, 2): True}
+    # 4P2D and 5P1D meet at 24 GPUs: the pivot is 4P2D, on fewer prefill
+    # instances, among the largest, so the step up comes with its bracket.
+    assert m31.pivot(met) == (4, 2)
+    assert _names(m31.plan(met)) == ["3P2D", "5P2D", "4P3D"]
+    met |= {(3, 2): False, (5, 2): True, (4, 3): True}
+    assert m31.plan(met) == ()
+    assert len(m31.planned()) == 7
+    assert (m31.pivot(met), m31.bracket(met), m31.edge(met)) == ((4, 2), [], False)
+    shown = size.lines(json.loads(json.dumps(m31.record())))
+    assert "  mu: 185,000 (test)" in shown
+    assert shown[-3:] == [
+        "N* 20 GPUs",
+        (
+            "round 1: 4P1D (stable at N*), 3P1D (one smaller), 5P1D (one larger),"
+            " 4P2D (one larger)"
+        ),
+        "round 2: 3P2D (bracket), 5P2D (step up), 4P3D (step up)",
+    ]
+
+
+def test_a_bracket_point_meeting_the_slo_becomes_the_pivot_and_brings_its_bracket(
+    m31,
+):
+    m31.plan()
+    met = {(4, 1): False, (3, 1): False, (5, 1): False, (4, 2): True}
+    m31.plan(met)
+    met |= {(3, 2): True, (5, 2): True, (4, 3): False}
+    assert m31.pivot(met) == (3, 2)
+    assert _names(m31.plan(met)) == ["2P2D"]
+    met[(2, 2)] = False
+    assert m31.plan(met) == ()
+    assert (len(m31.planned()), m31.bracket(met), m31.edge(met)) == (8, [], False)
+    # A one-smaller deployment not simulated, or a coverage report, is named.
+    assert m31.bracket(met | {(2, 2): True, (2, 1): None}) == [
+        ((1, 2), "not simulated"),
+        ((2, 1), "a coverage report"),
+    ]
+
+
+def test_with_no_point_met_the_step_up_starts_from_the_largest_once(m31):
+    m31.plan()
+    met = dict.fromkeys([(4, 1), (3, 1), (5, 1), (4, 2)], False)
+    assert m31.pivot(met) is None
+    assert _names(m31.plan(met)) == ["6P1D", "5P2D", "4P3D"]
+    met |= {(6, 1): False, (5, 2): True, (4, 3): False}
+    assert m31.plan(met) == ()
+    assert m31.edge(met)
+
+
+def test_the_first_round_takes_the_stable_at_nstar_furthest_below_first(monkeypatch):
+    # Each prefill count's hit shortens TTFT0 and with it the admission hold:
+    # 2P2D, 3P1D and 1P3D are stable at four GPUs, and none below.
+    hits = {1: (0, 1000), 2: (0.5, 1000), 3: (0.7, 1000), 4: (0.75, 1000)}
+    held = dict.fromkeys(range(1, 5), 0)
+    monkeypatch.setattr(replay, "caches", _given(1e9, hits, held))
+    search = size.Search(
+        _inputs(
+            replay.Lanes(42, 10, (), 10.0, 1000.0, 1.0, 0.0),
+            prefill=_side(kv=1e9),
+            decode=_side(kv=1000),
+            mu=5000,
+            admission=(0.1, 0),
+        )
+    )
+    assert search.nstar() == 4
+    first = ["2P2D", "3P1D", "1P3D", "1P2D", "2P1D", "3P2D", "2P3D", "4P1D"]
+    assert _names(search.plan()) == first
+    met = {p.deployment: p.deployment == (4, 1) for p in search.rounds[0]}
+    assert search.plan(met) == ()
+    assert search.edge(met)
+
+
+def test_no_plan_passes_eight_points_or_repeats_one(m31):
+    for seed in range(200):
+        rng, search = random.Random(seed), size.Search(m31.inputs)
+        met = {}
+        while planned := search.plan(met):
+            met |= {p.deployment: rng.choice([True, False, None]) for p in planned}
+        every = search.planned()
+        assert len(every) == len(set(every)) <= size.POINTS, seed
+
+
 def test_the_rate_is_the_fixed_point_with_itl_linear_between_rows(tmp_path):
     lanes = _lanes(tmp_path, 64, out=2000)
     table = [1e-3 + 1e-4 * b**2 for b in range(1, 65)]
@@ -250,3 +345,10 @@ def test_the_estimate_imports_nothing_of_atom_or_its_adapter():
         check=False,
     )
     assert done.stdout.strip() == "[]", done.stderr
+
+
+def test_a_point_with_no_stable_deployment_is_refused_naming_what_binds(tmp_path):
+    lanes = _lanes(tmp_path, 2)
+    refusal = "no deployment of at most 2 instances a side is stable at c2: at 2P2D"
+    with pytest.raises(ValueError, match=f"{refusal} the prefill load binds"):
+        size.Search(_inputs(lanes, mu=1e-3)).nstar()

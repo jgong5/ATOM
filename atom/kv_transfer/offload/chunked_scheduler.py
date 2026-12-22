@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from time import monotonic
 
 from atom.kv_transfer.disaggregation.base import KVConnectorSchedulerBase
 from atom.kv_transfer.disaggregation.types import (
@@ -32,7 +33,7 @@ from atom.kv_transfer.offload.metadata import (
     SaveSpec,
 )
 from atom.model_engine.sequence import SequenceStatus, resumes_offload_prefill
-from atom.utils import clock, envs
+from atom.utils import envs
 
 _PIN_PENDING = LookupPinStatus.PENDING
 logger = logging.getLogger("atom")
@@ -467,7 +468,7 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
             return False
         first = self._lookup_defer_since.get(str(seq.id))
         # The clock `lookup_pending` stamped `first` with.
-        now = clock.now(time.monotonic)
+        now = monotonic()
         return first is None or now - first <= envs.OFFLOAD_LOOKUP_DEFER_S
 
     def lookup_pending(self, seq) -> bool:
@@ -486,7 +487,7 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
         if not self._lookup_in_flight(seq):
             self._lookup_defer_since.pop(sid, None)
             return False
-        now = clock.now(time.monotonic)
+        now = monotonic()
         first = self._lookup_defer_since.setdefault(sid, now)
         if now - first > envs.OFFLOAD_LOOKUP_DEFER_S:
             self._perf_bump("lookup_defer_expired")
@@ -1221,7 +1222,7 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
         added = set(block_ids) - leased
         leased.update(added)
         if added:
-            self._save_lease_at.setdefault(lease_key, clock.now(time.monotonic))
+            self._save_lease_at.setdefault(lease_key, monotonic())
             self.total_leased_source_blocks += len(added)
 
     def take_source_safe_releases(self) -> list[frozenset]:
@@ -1234,7 +1235,7 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
         """Force-release leases whose save never reported, past ``timeout_s``."""
         if timeout_s <= 0 or not self._save_lease_at:
             return []
-        now = clock.now(time.monotonic)
+        now = monotonic()
         stale_keys = [
             lease_key
             for lease_key, at in self._save_lease_at.items()
@@ -1586,10 +1587,10 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
         self._ensure_save_retry_state()
         progress = self._save_progress.get(sid)
         if progress is None or progress[0] is not seq:
-            self._save_progress[sid] = [seq, int(frontier), clock.now(time.monotonic)]
+            self._save_progress[sid] = [seq, int(frontier), monotonic()]
         elif frontier > progress[1]:
             progress[1] = int(frontier)
-            progress[2] = clock.now(time.monotonic)
+            progress[2] = monotonic()
 
     def _save_stored(self, sid: str, seq) -> None:
         """A save of ``seq`` was stored: its retry budget starts over."""
@@ -1599,7 +1600,7 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
             self._failed_save_retries.pop(sid, None)
         progress = self._save_progress.get(sid)
         if progress is not None and progress[0] is seq:
-            progress[2] = clock.now(time.monotonic)
+            progress[2] = monotonic()
 
     def _save_retries_expired(self, sid: str, seq) -> bool:
         """Whether ``seq``'s save has made no progress for the abandon timeout.
@@ -1615,7 +1616,7 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
         if progress is None or progress[0] is not seq:
             return False
         timeout = float(self.save_abandon_timeout_s())
-        return timeout > 0 and clock.now(time.monotonic) - progress[2] >= timeout
+        return timeout > 0 and monotonic() - progress[2] >= timeout
 
     def _forget_save_retries(self, sid: str, seq) -> None:
         """Drop ``seq``'s retry bookkeeping once its save is no longer tracked."""

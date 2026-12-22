@@ -1,0 +1,445 @@
+# SPDX-License-Identifier: MIT
+"""A budget cell on stated inputs: each pair's deployments placed on the
+budget's nodes and judged by `Search.row`, the levels, the walk in the
+estimate's order from stated outcomes, skipping a level or a deployment only
+by a bound or past the stability margin, the frontier where none is within
+it, at most 12 points, and why each other deployment was not simulated; no
+answer anywhere.
+
+Each pair's rows are stated, as `Search.row` caches them: a row's checks are
+its ratios, and its request rate makes its estimated throughput per GPU the
+stated one. Each test states its margins and its lanes, whose mean ISL plus
+OSL is one token and whose closed-loop bound is a stated total over the GPUs.
+"""
+
+import json
+import math
+import re
+
+import pytest
+from test_advice_size import _inputs, _side
+
+from compass.tools.advice import bounds, replay, size
+
+#: Two nodes of eight GPUs, twelve in all.
+BUDGET = {"gpus": 12, "nodes": 2, "count_per_node": 8}
+#: DeepSeek-V4.1-Flash's rows at c = 256 within 12 GPUs, each pair's deployments:
+#: their checks (load, working set, slots, KV) and K tokens a second a GPU.
+DSV41_C256 = {
+    "DEP2-DEP4-mtp": {
+        (1, 1): ((0.76, 0.16, 0.14, 0.02), 272.4),
+        (2, 1): ((0.38, 0.12, 0.14, 0.02), 204.3),
+        (1, 2): ((0.84, 0.16, 0.05, 0.01), 180.2),
+        (3, 1): ((0.25, 0.10, 0.14, 0.02), 163.4),
+        (2, 2): ((0.42, 0.12, 0.05, 0.01), 150.2),
+        (4, 1): ((0.19, 0.08, 0.14, 0.02), 136.2),
+    },
+    "DEP4-DEP4-mtp": {
+        (1, 1): ((0.37, 0.07, 0.14, 0.02), 204.3),
+        (1, 2): ((0.41, 0.07, 0.05, 0.01), 150.2),
+        (2, 1): ((0.19, 0.05, 0.14, 0.02), 136.2),
+    },
+    "DEP2-DEP8-mtp": {
+        (1, 1): ((0.88, 0.16, 0.04, 0.01), 189.6),
+        (2, 1): ((0.44, 0.12, 0.04, 0.01), 158.0),
+    },
+    "DEP2-TP8-mtp": {
+        (1, 1): ((0.85, 0.16, 0.73, 0.09), 183.2),
+        (2, 1): ((0.43, 0.12, 0.73, 0.09), 152.7),
+    },
+    "DEP4-DEP8-mtp": {(1, 1): ((0.43, 0.07, 0.04, 0.01), 158.0)},
+    "DEP4-TP8-mtp": {(1, 1): ((0.42, 0.07, 0.73, 0.09), 152.7)},
+}
+CHECKS = ("prefill load", "prefill working set", "decode slots", "decode KV")
+
+
+def _lanes(concurrency: int, loop: float = 1e12) -> replay.Lanes:
+    """Lanes at `concurrency` of one token's ISL plus OSL whose closed-loop
+    bound is `loop` tokens a second over the GPUs."""
+    return replay.Lanes(0, concurrency, (), concurrency / loop, 0.5, 0.5, 0.5)
+
+
+def _margins(closed=0.0, estimate=0.0, stability=0.0) -> dict:
+    """The margins a test states, the roofline's 0."""
+    given = {
+        "closed-loop": closed,
+        "estimate": estimate,
+        "stability": stability,
+        "roofline": 0.0,
+    }
+    return {k: bounds.Margin(v, "stated", "a test", "a test") for k, v in given.items()}
+
+
+def _width(name: str) -> int:
+    """A layout's GPUs by its name: its widths multiplied."""
+    return math.prod(int(n) for n in re.findall(r"\d+", name))
+
+
+def _cell(stated: dict, lanes, budget=BUDGET, *, margins: dict) -> size.Cell:
+    """A cell over `stated`, each pair's rows: ``{(x, y): (checks, K a
+    GPU)}``, each check's ratio in `CHECKS`' order or a mapping of them; a
+    pair named ``<prefill>-<decode>[-...]``, each side's GPUs its name's;
+    the replay's `lanes` and the `margins` in force."""
+    searches, sides = {}, {}
+    for pair, rows in stated.items():
+        p, d = pair.split("-")[:2]
+        gpus = _width(p), _width(d)
+        given = _inputs(lanes, prefill=_side(gpus=gpus[0]), decode=_side(gpus=gpus[1]))
+        search = size.Search(given)
+        for (x, y), (checks, tput) in rows.items():
+            ratios = checks if isinstance(checks, dict) else dict(zip(CHECKS, checks))
+            g = x * gpus[0] + y * gpus[1]
+            binds = max(ratios, key=ratios.get)
+            rate = tput * 1e3 * g / (lanes.isl + lanes.osl)
+            search.rows[(x, y)] = size.Row(x, y, g, 0.5, rate, ratios, binds)
+        searches[pair], sides[pair] = search, {"prefill": p, "decode": d}
+    return size.Cell(searches, sides, budget, margins)
+
+
+def _keys(taken) -> list:
+    return [(t.pair, t.deployment) for t in taken]
+
+
+def _plain(record: dict) -> dict:
+    return json.loads(json.dumps(record))
+
+
+def test_walks_the_estimate_s_order_and_skips_only_by_a_bound():
+    # B1 is 2.4M tokens a second over the GPUs: 200K a GPU at 12.
+    cell = _cell(DSV41_C256, _lanes(256, 2.4e6), margins=_margins(estimate=0.1))
+
+    assert cell.levels == [6, 8, 10, 12]
+    first = cell.plan()
+    # The highest estimates first, across levels; level 8's tie to the one
+    # furthest below its bounds.
+    assert _keys(first) == [
+        ("DEP2-DEP4-mtp", (1, 1)),
+        ("DEP4-DEP4-mtp", (1, 1)),
+        ("DEP2-DEP4-mtp", (2, 1)),
+    ]
+    assert [t.why for t in first] == ["level 6, N*", "level 8", "level 8"]
+    # 2P1D alone meets: B* 204,321. Level 12's B1, 200,000, is below it, and
+    # of level 10 only DEP2-DEP8's 1P1D bounds above it, 189.6K x 1.1.
+    outcomes = {
+        ("DEP2-DEP4-mtp", (1, 1)): (False, 111111.0),
+        ("DEP4-DEP4-mtp", (1, 1)): (False, 222222.0),
+        ("DEP2-DEP4-mtp", (2, 1)): (True, 204321.0),
+    }
+    second = cell.plan(outcomes)
+    assert _keys(second) == [("DEP2-DEP8-mtp", (1, 1))]
+    assert second[0].why == "level 10"
+    outcomes[("DEP2-DEP8-mtp", (1, 1))] = (False, 150000.0)
+    assert cell.plan(outcomes) == ()
+
+    record = _plain(cell.record(outcomes))
+    assert record["levels"] == [6, 8, 10, 12]
+    assert record["rounds"][1] == [["DEP2-DEP8-mtp-1p1d-c256", "level 10"]]
+    one = record["simulated"][0]
+    assert one["point"] == "DEP2-DEP4-mtp-1p1d-c256"
+    assert one["layouts"] == {"prefill": "DEP2", "decode": "DEP4"}
+    assert one["counts"] == {"prefill": 1, "decode": 1}
+    assert (one["gpus"], one["placement"]) == (6, [["D", "P"], []])
+    assert one["binds"] == "prefill load" and one["ratios"]["prefill load"] == 0.76
+    best = "DEP2-DEP4-mtp-2p1d-c256"
+    assert (record["best"], record["none_meets"]) == (best, False)
+    (level,) = record["skipped_levels"]
+    assert level == {
+        "gpus": 12,
+        "C": 256,
+        "Z": 256 / 2.4e6,
+        "ISL": 0.5,
+        "OSL": 0.5,
+        "margin": 0.0,
+        "bound": pytest.approx(200e3),
+        "best": best,
+        "unproven": False,
+    }
+    left = {r["point"]: r for r in record["not_simulated"]}
+    assert len(left) == 15 - 4
+    at12 = [r for r in left.values() if r["gpus"] == 12]
+    assert len(at12) == 8 and {r["why"] for r in at12} == {
+        f"level 12's closed-loop bound 200,000 at most B*, {best}'s"
+    }
+    tp8 = left["DEP2-TP8-mtp-1p1d-c256"]
+    assert tp8["why"] == (
+        f"its bound 201,520 at most B*, {best}'s: closed-loop 240,000,"
+        " estimate 201,520"
+    )
+    assert tp8["bounds"] == pytest.approx({"closed-loop": 240e3, "estimate": 201520})
+    assert not tp8["unproven"] and record["violations"] == []
+    assert record["ceiling"] is None
+    assert record["margins"]["estimate"]["value"] == 0.1
+    # No metric and no mark: the outcomes stay in the rows.
+    text = json.dumps(record)
+    assert not [
+        v for v in ("111111", "222222", "204321", "150000", "slo_", "TTFT") if v in text
+    ]
+    assert set(json.dumps(record).lower().split()).isdisjoint(
+        {"answer", "recommended", "recommendation", "runner-up"}
+    )
+
+
+def test_while_none_meets_a_round_takes_the_next_three_across_levels():
+    cell = _cell(DSV41_C256, _lanes(256), margins=_margins())
+    outcomes = {}
+    while taken := cell.plan(outcomes):
+        outcomes |= {k: (False, 100e3) for k in _keys(taken)}
+
+    assert [[t.why for t in r] for r in cell.rounds] == [
+        ["level 6, N*", "level 8", "level 8"],
+        ["level 10"] * 3,
+        ["level 10", "level 12", "level 12"],
+        ["level 12"] * 3,
+    ]
+    record = _plain(cell.record(outcomes))
+    assert record["none_meets"] is True and record["ceiling"] == 12
+    left = {r["point"]: r["why"] for r in record["not_simulated"]}
+    assert left == {
+        "DEP2-DEP4-mtp-2p2d-c256": "open at the 12-point ceiling, not proven: its"
+        " bound 150,200",
+        "DEP4-DEP4-mtp-2p1d-c256": "open at the 12-point ceiling, not proven: its"
+        " bound 136,200",
+        "DEP2-DEP4-mtp-4p1d-c256": "open at the 12-point ceiling, not proven: its"
+        " bound 136,200",
+    }
+
+
+#: One pair whose 12-GPU deployments alone are stable.
+TWELVE = {
+    "DEP2-DEP4-mtp": {
+        (1, 1): ((1.50, 0.1, 0.1, 0.1), 200.0),
+        (2, 1): ((1.20, 0.1, 0.1, 0.1), 190.0),
+        (1, 2): ((1.10, 0.1, 0.1, 0.1), 180.0),
+        (3, 1): ((1.05, 0.1, 0.1, 0.1), 170.0),
+        (2, 2): ((0.50, 0.1, 0.1, 0.1), 150.0),
+        (4, 1): ((0.40, 0.1, 0.1, 0.1), 140.0),
+    }
+}
+
+
+@pytest.mark.parametrize(
+    "s, levels, walked",
+    [(0.0, [12], [(2, 2), (4, 1)]), (0.25, [8, 10, 12], [(2, 1), (1, 2), (3, 1)])],
+)
+def test_a_deployment_called_unstable_is_walked_within_1_plus_s_alone(
+    s, levels, walked
+):
+    cell = _cell(TWELVE, _lanes(256), margins=_margins(stability=s))
+    pair = "DEP2-DEP4-mtp"
+
+    assert cell.levels == levels
+    assert _keys(cell.plan()) == [(pair, d) for d in walked]
+    left = {r["point"]: r["why"] for r in _plain(cell.record({}))["not_simulated"]}
+    past = {
+        f"{pair}-{x}p{y}d-c256": f"past 1 + s, {1 + s:.2f}: prefill load {ratio:.2f}"
+        for (x, y), ((ratio, *_), _) in TWELVE[pair].items()
+        if ratio > 1 + s
+    }
+    assert {p: w for p, w in left.items() if w.startswith("past")} == past
+    assert len(left) == len(TWELVE[pair]) - len(walked)
+
+
+def test_of_two_meeting_points_of_equal_throughput_the_first_simulated_is_b_star():
+    cell = _cell(DSV41_C256, _lanes(256), margins=_margins())
+    outcomes = {k: (False, 1.0) for k in _keys(cell.plan())}
+    second = _keys(cell.plan(outcomes))
+    first, other = second[0], second[1]
+    outcomes |= {k: (False, 1.0) for k in second}
+    outcomes |= {first: (True, 160e3), other: (True, 160e3)}
+
+    assert cell.best(outcomes) == first
+    # B* 160K leaves open DEP2-DEP4's 3P1D alone, at 163.4K.
+    assert _keys(cell.plan(outcomes)) == [("DEP2-DEP4-mtp", (3, 1))]
+    assert _plain(cell.record(outcomes))["best"] == cell.named(first)
+
+
+def test_with_nothing_stable_round_1_takes_the_frontier_s_three_nearest():
+    m31 = {
+        "TP1.PP4-TP4.ICP-mtp": {
+            (1, 1): ({"prefill load": 14.79}, 199.4),
+            (2, 1): ({"prefill load": 3.40}, 140.0),
+            (1, 2): ({"prefill load": 16.42}, 147.6),
+        },
+        "TP1.PP4-DEP4-mtp": {
+            (1, 1): ({"prefill load": 14.87}, 200.4),
+            (2, 1): ({"prefill load": 3.41}, 141.0),
+            (1, 2): ({"prefill load": 16.26}, 146.2),
+        },
+    }
+    cell = _cell(m31, _lanes(256), margins=_margins())
+
+    assert cell.levels == []
+    taken = cell.plan()
+    assert _keys(taken) == [
+        ("TP1.PP4-TP4.ICP-mtp", (2, 1)),
+        ("TP1.PP4-DEP4-mtp", (2, 1)),
+        ("TP1.PP4-TP4.ICP-mtp", (1, 1)),
+    ]
+    assert {t.why for t in taken} == {"the frontier"}
+    outcomes = {k: (False, 1.0) for k in _keys(taken)}
+    assert cell.plan(outcomes) == ()
+    record = _plain(cell.record(outcomes))
+    assert record["none_meets"] is True
+    left = {r["point"]: r["why"] for r in record["not_simulated"]}
+    assert left == {
+        "TP1.PP4-DEP4-mtp-1p1d-c256": "a place after the frontier's three",
+        "TP1.PP4-TP4.ICP-mtp-1p2d-c256": (
+            "beaten by TP1.PP4-TP4.ICP-mtp-1p1d-c256, on the frontier"
+        ),
+        "TP1.PP4-DEP4-mtp-1p2d-c256": (
+            "beaten by TP1.PP4-TP4.ICP-mtp-1p1d-c256, on the frontier"
+        ),
+    }
+    assert record["simulated"][0]["placement"] == [["P", "P"], ["D"]]
+
+
+def test_deepseek_s_c1024_on_12_gpus_takes_the_frontier_s_three():
+    c1024 = {
+        "DEP2-DEP4-mtp": {
+            (1, 1): ({"prefill load": 2.20}, 791.8),
+            (2, 1): ({"prefill load": 1.10}, 593.8),
+            (3, 1): ({"decode slots": 1.03}, 475.1),
+            (4, 1): ({"decode slots": 1.03}, 395.9),
+            (1, 2): ({"prefill load": 2.30}, 400.0),
+            (2, 2): ({"prefill load": 1.20}, 380.0),
+        },
+        "DEP4-DEP4-mtp": {
+            (1, 1): ({"prefill load": 1.08}, 593.8),
+            (2, 1): ({"decode slots": 1.03}, 395.9),
+            (1, 2): ({"prefill load": 1.30}, 476.7),
+        },
+        "DEP4-DEP8-mtp": {(1, 1): ({"prefill load": 1.45}, 529.7)},
+    }
+
+    cell = _cell(c1024, _lanes(1024), margins=_margins())
+
+    assert cell.levels == []
+    assert _keys(cell.plan()) == [
+        ("DEP2-DEP4-mtp", (3, 1)),
+        ("DEP4-DEP4-mtp", (1, 1)),
+        ("DEP2-DEP4-mtp", (1, 1)),
+    ]
+    left = {r["point"]: r["why"] for r in _plain(cell.record({}))["not_simulated"]}
+    on = "beaten by {}, on the frontier"
+    assert left["DEP4-DEP4-mtp-2p1d-c1024"] == on.format("DEP2-DEP4-mtp-3p1d-c1024")
+    assert left["DEP2-DEP4-mtp-2p1d-c1024"] == on.format("DEP4-DEP4-mtp-1p1d-c1024")
+    assert left["DEP4-DEP8-mtp-1p1d-c1024"] == on.format("DEP4-DEP4-mtp-1p1d-c1024")
+
+
+#: One pair whose deployments are each past 1 + s at s = 0, each on the
+#: frontier: the larger, the nearer to stable and the lower in throughput.
+UNSTABLE = {
+    "DEP2-DEP4-mtp": {
+        (1, 1): ({"prefill load": 1.50}, 200.0),
+        (2, 1): ({"prefill load": 1.40}, 190.0),
+        (1, 2): ({"prefill load": 1.30}, 180.0),
+        (3, 1): ({"prefill load": 1.20}, 170.0),
+        (2, 2): ({"prefill load": 1.05}, 150.0),
+        (4, 1): ({"prefill load": 1.02}, 140.0),
+    }
+}
+
+
+@pytest.mark.parametrize("bracket_tput, then", [(200e3, ()), (400e3, ((1, 1),))])
+def test_a_frontier_point_meeting_brings_its_bracket_and_a_bracket_point_with_more_throughput_its_own(
+    bracket_tput, then
+):
+    cell = _cell(UNSTABLE, _lanes(256), margins=_margins())
+    pair = "DEP2-DEP4-mtp"
+
+    assert cell.levels == []
+    first = cell.plan()
+    assert _keys(first) == [(pair, (4, 1)), (pair, (2, 2)), (pair, (3, 1))]
+    outcomes = {(pair, d): (False, 1.0) for d in ((4, 1), (3, 1))}
+    outcomes[(pair, (2, 2))] = (True, 300e3)
+    bracket = cell.plan(outcomes)
+    assert _keys(bracket) == [(pair, (1, 2)), (pair, (2, 1))]
+    assert {t.why for t in bracket} == {"the bracket of DEP2-DEP4-mtp-2p2d-c256"}
+    outcomes |= {(pair, (1, 2)): (False, 1.0), (pair, (2, 1)): (True, bracket_tput)}
+
+    # Less throughput per GPU leaves 2P2D B*'s point, its bracket run: nothing
+    # more. More makes 2P1D B*'s point, which brings its own bracket.
+    assert _keys(cell.plan(outcomes)) == [(pair, d) for d in then]
+    left = {
+        r["point"]: r["why"] for r in _plain(cell.record(outcomes))["not_simulated"]
+    }
+    if not then:
+        assert left == {f"{pair}-1p1d-c256": "a place after the frontier's three"}
+
+
+def test_a_frontier_cell_s_brackets_stop_at_the_12_point_cut():
+    # At c = 6, one pair of 1-GPU sides: each deployment past 1 + s, the
+    # larger nearer to stable, so each is on the frontier. Each round's last
+    # point meets with more throughput than any before and brings its bracket.
+    rows = {
+        (x, y): ({"prefill load": 1 + 1 / (x + y)}, 100 / (x + y))
+        for x in range(1, 7)
+        for y in range(1, 7)
+    }
+    cell = _cell({"TP1-TP1": rows}, _lanes(6), margins=_margins())
+
+    outcomes, taken = {}, cell.plan()
+    while taken:
+        keys = _keys(taken)
+        outcomes |= {k: (k == keys[-1], len(outcomes) + 1.0) for k in keys}
+        taken = cell.plan(outcomes)
+
+    assert cell.levels == []
+    assert [len(r) for r in cell.rounds] == [3, 2, 2, 2, 2, 1]
+    assert [r[0].why for r in cell.rounds[1:]] == [
+        f"the bracket of TP1-TP1-6p{y}d-c6" for y in (5, 4, 3, 2, 1)
+    ]
+    planned = cell.planned()
+    assert len(planned) == size.CELL_POINTS == len(set(planned))
+    left = {
+        r["point"]: r["why"] for r in _plain(cell.record(outcomes))["not_simulated"]
+    }
+    # 5P1D met last: its bracket, 4P1D, is cut.
+    assert left["TP1-TP1-4p1d-c6"] == "the 12-point cut"
+    assert set(left.values()) == {
+        "the 12-point cut",
+        "a place after the frontier's three",
+    }
+
+
+def test_a_cell_plans_at_most_12_points_and_none_twice():
+    # At c = 1, one deployment a pair: three pairs at each of five GPU
+    # counts, each stable, none meeting. Four rounds of three, the highest
+    # estimates first, then the ceiling, naming the three left open.
+    pairs = {
+        f"TP1-TP{g - 1}-{k}": {(1, 1): ((0.1, 0.1, 0.1, 0.1), 100.0 - k)}
+        for g in (2, 3, 4, 5, 6)
+        for k in range(3)
+    }
+    cell = _cell(
+        pairs,
+        _lanes(1),
+        budget={"gpus": 40, "nodes": 5, "count_per_node": 8},
+        margins=_margins(),
+    )
+
+    outcomes, planned = {}, []
+    while taken := cell.plan(outcomes):
+        planned += _keys(taken)
+        outcomes |= {k: (False, 1.0) for k in _keys(taken)}
+
+    assert cell.levels == [2, 3, 4, 5, 6]
+    assert len(planned) == size.CELL_POINTS == len(set(planned))
+    assert [len(r) for r in cell.rounds] == [3, 3, 3, 3]
+    left = {
+        r["point"]: r["why"] for r in _plain(cell.record(outcomes))["not_simulated"]
+    }
+    assert left == {
+        f"TP1-TP{g}-2-1p1d-c1": "open at the 12-point ceiling, not proven: its bound"
+        " 98,000"
+        for g in (3, 4, 5)
+    }
+    assert cell.plan(outcomes) == ()
+
+
+def test_an_outcome_of_a_deployment_never_planned_is_refused():
+    cell = _cell(DSV41_C256, _lanes(256), margins=_margins())
+    cell.plan()
+
+    with pytest.raises(ValueError, match="each outcome names a planned deployment"):
+        cell.plan({("DEP4-DEP4-mtp", (2, 1)): (True, 1.0)})

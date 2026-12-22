@@ -47,8 +47,6 @@ from test_run_step_grid import DOCUMENT, PLATFORM, deployment, host_laws_key, re
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
 from atom.compass import cli
 from atom.compass import run as compass_run
-from atom.compass.advice import check
-from atom.compass.advice.check import REUSE, STATES
 from atom.compass.artifacts import (
     ArtifactStore,
     Axis,
@@ -61,13 +59,16 @@ from atom.compass.artifacts import (
 )
 from atom.compass.backends import step_linear_fit
 from atom.compass.backends.json_file import read_json
-from atom.compass.bench import ops
 from atom.compass.drive import reuse
 from atom.compass.drive import run as drive_run
 from atom.compass.fit.publish import RANK
 from atom.compass.memory.readings import PAGE_BOUND
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
+from compass.cost import node
+from compass.cost.records import REUSE, STATES, source_root
+from compass.engines.atom.advice import check
+from compass.pricing.step.accuracy import GATE
 
 #: Rungs 1, 2, 4 and 8 captured within a bound of 8, which the DPA8 law covers.
 COVERED = {"capture_sizes": [1, 2, 4, 8, 16], "max_num_seqs": 8}
@@ -160,12 +161,12 @@ def resolved_once(monkeypatch):
 def resolved_here(monkeypatch, resolve):
     """Each instance's config `resolve(atom_args)`, resolved in this process
     rather than in the check's child; any other child stays one."""
-    child = ops._child
+    child = node._child
 
     def here(fn, *args):
         return fn(*args) if args[:1] == (drive_run._declared,) else child(fn, *args)
 
-    monkeypatch.setattr(ops, "_child", here)
+    monkeypatch.setattr(node, "_child", here)
     monkeypatch.setattr(
         drive_run, "_declared", lambda atom_args, arch: resolve(atom_args)
     )
@@ -267,7 +268,7 @@ def stored(
     key = {
         "model": compass_run._file_digest(r.config.model, "config.json"),
         "engine_config": json.dumps(keyed(r.config), sort_keys=True),
-        "source_root": compass_run.source_root(atom),
+        "source_root": source_root(atom or compass_run.atom_digest()),
         "form": held["form"],
         "fit_src": step_linear_fit.fit_src(step),
         **keyed_platform(Kind.STEP_LINEAR_LAW, PLATFORM),
@@ -557,7 +558,7 @@ def test_a_pipeline_s_law_holds_each_stage_s_figures_to_5_percent_the_stage_name
     if verdict[0] == "reuse":
         assert found[0]["reason"] == where
         return
-    (stage,) = [k for k, median in enumerate(medians) if median > reuse.GATE]
+    (stage,) = [k for k, median in enumerate(medians) if median > GATE]
     figure = f"run {held['stages'][stage]['runs'][1]}, prefill, median +5.12%"
     assert found[0]["reason"] == (
         f"{where}: {figure} of pipeline stage {stage}, past 5%, on records run at "

@@ -349,6 +349,10 @@ def kind_of(name: str) -> str:
 #: when its scheduler first schedules a request, the frontend answers the router.
 EARLY_ANSWER = "early_answer"
 
+#: The LP of every engine's HTTP server, whose TAR to ``+inf`` is a stop, and
+#: the LP of the client.
+FRONTEND, TRAFFIC = LpId("frontend"), LpId("traffic")
+
 
 @dataclass(frozen=True, slots=True)
 class DecodeLead:
@@ -367,4 +371,29 @@ class DecodeLead:
                 raise ValueError(
                     f"a decode lead's {name} is {value!r}; it is a finite number "
                     "of seconds and not negative"
+                )
+
+
+#: A hop's lookahead where the run file states none: not 0 s, which puts a
+#: serving run on deadlock recovery.
+HOP_FLOOR_S = 2.0**-14
+
+
+def hop(run: dict, name: str) -> float:
+    """The run file's hop `name`, `HOP_FLOOR_S` where it states none."""
+    value = run.get(name)
+    return HOP_FLOOR_S if value is None else value
+
+
+def check_hops(table: ChannelTable) -> None:
+    """Refuse `table` if a channel's lookahead is under twice `PATH_SLACK_S`,
+    which every LBTS term leaves off once."""
+    from .authority import PATH_SLACK_S  # authority imports this module
+
+    for lp in table.registry.ids():
+        for c in table.channels_from(lp):
+            if c.lookahead_s < 2 * PATH_SLACK_S:
+                raise ValueError(
+                    f"the lookahead of {c.name} is {c.lookahead_s!r} s; every "
+                    "LBTS term leaves off PATH_SLACK_S, and a hop takes twice that"
                 )

@@ -11,9 +11,9 @@ not a sustainable configuration
 `smoke_cell.sh` runs the same path at one concurrency in about an hour, so start
 there (below), then run the full cell.
 
-To search several configurations for the one to deploy, from a space file to a
-recommendation, follow [ADVICE.md](ADVICE.md); it runs in this page's
-Environment, with its Variables.
+To search several configurations, from a space file to each one simulated with
+its SLO mark for you to choose among, follow [ADVICE.md](ADVICE.md); it runs in
+this page's Environment, with its Variables.
 
 ## Concepts
 
@@ -275,7 +275,7 @@ DeepSeek-V4.1-Flash TP4
 ([README](README.md#the-stage-2-cell-through-the-compass-cli-from-an-empty-store)).
 
 ```bash
-TOOL=$(PYTHONPATH=$T python3 -m atom.compass.parity.blocked $R/tool)   # the blocking-call tool
+TOOL=$(PYTHONPATH=$T python3 -m compass.tools.parity.blocked $R/tool)   # the blocking-call tool
 for C in 1 4 16; do ROCP_TOOL_LIBRARIES=$TOOL serve $R/cal/c$C 256-392 $C $REAL_PY record --gpu $G || break; done
 for C in 16 4; do D=120 serve $R/trace/c$C 256-392 $C $REAL_PY record --trace --gpu $G || break; done
 ```
@@ -376,7 +376,7 @@ graded, not that every metric met its target; an `outside` row is a result.
 The rows hold three results, read side by side and never as one number: cost
 accuracy (`cost` rows, on each real run's own steps), schedule agreement
 (`counts`, `distributions`) and end to end (`ttft`, `tpot`, throughput). Each
-metric's verdict is `within target` (15% for TTFT, 10% otherwise), `inside the
+metric's verdict is `within target` (the targets `validate.runs` states), `inside the
 real spread`, `outside`, or `ungradeable` when the real runs disagree by more than
 the target. A graded row's value is the `spread`, the largest distance between
 two real runs, and the `result`, the simulated run's distance to each real run:

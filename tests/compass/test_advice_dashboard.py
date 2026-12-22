@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """`compass advice`'s dashboard: one static page over the search's files, each
 point placed by the metrics its results hold, marked by its grading state and
-pricing-method shares, grey with its reason when it has a refusal, and opening
-its run's report.
+pricing-method shares, grey with its reason when it has a refusal, showing its
+SLO mark and opening its run's report; none ringed, none recommended.
 
 The searches are `test_advice_results`': `search` builds the results over its
 `POINTS` directly, and the stub server and client run them through `compass
@@ -39,10 +39,11 @@ from test_advice_simulate import simulating, stubbed  # noqa: F401  the fixtures
 from test_run_step_grid import DOCUMENT
 
 from atom.compass import cli
-from atom.compass.advice import check, dashboard, results, simulate
+from atom.compass.advice import dashboard, results, simulate
 from atom.compass.advice.space import expand
-from atom.compass.drive.serve import RUN_JSON
 from atom.compass.validate.runs import sides
+from compass.cost.records import RUN_JSON
+from compass.engines.atom.advice import check
 
 #: A drawn point: its link, place, hover text and mark.
 POINT = re.compile(
@@ -207,13 +208,12 @@ def test_each_point_carries_its_grading_state_and_method_shares_and_a_refusal_is
         )
         why = next(r["refusal"] for r in held["rows"] if r["point"] == name)
         assert f"<td>{why}</td>" in row
-    # The recommendation and the runner-up ringed and named, as the results hold.
-    assert (held["recommendation"], held["runner_up"]) == ("c-c2", "b-c2")
-    for name, ring in (("c-c2", "ring"), ("b-c2", "ring runner")):
-        assert f'<circle class="{ring}" r="13"/>' in points[name]["mark"]
-    assert sum(m["mark"].count('class="ring') for m in points.values()) == 2
-    for line in held["text"].splitlines():
-        assert f"<p>{escape(line)}</p>" in page
+    # Each point's SLO mark in its hover text, as the results hold it; no point
+    # ringed and no recommendation's section.
+    marks = {r["point"]: r["slo_mark"] for r in held["rows"]}
+    for name, m in points.items():
+        assert escape(f"SLO mark: {marks[name]}") in m["title"].split("\n"), name
+    assert not re.search(r'class="ring|recommend|runner-up', page, re.IGNORECASE)
 
 
 def test_each_switch_shows_its_definitions_view_and_the_frontier_joins_its_points(
@@ -356,8 +356,8 @@ def test_compass_advice_ends_in_its_dashboard_and_a_changed_slo_draws_it_again(
     points = drawn(page)["throughput per GPU", "p90 interactivity"]
     assert set(points) == {"a-c1", "a-c4", "b-c1", "b-c4"}
     assert all(m["href"] == f"runs/{n}/{dashboard.REPORT}" for n, m in points.items())
-    assert '<circle class="ring" r="13"/>' in points["a-c1"]["mark"]
-    assert '<circle class="ring runner" r="13"/>' in points["b-c1"]["mark"]
+    for name in ("a-c1", "b-c1"):
+        assert "SLO mark: met" in points[name]["title"].split("\n")
     assert 'class="refused"' in points["b-c4"]["mark"]
     assert "2 of 6 points have no value on these axes" in page
     assert labelled(page) == SOURCE
@@ -368,11 +368,11 @@ def test_compass_advice_ends_in_its_dashboard_and_a_changed_slo_draws_it_again(
     page = advise({"max_ttft_p90_s": 1, "min_interactivity_p90": 30})
 
     # The SLO alone changed: nothing started, the page drawn again without the
-    # layer it was not given, b-c1 now recommended with no runner-up.
+    # layer it was not given, a-c1's mark now naming its TTFT over the bound.
     assert len(starts(tmp_path)) == ran
     points = drawn(page)["throughput per GPU", "p90 interactivity"]
-    assert '<circle class="ring" r="13"/>' in points["b-c1"]["mark"]
-    assert "ring" not in points["a-c1"]["mark"]
+    assert "SLO mark: met" in points["b-c1"]["title"].split("\n")
+    assert "SLO mark: p90 TTFT 1.115 s over 1 s" in points["a-c1"]["title"].split("\n")
     assert labelled(page) is None and "Reference" not in page
     reference.write_text(json.dumps({"source": SOURCE}))
 

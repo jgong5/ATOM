@@ -38,10 +38,13 @@ import os
 import threading
 from pathlib import Path
 
+from compass.cost import node
 from compass.cost.artifacts.provenance import git_tree_root
+from compass.cost.records import READY_FILE, RUN_FILE, _said, switches
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import serve
+from compass.tools.advice.check import CLIENT_SWITCHES
 
 #: Each point's run directory, under OUT; and the record of what ran in it.
 RUNS, RAN = "runs", "point.json"
@@ -58,7 +61,7 @@ UNSET = (
 )
 #: What a finished point's directory holds: the run summary, the run file and
 #: the client export.
-HELD = (compass_run.SUMMARY_FILE, serve.RUN_FILE, "artifacts/client_run.json")
+HELD = (compass_run.SUMMARY_FILE, RUN_FILE, "artifacts/client_run.json")
 
 
 def simulate(expansion: dict, judged: dict, found: dict, out: Path) -> dict:
@@ -79,14 +82,14 @@ def simulate(expansion: dict, judged: dict, found: dict, out: Path) -> dict:
     stopping = threading.Event()
     unset = None if os.environ.get("HARNESS_PYTHON") else UNSET
     with (
-        serve._stop_signals() as got,
+        node._stop_signals() as got,
         concurrent.futures.ThreadPoolExecutor(at_once) as pool,
     ):
         running = [pool.submit(_simulated, plan, stopping, unset) for plan in plans]
         while not all(f.done() for f in running):
             if got:
                 stopping.set()
-            concurrent.futures.wait(running, timeout=serve.POLL_S)
+            concurrent.futures.wait(running, timeout=node.POLL_S)
     if got:
         raise SystemExit(
             f"compass advice: stopped by signal {got[0]}; each finished point keeps "
@@ -140,8 +143,8 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
     client = [CLIENT, at, *select, "--concurrency", point["concurrency"]]
     client += ["--duration", workload["duration_s"]] if "duration_s" in workload else []
     client_env = {"MODEL": expansion["model"], "TRACES": workload["traces"]}
-    switched = check.switches(candidate, verdicts).items()
-    client_env |= {k: v for k, v in switched if k in check.CLIENT_SWITCHES}
+    switched = switches(candidate, verdicts).items()
+    client_env |= {k: v for k, v in switched if k in CLIENT_SWITCHES}
     ran = {
         "tree": {"revision": tree.revision, "dirty": tree.dirty},
         "server": list(map(str, server)),
@@ -191,27 +194,27 @@ def _try(plan: dict, stopping: threading.Event) -> tuple[str | None, float]:
     """One try of `plan`'s point from a fresh directory: None once it
     finished, else why not; and the CPU seconds its commands took."""
     at, ran = plan["at"], plan["ran"]
-    server = check.launched(ran["server"], ran["env"], at, stopping.is_set)
-    ready, client_log = at / serve.READY_FILE, at.with_name(at.name + ".client.log")
+    server = node.launched(ran["server"], ran["env"], at, stopping.is_set)
+    ready, client_log = at / READY_FILE, at.with_name(at.name + ".client.log")
     said, cpu_s = [], 0.0
     served = ready.is_file() and not stopping.is_set()
     if served:
-        client = check.Command(ran["client"], ran["client_env"], client_log)
+        client = node.Command(ran["client"], ran["client_env"], client_log)
         client.wait(None, stopping.is_set)
         client.end()
         cpu_s += client.cpu_s
         if client.status:
             exited = f"client.sh exited {client.status}"
-            said.append(check._said(client_log, last=True) or exited)
+            said.append(_said(client_log, last=True) or exited)
     elif not ready.is_file() and not server.left():
-        said.append(f"no {ready} in {check.START_S} s")
+        said.append(f"no {ready} in {node.START_S} s")
     server.end()
     cpu_s += server.cpu_s
     if server.status or not served:
         exited = f"{ran['server'][0]} exited {server.status}"
-        said.append(check._said(server.log, last=True) or exited)
+        said.append(_said(server.log, last=True) or exited)
     if not said:
         lacking = [name for name in HELD if not (at / name).is_file()]
         return (f"no {', '.join(lacking)} in {at}" if lacking else None), cpu_s
-    said += [check._said(p) for p in sorted(at.rglob("*.log"))]
+    said += [_said(p) for p in sorted(at.rglob("*.log"))]
     return "; ".join(dict.fromkeys(filter(None, said))), cpu_s

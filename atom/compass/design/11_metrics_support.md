@@ -67,7 +67,7 @@ no rate denominators to correct.
 
 ```python
 # EngineCore.busy_loop and DPEngineCoreProc.busy_loop (atom/model_engine/engine_core.py)
-now = clock.now(time.monotonic)
+now = monotonic()                 # hooked: compass/engines/atom/clock_modules.py
 if now >= next_metrics_push:
     next_metrics_push = now + metrics_interval    # ATOM_METRICS_UPDATE_INTERVAL_S
     self.utility_handler.push_metrics()
@@ -77,12 +77,13 @@ await asyncio.sleep(interval)     # ATOM_METRICS_UPDATE_INTERVAL_S
 await step()                      # _refresh_metrics_once
 
 # AtomMetricsExporter.update (atom/metrics/exporter.py)
-self._last_refresh = time.time()   # through atom.utils.time_shim; "when was this snapshot taken", returned by read()
+self._last_refresh = time.time()   # `time` hooked (clock_modules.py); "when was this snapshot taken", returned by read()
 ```
 
 **Decision (owner ruling, 2026-10-02): the push and the refresh are timers on simulated
 time, marked daemon.** They follow `01` D5's rule like every other timer the CA can
-reach. The push reads the engine LP's clock through `atom.utils.clock.now`. The refresh
+reach. The push reads the engine LP's clock through the `monotonic` the clock hooks rebind
+(`compass/engines/atom/clock_modules.py`). The refresh
 sleeps on the frontend's event loop, whose `time()` is the frontend LP's clock (`01` D5.1),
 and `_last_refresh` stamps the simulated instant of the snapshot. As daemon deadlines they
 fire as usual but never keep a run alive: the run finishes when no essential work is left
@@ -204,8 +205,8 @@ less.
 Classic, through prometheus_client `Histogram` instruments in multiprocess files rather
 than `HistogramMetricFamily` (D71), so the backfill route survives. Each site is handed its
 value (`RequestMetrics.observe_time_to_first_token(interval, streaming)`), and every
-duration the report reads is a delta of `atom.utils.time_shim` reads, which take the LP
-clock in a simulated run: TTFT in `atom/entrypoints/openai/request_timing.py`, inter-token
+duration the report reads is a delta of reads through a `time` the clock hooks rebind
+(`compass/engines/atom/clock_modules.py`), which take the LP clock in a simulated run: TTFT in `atom/entrypoints/openai/request_timing.py`, inter-token
 latency in `atom/entrypoints/openai/streaming_dispatch.py`, queue time and the PD KV
 transfer in `atom/metrics/scheduler.py`. The placement hazard above did not happen. The one
 exception is a worker's forward device time, from device events, which a simulated run
@@ -426,7 +427,7 @@ sampler and a writer outside the exporter.
   ascending, then `_count`, then `_sum`; gzip. The LP buffers its samples and writes the
   file at its last hand-in, before its `lp-<lp>.json`: an engine on either of
   `engine_loop`'s hand-in paths, a frontend in `frontend_done`. It writes the file whole or
-  not at all, under a temporary name then renamed, as `_write_whole` writes the hand-in, so
+  not at all, under a temporary name then renamed, as `write_whole` writes the hand-in, so
   the wait for every hand-in (`_read_hand_ins`) covers it and no reader meets it
   part-written. A run that ends early keeps every sample its samplers took; a
   sampler killed before it hands in leaves no file, and the report names it.
@@ -626,7 +627,7 @@ D72's "valid by construction" holds today, except two frontend clock reads, both
 clock under simulation. `atom:metrics_last_refresh_timestamp_seconds` is **T**: it exports
 `_last_refresh`, a simulated instant (D72). `atom:stream_longest_silence_seconds` is **D**:
 `longest_silence_seconds` (`atom/entrypoints/openai/streaming_dispatch.py`) subtracts two
-`time.monotonic()` reads through `atom.utils.time_shim`, so it is a simulated duration (`01` D5). The classes
+`time.monotonic()` reads through the hooked `time`, so it is a simulated duration (`01` D5). The classes
 exist so that the next metric is classified rather than assumed.
 
 ### How the Prometheus types map — note that one type spans several classes

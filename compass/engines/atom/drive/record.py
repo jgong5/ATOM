@@ -30,7 +30,7 @@ container runs, ``podman cp <container>:<path> <out>/steps/<name>``, then delete
 the ``.local`` file. A container whose ``/tmp`` is a tmpfs, as the quickstart's
 is, loses the file at its stop, and the record is taken again.
 One record spans the server's lifetime, every
-client run it served included; `parity.served` splits it per client run.
+client run it served included; `records.served` splits it per client run.
 
 `--trace` makes it a trace run, a second run of a record's recipe and client
 that labels its prefill passes: the server runs ATOM's profiler on every rank
@@ -86,17 +86,25 @@ from pathlib import Path
 from triton import knobs
 
 from atom.utils.arg_parser import FlexibleArgumentParser
-from compass.engines.atom.drive import aiter_jit, runfile, serve
-from compass.engines.atom.drive.gpu import add_gpu_flag
-from compass.engines.atom.drive.identity import PTL_CHANGES, ptl_changes
+from compass.core.recording import write_whole
+from compass.cost.node import add_gpu_flag
+from compass.cost.records import PTL_CHANGES, READY_FILE, RUN_JSON, STEPS
+from compass.engines.atom.drive import runfile, serve
+from compass.engines.atom.drive.identity import ptl_changes
 from compass.engines.atom.drive.sweep import pacing
 from compass.engines.atom.parity import WRITE_THROUGH, busy, torch_cap
-from compass.engines.atom.run import _write_whole
 from compass.pricing.step.step_grid_plan import TARGET
-from compass.pricing.step.step_labels import CLOCK, cut_spans, label_run, write_table
-from compass.tools.cli import OPS
+from compass.pricing.step.step_labels import (
+    CLOCK,
+    builds_since,
+    cut_spans,
+    label_run,
+    write_table,
+)
 
 PROG = "compass record"
+#: Why a record profiles no ops.
+OPS = "the op-level half of the toolchain is not built yet"
 #: ATOM's dummy weights flag; its parser reads `_` in a flag as `-`.
 LOAD_DUMMY = "--load-dummy"
 #: Triton's switch for keeping autotune choices on disk, as `cctraces_sim.sh`
@@ -139,7 +147,7 @@ def main(argv: list[str]) -> None:
         env[torch_cap.ENV] = cap
     # serve writes server.json when /health first answers, so its mtime is
     # when serving began; a server that never answered served nothing.
-    ready = Path(args.out) / serve.READY_FILE
+    ready = Path(args.out) / READY_FILE
     with ptl_changes(args.gpu, ready) as changes:
         serve.serve(
             atom_args,
@@ -150,14 +158,14 @@ def main(argv: list[str]) -> None:
             store=args.store,
             trace=args.trace,
         )
-    run_json = Path(args.out) / serve.RUN_JSON
-    builds = aiter_jit.builds_since(ready.stat().st_mtime_ns) if ready.exists() else {}
+    run_json = Path(args.out) / RUN_JSON
+    builds = builds_since(ready.stat().st_mtime_ns) if ready.exists() else {}
     if builds:  # the clocks that place its compiles among its steps
         builds[CLOCK] = json.loads(ready.read_text())[CLOCK]
     run = {**json.loads(run_json.read_text()), "env": env, **builds}
     if changes:
         run[PTL_CHANGES] = changes
-    _write_whole(run_json, json.dumps(run))
+    write_whole(run_json, json.dumps(run))
     if args.trace:
         busy.reduce(args.out)
     write_engine_and_costs(args.out)
@@ -205,9 +213,9 @@ def write_engine_and_costs(out) -> None:
     stopped server's directory."""
     out = Path(out)
     records = sorted(
-        (out / serve.STEPS).glob("dp*[0-9].jsonl"), key=lambda p: int(p.stem[2:])
+        (out / STEPS).glob("dp*[0-9].jsonl"), key=lambda p: int(p.stem[2:])
     )
-    run = json.loads((out / serve.RUN_JSON).read_text())
+    run = json.loads((out / RUN_JSON).read_text())
     for record, (_, table) in zip(records, label_run(records, spans=cut_spans(run))):
         write_table(record, table)
     engines = {}
@@ -227,4 +235,4 @@ def write_engine_and_costs(out) -> None:
         )
     blocks = min(e["num_kvcache_blocks"] for e in engines.values())
     run["engine"] = {**engines[records[0].stem], "num_kvcache_blocks": blocks}
-    _write_whole(out / serve.RUN_JSON, json.dumps(run))
+    write_whole(out / RUN_JSON, json.dumps(run))

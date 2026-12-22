@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 import pytest
 import torch
+from on_arch_apart import handed_on
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_replay import _line, rule  # noqa: F401  the rule fixture
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
@@ -34,7 +35,6 @@ from atom.compass.capture.forward import decode, prefill
 from atom.compass.capture.graph import Traced, build, to_json
 from atom.compass.ir.nodes import Reduced
 from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import PINNED
 from atom.config import Config
 from atom.utils import block_convert
 from atom.utils import forward_context as fctx
@@ -3953,7 +3953,11 @@ def _forced(monkeypatch, end=lambda: None):
     it was in a capture, under a stand-in capture that checks a draw as torch
     does: in a capture, from a generator its graph registered before it
     began; outside one, from none still in capture. A capture whose `end`
-    raises, as HIP's does on a graph a call invalidated, leaves them in it."""
+    raises, as HIP's does on a graph a call invalidated, leaves them in it.
+
+    ATOM's rejection sampler imports aiter's Triton fusions, which under aiter
+    v0.1.32-44 read the device's arch at import: each test calling this runs
+    in a process that declares one (`on_arch_apart`)."""
     from atom.model_ops import rejection_sampler as rs
 
     capturing, launched, rand, synthetic = [], [], torch.rand, _Generator()
@@ -4023,8 +4027,10 @@ def _forced(monkeypatch, end=lambda: None):
 
 
 def test_a_forced_acceptance_is_captured_drawing_from_atom_s_own_generator(
-    monkeypatch,
+    monkeypatch, request
 ):
+    if handed_on(request, "gfx950"):  # see `_forced`
+        return
     # ATOM's forced acceptance draws from a generator of its own, made and
     # seeded by the leaf's eager call; a capture registers only the default
     # generator, and a draw from any other in it raises.
@@ -4039,8 +4045,11 @@ def test_a_forced_acceptance_is_captured_drawing_from_atom_s_own_generator(
 
 
 def test_a_failed_capture_leaves_atom_s_forced_acceptance_generator_out_of_it(
-    monkeypatch,
+    monkeypatch, request
 ):
+    if handed_on(request, "gfx950"):  # see `_forced`
+        return
+
     # A generator left in capture raises at ATOM's next eager draw from it.
     def end():
         raise RuntimeError("operation failed due to a previous error")
@@ -4670,7 +4679,7 @@ def test_a_measured_point_is_keyed_by_the_spec_of_the_platform_it_ran_on(
     spec = MachineSpec.from_mapping(
         json.loads((TREE / "tests/compass/machines/mi308x-hjbog39.json").read_text())
     )
-    stack = {c: spec.value(f"device.software_pinned_to.{c}") for c in PINNED}
+    stack = spec.value("device.software_pinned_to")
     name, arch = spec.value("device.name"), spec.value("device.arch")
     run = {
         "device": [{"index": 6, "name": name, "arch": arch}],

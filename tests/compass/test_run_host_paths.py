@@ -5,7 +5,7 @@
 (`run._check_host`), the recurrence prices a forward's path constant in place
 of its law's own (`runner.overrides.HostDeviceRecurrence`, from the batch's
 `compass_path`), a simulated run sets that path from the view it prices
-(`launch_features.path`), and the recurrence grade prices it on each step
+(`pricing.step.launch.path`), and the recurrence grade prices it on each step
 (`parity.recurrence.priced`).
 
 A planted provider's prefill past `BUCKET` tokens runs its body eagerly, its
@@ -24,12 +24,7 @@ from test_run_step_grid import deployment, publish, run_file
 
 from atom.compass import run as compass_run
 from atom.compass.artifacts import Kind, keyed_platform
-from atom.compass.backends.launch_features import (
-    GRAPHS,
-    PATHS,
-    REGISTRY,
-    LaunchFeatures,
-)
+from atom.compass.backends.launch_features import GRAPHS, REGISTRY, LaunchFeatures
 from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
 from atom.compass.parity import recurrence
 from atom.compass.runner.overrides import (
@@ -37,6 +32,7 @@ from atom.compass.runner.overrides import (
     HOST_SEGMENTS,
     HostDeviceRecurrence,
 )
+from compass.pricing.step.launch import PATHS
 
 ARCH = "PathsForCausalLM"
 BUCKET = 4000
@@ -72,7 +68,7 @@ def test_a_recurrence_prices_a_path_constant_in_place_of_its_law_s():
     with pytest.raises(ValueError, match="pipeline stage"):
         HostDeviceRecurrence(laws, (), lambda: 0.0, stage=(0, 2), paths=paths)
     bare = HostDeviceRecurrence(laws, (), lambda: 0.0)
-    assert bare.path(BatchView((RequestShape(6, 9, True),), capture_rung=1)) is None
+    assert bare.path(BatchView((RequestShape(6, 9, True),), graph_rows=1)) is None
 
 
 def test_a_run_file_s_host_entry_takes_paths_on_segments_its_laws_state():

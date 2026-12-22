@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Compass P/D ratio and parallel configuration search
 
-This guide takes a P/D-disaggregated recipe to the configuration Compass
-recommends for it: how many prefill and decode instances to run (the P/D ratio,
-xPyD) and each instance's parallel shape. It orders the steps of
+This guide takes a P/D-disaggregated recipe to the configurations Compass
+simulates for it, each with its SLO mark, for you to choose among: how many
+prefill and decode instances to run (the P/D ratio, xPyD) and each instance's
+parallel shape. Compass recommends none. It orders the steps of
 [ADVICE.md](ADVICE.md), the reference of `compass advice`, for a P/D search, and
 walks one complete case,
 [DeepSeek-V4.1-Flash at the latest stack](#the-complete-case-deepseek-v41-flash-at-the-latest-stack).
@@ -96,9 +97,10 @@ P/D ones. For a P/D recipe:
   Mooncake transport variables, as the
   [template](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) lists them.
 - **What the user decides** is asked, never picked: a value no recipe gives;
-  each setting the head refuses, such as DeepSeek-V4.1's EPLB
-  ([FAQ](#faq-refusals-and-hangs)); and each it does not model, which the check
-  passes without a word, such as a decode side's `--api-server-count` above 1
+  each setting the head refuses, such as DeepSeek-V4.1's decode TBO
+  (`--enable-tbo all`, [FAQ](#faq-refusals-and-hangs)); and each it does not
+  model, which the check passes without a word, such as a decode side's
+  `--api-server-count` above 1
   ([Limits](#limits)). Ask whether to depart from it, each decode instance then
   running one API server, or to keep it, which no part of the branch models.
 
@@ -109,8 +111,9 @@ compass advice SPACE OUT
 ```
 
 With nothing calibrated no point is simulated: each candidate keeps a state of
-ADVICE.md's [table](ADVICE.md#each-candidates-state), and the results read
-`No recommendation`. Every shape over one side pair takes the same verdicts.
+ADVICE.md's [table](ADVICE.md#each-candidates-state), and each point's row in
+the results holds its state, no metrics and no SLO mark. Every shape over one
+side pair takes the same verdicts.
 Where a P/D candidate's side lacks a law, its `made by:` line is its side
 pair's calibration by IRSW4: designed real 1P1D records of the pair, fitted by
 IRSW4's tools
@@ -213,7 +216,7 @@ complete case ran each point under the switches its fits wrote.
 ## 4. Search
 
 Run `compass advice SPACE OUT` again, now or in a later session: each searchable
-point is simulated and ranked ([ADVICE.md, step 2](ADVICE.md#2-run-the-search)).
+point is simulated ([ADVICE.md, step 2](ADVICE.md#2-run-the-search)).
 How many points run at once: **The ranks** in ADVICE.md's
 [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances).
 
@@ -238,9 +241,9 @@ How many points run at once: **The ranks** in ADVICE.md's
 
 ## 6. Report
 
-The recommendation and the result table as `compass advice` prints them
-([ADVICE.md, step 4](ADVICE.md#4-read-the-results)), each side's extrapolated
-share, the basis candidate's errors by window, and each departure and limit the
+The result table as `compass advice` prints it, each point with its SLO mark
+and none picked ([ADVICE.md, step 4](ADVICE.md#4-read-the-results)), each
+side's extrapolated share, the basis candidate's errors by window, and each departure and limit the
 search met.
 
 ## The complete case: DeepSeek-V4.1-Flash at the latest stack
@@ -270,28 +273,22 @@ its own store and its record's entry with `capacity_bytes` at 2 TiB and, as
 a run refuses an entry whose `capacity_by_client_run` starts at another size
 (`compass/engines/atom/kv/mooncake_store_server.py::check_entry`).
 
-**The check**, at the integration head `23bb3eb94` (2026-12-08), in a CPU
-container. Each candidate prints its departures, then:
+**The check**, at the integration head `bb9941e4f` (2026-12-20), in a CPU
+container, on an empty store (`<store>`). Each candidate prints its departures,
+then:
 
 ```
-  looked up in /share_nfs/xingjche/dsv41pd/cstore
-  law prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-  law decode: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...}, in /share_nfs/xingjche/dsv41pd/cstore, ...
-  readings prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
+  looked up in <store>
+  law prefill: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...} at any aiter build, in <store>, ...
+  law decode: calibrate, requirement 1: no step linear law at its key, ...
+  readings prefill: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
   readings decode: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
-  state: refused
-    refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-```
-
-It ends `0 points searchable`. D's `--api-server-count 4` passes without a word,
-though the branch does not model it: the user's decision too (step 1). With
-`--enable-eplb`, `--eplb-config` and `ATOM_EPLB_MAX_REBALANCES` departed, the
-user's decision, both sides read `calibrate`, and every candidate:
-
-```
   state: missing a law
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
+
+It ends `0 points searchable`. D's `--api-server-count 4` passes without a word,
+though the branch does not model it: the user's decision (step 1).
 
 The platform read is the committed copy's, whose aiter is not the latest stack's,
 so the target's platform readings go into the store before the first calibration.
@@ -357,9 +354,10 @@ tree that models them (`analysis/perryA_grid_metrics.jsonl`):
 | 1280 | 5P2D | 26 | 320,687 | 4.70 | 400 / 781 |
 | 1280 | 6P2D | 28 | 298,624 | 4.71 | 344 / 674 |
 
-With no SLO, throughput per GPU puts first 1P1D at 512 clients, 2P1D (the
-recipe's own) at 768 and 2P1D at 1280, whose TTFT p90 is 9.5 s, 1.4 s and
-12.5 s; a TTFT bound is what moves the recommendation to more prefill instances.
+Throughput per GPU is highest at 1P1D at 512 clients, 2P1D (the recipe's own)
+at 768 and 2P1D at 1280, whose TTFT p90 is 9.5 s, 1.4 s and 12.5 s: a TTFT p90
+bound of 5 s marks the first and the last missed, and the shapes meeting it
+there have more prefill instances.
 
 Against the recipe's real runs (`analysis/errA*.txt`, simulated over real, less
 one): c512 2P1D over the whole run, throughput per GPU −1.1%, ITL p50 +5.5%, TTFT
@@ -378,15 +376,15 @@ recipe's own tree this way. Its record is `ALIGNMENT.md` in the case's directory
 
 **When it applies**: the user's tree prints another digest than the head's.
 `scripts/compass/pair/digest.py` computes one without importing ATOM. It
-reads a commit's `atom/`, and the LP runtime's `compass/core/runtime.py` where the
-commit holds it, as `git archive` ships them into an empty directory `$D`, as
+reads a commit's `atom/`, and the LP runtime's and the clock shims' `compass/core/{runtime,time_shim,zmq_shim}.py`
+where the commit holds them, as `git archive` ships them into an empty directory `$D`, as
 the check reads the head (`compass/engines/atom/run/__init__.py::committed_atom_digest`),
 and the `run/__init__.py` whose `COMPASS_ONLY` it leaves out: the tree's own, or the
 head's for a tree without Compass:
 
 ```bash
 mkdir -p $D && git -C $T archive <commit> atom \
-  $(git -C $T ls-tree --name-only <commit> -- compass/core/runtime.py) | tar -x -C $D
+  $(git -C $T ls-tree --name-only <commit> -- compass/core/runtime.py compass/core/time_shim.py compass/core/zmq_shim.py) | tar -x -C $D
 python3 $T/scripts/compass/pair/digest.py $D/atom $T/compass/engines/atom/run/__init__.py
 ```
 
@@ -437,7 +435,7 @@ where:
   the user's, not a part Compass needs, and a test of a committed law at the head's
   digest. A test of a part Compass needs that fails shows the alignment dropped it:
   restore that part. Where the user's ATOM moved under Compass, fix Compass in
-  its own paths outside the LP runtime's real-run code, which keeps the digest: the case's `e24b6af82`, `33e0d1fdb` and
+  its own paths outside the real-run code of the LP runtime and the clock shims, which keeps the digest: the case's `e24b6af82`, `33e0d1fdb` and
   `7c940caa2`, which the head lacks, so a tree with the same features needs their like.
   A wait the user's engine takes on the wall clock, which the gate's clock lint
   (`tests/compass/test_clock_source_lint.py`) names, costs no simulated time: moving
@@ -467,11 +465,11 @@ So each step runs by its own command, from a `snapshot.sh` tree of the aligned c
 4. **Each point**: `compass run --check` on each side, then `deploy.sh run` and
    `client.sh`, as USER_QUICKSTART's [Predict](USER_QUICKSTART.md#predict) runs
    them, each instance a `--prefill` or `--decode`, the laws named by their store
-   tokens (`irsw4/simIR.sh`). No ranking: the case tabulated its grid's metrics.
+   tokens (`irsw4/simIR.sh`). No result table: the case tabulated its grid's metrics.
 
 **Keeping it current.** A merge that changes only what `COMPASS_ONLY` leaves out, or
-neither Python under `atom/` nor the LP runtime's real-run code in
-`compass/core/runtime.py`, keeps the digest, so every law at it still serves: run
+neither Python under `atom/` nor the real-run code of the LP runtime and the clock shims in
+`compass/core/{runtime,time_shim,zmq_shim}.py`, keeps the digest, so every law at it still serves: run
 `digest.py` before and after. The case's `a925f8687` merged `647be38f0`, Compass's
 paths only, at `65213876eabd…` both sides; `209a8fcc1` (the decode law's,
 `calD/calD_go.sh`) and `4eb110eb5` (the grid's, `gridq8.sh`), Compass's work on
@@ -480,7 +478,7 @@ classification above; if the digest still moves, a new calibration.
 
 **Limits the case met.**
 
-- No `compass advice`: no candidate states, ranking or dashboard.
+- No `compass advice`: no candidate states, SLO marks or dashboard.
 - Compass's op-level capture did not follow the user's model code: `compass measure
   ops` and the step roofline do not serve; laws fitted from records do (ALIGNMENT.md
   section 4).
@@ -491,7 +489,7 @@ classification above; if the digest still moves, a new calibration.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB` | the branch's DeepSeek-V4.1 refuses EPLB; ROCm/ATOM PR 3186 (`4dd0e47c7`) brings it upstream and is not on the branch | ask the user: depart from `--enable-eplb`, `--eplb-config` and `ATOM_EPLB_MAX_REBALANCES`, or leave the candidate out |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | the model refuses the setting (`atom/models/deepseek_v41/config.py::validate_runtime_config`) | ask the user: depart from `--enable-tbo all`, or leave the candidate out |
 | `refused: ... does not support pipeline parallel` or `context parallel` | the model refuses the shape | a result: the shape stays out |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-irsw4), by hand on two nodes |

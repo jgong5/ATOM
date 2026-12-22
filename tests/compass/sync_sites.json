@@ -54,8 +54,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_dcp_merge::all_to_all(dcp, sent)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_dcp_merge::all_to_all(dcp, sent)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_dcp_merge",
    "call": "all_to_all",
    "expr": "all_to_all(dcp, sent)",
@@ -114,8 +114,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_work::all_to_all(dp, rows * d[3] * act)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_work::all_to_all(dp, rows * d[3] * act)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_work",
    "call": "all_to_all",
    "expr": "all_to_all(dp, rows * d[3] * act)",
@@ -126,8 +126,8 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
-   "id": "compass/pricing/op/flydsl_signature.py::aiter_revision::subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal::subprocess_wait#0",
-   "file": "compass/pricing/op/flydsl_signature.py",
+   "id": "compass/cost/flydsl_signature.py::aiter_revision::subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal::subprocess_wait#0",
+   "file": "compass/cost/flydsl_signature.py",
    "symbol": "aiter_revision",
    "call": "subprocess.run",
    "expr": "subprocess.run( [\"git\", \"-C\", os.path.dirname(found.origin), \"describe\", \"--tags\", \"--always\", \"--dirty\"], capture_output=True, text=True, timeout=30, check=Fal",
@@ -138,8 +138,8 @@
    "mechanism_why": "a simulated runner checks it while it is built, before its first forward asks the clock anything, and the fit that states it is a command that is no LP; no simulated time passes in it"
   },
   {
-   "id": "compass/pricing/roofline/step_roofline.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
-   "file": "compass/pricing/roofline/step_roofline.py",
+   "id": "compass/cost/work.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
+   "file": "compass/cost/work.py",
    "symbol": "_block_sparse_attention",
    "call": "all_to_all",
    "expr": "all_to_all(cp, scored * tokens * top * 8)",
@@ -184,6 +184,18 @@
    "why": "takes a write request the poll before it reported ready, so the frame is already here and the call returns at once",
    "mechanism": "K5",
    "mechanism_why": "the inline receive of the kv_write_req channel on the prefill step loop, where the frame is counted as handled"
+  },
+  {
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler.has_pending_work::s.poll(0)::poll#0",
+   "file": "compass/engines/atom/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler.has_pending_work",
+   "call": "s.poll",
+   "expr": "s.poll(0)",
+   "shape": "poll",
+   "peer": "deployment",
+   "why": "an idle prefill engine asks, on its step loop, whether a write request from the decode deployment has been released to it and not yet taken; a zero bound never idles the loop",
+   "mechanism": "K5",
+   "mechanism_why": "the prefill end of the kv_write_req channel, received inline by the clock owner: the poll waits only until every frame already released has physically arrived, and reports one ready once the LP's clock passes its arrival"
   },
   {
    "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._settle_chunked::sock.send(pickle.dumps((transfer_id, at)), at=at)::p2p#0",
@@ -378,11 +390,11 @@
    "mechanism_why": "the run has already ended with the exception being recorded; the wall bound is real on purpose, and nothing simulated waits on it"
   },
   {
-   "id": "compass/engines/atom/run/__init__.py::_until_end::a.done.wait(1.0)::event_wait#0",
-   "file": "compass/engines/atom/run/__init__.py",
-   "symbol": "_until_end",
-   "call": "a.done.wait",
-   "expr": "a.done.wait(1.0)",
+   "id": "compass/core/recording.py::RecordingAuthority.until_end::self.done.wait(1.0)::event_wait#0",
+   "file": "compass/core/recording.py",
+   "symbol": "RecordingAuthority.until_end",
+   "call": "self.done.wait",
+   "expr": "self.done.wait(1.0)",
    "shape": "event_wait",
    "peer": "thread",
    "why": "the early-end watcher beside the co-hosted clock authority polls once a wall second for the finish or for an LP that handed in before it",
@@ -426,11 +438,11 @@
    "mechanism_why": "after the finish, so outside the simulated window; the wall bound only turns a missing hand-in into an error naming it"
   },
   {
-   "id": "compass/engines/atom/run/__init__.py::_trace_process::ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)::thread_start#0",
+   "id": "compass/engines/atom/run/__init__.py::_trace_process::ProcessPoolExecutor( 1, mp_context=spawn, initializer=enable_orphan_reaping )::thread_start#0",
    "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_trace_process",
    "call": "ProcessPoolExecutor",
-   "expr": "ProcessPoolExecutor(1, mp_context=spawn, initializer=enable_orphan_reaping)",
+   "expr": "ProcessPoolExecutor( 1, mp_context=spawn, initializer=enable_orphan_reaping )",
    "shape": "thread_start",
    "peer": "none",
    "lp": "engine",
@@ -497,6 +509,30 @@
    "why": "a simulated frontend's anyio memory object stream receive, with nothing buffered, parks its task on an event until a task on the same event loop sends it an item or closes the stream; Starlette's BaseHTTPMiddleware takes each response message from the request's app task this way",
    "mechanism": "K6",
    "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, and the sending task's own wait for the engine is listed at its site"
+  },
+  {
+   "id": "compass/engines/vllm/plugin.py::_engine.process_output_sockets::relayed.wait()::event_wait#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_engine.process_output_sockets",
+   "call": "relayed.wait",
+   "expr": "relayed.wait()",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "a simulated vLLM engine core's output thread waits once, as it starts, for its input thread to put the run's relay queue in place of the output queue",
+   "mechanism": "K6",
+   "mechanism_why": "a wait between two threads of the engine core, inside the engine LP and never reported to the clock authority; the input thread sets the event before it reads its first request"
+  },
+  {
+   "id": "compass/engines/vllm/plugin.py::_frontend.submit::executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)::executor_handoff#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_frontend.submit",
+   "call": "executor.submit",
+   "expr": "executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "a simulated vLLM API server's renderer hands its chat template, tokenization and detokenization jobs to the event loop's executor in place of its own pool",
+   "mechanism": "K9",
+   "mechanism_why": "a hand-off onto the loop's SimExecutor cannot park; the executor times the job on the frontend LP's clock, and the renderer awaits its result on the loop"
   },
   {
    "id": "compass/engines/atom/run/fe_fastpaths.py::_memory_stream_paths.send::send_event.wait()::event_wait#0",
@@ -3074,19 +3110,6 @@
    "mechanism_why": "the per-step reduction inside one data-parallel group, which is one LP"
   },
   {
-   "id": "atom/model_engine/scheduler.py::Scheduler._schedule::while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and num_seqs_prefill < self.max_num_seqs and num_batched_t::spin_loop#0",
-   "file": "atom/model_engine/scheduler.py",
-   "symbol": "Scheduler._schedule",
-   "call": "while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and num_seqs_prefill < self.max_num_seqs and num_batched_t",
-   "expr": "while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and num_seqs_prefill < self.max_num_seqs and num_batched_t",
-   "shape": "spin_loop",
-   "category": "ignore",
-   "peer": "none",
-   "why": "the admission loop; its one time-dependent term is the delay gate listed separately",
-   "mechanism": "K9",
-   "mechanism_why": ""
-  },
-  {
    "id": "atom/model_engine/scheduler.py::Scheduler._schedule::while not self.block_manager._has_page_units( self.block_manager.append_blocks_needed( seq, num_new_tokens, self.draft_lookahead ) )::spin_loop#0",
    "file": "atom/model_engine/scheduler.py",
    "symbol": "Scheduler._schedule",
@@ -3484,18 +3507,6 @@
    "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
   },
   {
-   "id": "atom/rollout/weight_sync.py::load_weights_via_ipc::torch.cuda.synchronize(i)::device_sync#0",
-   "file": "atom/rollout/weight_sync.py",
-   "symbol": "load_weights_via_ipc",
-   "call": "torch.cuda.synchronize",
-   "expr": "torch.cuda.synchronize(i)",
-   "shape": "device_sync",
-   "peer": "none",
-   "why": "an RL trainer's process synchronizes its device buffers while it pushes weights to the engine over CUDA IPC",
-   "mechanism": "K9",
-   "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
-  },
-  {
    "id": "atom/rollout/weight_sync.py::load_weights_via_ipc::torch.cuda.synchronize(device)::device_sync#1",
    "file": "atom/rollout/weight_sync.py",
    "symbol": "load_weights_via_ipc",
@@ -3508,11 +3519,11 @@
    "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
   },
   {
-   "id": "atom/rollout/weight_sync.py::load_weights_via_ipc::torch.cuda.synchronize(i)::device_sync#1",
+   "id": "atom/rollout/weight_sync.py::_relay_to_every_gpu::stream.synchronize()::device_sync#0",
    "file": "atom/rollout/weight_sync.py",
-   "symbol": "load_weights_via_ipc",
-   "call": "torch.cuda.synchronize",
-   "expr": "torch.cuda.synchronize(i)",
+   "symbol": "_relay_to_every_gpu",
+   "call": "stream.synchronize",
+   "expr": "stream.synchronize()",
    "shape": "device_sync",
    "peer": "none",
    "why": "an RL trainer's process synchronizes its device buffers while it pushes weights to the engine over CUDA IPC",
@@ -3520,28 +3531,16 @@
    "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
   },
   {
-   "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._build_paged_block_metadata::torch.gather(block_tables, 1, page_idx)::collective#0",
-   "file": "atom/spec_decode/dspark_proposer.py",
-   "symbol": "DSparkProposer._build_paged_block_metadata",
-   "call": "torch.gather",
-   "expr": "torch.gather(block_tables, 1, page_idx)",
-   "shape": "collective",
+   "id": "atom/rollout/weight_sync.py::_relay_to_every_gpu::torch.cuda.synchronize(i)::device_sync#0",
+   "file": "atom/rollout/weight_sync.py",
+   "symbol": "_relay_to_every_gpu",
+   "call": "torch.cuda.synchronize",
+   "expr": "torch.cuda.synchronize(i)",
+   "shape": "device_sync",
    "peer": "none",
-   "why": "torch.gather indexes a block table on one device; it is not a collective",
+   "why": "an RL trainer's process synchronizes its device buffers while it pushes weights to the engine over CUDA IPC",
    "mechanism": "K9",
-   "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
-  },
-  {
-   "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._build_paged_block_metadata::torch.gather(block_tables, 1, page_idx)::collective#1",
-   "file": "atom/spec_decode/dspark_proposer.py",
-   "symbol": "DSparkProposer._build_paged_block_metadata",
-   "call": "torch.gather",
-   "expr": "torch.gather(block_tables, 1, page_idx)",
-   "shape": "collective",
-   "peer": "none",
-   "why": "torch.gather indexes a block table on one device; it is not a collective",
-   "mechanism": "K9",
-   "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
+   "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
   },
   {
    "id": "atom/spec_decode/dspark_verify.py::VerifyScheduler._resolve_ell::event.synchronize()::device_sync#0",
@@ -3763,11 +3762,11 @@
    "mechanism_why": "installed only in a real record's consumer (parity writes); a simulated run's connector has no write-request thread"
   },
   {
-   "id": "compass/engines/atom/run/__init__.py::_RecordingAuthority.on_request::threading.Thread( target=_write_client_run, args=(self.run, self, len(self.ends) - 1), name=\"compass client run summary\", daemon=True, )::thread_start#0",
+   "id": "compass/engines/atom/run/__init__.py::_RecordingAuthority.client_run_ended::threading.Thread( target=_write_client_run, args=(self.run, self, k), name=\"compass client run summary\", daemon=True, )::thread_start#0",
    "file": "compass/engines/atom/run/__init__.py",
-   "symbol": "_RecordingAuthority.on_request",
+   "symbol": "_RecordingAuthority.client_run_ended",
    "call": "threading.Thread",
-   "expr": "threading.Thread( target=_write_client_run, args=(self.run, self, len(self.ends) - 1), name=\"compass client run summary\", daemon=True, )",
+   "expr": "threading.Thread( target=_write_client_run, args=(self.run, self, k), name=\"compass client run summary\", daemon=True, )",
    "shape": "thread_start",
    "peer": "none",
    "lp": "none",
@@ -4112,6 +4111,42 @@
    "mechanism_why": "a simulated run refuses RapidServe; the process would be the decode side's engine LP"
   },
   {
+   "id": "atom/model_engine/engine_core_mgr.py::CoreManager.broadcast_utility_command_sync::self._dp_sync_lock.acquire(timeout=acquire_timeout)::lock_acquire#0",
+   "file": "atom/model_engine/engine_core_mgr.py",
+   "symbol": "CoreManager.broadcast_utility_command_sync",
+   "call": "self._dp_sync_lock.acquire",
+   "expr": "self._dp_sync_lock.acquire(timeout=acquire_timeout)",
+   "shape": "lock_acquire",
+   "peer": "thread",
+   "why": "a second dp_sync command waits, within its own timeout, for the one before it to end",
+   "mechanism": "K9",
+   "mechanism_why": "a lock between two callers in the front end; the dp_sync command is an out-of-band control command, which produces no simulated event; its bound stays real on purpose"
+  },
+  {
+   "id": "atom/model_engine/engine_core_mgr.py::CoreManager.drained::self._drain_lock.acquire(blocking=False)::lock_acquire#0",
+   "file": "atom/model_engine/engine_core_mgr.py",
+   "symbol": "CoreManager.drained",
+   "call": "self._drain_lock.acquire",
+   "expr": "self._drain_lock.acquire(blocking=False)",
+   "shape": "lock_acquire",
+   "peer": "thread",
+   "why": "a drain refuses at once when another is active: a non-blocking acquire",
+   "mechanism": "K9",
+   "mechanism_why": "a non-blocking acquire, which cannot park"
+  },
+  {
+   "id": "atom/model_engine/engine_core_mgr.py::CoreManager.drained::time.sleep(min(0.05, remaining))::sleep#0",
+   "file": "atom/model_engine/engine_core_mgr.py",
+   "symbol": "CoreManager.drained",
+   "call": "time.sleep",
+   "expr": "time.sleep(min(0.05, remaining))",
+   "shape": "sleep",
+   "peer": "process",
+   "why": "a drain (upstream PR 3961) polls the engines every 50 ms until their running requests finish or its deadline passes",
+   "mechanism": "K8",
+   "mechanism_why": "the drain is an out-of-band control command, which produces no simulated event; its bound stays real on purpose"
+  },
+  {
    "id": "atom/utils/tbo/ubatch_wrapper.py::UBatchWrapper._ensure_workers::threading.Thread( target=self._worker_loop, args=(i,), daemon=True, name=f\"tbo-ub-{i}\" )::thread_start#0",
    "file": "atom/utils/tbo/ubatch_wrapper.py",
    "symbol": "UBatchWrapper._ensure_workers",
@@ -4125,8 +4160,8 @@
    "mechanism_why": "inside the real forward, which the simulated runner replaces whole"
   },
   {
-   "id": "compass/engines/atom/drive/clock_pair.py::main::time.sleep(args.every)::sleep#0",
-   "file": "compass/engines/atom/drive/clock_pair.py",
+   "id": "compass/tools/drive/clock_pair.py::main::time.sleep(args.every)::sleep#0",
+   "file": "compass/tools/drive/clock_pair.py",
    "symbol": "main",
    "call": "time.sleep",
    "expr": "time.sleep(args.every)",
@@ -4137,8 +4172,8 @@
    "mechanism_why": "in clock_pair, which deploy.sh starts beside a real deployment alone (record) to pair another node's CLOCK_MONOTONIC with this one's; a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "compass/engines/atom/drive/clock_pair.py::pair::subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )::thread_start#0",
-   "file": "compass/engines/atom/drive/clock_pair.py",
+   "id": "compass/tools/drive/clock_pair.py::pair::subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )::thread_start#0",
+   "file": "compass/tools/drive/clock_pair.py",
    "symbol": "pair",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( [*prefix, \"python3\", \"-I\", \"-u\", here, \"serve\"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, )",
@@ -4150,8 +4185,8 @@
    "mechanism_why": "starting a process cannot park; clock_pair is no LP: deploy.sh starts it beside a real deployment alone (record), and a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "compass/engines/atom/drive/clock_pair.py::pair::child.wait(timeout=10)::event_wait#0",
-   "file": "compass/engines/atom/drive/clock_pair.py",
+   "id": "compass/tools/drive/clock_pair.py::pair::child.wait(timeout=10)::event_wait#0",
+   "file": "compass/tools/drive/clock_pair.py",
    "symbol": "pair",
    "call": "child.wait",
    "expr": "child.wait(timeout=10)",
@@ -4162,8 +4197,8 @@
    "mechanism_why": "in clock_pair, which deploy.sh starts beside a real deployment alone (record) to pair another node's CLOCK_MONOTONIC with this one's; a simulated run's instances share the run's clock and pair nothing"
   },
   {
-   "id": "compass/engines/atom/drive/clock_pair.py::pair::child.wait()::event_wait#0",
-   "file": "compass/engines/atom/drive/clock_pair.py",
+   "id": "compass/tools/drive/clock_pair.py::pair::child.wait()::event_wait#0",
+   "file": "compass/tools/drive/clock_pair.py",
    "symbol": "pair",
    "call": "child.wait",
    "expr": "child.wait()",
@@ -4271,8 +4306,8 @@
    "mechanism_why": "in the measuring command, which is no LP, before its run starts or after it stops; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/atom/drive/gpu.py::smi::subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )::subprocess_wait#0",
-   "file": "compass/engines/atom/drive/gpu.py",
+   "id": "compass/cost/node.py::smi::subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )::subprocess_wait#0",
+   "file": "compass/cost/node.py",
    "symbol": "smi",
    "call": "subprocess.run",
    "expr": "subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )",
@@ -4574,11 +4609,11 @@
    "mechanism_why": "a process poll returns at once and cannot park; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(POLL_S)::sleep#0",
+   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "time.sleep",
-   "expr": "time.sleep(POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "the serve command's cadence, POLL_S, between its checks on its server: /health while it starts, its exit while it serves",
@@ -4598,11 +4633,11 @@
    "mechanism_why": "a process poll returns at once and cannot park; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(POLL_S)::sleep#1",
+   "id": "compass/engines/atom/drive/serve.py::serve::time.sleep(node.POLL_S)::sleep#1",
    "file": "compass/engines/atom/drive/serve.py",
    "symbol": "serve",
    "call": "time.sleep",
-   "expr": "time.sleep(POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "the serve command's cadence, POLL_S, between its checks on its server: /health while it starts, its exit while it serves",
@@ -4622,8 +4657,8 @@
    "mechanism_why": "after the server has stopped; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP"
   },
   {
-   "id": "compass/engines/atom/drive/serve.py::_stop::time.sleep(POLL_S)::sleep#0",
-   "file": "compass/engines/atom/drive/serve.py",
+   "id": "compass/cost/node.py::_stop::time.sleep(POLL_S)::sleep#0",
+   "file": "compass/cost/node.py",
    "symbol": "_stop",
    "call": "time.sleep",
    "expr": "time.sleep(POLL_S)",
@@ -4668,6 +4703,18 @@
    "why": "a trace reader's loop over one file's events; it consumes its input and returns, and parks on nothing",
    "mechanism": "K9",
    "mechanism_why": "a loop over a file in a measuring command, which cannot park"
+  },
+  {
+   "id": "compass/tools/clock_scan.py::_resolve::while paths::spin_loop#0",
+   "file": "compass/tools/clock_scan.py",
+   "symbol": "_resolve",
+   "call": "while paths",
+   "expr": "while paths",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "the clock scan's worklist over one name's alias bindings; each key is expanded at most once along a path, so it ends, and parks on nothing",
+   "mechanism": "K9",
+   "mechanism_why": "a loop over a parsed module in a static scan command, which cannot park; no server or simulated run starts it"
   },
   {
    "id": "compass/pricing/step/calib/engine.py::Engine.run_segment::while self._open::spin_loop#0",
@@ -4802,11 +4849,11 @@
    "mechanism_why": "the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one, so nothing prices this call"
   },
   {
-   "id": "compass/engines/atom/bench/engine.py::Bench.exit::time.sleep(serve.POLL_S)::sleep#0",
+   "id": "compass/engines/atom/bench/engine.py::Bench.exit::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/engines/atom/bench/engine.py",
    "symbol": "Bench.exit",
    "call": "time.sleep",
-   "expr": "time.sleep(serve.POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "the bench's stop waits serve.POLL_S at a time, up to a wall bound, for its workers and every process they started to exit, so the measuring command's after-run GPU check does not find them still exiting",
@@ -4814,8 +4861,8 @@
    "mechanism_why": "the bench is stopping; it measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "compass/tools/bench/runner.py::BenchModelRunner.__init__::end.synchronize()::device_sync#0",
-   "file": "compass/tools/bench/runner.py",
+   "id": "compass/engines/atom/bench/runner.py::BenchModelRunner.__init__::end.synchronize()::device_sync#0",
+   "file": "compass/engines/atom/bench/runner.py",
    "symbol": "BenchModelRunner.__init__",
    "call": "end.synchronize",
    "expr": "end.synchronize()",
@@ -4922,8 +4969,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "compass/engines/atom/bench/ops.py::_child::ProcessPoolExecutor(1, mp_context=spawn)::thread_start#0",
-   "file": "compass/engines/atom/bench/ops.py",
+   "id": "compass/cost/node.py::_child::ProcessPoolExecutor(1, mp_context=spawn)::thread_start#0",
+   "file": "compass/cost/node.py",
    "symbol": "_child",
    "call": "ProcessPoolExecutor",
    "expr": "ProcessPoolExecutor(1, mp_context=spawn)",
@@ -4935,8 +4982,8 @@
    "mechanism_why": "starting a process cannot park; the measuring command is no LP, and a GPU command serves no simulated run"
   },
   {
-   "id": "compass/engines/atom/bench/ops.py::_child::child.submit(fn, *args)::executor_handoff#0",
-   "file": "compass/engines/atom/bench/ops.py",
+   "id": "compass/cost/node.py::_child::child.submit(fn, *args)::executor_handoff#0",
+   "file": "compass/cost/node.py",
    "symbol": "_child",
    "call": "child.submit",
    "expr": "child.submit(fn, *args)",
@@ -4947,8 +4994,8 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "compass/engines/atom/bench/ops.py::_child::child.submit(fn, *args).result()::event_wait#0",
-   "file": "compass/engines/atom/bench/ops.py",
+   "id": "compass/cost/node.py::_child::child.submit(fn, *args).result()::event_wait#0",
+   "file": "compass/cost/node.py",
    "symbol": "_child",
    "call": "child.submit(fn, *args).result",
    "expr": "child.submit(fn, *args).result()",
@@ -5216,11 +5263,11 @@
    "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/atom/drive/measure_memory.py::main::engine.wait(serve.POLL_S)::event_wait#0",
+   "id": "compass/engines/atom/drive/measure_memory.py::main::engine.wait(node.POLL_S)::event_wait#0",
    "file": "compass/engines/atom/drive/measure_memory.py",
    "symbol": "main",
    "call": "engine.wait",
-   "expr": "engine.wait(serve.POLL_S)",
+   "expr": "engine.wait(node.POLL_S)",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass measure memory waits for the engine it started to start and stop, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, up to a wall bound past which it kills the engine's session and refuses",
@@ -5277,11 +5324,11 @@
    "mechanism_why": "a process poll returns at once and cannot park; in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/tools/drive/measure_device.py::_child::time.sleep(serve.POLL_S)::sleep#0",
+   "id": "compass/tools/drive/measure_device.py::_child::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/tools/drive/measure_device.py",
    "symbol": "_child",
    "call": "time.sleep",
-   "expr": "time.sleep(serve.POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "compass measure device's cadence, serve.POLL_S, between its checks on a probe process",
@@ -5289,11 +5336,11 @@
    "mechanism_why": "in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so its cadence no simulated clock reads"
   },
   {
-   "id": "compass/tools/drive/measure_device.py::_freed::time.sleep(serve.POLL_S)::sleep#0",
+   "id": "compass/tools/drive/measure_device.py::_freed::time.sleep(node.POLL_S)::sleep#0",
    "file": "compass/tools/drive/measure_device.py",
    "symbol": "_freed",
    "call": "time.sleep",
-   "expr": "time.sleep(serve.POLL_S)",
+   "expr": "time.sleep(node.POLL_S)",
    "shape": "sleep",
    "peer": "none",
    "why": "compass measure device's cadence, serve.POLL_S, while it waits, up to SETTLE_S, for the driver to free an exited probe's memory before the next check",
@@ -6106,6 +6153,18 @@
    "mechanism_why": "inside the model runner the simulator replaces, which runs no device work"
   },
   {
+   "id": "atom/model_engine/output_transfer.py::D2HQueue.peek::slot.copy_done.synchronize()::device_sync#0",
+   "file": "atom/model_engine/output_transfer.py",
+   "symbol": "D2HQueue.peek",
+   "call": "slot.copy_done.synchronize",
+   "expr": "slot.copy_done.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "waits for a device-to-host copy of a step's output before reading it",
+   "mechanism": "K9",
+   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work"
+  },
+  {
    "id": "atom/model_engine/scheduler.py::Scheduler.add::tracing.enqueue(seq)::task_wait#0",
    "file": "atom/model_engine/scheduler.py",
    "symbol": "Scheduler.add",
@@ -6128,6 +6187,19 @@
    "why": "stamps a request's OpenTelemetry timing as it is queued; an append to the request, not a wait",
    "mechanism": "K9",
    "mechanism_why": "a function call that cannot park"
+  },
+  {
+   "id": "atom/model_engine/scheduler.py::Scheduler._schedule::while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and heads_left > 0 and num_seqs_prefill < self.max_num_seq::spin_loop#0",
+   "file": "atom/model_engine/scheduler.py",
+   "symbol": "Scheduler._schedule",
+   "call": "while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and heads_left > 0 and num_seqs_prefill < self.max_num_seq",
+   "expr": "while delayer_allows and (self.delay_factor <= 0 or self._passed_delay(time.time())) and self.waiting and heads_left > 0 and num_seqs_prefill < self.max_num_seq",
+   "shape": "spin_loop",
+   "category": "ignore",
+   "peer": "none",
+   "why": "the admission loop; its one time-dependent term is the delay gate listed separately",
+   "mechanism": "K9",
+   "mechanism_why": ""
   },
   {
    "id": "atom/model_engine/segment_tokenizer.py::_shared_chars::while i < limit::spin_loop#0",
@@ -6198,6 +6270,18 @@
    "shape": "join",
    "peer": "none",
    "why": "joins a side stream into a token graph's recording; a device stream join, not a thread's",
+   "mechanism": "K9",
+   "mechanism_why": "graph recording, inside the model runner the simulator replaces, which runs no device work"
+  },
+  {
+   "id": "atom/utils/region_graph.py::_capture_whole::torch.cuda.synchronize()::device_sync#0",
+   "file": "atom/utils/region_graph.py",
+   "symbol": "_capture_whole",
+   "call": "torch.cuda.synchronize",
+   "expr": "torch.cuda.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "synchronizes before and after recording a whole-model token graph",
    "mechanism": "K9",
    "mechanism_why": "graph recording, inside the model runner the simulator replaces, which runs no device work"
   },
@@ -6985,11 +7069,72 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced tokens only set each rank's own admit price"
   },
   {
-   "id": "compass/engines/atom/advice/check.py::launched::server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())::event_wait#0",
+   "id": "compass/engines/atom/advice/check.py::_at_once.started::turn.wait_for(lambda: free[0] >= wide or _stopping.is_set())::event_wait#0",
    "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once.started",
+   "call": "turn.wait_for",
+   "expr": "turn.wait_for(lambda: free[0] >= wide or _stopping.is_set())",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice holds a budget space's pair start until the running starts leave it CPUs for its ranks, or a stop signal comes",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::concurrent.futures.ThreadPoolExecutor(cpus)::thread_start#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "concurrent.futures.ThreadPoolExecutor",
+   "expr": "concurrent.futures.ThreadPoolExecutor(cpus)",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "compass advice runs a budget space's pair starts on threads, as many at once as the host's CPUs hold their ranks",
+   "mechanism": "K9",
+   "mechanism_why": "starting a thread cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::concurrent.futures.wait(running.values(), timeout=node.POLL_S)::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "concurrent.futures.wait",
+   "expr": "concurrent.futures.wait(running.values(), timeout=node.POLL_S)",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice waits for its pair starts' threads, node.POLL_S at a time, so a stop signal reaches each running start",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::f.result()::event_wait#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "f.result",
+   "expr": "f.result()",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "compass advice reads what each pair start said once every start's thread has ended",
+   "mechanism": "K9",
+   "mechanism_why": "the future has resolved, so the call cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/engines/atom/advice/check.py::_at_once::pool.submit(started, command, env, at, min(n, cpus))::executor_handoff#0",
+   "file": "compass/engines/atom/advice/check.py",
+   "symbol": "_at_once",
+   "call": "pool.submit",
+   "expr": "pool.submit(started, command, env, at, min(n, cpus))",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "compass advice hands each pair start to its thread pool",
+   "mechanism": "K9",
+   "mechanism_why": "a hand-off onto the executor's queue cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "compass/cost/node.py::launched::server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())::event_wait#0",
+   "file": "compass/cost/node.py",
    "symbol": "launched",
    "call": "server.wait",
-   "expr": "server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())",
+   "expr": "server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass advice waits for a start with no traffic, or a point's server, to name itself in server.json, up to a wall bound",
@@ -6997,8 +7142,8 @@
    "mechanism_why": "no client has reached the server yet; the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/engines/atom/advice/check.py::Command.__init__::subprocess.Popen( list(map(str, command)), stdout=written, stderr=subprocess.STDOUT, env=os.environ | env, start_new_session=True, )::thread_start#0",
-   "file": "compass/engines/atom/advice/check.py",
+   "id": "compass/cost/node.py::Command.__init__::subprocess.Popen( list(map(str, command)), stdout=written, stderr=subprocess.STDOUT, env=os.environ | env, start_new_session=True, )::thread_start#0",
+   "file": "compass/cost/node.py",
    "symbol": "Command.__init__",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( list(map(str, command)), stdout=written, stderr=subprocess.STDOUT, env=os.environ | env, start_new_session=True, )",
@@ -7010,11 +7155,11 @@
    "mechanism_why": "starting a process cannot park; the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/engines/atom/advice/check.py::Command.wait::time.sleep(serve.POLL_S)::sleep#0",
-   "file": "compass/engines/atom/advice/check.py",
+   "id": "compass/cost/node.py::Command.wait::time.sleep(POLL_S)::sleep#0",
+   "file": "compass/cost/node.py",
    "symbol": "Command.wait",
    "call": "time.sleep",
-   "expr": "time.sleep(serve.POLL_S)",
+   "expr": "time.sleep(POLL_S)",
    "shape": "sleep",
    "peer": "process",
    "why": "compass advice's cadence, serve.POLL_S, between its checks on a command it started, up to the bound its caller gives",
@@ -7022,11 +7167,11 @@
    "mechanism_why": "the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command; a bound only decides when a server is reported as not answering"
   },
   {
-   "id": "compass/engines/atom/advice/check.py::Command.end::self.wait(int(START_S / serve.POLL_S), lambda: False)::event_wait#0",
-   "file": "compass/engines/atom/advice/check.py",
+   "id": "compass/cost/node.py::Command.end::self.wait(int(START_S / POLL_S), lambda: False)::event_wait#0",
+   "file": "compass/cost/node.py",
    "symbol": "Command.end",
    "call": "self.wait",
-   "expr": "self.wait(int(START_S / serve.POLL_S), lambda: False)",
+   "expr": "self.wait(int(START_S / POLL_S), lambda: False)",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass advice waits for a command it started to leave after SIGTERM, up to a wall bound before SIGKILL",
@@ -7034,8 +7179,8 @@
    "mechanism_why": "the command is stopping; the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/engines/atom/advice/check.py::Command.end::self.wait(None, lambda: False)::event_wait#0",
-   "file": "compass/engines/atom/advice/check.py",
+   "id": "compass/cost/node.py::Command.end::self.wait(None, lambda: False)::event_wait#0",
+   "file": "compass/cost/node.py",
    "symbol": "Command.end",
    "call": "self.wait",
    "expr": "self.wait(None, lambda: False)",
@@ -7071,11 +7216,11 @@
    "mechanism_why": "starting a thread cannot park; the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/tools/advice/simulate.py::simulate::concurrent.futures.wait(running, timeout=serve.POLL_S)::event_wait#0",
+   "id": "compass/tools/advice/simulate.py::simulate::concurrent.futures.wait(running, timeout=node.POLL_S)::event_wait#0",
    "file": "compass/tools/advice/simulate.py",
    "symbol": "simulate",
    "call": "concurrent.futures.wait",
-   "expr": "concurrent.futures.wait(running, timeout=serve.POLL_S)",
+   "expr": "concurrent.futures.wait(running, timeout=node.POLL_S)",
    "shape": "event_wait",
    "peer": "thread",
    "why": "compass advice waits for its points' threads, serve.POLL_S at a time, so a stop signal reaches each point's commands",
@@ -8256,14 +8401,14 @@
    "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/engines/atom/parity/blocked.py::build::subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil::subprocess_wait#0",
-   "file": "compass/engines/atom/parity/blocked.py",
+   "id": "compass/tools/parity/blocked.py::build::subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil::subprocess_wait#0",
+   "file": "compass/tools/parity/blocked.py",
    "symbol": "build",
    "call": "subprocess.run",
    "expr": "subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil",
    "shape": "subprocess_wait",
    "peer": "process",
-   "why": "`python -m atom.compass.parity.blocked DIR` compiles the blocking-call tool with g++, with no bound, before a script starts a recording real server with it",
+   "why": "`python -m compass.tools.parity.blocked DIR` compiles the blocking-call tool with g++, with no bound, before a script starts a recording real server with it",
    "mechanism": "K9",
    "mechanism_why": "a build step before a real server starts; it is no LP and serves no simulated run"
   },
@@ -8990,6 +9135,18 @@
    "mechanism_why": "an operator endpoint off the serving path a simulated run drives; the frontend LP's executor refuses the job by name"
   },
   {
+   "id": "atom/entrypoints/openai/api_server.py::post_state_checksum::asyncio.to_thread( engine.core_mgr.collective_rpc, \"state_checksum\", kwargs={\"tag\": tag}, timeout=timeout, )::executor_handoff#0",
+   "file": "atom/entrypoints/openai/api_server.py",
+   "symbol": "post_state_checksum",
+   "call": "asyncio.to_thread",
+   "expr": "asyncio.to_thread( engine.core_mgr.collective_rpc, \"state_checksum\", kwargs={\"tag\": tag}, timeout=timeout, )",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "the state_checksum debug endpoint hands its all-rank RPC, which has every runner checksum its loaded state, to a thread",
+   "mechanism": "K9",
+   "mechanism_why": "a debug command sent by hand to diff two real runs; no simulated client sends it and no simulated result reads it"
+  },
+  {
    "id": "atom/kv_transfer/disaggregation/mooncake/early_answer.py::EarlyAnswerListener.__init__::threading.Thread(target=self._run, name=\"pd-early-answer\", daemon=True)::thread_start#0",
    "file": "atom/kv_transfer/disaggregation/mooncake/early_answer.py",
    "symbol": "EarlyAnswerListener.__init__",
@@ -9491,18 +9648,6 @@
    "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
   },
   {
-   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory._report_progress::event.query()::event_poll#0",
-   "file": "atom/kv_transfer/pool/umbp/pool.py",
-   "symbol": "UmbpPoolMemory._report_progress",
-   "call": "event.query",
-   "expr": "event.query()",
-   "shape": "event_poll",
-   "peer": "none",
-   "why": "the UMBP progress thread polls the oldest forward's device event",
-   "mechanism": "K9",
-   "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
-  },
-  {
    "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory._report_progress::time.sleep(0.0005)::sleep#0",
    "file": "atom/kv_transfer/pool/umbp/pool.py",
    "symbol": "UmbpPoolMemory._report_progress",
@@ -9527,11 +9672,35 @@
    "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
   },
   {
-   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory.close::self._watcher.join(timeout=1.0)::join#0",
+   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory._report_progress::issued[0][1].query()::event_poll#1",
+   "file": "atom/kv_transfer/pool/umbp/pool.py",
+   "symbol": "UmbpPoolMemory._report_progress",
+   "call": "issued[0][1].query",
+   "expr": "issued[0][1].query()",
+   "shape": "event_poll",
+   "peer": "none",
+   "why": "the UMBP progress thread takes every completed forward's event before it reports",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory._report_progress::self._stopping.wait(retry_delay)::event_wait#0",
+   "file": "atom/kv_transfer/pool/umbp/pool.py",
+   "symbol": "UmbpPoolMemory._report_progress",
+   "call": "self._stopping.wait",
+   "expr": "self._stopping.wait(retry_delay)",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "the UMBP progress thread waits out its retry delay unless the pool stops",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_pool connector, which needs a running MORI-UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/kv_transfer/pool/umbp/pool.py::UmbpPoolMemory.close::self._watcher.join(timeout=None if self._native_memory is not None else 1.0)::join#0",
    "file": "atom/kv_transfer/pool/umbp/pool.py",
    "symbol": "UmbpPoolMemory.close",
    "call": "self._watcher.join",
-   "expr": "self._watcher.join(timeout=1.0)",
+   "expr": "self._watcher.join(timeout=None if self._native_memory is not None else 1.0)",
    "shape": "join",
    "peer": "thread",
    "why": "the runner's UMBP pool memory joins its progress thread at close",
@@ -9724,6 +9893,30 @@
    "mechanism_why": "a real pause between passes that charges nothing; every pass reaches the LP's idle point (`clock.idle`), as the held-work sleep beside it does"
   },
   {
+   "id": "atom/model_engine/engine_core.py::EngineCore.__init__::self.runner_mgr.call_func(\"warmup_kv_cache\", wait_out=True)::worker_rpc#0",
+   "file": "atom/model_engine/engine_core.py",
+   "symbol": "EngineCore.__init__",
+   "call": "self.runner_mgr.call_func",
+   "expr": "self.runner_mgr.call_func(\"warmup_kv_cache\", wait_out=True)",
+   "shape": "worker_rpc",
+   "peer": "process",
+   "why": "an eager deployment's startup call that has the workers prime their allocator once the KV is bound, before any request exists",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window; the simulated runner answers it as a no-op (NonAllocatingRunner.warmup_kv_cache)"
+  },
+  {
+   "id": "atom/model_engine/engine_core.py::flush_owed_output::core.runner_mgr.call_func(\"flush_deferred_output\", wait_out=True)::worker_rpc#0",
+   "file": "atom/model_engine/engine_core.py",
+   "symbol": "flush_owed_output",
+   "call": "core.runner_mgr.call_func",
+   "expr": "core.runner_mgr.call_func(\"flush_deferred_output\", wait_out=True)",
+   "shape": "worker_rpc",
+   "peer": "process",
+   "why": "a step with nothing to forward while a request is held for its in-flight tokens takes the held output from its workers (upstream PR 4289)",
+   "mechanism": "K6",
+   "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; the simulated runner answers from its token stream and launches nothing, so no time passes"
+  },
+  {
    "id": "atom/model_engine/engine_utility.py::EngineUtilityHandler._together_on_every_rank::threading.Thread( target=lambda: replies.append( self._utility_on_every_rank(cmd, method, timeout=timeout) ), daemon=True, )::thread_start#0",
    "file": "atom/model_engine/engine_utility.py",
    "symbol": "EngineUtilityHandler._together_on_every_rank",
@@ -9735,6 +9928,18 @@
    "why": "a weight cache daemon's command starts a thread that runs it on every rank while the engine loop holds rounds",
    "mechanism": "K9",
    "mechanism_why": "starting a thread cannot park; a weight cache daemon's command, whose runner methods the simulated runner refuses by name"
+  },
+  {
+   "id": "atom/model_engine/engine_utility.py::EngineUtilityHandler.process_queue::while True::spin_loop#0",
+   "file": "atom/model_engine/engine_utility.py",
+   "symbol": "EngineUtilityHandler.process_queue",
+   "call": "while True",
+   "expr": "while True",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "the step loop drains its queued utility commands with get_nowait and leaves the loop once the queue is empty",
+   "mechanism": "K9",
+   "mechanism_why": "a drain of a local queue that never waits: it cannot park"
   },
   {
    "id": "atom/model_engine/mixed_profile.py::profile_mixed_memory::torch.cuda.synchronize()::device_sync#0",
@@ -9785,16 +9990,64 @@
    "mechanism_why": "at startup, before the simulated window"
   },
   {
-   "id": "atom/model_engine/mixed_profile.py::profile_mixed_memory::torch.cuda.synchronize()::device_sync#4",
+   "id": "atom/model_engine/mixed_profile.py::_clear_synthetic_state::torch.cuda.synchronize()::device_sync#0",
    "file": "atom/model_engine/mixed_profile.py",
-   "symbol": "profile_mixed_memory",
+   "symbol": "_clear_synthetic_state",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize()",
    "shape": "device_sync",
    "peer": "none",
-   "why": "startup memory profiling of real DeepSeek-V4 attention with a scratch KV pool (enable_mixed_prefill_decode), synchronizing around each sweep shape",
+   "why": "startup priming of the allocator's cache with a synthetic mixed forward after the KV is bound (upstream PR 3881)",
    "mechanism": "K9",
-   "mechanism_why": "at startup, before the simulated window"
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
+  },
+  {
+   "id": "atom/model_engine/mixed_profile.py::_run_synthetic_sequence::torch.cuda.synchronize()::device_sync#0",
+   "file": "atom/model_engine/mixed_profile.py",
+   "symbol": "_run_synthetic_sequence",
+   "call": "torch.cuda.synchronize",
+   "expr": "torch.cuda.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "startup priming of the allocator's cache with a synthetic mixed forward after the KV is bound (upstream PR 3881)",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
+  },
+  {
+   "id": "atom/model_engine/mixed_profile.py::warmup_mixed_cache::cuda.synchronize()::device_sync#0",
+   "file": "atom/model_engine/mixed_profile.py",
+   "symbol": "warmup_mixed_cache",
+   "call": "cuda.synchronize",
+   "expr": "cuda.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "startup priming of the allocator's cache with a synthetic mixed forward after the KV is bound (upstream PR 3881)",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
+  },
+  {
+   "id": "atom/model_engine/mixed_profile.py::warmup_mixed_cache::cuda.synchronize()::device_sync#1",
+   "file": "atom/model_engine/mixed_profile.py",
+   "symbol": "warmup_mixed_cache",
+   "call": "cuda.synchronize",
+   "expr": "cuda.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "startup priming of the allocator's cache with a synthetic mixed forward after the KV is bound (upstream PR 3881)",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
+  },
+  {
+   "id": "atom/model_engine/mixed_profile.py::warmup_mixed_cache::torch.distributed.all_reduce(capacity, op=torch.distributed.ReduceOp.MIN)::collective#0",
+   "file": "atom/model_engine/mixed_profile.py",
+   "symbol": "warmup_mixed_cache",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(capacity, op=torch.distributed.ReduceOp.MIN)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "the ranks of a tensor-parallel group agree on the smallest synthetic batch each can prime the cache with, at startup",
+   "mechanism": "K9",
+   "mechanism_why": "at startup, before the simulated window, inside the model runner the simulator replaces"
   },
   {
    "id": "atom/model_engine/model_runner.py::ModelRunner._agree_pipeline_transfer::torch.distributed.all_gather_object(kinds, transfer.kind, group=pp.cpu_group)::object_collective#0",
@@ -9905,8 +10158,8 @@
    "mechanism_why": "a NOBLOCK send, which cannot park"
   },
   {
-   "id": "atom/utils/zmq_shim.py::_ChannelSocket.recv_string::self.recv()::socket_recv#0",
-   "file": "atom/utils/zmq_shim.py",
+   "id": "compass/core/zmq_shim.py::_ChannelSocket.recv_string::self.recv()::socket_recv#0",
+   "file": "compass/core/zmq_shim.py",
    "symbol": "_ChannelSocket.recv_string",
    "call": "self.recv",
    "expr": "self.recv()",
@@ -9927,6 +10180,66 @@
    "why": "a recorded engine's offload load-wait hold (ATOM's OffloadLoadWait._wait_for_loads), stamped at its start and end",
    "mechanism": "K9",
    "mechanism_why": "installed only on a real recording (compass run.engine's real branch); a simulated engine on the Store runs atom.compass.kv.load_wait.ClockedLoadWait, whose hold is an idle point on the LP clock"
+  },
+  {
+   "id": "atom/kv_transfer/offload/umbp_store/worker.py::UMBPStoreOffloadConnector._probe_store::pool.acquire(\"load\", 1)::lock_acquire#0",
+   "file": "atom/kv_transfer/offload/umbp_store/worker.py",
+   "symbol": "UMBPStoreOffloadConnector._probe_store",
+   "call": "pool.acquire",
+   "expr": "pool.acquire(\"load\", 1)",
+   "shape": "lock_acquire",
+   "peer": "process",
+   "why": "the umbp_store worker takes a client of its UMBP store at startup to probe that the store answers",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_store connector (upstream PR 3194), which needs a running Mori UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/kv_transfer/offload/umbp_store/worker.py::UMBPStoreOffloadConnector._probe_store::pool.acquire(\"save\", 1)::lock_acquire#0",
+   "file": "atom/kv_transfer/offload/umbp_store/worker.py",
+   "symbol": "UMBPStoreOffloadConnector._probe_store",
+   "call": "pool.acquire",
+   "expr": "pool.acquire(\"save\", 1)",
+   "shape": "lock_acquire",
+   "peer": "process",
+   "why": "the umbp_store worker takes a client of its UMBP store at startup to probe that the store answers",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_store connector (upstream PR 3194), which needs a running Mori UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/kv_transfer/offload/umbp_store/worker.py::UMBPStoreOffloadConnector._probe_store::time.sleep(_PROBE_RETRY_INTERVAL_S)::sleep#0",
+   "file": "atom/kv_transfer/offload/umbp_store/worker.py",
+   "symbol": "UMBPStoreOffloadConnector._probe_store",
+   "call": "time.sleep",
+   "expr": "time.sleep(_PROBE_RETRY_INTERVAL_S)",
+   "shape": "sleep",
+   "peer": "process",
+   "why": "the umbp_store worker retries its store probe until the store answers or its startup timeout passes",
+   "mechanism": "K9",
+   "mechanism_why": "the umbp_store connector (upstream PR 3194), which needs a running Mori UMBP server; a simulated run refuses any kv_connector but compass, lmcache_mp, lmcache_offload and mooncake_store (NonAllocatingRunner.allocate_kv_cache)"
+  },
+  {
+   "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._pooled_block_tail::torch.gather(block_tables, 1, page_idx)::collective#0",
+   "file": "atom/spec_decode/dspark_proposer.py",
+   "symbol": "DSparkProposer._pooled_block_tail",
+   "call": "torch.gather",
+   "expr": "torch.gather(block_tables, 1, page_idx)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "torch.gather indexes a block table on one device; it is not a collective",
+   "mechanism": "K9",
+   "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
+  },
+  {
+   "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._pooled_block_tail::torch.gather(block_tables, 1, page_idx)::collective#1",
+   "file": "atom/spec_decode/dspark_proposer.py",
+   "symbol": "DSparkProposer._pooled_block_tail",
+   "call": "torch.gather",
+   "expr": "torch.gather(block_tables, 1, page_idx)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "torch.gather indexes a block table on one device; it is not a collective",
+   "mechanism": "K9",
+   "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
   }
  ],
  "anchors": [

@@ -16,12 +16,15 @@ host-staged source), pinned or not. A tensor's role is where its storage came fr
 the model's parameters, buffers and tensor attributes are weights, what
 `allocate_kv_cache` allocated is KV, what the model's forward and the sampler
 after it allocated is an activation, and anything else (the runner's buffers,
-what its input preparation allocated) is metadata. A functional collective's
-group is the aiter coordinator it belongs to (`_coordinator`).
+what its input preparation allocated) is metadata. A storage a tensor is
+rebound onto (`set_`) is held as its bytes; the rebinding runs nothing, so it is
+left out of the graph. A functional collective's group is the aiter coordinator
+it belongs to (`_coordinator`).
 
 A raw Triton or FlyDSL launch lifts to the function that issues it
 (`_Recorder`): one leaf, that function by its module and name, its parameters at
-call entry as the arguments, with whatever else the call ran folded in. An
+call entry as the arguments (a `**` parameter's items each one of its own), with
+whatever else the call ran folded in. An
 argument that is an attribute of the runner is a `ModuleRef` `runner.<attr>`;
 a NamedTuple is held as its class and fields, and any other object as pickle
 reduces it (`ir.nodes.Reduced`); one pickle cannot reduce that an attribute of
@@ -69,7 +72,6 @@ import pathlib
 import re
 import sys
 import types
-from typing import NamedTuple
 from unittest.mock import patch
 
 import numpy
@@ -84,7 +86,13 @@ from torch.utils.weak import WeakIdKeyDictionary
 import atom
 from compass.engines.atom.capture import driverless
 from compass.pricing.op import ir
-from compass.pricing.op.capture import files_of, peers
+from compass.pricing.op.capture import (  # noqa: F401  decode re-exported
+    Shape,
+    decode,
+    files_of,
+    peers,
+    prefill,
+)
 from compass.pricing.op.capture.graph import (
     LAYER,
     Fork,
@@ -95,7 +103,7 @@ from compass.pricing.op.capture.graph import (
     to_json,
 )
 from compass.pricing.op.ir.nodes import Reduced
-from compass.pricing.op.op_graph import KV, gathered_off_default
+from compass.pricing.op.op_graph import KV
 
 #: The fewest KV blocks a capture allocates; a shape that needs more gets more.
 KV_BLOCKS = 64
@@ -112,11 +120,17 @@ TORCH_NAMESPACES = ("aten", "prim", "prims", "_c10d_functional", "c10d")
 H2D = "atom/utils/h2d.py"
 #: Operators that ask a fake tensor where it is and run nothing on a device.
 UNDISPATCHED = ("profiler.", "prim.device")
-#: DeepSeek-V4's decode attention leaves: the fp8 KV cache's, its asm kernel where
-#: that launches alone (a drafter's later pass), the bf16 one's and the persistent
-#: kernel; and its indexer's score and top-k.
+#: The operators that rebind a tensor onto a storage's bytes, as aiter's
+#: 4-wave MXFP8 GEMM does to write its output and scales in place: an alias,
+#: which runs nothing on a device.
+REBINDS = "aten.set_.source_Storage"
+#: DeepSeek-V4's decode attention leaves: the fp8 KV cache's, as aiter's routed
+#: operator from ROCm/aiter PR 9206 on, its asm kernel where that launches alone
+#: (a drafter's later pass), the bf16 one's and the persistent kernel; and its
+#: indexer's score and top-k.
 V4_DECODES = (
     "aiter.mla:mla_decode_fwd_v4_nm",
+    "aiter_routed.mla_decode_fwd_v4_nm.default",
     "aiter.mla_decode_v4_asm.default",
     "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton",
     "aiter.mla_decode_v4_ps_asm.default",
@@ -218,75 +232,6 @@ def _opened(event, args):
                 _READ.add(os.path.abspath(path))
         except (OSError, ValueError):
             pass
-
-
-class Shape(NamedTuple):
-    """A step's shape: `tokens` query tokens over `seqs` sequences, a decode's
-    `tokens` its rows, fewer than `seqs` padded to a rung of `seqs`; under DP
-    `gathered`, the rows the group's MoE gathers, None at every rank's `tokens`;
-    and `width`, the batch a step that replays no graph pads to past its
-    rows, None at its rows. `micro_batch` marks a two-batch-overlap
-    micro-batch, which its structure names (`structure`), not its text.
-    `real` is how many of a padded decode's MoE rows are real, the rest pad
-    rows that route to no expert, None at all of them: a `measure ops` point
-    states it, and a graph is read at its shape without it. `verifies` is
-    the drafts each row of a decode under a drafter verifies where fewer
-    than its drafter's, None at its drafter's: a P/D producer's decode step
-    decodes one token a row (`op_graph.verified`)."""
-
-    phase: str  # "decode" or "prefill"
-    tokens: int
-    seqs: int
-    gathered: int | None = None
-    width: int | None = None
-    micro_batch: bool = False
-    real: int | None = None
-    verifies: int | None = None
-
-    def __str__(self) -> str:
-        text = f"{self.phase} T={self.tokens} B={self.seqs}"
-        if self.phase == "decode" and self.tokens == self.seqs:
-            text = f"decode B={self.seqs}"
-        text += f" W={self.width}" * bool(self.width)
-        text += "" if self.gathered is None else f" G={self.gathered}"
-        text += "" if self.verifies is None else f" V={self.verifies}"
-        return text + ("" if self.real is None else f" R={self.real}")
-
-    def at(self, dp: int, drafts: int = 0) -> "Shape":
-        """This shape in a DP group of `dp` under a drafter of `drafts`:
-        `gathered` only off its default (`gathered_off_default`), its rows
-        verifying `verifies` drafts where it states them."""
-        drafts = drafts if self.verifies is None else self.verifies
-        padded = self.phase == "decode" and self.width or self.tokens
-        g = gathered_off_default(self.phase, padded, self.gathered, dp, drafts)
-        return self._replace(gathered=g)
-
-
-def decode(width: int, gathered: int | None = None, rows: int | None = None) -> Shape:
-    if width < 1:
-        raise ValueError(f"a decode width is at least 1, got {width}")
-    return _gathering(Shape("decode", rows or width, width, gathered))
-
-
-def prefill(
-    tokens: int, seqs: int, gathered: int | None = None, width: int | None = None
-) -> Shape:
-    if not 1 <= seqs <= tokens:
-        raise ValueError(
-            f"a prefill of {tokens} tokens over {seqs} sequences: each sequence "
-            "takes at least one token"
-        )
-    width = None if width == seqs else width
-    return _gathering(Shape("prefill", tokens, seqs, gathered, width))
-
-
-def _gathering(shape: Shape) -> Shape:
-    if shape.gathered is not None and shape.gathered < shape.tokens:
-        raise ValueError(
-            f"a {shape.phase} of {shape.tokens} tokens whose MoE gathers "
-            f"{shape.gathered} rows: the gather holds this rank's"
-        )
-    return shape
 
 
 def symbolic_shape(shape: Shape) -> str:
@@ -402,7 +347,7 @@ def structure(
     samples (`draft` is `KV`). ``micro-batch`` follows the mode for a
     two-batch-overlap micro-batch (`micro_batch`), which ATOM runs otherwise
     than a whole step of its shape."""
-    from compass.engines.atom.run import _file_digest
+    from compass.cost.records import _file_digest
 
     digest = _file_digest(config.model, "config.json")
     engine = graph_engine(config)
@@ -442,6 +387,7 @@ def missed(store, key) -> str:
     each engine field (`step_grid.differ`); "" when it holds none."""
     from compass.cost.artifacts import Key
     from compass.cost.artifacts.store import ENTRY_FILE
+    from compass.engines.atom.run import traced_source
     from compass.engines.atom.run.step_grid import differ
     from compass.pricing.op.capture import FILES, changed
 
@@ -460,7 +406,10 @@ def missed(store, key) -> str:
                     and there.get(name) != value
                     and not (files and name == "source_root")
                 ]
-                if files and (moved := changed(store, Key.of(key.kind, **there))):
+                moved = files and changed(
+                    store, Key.of(key.kind, **there), traced_source()
+                )
+                if moved:
                     more = f" and {len(moved) - 5} more" * (len(moved) > 5)
                     fields.append(f"files {', '.join(moved[:5])}{more}")
                 if engine := differ(at[1], here, "the graph"):
@@ -535,19 +484,20 @@ def _function(name: str):
 
 
 def _call(fn, values):
-    """`fn` called with each parameter's value in `values`, by name; a
-    variadic parameter's spread."""
+    """`fn` called with each parameter's value in `values`, by name; a `*`
+    parameter's spread, and a `**` one's items, the values no parameter
+    names."""
     args, kwargs = [], {}
-    for param in inspect.signature(fn).parameters.values():
-        value = values[param.name]
-        if param.kind is param.VAR_POSITIONAL:
-            args.extend(value)
-        elif param.kind is param.VAR_KEYWORD:
-            kwargs.update(value)
+    params = inspect.signature(fn).parameters
+    for param in params.values():
+        if param.kind is param.VAR_KEYWORD:
+            kwargs |= {k: v for k, v in values.items() if k not in params}
+        elif param.kind is param.VAR_POSITIONAL:
+            args.extend(values[param.name])
         elif param.kind is param.KEYWORD_ONLY:
-            kwargs[param.name] = value
+            kwargs[param.name] = values[param.name]
         else:
-            args.append(value)
+            args.append(values[param.name])
     return fn(*args, **kwargs)
 
 
@@ -757,6 +707,8 @@ class _Recorder(TorchDispatchMode):
             why = "h2d" if stack and _where(stack[0]).startswith(H2D) else None
             if ins + outs and all(t.device.type == "cpu" for t in ins + outs):
                 why = "host"  # host arithmetic on host tensors runs no kernel
+            if name.startswith(REBINDS):
+                why = "alias"  # a tensor rebound onto a storage's bytes: no kernel
             if driverless.standing_in[0] and not name.startswith("_c10d_functional."):
                 why = "stand-in"
             slots = {a.name: v for a, v in zip(func._schema.arguments, args)}
@@ -821,7 +773,10 @@ class _Recorder(TorchDispatchMode):
             return
         frame = sys._getframe(1)
         name = f"{frame.f_globals['__name__']}:{code.co_qualname}"
-        slots = {p: frame.f_locals[p] for p in _params(code)}
+        params = _params(code)
+        slots = {p: frame.f_locals[p] for p in params}
+        if code.co_flags & inspect.CO_VARKEYWORDS:  # its `**` items, each a slot
+            slots |= slots.pop(params[-1])
         self.items.append(
             (self.layer, self._op(name, ir.NodeKind.OPAQUE_LEAF, slots, ()))
         )
@@ -945,6 +900,11 @@ class _Recorder(TorchDispatchMode):
             host = value.device.type == "cpu"
             marks = shuffled, host, host and not self.pinned(value)
             return ir.Tensor(shape, str(value.dtype), stride, role, *marks)
+        if isinstance(value, torch.UntypedStorage):
+            # What `set_` rebinds a tensor onto: its bytes, with their role. A
+            # fake one is the meta device's, which tells no host from device.
+            role = self.roles.get(StorageWeakRef(value), ir.Role.METADATA)
+            return ir.Tensor(self._dims((value.nbytes(),)), "torch.uint8", (1,), role)
         if isinstance(value, torch.nn.Module) and id(value) in self.modules:
             return ir.ModuleRef(self._layered(self.modules[id(value)]))
         if isinstance(value, str) and value in self.contexts:
@@ -1161,6 +1121,7 @@ def _patches(recorder):
         rejection_sampler,
     )
     from atom.model_ops.attentions import gdn_attn
+    from atom.model_ops.fused_moe import comm_fused_moe
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import CpuGpuBuffer, forward_context
     from atom.utils.tbo import ubatching
@@ -1169,15 +1130,26 @@ def _patches(recorder):
     # aiter launches a FlyDSL kernel through generic launchers of its own:
     # `_run_compiled`, then, where its AOT cache is on, `aot_launch`'s binding
     # and `FlyDSLAotCache.launch`, which hold the kernel in their entries.
-    # Their frames are the launch's, as FlyDSL's own are.
+    # Their frames are the launch's, as FlyDSL's own are. aiter v0.1.32-44
+    # keeps the last two in `aiter.aot.flydsl`; earlier ones, in `aiter.ops`.
     launchers = (
         "aiter.ops.flydsl.kernels.tensor_shim",
         "aiter.ops.flydsl.aot_launch",
         "aiter.ops.flydsl.aot_cache",
+        "aiter.aot.flydsl.aot_launch",
+        "aiter.aot.flydsl.aot_cache",
     )
+
+    def origin(name):
+        try:
+            spec = importlib.util.find_spec(name)
+        except ModuleNotFoundError:  # its package is not in this aiter
+            return None
+        return spec and spec.origin
+
     recorder.languages = (
         *(f"{pathlib.Path(m.__file__).parent}/" for m in (triton, flydsl)),
-        *(spec.origin for spec in map(importlib.util.find_spec, launchers) if spec),
+        *filter(None, map(origin, launchers)),
     )
 
     def run(kernel, *args, grid=None, warmup=False, **kwargs):
@@ -1350,7 +1322,7 @@ def _patches(recorder):
             lambda *a: [pad == 0 for pad in dp_vocab_shard_pad.PAD_CANDIDATES],
         ),
         (dp_vocab_shard_pad, "group_min_each", lambda values, group: values),
-        *peers.comm_fused(recorder),
+        *peers.comm_fused(recorder, comm_fused_moe),
         *_mono(recorder, unpatched),
     ):
         stack.enter_context(patch.object(owner, name, value))
@@ -1394,7 +1366,9 @@ def _mono(recorder, unpatched):
     the fake mode and the recorder, and agree with this rank, and the peer
     buffer is one of the sizes the runner asks for on the declared device
     (`driverless.PeerBuffer`), as is each uncached scratch a bind or a build
-    takes (`driverless.uncached_bytes`); a peer embedding's every shard address
+    takes, and the V4.1 standalone indexer's workspace, which the model's
+    installation allocates (`IndexerWorkspace`, upstream PR 4117)
+    (`driverless.uncached_bytes`); a peer embedding's every shard address
     is this rank's (`driverless.PeerView`), and a dual area's copy word is
     declared (`driverless.scratch_word`); a step begin's clear is checked but
     for where its every-step ranges lie (`clear_checked`), and V4.1's K2a
@@ -1412,6 +1386,7 @@ def _mono(recorder, unpatched):
 
     from atom.distributed import group_agreement
     from atom.model_ops import peer_embedding
+    from atom.models.deepseek_v41.mono import indexer_workspace
     from atom.models.deepseek_v41.mono.kernels import attn_post as k2a
     from atom.mono.runtime import (
         code_objects,
@@ -1592,6 +1567,7 @@ def _mono(recorder, unpatched):
         (step_kernels.StepKernels, "prepare", built),
         (begin, "check_clear", clear_checked),
         (k2a, "check_kv_planes", lambda args, selects, kv_fp8: None),
+        (indexer_workspace, "uncached_bytes", driverless.uncached_bytes),
     )
 
 
@@ -1752,6 +1728,9 @@ def _build_runner(config, fake_mode):
     shard opened, under `_patches`), the declared device's memory is all
     free, and the graphs' keys state the quantization pinned as the target's
     build leaves it, before ATOM builds the drafter (`pin_quantization`).
+    Its GPU forward timer is off whatever the environment sets, a simulated
+    server's included: a capture's events have no elapsed time to time a
+    forward by.
     """
     from aiter.ops import attention
 
@@ -1801,7 +1780,9 @@ def _build_runner(config, fake_mode):
         ),
         torch.inference_mode(),
     ):
-        return _CapturedRunner(0, config)
+        runner = _CapturedRunner(0, config)
+    runner.gpu_forward_metrics = None
+    return runner
 
 
 def _drafter(runner, recorder):
@@ -1880,7 +1861,7 @@ def _batch(
     from atom.model_engine import sequence
     from atom.model_engine.scheduler import ScheduledBatch
 
-    drafter, prefill = bool(drafts), shape.phase == "prefill"
+    drafter, prefill = bool(drafts), shape.phase == "prefill"  # noqa: F811
     drafts = 0 if prefill else drafts if shape.verifies is None else shape.verifies
     shape = shape if prefill else shape._replace(seqs=shape.tokens)
     per, extra = divmod(shape.tokens, shape.seqs)
@@ -2096,7 +2077,7 @@ class Tracer:
 
         from atom.config import set_current_atom_config
         from atom.model_engine.per_request_state import holds_per_request_state
-        from compass.engines.atom.run import _file_digest
+        from compass.cost.records import _file_digest
 
         config, stack = self.config, self.stack
         tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
@@ -2114,7 +2095,13 @@ class Tracer:
 
         stack.enter_context(_patches(recorder))
         if dp > 1:
-            for owner, name, value in peers.patches(recorder):
+            from atom.model_ops import moe
+            from atom.model_ops.fused_moe.comm_fused_moe import CommFusedMoeBackend
+            from atom.utils.forward_context import DPMetadata
+            from atom.utils.tbo import ubatching
+
+            atom_peers = moe, CommFusedMoeBackend, DPMetadata, ubatching
+            for owner, name, value in peers.patches(recorder, *atom_peers):
                 stack.enter_context(patch.object(owner, name, value))
             if config.enable_expert_parallel:
                 peers.install_mori(recorder)
@@ -2235,6 +2222,7 @@ class Tracer:
         G (`_guards`). Unless `warm`, no step runs before a traced one: the
         caller has just stepped the runner at that shape."""
         from atom.kv_transfer.disaggregation.types import kv_config_has_producer
+        from compass.engines.atom.run import traced_source
 
         config = self.config
         dp = config.parallel_config.data_parallel_size
@@ -2353,4 +2341,5 @@ class Tracer:
                 declared.pop("mono", None)
                 if mono := list({id(why): why for why in recorder.declined}.values()):
                     declared["mono"] = mono
-                yield graph, self.digest, {**declared, "files": files_of(self.reads)}
+                read = files_of(self.reads, traced_source())
+                yield graph, self.digest, {**declared, "files": read}

@@ -88,9 +88,9 @@ def test_a_stamped_record_is_labelled_by_step_kind(tmp_path, monkeypatch):
     for n, (s, line, row) in enumerate(zip(samples, lines, table)):
         rows = [[r.query_tokens, r.context_tokens, r.decode] for r in s.view.requests]
         assert rows == line["rows"]
-        assert s.view.capture_rung == line["rung"]
+        assert s.view.graph_rows == line["rung"]
         assert s.view.produces_output == line["produces_output"]
-        assert s.view.moe_rows is None and s.cut is None
+        assert s.view.moe_routed_rows is None and s.cut is None
         busy = BUSY + 2 * n + 1
         decode = bool(s.view.decode)
         kinds.setdefault((decode, line["produces_output"]), []).append(n)
@@ -122,8 +122,8 @@ def test_a_rank_s_moe_rows_ride_in_each_sample_s_view(tmp_path):
     groups = _groups(1, n=24)
     for rank, record in enumerate(_records(tmp_path, groups)):
         samples = label(record)[0]
-        assert [s.view.moe_rows for s in samples] == [
-            views[rank].moe_rows for views, _ in groups
+        assert [s.view.moe_routed_rows for s in samples] == [
+            views[rank].moe_routed_rows for views, _ in groups
         ]
         assert {s.rank for s in samples} == {rank}
 
@@ -202,8 +202,8 @@ def test_a_seed_fixes_the_shuffles_and_the_same_inputs_give_the_same_bytes(tmp_p
 
 
 def test_record_readers_take_rank_records_and_leave_their_tables(tmp_path):
-    from atom.compass.parity import read
     from atom.compass.validate.runs import _steps as graded_steps
+    from compass.cost.records import read
 
     (tmp_path / "steps").mkdir()
     record = _record(tmp_path / "steps" / "dp0.jsonl", _steps(6, n=40))
@@ -418,14 +418,19 @@ def _dp_view(rows, rank, **group):
 GROUP = [
     [
         _dp_view(
-            decode, rank, capture_rung=4, moe_rows=8, moe_tokens=4, group_max_tokens=3
+            decode,
+            rank,
+            graph_rows=4,
+            moe_routed_rows=8,
+            moe_tokens=4,
+            group_max_tokens=3,
         ),
         _dp_view(
             prefill,
             rank,
-            moe_rows=900,
+            moe_routed_rows=900,
             moe_tokens=900,
-            tbo_tokens=((300, 200), (200, 200)),
+            micro_batch_tokens=((300, 200), (200, 200)),
             group_max_tokens=500,
             group_prefills=True,
         ),
@@ -494,7 +499,7 @@ def test_a_dp2_record_rebuilds_each_step_s_group_counts(tmp_path, monkeypatch):
         path.write_text("".join(json.dumps(s) + "\n" for s in lines))
     for rank, views in enumerate(GROUP):
         got = _views(tmp_path / f"dp{rank}.jsonl")
-        assert got == [dataclasses.replace(v, tbo_tokens=None) for v in views]
+        assert got == [dataclasses.replace(v, micro_batch_tokens=None) for v in views]
 
     # A step some rank's record lacks has no group count.
     path = tmp_path / "dp1.jsonl"
@@ -506,14 +511,20 @@ def test_a_dp2_record_rebuilds_each_step_s_group_counts(tmp_path, monkeypatch):
 #: while rank 1 prefills, then both decode in a rung-4 graph.
 BESIDE = [
     [
-        _dp_view([(1, 9, True)], 0, moe_rows=301, moe_tokens=301, group_prefills=True),
-        _dp_view([(1, 10, True)], 0, capture_rung=4, moe_rows=8, moe_tokens=2),
+        _dp_view(
+            [(1, 9, True)], 0, moe_routed_rows=301, moe_tokens=301, group_prefills=True
+        ),
+        _dp_view([(1, 10, True)], 0, graph_rows=4, moe_routed_rows=8, moe_tokens=2),
     ],
     [
         _dp_view(
-            [(300, 300, False)], 1, moe_rows=301, moe_tokens=301, group_prefills=True
+            [(300, 300, False)],
+            1,
+            moe_routed_rows=301,
+            moe_tokens=301,
+            group_prefills=True,
         ),
-        _dp_view([(1, 7, True)], 1, capture_rung=4, moe_rows=8, moe_tokens=2),
+        _dp_view([(1, 7, True)], 1, graph_rows=4, moe_routed_rows=8, moe_tokens=2),
     ],
 ]
 

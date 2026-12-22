@@ -25,6 +25,8 @@ from test_vertical_slice import _run_file
 
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
+from compass.core import clock_transport
+from compass.core.recording import RecordingAuthority
 
 ROOT = Path(__file__).resolve().parents[2]
 PROBE = """
@@ -107,9 +109,9 @@ def test_the_standalone_authority_takes_it_as_it_starts(
     monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path, rare_full_gc=on)))
     seen = []
     monkeypatch.setattr(
-        compass_run, "serve", lambda a, e, select: seen.append(gc.get_threshold())
+        clock_transport, "serve", lambda a, e, select: seen.append(gc.get_threshold())
     )
-    monkeypatch.setattr(compass_run, "_until_end", lambda run, a: False)
+    monkeypatch.setattr(RecordingAuthority, "until_end", lambda a: False)
     monkeypatch.setattr(compass_run, "_write_summary", lambda *_: None)
     compass_run.authority("tcp://127.0.0.1:1")
     assert seen == [raised(default) if on else default]

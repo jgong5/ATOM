@@ -1,0 +1,19 @@
+configuration {"admission_s": 0.00054, "bound_s": 600.0, "ipc_s": 6.103515625e-05, "stream_s": 0.000244140625}
+frontend 0.0 0.0016 NER - - -
+frontend 0.0 0.0016 release traffic->frontend:http 0 -
+engine 0.0 0.00166103515625 NER - - -
+engine 0.00166103515625 0.00166103515625 TAR - - -
+engine 0.0 0.00166103515625 release frontend->engine:request#dp0 0 -
+engine 0.00166103515625 0.00361416015625 TAR - - -
+engine 0.00361416015625 0.00410244140625 TAR - - -
+frontend 0.0016 0.0041634765625 NER - - -
+frontend 0.0016 0.0041634765625 release engine->frontend:output#dp0 0 -
+traffic 0.0 0.0044076171875 NER - - -
+traffic 0.0 0.0044076171875 release frontend->traffic:stream 0 -
+frontend 0.0041634765625 0.0054076171875 NER - - -
+frontend 0.0041634765625 0.0054076171875 release traffic->frontend:http 1 -
+engine 0.00410244140625 0.00546865234375 release frontend->engine:request#dp0 1 -
+engine 0.00410244140625 inf NER - - -
+frontend 0.0054076171875 inf running - - -
+traffic 0.0044076171875 inf NER - - -
+traffic 0.0044076171875 inf NER - - -

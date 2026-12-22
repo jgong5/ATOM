@@ -36,7 +36,8 @@ from atom.compass.backends import (
 from atom.compass.backends.step_labels import DRAFT_PASSES, label
 from atom.compass.backends.step_linear import serial_passes
 from atom.compass.backends.step_linear_fit import fit, label_records, mark_held_out
-from atom.compass.parity import ENV, read
+from atom.compass.parity import ENV
+from compass.cost.records import read
 
 #: The draft forwards each step's propose runs, `--num-speculative-tokens`.
 K = 3
@@ -117,7 +118,7 @@ def test_each_draft_pass_is_priced_at_its_rows(tmp_path):
 
     # Two requests decoding at rung 4: the first pass runs their 8 verify
     # rows, each later one a row a request padded to the rung.
-    cost = backend.price(BatchView(rows, capture_rung=4, draft_bs=4))
+    cost = backend.price(BatchView(rows, graph_rows=4, draft_bs=4))
     tokens = {t.name: t.seconds for t in cost.draft_terms if t.name.endswith("tokens")}
     assert tokens == pytest.approx(
         {

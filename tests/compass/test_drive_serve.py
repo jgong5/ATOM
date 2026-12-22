@@ -23,13 +23,16 @@ import psutil
 import pytest
 from test_drive_gpu import FREE, GPU45, LISTING, _kfd, _plant
 from test_launcher_held_ports import HELD, _squat
+from test_spec_vendor import nvidia
 
 from atom.compass.backends.step_labels import CLOCK
-from atom.compass.drive import gpu as drive_gpu
 from atom.compass.drive import serve
-from atom.compass.drive.gpu import GpuRefusal
 from atom.compass.memory.check import recorded
 from atom.compass.run import ENV
+from compass.cost import node
+from compass.cost.node import GpuRefusal
+from compass.cost.records import LOG_FILE, READY_FILE, RUN_FILE, RUN_JSON, STEPS
+from compass.engines.atom.drive import gpu as drive_gpu
 
 TREE = Path(__file__).resolve().parents[2]
 PLANTED = """\
@@ -74,7 +77,7 @@ server.serve_forever()
 #: in `PLANTED_PREFLIGHT`, since the real one's census reads this host's load.
 DRIVE = """\
 import os, sys
-from atom.compass.drive import gpu, serve
+from compass.engines.atom.drive import gpu, serve
 serve.SERVER = (sys.executable, sys.argv[1])
 serve.identity = lambda *args: {"identity": "planted"}
 serve.KFD = serve.Path(sys.argv[2], "kfd")
@@ -96,7 +99,7 @@ def planted(tmp_path, monkeypatch):
     monkeypatch.setattr(serve, "SERVER", (sys.executable, str(tmp_path / "planted.py")))
     monkeypatch.setenv("PLANTED_DIR", str(tmp_path))
     # Not this node's KFD, which another process may join during a stop.
-    monkeypatch.setattr(serve, "KFD", tmp_path / "kfd", raising=False)
+    monkeypatch.setattr(node, "KFD", tmp_path / "kfd")
 
     def identity(*args):
         child = (tmp_path / "child").read_text()
@@ -130,17 +133,17 @@ def _ready(out: Path, driver) -> dict:
     driver exits first, or after `READY_S`, once it and every process under it
     are killed."""
     deadline = time.monotonic() + READY_S
-    while not (out / serve.READY_FILE).exists():
-        assert driver.poll() is None, (out / serve.LOG_FILE).read_text()[-4000:]
+    while not (out / READY_FILE).exists():
+        assert driver.poll() is None, (out / LOG_FILE).read_text()[-4000:]
         if time.monotonic() > deadline:
             top = psutil.Process(driver.pid)
             for proc in [top, *top.children(recursive=True)]:
                 with suppress(psutil.NoSuchProcess):
                     proc.kill()
             driver.wait()
-            pytest.fail(f"no {serve.READY_FILE} after {READY_S} s")
+            pytest.fail(f"no {READY_FILE} after {READY_S} s")
         time.sleep(0.05)
-    return json.loads((out / serve.READY_FILE).read_text())
+    return json.loads((out / READY_FILE).read_text())
 
 
 def _on_this_hosts_clocks(pair) -> bool:
@@ -167,17 +170,17 @@ def test_a_server_runs_atom_arguments_verbatim_on_its_gpus_between_the_checks(
         "HIP_VISIBLE_DEVICES": "6,7",
         "PYTHONPATH": seen["env"]["PYTHONPATH"],
         "ATOM_COMPASS_RUN": None,
-        "ATOM_COMPASS_PARITY_RECORD": str(out / serve.STEPS),
+        "ATOM_COMPASS_PARITY_RECORD": str(out / STEPS),
     }
     assert seen["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(serve.TREE)
     assert (out / "gpu_before.txt").exists() and (out / "gpu_after.txt").exists()
-    ready = json.loads((out / serve.READY_FILE).read_text())
+    ready = json.loads((out / READY_FILE).read_text())
     assert ready.pop("pid") > 0
     assert _on_this_hosts_clocks(ready.pop(CLOCK))
     assert ready == {"url": f"http://127.0.0.1:{assigned['--server-port']}"}
-    assert "planted server up" in (out / serve.LOG_FILE).read_text()
-    engine = out / serve.STEPS / "dp0.engine.json"
-    assert json.loads((out / serve.RUN_JSON).read_text()) == {
+    assert "planted server up" in (out / LOG_FILE).read_text()
+    engine = out / STEPS / "dp0.engine.json"
+    assert json.loads((out / RUN_JSON).read_text()) == {
         "args": [str(engine), "m", str(sys.argv), "(6, 7)"],
         "group running": False,
     }
@@ -263,7 +266,7 @@ def test_a_server_at_dp_and_tp_above_1_logs_each_line_s_process(
 
     assert (planted / "seen").read_text() == seen
     if seen == "1":
-        runners_logged(out / serve.LOG_FILE, planted / "cache")
+        runners_logged(out / LOG_FILE, planted / "cache")
 
 
 #: The stop's cache removal in a process of its own: what it imports, then,
@@ -284,7 +287,7 @@ def test_the_stop_imports_no_module_and_removes_under_atom_s_cache_root(tmp_path
     `HIP_VISIBLE_DEVICES` does not narrow and the other side's GPU check sees."""
     used = tmp_path / ".cache/atom/torch_compile_cache/0123456789/rank_0/backbone"
     used.mkdir(parents=True)
-    log = tmp_path / serve.LOG_FILE
+    log = tmp_path / LOG_FILE
     log.write_text(f"Using cache directory: {used} for vLLM's torch.compile\n")
     env = dict(os.environ, PYTHONPATH=str(TREE), HOME=str(tmp_path))
     drop = [sys.executable, "-c", DROP_ALONE, str(log)]
@@ -302,7 +305,7 @@ def test_a_simulated_server_gets_its_run_file_and_clock_and_no_gpu_check(
     monkeypatch.setenv(ENV, "a run file the environment names")
     out = planted / "out"
     serve.serve(ARGS, out, run={"bound_s": 1.0})
-    seen, run_file = _seen(planted), out / serve.RUN_FILE
+    seen, run_file = _seen(planted), out / RUN_FILE
     argv = seen["argv"]
     assigned = dict(zip(argv[2 + len(ARGS) :: 2], argv[3 + len(ARGS) :: 2]))
     assert assigned.keys() == {"--host", "--server-port", "--port", "--compass-run"}
@@ -318,7 +321,7 @@ def test_a_simulated_server_gets_its_run_file_and_clock_and_no_gpu_check(
     assert seen["env"]["ATOM_COMPASS_RUN"] is None
     assert seen["env"]["HIP_VISIBLE_DEVICES"] == os.environ.get("HIP_VISIBLE_DEVICES")
     assert not (out / "gpu_before.txt").exists()
-    ready = json.loads((out / serve.READY_FILE).read_text())
+    ready = json.loads((out / READY_FILE).read_text())
     assert ready.pop("pid") > 0
     assert _on_this_hosts_clocks(ready.pop(CLOCK))
     assert ready == {
@@ -326,7 +329,45 @@ def test_a_simulated_server_gets_its_run_file_and_clock_and_no_gpu_check(
         "clock_endpoint": run["clock_endpoint"],
         "run_file": str(run_file),
     }
-    assert json.loads((out / serve.RUN_JSON).read_text())["args"][3] == "()"
+    assert json.loads((out / RUN_JSON).read_text())["args"][3] == "()"
+
+
+#: In `serve.ON_ARCH`'s place: records the arch, then runs the planted server.
+ARCH_SEEN = (
+    "-c",
+    (
+        "import os, runpy, sys; "
+        "open(os.environ['PLANTED_DIR'] + '/arch', 'w').write(sys.argv[1]); "
+        "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "machine, stated, arch",
+    [
+        (
+            json.loads(
+                (TREE / "tests/compass/machines/mi308x-hjbog18.json").read_text()
+            ),
+            {},
+            "gfx942",
+        ),
+        (nvidia(), {"build_arch": "gfx942"}, "gfx942"),
+    ],
+    ids=["amd", "h100"],
+)
+def test_a_simulated_server_starts_at_the_arch_atom_builds_its_model_at(
+    planted, monkeypatch, machine, stated, arch
+):
+    monkeypatch.setenv("PLANTED_EXIT", "late:0")
+    monkeypatch.setattr(serve, "ON_ARCH", ARCH_SEEN)
+    serve.serve(
+        ARGS, planted / "out", run={"bound_s": 1.0, "machine": machine} | stated
+    )
+
+    assert (planted / "arch").read_text() == arch
+    assert _seen(planted)["argv"][: 2 + len(ARGS)] == [*serve.KEEP_ALIVE, *ARGS]
 
 
 def test_the_server_starts_with_its_open_file_soft_limit_raised(planted, monkeypatch):
@@ -349,7 +390,7 @@ def test_an_op_graph_run_file_holds_atom_s_arguments(planted, monkeypatch):
     out = planted / "out"
     serve.serve(ARGS, out, run={"bound_s": 1.0, "op_graph": True})
 
-    assert json.loads((out / serve.RUN_FILE).read_text())["atom_args"] == ARGS
+    assert json.loads((out / RUN_FILE).read_text())["atom_args"] == ARGS
 
 
 @pytest.mark.parametrize("kind", [{"gpus": (7,), "run": {}}, {}])
@@ -409,7 +450,7 @@ def test_a_server_is_refused_before_it_starts(
 ):
     monkeypatch.setenv("PLANTED_EXIT", "early:0")
     if used:
-        (planted / "out" / serve.RUN_JSON).write_text("{}")
+        (planted / "out" / RUN_JSON).write_text("{}")
     with pytest.raises(serve.ServeError, match=refusal):
         serve.serve(args, planted / "out", (7,))
     assert not (planted / "argv.json").exists()
@@ -420,7 +461,7 @@ def test_a_server_that_served_no_step_writes_no_run_json(planted, monkeypatch):
     monkeypatch.setenv("PLANTED_ENGINE", "0")
     with pytest.raises(serve.ServeError, match="^the server served no step"):
         serve.serve(ARGS, planted / "out", (7,))
-    assert not (planted / "out" / serve.RUN_JSON).exists()
+    assert not (planted / "out" / RUN_JSON).exists()
 
 
 @pytest.mark.parametrize(
@@ -437,7 +478,7 @@ def test_a_server_that_exits_takes_its_process_group_with_it(
     monkeypatch.setenv("PLANTED_EXIT", exit_)
     with pytest.raises(serve.ServeError, match=failure) if failure else nullcontext():
         serve.serve(ARGS, planted / "out", (7,))
-    assert (planted / "out" / serve.READY_FILE).exists() == exit_.startswith("late")
+    assert (planted / "out" / READY_FILE).exists() == exit_.startswith("late")
     assert not _running((planted / "child").read_text())
 
 
@@ -469,7 +510,7 @@ def test_the_ready_file_follows_the_first_answer_and_a_stop_leaves_nothing(
 
 
 def test_what_ignores_sigterm_is_killed_after_the_grace(monkeypatch):
-    monkeypatch.setattr(serve, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
     ignore = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
     stubborn = subprocess.Popen(
         [sys.executable, "-c", ignore + "print(flush=True)\ntime.sleep(600)"],
@@ -477,7 +518,7 @@ def test_what_ignores_sigterm_is_killed_after_the_grace(monkeypatch):
         start_new_session=True,
     )
     stubborn.stdout.readline()
-    serve._stop(stubborn.pid)
+    node._stop(stubborn.pid)
     assert stubborn.wait(timeout=5) == -signal.SIGKILL
 
 
@@ -489,12 +530,12 @@ def test_a_stop_lasts_until_kfd_has_freed_what_appeared_since_the_start(
     names it by the kernel's PID, which a container's /proc need not show;
     what KFD listed before the start does not hold the stop."""
     monkeypatch.setenv("PLANTED_EXIT", "late:0")
-    monkeypatch.setattr(serve, "STOP_GRACE_S", 10)
+    monkeypatch.setattr(node, "STOP_GRACE_S", 10)
     (planted / "bin" / "listing1").write_text(LISTING)
     _kfd(planted, monkeypatch, gpu=9, vram=2 << 20)
-    rank = drive_gpu.KFD / "proc/3362894"
+    rank = node.KFD / "proc/3362894"
     rank.rename(planted / "rank")
-    (drive_gpu.KFD / "proc/1").mkdir()
+    (node.KFD / "proc/1").mkdir()
 
     def charge():
         """KFD lists the rank once the server's child runs, until 5 s after
@@ -511,7 +552,7 @@ def test_a_stop_lasts_until_kfd_has_freed_what_appeared_since_the_start(
     threading.Thread(target=charge, daemon=True).start()
     start = time.monotonic()
     serve.serve(ARGS, planted / "out", (9,))
-    assert time.monotonic() - start < 2 * serve.STOP_GRACE_S
+    assert time.monotonic() - start < 2 * node.STOP_GRACE_S
 
 
 def test_each_start_takes_a_free_dp_master_port_over_the_callers(planted, monkeypatch):
@@ -556,7 +597,7 @@ def test_each_port_a_server_is_handed_is_below_the_ephemeral_range(
     serve.serve(ARGS, out, run={})
     argv = _seen(planted)["argv"]
     ports = [argv[argv.index(flag) + 1] for flag in ("--server-port", "--port")]
-    clock = json.loads((out / serve.RUN_FILE).read_text())["clock_endpoint"]
+    clock = json.loads((out / RUN_FILE).read_text())["clock_endpoint"]
     ports += [clock.rsplit(":", 1)[1], env["ATOM_DP_MASTER_PORT"]]
     assert all(10000 <= int(p) < 20000 for p in ports), ports
 
@@ -654,8 +695,8 @@ def test_a_worker_blocked_past_atom_s_default_wait_at_the_stop_keeps_its_record(
     )
     _ready(out, driver)
     driver.send_signal(signal.SIGTERM)
-    assert driver.wait(timeout=serve.STOP_GRACE_S) == 0
-    lines = (out / serve.STEPS / "dp0.jsonl").read_text().splitlines()
+    assert driver.wait(timeout=node.STOP_GRACE_S) == 0
+    lines = (out / STEPS / "dp0.jsonl").read_text().splitlines()
     assert lines == ['{"step": 0}']
 
 

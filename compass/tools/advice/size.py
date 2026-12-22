@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The sizing estimate: whether a P/D deployment of one shape pair stays
-stable on an AgentX workload at one concurrency.
+stable on an AgentX workload at one concurrency, the smallest stable GPU
+count N*, and the deployments each round of simulations takes near it.
 
 The inputs (`Inputs`) are plain values, each with its source (`Given`). A
 deployment of x prefill and y decode instances (`Search.row`) sends the
@@ -31,7 +32,23 @@ a deployment is stable when no ratio passes 1.
   its requests as its ``--dp-load-balance`` does, at random under a
   `BALANCED` strategy, any other refused by name.
 
-It reads nothing of ATOM.
+N* is the first GPU count holding a stable deployment, in order of GPUs, ties
+by fewer prefill instances, at most C instances a side. `Search.plan` gives
+each round: the first, the stable deployments at N* and their neighbours one
+instance smaller and larger; each later one, from stated outcomes, the
+pivot's one-smaller deployments not yet simulated, its bracket, and once a
+search the step up; at most `POINTS` in all. The pivot (`Search.pivot`) is
+the smallest simulated deployment meeting the SLO, in N*'s order, read again
+after each round. It reads nothing of ATOM.
+
+`Cell` searches one concurrency within a budget of GPUs and nodes across
+pairs, each its `Search`: each deployment placed on the budget's nodes
+judged by `Search.row` and bounded (`bounds`); the levels, the GPU counts
+holding a deployment within the stability margin; the walk over them in the
+estimate's order, each round from the outcomes its caller states, skipping a
+level or a deployment only by a bound or past the stability margin, at most
+`CELL_POINTS` in all; and what it simulated and why each other was not. It
+names no answer.
 
 `main`, the backtest, holds the estimate to recorded step-roofline grid
 points, importing the ATOM part, `size_inputs`, when it runs:
@@ -49,6 +66,7 @@ counted; OUT gets the starts and ``backtest.json``.
 """
 
 import argparse
+import heapq
 import json
 import os
 import subprocess
@@ -58,7 +76,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from compass.tools.advice import replay
+from compass.tools.advice import bounds, layouts, replay
 
 #: Each check's bound, the requirement's (#4881): the prefill load's fitted
 #: on the step-roofline grid points, the others its prototype's.
@@ -72,6 +90,14 @@ BOUNDS = {
 #: A CPU tier counts as cache only where the working set it serves is at most
 #: this share of its capacity.
 TIER_SHARE = 0.5
+#: The stable deployments at N* the first round takes, the points a shape
+#: pair and concurrency simulates at most.
+AT_NSTAR = 3
+POINTS = 8
+#: The deployments a cell's level round or the frontier takes, the points a
+#: cell simulates at most.
+AT_LEVEL = 3
+CELL_POINTS = 12
 #: ATOM's ``--dp-load-balance`` strategies that pick a DP rank by load
 #: alone, so an instance's ranks take its sessions' requests at random.
 BALANCED = ("round_robin", "least_requests", "least_tokens")
@@ -149,6 +175,24 @@ class Row(NamedTuple):
         return self.ratios[self.binds] <= 1
 
 
+class Planned(NamedTuple):
+    """A deployment a round takes, ``(prefill, decode)``, and why."""
+
+    deployment: tuple
+    why: str
+
+
+def _name(deployment):
+    return "{}P{}D".format(*deployment)
+
+
+def named(point: dict, deployment) -> str:
+    """The name of the P/D point a round plans at `deployment`, ``(prefill,
+    decode)``, for the pd point `point`: ``<candidate>-<x>p<y>d-c<n>``."""
+    x, y = deployment
+    return f"{point['candidate']}-{x}p{y}d-c{point['concurrency']}"
+
+
 def probe(*lanes):
     """The size probe's workload values, by concurrency: the mean first-turn
     prompt, and each decode row's context, the lanes' mean ISL plus half
@@ -160,14 +204,16 @@ def probe(*lanes):
 
 
 class Search:
-    """One shape pair at one concurrency: each deployment judged, the
-    replay's caches run once a count of instances."""
+    """One shape pair's search at one concurrency: each deployment judged,
+    the replay's caches run once a count of instances, N*, and the rounds
+    planned so far."""
 
     def __init__(self, inputs: Inputs):
         self.inputs = inputs
         self.concurrency = inputs.lanes.value.concurrency
         self.rows = {}
-        self._prefill, self._held = {}, {}
+        self.rounds = []
+        self._prefill, self._held, self._nstar = {}, {}, None
 
     def _gpus(self, x, y):
         return x * self.inputs.prefill.gpus.value + y * self.inputs.decode.gpus.value
@@ -177,9 +223,105 @@ class Search:
             self.rows[(x, y)] = self._judge(x, y)
         return self.rows[(x, y)]
 
+    def nstar(self) -> int:
+        """The first GPU count with a stable deployment, judging every one up
+        to it. With none of at most C instances a side, refused, naming the
+        check that binds at C of each."""
+        if self._nstar is None:
+            c, heap = self.concurrency, [(self._gpus(1, 1), 1, 1)]
+            while heap and not (self._nstar and heap[0][0] > self._nstar):
+                g, x, y = heapq.heappop(heap)
+                if self.row(x, y).stable and not self._nstar:
+                    self._nstar = g
+                for d in ((x + 1, y), (x, y + 1)) if x == 1 else [(x + 1, y)]:
+                    if max(d) <= c:
+                        heapq.heappush(heap, (self._gpus(*d), *d))
+            if not self._nstar:
+                top = self.row(c, c)
+                raise ValueError(
+                    f"no deployment of at most {c} instances a side is stable"
+                    f" at c{c}: at {_name((c, c))} the {top.binds} binds at"
+                    f" {top.ratios[top.binds]:.2f}"
+                )
+        return self._nstar
+
+    def planned(self) -> list:
+        """Each deployment the rounds took, in the order they took it."""
+        return [p.deployment for r in self.rounds for p in r]
+
+    def plan(self, met=None) -> tuple:
+        """The next round, empty once the search ends. The first takes no
+        outcomes; each later one takes `met`, each simulated deployment's
+        ``(prefill, decode)`` and whether it met the SLO, None for a coverage
+        report, and reads the pivot there (`pivot`)."""
+        met = met or {}
+        planned = self.planned()
+        if not set(met) <= set(planned):
+            raise ValueError(
+                f"outcomes of {sorted(set(met) - set(planned))}: each outcome names"
+                " a planned deployment"
+            )
+        if not self.rounds:
+            n = self.nstar()
+            at = [r for r in self.rows.values() if r.gpus == n and r.stable]
+            at = sorted(at, key=lambda r: max(r.ratios.values()))[:AT_NSTAR]
+            at = [(r.prefill, r.decode) for r in at]
+            new = [(d, "stable at N*") for d in at]
+            new += [(s, "one smaller") for d in at for s in self.smaller(*d)]
+            new += [(s, "one larger") for d in at for s in self._larger(*d)]
+        else:
+            pivot = self.pivot(met)
+            new = [(s, "bracket") for s in self.smaller(*pivot)] if pivot else []
+            if self._steps(met, pivot):
+                top = max(self._gpus(*d) for d in met)
+                tops = (
+                    [pivot]
+                    if pivot
+                    else [d for d in planned if d in met and self._gpus(*d) == top]
+                )
+                new += [(s, "step up") for d in tops for s in self._larger(*d)]
+        taken = []
+        for d, why in new:
+            if (
+                len(planned) + len(taken) < POINTS
+                and d not in planned
+                and d not in [t.deployment for t in taken]
+            ):
+                self.row(*d)
+                taken.append(Planned(d, why))
+        if taken:
+            self.rounds.append(tuple(taken))
+        return tuple(taken)
+
+    def pivot(self, met) -> tuple | None:
+        """The smallest deployment of `met` that met the SLO, in N*'s order:
+        by GPUs, ties by fewer prefill instances; None where none did."""
+        meeting = [d for d, ok in met.items() if ok]
+        return min(meeting, key=lambda d: (self._gpus(*d), d[0]), default=None)
+
+    def bracket(self, met) -> list:
+        """Each one-smaller deployment of the pivot of `met` that was not
+        simulated, or is a coverage report, and why; none when the pivot is
+        bracketed, each one-smaller deployment missing the SLO or not
+        existing."""
+        return [
+            (d, "not simulated" if d not in met else "a coverage report")
+            for d in self.smaller(*self.pivot(met))
+            if met.get(d) is not False
+        ]
+
+    def edge(self, met) -> bool:
+        """Whether the pivot of `met` is at the top edge: among the simulated
+        points with the most GPUs, and no step up left."""
+        if (pivot := self.pivot(met)) is None:
+            return False
+        left = POINTS - len(self.planned())
+        top = max(self._gpus(*d) for d in met)
+        return self._gpus(*pivot) == top and (self._stepped() or not left)
+
     def record(self) -> dict:
-        """Each input's value and source and each judged deployment's row,
-        each value plain."""
+        """Each input's value and source, each judged deployment's row, N*
+        and each round's deployments and why, each value plain."""
         given = {}
         for field, value in self.inputs._asdict().items():
             if isinstance(value, Side):
@@ -198,14 +340,31 @@ class Search:
             "concurrency": self.concurrency,
             "inputs": {k: {"value": v, "source": s} for k, (v, s) in given.items()},
             "rows": [
-                {
-                    "deployment": f"{r.prefill}P{r.decode}D",
-                    **r._asdict(),
-                    "stable": r.stable,
-                }
+                {"deployment": _name(r[:2]), **r._asdict(), "stable": r.stable}
                 for r in rows
             ],
+            "nstar": self._nstar,
+            "rounds": [[[_name(p.deployment), p.why] for p in r] for r in self.rounds],
         }
+
+    def smaller(self, x, y) -> list:
+        """The deployments one instance smaller than ``(x, y)`` that exist,
+        both counts at least 1."""
+        return [d for d in ((x - 1, y), (x, y - 1)) if min(d) >= 1]
+
+    def _larger(self, x, y):
+        return [d for d in ((x + 1, y), (x, y + 1)) if max(d) <= self.concurrency]
+
+    def _stepped(self):
+        return any(p.why == "step up" for r in self.rounds for p in r)
+
+    def _steps(self, met, pivot):
+        """Whether this round takes the step up: the first time the pivot is
+        among the simulated points with the most GPUs, or none met the SLO."""
+        if self._stepped() or not met:
+            return False
+        top = max(self._gpus(*d) for d in met)
+        return pivot is None or self._gpus(*pivot) == top
 
     def _caches(self, x):
         """The prefill side's caches at x instances, their capacities, and
@@ -318,17 +477,387 @@ class Search:
         return rate, decoding
 
 
+class Taken(NamedTuple):
+    """A deployment a cell's round takes: its pair, ``(prefill, decode)``,
+    and why."""
+
+    pair: str
+    deployment: tuple
+    why: str
+
+
+class Cell:
+    """One concurrency's search within a budget, across pairs: each pair's
+    deployments its nodes place judged and bounded, the levels, and the
+    rounds planned so far, at most `CELL_POINTS` points."""
+
+    def __init__(self, searches: dict, sides: dict, budget: dict, margins=None):
+        """`searches`, each pair's `Search` at one concurrency, and `sides`,
+        each its layouts' names a side, by its name; `budget` its ``gpus``,
+        ``nodes`` and ``count_per_node``; `margins` those in force by name,
+        `bounds.MARGINS` or wider ones. Each deployment of at most C
+        instances a side whose instances `layouts.place` places is judged."""
+        self.searches, self.sides, self.budget = searches, sides, budget
+        self.margins = bounds.MARGINS if margins is None else margins
+        first = next(iter(searches.values()))
+        self.concurrency, self.lanes = first.concurrency, first.inputs.lanes.value
+        self.rounds, self.placed, self._cut = [], {}, []
+        gpus, nodes = budget["gpus"], (budget["nodes"], budget["count_per_node"])
+        for pair, search in searches.items():
+            wide = search.inputs.prefill.gpus.value, search.inputs.decode.gpus.value
+            for x in range(1, self.concurrency + 1):
+                y = 1
+                # One more instance never fits where these did not.
+                while y <= self.concurrency and (
+                    where := layouts.place(wide[0], x, wide[1], y, *nodes, gpus)
+                ):
+                    search.row(x, y)
+                    self.placed[(pair, (x, y))] = where
+                    y += 1
+                if y == 1:
+                    break
+        within = [
+            k for k in self.placed if bounds.within(self.bound(k).ratio, self.margins)
+        ]
+        self.levels = sorted({self.row(k).gpus for k in within})
+        self.frontier = [] if self.levels else self._frontier()
+        #: The walk's order: each deployment within the stability margin.
+        self._walk = sorted(within, key=self._order)
+
+    def row(self, key) -> Row:
+        pair, deployment = key
+        return self.searches[pair].row(*deployment)
+
+    def throughput(self, key) -> float:
+        """The estimated throughput per GPU of the deployment at `key`, its
+        request rate times the mean ISL plus OSL over its GPUs."""
+        lanes, row = self.searches[key[0]].inputs.lanes.value, self.row(key)
+        return row.rate * (lanes.isl + lanes.osl) / row.gpus
+
+    def bound(self, key) -> bounds.Bound:
+        """The bounds of the deployment at `key` under the margins in force,
+        and its binding check's ratio."""
+        r = self.row(key)
+        ratio = r.ratios[r.binds]
+        return bounds.bound(
+            self.lanes, r.gpus, self.throughput(key), ratio, self.margins
+        )
+
+    def named(self, key) -> str:
+        """The P/D point of the deployment at `key`, ``(pair, (x, y))``."""
+        return named({"candidate": key[0], "concurrency": self.concurrency}, key[1])
+
+    def planned(self) -> list:
+        """Each deployment the rounds took, ``(pair, (x, y))``, in order."""
+        return [(t.pair, t.deployment) for r in self.rounds for t in r]
+
+    def plan(self, outcomes=None) -> tuple:
+        """The next round, empty once the search ends, from `outcomes`, each
+        simulated deployment's ``(meets, throughput per GPU)`` by ``(pair,
+        (x, y))``, whether it met the SLO with no refusal. With a level, the
+        next `AT_LEVEL` open deployments in the walk's order: within the
+        stability margin, not simulated, and bound above B* (`best`'s
+        throughput per GPU) or with no B* yet. With none, the first round
+        takes the frontier's nearest to stable, each later one B*'s point's
+        one-smaller deployments in its pair, its bracket."""
+        outcomes, planned = outcomes or {}, self.planned()
+        if not set(outcomes) <= set(planned):
+            raise ValueError(
+                f"outcomes of {sorted(set(outcomes) - set(planned))}: each outcome"
+                " names a planned deployment"
+            )
+        if self.levels:
+            new = [(k, self._level(k)) for k in self._open(outcomes)[:AT_LEVEL]]
+        elif not self.rounds:
+            new = [(k, "the frontier") for k in self.frontier[:AT_LEVEL]]
+        elif best := self.best(outcomes):
+            pair, deployment = best
+            why = f"the bracket of {self.named(best)}"
+            new = [((pair, d), why) for d in self.searches[pair].smaller(*deployment)]
+        else:
+            new = []
+        taken = []
+        for k, why in new:
+            if k in planned or k in [(t.pair, t.deployment) for t in taken]:
+                continue
+            if len(planned) + len(taken) >= CELL_POINTS:
+                self._cut.append(k)
+                continue
+            taken.append(Taken(*k, why))
+        if taken:
+            self.rounds.append(tuple(taken))
+        return tuple(taken)
+
+    def best(self, outcomes) -> tuple | None:
+        """B*'s point: the simulated deployment meeting the SLO with no
+        refusal with the most throughput per GPU in `outcomes`, a tie to the
+        one simulated first; None where none met."""
+        order = self.planned()
+        meeting = [k for k in order if outcomes.get(k, (False, None))[0]]
+        return max(
+            meeting,
+            key=lambda k: (outcomes[k][1] or 0.0, -order.index(k)),
+            default=None,
+        )
+
+    def record(self, outcomes) -> dict:
+        """Each pair's `Search.record`, the levels, each round's points and
+        why, each simulated deployment with its layouts, counts, GPUs of the
+        budget, placement and checks, each judged one not simulated with why
+        and, within the stability margin, its bounds; B*'s point, each level
+        its closed-loop bound skips, each simulated point passing a bound of
+        its own, the ceiling where the walk stopped at it, and the margins in
+        force, from `outcomes`, each value plain; no point's metric."""
+        planned, budget, lanes = self.planned(), self.budget, self.lanes
+        best, star = self.best(outcomes), self._star(outcomes)
+        violations = self._violations(outcomes)
+        passed = {v["bound"] for v in violations}
+        margin = self.margins["closed-loop"].value
+        skipped = [
+            {
+                "gpus": g,
+                "C": self.concurrency,
+                "Z": lanes.idle,
+                "ISL": lanes.isl,
+                "OSL": lanes.osl,
+                "margin": margin,
+                "bound": bounds.closed_loop(lanes, g, margin),
+                "best": self.named(best),
+                "unproven": "closed-loop" in passed,
+            }
+            for g in self.levels
+            if star is not None and bounds.closed_loop(lanes, g, margin) <= star
+        ]
+        stopped = bool(self.levels) and len(planned) >= CELL_POINTS
+        return {
+            "concurrency": self.concurrency,
+            "budget": {k: budget[k] for k in ("gpus", "nodes", "count_per_node")},
+            "pairs": {pair: s.record() for pair, s in self.searches.items()},
+            "levels": self.levels,
+            "rounds": [
+                [[self.named((t.pair, t.deployment)), t.why] for t in r]
+                for r in self.rounds
+            ],
+            "simulated": [self._shown(k) for k in planned],
+            "not_simulated": [
+                self._shown(k) | self._passed(k, best, star, passed)
+                for k in sorted(self.placed, key=self._order)
+                if k not in planned
+            ],
+            "none_meets": best is None,
+            "best": None if best is None else self.named(best),
+            "skipped_levels": skipped,
+            "violations": violations,
+            "ceiling": CELL_POINTS if stopped and self._open(outcomes) else None,
+            "margins": {k: m._asdict() for k, m in self.margins.items()},
+        }
+
+    def _shown(self, key) -> dict:
+        r, (x, y) = self.row(key), key[1]
+        return {
+            "point": self.named(key),
+            "pair": key[0],
+            "layouts": self.sides[key[0]],
+            "counts": {"prefill": x, "decode": y},
+            "gpus": r.gpus,
+            "placement": self.placed[key],
+            "ratios": r.ratios,
+            "binds": r.binds,
+            "stable": r.stable,
+        }
+
+    def _star(self, outcomes) -> float | None:
+        """B*: the throughput per GPU of `best`'s point, None with none."""
+        best = self.best(outcomes)
+        return None if best is None else outcomes[best][1] or 0.0
+
+    def _open(self, outcomes) -> list:
+        """The walk's deployments not simulated whose bound is above B*, or
+        each with no B*, in its order."""
+        star, planned = self._star(outcomes), self.planned()
+        return [
+            k
+            for k in self._walk
+            if k not in planned and (star is None or self.bound(k).least > star)
+        ]
+
+    def _violations(self, outcomes) -> list:
+        """Each simulated point whose throughput per GPU in `outcomes` passes
+        a bound of its own: its point, the bound, its value and the
+        throughput over it."""
+        held = []
+        for k in self.planned():
+            got = outcomes.get(k, (None, None))[1]
+            if got is None:
+                continue
+            b = self.bound(k)
+            each = (("closed-loop", b.closed_loop), ("estimate", b.estimate))
+            held += [
+                {"point": self.named(k), "bound": name, "value": v, "ratio": got / v}
+                for name, v in each
+                if got > v
+            ]
+        return held
+
+    def _passed(self, key, best, star, passed: set) -> dict:
+        """Why the deployment at `key` was not simulated and, within the
+        stability margin, its bounds, against B* `star`, `best`'s; a skip by
+        a bound is unproven where a simulated point passed each of its bounds
+        at most B*, every one in `passed`."""
+        r = self.row(key)
+        if not self.levels:
+            return {"why": self._off_frontier(key)}
+        s, ratio = 1 + self.margins["stability"].value, r.ratios[r.binds]
+        if ratio > s:
+            return {"why": f"past 1 + s, {s:.2f}: {r.binds} {above(ratio, s)}"}
+        b = self.bound(key)
+        held = {"bounds": {"closed-loop": b.closed_loop, "estimate": b.estimate}}
+        if star is None or b.least > star:
+            at = "open"
+            if len(self.planned()) >= CELL_POINTS:
+                at = f"open at the {CELL_POINTS}-point ceiling, not proven"
+            return held | {"why": f"{at}: its bound {b.least:,.0f}"}
+        of = f"at most B*, {self.named(best)}'s"
+        if b.closed_loop <= star:
+            why = f"level {r.gpus}'s closed-loop bound {b.closed_loop:,.0f} {of}"
+        else:
+            why = (
+                f"its bound {b.least:,.0f} {of}: closed-loop {b.closed_loop:,.0f},"
+                f" estimate {b.estimate:,.0f}"
+            )
+        each = (("closed-loop", b.closed_loop), ("estimate", b.estimate))
+        unproven = {name for name, v in each if v <= star} <= passed
+        why += ", unproven" if unproven else ""
+        return held | {"why": why, "unproven": unproven}
+
+    def _off_frontier(self, key) -> str:
+        """Why the deployment at `key` was not simulated in a cell with no
+        level."""
+        if key in self._cut:
+            return f"the {CELL_POINTS}-point cut"
+        if key in self.frontier:
+            return "a place after the frontier's three"
+        beater = next(f for f in self.frontier if self._beats(f, key))
+        return f"beaten by {self.named(beater)}, on the frontier"
+
+    def _order(self, key) -> tuple:
+        """The higher estimated throughput per GPU first, a tie to the one
+        furthest below its bounds, then fewer prefill instances."""
+        r = self.row(key)
+        return -self.throughput(key), r.ratios[r.binds], r.prefill
+
+    def _level(self, key) -> str:
+        """Why the walk takes the deployment at `key`: its level."""
+        gpus = self.row(key).gpus
+        return f"level {gpus}" + (", N*" if gpus == self.levels[0] else "")
+
+    def _beats(self, a, b) -> bool:
+        """Whether `a` is no worse than `b` on both the binding check's
+        ratio and the estimated throughput per GPU, and ahead on one."""
+        ra, rb = (self.row(k).ratios[self.row(k).binds] for k in (a, b))
+        ta, tb = self.throughput(a), self.throughput(b)
+        return ra <= rb and ta >= tb and (ra < rb or ta > tb)
+
+    def _frontier(self) -> list:
+        """The deployments no other beats, the nearest to stable first, a
+        tie to the higher estimated throughput per GPU, then fewer GPUs, then
+        fewer prefill instances."""
+        front = [
+            k for k in self.placed if not any(self._beats(o, k) for o in self.placed)
+        ]
+        return sorted(
+            front,
+            key=lambda k: (
+                self.row(k).ratios[self.row(k).binds],
+                -self.throughput(k),
+                self.row(k).gpus,
+                self.row(k).prefill,
+            ),
+        )
+
+
+def above(value: float, bar: float) -> str:
+    """`value`, above `bar`, at the fewest decimals from two that print it
+    above `bar`: a ratio of 1.192 past 1 + s of 1.19 prints as 1.192."""
+    k = 2
+    while float(f"{value:.{k}f}") <= bar and k < 9:
+        k += 1
+    return f"{value:.{k}f}"
+
+
+def _shown(value):
+    if value is None:
+        return "none"
+    if isinstance(value, (bool, str)):
+        return str(value)
+    if isinstance(value, (int, float)):
+        return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:.4g}"
+    if len(value) > 4:
+        return f"{len(value)} values, {_shown(value[0])} to {_shown(value[-1])}"
+    return ", ".join(_shown(v) for v in value)
+
+
+def lines(record):
+    """`Search.record`'s lines: each input's value and source, each judged
+    deployment's checks, N* once found, and each round's points and why."""
+    out = [f"c{record['concurrency']} inputs:"]
+    out += [
+        f"  {k}: {_shown(v['value'])} ({v['source']})"
+        for k, v in record["inputs"].items()
+    ]
+    for r in record["rows"]:
+        checks = ", ".join(f"{k} {v:.2f}" for k, v in r["ratios"].items())
+        call = "stable" if r["stable"] else "unstable"
+        out.append(
+            f"  {r['deployment']}, {r['gpus']} GPUs: hit {r['hit']:.1%},"
+            f" {r['rate']:.2f} req/s; {checks}; {r['binds']} binds, {call}"
+        )
+    if record["nstar"]:
+        out.append(f"N* {record['nstar']} GPUs")
+    for k, r in enumerate(record["rounds"], 1):
+        out.append(f"round {k}: " + ", ".join(f"{d} ({why})" for d, why in r))
+    return out
+
+
+def inputs(got: dict, lanes, traces) -> Inputs:
+    """`size_inputs.inputs`' `got`, as the estimate takes them at the
+    concurrency of `lanes`, the replay's of the traces file `traces`."""
+
+    def side(name):
+        return Side(*(Given(*got[f"{name}.{k}"]) for k in Side._fields))
+
+    at = str(lanes.concurrency)
+    return Inputs(
+        side("prefill"),
+        side("decode"),
+        *(Given(got[k].value[at], got[k].source) for k in ("mu", "itl")),
+        *(Given(*got[k]) for k in Inputs._fields[4:-1]),
+        Given(lanes, f"the replay of {traces}, seed {lanes.seed}"),
+    )
+
+
 #: A grid point is stable when its TTFT p90 is at most this, in seconds.
 STABLE_TTFT_S = 5.0
 #: The run flags a point's configuration reads, and those that set only how
 #: its simulation ran, which no sizing input reads; any other set refuses it.
 READ = ("device", "ptl", "stack", "network", "store", "step_roofline")
-READ += ("mooncake_store", "kv_over_network")
+READ += ("mooncake_store", "lmcache_offload", "kv_over_network")
 RAN = ("on_refusal", "local_grants", "wide_local_grants", "ids_by_ref")
 RAN += ("stream_bypass", "decode_lead", "store_paired", "select_serve", "rare_full_gc")
 #: Prints, as one JSON line, the variables bash holds and the words given it.
 DUMP = """"$0" -c 'import json, os, sys
 print(json.dumps([dict(os.environ), sys.argv[1:]]))'"""
+#: Where a roof4 grid's env script defines ``role_env`` (Kimi-K3's), each
+#: side's variables as its sim script exports them: ``role_env`` of the
+#: prefill and decode roles its ``case_of`` names for case ``$2``, which it
+#: lists after the two instance counts.
+ROLES = r"""
+if declare -F role_env >/dev/null; then
+  read NP ND P_ROLE D_ROLE <<< "$(case_of "$2")"
+  [ -n "$D_ROLE" ] || { echo "case_of names no roles for case $2" >&2; exit 1; }
+  export PREFILL_ENV="$(role_env $P_ROLE)" DECODE_ENV="$(role_env $D_ROLE)"
+fi
+"""
 #: ``simR.sh``'s composition of a DeepSeek-V4.1 grid point, case ``$2`` at
 #: concurrency ``$3``, from the ``envR.sh`` ``$1``: its P record's network,
 #: keyed variables and Store entry, sized to the concurrency into ``$4``;
@@ -369,7 +898,8 @@ w+=(--router -- $ROUTER_ARGS)
 class Point(NamedTuple):
     """A grid point as it ran: its tag, concurrency, instances a side and the
     GPUs its summary states; its machine, grid store, Store entry file, each
-    side's instance (``args``, ``env``), router words and traces."""
+    side's instance (``args``, ``env``), router words, traces and
+    ``lmcache_offload`` entry file."""
 
     tag: str
     concurrency: int
@@ -381,6 +911,7 @@ class Point(NamedTuple):
     instances: dict
     router: list
     traces: str
+    offload: str | None = None
 
     @property
     def shape(self):
@@ -434,8 +965,8 @@ def _deployment(words: list, exported: dict) -> tuple:
     its count, and the router's words. Refused: a run flag set that a point's
     configuration neither reads nor ran by (`READ`, `RAN`), no
     ``--step-roofline``, and a side whose instances run apart."""
+    from compass.cost.records import MARKERS
     from compass.engines.atom.drive import runfile
-    from compass.engines.atom.drive.bundle import MARKERS
 
     parser = runfile.deployment_parser()
     parser.add_argument("--kv-over-network", action="store_true")
@@ -479,21 +1010,25 @@ def _deployment(words: list, exported: dict) -> tuple:
 def configuration(row: dict, summaries: Path, out: Path) -> Point:
     """`row`'s point, a row of the summaries in `summaries`, as it ran: its
     ``../results/<tag>/run.json`` command under the variables the grid's
-    ``../bin/env_<model>.sh`` exports, or, for a grid that kept no run files,
-    the command and variables `COMPOSED` gives from the ``../envR.sh`` beside
-    its summaries; the Store entry it ran with written into
-    ``OUT/entries/<tag>.json``."""
+    ``../bin/env_<model>.sh`` exports, each side's as `ROLES` gives them, or,
+    for a grid that kept no run files, the command and variables `COMPOSED`
+    gives from the ``../envR.sh`` beside its summaries; the Store entry it
+    ran with written into ``OUT/entries/<tag>.json``, its ``lmcache_offload``
+    entry into ``OUT/entries/<tag>.lmcache_offload.json``."""
     tag, grid = row["tag"], summaries.parent
     entry = out / "entries" / f"{tag}.json"
+    offload = entry.with_name(f"{tag}.lmcache_offload.json")
     entry.parent.mkdir(parents=True, exist_ok=True)
     ran, composer = grid / "results" / tag / "run.json", grid / "envR.sh"
     if ran.is_file():
         recorded = json.loads(ran.read_text())
-        script = f'{DUMP}\nsource "$1" >/dev/null 2>&1\n{DUMP}'
-        exported, _ = _ran(script, grid / "bin" / f"env_{row['model']}.sh")
+        script = f'{DUMP}\nsource "$1" >/dev/null 2>&1\n{ROLES}{DUMP}'
+        env_script = grid / "bin" / f"env_{row['model']}.sh"
+        exported, _ = _ran(script, env_script, row["case"])
         words = recorded["command"][recorded["command"].index("run") + 1 :]
-        if "mooncake_store" in recorded["run_file"]:
-            entry.write_text(json.dumps(recorded["run_file"]["mooncake_store"]))
+        for name, path in (("mooncake_store", entry), ("lmcache_offload", offload)):
+            if name in recorded["run_file"]:
+                path.write_text(json.dumps(recorded["run_file"][name]))
     elif composer.is_file():
         script = f'{DUMP}\n{COMPOSED}\n{DUMP} "${{w[@]}}"'
         exported, words = _ran(script, composer, row["case"], row["conc"], entry)
@@ -516,31 +1051,16 @@ def configuration(row: dict, summaries: Path, out: Path) -> Point:
         instances,
         router,
         exported["TRACES"],
+        str(offload) if flags.lmcache_offload else None,
     )
 
 
 def _candidate(point: Point) -> dict:
-    """`point`'s candidate, a 1P1D one naming its Store entry, where it ran
-    one."""
-    named = {"mooncake_store": point.entry} if point.entry else {}
+    """`point`'s candidate, a 1P1D one naming its Store entry and its
+    ``lmcache_offload`` entry, each where it ran one."""
+    named = {"mooncake_store": point.entry, "lmcache_offload": point.offload}
+    named = {k: v for k, v in named.items() if v}
     return {"name": point.tag, "deployment": "1p1d"} | named
-
-
-def _inputs(got: dict, point: Point, lanes) -> Inputs:
-    """`size_inputs.inputs`' `got`, as the estimate takes them at `point`'s
-    concurrency, where the replay gives `lanes`."""
-
-    def side(name):
-        return Side(*(Given(*got[f"{name}.{k}"]) for k in Side._fields))
-
-    at = str(point.concurrency)
-    return Inputs(
-        side("prefill"),
-        side("decode"),
-        *(Given(got[k].value[at], got[k].source) for k in ("mu", "itl")),
-        *(Given(*got[k]) for k in Inputs._fields[4:-1]),
-        Given(lanes, f"the replay of {point.traces}, seed {lanes.seed}"),
-    )
 
 
 def _pair(points: list, stores: dict, out: Path, corpora: dict) -> list:
@@ -574,7 +1094,7 @@ def _pair(points: list, stores: dict, out: Path, corpora: dict) -> list:
     judged = []
     for p in points:
         got = size_inputs.inputs(at, p.machine, _candidate(p), one, p.router)
-        search = Search(_inputs(got, p, lanes[p.concurrency]))
+        search = Search(inputs(got, lanes[p.concurrency], p.traces))
         row = search.row(p.counts["prefill"], p.counts["decode"])
         if row.gpus != p.gpus:
             raise ValueError(f"{p.tag} ran {p.gpus} GPUs; its sides count {row.gpus}")
@@ -712,6 +1232,6 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    from compass.tools.cli import refusing
+    from compass.cost.refusal import refusing
 
     refusing("python -m compass.tools.advice.size", main, sys.argv[1:])

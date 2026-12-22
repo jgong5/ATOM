@@ -11,7 +11,9 @@ from test_parity_record import GRAPHABLE, LADDER, _config, _drive
 from test_pp_gate_holds import _step
 from test_pp_stage_input import MS, pp2_record
 
-from atom.compass.parity import ENV, StepRecording, compare, read, recurrence
+from atom.compass.parity import ENV, StepRecording, recurrence
+from compass.cost.records import read
+from compass.tools.parity import compare
 
 
 def test_a_flush_that_settles_a_send_is_stamped_on_the_next_forward(

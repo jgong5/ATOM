@@ -137,7 +137,7 @@ def _views(steps) -> list[tuple[str, BatchView]]:
             name,
             BatchView(
                 tuple(RequestShape(*row) for row in line["rows"]),
-                capture_rung=line["rung"],
+                graph_rows=line["rung"],
                 produces_output=line["produces_output"],
             ),
         )
@@ -388,14 +388,14 @@ def plan(definition: dict, steps, engines: dict, views=()) -> dict:
     # rung, so that its own limit is a c node there.
     grid = StepGrid({**_layout(definition, b_nodes), "unit": "s"})
     for _, view in steps:
-        if view.prefill or view.capture_rung not in b_nodes:
+        if view.prefill or view.graph_rows not in b_nodes:
             continue
         try:
             _, (b, c) = grid.locate(view)
         except CostRefused:
             continue
-        if c > _c_max(definition, view.capture_rung):
-            b_nodes[view.capture_rung].add(int(b))
+        if c > _c_max(definition, view.graph_rows):
+            b_nodes[view.graph_rows].add(int(b))
     out = _layout(definition, b_nodes)
     grid = StepGrid({**out, "unit": "s"})
     planned, unplaced = defaultdict(set), []
@@ -417,10 +417,10 @@ def plan(definition: dict, steps, engines: dict, views=()) -> dict:
         # On a rung either side, every B node, at the c nodes spanning the cell's
         # and on to the longest row's.
         longest = max(r.context_tokens - r.query_tokens for r in view.decode)
-        k = ladder.index(view.capture_rung)
+        k = ladder.index(view.graph_rows)
         for rung in ladder[max(0, k - margin) : k + margin + 1]:
             bs, cs = grid.decode[rung].nodes
-            if rung == view.capture_rung:
+            if rung == view.graph_rows:
                 bs = _span(bs, low[0], high[0], margin)
             planned["decode", "points"].update(
                 (rung, *p)

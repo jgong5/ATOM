@@ -2,18 +2,30 @@
 """DeepSeek-V4.1's op kinds, priced from each leaf's own arguments and what it
 states.
 
-Each extractor matches a hand count on one shape; the sparse attention and the
-indexer's scorer read their entries at the geometry their leaf states, over
-the queries the leaf holds, and are refused by name where it states none;
-every leaf of the V4.1-Flash TP4 captures, EP off and EP4, and gfx950's EP4
-decode prices; and the op-level backend prices a V4.1-Flash decode step and a
-prefill step on MI455 A0's spec, a decode step over a longer context higher.
+Each extractor matches a hand count on one shape; the sparse attention, bf16
+and both FP8 kinds, and the indexer's scorer read their entries at the
+geometry their leaf states, over the queries the leaf holds, and are refused
+by name where it states none; every leaf of the V4.1-Flash TP4 captures, EP
+off and EP4, gfx950's EP4 decode, and an FP8-KV decode at gfx950 (mono off)
+and gfx1250 prices; and the op-level backend prices a V4.1-Flash decode step
+and a prefill step on MI455 A0's spec, and an FP8-KV decode step on its
+arch's, a decode step over a longer context higher. Every leaf of an FP8-KV
+prefill prices, its KV plane launches among them.
 """
 
 import json
 
 import pytest
-from test_capture_v41_flash import ARGS, COMPILED, EP4, SHAPES, TP, TREE, capture
+from test_capture_v41_flash import (
+    ARGS,
+    COMPILED,
+    EP4,
+    SHAPES,
+    TP,
+    TREE,
+    capture,
+    traced,
+)
 from test_op_work import BF16, F32, I32, leaf, rows, t
 
 from atom.compass.backends import BatchView, RequestShape
@@ -22,12 +34,19 @@ from atom.compass.backends.op_work import work
 from atom.compass.backends.resolver import CostRefused
 from atom.compass.backends.work import Work, gemm, price
 from atom.compass.bench.ops import leaves
-from atom.compass.capture.forward import V41_ATTENTION, V41_SCORERS
+from atom.compass.capture.forward import (
+    V41_ATTENTION,
+    V41_FP8_ATTENTION,
+    V41_FUSED_ATTENTION,
+    V41_SCORERS,
+)
 from atom.compass.spec import MachineSpec
 
 FP8, E8M0, I64 = "torch.float8_e4m3fn", "torch.float8_e8m0fnu", "torch.int64"
-MI455 = MachineSpec.from_mapping(
-    json.loads((TREE / "tests/compass/machines/mi455-a0.json").read_text())
+MACHINES = TREE / "tests/compass/machines"
+MI455 = MachineSpec.from_mapping(json.loads((MACHINES / "mi455-a0.json").read_text()))
+MI355X = MachineSpec.from_mapping(
+    json.loads((MACHINES / "mi355x-gpu40.json").read_text())
 )
 #: Window 4, every 2 tokens compressed, the top 3 read.
 GEOMETRY = {"window_size": 4, "compress_ratio": 2, "index_topk": 3}
@@ -47,6 +66,37 @@ def sparse(q_rows, stated=GEOMETRY):
         softmax_scale=0.35,
         out=t([q_rows, 2, 8]),
     )
+    return {**op, "stated": stated} if stated else op
+
+
+def fp8_sparse(name, q_rows, stated=GEOMETRY):
+    """An FP8 sparse attention, `name`, over `q_rows` queries of 2 heads of
+    width 8, its KV pool, ring, index and sink slots as the capture states
+    them: gfx1250's from an FP8 Q with its scales into a bf16 O, gfx950's
+    fused one from a bf16 Q with the rotary tables and positions into an FP8
+    O with its scales, and at a decode its scratch."""
+    kv = {
+        "unified_kv": t([4096, 8], FP8, role="KV"),
+        "unified_kv_scale": t([4096, 1], E8M0, role="KV"),
+        "kv_indices_prefix": t([q_rows * 3], I32),
+        "kv_indptr_prefix": t([q_rows + 1], I32),
+        "kv": t([256, 8], FP8, role="KV"),
+        "kv_scale": t([256, 1], E8M0, role="KV"),
+        "kv_indices_extend": t([q_rows * 4], I32),
+        "kv_indptr_extend": t([q_rows + 1], I32),
+        "attn_sink": t([2], F32, role="weight"),
+        "softmax_scale": 0.35,
+    }
+    if name == V41_FP8_ATTENTION:
+        q = {"q": t([q_rows, 2, 8], FP8), "q_scale": t([q_rows, 2, 1], E8M0)}
+        o = {"out": t([q_rows, 2, 8])}
+    else:
+        q = {"q": t([q_rows, 2, 8])}
+        q |= {f: t([1048576, 4], role="weight") for f in ("cos", "sin")}
+        q |= {"positions": t([q_rows], I64, role="metadata")}
+        o = {"out": t([q_rows, 2, 8], FP8), "out_scale": t([q_rows, 2, 1], E8M0)}
+        o |= {"workspace": t([q_rows, 2, 4, 10], F32)}
+    op = leaf(name, [[q_rows, 2, 8]], **q, **kv, **o)
     return {**op, "stated": stated} if stated else op
 
 
@@ -76,6 +126,23 @@ def test_the_sparse_attention_reads_the_window_and_the_top_compressed_entries():
     assert got == Work({"bf16": 4 * 2 * 8 * entries}, entries * 8 * 2 + io)
 
 
+@pytest.mark.parametrize(
+    "name, q_bytes, o_bytes",
+    [(V41_FP8_ATTENTION, 1, 2), (V41_FUSED_ATTENTION, 2, 1)],
+    ids=["gfx1250", "gfx950_fused"],
+)
+def test_an_fp8_sparse_attention_reads_its_entries_once_in_fp8(name, q_bytes, o_bytes):
+    # The same 13 entries as the bf16 kind's, each read once in fp8, and two
+    # products of width 8 per head and entry at fp8, gfx950's from a bf16 Q
+    # too. Q, sink and O once, each in its own dtype; the scale planes, the
+    # rotary tables, the positions and the scratch left out.
+    got = work(fp8_sparse(name, 2), rows((1, 300), (1, 5)), TP, "fp8")
+
+    entries = 4 + 3 + 4 + 2
+    io = 2 * 2 * 8 * q_bytes + 2 * 4 + 2 * 2 * 8 * o_bytes
+    assert got == Work({"fp8": 4 * 2 * 8 * entries}, entries * 8 + io)
+
+
 def test_a_leaf_of_fewer_queries_than_the_step_runs_each_row_s_last_ones():
     # A replayed prefill's tail: a 512-token prompt whose decoder layer runs
     # its last 4 rows, each over the context before it.
@@ -103,10 +170,12 @@ def test_the_scorer_scores_every_compressed_entry_or_at_most_its_candidates():
 @pytest.mark.parametrize(
     "op, missing",
     [
-        (sparse(2, stated=None), "window_size, compress_ratio, index_topk"),
+        (sparse(2, stated=None), ", ".join(GEOMETRY)),
+        (fp8_sparse(V41_FP8_ATTENTION, 2, stated=None), ", ".join(GEOMETRY)),
+        (fp8_sparse(V41_FUSED_ATTENTION, 2, stated=None), ", ".join(GEOMETRY)),
         (scorer(2, None, stated=False), "compress_ratio, index_candidates"),
     ],
-    ids=["attention", "scorer"],
+    ids=["attention", "fp8_attention", "fused_attention", "scorer"],
 )
 def test_a_leaf_that_states_no_geometry_is_refused_by_name(op, missing):
     with pytest.raises(CostRefused, match=f"{op['op']}: the leaf states no {missing}"):
@@ -367,3 +436,66 @@ def test_every_v41_flash_leaf_prices(argv, arch, ep, tmp_path_factory):
     backend = OpGraphBackend(MI455, lambda *s: graph["region"], tp=TP, kv="bf16", ep=ep)
     near, far = (backend.price(_view("decode B=16", c)).seconds for c in (1024, 65536))
     assert far > near
+
+
+#: The FP8-KV captures, by arch: its prelude, its FP8 attention and its spec.
+#: gfx950's decode runs V4.1's mono decode unless it is switched off, whose
+#: trace refuses by design.
+FP8_KV = {
+    "gfx950": (
+        "import os; os.environ['ATOM_MONO_ENABLE'] = '0'\n",
+        V41_FUSED_ATTENTION,
+        MI355X,
+    ),
+    "gfx1250": ("", V41_FP8_ATTENTION, MI455),
+}
+FP8_ARGS = SHAPES + " -- --kv_cache_dtype fp8 --index-cache-dtype fp8"
+#: The prefill's launches on the FP8 cache's raw KV planes.
+PLANE_LAUNCHES = {
+    "atom.model_ops.attentions.deepseek_v41.planes:" + name
+    for name in ("reset_windows", "_launch_stage_window", "_launch_write_planes")
+}
+
+
+@pytest.fixture(scope="module")
+def fp8_graphs(tmp_path_factory):
+    """Each arch's FP8-KV decode and prefill, traced at once: by arch, each
+    shape's graph."""
+    keys = [(FP8_ARGS, arch, prelude) for arch, (prelude, *_) in FP8_KV.items()]
+    traced(tmp_path_factory, *keys)
+    return {key[1]: capture(tmp_path_factory, *key) for key in keys}
+
+
+@pytest.mark.parametrize("arch", FP8_KV)
+def test_every_leaf_of_an_fp8_kv_decode_prices(arch, fp8_graphs):
+    _, attention, machine = FP8_KV[arch]
+    graph, _ = fp8_graphs[arch]["decode B=16"]
+    view = _view("decode B=16")
+    kinds = set()
+    for op, _ in leaves(graph["region"]).values():
+        kinds.add(op["op"])
+        w = work(op, view, TP, "fp8")
+        assert w is None or price(w, machine) > 0
+
+    assert attention in kinds
+    # The op-level backend prices the step, higher over a longer context.
+    backend = OpGraphBackend(machine, lambda *s: graph["region"], tp=TP, kv="fp8")
+    near, far = (backend.price(_view("decode B=16", c)).seconds for c in (1024, 65536))
+    assert far > near > 0
+
+
+@pytest.mark.parametrize("arch", FP8_KV)
+def test_every_leaf_of_an_fp8_kv_prefill_prices(arch, fp8_graphs):
+    _, attention, machine = FP8_KV[arch]
+    kinds = set()
+    for shape, (graph, _) in fp8_graphs[arch].items():
+        if shape.startswith("decode"):
+            continue
+        view = _view(shape)
+        for op, _ in leaves(graph["region"]).values():
+            kinds.add(op["op"])
+            w = work(op, view, TP, "fp8")
+            assert w is None or price(w, machine) > 0
+
+    assert attention in kinds
+    assert PLANE_LAUNCHES <= kinds

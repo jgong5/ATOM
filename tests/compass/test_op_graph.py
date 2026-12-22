@@ -208,7 +208,7 @@ def test_steps_declined_for_one_cause_share_one_reason(steps, graph, reason):
 
 
 def test_a_data_parallel_step_with_no_moe_exchange_prices_as_its_own_rows():
-    dp = backend(g(9, 8, 8)).price(replace(FINAL, moe_rows=18))
+    dp = backend(g(9, 8, 8)).price(replace(FINAL, moe_routed_rows=18))
 
     assert by_name(dp) == by_name(backend(g(9, 8, 8)).price(FINAL))
 
@@ -480,9 +480,9 @@ SCATTER = "atom.model_ops.moe:reduce_scatterv"
 #: splits the same.
 SPLIT = BatchView(
     (RequestShape(4, 4, False), RequestShape(3, 10, False)),
-    moe_rows=14,
+    moe_routed_rows=14,
     produces_output=True,
-    tbo_tokens=((3, 3), (4, 4)),
+    micro_batch_tokens=((3, 3), (4, 4)),
 )
 
 
@@ -535,7 +535,7 @@ def test_a_gather_of_token_ids_runs_inline_on_the_compute_stream():
     [
         (SPLIT, layers(), True, "on MoRI's split send and receive"),
         (
-            replace(SPLIT, tbo_tokens=((3, 4), (4, 3))),
+            replace(SPLIT, micro_batch_tokens=((3, 4), (4, 3))),
             layers(),
             False,
             r"split \(\(3, 4\), \(4, 3\)\) names no single pair",
@@ -1138,7 +1138,7 @@ def test_a_tp8_split_step_whose_list_declines_its_tbo_all_reduce_is_its_roofline
     # ATOM's TP all-reduce under two-batch overlap; the list holds the GEMMs
     # at a second each, their roofline.
     tbo = "aiter.tbo_all_reduce.default"
-    split = replace(SPLIT, moe_rows=None, tbo_tokens=((3,), (4,)))
+    split = replace(SPLIT, moe_routed_rows=None, micro_batch_tokens=((3,), (4,)))
     params = listed(
         *[
             pt(g(n, 8, 8), f"prefill T={n} B={b}", 1e9, c)
@@ -1319,7 +1319,7 @@ def test_a_gathered_count_nobody_measured_is_declined(rows, answer, method):
     def graph(phase, tokens, seqs, output, gathered):
         return {"seq": [g(gathered, 8, 8)]}
 
-    step = replace(FINAL, requests=(RequestShape(4, 4, False),), moe_rows=rows)
+    step = replace(FINAL, requests=(RequestShape(4, 4, False),), moe_routed_rows=rows)
     cost = OpGraphBackend(SPEC, graph, kv="bf16", dp=2, price_list=GATHERED).price(step)
 
     if method is None:
@@ -1345,14 +1345,78 @@ def test_a_prefill_kind_measured_at_one_row_count_prices_another():
     assert cost.terms[0].provenance.method is Method.MEASURED
 
 
+# --- a DP prefill's drafter, at its target's G ---------------------------------
+
+
+@pytest.mark.parametrize("output", [False, True], ids=["middle", "final"])
+def test_a_dp_prefill_prices_its_block_drafter_from_the_graph_at_its_target_s_g(
+    output,
+):
+    # A DP4 prefill of 9 tokens gathering 12 rows, off their default of 36,
+    # whose view states neither `draft_moe_routed_rows` nor `draft_bs`: `trace
+    # ops --population` traces its drafter in its target's forward, at its G.
+    def graph(phase, tokens, seqs, samples, gathered=None, draft=False):
+        if draft is not True:
+            return g(9, 64, 64)
+        return g(20, 128, 128) if gathered == 12 else None
+
+    step = replace(FINAL, produces_output=output, moe_routed_rows=12)
+    backend = OpGraphBackend(SPEC, graph, kv="bf16", dp=4, drafts=5, block=True)
+    cost = backend.price(step)
+
+    assert cost.draft_seconds == price(gemm(20, 128, 128), SPEC)
+    none = "" if output else " that produces no output"
+    assert cost.draft_terms[0].provenance.detail.endswith(f"T=9 B=1 G=12{none}")
+
+
+@pytest.mark.parametrize(
+    "stated,asked",
+    [({"draft_moe_routed_rows": 20}, (20, None)), ({"draft_bs": 4}, (None, 4))],
+    ids=["draft-moe-routed-rows", "draft-bs"],
+)
+def test_a_dp_prefill_stating_its_drafter_s_g_or_batch_reads_its_drafter_there(
+    stated, asked
+):
+    drafters = []
+
+    def graph(phase, tokens, seqs, samples, gathered=None, draft=False, width=None):
+        if draft is True:
+            drafters.append((gathered, width))
+        return g(9, 64, 64)
+
+    step = replace(FINAL, moe_routed_rows=12, **stated)
+    OpGraphBackend(SPEC, graph, kv="bf16", dp=4, drafts=5).price(step)
+
+    assert drafters == [asked]
+
+
+def test_a_dp_prefill_s_block_drafter_takes_the_list_s_price_at_its_target_s_g():
+    # `measure ops` measures the drafter's MoE GEMM at its graph's shape, its
+    # target's G, here 12 over DP2's default of 8; any G reads that graph.
+    def graph(phase, tokens, seqs, samples, gathered=None, draft=False):
+        return g(12, 8, 8) if draft is True else g(4, 64, 64)
+
+    step = replace(FINAL, requests=(RequestShape(4, 4, False),), moe_routed_rows=12)
+    backend = OpGraphBackend(
+        SPEC, graph, kv="bf16", dp=2, drafts=5, block=True, price_list=GATHERED
+    )
+    (term,) = backend.price(step).draft_terms
+
+    assert (term.name, term.seconds) == (
+        f"draft op.{GEMM}.price_list",
+        pytest.approx(3.0),
+    )
+    assert term.provenance.method is Method.MEASURED
+
+
 def _published(tmp_path, root=None):
     """The fields of a `price_list` key holding `FLAT`, published under the
     readings a run on the suite's machine document takes from this ATOM
     source, or from the ATOM source `root`."""
     from atom.compass.artifacts import Key, Kind, keyed_platform, machine_platform
-    from atom.compass.fit.publish import publish
     from atom.compass.run import _machine, atom_source
     from atom.compass.run.step_grid import readings
+    from compass.cost.artifacts.publishing import publish
 
     source = atom_source(root)
     machine = _machine({"machine": DOCUMENT})
@@ -1394,7 +1458,7 @@ def test_a_run_file_price_list_under_dp_2_prices_a_step_gathering_2t(
     )
     installed.graph = lambda *shape: {"seq": [g(2, 64, 64)]}
 
-    (term,) = installed.price(replace(DECODE, moe_rows=4)).terms
+    (term,) = installed.price(replace(DECODE, moe_routed_rows=4)).terms
 
     assert (term.seconds, term.provenance.method) == (
         pytest.approx(5e-6),

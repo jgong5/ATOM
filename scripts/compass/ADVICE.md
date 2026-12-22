@@ -1,8 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Compass advice: from a space file to a recommended configuration
+# Compass advice: from a space file to its simulated configurations
 
-This page takes a user from the configurations they would deploy to the one Compass
-recommends. You write them into a space file, run `compass advice SPACE OUT`, start
+This page takes a user from the configurations they would deploy to each one
+simulated, with its SLO mark, for the user to choose; Compass recommends none,
+but for a budget search's cell, whose last line names the deployment meeting
+the SLO with the most throughput per GPU ([A budget search](#a-budget-search-budget)).
+You write them into a space file, run `compass advice SPACE OUT`, start
 the calibrations it prints for what the store lacks, and run it again until every
 point is simulated. Each step below is one command and the output it prints. A
 person and an agent follow the same steps; an agent also keeps the rules in
@@ -31,7 +34,7 @@ and parallel-shape search, and walks a complete case.
   `origin/feature/atomcompass_new` as last fetched, or at the commit the space file
   freezes. A tree whose ATOM digest (`compass/engines/atom/run/__init__.py::atom_digest`)
   differs from that commit's is refused, both digests named. A change outside
-  ATOM's Python and the LP runtime's real-run code in `compass/core/runtime.py`, such
+  ATOM's Python and the real-run code of the LP runtime and the clock shims in `compass/core/{runtime,time_shim,zmq_shim}.py`, such
   as most Compass tasks' own, leaves the digest alone and passes.
   PD_CONFIG_SEARCH.md's
   [Simulating your own ATOM tree](PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree)
@@ -105,7 +108,7 @@ Take each field from what the user asks for:
 | `commit` | only when the user freezes the search at one commit |
 | `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
-| `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing |
+| `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)) |
 
 Then the configurations. One dimension whose values are whole configurations, as
 the DeepSeek-V4-Pro template's `config`, fits any list of configurations. Several
@@ -152,7 +155,15 @@ real-run command. Copy its server command into blocks by these rules.
   --mooncake-store` takes, with the master's flags, the owners' bytes and the
   laws pricing the Store's lookups and copies. Every point of the candidate runs
   with that file, each deployment starting its own Store at a port it draws, so
-  the block gives the Store no address.
+  the block gives the Store no address. A budget space's `common` may name one
+  entry a prefill world ([A budget search](#a-budget-search-budget)).
+- **ATOM's in-process LMCache tier**, on a configuration whose instances offload
+  through it (`ATOM_KV_OFFLOAD=lmcache`), is the block's `lmcache_offload`: the
+  absolute path of the file holding the `lmcache_offload` entry that `compass run
+  --lmcache-offload` takes, with the chunk size and replica width it was fitted
+  at and the laws pricing the tier's lookups, stores and loads. Every start of
+  the candidate's points, on one server or xPyD, runs with that file; the tier
+  lives in each rank, so the block gives it no address.
 - **Every other argument and variable** of the server command is kept as the
   recipe gives it; only the next two sections take any out or change one.
 
@@ -262,7 +273,7 @@ compass advice SPACE OUT
 ```
 
 OUT is the search's directory, made when absent; keep it for every rerun. The
-command checks, simulates and ranks in one run. Each step prints its lines once
+command checks, simulates and writes the results in one run. Each step prints its lines once
 it has ended, so the simulation prints nothing until its last point ends:
 
 1. **The expansion.** A space file it cannot expand is refused in one line naming
@@ -288,9 +299,9 @@ it has ended, so the simulation prints nothing until its last point ends:
    each prints `<point>: finished in <dir>, <s> CPU s`, or `failed after 2
    tries` with each try's reason, then a total line. A rerun skips a finished
    point.
-4. **The results**, in `OUT/results.json`: the SLO, the result table, the command
-   that makes what each coverage report lacks, and the recommendation's text,
-   which starts `Recommended:` or `No recommendation:`.
+4. **The results**, in `OUT/results.json`: the SLO, the backend and the result
+   table, each row with its SLO mark; the printed lines add the command that
+   makes what each coverage report lacks. Nothing is recommended.
 
 Ctrl-C stops every point; a finished point keeps its run, and the next search
 takes up the rest.
@@ -304,6 +315,7 @@ takes up the rest.
 | `calibrating` | `calibration:` its status file, how many steps have ended and its last line; `resumed, once no calibrate.sh runs, by:` its command | run the search again later |
 | `missing readings`, a point of a searchable candidate | `made by:` its `compass measure memory` command | [3. Calibrate what is missing](#3-calibrate-what-is-missing) |
 | `refused` | `refused:` ATOM's or Compass's refusal, verbatim | below |
+| `failed` | `failed:` each line of a start that found a port already in use twice, its first attempt kept beside it as `OUT/starts/<point>.clashed` | run the search again, which starts it again |
 
 A refusal is a result, not a step to work around:
 
@@ -464,12 +476,13 @@ and one whose calibration is still running reads `calibrating` until it has.
 Once every point you need is simulated, the last lines of `compass advice SPACE
 OUT` are the result. The table holds one row per point: configuration,
 concurrency, both throughputs per GPU, both interactivities, P90 TTFT, P90
-end-to-end latency, whether it meets the SLO and is on the frontier, its grading
+end-to-end latency, its SLO mark, whether it is on the frontier, its grading
 state, its pricing-method shares, its extrapolated share of steps and its
-refusal. The text then names the recommendation and its metrics, the runner-up
-at its concurrency or why there is none, its confidence, its laws, and each
-point left out with its reason. The metrics, the frontier and the rules that
-choose them are
+refusal. The mark reads `met`, or each bound the point misses with its value
+against the bound, such as `p90 TTFT 7.200 s over 5 s`; a bound whose metric
+has no value is missed, and a point with no metrics has no mark. A coverage
+report keeps its mark beside its refusal. Compass recommends none: choose among
+the rows. The metrics, the mark and the frontier are
 [19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up).
 No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
@@ -480,8 +493,8 @@ its figures past 5% ([xPyD](#xpyd-x-prefill-and-y-decode-instances)).
 `the dashboard in OUT/dashboard.html`: one static page of the search, opened
 from the file in a browser with no server. It draws each point's throughput per
 GPU against its interactivity, each axis switching between its two definitions,
-then the recommendation's text and the table, and a point whose run wrote
-`OUT/runs/<point>/report.html` opens it. What it shows is
+then the table; each point's SLO mark is in its row and its hover text, and a
+point whose run wrote `OUT/runs/<point>/report.html` opens it. What it shows is
 [19_adoption.md, D115](../../atom/compass/design/19_adoption.md#d115-the-dashboard-and-the-per-run-report).
 To draw another source's curves on it, such as InferenceX's for the same model,
 write them into a file and name it:
@@ -500,7 +513,10 @@ shape is refused by name, and nothing is written. The page drawn without
 SPACE OUT` again. It prints `SPACE differs from the search in OUT only in its
 SLO: its results again, nothing checked or simulated`, and the results follow in
 seconds. A change to any other field checks again and simulates every point that
-has not finished at the head.
+has not finished at the head. On a space holding a `pd` candidate it prints
+`..., nothing checked, each pd point's rounds planned again`, and simulates
+only the points the rounds planned again add
+([A sized search](#a-sized-search-pd)).
 
 ## xPyD: x prefill and y decode instances
 
@@ -584,6 +600,182 @@ xPyD leaves out:
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
 
+## A sized search: `pd`
+
+On an AgentX workload a space may list a P/D deployment's shapes and leave its
+counts to `compass advice`, which sizes it near an estimate and simulates the
+deployments around it
+([19_adoption.md, D139](../../atom/compass/design/19_adoption.md#d139-a-pd-deployment-sized-by-compass-the-estimate-n-and-the-search-near-it)).
+
+- **The shape.** A block's `deployment` takes `pd`: write the `prefill` and
+  `decode` blocks as for an xPyD shape, and no counts. Each `pd` candidate is
+  one shape pair, so two prefill shapes are two values of a dimension.
+  Refused by name: a `workload.select` other than `agentx`, `per_concurrency`
+  on either side, a `topology`, and a side pair whose `pair.json` run switches
+  price a placement (`COMPASS_NIC_MODEL`, `COMPASS_STORE_OWNER_MODEL`). `slo`
+  may be left out, reading TTFT p90 at most 5 s.
+- **Its start.** Before the check, `compass advice` replays the space's traces
+  at each `pd` point's concurrency and writes the candidate's probe file,
+  `OUT/probes/<candidate>.json`, which `OUT/candidates.json` names as its
+  `size_probe`. The check judges the point one instance a side and starts it
+  once, 1P1D, under that file; its state in `OUT/states.json` names the
+  start's directory, where each rank leaves its pool record and its side's
+  step prices. A side the step roofline cannot price refuses the candidate
+  before any start, as `prefill side <its arguments>: no step price: <the line
+  compass run --check prints>`; an input the start, the recipe or the network
+  cannot give refuses it naming the side, its arguments and the input.
+- **The rounds.** The estimate judges each deployment's checks from the
+  start's records, the replay and the recipe, finds N*, the smallest GPU count
+  with a stable deployment, and plans the first round near it; each later
+  round brackets the smallest simulated deployment meeting the SLO and steps
+  up once, at most 8 points a `pd` point. Each deployment a round plans runs as
+  the P/D point `<candidate>-<x>p<y>d-c<n>`, simulated as a listed shape's into
+  `OUT/runs/<point>/`, its row in the result table naming its shape. A point
+  with no stable deployment of at most C instances a side is refused naming
+  the check that binds there.
+- **`OUT/sizing.json`**, by `pd` point: each input's value and source; each
+  judged deployment's GPUs, each check's ratio, the one that binds and whether
+  it is stable; N*; each round's deployments and why. It holds no metric. The
+  printed lines add each simulated point, in the order the rounds ran it, with
+  its row's metrics and SLO mark, then the smallest meeting the SLO, whether
+  it is bracketed and at the top edge, or that none meets it. Nothing is
+  recommended: choose among the rows.
+- **Another SLO.** A rerun changing only `slo` plans the rounds again from the
+  outcomes OUT holds and simulates only the points they add; nothing is
+  checked again.
+
+## A budget search: `budget`
+
+On an AgentX workload a space may state a budget of GPUs and nodes, and no
+shapes or counts: `compass advice` generates each side's layouts, judges
+them, pairs them and searches each concurrency within the budget, skipping
+a GPU level, a deployment or a layout's calibration only where a bound
+proves it cannot beat the best point found
+([19_adoption.md, D140](../../atom/compass/design/19_adoption.md#d140-a-pd-deployments-layouts-and-counts-chosen-within-a-gpu-and-node-budget),
+[D140.1](../../atom/compass/design/19_adoption.md#d1401-the-budget-search-pruned-only-by-bounds-on-either-backend),
+[D140.2](../../atom/compass/design/19_adoption.md#d1402-a-mooncake-store-entry-per-prefill-world)).
+`scripts/compass/spaces/*-budget-*.json` are DeepSeek-V4.1-Flash's and
+MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
+
+- **The space.** `budget` is `{"gpus": G, "nodes": N}` in place of
+  `dimensions`; `common` holds the recipe's blocks for each side, as any
+  space's, and `layouts` what the recipe sets by layout. Refused by name:
+  `dimensions`, `exclude`, a block's `deployment`, `topology` or
+  `per_concurrency`, a `workload.select` other than `agentx`, and more GPUs
+  than the nodes of the machine's device hold. `slo` may be left out.
+- **A Store entry a prefill world.** `common.mooncake_store` takes one path,
+  or an object from a prefill world to an entry's absolute path, such as
+  `{"1": ..., "2": ..., "4": ...}`. A prefill layout's world is 1 under
+  attention DP, else its TP, times its PP; each pair takes its world's
+  entry, which `OUT/candidates.json` names, and a world the object leaves
+  out gives its pairs none, so their start is refused as the Store's
+  [trap](#traps) says. Refused by name: an empty object, a key not a world
+  from 1, a relative path, an entry whose `world` is not its key, and the
+  object anywhere but a budget space's `common`.
+- **The layouts.** Each side's widths in ATOM's words: TP 1, 2, 4 or 8,
+  attention TP or DP, MoE TP or EP, PP 1, 2, 4 or 8, on the prefill side PCP
+  1, 2, 4 or 8, DCP over TP's divisors, and `ATOM_M3_INDEXER_CP=1`, an
+  instance within one node and the budget less one. A layout is named
+  `TP<t>`, `DP<t>`, `TEP<t>` or `DEP<t>`, then `.PP<p>`, `.PCP<k>`, `.DCP<d>`
+  and `.ICP`; a pair `<prefill>-<decode>`, then `-mtp` where the recipe
+  states speculative words.
+- **`layouts` rules.** Each rule is a `when`, naming the `side` and any of
+  `tp`, `pp`, `pcp`, `dcp`, `dp_attention`, `ep`, `indexer_cp` and `mtp`,
+  with the `args` and `env` it sets over that side's `common` block for each
+  layout it matches. A rule under `"mtp": true` holds the speculative words,
+  and each layout is then generated once, with them; with no such rule, once
+  without them. Two rules setting
+  one word apart for a layout are refused, naming both; so is a block or rule
+  setting a width's flag or variable, `--data-parallel-size`,
+  `--sequence-parallel-size` or a `-local` or rank flag.
+- **`--layouts`.** `compass advice SPACE OUT --layouts` judges each layout
+  once and starts and simulates nothing. `OUT/layouts.json` holds each side's
+  layouts, their words and state: searchable; lacking readings, with the
+  `compass measure memory` command; under step linear laws, lacking a law,
+  with the fits its side takes; refused, with ATOM's or the step roofline's
+  line; or the same as another, which ATOM resolves alike. A space with no
+  `budget` refuses `--layouts`.
+- **The pairs.** Without `--layouts`, each pair of layouts searchable or
+  lacking a law whose 1P1D fits the budget is a `pd` candidate, its state
+  added to `OUT/layouts.json` and printed as `pair <pair>: <state>`. A pair
+  of searchable layouts is checked and started once, as above; one with a
+  side lacking a law is `missing a law`, with its side pair's
+  `pair/calibrate.sh` command ([step 3](#3-calibrate-what-is-missing)), and
+  starts nothing.
+- **The bounds.** Per concurrency one cell judges every deployment of every
+  started pair that the budget's nodes place, and prints `the margins in
+  force:`, each `<name> <value>: worst <worst>, <where>; <source>`. Only a
+  deployment within the stability margin s, its binding check's ratio at most
+  1 + s, is walked or bounded; one past it reads `past 1 + s, <1 + s>:
+  <check> <ratio>`. B\* is the most throughput per GPU among the simulated
+  points meeting the SLO with no refusal, printed as `B*: <point>'s
+  throughput per GPU, <value> tok/s/GPU`. The closed-loop bound, C x (ISL +
+  OSL) / (Z x G), C the cell's concurrency and Z, ISL and OSL the replay's
+  lanes at C, times 1 plus its margin, skips a GPU level G once it is at
+  most B\*: `level <G>'s deployments not
+  simulated skipped: C <C>, Z <Z> s, ISL <ISL>, OSL <OSL>, G <G>, margin
+  <m>: ...`. A deployment's bound is the lesser of that and its estimated
+  throughput per GPU times 1 plus the estimate's margin; one skipped by the
+  estimate's bound reads `its bound <b> at most B*, <point>'s: closed-loop
+  <b1>, estimate <b3>`.
+- **The walk.** Rounds of three open deployments, each within 1 + s, not
+  simulated, its bound above B\* or with no B\* yet, the highest estimated
+  throughput per GPU first, until none is open. A simulated point past a
+  bound of its own prints `<point> passed its <bound> bound: ...`, and each
+  skip resting on that bound reads `, unproven`. With no deployment within
+  1 + s, the first round takes three of the deployments no other beats, and
+  later ones B\*'s one-smaller deployments.
+- **The ceiling.** A cell simulates at most 12 points. Stopped there with a
+  deployment still open, it prints `the walk stopped at the 12-point
+  ceiling: each open deployment is not proven`, each such one reading `open
+  at the 12-point ceiling, not proven: its bound <b>`. Where no simulated
+  point meets the SLO, one left open there may meet it
+  ([#5318](https://github.com/jgong5/ATOM/issues/5318)).
+- **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
+  metric: each pair's inputs and judged rows, the levels, each round's
+  points and why, each simulated deployment's layouts, counts, GPUs of the
+  budget, placement and checks, each other with why it was not simulated,
+  and each skip's bound. The lines join each simulated point with its row's
+  metrics and SLO mark. The cell's last line names, among the simulated
+  points meeting the SLO with no refusal, the one with the most throughput
+  per GPU, each tied one too, with its layouts, counts, GPUs of the budget,
+  throughput per GPU and TTFT p90; where none meets the SLO, it names the
+  lowest TTFT p90. The result table recommends none.
+- **Bounded calibration, `--roofline ROOF_OUT`.** Under step linear laws,
+  search the same space with `"backend": "step_roofline"` into ROOF_OUT at
+  the same head first, then run `compass advice SPACE OUT --roofline
+  ROOF_OUT`. Each pair lacking a law is sized from ROOF_OUT's start of it,
+  each step price lowered by the roofline's margin, and bounded, never
+  walked. The cell then prints `each layout lacking a law, at step roofline
+  prices lowered by its margin:`, each layout `open` first, highest bound
+  first, each with its pair's command to calibrate on the user's yes (step
+  3); then `no bound`, with why ROOF_OUT holds no start of a pair; `bounded
+  out`, at most B\*; and `past 1 + s`, with its least binding ratio. A
+  layout lacking a law that pairs with nothing within the budget gets no
+  line. Refused by name: with `--layouts`, on a space with no budget or on
+  the step roofline, and where ROOF_OUT's search is not on the step
+  roofline, its expansion differs from SPACE's but in `backend`, or its
+  `layouts.json` states another head.
+- **Margins.** `bounds.MARGINS` in `compass/tools/advice/bounds.py` holds
+  each, its worst case and its source. A space's `margins`, from
+  `closed-loop`, `estimate`, `stability` or `roofline` to a number, widens
+  that one, its source then naming the space; another name, a value
+  narrower than the code's, a roofline margin of 1 or more, or `margins`
+  outside a budget space is refused by name.
+- **Another SLO or margins.** A rerun changing only `slo` or `margins` prints
+  `<SPACE> differs from the search in <OUT> only in its SLO or its margins:
+  its results again, nothing checked, each cell's rounds planned again`, and
+  simulates only what the rounds add. It keeps `OUT/layouts.json` too, so
+  after a calibration rerun SPACE unchanged before widening a margin.
+- **The case.** [#5247](https://github.com/jgong5/ATOM/issues/5247)'s
+  MiniMax-M3.1-Flash search runs in
+  [scenario 27](../../atom/compass/design/19_adoption.md#27-the-case-end-to-end)'s
+  order: the margins measured, the Store entries at worlds 1 and 2, the
+  step-roofline search, the step-linear search with `--roofline` until no
+  layout is open, its spot check, and real runs of its top 3. Attention-DP
+  prefills of two or more ranks hang there without `--dp-aware`, pending
+  [#5306](https://github.com/jgong5/ATOM/issues/5306).
+
 ## With an agent
 
 An agent loads the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md),
@@ -599,8 +791,8 @@ which takes it through these steps in order, and keeps these rules:
 4. On a yes, start it in the background (step 3) and do not wait for it. Run
    `compass advice SPACE OUT` again later, or in a new session, with the same
    SPACE and OUT.
-5. Report the recommendation and the result table as printed, with no judgement
-   of its own.
+5. Report the result table as printed, each point with its SLO mark, with no
+   judgement of its own and no point picked: the user chooses.
 
 ## Traps
 
@@ -614,6 +806,7 @@ which takes it through these steps in order, and keeps these rules:
 | `before it runs, set AIPERF_PYTHON` under a printed command | the shell that ran the search did not set it | set it in the shell that starts the calibration |
 | a candidate `refused` with `ATOM's parser: unrecognized arguments: ...` | a flag ATOM does not have, such as a misspelt one | correct the space file |
 | a candidate `refused` with `--server-port ... is among ATOM's arguments; the driver owns it` | an argument `compass run` assigns, `--host` or a port | leave it out, as What a space file leaves out says |
+| a candidate `refused` with `this deployment offloads KV through lmcache_offload and the run file has no lmcache_offload entry`, or `offloads no KV ... has an lmcache_offload entry` | its instances offload through ATOM's LMCache tier and no block of it names the entry, or a block names one and no instance offloads | the entry's path in its block's `lmcache_offload`, or none (step 1) |
 | a candidate `refused` with `this deployment offloads KV to a Mooncake Store and the run file has no mooncake_store entry` | its prefill offloads to a Mooncake Store and no block of it names the entry | the entry's path in its block's `mooncake_store` (step 1) |
 | an xPyD candidate `refused` with `deploy: router binary ...`, or `deploy: ... No such file or directory: 'atomesh'` | `ATOMESH` names a router built from other router source than the clone's, or is unset with no `atomesh` on `PATH` | build it in the clone and export it ([xPyD](#xpyd-x-prefill-and-y-decode-instances)) |
 | a calibrated candidate still `missing a law` | its calibration failed, or it published into a store holding no platform readings, at another stack than the committed copy's or on a machine with none | its `calibration:` line; resume it, or take its store's `measure device` and `fit device` (step 3), the store `made by: no calibrate.sh command` names when it ended |

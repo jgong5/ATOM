@@ -48,7 +48,7 @@ decodes within `max_num_seqs`, contexts and their output tokens within
 `max_model_len`, KV blocks within the smallest pool, with a drafter's tokens)
 or the workload's (no prompt longer than its longest). Whether two-batch
 overlap splits a step is ATOM's prefill rule over the step's ranks
-(`atom.compass.validate.bound._split`), under this process's
+(`compass.engines.atom.features.tbo_split`), under this process's
 ``ATOM_TBO_PREFILL_MIN_TOKENS``, which must be the server's. A step-record line covers an unsplit A point when it
 is any rank's unsplit step of the point's token count, and any other point
 when its prefill rows are the point's, in batch order, and its split is the
@@ -62,7 +62,7 @@ from pathlib import Path
 
 from atom.model_engine.dynamic_chunking import chunk_alignment
 from atom.utils import envs
-from compass.engines.atom.validate.bound import _split
+from compass.engines.atom.features import tbo_split
 from compass.pricing.step.step_grid_plan import MIN_FINAL_ROWS, REPLAYS_STATE
 
 #: Residues mod 16 the second row's offset takes, and the parked decodes 1 to 16.
@@ -252,7 +252,7 @@ def _splits(engine: dict, ranks: int, step) -> bool:
     if not engine["enable_tbo"]:
         return False
     lines = [{"rows": [(q, c, False) for q, c in rows]} for rows in step]
-    return _split(lines + [{"rows": []}] * (ranks - len(lines))) is not None
+    return tbo_split(lines + [{"rows": []}] * (ranks - len(lines))) is not None
 
 
 def plan(engine, workload: dict, a_only: bool = False) -> list[Point]:
@@ -375,7 +375,7 @@ def _chunks(design, b: int) -> int:
 
 def covered(points, steps: dict[int, list[dict]]) -> tuple[list, list]:
     """`points` split into those `steps` holds and those it lacks, each in
-    order. `steps` is a record as `atom.compass.parity.read` gives it; a line
+    order. `steps` is a record as `records.read` gives it; a line
     that is no DP dummy step holds the point of its prefill rows and split, a
     ``tbo_tokens`` field, and unsplit the A point of its prefill tokens."""
     ran = set()

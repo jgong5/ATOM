@@ -19,6 +19,7 @@ from __future__ import annotations
 import functools
 import logging
 import time
+from time import monotonic
 from typing import Any
 
 from atom.kv_transfer.disaggregation.types import LoadOperationId, SaveOperationId
@@ -33,7 +34,7 @@ from atom.kv_transfer.offload.kv_store.keys import (
 )
 from atom.kv_transfer.offload.lookup_client import LookupClient
 from atom.kv_transfer.offload.metadata import LMCacheReqMeta, LoadSpec, SaveSpec
-from atom.utils import clock, envs
+from atom.utils import envs
 
 logger = logging.getLogger("atom")
 
@@ -50,6 +51,49 @@ _SAVE_RETRY_BASE_S = 1.0
 _SAVE_RETRY_MAX_S = 30.0
 # Names the boot a CLOCK_MONOTONIC reading is from; see `monotonic_clock_id`.
 _BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+
+# Seconds lookups do not ask a store the scheduler could not reach.
+# Connecting blocks the scheduler thread, so a missing store must not cost
+# that on every step.
+LOOKUP_RECONNECT_INTERVAL_S = 30.0
+# The same for a store whose lookup failed.
+LOOKUP_BACKOFF_S = 10.0
+# Either pause lasts at least this many times as long as the failed call
+# blocked the scheduler thread (`pause_lookups`).
+LOOKUP_BACKOFF_FACTOR = 10.0
+# Seconds between two warnings about one store's failing lookups.
+LOOKUP_WARNING_INTERVAL_S = 60.0
+
+
+def pause_lookups(target: Any, floor_s: float, since: float) -> float:
+    """Pause lookups to ``target`` after a failed call that started at ``since``.
+
+    Sets ``target.paused_until``: for ``floor_s`` or `LOOKUP_BACKOFF_FACTOR`
+    times as long as the call blocked, whichever is longer, counted from now.
+    A failed setup can return minutes after it started, and a pause counted
+    from before it would already be over. Returns the seconds paused.
+    """
+    now = time.monotonic()
+    pause = max(floor_s, LOOKUP_BACKOFF_FACTOR * (now - since))
+    target.paused_until = now + pause
+    return pause
+
+
+class LookupWarnings:
+    """At most one warning per store and `LOOKUP_WARNING_INTERVAL_S`; the
+    rest go to the debug log. ``label`` prefixes every message."""
+
+    def __init__(self, label: str) -> None:
+        self._label = label
+        self._next_at: dict[str, float] = {}
+
+    def warn(self, store: str, message: str, *args: Any, exc_info: Any = None) -> None:
+        now = time.monotonic()
+        if now < self._next_at.get(store, 0.0):
+            logger.debug(f"{self._label}: " + message, *args)
+            return
+        self._next_at[store] = now + LOOKUP_WARNING_INTERVAL_S
+        logger.warning(f"{self._label}: " + message, *args, exc_info=exc_info)
 
 
 @functools.cache
@@ -278,7 +322,7 @@ class KVStoreOffloadScheduler(ChunkedOffloadSchedulerBase):
         return True
 
     def _may_emit_save(self) -> bool:
-        if clock.now(time.monotonic) < self._saves_paused_until:
+        if monotonic() < self._saves_paused_until:
             return False
         cap = self._max_pending_saves
         return cap is None or len(self._save_inflight) < cap
@@ -304,9 +348,7 @@ class KVStoreOffloadScheduler(ChunkedOffloadSchedulerBase):
             _SAVE_RETRY_MAX_S,
             _SAVE_RETRY_BASE_S * 2 ** min(self._failed_saves_in_a_row - 1, 16),
         )
-        self._saves_paused_until = max(
-            self._saves_paused_until, clock.now(time.monotonic) + pause
-        )
+        self._saves_paused_until = max(self._saves_paused_until, monotonic() + pause)
         return True
 
     def _build_save_request(

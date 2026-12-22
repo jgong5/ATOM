@@ -46,14 +46,14 @@ real runner writes and flushes its finished lines at each forward instead,
 never waiting on a window still open, so a worker that dies keeps every line
 finished by its last forward. A real line also
 carries `launch`, where its model's launch provider declares features
-(`backends.launch_features`), and `blocked_ns`, where the worker loaded the
+(`features`), and `blocked_ns`, where the worker loaded the
 blocking-call tool (`blocked`): the nanoseconds its thread spent in each HIP
 call that blocked, from the launch's entry to its token read's, or to
 the launch's exit on a forward with no such wait. A simulated runner's line is
 written as its step is recorded, and flushed to the file the record keeps open
 from its start, so a killed simulated worker keeps every line. Under `kv` a line carries the lmcache offload loads
 and saves the scheduler handed the worker since the previous line
-(`StepRecord.note_kv`), where any were. `compare` reads two records and names, per DP rank,
+(`StepRecord.note_kv`), where any were. `compass.tools.parity.compare` reads two records and names, per DP rank,
 the first step where they part; timestamps are not part of a step's decision.
 
 Setting `ATOM_COMPASS_PARITY_RECORD` to a directory turns recording on: TP rank 0
@@ -100,63 +100,25 @@ import os
 import pathlib
 import sys
 import time
-from itertools import pairwise, zip_longest
+from itertools import pairwise
 
 import numpy as np
 
-from compass.cost.json_file import read_json, read_jsonl
-from compass.engines.atom.launch_features import GRAPHS, architecture
+from compass.cost.records import TRANSFERS
+from compass.engines.atom.features import GRAPHS, architecture, route
 from compass.engines.atom.parity.mono import for_runner
-from compass.pricing.step.step_labels import DRAFT_PASSES, join_stamps
+from compass.pricing.step.step_labels import DRAFT_PASSES
 
 ENV = "ATOM_COMPASS_PARITY_RECORD"
 #: Set to 1, a real runner's record is written as its lines finish, not at `exit`.
 WRITE_THROUGH = "ATOM_COMPASS_PARITY_WRITE_THROUGH"
-#: The file in a real run's record directory holding when its workload was sent
-#: and when the server admitted each request.
-ARRIVALS = "arrivals.json"
-#: The file in a decode instance's record directory joining each request's
-#: response id to the prefill request its KV came from (`carry_response_ids`);
-#: under early handoff, in a prefill instance's too (`prefill_transfer_ids`).
-TRANSFERS = "transfers.jsonl"
 #: A transfer's fields naming the prefill instance it came from: a simulated
-#: one's engine id (`kv.connector.engine_id`), a real one's host and Mooncake
+#: one's engine id (`records.engine_id`), a real one's host and Mooncake
 #: handshake port.
 INSTANCE_FIELDS = ("remote_engine_id", "remote_host", "remote_handshake_port")
-#: The file in a record directory with a line ``{key, rank, reqs, tokens}`` per
-#: request the frontend routed across DP ranks, in routing order: its whole
-#: prompt's digest, its rank, and each rank's in-flight requests and queued
-#: prefill tokens the router weighed (`atom.compass.run._record_routes`).
-ROUTES = "routes.jsonl"
 RUNNER = "atom.compass.parity.runner.RecordingModelRunner"
 #: The recording runner of a real RapidServe run.
 RAPID = "atom.compass.parity.runner.RecordingRapidServeModelRunner"
-#: Line keys that time a step rather than describe its decision.
-TIMESTAMPS = (
-    "t_enter_ns",
-    "t_exit_ns",
-    "t_gate_ns",
-    "t_launch_ns",
-    "t_launch_event_ns",
-    "t_recv_ns",
-    "t_read_ns",
-    "t_mtp_ns",
-    "t_draft_recv_ns",
-    "t_draft_read_ns",
-    "t_pp_recv_ns",
-    "t_flush_ns",
-    "d_busy_ns",
-    "d_gap_ns",
-    "d_target_ns",
-    "d_recv_ns",
-    "d_send_ns",
-    "d_draft_kv_ns",
-    "d_propose_ns",
-    DRAFT_PASSES,
-    "t_pull_ns",
-    "t_put_ns",
-    "blocked_ns",
-)
 #: Profiler ranges a trace run (`busy`) splits a forward's kernels at, on every
 #: TP rank: the target ends where `TARGET_DONE` opens, each drafter pass is the
 #: range named `MARK` and its line field, and a pipeline stage's receive of its
@@ -236,8 +198,8 @@ class StepRecord:
         gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
         view has it, `group_needs_eager` where it is true, `kda`, a KDA
         model's state counts (`projection.kda_counts`), and `mono`, the
-        DeepSeek-V4.1 mono route a simulated runner states on the view
-        (`backends.mono.route`). The view's mode is the one `forward` settled, stamped by
+        DeepSeek-V4.1 mono route a simulated runner's plan takes the view on
+        (`features.route`). The view's mode is the one `forward` settled, stamped by
         `run_model` under `forward_mode`; without one it is `forward_mode`'s,
         which runs the DP collective itself. Each prefill window is added to its request's
         digest; the line holding a request's final chunk names it under
@@ -345,26 +307,29 @@ class StepRecord:
         line["rows"] = tuple(
             (r.query_tokens, r.context_tokens, r.decode) for r in view.requests
         )
-        line["rung"] = view.capture_rung
-        if view.moe_rows is not None:
-            line["moe_rows"] = view.moe_rows
-        if view.draft_moe_rows is not None:
-            line["draft_moe_rows"] = view.draft_moe_rows
+        line["rung"] = view.graph_rows
+        if view.moe_routed_rows is not None:
+            line["moe_rows"] = view.moe_routed_rows
+        if view.draft_moe_routed_rows is not None:
+            line["draft_moe_rows"] = view.draft_moe_routed_rows
         for field in (
             "draft_bs",
             "draft_rows",
             "target_bs",
             "moe_tokens",
-            "tbo_tokens",
         ):
             if getattr(view, field) is not None:
                 line[field] = getattr(view, field)
+        if view.micro_batch_tokens is not None:
+            line["tbo_tokens"] = view.micro_batch_tokens
         if view.group_needs_eager:
             line["group_needs_eager"] = True
-        if view.kda is not None:
-            line["kda"] = view.kda
-        if view.mono is not None:  # a simulated runner's DeepSeek-V4.1 mono route
-            line["mono"] = list(view.mono)
+        if view.recurrent_state is not None:
+            line["kda"] = view.recurrent_state
+        # A simulated runner's DeepSeek-V4.1 mono plan (`run._mono_plan`) routes it.
+        routed = route(getattr(runner, "__dict__", {}).get("compass_mono"), view)
+        if routed is not None:
+            line["mono"] = list(routed)
         self.pending.append((line, window))
         # A simulated step is priced, not timed, and nothing grades a
         # write-through record's time: their finished lines are written now.
@@ -878,169 +843,3 @@ def _window(previous, launch, done, marks, bounds, wait: bool):
     if previous is not None:
         fields["d_gap_ns"] = round(previous.elapsed_time(launch) * 1e6)
     return fields
-
-
-def read(directory, stage: int = 0) -> dict[int, list[dict]]:
-    """A record directory's `stage` as {DP rank: steps}, each named request under its key.
-
-    A request the record never named keeps its request id, so a record that
-    ends inside a request's prefill parts from a full one at that request's
-    first step. With `ARRIVALS`, the worker-clock times a workload was sent,
-    the steps entered before the first send are the engine's start, not the
-    workload's: they are left out and the rest renumbered from 0. A step
-    naming requests with response ids holds them by key in `response_ids`,
-    and their request ids by key in `request_ids`.
-    A real rank's ``dp<rank>.pulls.jsonl`` (`clock.PullStamps`) gives each
-    step the first ``t_pull_ns`` and ``t_put_ns`` at or after its
-    ``t_exit_ns`` and before the next step's ``t_enter_ns``, where there is one.
-    """
-    directory, record, start = pathlib.Path(directory), {}, None
-    if (directory / ARRIVALS).exists():
-        start = min(read_json(directory / ARRIVALS)["sent_ns"])
-    # Each rank's record, and not the cost lines a simulated run writes beside it.
-    prefix = f"pp{stage}." if stage else ""
-    for path in sorted(directory.glob(f"{prefix}dp*[0-9].jsonl")):
-        steps = read_jsonl(path)
-        if (pulls := path.with_suffix(".pulls.jsonl")).exists():
-            join_stamps(steps, pulls)
-        keys = {}
-        for step in steps:
-            for req_id, key, *response_id in step.pop("named"):
-                keys[req_id] = key
-                if response_id:
-                    step.setdefault("response_ids", {})[key] = response_id[0]
-                    step.setdefault("request_ids", {})[key] = req_id
-        if start is not None:
-            steps = [s for s in steps if s["t_enter_ns"] >= start]
-            for i, step in enumerate(steps):
-                step["step"] = i
-        for step in steps:
-            for row in (*step["batch"], *step.get("kv", ())):
-                row[0] = keys.get(row[0], row[0])
-        record[int(path.stem[len(prefix) + 2 :])] = steps
-    return record
-
-
-def transfers(directory, fields=None) -> dict[tuple[int, int], str]:
-    """`TRANSFERS` in `directory` as {(prefill DP rank, prefill request id):
-    decode response id}; empty without it. With `fields`, one prefill
-    instance's `INSTANCE_FIELDS` values, only the transfers that came from it:
-    each of a deployment's prefill instances numbers its transfer ids from its
-    own sequence ids, so two instances' ids meet. Under early handoff a
-    transfer id is the prefill request's own (`prefill_transfer_ids`)."""
-    path = pathlib.Path(directory) / TRANSFERS
-    if not path.exists():
-        return {}
-    return {
-        (t["remote_dp_rank"], t["transfer_id"]): t["response_id"]
-        for t in read_jsonl(path)
-        if all(t.get(f) == v for f, v in (fields or {}).items())
-    }
-
-
-def prefill_transfer_ids(directory) -> dict:
-    """A prefill instance's own `TRANSFERS` in `directory` as {its response
-    id: transfer id}; empty without it. Under early handoff the prefill's
-    server gives its request a transfer id, ``early-<uuid>``, which the
-    decode side's transfers then name in place of the prefill's request id:
-    so a prefill request with a line here joins them by that id, and one
-    without by its request id. A line's ``remote_dp_rank`` is not read: a
-    prefill request names no remote rank, so it is always 0."""
-    path = pathlib.Path(directory) / TRANSFERS
-    if not path.exists():
-        return {}
-    return {t["response_id"]: t["transfer_id"] for t in read_jsonl(path)}
-
-
-def _request_ranks(name: str, record: dict[int, list[dict]]) -> dict[str, int]:
-    ranks: dict[str, int] = {}
-    for rank, steps in record.items():
-        for step in steps:
-            for key, _num, _context in step["batch"]:
-                if ranks.setdefault(key, rank) != rank:
-                    raise ValueError(
-                        f"the {name} record schedules request {key} on DP ranks "
-                        f"{ranks[key]} and {rank}; a request lives on one rank, "
-                        "so the key joins two requests."
-                    )
-    return ranks
-
-
-def compare_routes(real, simulated) -> dict | None:
-    """Two record directories' `ROUTES`, None unless both hold it: requests
-    per DP rank in each; of the requests both routed, keyed as `read` keys
-    twins, how many took the same rank; and the first of those, in the real
-    run's order, that did not, with each run's line for it."""
-    runs = {}
-    for name, directory in (("real", real), ("simulated", simulated)):
-        if not (path := pathlib.Path(directory) / ROUTES).exists():
-            return None
-        runs[name], seen = read_jsonl(path), collections.Counter()
-        for line in runs[name]:
-            n = seen[line["key"]]
-            seen[line["key"]] += 1
-            line["key"] += f".{n}" if n else ""
-    other = {line["key"]: line for line in runs["simulated"]}
-    both = [(a, other[a["key"]]) for a in runs["real"] if a["key"] in other]
-    unlike = [{"real": a, "simulated": b} for a, b in both if a["rank"] != b["rank"]]
-    width = max((len(x["reqs"]) for lines in runs.values() for x in lines), default=0)
-    return {
-        "requests_per_rank": {
-            name: [sum(line["rank"] == r for line in lines) for r in range(width)]
-            for name, lines in runs.items()
-        },
-        "routed_by_both": len(both),
-        "routed_alike": len(both) - len(unlike),
-        "first_unlike": unlike[0] if unlike else None,
-    }
-
-
-def compare(real, simulated, stage: int = 0) -> dict:
-    """Two record directories: per DP rank of pipeline `stage`, the first step
-    whose decision differs.
-
-    A rank's entry is None where its steps all agree, else the step index and
-    both steps, None for a record that has already ended. A record with no
-    steps is refused: two runs that scheduled nothing agree, and that means
-    nothing. Steps are compared and reported without timestamps, request
-    or response ids or a real line's `launch`. Under `steps`, each rank's count of step pairs compared
-    and of identical ones. Where both hold `ROUTES`, `routes` holds
-    `compare_routes`'s answer.
-    """
-    records = {"real": read(real, stage), "simulated": read(simulated, stage)}
-    for name, record in records.items():
-        if not any(record.values()):
-            raise ValueError(f"the {name} record has no steps to compare.")
-        for steps in record.values():
-            for step in steps:
-                for key in (*TIMESTAMPS, "request_ids", "response_ids", "launch"):
-                    step.pop(key, None)
-    first, counts = {}, {}
-    for rank in sorted(records["real"].keys() | records["simulated"].keys()):
-        pairs = list(
-            zip_longest(
-                records["real"].get(rank, []), records["simulated"].get(rank, [])
-            )
-        )
-        first[rank] = next(
-            (
-                {"step": i, "real": a, "simulated": b}
-                for i, (a, b) in enumerate(pairs)
-                if a != b
-            ),
-            None,
-        )
-        counts[rank] = {
-            "compared": len(pairs),
-            "identical": sum(a == b for a, b in pairs),
-        }
-    out = {
-        "first_divergence": first,
-        "steps": counts,
-        "request_dp_rank": {
-            name: _request_ranks(name, record) for name, record in records.items()
-        },
-    }
-    if (routed := compare_routes(real, simulated)) is not None:
-        out["routes"] = routed
-    return out

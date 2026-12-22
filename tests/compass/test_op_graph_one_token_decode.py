@@ -56,7 +56,7 @@ from atom.compass.capture import graph_key, population_shapes
 from atom.compass.capture.forward import _batch, decode, structure
 from atom.compass.fit import ops as fit_ops
 from atom.compass.parity import busy
-from atom.compass.run import _op_graphs
+from atom.compass.run import _op_graphs, traced_source
 
 #: Two rows decoding one token each, replayed at rung 2.
 ONE_A_ROW = view((1, 90, True), (1, 9, True), rung=2)
@@ -237,9 +237,11 @@ def test_a_dp_drafter_s_later_pass_on_a_one_token_decode_is_measured_where_asked
     backend = OpGraphBackend(SPEC, graph, kv="bf16", dp=2, drafts=2, price_list=listed)
     batch = BatchView(
         tuple(RequestShape(*row) for row in step["rows"]),
-        capture_rung=4,
+        graph_rows=4,
         produces_output=True,
-        **{f: step[f] for f in ("moe_rows", "draft_moe_rows", "draft_bs")},
+        moe_routed_rows=step["moe_rows"],
+        draft_moe_routed_rows=step["draft_moe_rows"],
+        draft_bs=step["draft_bs"],
     )
     cost = backend.price(batch)
     assert {t.provenance.method for t in cost.draft_terms} == {Method.MEASURED}
@@ -306,7 +308,7 @@ def test_a_run_reads_a_dp_decode_verifying_none_from_its_own_graph(tmp_path):
     for shape in ("decode B=2", "decode B=2 V=0"):
         graph = json.dumps({"region": {"op": shape}}).encode()
         store.publish(
-            graph_key(at, shape),
+            graph_key(at, shape, traced_source()),
             provenance=stanza("compass trace ops"),
             topology=Topology(),
             conditions=run_readings(config.model),

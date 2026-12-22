@@ -20,7 +20,7 @@ import pytest
 from test_parity_record import BLOCK, _config, _key, _prompt, _Runner
 
 from atom.compass import run
-from atom.compass.parity import ENV, TRANSFERS, compare, read, transfers
+from atom.compass.parity import ENV, TRANSFERS
 from atom.compass.parity.served import served
 from atom.compass.validate.runs import _requests
 from atom.entrypoints.openai import api_server
@@ -29,6 +29,8 @@ from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.model_engine.scheduler import ScheduledBatch, Scheduler
 from atom.model_engine.sequence import Sequence, SequenceType
 from atom.sampling_params import SamplingParams
+from compass.cost.records import read, transfers
+from compass.tools.parity import compare
 
 SAMPLING = {"temperature": 0.0, "top_p": 1.0}
 
@@ -157,6 +159,11 @@ def test_a_record_splits_per_client_run_by_the_response_ids_its_clients_saw(
         while scheduler.has_unfinished_requests():
             scheduled = scheduler.schedule()
             if scheduled is None or scheduled[0] is None or not scheduled[0].req_ids:
+                # ATOM's `flush_owed_output` (upstream PR 4289)
+                if scheduler.owes_output():
+                    scheduler.postprocess(
+                        (), runner.flush_deferred_output(), batch=None
+                    )
                 continue
             batch, seqs = scheduled
             scheduler.postprocess(
@@ -288,6 +295,9 @@ def _two_sides(engine, monkeypatch, tmp_path, n=4):
     while scheduler.has_unfinished_requests():
         scheduled = scheduler.schedule()
         if scheduled is None or scheduled[0] is None or not scheduled[0].req_ids:
+            # ATOM's `flush_owed_output` (upstream PR 4289)
+            if scheduler.owes_output():
+                scheduler.postprocess((), runner.flush_deferred_output(), batch=None)
             continue
         batch, seqs = scheduled
         scheduler.postprocess(

@@ -7,7 +7,7 @@ It runs from a copy in a stub tree: `atom.compass.cli` logs each command, a
 waits for the SIGTERM `client.sh --stop` sends, then exits 3 when STOP_FAIL is
 in its words, and a fit prints a store token, `fit steps` writing its law with
 UNFITTED as its unfitted vectors; FAIL, matched against a command's words,
-makes it refuse. `atom.compass.parity.blocked` logs the tool it builds.
+makes it refuse. `compass.tools.parity.blocked` logs the tool it builds.
 `atom.compass.validate` prints a verdict row and a warmup row per run;
 `client.sh` logs its arguments and its Python, and exits 1 without stopping its
 server when CLIENT_FAIL is in its OUT. A command whose words hold HANG, or
@@ -90,12 +90,23 @@ def _smoke(tmp_path, use="0", stamp=True, **env):
     (tmp_path / "readings" / "platform_readings").mkdir(parents=True)
     if stamp:
         (tree / ".compass-commit").write_text("cafe\n")
-    stubs = {"cli": CLI, "validate/__main__": VALIDATE, "parity/blocked": BLOCKED}
+    stubs = {
+        "atom/compass/cli": CLI,
+        "atom/compass/validate/__main__": VALIDATE,
+        "compass/tools/parity/blocked": BLOCKED,
+    }
     for module, text in stubs.items():
-        path = tree / "atom" / "compass" / f"{module}.py"
+        path = tree / f"{module}.py"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-    for d in ("atom", "atom/compass", "atom/compass/validate", "atom/compass/parity"):
+    for d in (
+        "atom",
+        "atom/compass",
+        "atom/compass/validate",
+        "compass",
+        "compass/tools",
+        "compass/tools/parity",
+    ):
         (tree / d / "__init__.py").write_text("")
     bindir = tmp_path / "bin"
     bindir.mkdir()

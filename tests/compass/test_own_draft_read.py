@@ -18,8 +18,9 @@ from test_parity_record import _config, _drive
 from test_parity_recurrence import MS, _labelled, _law, line
 
 from atom.compass.backends.step_labels import HOST_SEGMENTS, label
-from atom.compass.parity import ENV, StepRecording, read, recurrence
+from atom.compass.parity import ENV, StepRecording, recurrence
 from atom.compass.runner.overrides import MTP_SEGMENT, HostDeviceRecurrence
+from compass.cost.records import read
 
 OUTPUT = SimpleNamespace(
     total_seqs_num_prefill=0,

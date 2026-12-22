@@ -15,9 +15,15 @@ holds those `lmcache server` flags, and each of its points
 points started at once each reach their own server. A candidate whose blocks
 set ``mooncake_store`` holds that path, the run file's ``mooncake_store``
 entry, which every one of its points runs with: each starts a Store of its
-own at a port it draws itself. A candidate's ``deployment`` is ``single`` or
+own at a port it draws itself. A candidate whose blocks set
+``lmcache_offload`` holds that path, the run file's ``lmcache_offload`` entry,
+which every one of its points runs with: the tier lives in each rank, with no
+address. A candidate's ``deployment`` is ``single``,
 ``<x>p<y>d``, x prefill and y decode instances, each instance of a side taking
-its blocks; each point's ``counts`` holds each side's number of instances. A
+its blocks, or ``pd``, a prefill and a decode side whose numbers of instances
+`compass advice` sizes; each point's ``counts`` holds each side's number of
+instances, None under ``pd``. A space holding a ``pd`` candidate may leave
+``slo`` out, which then reads TTFT p90 at most 5 s. A
 P/D candidate whose blocks set ``topology`` holds that file's absolute path, a
 relative one joined to the space file's directory: the deployment's
 placement, which a fabric term prices. The
@@ -27,16 +33,43 @@ None when unset, and its
 ``backend``, what prices each point's steps: `BACKENDS`' first, step linear
 laws, when unset, or the step roofline alone, which needs no law.
 
+A space may state ``budget``, ``{"gpus": G, "nodes": N}``, in place of
+``dimensions``: it then lists no shape, and its expansion holds no candidate
+but each side's ``layouts`` (`layouts.generate`) within one node of its
+machine's device (``device.count_per_node``) and G less one GPUs, each its
+words: ``common``'s side block, then those of each rule of the space's
+``layouts`` that matches it, set over that block, then its widths'. Its
+``slo`` may be left out, as for a ``pd`` candidate. `pairs` gives the pairs
+of the layouts a check finds searchable as ``pd`` candidates. Its
+``common.mooncake_store`` takes a path, as any space's, or an object from a
+prefill world to a path, each an entry whose ``world`` is its key: each pair
+then holds its prefill layout's world's (`layouts.Layout.store_world`), or
+none where the object names none. Its ``margins``, an object from a name
+`bounds.MARGINS` holds to a number at least that margin's value, widen those
+margins in its cells' bounds (`compass advice`); its expansion holds them,
+an empty object when unset.
+
 Every refusal is a ValueError naming the file and the field: an unknown field,
 a key given twice in one object, a value of the wrong kind, a backend not in
 `BACKENDS`, an lmcache server's ``--host`` or ``--port``; contradictory values,
 two blocks of one candidate that set an argument, a variable, an lmcache server
-flag, a departure's reason, its basis, its deployment, its Store's entry or
-its topology apart, or an argument both fixed and varying with the concurrency;
-a candidate that names no basis; a single-node candidate given a side or a
-topology; ``per_concurrency`` on a shape with more than one
-instance of a side; an empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
-excluded combination is never judged.
+flag, a departure's reason, its basis, its deployment, its Store's entry, its
+offload entry or its topology apart, or an argument both fixed and varying with
+the concurrency; a candidate that names no basis; a single-node candidate given
+a side or a topology; a ``pd`` candidate given a topology or on a workload
+whose ``select`` is not ``agentx``; ``per_concurrency`` on a shape with more
+than one instance of a side, or on ``pd``; a space with no ``slo`` and no
+``pd`` candidate; an empty expansion; and more offloading points than
+`LMCACHE_PORTS` holds. An excluded combination is never judged. In a budget
+space, also: ``dimensions``, ``exclude``, and a block's ``deployment``,
+``topology`` or ``per_concurrency``; a ``workload.select`` other than
+``agentx``; more GPUs than its nodes hold; a block or rule setting a word the
+layouts own (`layouts.OWNED`, `layouts.OWNED_ENV`); two rules matching one
+layout that set an argument or a variable apart; and a Store entry a prefill
+world keyed by no world, at a relative path, or whose ``world`` is not its
+key, or none named; a margin `bounds.MARGINS` does not hold, or one
+narrower than its value, or a roofline margin of 1 or more. Outside a budget
+space, a Store entry a prefill world or ``margins``.
 """
 
 import itertools
@@ -44,7 +77,9 @@ import json
 import re
 from pathlib import Path
 
+from compass.cost.spec.layers import datasheet
 from compass.engines.atom.run import STEP_LINEAR, STEP_ROOFLINE
+from compass.tools.advice import bounds, layouts
 
 #: What may price each point's steps, by its run-file key, the default first.
 BACKENDS = (STEP_LINEAR, STEP_ROOFLINE)
@@ -60,6 +95,9 @@ SELECT = re.compile(r"(0|[1-9][0-9]*)-(0|[1-9][0-9]*)|agentx")
 SHAPE = re.compile(r"([1-9][0-9]*)p([1-9][0-9]*)d")
 #: A P/D deployment's sides.
 PD_SIDES = ("prefill", "decode")
+#: A prefill world, a key of a budget space's Store entries: a positive
+#: integer with no leading zero.
+WORLD = re.compile(r"[1-9][0-9]*")
 #: What a block sets for one instance, and what it sets for the candidate.
 SIDE = ("args", "env", "per_concurrency")
 BLOCK = (
@@ -67,13 +105,23 @@ BLOCK = (
     "basis",
     "deployment",
     "departures",
+    "lmcache_offload",
     "lmcache_server",
     "mooncake_store",
     "topology",
     *PD_SIDES,
 )
+#: The run file's entries a block names by an absolute path, one a candidate.
+ENTRIES = ("lmcache_offload", "mooncake_store")
 #: The `lmcache server` flags `compass advice` sets itself: its address.
 LMCACHE_OWNED = ("--host", "--port")
+#: A budget's fields, and what a budget space refuses: its own fields, then
+#: each block's.
+BUDGET = ("gpus", "nodes")
+NOT_BUDGETED = ("dimensions", "exclude")
+NOT_IN_BUDGET_BLOCK = ("deployment", "topology", "per_concurrency")
+#: A rule of a budget space's ``layouts``.
+RULE = ("when", "args", "env")
 #: Each offloading point's lmcache server port, by its order among them: from
 #: lmcache's default up, below the ports `compass run` and `deploy.sh` draw a
 #: server's from (`drive.serve.SERVE_PORTS`, `DEPLOY_PORTS`).
@@ -85,6 +133,8 @@ def expand(path) -> dict:
     where = str(path)
     space = _read(Path(path))
     _check(space, where)
+    if "budget" in space:
+        return _budgeted(space, path, where)
     dims = space["dimensions"]
     kept = []
     for values in itertools.product(*dims.values()):
@@ -106,21 +156,26 @@ def expand(path) -> dict:
         )
         for chosen in kept
     ]
-    points = [
-        _point(candidate, n)
-        for candidate in candidates
-        for n in space["workload"]["concurrency"]
-    ]
-    named = {candidate["name"]: candidate for candidate in candidates}
-    offloading = [p for p in points if "lmcache_server" in named[p["candidate"]]]
-    if len(offloading) > len(LMCACHE_PORTS):
+    sized = next((c["name"] for c in candidates if c["deployment"] == "pd"), None)
+    if sized and (select := space["workload"]["select"]) != "agentx":
         raise ValueError(
-            f"{where}: {len(offloading)} points offload to an lmcache server, each "
-            f"on its own port, and {len(LMCACHE_PORTS)} ports from "
-            f"{LMCACHE_PORTS.start} are compass advice's"
+            f"{where}: candidate {sized} is pd, sized on AgentX sessions, and "
+            f"workload.select is {select}, not agentx"
         )
-    for point, port in zip(offloading, LMCACHE_PORTS):
-        point["lmcache_port"] = port
+    if "slo" not in space:
+        if not sized:
+            raise ValueError(
+                f"{where}: no 'slo', which only a space holding a pd candidate "
+                "leaves out"
+            )
+        # A sized search's default: TTFT p90 at most 5 s, no interactivity bound.
+        space["slo"] = {"max_ttft_p90_s": 5}
+    points = _points(candidates, space["workload"]["concurrency"], where)
+    return _given(space, path) | {"candidates": candidates, "points": points}
+
+
+def _given(space: dict, path) -> dict:
+    """What every expansion holds of `space`, read from `path`."""
     given = (
         "model",
         "machine",
@@ -134,9 +189,146 @@ def expand(path) -> dict:
         "space": str(Path(path).resolve()),
         **{field: space.get(field) for field in given},
         "backend": space.get("backend", BACKENDS[0]),
-        "candidates": candidates,
-        "points": points,
     }
+
+
+def _points(candidates: list, concurrency: list, where: str) -> list:
+    """Each of `candidates` at each concurrency, each point offloading to
+    an lmcache server given its own port."""
+    points = [_point(candidate, n) for candidate in candidates for n in concurrency]
+    named = {candidate["name"]: candidate for candidate in candidates}
+    offloading = [p for p in points if "lmcache_server" in named[p["candidate"]]]
+    if len(offloading) > len(LMCACHE_PORTS):
+        raise ValueError(
+            f"{where}: {len(offloading)} points offload to an lmcache server, each "
+            f"on its own port, and {len(LMCACHE_PORTS)} ports from "
+            f"{LMCACHE_PORTS.start} are compass advice's"
+        )
+    for point, port in zip(offloading, LMCACHE_PORTS):
+        point["lmcache_port"] = port
+    return points
+
+
+def _budgeted(space: dict, path, where: str) -> dict:
+    """A budget space's expansion: no candidate and no point; ``budget``
+    with its device's ``count_per_node``; ``pd``, what each pair's ``pd``
+    candidate takes of ``common`` beside its instances, a Store entry a
+    prefill world as the space gives them (`pairs`); ``rule``, why no
+    layout is wider (`layouts.ACROSS`); ``speculative``,
+    whether a rule names ``mtp`` true; and each side's ``layouts``, each its
+    ``name``, ``mtp``, ``gpus``, ``values`` and ``instance``."""
+    common, rules = space.get("common", {}), space.get("layouts", [])
+    budget = space["budget"] | {"count_per_node": _per_node(space, where)}
+    made = _candidate(
+        {}, [("common", common | {"deployment": "pd"})], space["model"], where
+    )
+    pd = {k: v for k, v in made.items() if k not in ("name", "values", "instances")}
+    speculative = any(rule["when"].get("mtp") is True for rule in rules)
+    most = layouts.width(budget["count_per_node"], budget["gpus"])
+    held = {}
+    for side in PD_SIDES:
+        base = _keyed(side, [("common", common)], space["model"], where)
+        held[side] = [
+            {
+                "name": one.name,
+                "mtp": one.mtp,
+                "gpus": one.gpus,
+                "values": one._asdict(),
+                "instance": _ruled(one, base, rules, where),
+            }
+            for one in layouts.generate(side, most, speculative)
+        ]
+    space.setdefault("slo", {"max_ttft_p90_s": 5})
+    return _given(space, path) | {
+        "budget": budget,
+        "rule": layouts.ACROSS.format(most, budget["gpus"]),
+        "pd": pd,
+        "speculative": speculative,
+        "layouts": held,
+        "margins": space.get("margins", {}),
+        "candidates": [],
+        "points": [],
+    }
+
+
+def _ruled(layout, base: tuple, rules: list, where: str) -> dict:
+    """`layout`'s instance: `base`, its side's keyed words in ``common``,
+    then each rule that matches it, set over them, two such rules setting one
+    word apart refused, then its widths' words."""
+    args, env = dict(base[0]), dict(base[1])
+    ruled_args, ruled_env = {}, {}
+    at = f"{where}: {layout.side} layout {layout.name}"
+    for i, rule in enumerate(rules):
+        if not layouts.matches(rule["when"], layout):
+            continue
+        for flag, value in rule.get("args", {}).items():
+            key, words = _argument(flag, value)
+            _put(ruled_args, key, words, " ".join(words), f"layouts[{i}]", at)
+        for var, value in rule.get("env", {}).items():
+            _put(ruled_env, var, str(value), f"{var}={value}", f"layouts[{i}]", at)
+    args |= ruled_args
+    env |= ruled_env
+    for flag, value in layout.args.items():
+        key, words = _argument(flag, value)
+        args[key] = (words,)
+    env |= {var: (value,) for var, value in layout.env.items()}
+    return {
+        "args": [word for words, *_ in args.values() for word in words],
+        "env": {var: value for var, (value, *_) in env.items()},
+        "per_concurrency": {},
+    }
+
+
+def pairs(expansion: dict, searchable: dict) -> tuple[list, list]:
+    """The budget space `expansion`'s pairs of `searchable` layouts, each
+    side's names with their ``mtp``, as ``pd`` candidates (`layouts.pair`),
+    each pair's two sides both with or both without the speculative words and
+    its 1P1D placed within the budget (`layouts.place`), each with the Store
+    entry of its prefill's world where the space gives one a world; and their
+    points."""
+    budget, held, pd = expansion["budget"], {}, dict(expansion["pd"])
+    store = pd.get("mooncake_store")
+    worlds = pd.pop("mooncake_store") if isinstance(store, dict) else {}
+    for side in PD_SIDES:
+        held[side] = [
+            one
+            for one in expansion["layouts"][side]
+            if (one["name"], one["mtp"]) in searchable[side]
+        ]
+    nodes = budget["nodes"], budget["count_per_node"], budget["gpus"]
+    candidates = []
+    for p in held["prefill"]:
+        for d in held["decode"]:
+            if p["mtp"] != d["mtp"] or not layouts.place(
+                p["gpus"], 1, d["gpus"], 1, *nodes
+            ):
+                continue
+            sides = [layouts.Layout(**one["values"]) for one in (p, d)]
+            name = layouts.pair(*sides, expansion["speculative"])
+            values = {"prefill": p["name"], "decode": d["name"]}
+            instances = {"prefill": p["instance"], "decode": d["instance"]}
+            world = str(sides[0].store_world)
+            entry = {"mooncake_store": worlds[world]} if world in worlds else {}
+            candidates.append(
+                pd | entry | {"name": name, "values": values, "instances": instances}
+            )
+    where = expansion["space"]
+    return candidates, _points(candidates, expansion["workload"]["concurrency"], where)
+
+
+def _per_node(space: dict, where: str) -> int:
+    """The GPUs a node of `space`'s machine holds, its device's
+    ``device.count_per_node``, the budget refused where its nodes hold fewer
+    than its GPUs."""
+    per_node = datasheet(space["machine"]["device"]).values["device.count_per_node"]
+    budget = space["budget"]
+    if budget["gpus"] > budget["nodes"] * per_node:
+        raise ValueError(
+            f"{where}: budget: {budget['gpus']} GPUs on {budget['nodes']} nodes, "
+            f"which hold {budget['nodes'] * per_node} of {space['machine']['device']}'s "
+            f"{per_node} a node"
+        )
+    return per_node
 
 
 def _point(candidate: dict, n: int) -> dict:
@@ -172,10 +364,10 @@ def _read(path: Path) -> dict:
 def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
     name = "-".join(chosen.values())
     # A relative topology is joined to the space file's directory.
-    here, where = Path(where).resolve().parent, f"{where}: candidate {name}"
+    here, where = Path(where).resolve().parent, f"{where}: candidate {name}".strip()
     once, departures, server = {}, {}, {}
     for source, block in blocks:
-        for field in ("basis", "deployment", "mooncake_store", "topology"):
+        for field in ("basis", "deployment", *ENTRIES, "topology"):
             if field in block:
                 value = block[field]
                 value = str(here / value) if field == "topology" else value
@@ -204,12 +396,20 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
             raise ValueError(
                 f"{where} is single-node, and {source} gives it a topology"
             )
+    if deployment == "pd" and "topology" in once:
+        raise ValueError(
+            f"{where} is pd, and {once['topology'][1]} gives it a topology: a "
+            "placement of counts compass advice sizes"
+        )
     counts = _counts(deployment)
-    instances = {side: _instance(side, blocks, model, where) for side in counts}
-    for side, one in instances.items() if max(counts.values()) > 1 else ():
+    sides = counts or PD_SIDES
+    instances = {side: _instance(side, blocks, model, where) for side in sides}
+    many = not counts or max(counts.values()) > 1
+    for side, one in instances.items() if many else ():
         if scaled := next(iter(one["per_concurrency"]), None):
+            runs = "runs" if counts else "may run, as compass advice sizes it,"
             raise ValueError(
-                f"{where}: {deployment} runs more than one instance of a side and "
+                f"{where}: {deployment} {runs} more than one instance of a side and "
                 f"takes no per_concurrency, but its {side} side sets {scaled} "
                 "per_concurrency: on a side of more than one instance, each instance "
                 "would take the factor times the whole concurrency, not its share, so "
@@ -227,22 +427,36 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
         candidate["lmcache_server"] = [
             w for words, *_ in server.values() for w in words
         ]
-    if "mooncake_store" in once:
-        candidate["mooncake_store"] = once["mooncake_store"][0]
-    if "topology" in once:
-        candidate["topology"] = once["topology"][0]
+    for field in (*ENTRIES, "topology"):
+        if field in once:
+            candidate[field] = once[field][0]
     return candidate
 
 
-def _counts(deployment: str) -> dict:
-    """Each side's number of instances under `deployment`."""
+def _counts(deployment: str) -> dict | None:
+    """Each side's number of instances under `deployment`; None under ``pd``,
+    whose counts compass advice sizes."""
     if deployment == "single":
         return {"server": 1}
+    if deployment == "pd":
+        return None
     x, y = SHAPE.fullmatch(deployment).groups()
     return {"prefill": int(x), "decode": int(y)}
 
 
 def _instance(side: str, blocks: list, model: str, where: str) -> dict:
+    args, env, scaled = _keyed(side, blocks, model, where)
+    return {
+        "args": [word for words, *_ in args.values() for word in words],
+        "env": {var: value for var, (value, *_) in env.items()},
+        "per_concurrency": dict(value for value, *_ in scaled.values()),
+    }
+
+
+def _keyed(side: str, blocks: list, model: str, where: str) -> tuple:
+    """`side`'s words in `blocks`, ``--model`` first: its arguments, each
+    by its flag's identity (`_argument`), its variables and its arguments
+    varying with the concurrency, each with its source."""
     args, env, scaled = {}, {}, {}
     _put(args, "model", ("--model", model), f"--model {model}", "model", where)
     for source, block in blocks:
@@ -259,11 +473,7 @@ def _instance(side: str, blocks: list, model: str, where: str) -> dict:
     if both := next((key for key in scaled if key in args), None):
         (_, fixed, was), (_, varied, shown) = args[both], scaled[both]
         raise ValueError(f"{where}: {was} in {fixed}, but {shown} in {varied}")
-    return {
-        "args": [word for words, *_ in args.values() for word in words],
-        "env": {var: value for var, (value, *_) in env.items()},
-        "per_concurrency": dict(value for value, *_ in scaled.values()),
-    }
+    return args, env, scaled
 
 
 def _argument(flag: str, value) -> tuple[str, tuple]:
@@ -284,8 +494,16 @@ def _put(table: dict, key: str, value, shown: str, source: str, where: str) -> N
 
 
 def _check(space: dict, where: str) -> None:
-    need = ("model", "machine", "store", "workload", "slo", "dimensions")
-    given = ("commit", "calibration_config", "backend", "common", "exclude")
+    budgeted = "budget" in space
+    if budgeted and (refused := next((f for f in NOT_BUDGETED if f in space), None)):
+        raise ValueError(
+            f"{where}: {refused} in a budget space, whose layouts compass advice "
+            "generates"
+        )
+    need = ("model", "machine", "store", "workload")
+    need += ("budget",) if budgeted else ("dimensions",)
+    given = ("commit", "calibration_config", "backend", "slo", "common")
+    given += ("layouts", "margins") if budgeted else ("exclude",)
     _object(where, space, need, given)
     _is(f"{where}: model", _text(space["model"]), "a model directory or name")
     machine = _object(
@@ -329,9 +547,13 @@ def _check(space: dict, where: str) -> None:
     if "duration_s" in workload:
         _is(f"{at}.duration_s", _count(workload["duration_s"]), "a positive integer")
     bounds = ("min_interactivity_p90", "max_ttft_p90_s")
-    for field, value in _object(f"{where}: slo", space["slo"], (), bounds).items():
+    slo = _object(f"{where}: slo", space.get("slo", {}), (), bounds)
+    for field, value in slo.items():
         _is(f"{where}: slo.{field}", _number(value) and value > 0, "a positive number")
-    _block(f"{where}: common", space.get("common", {}))
+    _block(f"{where}: common", space.get("common", {}), worlds=budgeted)
+    if budgeted:
+        _budget(space, where)
+        return
     dims = space["dimensions"]
     _is(f"{where}: dimensions", isinstance(dims, dict), "an object")
     if not dims:
@@ -359,7 +581,78 @@ def _check(space: dict, where: str) -> None:
                 raise ValueError(f"{where}: exclude[{i}]: {dim} has no value {value!r}")
 
 
-def _block(where: str, block, sides: bool = True) -> None:
+def _budget(space: dict, where: str) -> None:
+    """A budget space's own checks: its budget, its workload's sessions, its
+    blocks' fields and words, its rules and its margins."""
+    budget = _object(f"{where}: budget", space["budget"], BUDGET, ())
+    for field, value in budget.items():
+        _is(f"{where}: budget.{field}", _count(value), "a positive integer")
+    _is(f"{where}: budget.gpus", budget["gpus"] > 1, "at least 2, a GPU a side")
+    if (select := space["workload"]["select"]) != "agentx":
+        raise ValueError(
+            f"{where}: workload.select is {select}: a budget space sizes its pairs "
+            "on AgentX sessions, agentx"
+        )
+    common = space.get("common", {})
+    for at, block in [("common", common)] + [
+        (f"common.{side}", common[side]) for side in PD_SIDES if side in common
+    ]:
+        if field := next((f for f in NOT_IN_BUDGET_BLOCK if f in block), None):
+            raise ValueError(
+                f"{where}: {at}.{field} in a budget space, whose deployments compass "
+                "advice sizes and places"
+            )
+        _owned(f"{where}: {at}", block)
+    rules = space.get("layouts", [])
+    _is(f"{where}: layouts", isinstance(rules, list), "a list of rules")
+    for i, rule in enumerate(rules):
+        at = f"{where}: layouts[{i}]"
+        _object(at, rule, ("when",), RULE[1:])
+        when = _object(f"{at}.when", rule["when"], ("side",), tuple(layouts.WHEN)[1:])
+        _is(f"{at}.when.side", when["side"] in PD_SIDES, " or ".join(PD_SIDES))
+        for field, value in when.items():
+            if (kind := layouts.WHEN[field]) is str:
+                continue
+            ok = isinstance(value, bool) if kind is bool else _count(value)
+            _is(
+                f"{at}.when.{field}",
+                ok,
+                "true or false" if kind is bool else "a positive integer",
+            )
+        _block(at, {k: rule[k] for k in RULE[1:] if k in rule}, sides=False)
+        _owned(at, rule)
+    margins = _object(
+        f"{where}: margins", space.get("margins", {}), (), (*bounds.MARGINS,)
+    )
+    for name, value in margins.items():
+        at, code = f"{where}: margins.{name}", bounds.MARGINS[name]
+        # A pair's step prices are lowered over 1 less the roofline's margin.
+        ok = _number(value) and (name != "roofline" or value < 1)
+        _is(at, ok, "a number" + (" below 1" if name == "roofline" else ""))
+        if value < code.value:
+            raise ValueError(
+                f"{at} is {value:g}, narrower than the code's {code.value:g} "
+                f"({code.source}): a space only widens a margin"
+            )
+
+
+def _owned(where: str, block: dict) -> None:
+    """Refuse a word of `block` the layouts own, by name."""
+    owned = {_argument(flag, True)[0] for flag in layouts.OWNED}
+    flag = next(
+        (f for f in block.get("args", {}) if _argument(f, True)[0] in owned), None
+    )
+    var = next((v for v in block.get("env", {}) if v in layouts.OWNED_ENV), None)
+    if word := flag or var:
+        raise ValueError(
+            f"{where}: {word} is the layouts', which compass advice generates for "
+            "each side"
+        )
+
+
+def _block(where: str, block, sides: bool = True, worlds: bool = False) -> None:
+    """Refuse a malformed field of `block` by name; its ``mooncake_store``
+    may be a Store entry a prefill world where `worlds` (`_worlds`)."""
     block = _object(where, block, (), BLOCK if sides else SIDE)
     _flags(f"{where}.args", block.get("args", {}))
     at = f"{where}.lmcache_server"
@@ -379,19 +672,29 @@ def _block(where: str, block, sides: bool = True) -> None:
         _is(f"{at}.{flag}", _count(factor), "a positive integer factor")
     if "basis" in block:
         _is(f"{where}.basis", _text(block["basis"]), "a recipe, as a string")
-    if "mooncake_store" in block:
-        ok = _absolute(block["mooncake_store"])
-        _is(f"{where}.mooncake_store", ok, "its entry file's absolute path")
+    for entry in ENTRIES:
+        if entry not in block:
+            continue
+        what = "its entry file's absolute path"
+        if entry == "mooncake_store" and isinstance(block[entry], dict):
+            if not worlds:
+                raise ValueError(
+                    f"{where}.{entry} takes {what}: only a budget space's common "
+                    "takes an entry a prefill world"
+                )
+            _worlds(f"{where}.{entry}", block[entry])
+            continue
+        _is(f"{where}.{entry}", _absolute(block[entry]), what)
     if "topology" in block:
         what = "its topology file's path, absolute or relative to the space file"
         _is(f"{where}.topology", _text(block["topology"]), what)
     if "deployment" in block:
         shape = block["deployment"]
-        ok = shape == "single" or isinstance(shape, str) and SHAPE.fullmatch(shape)
+        ok = shape in ("single", "pd") or _text(shape) and SHAPE.fullmatch(shape)
         _is(
             f"{where}.deployment",
             ok,
-            "single or <x>p<y>d, x and y positive integers with no leading zero",
+            "single or <x>p<y>d, x and y positive integers with no leading zero, or pd",
         )
     at = f"{where}.departures"
     for what, reason in _map(at, block.get("departures", {})).items():
@@ -401,6 +704,22 @@ def _block(where: str, block, sides: bool = True) -> None:
     for side in PD_SIDES:
         if side in block:
             _block(f"{where}.{side}", block[side], sides=False)
+
+
+def _worlds(where: str, given: dict) -> None:
+    """Refuse a Store entry a prefill world, `given`, by name: none named, a
+    key not a world, a path not absolute, or an entry whose ``world`` is not
+    its key."""
+    if not given:
+        raise ValueError(f"{where} names no prefill world's entry")
+    for key, path in given.items():
+        _is(f"{where}: {key!r}", WORLD.fullmatch(key), "a prefill world, from 1")
+        _is(f"{where}.{key}", _absolute(path), "its entry file's absolute path")
+        world = _map(f"{where}.{key}: {path}", _read(Path(path))).get("world")
+        if type(world) is not int or world != int(key):
+            raise ValueError(
+                f"{where}.{key}: {path} is an entry of world {world!r}, not {key}"
+            )
 
 
 def _flags(where: str, given) -> dict:

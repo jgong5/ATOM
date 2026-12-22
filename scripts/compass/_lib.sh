@@ -275,12 +275,39 @@ compass_list_paths() {
     done <"$list"
 }
 
+# ATOM's three unit suites (upstream PR 4514), by directory. tests/gpu needs a
+# GPU and fails, rather than skips, without one: gate_cpu.sh collects it in a
+# process of its own, so its imports are checked, and runs none of it, and
+# gate_gpu.sh runs it. No CPU-suite process collects it, as upstream's CPU
+# runner does not: a file it imports leaves aiter's real modules where a CPU
+# test expects its stand-ins. tests/compile_only needs the GPU stack and no
+# visible GPU, with the arch and CU count
+# .github/scripts/run_compile_only_unit_tests.sh sets (COMPASS_COMPILE_ENV):
+# the CPU gates run it in a process of its own under that environment, and
+# gate_gpu.sh, with a GPU visible, leaves it out. The rest of tests/ is the
+# CPU suite.
+COMPASS_GPU_SUITE=tests/gpu
+COMPASS_COMPILE_SUITE=tests/compile_only
+COMPASS_COMPILE_ENV=(HIP_VISIBLE_DEVICES= CUDA_VISIBLE_DEVICES= ARCH=gfx950 FLYDSL_GPU_ARCH=gfx950
+    GPU_ARCHS=gfx950 AITER_AOT_REPLAY=1 CU_NUM=256)
+# The multi_gpu(n) tests need n GPUs in one process; gate_gpu.sh runs the rest
+# of the suite on one card, as upstream's GPU runner does, so it leaves them out.
+COMPASS_GPU_MARKS=(-m "not multi_gpu")
+
 # compass_cpu_ignores ROOT: sets IGN to the --ignore arguments for what the CPU
-# gate leaves out, tests/plugin and each file cpu_gate_exclude.txt lists, and
-# NEX to how many files the list names; returns as compass_list_paths does.
+# gate's processes leave out, tests/plugin, tests/gpu and tests/compile_only
+# (each apart) and each file cpu_gate_exclude.txt lists, GPU_IGN and COMPILE_IGN
+# to the listed files under tests/gpu and tests/compile_only, and NEX to how
+# many files the list names; returns as compass_list_paths does.
 compass_cpu_ignores() {
     compass_list_paths "$1" cpu_gate_exclude.txt "Re-run regen_cpu_gate_exclude.sh." || return
-    IGN=(--ignore=tests/plugin "${LISTED[@]/#/--ignore=}")
+    IGN=(--ignore=tests/plugin --ignore=$COMPASS_GPU_SUITE --ignore=$COMPASS_COMPILE_SUITE "${LISTED[@]/#/--ignore=}")
+    GPU_IGN=() COMPILE_IGN=()
+    local f
+    for f in "${LISTED[@]}"; do
+        [[ $f != $COMPASS_GPU_SUITE/* ]] || GPU_IGN+=(--ignore="$f")
+        [[ $f != $COMPASS_COMPILE_SUITE/* ]] || COMPILE_IGN+=(--ignore="$f")
+    done
     NEX=${#LISTED[@]}
 }
 
@@ -358,31 +385,47 @@ compass_atomesh() {
         "$ATOMESH" 2>&1) || { WHY="ATOMESH, ${out##*$'\n'}"; return 92; }
 }
 
-# compass_gate_inputs ROOT: with COMPASS_GATE_INPUTS set, exports each input
-# ROOT's gate_inputs.txt lists from that directory, as `gate_inputs.sh check`
-# prints them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names
-# exported. Returns 92 with WHY set when the check refuses the directory or
-# router_binary refuses ATOMESH. Unset, exports nothing.
+# compass_scenario_tree ROOT: whether ROOT's tests/compass reads the slice
+# model, as a tree with the scenario tests does; each gate sets their inputs
+# on such a tree.
+compass_scenario_tree() {
+    grep -rqs ATOM_COMPASS_SLICE_MODEL "$1/tests/compass"
+}
+
+# compass_gate_inputs ROOT: exports each input ROOT's gate_inputs.txt lists from
+# the directory COMPASS_GATE_INPUTS names, as `gate_inputs.sh check` prints
+# them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names exported.
+# A scenario tree (compass_scenario_tree) needs both: returns 92 with WHY naming
+# each one missing or refused, ATOMESH when router_binary refuses it and
+# COMPASS_GATE_INPUTS when it is unset or the check refuses the directory.
+# Another tree with COMPASS_GATE_INPUTS unset exports nothing.
 compass_gate_inputs() {
-    local root=$1 err out line
+    local root=$1 err out line miss=()
     GATE_INPUTS=()
-    [ -n "${COMPASS_GATE_INPUTS:-}" ] || return 0
-    err=$(mktemp) || { WHY="mktemp failed"; return 96; }
-    out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err") || {
-        cat "$err" >&2
-        WHY="COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')"
+    if [ -z "${COMPASS_GATE_INPUTS:-}" ]; then
+        compass_scenario_tree "$root" || return 0
+        miss+=("COMPASS_GATE_INPUTS is unset; this tree's scenario cases read the inputs gate_inputs.sh builds")
+    else
+        err=$(mktemp) || { WHY="mktemp failed"; return 96; }
+        if out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err"); then
+            while IFS= read -r line; do
+                export "$line"
+                GATE_INPUTS+=("${line%%=*}")
+                printf 'input:  %s\n' "$line"
+            done <<<"$out"
+        else
+            cat "$err" >&2
+            miss+=("COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')")
+        fi
         rm -f "$err"
-        return 92
-    }
-    rm -f "$err"
-    while IFS= read -r line; do
-        export "$line"
-        GATE_INPUTS+=("${line%%=*}")
-        printf 'input:  %s\n' "$line"
-    done <<<"$out"
-    compass_atomesh "$root" || return 92
-    GATE_INPUTS+=(ATOMESH)
-    printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+    fi
+    if compass_atomesh "$root"; then
+        GATE_INPUTS+=(ATOMESH)
+        printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+    else
+        miss=("$WHY" "${miss[@]}")
+    fi
+    [ "${#miss[@]}" -eq 0 ] || { WHY=$(printf '%s; ' "${miss[@]}"); WHY=${WHY%; }; return 92; }
 }
 
 # A SKIPPED line from a test that cargo-builds atomesh, taken where `cargo
@@ -515,11 +558,24 @@ compass_gpu_skips() {
             COMPASS_LEFT+=("$file")
             continue
         fi
-        n=$(python -m pytest "$file" --collect-only -q -p no:cacheprovider 2>&1 | sed -nE 's/^([0-9]+) tests? collected.*/\1/p')
+        n=$(python -m pytest "$file" "${COMPASS_GPU_MARKS[@]}" --collect-only -q -p no:cacheprovider 2>&1 |
+            sed -nE 's/^([0-9]+)(\/[0-9]+)? tests? collected.*/\1/p')
         [ -n "$n" ] || { SKIP_WHY="cannot count the tests of $file, which gpu_gate_skip.txt leaves out on $1"; return 1; }
         printf 'left out on %s: %s (%s tests)\n' "$1" "$file" "$n"
         SKIP_ARGS+=("--ignore=$file") SKIP_N=$((SKIP_N + n))
     done < <(compass_gpu_skip_lines "$1")
+}
+
+# compass_marked_files ROOT PATH...: the test files under PATH..., relative to
+# the tree ROOT, that hold a capability-marked case, one a line. Where a GPU
+# target's nodes hold no driver-run inputs, such a case would skip, and a marked
+# case that skips fails (tests/compass/driver_run_skips.py), so gate_gpu.sh and
+# gate_targeted.sh leave these files out there: the CPU gate runs them.
+compass_marked_files() {
+    local root=$1
+    shift
+    (cd "$root" && python -m pytest "$@" --collect-only -q -p no:cacheprovider --rootdir "$root" -m capability 2>/dev/null) |
+        sed -n 's/::.*//p' | sort -u
 }
 
 # compass_cargo_lock MESH: copies into atomesh's directory MESH, unless it has
@@ -725,14 +781,15 @@ compass_sim_router_refusal() {
 }
 
 # compass_on_arch RUN_FILE: the words ahead of `-m MODULE` that start a simulated
-# server under on_arch on RUN_FILE's machine's arch, as `compass run` starts its
-# own (compass/engines/atom/drive/serve.py); none when RUN_FILE names no machine.
+# server under on_arch at the arch ATOM builds RUN_FILE's model at, as `compass
+# run` starts its own (compass/engines/atom/drive/serve.py); none when RUN_FILE
+# names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
 from atom.compass.drive.serve import ON_ARCH
-from atom.compass.run import _machine
+from atom.compass.runner.overrides import build_arch
 run = json.load(open(sys.argv[1]))
-"machine" in run and print(*ON_ARCH, _machine(run).value("device.arch"))' "$1"
+"machine" in run and print(*ON_ARCH, build_arch(run))' "$1"
 }
 
 # compass_wait_up WHAT PID URL [CHECK...]: return once URL answers; exit 1 if
@@ -752,8 +809,9 @@ compass_wait_up() {
 
 # compass_gpus hip|smi LIST: the comma-separated GPUs LIST names, as HIP's
 # ordinals (`hip`, LIST in rocm-smi's indexes) or as rocm-smi's indexes (`smi`,
-# LIST in HIP's ordinals), mapped by `compass/engines/atom/drive/gpu.py`'s
-# `hip_visible` and `smi_gpus`, which read ROCR_VISIBLE_DEVICES. A GPU they
+# LIST in HIP's ordinals), mapped by `compass/cost/node.py`'s `hip_visible`
+# and `compass/tools/drive/gpu.py`'s `smi_gpus`, which read
+# ROCR_VISIBLE_DEVICES. A GPU they
 # cannot map, or one the mask hides from HIP, fails, naming why. Runs this
 # tree's atom from /, so neither the caller's directory nor its PYTHONPATH
 # picks another checkout's.
@@ -761,7 +819,8 @@ compass_gpus() {
     local root
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
     (cd / && PYTHONPATH=$root python3 -c 'import argparse, sys
-from atom.compass.drive.gpu import GpuRefusal, _gpus, hip_visible, smi_gpus
+from compass.cost.node import GpuRefusal, _gpus, hip_visible
+from compass.tools.drive.gpu import smi_gpus
 try:
     print({"hip": hip_visible, "smi": smi_gpus}[sys.argv[1]](_gpus(sys.argv[2])))
 except (GpuRefusal, argparse.ArgumentTypeError) as refused:

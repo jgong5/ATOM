@@ -25,12 +25,13 @@ from test_run_step_grid import DOCUMENT
 
 from atom.compass import cli
 from atom.compass import run as compass_run
-from atom.compass.advice import check, dashboard, results, space
+from atom.compass.advice import dashboard, results, space
 from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
-from atom.compass.bench import ops
 from atom.compass.drive import runfile
 from atom.compass.validate import bound
+from compass.cost import node
 from compass.engines.atom import topology
+from compass.engines.atom.advice import check
 
 FLOOR = topology.HOP_FLOOR_S
 #: What `lacking` prints of the stand-in's unclassified module.
@@ -51,7 +52,7 @@ def walked(stubbed, monkeypatch):  # noqa: F811
         return held.modules
 
     monkeypatch.setattr(bound, "walked", walk)
-    monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
     return held
 
 
@@ -255,8 +256,8 @@ def test_the_results_and_dashboard_name_the_backend_and_a_coverage_report_no_com
     held = results.results(expansion, judged, found, outcome, out)
 
     assert held["backend"] == compass_run.STEP_ROOFLINE
-    assert held["recommendation"] == "a-c1"
-    assert "Laws: none; the step roofline alone priced every step." in held["text"]
+    # No bound: both meet the SLO, the coverage report's mark beside its refusal.
+    assert [r["slo_mark"] for r in held["rows"]] == ["met", "met"]
     p = held["rows"][1]
     assert p["refusal"].startswith("coverage report: ") and p["made_by"] == []
     assert {s["covered"] for s in p["shares"].values()} == {None}
