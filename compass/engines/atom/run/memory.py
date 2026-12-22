@@ -43,6 +43,7 @@ from compass.cost.artifacts import (
     member_name,
 )
 from compass.cost.artifacts.store import ENTRY_FILE
+from compass.cost.memory.carried import match
 from compass.cost.memory.readings import ASSUMED, MemoryReadings
 
 STEM, EXTENSION = "readings", "json"
@@ -161,53 +162,27 @@ def carried_by(law: dict, where: str) -> dict | None:
     return {**law[LAW_MEMBER], "atom": atom, "law": where}
 
 
-def _differ(ours: dict, theirs: dict) -> list[str]:
-    """The key fields `theirs` differs from `ours` in, the engine config's by
-    name, as ``engine_config.<name>``."""
-    fields = sorted(ours.keys() | theirs.keys())
-    differ = [f for f in fields if theirs.get(f) != ours.get(f)]
-    if "engine_config" not in differ:
-        return differ
-    mine, held = (json.loads(k.get("engine_config") or "{}") for k in (ours, theirs))
-    names = [n for n in sorted(mine.keys() | held.keys()) if mine.get(n) != held.get(n)]
-    return [f for f in differ if f != "engine_config"] + [
-        f"engine_config.{n}" for n in names
-    ]
-
-
 def _carried(carried, key: Key, at, missed: ArtifactRefusal) -> MemoryReadings:
     """The readings at `key` among the law files' `carried`, rank `at`'s
     member, or a refusal naming the fields the nearest differ in; `missed` is
     the store's refusal, which a refusal here names too."""
     from compass.engines.atom.run import atom_digest
 
-    ours, nearest = key.values, None
-    for law in carried:
-        differ = _differ(ours, law["key"])
-        if not differ:
-            if (theirs := law["atom"]) != (here := atom_digest()):
-                raise ArtifactRefusal(
-                    Rule.RESOLUTION,
-                    f"{missed.what}, and {law['law']}'s readings at it are at ATOM "
-                    f"digest {theirs}, its host key's, and this tree's is {here}",
-                    "a law file loads only at the tree its host key names",
-                )
-            source = f"{law['law']}'s {LAW_MEMBER}"
-            member = law["members"].get(member_name(STEM, at, EXTENSION))
-            read = MemoryReadings.from_member(member, source)
-            if not read.assumed:
-                raise ValueError(
-                    f"{source} states no assumed: it was measured elsewhere"
-                )
-            return read
-        if nearest is None or len(differ) < len(nearest[1]):
-            nearest = law["law"], differ
-    raise ArtifactRefusal(
-        Rule.RESOLUTION,
-        f"{missed.what}, and the readings {nearest[0]} carries differ in "
-        f"{', '.join(nearest[1])}",
-        "compass measure memory takes readings at this key",
-    )
+    remedy = "compass measure memory takes readings at this key"
+    law = match(carried, key, missed.what, remedy)
+    if (theirs := law["atom"]) != (here := atom_digest()):
+        raise ArtifactRefusal(
+            Rule.RESOLUTION,
+            f"{missed.what}, and {law['law']}'s readings at it are at ATOM "
+            f"digest {theirs}, its host key's, and this tree's is {here}",
+            "a law file loads only at the tree its host key names",
+        )
+    source = f"{law['law']}'s {LAW_MEMBER}"
+    member = law["members"].get(member_name(STEM, at, EXTENSION))
+    read = MemoryReadings.from_member(member, source)
+    if not read.assumed:
+        raise ValueError(f"{source} states no assumed: it was measured elsewhere")
+    return read
 
 
 def main(argv=None) -> None:
