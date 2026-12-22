@@ -516,8 +516,8 @@ class StepRooflineBackend(CostBackend):
         tail = min(rows[0].query_tokens, m.replay)
         # A data-parallel group's MoE gathers at least this rank's tail rows.
         gathered = tail if view.moe_routed_rows is not None else None
-        rows = (RequestShape(tail, tail, False),)
-        return BatchView(rows, moe_routed_rows=gathered, moe_tokens=gathered), tail
+        shape = (RequestShape(tail, tail, False),)
+        return BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered), tail
 
     def _serial(self, m: Module, view: BatchView, drafting: bool):
         """A serial drafter's passes on this step, each as the module it runs
