@@ -10,7 +10,10 @@
 set -u
 NAME=$1 QUEUE=$2 PER=$3 G=$4 T=$5 P=$6
 H=$HOME/agent_team/5372 AGP=/shared/amdgpu/home/perzhang_qle/aac-pool/bin/agp
-W=/media/NVME/var/tmp/$USER/5372/$NAME
+W=/media/NVME/var/tmp/$USER/5372/$NAME S=${SPIKE:-$H/spike}
+# RUN=rl791: QUEUE holds #791 points (aac_rl791.sh), run from SPIKE; else screen points (aac_screen.sh).
+if [ "${RUN:-screen}" = rl791 ]; then CP=xingjche_5372_rl791_ OB=rl791/runs OK='EXIT client=0 server=0'
+else CP=xingjche_5372_ OB=screen OK='EXIT client=0 deploy=0'; fi
 mkdir -p "$H/lanes" "$H/results"
 log() { echo "$(date -u +%FT%TZ) $NAME: $*" >> "$H/lanes/$NAME.log"; }
 on() { timeout 300 ssh -n -o BatchMode=yes -o ConnectTimeout=30 "mi355-gpu-$NODE" "$@"; }
@@ -44,8 +47,13 @@ EOF
   log "CPU_IDs $ids: $(grep -c . <<< "$slots") slots of $PER: $(tr '\n' ' ' <<< "$slots")"
   img=docker.io/rocm/atom-dev@sha256:dfab939840610124989d4864fbf7e3e0c5a786ab16c25acfa41c74e939d25d37
   on "podman image exists $img || podman pull -q $img > /dev/null" || { log "image pull failed"; }
+  # A #791 point reads its arm's tree and its own copy of the stores on the node (one copy an arm, under a lock).
+  [ "${RUN:-screen}" = rl791 ] && on "R=/media/NVME/var/tmp/\$USER/5372/rl791; mkdir -p \$R/tree && cd \$R && flock prep.lock bash -c '
+    [ -d tree/fb7ec3a15/ATOM ] || tar -C tree -xf \$HOME/agent_team/5372/rl791_trees/rl791_trees.tar
+    for a in 3d18e7b51 fb7ec3a15; do [ -d stores/\$a/stores/hcT6PF_hkbc ] || { mkdir -p stores/\$a && tar -C stores/\$a -xf \$HOME/agent_team/5372/rl791_stores/rl791_stores.tar; }; done'" &&
+    log "rl791 trees and stores ready on the node"
   on "mkdir -p $W && cp $QUEUE $W/queue.txt && printf '%s\n' $(tr '\n' ' ' <<< "$slots") > $W/slots.txt && cd $W &&
-    setsid nohup taskset -c $all bash $H/spike/aac_queue.sh $W/queue.txt $W/slots.txt \
+    RUN=${RUN:-screen} setsid nohup taskset -c $all bash $S/aac_queue.sh $W/queue.txt $W/slots.txt \
     > $W/queue.out 2>&1 < /dev/null &" || { log "queue start failed"; }
   log "queue started in $W"
 fi
@@ -56,21 +64,21 @@ while :; do
   $AGP mine 2> /dev/null | grep -q "^$LEASE " || { log "lease $LEASE is gone (time limit?): lane exits"; exit 1; }
   if (($(date +%s) > end - 1200)); then
     # Twenty minutes before the Slurm limit: the queue stops, its running points are cut and named.
-    on "pkill -f 'aac_queue.sh $W/queue.txt'; cd $W && for p in \$(cat queue.txt.started); do c=xingjche_5372_\${p%/*}_\${p#*/}; podman container exists \$c && podman stop -t 30 \$c > /dev/null && echo \$p; done" > "$H/lanes/$NAME.cut"
+    on "pkill -f 'aac_queue.sh $W/queue.txt'; cd $W && for p in \$(cat queue.txt.started); do c=$CP\${p%/*}_\${p#*/}; podman container exists \$c && podman stop -t 30 \$c > /dev/null && echo \$p; done" > "$H/lanes/$NAME.cut"
     log "Slurm limit near: cut $(tr '\n' ' ' < "$H/lanes/$NAME.cut")"
     on "echo drained >> $W/queue.txt.log"
   fi
   on "grep -q drained $W/queue.txt.log" || continue
   n=$(on "podman ps -q --filter name=xingjche_5372_ | wc -l")
   # A container of another lane's queue may share the node; wait only on this queue's points.
-  mine=$(on "cd $W && for p in \$(cat queue.txt.started); do podman container exists xingjche_5372_\${p%/*}_\${p#*/} && echo \$p; done" | wc -l)
+  mine=$(on "cd $W && for p in \$(cat queue.txt.started); do podman container exists $CP\${p%/*}_\${p#*/} && echo \$p; done" | wc -l)
   [ "$mine" = 0 ] || continue
-  rows=$(on "cd $W && for p in \$(cat queue.txt.started); do d=/media/NVME/var/tmp/\$USER/5372/screen/\$p; [ -s \$d/artifacts/profile_export_aiperf.json ] && echo \$d; done | xargs -r python3 \$HOME/agent_team/5372/in/share_nfs/xingjche/dsv41roof/bin/summ.py")
+  rows=$(on "cd $W && for p in \$(cat queue.txt.started); do d=/media/NVME/var/tmp/\$USER/5372/$OB/\$p; [ -s \$d/artifacts/profile_export_aiperf.json ] && echo \$d; done | if [ $CP = xingjche_5372_ ]; then xargs -r python3 \$HOME/agent_team/5372/in/share_nfs/xingjche/dsv41roof/bin/summ.py; else cat; fi")
   echo "$rows" > "$H/results/$NAME.jsonl"
-  ok=$(on "cd $W && for p in \$(cat queue.txt.started); do grep -h 'EXIT client=0 deploy=0' /media/NVME/var/tmp/\$USER/5372/screen/\$p.logs/sim.log; done" | wc -l)
+  ok=$(on "cd $W && for p in \$(cat queue.txt.started); do grep -h '$OK' /media/NVME/var/tmp/\$USER/5372/$OB/\$p.logs/sim.log; done" | wc -l)
   total=$(on "wc -l < $W/queue.txt.started")
-  log "drained: $ok of $total points EXIT client=0 deploy=0, $(grep -c . <<< "$rows") summary rows ($n containers of 5372 on the node)"
-  $AGP release "$LEASE" --note "#5372 screen $NAME: $ok of $total points finished clean" >> "$H/lanes/$NAME.log" 2>&1
+  log "drained: $ok of $total points $OK, $(grep -c . <<< "$rows") summary rows ($n containers of 5372 on the node)"
+  $AGP release "$LEASE" --note "#5372 $NAME: $ok of $total points finished clean" >> "$H/lanes/$NAME.log" 2>&1
   log "released $LEASE (rc $?)"
   exit 0
 done
