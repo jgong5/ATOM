@@ -324,7 +324,8 @@ class Module:
     `ranks` the group of the
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
-    `wire` the formats a `moe`'s all-to-all dispatch and combine send;
+    `wire` the formats a `moe`'s all-to-all dispatch and combine send, or its
+    data-parallel gather and reduce-scatter;
     `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
     indexer scores at; `replay`
     the rows of each finishing request a replayed prefill runs it on, 0 for

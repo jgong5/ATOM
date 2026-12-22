@@ -220,16 +220,18 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     of the rows' input, output, top-k ids and weights; the gate-up output
     never leaves it.
     On one data-parallel rank the output is all-reduced over the module's
-    `ranks`, 1 where its block leaves that to the next norm. Over a group, the
-    hidden states and router logits are gathered and the output scattered
-    back; under expert parallelism MoRI sends each of this rank's real tokens
-    once to every rank holding one of its experts, and back: a pad row routes
-    to no expert, so it goes to no rank. Merged over a prefill context-parallel
-    group, on a split prefill the experts run on the group's rows, each rank's
-    `tokens` rows gathered in bf16 with their top-k weights and ids, and the
-    output is reduce-scattered back; on any other step they run on the step's
-    rows and the output is all-reduced over the group. The all-reduce over
-    `ranks` follows.
+    `ranks`, 1 where its block leaves that to the next norm. Over a group,
+    each row, routed on the rank that holds it, is gathered in `wire`'s first
+    format with its top-k weights and ids (`dp_gather_routed_rows`), a
+    quantized wire's scales left out, a lower bound, and the output is
+    scattered back in bf16; under expert parallelism MoRI sends each of this
+    rank's real tokens once to every rank holding one of its experts, and
+    back: a pad row routes to no expert, so it goes to no rank. Merged over a
+    prefill context-parallel group, on a split prefill the experts run on the
+    group's rows, each rank's `tokens` rows gathered in bf16 with their top-k
+    weights and ids, and the output is reduce-scattered back; on any other
+    step they run on the step's rows and the output is all-reduced over the
+    group. The all-reduce over `ranks` follows.
     """
     experts, local, k, inter, hidden, ranks, dp, _, held = m.dims[:9]
     shared = m.dims[9] if len(m.dims) > 9 else 0
@@ -260,7 +262,7 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
             out = allreduce(m.pcp, tokens * hidden * act) + out
         return Work(), work, out
     if local == experts:
-        gather = allgather(dp, rows * (hidden + experts) * act)
+        gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
         return gather, work, reduce_scatter(dp, rows * hidden * act)
     own = sum_tokens(view.requests)
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
