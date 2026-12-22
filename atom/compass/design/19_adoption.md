@@ -1072,9 +1072,13 @@ counts as missing (`-`).
 D140.1 as landed takes the estimate's first 12 at both budgets, level 6's eight and level
 8's first four, six pairs differing only in the prefill; none met where #5032 ran them, 9
 of the 12, and P TP1.PP4 + D DEP4 is the 17th. Under the side rule it is the 10th, and the
-three before it #5032 did not run could only meet sooner. At 12 GPUs it is within the budget
-as a ceiling and beats the cell's level-10 1P3D (46,535) and the 2P1D reference (42,196).
-The rule adds no point: both cells stop at 12, as before.
+three before it #5032 did not run could only meet sooner. At 12 GPUs it is an 8-GPU
+deployment of the 12-GPU cell, using 8 of the 12 GPUs, which the budget allows since no
+deployment has to fill it (D140). It beats the cell's level-10 1P3D (46,535) and the 2P1D
+reference (42,196), and once it is B*, level 12's B1 with its margin, 42,850, below its
+59,017, bounds the 2P1D out by proof. The 12-GPU named result is any deployment meeting the
+SLO within the ceiling, as [restated on #5318](https://github.com/jgong5/ATOM/issues/5318#issuecomment-7939766726). The rule adds no point: both cells
+stop at 12, as before.
 
 At c = 1 and c = 16, round 1 at 5c0bbac89 holds at both budgets a deployment #5032 ran
 meeting the SLO (c = 1 P TP1.PP4 + D DEP1 1P1D, 0.215 s; c = 16 P TP1.PP4 + D TEP2 1P1D,
@@ -3592,8 +3596,19 @@ summaries (scenario 26); README principles 6, 7, 8 and 10.
   behind D TEP2 x1 (16.03 s), and the 2P1D (0.43 s) behind one prefill's D TP4.ICP x1 (6.98
   s); a tie within the estimate's margin, 21.3%, is a width with no TTFT basis.
 - The walk past 12 points while none meets: the requirement fixes the ceiling, and in the
-  estimate's order the first point measured meeting is the 17th at 8 GPUs and the 39th at
-  12 (the 2P1D the 101st), 5 and 27 points more at 2.7 to 6.4 CPU hours each.
+  estimate's order the first point measured meeting is P TP1.PP4 + D DEP4 1P1D, the 17th at
+  both budgets (at 12 GPUs the 1P3D is the 39th and the 2P1D the 101st), 5 points more at
+  2.7 to 6.4 CPU hours each.
+- While none meets, the frontier on the prefill load and the decode side's largest ratio,
+  the open deployments no other is below on both, in the estimate's order, as D140's
+  frontier does on two other values: replayed on scenario 28 it takes P TP1.PP4 + D DEP4
+  1P1D 9th at 8 GPUs and 4th at 12, sooner than the rule. It orders by the two ratios
+  scenario 28 shows do not separate met from missed, so its reach rests on how their
+  decimals fall: at 12 GPUs P TP1.PP4 + D DEP4 1P1D (decode KV 0.1041) stays on it because
+  the two 2P1D on D DEP4, never simulated, sit at 0.1045; at 8 GPUs its second round is P
+  TEP1.PP4 + D DP2, both sides round 1's, and the two D TEP2 1P1D, the lowest loads, all
+  measured missing (12.78 to 16.03 s). The side rule rests on what the verdicts followed,
+  not on a ratio.
 - A TTFT queueing term in the estimate: the gap from TTFT0's 0.094 s to the measured 3.27 to
   16.03 s is the prefill queue under AgentX's bursts, the Store's loads past their lease
   and the decode side's admission; a model of it is fitted on simulations, which D139
@@ -3732,8 +3747,8 @@ shortlist. For D140.2, one entry a space and every other world's pairs refused: 
 
 For the Ruling on #5318, the walk's order kept and the ceiling lifted while none meets, one
 condition in `Cell.plan`. It fails the requirement's 12-point cap, which D140.1 keeps: in
-the estimate's order the first point #5032 measured meeting is the 17th at 8 GPUs and the
-39th at 12 (scenario 28).
+the estimate's order the first point #5032 measured meeting, P TP1.PP4 + D DEP4 1P1D, is
+the 17th at both budgets (scenario 28).
 
 ---
 
@@ -3803,11 +3818,14 @@ against the config file
 - **The case may stop at the ceiling.** Scenario 26: with B* below 64,082, at least 20
   deployments stay open at c = 64. Whether a 6-GPU deployment meets TTFT p90 5 s decides
   it, which the cell's round 1 shows.
-- **D140.1's sides while none meets rest on two cells of one model.** On #5032's c = 64
-  cells the verdict followed the sides (scenario 28); whether trying each side once reaches
-  a meeting point within 12 points elsewhere is not measured, and no measurement short of
-  other cells' searches settles it. The order skips nothing, so a wrong one costs points,
-  not a proof, and the case's lines name each round's sides.
+- **D140.1's sides while none meets rest on one walk of one model.** #5032's two c = 64
+  cells take the same 12 points under the rule, so scenario 28 is one walk, on which the
+  verdict followed the sides; whether trying each side once reaches a meeting point within
+  12 points elsewhere is not measured, and no measurement short of other cells' searches
+  settles it. What would show it wrong: a cell whose 12 points end with none meeting while
+  a deployment it left open meets. The case's 12-GPU cell is the first chance to see one,
+  its lines naming each round's sides; the order skips nothing, so a wrong one costs points,
+  not a proof.
 - **D140.2's world-2 entry and P TP1.PP2.** One entry a world served world 4's forms at
   589b8cea1; whether the entry recorded at P TP2 serves TP1.PP2's ranks is unmeasured, and
   its start refuses it by name if not.
