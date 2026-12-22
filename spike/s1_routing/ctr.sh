@@ -28,14 +28,16 @@ if [ -n "$ROCR" ]; then
     DEV+=(--device /dev/kfd --device /dev/dri --group-add keep-groups -e ROCR_VISIBLE_DEVICES="$ROCR")
     # FlyDSL's AOT builds outlive the container, so a point's first traffic compiles nothing: a point whose
     # servers compile is left out of every fit (pair/record.sh's JIT gate).
+    # ATOM's and torch's compile caches too, in place of the node's.
     DEV+=(-v "$H/agent_team/5333/flydsl_cache:/app/aiter-test/aiter/jit/flydsl_cache")
+    CACHE=$H/agent_team/5333/cache_root
 else
     DEV+=(-v "$N/empty_kfd:/sys/class/kfd:ro")
 fi
 podman rm -f "$NAME" > /dev/null 2>&1 || true
 podman run -d --name "$NAME" --network host --ipc host --ulimit nofile=1048576:1048576 --ulimit memlock=-1:-1 \
     --cap-add IPC_LOCK --cap-add SYS_NICE "${DEV[@]}" -v "$N:$N" -v "$H/agent_team:$H/agent_team" \
-    -v "$H/.ssh:/root/.ssh:ro" -v "$W:/models/dsv41:ro" -v "$N/cache/root:/root/.cache" \
+    -v "$H/.ssh:/root/.ssh:ro" -v "$W:/models/dsv41:ro" -v "${CACHE:-$N/cache/root}:/root/.cache" \
     -v "$N/cache/triton:/root/.triton" -v "$H/aacspk/reaper.py:/reaper.py:ro" \
     --entrypoint python3 "$IMG" -u /reaper.py > /dev/null
 podman exec "$NAME" bash -c 'git config --global --add safe.directory "*"; ibv_devinfo -l 2>&1 | head -1'
