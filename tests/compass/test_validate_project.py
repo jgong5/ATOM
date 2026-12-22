@@ -20,6 +20,7 @@ from test_validate_bound import LINES, _main, drafted, graph, record
 from atom.compass.artifacts import ArtifactStore, Kind, Topology
 from atom.compass.backends.step_roofline import StepRooflineBackend
 from atom.compass.capture.forward import _config
+from atom.compass.run import modules as run_modules
 from atom.compass.run.step_grid import LEVEL, keyed
 from atom.compass.spec import MachineSpec
 from atom.compass.validate import bound, project
@@ -100,7 +101,7 @@ def _priced_here(monkeypatch, drafter=None):
         parallel_config=SimpleNamespace(data_parallel_size=1),
     )
     tree = SimpleNamespace(modules=list)
-    monkeypatch.setattr(bound, "_build", lambda *a: (config, tree))
+    monkeypatch.setattr("atom.compass.run.modules._build", lambda *a: (config, tree))
     monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
     monkeypatch.setattr("atom.compass.run.modules.drafter", lambda config: None)
     monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
@@ -180,7 +181,10 @@ def test_a_cell_at_atoms_default_level_names_no_level_in_its_engine(
     monkeypatch.setattr("atom.compass.run.step_grid.keyed", keyed)
     monkeypatch.setattr("aiter.jit.utils.chip_info.get_gfx", lambda: "gfx950")
     tree = SimpleNamespace(modules=list)
-    monkeypatch.setattr(bound, "_build", lambda m, tp, a, *_: (_config(m, tp, a), tree))
+    monkeypatch.setattr(
+        "atom.compass.run.modules._build",
+        lambda m, tp, a, *_: (_config(m, tp, a), tree),
+    )
     model = tmp_path / "qwen3"
     model.mkdir()
     (model / "config.json").write_bytes(QWEN.read_bytes())
@@ -197,8 +201,10 @@ def test_main_reads_a_records_atom_arguments_from_its_run_json(monkeypatch, tmp_
     """Less the server's and `--model`; a record whose run.json names none is
     refused alone and priced under its own `--` group."""
     _priced_here(monkeypatch)
-    build, built = bound._build, []
-    monkeypatch.setattr(bound, "_build", lambda *a: built.append(a[2]) or build(*a))
+    build, built = run_modules._build, []
+    monkeypatch.setattr(
+        "atom.compass.run.modules._build", lambda *a: built.append(a[2]) or build(*a)
+    )
     served, bare = (ran(tmp_path / n, LINES[i : i + 1]) for i, n in enumerate("ab"))
     line = ["compass", "record", "--out", str(served), "--", "--model", "/there"]
     line += ["--enable-tbo", "--tool-call-parser", "qwen3"]

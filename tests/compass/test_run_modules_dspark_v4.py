@@ -49,7 +49,7 @@ V4 = json.loads((HERE / "deepseek_v4_pro_config.json").read_text()) | {
 BUILD = """
 import dataclasses, json, sys
 root, dpa = sys.argv[1], sys.argv[2] == "1"
-from atom.compass.validate.bound import _build
+from atom.compass.run.modules import _build
 args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--num-speculative-tokens", "5"]
 config, tree = _build(root + "/model", 8, args + ["--enable-dp-attention"] * dpa,
                       "gfx950", root)

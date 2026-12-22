@@ -425,7 +425,7 @@ def _ep_width(atom_args, machine) -> int:
 
 
 def _built_ep_width(atom_args, arch: str) -> int:
-    from compass.engines.atom.validate.bound import _build
+    from compass.engines.atom.run.modules import _build
 
     engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
     with tempfile.TemporaryDirectory(prefix="compass-run-ep-") as tmpdir:
