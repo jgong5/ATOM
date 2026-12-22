@@ -79,7 +79,7 @@ def test_a_dp_prefill_replays_its_decoder_as_one_rank_does(spec):
 CELL_A = """
 import dataclasses, json, sys
 root = sys.argv[1]
-from atom.compass.validate.bound import _build
+from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "fp8", "--index-cache-dtype", "fp8",
         "--enable-dp-attention", "--moe-backend", "standard",
         "--method", "dspark", "--num-speculative-tokens", "5"]
