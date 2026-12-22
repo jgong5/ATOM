@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """GLM-5.3-Flash's meta build under the step roofline (#4186, #3984).
 
-`validate.bound._build` remaps the quantization config's layer names before it
+`run.modules._build` remaps the quantization config's layer names before it
 builds, as ATOM's runner does, so GLM-5.3-Flash's KDA in-projection fusion
 builds on the meta device; `walk` then classifies every module of its target
 and of its MTP drafter (`Glm5NextMTP`, a serial drafter): each layer's two

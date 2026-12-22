@@ -61,6 +61,10 @@ PTL_CHANGES = "ptl_changes"
 RAW = "profile_export_raw.jsonl"
 #: A client run's export, beside aiperf's raw records.
 NAME = "client_run.json"
+#: aiperf's export of the client run a `record` or `run` directory grades.
+EXPORT = "artifacts/profile_export_aiperf.json"
+#: The export of the client run a `record` or `run` directory grades.
+CLIENT_RUN = f"artifacts/{NAME}"
 #: The file in a real run's record directory holding when its workload was sent
 #: and when the server admitted each request.
 ARRIVALS = "arrivals.json"

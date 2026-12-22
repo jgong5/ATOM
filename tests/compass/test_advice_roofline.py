@@ -28,7 +28,6 @@ from atom.compass import run as compass_run
 from atom.compass.advice import dashboard, results, space
 from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
 from atom.compass.drive import runfile
-from atom.compass.validate import bound
 from compass.cost import node
 from compass.engines.atom import topology
 from compass.engines.atom.advice import check
@@ -51,7 +50,7 @@ def walked(stubbed, monkeypatch):  # noqa: F811
         held.calls.append(atom_args)
         return held.modules
 
-    monkeypatch.setattr(bound, "walked", walk)
+    monkeypatch.setattr("atom.compass.run.modules.walked", walk)
     monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
     return held
 
