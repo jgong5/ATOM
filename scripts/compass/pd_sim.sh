@@ -42,7 +42,8 @@
 #                       reads them (defaults random, random, none)
 #   ROUTER_ARGS         `atomesh launch` arguments, word-split, in place of those
 #                       three's: a recipe's own, as deploy.sh takes them, the
-#                       router's wall-clock detectors switched off by the caller;
+#                       router's wall-clock detectors switched off by the caller
+#                       and --backend atom among them;
 #                       refused, exit 2, as deploy.sh refuses them
 #                       (compass_sim_router_refusal); --dp-aware among them
 #                       makes the router LP `router`
