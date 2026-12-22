@@ -606,6 +606,77 @@ def test_an_lp_keeps_the_clock_it_reached_before_the_end(started):
     assert (rt.now, rt.before_inf) == (INF, 2.75)
 
 
+def test_a_read_is_prometheus_merge_of_the_families_as_the_files_grow(files):
+    """Read after read, as a process's files take new series and new values,
+    `_merged` returns each sampled family as prometheus_client's own merge of
+    the same files does, and no family no sampler writes: a histogram, a
+    counter and a ``livemostrecent`` gauge of `FAMILIES`, beside a counter
+    of none, a series a request."""
+    import glob
+    import os
+
+    from prometheus_client import Counter, Histogram
+
+    names = {name for kind in metrics.FAMILIES.values() for name in kind}
+    forward = Histogram("atom:gpu_forward_seconds", "d", ["model"], registry=None)
+    tokens = Counter("atom:prefill_batch_tokens", "e", ["model"], registry=None)
+    context = Gauge(
+        "atom:prefill_request_context_tokens",
+        "s",
+        ["request"],
+        registry=None,
+        multiprocess_mode="livemostrecent",
+    )
+    unsampled = Counter("atom:not_sampled", "n", ["request"], registry=None)
+    pid = os.getpid()
+    for i in range(4):
+        forward.labels("m").observe(0.25 * i)
+        tokens.labels("m").inc(64 + i)
+        context.labels(str(i)).set(100 + i)
+        unsampled.labels(str(i)).inc()
+        read = glob.glob(str(files / f"*_{pid}.db"))
+        merged = [m for m in MultiProcessCollector.merge(read) if m.name in names]
+        assert metrics._merged([pid]) == merged
+        assert {m.name for m in merged} == {
+            "atom:gpu_forward_seconds",
+            "atom:prefill_batch_tokens",
+            "atom:prefill_request_context_tokens",
+        }
+
+
+def test_a_file_replaced_under_its_name_is_parsed_anew(files, monkeypatch, tmp_path):
+    """A process's file replaced under its name, as a process that takes the
+    pid of an ended one writes it, is read from its start: `_merged` returns
+    prometheus_client's merge of the new file, not the entries parsed from
+    the old one, even where the new file holds more bytes."""
+    import os
+
+    from prometheus_client import Counter
+
+    names = {name for kind in metrics.FAMILIES.values() for name in kind}
+    pid = 4242
+    name = f"counter_{pid}.db"
+
+    def life(directory, labels):
+        monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(directory))
+        monkeypatch.setattr(values, "ValueClass", values.MultiProcessValue(lambda: pid))
+        tokens = Counter("atom:prefill_batch_tokens", "e", ["model"], registry=None)
+        for i, label in enumerate(labels):
+            tokens.labels(label).inc(64 + i)
+
+    life(files, ["a", "b"])
+    first = metrics._merged([pid])
+    other = tmp_path / "other"
+    other.mkdir()
+    life(other, ["c", "d", "e"])
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(files))
+    os.replace(other / name, files / name)
+    merged = [
+        m for m in MultiProcessCollector.merge([str(files / name)]) if m.name in names
+    ]
+    assert metrics._merged([pid]) == merged != first
+
+
 def test_a_sample_that_moves_its_lp_s_clock_is_refused(monkeypatch, files, started):
     """A sample whose collection moved the LP's clock raises and leaves the
     LP's hand-in a reason."""

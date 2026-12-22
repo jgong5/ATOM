@@ -24,8 +24,11 @@ which replaces a point at that instant (`Sampler.final`).
 import functools
 import glob
 import gzip
+import json
 import math
+import mmap
 import os
+import struct
 from array import array
 from pathlib import Path
 from types import SimpleNamespace
@@ -202,10 +205,106 @@ def _points(labels: list, points: array):
 
 
 def _merged(pids) -> list:
-    """The instruments in the multiprocess files of processes `pids`."""
-    directory = os.environ["PROMETHEUS_MULTIPROC_DIR"]
-    files = [f for p in pids for f in glob.glob(os.path.join(directory, f"*_{p}.db"))]
-    return list(MultiProcessCollector.merge(files))
+    """The instruments of the `FAMILIES` in the multiprocess files of
+    processes `pids`, as `MultiProcessCollector.merge` returns them."""
+    return _FILES.merge(pids)
+
+
+class _Files:
+    """`MultiProcessCollector.merge` of the families `names`, each file's keys
+    parsed once.
+
+    `merge` parses every key of every file at every sample, and the files hold
+    every instrument the process made, some a series a request. This reads
+    what it reads: the same files in the same order, each entry's value and
+    time where the file holds them, and builds `_read_metrics`' families from
+    the entries of the families `names` alone, so `_accumulate_metrics`
+    returns each of those families as `merge` does, and no other family. An
+    entry's key and the offset of its value never move once written (a file
+    only appends), so a file's entries are parsed once, past the bytes parsed
+    at its last read; a file replaced under its name is parsed anew."""
+
+    def __init__(self, names) -> None:
+        self.names = frozenset(names)
+        # By path: the file's identity, the bytes parsed, and per entry the
+        # offset of its value and its parsed key, None for a family not read.
+        self.files: dict[str, tuple[tuple, int, list]] = {}
+        # By family name and file type: whether `names` holds the family.
+        self.wanted: dict[tuple, bool] = {}
+
+    def merge(self, pids) -> list:
+        directory = os.environ["PROMETHEUS_MULTIPROC_DIR"]
+        files = [
+            f for p in pids for f in glob.glob(os.path.join(directory, f"*_{p}.db"))
+        ]
+        metrics = {}
+        for f in files:
+            parts = os.path.basename(f).split("_")
+            typ = parts[0]
+            try:
+                with open(f, "rb") as fp:
+                    st = os.fstat(fp.fileno())
+                    data = fp.read(mmap.PAGESIZE)
+                    used = _INT.unpack_from(data, 0)[0]
+                    if used > len(data):
+                        data += fp.read(used - len(data))
+            except FileNotFoundError:
+                if typ == "gauge" and parts[1].startswith("live"):
+                    continue
+                raise
+            entries = self._entries(f, (st.st_dev, st.st_ino), typ, data, used)
+            for pos, parsed in entries:
+                if parsed is None:
+                    continue
+                metric_name, name, labels_key, help_text = parsed
+                value, timestamp = _TWO_DOUBLES.unpack_from(data, pos)
+                metric = metrics.get(metric_name)
+                if metric is None:
+                    metric = Metric(metric_name, help_text, typ)
+                    metrics[metric_name] = metric
+                if typ == "gauge":
+                    metric._multiprocess_mode = parts[1]
+                    pid = parts[2][:-3]
+                    metric.add_sample(
+                        name, labels_key + (("pid", pid),), value, timestamp
+                    )
+                else:
+                    metric.add_sample(name, labels_key, value)
+        return list(MultiProcessCollector._accumulate_metrics(metrics, True))
+
+    def _entries(self, path: str, ident: tuple, typ: str, data, used: int) -> list:
+        """`path`'s entries, those past the bytes parsed before parsed now."""
+        known = self.files.get(path)
+        if known is None or known[0] != ident or known[1] > used:
+            known = (ident, 8, [])
+        _, pos, entries = known
+        while pos < used:
+            encoded_len = _INT.unpack_from(data, pos)[0]
+            if encoded_len + pos > used:
+                raise RuntimeError("Read beyond file size detected, file is corrupted.")
+            pos += 4
+            key = data[pos : pos + encoded_len].decode("utf-8")
+            pos += encoded_len + (8 - (encoded_len + 4) % 8)
+            metric_name, name, labels, help_text = json.loads(key)
+            want = self.wanted.get((metric_name, typ))
+            if want is None:
+                want = Metric(metric_name, help_text, typ).name in self.names
+                self.wanted[(metric_name, typ)] = want
+            parsed = None
+            if want:
+                parsed = (metric_name, name, tuple(sorted(labels.items())), help_text)
+            entries.append((pos, parsed))
+            pos += 16
+        self.files[path] = (ident, pos, entries)
+        return entries
+
+
+#: A file's used bytes and an entry's key length, and an entry's value and
+#: time, as `prometheus_client.mmap_dict` packs them.
+_INT, _TWO_DOUBLES = struct.Struct("i"), struct.Struct("dd")
+#: This process's reader of its multiprocess files: every kind's families,
+#: since a sampler keeps only its own kind's (`Sampler._take`).
+_FILES = _Files(name for kind in FAMILIES.values() for name in kind)
 
 
 def sample_engine(sampler: Sampler) -> None:
