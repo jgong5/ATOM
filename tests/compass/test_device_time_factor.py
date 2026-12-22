@@ -26,9 +26,13 @@ import pytest
 from test_backend_step_grid import decode, scheduler_of
 from test_backend_step_linear import law
 from test_decode_lead_run import STEP, _run
-from test_drive_runfile import build, install, published, step_linear
-from test_host_additive import _install, _stub
-from test_host_skip import PARSED, SECONDS, _platform
+from test_drive_runfile import (
+    PLATFORM_AND_STORE,
+    build,
+    install,
+    published,
+    step_linear,
+)
 from test_run_step_grid import PLATFORM, deployment, host_laws_key
 
 from compass.cost.artifacts import Kind, keyed_platform
@@ -40,11 +44,13 @@ from compass.cost.records import ARRIVALS, RUN_FILE, RUN_JSON
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
-from compass.engines.atom.drive import bundle, runfile
+from compass.engines.atom.drive import bundle
 from compass.engines.atom.drive import run as drive_run
 from compass.pricing import build_backend
 
 FACTORS = {"prefill": 0.5, "decode": 0.25}
+#: A prefill's and a decode's host segments, seconds a forward.
+SECONDS = {"E": 2.0**-12, "W_pre": 2.0**-11, "W_launch": 2.0**-10, "W_post": 2.0**-9}
 SAID = Provenance(Method.ESTIMATED, "fitted", "law", (Refusal("grid", "no cell"),))
 
 
@@ -184,9 +190,9 @@ def test_the_decode_lead_declares_the_prefill_side_s_least_step_times_its_factor
 
 
 def test_compass_run_states_the_key_in_run_json(tmp_path):
-    factor = ["--device-time-factor", "decode=0.8,prefill=0.5"]
-    args = drive_run._parser().parse_args([*_platform(tmp_path), "--step-roofline", *factor])
-    run = runfile.build(args, ["--model", str(tmp_path)])
+    run = build(
+        tmp_path, "--step-roofline", "--device-time-factor", "decode=0.8,prefill=0.5"
+    )
     (tmp_path / RUN_JSON).write_text("{}")
     (tmp_path / RUN_FILE).write_text(json.dumps(run))
 
@@ -204,19 +210,19 @@ def test_a_replay_refuses_the_key(tmp_path, monkeypatch):
     (record / ARRIVALS).write_text(json.dumps({"sent_ns": [0]}))
     step = {"named": [], "batch": [], "t_enter_ns": 1, "t_exit_ns": 2}
     (record / "dp0.jsonl").write_text(json.dumps(step) + "\n")
-    flags = (*_stub(tmp_path), "--device-time-factor", "decode=0.8")
+    r = deployment(tmp_path)
+    run = build(tmp_path, "--step-roofline", "--device-time-factor", "decode=0.8")
     with pytest.raises(ValueError, match=f"this one also has {KEY}"):
-        _install(
-            tmp_path, monkeypatch, deployment(tmp_path), *flags, replay=str(record)
-        )
+        install(tmp_path, monkeypatch, run | {"replay": str(record)}, r)
 
 
 def test_a_bundle_s_run_flags_give_the_flag_back_as_given():
-    parser = drive_run._parser()
-    args = parser.parse_args(
-        [*PARSED, "--step-roofline", "--device-time-factor", "decode=0.8"]
-    )
+    """`compass run --export` writes its run flags back, and its replay parses
+    them with `compass run`'s parser, the store given apart."""
+    parser, given = drive_run._parser(), PLATFORM_AND_STORE
+    factor = ["--device-time-factor", "decode=0.8"]
+    args = parser.parse_args([*given, "--step-roofline", *factor])
 
     words = bundle._run_flags(parser, args, lambda dest, value: value)
 
-    assert parser.parse_args([*words, *PARSED[-2:]]).device_time_factor == "decode=0.8"
+    assert parser.parse_args([*words, *given[-2:]]).device_time_factor == "decode=0.8"

@@ -41,7 +41,8 @@ from atom.compass.calib import columns
 from atom.compass.calib.engine import Law
 from atom.compass.run import memory
 from compass.cost.deployment import Deployment
-from compass.cost.device_time_factor import KEY, DeviceTimeFactorBackend
+from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
+from compass.cost.device_time_factor import DeviceTimeFactorBackend
 from compass.engines.atom import topology
 from compass.pricing import build_backend
 
@@ -114,7 +115,7 @@ def test_a_device_time_factor_wraps_whatever_the_rules_build():
     decoding = dataclasses.replace(ROOFED, side="D")
     base = {"step_linear": law(), "step_roofline": True}
 
-    built = build_backend(base | {KEY: {"decode": 0.8}}, decoding)
+    built = build_backend(base | {DEVICE_TIME_FACTOR: {"decode": 0.8}}, decoding)
 
     assert type(built) is DeviceTimeFactorBackend
     assert type(built.inner) is StepFallbackBackend
@@ -152,7 +153,7 @@ def test_the_runner_s_step_linear(monkeypatch, tmp_path):
 
 def test_the_runner_s_step_linear_under_a_device_time_factor(monkeypatch, tmp_path):
     """One server: a step with a prefill row takes the prefill factor."""
-    factor = {KEY: {"prefill": 0.5}}
+    factor = {DEVICE_TIME_FACTOR: {"prefill": 0.5}}
     installed = _installed(monkeypatch, tmp_path, step_linear=law(), **factor)
 
     assert type(installed) is DeviceTimeFactorBackend and installed.side is None
