@@ -202,7 +202,7 @@ states, which the run takes as its own, since it records no graphs; a key statin
 other prefill token-graph buckets than its runner's refuses (`refuse_other_buckets`);
 ``tokenizer``, the served tokenizer's ``backend`` (``fast`` or ``slow``), the
 ``fingerprint`` of the ``tokenizer.json`` it was fitted on (null for a slow
-tokenizer, which loads none, as Kimi-K3.1's tiktoken one: `_fingerprint`), and, each
+tokenizer, which loads none, as Kimi-K3.1's tiktoken one: `tokenizer_fingerprint`), and, each
 optional, ``encode``, one-item calls, ``encode_batch``, a backend
 ``encode_batch`` of several items, ``decode``, and ``segment``, the segment
 tokenizer call's own work over the ids its ``encode_batch`` calls return, each ``fixed_s`` and a
@@ -405,7 +405,6 @@ import tempfile
 import threading
 import time
 import traceback
-import warnings
 from collections import Counter
 from pathlib import Path
 
@@ -484,6 +483,8 @@ from compass.pricing.step import stage_parts
 from compass.pricing.step.ingress import KEY as INGRESS
 from compass.pricing.step.ingress import check as check_ingress
 from compass.pricing.step.ingress import stated as stated_ingress
+from compass.pricing.step.tokenizer import fingerprint as tokenizer_fingerprint
+from compass.pricing.step.tokenizer import served as served_tokenizer
 
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.
@@ -4055,11 +4056,6 @@ def _graph_pool(model_runner, machine, model):
     return reserves(piecewise=capture)
 
 
-#: The ``tokenizer`` term's kinds that price a prompt's encode, which a server
-#: behind an encoding ingress does not do (`tokenizer`).
-PROMPT_ENCODE_TERMS = ("encode", "encode_batch", "segment")
-
-
 def tokenizer(tok, config) -> None:
     """Wrap `tok`'s ``encode`` and ``decode``, and its Rust backend's
     ``encode_batch``, with the ``tokenizer`` term of this server's ``host``
@@ -4071,7 +4067,7 @@ def tokenizer(tok, config) -> None:
     Beneath those charges, a segment text or a whole prompt any frontend of
     the deployment has encoded is read back rather than encoded again
     (`token_ids`), charged the same. In a run file that states an encoding
-    ingress, the term's encode kinds (`PROMPT_ENCODE_TERMS`) charge nothing:
+    ingress, the term's encode kinds charge nothing (`served_tokenizer`):
     the ingress encoded the prompt, priced on the traffic LP, and the server
     took its ids.
 
@@ -4097,18 +4093,12 @@ def tokenizer(tok, config) -> None:
     from tokenizers import Tokenizer
 
     from compass.core.loop import wrap_decode, wrap_encode, wrap_encode_batch
-    from compass.cost.spec.rules import FingerprintMismatch
 
     try:
         host, term = tokenizer_term(run, tok, config)
     except BaseException as e:
         _end_before_serving(run, e)
         raise
-    if term is not None and stated_ingress(run) is not None:
-        # A record behind an ingress holds no encode call while its client
-        # runs; the client's own body still reaches this server, which encodes
-        # it for its ids.
-        term = {k: v for k, v in term.items() if k not in PROMPT_ENCODE_TERMS}
     if isinstance(run.get("host"), list):
         _frontend_host = host
     from compass.engines.atom.run import token_ids
@@ -4119,13 +4109,6 @@ def tokenizer(tok, config) -> None:
         token_ids.install_encode(tok, where)
     if term is None:
         return
-    if (loaded := _fingerprint(tok)) not in (None, term["fingerprint"]):
-        warnings.warn(
-            f"the host laws' tokenizer was fitted on {term['fingerprint']}, but "
-            f"the tokenizer.json now loaded hashes to {loaded}",
-            FingerprintMismatch,
-            stacklevel=2,
-        )
     tok.encode = wrap_encode(tok.encode, term.get("encode"))
     tok.decode = wrap_decode(tok.decode, term.get("decode"))
     # ATOM's segment tokenizer, which only a Rust backend gets, encodes a long
@@ -4151,21 +4134,12 @@ def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:
     among several as the runner picks its own (`pick_fitted`), and that entry's
     ``tokenizer`` term, None when it states none: a term fitted on another
     backend than the one `tok`, the tokenizer ATOM's server loaded, runs on is
-    refused."""
+    refused, one fitted on another ``tokenizer.json`` warns, and behind an
+    encoding ingress its encode kinds are dropped (`served_tokenizer`)."""
     picked = {"host": run.get("host", {})}
     pick_fitted(picked, "host", config)
     host = picked["host"]
-    term = host.get("tokenizer")
-    if term is None:
-        return host, None
-    backend = "fast" if tok.is_fast else "slow"
-    if term["backend"] != backend:
-        raise ValueError(
-            f"the host laws' tokenizer was fitted on the {term['backend']} "
-            f"backend and the server loaded the {backend} one, which runs an "
-            "order of magnitude apart on one tokenizer.json"
-        )
-    return host, term
+    return host, served_tokenizer(run, host.get("tokenizer"), tok)
 
 
 #: ``1``: a simulated frontend recording its steps (`parity.ENV`) stamps each
@@ -4234,7 +4208,8 @@ def _record_host(tok, record: Path) -> None:
     calls = _LineFile(record / TOKENIZER_RECORD)
     backend = "fast" if tok.is_fast else "slow"
     calls.write(
-        json.dumps({"backend": backend, "fingerprint": _fingerprint(tok)}) + "\n"
+        json.dumps({"backend": backend, "fingerprint": tokenizer_fingerprint(tok)})
+        + "\n"
     )
     tok.encode = _recorded(tok.encode, "encode", calls, lambda _, ids: (len(ids), 1))
     tok.decode = _recorded(tok.decode, "decode", calls, lambda a, _: (len(a[0]), 1))
@@ -4810,15 +4785,6 @@ def _host_term(name: str) -> dict | None:
             )
         host = _frontend_host
     return host.get(name)
-
-
-def _fingerprint(tok) -> str | None:
-    """``sha256:<hex>`` of the ``tokenizer.json`` a fast tokenizer was loaded
-    from, resolved from its ``name_or_path`` as loading did; None without one."""
-    name = getattr(tok, "name_or_path", None)
-    if not (tok.is_fast and name):
-        return None
-    return _file_digest(name, "tokenizer.json")
 
 
 def host_key(config) -> dict:
