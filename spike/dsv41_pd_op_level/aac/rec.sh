@@ -1,0 +1,125 @@
+#!/bin/bash
+# rec.sh STEP...: inside the P container (go.sh starts it), one `-g 2,4` lease's steps, in order:
+#   design    pair/design.py of pd.json's designed segments under both sides' arguments (CPU), OUT/design
+#   memory    P's `compass measure memory` (Mooncake producer, its variables) into STORE
+#   smoke     the pair's start, outside any real: deploy.sh record of both sides, an agentx c8 client
+#             for 300 s, then stopped, so the servers' JIT and Inductor caches hold their builds
+#   real:NAME:C:SECS   one graded real into OUT/reals/NAME: the Store emptied at C units, the pair
+#             deployed, client.sh's agentx client at concurrency C for SECS seconds, stopped
+#   <record>  pair/record.sh OUT pd.json <record> across the two nodes (pd.json's cal and hi)
+#   writes:R  on the P node, the KV link of record R from its solo writes (tools/writes_clean.py,
+#             tools/writes_fit.py, #5333's) into OUT/fits/R/link.json
+# Stops at the first step that fails. From go.sh: PNODE DNODE DCONT PB P_GPU D_GPU P_NICS OWNER_NUMA
+# OWNER_NIC T. Out: OUT on the AAC home, its steps' logs beside them, OUT/rec.log. From #5333's rec.sh,
+# its sed patch rewritten for the pin's record.sh.
+set -u
+K=$(cd "$(dirname "$0")" && pwd) H=/shared/amdgpu/home/xingjche_qle
+: "${T:?T, the tree}"
+OUT=$H/agent_team/5384/pair STORE=$H/agent_team/5384/store CONFIG=$(dirname "$K")/pd.json
+set -f
+. "$K/pair.sh"
+set +f
+SSHO="-i /root/.ssh/id_ecdsa -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/kh -o ServerAliveInterval=30 -l xingjche_qle"
+src() { ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}'; }
+IP=$(ssh $SSHO "mi355-gpu-$PNODE" "$(declare -f src); src") DIP=$(ssh $SSHO "mi355-gpu-$DNODE" "$(declare -f src); src")
+[ -n "$IP" ] && [ -n "$DIP" ] || { echo "rec: no node address (P $IP, D $DIP)"; exit 1; }
+DON="ssh $SSHO mi355-gpu-$DNODE podman exec $DCONT"
+export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
+export WAIT_S=${WAIT_S:-1800} PYTHONPATH=$T STORE PREFILL_GPU=$P_GPU DECODE_GPU=$D_GPU RAILS=${RAILS:-8}
+export PREFILL_KV_EXTRA="{\"proxy_ip\": \"$IP\"}" DECODE_KV_EXTRA="{\"proxy_ip\": \"$DIP\"}"
+export "CLOCK_PAIR_PREFIX_${DIP//./_}=ssh $SSHO mi355-gpu-$DNODE"
+UNIT=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"]["store_unit_bytes"])' "$CONFIG")
+export STORE_RESET="ssh $SSHO mi355-gpu-$PNODE PB=$PB bash $K/store.sh reset $DNODE $OWNER_NUMA $OWNER_NIC"
+SM=$((PB + 151)) SD=$((PB + 180))
+X=$(printf '{"mooncake_store.local_hostname":"%s","mooncake_store.protocol":"rdma","mooncake_store.master":"%s:%s","mooncake_store.metadata":"http://%s:%s/metadata","mooncake_store.rdma_devices":"%s"}' \
+    "$IP" "$IP" $SM "$IP" $SD "$P_NICS")
+P_VARS=("ATOM_KV_OFFLOAD_EXTRA_CONFIG=$X" "MC_TCP_BIND_ADDRESS=$IP" "ATOM_HOST_IP=$IP")
+PO=(--host "$IP")
+for v in "${P_VARS[@]}"; do PO+=(--env "$v"); done
+DO=(--host "$DIP" --on "$DON" --env "ATOM_HOST_IP=$DIP")
+export PREFILL_OWN="$(printf '%q ' "${PO[@]}")" DECODE_OWN="$(printf '%q ' "${DO[@]}")"
+mkdir -p "$OUT" "$STORE"
+cd /
+log() { echo "$(date -u +%FT%TZ) rec: $*" | tee -a "$OUT/rec.log"; }
+# The pin's record.sh across two nodes: each side's own flags on deploy.sh's line, no
+# --kv-over-network (the decode side's --on makes the KV link inter_node), and a point's files named
+# with _ for its : (AAC's NFS refuses a : in a name).
+R2=$OUT/record_2node.sh
+sed -e 's/^flags=(--kv-over-network)$/eval "PO=($PREFILL_OWN)"; eval "DO=($DECODE_OWN)"\nflags=()/' \
+    -e 's/--prefill --gpu "\$PREFILL_GPU" -- --model/--prefill --gpu "$PREFILL_GPU" "${PO[@]}" -- --model/' \
+    -e 's/--decode --gpu "\$DECODE_GPU" -- --model/--decode --gpu "$DECODE_GPU" "${DO[@]}" -- --model/' \
+    -e 's/\$D\/\$point/$D\/${point\/\/:\/_}/g; s/jit_\$point\.txt/jit_${point\/\/:\/_}.txt/g' \
+    -e 's/pts+=("\$point")/pts+=("${point\/\/:\/_}")/' "$T/scripts/compass/pair/record.sh" > "$R2"
+for w in 'eval "PO=' '"${PO[@]}" -- --model' '"${DO[@]}" -- --model' '$D/${point//:/_}/dataset_mmap' 'jit_${point//:/_}.txt' 'pts+=("${point//:/_}")'; do
+    grep -qF "$w" "$R2" || { log "record_2node.sh: the patch did not apply ($w)"; exit 1; }
+done
+# deploy DIR: the pair's deploy.sh record into DIR, a job; DEPLOY its pid once DIR/server.json is written
+deploy() {
+    read -ra PA <<< "$PREFILL_ARGS"
+    read -ra DA <<< "$DECODE_ARGS"
+    read -ra RA <<< "$ROUTER_ARGS"
+    "$T/scripts/compass/deploy.sh" "$1" record --store "$STORE" --prefill --gpu "$P_GPU" "${PO[@]}" -- --model "$MODEL" \
+        "${PA[@]}" --decode --gpu "$D_GPU" "${DO[@]}" -- --model "$MODEL" "${DA[@]}" --router -- "${RA[@]}" > "$1.deploy.log" 2>&1 &
+    DEPLOY=$!
+    until [ -s "$1/server.json" ]; do
+        kill -0 $DEPLOY 2> /dev/null || { log "deploy.sh exited before its router answered; see $1.deploy.log"; return 1; }
+        sleep 5
+    done
+}
+for step in "$@"; do
+    log "$step: start"
+    case $step in
+    design)
+        read -ra PA <<< "$PREFILL_ARGS"
+        read -ra DA <<< "$DECODE_ARGS"
+        python3 "$T/scripts/compass/pair/design.py" "$OUT/design" "$CONFIG" --prefill "${PA[@]}" \
+            --decode "${DA[@]}" > "$OUT/design.log" 2>&1
+        rc=$? ;;
+    memory)
+        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((64 * UNIT)) >> "$OUT/memory.log" 2>&1
+        [ ! -d "$OUT/memory_prefill" ] || compgen -G "$OUT/memory_prefill/readings/*.json" > /dev/null ||
+            mv "$OUT/memory_prefill" "$OUT/memory_prefill.failed.$(date +%s)"
+        read -ra PA <<< "$PREFILL_ARGS"
+        read -ra PE <<< "$PREFILL_ENV"
+        env "${PE[@]}" "${P_VARS[@]}" "$T/scripts/compass/compass" measure memory --gpu "$P_GPU" --store "$STORE" \
+            --out "$OUT/memory_prefill" -- --model "$MODEL" "${PA[@]}" \
+            --kv-transfer-config '{"kv_role": "kv_producer", "kv_connector": "mooncake"}' > "$OUT/memory_prefill.log" 2>&1
+        rc=$? ;;
+    smoke)
+        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((8 * UNIT)) >> "$OUT/smoke.store.log" 2>&1
+        rm -rf "$OUT/smoke"
+        if deploy "$OUT/smoke"; then
+            "$T/scripts/compass/client.sh" "$OUT/smoke" --agentx --concurrency 8 --duration 300 --stop > "$OUT/smoke.client.log" 2>&1
+            rc=$?
+            kill -TERM $DEPLOY 2> /dev/null
+            wait $DEPLOY
+        else
+            rc=1
+        fi ;;
+    real:*)
+        IFS=: read -r _ name c secs <<< "$step"
+        R=$OUT/reals/$name
+        [ ! -e "$R" ] || { log "$R exists"; exit 2; }
+        mkdir -p "${R%/*}"
+        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
+        if deploy "$R"; then
+            "$T/scripts/compass/client.sh" "$R" --agentx --concurrency "$c" --duration "$secs" --stop > "$R.client.log" 2>&1
+            rc=$?
+            ((rc == 0)) || kill -TERM $DEPLOY 2> /dev/null
+            wait $DEPLOY || ((rc)) || rc=$?
+        else
+            rc=1
+        fi ;;
+    writes:*)
+        r=${step#writes:} F=$OUT/fits/${step#writes:}
+        mkdir -p "$F"
+        python3 -I "$(dirname "$K")/tools/writes_clean.py" "$OUT/$r/real" "$F/writes" > "$F/writes_clean.txt" 2>&1 &&
+            python3 -I "$(dirname "$K")/tools/writes_fit.py" "$F/writes" --out "$F/link.json" \
+                --name "aac-$PNODE-$DNODE-pd-$r" > "$F/writes_fit.txt" 2>&1
+        rc=$? ;;
+    *) bash "$R2" "$OUT" "$CONFIG" "$step"; rc=$? ;;
+    esac
+    log "$step: rc=$rc"
+    [ $rc = 0 ] || exit $rc
+done
+log "DONE"
