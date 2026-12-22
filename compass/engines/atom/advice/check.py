@@ -100,9 +100,9 @@ steps it has seen end; else ``searchable``. A searchable candidate's point
 whose readings a verdict sends to measure is ``missing readings``, with its
 command. Each other point starts with no traffic, as the search will run it,
 for what only a start shows, in the directory the check resolved its arguments
-in: `compass run`, or `deploy.sh run` on xPyD with `ROUTER`'s router arguments,
-each side's variables its instance's own, under its side pair's run switches
-and its candidate's topology (`serving`); a point offloading to an
+in: `compass run`, or `deploy.sh run` on xPyD with `router_words`' router
+arguments, each side's variables its instance's own, under its side pair's
+run switches and its candidate's topology (`serving`); a point offloading to an
 lmcache server with the run file's ``lmcache`` entry, its server at the point's
 own port; a point of a candidate naming a Mooncake Store's entry or an
 ``lmcache_offload`` one with that file, every point the same.
@@ -779,7 +779,13 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
         )
     if point["counts"] is None:
         switched[SIZE_PROBE] = candidate["size_probe"]
-    return command + ["--router", "--", *ROUTER], kv | switched
+    return command + ["--router", "--", *router_words(candidate)], kv | switched
+
+
+def router_words(candidate: dict) -> list:
+    """The `atomesh launch` arguments the router of a point of P/D `candidate`
+    takes: Compass's own (`ROUTER`), then its blocks' ``router``."""
+    return [*ROUTER, *candidate.get("router", ())]
 
 
 def ranks(point: dict) -> int:

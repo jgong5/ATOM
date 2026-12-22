@@ -193,6 +193,22 @@ def test_a_pd_point_is_sized_from_its_start_and_simulated_in_rounds_then_bracket
     assert ">l</text>" in page and ">s 2p1d</text>" in page and ">s</text>" not in page
 
 
+def test_a_pd_candidate_s_router_words_reach_its_estimate_and_its_rounds_points(
+    tmp_path, sizing
+):
+    router = ["--dp-aware", "--cache-threshold", "0.5"]
+
+    advise(tmp_path, {"s": {"deployment": "pd", "router": router}}, slo=2.5)
+
+    searched = json.loads((tmp_path / "out" / results.SIZING).read_text())
+    given = searched[f"s-c{C}"]["inputs"]
+    assert given["threshold"] == {"value": 0.5, "source": "router --cache-threshold"}
+    assert given["dp_aware"] == {"value": True, "source": "router --dp-aware"}
+    assert sizing["served"]
+    for command, _ in sizing["served"].values():
+        assert command[command.index("--router") + 2 :] == [*check.ROUTER, *router]
+
+
 def test_with_no_simulated_deployment_meeting_the_slo_the_lines_say_so(
     tmp_path, sizing, capsys
 ):
