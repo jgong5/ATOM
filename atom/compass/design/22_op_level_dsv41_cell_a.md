@@ -74,12 +74,16 @@ The 1P1D reads a second path, at the same pin, its tables the spike #5384's scri
   pin 2169599ae, #5075's ports, #5213, #5276 and #5383 ported (D154);
   grading round k on its own store SPD[k], seeded with #5075's D entries (D154.1)
     |
-    +-- [GPU, AAC] the pair's calibration records, then two c8 and two c128 1P1D
-    |     reals, 1800 s: P on two cards of one node, D on four of another, Mooncake
-    |     KV and Store over RDMA between them
+    +-- [GPU, AAC] P's memory readings (compass measure memory; D's are #5075's);
+    |     the pair's calibration records, then two c8 and two c128 1P1D reals,
+    |     1800 s: P on two cards of one node, D on four of another, Mooncake KV
+    |     and Store over RDMA between them
     |
-    +-- [CPU] pair/fit.sh over pd.json: each side's host laws, P's admission and
-    |     start; the KV link, its NIC rate and the Store entry (D175)
+    +-- [CPU] pair/fit.sh over pd.json: each side's step and host laws, the host
+    |     laws alone pricing here; calibrate.sh's params step (fit_admit.py,
+    |     aps_fit.py, pwfit.py): P's admission, start and wake; writes_fit.py:
+    |     the KV link; rdma_link.py nic: its NIC rate; fit_offload: the Store
+    |     entry (D175)
     +-- [CPU] trace ops per side -> SPD[k]
     +-- [GPU] measure ops --plan: P's kinds and D's top-up on pit2 where #5384's
     |     cross-cluster check passes, P's collectives on AAC
@@ -294,7 +298,10 @@ so a reach table at D's width does not serve P's `fused_moe_` (#5384, its Reuse 
 
 ```
   compass run --op-graph, the pair, c8 and c128, 1800 s, --on-refusal abort,
-  three runs a cell; each side's host laws (pair/fit.sh over pd.json)
+  three runs a cell; each side's host laws (pair/fit.sh over pd.json); P's
+  admission, start and wake params (calibrate.sh's params step)
+    |   each side's KV pool sized by its own memory readings: P's measured on
+    |   AAC [#5384 gap 5], D's #5075's; validate grades no run on assumed ones
     |   P's forwards from P's list, D's from D's (D174)
     |   KV: each P rank's writes into a D rank on inter_node, its NIC shared;
     |   Store: LP mooncake_store, P's puts and gets on its own lanes (D175)
@@ -699,8 +706,9 @@ values from the pair's own nodes and records:
   as the reals place them: two NICs of one AAC node do not reach each other over RDMA
   (#5333).
 - LP `fabric` off: `COMPASS_NIC_MODEL` and `COMPASS_STORE_OWNER_MODEL` unset. The other
-  run switches of `pair/dsv41.json` stay set; those with no op-level counterpart
-  (`COMPASS_COPY_CONTENTION`, `--peer-share`) are inert and named so.
+  run switches of `pair/dsv41.json` stay set; `COMPASS_COPY_CONTENTION`, which has no
+  op-level counterpart, is inert and named so. `--peer-share` is a `compass fit steps`
+  flag in its `fits`, shaping only step laws this run does not price with.
 - Router hops: `pair/dsv41.json`'s stated `router_s` and `kv_write_req_s`, a pit2 node's,
   named as stated beside the host check, and fitted when a FIX verdict traces TTFT to
   them (D159).
@@ -790,9 +798,9 @@ to it.
 | A3 | | #5075 step 0.4 (the host laws) and step 0.5 (e, h and f per D160) | what e, h or f traces to |
 | A4 | | #5148, #5125, #5126, #5075 step 0.6 | as A1 to A3 |
 | A5 | | #5075 step 0.8, #5148, #5125 | the fallback past the 1800 s plan (D158) |
-| A6 | as A1; MoRI's exchange family (`exchange_at`) | #5384 tables 1 and 3: P's kinds and the CPU pair smoke (step 0.3), traces and units per side (steps 4 and 5); #5383 per D174 | refusals steps 6 or 7 name; P's `fused_moe_` past its routing capture (D159) |
-| A7 | as A2 | #5384 table 1 per real (step 6), P's units and memory readings, D's top-up | #3667, #4606, MoRI's overlap with the experts (#4646), #5352, #5355, #5356 where P's graphs keep a DP gather (D159) |
-| A8 | | #5384 table 2 (step 7): each side's host laws, the KV link and the Store entry per D175 (step 2); #5383 per D174; #5148, #5125 and #5126 as #5075's ports | as A6 and A7; the router hops, the KV wait or the Store (D175) |
+| A6 | as A1; MoRI's exchange family (`exchange_at`) | #5384 tables 1 and 3: P's kinds and the CPU pair smoke (step 0.3), P's memory readings (gap 5, step 1), traces and units per side (steps 4 and 5); #5383 per D174 | refusals steps 6 or 7 name; P's `fused_moe_` past its routing capture (D159) |
+| A7 | as A2 | #5384 table 1 per real (step 6), P's units, D's top-up | #3667, #4606, MoRI's overlap with the experts (#4646), #5352, #5355, #5356 where P's graphs keep a DP gather (D159) |
+| A8 | | #5384 table 2 (step 7): P's memory readings (gap 5, step 1); each side's host laws, P's admission, start and wake params, the KV link and the Store entry per D175 (step 2); #5383 per D174; #5148, #5125 and #5126 as #5075's ports | as A6 and A7; the router hops, the KV wait or the Store (D175) |
 
 Every open fix that lands reaches the spike as a port (D154), graded in a round on a
 store of its own (D154.1); for the pair, #5384's tree and SPD[k]. #5130 is no task: it is ATOM's own (principle 9,
