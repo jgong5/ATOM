@@ -2526,6 +2526,39 @@ def test_a_request_released_unread_takes_its_turn_in_order_however_late(
     assert [entered[seq] for seq in range(3)] == pytest.approx([e0, e1, e2])
 
 
+def test_on_the_turn_path_an_app_takes_its_body_as_one_message_however_split(
+    run, monkeypatch, tmp_path
+):
+    # The socket brings request 0's body in three messages and request 1's in
+    # one. Each app takes its body as one message, so the awaits between its
+    # turn's end and its template job never follow how the socket split it.
+    # Before, request 0's app took the three messages, one await each.
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
+    chunks = {0: [b"a" * 1000, b"b" * 1000, b"c" * 1000], 1: [b"d" * 2000]}
+    got = {}
+
+    async def app(scope, receive, send):
+        seq = api_server._tracestate_stamp(scope)[1]
+        got[seq] = [await receive()]
+        while got[seq][-1].get("more_body"):
+            got[seq].append(await receive())
+
+    def receives(seq):
+        parts = list(chunks[seq])
+
+        async def receive():
+            body = parts.pop(0)
+            return {"type": "http.request", "body": body, "more_body": bool(parts)}
+
+        return receive
+
+    _burst(run, monkeypatch, 2, app, receives=receives)
+    assert got == {
+        seq: [{"type": "http.request", "body": b"".join(parts), "more_body": False}]
+        for seq, parts in chunks.items()
+    }
+
+
 def test_under_uvloop_each_read_takes_the_interpreter_lock(run, monkeypatch, tmp_path):
     # COMPASS_TOKENIZER_GIL=1: a poll phase's reads are the loop's own work and
     # hold the lock, each waiting for it as a turn's intake does; here the lock
