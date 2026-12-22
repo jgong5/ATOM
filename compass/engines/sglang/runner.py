@@ -5,10 +5,11 @@
 scheduler build in place of SGLang's own.
 
 It builds the model on the meta device and reads no weight, sizes the KV pool
-by SGLang's own arithmetic over the run's memory readings, and charges each
-step what the run's backend prices off the scheduled batch on the scheduler
-LP's clock. It touches no device: the pools are CPU bookkeeping with no KV
-buffer, and there is no attention backend and no graph.
+by SGLang's own arithmetic over its rank's memory readings, and charges each
+step what the run's backend prices off the scheduled batch on its DP rank's LP
+clock; a rank past TP rank 0 steps with its rank 0, which charges the step
+once. It touches no device: the pools are CPU bookkeeping with no KV buffer,
+and there is no attention backend and no graph.
 
 A step's tokens are all 0: the output SGLang detokenizes is not the model's,
 and only its length, which the scheduler and the client set, is simulated.
@@ -52,13 +53,23 @@ logger = logging.getLogger("compass")
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
-#: The one rank's member a TP1 engine reads.
-MEMBER = member_name("readings", RankCoords(Topology(dp=1, pp=1, pcp=1, tp=1)), "json")
 GIB = 1 << 30
 
 
+def _least(nbytes: int, distributed: bool, cpu_group) -> float:
+    """`nbytes` free, in GiB, as SGLang's `get_available_gpu_memory` reads it:
+    when `distributed`, the least over `cpu_group`, in float32."""
+    if not distributed:
+        return nbytes / GIB
+    free = torch.tensor(nbytes, dtype=torch.float32)
+    torch.distributed.all_reduce(
+        free, op=torch.distributed.ReduceOp.MIN, group=cpu_group
+    )
+    return free.item() / GIB
+
+
 class Worker(tp_worker.TpModelWorker):
-    """One TP1 scheduler's worker, priced and charged on the scheduler LP's clock."""
+    """A scheduler's worker, priced and charged on its DP rank's LP clock."""
 
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):
@@ -69,10 +80,11 @@ class Worker(tp_worker.TpModelWorker):
 
     def forward_batch_generation(self, batch, *args, **kwargs) -> GenerationBatchResult:
         runner = self.model_runner
-        seconds = runner.backend.price(project.batch_view(batch)).seconds
         rt = runner.rt
-        if seconds > 0:
-            rt.advance_to(rt.now + seconds)
+        if rt is not None:
+            seconds = runner.backend.price(project.batch_view(batch)).seconds
+            if seconds > 0:
+                rt.advance_to(rt.now + seconds)
         return GenerationBatchResult(
             logits_output=LogitsProcessorOutput(next_token_logits=None),
             next_token_ids=torch.zeros(len(batch.reqs), dtype=torch.int64),
@@ -115,17 +127,18 @@ class Runner(model_runner.ModelRunner):
 
     def initialize(self):
         self.run, self.rt = runfile.spec(), clock.installed()
-        if self.run is None or self.rt is None:
+        p = get_parallel()
+        # A rank past TP rank 0 holds no clock: its rank 0 charges the step.
+        if self.run is None or (self.rt is None) != bool(p.tp_rank):
             raise RuntimeError(
                 f"{__name__}.Runner simulates a run: set {runfile.ENV} and start "
                 "the server with compass's general plugin installed"
             )
-        p = get_parallel()
-        widths = (p.tp_size, p.pp_size, p.dp_size)
-        if widths != (1, 1, 1) or not self.spec_algorithm.is_none():
+        if p.pp_size != 1 or p.attn_dp_enabled or not self.spec_algorithm.is_none():
             raise ValueError(
-                f"TP {widths[0]}, PP {widths[1]}, DP {widths[2]}, speculative {self.spec_algorithm}: the SGLang "
-                "runner simulates one TP1 scheduler with no drafter"
+                f"PP {p.pp_size}, DP attention {p.attn_dp_enabled}, speculative "
+                f"{self.spec_algorithm}: the SGLang runner simulates TP and DP "
+                "over one pipeline stage, with no drafter"
             )
         if self.run.get("on_refusal", "mark") != "abort":
             raise ValueError(
@@ -181,33 +194,43 @@ class Runner(model_runner.ModelRunner):
 
     def alloc_memory_pool(self, memory_pool_config=None, *, draft_parallel_layout=None):
         """The pools' sizes by SGLang's arithmetic: the device free before the
-        load is the readings' total less ``non_torch``, and after it less the
-        meta build's weights and buffers too."""
+        load is this rank's readings' total less ``non_torch``, and after it
+        less the meta build's weights and buffers too; as SGLang's, each is
+        the least over the scheduler's ranks."""
         entries = self.run.get(READINGS) or []
         if len(entries) != 1:
             raise ValueError(
                 f"the run file carries {len(entries)} {READINGS} entries; the "
-                "SGLang runner sizes its KV pool from exactly one, its TP1 readings"
+                "SGLang runner sizes its KV pool from exactly one"
             )
-        source = f"{READINGS}[0] {MEMBER}"
-        memory = MemoryReadings.from_member(entries[0]["members"].get(MEMBER), source)
+        p = get_parallel()
+        topology = Topology(dp=p.dp_size, pp=1, pcp=1, tp=p.tp_size)
+        rank = RankCoords(topology, dp=p.dp_rank or 0, tp=p.tp_rank)
+        name = member_name("readings", rank, "json")
+        source = f"{READINGS}[0] {name}"
+        memory = MemoryReadings.from_member(entries[0]["members"].get(name), source)
         model = ModelTerms.from_tree(self.model, activations=memory.activations())
         readings = device_readings(
             self.machine,
             memory=memory,
-            tp_width=1,
+            tp_width=p.tp_size,
             model=model,
             cudagraph_overhead=graph_pool.reserves(enforce_eager=True),
         )
         logger.info("%s", readings)
         before = readings.total.total - readings.non_torch.total
         after = before - model.weights.nbytes - model.buffers.nbytes
-        self.pre_model_load_memory = before / GIB
+        world = p.world_group
+        self.pre_model_load_memory = _least(
+            before, world.world_size > 1, world.cpu_group
+        )
         self.init_kv_cache_configurator(draft_parallel_layout)
         with mock.patch.object(
             kv_cache_configurator,
             "get_available_gpu_memory",
-            lambda *a, **k: after / GIB,
+            lambda *a, distributed=False, cpu_group=None, **k: _least(
+                after, distributed, cpu_group
+            ),
         ):
             config = self.kv_cache_configurator._resolve_memory_pool_config(
                 self.pre_model_load_memory
