@@ -20,6 +20,7 @@ serves a ``sleep``. Nothing needs a driver, a server or aiperf.
 import gzip
 import json
 import os
+import runpy
 import signal
 import subprocess
 import sys
@@ -30,12 +31,21 @@ from pathlib import Path
 import pytest
 from test_parity_client_run import ARGUMENTS, CONFIG, PARAMETERS, raw, sse
 from test_smoke_cell import _alive
+from test_validate_runs import GRADED, _four, _recorded
 
 from atom.compass.validate.__main__ import WORKLOAD, _odd_workloads
+from atom.compass.validate.runs import CLIENT_RUN, grade
+from compass.core.carriers import EPOCH_NS
 from compass.cost.records import NAME, RAW
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/client.sh"
+#: The clock axes a simulated server's export states.
+AXES = {"records_epoch_ns": EPOCH_NS, "series_origin_s": 0}
+#: compass-harness's stamp of a simulated second in aiperf's records, its
+#: module run alone: importing its package installs its aiperf import hook.
+TIMESOURCE = TREE / "compass_harness/compass_harness/timesource.py"
+sim_ns = runpy.run_path(str(TIMESOURCE))["sim_ns"]
 HARNESS = r"""
 import json, os, sys, time
 from pathlib import Path
@@ -198,7 +208,7 @@ def test_a_run_file_makes_the_client_simulated(tmp_path, simulated):
         "traces": ["s1", "s2"],
         "sessions": {"s1": 1, "s2": 2},
         "arguments": ARGUMENTS,
-    }
+    } | (AXES if simulated else {})
 
 
 @pytest.mark.parametrize("deployed", [True, False])
@@ -254,6 +264,48 @@ def test_a_simulated_run_s_export_names_its_send_order_seed_and_its_workload_not
     export = json.loads((out / "artifacts" / NAME).read_text())
     assert export.get("send_order_seed") == ("7" if simulated else None)
     assert "send_order_seed" not in json.loads((out / WORKLOAD).read_text())
+
+
+@pytest.mark.parametrize("simulated", [True, False])
+def test_a_simulated_run_s_export_states_its_records_epoch_and_its_series_origin(
+    tmp_path, simulated
+):
+    """aiperf's records stamp a simulated server's clock EPOCH_NS past its 0,
+    and its Prometheus series from 0: the export states both, so a reader
+    aligns the two without copying the constant. A real run's records and
+    series are both on the wall clock, so its export states neither."""
+    server = SIM if simulated else {k: SIM[k] for k in ("url", "pid")}
+    out, env = _setup(tmp_path, server)
+    spec, sent = json.loads((tmp_path / "spec.json").read_text()), [12.5, 30.25]
+    for record, at in zip(spec["raw"], sent):
+        record["metadata"]["request_start_ns"] = sim_ns(at)
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    done = _client(out, *GOOD, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    export = json.loads((out / "artifacts" / NAME).read_text())
+    if not simulated:
+        assert not export.keys() & AXES.keys()
+        return
+    assert {k: export.get(k) for k in AXES} == AXES
+    with gzip.open(out / "artifacts" / (RAW + ".gz"), "rt") as f:
+        stamps = [json.loads(line)["metadata"]["request_start_ns"] for line in f]
+    assert [(ns - export["records_epoch_ns"]) / 1e9 for ns in stamps] == sent
+
+
+def test_validate_runs_grades_a_simulated_export_stating_the_axes_as_before(tmp_path):
+    out, env = _setup(tmp_path, SIM)
+    done = _client(out, *GOOD, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    export = json.loads((out / "artifacts" / NAME).read_text())
+    assert {k: export.get(k) for k in AXES} == AXES
+    *real, simulated = (_recorded(c) for c in _four(tmp_path))
+    _recorded(simulated, **GRADED)
+    report = grade(real, simulated)
+
+    path = simulated / CLIENT_RUN
+    path.write_text(json.dumps(json.loads(path.read_text()) | AXES))
+    assert grade(real, simulated) == report
 
 
 #: The nightly's client arguments and aiperf timeouts client.sh has no default for.
@@ -652,7 +704,7 @@ def test_sigterm_during_aiperf_stops_it_gracefully_and_exports_what_it_recorded(
     assert p.returncode == -signal.SIGTERM, err
     assert (tmp_path / "seen.json.int").exists(), err
     assert not _alive(int(seen.read_text()))
-    assert json.loads((out / "artifacts" / NAME).read_text()) == {
+    assert json.loads((out / "artifacts" / NAME).read_text()) == AXES | {
         "requests": {"a": {"trace": "t0", "sampling": None}},
         "warmup": {},
         "unnamed": [{"x_request_id": "x1", "phase": "profiling", "trace": "t1"}],
