@@ -2,11 +2,13 @@
 # search.sh ARM:SEED...: inside a GPU-less container (gocpu.sh) on a CPU-only lease, each point at once: `compass
 # advice` over space.json narrowed to that arm and seed, into S/points/<ARM>-s<SEED>/, on task-5332's checkout
 # (its `seeds`, not yet landed), the head taken as origin/task-5332; tools/table.py reads every point's
-# results.json into S1's table. The router LP's atomesh is built once from that checkout. Each point's log:
-# S/points/<ARM>-s<SEED>.log. Exits 1 when a point's search does.
+# results.json into S1's table. S is search_admit/ where the side pair entry (pair.sh) prices the HTTP admit,
+# search/ where it does not, as for arm A seed 0's first run (a0.sh). The router LP's atomesh is built once from
+# that checkout. Each point's log: S/points/<ARM>-s<SEED>.log. Exits 1 when a point's search does.
 set -u
 K=$(cd "$(dirname "$0")" && pwd) H=/shared/amdgpu/home/xingjche_qle
 T=$H/agent_team/trees/5333-sim@fa94b8ff39/ATOM S=$H/agent_team/5333/search
+grep -qs COMPASS_HTTP_ADMIT "$H/agent_team/5333/store/pairs/pair.json" && S=${S}_admit
 set -f; . "$K/arm_a.sh"; set +f
 # arm_a.sh's client arguments and aiperf variables alone: deploy.sh would set PREFILL_ENV and DECODE_ENV in a
 # simulated point's instances, over the space file's.
