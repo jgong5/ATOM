@@ -10,9 +10,10 @@ AAC reals, kind by kind.
         [--per 10] [--share 0.95]
         The op kinds that hold the top `share` of the priced prefill and
         decode seconds in each TERMS (a re-pricing's ``terms``, #5075's
-        reprice.py), and the fewest (shape, context) pairs of INDEX's uniform
-        points, by greedy cover, holding at least `per` points of each such
-        kind: `measure ops --width W --context C` or `--prefill T B --context
+        reprice.py), collectives aside (one card runs none), and the fewest
+        (shape, context) pairs of INDEX's points one card measures again
+        (`_one_card`), by greedy cover, holding at least `per` points of each
+        such kind: `measure ops --width W --context C` or `--prefill T B --context
         C` at each pair measures every leaf there.
     python3 xcheck.py compare INDEX.jsonl.gz PICK.json OPS.jsonl...
         For each point a pit2 unit measured (its ``ops.jsonl``) whose shape,
@@ -34,6 +35,15 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 LOW, HIGH = 0.98, 1.02
+#: Op names of the leaves a group of cards runs: none is measured on one card.
+COLLECTIVE = (
+    "all_gather",
+    "reduce_scatter",
+    "all_to_all",
+    "all_reduce",
+    "mori.ops",
+    "_c10d",
+)
 
 
 def _digest(leaf: str) -> str:
@@ -76,6 +86,15 @@ def _points(path: str):
         yield from map(json.loads, f)
 
 
+def _one_card(p: dict) -> bool:
+    """Whether `measure ops --width/--prefill --context` on one card measures
+    the point again: no collective, every row at its context, and a shape the
+    command states (no G, W, R or V)."""
+    named = not any(f" {d}=" in p["shape"] for d in "GWRV")
+    collective = any(c in p["op"] for c in COLLECTIVE)
+    return p["uniform"] and named and not collective and isinstance(p["context"], int)
+
+
 def _kinds(terms_files, share: float) -> dict[str, set]:
     """The op kinds holding the top `share` of each stage's priced seconds."""
     kinds = defaultdict(set)
@@ -83,6 +102,7 @@ def _kinds(terms_files, share: float) -> dict[str, set]:
         terms = json.loads(Path(t).read_text())["terms"]
         for stage in ("prefill", "decode"):
             ranked = sorted(terms[stage].items(), key=lambda kv: -kv[1]["on_totals"])
+            ranked = [kv for kv in ranked if not any(c in kv[0] for c in COLLECTIVE)]
             total, run = sum(v["on_totals"] for _, v in ranked), 0.0
             for kind, v in ranked:
                 if run >= share * total:
@@ -97,7 +117,7 @@ def pick(index_path, terms_files, out, per: int, share: float) -> None:
     want = kinds["prefill"] | kinds["decode"]
     at = defaultdict(Counter)  # (shape, context) -> kind -> points
     for p in _points(index_path):
-        if p["uniform"] and p["op"] in want and p["cold_ns"]:
+        if _one_card(p) and p["op"] in want and p["cold_ns"]:
             at[p["shape"], p["context"]][p["op"]] += 1
     need, chosen = {k: per for k in want}, []
     while any(v > 0 for v in need.values()) and at:
