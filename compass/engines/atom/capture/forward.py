@@ -1421,10 +1421,11 @@ def _mono(recorder, unpatched):
     def clear_checked(peer_at, peer_bytes, peer_n, ranges, epoch_off, every):
         """`check_clear` but for where the every-step ranges lie against the
         peer data and each other: a fake tensor's address is 0, so only the
-        deployment can say. Their count and sizes are checked here."""
+        deployment can say. Their count and sizes are checked here. A leaf's
+        replay rebuilds the scratch ranges, a list, as a tuple."""
         assert len(every) <= begin.EVERY_STEP, every
         assert all(n % begin.ZERO_ALIGN == 0 for _, n in every), every
-        check_clear(peer_at, peer_bytes, peer_n, ranges, epoch_off, [])
+        check_clear(peer_at, peer_bytes, peer_n, list(ranges), epoch_off, [])
 
     def host_agree(ok, group):
         with _disable_current_modes():
