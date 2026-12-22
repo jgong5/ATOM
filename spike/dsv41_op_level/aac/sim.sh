@@ -31,8 +31,15 @@ until [ -s "$OUT/server.json" ]; do
     sleep 5
 done
 echo "$(date -u +%FT%TZ) server up"
-# a simulated server is paced by the tree's compass-harness plugin, which the image's agentx venv lacks
-(cd /tmp && "$HARNESS_PYTHON" -m pip install -q --no-deps --no-build-isolation "$T/compass_harness")
+# a simulated server is paced by the tree's compass-harness plugin, which the image's agentx venv lacks;
+# built from this container's own copy, since simulations sharing the tree would share its build
+# directory; a client without it would not be paced, so the run stops instead
+src=$(mktemp -d) && cp -r "$T/compass_harness/." "$src" && (cd /tmp && "$HARNESS_PYTHON" -m pip install -q --no-deps --no-build-isolation "$src") || {
+    echo "sim: the compass-harness install failed" >&2
+    kill -TERM $pid
+    wait $pid
+    exit 3
+}
 "$T/scripts/compass/client.sh" "$OUT" --agentx --concurrency "$C" --duration "$D" --stop > "$OUT.client.log" 2>&1
 crc=$?
 if ((crc)) && kill -0 $pid 2> /dev/null; then kill -TERM $pid; fi
