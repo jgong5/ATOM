@@ -2458,6 +2458,107 @@ def test_under_uvloop_a_request_released_unread_is_read_in_the_next_poll_however
     assert [entered[seq] for seq in range(2)] == pytest.approx([e0, e1])
 
 
+def test_a_request_released_unread_takes_its_turn_in_order_however_late(
+    run, monkeypatch, tmp_path
+):
+    # The turn path: requests 0 and 1 (3000 and 2000 bytes) arrive at once and
+    # 1 takes the first turn; request 2 (100 bytes) arrives inside 1's intake,
+    # its bytes half a wall second after the clock released it. Its body is in
+    # before 0's, so it takes the next turn: the loop is not idle while it is
+    # unread. Before, 0 took that turn and 2 the one after, by the wall.
+    fixed, per_byte = 2e-3, 1e-6
+    _intake_run_file(monkeypatch, tmp_path, (fixed, per_byte))
+    sends, stamps = [0.0, 0.0, 1e-4], queue.Queue()
+
+    def traffic():
+        rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
+        rt.start_run()
+        for at in sends:
+            rt.advance_to(at)
+            stamps.put(rt.stamp_send(HTTP))
+        rt.next_event(INF)
+        rt.close()
+
+    thread = threading.Thread(target=traffic, name="traffic", daemon=True)
+    thread.start()
+    arrivals = [at + TABLE.lookahead(HTTP) for at in sends]
+    sizes, entered = [3000, 2000, 100], {}
+
+    async def app(scope, receive, send):
+        entered[_stamp(scope)[1]] = asyncio.get_running_loop().time()
+
+    def request(seq):
+        scope = {
+            "type": "http",
+            "headers": [(b"x-test-stamp", b"%r %d" % (arrivals[seq], seq))],
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"x" * sizes[seq]}
+
+        return scope, receive, None
+
+    loop = CompassEventLoop()
+
+    async def go():
+        channel = HttpChannel(app, _stamp)
+        late = loop.create_future()
+        threading.Timer(0.5, loop.call_soon_threadsafe, (late.set_result, None)).start()
+
+        async def third():
+            await late  # its bytes come half a wall second on
+            await channel(*request(2))
+
+        await asyncio.gather(channel(*request(0)), channel(*request(1)), third())
+
+    try:
+        loop.run_until_complete(go())
+        loop.run_forever()
+    finally:
+        thread.join(10)
+    loop.close()
+    assert [stamps.get(timeout=10) for _ in sends] == list(zip(arrivals, range(3)))
+    e1 = arrivals[1] + fixed + sizes[1] * per_byte
+    e2 = e1 + fixed + sizes[2] * per_byte
+    e0 = e2 + fixed + sizes[0] * per_byte
+    print(f"\n  app entered at {entered}")
+    assert sorted(entered, key=entered.get) == [1, 2, 0]
+    assert [entered[seq] for seq in range(3)] == pytest.approx([e0, e1, e2])
+
+
+def test_on_the_turn_path_an_app_takes_its_body_as_one_message_however_split(
+    run, monkeypatch, tmp_path
+):
+    # The socket brings request 0's body in three messages and request 1's in
+    # one. Each app takes its body as one message, so the awaits between its
+    # turn's end and its template job never follow how the socket split it.
+    # Before, request 0's app took the three messages, one await each.
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
+    chunks = {0: [b"a" * 1000, b"b" * 1000, b"c" * 1000], 1: [b"d" * 2000]}
+    got = {}
+
+    async def app(scope, receive, send):
+        seq = api_server._tracestate_stamp(scope)[1]
+        got[seq] = [await receive()]
+        while got[seq][-1].get("more_body"):
+            got[seq].append(await receive())
+
+    def receives(seq):
+        parts = list(chunks[seq])
+
+        async def receive():
+            body = parts.pop(0)
+            return {"type": "http.request", "body": body, "more_body": bool(parts)}
+
+        return receive
+
+    _burst(run, monkeypatch, 2, app, receives=receives)
+    assert got == {
+        seq: [{"type": "http.request", "body": b"".join(parts), "more_body": False}]
+        for seq, parts in chunks.items()
+    }
+
+
 def test_under_uvloop_each_read_takes_the_interpreter_lock(run, monkeypatch, tmp_path):
     # COMPASS_TOKENIZER_GIL=1: a poll phase's reads are the loop's own work and
     # hold the lock, each waiting for it as a turn's intake does; here the lock
@@ -2758,7 +2859,9 @@ def test_a_stop_s_inf_grant_to_the_loop_s_own_charge_ends_its_run(monkeypatch):
     The run's authority marks a stop's grant (`Released.stopped`)."""
     sent, stop = [], Released()
     stop.stopped = True
-    rt = LPRuntime(FRONTEND, TABLE, SimpleNamespace(send=sent.append, recv=lambda: (INF, stop)))
+    rt = LPRuntime(
+        FRONTEND, TABLE, SimpleNamespace(send=sent.append, recv=lambda: (INF, stop))
+    )
     rt.start_run()
     monkeypatch.setattr(clock, "_installed", rt)
     loop = CompassEventLoop()
@@ -2806,8 +2909,10 @@ def test_a_stop_signal_after_the_run_s_end_cancels_what_uvicorn_still_serves(
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         conn.request("GET", "/", headers={"x-test-stamp": f"{arrival!r} {seq}"})
         assert entered.wait(10)
-        _until(lambda: "Waiting for connections to close. (CTRL+C to force quit)"
-               in caplog.messages)
+        _until(
+            lambda: "Waiting for connections to close. (CTRL+C to force quit)"
+            in caplog.messages
+        )
         os.kill(os.getpid(), signal.SIGTERM)
         with contextlib.suppress(OSError, http.client.HTTPException):
             conn.getresponse().read()
