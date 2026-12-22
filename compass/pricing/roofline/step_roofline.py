@@ -58,8 +58,11 @@ A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
 only each other as their window; on none when the step samples nothing. A view
 does not say which rows finish, so one is counted, the least of every row's:
-a lower bound. A step with decode rows, a split or a data-parallel gather
-replays nothing.
+a lower bound. Under data-parallel attention a rank replays so too
+(`bounded_replay.decoder_stages`), its MoE gathering those rows, the least a
+gather carries; one that finishes no prompt runs the decoder on a tail of
+padding only beside a peer that does, counted as none. A step with decode
+rows or a split replays nothing.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
@@ -217,16 +220,18 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     of the rows' input, output, top-k ids and weights; the gate-up output
     never leaves it.
     On one data-parallel rank the output is all-reduced over the module's
-    `ranks`, 1 where its block leaves that to the next norm. Over a group, the
-    hidden states and router logits are gathered and the output scattered
-    back; under expert parallelism MoRI sends each of this rank's real tokens
-    once to every rank holding one of its experts, and back: a pad row routes
-    to no expert, so it goes to no rank. Merged over a prefill context-parallel
-    group, on a split prefill the experts run on the group's rows, each rank's
-    `tokens` rows gathered in bf16 with their top-k weights and ids, and the
-    output is reduce-scattered back; on any other step they run on the step's
-    rows and the output is all-reduced over the group. The all-reduce over
-    `ranks` follows.
+    `ranks`, 1 where its block leaves that to the next norm. Over a group,
+    each row, routed on the rank that holds it, is gathered in `wire`'s first
+    format with its top-k weights and ids (`dp_gather_routed_rows`), a
+    quantized wire's scales left out, a lower bound, and the output is
+    scattered back in bf16; under expert parallelism MoRI sends each of this
+    rank's real tokens once to every rank holding one of its experts, and
+    back: a pad row routes to no expert, so it goes to no rank. Merged over a
+    prefill context-parallel group, on a split prefill the experts run on the
+    group's rows, each rank's `tokens` rows gathered in bf16 with their top-k
+    weights and ids, and the output is reduce-scattered back; on any other
+    step they run on the step's rows and the output is all-reduced over the
+    group. The all-reduce over `ranks` follows.
     """
     experts, local, k, inter, hidden, ranks, dp, _, held = m.dims[:9]
     shared = m.dims[9] if len(m.dims) > 9 else 0
@@ -257,7 +262,7 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
             out = allreduce(m.pcp, tokens * hidden * act) + out
         return Work(), work, out
     if local == experts:
-        gather = allgather(dp, rows * (hidden + experts) * act)
+        gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
         return gather, work, reduce_scatter(dp, rows * hidden * act)
     own = sum_tokens(view.requests)
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
@@ -505,16 +510,16 @@ class StepRooflineBackend(CostBackend):
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
             return BatchView(block), width * len(rows)
-        grouped = (
-            view.micro_batch_tokens is not None or view.moe_routed_rows is not None
-        )
-        if not m.replay or view.decode or grouped:
+        if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
         rows = _finishing(view)
         if not rows:
             return None
         tail = min(rows[0].query_tokens, m.replay)
-        return BatchView((RequestShape(tail, tail, False),)), tail
+        # A data-parallel group's MoE gathers at least this rank's tail rows.
+        gathered = tail if view.moe_routed_rows is not None else None
+        shape = (RequestShape(tail, tail, False),)
+        return BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered), tail
 
     def _serial(self, m: Module, view: BatchView, drafting: bool):
         """A serial drafter's passes on this step, each as the module it runs

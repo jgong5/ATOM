@@ -377,7 +377,7 @@ import dataclasses
 
 import torch
 
-from compass.cost.work import CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
+from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -1937,7 +1937,9 @@ def _moe(module, name, parent):
     `ATOM_PCP_MOE_MERGE` folds that group into the MoE group's (`merged`).
     Under expert parallelism over a data-parallel group, `wire` is what
     MoRI's dispatch sends, as ATOM resolves it, and what its combine sends
-    back. A merged MoE's own all-reduce runs over the TP group alone.
+    back; without it, what the group's gather sends, and bf16, which its
+    reduce-scatter sends back. A merged MoE's own all-reduce runs over the TP
+    group alone.
 
     The products read activations at the format of the kernel the method runs.
     Its Triton experts under expert parallelism, and its fused SiLU ones
@@ -2011,7 +2013,17 @@ def _moe(module, name, parent):
         leaves = _is(parent, M3 + "MiniMaxM3MoE")
         reduces = dims[6] > 1 or getattr(parent, "reduce_results", not leaves)
         group = ranks // merge if reduces else 1
-        return Module(name, "moe", dims, fmt, group, fused, act=act, merged=merge > 1)
+        wire = (ACT, ACT)
+        if dims[6] > 1:
+            # A DP gather sends its rows in the method's routed-rows wire, or
+            # as the model made them (`pack_routed_rows`).
+            gathered = sends.dtype if sends else module.moe_config.in_dtype
+            wire = (FORMATS.get(gathered), ACT)
+            if not wire[0]:
+                return None
+        return Module(
+            name, "moe", dims, fmt, group, fused, act=act, wire=wire, merged=merge > 1
+        )
     from atom.model_ops.fused_moe.routed_rows import resolve_routed_rows_wire
 
     mori = config.requested_all2all_backend in ("auto", "mori") and not (
