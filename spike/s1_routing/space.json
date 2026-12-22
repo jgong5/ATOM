@@ -6,7 +6,6 @@
   "slo": {"max_ttft_p90_s": 5},
   "seeds": [0, 1, 2, 3],
   "common": {
-    "basis": "LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
     "deployment": "2p1d",
     "mooncake_store": "/shared/amdgpu/home/xingjche_qle/agent_team/5333/pair/fits/c512/mooncake_store_entry.json",
     "args": {"--trust-remote-code": true, "--kv_cache_dtype": "fp8", "--block-size": 16, "--gpu-memory-utilization": 0.9, "--method": "dspark", "--num-speculative-tokens": 5, "--state-checkpoint-interval-tokens": 8192, "--spec-decode-acceptance-length": 3.51, "--max-num-seqs": 128, "--cudagraph-mode": "FULL", "--level": 3, "--disable-uvicorn-access-log": true, "--index-cache-dtype": "fp4", "--attn-prefill-chunk-size": 16384, "--tool-call-parser": "dsml_v41", "--dspark-config": "{\"confidence_schedule\":false}", "--enable-dp-attention": true, "--enable-expert-parallel": true, "--moe-backend": "mega", "--all2all-backend": "high-throughput"},
@@ -23,57 +22,57 @@
   "dimensions": {
     "arm": {
       "A": {
-        "basis": "LLM-Booster#945's A: cache_aware 1.0/0/1.0, the engines pick ranks",
+        "basis": "LLM-Booster#945's A: cache_aware 1.0/0/1.0, the engines pick ranks; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--cache-threshold", "1.0", "--balance-abs-threshold", "0", "--balance-rel-threshold", "1.0"],
         "prefill": {"args": {"--dp-load-balance": "share_cache", "--long-prefill-token-threshold": 8192}}
       },
       "B": {
-        "basis": "#945's B: --dp-aware 0.8/2/2.0",
+        "basis": "#945's B: --dp-aware 0.8/2/2.0; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--dp-aware", "--cache-threshold", "0.8", "--balance-abs-threshold", "2", "--balance-rel-threshold", "2.0", "--max-tree-size", "268435456"],
         "prefill": {"args": {"--dp-load-balance": "share_cache", "--long-prefill-token-threshold": 8192}}
       },
       "C": {
-        "basis": "#945's C: --dp-aware 1.0/0/1.0",
+        "basis": "#945's C: --dp-aware 1.0/0/1.0; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--dp-aware", "--cache-threshold", "1.0", "--balance-abs-threshold", "0", "--balance-rel-threshold", "1.0", "--max-tree-size", "268435456"],
         "prefill": {"args": {"--dp-load-balance": "share_cache", "--long-prefill-token-threshold": 8192}}
       },
       "B1125": {
-        "basis": "topic 23's B-1-1.25: --dp-aware 0.8/1/1.25",
+        "basis": "topic 23's B-1-1.25: --dp-aware 0.8/1/1.25; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--dp-aware", "--cache-threshold", "0.8", "--balance-abs-threshold", "1", "--balance-rel-threshold", "1.25", "--max-tree-size", "268435456"],
         "prefill": {"args": {"--dp-load-balance": "share_cache", "--long-prefill-token-threshold": 8192}}
       },
       "I88a": {
-        "basis": "#945's I88a: 0.8/2/2.0 without --dp-aware",
+        "basis": "#945's I88a: 0.8/2/2.0 without --dp-aware; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--cache-threshold", "0.8", "--balance-abs-threshold", "2", "--balance-rel-threshold", "2.0", "--max-tree-size", "268435456"],
         "prefill": {"args": {"--dp-load-balance": "share_cache", "--long-prefill-token-threshold": 8192}}
       },
       "Aps": {
-        "basis": "#945's Aps: A, P --dp-load-balance prefix_spread",
+        "basis": "#945's Aps: A, P --dp-load-balance prefix_spread; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--cache-threshold", "1.0", "--balance-abs-threshold", "0", "--balance-rel-threshold", "1.0"],
         "prefill": {"args": {"--dp-load-balance": "prefix_spread", "--long-prefill-token-threshold": 8192}}
       },
       "Alr": {
-        "basis": "#945's Alr: A, P --dp-load-balance least_requests",
+        "basis": "#945's Alr: A, P --dp-load-balance least_requests; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--cache-threshold", "1.0", "--balance-abs-threshold", "0", "--balance-rel-threshold", "1.0"],
         "prefill": {"args": {"--dp-load-balance": "least_requests", "--long-prefill-token-threshold": 8192}}
       },
       "Alt": {
-        "basis": "#945's Alt: A, P --dp-load-balance least_tokens",
+        "basis": "#945's Alt: A, P --dp-load-balance least_tokens; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--cache-threshold", "1.0", "--balance-abs-threshold", "0", "--balance-rel-threshold", "1.0"],
         "prefill": {"args": {"--dp-load-balance": "least_tokens", "--long-prefill-token-threshold": 8192}}
       },
       "BRR": {
-        "basis": "#945's BRR: B, decode round_robin",
+        "basis": "#945's BRR: B, decode round_robin; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "round_robin", "--atom-pd-rank-mapping-policy", "none", "--dp-aware", "--cache-threshold", "0.8", "--balance-abs-threshold", "2", "--balance-rel-threshold", "2.0", "--max-tree-size", "268435456"],
         "prefill": {"args": {"--dp-load-balance": "share_cache", "--long-prefill-token-threshold": 8192}}
       },
       "DS": {
-        "basis": "topic 23's DS: B, prefill dp_sticky",
+        "basis": "topic 23's DS: B, prefill dp_sticky; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "dp_sticky", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--dp-aware", "--cache-threshold", "0.8", "--balance-abs-threshold", "2", "--balance-rel-threshold", "2.0", "--max-tree-size", "268435456"],
         "prefill": {"args": {"--dp-load-balance": "share_cache", "--long-prefill-token-threshold": 8192}}
       },
       "B4096": {
-        "basis": "topic 23's B+4096: B, P --long-prefill-token-threshold 4096",
+        "basis": "topic 23's B+4096: B, P --long-prefill-token-threshold 4096; LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
         "router": ["--prefill-policy", "cache_aware", "--decode-policy", "cache_aware", "--atom-pd-rank-mapping-policy", "none", "--dp-aware", "--cache-threshold", "0.8", "--balance-abs-threshold", "2", "--balance-rel-threshold", "2.0", "--max-tree-size", "268435456"],
         "prefill": {"args": {"--long-prefill-token-threshold": 4096, "--dp-load-balance": "share_cache"}}
       }
