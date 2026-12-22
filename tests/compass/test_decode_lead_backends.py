@@ -17,6 +17,9 @@ What each group defends:
   the roofline counts the least finishing row's, so a short row added shrinks
   that tail, though never below the one-token batch.
 * **The fallback.** The lesser of its two.
+* **The device time factor.** Its inner backend's times the least factor it
+  applies, 1 for a kind not named: its side's alone, or with no side either
+  kind's; so no output step it prices undercuts it.
 * **The reply.** A predicted step whose rank reports rows puts the next
   finishing output at its pull; a DP dummy, which reports none and holds none
   back, puts it its backend's least output step past the pull.
@@ -47,6 +50,7 @@ from atom.compass.backends.step_roofline import (
     StepRooflineBackend,
 )
 from atom.compass.backends.step_stub import StepStubBackend
+from compass.cost.device_time_factor import DeviceTimeFactorBackend
 
 C = Coefficients(prefill_step=0.023, prefill_token=1e-5, decode_request=0.0)
 SEQS, OUT = 0.0022, 0.0036
@@ -163,6 +167,29 @@ def test_a_fallback_states_the_lesser_of_its_two():
         assert fallback.least_output_step_s() == min(
             linear.least_output_step_s(), roofline.least_output_step_s()
         )
+
+
+@pytest.mark.parametrize(
+    "factors, side, least",
+    [
+        ({"prefill": 0.5}, None, 0.5),
+        ({"decode": 0.8}, None, 0.8),
+        ({"prefill": 2.0, "decode": 0.8}, None, 0.8),
+        ({"decode": 0.8}, "P", 1.0),
+        ({"prefill": 0.5, "decode": 2.0}, "P", 0.5),
+        ({"prefill": 0.5}, "D", 1.0),
+    ],
+)
+def test_a_device_time_factor_states_its_inner_s_times_the_least_factor_it_applies(
+    factors, side, least
+):
+    linear = StepLinearBackend(StepLinearLaw(_output_law()))
+    scaled = DeviceTimeFactorBackend(linear, factors, side)
+    assert scaled.least_output_step_s() == pytest.approx(
+        least * linear.least_output_step_s()
+    )
+    one = BatchView((RequestShape(1, 1, False),), produces_output=True)
+    assert scaled.price(one).seconds >= scaled.least_output_step_s()
 
 
 class _Stated(StepStubBackend):

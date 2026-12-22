@@ -24,12 +24,16 @@ runner's ``asyncio`` becomes ``ClockAsyncio``, so its cancel drain times out on
 that clock too. Where aiperf mints a session's id, ``uuid`` becomes
 ``session_ids``, so the id is drawn from the session's trace and branch, as a
 real run's client draws it.
+aiperf's CLI start-method setting becomes ``start_by_fork``, so every service
+is the CLI process's child whatever the interpreter's default start method
+(forkserver from Python 3.14), as aiperf's parent-death check requires.
 """
 
 import gc
 import importlib
 import importlib.util
 import json
+import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -72,6 +76,9 @@ REBIND = {
     "aiperf.credit.issuer": SIM_TIME,
     "aiperf.timing.strategies.agentic_replay": SIM_TIME,
     "aiperf.cli_runner": (("uuid4", "compass_harness.timesource:fixed_uuid4"),),
+    "aiperf.cli_runner._process_setup": (
+        ("_configure_multiprocessing_start_method", "compass_harness:start_by_fork"),
+    ),
 }
 for _module in session_ids.MODULES:  # as a real run's aiperf binds it
     REBIND[_module] = REBIND.get(_module, ()) + (("uuid", session_ids.__name__ + ":"),)
@@ -88,6 +95,13 @@ def check_registered() -> None:
             f"{found}, not {STRATEGY}. Look for a 'Plugin discovery' warning "
             "naming compass."
         )
+
+
+def start_by_fork(using_dashboard: bool) -> None:
+    """Have every process aiperf starts forked from this one: under forkserver a
+    service's parent is the fork server, and aiperf's parent-death check, which
+    expects the CLI process, exits the service."""
+    multiprocessing.set_start_method("fork", force=True)
 
 
 class _RebindHook:
