@@ -374,14 +374,11 @@ def compiled(real: Path) -> str | None:
 
 
 def what_if_run(sim: Path) -> str | None:
-    """Why SIM is not graded: the run file its run.json holds, or its run.json
-    itself, sets a what-if key (`run.what_if_refusal`); None when it sets none
-    or SIM holds no run.json."""
+    """Why SIM is not graded: its run.json sets a what-if key
+    (`run.what_if_refusal`); None when it sets none or SIM holds no run.json."""
     path = sim / "run.json"
-    if path.is_file():
-        run = read_json(path)
-        if why := what_if_refusal(run.get("run_file", run)):
-            return f"{sim} is not graded: {why}"
+    if path.is_file() and (why := what_if_refusal(read_json(path))):
+        return f"{sim} is not graded: {why}"
     return None
 
 

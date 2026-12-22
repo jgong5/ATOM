@@ -659,9 +659,11 @@ def what_if(run: dict) -> dict:
 
 
 def what_if_refusal(run: dict) -> str | None:
-    """Why every grader refuses a run of the run file `run`: each `what_if` key
-    it sets, with its value; None where it sets none."""
-    if keys := what_if(run):
+    """Why every grader refuses a run whose run.json is `run`: each `what_if`
+    key the run file it holds as ``run_file`` sets, or `run` itself where it
+    holds none, as a run file and `cctraces_sim.sh`'s run.json do, with its
+    value; None where it sets none."""
+    if keys := what_if(run.get("run_file", run)):
         named = ", ".join(f"{k} {json.dumps(v)}" for k, v in keys.items())
         return f"it is a what-if run, which no real run can match: {named}"
     return None

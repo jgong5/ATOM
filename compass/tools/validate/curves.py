@@ -43,7 +43,9 @@ in percentage points for the hit rates. Its row prints the band beside the
 distance, so a pass on a band wider than the limit shows. E2E-normalized
 interactivity is drawn and reported, not judged. A point passes when every
 judged metric does; it fails naming each that fails, and is otherwise refused,
-naming each metric that has no value on some run, and the runs.
+naming each metric that has no value on some run, and the runs. A point whose
+simulated run's run.json sets a what-if key is refused, naming each
+(`run.what_if_refusal`): no real run can match it.
 
 Charts, PNG files in OUT: one per ARM, `<ARM>.png`, and with two or more ARMs
 one across them, `arms.png`. Each draws throughput per GPU against p90
@@ -67,6 +69,7 @@ from compass.engines.atom.run import (
     STEP_GRID,
     STEP_LINEAR,
     SUMMARY_FILE,
+    what_if_refusal,
 )
 from compass.tools.validate.runs import CLIENT_RUN
 
@@ -285,6 +288,10 @@ def point(directory) -> dict:
             f"{directory} holds {len(real)} real*/ and {[s.name for s in simulated]}; "
             "a point holds two or more real runs and a simulated one"
         )
+    for s in simulated:
+        path = s / "run.json"
+        if path.is_file() and (why := what_if_refusal(read_json(path))):
+            raise ValueError(f"{s} is not judged: {why}")
     every = [*real, *simulated]
     if bare := [r.name for r in every if not (r / CLIENT_RUN).is_file()]:
         raise ValueError(f"{directory}'s {bare} hold no {CLIENT_RUN}")

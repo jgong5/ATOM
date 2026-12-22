@@ -3,7 +3,8 @@
 run can match it. `compass run` and `deploy.sh run` state each key it sets,
 with its value, as run.json's `what_if`, and so does the run summary;
 `validate.runs`, which `python -m atom.compass.validate` grades through,
-`one_real.py` and `compare_dashboard.py` refuse it naming each key; its
+`validate --curves`, `one_real.py` and `compare_dashboard.py` refuse it
+naming each key; its
 `report.html` and `prometheus.html` title it a what-if; and `compass trace
 steps` refuses it.
 
@@ -31,6 +32,7 @@ from test_one_real import _one_real
 from test_report_prometheus import _out, _series, served  # noqa: F401  its fixture
 from test_report_split import _deployment
 from test_run_summary_identity import _run
+from test_validate_curves import _point
 from test_validate_runs import GRADED, _four, _recorded
 
 from atom.compass import run as compass_run
@@ -38,6 +40,7 @@ from atom.compass.clock import RefusalTally
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import serve, trace_steps
 from atom.compass.report import html, prometheus
+from atom.compass.validate.__main__ import main as validate
 from atom.compass.validate.runs import grade
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
@@ -191,3 +194,14 @@ def test_prometheus_titles_a_what_if_run_and_compare_dashboard_leaves_it_out(
     assert [r["label"] for c in data["cells"] for r in c["runs"]] == ["real", "sim_a"]
     what_if = "a what-if run, which no real run can match: host_additive, host.skip"
     assert data["meta"]["skipped"] == [f"M1 Aggregated TP8 c=8: what_if: {what_if}"]
+
+
+def test_validate_curves_refuses_a_point_whose_simulated_run_is_a_what_if(tmp_path):
+    arm = tmp_path / "arm"
+    _point(arm / "c1", 1, step_linear=1.0)
+    run_file = {compass_run.HOST_ADDITIVE: True, "host": SKIPS_E}
+    (arm / "c1/step_linear/run.json").write_text(json.dumps({"run_file": run_file}))
+
+    refused = f"{arm / 'c1/step_linear'} is not judged: {REFUSAL}"
+    with pytest.raises(ValueError, match=f"^{re.escape(refused)}$"):
+        validate(["--curves", str(tmp_path / "out"), str(arm)])
