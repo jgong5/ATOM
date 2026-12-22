@@ -49,7 +49,8 @@ ROLES = {"P": "kv_producer", "D": "kv_consumer"}
 
 class Atom:
     """ATOM's `get_num_blocks` in brief: its plan (`plan_pools`) over the free
-    bytes the substituted readings state, kept as the runner's `pool_plan`."""
+    bytes the substituted readings state, kept as the runner's `pool_plan` and
+    its entries as the config's."""
 
     def get_num_blocks(self):
         free = overrides._installed_readings(self).free.total
@@ -58,6 +59,7 @@ class Atom:
             state_pool(STATE_SLOT_CLASS, SLOT, entries_per_req=1),
         ]
         self.pool_plan = plan = plan_pools(specs, free, self.config.max_num_seqs)
+        self.config.pool_entries = dict(plan.entries)
         return {
             "num_kvcache_blocks": plan.paged_entries,
             "pool_entries": dict(plan.entries),
