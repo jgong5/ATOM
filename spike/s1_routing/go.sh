@@ -14,10 +14,14 @@ PB=${PB:-25300}
 mkdir -p "$LOGS"
 exec >> "$LOGS/go_$NAME.log" 2>&1
 log() { echo "$(date -u +%FT%TZ) go $NAME: $*"; }
-log "acquire -g 2,8 -t $HOURS for: $STEPS"
-out=$($ON agp acquire -g 2,8 -t "$HOURS" ${NODES:+--node $NODES} --wait --timeout 12h \
-    -p "jgong5/ATOM#5333 S1 IRSW4 calibration $NAME ($STEPS): DSv4.1-Flash P DEP2 + D DEP8 at 557e58f305" 2>&1)
-rc=$?
+if [ -n "${GRANT_FILE:-}" ]; then  # a lease already granted: its acquire's output
+    out=$(cat "$GRANT_FILE") rc=0
+else
+    log "acquire -g 2,8 -t $HOURS for: $STEPS"
+    out=$($ON agp acquire -g 2,8 -t "$HOURS" ${NODES:+--node $NODES} --wait --timeout 12h \
+        -p "jgong5/ATOM#5333 S1 IRSW4 calibration $NAME ($STEPS): DSv4.1-Flash P DEP2 + D DEP8 at 557e58f305" 2>&1)
+    rc=$?
+fi
 echo "$out"
 LEASE=$(grep -oE 'GRANTED A[0-9a-f]+' <<< "$out" | awk '{print $2}')
 [ $rc = 0 ] && [ -n "$LEASE" ] || { log "not granted (rc $rc)"; exit 1; }
@@ -26,7 +30,11 @@ for g in "${G[@]}"; do
     read -r n c <<< "$g"
     [ "$(tr ',' '\n' <<< "$c" | wc -l)" = 2 ] && { PNODE=$n; PCARDS=$c; } || { DNODE=$n; DCARDS=$c; }
 done
-rocr() { sed -nE "s/^ +mi355-gpu-$1: export ROCR_VISIBLE_DEVICES=([^ ]+).*/\1/p" <<< "$out"; }
+# A partial node's cards as acquire prints them; a whole node's, which it does not print, every card's.
+rocr() {
+    sed -nE "s/^ +mi355-gpu-$1: export ROCR_VISIBLE_DEVICES=([^ ]+).*/\1/p" <<< "$out" | grep . ||
+        $ON "$1" bash -c 'cat /sys/class/drm/card*/device/unique_id | sort -u | sed "s/^/GPU-/" | paste -sd,'
+}
 release() {
     for n in ${PNODE:-} ${DNODE:-}; do
         $ON "$n" bash -c 'for c in $(podman ps -a --format "{{.Names}}" | grep "^xingjche_5333_"); do podman rm -f -t 30 $c > /dev/null; done; podman ps --format "{{.Names}}" | grep xingjche_5333_ || true'
@@ -46,7 +54,7 @@ weights() {
 for w in /media/NVME/var/tmp/$USER/5075/models/DeepSeek-V4.1-Flash /media/NVME/var/tmp/$USER/5333/models/DeepSeek-V4.1-Flash; do
     [ "$(du -sb --apparent-size "$w" 2>/dev/null | cut -f1)" = "$want" ] && { echo "$w"; exit 0; }
 done
-mkdir -p "$w" && cd "$src" && find . -type f | xargs -P 16 -I{} cp --parents {} "$w"/ &&
+cd "$src" && find . -type d -exec mkdir -p "$w"/{} \; && find . -type f | xargs -P 16 -I{} cp -n {} "$w"/{} &&
     [ "$(du -sb --apparent-size "$w" | cut -f1)" = "$want" ] && echo "$w"'
 }
 PW=$(weights "$PNODE" | tail -1) DW=$(weights "$DNODE" | tail -1)

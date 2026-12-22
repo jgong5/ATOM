@@ -1,6 +1,6 @@
 #!/bin/bash
 # rec.sh STEP...: inside the P container (go.sh starts it), the lease's steps, in order:
-#   memory    each side's `compass measure memory` into STORE at once, P here and D in DCONT on DNODE,
+#   memory    each side's `compass measure memory` into STORE at once (memory_prefill, memory_decode: one side), P here and D in DCONT on DNODE,
 #             under its variables and Mooncake's connector, as pair/calibrate.sh's memory steps
 #   <record>  pair/record.sh OUT s1.json <record> across the two nodes: the tree's record.sh with the
 #             decode side's own flags (--on DNODE's container, its --host) and the prefill side's (its
@@ -14,7 +14,8 @@ T=$H/agent_team/trees/5333@557e58f305/ATOM OUT=$H/agent_team/5333/pair STORE=$H/
 set -f; . "$K/arm_a.sh"; set +f
 SSHO="-i /root/.ssh/id_ecdsa -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/kh -o ServerAliveInterval=30 -l xingjche_qle"
 src() { ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}'; }
-IP=$(src) DIP=$(ssh $SSHO "mi355-gpu-$DNODE" "$(declare -f src); src")
+IP=$(ssh $SSHO "mi355-gpu-$PNODE" "$(declare -f src); src") DIP=$(ssh $SSHO "mi355-gpu-$DNODE" "$(declare -f src); src")
+[ -n "$IP" ] && [ -n "$DIP" ] || { echo "rec: no node address (P $IP, D $DIP)"; exit 1; }
 DON="ssh $SSHO mi355-gpu-$DNODE podman exec $DCONT"
 export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
 export ATOMESH=$H/agent_team/5333/bin/atomesh_557e58f305 WAIT_S=${WAIT_S:-1800}
@@ -56,13 +57,13 @@ memory() {  # SIDE GPUS ROLE PREFIX...: the command as a script in OUT, so a pre
 for step in "$@"; do
     log "$step: start"
     case $step in
-    memory)
+    memory | memory_prefill | memory_decode)
         ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((64 << 29)) >> "$OUT/memory.log" 2>&1
-        memory prefill "$P_GPU" kv_producer > "$OUT/memory_prefill.log" 2>&1 &
-        pa=$!
-        memory decode "$D_GPU" kv_consumer $DON > "$OUT/memory_decode.log" 2>&1 &
-        pb=$!
-        wait $pa; a=$?; wait $pb; b=$?
+        a=0 b=0 pa= pb=
+        [ $step = memory_decode ] || { memory prefill "$P_GPU" kv_producer > "$OUT/memory_prefill.log" 2>&1 & pa=$!; }
+        [ $step = memory_prefill ] || { memory decode "$D_GPU" kv_consumer $DON > "$OUT/memory_decode.log" 2>&1 & pb=$!; }
+        [ -z "$pa" ] || { wait $pa; a=$?; }
+        [ -z "$pb" ] || { wait $pb; b=$?; }
         rc=$((a || b)); log "memory: prefill rc=$a, decode rc=$b" ;;
     device)
         g=${D_GPU%%,*},$(echo "$D_GPU" | cut -d, -f2)
