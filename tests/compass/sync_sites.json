@@ -523,6 +523,43 @@
    "mechanism_why": "a wait between two threads of the engine core, inside the engine LP and never reported to the clock authority; the input thread sets the event before it reads its first request"
   },
   {
+   "id": "compass/engines/vllm/plugin.py::_Poller.poll::threading.Event().wait()::event_wait#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_Poller.poll",
+   "call": "threading.Event().wait",
+   "expr": "threading.Event().wait()",
+   "shape": "event_wait",
+   "peer": "none",
+   "why": "a simulated vLLM DP coordinator's poll once the run has ended: it parks for good on an event nothing sets, until the server stops the coordinator",
+   "mechanism": "K9",
+   "mechanism_why": "after the run's end, outside the simulated window"
+  },
+  {
+   "id": "compass/engines/vllm/plugin.py::_Whole.result::self.future.result()::event_wait#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_Whole.result",
+   "call": "self.future.result",
+   "expr": "self.future.result()",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "a simulated vLLM engine core waits for its TP workers' reply to a step, which carries the step's price",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the engine LP on the engine core's own worker processes, which hold no clock and reply as soon as they have priced the step; the engine core then charges the step on its LP's clock"
+  },
+  {
+   "id": "compass/engines/vllm/plugin.py::_Whole.result::super().result(timeout)::event_wait#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_Whole.result",
+   "call": "super().result",
+   "expr": "super().result(timeout)",
+   "shape": "event_wait",
+   "category": "ignore",
+   "peer": "none",
+   "why": "reads a future whose result was set on the line before",
+   "mechanism": "K9",
+   "mechanism_why": "a done future returns at once"
+  },
+  {
    "id": "compass/engines/vllm/plugin.py::_frontend.submit::executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)::executor_handoff#0",
    "file": "compass/engines/vllm/plugin.py",
    "symbol": "_frontend.submit",
