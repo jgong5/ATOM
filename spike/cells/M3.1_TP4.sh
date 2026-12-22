@@ -5,8 +5,9 @@
 # refuses a value naming no file), and ATOM_TOKEN_GRAPH_SIZES empty: the graded runs' runner (before #2904) recorded no
 # prefill token graphs, and the re-keyed store states the empty value (spike/laws.sh M31; the Ruling on #4923).
 # c256 was graded on draws s5 and s10: send-order seed 5 there.
+# M31_LAWS=M31R: the host laws refit at this tree under #4682's labels (spike/laws.sh M31R; the Ruling on #5377).
 # POINT: c1, c8, c32, c64, c128 or c256.
-LAWS=$IN/laws/M31.env MODEL=$IN/models/m31 RUN_SWITCHES=
+LAWS=$IN/laws/${M31_LAWS:-M31}.env MODEL=$IN/models/m31 RUN_SWITCHES=
 ENGINE_ENV="AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE=$IN/tables/mx8_tuned_gemm_m31.csv
   AITER_CONFIG_GEMM_BF16=$IN/tables/bf16_tuned_gemm_m31.csv ATOM_TOKEN_GRAPH_SIZES=
   ATOM_AK_MXFP8_GEMM=1 ATOM_DG_LMHEAD_AK=1 ATOM_FORCE_ATTN_TRITON=1 ATOM_M3_AK_DECODE=1 ATOM_M3_AK_DECODE_QOUT=1

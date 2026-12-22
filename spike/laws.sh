@@ -43,6 +43,21 @@ for set in "$@"; do case $set in
       rekey M31 "$IN/src/M31" 'rocm 7.2.4 / aiter c2f06e016 / rccl 2.27.7' a1b0b95d1bb2 -- 26c996789c36
     read -r _ a b < <(grep '^TOKENS' "$IN/laws/M31.rekey.log")
     echo "STORE=$IN/laws/M31 STEP=$a HOST=$b" > "$IN/laws/M31.env" ;;
+  M31R)  # M3.1_TP4 with its host laws refit at this tree under #4682's labels, as cell T's were (the Ruling on #5377):
+         # over v2MFS_hkbx's calibration record and client runs (g08 p752/m31v2/cal, here IN/cal/M31) as fitted there
+         # (COMPASS_FIT_HOST_KIND_BLOCKS=1), into a copy of the M31 store in place of its host entry; then as M31
+    C=$IN/cal/M31 F=/tmp/fit_M31R; rm -rf "$F" && mkdir -p "$F" "$IN/laws" && cp -a "$IN/src/M31" "$F/store" && chmod -R u+w "$F"
+    rm -r "$F"/store/host_laws/*-26c996789c36
+    runs=(); for r in "$C"/*/l0/artifacts/client_run.json; do runs+=(--client-run "$C/real" "$r"); done
+    (cd / && COMPASS_FIT_HOST_KIND_BLOCKS=1 "$T/scripts/compass/compass" fit host "$C/real" "${runs[@]}" \
+      --store "$F/store" --out "$F/host") | tee "$IN/laws/M31R.fit.log"
+    host=$(sed -n 's/^published host_laws(.* as \([0-9a-f]*\)$/\1/p' "$IN/laws/M31R.fit.log")
+    PREP=nobuckets.py OTHER="platform_readings/MI355X-gfx950-rocm-7-2-4-aiter-95d211284-rccl-2-27-7-disabled-2-985e66dc3873
+      probe_record/pit2-p03-g08-MI355X-gfx950-rocm-7-2-4-aiter-95d211284-rccl-2-27-bf15784f949d" \
+      rekey M31R "$F/store" 'rocm 7.2.4 / aiter c2f06e016 / rccl 2.27.7' a1b0b95d1bb2 -- "$host"
+    rm -rf "$F"
+    read -r _ a b < <(grep '^TOKENS' "$IN/laws/M31R.rekey.log")
+    echo "STORE=$IN/laws/M31R STEP=$a HOST=$b" > "$IN/laws/M31R.env" ;;
   Q38)  # Qwen3.8_TP1: Perry's store_q38a1r_sldsrpt (step 4a28b3f1de5b, the law file the graded runs named; host
         # 186996e32206), its JIT library left out
     rekey Q38 "$IN/src/Q38" 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 4a28b3f1de5b -- 186996e32206
