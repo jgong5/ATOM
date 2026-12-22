@@ -9,7 +9,9 @@ CostBackend`, `entry` the run file's value under the key; `compass.pricing`
 registers them on import. `priced_key` reads the run file by today's rules:
 one priced key, or ``step_roofline: true`` alone; `build_backend` builds it,
 and ``step_roofline: true`` beside a key, and ``step_grid`` always, put the
-step roofline below it (`StepFallbackBackend`). A site that reads its engine
+step roofline below it (`StepFallbackBackend`). A run file's
+``device_time_factor`` wraps whatever that gives, scaling each forward's
+device seconds (`DeviceTimeFactorBackend`). A site that reads its engine
 before building checks the rules first with `priced_key`.
 """
 
@@ -20,6 +22,8 @@ from collections.abc import Callable, Mapping
 
 from compass.cost.base import CostBackend
 from compass.cost.deployment import Deployment
+from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
+from compass.cost.device_time_factor import DeviceTimeFactorBackend
 from compass.cost.fallback import StepFallbackBackend
 
 ROOFLINE = "step_roofline"
@@ -52,7 +56,17 @@ def priced_key(run: Mapping) -> str | None:
 
 
 def build_backend(run: Mapping, deployment: Deployment) -> CostBackend:
-    """The backend the run file `run` names, built from `deployment`."""
+    """The backend the run file `run` names, built from `deployment`, under its
+    `DEVICE_TIME_FACTOR` scaling each forward's device seconds on
+    `deployment`'s side."""
+    backend = _named(run, deployment)
+    if DEVICE_TIME_FACTOR not in run:
+        return backend
+    return DeviceTimeFactorBackend(backend, run[DEVICE_TIME_FACTOR], deployment.side)
+
+
+def _named(run: Mapping, deployment: Deployment) -> CostBackend:
+    """`build_backend`'s backend before any factor."""
     key = priced_key(run)
     if key is None:
         return BUILDERS[ROOFLINE](True, deployment)
