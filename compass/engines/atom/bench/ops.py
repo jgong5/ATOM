@@ -100,9 +100,10 @@ occurrence (copy c mod its occurrences), what layer 39 passes a `QUERIED`
 slot; an integer the capture
 found affine in a decode step's context is taken at the point's, and the
 batch-id build's length is the point's KV tokens (`_summed`); a module or
-context key is the one each instance names, its module's meta parameters
-moved to the device and filled as `--load_dummy xavier` fills them (`_fill`),
-and a runner attribute this runner's own; a KV tensor is a view of a tensor
+context key is the one each instance names, its module's meta parameters, or
+the meta tensors an object that is no module holds itself, moved to the
+device and filled as `--load_dummy xavier` fills them (`_fill`), and a runner
+attribute this runner's own; a KV tensor is a view of a tensor
 ATOM's KV allocation bound, on the runner or a metadata builder (`_bound`),
 but no view a builder cut from the runner's (`_cut_from`),
 of its layout or `V41_NAMES`' (`_kv`), refused when none is, whose
