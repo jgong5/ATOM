@@ -3522,8 +3522,11 @@ Store check's line, its one entry fitted at P TP1.PP4
   refused with that line, which the case's report names.
 - **The entries.** Recorded as `01`'s Store calibration does, P records with
   `OFFLOAD_PROFILE=1` at the client runs the world-4 entry was fitted on (its `fit.logs`):
-  world 1 at P DEP2, whose ranks each hold the whole KV and half the experts, world 2 at P
-  TP2, each beside D TP4 on one perf node under one gpool lease; fitted by
+  world 1 at P DEP2, whose ranks each hold the whole KV and half the experts, beside D TP4,
+  world 2 at P TP2 beside D TP2, since ATOM's connector cuts KV heads only from a TP1 producer
+  (`atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._unit_plan`,
+  [Ruling (a) on #5305](https://github.com/jgong5/ATOM/issues/5305#issuecomment-7930680369)),
+  each on one perf node under one gpool lease; fitted by
   `compass/pricing/step/step_linear_fit.py::fit_offload` on the functional-test node, with
   the world-4 entry's `capacity_bytes` and master. The case's space names all three.
 
@@ -4228,7 +4231,7 @@ CPUs.
 |---|---|---|---|
 | V1 | `bound.py --law` over every calibrated law with records present; `MARGINS`' roofline margin set with its report, a one-line PR | none | V1's law beside the roofline |
 | V2 | the backtest at the tip (item 26's command) and #5032's budget outputs through `margins.py`; `MARGINS`' closed-loop, estimate and stability margins set with the report, s at least 0.19, a one-line PR | none | V2's report |
-| The Store entries | P DEP2 and P TP2 records with `OFFLOAD_PROFILE=1` beside D TP4, `fit_offload` on CPU; the entries published, the case's spaces naming them | a whole perf node a world, about 3 h each | none to record; the Store entry by world to use them |
+| The Store entries | P DEP2 beside D TP4 and P TP2 beside D TP2 records with `OFFLOAD_PROFILE=1`, `fit_offload` on CPU; the entries published, the case's spaces naming them | a whole perf node a world, about 3 h each | none to record; the Store entry by world to use them |
 | The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world and the side-pair config, one with `backend: step_roofline`; that one's search (ROOF_OUT), A5's column | none | the bounded walk, the cell's lines, the Store entry by world, V2, the Store entries |
 | The calibrations | the case's step-linear search with `--roofline ROOF_OUT`, each open pair's `pair/calibrate.sh` highest bound first, then the search again, until no layout is open | a whole perf node a pair, about 3.5 h each | the roofline search, V1, MiniMax-M3.1-Flash's side-pair config |
 | The final search, spot check and A6 | the walk on laws to its last line; the spot check's three, ranked next at the last line's level past 1 + s or not, as a listed space at the same head, store and SLO; the two bounded-out layouts closest to B* calibrated, each simulating the deployment holding its bound within 1 + s and its best-estimated one past 1 + s; one past 1 + s meeting the SLO widens s and the cell reruns | two pair recordings | the calibrations |
