@@ -47,7 +47,7 @@ Prints `MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n>`.
 
 Run it on the docker host. It works in the engine's container, `MVP_CONTAINER`
 (default `compass_mvp_<engine>`), which `mvp_env.sh` makes when it is absent;
-one already present must import `compass` from this tree. First it scans the
+one already present must import `compass` and `compass_harness` from this tree. First it scans the
 engine's installed package with `compass.tools.clock_scan` (into
 `clock_scan.txt`; `UNHOOKED_TIME_READS` is its count, `?` when the scan did not
 finish). Then it serves Qwen3-8B at the width the second argument names, on the
@@ -68,8 +68,8 @@ is refused.
 `MODEL` is Qwen3-8B's directory; its files but the weights are copied into the
 container. `TRACES` is cc-traces-256k's `traces.jsonl`. `SESSIONS` (default
 1) and `DURATION_S` (default 60) are aiperf's as in `roofline_nogpu.sh`;
-`WAIT_S` (default 600) is how long a server has to start and each process to
-leave once aiperf has. `OUT` (default a new temporary directory) gets
+`WAIT_S` (default 600) is how long a server has to start, aiperf has past
+`DURATION_S`, and each process has to leave once aiperf has. `OUT` (default a new temporary directory) gets
 `clock_scan.txt` and each run's directory, `run1` and `run2`, with its run
 file, logs, aiperf's artifacts and step table.
 
