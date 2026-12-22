@@ -38,27 +38,34 @@ KINDS = ("prefill", "decode")
 SIDES = {"P": "prefill", "D": "decode"}
 
 
-def checked(factors: object) -> dict[str, float]:
-    """`factors`, the run file's `KEY`, as each kind it names with its factor;
-    refused, naming why, unless it names one or both of `KINDS` and nothing
-    else, each a finite number above 0 and not 1, which would take no effect."""
+def checked(factors: object, key: str = KEY) -> dict[str, float]:
+    """`factors`, the run file's `key`, as each kind it names with its factor;
+    refused, naming `key` and why, unless it names one or both of `KINDS` and
+    nothing else, each factor as `checked_factor` takes it."""
     if not isinstance(factors, Mapping) or not factors:
         raise ValueError(
-            f"{KEY} is {factors!r}; it maps prefill, decode or both to a factor"
+            f"{key} is {factors!r}; it maps prefill, decode or both to a factor"
         )
     if other := [k for k in factors if k not in KINDS]:
         raise ValueError(
-            f"{KEY} names {', '.join(map(repr, other))}; it takes "
+            f"{key} names {', '.join(map(repr, other))}; it takes "
             f"{' and '.join(KINDS)}"
         )
-    for kind, factor in factors.items():
-        number = isinstance(factor, (int, float)) and not isinstance(factor, bool)
-        if not (number and math.isfinite(factor) and factor > 0 and factor != 1):
-            raise ValueError(
-                f"{KEY} {kind}={factor!r}: a factor is a number above 0, and not "
-                "1, which would take no effect"
-            )
-    return {k: float(factors[k]) for k in KINDS if k in factors}
+    return {k: checked_factor(factors[k], key, k) for k in KINDS if k in factors}
+
+
+def checked_factor(factor: object, key: str = KEY, kind: str | None = None) -> float:
+    """`factor`, of the run file's `key`, `kind`'s where `kind` names it, as a
+    float; refused, naming both, unless a finite number above 0 and not 1,
+    which would take no effect."""
+    number = isinstance(factor, (int, float)) and not isinstance(factor, bool)
+    if not (number and math.isfinite(factor) and factor > 0 and factor != 1):
+        named = f"{kind}={factor!r}" if kind else repr(factor)
+        raise ValueError(
+            f"{key} {named}: a factor is a number above 0, and not 1, which "
+            "would take no effect"
+        )
+    return float(factor)
 
 
 class DeviceTimeFactorBackend(CostBackend):

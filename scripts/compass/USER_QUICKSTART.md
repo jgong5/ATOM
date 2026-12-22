@@ -285,6 +285,11 @@ wait $DEPLOY; echo "deploy.sh exit $?"
   `--select-serve`, `--store-paired`, each or its `--no-` form, and
   `--rare-full-gc`. Those and
   `ATOM_BASE_IMAGE`, the image's name for its base, stay yours.
+- **A what-if or a change on the bundle**: beside `--bundle` also stand the what-if flags
+  (`WHAT_IF` in `compass/engines/atom/run/__init__.py`), and after `-- --model DIR` ATOM
+  arguments, both sides', then `--prefill -- ...`, `--decode -- ...` or `--router -- ...`,
+  that side's or the router's, each in place of the bundle's. A change whose entries the
+  bundle does not hold, or that moves a key of the run file, is refused naming it.
 - **What the check does not hold**: Compass's own code, which the ATOM digest leaves
   out but for the real-run code of the LP runtime and the clock shims in `compass/core/{runtime,time_shim,zmq_shim}.py`, and the tokenizer, which no key holds; a run only warns on a `tokenizer.json`
   other than the host laws'. A replay equals its source on a tree at the export's
@@ -305,7 +310,7 @@ wait $DEPLOY; echo "deploy.sh exit $?"
 | `--bundle B is not as its export wrote it`, each entry or file `changed`, `missing` or `unlisted` | a partial or altered copy | copy B whole again |
 | `--bundle B refuses the run switch NAME set`, or export's | a variable of `RUN_SWITCHES` (`compass/engines/atom/run/__init__.py`) set | unset it |
 | `--bundle B refuses what prefill lacks`, or `decode`, then lacking lines | the entries do not resolve here, as under another image, model or engine config | the image, model directory and tree the export ran on |
-| `--bundle B: the replay's configuration differs from its export's at KEY`, such as `machine` | the tree holds a datasheet, network file or platform readings copy apart from the export's | the tree at the export's commit |
-| `--bundle B replays its flags: ... here, ... in the bundle`, `give -- --model DIR alone`, or `run --bundle replays its bundle's instances and router` | a flag, argument or instance the bundle replays given beside it | `--bundle` with yours alone, as above |
+| `--bundle B: the replay's configuration differs from its export's at KEY`, such as `machine` | the tree holds a datasheet, network file or platform readings copy apart from the export's, or a change beside `--bundle` moves KEY | the tree at the export's commit, or the change left out |
+| `--bundle B replays its flags: ... here, ... in the bundle`, `names no model`, or `run --bundle replays its bundle's instances and router` | a flag or instance the bundle replays given beside it, or no `--model` | `--bundle` with yours, the what-if flags and changes, as above |
 | `--bundle B holds a deploy.sh deployment, which deploy.sh replays`, or `deploy: --bundle B holds a compass run command, which compass run replays` | `--out` beside a deployment's bundle, or `deploy.sh` given a `compass run` one | the command it names |
 | `deploy: export refuses --on` | an `--on` prefix at export | `--kv-over-network` and the side's variables, as step 2 |
