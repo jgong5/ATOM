@@ -40,8 +40,8 @@ from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json
 from compass.cost.records import REUSE, RUN_JSON, sides
 from compass.tools.advice import results
+from compass.tools.report import curves
 from compass.tools.report.html import FILE as REPORT
-from compass.tools.validate import curves
 
 #: The dashboard, in OUT.
 FILE = "dashboard.html"

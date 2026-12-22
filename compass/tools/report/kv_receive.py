@@ -30,7 +30,7 @@ from pathlib import Path
 
 from compass.cost.json_file import read_jsonl
 from compass.cost.records import STEPS, _side
-from compass.tools.validate.curves import percentile
+from compass.tools.report.curves import percentile
 
 FILE = "kv_receive.json"
 STAGES = ("completion", "report", "admission", "total")

@@ -82,7 +82,7 @@ class _Socket:
         if not isinstance(sock, clock.WrappedSocket):
             return _Socket(_zmq.Socket.shadow(sock))
         view = _Socket(sock.raw)
-        view._wrap(sock.rt, sock.into)
+        view.wrap(sock.rt, sock.into)
         view.buf, view.relay = sock.buf, sock.relay
         view.routes, view.subs = sock.routes, sock.subs  # either sends by what one read
         return view
@@ -101,12 +101,14 @@ class _Socket:
         if kind is None or isinstance(self, clock.WrappedSocket):
             return
         # The object the framework already holds becomes the channel's socket in place.
-        self._wrap(rt, clock.socket_channels(rt, kind))
+        self.wrap(rt, clock.socket_channels(rt, kind))
         relay = rt.relays.get(self.ch)
         if relay is not None:
             relay.wsock, self.relay = self, relay
 
-    def _wrap(self, rt, channels) -> None:
+    def wrap(self, rt, channels) -> None:
+        """Make this socket, in place, `rt`'s socket of `channels`: an adapter
+        calls it for a socket whose channels no one address kind names."""
         self.__class__ = _ChannelSocket
         clock.WrappedSocket.__init__(self, rt, self.raw, *channels)
 
@@ -136,7 +138,7 @@ class _AsyncSocket(_Socket):
     def __init__(self, aio: _zmq.asyncio.Socket) -> None:
         self.aio = self.raw = aio
 
-    def _wrap(self, rt, channels) -> None:
+    def wrap(self, rt, channels) -> None:
         self.__class__ = _AsyncChannelSocket
         clock.AsyncWrappedSocket.__init__(self, rt, self.aio, *channels)
 

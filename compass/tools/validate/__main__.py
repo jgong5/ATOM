@@ -46,7 +46,7 @@ run's results as grading read them, by digest, and grading renders again the
 `python -m atom.compass.validate --curves OUT ARM...` draws instead each ARM's
 points, a directory each, as InferenceX draws agentic results: real and
 simulated curves as charts in OUT, and a verdict per point and metric, as
-`validate.curves` states.
+`report.curves` states.
 """
 
 from __future__ import annotations
@@ -81,8 +81,8 @@ from compass.engines.atom.run import (
 from compass.pricing import build_backend
 from compass.pricing.step.step_grid_plan import keyed_of
 from compass.pricing.step.step_linear_fit import TOKEN_BANDS, token_band
-from compass.tools.report import html
-from compass.tools.validate import cost, curves, runs
+from compass.tools.report import curves, html
+from compass.tools.validate import cost, runs
 
 BANDS = [token_band(edge) for edge in (0, *TOKEN_BANDS)]
 #: A row's columns, as printed after its cell's name and kept in `html.GRADES`.
@@ -312,9 +312,9 @@ def _atom_args(where: Path, run: dict, why: str) -> list[str]:
 
 
 def _modules(atom_args: list[str], machine) -> list:
-    """`bound.walked` of `atom_args` on `machine`'s arch, in a process of its own."""
+    """`walked` of `atom_args` on `machine`'s arch, in a process of its own."""
     from compass.cost.node import _child
-    from compass.engines.atom.validate.bound import walked
+    from compass.engines.atom.run.modules import walked
 
     return _child(walked, atom_args, machine.value("device.arch"))
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Muse Spark Open's meta build, walked as `compass run --check` walks it
-(`validate.bound.walked`) at its recipe's TP4, TP8 and TP8 with expert
+(`run.modules.walked`) at its recipe's TP4, TP8 and TP8 with expert
 parallelism: every module classified, each of its own classes at its kind,
 and a decode step's residual gates and expert slots priced by hand.
 
@@ -37,7 +37,7 @@ CONFIG = json.loads(
 )
 BUILD = """
 import json, sys
-from atom.compass.validate.bound import walked
+from atom.compass.run.modules import walked
 found = walked(json.loads(sys.argv[1]), "gfx950")
 print(json.dumps([[m.name, m.kind, m.dims, m.fmt, m.act, m.ranks, m.layer]
                   for m in found]))
