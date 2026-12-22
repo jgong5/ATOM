@@ -49,8 +49,7 @@ ROLES = {"P": "kv_producer", "D": "kv_consumer"}
 
 class Atom:
     """ATOM's `get_num_blocks` in brief: its plan (`plan_pools`) over the free
-    bytes the substituted readings state, kept as the runner's `pool_plan` and
-    its entries as the config's."""
+    bytes the substituted readings state, kept as the runner's `pool_plan`."""
 
     def get_num_blocks(self):
         free = overrides._installed_readings(self).free.total
@@ -59,7 +58,6 @@ class Atom:
             state_pool(STATE_SLOT_CLASS, SLOT, entries_per_req=1),
         ]
         self.pool_plan = plan = plan_pools(specs, free, self.config.max_num_seqs)
-        self.config.pool_entries = dict(plan.entries)
         return {
             "num_kvcache_blocks": plan.paged_entries,
             "pool_entries": dict(plan.entries),
@@ -135,11 +133,7 @@ def test_each_side_s_pool_is_the_sized_count_times_its_factor(
     assert reply["num_kvcache_blocks"] == blocks
     # Only the paged class grows: a request's state slots stay as sized.
     assert reply["pool_entries"] == {STATE_SLOT_CLASS: SLOTS, "kv": blocks}
-    assert (
-        r.pool_plan.paged_entries == blocks
-        and r.kv_pool_sizing.num_kvcache_blocks == blocks
-    )
-    assert r.config.pool_entries == reply["pool_entries"]
+    assert r.kv_pool_sizing.num_kvcache_blocks == blocks
 
 
 def test_a_single_server_s_pool_is_the_sized_count_times_its_bare_factor(

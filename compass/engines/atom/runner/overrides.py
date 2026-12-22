@@ -2811,19 +2811,18 @@ class NonAllocatingRunner(
         forwarding the base's would put all of those failures on the first RPC
         of the engine's life, so it is not built here.
 
-        What this adds is one record and no arithmetic. The count the scheduler
-        receives is an integer with nothing attached, and most of what produced
-        it is a coefficient somebody wrote down rather than a measurement of
-        the card being modelled; `kv_pool_sizing` keeps the count beside the
+        What this adds is one record and no budget arithmetic. The count the
+        scheduler receives is an integer with nothing attached, and most of what
+        produced it is a coefficient somebody wrote down rather than a
+        measurement of the card being modelled; `kv_pool_sizing` keeps the count beside the
         readings, so which terms those were is recoverable from the runner and
         not only from a log line somebody kept. A run file's KV blocks factor,
         a what-if, then multiplies the count, the pinned one included
-        (`KV_BLOCKS`), by this engine's factor (`run.kv_pool_factor`) and
-        folds it into the plan, as ATOM folds a pipeline's minimum: only the
-        paged class grows, a request's state slots staying as sized. On a
-        prefill-decode run, and on
-        one offloading to an lmcache server, the planned block, transferred
-        state slot, staging row and saved state image are published as well
+        (`KV_BLOCKS`), by this engine's factor (`run.kv_pool_factor`), and
+        the paged class's entry with it: a request's state slots stay as
+        sized. On a prefill-decode run, and on one offloading to an lmcache
+        server, the planned block, transferred state slot, staging row and
+        saved state image are published as well
         (`publish_planned_transfer`). On a simulated engine each rank writes
         its pool record too, and under a sizing probe its side's designed
         steps priced (`write_size_record`).
@@ -2868,8 +2867,6 @@ class NonAllocatingRunner(
                     f"{run.KV_BLOCKS_FACTOR} {factor:g} leaves no block of the "
                     f"{count} sized; the block manager needs one"
                 )
-            plan = self.pool_plan = self.pool_plan.with_paged_entries(scaled)
-            self.config.pool_entries = dict(plan.entries)
             logger.info(
                 "%s %g: the KV pool at %d blocks, not the %d sized",
                 run.KV_BLOCKS_FACTOR,
@@ -2877,7 +2874,8 @@ class NonAllocatingRunner(
                 scaled,
                 count,
             )
-            entries = dict(plan.entries)
+            paged = {self.pool_plan.paged_class: scaled}
+            entries = {**reply["pool_entries"], **paged}
             reply = {**reply, "num_kvcache_blocks": scaled, "pool_entries": entries}
         self.kv_pool_sizing = SizedKVPool(
             num_kvcache_blocks=int(reply["num_kvcache_blocks"]),
