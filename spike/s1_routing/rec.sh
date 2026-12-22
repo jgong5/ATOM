@@ -6,6 +6,8 @@
 #             decode side's own flags (--on DNODE's container, its --host) and the prefill side's (its
 #             --host, the Store's settings) added to its deploy.sh line, its warm client at WARM_C
 #   device    `compass measure device` and `compass fit device` on two of D's cards into STORE
+#   nodefits:R:PT  on the P node's host, record R's KV link from its writes and the P side's whole-group
+#             idle dummy over point PT's window (tools/, the complete case's), into OUT/fits/R/
 # Stops at the first step that fails. Inputs from go.sh: PNODE DNODE DCONT PB P_GPU D_GPU P_NICS OWNER_NUMA
 # OWNER_NIC (the Store owner's, on DNODE: store.sh). Out: OUT (the AAC home), its records' logs beside them, OUT/<step>.log.
 set -u
@@ -72,6 +74,14 @@ for step in "$@"; do
         g=${D_GPU%%,*},$(echo "$D_GPU" | cut -d, -f2)
         $DON env PYTHONPATH=$T "$T/scripts/compass/compass" measure device --gpu "$g" --store "$STORE" --out "$OUT/device" > "$OUT/device.log" 2>&1 &&
             $DON env PYTHONPATH=$T "$T/scripts/compass/compass" fit device "$OUT/device" --store "$STORE" --out "$OUT/readings" >> "$OUT/device.log" 2>&1
+        rc=$? ;;
+    nodefits:*)
+        IFS=: read -r _ r pt <<< "$step"
+        F=$OUT/fits/$r
+        mkdir -p "$F"
+        ssh $SSHO "mi355-gpu-$PNODE" "python3 -I $K/tools/idle.py $OUT/$r/real $OUT/$r/$pt > $F/idle.txt 2>&1;
+            rm -rf $F/writes; python3 -I $K/tools/writes_clean.py $OUT/$r/real $F/writes > $F/writes_clean.txt 2>&1 &&
+            python3 -I $K/tools/writes_fit.py $F/writes --out $F/link.json --name aac-$PNODE-$DNODE-1p1d-$r > $F/writes_fit.txt 2>&1"
         rc=$? ;;
     *) "$R2" "$OUT" "$K/s1.json" "$step"; rc=$? ;;
     esac
