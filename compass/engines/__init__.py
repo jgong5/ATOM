@@ -2,20 +2,23 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """Each engine's adapter: `compass.engines.<engine>`, whose `ADAPTER` is an
-`EngineAdapter`."""
+`EngineAdapter`; and the walk the vLLM and SGLang walkers share."""
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from compass.cost.work import UNCLASSIFIED, Module
 
 if TYPE_CHECKING:
     from compass.core.clock.channels import ChannelTable
     from compass.cost.features import FeatureProvider
     from compass.cost.shape import BatchView
-    from compass.cost.work import Module
 
 
 @dataclass(frozen=True)
@@ -56,3 +59,118 @@ def topology(run: dict):
     `topology` module is imported, so a process holding no engine reads it."""
     engine = run.get("engine", "atom")
     return importlib.import_module(f"{__name__}.{engine}.topology").topology(run)
+
+
+#: Weight and KV formats a module is priced at, by the torch dtype's name.
+FORMATS = {
+    "torch.bfloat16": "bf16",
+    "torch.float8_e4m3fn": "fp8",
+    "torch.float8_e4m3fnuz": "fp8",
+}
+LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
+DESCEND, NOTHING = object(), object()
+
+
+@dataclass(frozen=True)
+class LayerTypes:
+    """One engine's layer types, each by the qualified name of its class, and
+    how it reads a row linear's TP ranks. `silent` price nothing."""
+
+    embedding: str
+    lm_head: str
+    linear: str
+    row: str
+    norms: tuple[str, ...]
+    rotary: str
+    attention: str
+    acts: tuple[str, ...]
+    silent: tuple[str, ...]
+    row_ranks: Callable[[object], int]
+
+
+def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
+    """The modules of `tree`, a model built on the meta device, that the step
+    roofline prices, in visiting order.
+
+    It matches `types` by the qualified names of the classes and their bases,
+    never a model class, so it imports no engine module: a dense decoder's
+    embedding, linears, norms, rotary embedding, attention, gated activation
+    and LM head. ``attention(layer)`` reads an attention layer's head counts
+    and head size and its KV cache's torch dtype, or None where it slides a
+    window. A container descends; a leaf of a class it does not match is one
+    ``unclassified`` `Module` a type, which the runner refuses the run by,
+    naming its class."""
+    found: list[Module] = []
+    seen: set[type] = set()
+
+    def visit(module, name, parent):
+        m = _classify(module, name, parent, types, attention)
+        if isinstance(m, Module):
+            layer = LAYER.search(name)
+            found.append(
+                dataclasses.replace(m, layer=int(layer.group(1)) if layer else -1)
+            )
+        elif m is DESCEND:
+            for child, sub in module.named_children():
+                visit(sub, f"{name}.{child}" if name else child, module)
+        elif m is None and type(module) not in seen:
+            seen.add(type(module))
+            found.append(
+                Module(f"{type(module).__name__} at {name or 'the root'}", UNCLASSIFIED)
+            )
+
+    visit(tree, "", None)
+    return found
+
+
+def _is(module, *names: str) -> bool:
+    """Whether `module`'s class is, or derives from, a class of `names`."""
+    return any(
+        f"{c.__module__}.{c.__qualname__}" in names for c in type(module).__mro__
+    )
+
+
+def _fmt(dtype) -> str | None:
+    return FORMATS.get(str(dtype))
+
+
+def _classify(module, name, parent, types: LayerTypes, attention: Callable):
+    """`module`'s `Module`, `NOTHING`, `DESCEND`, or None if unclassified."""
+    weight = getattr(module, "weight", None)
+    fmt = _fmt(getattr(weight, "dtype", None))
+    if _is(module, types.lm_head):
+        return fmt and Module(name, "lm_head", tuple(weight.shape), fmt, module.tp_size)
+    if _is(module, types.embedding):
+        return Module(name, "embedding", (weight.shape[1],), ranks=module.tp_size)
+    if _is(module, types.linear):
+        if not fmt or weight.dim() != 2:
+            return None
+        row = _is(module, types.row) and module.reduce_results
+        ranks = types.row_ranks(module) if row else 1
+        return Module(name, "gemm", tuple(weight.shape), fmt, ranks)
+    if _is(module, *types.norms):
+        width = weight.shape[0]
+        # A per-head norm runs over every head of its projection.
+        if module is getattr(parent, "q_norm", None):
+            width *= parent.num_heads
+        elif module is getattr(parent, "k_norm", None):
+            width *= parent.num_kv_heads
+        return Module(name, "norm", (width,))
+    if _is(module, types.rotary):
+        return Module(name, "rotary", (module.rotary_dim,))
+    if _is(module, types.attention):
+        read = attention(module)
+        kv = read and _fmt(read[1])
+        return Module(name, "attention", read[0], kv) if kv else None
+    if _is(module, *types.acts):
+        down = (
+            [c for c in parent.children() if _is(c, types.row)]
+            if parent is not None
+            else []
+        )
+        return (
+            Module(name, "act", (down[0].weight.shape[1],)) if len(down) == 1 else None
+        )
+    if _is(module, *types.silent):
+        return NOTHING
+    return DESCEND if next(module.children(), None) is not None else None
