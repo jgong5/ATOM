@@ -21,7 +21,7 @@ for d in "$N5"/r1/units/*/; do
     ls "$d" | grep -q '^round' && units+=("${d%/}")
 done
 echo "${#units[@]} units; SD0 price lists: $(ls "$M/SD0/price_list" 2> /dev/null | wc -l)"
-bash "$B/ctr.sh" xingjche_5384_fit "$CPUS" > "$M/logs/ctr_fit.log" 2>&1 || { echo "refitd done rc=91"; exit 91; }
+RO=$N5/r1/units bash "$B/ctr.sh" xingjche_5384_fit "$CPUS" > "$M/logs/ctr_fit.log" 2>&1 || { echo "refitd done rc=91"; exit 91; }
 podman exec -w / -e PYTHONPATH="$T" -e N5="$N5" xingjche_5384_fit nice -n 10 "$T/scripts/compass/compass" fit ops \
     --store "$M/SD0" --out "$M/r0/fitD" "${units[@]}" > "$M/r0/fitD.log" 2>&1
 rc=$?

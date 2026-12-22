@@ -8,8 +8,8 @@
 # driver's ABI), host network and IPC, the node's NVMe work dir N at its own path, the AAC home's
 # agent_team and ~/.ssh (deploy.sh reaches D's node by ssh) at their own paths, the weights at
 # /models/dsv41 (WEIGHTS, else N's NVMe copy, else the home copy), and N's caches as /root/.cache
-# and /root/.triton. PID 1 is ~/aacspk/reaper.py (no catatonit on AAC). From #5075's and #5333's
-# ctr.sh.
+# and /root/.triton; each path RO names (space-separated) read-only at its own path. PID 1 is
+# ~/aacspk/reaper.py (no catatonit on AAC). From #5075's and #5333's ctr.sh.
 set -eu
 NAME=$1 CPUS=$2 ROCR=${3-}
 IMG=docker.io/rocm/atom-dev@sha256:b1dba76e168983ee538bb6aecd7275efdc020dc33638750b3f577c64321bd788
@@ -34,6 +34,7 @@ if [ -n "$ROCR" ]; then
 else
     DEV+=(-v "$N/empty_kfd:/sys/class/kfd:ro")
 fi
+for r in ${RO:-}; do DEV+=(-v "$r:$r:ro"); done
 podman rm -f "$NAME" > /dev/null 2>&1 || true
 podman run -d --name "$NAME" --network host --ipc host --ulimit nofile=1048576:1048576 --ulimit memlock=-1:-1 \
     --cap-add IPC_LOCK --cap-add SYS_NICE "${DEV[@]}" -v "$N:$N" -v "$H/agent_team:$H/agent_team" \
