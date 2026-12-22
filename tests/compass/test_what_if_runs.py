@@ -27,11 +27,12 @@ from types import SimpleNamespace
 import pytest
 from test_compare_dashboard import _cell, _main, _page, dash
 from test_deploy_sh import _until, argv, planted  # noqa: F401  the planted fixture
-from test_drive_run import flags, plant, stub, unstarted
+from test_drive_run import flags, plant, recorded, stub, unstarted
 from test_one_real import _one_real
 from test_report_prometheus import _out, _series, served  # noqa: F401  its fixture
 from test_report_split import _deployment
 from test_run_summary_identity import _run
+from test_step_grid_plan import MIXED
 from test_validate_curves import _point
 from test_validate_runs import GRADED, _four, _recorded
 
@@ -44,7 +45,7 @@ from atom.compass.validate.__main__ import main as validate
 from atom.compass.validate.runs import grade
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
-from compass.cost.records import RUN_JSON
+from compass.cost.records import RUN_JSON, STEPS
 
 #: The host entry of a law file a hand edit made skip segment E.
 SKIPS_E = {"key": {}, "laws": {}, "skip": ["E"]}
@@ -110,10 +111,11 @@ def test_the_run_summary_states_each_key_its_run_file_sets(
 def test_compass_run_states_each_key_and_every_reader_refuses_or_titles_it(
     tmp_path, monkeypatch
 ):
-    steps, summary = tmp_path / "steps", tmp_path / "summary.json"
-    steps.mkdir()
+    summary = tmp_path / "summary.json"
     summary.write_text(json.dumps({"schedule": {"refusals": RefusalTally().record()}}))
-    plant(tmp_path, monkeypatch, steps, summary)
+    plant(
+        tmp_path, monkeypatch, recorded(tmp_path, monkeypatch, MIXED) / STEPS, summary
+    )
     run_flags = flags(tmp_path, "--step-stub", stub(tmp_path), *what_if_flags(tmp_path))
 
     drive_run.main(run_flags)
