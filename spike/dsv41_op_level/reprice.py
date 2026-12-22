@@ -4,7 +4,7 @@ priced by the empirical op-level backend at the pin, and their host labels by
 the re-keyed host laws.
 
     PYTHONPATH=<tree> python3 reprice.py --out DIR --real NAME=RECORD [--real ...]
-        [--host] [--price-points PLAN_JSONL ...] RUN_FLAGS... -- ATOM_ARGS...
+        [--host] [--price-points PLAN_JSONL ...] [--lockstep] RUN_FLAGS... -- ATOM_ARGS...
 
 RUN_FLAGS are `compass run`'s run-file flags (`runfile.add_arguments`:
 ``--op-graph --store S --device mi355x --ptl disabled --host-laws TOKEN``...),
@@ -45,6 +45,10 @@ built into the run file a `compass run --op-graph` server would read
   the median of priced over real of each fresh real's host labels
   (`step_linear_fit._host_price` over `_host_rows`, as `host_held_out`
   does with the re-keyed entry in place of a refit), with p10 and p90.
+- ``lockstep`` (with ``--lockstep``, an experiment, never a gate): each stage
+  and label priced as if the DP group waited at every op kind, a step's
+  price the sum over kinds of the largest rank's seconds of that kind, beside
+  the group max `cost_accuracy` charges; its total error and per-step errors.
 
 Writes DIR/<NAME>.json and DIR/<NAME>.cost.txt; prints the gates table.
 With ``--host-only``, only ``host``, into DIR/<NAME>.host.json, for host laws
@@ -181,7 +185,7 @@ def labelled(record: Path):
     return identity, ranks, records, [samples for samples, _ in got]
 
 
-def reprice(name, record: Path, run, config, machine, points, host: bool) -> dict:
+def reprice(name, record: Path, run, config, machine, points, host: bool, lockstep=False) -> dict:
     from compass.cost.json_file import read_json
     from compass.engines.atom import run as compass_run
     from compass.pricing.op.op_graph import gathered_off_default
@@ -241,6 +245,7 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
         lambda: {"real": [], "price": [], "step": [], "methods": defaultdict(float), "off": 0}
     )
     by_g = defaultdict(lambda: defaultdict(float))
+    locked = defaultdict(lambda: {"real": [], "price": []})
     by_ranks = defaultdict(lambda: defaultdict(list))
     by_premium = defaultdict(list)
     dp = len(records)
@@ -253,6 +258,16 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
             gate["price"].append(price_s)
             gate["step"].append(step)
             group, costs = groups[step], costs_at(step)
+            if lockstep:  # experiment: every op kind a sync point of the DP group
+                most = defaultdict(float)
+                for c in costs.values():
+                    held = defaultdict(float)
+                    for t in c.draft_terms if kind == "draft" else c.terms:
+                        held[kind_of(t.name)] += t.seconds
+                    for k, v in held.items():
+                        most[k] = max(most[k], v)
+                locked[stage, label]["real"].append(real)
+                locked[stage, label]["price"].append(sum(most.values()))
             # the rank `run_accuracy` prices the step as, and its draft at
             top = step_linear_fit.priced_rank(
                 {i: (c.target_seconds, group[i][1]) for i, c in costs.items()}
@@ -338,6 +353,17 @@ def reprice(name, record: Path, run, config, machine, points, host: bool) -> dic
         },
         "dp_premium": {b: pct(e) for b, e in by_premium.items()},
     }
+    if lockstep:
+        result["lockstep"] = {
+            f"{stage} {label}": {
+                "steps": len(g["real"]),
+                "real_s": float(sum(g["real"])),
+                "priced_s": float(sum(g["price"])),
+                "total_error": float(sum(g["price"]) / sum(g["real"]) - 1.0),
+                "errors": (np.array(g["price"]) / np.array(g["real"]) - 1.0).tolist(),
+            }
+            for (stage, label), g in sorted(locked.items())
+        }
     if host:
         result["host"] = host_check(samples, run)
         try:  # A3 never holds A1 and A2 back
@@ -473,6 +499,7 @@ def main(argv: list[str]) -> None:
     p.add_argument("--host", action="store_true")
     p.add_argument("--host-only", action="store_true")
     p.add_argument("--price-points", action="append", default=[])
+    p.add_argument("--lockstep", action="store_true")
     runfile.add_arguments(p)
     args, atom_args = p.parse_args(argv[:split]), argv[split + 1 :]
     run = runfile.build(args, atom_args)
@@ -496,7 +523,7 @@ def main(argv: list[str]) -> None:
     for named in args.real:
         name, record = named.split("=", 1)
         result, text = reprice(
-            name, Path(record), run, config, machine, points, args.host
+            name, Path(record), run, config, machine, points, args.host, args.lockstep
         )
         (out / f"{name}.json").write_text(json.dumps(result, indent=1, default=str))
         (out / f"{name}.cost.txt").write_text(text)
