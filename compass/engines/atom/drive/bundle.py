@@ -14,8 +14,7 @@ B`: a `scripts/compass/deploy.sh` deployment's (`deploy`).
     deploy.sh B export <run flags> --prefill ... --decode ... --router -- ...
 
     deploy.sh D run --bundle B [per-run flags] [what-if flags]
-        -- --model DIR [ATOM args] [--prefill -- <ATOM args>]
-        [--decode -- <ATOM args>] [--router -- <router args>]
+        -- --model DIR [ATOM args] [(--prefill|--decode|--router) -- ARGS]...
 
 `export` resolves the command as `--check` does (`lacking.lacking`), refusing
 each lacking input with the command that makes it, as `--check` prints it, but
@@ -54,10 +53,8 @@ tree, with ``--store B/store``, and ``args`` with DIR for ``{model}``, each
 ATOM argument the user gives after ``--model DIR`` in place of the bundle's
 (`_changed`). It takes the place of every other flag, each refused beside it
 naming both values, but the user's own and the what-if flags (`USERS`). A
-change that moves a key is refused, naming it: by the resolution where it
-reads an entry B does not hold, or by the comparison where it moves a key of
-the run file. A ``deploy.sh`` bundle beside ``--out`` refuses, naming the
-command that replays it. Before any server, refused by name, in order:
+``deploy.sh`` bundle beside ``--out`` refuses, naming the command that replays
+it. Before any server, refused by name, in order:
 
 - the tree: this one's ATOM digest other than ``made.tree.atom``, naming both
   and the export's commit, before any entry is read;
@@ -83,10 +80,9 @@ side's ``args`` and its ``instances``' own words; in ``env``, beside
 export and check resolve each instance as ``--check prefill|decode`` resolves
 its side, under its own ``--env`` too (`_deployed`), into
 `runfile.deployment`'s run file; its replay refuses ``--prefill``,
-``--decode`` and ``--router`` beside ``--bundle``, an instance more, and takes
-them after the model, each followed by ``--`` and the arguments it changes of
-that side's or the router's (`_changes`), ATOM arguments before them changing
-both sides'.
+``--decode`` and ``--router`` beside ``--bundle``, and takes each after the
+model, its ``--`` and the arguments it changes of that side's or the router's
+(`_changes`).
 """
 
 import argparse
@@ -335,9 +331,8 @@ def deploy(argv) -> None:
         if marked := [w for w in flags if w in MARKERS]:
             raise ValueError(
                 f"run --bundle replays its bundle's instances and router, and "
-                f"{' '.join(marked)} stands beside it; a change to a side's or "
-                "the router's arguments follows the model: -- --model DIR "
-                "--prefill -- <ATOM args>"
+                f"{' '.join(marked)} stands beside it; a side's or the router's "
+                "change follows -- --model DIR"
             )
         b = Path(_given(_deploy_parser(), flags)["bundle"]).resolve()
         manifest = json.loads((b / MANIFEST).read_text())

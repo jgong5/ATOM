@@ -8,9 +8,7 @@
 #
 # Usage: deploy.sh OUT run|record <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>
 #        deploy.sh B export <flags> --prefill ... --decode ... --router -- <router args>
-#        deploy.sh OUT run --bundle B [<per-run flags>] [<what-if flags>] -- --model DIR
-#            [<ATOM args>] [--prefill -- <ATOM args>] [--decode -- <ATOM args>]
-#            [--router -- <router args>]
+#        deploy.sh OUT run --bundle B [<per-run and what-if flags>] -- --model DIR [<changes>]
 #   OUT            the deployment's directory, absent or empty
 #   <flags>        run: `compass run`'s run-file flags: the backend, --device,
 #                  --ptl, --network across nodes,
@@ -215,14 +213,14 @@
 # run switch set. run --bundle B checks B, refusing --prefill, --decode,
 # --router and any other run flag but the per-run and what-if ones beside it,
 # then runs the deployment B holds as run, its files from B, the model
-# directory DIR, under the variables B records; ATOM arguments after the model
-# change both sides', and --prefill --, --decode -- or --router -- after them
-# that side's or the router's, a change that moves a key refused naming it.
+# directory DIR, under the variables B records, and <changes>: ATOM arguments,
+# both sides', then --prefill --, --decode -- or --router -- and that side's or
+# the router's, a change that moves a key refused naming it.
 # `compass run --bundle B --check -- --model DIR` checks B and stops.
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
-USAGE="usage: deploy.sh OUT run|record|export <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>, or deploy.sh OUT run --bundle B [<per-run flags>] [<what-if flags>] -- --model DIR [<ATOM args>] [--prefill -- <ATOM args>] [--decode -- <ATOM args>] [--router -- <router args>]"
+USAGE="usage: deploy.sh OUT run|record|export <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>, or deploy.sh OUT run --bundle B [<per-run and what-if flags>] -- --model DIR [<changes>]"
 bad() { echo "deploy: $1; $USAGE" >&2; exit 2; }
 fail() { echo "deploy: $1" >&2; exit 1; }
 push() { local -n into=$1; into+=("$2"); } # ARRAY WORD
