@@ -72,7 +72,8 @@ its leaf (`bench.ops.exchange`), the rows it moves: a point stored before
 stating G is a family of its own, over EP times the rows its largest rank
 sends (`bench.ops.exchange_at`), whatever family it stored. Points at one
 coordinate, its other counts or contexts dropped, are one point at their mean
-time. `interpolate` prices a query at a measured point as
+time where they launched the same kernels; else the coordinate is left out
+(`fit`). `interpolate` prices a query at a measured point as
 that point; between points, multilinearly over the neighbours that bracket it
 along each dimension, when they all launched the same kernels. It declines
 any other query: outside the measured range, with a neighbour missing, or
@@ -362,7 +363,9 @@ def fit(points) -> dict:
     ``all_gather_with_padding`` and ``reduce_scatter_with_unpadding`` pad
     every rank to the same rows and keep it; and ``left_out``, each point
     whose leaf may have run at two places in its family (`ran_counts`) or a
-    compressor's stating no rows, by its shape, operator and why;
+    compressor's stating no rows, by its shape, operator and why, and each
+    coordinate whose points launched other kernels, by its family, operator,
+    coordinates and why, a family left with no point dropped;
     ``tokens`` (`_tokens_at`); and ``g_held_only``, true: G keys a family only
     where its leaf holds G (`_head`), which a list without it did for every
     leaf at a shape stating G."""
@@ -501,16 +504,22 @@ def fit(points) -> dict:
                 f["points"] = {c[:i] + c[i + 1 :]: v for c, v in f["points"].items()}
         merged = []
         for c, got in f["points"].items():
-            if any(k != got[0][1] for _, k in got):
-                raise ValueError(
-                    f"{name} launched {got[0][1]} and other kernels at {f['dims']} "
-                    f"= {list(c)}: no one price stands there"
+            kernels = {tuple(k) for _, k in got}
+            if len(kernels) > 1:
+                why = (
+                    f"its points at {f['dims']} = {list(c)} launched "
+                    f"{len(kernels)} kernel sets: no one price stands there"
                 )
+                gone = {"family": name, "op": f["op"], "at": list(c), "why": why}
+                left_out.append(gone)
+                continue
             merged.append([list(c), statistics.mean(ns for ns, _ in got), got[0][1]])
         f["points"] = merged
         if "row_bytes" in f:
             one = f["row_bytes"]
             f["row_bytes"] = one.pop() if len(one) == 1 else None
+    for name in [n for n, f in families.items() if not f["points"]]:
+        del families[name]  # its leaves are priced as an unmeasured signature's
     return {
         "free": free_of,
         "tokens": t_at,
@@ -566,14 +575,20 @@ def held_out(params) -> list[dict]:
     collective's `row_bytes` away); a hidden band is a point whose kernels are
     not the ones its neighbours launched. Each family gets its `declined`
     gaps, [dimension, the other coordinates, low, high, reason]: the
-    neighbours of a hidden band or of a point with an error over `LIMIT`; and
+    neighbours of a hidden band, of a point with an error over `LIMIT`, or of
+    a coordinate `fit` left out for its points' kernels; and
     its `brackets`, [dimension, the other coordinates, low, high], the
     neighbours each other point was priced from."""
+    mixed: dict[str, set] = {}
+    for gone in params["left_out"]:
+        if "family" in gone:  # its points launched other kernels
+            mixed.setdefault(gone["family"], set()).add(tuple(gone["at"]))
     rows = []
     for name, f in params["families"].items():
         points = {tuple(c): (ns, k) for c, ns, k in f["points"]}
         f["declined"], f["brackets"] = [], []
-        for c, (ns, own) in points.items():
+        left = mixed.get(name, set())  # no one price stands there
+        for c in [*points, *left]:
             for i, dim in enumerate(f["dims"]):
                 rest = c[:i] + c[i + 1 :]
                 line = {
@@ -584,9 +599,16 @@ def held_out(params) -> list[dict]:
                 xs = [x for (x,) in line]
                 if not (xs and min(xs) < c[i] < max(xs)):
                     continue
+                gap = [dim, list(rest), max(x for x in xs if x < c[i])]
+                gap.append(min(x for x in xs if x > c[i]))
+                if c in left:
+                    why = f"the points at {dim} = {c[i]} launched other kernels"
+                    f["declined"].append([*gap, why])
+                    continue
                 one = f.get("row_bytes") or 1
                 if c[i] - one in xs and c[i] + one in xs:
                     continue
+                ns, own = points[c]
                 row = {"op": f["op"], "phase": json.loads(name)[0], "dim": dim}
                 row |= {"at": list(c), "measured_ns": ns}
                 try:
@@ -599,8 +621,6 @@ def held_out(params) -> list[dict]:
                     "error": priced / ns - 1 if ns else None,
                     "hidden_band": kernels != own,
                 }
-                gap = [dim, list(rest), max(x for x in xs if x < c[i])]
-                gap.append(min(x for x in xs if x > c[i]))
                 bad = row["hidden_band"] and "launched other kernels than"
                 if not bad and abs(row["error"] or 0) > LIMIT:
                     bad = f"reads {row['error']:+.1%} off"
