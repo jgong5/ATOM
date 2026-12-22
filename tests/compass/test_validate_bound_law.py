@@ -203,7 +203,7 @@ def test_main_reports_a_law_under_the_roofline_and_exits_as_the_gate(
     store = tmp_path / "store"
     publish(store, ENGINE, law(Coefficients.constant(1e-6, 1.0)))
     tree = SimpleNamespace(modules=list)
-    monkeypatch.setattr(bound, "_build", lambda *a: (CONFIG, tree))
+    monkeypatch.setattr("atom.compass.run.modules._build", lambda *a: (CONFIG, tree))
     monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
     monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
     platform = platforms.flags(store, ROOFLINE, tmp_path)
