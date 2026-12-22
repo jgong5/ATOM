@@ -729,17 +729,23 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   <b1>, estimate <b3>`.
 - **The walk.** Rounds of three open deployments, each within 1 + s, not
   simulated, its bound above B\* or with no B\* yet, the highest estimated
-  throughput per GPU first, until none is open. A simulated point past a
-  bound of its own prints `<point> passed its <bound> bound: ...`, and each
-  skip resting on that bound reads `, unproven`. With no deployment within
-  1 + s, the first round takes three of the deployments no other beats, and
-  later ones B\*'s one-smaller deployments.
+  throughput per GPU first, until none is open. After a round in which no
+  simulated point meets the SLO, and while none does, a round takes first
+  the open deployments holding a side no deployment taken holds, one taken
+  earlier in the round counting, each why naming its level and `tries
+  <side>, ...`, then the rest in that order. A side is a role, its layout
+  and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`. A
+  simulated point past a bound of its own prints `<point> passed its
+  <bound> bound: ...`, and each skip resting on that bound reads
+  `, unproven`. With no deployment within 1 + s, the first round takes
+  three of the deployments no other beats, and later ones B\*'s
+  one-smaller deployments.
 - **The ceiling.** A cell simulates at most 12 points. Stopped there with a
   deployment still open, it prints `the walk stopped at the 12-point
   ceiling: each open deployment is not proven`, each such one reading `open
   at the 12-point ceiling, not proven: its bound <b>`. Where no simulated
-  point meets the SLO, one left open there may meet it
-  ([#5318](https://github.com/jgong5/ATOM/issues/5318)).
+  point meets the SLO, one left open there may still meet it: the walk took
+  each side it had not tried first, not every deployment.
 - **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
   metric: each pair's inputs and judged rows, the levels, each round's
   points and why, each simulated deployment's layouts, counts, GPUs of the
