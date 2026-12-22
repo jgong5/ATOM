@@ -243,7 +243,7 @@ def test_grading_reads_a_simulated_cells_record_beside_its_cost_lines(tmp_path):
 def test_grading_refuses_a_what_if_run(tmp_path):
     cells = [str(_cell(tmp_path / f"c{i}", _schedule(), {})) for i in range(4)]
     (tmp_path / "c0" / "run.json").write_text(json.dumps({"host": {"skip": ["E"]}}))
-    with pytest.raises(ValueError, match="c0 skips host segments"):
+    with pytest.raises(ValueError, match=r'c0 is not graded: .*host\.skip \["E"\]'):
         runs.main(cells)
 
 

@@ -39,7 +39,10 @@ use mesh::{
     server::{build_app, AppState},
 };
 use serde_json::{json, Value};
-use tokio::{net::TcpListener, sync::Notify};
+use tokio::{
+    net::TcpListener,
+    sync::{Notify, Semaphore},
+};
 use tower::ServiceExt;
 
 mod compass_frames;
@@ -60,19 +63,31 @@ enum Case {
 }
 
 /// What the workers share: (prefill, worker index, prompt) for each request
-/// sent, whether a's refusal waits for b, and b's arrival at prefill.
-type Shared = (Arc<Mutex<Vec<(bool, usize, String)>>>, bool, Arc<Notify>);
+/// sent, whether a's refusal waits for b, b's arrival at prefill, and a
+/// permit for each cancel sent.
+type Shared = (
+    Arc<Mutex<Vec<(bool, usize, String)>>>,
+    bool,
+    Arc<Notify>,
+    Arc<Semaphore>,
+);
 
 /// A worker on the prefill side or not, `index` on its side. The refusing
 /// side refuses a as seq 0 at 1.5 and b as seq 1 at 2.5, on
 /// `frontend-P->router:answer` from prefill, else `frontend-D->router:stream`.
 /// Under a decode refusal of a relay prefill relays each; elsewhere the side
-/// that does not refuse never answers.
+/// that does not refuse answers only once a cancel came, with 499 and no stamp,
+/// as a frontend hung up by one does: under a chunked transfer decode gets one.
+/// Each answers a cancel 204.
 async fn worker(
-    State((prefill, index, case, (seen, slow, b_in))): State<(bool, usize, Case, Shared)>,
+    State((prefill, index, case, (seen, slow, b_in, cancels))): State<(bool, usize, Case, Shared)>,
     body: Bytes,
 ) -> axum::response::Response {
     let body: Value = serde_json::from_slice(&body).unwrap();
+    if body.get("compass_cancel").is_some() {
+        cancels.add_permits(1);
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let prompt = (body["prompt"].as_str())
         .or(body["messages"][0]["content"].as_str())
         .unwrap()
@@ -92,7 +107,9 @@ async fn worker(
         return Json(params).into_response();
     }
     if !refuses {
-        return std::future::pending().await;
+        cancels.acquire().await.unwrap().forget();
+        let status = StatusCode::from_u16(499).unwrap();
+        return (status, Json(json!({"detail": "client disconnected"}))).into_response();
     }
     let channel = if prefill {
         "frontend-P->router:answer"
@@ -219,7 +236,12 @@ async fn run(case: Case, slow: bool) {
             .await
             .unwrap(),
     );
-    let shared: Shared = (Arc::default(), slow, Arc::new(Notify::new()));
+    let shared: Shared = (
+        Arc::default(),
+        slow,
+        Arc::new(Notify::new()),
+        Arc::new(Semaphore::new(0)),
+    );
     let mut info = json!({"tp_size": 1, "kv_role": "kv_producer"});
     if case == Case::Chunked {
         info["chunked_transfer"] = json!({

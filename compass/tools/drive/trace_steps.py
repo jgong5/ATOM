@@ -11,6 +11,8 @@ server simulated from it with the step record on; it serves whatever client runs
 reach it until the command is stopped, and `--out` holds what `serve` writes.
 Only shapes are read, so any traces may drive it. A prefill or a decode instance
 refuses: it shares a clock with its peer, which one invocation does not start.
+So does a run file that sets a what-if key, naming each (`run.what_if`): the
+population's key names none, so its steps would stand for an ordinary run's.
 
 At the stop, the store gets one `shape_population` at `Topology(dp=D)`, D the
 run file's ``data_parallel_size``, with these members per DP rank: ``steps``
@@ -60,6 +62,11 @@ def main(argv: list[str]) -> None:
     atom_args = argv[cut + 1 :]
     runfile.pd_side(atom_args, refuse=True)
     run = runfile.build(args, atom_args)
+    if keys := compass_run.what_if(run):
+        raise ValueError(
+            f"{PROG} refuses a what-if run, {', '.join(keys)}: a population's key "
+            "names no what-if key, so its steps would stand for an ordinary run's"
+        )
     serve.serve(atom_args, args.out, run=run)
     key = publish(args.out, run, " ".join([*PROG.split(), *argv]))
     print(f"published {key} as {key.token()}")

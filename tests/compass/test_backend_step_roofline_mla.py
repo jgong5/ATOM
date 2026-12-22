@@ -90,10 +90,11 @@ def test_a_fused_shared_expert_takes_every_row_the_experts_run_by_hand(spec):
     group = Module("experts", "moe", EP_OFF + (1,), "fp4", ranks=2)
     deferred = Module("experts", "moe", EP_OFF[:6] + (1, 0, 816, 1), "fp4")
     # The gathered 10 rows each reach 2 routed experts and the shared one,
-    # with three top-k ids and weights a row.
+    # with three top-k ids and weights a row, which the gather carries with
+    # each row's bf16 hidden state.
     hit = activated_experts(8, 2, 10) + 1
     experts = Work({"bf16": 2 * 30 * (32 + 16) * 32}, hit * 816 + 10 * (128 + 24))
-    gather = 2e-6 + 10 * (32 + 8) * 2 / 2 / LINK
+    gather = 2e-6 + 10 * (32 * 2 + 3 * 2 * 4) / 2 / LINK
     scatter = 2e-6 + 10 * 32 * 2 / 2 / LINK
     step = view((3, 3, False), moe_routed_rows=10)
     assert _price([group], step, spec)["roofline.moe"] == pytest.approx(
