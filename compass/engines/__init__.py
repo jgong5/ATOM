@@ -13,12 +13,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from compass.cost.work import UNCLASSIFIED, Module
-
 if TYPE_CHECKING:
     from compass.core.clock.channels import ChannelTable
     from compass.cost.features import FeatureProvider
     from compass.cost.shape import BatchView
+    from compass.cost.work import Module
 
 
 @dataclass(frozen=True)
@@ -100,6 +99,9 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     window. A container descends; a leaf of a class it does not match is one
     ``unclassified`` `Module` a type, which the runner refuses the run by,
     naming its class."""
+    # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
+    from compass.cost.work import UNCLASSIFIED, Module
+
     found: list[Module] = []
     seen: set[type] = set()
 
@@ -136,6 +138,8 @@ def _fmt(dtype) -> str | None:
 
 def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     """`module`'s `Module`, `NOTHING`, `DESCEND`, or None if unclassified."""
+    from compass.cost.work import Module
+
     weight = getattr(module, "weight", None)
     fmt = _fmt(getattr(weight, "dtype", None))
     if _is(module, types.lm_head):
