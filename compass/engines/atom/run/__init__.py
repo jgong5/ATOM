@@ -575,6 +575,7 @@ COMPASS_ONLY = {
     "../compass/core/runtime.py": {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
         *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
+        *("_poll_bound", "_poll_deadlines", "owner_poll"),
         *("AsyncWrappedSocket", "AsyncWrappedPoller"),
         *("RelayQueue", "channel_of", "_of_kind", "socket_channels", "_subscription"),
         *("REPLY_WAIT_S", "_WaitingReplyQueue"),

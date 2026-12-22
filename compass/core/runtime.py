@@ -1185,9 +1185,8 @@ class WrappedSocket:
         return frames
 
     def poll(self, timeout: int | None = None) -> bool:
-        """A bounded poll is an idle point until an arrival or its bound. The
-        bound is an essential deadline while the owner holds work, else a daemon
-        one, which paces the loop without keeping the run alive. Zero never idles.
+        """A poll is an idle point until an arrival or its bound, as
+        `_poll_deadlines` sets it. Zero never idles.
 
         Outside the run there is no clock to ask: it waits on the socket itself.
         """
@@ -1195,11 +1194,10 @@ class WrappedSocket:
         if not self.ready() and timeout != 0:
             if not self.rt.in_run:
                 self.raw.poll(timeout)
-            elif timeout is None:
-                self.rt.next_event(math.inf)
             else:
-                bound = self.rt.now + timeout / 1000.0
-                self.rt.next_event(bound if self.rt.holds_work() else math.inf, bound)
+                self.rt.next_event(
+                    *_poll_deadlines(self.rt, _poll_bound(self.rt, timeout))
+                )
             self.settle()
         return self.ready()
 
@@ -1248,6 +1246,36 @@ class WrappedPoller:
             if ready:
                 return [(s, zmq.POLLIN) for s in ready]
             polled = [p for p, _ in zmq.zmq_poll([*waits, (wake.fd, zmq.POLLIN)])]
+
+
+def _poll_bound(rt: LPRuntime, timeout: int | None) -> float:
+    """The LP clock time a poll of `timeout` milliseconds ends at; +inf for none."""
+    return math.inf if timeout is None else rt.now + timeout / 1000.0
+
+
+def _poll_deadlines(rt: LPRuntime, bound: float) -> tuple[float, float]:
+    """`next_event`'s deadlines for a poll until `bound`: an essential one while
+    the owner holds work, else a daemon one, which paces the loop without
+    keeping the run alive."""
+    if bound == math.inf:
+        return math.inf, math.inf
+    return (bound if rt.holds_work() else math.inf), bound
+
+
+def owner_poll(rt: LPRuntime, socks, timeout: int | None) -> list:
+    """The clock owner's poll over channel sockets: idle points until one has a
+    released frame or `timeout` milliseconds pass on the LP clock; the sockets
+    ready then, or none once the run is over, when no socket is read."""
+    bound = _poll_bound(rt, timeout)
+    while True:
+        for s in socks:
+            s.settle()
+        ready = [s for s in socks if s.ready()]
+        if ready or rt.now >= bound:
+            return ready
+        rt.next_event(*_poll_deadlines(rt, bound))
+        if rt.now == math.inf:
+            return []
 
 
 class AsyncWrappedSocket(WrappedSocket):
