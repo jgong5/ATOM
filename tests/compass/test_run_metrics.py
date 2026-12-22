@@ -645,8 +645,8 @@ def test_a_read_is_prometheus_merge_of_the_families_as_the_files_grow(files):
 
 
 def test_a_file_replaced_under_its_name_is_parsed_anew(files, monkeypatch, tmp_path):
-    """A process's file replaced under its name, as a process that takes the
-    pid of an ended one writes it, is read from its start: `_merged` returns
+    """A process's file replaced by a file renamed over its name is read from
+    its start: `_merged` returns
     prometheus_client's merge of the new file, not the entries parsed from
     the old one, even where the new file holds more bytes."""
     import os

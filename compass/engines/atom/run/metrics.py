@@ -222,7 +222,11 @@ class _Files:
     returns each of those families as `merge` does, and no other family. An
     entry's key and the offset of its value never move once written (a file
     only appends), so a file's entries are parsed once, past the bytes parsed
-    at its last read; a file replaced under its name is parsed anew."""
+    at its last read. A file renamed over its name is another inode and is
+    parsed anew; one deleted and made again may take the old inode's number
+    and is not told apart, but nothing deletes these files before their
+    directory goes, at its creator's exit
+    (`atom.metrics.prometheus.metrics_directory`)."""
 
     def __init__(self, names) -> None:
         self.names = frozenset(names)
