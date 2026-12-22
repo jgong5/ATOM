@@ -3,9 +3,9 @@
 (aiperf's profile_export_aiperf.csv byte for byte, and its profile_export.jsonl as a multiset of records less the ids
 aiperf draws at random per process) and the step tables (sim/step_table.txt byte for byte, else the rows only in either).
 Where a pair differs: its first differing step-table row, the differing rows by LP and event (each row, up to 20 a side,
-in time order), and, for up to 5 unmatched client records with a counterpart (same phase, conversation and turn), the
-fields that differ. Then each run's profiling-window metrics, scripts/compass/one_real.py's run_metrics, a JSON line a
-run. Run from / with PYTHONPATH naming the tree.
+in time order, rows with no time first), and, for up to 5 unmatched client records with a counterpart (same phase,
+conversation and turn), the fields that differ. Then each run's profiling-window metrics, scripts/compass/one_real.py's
+run_metrics, a JSON line a run. Run from / with PYTHONPATH naming the tree.
 """
 
 import importlib.util
@@ -44,6 +44,13 @@ def only(x: Counter, y: Counter) -> str:
     return f"{sum((x - y).values())} / {sum((y - x).values())}"
 
 
+def by_time(row: bytes):
+    try:
+        return (1, float(row.split()[2]))
+    except (IndexError, ValueError):  # a row with no time, as a run's configuration line
+        return (0, 0.0)
+
+
 def flat(x, p=""):
     if isinstance(x, dict):
         for k, v in x.items():
@@ -67,7 +74,7 @@ def explain(ta, tb, ca, cb, ra, rb):
                 print(
                     "".join(
                         f"    {r[:200].decode()}\n"
-                        for r in sorted(d.elements(), key=lambda r: float(r.split()[2]))
+                        for r in sorted(d.elements(), key=by_time)
                     ),
                     end="",
                 )
