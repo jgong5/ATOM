@@ -680,7 +680,7 @@ def build(cells: list[dict], window: float, args) -> dict:
                 )
             else:
                 kept.append((run, rep))
-        if len(kept) == 1:  # the real run alone
+        if len(kept) == 1 < len(runs):  # every simulated run a what-if
             continue
         runs, reports = map(list, zip(*kept))
         cell["sims"] = runs[1:]

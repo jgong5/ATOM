@@ -25,7 +25,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from test_compare_dashboard import _cell, _main, _page, dash
+from test_compare_dashboard import WINDOW, _cell, _main, _page, dash
 from test_deploy_sh import _until, argv, planted  # noqa: F401  the planted fixture
 from test_drive_run import flags, plant, recorded, stub, unstarted
 from test_one_real import _one_real
@@ -207,3 +207,20 @@ def test_validate_curves_refuses_a_point_whose_simulated_run_is_a_what_if(tmp_pa
     refused = f"{arm / 'c1/step_linear'} is not judged: {REFUSAL}"
     with pytest.raises(ValueError, match=f"^{re.escape(refused)}$"):
         validate(["--curves", str(tmp_path / "out"), str(arm)])
+
+
+def test_compare_dashboard_still_shows_a_manifest_cell_with_no_simulated_run(tmp_path):
+    """Only a cell whose every simulated run is a what-if one is left out."""
+    cell = tmp_path / "c8"
+    _cell(cell, "aggregated", sims=())
+    real = {"label": "real", "run": "real", "report": "prom/report-data.json"}
+    manifest = tmp_path / "manifest.json"
+    entry = {"c": 8, "dir": str(cell), "real": real, "sims": []}
+    manifest.write_text(json.dumps({"model": "M1", "cells": [entry]}))
+    page = tmp_path / "dash.html"
+
+    assert _main(manifest, "--out", page, "--window", WINDOW) == 0
+
+    data = _page(page)
+    assert [r["label"] for c in data["cells"] for r in c["runs"]] == ["real"]
+    assert data["meta"]["skipped"] == []
