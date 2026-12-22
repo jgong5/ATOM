@@ -1,0 +1,20 @@
+{
+  "architecture": "DeepseekV41ForCausalLM",
+  "params": {
+    "aiperf_start": {
+      "runs": {"cal": ["b48", "pb64"], "load": ["c256:900"], "c512": ["c512:900"]},
+      "flags": [
+        "--miss-feats",
+        "mb,convmb",
+        "--miss-yield",
+        "--boot",
+        "100",
+        "--seed",
+        "752",
+        "--boot-sweeps",
+        "1"
+      ]
+    },
+    "p_wake": {"records": ["cal"]}
+  }
+}

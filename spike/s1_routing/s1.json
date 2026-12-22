@@ -51,24 +51,5 @@
       }
     }
   },
-  "params": {
-    "admit": {"runs": {"cal": ["c64:600", "c32:600"], "load": ["c256:900"], "c512": ["c512:900"]}, "at_s": 300},
-    "loop": {"runs": {"cal": "c64:600", "load": "c256:900", "c512": "c512:900"}, "window_s": 2},
-    "aiperf_start": {
-      "runs": {"cal": ["b48", "pb64"], "load": ["c256:900"], "c512": ["c512:900"]},
-      "flags": [
-        "--miss-feats",
-        "mb,convmb",
-        "--miss-yield",
-        "--boot",
-        "100",
-        "--seed",
-        "752",
-        "--boot-sweeps",
-        "1"
-      ]
-    },
-    "p_wake": {"records": ["cal"]}
-  },
   "run_switches": {"COMPASS_HOST_QUEUE": "1", "COMPASS_DP_DUMMY_NO_DRAFT": "1", "COMPASS_INTAKE_HULL_EXTRAP": "1.10", "COMPASS_TOKENIZER_GIL": "1", "COMPASS_HTTP_INTAKE_ORDER": "send", "COMPASS_DP_WAKE_ASYM": "1", "COMPASS_RELAY_LATENCY": "fixed", "COMPASS_HTTP_INTAKE_UVLOOP": "1", "COMPASS_ROUTER_POOL": "1", "COMPASS_ROUTER_SEED_FROM_ORDER": "1", "COMPASS_COPY_CONTENTION": "load", "COMPASS_LP_PLACE": "2"}
 }

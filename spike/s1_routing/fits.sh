@@ -21,12 +21,11 @@ grep -qF "jit_{point.replace(':', '_')}.txt" "$F2" && grep -qF "point.replace(':
 cd / && MODEL=/models/dsv41 STORE=$STORE PYTHONPATH=$T bash "$F2" "$OUT" "$K/s1.json" > "$OUT/fit.log" 2>&1
 rc=$?
 echo "fits: fit.sh rc=$rc"
-# The side pair entry: the four laws' tokens and s1.json's run switches (IRSW4's, less the NIC and Store-owner
-# fabric terms, which need a topology of the deployment and the fabric's parameters, both pit2's).
+# The side pair entry: the four laws' tokens, s1.json's run switches (IRSW4's, less the NIC and Store-owner fabric
+# terms, which need a topology of the deployment and the fabric's parameters, both pit2's) and params.sh's params.
 tok() { sed -n 's/^rc=0 .* token=//p' "$OUT/fit/$1/DONE"; }
 if [ $rc = 0 ]; then
-    PYTHONPATH=$T python3 "$T/scripts/compass/pair/write_pair.py" "$OUT" "$K/s1.json" "$STORE" \
-        "$(tok prefill/steps)" "$(tok prefill/host)" "$(tok decode/steps)" "$(tok decode/host)" >> "$OUT/fit.log" 2>&1
+    bash "$K/pair.sh" >> "$OUT/fit.log" 2>&1
     rc=$?
     echo "fits: pair entry rc=$rc"
 fi
