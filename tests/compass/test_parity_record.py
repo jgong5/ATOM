@@ -697,9 +697,11 @@ def test_a_real_runner_records_the_batch_it_was_handed_and_times_its_forward(
 
     monkeypatch.setenv(ENV, str(tmp_path / "real"))
     runner = _Recorded(0, _config())
+    # A launch provider with features, as DeepSeek-V4.1's: a dict on each line.
+    launch = {"eager_body": 1.0, "eager_tail": 0.0}
+    runner._launch = SimpleNamespace(features=tuple(launch), observe=lambda _: launch)
     assert [runner.forward(b) for b in batches] == ["ran"] * len(batches)
-    # Held lines cost later full collections nothing: one untracks a line's
-    # innermost tuples, the next the rest of it.
+    # Held lines cost a full collection nothing, whatever a line holds.
     gc.collect()
     gc.collect()
     held = runner._parity_record.lines
@@ -708,6 +710,7 @@ def test_a_real_runner_records_the_batch_it_was_handed_and_times_its_forward(
     real, simulated = read(tmp_path / "real")[0], read(tmp_path / "simulated")[0]
     for step, inside in zip(real, runner.inside, strict=True):
         assert step.pop("t_enter_ns") <= inside <= step.pop("t_exit_ns")
+        assert step.pop("launch") == launch
     assert real == simulated
     report = compare(tmp_path / "real", tmp_path / "simulated")
     assert report["first_divergence"] == {0: None}

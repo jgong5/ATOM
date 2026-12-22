@@ -38,9 +38,10 @@ settles its previous send, whose wait holds the stream until the next stage
 takes that send; an idle
 `flush_pp_send` since the last forward that settled a pending send is `t_flush_ns`. The events are polled,
 never waited on, so a line is finished once its exit event has completed. A
-real runner's lines are kept in memory and written at its `exit`, so no file
-call or JSON encoding runs between its forwards; a worker that never reaches
-`exit` (SIGKILL, a native crash) leaves an empty record. With `WRITE_THROUGH`
+real runner's lines are kept in memory, each pickled, and written at its `exit`,
+so no file call or JSON encoding runs between its forwards and no garbage
+collection walks them; a worker that never reaches `exit` (SIGKILL, a native
+crash) leaves an empty record. With `WRITE_THROUGH`
 set to 1, as `compass record --sweep` sets it for a record nothing grades, a
 real runner writes and flushes its finished lines at each forward instead,
 never waiting on a window still open, so a worker that dies keeps every line
@@ -98,6 +99,7 @@ import importlib
 import json
 import os
 import pathlib
+import pickle
 import sys
 import time
 from itertools import pairwise
@@ -151,12 +153,13 @@ class StepRecord:
         # file system an open and a close per simulated step took most of its
         # wall time.
         self.file = self.path.open("w")
-        # Finished lines, not yet written. Built of tuples, not lists, so a
-        # full collection untracks them: a million list-built lines held made
-        # each full collection 0.8 s. ponytail: unless `write_through`, the
-        # whole record is held in the worker's memory until `exit`; bound it if
-        # a run outgrows that.
-        self.lines: list[dict] = []
+        # Finished lines, not yet written, each pickled (1-2 us): a full garbage
+        # collection walks no bytes. It walked every line held as a dict, since
+        # a dict inside one (`launch`) keeps it tracked for good: 260 k lines
+        # stopped a prefill worker 0.2-0.3 s each time, and with it its whole DP
+        # group. ponytail: unless `write_through`, the whole record is held in
+        # the worker's memory until `exit`; bound it if a run outgrows that.
+        self.lines: list[bytes] = []
         self.write_through = write_through
         self.dp_rank = dp_rank
         self.step = 0
@@ -352,14 +355,16 @@ class StepRecord:
                 if fields is None:
                     return
                 line.update(fields)
-            self.lines.append(line)
+            self.lines.append(pickle.dumps(line, pickle.HIGHEST_PROTOCOL))
             self.pending.popleft()
 
     def write(self, wait: bool = True) -> None:
         """Append the finished lines to the file, flushed, so a worker killed
         after this keeps them; with `wait`, first wait for every open window."""
         self.flush(wait)
-        self.file.write("".join(json.dumps(line) + "\n" for line in self.lines))
+        self.file.write(
+            "".join(json.dumps(pickle.loads(line)) + "\n" for line in self.lines)
+        )
         self.file.flush()
         self.lines.clear()
 
