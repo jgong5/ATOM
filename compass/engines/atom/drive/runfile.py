@@ -70,6 +70,11 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   simulated process's generation-2 collection threshold (`run.rare_full_gc`);
   ``--host-additive``, off unless given, which charges each forward its host
   segments plus its device time (`run.HOST_ADDITIVE`).
+- ``--host-skip SEG[,SEG...]``, each of `runner.overrides.SEGMENTS`: every
+  host entry, and each pipeline stage's part of one, skips them beside any it
+  skips already (its ``skip``, `run.HOST_SKIP`), so they cost 0 s on every
+  instance, both sides of a prefill-decode run alike. Refused without
+  ``--host-laws``: with no host time to skip, it would take no effect.
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -178,6 +183,12 @@ def add_arguments(parser) -> None:
     )
     parser.add_argument("--rare-full-gc", action="store_true")
     parser.add_argument("--host-additive", action="store_true")
+    parser.add_argument(
+        "--host-skip",
+        metavar="SEG[,SEG...]",
+        type=_segments,
+        help="host segments every host entry skips, a what-if",
+    )
 
 
 def spec(args, store: ArtifactStore, across: bool = False):
@@ -308,6 +319,11 @@ def build(args, atom_args, across: bool = False) -> dict:
 def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     """`build`'s run file, its hops and ingress those of the host entry its
     `instances` pick (`_picked`), and that entry, {} without host laws."""
+    if args.host_skip and not args.host_laws:
+        raise ValueError(
+            f"--host-skip {','.join(args.host_skip)}: a run without --host-laws "
+            "charges no host time, so skipping a segment would take no effect"
+        )
     shard_headers.refuse(_engine_args(atom_args).model)
     named = named_backend(args)
     store = ArtifactStore(Path(args.store).resolve())
@@ -385,6 +401,9 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
             resolve(store, "host", k, machine, atom_args)[0] for k in args.host_laws
         ]
         out["host"] = hosts if len(hosts) > 1 else hosts[0]
+        if args.host_skip:  # each stage's part too, whose own skip replaces its entry's
+            for part in (p for h in hosts for p in (h, *(h.get("stages") or ()))):
+                part["skip"] = sorted({*part.get("skip", ()), *args.host_skip})
         picked = _picked(hosts, atom_args, machine.value("device.arch"), instances)
         # A run file's router_s makes it prefill-decode: `prefill_decode` writes it.
         out |= {k: v for k, v in picked.get("hops", {}).items() if k != "router_s"}
@@ -706,6 +725,20 @@ def _copy_token(kind: Kind, flag: str):
         return value if copied is None else copied
 
     return token
+
+
+def _segments(value: str) -> list[str]:
+    """The argparse type of ``--host-skip``: the comma-separated host segments
+    `value` names, each refused unless one of `runner.overrides.SEGMENTS`."""
+    from compass.engines.atom.runner.overrides import SEGMENTS
+
+    named = value.split(",")
+    if outside := [s for s in named if s not in SEGMENTS]:
+        raise argparse.ArgumentTypeError(
+            f"{', '.join(map(repr, outside))}: no host segment; a run skips any "
+            f"of {', '.join(SEGMENTS)}"
+        )
+    return named
 
 
 def _law_file(value: str) -> dict | None:
