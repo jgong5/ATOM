@@ -232,6 +232,7 @@ def test_an_xpub_stops_publishing_to_an_lp_whose_xsub_closed_in_the_run(ctx, tab
         rt.start_run()
 
     peers[0][1](xsubs[0].close, 0)
+    peers[0][1](xsubs[0].close, 0)  # pyzmq's close may be called again
     assert xpub.raw.poll(5000)
     xpub.pull()
     assert xpub.buf == []  # its leave is handed nothing up
@@ -240,7 +241,8 @@ def test_an_xpub_stops_publishing_to_an_lp_whose_xsub_closed_in_the_run(ctx, tab
     assert peers[1][1](xsubs[1].recv) == b"START_DP_WAVE"
 
     peers[1][1](xsubs[1].close, 0)
-    assert _read(xpub, 1) == [(UP[0], None, b"\x00")]  # the XPUB's own, last one gone
+    assert xpub.raw.poll(5000)
+    assert xpub._read_message() is None  # its leave, before the XPUB's own b"\x00"
     with pytest.raises(RuntimeError, match=f"^{DOWN[0]}, {DOWN[1]}: a publish in"):
         call(xpub.send, b"START_DP_WAVE")
     assert len(hub.send_log) == 1

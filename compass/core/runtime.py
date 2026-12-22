@@ -1079,8 +1079,8 @@ class WrappedSocket:
         """pyzmq's `close`. An XSUB in the run first sends its header alone: zmq
         tells an XPUB nothing while another LP stays subscribed, and the XPUB
         hands nothing up. Unstamped, since the XPUB never releases it: a stamped
-        one would stay unhandled on the XPUB's clock."""
-        if self.raw.type == zmq.XSUB and self.rt.in_run:
+        one would stay unhandled on the XPUB's clock. Closing again does nothing."""
+        if self.raw.type == zmq.XSUB and self.rt.in_run and not self.raw.closed:
             self.raw.send(pickle.dumps((*self._out([]), None, None)))
         getattr(self, "aio", self.raw).close(linger)  # asyncio's, not its shadow
 
