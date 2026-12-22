@@ -21,11 +21,13 @@ renders again, to OUT/`DATA`.
   ``max(60, 4 x interval)``, the interval the shortest between two instants of
   one file at ATOM's metrics timer, each file's last step left out, since its
   final sample lands under one interval after the timer's last.
-- It is titled simulated, and its notes say the times are the simulated
-  clock's and the GPU panels' predicted, name each engine member or frontend
-  that wrote no file and each family the panels query that no sampler writes,
-  and say why a deployment's Overall TTFT is empty. The two GPU panels' label
-  and description say predicted.
+- It is titled simulated, a what-if run's title ending ``what-if: <keys>``,
+  each what-if key its run file sets (`run.what_if`), which its data states as
+  ``meta.what_if``, empty for a prediction. Its notes say the times are the
+  simulated clock's and the GPU panels' predicted, name each engine member or
+  frontend that wrote no file and each family the panels query that no
+  sampler writes, and say why a deployment's Overall TTFT is empty. The two
+  GPU panels' label and description say predicted.
 
 When it cannot be made, OUT/`TEXT` says why: a real run, no series, no tool,
 no ``export_report.py`` in this tree, or a backfill or query that failed.
@@ -45,7 +47,7 @@ from pathlib import Path
 
 from compass.cost.json_file import read_json
 from compass.cost.records import sides
-from compass.engines.atom.run import LMCACHE, _hand_ins, metrics
+from compass.engines.atom.run import LMCACHE, _hand_ins, metrics, what_if
 
 HTML, DATA, TEXT = "prometheus.html", "prometheus.json", "prometheus.txt"
 #: CI's observability scripts, in this tree.
@@ -116,6 +118,8 @@ def _report(out: Path) -> Path:
     promtool = collect_metrics.ensure_prometheus(tools, "promtool")
     prometheus = collect_metrics.ensure_prometheus(tools)
     deployment = "pd" if len(sides(out)) > 1 else "standalone"
+    keys = what_if(run)
+    title = TITLES[deployment] + (f", what-if: {', '.join(keys)}" if keys else "")
     notes = [*NOTES, OVERALL_TTFT] if deployment == "pd" else [*NOTES]
     names = [n for n in _hand_ins(run) if n != LMCACHE.name]
     if missing := [n for n in names if not (out / metrics.FILE.format(n)).is_file()]:
@@ -157,7 +161,7 @@ def _report(out: Path) -> Path:
                     deployment=deployment,
                     step=step,
                     window=window,
-                    title=TITLES[deployment],
+                    title=title,
                     diagnostics=errors,
                 )
             finally:
@@ -177,6 +181,7 @@ def _report(out: Path) -> Path:
             panel["detail"] = PREDICTED[panel["metric"]]
     status = {"errors": errors, "benchmark_exit_code": None}
     collect_metrics.finalize_report(data, status, notes)
+    data["meta"]["what_if"] = keys
     export_report.write_report(data, out / HTML)
     text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
     (out / DATA).write_text(text)

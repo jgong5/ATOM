@@ -18,13 +18,13 @@ warmup's, and when steps of a request its export does not name follow its own,
 unless the export states `server_stopped`, as `client.sh --stop` sets it once
 it stopped the server: those steps are then of requests aiperf cancelled at
 its cutoff, since no later client run reached the server. SIMULATED is refused
-when its run.json, the run file it ran, skips host segments, adds host and
-device time (`host_additive`), has no host laws, or turns the step roofline on
-with no step grid; a real run's server never
-reads the run file it was handed. It is also refused when an engine's hand-in
-in it, `lp-engine*.json`, states an assumed `memory_readings` member, naming
-each assumption. In one `record` or `run` wrote, whose run.json
-states a `format_version`, the graded client run is the one whose export is
+when its run.json, the run file it ran, sets a what-if key, naming each
+(`run.what_if_refusal`), has no host laws, or turns the step roofline on with
+no step grid; a real run's server never reads the run file it was handed. It
+is also refused when an engine's hand-in in it, `lp-engine*.json`, states an
+assumed `memory_readings` member, naming each assumption. In one `record` or
+`run` wrote, whose run.json states a `format_version`, the graded client run is
+the one whose export is
 `artifacts/client_run.json`, split from the record by `records.served`: only
 its steps are graded, and every run's client must have been given the same
 `traces` and `arguments`, as its export states them; which traces its finished
@@ -52,9 +52,9 @@ names `aiter_jit_builds`, the JIT compiles its server ran or began while
 it served, since a step may have waited on a build (`compass record` and a real
 `cctraces_sim.sh` cell write it), or its steps hold `arrivals.json`. A real run is
 refused when its run.json holds `run_file`. A simulated run, refused without
-`run_file`, is also refused when it skips host segments or adds host and device
-time (`host_additive`), or its run file has no host laws and so prices no host
-time; when the step roofline was on in a run of
+`run_file`, is also refused when its run file sets a what-if key, naming each
+(`run.what_if_refusal`): no real run can match it; or has no host laws and so
+prices no host time; when the step roofline was on in a run of
 another backend than the step grid, which always prices below it; when its
 first client run refused anything, or has no summary to say, or priced no step,
 since the graded client run then came later; when it ran the step grid without
@@ -139,11 +139,10 @@ from compass.cost.records import (
 from compass.engines.atom.run import (
     CLIENT_DIR,
     ENGINE,
-    HOST_ADDITIVE,
     LP_FILE,
     STEP_GRID,
     SUMMARY_FILE,
-    entries,
+    what_if_refusal,
 )
 from compass.tools.drive import aiter_jit
 
@@ -399,8 +398,8 @@ def _run_file_not_graded(run_file, roofline) -> list[str]:
         why.append("its run file has no host laws, so it prices no host time")
     if roofline and STEP_GRID not in run_file:
         why.append("the step roofline was on")
-    if run_file.get(HOST_ADDITIVE):
-        why.append("it adds host and device time, a what-if run")
+    if refusal := what_if_refusal(run_file):
+        why.append(refusal)
     return why
 
 
@@ -408,8 +407,6 @@ def _not_graded(run, traces) -> list[str]:
     """Why a simulated run, `run` its run.json, whose client run served
     `traces`, is not graded."""
     why, refused, coverage = [], run.get("refusals"), run["coverage"]
-    if run["skip"]:
-        why.append(f"it skips host segments {run['skip']}, a what-if run")
     why += _run_file_not_graded(run["run_file"], run["step_roofline"])
     if refused is None:
         why.append("its first client run has no summary, so its refusals are unknown")
@@ -462,8 +459,6 @@ def _refuse_by_run_file(cell) -> None:
     # `_client_run` checks a `record` or `run` cell, and a deployment's sides.
     if "format_version" in run or len(sides(cell)) > 1:
         return
-    if any(h.get("skip") for h in entries(run, "host")):
-        raise ValueError(f"{cell} skips host segments; a what-if run is not graded")
     engines = Path(cell).glob(LP_FILE.format(f"{ENGINE.name}*"))
     memory = [read_json(p).get("memory") or {} for p in engines]
     why = _run_file_not_graded(run, run.get("step_roofline"))
