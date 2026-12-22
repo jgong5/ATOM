@@ -112,9 +112,9 @@ class _Wire(asyncio.Transport):
 
 
 def _app(log: list, rewraps: bool) -> Starlette:
-    """The app behind two ``BaseHTTPMiddleware`` layers, as ATOM's API server
-    is; with `rewraps`, the outer one's dispatch streams the response through
-    a generator of its own over the ``body_iterator`` it reads."""
+    """The app behind two ``BaseHTTPMiddleware`` layers; with `rewraps`, the
+    outer one's dispatch streams the response through a generator of its own
+    over the ``body_iterator`` it reads."""
 
     async def events(request):
         conn = int(request.path_params["conn"])
@@ -195,7 +195,7 @@ def test_a_compass_event_loop_serves_through_the_fast_paths(
     the streams with the writes and events of asyncio's own loop with the
     libraries' own code, in the same order and in as many loop callbacks; no
     streamed chunk reaches uvicorn's own send, anyio's own receive builds
-    no receiver, and no middleware streams a body through Starlette's own
+    no receiver, and no middleware's ``call_next`` builds Starlette's own
     response, a dispatch that rewraps its ``body_iterator`` included."""
     plain = asyncio.new_event_loop()
     own = _served(plain, rewraps)

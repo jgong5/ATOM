@@ -26,7 +26,7 @@ LP's clock stands still, so every other LP waits on its wall time.
 - Starlette's ``BaseHTTPMiddleware.__call__`` with its own code, its
   ``call_next``'s response taking each body message off the memory object
   stream in its own call, not through the async generator ``body_stream``
-  and the stream's ``__anext__`` (`_middleware_call`); each of ATOM's two
+  and the stream's ``__anext__`` (`_middleware_call`); each of ATOM's
   middlewares hands every chunk on so (jgong5/ATOM#5151).
 
 Each keeps every await, so the loop's task switches and their order are the
@@ -122,79 +122,55 @@ def _replace(owner, name: str, make) -> None:
 
 class _Event:
     """anyio's asyncio ``Event`` as a memory object stream's waiter uses it:
-    made, then awaited at once by the task that made it, and set by any task
-    or by a stream's close, once or more. Its wait is the one future
-    ``asyncio.Event.wait`` awaits (`_memory_stream_paths`); set, it completes
-    that future as ``asyncio.Event.set`` does."""
+    made, then awaited at once by the task that made it, so never set before
+    its wait, and set by any task or by a stream's close, once or more. `wait`
+    returns the one future ``asyncio.Event.wait`` awaits, for the task to
+    await; set, the event completes it as ``asyncio.Event.set`` does."""
 
-    __slots__ = ("_value", "_fut")
+    __slots__ = ("_fut",)
 
-    def __init__(self):
-        self._value = False
-        self._fut = None
+    def __init__(self, fut):
+        self._fut = fut
 
     def set(self):
-        if not self._value:
-            self._value = True
-            fut = self._fut
-            if fut is not None and not fut.done():
-                fut.set_result(True)
+        if not self._fut.done():
+            self._fut.set_result(True)
 
-    def is_set(self):
-        return self._value
-
-
-class _TaskInfo:
-    """A waiting receiver's ``task_info``, read only for anyio's
-    ``AsyncIOTaskInfo.has_pending_cancellation``, over the same weak reference
-    to the task, so a waiter holds its task no longer than anyio's does."""
-
-    __slots__ = ("_task",)
-
-    def __init__(self, task_ref):
-        self._task = task_ref
-
-    def has_pending_cancellation(self):
-        if not (task := self._task()):
-            return False
-        if task._must_cancel or (
-            isinstance(task._fut_waiter, asyncio.Future)
-            and task._fut_waiter.cancelled()
-        ):
-            return True
-        if task_state := _task_states().get(task):
-            if cancel_scope := task_state.cancel_scope:
-                return cancel_scope._effectively_cancelled
-        return False
-
-
-@functools.cache
-def _task_states():
-    """anyio's asyncio backend's task states, which `_TaskInfo` reads."""
-    from anyio._backends._asyncio import _task_states as states
-
-    return states
+    def wait(self):
+        return self._fut
 
 
 def _memory_stream_paths():
     """anyio's ``receive`` and ``send`` of a memory object stream, as its
     asyncio backend runs them: each checkpoint the ``sleep(0)`` it awaits,
     one bare yield to the task's step; each wait on an `_Event` the one future
-    ``asyncio.Event.wait`` awaits under anyio's ``Event.wait``, or, the event
-    set already, a checkpoint as there; a waiting receiver's task a
-    `_TaskInfo`."""
+    ``asyncio.Event.wait`` awaits under anyio's ``Event.wait``; a waiting
+    receiver's task a `_TaskInfo`."""
     from anyio import (
         BrokenResourceError,
         ClosedResourceError,
         EndOfStream,
         WouldBlock,
     )
+    from anyio._backends._asyncio import AsyncIOTaskInfo
     from anyio.streams.memory import _MemoryObjectItemReceiver as Receiver
+
+    class _TaskInfo:
+        """A waiting receiver's ``task_info``, read only for anyio's own
+        ``AsyncIOTaskInfo.has_pending_cancellation``, over the same weak
+        reference to the task, so a waiter holds its task no longer than
+        anyio's does."""
+
+        __slots__ = ("_task",)
+
+        def __init__(self, task_ref):
+            self._task = task_ref
+
+        has_pending_cancellation = AsyncIOTaskInfo.has_pending_cancellation
 
     sleep0 = getattr(asyncio.tasks, "__sleep0")
     current_task, running_loop = asyncio.current_task, asyncio.get_running_loop
     ref = weakref.ref
-    _task_states()
 
     async def receive(self):
         await sleep0()
@@ -204,7 +180,7 @@ def _memory_stream_paths():
             if self._waiters is None:
                 self._waiters = set()
 
-            receive_event = _Event()
+            receive_event = _Event(running_loop().create_future())
             self._waiters.add(receive_event)
             # What Receiver's __init__ does, with its task's info (`_TaskInfo`).
             receiver = object.__new__(Receiver)
@@ -215,11 +191,7 @@ def _memory_stream_paths():
             self._state.waiting_receivers[receive_event] = receiver
 
             try:
-                if receive_event._value:
-                    await sleep0()
-                else:
-                    receive_event._fut = fut = running_loop().create_future()
-                    await fut
+                await receive_event.wait()
             finally:
                 self._state.waiting_receivers.pop(receive_event, None)
                 if self._waiters is not None:
@@ -241,15 +213,11 @@ def _memory_stream_paths():
             if self._waiters is None:
                 self._waiters = set()
 
-            send_event = _Event()
+            send_event = _Event(running_loop().create_future())
             self._waiters.add(send_event)
             self._state.waiting_senders[send_event] = item
             try:
-                if send_event._value:
-                    await sleep0()
-                else:
-                    send_event._fut = fut = running_loop().create_future()
-                    await fut
+                await send_event.wait()
             finally:
                 if item_not_consumed := send_event in self._state.waiting_senders:
                     del self._state.waiting_senders[send_event]
@@ -442,7 +410,7 @@ def _middleware_call():
                 with send_stream:
                     try:
                         await self.app(scope, receive_or_disconnect, send_no_error)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - starlette's own
                         app_exc = exc
 
             task_group.start_soon(coro)
