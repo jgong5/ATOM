@@ -8,7 +8,9 @@
 //! wall clock puts a's refusal. Three cases: prefill refuses a, with two
 //! prefill workers; prefill refuses a under a chunked transfer, which sent a to
 //! decode too, with two decode workers; decode refuses a's relay, with two
-//! decode workers. Each run is a process of its own (the router LP is one per
+//! decode workers; and on the late-kv dispatch (`atom_pd_concurrent`), with
+//! two prefill workers, prefill refuses a, or decode refuses a before prefill
+//! answers. Each run is a process of its own (the router LP is one per
 //! process): in one, a's refusal reaches the router before b is sent; in the
 //! other, only after b has reached its prefill. Both place b alike.
 
@@ -26,6 +28,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use futures_util::StreamExt;
 use mesh::{
     app_context::AppContext,
     compass_clock::ENDPOINT_ENV,
@@ -52,6 +55,8 @@ enum Case {
     Prefill,
     Chunked,
     Decode,
+    LateKv,
+    LateKvDecode,
 }
 
 /// What the workers share: (prefill, worker index, prompt) for each request
@@ -61,20 +66,23 @@ type Shared = (Arc<Mutex<Vec<(bool, usize, String)>>>, bool, Arc<Notify>);
 /// A worker on the prefill side or not, `index` on its side. The refusing
 /// side refuses a as seq 0 at 1.5 and b as seq 1 at 2.5, on
 /// `frontend-P->router:answer` from prefill, else `frontend-D->router:stream`.
-/// Under a decode refusal prefill relays each; under a chunked transfer
-/// decode never answers.
+/// Under a decode refusal of a relay prefill relays each; elsewhere the side
+/// that does not refuse never answers.
 async fn worker(
     State((prefill, index, case, (seen, slow, b_in))): State<(bool, usize, Case, Shared)>,
     body: Bytes,
 ) -> axum::response::Response {
     let body: Value = serde_json::from_slice(&body).unwrap();
-    let prompt = body["prompt"].as_str().unwrap().to_owned();
+    let prompt = (body["prompt"].as_str())
+        .or(body["messages"][0]["content"].as_str())
+        .unwrap()
+        .to_owned();
     seen.lock().unwrap().push((prefill, index, prompt.clone()));
     let a = prompt == "a";
     if prefill && !a {
         b_in.notify_one();
     }
-    let refuses = prefill == (case != Case::Decode);
+    let refuses = prefill != matches!(case, Case::Decode | Case::LateKvDecode);
     if refuses && a && slow {
         b_in.notified().await;
     }
@@ -95,6 +103,24 @@ async fn worker(
     let stamp = format!("{stamp};c={channel}");
     let body = Json(json!({"error": {"message": "too long"}}));
     (StatusCode::BAD_REQUEST, [(ANSWER_HEADER, stamp)], body).into_response()
+}
+
+/// Decode's late-kv route: [`worker`] on line 1, the decode request. Line 2
+/// comes only once prefill answers, so the rest of the body is not read.
+async fn late_kv_worker(
+    state: State<(bool, usize, Case, Shared)>,
+    body: Body,
+) -> axum::response::Response {
+    let mut chunks = body.into_data_stream();
+    let mut line = vec![];
+    while !line.contains(&b'\n') {
+        match chunks.next().await {
+            Some(Ok(chunk)) => line.extend_from_slice(&chunk),
+            // The router hung up first; nothing reads this answer.
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        }
+    }
+    worker(state, line.into()).await
 }
 
 async fn serve(app: Router) -> String {
@@ -125,6 +151,10 @@ async fn run(case: Case, slow: bool) {
             "frontend-P->router:relay": [[0, 0.75], [1, 1.75]],
             "frontend-D->router:stream": [[0, 1.5], [1, 2.5]],
         }),
+        Case::LateKvDecode => json!({
+            "traffic->router:http": [[0, 0.5], [1, 1.0]],
+            "frontend-D->router:stream": [[0, 1.5], [1, 2.5]],
+        }),
         _ => json!({
             "traffic->router:http": [[0, 0.5], [1, 1.0]],
             "frontend-P->router:answer": [[0, 1.5], [1, 2.5]],
@@ -145,9 +175,9 @@ async fn run(case: Case, slow: bool) {
     std::env::set_var(SEED_ENV, "7");
     // An `http` channel to decode makes the transfer chunked.
     let (answer, to_decode) = match case {
-        Case::Prefill => ("answer", "relay\": 0.5"),
+        Case::Prefill | Case::LateKv => ("answer", "relay\": 0.5"),
         Case::Chunked => ("answer", "http\": 0.0625"),
-        Case::Decode => ("stream", "relay\": 0.5"),
+        Case::Decode | Case::LateKvDecode => ("stream", "relay\": 0.5"),
     };
     let lookaheads = format!(
         r#"{{"router->traffic:{answer}": 0.25, "router->frontend-P:http": 0.125,
@@ -162,7 +192,8 @@ async fn run(case: Case, slow: bool) {
         })
     };
     // The placed side has two workers and a load-reading policy.
-    let by_prefill = case == Case::Prefill;
+    let late_kv = matches!(case, Case::LateKv | Case::LateKvDecode);
+    let by_prefill = case == Case::Prefill || late_kv;
     let (prefill_policy, decode_policy) = match by_prefill {
         true => (least_load(), None),
         false => (None, least_load()),
@@ -177,6 +208,7 @@ async fn run(case: Case, slow: bool) {
             encode: Default::default(),
         },
         disable_retries: true,
+        atom_pd_concurrent: late_kv,
         ..Default::default()
     };
     let prepare_runtime =
@@ -201,6 +233,8 @@ async fn run(case: Case, slow: bool) {
             let info = info.clone();
             let app = Router::new()
                 .route("/v1/completions", post(worker))
+                .route("/v1/chat/completions", post(worker))
+                .route("/v1/pd/late_kv/chat/completions", post(late_kv_worker))
                 .route("/kv_transfer_info", get(move || async move { Json(info) }))
                 .with_state((prefill, index, case, shared.clone()));
             let kind = match prefill {
@@ -221,13 +255,22 @@ async fn run(case: Case, slow: bool) {
     });
     let app = build_app(state, 1 << 20, vec![]);
 
+    // The late-kv dispatch takes chat requests alone.
     let send = |prompt: &str, stamp: &str| {
-        let request = Request::post("/v1/completions")
+        let (route, body) = match late_kv {
+            true => (
+                "/v1/chat/completions",
+                json!({"model": "m", "messages": [{"role": "user", "content": prompt}], "stream": true}),
+            ),
+            false => (
+                "/v1/completions",
+                json!({"model": "m", "prompt": prompt, "stream": true}),
+            ),
+        };
+        let request = Request::post(route)
             .header("content-type", "application/json")
             .header("tracestate", format!("compass={stamp}"))
-            .body(Body::from(
-                json!({"model": "m", "prompt": prompt, "stream": true}).to_string(),
-            ))
+            .body(Body::from(body.to_string()))
             .unwrap();
         tokio::spawn(tokio::time::timeout(
             Duration::from_secs(60),
@@ -329,5 +372,21 @@ fn a_decode_refusal_places_the_next_alike_in_two_runs() {
     two_runs(
         "a_decode_refusal_places_the_next_alike_in_two_runs",
         Case::Decode,
+    );
+}
+
+#[test]
+fn a_late_kv_prefill_refusal_places_the_next_alike_in_two_runs() {
+    two_runs(
+        "a_late_kv_prefill_refusal_places_the_next_alike_in_two_runs",
+        Case::LateKv,
+    );
+}
+
+#[test]
+fn a_late_kv_decode_refusal_before_prefill_places_the_next_alike_in_two_runs() {
+    two_runs(
+        "a_late_kv_decode_refusal_before_prefill_places_the_next_alike_in_two_runs",
+        Case::LateKvDecode,
     );
 }
