@@ -22,7 +22,9 @@ FLAGS=(--op-graph --device mi355x --ptl disabled --store "$S" --on-refusal "${ON
 POWN=()
 if [ -n "${STORE_ENTRY:-}" ]; then
     FLAGS+=(--mooncake-store "$STORE_ENTRY")
-    POWN=(--env ATOM_KV_OFFLOAD=mooncake_store --env 'ATOM_KV_OFFLOAD_EXTRA_CONFIG={"mooncake_store.protocol":"rdma"}')
+    # LP mooncake_store plays the master: the addresses are the config's, and nothing listens there
+    X='{"mooncake_store.protocol":"rdma","mooncake_store.master":"127.0.0.1:25551","mooncake_store.metadata":"http://127.0.0.1:25580/metadata"}'
+    POWN=(--env ATOM_KV_OFFLOAD=mooncake_store --env "ATOM_KV_OFFLOAD_EXTRA_CONFIG=$X")
 fi
 cd /
 mkdir -p "${OUT%/*}"
