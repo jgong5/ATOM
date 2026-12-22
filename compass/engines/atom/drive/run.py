@@ -11,7 +11,8 @@ reach it until it is stopped, with run.json recording what grading reads.
     compass run <backend> --device DEV --ptl PTL --store S ... --export B
         -- <ATOM args>
 
-    compass run --bundle B (--out D | --check) [per-run flags] -- --model DIR
+    compass run --bundle B (--out D | --check) [per-run flags] [what-if flags]
+        -- --model DIR [ATOM args]
 
     compass run <backend> --device DEV --ptl PTL --store S [--host-laws FILE]
         ... --check [prefill|decode] -- <ATOM args>
@@ -68,10 +69,11 @@ names each variable the check set, since the readings key may hold it.
 `--export B` starts no server either: it writes into B, absent or empty, the
 bundle that carries this command's calibration to a machine with no GPU
 (`bundle`), refusing beside it `--join` and what `bundle` refuses. `--bundle B`
-checks B and replays its command in place of every flag and ATOM argument but
-`--out`, `--check`, the per-run flags and `--model` (`bundle.replay`), refusing
-beside it `--join` and `--export`; under `--check` it stops after the check. A
-`deploy.sh` bundle replays through `deploy.sh D run --bundle B`; `--check`
+checks B and replays its command in place of every flag but `--out`,
+`--check`, the per-run flags and the what-if flags, its ATOM arguments with the
+user's `--model` and each the user changes after it, a change that moves a key
+refused naming it (`bundle.replay`), refusing beside it `--join` and
+`--export`; under `--check` it stops after the check. A `deploy.sh` bundle replays through `deploy.sh D run --bundle B`; `--check`
 checks it as that does, each instance under its own variables, and stops.
 
 `--acceptance-record` names a speculative `compass record` directory: its
