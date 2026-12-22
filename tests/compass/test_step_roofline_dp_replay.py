@@ -111,7 +111,7 @@ RECORDED_S = 0.650934937
 DEP2 = """
 import json, sys
 root = sys.argv[1]
-from compass.engines.atom.validate.bound import _build
+from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "fp8", "--index-cache-dtype", "fp8",
         "--enable-dp-attention", "--enable-expert-parallel",
         "--all2all-backend", "high-throughput"]
