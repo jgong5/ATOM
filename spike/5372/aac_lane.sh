@@ -22,7 +22,7 @@ if [ -z "${LEASE:-}" ]; then
   echo "$out" >> "$H/lanes/$NAME.log"
   [ $rc = 0 ] || { log "not granted (rc $rc): lane exits"; exit 1; }
   LEASE=$(awk '/^GRANTED/ {print $2}' <<< "$out")
-  NODE=$(grep -o 'mi355-gpu-[0-9]*  *GPUs' <<< "$out" | head -1 | grep -o '[0-9][0-9]')
+  NODE=$(grep -o 'mi355-gpu-[0-9]*  *GPUs' <<< "$out" | head -1 | sed 's/mi355-gpu-\([0-9]*\).*/\1/')
   JOB=$(grep -o 'job [0-9]*' <<< "$out" | head -1 | cut -d' ' -f2)
 fi
 log "lease $LEASE on mi355-gpu-$NODE, job $JOB"
