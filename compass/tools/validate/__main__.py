@@ -27,7 +27,7 @@ extrapolated and priced by a fallback (with each reason and its steps), shares a
 summary when it has one. An `op_graph/` cell's cost rows also give, per phase,
 the priced seconds by method and each op kind's seconds over the measured ones,
 and the cell `measure ops`'s warm time over its cold one per op kind, over the
-points its store holds at the price list's key. Any refusal makes a
+points its store holds at each price list's key. Any refusal makes a
 `cctraces_sim.sh` cell a coverage report; the shares grade nothing, and neither do the
 counts but preemptions and prefill tokens.
 
@@ -271,17 +271,31 @@ def _op_graph(side: Path):
 
 def _warm_over_cold(run_file: dict):
     """`measure ops`'s warm time over its cold one per op kind, over the
-    points the store holds for the run file's price list: of its model,
-    platform and source root, one on a process group at its layout too
+    points the store holds for each price list the run file names
+    (`_warm_over_cold_of`); a prefill-decode run's two, one per side's layout,
+    each name their rows by the layout fields they differ in."""
+    from compass.cost.artifacts.keys import LAYOUT
+
+    listed = entries(run_file, PRICE_LIST)
+    apart = [k for k in LAYOUT if len({f[k] for f in listed}) > 1]
+    for fields in listed:
+        result = " ".join(["warm over cold", *(f"{k}={fields[k]}" for k in apart)])
+        yield from _warm_over_cold_of(run_file["store"], fields, result)
+
+
+def _warm_over_cold_of(root, fields: dict, result: str):
+    """`_warm_over_cold`'s rows, as `result`, over the points the store at
+    `root` holds for the price list at the key `fields`: of its model, platform
+    and source root, one on a process group at its layout too
     (`bench.ops.point_key`)."""
     from compass.cost.artifacts.keys import LAYOUT
     from compass.pricing.op.exchange import point_key
 
-    store, fields, by = ArtifactStore(run_file["store"]), run_file.get(PRICE_LIST), {}
+    store, by = ArtifactStore(root), {}
     folder = store.root / Kind.OP_MEASUREMENT.value
-    stated = {k: v for k, v in (fields or {}).items() if k not in LAYOUT}
-    layout = {k: v for k, v in (fields or {}).items() if k in LAYOUT}
-    for path in sorted(folder.glob(f"[!.]*/{ENTRY_FILE}")) if fields else ():
+    stated = {k: v for k, v in fields.items() if k not in LAYOUT}
+    layout = {k: v for k, v in fields.items() if k in LAYOUT}
+    for path in sorted(folder.glob(f"[!.]*/{ENTRY_FILE}")):
         key = read_json(path)["key"]
         if {k: v for k, v in key.items() if k != "point"} == stated:
             entry = store.read(at := Key.of(Kind.OP_MEASUREMENT, **key))
@@ -297,7 +311,7 @@ def _warm_over_cold(run_file: dict):
         value = f"{len(r)} of {len(ratios)} points timed warm"
         if r:
             value += f"; min {min(r):.3f}, median {median(r):.3f}, max {max(r):.3f}"
-        yield "warm over cold", op, value, "not gated"
+        yield result, op, value, "not gated"
 
 
 def _atom_args(where: Path, run: dict, why: str) -> list[str]:

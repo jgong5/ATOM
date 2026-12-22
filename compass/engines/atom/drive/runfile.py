@@ -12,7 +12,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``--step-grid KEY``, the store's root and a `step_grid_bundle` entry's key;
   ``--op-graph``, ``true``, and as ``price_list`` the fields of the
   `price_list` key this run's model, parallel layout, platform and ATOM
-  source name, when ``--store`` holds one there. Or none of them and
+  source name, when ``--store`` holds one there; a prefill-decode run whose
+  sides run two layouts lists each side's ``--store`` holds, each process
+  installing its own layout's. Or none of them and
   ``--step-roofline`` alone: the step roofline prices every step, its
   ``backend`` stated (`named_backend`).
   A KEY is the token `Key.token` prints, resolved under ``--store``, or the
@@ -40,7 +42,7 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   and where their hops differ, the hops are those of the entry fitted under the
   config ATOM's arguments resolve, as `drive.run.check` resolves one,
   and ``backend``'s digest is over every law's in any order, their provenance
-  ``entries``; so is the ``ingress`` term.
+  ``entries``, as it is over two price lists'; so is the ``ingress`` term.
 - ``--lmcache-offload FILE``, the ``lmcache_offload`` entry
   `step_linear_fit`'s offload form writes, at that key; ``--lmcache FILE``,
   the ``lmcache`` entry of a deployment offloading to an lmcache server, as
@@ -305,9 +307,13 @@ def build(args, atom_args, across: bool = False) -> dict:
     return _built(args, atom_args, across)[0]
 
 
-def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
+def _built(
+    args, atom_args, across: bool, instances=None, sides=None
+) -> tuple[dict, dict]:
     """`build`'s run file, its hops and ingress those of the host entry its
-    `instances` pick (`_picked`), and that entry, {} without host laws."""
+    `instances` pick (`_picked`), and that entry, {} without host laws; under
+    ``--op-graph`` the price lists of `sides`, each side's ATOM arguments, by
+    default `atom_args` alone (`_price_lists`)."""
     shard_headers.refuse(_engine_args(atom_args).model)
     named = named_backend(args)
     store = ArtifactStore(Path(args.store).resolve())
@@ -353,33 +359,15 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         out["backend"] = _stated(out[run.STEP_STUB])
     elif getattr(args, run.OP_GRAPH):
         out[run.OP_GRAPH] = True
-        key = _price_list_key(atom_args, machine)
-        if store.directory_for(key).exists():
-            out[run.PRICE_LIST] = key.values
-            out["backend"] = _backend(store.read(key))
-        else:
-            out["backend"] = _stated({run.OP_GRAPH: True})
+        out |= _price_lists(store, sides or [atom_args], machine)
     else:
         name = named
         tokens = getattr(args, name)
         tokens = [tokens] if isinstance(tokens, str) else tokens
         resolved = [resolve(store, name, t, machine, atom_args) for t in tokens]
         laws = [law for law, _ in resolved]
-        backends = [backend for _, backend in resolved]
-        out[name], out["backend"] = laws[0], backends[0]
-        if len(laws) > 1:
-            digests = " ".join(sorted(b["digest"] for b in backends)).encode()
-            out[name], out["backend"] = laws, {
-                "digest": "sha256:" + hashlib.sha256(digests).hexdigest(),
-                "provenance": {
-                    "entries": [b["provenance"] for b in backends],
-                    "inputs": [
-                        i
-                        for b in backends
-                        for i in (b["provenance"] or {}).get("inputs") or ()
-                    ],
-                },
-            }
+        out[name] = laws if len(laws) > 1 else laws[0]
+        out["backend"] = _over_all([backend for _, backend in resolved])
     if args.host_laws:
         hosts = [
             resolve(store, "host", k, machine, atom_args)[0] for k in args.host_laws
@@ -459,9 +447,9 @@ def prefill_decode(
     (`drive.run.side_args`), under the variables each of its instances
     starts in: `instances`' ``prefill`` and ``decode``, as `_picked` takes
     them, each by default one instance in this process's environment.
-    A price list the prefill side names that is not the decode side's
-    refuses, as does either side's model lacking a shard's header (`build`).
-    With ``args.acceptance_record``, a decode record, it names the record as
+    Under ``--op-graph`` it names each side's price list the store holds
+    (`_price_lists`). Either side's model lacking a shard's header refuses
+    (`build`). With ``args.acceptance_record``, a decode record, it names the record as
     ``compass run`` does, refusing what either instance would refuse
     as it joins (`drive.run.joined_atom_args`). Without ``--ids-by-ref`` or
     ``--no-ids-by-ref``, ids go by reference when `one_host`: every instance
@@ -474,16 +462,10 @@ def prefill_decode(
     decode_args = side_args("decode", decode_args, SIMULATED)
     shard_headers.refuse(_engine_args(decode_args).model)
     across = kv_link == "inter_node"
-    out, picked = _built(args, prefill_args, across, instances.get("prefill"))
+    sides = [prefill_args, decode_args]
+    out, picked = _built(args, prefill_args, across, instances.get("prefill"), sides)
     if args.ids_by_ref is None:
         out[IDS_BY_REF] = one_host
-    if run.PRICE_LIST in out:
-        decode = _price_list_key(decode_args, run._machine(out)).values
-        if decode != out[run.PRICE_LIST]:
-            raise ValueError(
-                f"--op-graph: the prefill side's price list is {out[run.PRICE_LIST]} "
-                f"and the decode side's {decode}; one run file names one"
-            )
     del out["data_parallel_size"]
     # A pipelined prefill's width; the decode side runs one stage.
     if (pp := out.pop("pipeline_parallel_size", 1)) > 1:
@@ -665,6 +647,44 @@ def _backend(entry) -> dict:
     inputs = _member(entry, "report").get("provenance") if reported else None
     provenance = {**entry.provenance.as_json(), "inputs": inputs}
     return {"digest": entry.digest, "provenance": provenance}
+
+
+def _over_all(backends: list) -> dict:
+    """The ``backend`` of a run file naming the entries whose own ``backend``s
+    are `backends`: one's as it is; of several, a digest over every one's in any
+    order, with their provenance as ``entries`` and their reports' ``inputs``."""
+    if len(backends) == 1:
+        return backends[0]
+    digests = " ".join(sorted(b["digest"] for b in backends)).encode()
+    return {
+        "digest": "sha256:" + hashlib.sha256(digests).hexdigest(),
+        "provenance": {
+            "entries": [b["provenance"] for b in backends],
+            "inputs": [
+                i for b in backends for i in (b["provenance"] or {}).get("inputs") or ()
+            ],
+        },
+    }
+
+
+def _price_lists(store, sides: list, machine) -> dict:
+    """The ``price_list`` and ``backend`` of an op graph run whose sides start
+    with ATOM's arguments `sides`, on `machine`: at one layout, the fields of
+    its `price_list` key where `store` holds one; at two, a prefill-decode
+    run's, a list of each side's `store` holds, so each process installs its
+    own layout's and a side whose list `store` lacks none (`run._price_list`).
+    ``backend`` is the named entries' (`_over_all`), or the op graph's stated
+    when it names none."""
+    keys = [_price_list_key(side, machine) for side in sides]
+    layouts = list({json.dumps(k.values, sort_keys=True): k for k in keys}.values())
+    held = [k for k in layouts if store.directory_for(k).exists()]
+    if not held:
+        return {"backend": _stated({run.OP_GRAPH: True})}
+    listed = [k.values for k in held]
+    return {
+        run.PRICE_LIST: listed if len(layouts) > 1 else listed[0],
+        "backend": _over_all([_backend(store.read(k)) for k in held]),
+    }
 
 
 def _price_list_key(atom_args, machine) -> Key:
