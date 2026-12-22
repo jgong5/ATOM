@@ -1,0 +1,389 @@
+{
+ "model": "/models/dsv41",
+ "machine": {
+  "device": "mi355x",
+  "ptl": "disabled",
+  "network": "/shared/amdgpu/home/xingjche_qle/agent_team/5333/pair/fits/c512/link.json"
+ },
+ "store": "/shared/amdgpu/home/xingjche_qle/agent_team/5333/store",
+ "workload": {
+  "traces": "/shared/amdgpu/home/xingjche_qle/agent_team/5075/in/traces.jsonl",
+  "select": "agentx",
+  "concurrency": [
+   512
+  ],
+  "duration_s": 3600
+ },
+ "slo": {
+  "max_ttft_p90_s": 5
+ },
+ "seeds": [
+  0,
+  1,
+  2,
+  3
+ ],
+ "common": {
+  "basis": "LLM-Booster#945's arm A real run (PerryZhang01's brecAx2), its sides' arguments and variables, P DEP2 with EPLB and D DEP8, 2P1D over the HTTP router",
+  "deployment": "2p1d",
+  "mooncake_store": "/shared/amdgpu/home/xingjche_qle/agent_team/5333/pair/fits/c512/mooncake_store_entry.json",
+  "args": {
+   "--trust-remote-code": true,
+   "--kv_cache_dtype": "fp8",
+   "--block-size": 16,
+   "--gpu-memory-utilization": 0.9,
+   "--method": "dspark",
+   "--num-speculative-tokens": 5,
+   "--state-checkpoint-interval-tokens": 8192,
+   "--spec-decode-acceptance-length": 3.51,
+   "--max-num-seqs": 128,
+   "--cudagraph-mode": "FULL",
+   "--level": 3,
+   "--disable-uvicorn-access-log": true,
+   "--index-cache-dtype": "fp4",
+   "--attn-prefill-chunk-size": 16384,
+   "--tool-call-parser": "dsml_v41",
+   "--dspark-config": "{\"confidence_schedule\":false}",
+   "--enable-dp-attention": true,
+   "--enable-expert-parallel": true,
+   "--moe-backend": "mega",
+   "--all2all-backend": "high-throughput"
+  },
+  "env": {
+   "AITER_LOG_LEVEL": "WARNING",
+   "ATOM_DISABLE_MMAP": "true",
+   "ATOM_MONO_ENABLE": "1",
+   "ATOM_DSV41_MOE_FP8_ACTIVATIONS": "0",
+   "ATOM_DSPARK_DISABLE_COMPILE": "1",
+   "ATOM_USE_CUSTOM_ALL_GATHER": "0",
+   "ATOM_FRONTEND_PREFIX_HASH": "1",
+   "ATOM_DP_SESSION_AFFINITY": "0",
+   "MORI_SHMEM_HEAP_SIZE": "17179869184",
+   "TRITON_CACHE_DIR": "/root/.cache/atom/triton",
+   "NCCL_DEBUG": "WARN",
+   "ATOM_ENABLE_PREFILL_DELAYER": "0",
+   "ATOM_PROMPT_IDS_B64": "1",
+   "ATOM_MEGA_MOE_QUANT": "a4w4"
+  },
+  "prefill": {
+   "args": {
+    "--max-num-batched-tokens": 16384,
+    "--tensor-parallel-size": 2,
+    "--cudagraph-capture-sizes": "[1,2,4,8,16,24,32,48,64,96,128]",
+    "--enable-eplb": true,
+    "--eplb-config": "{\"load_window_size\":128,\"rebalance_interval\":4096,\"num_redundant_experts\":32}"
+   },
+   "env": {
+    "OFFLOAD_LOAD_WORKERS": "1",
+    "ATOM_OFFLOAD_PRESTART_LOAD_WAIT_MS": "20",
+    "ATOM_PD_EARLY_HANDOFF": "0",
+    "ATOM_DP_IDLE_WHEN_BLOCKED": "1",
+    "ATOM_KV_OFFLOAD": "mooncake_store",
+    "ATOM_EPLB_MAX_REBALANCES": "1",
+    "ATOM_OFFLOAD_MIDFORWARD_LOAD": "1",
+    "OMP_NUM_THREADS": "4",
+    "ATOM_KV_OFFLOAD_EXTRA_CONFIG": "{\"mooncake_store.local_hostname\":\"10.2.228.11\",\"mooncake_store.protocol\":\"rdma\",\"mooncake_store.master\":\"10.2.228.11:25451\",\"mooncake_store.metadata\":\"http://10.2.228.11:25480/metadata\",\"mooncake_store.rdma_devices\":\"ionic_0,ionic_2\"}"
+   }
+  },
+  "decode": {
+   "args": {
+    "--max-num-batched-tokens": 1024,
+    "--tensor-parallel-size": 8,
+    "--cudagraph-capture-sizes": "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,68,72,76,80,84,85,88,92,96,100,104,108,112,116,120,124,128]",
+    "--dp-load-balance": "least_requests"
+   }
+  },
+  "departures": {
+   "--grpc-port": "unset: S1 runs the HTTP router; the real run's gRPC Session path keeps wall-clock code in a simulated run",
+   "ATOM_GRPC_ROUTER_PREFIX_HASH": "unset: a gRPC router setting",
+   "OFFLOAD_PROFILE": "unset: it logs the Store's save and load timings for the Store entry's fit",
+   "MC_GID_INDEX": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "MC_DISABLE_HIP": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "MOONCAKE_DISABLE_HIP_DMABUF": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "ATOM_MOONCAKE_MATCHED_RAILS": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "HSA_ENABLE_IPC_MODE_LEGACY": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "NCCL_IB_DISABLE": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "PYTHONUNBUFFERED": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "MC_NUM_QP_PER_EP": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "MC_TRANSFER_TIMEOUT": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces",
+   "MC_RDMA_NOTIFY_ENABLED": "unset: a Mooncake or fabric transport setting, which the simulated connector replaces"
+  }
+ },
+ "dimensions": {
+  "arm": {
+   "A": {
+    "basis": "LLM-Booster#945's A: cache_aware 1.0/0/1.0, the engines pick ranks",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--cache-threshold",
+     "1.0",
+     "--balance-abs-threshold",
+     "0",
+     "--balance-rel-threshold",
+     "1.0"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "share_cache",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "B": {
+    "basis": "#945's B: --dp-aware 0.8/2/2.0",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--dp-aware",
+     "--cache-threshold",
+     "0.8",
+     "--balance-abs-threshold",
+     "2",
+     "--balance-rel-threshold",
+     "2.0",
+     "--max-tree-size",
+     "268435456"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "share_cache",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "C": {
+    "basis": "#945's C: --dp-aware 1.0/0/1.0",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--dp-aware",
+     "--cache-threshold",
+     "1.0",
+     "--balance-abs-threshold",
+     "0",
+     "--balance-rel-threshold",
+     "1.0",
+     "--max-tree-size",
+     "268435456"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "share_cache",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "B1125": {
+    "basis": "topic 23's B-1-1.25: --dp-aware 0.8/1/1.25",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--dp-aware",
+     "--cache-threshold",
+     "0.8",
+     "--balance-abs-threshold",
+     "1",
+     "--balance-rel-threshold",
+     "1.25",
+     "--max-tree-size",
+     "268435456"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "share_cache",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "I88a": {
+    "basis": "#945's I88a: 0.8/2/2.0 without --dp-aware",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--cache-threshold",
+     "0.8",
+     "--balance-abs-threshold",
+     "2",
+     "--balance-rel-threshold",
+     "2.0",
+     "--max-tree-size",
+     "268435456"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "share_cache",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "Aps": {
+    "basis": "#945's Aps: A, P --dp-load-balance prefix_spread",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--cache-threshold",
+     "1.0",
+     "--balance-abs-threshold",
+     "0",
+     "--balance-rel-threshold",
+     "1.0"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "prefix_spread",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "Alr": {
+    "basis": "#945's Alr: A, P --dp-load-balance least_requests",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--cache-threshold",
+     "1.0",
+     "--balance-abs-threshold",
+     "0",
+     "--balance-rel-threshold",
+     "1.0"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "least_requests",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "Alt": {
+    "basis": "#945's Alt: A, P --dp-load-balance least_tokens",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--cache-threshold",
+     "1.0",
+     "--balance-abs-threshold",
+     "0",
+     "--balance-rel-threshold",
+     "1.0"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "least_tokens",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "BRR": {
+    "basis": "#945's BRR: B, decode round_robin",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "round_robin",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--dp-aware",
+     "--cache-threshold",
+     "0.8",
+     "--balance-abs-threshold",
+     "2",
+     "--balance-rel-threshold",
+     "2.0",
+     "--max-tree-size",
+     "268435456"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "share_cache",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "DS": {
+    "basis": "topic 23's DS: B, prefill dp_sticky",
+    "router": [
+     "--prefill-policy",
+     "dp_sticky",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--dp-aware",
+     "--cache-threshold",
+     "0.8",
+     "--balance-abs-threshold",
+     "2",
+     "--balance-rel-threshold",
+     "2.0",
+     "--max-tree-size",
+     "268435456"
+    ],
+    "prefill": {
+     "args": {
+      "--dp-load-balance": "share_cache",
+      "--long-prefill-token-threshold": 8192
+     }
+    }
+   },
+   "B4096": {
+    "basis": "topic 23's B+4096: B, P --long-prefill-token-threshold 4096",
+    "router": [
+     "--prefill-policy",
+     "cache_aware",
+     "--decode-policy",
+     "cache_aware",
+     "--atom-pd-rank-mapping-policy",
+     "none",
+     "--dp-aware",
+     "--cache-threshold",
+     "0.8",
+     "--balance-abs-threshold",
+     "2",
+     "--balance-rel-threshold",
+     "2.0",
+     "--max-tree-size",
+     "268435456"
+    ],
+    "prefill": {
+     "args": {
+      "--long-prefill-token-threshold": 4096,
+      "--dp-load-balance": "share_cache"
+     }
+    }
+   }
+  }
+ }
+}
