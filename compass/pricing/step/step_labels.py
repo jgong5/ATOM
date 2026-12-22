@@ -1532,16 +1532,19 @@ def group_tokens(lines) -> int | None:
     return None if None in lines else sum(q for s in lines for q, _, _ in s["rows"])
 
 
-def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
+def group_tails(ranks: Iterable[list[dict]]) -> dict[int, int | None]:
     """The steps at which some rank of `ranks`, one run's rank records as their
     lines, finishes a prompt's prefill: its line names a request (`named`
-    holds a request whose prompt was digested whole at its final chunk)."""
-    return frozenset(
-        s["step"]
-        for lines in ranks
-        for s in lines
-        if s.get("named") and not s["is_dummy_run"]
-    )
+    holds a request whose prompt was digested whole at its final chunk); each
+    with the group's `running_bs` there, the most `target_bs` those lines
+    state, which a dummy's tail runs at too, None where none states one."""
+    tails = {}
+    for lines in ranks:
+        for s in lines:
+            if s.get("named") and not s["is_dummy_run"]:
+                held, bs = tails.get(s["step"]), s.get("target_bs")
+                tails[s["step"]] = bs if held is None else max(held, bs or 0)
+    return tails
 
 
 def context_only(lines: list[dict]) -> bool:
@@ -2034,6 +2037,7 @@ def _dummy_hosts(
                 group_max_tokens=peaks.get(s["step"]),
                 group_needs_eager=s.get("group_needs_eager", False),
                 group_tail=s["step"] in tails,
+                group_tail_bs=tails.get(s["step"]) if isinstance(tails, dict) else None,
             )
         )
         view = dataclasses.replace(view, produces_output=s["produces_output"])

@@ -303,6 +303,13 @@ def batch_view(
             and mode.sync is not None
             and mode.sync.max_final_requests_across_dp > 0
         ),
+        group_tail_bs=(
+            int(mode.running_bs)
+            if dp_rank is not None
+            and mode.sync is not None
+            and mode.sync.max_final_requests_across_dp > 0
+            else None
+        ),
         recurrent_state=kda_counts(batch, runner),
     )
 

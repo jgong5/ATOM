@@ -180,7 +180,12 @@ class DeepseekV41(LaunchFeatures):
         # nothing of its own, though its line produces output.
         own = bool(view.produces_output) and not view.dp_dummy
         tail = (own or view.group_tail) and decoder is not None
-        running_bs = view.target_bs or len(view.requests)
+        # A dummy's tail runs at its group's `running_bs`, as every rank's does.
+        running_bs = (
+            view.target_bs
+            or (view.group_tail_bs if view.dp_dummy else None)
+            or len(view.requests)
+        )
         # A step some rank's attention backend refuses a graph for runs
         # eagerly as one group, its tail included (`ForwardMode.decide`,
         # `graphable`).
