@@ -5507,6 +5507,46 @@ def _stamp_arrivals(engine_core) -> None:
     )
 
 
+def _diag_admit(engine_core, path):
+    """jgong5/ATOM#5377 diagnostic, not for landing: under COMPASS_DIAG_ADMIT=<path>, one line a schedule() call while
+    any request waits, on the scheduler's clock: the time, waiting and running counts, the prefill delayer's answer
+    (A allow, H hold, - none asked), the prefill and decode rows scheduled, and each request admitted this call as
+    id:arrive:prompt tokens:cached tokens."""
+    from atom.utils import time_shim
+
+    sched = engine_core.scheduler
+    out = open(path, "w", buffering=1 << 20)
+    last = ["-"]
+    delayer = getattr(sched, "prefill_delayer", None)
+    if delayer is not None:
+        ask = delayer.should_allow_prefill
+
+        def should_allow_prefill(*a, **k):
+            d = ask(*a, **k)
+            last[0] = "A" if getattr(d, "allow", d) else "H"
+            return d
+
+        delayer.should_allow_prefill = should_allow_prefill
+    orig = sched.schedule
+
+    def schedule(*a, **k):
+        waiting = {q.id: q for q in sched.waiting}
+        last[0] = "-"
+        t = time_shim.time()
+        result = orig(*a, **k)
+        if waiting:
+            batch = result[1] if isinstance(result, tuple) and len(result) > 1 else {}
+            ids = list(batch) if isinstance(batch, dict) else []
+            adm = [q for i, q in waiting.items() if i in ids]
+            pre = sum(1 for i in ids if getattr(batch[i], "type", None) is not None and "PREFILL" in str(batch[i].type))
+            out.write("%.6f w %d r %d %s p %d n %d adm %s\n" % (
+                t, len(waiting), len(sched.running), last[0], pre, len(ids),
+                ",".join("%d:%.6f:%d:%d" % (q.id, q.arrive_time, q.num_prompt_tokens, q.num_cached_tokens) for q in adm)))
+        return result
+
+    sched.schedule = schedule
+
+
 @contextlib.contextmanager
 def engine_loop(engine_core):
     """Around the engine's loop: `engine_done` once it leaves, which raises if
@@ -5547,6 +5587,8 @@ def engine_loop(engine_core):
         from compass.engines.atom import parity
 
         run, sections = spec(), {}
+        if run is not None and os.environ.get("COMPASS_DIAG_ADMIT"):
+            _diag_admit(engine_core, os.environ["COMPASS_DIAG_ADMIT"])
         if run is not None and getattr(engine_core, "pp_size", 1) > 1:
             from compass.engines.atom.runner import pp_send
 
