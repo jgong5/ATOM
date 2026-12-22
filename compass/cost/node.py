@@ -503,30 +503,27 @@ def _stop_signals():
 
 def _stop(group: int, kfd=None, written=None) -> None:
     """SIGTERM the process group `group`; SIGKILL what is left after
-    `STOP_GRACE_S`. Given `written`, a file the group's leader, process
-    `group`, writes as it stops, the SIGKILL also waits until the leader has
-    written it or exited, at most until `STOP_GRACE_S` before `CLIENT_WAIT_S`
-    runs out, the group's grace to leave after it: a simulated run's server
-    writes its step table and run summary after SIGTERM, which took over a
-    minute after a 3600 s window. Given `kfd`, the processes KFD listed before
-    the server started, the group has left only once KFD lists none it did
-    not, as it lists an exited process until the driver releases it; its
-    memory can read as used a while longer, while the driver clears it. KFD
-    names a process by a PID a container's /proc may not show, so no PID is
-    mapped: another tenant's process that opened a GPU since holds the stop as
-    long."""
-    grace = int(STOP_GRACE_S / POLL_S)
-    most = int((CLIENT_WAIT_S - STOP_GRACE_S) / POLL_S)
+    `STOP_GRACE_S`. Given `kfd`, the processes KFD listed before the server
+    started, the group has left only once KFD lists none it did not, as it
+    lists an exited process until the driver releases it; its memory can
+    read as used a while longer, while the driver clears it. KFD names a
+    process by a PID a container's /proc may not show, so no PID is mapped:
+    another tenant's process that opened a GPU since holds the stop as long.
+    Given `written`, a file the group's leader, process `group`, writes as it
+    stops, the SIGKILL also waits until the leader has written it or exited,
+    at most until `STOP_GRACE_S` before `CLIENT_WAIT_S` runs out: a simulated
+    run's server writes its run summary after SIGTERM, over a minute after a
+    3600 s window."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(group, sig)
         except ProcessLookupError:
             pass
-        for k in itertools.count():
+        for k in range(int((CLIENT_WAIT_S - STOP_GRACE_S) / POLL_S)):
             if not _live(group, kfd):
                 return
-            if k >= grace and (
-                sig == signal.SIGKILL or k >= most or not _writing(group, written)
+            if k * POLL_S >= STOP_GRACE_S and not (
+                sig == signal.SIGTERM and _writing(group, written)
             ):
                 break
             time.sleep(POLL_S)
