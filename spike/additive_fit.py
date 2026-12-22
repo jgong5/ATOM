@@ -3,25 +3,28 @@
 graded host entry), its host labels cut for the additive host/device form.
 
 Under `compass run --host-additive` a forward's device work starts once its launch has ended and its exit waits for
-it, so from its entry to its exit a forward is charged W_pre + W_inputs + W_launch + its device time + W_post; no
-forward waits on another's MTP status, so L_mtp is never charged. Here each forward's W_launch label is its window
-(t_enter_ns to t_exit_ns) less its other segments in the window, as TREE labels them (W_pre, W_inputs, W_post,
-W_recv), and less its recorded device time: d_busy_ns, which on a speculative record holds the target and the draft,
-plus d_gap_ns on a decode without an MTP target, whose device label holds that gap. A run under the additive form
-then charges each recorded forward its own window. E and E_out lie outside the window and stay as TREE labels them.
-Every wait in the window (the staging gate, the MTP status wait, the token read, HIP's blocking calls, the draft
-copy, a prefill's wait for the forward before it) lands in W_launch: such a law fits a residual, everything of the
-step that is not its own device time, not host work alone. A DP dummy forward's W_launch takes the same rule on its
-own line. A forward with no host labels (a trace run's, one beside a compile) keeps none.
+it, so from one input pull to the next a forward is charged E + W_pre + W_inputs + W_launch + its device time + W_post
++ E_out; no forward waits on another's MTP status, so L_mtp is never charged. Here each forward's period, the same
+span (its E, its window from t_enter_ns to t_exit_ns, its E_out), less its recorded device time (d_busy_ns, which on
+a speculative record holds the target and the draft, plus d_gap_ns on a decode without an MTP target, whose device
+label holds that gap) is shared among those host segments in proportion to their lengths as TREE labels them. The
+waits in the window that no segment holds (the staging gate, the MTP status wait, the token read, HIP's blocking
+calls, the draft copy, a prefill's wait for the forward before it) go into that share, so such a law fits a
+residual, everything of the step that is not its own device time, not host work alone. A forward whose period is no
+longer than its device time gets 0 in every segment, which the fit leaves out (it takes positive labels only). A DP
+dummy forward's segments take the same rule on its own line. L_mtp, and a forward with no host labels (a trace
+run's, one beside a compile), stay as TREE labels them.
 
 With ADDITIVE=0 the labels are TREE's own: the control, which reproduces the graded fit.
-Run from / with nothing on PYTHONPATH; prints how many W_launch labels it cut and how many came out negative.
+Run from / with nothing on PYTHONPATH; prints, per kind of forward, how many it labelled, how many it zeroed and the
+median share of their recorded host time it kept.
 """
 
 import atexit
 import dataclasses
 import importlib
 import os
+import statistics
 import sys
 
 tree, args = sys.argv[1], sys.argv[2:]
@@ -32,8 +35,8 @@ for name in ("compass.pricing.step.step_labels", "atom.compass.backends.step_lab
         break
     except ModuleNotFoundError:
         continue
-IN_WINDOW = ("W_pre", "W_inputs", "W_post", "W_recv")
-cut = {"forwards": 0, "negative": 0, "dummies": 0}
+SEGMENTS = ("E", "W_pre", "W_inputs", "W_launch", "W_post", "E_out", "W_recv")
+shares = {"forwards": [], "dummies": []}
 
 
 def device_s(s: dict) -> float:
@@ -46,14 +49,22 @@ def device_s(s: dict) -> float:
 def additive(host: dict, s: dict, kind: str) -> dict:
     if "W_launch" not in host:
         return host
-    w = (
-        (s["t_exit_ns"] - s["t_enter_ns"]) * 1e-9
-        - sum(host.get(k, 0.0) for k in IN_WINDOW)
-        - device_s(s)
-    )
-    cut[kind] += 1
-    cut["negative"] += w < 0
-    return {**host, "W_launch": w}
+    held = sum(host.get(k, 0.0) for k in SEGMENTS)
+    inside = sum(host.get(k, 0.0) for k in SEGMENTS[1:5] + SEGMENTS[6:])
+    period = held - inside + (s["t_exit_ns"] - s["t_enter_ns"]) * 1e-9
+    share = max(period - device_s(s), 0.0) / held if held > 0 else 0.0
+    shares[kind].append(share)
+    return {**host, **{k: host[k] * share for k in SEGMENTS if k in host}}
+
+
+def summary() -> None:
+    for kind, got in shares.items():
+        if got:
+            print(
+                f"additive labels, {kind}: {len(got)}, zeroed {sum(x == 0 for x in got)}, median share "
+                f"{statistics.median(got):.3f}",
+                file=sys.stderr,
+            )
 
 
 graded = labels._label
@@ -79,7 +90,7 @@ def _label(record, lines, *a, **k):
 
 if os.environ.get("ADDITIVE", "1") != "0":
     labels._label = _label
-    atexit.register(lambda: print(f"additive W_launch labels: {cut}", file=sys.stderr))
+    atexit.register(summary)
 cli = importlib.import_module("atom.compass.cli")
 sys.argv = ["compass", "fit", "host", *args]
 cli.main()
