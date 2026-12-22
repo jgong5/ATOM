@@ -4,11 +4,9 @@
 ATOM's DSpark drafter on a P/D producer writes its context KV and proposes
 nothing (`Drafter.context_kv_only`), and a middle chunk's draft-KV pass writes
 no draft context: the chunk's drafter graph, cut where that pass starts, holds
-only the slices of the target's taps. DeepSeek-V4.1-Flash's DEPA2 producer at
-T=32768 traces six `aten.slice.Tensor` there. The op-level backend prices that
-drafter as one draft term of 0 s, so the runner charges the chunk instead of
-refusing it as a step that prices no draft (#5412: 24 of P's 27 steps in a PD
-smoke).
+only the slices of the target's taps. The op-level backend prices that drafter
+as one draft term of 0 s, so the runner charges the chunk instead of refusing
+it as a step that prices no draft (#5412).
 """
 
 from types import SimpleNamespace
