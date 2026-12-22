@@ -171,4 +171,5 @@ def test_the_graders_refuse_an_additive_run():
     why = runs._run_file_not_graded(
         {"host": {}, compass_run.HOST_ADDITIVE: True}, False
     )
-    assert why == ["it adds host and device time, a what-if run"]
+    refusal = "it is a what-if run, which no real run can match: host_additive true"
+    assert why == [refusal]
