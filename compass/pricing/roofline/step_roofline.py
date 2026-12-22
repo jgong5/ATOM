@@ -510,7 +510,9 @@ class StepRooflineBackend(CostBackend):
             return BatchView(block), width * len(rows)
         if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
-        rows = _finishing(view)
+        # A data-parallel dummy forward finishes no prompt, though its view
+        # produces output.
+        rows = () if view.dp_dummy else _finishing(view)
         if not rows:
             return None
         tail = min(rows[0].query_tokens, m.replay)

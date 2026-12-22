@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
 """The step roofline's decoder replay under data-parallel attention: a rank
 that finishes a prompt runs the decoder on its tail, its MoE gathering those
-rows; one that finishes none runs none of it. Checked by hand on a two-rank
-group at EP2 over MoRI, and on DeepSeek-V4.1-Flash at DEP2 over MoRI on
-MI355X, priced at the committed readings, below a step its real record
-measured.
+rows; one that finishes none, a dummy forward included, runs none of it.
+Checked by hand on a two-rank group at EP2 over MoRI, and on
+DeepSeek-V4.1-Flash at DEP2 over MoRI on MI355X, priced at the committed
+readings, below a step its real record measured.
 """
 
 import json
@@ -76,6 +76,26 @@ def test_a_dp_rank_that_finishes_no_prompt_runs_no_decoder(spec):
     # A middle chunk stops at the encoder, a peer's gather notwithstanding.
     assert _price(LAYERS, _dp_prefill(output=False), spec) == {
         "roofline.gemm": _module(gemm(10, 8, 8), spec)
+    }
+
+
+@BOUND
+def test_a_dp_dummy_beside_a_finishing_peer_runs_no_decoder(spec):
+    # A dummy forward's one row, as a record's dummy line states it: it
+    # produces output while the peer's 10-token prefill finishes its prompt,
+    # but samples nothing of its own, so it stops at the encoder too.
+    dummy = BatchView(
+        (RequestShape(1, 1, False),),
+        moe_routed_rows=10,
+        moe_tokens=10,
+        produces_output=True,
+        dp_dummy=True,
+        empty_dummies=True,
+        group_prefills=True,
+        group_tail=True,
+    )
+    assert _price(LAYERS, dummy, spec) == {
+        "roofline.gemm": _module(gemm(1, 8, 8), spec)
     }
 
 
