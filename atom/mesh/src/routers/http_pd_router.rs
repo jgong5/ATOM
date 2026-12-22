@@ -1896,7 +1896,7 @@ impl PDRouter {
         let prefill = placement.prefill.clone();
         let decode = placement.decode.clone();
         let [prefill_guard, decode_guard] = match placement.take_load() {
-            Ok(guards) => guards,
+            Ok(guards) => crate::compass_router::cancellable(guards),
             Err(response) => return response,
         };
         events::RequestPDSentEvent {
@@ -2042,12 +2042,19 @@ impl PDRouter {
             // Only the fallback needs line 1 and line 2. If D answered before
             // P (an error, as D waits for line 2), cancel P: dropping its flow
             // (or an early-handoff P's pending end) releases P's load without
-            // counting a failure.
-            drop((head, kv_line, prefill_flow, prefill_end));
+            // counting a failure. That refusal ends P's load too, so it is
+            // pinned with D's, after the decode error pins D's alone.
+            let refused_before_p =
+                (kv_line.is_none() && !res.status().is_success()).then(|| res.headers().clone());
             events::RequestReceivedEvent {}.emit();
-            return self
+            let response = self
                 .finish_decode_response(res, context, decode, decode_guard)
                 .await;
+            if let Some(headers) = refused_before_p {
+                crate::compass_router::refused(&headers, true);
+            }
+            drop((head, kv_line, prefill_flow, prefill_end));
+            return response;
         }
 
         // D has no late-kv route (it predates it or runs ATOM_PD_LATE_KV=0):
