@@ -132,7 +132,8 @@
 # server (client.sh); no client starts here. It serves until SIGTERM or SIGINT,
 # then stops the instances, the router and the authority, writes OUT/run.json,
 # the command line, the KV link, whether the decode ran on another node
-# (`across_nodes`), the run file and the router's command, and,
+# (`across_nodes`), the run file, each what-if key it sets with its value
+# (`what_if`, `run.what_if`) and the router's command, and,
 # once a client's export is complete (OUT/artifacts/client_run.json), each
 # request's split, OUT/request_split.json (compass/engines/atom/report/split.py), CI's
 # Prometheus report of a simulated run's series, OUT/prometheus.html, or why
@@ -754,7 +755,9 @@ for line in held:
     if port != "-":
         run["instances"][-1]["handshake_port"] = int(port)
 if os.path.exists(out + "/run_file.json"):
+    from atom.compass.run import what_if
     run["run_file"] = json.load(open(out + "/run_file.json"))
+    run["what_if"] = what_if(run["run_file"])
 open(out + "/run.json.part", "w").write(json.dumps(run))' \
     "$OUT" "$KV_LINK" "$ACROSS_NODES" "${#instances[@]}" "${instances[@]}" "${#ARGV[@]}" "${ARGV[@]}" "${ROUTER[@]}"
 mv "$OUT/run.json.part" "$OUT/run.json"

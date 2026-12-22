@@ -82,13 +82,15 @@ each instance that joins it as `joined_atom_args` says.
 
 Once the server stops, run.json gains, beside `serve`'s identity: `run_file`,
 the run file the server was handed; `step_roofline`, the run file's key,
-whether `--step-roofline` was on; `skip`, the host segments the run file's
-host entry skips; `refusals`, client run 0's summary's, absent when it has
-none, as when a stop came before it ended; `coverage`, the check's report with
-the inputs it read, or None when no check ran; and `provenance`, the backend's
-digest and fit provenance as the run file states them, and as
-`memory_readings_assumed` the assumption each assumed `memory_readings`
-member an engine read states, empty when every one was measured.
+whether `--step-roofline` was on; `skip`, the host segments the run file's host
+entry skips; `what_if`, each what-if key the run file sets with its value
+(`run.what_if`), empty for a prediction; `refusals`, client run 0's summary's,
+absent when it has none, as when a stop came before it ended; `coverage`, the
+check's report with the inputs it read, or None when no check ran; and
+`provenance`, the backend's digest and fit provenance as the run file states
+them, and as `memory_readings_assumed` the assumption each assumed
+`memory_readings` member an engine read states, empty when every one was
+measured.
 """
 
 import argparse
@@ -599,6 +601,7 @@ def write_grading(out, report, side=None) -> None:
         "skip": [
             s for h in compass_run.entries(run, "host") for s in h.get("skip", [])
         ],
+        "what_if": compass_run.what_if(run),
         "coverage": report,
         "provenance": {**run["backend"], "memory_readings_assumed": assumed},
     }
