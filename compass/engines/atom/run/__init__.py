@@ -176,6 +176,11 @@ to a factor above 0 and not 1, which a ``replay`` refuses: each forward's
 device seconds, its drafter's too, times its kind's factor, a prefill-decode
 side's on that side, a what-if the graders refuse,
 `compass.cost.device_time_factor`),
+``kv_blocks_factor`` (optional: a factor above 0 and not 1, every engine's,
+or, in a prefill-decode run, ``prefill``, ``decode`` or both, each mapped to
+one, a side not named keeping its own: each engine's KV pool, the block count
+ATOM's budget arithmetic gives over the substituted readings, times its
+factor, a what-if the graders refuse, `kv_pool_factor`),
 ``image_preprocess_s`` (optional: seconds the frontend takes to prepare one
 image of a chat request; without it a request with an image is refused),
 ``host`` (optional: ``laws``, per forward kind and host segment, coefficients
@@ -436,9 +441,11 @@ from compass.core.runfile import (
 )
 from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
+from compass.cost import device_time_factor
 from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
+from compass.cost.device_time_factor import SIDES
 from compass.cost.records import (
     ATOM_PY,
     DP_WAKE,
@@ -500,10 +507,13 @@ HOST_ADDITIVE = "host_additive"
 #: The host segments each host entry, or a pipeline stage's part of one, zeroes
 #: (its ``skip``), as one what-if key.
 HOST_SKIP = "host.skip"
+#: The run-file key that multiplies each engine's KV pool, or each P/D side's,
+#: by a factor (`kv_pool_factor`).
+KV_BLOCKS_FACTOR = "kv_blocks_factor"
 #: The run file's what-if keys: each changes one of Compass's own assumptions,
 #: so no real run can match a run that sets one, and every grader refuses it
 #: (`what_if_refusal`). Each is a top-level key but `HOST_SKIP`.
-WHAT_IF = (HOST_ADDITIVE, HOST_SKIP, DEVICE_TIME_FACTOR)
+WHAT_IF = (HOST_ADDITIVE, HOST_SKIP, DEVICE_TIME_FACTOR, KV_BLOCKS_FACTOR)
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
 #: The variables a simulated run's code reads a switch from, which no artifact
@@ -1463,6 +1473,37 @@ def _pd_side(config) -> str | None:
     if kv is None:
         return None
     return "P" if kv.get("kv_role", "kv_producer") == "kv_producer" else "D"
+
+
+def kv_blocks_factor(value: object, sides: bool) -> float | dict[str, float]:
+    """`value`, the run file's `KV_BLOCKS_FACTOR`, as the run file holds it: a
+    bare factor, every engine's, or, in a run with P/D `sides`, a mapping of
+    ``prefill``, ``decode`` or both to that side's factor, in that order.
+    Refused, naming why, as `device_time_factor.checked` and `checked_factor`
+    refuse their key, and for a mapping in a run with no sides, a single
+    server's."""
+    if not isinstance(value, dict):
+        return device_time_factor.checked_factor(value, KV_BLOCKS_FACTOR)
+    if not sides:
+        raise ValueError(
+            f"{KV_BLOCKS_FACTOR} {value!r} names a side, and a single server has "
+            "none: it takes a bare factor"
+        )
+    return device_time_factor.checked(value, KV_BLOCKS_FACTOR)
+
+
+def kv_pool_factor(run: dict | None, config) -> float:
+    """The factor the KV pool of the engine `config` configures takes of the
+    run file `run`'s `KV_BLOCKS_FACTOR` (`kv_blocks_factor`): its bare
+    factor, else its P/D side's (`_pd_side`); 1 for a side not named and with
+    no key, as on a real run, which has no run file."""
+    if not run or KV_BLOCKS_FACTOR not in run:
+        return 1.0
+    side = _pd_side(config)
+    factors = kv_blocks_factor(run[KV_BLOCKS_FACTOR], side is not None)
+    if isinstance(factors, dict):
+        return factors.get(SIDES[side], 1.0)
+    return factors
 
 
 def _pd_name(config, run: dict) -> str | None:
