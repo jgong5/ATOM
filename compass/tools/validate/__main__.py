@@ -277,7 +277,7 @@ def _warm_over_cold(run_file: dict):
     from compass.cost.artifacts.keys import LAYOUT
 
     listed = entries(run_file, PRICE_LIST)
-    apart = [k for k in LAYOUT if len({f[k] for f in listed}) > 1]
+    apart = [k for k in LAYOUT if len({f.get(k) for f in listed}) > 1]
     for fields in listed:
         result = " ".join(["warm over cold", *(f"{k}={fields[k]}" for k in apart)])
         yield from _warm_over_cold_of(run_file["store"], fields, result)
