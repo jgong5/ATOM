@@ -63,14 +63,14 @@ size, as behind an ingress, and prices aiperf's own start order
 order, those its timers fired first, in their order (`aiperf_start.ORIGIN`),
 then trigger by trigger (a phase start's dispatch, the return whose callback
 sent them, `aiperf_start.triggered`) in the seeded order above, each trigger's
-sends in their ranks' order; each a credit after the one before;
+sends in their ranks' order, or with ``SEND_ORDER_ENV`` in the order aiperf
+issued them (`TrafficLP._issue_order`); each a credit after the one before;
 each to a worker its sticky router would name; each worker serves its credits
 in turn before their sends start. A send arrives that long after its start
 plus the channel's lookahead, where its record, and TTFT, start; the seqs
 follow the arrivals. A cancel arrives no earlier than its request. Refused
 together with an ingress or ``CLIENT_CREDIT_ENV``, which price the same span,
-with ``SEND_ORDER_ENV``, which orders the same sends, and with
-``CONN_POOL_ENV``, whose new-connection marks it does not stamp.
+and with ``CONN_POOL_ENV``, whose new-connection marks it does not stamp.
 
 A run file that states an encoding ingress (``ingress``, `compass.pricing.step.ingress`)
 puts it in front of the HTTP channel's receiver, and the traffic LP prices its
@@ -186,7 +186,9 @@ SEND_ORDER_SEED_ENV = "COMPASS_HARNESS_SEND_ORDER_SEED"
 #: ``aiperf``: the requests sent at one instant take their seqs in aiperf's
 #: order, its scheduler's fire order of the timers that issued them, then credit
 #: order (`TrafficLP._aiperf_place`), as the real client's sends go out; unset or
-#: empty, by rank or seed (`TrafficLP._place`).
+#: empty, by rank or seed (`TrafficLP._place`). Under the start model, which
+#: orders the timers and the triggers itself, the sends of one timer or one
+#: trigger go in credit order in place of rank order (`TrafficLP._issue_order`).
 SEND_ORDER_ENV = "COMPASS_HARNESS_SEND_ORDER"
 #: Seconds between two credits aiperf issues (`TrafficLP._stamp_sends`); unset
 #: or 0, none.
@@ -338,7 +340,8 @@ class TrafficLP:
         self.streams = (stream, *bypass)
         self.cancel_url, self.seed = cancel_url, seed
         # aiperf_order: one instant's sends take seqs in aiperf's send order;
-        # each one's scheduler fire order, None for one no timer fired.
+        # each one's scheduler fire order, None for one no timer fired, but under
+        # the start model, whose `_origins` hold it.
         self.aiperf_order = aiperf_order
         self._fired: dict[tuple, int | None] = {}
         self.ingress = ingress
@@ -355,12 +358,10 @@ class TrafficLP:
             raise ValueError(f"client credit {credit_s!r} s is no time >= 0")
         self.credit_s = credit_s
         self._issue_free = -math.inf  # when the client issues its next credit
-        if start_model is not None and (
-            ingress is not None or credit_s or aiperf_order
-        ):
+        if start_model is not None and (ingress is not None or credit_s):
             raise ValueError(
                 f"{aiperf_start.ENV} prices the client's issue and start itself: "
-                f"refused with an ingress, {CLIENT_CREDIT_ENV} or {SEND_ORDER_ENV}"
+                f"refused with an ingress or {CLIENT_CREDIT_ENV}"
             )
         self.start_model = start_model
         # Under the start model: each send not yet stamped, its order in
@@ -559,8 +560,8 @@ class TrafficLP:
                 )
             self._sent[key] = sent
         self._unstamped.append((key if rank is None else rank, key))
-        if self.aiperf_order:  # the scheduler's fire order of its timer, if one
-            self._fired[key] = fired
+        if self.aiperf_order and self.start_model is None:
+            self._fired[key] = fired  # the scheduler's fire order of its timer, if one
         self._changed.set()
 
     def _stamp_sends(self) -> None:
@@ -668,13 +669,19 @@ class TrafficLP:
         """Where a send ``(rank, key)`` leaves among those at its instant under
         the start model: one a timer fired by that timer's order, then the
         others by their trigger's place (`_place`; a send with none is its own
-        trigger), one trigger's by their ranks."""
-        origin, rank = self._origins[sent[1]][0], sent[0]
+        trigger); one timer's or one trigger's by their ranks, or with
+        `aiperf_order` by their credits' numbers, the order aiperf issued them
+        in. Those order no triggers, whose callbacks meet in the order the wall
+        clock gives: two returns of one rank (a turn two lanes replay, unmarked)
+        stay two triggers by their own numbers (`hold`)."""
+        rank, key = sent
+        origin = self._origins[key][0]
+        own = key[1:] if self.aiperf_order else rank
         if origin is None:
-            return (1, self._place(rank), rank)
+            return (1, self._place(rank), own)
         if origin[0] == aiperf_start.TRIGGER:
-            return (1, self._place(origin[1]), rank)
-        return (0, origin, rank)
+            return (1, self._place(origin[1]), *origin[2:], own)
+        return (0, origin, own)
 
     def _issue(self) -> float | None:
         """When the next credit leaves the client: None with no credit
@@ -787,13 +794,15 @@ class TrafficLP:
     def hold(self, callback, rank=None):
         """aiperf's return callback, behind the hold. Under the start model
         with `rank` (`router.send_rank`), the callback runs as its credit's
-        trigger (`aiperf_start.triggered`)."""
+        trigger (`aiperf_start.triggered`), with `aiperf_order` by the credit's
+        number too: `_issue_order` keeps two of one rank apart by it."""
 
         async def held(worker_id, message) -> None:
             credit = message.credit
             key = credit_key(credit.phase, credit.phase_index, credit.id)
             if self.start_model is not None and rank is not None:
-                call = self._as_trigger(callback, rank(credit))
+                number = (key[1:],) if self.aiperf_order else ()
+                call = self._as_trigger(callback, rank(credit), *number)
             else:
                 call = callback
             if message.error is not None:
@@ -815,9 +824,9 @@ class TrafficLP:
         return held
 
     @staticmethod
-    def _as_trigger(callback, trigger: tuple):
+    def _as_trigger(callback, *trigger):
         async def run(worker_id, message) -> None:
-            with aiperf_start.triggered(trigger):
+            with aiperf_start.triggered(*trigger):
                 await callback(worker_id, message)
 
         return run

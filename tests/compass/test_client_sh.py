@@ -248,22 +248,29 @@ def test_an_out_holding_a_copy_of_a_deployments_server_json_names_its_prefill(tm
 
 
 @pytest.mark.parametrize("simulated", [True, False])
-def test_a_simulated_run_s_export_names_its_send_order_seed_and_its_workload_not(
-    tmp_path, simulated
+@pytest.mark.parametrize("order", [{}, {"send_order": "aiperf"}], ids=["", "aiperf"])
+@pytest.mark.parametrize("seed", [{}, {"send_order_seed": "7"}], ids=["", "seed"])
+def test_a_simulated_run_s_export_names_its_send_order_and_its_workload_not(
+    tmp_path, simulated, order, seed
 ):
-    """The seed reaches aiperf, whose traffic LP orders a simulated server's
-    sends at one instant by it; a real run has no such order, so the workload
-    a cell's runs share leaves it out."""
+    """The order and its seed reach aiperf, whose traffic LP orders a simulated
+    server's sends at one instant by them; a real run has no such order, so the
+    workload a cell's runs share leaves them out."""
     server = SIM if simulated else {k: SIM[k] for k in ("url", "pid")}
     out, env = _setup(tmp_path, server)
-    done = _client(out, *GOOD, env=env | {"COMPASS_HARNESS_SEND_ORDER_SEED": "7"})
+    named = order | seed
+    given = {f"COMPASS_HARNESS_{name.upper()}": value for name, value in named.items()}
+    done = _client(out, *GOOD, env=env | given)
     assert done.returncode == 0, done.stdout + done.stderr
 
+    def stated(path):
+        read = json.loads((out / path).read_text())
+        return {k: v for k, v in read.items() if k.startswith("send_order")}
+
     _, aiperf_env, _ = json.loads((tmp_path / "seen.json").read_text())
-    assert aiperf_env["COMPASS_HARNESS_SEND_ORDER_SEED"] == "7"
-    export = json.loads((out / "artifacts" / NAME).read_text())
-    assert export.get("send_order_seed") == ("7" if simulated else None)
-    assert "send_order_seed" not in json.loads((out / WORKLOAD).read_text())
+    assert given.items() <= aiperf_env.items()
+    assert stated(f"artifacts/{NAME}") == (named if simulated else {})
+    assert stated(WORKLOAD) == {}
 
 
 @pytest.mark.parametrize("simulated", [True, False])
