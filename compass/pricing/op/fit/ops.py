@@ -70,7 +70,10 @@ rank to the same rows and keep one row. A MORI combine's bytes are read from
 its leaf (`exchange.exchange`), the rows it moves: a point stored before
 `exchange` sized it so keeps MORI's whole buffer. A MORI point at a shape
 stating G is a family of its own, over EP times the rows its largest rank
-sends (`exchange.exchange_at`), whatever family it stored. Points at one
+sends (`exchange.exchange_at`), whatever family it stored. A point's kernels
+are each kernel it launched, once, in the order of its first launch
+(`exchange._launched`): a banded leaf whose context adds bands launches the
+same kernels more often, and its time stays on one line. Points at one
 coordinate, its other counts or contexts dropped, are one point at their mean
 time where they launched the same kernels; else the coordinate is left out
 (`fit`). `interpolate` prices a query at a measured point as
