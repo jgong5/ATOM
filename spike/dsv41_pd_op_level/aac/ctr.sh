@@ -36,7 +36,7 @@ else
 fi
 podman rm -f "$NAME" > /dev/null 2>&1 || true
 podman run -d --name "$NAME" --network host --ipc host --ulimit nofile=1048576:1048576 --ulimit memlock=-1:-1 \
-    --cap-add IPC_LOCK --cap-add SYS_NICE --shm-size 256g "${DEV[@]}" -v "$N:$N" -v "$H/agent_team:$H/agent_team" \
+    --cap-add IPC_LOCK --cap-add SYS_NICE "${DEV[@]}" -v "$N:$N" -v "$H/agent_team:$H/agent_team" \
     -v "$H/.ssh:/root/.ssh:ro" -v "$W:/models/dsv41:ro" -v "$N/cache/root:/root/.cache" \
     -v "$N/cache/triton:/root/.triton" -v "$H/aacspk/reaper.py:/reaper.py:ro" \
     --entrypoint python3 "$IMG" -u /reaper.py > /dev/null
