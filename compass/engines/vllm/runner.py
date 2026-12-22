@@ -4,9 +4,11 @@
 """vLLM's worker on a simulated run: ``--worker-cls compass.engines.vllm.runner.Worker``.
 
 It builds the model on the meta device and reads no weight, sizes the KV cache
-from the run's memory readings by vLLM's own arithmetic, and charges each step
-what the run's backend prices off the scheduler output on the engine LP's
-clock, which `plugin.general` installed in this process. It touches no device.
+from its rank's memory readings by vLLM's own arithmetic, and prices each step
+off the scheduler output. It touches no device and holds no clock: its engine
+core charges the step on the engine LP's clock (`plugin._charge`), once whatever
+the TP width, since only the output rank's reply, which carries the price, reaches
+the engine core.
 
 A step's tokens are all 0: the output vLLM detokenizes is not the model's,
 and only its length, which the scheduler and the client set, is simulated.
@@ -17,23 +19,19 @@ before still runs finishes after it, as on the device.
 
 import logging
 import math
+from dataclasses import dataclass
 
 import torch
 from vllm.config import set_current_vllm_config
 from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.utils.torch_utils import set_default_torch_dtype
-from vllm.v1.outputs import (
-    EMPTY_MODEL_RUNNER_OUTPUT,
-    AsyncModelRunnerOutput,
-    ModelRunnerOutput,
-)
+from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT, ModelRunnerOutput
 from vllm.v1.worker.gpu.attn_utils import get_kv_cache_layer_configs
 from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
-from compass.core import runtime as clock
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
 from compass.cost.deployment import Deployment
 from compass.cost.memory import graph_pool
@@ -47,35 +45,34 @@ logger = logging.getLogger("compass")
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
-#: The one rank's member a TP1 engine reads.
-MEMBER = member_name("readings", RankCoords(Topology(dp=1, pp=1, pcp=1, tp=1)), "json")
+
+
+@dataclass(slots=True)
+class Priced(ModelRunnerOutput):
+    """A step's output and the seconds the step runs on the device."""
+
+    seconds: float = 0.0
 
 
 class Worker(WorkerBase):
-    """One TP1 engine's worker, priced and charged on the engine LP's clock."""
+    """One rank's worker of an eager engine, at any TP and DP width."""
 
     def init_device(self) -> None:
-        # Widths first: a TP worker or DP engine core process gets no runtime
-        # from plugin.general, so the runtime check would blame the wrong cause.
         pc, sc = self.parallel_config, self.speculative_config
-        widths = (
-            pc.tensor_parallel_size,
-            pc.pipeline_parallel_size,
-            pc.data_parallel_size,
-        )
-        if widths != (1, 1, 1) or sc is not None or not self.model_config.enforce_eager:
+        if (
+            pc.pipeline_parallel_size != 1
+            or sc is not None
+            or not self.model_config.enforce_eager
+        ):
             raise ValueError(
-                f"TP {widths[0]}, PP {widths[1]}, DP {widths[2]}, enforce_eager "
-                f"{self.model_config.enforce_eager}, speculative "
-                f"{sc is not None}: the vLLM worker simulates one eager TP1 engine "
-                "with no drafter"
+                f"PP {pc.pipeline_parallel_size}, enforce_eager "
+                f"{self.model_config.enforce_eager}, speculative {sc is not None}: "
+                "the vLLM worker simulates eager TP and DP over one pipeline "
+                "stage, with no drafter"
             )
-        self.run, self.rt = runfile.spec(), clock.installed()
-        if self.run is None or self.rt is None:
-            raise RuntimeError(
-                f"{__name__}.Worker simulates a run: set {runfile.ENV} and start "
-                "the engine with compass's general plugin installed"
-            )
+        self.run = runfile.spec()
+        if self.run is None:
+            raise RuntimeError(f"{__name__}.Worker simulates a run: set {runfile.ENV}")
         if self.run.get("on_refusal", "mark") != "abort":
             raise ValueError(
                 "the run file marks refused steps; the vLLM worker writes no run "
@@ -95,7 +92,6 @@ class Worker(WorkerBase):
             backend="gloo",
         )
         self.lens: dict[str, int] = {}
-        self.finish = -math.inf  # when the last step asked for ends on the device
 
     def load_model(self, *, load_dummy_weights: bool = False) -> None:
         with (
@@ -127,6 +123,15 @@ class Worker(WorkerBase):
     def get_kv_cache_layer_configs(self):
         return get_kv_cache_layer_configs(self.vllm_config)
 
+    def member(self) -> str:
+        """The readings member of this worker's rank."""
+        pc = self.parallel_config
+        dp, tp = self.run.get("data_parallel_size", 1), pc.tensor_parallel_size
+        coords = RankCoords(
+            Topology(dp=dp, tp=tp), dp=pc.data_parallel_index, tp=self.rank
+        )
+        return member_name("readings", coords, "json")
+
     def determine_available_memory(self) -> int:
         """`kv_cache_memory_bytes` where it is set, else vLLM's request less the
         readings' ``peak_torch`` and ``non_torch``; eager, nothing is reserved
@@ -137,14 +142,16 @@ class Worker(WorkerBase):
         if len(entries) != 1:
             raise ValueError(
                 f"the run file carries {len(entries)} {READINGS} entries; the "
-                "vLLM worker sizes its KV cache from exactly one, its TP1 readings"
+                "vLLM worker sizes its KV cache from exactly one, its deployment's"
             )
-        source = f"{READINGS}[0] {MEMBER}"
-        memory = MemoryReadings.from_member(entries[0]["members"].get(MEMBER), source)
+        member = self.member()
+        memory = MemoryReadings.from_member(
+            entries[0]["members"].get(member), f"{READINGS}[0] {member}"
+        )
         readings = device_readings(
             self.machine,
             memory=memory,
-            tp_width=1,
+            tp_width=self.parallel_config.tensor_parallel_size,
             model=ModelTerms.from_tree(self.model, activations=memory.activations()),
             cudagraph_overhead=graph_pool.reserves(enforce_eager=True),
         )
@@ -170,33 +177,15 @@ class Worker(WorkerBase):
         if scheduler_output.total_num_scheduled_tokens == 0:
             return EMPTY_MODEL_RUNNER_OUTPUT
         view = project.batch_view(scheduler_output, self.lens)
-        seconds = self.backend.price(view).seconds
         sampled = [
             [0] if s else [] for s in project.sampled(scheduler_output, self.lens)
         ]
-        self.step = (list(scheduler_output.num_scheduled_tokens), sampled)
-        self.dispatch, self.seconds = self.rt.now, seconds
+        self.step = Priced(
+            list(scheduler_output.num_scheduled_tokens),
+            sampled,
+            seconds=self.backend.price(view).seconds,
+        )
         return None
 
-    def sample_tokens(self, grammar_output) -> AsyncModelRunnerOutput:
-        req_ids, sampled = self.step
-        # Each step runs after the one before it on the device.
-        start = max(self.dispatch, self.finish)
-        self.finish = start + self.seconds
-        return _Output(self, ModelRunnerOutput(req_ids, sampled), self.finish)
-
-
-class _Output(AsyncModelRunnerOutput):
-    """A step's output, ready when the engine LP's clock reaches its end."""
-
-    def __init__(self, worker: Worker, output: ModelRunnerOutput, end: float) -> None:
-        self.worker, self.output, self.end = worker, output, end
-
-    def get_output(self) -> ModelRunnerOutput:
-        rt = self.worker.rt
-        if self.end > rt.now:
-            rt.advance_to(self.end)
-        return self.output
-
-    def get_kv_connector_output(self):
-        return None
+    def sample_tokens(self, grammar_output) -> Priced:
+        return self.step

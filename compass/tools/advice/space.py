@@ -26,7 +26,9 @@ instances, None under ``pd``. A space holding a ``pd`` candidate may leave
 ``slo`` out, which then reads TTFT p90 at most 5 s. A
 P/D candidate whose blocks set ``topology`` holds that file's absolute path, a
 relative one joined to the space file's directory: the deployment's
-placement, which a fabric term prices. The
+placement, which a fabric term prices. A P/D candidate whose blocks set
+``router`` holds that list of `atomesh launch` arguments, which its points'
+router takes after Compass's own flags. The
 space's calibration config, a side pair's, by a config's name in
 ``scripts/compass/pair/`` or an absolute path, joins the expansion as given,
 None when unset, and its
@@ -54,13 +56,14 @@ a key given twice in one object, a value of the wrong kind, a backend not in
 `BACKENDS`, an lmcache server's ``--host`` or ``--port``; contradictory values,
 two blocks of one candidate that set an argument, a variable, an lmcache server
 flag, a departure's reason, its basis, its deployment, its Store's entry, its
-offload entry or its topology apart, or an argument both fixed and varying with
-the concurrency; a candidate that names no basis; a single-node candidate given
-a side or a topology; a ``pd`` candidate given a topology or on a workload
-whose ``select`` is not ``agentx``; ``per_concurrency`` on a shape with more
-than one instance of a side, or on ``pd``; a space with no ``slo`` and no
-``pd`` candidate; an empty expansion; and more offloading points than
-`LMCACHE_PORTS` holds. An excluded combination is never judged. In a budget
+offload entry, its topology or its router's arguments apart, or an argument
+both fixed and varying with the concurrency; a candidate that names no basis; a
+single-node candidate given a side, a topology or a router; a ``pd`` candidate
+given a topology or on a workload whose ``select`` is not ``agentx``;
+``per_concurrency`` on a shape with more than one instance of a side, or on
+``pd``; a space with no ``slo`` and no ``pd`` candidate; an empty expansion;
+and more offloading points than `LMCACHE_PORTS` holds. An excluded combination
+is never judged. In a budget
 space, also: ``dimensions``, ``exclude``, and a block's ``deployment``,
 ``topology`` or ``per_concurrency``; a ``workload.select`` other than
 ``agentx``; more GPUs than its nodes hold; a block or rule setting a word the
@@ -75,6 +78,7 @@ space, a Store entry a prefill world or ``margins``.
 import itertools
 import json
 import re
+import shlex
 from pathlib import Path
 
 from compass.cost.spec.layers import datasheet
@@ -109,6 +113,7 @@ BLOCK = (
     "lmcache_server",
     "mooncake_store",
     "topology",
+    "router",
     *PD_SIDES,
 )
 #: The run file's entries a block names by an absolute path, one a candidate.
@@ -367,11 +372,12 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
     here, where = Path(where).resolve().parent, f"{where}: candidate {name}".strip()
     once, departures, server = {}, {}, {}
     for source, block in blocks:
-        for field in ("basis", "deployment", *ENTRIES, "topology"):
+        for field in ("basis", "deployment", *ENTRIES, "topology", "router"):
             if field in block:
                 value = block[field]
                 value = str(here / value) if field == "topology" else value
-                _put(once, field, value, f"{field} {value}", source, where)
+                shown = shlex.join(value) if field == "router" else value
+                _put(once, field, value, f"{field} {shown}", source, where)
         for flag, value in block.get("lmcache_server", {}).items():
             # As lmcache's parser reads it: --no-x is the flag --x.
             words = (flag,) if value is True else (flag, str(value))
@@ -392,10 +398,8 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
             raise ValueError(
                 f"{where} is single-node, and {source} gives it a {side} side"
             )
-        if "topology" in block:
-            raise ValueError(
-                f"{where} is single-node, and {source} gives it a topology"
-            )
+        if field := next((f for f in ("topology", "router") if f in block), None):
+            raise ValueError(f"{where} is single-node, and {source} gives it a {field}")
     if deployment == "pd" and "topology" in once:
         raise ValueError(
             f"{where} is pd, and {once['topology'][1]} gives it a topology: a "
@@ -427,7 +431,7 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
         candidate["lmcache_server"] = [
             w for words, *_ in server.values() for w in words
         ]
-    for field in (*ENTRIES, "topology"):
+    for field in (*ENTRIES, "topology", "router"):
         if field in once:
             candidate[field] = once[field][0]
     return candidate
@@ -688,6 +692,10 @@ def _block(where: str, block, sides: bool = True, worlds: bool = False) -> None:
     if "topology" in block:
         what = "its topology file's path, absolute or relative to the space file"
         _is(f"{where}.topology", _text(block["topology"]), what)
+    if "router" in block:
+        words = block["router"]
+        ok = isinstance(words, list) and all(_text(word) for word in words)
+        _is(f"{where}.router", ok, "a list of atomesh launch arguments, each a string")
     if "deployment" in block:
         shape = block["deployment"]
         ok = shape in ("single", "pd") or _text(shape) and SHAPE.fullmatch(shape)

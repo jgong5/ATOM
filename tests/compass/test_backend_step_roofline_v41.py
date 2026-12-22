@@ -364,7 +364,7 @@ def test_a_block_drafters_batch_view_states_the_groups_running_batch():
 BUILD = """
 import json, sys
 ep, root = sys.argv[1] == "1", sys.argv[2]
-from atom.compass.validate.bound import _build
+from atom.compass.run.modules import _build
 args = ["--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8", "--method",
         "dspark", "--num-speculative-tokens", "5"]
 args += ["--enable-expert-parallel"] * ep
@@ -546,7 +546,7 @@ MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
 DEP4 = """
 import json, sys
 root = sys.argv[1]
-from atom.compass.validate.bound import _build
+from atom.compass.run.modules import _build
 args = ["--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8",
         "--enable-dp-attention", "--enable-expert-parallel"]
 config, tree = _build(root + "/model", 4, args, "gfx950", root)
