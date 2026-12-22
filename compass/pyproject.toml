@@ -16,7 +16,7 @@ version = "0.1.0"
 description = "Compass: a performance simulator for LLM inference engines."
 requires-python = ">=3.10"
 # The third-party imports of compass.core, compass.cost and compass.pricing.
-dependencies = ["torch", "numpy", "scipy", "pyzmq", "msgspec"]
+dependencies = ["torch", "numpy", "scipy", "pyzmq", "msgspec", "threadpoolctl"]
 
 [tool.setuptools]
 package-dir = {"compass" = "."}
