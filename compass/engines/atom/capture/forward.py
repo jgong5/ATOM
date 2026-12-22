@@ -1373,12 +1373,13 @@ def _mono(recorder, unpatched):
     declared (`driverless.scratch_word`); a step begin's clear is checked but
     for where its every-step ranges lie (`clear_checked`), and V4.1's K2a
     arguments are not checked for a KV plane at address 0, where a fake
-    tensor's address always is (`check_kv_planes`). A step's kernels
-    (`StepKernels`) compile for real, compile-only at the declared arch
-    through `unpatched`, and the build gate reads their binaries as the
-    deployment's does. A refusal the deployment makes too, a bind check's
-    `MonoUnsupported` or a build the gate refuses (a kernel that addresses
-    scratch), leaves the original path to trace and is told to
+    tensor's address always is (`check_kv_planes`); the draft context
+    launch takes its cache's window layer ids as checked (`window_checked`).
+    A step's kernels (`StepKernels`) compile for real, compile-only at the
+    declared arch through `unpatched`, and the build gate reads their
+    binaries as the deployment's does. A refusal the deployment makes too, a
+    bind check's `MonoUnsupported` or a build the gate refuses (a kernel that
+    addresses scratch), leaves the original path to trace and is told to
     `recorder.declined` by every step it turns away; any other bind or build
     failure is refused by name.
     """
@@ -1387,6 +1388,7 @@ def _mono(recorder, unpatched):
     from atom.distributed import group_agreement
     from atom.model_ops import peer_embedding
     from atom.models.deepseek_v41.mono import indexer_workspace
+    from atom.models.deepseek_v41.mono.draft_ctx_launch import MonoDraftContext
     from atom.models.deepseek_v41.mono.kernels import attn_post as k2a
     from atom.mono.runtime import (
         code_objects,
@@ -1405,7 +1407,16 @@ def _mono(recorder, unpatched):
     init, ready = route.LazyRunner.__init__, route.LazyRunner.ready
     prepare = step_kernels.StepKernels.prepare
     check_clear = begin.check_clear
+    draft_args = MonoDraftContext._args
     refused = {}  # each refusal, by its runner and step (None for a bind)
+
+    def window_checked(self, taps, positions, cache, step, peers):
+        """The draft context launch's arguments, `cache` taken as one whose
+        window layer ids were checked: they are the cache's arange over its
+        layers taken at the launch's own layer ids, so they are those ids,
+        and a fake tensor holds no values to read them by."""
+        self._checked.add(cache)
+        return draft_args(self, taps, positions, cache, step, peers)
 
     def clear_checked(peer_at, peer_bytes, peer_n, ranges, epoch_off, every):
         """`check_clear` but for where the every-step ranges lie against the
@@ -1568,6 +1579,7 @@ def _mono(recorder, unpatched):
         (begin, "check_clear", clear_checked),
         (k2a, "check_kv_planes", lambda args, selects, kv_fp8: None),
         (indexer_workspace, "uncached_bytes", driverless.uncached_bytes),
+        (MonoDraftContext, "_args", window_checked),
     )
 
 
