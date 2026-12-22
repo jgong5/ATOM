@@ -5516,7 +5516,7 @@ def _diag_admit(engine_core, path):
 
     sched = engine_core.scheduler
     out = open(path, "w", buffering=1 << 20)
-    last = ["-"]
+    last, n_lines = ["-"], [0]
     delayer = getattr(sched, "prefill_delayer", None)
     if delayer is not None:
         ask = delayer.should_allow_prefill
@@ -5539,6 +5539,9 @@ def _diag_admit(engine_core, path):
             ids = list(batch) if isinstance(batch, dict) else []
             adm = [q for i, q in waiting.items() if i in ids]
             pre = sum(1 for i in ids if getattr(batch[i], "type", None) is not None and "PREFILL" in str(batch[i].type))
+            n_lines[0] += 1
+            if n_lines[0] % 2000 == 0:
+                out.flush()
             out.write("%.6f w %d r %d %s p %d n %d adm %s\n" % (
                 t, len(waiting), len(sched.running), last[0], pre, len(ids),
                 ",".join("%d:%.6f:%d:%d" % (q.id, q.arrive_time, q.num_prompt_tokens, q.num_cached_tokens) for q in adm)))
