@@ -443,8 +443,10 @@ designed real 1P1D records of the pair, fitted by IRSW4's tools
 command into `OUT/cal/<candidate>`. It takes the space's `calibration_config`,
 a config's name in `pair/`, as `dsv41`, or an absolute path; each side's cards,
 the prefill side's first, its ATOM arguments and its own variables, as the check
-resolved its key; the router's arguments; the space's traces; the candidate's
-`mooncake_store` as `STORE_ENTRY`; and the store:
+resolved its key; `compass advice`'s own router flags
+(`compass/engines/atom/advice/check.py::ROUTER`), never a block's `router`; the
+space's traces; the candidate's `mooncake_store` as `STORE_ENTRY`; and the
+store:
 
 ```
 AITER_LOG_LEVEL=WARNING ... TRACES=... MODEL=... PREFILL_GPU=0,1 DECODE_GPU=2,3,4,5 PREFILL_ARGS='...' DECODE_ARGS='...' PREFILL_ENV='...' ROUTER_ARGS='--backend atom ...' STORE_ENTRY=<the Store's entry> STORE=<the shared store> <T>/scripts/compass/pair/calibrate.sh OUT/cal/4p4d <T>/scripts/compass/pair/dsv41.json
