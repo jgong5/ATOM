@@ -45,8 +45,9 @@ after each round. It reads nothing of ATOM.
 pairs, each its `Search`: each deployment placed on the budget's nodes
 judged by `Search.row` and bounded (`bounds`); the levels, the GPU counts
 holding a deployment within the stability margin; the walk over them in the
-estimate's order, each round from the outcomes its caller states, skipping a
-level or a deployment only by a bound or past the stability margin, at most
+estimate's order, each round from the outcomes its caller states, while none
+meets the SLO after a round the sides not yet taken first, skipping a level
+or a deployment only by a bound or past the stability margin, at most
 `CELL_POINTS` in all; and what it simulated and why each other was not. It
 names no answer.
 
@@ -557,16 +558,20 @@ class Cell:
         (x, y))``, whether it met the SLO with no refusal. With a level, the
         next `AT_LEVEL` open deployments in the walk's order: within the
         stability margin, not simulated, and bound above B* (`best`'s
-        throughput per GPU) or with no B* yet. With none, the first round
-        takes the frontier's nearest to stable, each later one B*'s point's
-        one-smaller deployments in its pair, its bracket."""
+        throughput per GPU) or with no B* yet; after a round, while no point
+        meets the SLO, those holding a side not yet taken first (`_untried`).
+        With none, the first round takes the frontier's nearest to stable,
+        each later one B*'s point's one-smaller deployments in its pair, its
+        bracket."""
         outcomes, planned = outcomes or {}, self.planned()
         if not set(outcomes) <= set(planned):
             raise ValueError(
                 f"outcomes of {sorted(set(outcomes) - set(planned))}: each outcome"
                 " names a planned deployment"
             )
-        if self.levels:
+        if self.levels and self.rounds and self.best(outcomes) is None:
+            new = self._untried(self._open(outcomes))[:AT_LEVEL]
+        elif self.levels:
             new = [(k, self._level(k)) for k in self._open(outcomes)[:AT_LEVEL]]
         elif not self.rounds:
             new = [(k, "the frontier") for k in self.frontier[:AT_LEVEL]]
@@ -680,6 +685,29 @@ class Cell:
             for k in self._walk
             if k not in planned and (star is None or self.bound(k).least > star)
         ]
+
+    def _untried(self, keys) -> list:
+        """`keys` reordered, each with why: first each holding a side no
+        deployment taken holds, one earlier in this order counting, its why
+        naming its level and those sides, then the rest, each in its order."""
+        taken = {s for k in self.planned() for s in self._sides(k)}
+        first, rest = [], []
+        for k in keys:
+            new = [s for s in self._sides(k) if s not in taken]
+            taken.update(new)
+            if new:
+                tries = ", ".join(f"{role} {layout} x{n}" for role, layout, n in new)
+                first.append((k, f"{self._level(k)}, tries {tries}"))
+            else:
+                rest.append((k, self._level(k)))
+        return first + rest
+
+    def _sides(self, key) -> tuple:
+        """The sides of the deployment at `key`, each a role, its layout and
+        its instance count: ``("P", "TP1.PP4", 1)``."""
+        pair, (x, y) = key
+        layouts = self.sides[pair]
+        return ("P", layouts["prefill"], x), ("D", layouts["decode"], y)
 
     def _violations(self, outcomes) -> list:
         """Each simulated point whose throughput per GPU in `outcomes` passes
