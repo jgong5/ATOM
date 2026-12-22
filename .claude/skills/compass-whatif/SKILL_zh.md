@@ -91,6 +91,8 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 这些参考文件是在 65eb826a54 上核对的。head 有变化时，先读下面这条 diff，再引用档位：
 `git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py atom/models/deepseek_v41/mono/config.py atom/models/deepseek_v41/mono/hi_gate.py atom/mono/runtime/deployment.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
 
+`reference/coverage.md` 第 10 节不写 commit：按它引用的符号，对照 head 核对。
+
 ## 第 1 步：写清 what-if
 
 和用户一起写下以下各项，取值都用用户给的：

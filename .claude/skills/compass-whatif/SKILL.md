@@ -1,6 +1,6 @@
 ---
 name: compass-whatif
-description: Plan, run and read a Compass what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or "what if one of Compass's own assumptions changed" - no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, by what mechanism and in which direction, and what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it, and each assumption switch's flag, refusals and claims. Use when asked what-if, what if, which settings matter, change a setting, tier, unpriced, re-key, recalibrate, faster prefill, faster decode, unbounded KV, more KV cache, no host time, --host-skip, --host-additive, --kv-blocks-factor, --device-time-factor, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 参数调优仿真, 路由策略对比, 假设 what-if, prefill 快 20% 会怎样, KV 无限大, or a P/D ratio question that changes a few named settings.
+description: Plan, run and read a Compass what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or one of Compass's own assumptions: no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, how and in which direction, what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it or each assumption switch. Use when asked what-if, what if, which settings matter, tier, unpriced, re-key, recalibrate, --host-skip, --host-additive, --kv-blocks-factor, --device-time-factor, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 路由策略对比, prefill 快 20% 会怎样, KV 无限大, or a P/D ratio question on a few named settings.
 ---
 
 # compass-whatif
@@ -99,7 +99,8 @@ On the head of `origin/feature/atomcompass_new`, before showing the user anythin
 
 The references were checked at 65eb826a54. If the head has moved, read
 `git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py atom/models/deepseek_v41/mono/config.py atom/models/deepseek_v41/mono/hi_gate.py atom/mono/runtime/deployment.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
-before quoting a tier.
+before quoting a tier. `reference/coverage.md` section 10 states no commit: check it against the head through the
+symbols it cites.
 
 ## Step 1. State the what-if
 

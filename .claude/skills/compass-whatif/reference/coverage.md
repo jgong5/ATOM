@@ -1,4 +1,4 @@
-# What a configuration change costs in Compass, and how to set it
+# What a what-if change costs in Compass, and how to set it
 
 Checked at `feature/atomcompass_new` @65eb826a54 (2026-12-20), which holds ROCm/ATOM `main` through cb55b491b
 (#5048). Paths are this repository's; a name marked as an open PR or a branch build is not at the head. If the
@@ -7,8 +7,8 @@ head has moved, diff `compass/engines/atom/run/step_grid.py` (`keyed`, `keyed_en
 (`atom/models/deepseek_v41/mono/config.py`, `atom/models/deepseek_v41/mono/hi_gate.py`,
 `atom/mono/runtime/deployment.py`), `compass/engines/atom/run/memory.py` (`key_fields`),
 `compass/pricing/step/step_grid_plan.py` (`UNKEYED`) and `atom/benchmarks/results/metadata.py`
-(`PERFORMANCE_KEYS`) against 65eb826a54 before you quote a tier from this file. Where this file and the code
-disagree, the code wins.
+(`PERFORMANCE_KEYS`) against 65eb826a54 before you quote a tier from this file. Section 10 states no commit: check
+it against the head through the symbols it cites. Where this file and the code disagree, the code wins.
 
 ## 1. What a run reads, and what keys each
 
@@ -419,9 +419,10 @@ difference makes section 6's claims, conditional on the assumption:
   seconds as declared.
 
 **An unbounded pool.** A factor is unbounded for a run when no engine's pool fills: `atom:scheduler_kv_cache_blocks`
-(`atom/metrics/exporter.py`; used + evictable + vacant = total, per `dp_rank` and `role`) never reads
-`state="vacant"` at 0. Each frontend samples it at ATOM's metrics timer into OUT's `metrics-frontend*.om.gz`
-(`compass/engines/atom/run/metrics.py` `FAMILIES`). The least value over every rank and side:
+(`atom/metrics/exporter.py`; used + evictable + vacant = total, per `dp_rank` and `engine_role`) never reads
+`state="vacant"` at 0. Each frontend samples it at ATOM's metrics timer into OUT's `metrics-frontend*.om.gz`, adding
+the P/D side's `role` (`compass/engines/atom/run/metrics.py` `FAMILIES`, `Sampler`). The least value over every rank
+and side:
 
 ```
 zcat OUT/metrics-frontend*.om.gz | grep '^atom:scheduler_kv_cache_blocks{.*state="vacant"' | sort -g -k2 | head -1
