@@ -1387,6 +1387,7 @@ def start_on_host(runner: Any, rank: int, config: Any) -> None:
     torch.cuda.Stream = HostStream
     torch.cuda.Event = HostEvent
     runner.device = torch.device("cpu")
+    _one_blas_thread()
     torch.cuda.mem_get_info = _device_memory(
         torch.cuda.mem_get_info, runner, lambda r: (r.free.total, r.total.total)
     )
@@ -1439,6 +1440,24 @@ def start_on_host(runner: Any, rank: int, config: Any) -> None:
 
         shm_collectives.install()
         shm_collectives.attach(get_dp_group().cpu_group)
+
+
+def _one_blas_thread() -> None:
+    """Run numpy's BLAS on this worker's own thread.
+
+    A priced step checks its features against each law's hull
+    (`compass.cost.hull.Hull.contains`), a matrix-vector product as wide as the
+    hull's facets, which OpenBLAS splits over its pool, one thread a core of
+    the cpuset; its workers then spin between calls. Under DP attention every
+    rank's worker holds a pool: on a 16-core lane four workers' pools compete
+    with the simulated processes for its cores, and the critical path queued
+    behind them, its run-queue wait 1.3 to 2.2 times its CPU time
+    (jgong5/ATOM#5151). One thread computes each product whole, as each pool
+    thread computes its rows. The environment, which a law's key reads, is
+    unchanged: the limit is set through the library, here, in this process."""
+    from threadpoolctl import threadpool_limits
+
+    threadpool_limits(limits=1, user_api="blas")
 
 
 def _config_field(runner: Any, name: str) -> Any:

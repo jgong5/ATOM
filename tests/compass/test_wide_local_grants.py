@@ -245,6 +245,7 @@ def _frontend_loop(monkeypatch, wide):
             if pending:
                 break
             wake.wait()
+        rt.check_arrival(OUT, 0.3, min(pending))  # read, as a socket's pull reads it
         rt.handed_over(OUT, min(pending))
         taken.append(rt.now)
         rt.back_at_wait_point()

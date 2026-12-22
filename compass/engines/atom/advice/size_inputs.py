@@ -27,8 +27,8 @@ with the point's instances, its candidate and the router's words:
   price of b rows on the slowest DP rank over the acceptance length the side
   states (``--spec-decode-acceptance-length``), else 1;
 - the recipe: the router's prefill and decode policies, ``cache_threshold``
-  and ``--dp-aware`` from the words the caller passes (`check.ROUTER` for
-  `compass advice`, a point's recorded words for the backtest), atomesh's
+  and ``--dp-aware`` from the words the caller passes (`check.router_words`
+  for `compass advice`, a point's recorded words for the backtest), atomesh's
   defaults where they are unset; the decode side's ``--dp-load-balance``,
   refused under ``ATOM_DP_SESSION_AFFINITY`` above one DP rank;
   the tokens of the prefill instance's CPU tier, from the offload connector

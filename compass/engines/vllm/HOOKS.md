@@ -8,17 +8,21 @@ attribute; none edits vLLM's source, and the fork
 | Hook | vLLM site | What it carries |
 |---|---|---|
 | `vllm.general_plugins` entry `compass` | `vllm/plugins/__init__.py` `load_general_plugins`, called in every process vLLM starts | `plugin.general`: `compass.core.hooks.install(CLOCK_MODULES)` |
-| `vllm.platform_plugins` entry `compass` | `vllm/platforms/__init__.py` `resolve_current_platform_cls_qualname` | `plugin.platform`: under a run, `plugin.Platform`, the ROCm platform answering the run's device |
+| `vllm.platform_plugins` entry `compass` | `vllm/platforms/__init__.py` `resolve_current_platform_cls_qualname` | `plugin.platform`: under a run, `plugin.Platform`, the ROCm platform answering the run's device, whose TP group communicator is vLLM's base one, on the group's CPU group, and which sets no device |
 | `time`, `monotonic`, `perf_counter` globals | each module `CLOCK_MODULES` lists with them | the run's clock |
-| `zmq` global | `vllm/v1/engine/core.py`, `coordinator.py`, `core_client.py` | the engine core's, the coordinator's and the client's sockets |
+| `zmq` global | `vllm/v1/engine/core.py`, `coordinator.py`, `core_client.py` | the engine core's, the coordinator's and the client's sockets; in `coordinator.py`, `plugin._CoordinatorZmq`, whose `Poller` starts the coordinator's run and polls on its LP clock |
 | `uvloop.Loop` | `vllm/entrypoints/cli/serve.py`: `uvloop.run(run_server(args))`, whose `new_event_loop` builds a `Loop` and whose runner checks for one, both read at the call | the API server's event loop |
 | `VLLM_WORKER_MULTIPROC_METHOD=spawn` | set in the API server's environment as `vllm serve` dispatches | an engine core spawned, not forked, so it installs its own runtime |
 | `ServeSubcommand.cmd` | `vllm/entrypoints/cli/serve.py`, the `vllm serve` subcommand | the API server's LP runtime and the hooks below it, installed as `vllm serve` dispatches |
 | `app.init_entrypoints_middleware` | `vllm/entrypoints/launchers/app.py`, a module global `build_app` reads at the call | the HTTP channel's middleware on the app, added before the app builds its middleware stack |
-| `EngineCoreClient.make_async_mp_client` | `vllm/v1/engine/core_client.py`, the static method `AsyncLLM` builds its engine client with | the frontend LP's run start, once the client is built |
+| `entry.serve_http` | `vllm/entrypoints/launchers/api_server/entry.py`, the module global the API server awaits once its startup is done | each engine core's `compass_start_run` utility called, then the frontend LP's run start |
+| `EngineCoreProc.compass_start_run` | `vllm/v1/engine/core.py`, a utility set on the class, called by name over the engine core's input socket | the engine LP's run start at the input queue's next get |
 | `_SwappableExecutor.submit` | `vllm/renderers/base.py`, the renderer's pool | the renderer's jobs on the API server loop's executor, timed on the frontend LP's clock |
-| `core_client.get_engine_zmq_bind_addresses` | `vllm/v1/engine/core_client.py`, a module global | the API server's request and output endpoints, named as the engine channels |
-| `EngineCoreProc.process_input_sockets` | `vllm/v1/engine/core.py`, the engine core's input thread | the engine's endpoints named, and its output queue the run's relay queue |
+| `core_client.get_engine_zmq_bind_addresses` | `vllm/v1/engine/core_client.py`, a module global | the API server's request ROUTER and output PULL, each named as every DP rank's engine channel |
+| `EngineCoreProc.process_input_sockets` | `vllm/v1/engine/core.py`, the engine core's input thread | the engine's endpoints named, and its output queue the run's relay queue, which under a DP coordinator sends the request counts on `stats#dp<r>` |
 | `EngineCoreProc.process_output_sockets` | `vllm/v1/engine/core.py`, the engine core's output thread | waits for that relay queue before it reads |
-| `EngineCoreProc.run_busy_loop` | `vllm/v1/engine/core.py` | the input queue's empty get as the engine LP's idle point, and the engine LP's run start |
+| `EngineCoreProc.run_busy_loop` | `vllm/v1/engine/core.py` | the input queue's empty get as the engine LP's idle point, the executor's `execute_model` and `sample_tokens` wrapped (`plugin._charge`) so each step is charged once on the engine LP's clock |
 | `--worker-cls compass.engines.vllm.runner.Worker` | vLLM's own argument, `ParallelConfig.worker_cls` | the meta build, the KV cache size from the readings, each step priced and charged on the engine LP's clock |
+| `serve.run_multi_api_server` | `vllm/entrypoints/cli/serve.py`, a module global `ServeSubcommand.cmd` calls at `--api-server-count` above 1 | refused: the topology declares one API server |
+| `DPCoordinator.__init__` | `vllm/v1/engine/coordinator.py`, built by the API server at `data_parallel_size` 2 and above | a MoE model's wave coordination refused, and the coordinator's publish endpoint named as the `stats` and `subscribe` channels |
+| `DPCoordinatorProc.run_coordinator` | `vllm/v1/engine/coordinator.py`, the static method the coordinator process runs | `plugin._coordinator`: the clock hooks and the `coordinator` LP runtime, its endpoints named, then vLLM's coordinator |

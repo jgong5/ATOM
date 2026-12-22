@@ -111,7 +111,7 @@ from types import SimpleNamespace
 root, machine = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text())
 sys.path.insert(0, sys.argv[3])
 tp, *atom_args = sys.argv[4:]
-from atom.compass.validate.bound import _build
+from atom.compass.run.modules import _build
 arch = machine["device"]["arch"]
 config, tree = _build(str(root / "model"), int(tp), atom_args, arch, str(root))
 from atom.compass.run.modules import drafter, walk
