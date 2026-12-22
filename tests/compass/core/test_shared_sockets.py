@@ -214,3 +214,35 @@ def test_an_xpub_refuses_a_publish_in_the_run_before_each_lp_subscribed(ctx, tab
     assert hub.send_log == [(DOWN[0], 0, 2 * L), (DOWN[1], 0, 2 * L)]
     for r, (_, peer_call) in enumerate(peers):
         assert peer_call(xsubs[r].recv) == b"START_DP_WAVE"
+
+
+def test_an_xpub_stops_publishing_to_an_lp_whose_xsub_closed_in_the_run(ctx, table):
+    hub, call = _lp(table, HUB)
+    peers = [_lp(table, p, (L, {DOWN[r]: [(0, L)]})) for r, p in enumerate(PEERS)]
+    kinds = ("up#dp0", "up#dp1", "down#dp0", "down#dp1")
+    xpub = _socket(ctx, hub, kinds, zmq.XPUB, True, XPUB_VERBOSE=1)
+    xsubs = [
+        _socket(ctx, rt, (f"up#dp{r}", f"down#dp{r}"), zmq.XSUB, False)
+        for r, (rt, _) in enumerate(peers)
+    ]
+    for xsub in xsubs:
+        xsub.send(b"\x01")
+    assert [xpub.recv_multipart() for _ in xsubs] == [[b"\x01"]] * 2
+    for rt in (hub, *(rt for rt, _ in peers)):
+        rt.start_run()
+
+    peers[0][1](xsubs[0].close, 0)
+    peers[0][1](xsubs[0].close, 0)  # pyzmq's close may be called again
+    assert xpub.raw.poll(5000)
+    xpub.pull()
+    assert xpub.buf == []  # its leave is handed nothing up
+    call(xpub.send, b"START_DP_WAVE")
+    assert hub.send_log == [(DOWN[1], 0, L)]
+    assert peers[1][1](xsubs[1].recv) == b"START_DP_WAVE"
+
+    peers[1][1](xsubs[1].close, 0)
+    assert xpub.raw.poll(5000)
+    assert xpub._read_message() is None  # its leave, before the XPUB's own b"\x00"
+    with pytest.raises(RuntimeError, match=f"^{DOWN[0]}, {DOWN[1]}: a publish in"):
+        call(xpub.send, b"START_DP_WAVE")
+    assert len(hub.send_log) == 1
