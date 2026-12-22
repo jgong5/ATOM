@@ -75,6 +75,7 @@ def general() -> None:
         "sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup",
         lambda server_args: None,
     )
+    around("sglang.srt.entrypoints.http_server._setup_and_run_http_server", _serve)
     # SGLang binds threads only where the device is "cpu": the GPU serve a run
     # models binds none, and only `Platform.device_type` makes this one bind.
     replace(
@@ -208,6 +209,16 @@ def _sock_recv(socket, flags: int = 0):
             raise zmq.Again()
         return msgpack_decode(socket.recv())
     return msgpack_decode(socket.recv(flags=flags))
+
+
+def _serve(orig, server_args, tokenizer_manager, *args, **kwargs) -> None:
+    """SGLang's HTTP server, which under a run returns only after the run's
+    end; then its subprocess watchdog stops, as SGLang's own SIGTERM shutdown
+    stops it: `launch_server.py` next kills the schedulers, which the watchdog
+    would take for a crash and answer with SIGQUIT."""
+    orig(server_args, tokenizer_manager, *args, **kwargs)
+    if tokenizer_manager._subprocess_watchdog is not None:
+        tokenizer_manager._subprocess_watchdog.stop()
 
 
 def _init_tp_model_worker(self) -> None:
