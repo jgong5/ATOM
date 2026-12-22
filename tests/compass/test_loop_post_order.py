@@ -7,7 +7,8 @@ A frontend loop hears of a station job's end (`SimExecutor._serve` posts ``place
 another coroutine charges the loop across that arrival, and the frame wakes stream handlers that charge an event, then
 a final message. Each case runs with fast and slow serve and output threads (wall delays only). Off, as on the base,
 the `FLIP` cases send at two places (a job's result timer is set in the loop turn the fast thread's post lands in);
-under the switch every case sends at one place whatever the threads take: the slow serve thread's place off.
+under the switch every case sends at one place whatever the threads take: the slow serve thread's place off. Both
+run under ``COMPASS_LP_PLACE=0``, which the switch takes.
 """
 
 import asyncio
@@ -28,7 +29,12 @@ from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.request import RequestOutput
 from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
 from atom.utils.clock import LPRuntime, WrappedSocket
-from atom.utils.compass_loop import PLACE_ON_LOOP_ENV, CompassEventLoop, wrap_decode
+from atom.utils.compass_loop import (
+    LP_PLACE_ENV,
+    PLACE_ON_LOOP_ENV,
+    CompassEventLoop,
+    wrap_decode,
+)
 from compass.engines.atom.topology import single_engine_table
 
 with stubbed_aiter():
@@ -179,6 +185,7 @@ def _scenario(monkeypatch, serve: str, out: str, span_hops, hops=0, handler_hops
 
 
 def _runs(monkeypatch, on_loop: bool, delays=DELAYS, **kw) -> dict:
+    monkeypatch.setenv(LP_PLACE_ENV, "0")  # the placement this switch replaces
     if on_loop:
         monkeypatch.setenv(PLACE_ON_LOOP_ENV, "1")
     else:

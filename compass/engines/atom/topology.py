@@ -406,8 +406,8 @@ def prefill_decode_table(
 
     Requests enter at frontend-P and the stream leaves from frontend-D. Four
     paths cross the router -- the request, the stream, the relay from
-    frontend-P to frontend-D and frontend-P's refusal to traffic, ``answer``
-    (`carriers.answer_channel`), which `chunked` has not -- and each carries
+    frontend-P to frontend-D, which `chunked` has not, and frontend-P's refusal
+    to traffic, ``answer`` (`carriers.answer_channel`) -- and each carries
     its per-request forward cost `router_s`. Without `router_in_s` the router
     has no choice to make, so it is not a process of its own and each path is
     one channel. With it the router
@@ -524,9 +524,7 @@ def prefill_decode_table(
             for p in ps
             for d in ds
         ]
-        paths += [
-            (f"frontend-{p}", "traffic", "answer", stream_s + router_s) for p in ps
-        ]
+    paths += [(f"frontend-{p}", "traffic", "answer", stream_s + router_s) for p in ps]
     # Each deployment's engine LPs and their channels to its frontend.
     engines, rows = {}, []
     for s in ps + ds:

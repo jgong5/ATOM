@@ -18,13 +18,16 @@ on, `classify` sorts every job by name: the engine's (its ``service_jobs`` and
 is a wait job passed straight through, since a channel event completes it and
 zero simulated time is right; anything else is refused, so a job the engine
 later adds to the pool is reported, not timed as free.
-A service job's result reaches its coroutine at ``c_k``, through ``call_at``.
-Its job's thread posts the placement that sets that timer; a result due once
-placed fires the loop turn after the one the post lands in, which follows the
-wall. Under ``COMPASS_LOOP_PLACE_ON_LOOP=1`` (`PLACE_ON_LOOP_ENV`) the thread
-only wakes the loop, and a job is placed on the loop's own turns: by a charge
-on the loop thread, which waits for every open job, or once the loop is idle at
-its instant, so the turn a result fires in follows the LP clock alone.
+A service job's result reaches its coroutine at ``c_k``, through ``call_at``,
+set when the job is placed: by default only at the loop's deterministic points
+(`LP_PLACE_ENV`, below). Under ``COMPASS_LP_PLACE=0`` its job's thread posts
+the placement that sets that timer; a result due once placed fires the loop
+turn after the one the post lands in, which follows the wall. Under
+``COMPASS_LOOP_PLACE_ON_LOOP=1`` (`PLACE_ON_LOOP_ENV`, which takes
+``COMPASS_LP_PLACE=0``) the thread only wakes the loop, and a job is placed on
+the loop's own turns: by a charge on the loop thread, which waits for every
+open job, or once the loop is idle at its instant, so the turn a result fires
+in follows the LP clock alone.
 
 A thread serving a station job reads the clock as the job's start plus the
 service charged so far (`compass.core.runtime.current_job_time`).
@@ -95,20 +98,21 @@ a loop charge, which places every job submitted so far before it holds the
 lock (`charge`), or at the loop's idle point at its LP instant
 (`CompassSelector.select`: no callback ready), which places them too, then
 inserts the timers of the frames the output threads ended, in (completion,
-channel, seq) order, once no frame is with an output thread. Without it a
+channel, seq) order, once no frame is with an output thread. Under ``0`` a
 job is placed, and a frame's timer set, in whichever loop iteration first
 handles its thread's post, among that instant's other work, so the order of
-results due at one instant followed the wall (wuhuikx/LLM-Booster#752: IRS hi c307 runs on two
+results due at one instant follows the wall (wuhuikx/LLM-Booster#752: IRS hi c307 runs on two
 hosts, or on one at two loads, part at a station server-free time). With
 ``COMPASS_STATION_TRACE=1`` (`STATION_TRACE_ENV`) the station's submits,
 placements, loop holds, moved completions and frame timers are written, on the
 LP clock, to ``station.trace`` in the frontend's step record.
 
-``COMPASS_LP_PLACE=2`` places station jobs as ``1`` does and inserts the ended
-frames' timers at EVERY iteration of the loop (`CompassSelector.select`, with a
-callback ready or not), not only at its idle point: a thread's post runs in the
-loop's next iteration, after the callback that was running, as asyncio and
-uvloop run a ``call_soon_threadsafe`` callback, not once the loop next has
+``COMPASS_LP_PLACE=2``, the default (unset or empty), places station jobs as
+``1`` does and inserts the ended frames' timers at EVERY iteration of the loop
+(`CompassSelector.select`, with a callback ready or not), not only at its idle
+point: a thread's post runs in the loop's next iteration, after the callback
+that was running, as asyncio and uvloop run a ``call_soon_threadsafe``
+callback, not once the loop next has
 nothing ready (wuhuikx/LLM-Booster#752 IRSW3 w1c16: under ``1`` a D frontend's frames waited out
 a chain of body-parse callbacks, >1 ms past the next iteration for 0.86% of
 them, at most 254 ms). The frames there are exactly those handled by then:
@@ -351,9 +355,9 @@ GIL_PRUNE_EVERY = 4096
 #: (`HttpChannel`); unset, empty or ``0``: neither, as before.
 ADMIT_ENV = "COMPASS_HTTP_ADMIT"
 
-#: ``1``: the tokenizer station's placements and the output threads' frame
-#: posts take effect only at deterministic points of the loop (module
-#: docstring); unset, empty or ``0``: as before.
+#: ``2`` (unset or empty) or ``1``: the tokenizer station's placements and the
+#: output threads' frame posts take effect only at deterministic points of the
+#: loop (module docstring); ``0``: in whichever loop iteration takes the post.
 LP_PLACE_ENV = "COMPASS_LP_PLACE"
 #: ``1``: a frontend recording its steps writes the station's events, on the
 #: LP clock, to ``station.trace`` beside them (a diagnostic; it charges nothing).
@@ -361,9 +365,9 @@ STATION_TRACE_ENV = "COMPASS_STATION_TRACE"
 
 
 def lp_place() -> int:
-    """`LP_PLACE_ENV`: ``1`` (frames timed at the idle point) or ``2`` (at every
-    loop iteration) on, ``0`` / unset / empty off; anything else is refused."""
-    raw = os.environ.get(LP_PLACE_ENV) or "0"
+    """`LP_PLACE_ENV`: ``2`` (frames timed at every loop iteration; unset or
+    empty) or ``1`` (at the idle point) on, ``0`` off; anything else is refused."""
+    raw = os.environ.get(LP_PLACE_ENV) or "2"
     if raw not in ("0", "1", "2"):
         raise ValueError(f"{LP_PLACE_ENV}={raw!r}; it takes 0, 1 or 2")
     return int(raw)
@@ -793,7 +797,8 @@ class SimExecutor(ThreadPoolExecutor):
         if self.lp and self.on_loop:
             raise ValueError(
                 f"{LP_PLACE_ENV} and {PLACE_ON_LOOP_ENV} each place a station job "
-                "at a loop point of their own; set one"
+                f"at a loop point of their own; {LP_PLACE_ENV} is {self.lp} "
+                f"(2 when unset): set {LP_PLACE_ENV}=0 to use {PLACE_ON_LOOP_ENV}"
             )
         on = (os.environ.get(STATION_TRACE_ENV) or "0") == "1"
         if on and (record := part("record_dir")()):
@@ -3048,6 +3053,7 @@ SEND_FLOOR_ENV = "COMPASS_SEND_FLOOR"
 #: once the loop is idle at its instant, never by its thread's post: the loop
 #: turn a post lands in follows the wall, and the timer of a result due once
 #: placed fires the turn after the one that sets it (`SimExecutor._serve`).
+#: It takes ``COMPASS_LP_PLACE=0`` (`LP_PLACE_ENV`), which places jobs too.
 PLACE_ON_LOOP_ENV = "COMPASS_LOOP_PLACE_ON_LOOP"
 
 

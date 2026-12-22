@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import platforms
 import pytest
 from test_advice_reuse import COVERED, law, law_file, past, resolved_here
+from test_advice_space_pd import ARMS
 from test_capture_v4_pro import CONFIG as V4_PRO
 from test_deploy_sh import (  # noqa: F401  (planted is a fixture)
     _tree_commit,
@@ -39,6 +40,7 @@ from test_memory_readings import publish_readings
 from test_mooncake_store_lp import ENTRY, STORE
 from test_run_lacking import served
 from test_run_step_grid import DOCUMENT, deployment
+from test_sim_router_pool import _bash
 
 from atom.compass import cli
 from atom.compass import run as compass_run
@@ -621,6 +623,56 @@ def test_a_4p3d_point_s_command_answers_through_deploy_sh_behind_the_router_lp(
     written = json.loads((d / "run.json").read_text())
     assert [i["name"] for i in written["instances"]] == names
     print(shlex.join(words), "\nanswered:", *names, "behind the router LP")
+
+
+def test_each_arm_s_router_takes_compass_s_flags_then_its_arm_s_words(tmp_path):
+    """`space.expand` and `check.serving` on a 1P1D space whose arms A and B
+    give the router two routing policies' words, and a third arm none."""
+    given = {
+        "model": "/m",
+        "machine": {"device": "mi355x", "ptl": "disabled"},
+        "store": "/store",
+        "workload": {"traces": "/t.jsonl", "select": "agentx", "concurrency": [8, 512]},
+        "slo": {},
+        "common": {"basis": "cell X", "deployment": "1p1d", **CELL_X},
+        "dimensions": {
+            "arm": {arm: {"router": words} for arm, words in ARMS.items()}
+            | {"none": {}}
+        },
+    }
+    (tmp_path / "space.json").write_text(json.dumps(given))
+    expansion = space.expand(tmp_path / "space.json")
+    candidates = {c["name"]: c for c in expansion["candidates"]}
+
+    ends = {}
+    for point in expansion["points"]:
+        candidate, at = candidates[point["candidate"]], tmp_path / point["name"]
+        command, _ = check.serving(
+            expansion["machine"], candidate, point, {"law": {}}, "/store", at
+        )
+        ends[point["name"]] = command[command.index("--router") :]
+
+    # Each point's router: Compass's flags, then its arm's words; none's alone.
+    words = ARMS | {"none": []}
+    assert ends == {
+        f"{arm}-c{n}": ["--router", "--", *check.ROUTER, *words[arm]]
+        for arm in words
+        for n in (8, 512)
+    }
+    # deploy.sh run's router refusals pass each, as LP router, which B's runs.
+    for name, end in ends.items():
+        assert _bash(f"compass_sim_router_refusal 1 {shlex.join(end[2:])}").stdout == ""
+        print(name, shlex.join(end))
+    # Common giving A's words, arm B sets them apart and is refused by name.
+    given["common"]["router"] = ARMS["A"]
+    (tmp_path / "space.json").write_text(json.dumps(given))
+    with pytest.raises(ValueError) as refused:
+        space.expand(tmp_path / "space.json")
+    assert str(refused.value) == (
+        f"{tmp_path / 'space.json'}: candidate B: router {shlex.join(ARMS['A'])} "
+        f"in common, but router {shlex.join(ARMS['B'])} in dimensions.arm.B"
+    )
+    print("refused:", refused.value)
 
 
 def test_a_1p1d_side_missing_readings_is_measured_on_the_connector_a_real_start_takes(

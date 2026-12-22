@@ -15,8 +15,9 @@ name = "compass-sim"
 version = "0.1.0"
 description = "Compass: a performance simulator for LLM inference engines."
 requires-python = ">=3.10"
-# The third-party imports of compass.core, compass.cost and compass.pricing.
-dependencies = ["torch", "numpy", "scipy", "pyzmq", "msgspec"]
+# The third-party imports of compass.core, compass.cost and compass.pricing,
+# and threadpoolctl, which compass.engines.atom.runner.overrides imports.
+dependencies = ["torch", "numpy", "scipy", "pyzmq", "msgspec", "threadpoolctl"]
 
 [tool.setuptools]
 package-dir = {"compass" = "."}
@@ -42,3 +43,6 @@ compass = "compass.engines.vllm.plugin:platform"
 # SGLang loads Compass through its general plugin group (compass/engines/sglang/README.md).
 [project.entry-points."sglang.srt.plugins"]
 compass = "compass.engines.sglang.plugin:general"
+
+[project.entry-points."sglang.srt.platforms"]
+compass = "compass.engines.sglang.plugin:platform"

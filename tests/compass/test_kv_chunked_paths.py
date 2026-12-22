@@ -44,7 +44,10 @@ def test_a_chunked_table_sends_each_request_to_both_frontends_and_relays_nothing
         "traffic->frontend-D:http",
         "traffic->frontend-P:http",
     ]
-    assert _names(table, TRAFFIC, into=True) == ["frontend-D->traffic:stream"]
+    assert _names(table, TRAFFIC, into=True) == [
+        "frontend-D->traffic:stream",
+        "frontend-P->traffic:answer",
+    ]
     names = {c.name for lp in table.registry.ids() for c in table.channels_from(lp)}
     assert not [n for n in names if n.endswith(":relay")]
     done = sorted(n for n in names if ":kv_write_done" in n)

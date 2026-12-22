@@ -33,9 +33,11 @@ def gathered(rows, real, dummies=0):
     )
 
 
-def _exchanges(rows):
-    """The gathered hidden states and router logits, and the scatter back."""
-    return 2e-6 + rows * (32 + 8) * 2 / 2 / LINK + 2e-6 + rows * 32 * 2 / 2 / LINK
+def _exchanges(rows, columns=2):
+    """The gathered rows, each its bf16 hidden state with `columns` top-k
+    weights and ids in fp32, and the scatter back."""
+    gather = rows * (32 * 2 + columns * 2 * 4) / 2 / LINK
+    return 2e-6 + gather + 2e-6 + rows * 32 * 2 / 2 / LINK
 
 
 @BOUND
@@ -74,7 +76,7 @@ def test_a_fused_shared_expert_still_takes_every_gathered_row(spec):
     want = Work({"bf16": 2 * (10 + 8) * (32 + 16) * 32}, hit * 816 + 5 * (128 + 24))
 
     got = _price([shared], gathered(8, 5), spec)["roofline.moe"]
-    assert got == pytest.approx(_module(want, spec) + _exchanges(8))
+    assert got == pytest.approx(_module(want, spec) + _exchanges(8, columns=3))
 
 
 def test_the_op_level_experts_route_only_the_gathers_real_rows():

@@ -485,7 +485,7 @@ def test_a_json_response_that_is_not_relayed_charges_nothing(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "value, mode", [(None, 0), ("", 0), ("0", 0), ("1", 1), ("2", 2)]
+    "value, mode", [(None, 2), ("", 2), ("0", 0), ("1", 1), ("2", 2)]
 )
 def test_the_lp_place_switch(monkeypatch, value, mode):
     if value is None:
@@ -601,7 +601,7 @@ def test_job_results_are_set_in_one_order_whatever_the_wall_under_lp_place(monke
 
 
 def test_without_lp_place_the_order_follows_the_wall(monkeypatch):
-    # The race the switch removes, as it stands unset (byte-identical paths).
+    # The race the switch removes, as it stands at 0 (byte-identical paths).
     a = _race(monkeypatch, False, True)
     b = _race(monkeypatch, False, False)
     assert a == [(0.3, 0), (0.3, 1), (0.3, "loops_own_callback")]

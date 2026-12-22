@@ -73,7 +73,7 @@ DRAFT = {
     },
 }
 
-#: Builds the target and its draft as `validate.bound._build` does, with
+#: Builds the target and its draft as `run.modules._build` does, with
 #: the vision tower's config, as `test_run_modules_kimi_k3` builds it, and
 #: the MLA planner's arch probe answered: Kimi-K3's 12 heads a rank at TP8
 #: under a draft of 7 ask it as they build.
