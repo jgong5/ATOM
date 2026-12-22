@@ -33,7 +33,10 @@ space's calibration config, a side pair's, by a config's name in
 ``scripts/compass/pair/`` or an absolute path, joins the expansion as given,
 None when unset, and its
 ``backend``, what prices each point's steps: `BACKENDS`' first, step linear
-laws, when unset, or the step roofline alone, which needs no law.
+laws, when unset, or the step roofline alone, which needs no law. Its
+``seeds``, a list of send-order seeds, join it as given, None when unset:
+each point then runs once per seed (`simulate`), and its result row gives
+each metric's mean over them beside each seed's value (`results`).
 
 A space may state ``budget``, ``{"gpus": G, "nodes": N}``, in place of
 ``dimensions``: it then lists no shape, and its expansion holds no candidate
@@ -62,7 +65,9 @@ single-node candidate given a side, a topology or a router; a ``pd`` candidate
 given a topology or on a workload whose ``select`` is not ``agentx``;
 ``per_concurrency`` on a shape with more than one instance of a side, or on
 ``pd``; a space with no ``slo`` and no ``pd`` candidate; an empty expansion;
-and more offloading points than `LMCACHE_PORTS` holds. An excluded combination
+more offloading points than `LMCACHE_PORTS` holds; and ``seeds`` listing
+none, a seed twice or one that is not a non-negative integer, or beside a
+block naming an lmcache server. An excluded combination
 is never judged. In a budget
 space, also: ``dimensions``, ``exclude``, and a block's ``deployment``,
 ``topology`` or ``per_concurrency``; a ``workload.select`` other than
@@ -189,6 +194,7 @@ def _given(space: dict, path) -> dict:
         "calibration_config",
         "workload",
         "slo",
+        "seeds",
     )
     return {
         "space": str(Path(path).resolve()),
@@ -506,7 +512,7 @@ def _check(space: dict, where: str) -> None:
         )
     need = ("model", "machine", "store", "workload")
     need += ("budget",) if budgeted else ("dimensions",)
-    given = ("commit", "calibration_config", "backend", "slo", "common")
+    given = ("commit", "calibration_config", "backend", "slo", "common", "seeds")
     given += ("layouts", "margins") if budgeted else ("exclude",)
     _object(where, space, need, given)
     _is(f"{where}: model", _text(space["model"]), "a model directory or name")
@@ -557,6 +563,7 @@ def _check(space: dict, where: str) -> None:
     _block(f"{where}: common", space.get("common", {}), worlds=budgeted)
     if budgeted:
         _budget(space, where)
+        _seeds(space, where)
         return
     dims = space["dimensions"]
     _is(f"{where}: dimensions", isinstance(dims, dict), "an object")
@@ -583,6 +590,39 @@ def _check(space: dict, where: str) -> None:
                 raise ValueError(f"{where}: exclude[{i}]: unknown dimension {dim!r}")
             if not isinstance(value, str) or value not in dims[dim]:
                 raise ValueError(f"{where}: exclude[{i}]: {dim} has no value {value!r}")
+    _seeds(space, where)
+
+
+def _seeds(space: dict, where: str) -> None:
+    """Refuse `space`'s ``seeds`` by name: not a list of non-negative
+    integers, listing none or a seed twice, or beside a block naming an
+    lmcache server, which each point reaches at a port of its own that the
+    runs of its seeds, started at once, would share."""
+    if "seeds" not in space:
+        return
+    seeds = space["seeds"]
+    ok = isinstance(seeds, list) and all(type(s) is int and s >= 0 for s in seeds)
+    _is(f"{where}: seeds", ok, "a list of send-order seeds, non-negative integers")
+    if not seeds:
+        raise ValueError(
+            f"{where}: seeds lists none; left out, each point runs once, under no "
+            "send-order seed"
+        )
+    if (twice := next((s for s in seeds if seeds.count(s) > 1), None)) is not None:
+        raise ValueError(f"{where}: seeds lists {twice} twice")
+    blocks = {"common": space.get("common", {})} | {
+        f"dimensions.{dim}.{value}": block
+        for dim, values in space.get("dimensions", {}).items()
+        for value, block in values.items()
+    }
+    if at := next(
+        (k for k, block in blocks.items() if "lmcache_server" in block), None
+    ):
+        raise ValueError(
+            f"{where}: seeds, and {at} names an lmcache server, which each point "
+            "reaches at a port of its own: the runs of its seeds, started at once, "
+            "would share it"
+        )
 
 
 def _budget(space: dict, where: str) -> None:

@@ -23,6 +23,12 @@ command's output is beside the directory, in ``<point>.log`` and
 ``<point>.lmcache.json``. With ``HARNESS_PYTHON``, the Python `client.sh` runs
 aiperf under, unset, no point runs, and each is listed with why.
 
+Under SPACE's ``seeds``, each point runs as above once per seed, into
+``runs/<point>-s<seed>``, its client under that send-order seed
+(`SEND_ORDER_SEED_ENV`), which its export then states, and its `deploy.sh`
+under it too and `FROM_ORDER_ENV` on, so the router LP's seed is drawn from
+it; its outcome is each seed's, by seed.
+
 Points start in SPACE's order, as many at once as this process's CPUs hold
 the widest point's ranks, each rank one CPU; each server draws its own ports,
 and an offloading point's lmcache server takes the point's own.
@@ -45,6 +51,7 @@ from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import serve
 from compass.tools.advice.check import CLIENT_SWITCHES
+from compass.tools.drive.router_seed import FROM_ORDER_ENV, SEND_ORDER_SEED_ENV
 
 #: Each point's run directory, under OUT; and the record of what ran in it.
 RUNS, RAN = "runs", "point.json"
@@ -76,7 +83,10 @@ def simulate(expansion: dict, judged: dict, found: dict, out: Path) -> dict:
             # Read once a point runs: a tree the check refused may be unreadable.
             tree = tree or git_tree_root("atom", str(serve.TREE))
             candidate = candidates[point["candidate"]]
-            plans.append(_plan(expansion, judged, candidate, point, tree, out))
+            plans += [
+                _plan(expansion, judged, candidate, point, tree, out, seed)
+                for seed in expansion["seeds"] or [None]
+            ]
     cpus = len(os.sched_getaffinity(0))
     at_once = max(1, cpus // max((plan["ranks"] for plan in plans), default=1))
     stopping = threading.Event()
@@ -95,21 +105,40 @@ def simulate(expansion: dict, judged: dict, found: dict, out: Path) -> dict:
             f"compass advice: stopped by signal {got[0]}; each finished point keeps "
             "its record, and a rerun skips it"
         )
+    points = {}
+    for plan, f in zip(plans, running):
+        if plan["seed"] is None:
+            points[plan["name"]] = f.result()
+        else:
+            seeds = points.setdefault(plan["name"], {"seeds": {}})["seeds"]
+            seeds[str(plan["seed"])] = f.result()
     outcome = {
         "host_cpu": compass_run.host_cpu(),
         "cpus": cpus,
         "at_once": at_once,
-        "points": {p["name"]: f.result() for p, f in zip(plans, running)},
+        "points": points,
     }
     (out / SIMULATED).write_text(json.dumps(outcome, indent=1) + "\n")
     return outcome
 
 
+def runs(held: dict) -> dict:
+    """A point's outcome `held` by its runs' seeds: each seed's, under seeds,
+    else its own, by None."""
+    return held.get("seeds", {None: held})
+
+
 def lines(outcome: dict) -> list[str]:
-    """`simulate`'s outcome as lines: each point's, then the CPU seconds the
-    finished points took and the machine they took them on."""
-    out = []
-    for name, held in outcome["points"].items():
+    """`simulate`'s outcome as lines: each point's, each seed's under seeds,
+    then the CPU seconds the finished ones took and the machine they took them
+    on."""
+    out, seeded = [], any("seeds" in held for held in outcome["points"].values())
+    ran = {
+        point if seed is None else f"{point} seed {seed}": held
+        for point, each in outcome["points"].items()
+        for seed, held in runs(each).items()
+    }
+    for name, held in ran.items():
         if held["state"] == "failed":
             tries = (
                 f"failed after {held['tries']} tries" if held["tries"] else "not run"
@@ -120,22 +149,33 @@ def lines(outcome: dict) -> list[str]:
         earlier = ", finished earlier" if held["skipped"] else ""
         cpu_s = f"{held['cpu_s']:.0f} CPU s"
         out.append(f"  {name}: finished in {held['run']}, {cpu_s}{earlier}")
-    finished = [p for p in outcome["points"].values() if p["state"] == "finished"]
+    finished = [p for p in ran.values() if p["state"] == "finished"]
     out.append(
-        f"{len(finished)} of {len(outcome['points'])} points finished, "
+        f"{len(finished)} of {len(ran)} {'runs' if seeded else 'points'} finished, "
         f"{sum(p['cpu_s'] for p in finished):.0f} CPU s, {outcome['at_once']} at "
         f"once on {outcome['cpus']} CPUs of {outcome['host_cpu']}"
     )
     return out
 
 
-def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out: Path):
-    """What `point` of `candidate` runs into `out`'s `RUNS`: its ``at``; as
-    ``ran``, the revision of `tree`, the tree that runs it, and its count of
-    uncommitted files, and its server's and its client's commands and
-    variables; and its ``ranks`` (`check.ranks`)."""
+def _plan(
+    expansion: dict,
+    judged: dict,
+    candidate: dict,
+    point: dict,
+    tree,
+    out: Path,
+    seed=None,
+):
+    """What `point` of `candidate` runs into `out`'s `RUNS`, under the
+    send-order `seed` where given: its ``name``, the point's, and ``seed``;
+    its ``at``, ``<point>-s<seed>`` under a seed; as ``ran``, the revision of
+    `tree`, the tree that runs it, and its count of uncommitted files, and its
+    server's and its client's commands and variables, the seed's among them;
+    and its ``ranks`` (`check.ranks`)."""
     held = judged["candidates"][candidate["name"]]
-    at, verdicts = out / RUNS / point["name"], held["points"][point["name"]]
+    at = out / RUNS / (point["name"] if seed is None else f"{point['name']}-s{seed}")
+    verdicts = held["points"][point["name"]]
     machine, store = expansion["machine"], held["store"]
     server, env = check.serving(machine, candidate, point, verdicts, store, at)
     workload, picked = expansion["workload"], expansion["workload"]["select"]
@@ -145,6 +185,11 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
     client_env = {"MODEL": expansion["model"], "TRACES": workload["traces"]}
     switched = switches(candidate, verdicts).items()
     client_env |= {k: v for k, v in switched if k in CLIENT_SWITCHES}
+    if seed is not None:
+        client_env[SEND_ORDER_SEED_ENV] = str(seed)
+        if candidate["deployment"] != "single":
+            # deploy.sh draws the router LP's seed from the send-order seed.
+            env = env | {SEND_ORDER_SEED_ENV: str(seed), FROM_ORDER_ENV: "1"}
     ran = {
         "tree": {"revision": tree.revision, "dirty": tree.dirty},
         "server": list(map(str, server)),
@@ -152,7 +197,8 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
         "client": list(map(str, [*client, "--stop"])),
         "client_env": client_env,
     }
-    return {"name": point["name"], "at": at, "ran": ran, "ranks": check.ranks(point)}
+    ranks = check.ranks(point)
+    return {"name": point["name"], "seed": seed, "at": at, "ran": ran, "ranks": ranks}
 
 
 def _record(plan: dict) -> dict | None:

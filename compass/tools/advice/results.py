@@ -36,6 +36,15 @@ refusal is a coverage report, every other ungraded.
   lacks; a point whose simulation failed, with why; and one whose run directory
   cannot be read. These three have no metrics and no mark.
 
+A point run under SPACE's ``seeds`` reads each seed's run directory as above:
+its metrics, pricing-method shares and extrapolated share are their means over
+the seeds, None where a seed has none, its SLO mark and the frontier read
+those means, and its row keeps each seed's own, ``seeds``, which the table
+shows after each metric's mean; a seed's coverage report makes it one, its
+refusal named by the seed. A seed that failed or whose directory cannot be
+read leaves the point with no metrics, why named by the seed. The run its row
+names is its first seed's.
+
 A P/D point's row also names its shape, the arguments its router ran with,
 the words after ``--router --`` in the server command its point's record
 (`simulate.RAN`) holds, and per side its share, the concurrency over the
@@ -547,6 +556,7 @@ def _row(
         "made_by": [],
         "laws": {side: v["run"] for side, v in laws.items() if "run" in v},
         "run": None,
+        "seeds": None,
     }
     if (shape := candidates[configuration]["deployment"]) != "single":
         # A pd point sizing planned shows its counts; one refused, none.
@@ -558,15 +568,25 @@ def _row(
     if held["state"] != "searchable":
         why = f"{held['state']}: {'; '.join(held['why'])}"
         return row | {"refusal": why, "made_by": held["made_by"]}
-    ran = outcome["points"][name]
-    if ran["state"] != "finished":
-        tried = f"failed after {ran['tries']} tries" if ran["tries"] else "not run"
-        return row | {"refusal": f"{tried}: {'; '.join(ran['why'])}"}
-    run = Path(ran["run"])
-    try:
-        row |= _measured(run)
-    except (OSError, ValueError) as unread:
-        return row | {"refusal": f"no metrics in {run}: {unread}"}
+    ran = simulate.runs(outcome["points"][name])
+    failed = []
+    for seed, one in ran.items():
+        if one["state"] != "finished":
+            tried = f"failed after {one['tries']} tries" if one["tries"] else "not run"
+            seeded = "" if seed is None else f"seed {seed} "
+            failed.append(f"{seeded}{tried}: {'; '.join(one['why'])}")
+    if failed:
+        return row | {"refusal": "; ".join(failed)}
+    measured = {}
+    for seed, one in ran.items():
+        run = Path(one["run"])
+        try:
+            measured[seed] = _measured(run) | {"run": str(run)}
+        except (OSError, ValueError) as unread:
+            return row | {"refusal": f"no metrics in {run}: {unread}"}
+    row |= measured[None] if None in measured else _pooled(measured)
+    # A seeded point's runs ran one deployment: its first seed's stands for it.
+    run = Path(next(iter(measured.values()))["run"])
     if row["shape"]:
         row["router"] = _router(run)
     if row["refusal"] and expansion["backend"] == compass_run.STEP_LINEAR:
@@ -623,6 +643,30 @@ def _router(run: Path) -> str:
     except (OSError, ValueError, KeyError):
         return "not stated"
     return shlex.join(server[server.index("--router") + 2 :])
+
+
+def _pooled(measured: dict) -> dict:
+    """A seeded point's fields from its runs' `measured` (`_measured`), by
+    seed: each metric's, each method's share's and the extrapolated share's
+    mean over the seeds, None where a seed has none; a coverage report where
+    a seed is one, its refusal each such seed's; and ``seeds``, `measured`."""
+    each = list(measured.values())
+
+    def mean(values: list):
+        return None if None in values else sum(values) / len(values)
+
+    pooled = {k: mean([m[k] for m in each]) for k in (*METRICS, "extrapolated_share")}
+    shares = [m["method_shares"] for m in each]
+    methods = (
+        None if None in shares else {g: mean([s[g] for s in shares]) for g in GROUPS}
+    )
+    refused = [f"seed {s}: {m['refusal']}" for s, m in measured.items() if m["refusal"]]
+    return pooled | {
+        "method_shares": methods,
+        "grading": "coverage report" if refused else "ungraded",
+        "refusal": "; ".join(refused) or None,
+        "seeds": measured,
+    }
 
 
 def _measured(run: Path) -> dict:
@@ -743,7 +787,7 @@ def _missed(row: dict, slo: dict) -> list[str]:
             missed.append(f"{metric} no value, bound {slo[bound]:g} {unit}")
         else:
             side = "under" if below else "over"
-            value = _shown(row, metric)
+            value = _shown({metric: row[metric]}, metric)
             missed.append(f"{metric} {value} {unit} {side} {slo[bound]:g} {unit}")
     return missed
 
@@ -759,8 +803,14 @@ def _dominates(a: dict, b: dict) -> bool:
 
 
 def _shown(row: dict, column: str) -> str:
-    """`row`'s `column` as the table shows it."""
+    """`row`'s `column` as the table shows it: a seeded row's metric as its
+    seeds' mean, then each seed's value."""
     value = row[column]
+    if column in METRICS and (seeds := row.get("seeds")):
+        each = ", ".join(
+            f"s{seed} {_shown(one, column)}" for seed, one in seeds.items()
+        )
+        return f"{_shown({column: value}, column)} ({each})"
     if value is None:
         return "-"
     if column in METRICS:
