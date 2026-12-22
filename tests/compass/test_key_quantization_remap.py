@@ -218,12 +218,11 @@ GLM53_MXFP4 = GLM53 | {
 
 def drafted_on_its_walk(atom_args) -> tuple:
     """`keyed` of the config ATOM's arguments `atom_args` resolve, its target
-    built as `--check` walks it (`validate.bound._build`), then once
+    built as `--check` walks it (`run.modules._build`), then once
     `run.modules.drafter` built its drafter on it, as ATOM builds it from the
     target's config; and the excludes the drafter added to the quant config."""
     from atom.compass.drive import runfile
-    from atom.compass.run.modules import drafter
-    from atom.compass.validate.bound import _build
+    from atom.compass.run.modules import _build, drafter
 
     engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
     with tempfile.TemporaryDirectory() as tmpdir:

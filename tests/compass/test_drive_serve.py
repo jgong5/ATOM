@@ -28,7 +28,7 @@ from test_spec_vendor import nvidia
 from atom.compass.backends.step_labels import CLOCK
 from atom.compass.drive import serve
 from atom.compass.memory.check import recorded
-from atom.compass.run import ENV
+from atom.compass.run import ENV, SUMMARY_FILE
 from compass.cost import node
 from compass.cost.node import GpuRefusal
 from compass.cost.records import LOG_FILE, READY_FILE, RUN_FILE, RUN_JSON, STEPS
@@ -520,6 +520,145 @@ def test_what_ignores_sigterm_is_killed_after_the_grace(monkeypatch):
     stubborn.stdout.readline()
     node._stop(stubborn.pid)
     assert stubborn.wait(timeout=5) == -signal.SIGKILL
+
+
+#: A server that writes the file `PLANTED_SUMMARY` names 5 s after SIGTERM and
+#: leaves, as a long window's co-hosted authority writes the run summary.
+SUMMARY_WRITER = """\
+import http.server, os, signal, sys, time
+record = os.environ["ATOM_COMPASS_PARITY_RECORD"]
+os.makedirs(record)
+open(record + "/dp0.engine.json", "w").close()
+
+def stop(*_):
+    time.sleep(5)
+    with open(os.environ["PLANTED_SUMMARY"], "w") as f:
+        f.write("{}")
+    os._exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+
+class Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+port = int(sys.argv[sys.argv.index("--server-port") + 1])
+http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
+"""
+#: `DRIVE` at a 1 s grace, with `serve`'s keyword arguments in JSON.
+DRIVE_GRACE_1 = """\
+import json, os, sys
+from compass.cost import node
+from compass.engines.atom.drive import gpu, serve
+node.STOP_GRACE_S = 1
+serve.SERVER = (sys.executable, sys.argv[1])
+serve.identity = lambda *args: {"identity": "planted"}
+gpu.PREFLIGHT = serve.Path(os.environ["PLANTED_PREFLIGHT"])
+kwargs = json.loads(sys.argv[3])
+kwargs["gpus"] = tuple(kwargs.get("gpus", ()))
+serve.serve(sys.argv[4:], sys.argv[2], **kwargs)
+"""
+
+
+@pytest.mark.parametrize("kind", ["co-hosted", "joined", "real"])
+def test_a_stop_keeps_the_run_summary_a_co_hosted_authority_writes_past_the_grace(
+    planted, kind
+):
+    """The named result: the server writes ``summary.json`` 5 s after the
+    command's SIGTERM, as `client.sh --stop` sends it, past a 1 s grace. Only a
+    server that co-hosts its authority writes the run summary, so only its
+    stop waits for it."""
+    out = planted / "out"
+    joined = {"out_dir": str(out), "clock_endpoint": "tcp://127.0.0.1:1"}
+    kwargs = {
+        "co-hosted": {"run": {}},
+        "joined": {"run": joined, "joined": True},
+        "real": {"gpus": [7]},
+    }[kind]
+    (planted / "writer.py").write_text(SUMMARY_WRITER)
+    env = dict(
+        os.environ, PYTHONPATH=str(TREE), PLANTED_SUMMARY=str(out / SUMMARY_FILE)
+    )
+    command = [sys.executable, "-c", DRIVE_GRACE_1, str(planted / "writer.py")]
+    driver = subprocess.Popen([*command, str(out), json.dumps(kwargs), *ARGS], env=env)
+    _ready(out, driver)
+    driver.send_signal(signal.SIGTERM)
+    assert driver.wait(timeout=60) == 0
+    assert (out / RUN_JSON).exists()
+    assert (out / SUMMARY_FILE).exists() == (kind == "co-hosted")
+
+
+#: Ignores SIGTERM, prints a line once it does, and sleeps 600 s.
+IGNORES_SIGTERM = """\
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print(flush=True)
+time.sleep(600)
+"""
+#: Starts `IGNORES_SIGTERM` as its child, prints the child's PID once it
+#: ignores SIGTERM, and sleeps 600 s; SIGTERM ends it.
+LEAVES_A_CHILD = f"""\
+import subprocess, sys, time
+c = subprocess.Popen([sys.executable, "-c", {IGNORES_SIGTERM!r}], stdout=subprocess.PIPE)
+c.stdout.readline()
+print(c.pid, flush=True)
+time.sleep(600)
+"""
+
+
+def test_a_leader_that_never_writes_is_killed_its_grace_before_the_client_s_wait(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "CLIENT_WAIT_S", 4)
+    stubborn = subprocess.Popen(
+        [sys.executable, "-c", IGNORES_SIGTERM],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    stubborn.stdout.readline()
+    start = time.monotonic()
+    node._stop(stubborn.pid, written=tmp_path / SUMMARY_FILE)
+    assert stubborn.wait(timeout=5) == -signal.SIGKILL
+    assert 3 <= time.monotonic() - start < 8
+
+
+def test_the_grace_holds_where_it_outlasts_the_client_s_wait_less_it(monkeypatch):
+    """A 2 s grace against a 3 s client wait: the bound on the summary wait,
+    1 s, does not cut the grace."""
+    monkeypatch.setattr(node, "STOP_GRACE_S", 2)
+    monkeypatch.setattr(node, "CLIENT_WAIT_S", 3)
+    stubborn = subprocess.Popen(
+        [sys.executable, "-c", IGNORES_SIGTERM],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    stubborn.stdout.readline()
+    start = time.monotonic()
+    node._stop(stubborn.pid)
+    assert stubborn.wait(timeout=5) == -signal.SIGKILL
+    assert time.monotonic() - start >= 2
+
+
+def test_a_leader_that_left_without_writing_holds_the_stop_no_longer_than_the_grace(
+    tmp_path, monkeypatch
+):
+    """The leader writes the file, so once it has exited nothing will: the
+    child it left, which ignores SIGTERM, is killed after the grace."""
+    monkeypatch.setattr(node, "STOP_GRACE_S", 1)
+    monkeypatch.setattr(node, "CLIENT_WAIT_S", 30)
+    leader = subprocess.Popen(
+        [sys.executable, "-c", LEAVES_A_CHILD],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    orphan = int(leader.stdout.readline())
+    start = time.monotonic()
+    node._stop(leader.pid, written=tmp_path / SUMMARY_FILE)
+    assert time.monotonic() - start < 15
+    assert leader.wait(timeout=5) == -signal.SIGTERM
+    assert not _running(orphan)
 
 
 def test_a_stop_lasts_until_kfd_has_freed_what_appeared_since_the_start(

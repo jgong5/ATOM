@@ -60,7 +60,7 @@ from statistics import fmean
 
 from compass.core.carriers import EPOCH_NS
 from compass.cost.json_file import read_json, read_jsonl
-from compass.cost.records import sides
+from compass.cost.records import CLIENT_RUN, sides
 from compass.engines.atom.run import (
     CLIENT_DIR,
     OP_GRAPH,
@@ -68,7 +68,6 @@ from compass.engines.atom.run import (
     STEP_LINEAR,
     SUMMARY_FILE,
 )
-from compass.tools.validate.runs import CLIENT_RUN
 
 RECORDS = "artifacts/profile_export.jsonl"
 SERVER_METRICS = "artifacts/server_metrics_export.json"

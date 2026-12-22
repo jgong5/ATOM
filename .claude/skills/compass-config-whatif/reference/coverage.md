@@ -282,9 +282,9 @@ A search (`compass advice SPACE OUT`, `scripts/compass/ADVICE.md`, the `compass-
 holds `model`, `machine`, `store`, `workload`, then `dimensions` and `exclude`, or a `budget` and its `layouts`;
 optionally `commit`, `calibration_config`, `backend`, `slo`, `common`. Blocks hold `args`, `env`,
 `per_concurrency`, `basis`, `departures`, `deployment` (`single`, `<x>p<y>d`, or `pd` for counts advice
-sizes), `prefill`/`decode`, `mooncake_store`, `lmcache_offload`, `lmcache_server`, `topology`
-(`compass/tools/advice/space.py`). A space file cannot set router arguments: the design's `router` block field
-is refused as unknown. ADVICE.md leaves early-handoff points out of a search: set `ATOM_PD_EARLY_HANDOFF=0` in
+sizes), `prefill`/`decode`, `mooncake_store`, `lmcache_offload`, `lmcache_server`, `topology`, `router`
+(`compass/tools/advice/space.py`); `router` is a P/D candidate's `atomesh launch` words after advice's own
+flags. ADVICE.md leaves early-handoff points out of a search: set `ATOM_PD_EARLY_HANDOFF=0` in
 each prefill side's `env`, since nothing in `compass advice` refuses one.
 `per_concurrency` is refused above one instance a side and on `pd`, and advice runs only at the head's ATOM
 digest.
@@ -349,8 +349,6 @@ Defaults that differ between the trees:
 Limits of `compass advice` for a what-if:
 - ADVICE.md leaves early-handoff points out until jgong5/ATOM#4426 and #4430 close, while `deploy.sh run`
   simulates early handoff with those two defects open;
-- its space file sets no router arguments (`compass/tools/advice/space.py` refuses a `router` block), so a
-  routing what-if runs by hand with `deploy.sh`;
 - it runs only at the head's ATOM digest.
 
 ## 9. Validated with `compass run --check`

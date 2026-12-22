@@ -202,7 +202,7 @@ MOVED = {
     "atom.compass.validate.__main__": "compass.tools.validate.__main__",
     "atom.compass.validate.bound": "compass.engines.atom.validate.bound",
     "atom.compass.validate.cost": "compass.tools.validate.cost",
-    "atom.compass.validate.curves": "compass.tools.validate.curves",
+    "atom.compass.validate.curves": "compass.tools.report.curves",
     "atom.compass.validate.project": "compass.tools.validate.project",
     "atom.compass.validate.runs": "compass.tools.validate.runs",
     "atom.compass.validate.stalls": "compass.tools.validate.stalls",

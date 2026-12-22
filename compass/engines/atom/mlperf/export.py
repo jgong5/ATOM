@@ -9,7 +9,7 @@
 - ``client/mlperf_turns.jsonl``: every turn sent, one `Request` a line, times
   in simulated seconds; `read_turns` reads them back.
 - ``artifacts/profile_export.jsonl``: one record per turn that ended, shaped as
-  aiperf's per-request records are where `compass.tools.validate.curves` reads
+  aiperf's per-request records are where `compass.tools.report.curves` reads
   them: ``metadata`` with ``benchmark_phase`` (``profiling`` for a window turn,
   ``tail`` for one issued after tracking stopped, which `curves.profiled`
   leaves out), ``request_start_ns`` and ``request_end_ns`` on the Compass clock

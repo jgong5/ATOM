@@ -154,7 +154,6 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "sglang.srt.utils.gc_utils",
             "sglang.srt.utils.numa_utils",
             "sglang.srt.utils.poll_timer",
-            "sglang.srt.utils.process",
             "sglang.srt.utils.scheduler_status_logger",
             "sglang.srt.utils.watchdog",
             "sglang.srt.weight_cache.daemon",
@@ -360,6 +359,9 @@ _KEPT_REAL = (
     ("sglang/srt/compilation/inductor_pass.py", "end_and_log", "time.perf_counter_ns",
      _OWN_WORK, 1),
     ("sglang/srt/utils/log_utils.py", "log_json", "datetime.datetime.now", _STAMP, 1),
+    ("sglang/srt/utils/process.py", "_wait_for_reap_or_raise", "time.monotonic",
+     ("the deadline of a real wait for killed processes to exit, which runs at "
+      "shutdown, after the run's +inf grant"), 3),
     ("sglang/srt/model_loader/weight_utils.py", "_run_prefetch", "time.perf_counter",
      _OWN_WORK, 2),
     ("sglang/srt/managers/lpm_opportunity.py", "competition_opportunity", "time.perf_counter",
