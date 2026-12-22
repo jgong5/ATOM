@@ -11,14 +11,14 @@
 #
 # Runs on the docker host. The container is MVP_CONTAINER (default
 # compass_mvp_<engine>), made by mvp_env.sh when absent; one present must
-# import compass from this tree. The run file is roofline_nogpu.sh's, from
+# import compass and compass_harness from this tree. The run file is roofline_nogpu.sh's, from
 # roofline_nogpu/mi308x.json and roofline_nogpu/readings.json, for the engine.
 #
 # Takes MODEL (Qwen3-8B's directory; its config.json and tokenizer are copied
 # in, no weights), TRACES (cc-traces-256k's traces.jsonl), SESSIONS (default
 # 1), DURATION_S (aiperf's --benchmark-duration, default 60), WAIT_S (seconds
-# a server has to start, and each process to leave once aiperf has, default
-# 600) and OUT (default a new temporary directory), which gets each run's
+# a server has to start, aiperf has past DURATION_S, and each process to leave
+# once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
 # directory, run1 and run2, and clock_scan.txt.
 # Prints MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n> and exits
 # with <rc>: DIGESTS_EQUAL is 1 when both runs wrote the same step table, n is
@@ -50,8 +50,10 @@ name=${MVP_CONTAINER:-compass_mvp_$engine}
 run_in() { docker exec -w / "$name" "$@"; }
 
 [ -n "$(docker ps -aq --filter "name=^${name}\$")" ] || MVP_CONTAINER=$name "$here/mvp_env.sh" "$engine"
-compass=$(run_in python3 -c 'import compass; print(compass.__file__)')
-[[ $compass == "$root"/* ]] || { echo "mvp: $name imports compass from $compass" >&2; exit 92; }
+for mod in compass compass_harness; do
+    file=$(run_in python3 -c "import $mod; print($mod.__file__)")
+    [[ $file == "$root"/* ]] || { echo "mvp: $name imports $mod from $file" >&2; exit 92; }
+done
 
 # The engine's installed package; SGLang's is editable, and its modules are
 # named only with its source on sys.path.
@@ -102,18 +104,15 @@ spec |= {
 json.dump(spec, open(out, "w"), indent=1)
 EOF
 
-# One run, in the container: ENGINE DIR WORK WAIT_S DURATION_S WIDTH...
+# One run, in the container: LIB ENGINE DIR WORK WAIT_S DURATION_S WIDTH...
 serve=$(
     cat <<'EOF'
 set -u
-engine=$1 dir=$2 work=$3 wait_s=$4 duration=$5
-shift 5
+. "$1"
+engine=$2 dir=$3 work=$4 wait_s=$5 duration=$6
+shift 6
 mkdir "$dir" && cd "$dir"
-read -r clock port < <(python3 -c 'import socket
-socks = [socket.socket() for _ in range(2)]
-for s in socks:
-    s.bind(("127.0.0.1", 0))
-print(*(s.getsockname()[1] for s in socks))')
+clock=$(compass_held_port) port=$(compass_held_port)
 export ATOM_COMPASS_RUN=$dir/run.json ATOM_COMPASS_CLOCK_ENDPOINT=tcp://127.0.0.1:$clock
 # The run is one client run: its end is the run's finish, where the step table
 # is written and every process leaves.
@@ -147,7 +146,7 @@ done
 grep -q "Application startup complete" server.log || { echo "mvp: no server in $dir after $i s" >&2; exit 1; }
 # aiperf reads the tokenizer from the model directory, which it refuses offline.
 (unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
-    AIPERF_DATASET_MMAP_BASE_PATH=$dir AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec timeout "$wait_s" \
+    AIPERF_DATASET_MMAP_BASE_PATH=$dir AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec timeout "$((wait_s + duration))" \
         python3 -m aiperf profile --url "127.0.0.1:$port" --model "$work/model" --tokenizer "$work/model" \
         --input-file "$work/traces" --artifact-dir "$dir/artifacts" --export-level raw \
         --endpoint-type chat --custom-dataset-type weka_trace --concurrency 1 --benchmark-duration "$duration" \
@@ -165,7 +164,7 @@ EOF
 )
 for n in 1 2; do
     rc=0
-    run_in bash -c "$serve" serve "$engine" "$work/run$n" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" \
+    run_in bash -c "$serve" serve "$root/scripts/compass/_lib.sh" "$engine" "$work/run$n" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" \
         "${width[@]}" || rc=$?
     docker cp -q "$name:$work/run$n" "$out/"
     [ $rc = 0 ] || { echo "mvp: run $n exited $rc, see $out/run$n" >&2; exit $rc; }

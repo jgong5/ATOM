@@ -242,7 +242,8 @@ def test_a_chunked_transfer_behind_the_router_lp_sends_to_both_and_drains_each_r
     prefill, decode
 ):
     """The router sends each request on to a prefill and a decode frontend,
-    and takes each prefill reply in on a hop of its own, sending nothing on."""
+    takes each prefill reply in on a hop of its own, sending nothing on, and
+    takes a prefill refusal in on one more, ``answer``, sending it to traffic."""
     table = prefill_decode_table(
         admission_s=ADMIT,
         ipc_s=IPC,
@@ -261,12 +262,13 @@ def test_a_chunked_transfer_behind_the_router_lp_sends_to_both_and_drains_each_r
         "traffic->router:http": (T, R, R_IN, "thread"),
         **{
             f"frontend-{s}->router:{kind}": (LpId(f"frontend-{s}"), R, R_IN, "thread")
-            for sides, kind in ((ps, "relay"), (ds, "stream"))
+            for sides, kind in ((ps, "relay"), (ps, "answer"), (ds, "stream"))
             for s in sides
         },
     }
     hops_out = {
         "router->traffic:stream": (R, T, STREAM + ROUTER - R_IN, "inline"),
+        "router->traffic:answer": (R, T, STREAM + ROUTER - R_IN, "inline"),
         **{
             f"router->frontend-{s}:http": (
                 R,
