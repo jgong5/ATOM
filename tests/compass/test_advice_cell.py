@@ -253,9 +253,9 @@ M31_C64 = {
 }
 #: The margins #5032 searched under.
 M5032 = _margins(closed=0.048, estimate=0.213, stability=0.19)
-#: Scenario 28's outcomes at 8 GPUs: TTFT p90 at most 5 s with no refusal, and
+#: #5032's outcomes at 8 GPUs: TTFT p90 at most 5 s with no refusal, and
 #: tokens a second a GPU.
-SCENARIO_28 = {
+M5032_C64_OUTCOMES = {
     ("TP1.PP4-DEP2-mtp", (1, 1)): (False, 63510.5),
     ("TEP1.PP4-DEP2-mtp", (1, 1)): (False, 63555.5),
     ("TP1.PP4-DP2-mtp", (1, 1)): (False, 61430.8),
@@ -276,7 +276,7 @@ def test_while_none_meets_a_round_tries_the_sides_not_yet_taken_first():
     cell = _cell(M31_C64, _lanes(64, 490_645.0), ONE_NODE, margins=M5032)
     outcomes = {}
     while taken := cell.plan(outcomes):
-        outcomes |= {k: SCENARIO_28.get(k, (False, None)) for k in _keys(taken)}
+        outcomes |= {k: M5032_C64_OUTCOMES.get(k, (False, None)) for k in _keys(taken)}
 
     assert cell.levels == [6, 8]
     tried = ("TEP2", "TP2", "TEP4.ICP", "TP4.ICP", "TEP4", "TP4", "DEP4", "DP4")
