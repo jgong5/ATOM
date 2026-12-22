@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""`validate.bound.walked`, the walk `compass run --check` and `compass
+"""`run.modules.walked`, the walk `compass run --check` and `compass
 validate` read a server's modules from, over Kimi-K3 at TP8 on a host with no
 driver: under decode context parallelism, and under a DSpark draft of 7.
 
@@ -20,7 +20,7 @@ import pytest
 from test_run_modules_dspark_k3 import DRAFT, TREE
 from test_run_modules_kimi_k3 import CONFIG
 
-#: `bound.walked` over the ATOM arguments argv gives, `gfx950` declared, with
+#: `modules.walked` over the ATOM arguments argv gives, `gfx950` declared, with
 #: the vision tower's config set on ATOM's config as
 #: `test_run_modules_kimi_k3` sets it: ATOM reads it through the checkpoint's
 #: own configuration code, which a directory holding config.json alone lacks.
@@ -28,7 +28,7 @@ WALK = """
 import dataclasses, json, pathlib, sys
 from types import SimpleNamespace
 from atom.compass.capture import forward
-from atom.compass.validate import bound
+from atom.compass.run import modules
 
 read = forward._config
 
@@ -41,7 +41,7 @@ def with_vision(model, tp, atom_args):
     return config
 
 forward._config = with_vision
-walked = bound.walked(sys.argv[1:], "gfx950")
+walked = modules.walked(sys.argv[1:], "gfx950")
 print(json.dumps([dataclasses.asdict(m) for m in walked]))
 """
 

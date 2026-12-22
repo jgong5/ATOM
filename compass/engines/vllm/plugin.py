@@ -5,24 +5,34 @@
 
 `general`, a ``vllm.general_plugins`` entry, installs the clock hooks; vLLM
 calls it once in every process it starts. Under a run it also installs the LP
-runtime of the API server (``frontend``), as ``vllm serve`` dispatches, and of
-the engine core (``engine``), as the engine core is constructed, each
-before its loop starts, and wires each process's sockets to its channels. The
-API server's run starts once its engine client is built, the engine core's as
-its busy loop starts. `platform`, a ``vllm.platform_plugins`` entry, names `Platform`,
-vLLM's ROCm platform answering the run's device from its machine spec, so a
-simulated run needs no driver. Without a run file (`compass.core.runfile.ENV`)
-both return at once and vLLM runs as it would.
+runtime of the API server (``frontend``), as ``vllm serve`` dispatches, of
+each engine core (``engine``, or ``engine-dp<r>`` per DP rank), as the engine
+core is constructed, and of the DP coordinator (``coordinator``), whose process
+runs `_coordinator`, each before its loop starts, and wires each process's
+sockets to its channels. A TP worker's process holds no runtime: its engine
+core charges the step (`_charge`). The API server's startup is answered
+outside the run; as it starts serving (`entry.serve_http`), each engine core
+starts its run (`START_RUN`), then the server. The coordinator's run starts
+once every engine core has subscribed to it.
+
+`platform`, a ``vllm.platform_plugins`` entry, names `Platform`, vLLM's ROCm
+platform answering the run's device from its machine spec, so a simulated run
+needs no driver. Without a run file (`compass.core.runfile.ENV`) both return
+at once and vLLM runs as it would.
 """
 
 import asyncio
+import collections
 import functools
 import math
 import multiprocessing
 import os
 import queue
 import threading
+from concurrent.futures import Future
 from unittest import mock
+
+import zmq
 
 import compass.engines
 from compass.core import hooks, runfile
@@ -31,8 +41,12 @@ from compass.core.clock.channels import FRONTEND
 from compass.core.clock.identity import LpId
 from compass.core.clock_transport import connect
 from compass.engines.vllm.clock_modules import CLOCK_MODULES
+from compass.engines.vllm.topology import COORDINATOR
 
 ENGINE = LpId("engine")
+#: The engine core's utility the API server calls as it starts serving: the
+#: engine LP's run starts at the next get of its input queue.
+START_RUN = "compass_start_run"
 #: The API server's timers that do not keep the run alive: its engine-error
 #: watchdog and its periodic stats log.
 DAEMON_TIMERS = frozenset({"watchdog_loop", "lifespan.<locals>._force_log"})
@@ -53,24 +67,47 @@ def general() -> None:
     run = runfile.spec()
     if run is None:
         return
+    name = multiprocessing.current_process().name
     if multiprocessing.parent_process() is None:
         _serve(run)
-    elif multiprocessing.current_process().name == "EngineCore":
-        _engine(run)
+    elif name.startswith("EngineCore"):
+        _engine(run, _engine_lp(run, name))
+
+
+def _engine_lp(run: dict, name: str) -> LpId:
+    """The LP of the engine core process `name`: ``engine`` for vLLM's one
+    ``EngineCore``, ``engine-dp<r>`` for its ``EngineCore_DP<r>``."""
+    dp = run.get("data_parallel_size", 1)
+    rank = name.removeprefix("EngineCore_DP")
+    if dp == 1 and name == "EngineCore":
+        return ENGINE
+    if dp > 1 and rank.isdigit() and int(rank) < dp:
+        return LpId(f"engine-dp{rank}")
+    raise ValueError(
+        f"engine core process {name!r} under a run file whose data_parallel_size "
+        f"is {dp}: the topology is the run file's, so serve at its DP width"
+    )
 
 
 def _serve(run: dict) -> None:
     # Not at plugin load: vLLM runs its model inspection in a subprocess that
     # loads the plugins too, and is no API server.
-    from vllm.entrypoints.cli.serve import ServeSubcommand
+    from vllm.entrypoints.cli import serve as serve_module
 
-    cmd = ServeSubcommand.cmd
+    cmd = serve_module.ServeSubcommand.cmd
 
     def serve(args):
         _frontend(run)
         return cmd(args)
 
-    ServeSubcommand.cmd = staticmethod(serve)
+    def run_multi_api_server(args):
+        raise ValueError(
+            f"{args.api_server_count} API servers: the vLLM adapter's topology "
+            "declares one, so serve with --api-server-count 1"
+        )
+
+    serve_module.ServeSubcommand.cmd = staticmethod(serve)
+    serve_module.run_multi_api_server = run_multi_api_server
 
 
 def _runtime(lp: LpId, run: dict) -> clock.LPRuntime:
@@ -81,12 +118,7 @@ def _runtime(lp: LpId, run: dict) -> clock.LPRuntime:
 
 
 def _frontend(run: dict) -> None:
-    if run.get("data_parallel_size", 1) != 1:
-        raise ValueError(
-            f"the run file's data_parallel_size is {run['data_parallel_size']}; "
-            "the vLLM adapter installs no runtime in the DP coordinator, so it "
-            "serves one engine core"
-        )
+    dp = run.get("data_parallel_size", 1)
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import envs
@@ -122,15 +154,29 @@ def _frontend(run: dict) -> None:
     )
     rt = _runtime(FRONTEND, run)
     from vllm.entrypoints.launchers import app as app_module
+    from vllm.entrypoints.launchers.api_server import entry
     from vllm.renderers import base as renderers
-    from vllm.v1.engine import core_client
+    from vllm.v1.engine import coordinator, core_client
 
     bind = core_client.get_engine_zmq_bind_addresses
 
+    # The input ROUTER and the output PULL are each one socket every engine core shares.
     def get_engine_zmq_bind_addresses(*args, **kwargs):
         addresses = bind(*args, **kwargs)
-        clock.name_endpoints(0, addresses.inputs[0], "", addresses.outputs[0])
+        rt.endpoints[addresses.inputs[0]] = _ranks("request", dp)
+        rt.endpoints[addresses.outputs[0]] = _ranks("output", dp)
         return addresses
+
+    coordinator_init = coordinator.DPCoordinator.__init__
+
+    def dp_coordinator_init(self, parallel_config, enable_wave_coordination=True, **kw):
+        if enable_wave_coordination:
+            raise ValueError(
+                "a MoE model's DP ranks step in lockstep waves; the vLLM adapter's "
+                "topology declares DP ranks that step on their own"
+            )
+        coordinator_init(self, parallel_config, enable_wave_coordination, **kw)
+        rt.endpoints[self.stats_publish_address] = ("stats", "subscribe")
 
     middleware = app_module.init_entrypoints_middleware
 
@@ -150,21 +196,87 @@ def _frontend(run: dict) -> None:
         executor = asyncio.get_running_loop().executor
         return executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)
 
-    make_client = core_client.EngineCoreClient.make_async_mp_client
+    serve = entry.serve_http
 
-    # Its run starts with the engine client built: the client's first sends
-    # are stamped, as the engine core, idle in its run, waits on them.
-    def make_async_mp_client(*args, **kwargs):
-        client = make_client(*args, **kwargs)
+    # The server's startup asks its engine cores outside the run: the traffic
+    # LP joins once the server listens, and until then holds every LP's clock
+    # under its first request's hop. Each engine core, then the server, starts
+    # its run as the server starts serving.
+    async def serve_http(app, *args, **kwargs):
+        await app.state.engine_client.engine_core.call_utility_all_async(START_RUN)
         rt.start_run()
-        return client
+        return await serve(app, *args, **kwargs)
 
     core_client.get_engine_zmq_bind_addresses = get_engine_zmq_bind_addresses
-    core_client.EngineCoreClient.make_async_mp_client = staticmethod(
-        make_async_mp_client
-    )
+    entry.serve_http = serve_http
+    coordinator.DPCoordinator.__init__ = dp_coordinator_init
+    coordinator.DPCoordinatorProc.run_coordinator = staticmethod(_coordinator)
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
     renderers._SwappableExecutor.submit = submit
+
+
+def _ranks(kind: str, dp: int) -> tuple[str, ...]:
+    return tuple(f"{kind}#dp{r}" for r in range(dp))
+
+
+def _coordinator(**kwargs) -> None:
+    """The DP coordinator process's target in place of vLLM's, which it then
+    runs: vLLM loads no plugin there, so this installs the clock hooks and the
+    ``coordinator`` LP's runtime, and wires its front publish socket and its
+    stats PULL. The socket the engine cores subscribe to stays pyzmq's: a
+    dense model's coordinator only answers their subscriptions on it, before
+    the run."""
+    hooks.install(CLOCK_MODULES)
+    run = runfile.spec()
+    rt = _runtime(LpId(COORDINATOR), run)
+    rt.endpoints |= {
+        kwargs["front_publish_address"]: ("subscribe", "stats"),
+        kwargs["back_output_address"]: _ranks("stats", run["data_parallel_size"]),
+    }
+    from vllm.v1.engine import coordinator
+
+    coordinator.zmq = _CoordinatorZmq(coordinator.zmq, rt)
+    coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
+
+
+class _CoordinatorZmq:
+    """The coordinator module's `zmq`: the clock hooks', except `Poller`, which
+    vLLM makes once every engine core has subscribed; it starts the run."""
+
+    def __init__(self, shim, rt: clock.LPRuntime) -> None:
+        self.shim, self.rt = shim, rt
+
+    def __getattr__(self, name: str):
+        return getattr(self.shim, name)
+
+    def Poller(self) -> "_Poller":
+        self.rt.start_run()
+        return _Poller(self.rt)
+
+
+class _Poller(clock.WrappedPoller):
+    """The coordinator's poller: a poll is an idle point until a channel
+    socket's arrival or its timeout on the LP clock, as `WrappedSocket.poll`'s.
+    A socket no channel carries is not polled."""
+
+    def register(self, sock, flags: int = zmq.POLLIN) -> None:
+        if isinstance(sock, clock.WrappedSocket):
+            self.socks.append(sock)
+
+    def poll(self, timeout: int | None = None) -> list[tuple]:
+        rt = self.rt
+        bound = math.inf if timeout is None else rt.now + timeout / 1000.0
+        while True:
+            for s in self.socks:
+                s.settle()
+            ready = [(s, zmq.POLLIN) for s in self.socks if s.ready()]
+            if ready or rt.now >= bound:
+                return ready
+            rt.next_event(bound if rt.holds_work() else math.inf, bound)
+            if rt.now == math.inf:
+                # The run is over, and a clock read would raise: vLLM stops
+                # the coordinator with the server.
+                threading.Event().wait()
 
 
 def _no_send_floor() -> None:
@@ -174,8 +286,8 @@ def _no_send_floor() -> None:
     )
 
 
-def _engine(run: dict) -> None:
-    rt = _runtime(ENGINE, run)
+def _engine(run: dict, lp: LpId) -> None:
+    rt = _runtime(lp, run)
     from vllm.v1.engine.core import EngineCoreProc
 
     relayed = threading.Event()
@@ -184,8 +296,14 @@ def _engine(run: dict) -> None:
     busy_loop = EngineCoreProc.run_busy_loop
 
     def process_input_sockets(self, input_addresses, *args):
-        clock.name_endpoints(0, input_addresses[0], "", self.addresses.outputs[0])
+        r = self.engine_index
+        clock.name_endpoints(r, input_addresses[0], "", self.addresses.outputs[0])
         relay = clock.relay_queue(self.vllm_config.parallel_config)
+        if self.addresses.coordinator_output is not None:
+            relay.__class__, relay.out = _Relay, relay.wsock.ch
+            relay.stats = clock.channel_of(rt, f"stats#dp{r}")
+            rt.endpoints[self.addresses.coordinator_output] = f"stats#dp{r}"
+            rt.relays[relay.stats] = relay
         while not self.output_queue.empty():
             relay.put(self.output_queue.get_nowait())
         self.output_queue = relay
@@ -198,20 +316,99 @@ def _engine(run: dict) -> None:
 
     def run_busy_loop(self):
         self.input_queue.__class__ = _IdleQueue
-        rt.start_run()
+        _charge(self.model_executor, rt)
         return busy_loop(self)
 
     EngineCoreProc.process_input_sockets = process_input_sockets
     EngineCoreProc.process_output_sockets = process_output_sockets
     EngineCoreProc.run_busy_loop = run_busy_loop
+    setattr(EngineCoreProc, START_RUN, _start_run)
+
+
+def _charge(executor, rt: clock.LPRuntime) -> None:
+    """Charge each step `executor` runs on `rt`, the engine LP's clock, at the
+    price its output carries (`runner.Priced`).
+
+    A step is dispatched with its batch and runs after the step before it on
+    the device; its output is ready when the clock reaches its end.
+    """
+    dispatched: collections.deque[float] = collections.deque()
+    finish = -math.inf
+    execute, sample = executor.execute_model, executor.sample_tokens
+
+    def ready(output):
+        nonlocal finish
+        seconds = getattr(output, "seconds", None)
+        if seconds is not None:
+            finish = max(dispatched.popleft(), finish) + seconds
+            if finish > rt.now:
+                rt.advance_to(finish)
+        return output
+
+    def whole(out, then):
+        return _Whole(out, then) if isinstance(out, Future) else then(out)
+
+    def execute_model(scheduler_output, non_block=False):
+        if scheduler_output.total_num_scheduled_tokens:
+            dispatched.append(rt.now)
+        return whole(execute(scheduler_output, non_block), lambda out: out)
+
+    def sample_tokens(grammar_output, non_block=False):
+        return whole(sample(grammar_output, non_block), ready)
+
+    executor.execute_model, executor.sample_tokens = execute_model, sample_tokens
+
+
+class _Whole(Future):
+    """`future`'s result passed through `then`, taken when it is asked for.
+
+    It has no ``poll``, so the engine core waits on a step whole: the output
+    is ready at the step's end on the LP clock, and inputs that arrive during
+    the step are handled before the next schedule, as at TP1.
+    """
+
+    def __init__(self, future: Future, then) -> None:
+        super().__init__()
+        self.future, self.then = future, then
+
+    def result(self, timeout=None):
+        if not self.done():
+            self.set_result(self.then(self.future.result()))
+        return super().result(timeout)
+
+
+class _Relay(clock.RelayQueue):
+    """An engine core's relay queue under a DP coordinator: its request counts,
+    the items it puts for client -1, go on its ``stats#dp<r>`` channel, through
+    its socket to the coordinator, and all else on its output channel."""
+
+    def put(self, item) -> None:
+        ch = self.stats if isinstance(item, tuple) and item[0] == -1 else self.out
+        stamp = self.rt.stamp_send(ch) if self.rt.in_run else (None, None)
+        self.q.put((ch, stamp, item))
+
+    put_nowait = put
+
+
+def _start_run(self) -> None:
+    # Answered outside the run: a reply stamped in it would reach a server
+    # outside its own.
+    self.input_queue.starting = True
 
 
 class _IdleQueue(queue.Queue):
-    """The engine core's input queue in the run: a blocking get of an empty
-    queue is the engine LP's idle point until a request is in it."""
+    """The engine core's input queue: once the API server has called
+    `START_RUN`, its next get starts the engine LP's run, in which a blocking
+    get of an empty queue is the engine LP's idle point until a request is in
+    it."""
+
+    starting = False
 
     def get(self, block=True, timeout=None):
         rt = clock.installed()
+        if self.starting and not rt.in_run:
+            self.starting = False
+            rt.start_run()
         # `idle` waits from its second call of a pass that made no clock call.
         while block and rt.in_run and self.empty() and not clock.idle(lambda: math.inf):
             pass
@@ -239,7 +436,7 @@ def _platform() -> type:
     # else from torch, which takes a driver.
     props = mock.Mock(gcnArchName=arch)
     with mock.patch.object(torch.cuda, "get_device_properties", return_value=props):
-        from vllm.platforms import rocm
+        from vllm.platforms import interface, rocm
     if rocm._GCN_ARCH != arch:
         raise ValueError(
             f"vLLM's ROCm platform read arch {rocm._GCN_ARCH} from this host, and "
@@ -262,6 +459,15 @@ def _platform() -> type:
         @classmethod
         def device_count(cls) -> int:
             return count
+
+        @classmethod
+        def get_device_communicator_cls(cls) -> str:
+            # vLLM's base communicator, on the TP group's CPU group: no device.
+            return interface.Platform.get_device_communicator_cls()
+
+        @classmethod
+        def set_device(cls, device) -> None:
+            pass  # a TP worker's output thread sets its device, and it has none
 
     return Platform
 

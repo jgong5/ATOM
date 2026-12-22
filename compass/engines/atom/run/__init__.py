@@ -674,6 +674,26 @@ def what_if(run: dict) -> dict:
     return out
 
 
+def less_what_if(run: dict) -> dict:
+    """The run file `run` without its `WHAT_IF` keys, where `what_if` reads
+    them: `HOST_SKIP` each host entry's and stage part's ``skip``, any other
+    key itself."""
+    out = {k: v for k, v in run.items() if k not in WHAT_IF}
+    if "host" in out:
+        hosts = [_unskipped(h) for h in entries(out, "host")]
+        out["host"] = hosts if isinstance(out["host"], list) else hosts[0]
+    return out
+
+
+def _unskipped(part: dict) -> dict:
+    """A host entry, or a stage part of one, without its ``skip``, each of its
+    stage parts' too."""
+    out = {k: v for k, v in part.items() if k != "skip"}
+    if part.get("stages"):
+        out["stages"] = [_unskipped(p) for p in part["stages"]]
+    return out
+
+
 def what_if_refusal(run: dict) -> str | None:
     """Why every grader refuses a run whose run.json is `run`: each `what_if`
     key the run file it holds as ``run_file`` sets, or `run` itself where it

@@ -9,10 +9,11 @@ requests aiperf sends at one instant (COMPASS_HARNESS_SEND_ORDER_SEED).
 Each POINT_DIR is a point `compass advice` finished (OUT/runs/<point>, its
 point.json). Each seed's run goes into OUT/runs/<point>-s<seed>: the point's
 recorded server and client commands and variables, its directory swapped for
-the new one, the seed in the client's variables, and the tree that runs it
-read afresh, as advice records it. Each is tried as advice tries a point
-(`simulate._simulated`: up to TRIES from a fresh directory, point.json written
-once finished); a run whose point.json records what it would run is skipped.
+the new one, under the seed as a space's `seeds` run it (`simulate.seeded`),
+and the tree that runs it read afresh, as advice records it. Each is tried as
+advice tries a point (`simulate._simulated`: up to TRIES from a fresh
+directory, point.json written once finished); a run whose point.json records
+what it would run is skipped.
 AT_ONCE runs at a time (default 3). Run it inside the CPU container with
 env.sh sourced, from /, at nice 19. Grade each seed against the real run with
 scripts/compass/one_real.py REAL SIM...: it prints each seed's errors.
@@ -43,9 +44,7 @@ def plan(point_dir: Path, seed: int, out: Path, tree=None) -> dict:
         return [str(at) if a == old else a for a in args]
 
     ran = dict(ran, server=swap(ran["server"]), client=swap(ran["client"]))
-    ran["client_env"] = dict(
-        ran["client_env"], COMPASS_HARNESS_SEND_ORDER_SEED=str(seed)
-    )
+    ran = simulate.seeded(ran, seed)
     if tree is None:
         from atom.compass.artifacts.provenance import git_tree_root
         from atom.compass.drive import serve

@@ -380,13 +380,19 @@ class TestAnswer:
                 {"router_in_s": 0.001, "stream_bypass": True},
                 "frontend-D->router:final",
             ),
+            (
+                "frontend-P",
+                {"router_in_s": 0.001, "chunked": True},
+                "frontend-P->router:answer",
+            ),
             ("frontend-P", {}, "frontend-P->traffic:answer"),
             ("frontend-D", {}, "frontend-D->traffic:stream"),
         ],
-        ids=["P-router", "D-router", "D-bypass", "P", "D"],
+        ids=["P-router", "D-router", "D-bypass", "P-chunked", "P", "D"],
     )
     def test_a_pd_refusal_is_stamped_on_its_way_to_traffic(self, me, pd, channel):
-        """With the router LP or without it, under a stream bypass or not."""
+        """With the router LP or without it, under a stream bypass or a chunked
+        transfer or neither."""
         table = prefill_decode_table(
             admission_s=0.54e-3,
             ipc_s=0.001,
@@ -402,23 +408,6 @@ class TestAnswer:
         arrival = 1.0 + table.lookahead(channel)
         assert rt.send_log == [(channel, 0, arrival)]
         assert start["headers"] == [answer_header(arrival, 0, channel)]
-
-    def test_a_chunked_prefill_s_refusal_is_not_stamped(self):
-        """Under a chunked transfer the router drains prefill's reply, so its
-        refusal has no channel to traffic."""
-        table = prefill_decode_table(
-            admission_s=0.54e-3,
-            ipc_s=0.001,
-            stream_s=STREAM_S,
-            router_s=0.004,
-            kv_write_req_s=0.001,
-            router_in_s=0.001,
-            chunked=True,
-        )
-        rt = LPRuntime(LpId("frontend-P"), table, conn=None)
-        rt.start_run()
-        start, *_ = _answered(rt, ("router->frontend-P:http", 0))
-        assert start["headers"] == [] and rt.send_log == []
 
 
 def test_a_new_connection_mark_rides_last_in_the_compass_entry():

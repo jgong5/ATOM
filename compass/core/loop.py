@@ -18,13 +18,16 @@ on, `classify` sorts every job by name: the engine's (its ``service_jobs`` and
 is a wait job passed straight through, since a channel event completes it and
 zero simulated time is right; anything else is refused, so a job the engine
 later adds to the pool is reported, not timed as free.
-A service job's result reaches its coroutine at ``c_k``, through ``call_at``.
-Its job's thread posts the placement that sets that timer; a result due once
-placed fires the loop turn after the one the post lands in, which follows the
-wall. Under ``COMPASS_LOOP_PLACE_ON_LOOP=1`` (`PLACE_ON_LOOP_ENV`) the thread
-only wakes the loop, and a job is placed on the loop's own turns: by a charge
-on the loop thread, which waits for every open job, or once the loop is idle at
-its instant, so the turn a result fires in follows the LP clock alone.
+A service job's result reaches its coroutine at ``c_k``, through ``call_at``,
+set when the job is placed: by default only at the loop's deterministic points
+(`LP_PLACE_ENV`, below). Under ``COMPASS_LP_PLACE=0`` its job's thread posts
+the placement that sets that timer; a result due once placed fires the loop
+turn after the one the post lands in, which follows the wall. Under
+``COMPASS_LOOP_PLACE_ON_LOOP=1`` (`PLACE_ON_LOOP_ENV`, which takes
+``COMPASS_LP_PLACE=0``) the thread only wakes the loop, and a job is placed on
+the loop's own turns: by a charge on the loop thread, which waits for every
+open job, or once the loop is idle at its instant, so the turn a result fires
+in follows the LP clock alone.
 
 A thread serving a station job reads the clock as the job's start plus the
 service charged so far (`compass.core.runtime.current_job_time`).
@@ -95,20 +98,21 @@ a loop charge, which places every job submitted so far before it holds the
 lock (`charge`), or at the loop's idle point at its LP instant
 (`CompassSelector.select`: no callback ready), which places them too, then
 inserts the timers of the frames the output threads ended, in (completion,
-channel, seq) order, once no frame is with an output thread. Without it a
+channel, seq) order, once no frame is with an output thread. Under ``0`` a
 job is placed, and a frame's timer set, in whichever loop iteration first
 handles its thread's post, among that instant's other work, so the order of
-results due at one instant followed the wall (wuhuikx/LLM-Booster#752: IRS hi c307 runs on two
+results due at one instant follows the wall (wuhuikx/LLM-Booster#752: IRS hi c307 runs on two
 hosts, or on one at two loads, part at a station server-free time). With
 ``COMPASS_STATION_TRACE=1`` (`STATION_TRACE_ENV`) the station's submits,
 placements, loop holds, moved completions and frame timers are written, on the
 LP clock, to ``station.trace`` in the frontend's step record.
 
-``COMPASS_LP_PLACE=2`` places station jobs as ``1`` does and inserts the ended
-frames' timers at EVERY iteration of the loop (`CompassSelector.select`, with a
-callback ready or not), not only at its idle point: a thread's post runs in the
-loop's next iteration, after the callback that was running, as asyncio and
-uvloop run a ``call_soon_threadsafe`` callback, not once the loop next has
+``COMPASS_LP_PLACE=2``, the default (unset or empty), places station jobs as
+``1`` does and inserts the ended frames' timers at EVERY iteration of the loop
+(`CompassSelector.select`, with a callback ready or not), not only at its idle
+point: a thread's post runs in the loop's next iteration, after the callback
+that was running, as asyncio and uvloop run a ``call_soon_threadsafe``
+callback, not once the loop next has
 nothing ready (wuhuikx/LLM-Booster#752 IRSW3 w1c16: under ``1`` a D frontend's frames waited out
 a chain of body-parse callbacks, >1 ms past the next iteration for 0.86% of
 them, at most 254 ms). The frames there are exactly those handled by then:
@@ -351,9 +355,9 @@ GIL_PRUNE_EVERY = 4096
 #: (`HttpChannel`); unset, empty or ``0``: neither, as before.
 ADMIT_ENV = "COMPASS_HTTP_ADMIT"
 
-#: ``1``: the tokenizer station's placements and the output threads' frame
-#: posts take effect only at deterministic points of the loop (module
-#: docstring); unset, empty or ``0``: as before.
+#: ``2`` (unset or empty) or ``1``: the tokenizer station's placements and the
+#: output threads' frame posts take effect only at deterministic points of the
+#: loop (module docstring); ``0``: in whichever loop iteration takes the post.
 LP_PLACE_ENV = "COMPASS_LP_PLACE"
 #: ``1``: a frontend recording its steps writes the station's events, on the
 #: LP clock, to ``station.trace`` beside them (a diagnostic; it charges nothing).
@@ -361,9 +365,9 @@ STATION_TRACE_ENV = "COMPASS_STATION_TRACE"
 
 
 def lp_place() -> int:
-    """`LP_PLACE_ENV`: ``1`` (frames timed at the idle point) or ``2`` (at every
-    loop iteration) on, ``0`` / unset / empty off; anything else is refused."""
-    raw = os.environ.get(LP_PLACE_ENV) or "0"
+    """`LP_PLACE_ENV`: ``2`` (frames timed at every loop iteration; unset or
+    empty) or ``1`` (at the idle point) on, ``0`` off; anything else is refused."""
+    raw = os.environ.get(LP_PLACE_ENV) or "2"
     if raw not in ("0", "1", "2"):
         raise ValueError(f"{LP_PLACE_ENV}={raw!r}; it takes 0, 1 or 2")
     return int(raw)
@@ -793,7 +797,8 @@ class SimExecutor(ThreadPoolExecutor):
         if self.lp and self.on_loop:
             raise ValueError(
                 f"{LP_PLACE_ENV} and {PLACE_ON_LOOP_ENV} each place a station job "
-                "at a loop point of their own; set one"
+                f"at a loop point of their own; {LP_PLACE_ENV} is {self.lp} "
+                f"(2 when unset): set {LP_PLACE_ENV}=0 to use {PLACE_ON_LOOP_ENV}"
             )
         on = (os.environ.get(STATION_TRACE_ENV) or "0") == "1"
         if on and (record := part("record_dir")()):
@@ -1236,9 +1241,6 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: the two later steps' loop seconds
         # (`SimExecutor._uv_step`), set by the first HTTP request's channel.
         self.uv_step_s: tuple[float, float] | None = None
-        # Under it, a released request not yet read holds the loop's idle
-        # point (`unread_holds`).
-        self.uv_unread = intake_uvloop()
         # Per output thread: its width-1 station, its open job, and the callbacks
         # that job posted.
         self.detok = threading.local()
@@ -1644,17 +1646,6 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 default=None,
             )
 
-    def unread_holds(self) -> bool:
-        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, whether a released request
-        is not yet read, so the loop is not idle at this instant: a poll
-        phase or a turn that `SimExecutor.placed` lets go on finds every
-        request released by then waiting, as `_polls` and `_give_turns` state,
-        however late on the wall the sender's socket brought its bytes (the
-        router stamps a request as it places it and writes it afterwards, so
-        the clock can release it first). Without it (the turn path) it holds
-        nothing, as before."""
-        return self.uv_unread and self.unread() is not None
-
 
 class CompassSelector(selectors.DefaultSelector):
     """The loop's one blocking point: a socket wait, or a next-event request."""
@@ -1717,10 +1708,16 @@ class CompassSelector(selectors.DefaultSelector):
             ready = super().select(0)
             if ready or loop.time() >= deadline:
                 return ready
-            # A positive timeout: nothing is ready or due, the loop is idle now.
+            # A positive timeout: nothing is ready or due, the loop is idle now,
+            # unless a released request is not yet read, so that a poll phase or
+            # a turn that `SimExecutor.placed` lets go on finds every request
+            # released by then waiting, as `_polls` and `_give_turns` state,
+            # however late on the wall the sender's socket brought its bytes
+            # (the router stamps a request as it places it and writes it
+            # afterwards, so the clock can release it first).
             if (
                 not loop.handing_over()
-                and not loop.unread_holds()
+                and loop.unread() is None
                 and loop.executor.idle()
             ):
                 return ready
@@ -2234,7 +2231,8 @@ class HttpChannel:
     its turn: the turns of a burst pass on the wall one tokenizer job at a
     time, and a client whose send stalls on an unread socket past its
     ``TCP_USER_TIMEOUT`` (aiperf's default is 30 s) drops the connection. The
-    app gets the received body messages again from its ``receive``.
+    app gets the received body again from its ``receive``, as one message
+    (`_one_message`).
 
     Released requests take their turns in the order their bodies are in, the
     real frontend reading every socket at once: each one's arrival plus its own
@@ -2243,7 +2241,9 @@ class HttpChannel:
     the same in every run (`compass_harness.traffic_lp`). Each turn goes to the
     first of those waiting once the loop is idle at its instant
     (`CompassEventLoop.turn`), and the loop is not idle until every request
-    released by then is waiting (`CompassEventLoop.handing_over`): a request
+    released by then is waiting (`CompassEventLoop.handing_over`), its bytes
+    read however late on the wall the router writes them
+    (`CompassSelector.select`): a request
     released while others wait, such as a burst's part the traffic LP sends
     after a grant at the same instant, takes its place among them, and which
     requests are ordered together never depends on the wall. So a burst sent
@@ -2399,9 +2399,9 @@ class HttpChannel:
     4.8 ms and the rest 0.74 ms apart, so prefill's first forward closed its
     next batch on 58 requests where the real one took 95. A relayed request
     (decode's) keeps its turn. The requests that go on together take their
-    bodies as one message each (`_one_message`), so they reach their template
-    jobs in turn order, never in the order the harness's own socket split
-    their bodies on the wall.
+    bodies as one message each (`_one_message`, on every intake path), so
+    they reach their template jobs in turn order, never in the order the
+    harness's own socket split their bodies on the wall.
 
     A request comes on a new connection unless the router's pool to this
     server holds one idle no longer than its 50 s (`_connection`: the
@@ -2598,8 +2598,9 @@ class HttpChannel:
                 order = (ready.result(), arrival, seq, ch)
                 async with contextlib.nullcontext() if uv else loop.turn(order):
                     # A request counts as handled only once nothing about it
-                    # still waits on the socket.
-                    body = await reading
+                    # still waits on the socket. Its app takes the body read
+                    # as one message (`_one_message`).
+                    body = _one_message(await reading)
                     cancelled = cancel_seq(body[0].get("body", b""))
                     nbytes = sum(len(m.get("body", b"")) for m in body) + extra
                     taken[0] = nbytes
@@ -2639,8 +2640,6 @@ class HttpChannel:
                                 new=self._connection(at, (ch, seq)),
                             )
                         )
-                        # its app takes the body read as one message (`_one_message`)
-                        body = _one_message(body)
                     if service and cancelled is None and not uv:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
@@ -3019,21 +3018,22 @@ def _no_read_charge(read: UvRead, n: int) -> None:
 
 
 def _one_message(body: list[dict]) -> list[dict]:
-    """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, the body messages `body` of a
-    request the poll phases have read to its end, as its app takes them: one
-    ``http.request`` with every byte and no more to come. uvicorn's receive
-    hands its app every body byte buffered since the app's last receive in one
-    message (uvicorn 0.54 protocols/http/h11_impl.py
-    ``RequestResponseCycle.receive``), and the model's
-    reads (`uv_reads`) are all made before the app goes on. The messages
-    `_body_messages` took off the harness's socket split the body as that
-    socket happened to deliver it on the wall; replayed one by one, the
-    requests a poll phase lets go on together would interleave through their
-    app's await on each receive (Starlette's ``BaseHTTPMiddleware.__call__``,
-    its ``call_next``'s ``receive_or_disconnect``) by that split, and reach
-    the station, their template and tokenizer jobs, in its order rather than
-    in turn order. A body that ends otherwise (a disconnect) is kept as
-    read."""
+    """The body messages `body` of a request read to its end, as its app
+    takes them: one ``http.request`` with every byte and no more to come.
+    uvicorn's receive hands its app every body byte buffered since the app's
+    last receive in one message (uvicorn 0.54 protocols/http/h11_impl.py
+    ``RequestResponseCycle.receive``), and the model reads a body whole (under
+    ``COMPASS_HTTP_INTAKE_UVLOOP=1`` its reads, `uv_reads`, are all made)
+    before the app goes on. The messages `_body_messages` took off the
+    harness's socket split the body as that socket happened to deliver it on
+    the wall, and the app awaits once more on each receive (Starlette's
+    ``BaseHTTPMiddleware.__call__``, its ``call_next``'s
+    ``receive_or_disconnect``). Replayed one by one, they would set by that
+    split where the app's template job reaches the station among the loop's
+    other work at its instant: among the requests a poll phase lets go on
+    together, or, on the turn path, among the stream events of the frames
+    drained as its turn ends, each charged on the loop. A body that ends
+    otherwise (a disconnect) is kept as read."""
     if len(body) < 2 or any(m.get("type") != "http.request" for m in body):
         return body
     whole = b"".join(m.get("body", b"") for m in body)
@@ -3048,6 +3048,7 @@ SEND_FLOOR_ENV = "COMPASS_SEND_FLOOR"
 #: once the loop is idle at its instant, never by its thread's post: the loop
 #: turn a post lands in follows the wall, and the timer of a result due once
 #: placed fires the turn after the one that sets it (`SimExecutor._serve`).
+#: It takes ``COMPASS_LP_PLACE=0`` (`LP_PLACE_ENV`), which places jobs too.
 PLACE_ON_LOOP_ENV = "COMPASS_LOOP_PLACE_ON_LOOP"
 
 

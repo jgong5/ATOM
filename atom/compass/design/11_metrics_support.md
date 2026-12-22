@@ -729,8 +729,11 @@ So the backfill export **reuses ATOM's exact collector code** and passes the vir
 timestamp; the live `/metrics` path passes nothing and lets the scraper stamp. One
 collector, two serializations, no custom format code — which is what "reuse the
 infrastructure and add nothing" should mean in practice. *Since the instruments landed
-(D73):* their samples come from `MultiProcessCollector.merge` over an LP's own files, which
-the writer stamps, and prometheus_client's OpenMetrics serializer, 0.25.0 as ATOM pins it,
+(D73):* their samples are the families of `FAMILIES` as `MultiProcessCollector.merge`
+returns them over an LP's own files, read by `_Files` in
+`compass/engines/atom/run/metrics.py`, which parses each file's entries once, as the file
+grows, and accumulates them with prometheus_client's own `_accumulate_metrics` (#5258). The
+writer stamps them, and prometheus_client's OpenMetrics serializer, 0.25.0 as ATOM pins it,
 keeps the colon of an `atom:` sample name only with `escaping=ALLOWUTF8` (D74, *Revised*).
 
 ---

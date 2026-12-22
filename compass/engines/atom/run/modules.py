@@ -374,10 +374,12 @@ split prefill is not priced under: a drafter, two-batch overlap.
 """
 
 import dataclasses
+import tempfile
 
 import torch
 
-from compass.cost.work import CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
+from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
+from compass.engines import _is
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -799,6 +801,77 @@ def drafter(config):
     return model if not standalone or _standalone(model) else None
 
 
+def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 0):
+    """ATOM's config for its arguments, and the model it builds on the meta
+    device with no driver, `arch` declared (aiter's MLA planner's arch probe
+    too, which an MLA layer asks as it builds under decode context
+    parallelism or at few query heads), its quantization config's layer
+    names remapped to the model's modules first, as `model_setup.get_model`
+    remaps them (GLM-5.3-Flash's KDA in-projection fusion reads them), its
+    post-load hooks run as a simulated run's are, under its prefill
+    context-parallel group, its key's quantization pinned as a simulated
+    runner pins it (`pin_quantization`). Above one pipeline stage, stage
+    `stage`'s config and model, built as that stage's ranks build it."""
+    from atom.config import set_current_atom_config
+    from atom.utils import resolve_obj_by_qualname
+    from compass.engines.atom.capture import driverless
+    from compass.engines.atom.capture.forward import _config
+    from compass.engines.atom.run.step_grid import pin_quantization
+    from compass.engines.atom.runner.overrides import (
+        FactoriesOnMeta,
+        process_weights_after_loading,
+    )
+
+    driverless.install(tmpdir, arch)
+    driverless._mla_arch_as(arch)
+    driverless._prebuilt_kept(arch)
+    config = _config(model, tp, atom_args)
+    config.parallel_config.pipeline_parallel_rank = stage
+    driverless.group(
+        config.tensor_parallel_size,
+        config.parallel_config.data_parallel_size,
+        config.pipeline_parallel_size,
+        stage,
+        config.prefill_context_parallel_size,
+    )
+    set_current_atom_config(config)
+    from atom.models.registry import support_model_arch_dict
+
+    model_class = resolve_obj_by_qualname(
+        support_model_arch_dict[config.hf_config.architectures[0]]
+    )
+    config.quant_config.remap_layer_name(
+        config.hf_config,
+        packed_modules_mapping=getattr(model_class, "packed_modules_mapping", {}),
+        quant_exclude_name_mapping=getattr(
+            model_class, "quant_exclude_name_mapping", {}
+        ),
+    )
+    torch.set_default_dtype(config.torch_dtype)
+    with FactoriesOnMeta():
+        tree = model_class(config)
+        process_weights_after_loading(tree)
+    pin_quantization(config)
+    return config, tree
+
+
+def walked(atom_args, arch: str, stage: int = 0) -> list:
+    """The modules `walk` reads off the model a server's ATOM
+    arguments `atom_args` build, `arch` declared, and off its block drafter
+    (`drafter`), as a simulated run walks them; above one pipeline
+    stage, stage `stage`'s, built at its own stage rank (`_build`). It declares
+    a device process-wide, so it runs in a process of its own."""
+    from compass.engines.atom.drive import runfile
+
+    engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
+    with tempfile.TemporaryDirectory(prefix="compass-walk-") as tmpdir:
+        config, tree = _build(
+            engine.model, engine.tensor_parallel_size, kept, arch, tmpdir, stage
+        )
+        drafted = drafter(config)
+    return walk(tree, drafted)
+
+
 def _standalone(drafted) -> bool:
     """Whether `drafted` is a standalone DSpark draft."""
     return _is(drafted, DRAFT_MODEL) and not _is(drafted, DSPARK, V4_DSPARK)
@@ -1087,13 +1160,6 @@ def _last_stage() -> bool:
     from aiter.dist.parallel_state import get_pp_group
 
     return get_pp_group().is_last_rank
-
-
-def _is(module, *names: str) -> bool:
-    """Whether `module`'s class is, or derives from, a class of `names`."""
-    return any(
-        f"{c.__module__}.{c.__qualname__}" in names for c in type(module).__mro__
-    )
 
 
 def _exactly(module, name: str) -> bool:
@@ -1937,7 +2003,9 @@ def _moe(module, name, parent):
     `ATOM_PCP_MOE_MERGE` folds that group into the MoE group's (`merged`).
     Under expert parallelism over a data-parallel group, `wire` is what
     MoRI's dispatch sends, as ATOM resolves it, and what its combine sends
-    back. A merged MoE's own all-reduce runs over the TP group alone.
+    back; without it, what the group's gather sends, and bf16, which its
+    reduce-scatter sends back. A merged MoE's own all-reduce runs over the TP
+    group alone.
 
     The products read activations at the format of the kernel the method runs.
     Its Triton experts under expert parallelism, and its fused SiLU ones
@@ -2011,7 +2079,17 @@ def _moe(module, name, parent):
         leaves = _is(parent, M3 + "MiniMaxM3MoE")
         reduces = dims[6] > 1 or getattr(parent, "reduce_results", not leaves)
         group = ranks // merge if reduces else 1
-        return Module(name, "moe", dims, fmt, group, fused, act=act, merged=merge > 1)
+        wire = (ACT, ACT)
+        if dims[6] > 1:
+            # A DP gather sends its rows in the method's routed-rows wire, or
+            # as the model made them (`pack_routed_rows`).
+            gathered = sends.dtype if sends else module.moe_config.in_dtype
+            wire = (FORMATS.get(gathered), ACT)
+            if not wire[0]:
+                return None
+        return Module(
+            name, "moe", dims, fmt, group, fused, act=act, wire=wire, merged=merge > 1
+        )
     from atom.model_ops.fused_moe.routed_rows import resolve_routed_rows_wire
 
     mori = config.requested_all2all_backend in ("auto", "mori") and not (

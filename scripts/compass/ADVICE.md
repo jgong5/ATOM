@@ -109,6 +109,7 @@ Take each field from what the user asks for:
 | `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
 | `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)) |
+| `seeds` | left out, unless the user compares send orders, as a routing what-if's paired seeds: a list of send-order seeds, such as `[0, 1, 2, 3]`. Each point then runs once per seed, its client under `COMPASS_HARNESS_SEND_ORDER_SEED` and a P/D deployment's router LP seeded from it; a space with a point offloading to an lmcache server takes none |
 
 Then the configurations. One dimension whose values are whole configurations, as
 the DeepSeek-V4-Pro template's `config`, fits any list of configurations. Several
@@ -144,6 +145,13 @@ real-run command. Copy its server command into blocks by these rules.
   commands share goes into the block's own `args` and `env`, what one side alone
   takes into its `prefill` or `decode` block. A recipe with several instances of
   a side is [xPyD](#xpyd-x-prefill-and-y-decode-instances).
+- **The router's arguments**, on a P/D candidate, are the block's `router`: a
+  list of `atomesh launch` words its points' router takes after `compass
+  advice`'s own flags, such as `["--dp-aware", "--cache-threshold", "0.8"]`.
+  Two blocks of one candidate give it one list or none, and a single-node
+  candidate takes none. A word `deploy.sh run` refuses for a simulated router,
+  such as `--prefill`, a limiter or a wall-clock bound, refuses the candidate
+  at its start.
 - **A variant that adds to another**, as the single-node recipe's LMCache variant
   adds variables to the DP attention one, is written whole in its own value.
 - **An LMCache server's command** (`lmcache server ...`) goes into the block's
@@ -187,7 +195,7 @@ when every candidate's recipe sets it:
 | `PYTHONUNBUFFERED` | unset: it orders log lines, not the engine's work |
 | `--block-size`, on a DeepSeek-V4 checkpoint | unset: ATOM sets 256 on any DeepSeek-V4 checkpoint, so the recipe's value has no effect |
 | `ATOM_KV_OFFLOAD_EXTRA_CONFIG`, when it names only the LMCache server's host and port | unset: compass advice sets it to each point's own lmcache server, whose host and port it assigns |
-| the router's `--policy` | unset, not the recipe's: compass advice starts the router with its own flags, the same for every candidate; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does |
+| the router's `--policy` | unset where the block gives no `router`: compass advice starts the router with its own flags, then the block's `router`; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does |
 
 Some things a recipe sets are no instance's and take no departure: the rest of
 the router's command (`deploy.sh` starts it, with `compass advice`'s flags), the
@@ -298,7 +306,8 @@ it has ended, so the simulation prints nothing until its last point ends:
    `OUT/runs/<point>/point.json` appears as each point finishes. At the end,
    each prints `<point>: finished in <dir>, <s> CPU s`, or `failed after 2
    tries` with each try's reason, then a total line. A rerun skips a finished
-   point.
+   point. Under `seeds`, each seed's run is `OUT/runs/<point>-s<seed>/`,
+   printed as `<point> seed <seed>`.
 4. **The results**, in `OUT/results.json`: the SLO, the backend and the result
    table, each row with its SLO mark; the printed lines add the command that
    makes what each coverage report lacks. Nothing is recommended.
@@ -436,8 +445,10 @@ designed real 1P1D records of the pair, fitted by IRSW4's tools
 command into `OUT/cal/<candidate>`. It takes the space's `calibration_config`,
 a config's name in `pair/`, as `dsv41`, or an absolute path; each side's cards,
 the prefill side's first, its ATOM arguments and its own variables, as the check
-resolved its key; the router's arguments; the space's traces; the candidate's
-`mooncake_store` as `STORE_ENTRY`; and the store:
+resolved its key; `compass advice`'s own router flags
+(`compass/engines/atom/advice/check.py::ROUTER`), never a block's `router`; the
+space's traces; the candidate's `mooncake_store` as `STORE_ENTRY`; and the
+store:
 
 ```
 AITER_LOG_LEVEL=WARNING ... TRACES=... MODEL=... PREFILL_GPU=0,1 DECODE_GPU=2,3,4,5 PREFILL_ARGS='...' DECODE_ARGS='...' PREFILL_ENV='...' ROUTER_ARGS='--backend atom ...' STORE_ENTRY=<the Store's entry> STORE=<the shared store> <T>/scripts/compass/pair/calibrate.sh OUT/cal/4p4d <T>/scripts/compass/pair/dsv41.json
@@ -488,6 +499,10 @@ No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
 beside its covered load, and a row on a side pair's laws each side's verdict and
 its figures past 5% ([xPyD](#xpyd-x-prefill-and-y-decode-instances)).
+Under `seeds`, a row's metrics are its seeds' means, each shown before each
+seed's value, such as `512.3 (s0 498.1, s1 526.5)`; the mark and the frontier
+read the means, and a seed's coverage report or failed run is the row's, named
+by its seed.
 
 **The dashboard.** The same run writes `OUT/dashboard.html` and prints
 `the dashboard in OUT/dashboard.html`: one static page of the search, opened
@@ -553,10 +568,10 @@ its results, its calibration included.
   moves over; cell X's names the link its 1P1D record's own writes were fitted
   to. Without one, every transfer is priced on the intra-node link.
 - **The router** starts with `compass advice`'s own flags
-  (`compass/engines/atom/advice/check.py::ROUTER`), and atomesh's default policy,
-  `cache_aware`, chooses among the instances; the recipe's router command is
-  left out (What a space file leaves out). Above one instance a side,
-  `deploy.sh` runs the router as LP `router`, from the binary `ATOMESH` names,
+  (`compass/engines/atom/advice/check.py::ROUTER`), then the candidate's
+  `router`; without one, atomesh's default policy, `cache_aware`, chooses among
+  the instances, the recipe's router command left out (What a space file leaves
+  out). Above one instance a side, or with `--dp-aware`, `deploy.sh` runs the router as LP `router`, from the binary `ATOMESH` names,
   and refuses one built from an uncommitted tree or from router source other
   than the searched tree's `atom/mesh`, as the containers'
   `/usr/local/bin/atomesh` is. Build it in the clone with the image's
@@ -720,17 +735,23 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   <b1>, estimate <b3>`.
 - **The walk.** Rounds of three open deployments, each within 1 + s, not
   simulated, its bound above B\* or with no B\* yet, the highest estimated
-  throughput per GPU first, until none is open. A simulated point past a
-  bound of its own prints `<point> passed its <bound> bound: ...`, and each
-  skip resting on that bound reads `, unproven`. With no deployment within
-  1 + s, the first round takes three of the deployments no other beats, and
-  later ones B\*'s one-smaller deployments.
+  throughput per GPU first, until none is open. After a round in which no
+  simulated point meets the SLO, and while none does, a round takes first
+  the open deployments holding a side no deployment taken holds, one taken
+  earlier in the round counting, each why naming its level and `tries
+  <side>, ...`, then the rest in that order. A side is a role, its layout
+  and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`. A
+  simulated point past a bound of its own prints `<point> passed its
+  <bound> bound: ...`, and each skip resting on that bound reads
+  `, unproven`. With no deployment within 1 + s, the first round takes
+  three of the deployments no other beats, and later ones B\*'s
+  one-smaller deployments.
 - **The ceiling.** A cell simulates at most 12 points. Stopped there with a
   deployment still open, it prints `the walk stopped at the 12-point
   ceiling: each open deployment is not proven`, each such one reading `open
   at the 12-point ceiling, not proven: its bound <b>`. Where no simulated
-  point meets the SLO, one left open there may meet it
-  ([#5318](https://github.com/jgong5/ATOM/issues/5318)).
+  point meets the SLO, one left open there may still meet it: the walk took
+  each side it had not tried first, not every deployment.
 - **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
   metric: each pair's inputs and judged rows, the levels, each round's
   points and why, each simulated deployment's layouts, counts, GPUs of the
