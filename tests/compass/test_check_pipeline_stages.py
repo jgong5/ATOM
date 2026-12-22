@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """`compass run --check`'s walk of the modules the step roofline leaves
-unclassified (`drive.lacking._unclassified`, over `validate.bound.walked`), on
+unclassified (`drive.lacking._unclassified`, over `run.modules.walked`), on
 a pipeline-parallel side: GLM-5.3 at four stages of TP 1, and at two stages of
 TP 2, under a `VLLM_PP_LAYER_PARTITION` builds each stage at its own stage
 rank, every layer walked once, on the stage the partition gives it; a side at
@@ -21,7 +21,6 @@ from test_backend_step_roofline_dsa import GLM53, MTP3, PRODUCER
 
 from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
 from atom.compass.drive import lacking
-from atom.compass.validate import bound
 from compass.cost import node
 
 LEFT = (
@@ -74,7 +73,7 @@ def stand_in(monkeypatch):
         ]
 
     monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
-    monkeypatch.setattr(bound, "walked", walked)
+    monkeypatch.setattr("atom.compass.run.modules.walked", walked)
     return built
 
 

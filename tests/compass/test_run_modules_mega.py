@@ -53,7 +53,7 @@ BUILD = """
 import dataclasses, json, sys
 mode, root = sys.argv[1], sys.argv[2]
 tp, args = json.loads(sys.argv[3])
-from atom.compass.validate.bound import _build
+from atom.compass.run.modules import _build
 config, tree = _build(root + "/model", tp, args, "gfx950", root)
 from atom.compass.run.modules import walk
 

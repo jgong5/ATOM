@@ -8,7 +8,7 @@ than the simulated one counted, and the simulated KV pool came out larger.
 
 The published V4.1-Flash config builds at DTP2 with the submission's KV and
 index planes, on a declared gfx950 with no driver, its post-load hooks run as a
-simulated run's are (`validate.bound._build`). A meta device's properties are
+simulated run's are (`run.modules._build`). A meta device's properties are
 refused, as torch refuses them on a host with a GPU, so the arch the pack sees
 is the declared device's. The build owns its process because the driverless
 declarations are process-global; each backend `ATOM_DSV41_MHC_BACKEND` names
@@ -48,7 +48,7 @@ def on_a_host(*args, **kwargs):
 
 
 driverless.install = on_a_host
-from atom.compass.validate.bound import _build
+from atom.compass.run.modules import _build
 
 args = ["--enable-dp-attention", "--kv_cache_dtype", "fp8", "--index-cache-dtype",
         "fp4", "--method", "dspark", "--num-speculative-tokens", "5"]
