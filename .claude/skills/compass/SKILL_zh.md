@@ -53,7 +53,7 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 | 给一个配置拟合 law，或者部署变了要调整校准 | 3. 校准，只用 law | [`compass-calibration`](../compass-calibration/SKILL.md) skill；一对 P/D 两侧看 [PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-用-irsw4-校准每一对-pd-两侧) |
 | 仿真和真跑差多少 | 4. 仿真对实测 | 一次真跑：`scripts/compass/one_real.py` 的 docstring 和 [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md)；两次以上：[README.md 的 `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) 和 [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) 第 6 步 |
 | 用户自己的 ATOM 树，它的 ATOM digest 和 head 的不同 | 5. 自己的树，只用 law | [PD_CONFIG_SEARCH_zh.md 的在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真) |
-| 改一个或几个设置（ATOM 参数或环境变量、router 阈值、负载）会对部署有什么影响，哪些设置对它重要，或者某个改动在 Compass 里要花什么代价 | 6. what-if | [`compass-config-whatif`](../compass-config-whatif/SKILL_zh.md) skill，哪种后端都可以 |
+| 改一个或几个设置（ATOM 参数或环境变量、router 阈值、负载）会对部署有什么影响，哪些设置对它重要，或者某个改动在 Compass 里要花什么代价 | 6. what-if | [`compass-whatif`](../compass-whatif/SKILL_zh.md) skill，哪种后端都可以 |
 
 一个需求对上两行时，比如先仿真一个 case、再想寻优，就依次走；问用户先走哪个。
 
@@ -94,7 +94,7 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 
 ### 6. what-if
 
-`compass-config-whatif` 给每个改动定档：在基线的 law 上直接可算（free）、不计价（unpriced）、要新读数（readings）、
+`compass-whatif` 给每个改动定档：在基线的 law 上直接可算（free）、不计价（unpriced）、要新读数（readings）、
 要校准（calibration）或被拒绝（refused），并在每一侧用 `compass run --check` 证明。比较很多 P/D 配比或布局是路线 2 的寻优。
 
 ## 不在范围内

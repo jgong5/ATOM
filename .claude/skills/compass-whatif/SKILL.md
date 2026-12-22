@@ -1,9 +1,9 @@
 ---
-name: compass-config-whatif
+name: compass-whatif
 description: Plan, run and read a Compass configuration what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload. Knows which ATOM parameters move performance, by what mechanism and in which direction, and what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it. Use when asked what-if, what if, which settings matter, change a setting, tier, unpriced, re-key, recalibrate, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 参数调优仿真, 路由策略对比, or a P/D ratio question that changes a few named settings.
 ---
 
-# compass-config-whatif
+# compass-whatif
 
 This skill takes an agent from "what if we changed X" to a simulated answer it can defend. It owns what
 the other Compass skills do not: which ATOM settings move performance and how (the catalog in

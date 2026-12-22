@@ -1,6 +1,6 @@
 > 本文件是同目录 `SKILL.md`（英文，agent 加载的版本）的中文翻译，内容一致。
 
-# compass-config-whatif：用 Compass 做配置类 what-if
+# compass-whatif：用 Compass 做配置类 what-if
 
 本 skill 把"如果把 X 改了会怎样"变成一个站得住的仿真答案。它负责其他 Compass skill 不管的这些事：
 - 哪些 ATOM 配置影响性能、怎么影响（`reference/` 下的参数目录）；

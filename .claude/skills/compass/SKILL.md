@@ -70,7 +70,7 @@ skill.
 | fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) |
 | how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
-| what one or a few changed settings would do to a deployment (an ATOM argument or variable, a router threshold, the workload), which settings matter for it, or what a change costs in Compass | 6. a what-if | the [`compass-config-whatif`](../compass-config-whatif/SKILL.md) skill, under any backend |
+| what one or a few changed settings would do to a deployment (an ATOM argument or variable, a router threshold, the workload), which settings matter for it, or what a change costs in Compass | 6. a what-if | the [`compass-whatif`](../compass-whatif/SKILL.md) skill, under any backend |
 
 An ask that fits two rows, such as one case the user then wants searched, takes them in
 turn; ask which comes first.
@@ -120,7 +120,7 @@ roofline did not serve its tree (its *Limits the case met*).
 
 ### 6. A what-if
 
-`compass-config-whatif` tiers each change: free on the baseline's laws, unpriced, new readings, a
+`compass-whatif` tiers each change: free on the baseline's laws, unpriced, new readings, a
 calibration, or refused, proved with `compass run --check` on each side. Many P/D ratios or
 layouts are route 2's search.
 

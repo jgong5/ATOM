@@ -12,10 +12,10 @@ The owner answered its grilling on 2026-12-21
 `origin/feature/atomcompass_new` @ `3e7e1a24d`. Its tasks are cut from *Summary*.
 
 What ATOM's settings do and what each costs in Compass is the
-[`compass-config-whatif`](../../../.claude/skills/compass-config-whatif/SKILL.md) skill's,
+[`compass-whatif`](../../../.claude/skills/compass-whatif/SKILL.md) skill's,
 landed by [#5189](https://github.com/jgong5/ATOM/pull/5189) for
 [#5087](https://github.com/jgong5/ATOM/issues/5087): its tiers, its catalog and
-[`reference/coverage.md`](../../../.claude/skills/compass-config-whatif/reference/coverage.md),
+[`reference/coverage.md`](../../../.claude/skills/compass-whatif/reference/coverage.md),
 which this topic links and never restates. This topic settles the rest: which runs are
 what-ifs and how they stay apart from graded ones, the three assumption switches A2 names,
 the guide's route, and the two scenarios.
@@ -34,9 +34,9 @@ exists at `3e7e1a24d`, and the task that adds it (*Summary*).
 
 **ATOM's settings**, one row per family (D164). Each family's tier, free, unpriced,
 readings, calibration or refused, is coverage.md's
-[section 3](../../../.claude/skills/compass-config-whatif/reference/coverage.md#3-tier-table)
+[section 3](../../../.claude/skills/compass-whatif/reference/coverage.md#3-tier-table)
 per setting, and how to set it is its
-[section 5](../../../.claude/skills/compass-config-whatif/reference/coverage.md#5-how-to-set-each-change).
+[section 5](../../../.claude/skills/compass-whatif/reference/coverage.md#5-how-to-set-each-change).
 A run under any of them is a configuration, not a what-if (D161).
 
 | Family | What it changes | How it is set | Exists | Task |
@@ -81,7 +81,7 @@ the bundle's keys: T11 (D169).
   user: "what if X changed?"
     |
     v
-  compass skill, route 6 -> compass-whatif (today compass-config-whatif; D170)
+  compass skill, route 6 -> compass-whatif (D170)
     |   asks the backend; reads coverage.md for X
     |
     +-- X is an ATOM, router or workload setting, or a -- a configuration (D161, D168)
