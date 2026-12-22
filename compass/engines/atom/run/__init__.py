@@ -171,6 +171,11 @@ pipeline stage and a ``replay`` refuse: each forward's device starts no
 earlier than its launch's end and its exit waits for its device end, so it
 charges its host segments plus its device time, a what-if the graders refuse,
 `HostDeviceRecurrence`'s ``additive``),
+``device_time_factor`` (optional: ``prefill``, ``decode`` or both, each mapped
+to a factor above 0 and not 1, which a ``replay`` refuses: each forward's
+device seconds, its drafter's too, times its kind's factor, a prefill-decode
+side's on that side, a what-if the graders refuse,
+`compass.cost.device_time_factor`),
 ``image_preprocess_s`` (optional: seconds the frontend takes to prepare one
 image of a chat request; without it a request with an image is refused),
 ``host`` (optional: ``laws``, per forward kind and host segment, coefficients
@@ -433,6 +438,7 @@ from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
 from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
+from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
 from compass.cost.records import (
     ATOM_PY,
     DP_WAKE,
@@ -497,7 +503,7 @@ HOST_SKIP = "host.skip"
 #: The run file's what-if keys: each changes one of Compass's own assumptions,
 #: so no real run can match a run that sets one, and every grader refuses it
 #: (`what_if_refusal`). Each is a top-level key but `HOST_SKIP`.
-WHAT_IF = (HOST_ADDITIVE, HOST_SKIP)
+WHAT_IF = (HOST_ADDITIVE, HOST_SKIP, DEVICE_TIME_FACTOR)
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
 #: The variables a simulated run's code reads a switch from, which no artifact
@@ -3350,11 +3356,11 @@ def runner(model_runner, tree) -> None:
                 "a run file's replay ends each step where the real one did, in "
                 "place of its host laws, and this one has both"
             )
-        if run.get(HOST_ADDITIVE):
+        if changed := [k for k in (HOST_ADDITIVE, DEVICE_TIME_FACTOR) if run.get(k)]:
             raise ValueError(
                 "a run file's replay ends each step where the real one did, and "
-                f"this one also has {HOST_ADDITIVE}, which adds host and device "
-                "time the replay does not price"
+                f"this one also has {' and '.join(changed)}, which changes host "
+                "or device time the replay does not price"
             )
         from compass.engines.atom import parity
         from compass.engines.atom.parity.replay import ReplayHost
@@ -3583,6 +3589,7 @@ def deployment(
         fields["modules"] = walk(tree, drafter(config))
         hf = config.hf_config
         fields["hidden"] = getattr(hf, "text_config", hf).hidden_size
+    if roofline or DEVICE_TIME_FACTOR in run:
         fields["side"] = _pd_side(config)
     if STEP_GRID in run:
         from compass.engines.atom.run import step_grid

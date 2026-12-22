@@ -76,6 +76,10 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   own, so they cost 0 s on every instance and stage, both sides of a
   prefill-decode run alike. Refused without
   ``--host-laws``: with no host time to skip, it would take no effect.
+- ``--device-time-factor prefill=F,decode=G``, either key alone, each factor
+  above 0 and not 1 (`device_time_factor.checked`), as
+  `device_time_factor.KEY`: each forward's device seconds times its kind's
+  factor, a prefill-decode side's on that side, a what-if.
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -101,6 +105,7 @@ from compass.core.runfile import (
     STORE_PAIRED,
     WIDE_LOCAL_GRANTS,
 )
+from compass.cost import device_time_factor
 from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -191,6 +196,12 @@ def add_arguments(parser) -> None:
         action="extend",
         type=_segments,
         help="host segments every host entry skips, a what-if",
+    )
+    parser.add_argument(
+        "--device-time-factor",
+        metavar="prefill=F,decode=G",
+        type=_factor_flag,
+        help="each forward's device seconds times its kind's factor, a what-if",
     )
 
 
@@ -362,6 +373,9 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         out[run.HOST_ADDITIVE] = True
     if aiter_by_side(args, store):  # and this
         out[run.AITER_BY_SIDE] = True
+    if args.device_time_factor:  # and this
+        factors = _side_factors(args.device_time_factor)
+        out[run.DEVICE_TIME_FACTOR] = device_time_factor.checked(factors)
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
     machine = run._machine(out)
@@ -745,6 +759,35 @@ def _segments(value: str) -> list[str]:
             f"of {', '.join(SEGMENTS)}"
         )
     return named
+
+
+def _side_factors(value: str) -> dict[str, float]:
+    """``prefill=F,decode=G``, either key alone, as each key with its factor;
+    refused, naming why, for a part that is no ``key=number`` or a key named
+    twice."""
+    factors = {}
+    for part in value.split(","):
+        key, _, number = part.partition("=")
+        try:
+            factor = float(number)
+        except ValueError:
+            raise ValueError(f"{part!r} is no key=factor") from None
+        if key in factors:
+            raise ValueError(f"{key} is named twice")
+        factors[key] = factor
+    return factors
+
+
+def _factor_flag(value: str) -> str:
+    """The argparse type of ``--device-time-factor``: `value`, refused as
+    `_side_factors` and `device_time_factor.checked` refuse it. The run file
+    holds its factors (`build`); the flag keeps its text, which a bundle's run
+    flags give back to its replay."""
+    try:
+        device_time_factor.checked(_side_factors(value))
+    except ValueError as refused:
+        raise argparse.ArgumentTypeError(str(refused)) from refused
+    return value
 
 
 def _law_file(value: str) -> dict | None:

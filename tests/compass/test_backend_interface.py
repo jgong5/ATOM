@@ -14,7 +14,8 @@ alias's table names them, except those now under `compass.engines`, which are
 engine code; `compass.cost.fallback`, where the step fallback moved to from
 one of them; the step feature providers' interface and the launch features
 read off a view alone; and the registry, the `Deployment` its
-builders read and the step grid and stage-part loaders those builders import.
+builders read, the device time factor's wrapper it composes, and the step
+grid and stage-part loaders those builders import.
 It reads nothing else, which is the limit
 worth stating: the property is a property of a *package*, not something a type
 inherits by being passed across the seam. Whoever defines the projection type
@@ -58,6 +59,7 @@ BACKENDS = sorted(
         "compass.cost.features",
         "compass.cost.records",
         "compass.cost.deployment",
+        "compass.cost.device_time_factor",
         "compass.cost.registry",
         "compass.pricing.step.launch",
         "compass.pricing.step.stage_parts",
