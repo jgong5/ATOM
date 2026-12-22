@@ -9,7 +9,8 @@ What each group defends:
 * **The interface.** A backend states 0 s unless it states more.
 * **The step linear law.** Its prefill vector's ``step``, ``seqs`` and ``out``
   at one sequence, which no output step undercuts: every other feature is at
-  least 0 and every coefficient non-negative. No prefill vector, 0 s.
+  least 0 and every coefficient non-negative; the lesser of its two prefill
+  vectors' where the steps run eagerly have their own. No prefill vector, 0 s.
 * **The step roofline.** Its smallest output batch's price, one prefill row of
   one token, which no output batch undercuts, on several module sets and
   machines. Without a replayed tail its price also never falls as the batch
@@ -86,6 +87,31 @@ def test_a_step_linear_law_states_its_step_seqs_and_out_at_one_sequence():
     assert backend(coefficients=C).least_output_step_s() == pytest.approx(0.023)
     no_prefill = {k: v for k, v in law(C).items() if k != "prefill"}
     assert StepLinearBackend(StepLinearLaw(no_prefill)).least_output_step_s() == 0.0
+
+
+@pytest.mark.parametrize("step, least", [(0.011, 0.011 + 0.003), (0.05, None)])
+def test_a_law_with_an_eager_vector_states_the_lesser_of_its_two(step, least):
+    stated = _output_law()
+    prefill = stated["prefill"]
+    prefill["coefficients"]["padding"], prefill["buckets"] = 1e-6, [64]
+    prefill["hull"]["equal"]["padding"] = 0
+    eager = {k: v for k, v in prefill["coefficients"].items() if k != "padding"}
+    equal = dict.fromkeys(list(eager)[1:], 0)
+    prefill["eager"] = {
+        "coefficients": eager | {"step": step, "seqs": 0.001, "out": 0.002},
+        "hull": {"equal": equal, "facets": []},
+    }
+    linear = StepLinearBackend(StepLinearLaw(stated))
+    graph = 0.023 + SEQS + OUT
+    assert linear.least_output_step_s() == pytest.approx(least or graph)
+    # An output step of one token: in a token graph, and run eagerly.
+    for eagerly in (False, True):
+        one = BatchView(
+            (RequestShape(1, 1, False),),
+            produces_output=True,
+            group_needs_eager=eagerly,
+        )
+        assert linear.price(one).seconds >= linear.least_output_step_s()
 
 
 def _batch(rows, moe):

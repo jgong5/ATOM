@@ -59,8 +59,8 @@ class StepFallbackBackend(CostBackend):
     @property
     def law(self):
         """The law the first backend prices by, None where it has none: what a
-        runner reads off a law beside its prices (copy contention, a stage's
-        drafter) holds under the fallback too."""
+        runner reads off a law beside its prices (a group's waits, copy
+        contention, a stage's drafter) holds under the fallback too."""
         return getattr(self.first, "law", None)
 
     def all_gather_s(self, rows: int) -> float:

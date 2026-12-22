@@ -15,6 +15,7 @@ import logging
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -142,9 +143,9 @@ def priced(*rows, coefficients=None):
     return StepStubBackend(coefficients).price(BatchView(rows)).seconds
 
 
-@pytest.fixture
-def dp2(monkeypatch):
-    """Run one callable per rank of a two-rank gloo group; return their results."""
+@contextmanager
+def dp_group(monkeypatch, size):
+    """Run one callable per rank of a gloo group of `size`; return their results."""
     monkeypatch.setattr(
         dist_utils, "_get_default_timeout", lambda _: timedelta(seconds=5)
     )
@@ -160,7 +161,7 @@ def dp2(monkeypatch):
 
     def on_rank(rank, step):
         local.group = dist_utils.stateless_init_torch_distributed_process_group(
-            "127.0.0.1", port, rank, 2, backend="gloo"
+            "127.0.0.1", port, rank, size, backend="gloo"
         )
         try:
             return step()
@@ -168,11 +169,18 @@ def dp2(monkeypatch):
             dist_utils.stateless_destroy_torch_distributed_process_group(local.group)
 
     def run(*steps):
-        with ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(size) as pool:
             futures = [pool.submit(on_rank, r, s) for r, s in enumerate(steps)]
             return [f.result() for f in futures]
 
     with held_ports(1) as [port]:  # until rank 0's store binds it
+        yield run
+
+
+@pytest.fixture
+def dp2(monkeypatch):
+    """`dp_group` of two ranks."""
+    with dp_group(monkeypatch, 2) as run:
         yield run
 
 
