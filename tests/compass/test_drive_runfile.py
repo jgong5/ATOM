@@ -513,7 +513,7 @@ def test_each_side_installs_the_law_and_host_laws_fitted_under_its_engine_config
 def test_each_reader_of_host_reads_every_entry_of_a_list(tmp_path):
     hosts = [{"laws": {}}, {"laws": {"prefill": {}}, "skip": ["E"]}]
     (tmp_path / "run.json").write_text(json.dumps({"host": hosts}))
-    with pytest.raises(ValueError, match="skips host segments"):
+    with pytest.raises(ValueError, match=r'host\.skip \["E"\]'):
         runs._refuse_by_run_file(tmp_path)
 
     constant = dataclasses.asdict(Coefficients.constant(0.1, 0.01))

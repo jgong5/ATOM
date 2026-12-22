@@ -455,7 +455,10 @@ def test_a_cell_record_and_run_wrote_grades_as_the_one_cctraces_sim_wrote(tmp_pa
 @pytest.mark.parametrize(
     "entries, reason",
     [
-        ({"skip": ["E"]}, r"it skips host segments \['E'\], a what-if run"),
+        (
+            {"run_file": {"step_linear": {}, "host": {"laws": {}, "skip": ["E"]}}},
+            r'it is a what-if run, which no real run can match: host\.skip \["E"\]',
+        ),
         (
             {"run_file": {"step_linear": {}}},
             "its run file has no host laws, so it prices no host time",
