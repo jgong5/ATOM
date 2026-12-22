@@ -137,7 +137,8 @@ DP_STEPS = [
 def dp_record(path, ranks=2):
     """`DP_STEPS` as a recording runner writes them: rank 1 runs a dummy at
     step 1, rank 0 finishes a prompt at step 2 and the group runs step 3
-    eagerly. With `ranks` 1, rank 0's lines on one rank, without `moe_rows`."""
+    eagerly; each line states ATOM's `moe_tokens`, the dummy's row left out.
+    With `ranks` 1, rank 0's lines on one rank, without `moe_rows`."""
     for r in range(ranks):
         lines = []
         for step, (enter, exit_, *rows) in enumerate(DP_STEPS):
@@ -158,6 +159,7 @@ def dp_record(path, ranks=2):
             }
             if ranks > 1:
                 line["moe_rows"] = sum(x[0][0] if x else 1 for x in rows)
+                line["moe_tokens"] = sum(x[0][0] for x in rows if x)
             lines.append(line)
         record(path, lines, rank=r)
     return path
@@ -187,11 +189,13 @@ def test_a_dp_step_states_the_group_fields_a_fit_s_sample_of_it_does(tmp_path):
         for s in samples
     }
 
-    got = {
-        (n.split()[-3], int(n.split()[-1])): group(v) for n, v, _ in bound.steps(rec)
-    }
+    views = {(n.split()[-3], int(n.split()[-1])): v for n, v, _ in bound.steps(rec)}
+    got = {at: group(v) for at, v in views.items()}
 
     assert got == sampled
+    # The stated count leaves the dummy's row out: that step's dummies are empty.
+    assert got["dp0", 1]["moe_tokens"] == 2000
+    assert [at for at, v in views.items() if v.empty_dummies] == [("dp0", 1)]
     # The fixture moves each field: a dummy, a peak above a rank's own tokens,
     # a tail, an eager step and a duty within 0 and 1.
     assert got["dp0", 1]["group_dummies"] == 1

@@ -30,12 +30,16 @@ the error of projecting it from the other.
 
 A data-parallel step (one with `moe_rows`) is read off every rank's line at
 that step, its group's fields as a fit's sample of it states them
-(`step_labels.label_run`): its `moe_tokens` is the group's scheduled tokens, a
-dummy rank's one; its `group_prefills`, `group_tail`, `group_dummies` and
-`group_max_tokens` are read off its ranks' lines there, and its `prefill_duty`
-off its rank's lines before it (`step_labels.prefill_duties`), None where one
-lacks its entry or exit stamp. A step on one rank states none of them; every
-step states its line's `group_needs_eager`. Under `--enable-tbo` a
+(`step_labels.label_run`): its `moe_tokens` is the count its line states,
+ATOM's, an empty dummy counting none, or where it states none the group's
+scheduled tokens, a dummy rank's one; a stated count below those tokens
+leaves the dummies' rows out, so its dummies are empty (`empty_dummies`), as
+a simulated run's view states. Its `group_prefills`, `group_tail`,
+`group_dummies` and `group_max_tokens` are read off its ranks' lines there,
+and its `prefill_duty` off its rank's lines before it
+(`step_labels.prefill_duties`), None where one lacks its entry or exit stamp.
+A step on one rank states none of them; every step states its line's
+`group_needs_eager`. Under `--enable-tbo` a
 step's two-batch-overlap split, one rank's included, is the one ATOM's
 prefill rule agrees over its ranks' lines (`features.tbo_split`).
 
@@ -140,7 +144,7 @@ def steps(record, tbo=False, mtp=False):
     for step in sorted(set().union(*ranks)):
         lines = [r.get(step) for r in ranks]
         whole = None not in lines
-        # num_tokens_across_dp: every rank's scheduled tokens, a dummy's one.
+        # Every rank's scheduled tokens, a dummy's one: an older line's count.
         group = group_tokens(lines)
         split = tbo_split(lines) if tbo and whole else None
         for rank, (path, s) in enumerate(zip(paths, lines)):
@@ -156,6 +160,7 @@ def steps(record, tbo=False, mtp=False):
             if mtp and "d_target_ns" not in s:
                 yield name, Refusal(SOURCE, UNSPLIT), None
                 continue
+            tokens = group if s.get("moe_tokens") is None else s["moe_tokens"]
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
                 graph_rows=s["rung"],
@@ -166,7 +171,8 @@ def steps(record, tbo=False, mtp=False):
                 target_bs=s.get("target_bs"),
                 produces_output=s["produces_output"],
                 micro_batch_tokens=split,
-                moe_tokens=group if dp else None,
+                moe_tokens=tokens if dp else None,
+                empty_dummies=dp and tokens < group,
                 group_dummies=dummies[step] if dp else 0,
                 group_max_tokens=peaks[step] if dp else None,
                 group_needs_eager=s.get("group_needs_eager", False),
