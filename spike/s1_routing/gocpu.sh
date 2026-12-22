@@ -1,5 +1,5 @@
 #!/bin/bash
-# gocpu.sh NAME TIME CARDS SCRIPT [ARG...]: a CPU-only `agp` lease (--wait, NODE_PREF its --node) of CARDS cards, their NUMA node's CPUs, a
+# gocpu.sh NAME TIME CARDS SCRIPT [ARG...]: a CPU-only `agp` lease (--wait; NODE_PREF its --node, STRICT=1 --strict, PRIORITY) of CARDS cards, their NUMA node's CPUs, a
 # GPU-less container xingjche_5333_NAME on it (ctr.sh: the weights from the AAC home), SCRIPT (a kit path) run in
 # it; at its end the container removed and the lease released by id with its exit status. Log: LOGS/go_NAME.log.
 set -u
@@ -9,7 +9,7 @@ LOGS=/share_nfs/xingjche/agent_team/scratch/5333/logs
 K=/shared/amdgpu/home/xingjche_qle/agent_team/5333/kit C=xingjche_5333_$NAME
 exec >> "$LOGS/go_$NAME.log" 2>&1
 log() { echo "$(date -u +%FT%TZ) gocpu $NAME: $*"; }
-out=$($ON agp acquire -g "$CARDS" -t "$TIME" ${NODE_PREF:+--node $NODE_PREF} --wait --timeout 12h -p "jgong5/ATOM#5333 S1 $NAME ($SCRIPT $ARGS), CPU only" 2>&1)
+out=$($ON agp acquire -g "$CARDS" -t "$TIME" ${NODE_PREF:+--node $NODE_PREF} ${STRICT:+--strict} ${PRIORITY:+--priority $PRIORITY} --wait --timeout 12h -p "jgong5/ATOM#5333 S1 $NAME ($SCRIPT $ARGS), CPU only" 2>&1)
 echo "$out"
 LEASE=$(grep -oE 'GRANTED A[0-9a-f]+' <<< "$out" | awk '{print $2}')
 NODE=$(sed -nE 's/^ +mi355-gpu-([0-9]+) +GPUs .*/\1/p' <<< "$out" | head -1)
