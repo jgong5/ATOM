@@ -1,0 +1,72 @@
+#!/bin/bash
+# go.sh NAME TIME STEP...: one lease of the S1 calibration on AAC, from g27, under the pool's rules:
+# `agp acquire -g 2,8` (P DEP2 on 2 cards of one node, D DEP8 on 8 of another; --wait), the weights on
+# each node's NVMe, the P container (ctr.sh, the P cards, their NUMA node's CPUs) and the D one, then
+# rec.sh STEP... in the P container; at its end, or a failure, every container of this task on both
+# nodes removed and the lease released by id with rec.sh's last line. Log: LOGS/go_NAME.log.
+set -u
+NAME=$1 HOURS=$2; shift 2  # HOURS: agp -t, such as 3h30m
+STEPS="$*"
+ON=/share_nfs/xingjche/agent_team/setup/onaac.sh
+LOGS=/share_nfs/xingjche/agent_team/scratch/5333/logs
+H=/shared/amdgpu/home/xingjche_qle K=$H/agent_team/5333/kit OUT=$H/agent_team/5333/pair
+PB=${PB:-25300}
+mkdir -p "$LOGS"
+exec >> "$LOGS/go_$NAME.log" 2>&1
+log() { echo "$(date -u +%FT%TZ) go $NAME: $*"; }
+log "acquire -g 2,8 -t $HOURS for: $STEPS"
+out=$($ON agp acquire -g 2,8 -t "$HOURS" ${NODES:+--node $NODES} --wait --timeout 12h \
+    -p "jgong5/ATOM#5333 S1 IRSW4 calibration $NAME ($STEPS): DSv4.1-Flash P DEP2 + D DEP8 at 557e58f305" 2>&1)
+rc=$?
+echo "$out"
+LEASE=$(grep -oE 'GRANTED A[0-9a-f]+' <<< "$out" | awk '{print $2}')
+[ $rc = 0 ] && [ -n "$LEASE" ] || { log "not granted (rc $rc)"; exit 1; }
+mapfile -t G < <(sed -nE 's/^ +mi355-gpu-([0-9]+) +GPUs +([0-9,]+) .*/\1 \2/p' <<< "$out")
+for g in "${G[@]}"; do
+    read -r n c <<< "$g"
+    [ "$(tr ',' '\n' <<< "$c" | wc -l)" = 2 ] && { PNODE=$n; PCARDS=$c; } || { DNODE=$n; DCARDS=$c; }
+done
+rocr() { sed -nE "s/^ +mi355-gpu-$1: export ROCR_VISIBLE_DEVICES=([^ ]+).*/\1/p" <<< "$out"; }
+release() {
+    for n in ${PNODE:-} ${DNODE:-}; do
+        $ON "$n" bash -c 'for c in $(podman ps -a --format "{{.Names}}" | grep "^xingjche_5333_"); do podman rm -f -t 30 $c > /dev/null; done; podman ps --format "{{.Names}}" | grep xingjche_5333_ || true'
+    done
+    for i in 1 2 3 4 5 6; do
+        $ON agp release "$LEASE" --note "$1" && { log "released $LEASE: $1"; return; }
+        log "release refused ($i): waiting"
+        sleep 30
+    done
+}
+[ -n "${PNODE:-}" ] && [ -n "${DNODE:-}" ] || { log "grant unreadable: ${G[*]}"; release "S1 $NAME: grant unreadable, nothing run"; exit 1; }
+PROCR=$(rocr "$PNODE") DROCR=$(rocr "$DNODE")
+log "GRANTED $LEASE: P mi355-gpu-$PNODE cards $PCARDS ($PROCR), D mi355-gpu-$DNODE cards $DCARDS ($DROCR)"
+# The weights: #5075's NVMe copy where the node has it whole, else this task's, copied from the AAC home.
+weights() {
+    $ON "$1" bash -c 'src=$HOME/models/DeepSeek-V4.1-Flash; want=$(du -sb --apparent-size "$src" | cut -f1)
+for w in /media/NVME/var/tmp/$USER/5075/models/DeepSeek-V4.1-Flash /media/NVME/var/tmp/$USER/5333/models/DeepSeek-V4.1-Flash; do
+    [ "$(du -sb --apparent-size "$w" 2>/dev/null | cut -f1)" = "$want" ] && { echo "$w"; exit 0; }
+done
+mkdir -p "$w" && cd "$src" && find . -type f | xargs -P 16 -I{} cp --parents {} "$w"/ &&
+    [ "$(du -sb --apparent-size "$w" | cut -f1)" = "$want" ] && echo "$w"'
+}
+PW=$(weights "$PNODE" | tail -1) DW=$(weights "$DNODE" | tail -1)
+log "weights: P $PW, D $DW"
+[ -n "$PW" ] && [ -n "$DW" ] || { release "S1 $NAME: weights not on NVMe, nothing run"; exit 1; }
+start() { $ON "$1" env WEIGHTS="$4" bash "$K/ctr.sh" "$2" auto "$3"; }  # NODE NAME ROCR WEIGHTS
+start "$PNODE" xingjche_5333_P "$PROCR" "$PW" && start "$DNODE" xingjche_5333_D "$DROCR" "$DW" ||
+    { release "S1 $NAME: a container failed to start, nothing run"; exit 1; }
+read -r P_GPU P_NICS _ < <($ON "$PNODE" podman exec xingjche_5333_P python3 "$K/gpus.py")
+read -r D_GPU _ OWNER_NUMA OWNER_NIC < <($ON "$DNODE" podman exec xingjche_5333_D python3 "$K/gpus.py")
+log "P GPUs $P_GPU NICs $P_NICS; D GPUs $D_GPU, Store owner on its $OWNER_NIC (NUMA $OWNER_NUMA)"
+[ -n "$P_GPU" ] && [ -n "$D_GPU" ] || { release "S1 $NAME: cards unreadable, nothing run"; exit 1; }
+$ON "$PNODE" podman exec -d -e PNODE="$PNODE" -e DNODE="$DNODE" -e DCONT=xingjche_5333_D -e PB="$PB" \
+    -e P_GPU="$P_GPU" -e D_GPU="$D_GPU" -e P_NICS="$P_NICS" -e OWNER_NIC="$OWNER_NIC" -e OWNER_NUMA="$OWNER_NUMA" \
+    xingjche_5333_P bash -c "exec setsid bash $K/rec.sh $STEPS > $OUT/rec_$NAME.out 2>&1"
+log "rec.sh $STEPS started"
+while sleep 60; do
+    $ON "$PNODE" podman exec xingjche_5333_P pgrep -f "rec.sh $STEPS" > /dev/null || break
+done
+last=$($ON login tail -1 "$OUT/rec.log")
+log "rec.sh ended: $last"
+$ON login tail -5 "$OUT/rec_$NAME.out"
+release "S1 $NAME: ${last#* rec: }"
