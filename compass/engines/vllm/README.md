@@ -7,7 +7,7 @@ with no GPU device and installs it editable from this tree.
 
 | Group | Entry | Under a run | Without one |
 |---|---|---|---|
-| `vllm.general_plugins` | `compass.engines.vllm.plugin:general` | installs the clock hooks (`HOOKS.md`) in every process vLLM starts, and the API server's and the engine core's LP runtimes | returns at once |
+| `vllm.general_plugins` | `compass.engines.vllm.plugin:general` | installs the clock hooks (`HOOKS.md`) in every process vLLM starts, and the LP runtimes of the API server, each engine core and the DP coordinator | returns at once |
 | `vllm.platform_plugins` | `compass.engines.vllm.plugin:platform` | names `Platform`, vLLM's ROCm platform answering the device of the run file's `machine` | returns None |
 
 Where `VLLM_PLUGINS` is set, it names `compass`, or vLLM loads neither entry.
@@ -37,28 +37,40 @@ takes `--max-model-len` with `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`.
 Under a run, `plugin.general` installs each process's LP runtime from
 `compass.engines.topology(run)`, connected to the authority, before the
 process's loop starts: the API server's (`frontend`) as `vllm serve`
-dispatches, so its event loop runs on that LP's clock, and the engine core's
-(`engine`) as the engine core is constructed. Each starts its run once it is
-ready: the API server once its engine client is built, the engine core as its
-busy loop starts. The API server's renderer jobs (chat template, tokenization,
-detokenization) run on its loop's executor, on the frontend LP's clock. An empty
-input queue is the engine LP's idle point.
+dispatches, so its event loop runs on that LP's clock, each engine core's
+(`engine`, or `engine-dp<r>` per DP rank) as the engine core is constructed,
+and the DP coordinator's (`coordinator`) as its process starts. The API
+server's startup asks its engine cores outside the run, since the traffic
+LP joins only once the server listens. As it starts serving, it calls each
+engine core's `compass_start_run` utility, whose run starts at the next get
+of its input queue, then starts its own run. The coordinator starts its run
+once every engine core has subscribed to it. The API server's renderer jobs
+(chat template, tokenization, detokenization) run on its loop's executor,
+on the frontend LP's clock. An empty input queue is an engine LP's idle point.
 
-The worker (`runner.Worker`) builds the model on the meta device and reads no
-weight. It sizes the KV cache from the run file's one `memory_readings` entry,
-its TP1 member, by vLLM's own arithmetic: `gpu_memory_utilization` of the
-device's memory, less the readings' `peak_torch` and `non_torch`, or
+A TP worker's process holds no runtime. Every rank's worker
+(`runner.Worker`) builds the model on the meta device and reads no weight. It
+sizes the KV cache from the run file's one `memory_readings` entry, its rank's
+member, by vLLM's own arithmetic: `gpu_memory_utilization` of the device's
+memory, less the readings' `peak_torch` and `non_torch`, or
 `--kv-cache-memory-bytes` where set. Each step is priced by the step roofline
-(`walk.py` reads the model's modules, `project.py` the scheduler output's
-rows) and charged on the engine LP's clock; its sampled tokens are all 0. The
-authority's `step_table.txt` records each step.
+(`walk.py` reads the model's modules, `project.py` the scheduler output's rows);
+its sampled tokens are all 0. The engine core charges the step on its LP's
+clock once, at the price the output rank's reply carries, whatever the TP
+width. The authority's `step_table.txt` records each step.
 
-The worker serves one eager TP1 engine with no drafter, priced by the step
-roofline alone, and refuses any other: TP, PP or DP above 1, CUDA graphs,
-speculative decoding, a run file whose backend is priced from a profile,
+A TP or DP serve takes its width as vLLM's own flags, `-tp 2` or
+`-dp 2 --api-server-count 1`. A TP serve's workers talk over shared memory, so
+its container's `/dev/shm` holds more than docker's 64 MiB default
+(`mvp_env.sh` starts it with 4 GiB).
+
+The worker serves an eager engine over one pipeline stage with no drafter,
+priced by the step roofline alone, and refuses any other: PP above 1, CUDA
+graphs, speculative decoding, a run file whose backend is priced from a profile,
 a run file that marks refused steps (`on_refusal` other than `abort`), and a
 model with a layer the step roofline does not match, named by its class. The
-API server refuses `data_parallel_size` above 1, and the send floor.
+API server refuses several API servers, a MoE model's DP (its ranks step in
+lockstep waves, which the topology does not declare), and the send floor.
 
 ## The topology
 
