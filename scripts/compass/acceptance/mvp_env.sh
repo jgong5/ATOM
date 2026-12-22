@@ -67,10 +67,10 @@ if [ -n "$heads" ]; then
     done <"$work/changed"
 fi
 
-# The container runs as root: bytecode is cached outside the mounted tree.
-# Docker's 64 MiB /dev/shm is less than a TP2 serve's shared memory.
-docker run -d --name "$name" -v "$root:$root" -e PYTHONPYCACHEPREFIX=/tmp/compass_pycache --shm-size 16g \
-    --entrypoint sleep "$image" infinity
+# The container runs as root: bytecode is cached outside the mounted tree. A TP
+# serve's workers talk over shared memory, past docker's 64 MiB default.
+docker run -d --name "$name" -v "$root:$root" -e PYTHONPYCACHEPREFIX=/tmp/compass_pycache \
+    --shm-size 4g --entrypoint sleep "$image" infinity
 run_in() { docker exec -w / "$name" "$@"; }
 if [ -n "$heads" ]; then
     pkg=$(run_in python3 -c "import importlib.util as u; print(u.find_spec('$engine').submodule_search_locations[0])")
