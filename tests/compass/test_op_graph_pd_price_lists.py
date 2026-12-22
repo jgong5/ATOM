@@ -193,6 +193,7 @@ def test_coverage_of_a_side_whose_list_the_store_lacks_refuses(tmp_path, monkeyp
     stored(tmp_path, r["D"], "D", FLAT.params)
     run = pd_run(tmp_path)
 
+    assert coverage(tmp_path, monkeypatch, run, r, "D")["covered"] == 1
     with pytest.raises(ValueError, match="^--coverage: the store holds no price_list"):
         coverage(tmp_path, monkeypatch, run, r, "P")
 
