@@ -388,10 +388,11 @@ sets one, so `compass advice` runs none. A switch has no tier: it needs nothing 
 | `--kv-blocks-factor F`, or `prefill=F,decode=G`, either key alone | `kv_blocks_factor` (`run.KV_BLOCKS_FACTOR`) | each engine's KV pool, the block count ATOM's budget arithmetic gives over the substituted readings, or the `COMPASS_KV_BLOCKS` pin's, times its factor, a P/D side not named keeping its own; a request's state slots keep their count (`overrides.py` `NonAllocatingRunner.get_num_blocks`, `run.kv_pool_factor`) | a factor that is not a number above 0, or is 1 (`compass/cost/device_time_factor.py` `checked_factor`); a mapping that names no side, or a key other than `prefill` and `decode` (`device_time_factor.checked`); a side's factor on a single server (`run.kv_blocks_factor`, through `runfile.build`); a factor that leaves no block (`NonAllocatingRunner.get_num_blocks`) |
 | `--device-time-factor prefill=F,decode=G`, either key alone | `device_time_factor` (`compass/cost/device_time_factor.py` `KEY`) | each forward's device seconds, its drafter's too, times its P/D side's factor, or on one server its kind's: a forward with a prefill row, a middle chunk among them, takes `prefill`, a DP rank's dummy takes `prefill` at a step its group prefills, and every other forward `decode`; a kind not named keeps its time. Each scaled term is `declared`, its note naming the factor. Host segments, hops, the KV link, the Store and a pipeline stage's all-gather keep their prices. It wraps any backend, the step roofline included (`DeviceTimeFactorBackend`, built by `compass/cost/registry.py` `build_backend`), and the decode lead's least output step takes the prefill factor (`compass/engines/atom/topology.py` `least_output_step`) | no key, or a key other than `prefill` and `decode` (`device_time_factor.checked`); a factor not above 0, or of 1 (`checked_factor`); beside a `replay` (`run.runner`) |
 
-Beside `--bundle`, a replay refuses every flag but the user's own (`compass/engines/atom/drive/bundle.py` `USERS`), a
-switch among them (jgong5/ATOM#5331, open). A copy of a stated input, the KV link (`--network`), the Store entry,
-acceptance, the router's CPU queue (`COMPASS_ROUTER_QUEUE`) or the card's datasheet (`--device PATH`), is a
-configuration, not a switch (topic 23, D168): its run is graded as any other.
+A bundle's replay takes each switch's flag beside `--bundle` (`compass/engines/atom/drive/bundle.py` `WHAT_IFS`, in
+`USERS`), its configuration digests leaving the what-if keys out (`configuration_digests`, through `run.less_what_if`);
+`scripts/compass/USER_QUICKSTART.md` gives the command. A copy of a stated input, the KV link (`--network`), the
+Store entry, acceptance, the router's CPU queue (`COMPASS_ROUTER_QUEUE`) or the card's datasheet (`--device PATH`), is
+a configuration, not a switch (topic 23, D168): its run is graded as any other.
 
 **The graders refuse it.** A run under a switch states each key it sets, with its value, as `what_if` in its
 run.json (`compass/engines/atom/drive/run.py` `write_grading`, and `deploy.sh`'s `OUT/run.json`) and its run summary
@@ -399,7 +400,7 @@ run.json (`compass/engines/atom/drive/run.py` `write_grading`, and `deploy.sh`'s
 Every reader that compares a simulated run with real ones refuses it through one check (`run.what_if_refusal`),
 naming each key and value ("it is a what-if run, which no real run can match: ..."): `python -m
 atom.compass.validate` (`compass/tools/validate/runs.py` `_run_file_not_graded`), its `--curves`
-(`compass/tools/validate/curves.py` `point`) and `scripts/compass/one_real.py` (`what_if_run`, exit 1);
+(`compass/tools/report/curves.py` `point`) and `scripts/compass/one_real.py` (`what_if_run`, exit 1);
 `scripts/compass/compare_dashboard.py` lists it under "Not shown" from `prometheus.json`'s `meta.what_if` (`build`).
 `compass trace steps` refuses one too (`compass/tools/drive/trace_steps.py` `main`). A run without host laws, and one
 with the step roofline on but no step grid, stay refused as before, outside the registry (`_run_file_not_graded`).
