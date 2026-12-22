@@ -1012,7 +1012,8 @@ class WrappedSocket:
         self.rt, self.raw, self.ch, self.into = rt, raw, ch, (ch, *more)
         self.outs = tuple(c for c in self.into if rt.table.channel(c).source == rt.me)
         self.routes: dict[bytes, str] = {}  # a ROUTER's peer identity -> its channel
-        self.subs: set = set()  # the LPs whose subscription an XPUB read
+        # An XPUB's LPs: True once their subscription is read, False once they left.
+        self.subs: dict = {}
         self.relay: RelayQueue | None = None
         self.buf: list[tuple] = []  # (ch, arrival, seq, frames) read, not taken
         self.sndmore: list[bytes] = []  # a message's frames before its last send
@@ -1038,9 +1039,10 @@ class WrappedSocket:
         (`LPRuntime.stamp_send`); a relay's stamp is the one its queue took.
         Returns pyzmq's tracker or None. An XPUB several LPs subscribe to stamps
         a send once per channel out, and each subscriber reads its own channel's
-        stamp. In the run an XPUB refuses a publish until every LP it sends to
-        has subscribed: zmq would drop the message to one not subscribed, which
-        then waits on its stamp forever."""
+        stamp. It sends to no LP whose XSUB closed while another stays. In the
+        run an XPUB refuses a publish until every LP it sends to has subscribed:
+        zmq would drop the message to one not subscribed, which then waits on
+        its stamp forever."""
         frames, self.sndmore = [*self.sndmore, *frames], []
         chs = self._out(frames)
         if (
@@ -1058,7 +1060,7 @@ class WrappedSocket:
             stamps = [(c, None, None) for c in chs]
         elif self.raw.type == zmq.XPUB and (
             unsub := [
-                c for c in chs if self.rt.table.channel(c).target not in self.subs
+                c for c in chs if not self.subs.get(self.rt.table.channel(c).target)
             ]
         ):
             raise RuntimeError(
@@ -1073,11 +1075,24 @@ class WrappedSocket:
         k = self._header_at()
         return self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
 
+    def close(self, linger: int | None = None) -> None:
+        """pyzmq's `close`. An XSUB in the run first sends its header alone: zmq
+        tells an XPUB nothing while another LP stays subscribed, and the XPUB
+        hands nothing up. Unstamped, since the XPUB never releases it: a stamped
+        one would stay unhandled on the XPUB's clock."""
+        if self.raw.type == zmq.XSUB and self.rt.in_run:
+            self.raw.send(pickle.dumps((*self._out([]), None, None)))
+        getattr(self, "aio", self.raw).close(linger)  # asyncio's, not its shadow
+
     def _out(self, frames: list) -> tuple[str, ...]:
         if len(self.outs) <= 1:
             return self.outs or (self.ch,)
-        if self.raw.type == zmq.XPUB:
-            return self.outs
+        if self.raw.type == zmq.XPUB:  # not to an LP that left, unless all did: refused
+            channel = self.rt.table.channel
+            stay = [
+                c for c in self.outs if self.subs.get(channel(c).target) is not False
+            ]
+            return tuple(stay) or self.outs
         if self.raw.type == zmq.ROUTER and bytes(frames[0]) in self.routes:
             return (self.routes[bytes(frames[0])],)
         raise RuntimeError(
@@ -1085,8 +1100,9 @@ class WrappedSocket:
             "only a ROUTER picks one, by the identity of a peer it has read"
         )
 
-    def _read_message(self) -> tuple:
-        """The next message here: its header's stamp and its other frames."""
+    def _read_message(self) -> tuple | None:
+        """The next message here: its header's stamp and its other frames; None
+        for an XSUB's header alone, sent as it closes."""
         frames = self.raw.recv_multipart(zmq.NOBLOCK, copy=False)
         if self.raw.type == zmq.XPUB and _subscription(frames[0]):
             if memoryview(frames[0])[:1] == b"\x00":  # its last subscriber left
@@ -1100,8 +1116,11 @@ class WrappedSocket:
                 raise RuntimeError(f"{self.rt.me}: a publish on {chs}, none into it")
             hdr = mine[0]
         ch, arrival, seq = hdr
-        if self.raw.type == zmq.XPUB and frames and _subscription(frames[0]):
-            self.subs.add(self.rt.table.channel(ch).source)  # its XSUB sends no other
+        if self.raw.type == zmq.XPUB and not frames:  # its LP left
+            self.subs[self.rt.table.channel(ch).source] = False
+            return None
+        if self.raw.type == zmq.XPUB and _subscription(frames[0]):  # an XSUB's
+            self.subs[self.rt.table.channel(ch).source] = True
         if self.raw.type == zmq.ROUTER and ch in self.outs:
             self.routes[bytes(frames[0])] = ch
         return ch, arrival, seq, frames
@@ -1111,7 +1130,9 @@ class WrappedSocket:
         each. The socket's events say when it is empty, so no read fails with
         `zmq.Again`."""
         while self.raw.get(zmq.EVENTS) & zmq.POLLIN:
-            ch, arrival, seq, frames = self._read_message()
+            if (message := self._read_message()) is None:
+                continue
+            ch, arrival, seq, frames = message
             if arrival is not None:
                 self.rt.check_arrival(ch, arrival, seq)
             self.buf.append((ch, arrival, seq, frames))
