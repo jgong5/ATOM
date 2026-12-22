@@ -30,35 +30,45 @@ class Margin(NamedTuple):
 
 
 #: Where the closed-loop and the estimate's margins were found.
-_M5 = "the roof4 grid's m31_M5_c64: MiniMax-M3.1-Flash, 2P1D on 12 GPUs, c = 64"
+_M3 = "the roof4 grid's m31_M3_c1: MiniMax-M3.1-Flash, 1P2D on 12 GPUs, c = 1"
+#: The report that measured the closed-loop, the estimate's and the stability
+#: margins over every simulated point, and the one that measured the step
+#: roofline's over every calibrated law.
+_V2 = (
+    "#5282: margins.py at 5c0bbac89 over #4881's backtest points and #5032's"
+    " budget, spot-check and reference points"
+)
+_V1 = (
+    "#5282: bound.py --law at 5c0bbac89 over every step linear law the"
+    " compass_store index lists, each over its own records"
+)
 #: Each margin by name: the closed-loop bound's, the estimate's, the
 #: stability margin s and the step roofline's.
 MARGINS = {
     "closed-loop": Margin(
-        0.048,
-        "42,836 tokens a second a GPU, 4.8% over its closed-loop bound, 40,887",
-        _M5,
-        "#5248: the grid's summary against the replay of its traces at c = 64,"
-        " seed 42",
+        10.068,
+        "2,819.6 tokens a second a GPU, 11.067 times its closed-loop bound, 254.8",
+        _M3,
+        _V2,
     ),
     "estimate": Margin(
-        0.213,
-        "42,836 tokens a second a GPU, 21.3% over its estimate, 35,328",
-        _M5,
-        "#5248: the grid's summary against #5032's 12-GPU search at 589b8cea1",
+        10.281,
+        "2,819.6 tokens a second a GPU, 11.281 times its estimate, 249.9",
+        _M3,
+        _V2,
     ),
     "stability": Margin(
         0.19,
-        "a 2P1D the estimate calls unstable at prefill load 1.19 met TTFT p90"
+        "a 2P1D the estimate calls unstable at prefill load 1.186 met TTFT p90"
         " 3.82 s",
-        "kimi_K3_c64",
-        "#5159's A1, taken by the Ruling (c) on #5251",
+        "the roof4 grid's kimi_K3_c64: Kimi-K3, 2P1D on 24 GPUs, c = 64",
+        _V2 + "; held at #5159's 0.19 there, by the Ruling (c) on #5251",
     ),
     "roofline": Margin(
         0.0,
+        "none: no step of any law's records is priced by both",
         "none",
-        "none",
-        "no step linear law is measured against the step roofline yet",
+        _V1,
     ),
 }
 
