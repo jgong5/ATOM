@@ -50,7 +50,7 @@ from compass.cost.records import RUN_JSON, STEPS
 #: The host entry of a law file a hand edit made skip segment E.
 SKIPS_E = {"key": {}, "laws": {}, "skip": ["E"]}
 #: What a run under `--host-additive` and that entry sets.
-SET = {compass_run.HOST_ADDITIVE: True, compass_run.HOST_SKIP: ["E"]}
+SET = {"host_additive": True, "host.skip": ["E"]}
 REFUSAL = (
     "it is a what-if run, which no real run can match: "
     'host_additive true, host.skip ["E"]'
