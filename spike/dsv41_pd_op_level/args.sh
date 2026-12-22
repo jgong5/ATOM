@@ -13,6 +13,12 @@ P_ARGS=(-tp 2 --enable-expert-parallel "${COMMON[@]}" --cudagraph-capture-sizes 
 D_ARGS=(-tp 4 "${COMMON[@]}" --cudagraph-capture-sizes "[1,2,4,8,16,24,32,48,64]" "${DRAFT[@]}")
 SERVE=(--tool-call-parser dsml_v41 --disable-uvicorn-access-log)
 ENGINE_ENV=(AITER_LOG_LEVEL=WARNING ATOM_MONO_ENABLE=1)
+# The router between the sides (DSV41_MI355.md's Cell B): HTTP, no --dp-aware, so ATOM's own DP dispatch
+# picks each side's rank. ROUTER_SIM: as a simulated run takes it, its wall-clock detectors off.
+ROUTER=(--backend atom --model-path /models/dsv41 --policy cache_aware --prefill-policy cache_aware
+    --decode-policy cache_aware --cache-threshold 1.0 --balance-abs-threshold 0 --balance-rel-threshold 1.0
+    --disable-circuit-breaker)
+ROUTER_SIM=("${ROUTER[@]}" --disable-health-check --disable-retries)
 # side_args SIDE: sets ARGS and TP to SIDE's (P or D)
 side_args() {
     case $1 in
