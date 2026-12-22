@@ -2,7 +2,8 @@
 # pair.sh: in a container holding the search checkout, the side pair's entry, STORE/pairs/pair.json, by
 # write_pair.py's `pair` with the four laws' tokens fit.sh's DONE files hold, s1.json's run switches and the params
 # params.sh fitted, aiperf start and P wake (s1.json states no `params`: the records give no HTTP admit or intake
-# loop params). An entry already there without those params, as fits.sh wrote before params.sh's, is replaced.
+# loop params), each covered load read from its point's files, named with _ for its :. An entry already there
+# without those params, as fits.sh wrote before params.sh's, is replaced.
 set -u
 K=$(cd "$(dirname "$0")" && pwd) H=/shared/amdgpu/home/xingjche_qle
 T=$H/agent_team/trees/5333-sim@fa94b8ff39/ATOM OUT=$H/agent_team/5333/pair STORE=$H/agent_team/5333/store
@@ -13,7 +14,11 @@ PYTHONPATH=$T python3 - "$OUT" "$K/s1.json" "$STORE" "$(tok prefill/steps)" "$(t
 import sys
 from pathlib import Path
 sys.path.insert(0, "$T/scripts/compass/pair")
+import write_pair
 from write_pair import pair, write
+# A point's files take _ for its : (rec.sh): each covered load is read there.
+read = write_pair.concurrency
+write_pair.concurrency = lambda out, record, point: read(out, record, point.replace(":", "_"))
 out, config, store = (Path(a) for a in sys.argv[1:4])
 params = {s: str(out / "params" / f) for s, f in (("COMPASS_HARNESS_AIPERF_START", "aiperf_start.json"), ("COMPASS_P_WAKE", "p_wake.json"))}
 if missing := [p for p in params.values() if not Path(p).is_file()]:
