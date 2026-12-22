@@ -40,8 +40,8 @@ a callable bound there. A block is one entry of decode's block table,
 ``block_size x dcp`` tokens under DCP. A TP1 producer's is priced at what it
 sends for it to every decode rank (`atom.compass.run._planned_transfer`): to a
 TP4 DCP4 decode four of its pages, one a rank, and to a TP4 MLA decode without
-DCP four copies of one. A producer rank above TP1 keeps one decode rank's
-block, though it may serve several (#4639).
+DCP four copies of one. A producer above TP1 writes only a decode at its own
+TP, one decode rank's block a rank.
 Both ends feed the model the same writes in the
 same order, so write-done is not a message: both already know its time. The write
 request travels over the zmq address at ``kv_transfer_config[WRITE_REQ_KEY]``,

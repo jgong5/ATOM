@@ -9,6 +9,10 @@ file's fields, each candidate's state, what a calibration prints, the results.
 This file adds what pit2 needs on top: the containers, gpool, the Store, the
 scripts in `scripts/compass/pit2/` (each says its usage in its header), and the
 traps hit on the M3.1 search (LLM-Booster #781, jgong5/ATOM #4256).
+MiniMax-M3.1-Flash's budget search on the integration branch,
+`scripts/compass/spaces/minimax-m31-budget-mi355x-pit2.json`, takes ADVICE.md's
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)
+instead: its layouts, counts, bounds and one Store entry a prefill world.
 
 ## 0. What it costs, and what is already there
 
@@ -26,8 +30,20 @@ traps hit on the M3.1 search (LLM-Booster #781, jgong5/ATOM #4256).
   - A variant of `scripts/compass/spaces/minimax-m31-pd-pit2.json` that changes
     only the concurrencies, the duration, the SLO or the trace selection runs
     with no GPU.
-  - Any other engine argument or performance variable re-keys the laws and
-    needs a calibration.
+  - An engine argument or variable re-keys the laws, and needs a calibration,
+    only where the laws' engine config holds it
+    ([calib/README.md](../../../scripts/compass/calib/README.md#1-which-variables-re-key-the-laws-and-the-readings),
+    section 1); one neither the laws' nor the readings' engine config holds,
+    such as `--gpu-memory-utilization` or `--attn-prefill-chunk-size`, re-keys
+    nothing.
+  - The scheduler's bounds (`--max-num-seqs`, `--max-num-batched-tokens`,
+    `--max-model-len`), the KV offload connectors (`ATOM_KV_OFFLOAD`, or those
+    `--kv-transfer-config` names) and RapidServe (`--enable-rapidserve`) re-key
+    the memory readings, a `compass measure memory` on the GPUs. The bounds
+    re-key the laws only through the capture ladder they bound and the prefill
+    token-graph buckets the runner records, as calib/README.md's section 1 says.
+    A ladder they cut to a non-empty prefix of the laws' re-keys no law, and
+    needs an `eager` decode vector once the batch bound passes its top.
 
 ## 1. Setup, once
 
@@ -246,10 +262,10 @@ What a row's state means:
   `git fetch origin` first, as the check reads the ref as last fetched. Left at
   `compass`'s default `origin/feature/atomcompass_new`, the pit2 tree's digest is
   refused.
-- **`OMP_NUM_THREADS`, `MKL_NUM_THREADS` or `OPENBLAS_NUM_THREADS` set in a
-  search's or calibration's shell:** a law's key holds the performance
-  variables, so every law is looked up at another key and found missing. Use
-  `nice -n 19` and the cpuset for courtesy, never thread caps.
+- **`OMP_NUM_THREADS` set in a search's or calibration's shell:** a law's key
+  holds it among the performance variables (`PERFORMANCE_KEYS`), so every law
+  is looked up at another key and found missing. Use `nice -n 19` and the
+  cpuset for courtesy, never thread caps.
 - **calibrate.sh refuses a resume (`started with other inputs`):** its `inputs`
   hold the commit's SHA as `tree`, `DURATION_S`, the traces, the arguments and
   the store.
@@ -289,6 +305,7 @@ What a row's state means:
   9fa2fa45e, 2c11a9979 and 96d7c7e93; a tree without them stalls A c=256 and
   B c=64 to 256. A `BackdatedEvent` on `engine-P-pp0->mooncake_store:lookup` is
   fixed by 719738582.
-- **Deployments:** a space file states `single` or `1p1d` only, so there is no
-  xPyD (1P2D) and no multi-node. Each parallel configuration is a block you write;
-  advice does not expand TP/DP/EP sizes itself.
+- **Deployments:** on `pit2/m31pd` a space file states `single` or `1p1d` only,
+  so there is no xPyD (1P2D) and no multi-node. Each parallel configuration is a
+  block you write; advice does not expand TP/DP/EP sizes itself, as a budget
+  space does on the integration branch (above).

@@ -33,6 +33,7 @@ from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.cost.records import read
 
 MAX_TOKENS = 4
 REFUSED = "cost:step-linear: no decode vector for rung eager"
@@ -174,7 +175,7 @@ def test_a_refused_steps_cost_line_holds_its_reason_and_no_device_time(
     _, replies = drive(r)
 
     lines = cost_lines(tmp_path)
-    steps = [s["step"] for s in parity.read(tmp_path)[0]]
+    steps = [s["step"] for s in read(tmp_path)[0]]
     assert [line["step"] for line in lines] == steps == list(range(len(replies)))
     assert [line["group_s"] for line in lines] == [x.predicted_s for x in replies]
     refused = [line for line in lines if line["refused"]]
@@ -246,7 +247,7 @@ def test_an_aborted_step_0_rerun_leaves_its_cost_table_the_version_line_alone(
     with pytest.raises(CostRefused):
         drive(recording(r, tmp_path, monkeypatch))
 
-    assert [s["step"] for s in parity.read(tmp_path)[0]] == [0]
+    assert [s["step"] for s in read(tmp_path)[0]] == [0]
     assert cost_lines(tmp_path) == []
 
 

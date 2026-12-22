@@ -122,6 +122,7 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "vllm.utils.cuda_process_checkpoint",
             "vllm.utils.mem_utils",
             "vllm.utils.watch_dog",
+            "vllm.v1.core.kv_cache_metrics",
             "vllm.v1.core.sched.scheduler",
             "vllm.v1.engine",
             "vllm.v1.engine.async_llm",
@@ -153,7 +154,6 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "vllm.v1.metrics.stats",
             "vllm.v1.request",
             "vllm.v1.spec_decode.metrics",
-            "vllm.v1.utils",
             "vllm.v1.worker.cpu.encoder_runner",
             "vllm.v1.worker.cpu.standalone_model_runner",
             "vllm.v1.worker.gpu.kv_connector",
@@ -200,14 +200,14 @@ ALLOW_FILES: dict[str, str] = dict.fromkeys(
 
 _LOG = "times a debug log line; no simulated time reads it"
 _STAMP = "a calendar stamp in a name or a record, not a duration"
-_KV_METRICS = (
-    "KV block residency sampling, which only --kv-cache-metrics turns on; a "
-    "simulated run leaves it off, and it reads the real clock if turned on"
-)
 _FLYDSL = "times a FlyDSL kernel build, which a simulated run never compiles"
 _ALIAS = (
     "reads the run's clock: an alias of the hooked `time`'s clock, taken on each "
     "call, which the scan cannot tell from one taken once"
+)
+_SHUTDOWN = (
+    "the wall-time grace a shutdown gives a child process to exit, which "
+    "comes after the run's +inf grant, where the run's clock times no wait"
 )
 # fmt: off
 _KEPT_REAL = (
@@ -227,15 +227,12 @@ _KEPT_REAL = (
      "datetime.datetime.now", "the date a gpt-oss system prompt states: prompt text", 1),
     ("vllm/distributed/device_communicators/shm_broadcast.py", "spin_until_readable",
      "time.monotonic", _ALIAS, 1),
-    *(
-        ("vllm/v1/core/kv_cache_metrics.py", scope, "time.monotonic_ns", _KV_METRICS, 1)
-        for scope in ("__init__", "record_access", "get_lifetime_seconds",
-                      "get_idle_time_seconds")
-    ),
     ("vllm/v1/attention/ops/flydsl_turboquant_decode.py", "_get_kernel", "time.perf_counter",
      _FLYDSL, 2),
     ("vllm/v1/attention/ops/flydsl_ultraquant_decode.py", "_get_kernel", "time.perf_counter",
      _FLYDSL, 2),
+    ("vllm/v1/utils.py", "shutdown", "time.monotonic", _SHUTDOWN, 2),
+    ("vllm/v1/utils.py", "_shutdown_subprocesses", "time.monotonic", _SHUTDOWN, 2),
 )
 # fmt: on
 ALLOW_SITES: dict[tuple[str, str, str], tuple[str, int]] = {

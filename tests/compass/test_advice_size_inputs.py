@@ -15,6 +15,7 @@ import pytest
 from test_mooncake_store_pp import _pp_entry
 
 import compass.cost
+from compass.cost import node
 from compass.cost.artifacts import ArtifactStore
 from compass.cost.records import RUN_FILE
 from compass.cost.spec.fit_device import compose
@@ -143,7 +144,7 @@ def test_a_start_serves_its_point_on_the_roofline_under_the_probe_till_each_rank
         assert until()
         return Started()
 
-    monkeypatch.setattr(check, "launched", launched)
+    monkeypatch.setattr(node, "launched", launched)
     at, probe = tmp_path / "start", tmp_path / "probe.json"
     candidate = {"name": "pd", "deployment": "pd"}
     two = point(counts={"prefill": 2, "decode": 1})

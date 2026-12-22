@@ -28,13 +28,14 @@ from atom.compass.backends.launch_features import GRAPHS, REGISTRY, stated
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.backends.step_labels import Sample, label
 from atom.compass.backends.step_linear_fit import fit_host
-from atom.compass.parity import ENV, read, recorded_graphs, recurrence
+from atom.compass.parity import ENV, recorded_graphs, recurrence
 from atom.compass.runner.overrides import HostDeviceRecurrence
 from atom.compass.runner.projection import batch_view, forward_mode
 from atom.models.deepseek_v41 import decoder_graph
 from atom.models.deepseek_v41.decoder_graph import DecoderGraph
 from atom.utils.forward_context import ForwardMode
 from atom.utils.region_graph import ReqGraph, TokenGraph
+from compass.cost.records import read
 
 ARCH = "DeepseekV41ForCausalLM"
 V41 = REGISTRY[ARCH]

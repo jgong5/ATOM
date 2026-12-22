@@ -435,6 +435,7 @@ from compass.cost.records import (
     DP_WAKE,
     INTAKE_RECORD,
     LOCAL,
+    ROUTES,
     TOKENIZER_RECORD,
     _file_digest,
 )
@@ -574,7 +575,8 @@ COMPASS_ONLY = {
     "../compass/core/runtime.py": {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
         *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
-        *("RelayQueue", "channel_of", "_of_kind", "socket_channels"),
+        *("AsyncWrappedSocket", "AsyncWrappedPoller"),
+        *("RelayQueue", "channel_of", "_of_kind", "socket_channels", "_subscription"),
         *("REPLY_WAIT_S", "_WaitingReplyQueue"),
         *("COLLECTIVES", "_on_host", "settle_before_collectives"),
         *("START", "STEP", "HAND_IN"),
@@ -584,7 +586,10 @@ COMPASS_ONLY = {
         *("read_time_ns", "read_monotonic_ns", "read_perf_counter_ns"),
         *("_ns", "_clock_gettime", "_LP_CLOCKS", "_CPU_CLOCKS"),
     },
-    "../compass/core/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
+    "../compass/core/zmq_shim.py": {
+        *("_Socket", "_ChannelSocket", "_Context", "_AsyncSocket"),
+        *("_AsyncChannelSocket", "_AsyncContext", "_asyncio_module", "asyncio"),
+    },
 }
 #: The `COMPASS_ONLY` paths outside the package.
 OUTSIDE = tuple(k for k in COMPASS_ONLY if k.startswith("../"))
@@ -1592,7 +1597,9 @@ def _planned_transfer(config) -> tuple:
     ``ATOM_PD_MINIMAX_LANDING``, opt-in, on MiniMax-M3 without decode context
     parallelism), a decode at a wider TP than the prefill's lands it instead,
     its TP times its block per prefill block, each stage's write rounded to
-    the byte."""
+    the byte. A prefill above TP1 into a decode at another TP is refused
+    after those checks: a write between TP sizes is priced only from a TP1
+    prefill, the one producer ATOM's connector cuts KV heads from."""
     import dataclasses
 
     from atom.kv_transfer.disaggregation.staging_config import (
@@ -1662,6 +1669,21 @@ def _planned_transfer(config) -> tuple:
                     f"of a transfer price one {what.split()[-1]}, so every "
                     "deployment must plan it"
                 )
+    # Compass prices a write between TP sizes only from a TP1 prefill, the one
+    # producer ATOM's Mooncake connector cuts KV heads from; for a model whose
+    # regions it splits by head, it refuses any other before a write, landing
+    # or not (`MooncakeConnector._unit_plan`). An MLA latent, which no head
+    # splits, skips that rule in ATOM (`_block_plan`) and is refused here all
+    # the same: no write model prices it yet (#5310).
+    tp_p = planned[prefill[0]][0]["tp"]
+    for u in planned:
+        if tp_p > 1 and u not in prefill and planned[u][0]["tp"] != tp_p:
+            raise ValueError(
+                f"{prefill[0]} at TP {tp_p} writes {u} at TP {planned[u][0]['tp']}: "
+                "Compass prices a write between TP sizes only from a TP1 prefill, "
+                "the one producer ATOM's Mooncake connector cuts KV heads from "
+                "(`MooncakeConnector._unit_plan`)"
+            )
     machine, scope = _machine(run), Scope(run["kv_link"])
     stages = planned[prefill[0]]
     whole = sum(s["block_bytes"] for s in stages.values())
@@ -4139,12 +4161,11 @@ def _record_host(tok, record: Path) -> None:
 
 
 def _record_routes(record: Path) -> None:
-    """Write `parity.ROUTES` into `record` from the first request `CoreManager`
+    """Write `ROUTES` into `record` from the first request `CoreManager`
     routes across DP ranks, a line as each is routed; its key, as `records.read`
     keys an uncached prompt, is digested before the router's lock. Installed
     beneath `parity.carry_response_ids`, which reads its caller's frame."""
     from atom.model_engine.engine_core_mgr import CoreManager
-    from compass.engines.atom import parity
 
     add, select = CoreManager.add_request, CoreManager._select_dp_rank_for_seq_locked
     lines = []
@@ -4153,7 +4174,7 @@ def _record_routes(record: Path) -> None:
         if self.pp_size > 1 or self._routable_engine_count == 1:
             return add(self, seqs)
         if not lines:
-            lines.append(_LineFile(record / parity.ROUTES))
+            lines.append(_LineFile(record / ROUTES))
         keys = {}
         for seq in seqs:
             prompt = memoryview(seq.token_ids)[: seq.num_prompt_tokens]
@@ -5348,7 +5369,7 @@ def _summary(
     # The steps extrapolated on each DP group step's critical rank, apart from
     # every rank's, off the step records in out_dir, over a client run's own
     # span; or why there are none.
-    from compass.engines.atom.report import extrapolation
+    from compass.cost import extrapolation
 
     span = None if record is a else (record.start, record.end)
     try:

@@ -489,11 +489,56 @@ def test_a_stated_gathered_count_is_a_dimension_its_points_kept_apart():
     ]
 
 
-def test_points_at_one_coordinate_that_launched_other_kernels_refuse():
-    points = [_point(2, 10.0), _point(2, 10.0, "x") | {"rows": [[1, 1024, True]] * 2}]
+# B = 4 launched k and x; the N = 256 leaf launched both at its one B
+MIXED = [_point(b, ns) for b, ns in ((2, 10.0), (4, 12.0), (8, 16.0), (16, 24.0))]
+MIXED += [_point(4, 12.0, "x"), _point(2, 20.0, n=256), _point(2, 20.0, "x", n=256)]
 
-    with pytest.raises(ValueError, match=r"launched \['k'\] and other kernels at"):
-        ops.fit(points)
+
+def test_points_at_one_coordinate_that_launched_other_kernels_are_left_out():
+    params = ops.fit(MIXED)
+
+    (f,) = params["families"].values()
+    assert [p[:2] for p in f["points"]] == [
+        [[2, 1024], 10.0],
+        [[8, 1024], 16.0],
+        [[16, 1024], 24.0],
+    ]
+    why = "its points at ['B', 'context'] = [{}, 1024] launched 2 kernel sets: "
+    why += "no one price stands there"
+    assert [(p["op"], p["at"], p["why"]) for p in params["left_out"]] == [
+        ("aiter.gemm", [b, 1024], why.format(b)) for b in (4, 2)
+    ]
+
+
+LEFT_OUT = (
+    "the fit declined B at context = 1024: the points at B = 4 launched other kernels"
+)
+
+
+@pytest.mark.parametrize(
+    "b, n, priced",
+    [
+        (2, 128, 10e-9),
+        (3, 128, LEFT_OUT),
+        (4, 128, LEFT_OUT),
+        (8, 128, 16e-9),
+        (12, 128, 20e-9),
+        (2, 256, "no point of its signature was measured"),
+    ],
+)
+def test_a_left_out_coordinate_declines_the_gaps_beside_it_and_an_empty_family_refuses(
+    b, n, priced
+):
+    params = ops.fit(MIXED)
+    ops.held_out(params)
+    leaf = json.loads(_leaf(b, n))
+
+    got = ops.PriceList(params).price((leaf, ("decode", None, b, None, 1024, 1024), 0))
+
+    if isinstance(priced, str):
+        assert got.reason == f"aiter.gemm: {priced}"
+    else:
+        assert got.seconds == pytest.approx(priced)
 
 
 @pytest.mark.parametrize(

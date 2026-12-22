@@ -33,7 +33,7 @@ it (`kv_receive.py` says how).
 A real run's lines also state the time each launch blocked in HIP, `blocked_ns`,
 which `W_launch` leaves out (`compass/pricing/step/step_labels.py`), when the
 run starts with `ROCP_TOOL_LIBRARIES` naming the blocking-call tool:
-`python -m atom.compass.parity.blocked DIR` builds it into `DIR` with `g++`
+`python -m compass.tools.parity.blocked DIR` builds it into `DIR` with `g++`
 against ROCm's rocprofiler-sdk and prints its path (`blocked.py` says what it
 times). A trace run takes no host labels, so it needs no tool.
 

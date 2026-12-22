@@ -488,6 +488,7 @@ impl PrefillError {
     /// Reading the body also records the worker's outcome.
     async fn from_response(response: WorkerResponse) -> Self {
         let status = response.status();
+        crate::compass_router::refused(response.headers(), true);
         let stamp = (response.headers())
             .get(crate::compass_router::ANSWER_HEADER)
             .cloned();
@@ -1895,7 +1896,7 @@ impl PDRouter {
         let prefill = placement.prefill.clone();
         let decode = placement.decode.clone();
         let [prefill_guard, decode_guard] = match placement.take_load() {
-            Ok(guards) => guards,
+            Ok(guards) => crate::compass_router::cancellable(guards),
             Err(response) => return response,
         };
         events::RequestPDSentEvent {
@@ -2041,12 +2042,19 @@ impl PDRouter {
             // Only the fallback needs line 1 and line 2. If D answered before
             // P (an error, as D waits for line 2), cancel P: dropping its flow
             // (or an early-handoff P's pending end) releases P's load without
-            // counting a failure.
-            drop((head, kv_line, prefill_flow, prefill_end));
+            // counting a failure. That refusal ends P's load too, so it is
+            // pinned with D's, after the decode error pins D's alone.
+            let refused_before_p =
+                (kv_line.is_none() && !res.status().is_success()).then(|| res.headers().clone());
             events::RequestReceivedEvent {}.emit();
-            return self
+            let response = self
                 .finish_decode_response(res, context, decode, decode_guard)
                 .await;
+            if let Some(headers) = refused_before_p {
+                crate::compass_router::refused(&headers, true);
+            }
+            drop((head, kv_line, prefill_flow, prefill_end));
+            return response;
         }
 
         // D has no late-kv route (it predates it or runs ATOM_PD_LATE_KV=0):
@@ -2259,6 +2267,8 @@ impl PDRouter {
                         ChunkedError::Response(PrefillError::transport(e).into_response())
                     })?;
                 if !response.status().is_success() {
+                    // Pinned while D's future still holds the decode load.
+                    crate::compass_router::refused(response.headers(), true);
                     return Err(ChunkedError::Prefill(response, prefill_guard));
                 }
                 // Under Compass the reply is held at its arrival, where the
@@ -2313,7 +2323,8 @@ impl PDRouter {
             Err(ChunkedError::Prefill(response, _prefill_guard)) => {
                 // D's future, and the decode reservation it holds, were dropped
                 // with the join, so only P stays reserved while its error body
-                // is read.
+                // is read; under the router LP a stamped refusal's loads stay
+                // pinned until its turn.
                 PrefillError::from_response(response).await.into_response()
             }
         }
@@ -2374,6 +2385,7 @@ impl PDRouter {
         decode_guard: impl Send + Unpin + 'static,
         decode: Arc<dyn Worker>,
     ) -> Response {
+        crate::compass_router::refused(res.headers(), false);
         let status = res.status();
 
         if context.is_stream {
@@ -2407,7 +2419,11 @@ impl PDRouter {
             )
         } else {
             // Handle non-streaming error response
-            match res.bytes().await {
+            let stamp = res
+                .headers()
+                .get(crate::compass_router::ANSWER_HEADER)
+                .cloned();
+            let mut response = match res.bytes().await {
                 Ok(error_body) => {
                     // Try to parse error message from body, fallback to status-based error
                     let error_message = if let Ok(error_json) =
@@ -2435,7 +2451,13 @@ impl PDRouter {
                     let error_message = format!("Decode server error: {}", e);
                     error::create_error(status, "decode_read_failed", error_message)
                 }
+            };
+            if let Some(stamp) = stamp {
+                response
+                    .headers_mut()
+                    .insert(crate::compass_router::ANSWER_HEADER, stamp);
             }
+            response
         }
     }
 

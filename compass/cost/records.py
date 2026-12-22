@@ -27,6 +27,7 @@ own where the client run was renamed to the prefill's ids already (`_named`).
 
 import argparse
 import bisect
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -58,6 +59,12 @@ ATOM_PY = "atom_py"
 PTL_CHANGES = "ptl_changes"
 #: The raw records aiperf writes beside a client run's export.
 RAW = "profile_export_raw.jsonl"
+#: A client run's export, beside aiperf's raw records.
+NAME = "client_run.json"
+#: aiperf's export of the client run a `record` or `run` directory grades.
+EXPORT = "artifacts/profile_export_aiperf.json"
+#: The export of the client run a `record` or `run` directory grades.
+CLIENT_RUN = f"artifacts/{NAME}"
 #: The file in a real run's record directory holding when its workload was sent
 #: and when the server admitted each request.
 ARRIVALS = "arrivals.json"
@@ -66,6 +73,11 @@ ARRIVALS = "arrivals.json"
 #: (`parity.carry_response_ids`); under early handoff, in a prefill
 #: instance's too (`prefill_transfer_ids`).
 TRANSFERS = "transfers.jsonl"
+#: The file in a record directory with a line ``{key, rank, reqs, tokens}`` per
+#: request the frontend routed across DP ranks, in routing order: its whole
+#: prompt's digest, its rank, and each rank's in-flight requests and queued
+#: prefill tokens the router weighed (`atom.compass.run._record_routes`).
+ROUTES = "routes.jsonl"
 #: A deployment's sides, each its servers' directory in it.
 SIDES = ("prefill", "decode")
 #: Who served the prefill, as a simulated decode's transfers name it
@@ -467,3 +479,154 @@ MARKERS = ("--prefill", "--decode", "--router")
 SIDE_LAW = (
     "deploy.sh OUT record of the deployment, then compass fit {fit} on each OUT/{side}"
 )
+
+
+def response_id(responses) -> str | None:
+    """The `id` of the first data chunk: an SSE message's `data`, or a body."""
+    for r in responses or ():
+        texts = [p.get("value") for p in r.get("packets", ()) if p["name"] == "data"]
+        texts += [r["text"]] if "text" in r else []
+        if texts:
+            try:
+                return json.loads(texts[0]).get("id")
+            except (TypeError, ValueError, AttributeError):
+                return None
+    return None
+
+
+#: The file a run's per-request split is written to (`report.split`).
+FILE = "request_split.json"
+#: The verdicts, in OUT.
+REUSE = "reuse.json"
+#: Each candidate's state, in OUT.
+STATES = "states.json"
+#: A budget space's layouts, each side's with its state, and its pairs', in OUT.
+LAYOUTS = "layouts.json"
+#: Where each candidate's calibration writes, and each point starts, in OUT.
+CAL, STARTS = "cal", "starts"
+#: The file a calibration appends each step's start, end or failure to, in its
+#: directory, and ``end calibration`` once it has fitted both laws.
+STATUS = "status"
+#: What makes a law an earlier candidate's calibration makes at its key: that
+#: calibration, named by its candidate and its directory, and the store it
+#: publishes into.
+BORROWED = (
+    "{}'s calibration in {}, whose law is at this configuration's key, "
+    "publishing into {}"
+)
+#: The file a calibration writes its inputs to, in its directory: a line
+#: ``store <path>`` names the store it publishes into, when one was named; a
+#: side pair's, a line ``STORE=<path>``.
+INPUTS = "inputs"
+#: A candidate's calibration directory after its first, in OUT's `CAL`, by
+#: its count from 2: no candidate's name holds a ``+``.
+AGAIN = "{}+{}"
+#: The router arguments of an xPyD start: ATOM's adapter, which asks the
+#: prefill side for the KV transfer the decode side takes, where the router's
+#: default is SGLang's; and none of the wall-clock failure detectors, which
+#: `deploy.sh run` leaves its caller to switch off.
+ROUTER = (
+    "--backend",
+    "atom",
+    "--disable-health-check",
+    "--disable-circuit-breaker",
+    "--disable-retries",
+)
+#: Where a point's verdicts on the step roofline go, in place of law verdicts,
+#: when SPACE names it the backend; and why one serves.
+ROOFLINE = "roofline"
+
+
+def calibrating(out: Path, name: str) -> tuple[Path, Path | None]:
+    """Where candidate `name`'s calibration runs, in `out`'s `CAL`: its latest
+    directory, ``<name>`` or the last of ``<name>+2``, ``<name>+3``, ... there,
+    and None; or, once the calibration there has ended, the next, and that
+    one, since `calibrate.sh` records nothing more where one has ended."""
+    cal, k = Path(out) / CAL, 2
+    while (cal / AGAIN.format(name, k)).is_dir():
+        k += 1
+    latest = cal / (AGAIN.format(name, k - 1) if k > 2 else name)
+    return (cal / AGAIN.format(name, k), latest) if _ended(latest) else (latest, None)
+
+
+def _ended(directory: Path) -> bool:
+    """Whether the calibration in `directory` has ended: its status file's
+    last line is the ``end calibration`` a run that fits both laws writes."""
+    status = directory / STATUS
+    said = status.read_text().splitlines() if status.is_file() else []
+    return bool(said) and said[-1].split()[1:3] == ["end", "calibration"]
+
+
+def _candidate(directory: Path) -> str:
+    """The candidate whose calibration runs in `directory`, ``<name>`` or one
+    `AGAIN` names after it."""
+    return directory.name.partition("+")[0]
+
+
+def switches(candidate: dict, verdicts: dict) -> dict:
+    """The run switches a point of `candidate` whose law `verdicts` these are
+    runs under: on xPyD, the ``run_switches`` of the side pair entry the reuse
+    check found naming its sides' laws (``pair``); none where it found none or
+    the entry states none, and on one server. A ValueError refuses sides whose
+    laws two entries name, or an entry and none, as a deployment runs under one
+    set, and ``run_switches`` that are no map of variables to strings."""
+    if candidate["deployment"] == "single":
+        return {}
+    pairs = {side: law.get("pair") for side, law in verdicts["law"].items()}
+    if len(set(pairs.values())) > 1:
+        each = ", ".join(f"its {s} side's by {p or 'none'}" for s, p in pairs.items())
+        raise ValueError(
+            "a deployment runs under one side pair's run switches, and side pair "
+            f"entries name its laws apart: {each}"
+        )
+    if not (pair := next(iter(pairs.values()), None)):
+        return {}
+    held = json.loads(Path(pair).read_text()).get("run_switches", {})
+    if not isinstance(held, dict) or not all(isinstance(v, str) for v in held.values()):
+        raise ValueError(
+            f"{pair}'s run_switches are no map of each variable to its string "
+            "value, which a point on the laws it names runs under"
+        )
+    return held
+
+
+def _said(log: Path, last: bool = False) -> str | None:
+    """The exception line of the first traceback in `log`, else an argument
+    parser's error line, else, with `last`, its last line."""
+    lines = [line for line in log.read_text("utf-8", "replace").splitlines() if line]
+    for i, line in enumerate(lines):
+        if line.startswith("Traceback (most recent call last):"):
+            return next((a for a in lines[i + 1 :] if not a[0].isspace()), None)
+    if error := next((line for line in lines if ": error: " in line), None):
+        return error
+    return lines[-1] if last and lines else None
+
+
+def started_store(directory: Path) -> str | None:
+    """The store the `INPUTS` of the calibration started in `directory` name,
+    None when they name none or no calibration started there."""
+    return _started_input(directory, "store")
+
+
+def _started_input(directory: Path, field: str) -> str | None:
+    """What the line of the `INPUTS` of the calibration started in `directory`
+    that `field` and a space, or a side pair's that `field` and ``=``, opens
+    holds after it, None when they hold none or no calibration started
+    there."""
+    inputs = directory / INPUTS
+    given = inputs.read_text().splitlines() if inputs.is_file() else []
+    opens = (f"{field} ", f"{field}=")
+    return next((s[len(field) + 1 :] for s in given if s.startswith(opens)), None)
+
+
+@contextlib.contextmanager
+def _env(env: dict):
+    """This process's environment with `env` set, as the instance's server
+    runs under; restored after."""
+    saved = dict(os.environ)
+    os.environ.update(env)
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)

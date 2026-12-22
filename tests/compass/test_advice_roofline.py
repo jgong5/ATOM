@@ -25,12 +25,12 @@ from test_run_step_grid import DOCUMENT
 
 from atom.compass import cli
 from atom.compass import run as compass_run
-from atom.compass.advice import check, dashboard, results, space
+from atom.compass.advice import dashboard, results, space
 from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
-from atom.compass.bench import ops
 from atom.compass.drive import runfile
-from atom.compass.validate import bound
+from compass.cost import node
 from compass.engines.atom import topology
+from compass.engines.atom.advice import check
 
 FLOOR = topology.HOP_FLOOR_S
 #: What `lacking` prints of the stand-in's unclassified module.
@@ -50,8 +50,8 @@ def walked(stubbed, monkeypatch):  # noqa: F811
         held.calls.append(atom_args)
         return held.modules
 
-    monkeypatch.setattr(bound, "walked", walk)
-    monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))
+    monkeypatch.setattr("atom.compass.run.modules.walked", walk)
+    monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
     return held
 
 

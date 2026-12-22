@@ -42,6 +42,7 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "atom.model_engine.pp_engine_core",
             "atom.model_engine.prefill_delayer",
             "atom.model_engine.scheduler",
+            "atom.observability.tracing",
         ),
         ("time",),
     ),
@@ -66,6 +67,8 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
         ("zmq",),
     ),
     "atom.model_engine.engine_core": ("monotonic", "perf_counter", "zmq"),
+    # The SDK stamps a span opened or ended without a time, as `atom.request` is.
+    "opentelemetry.sdk.trace": ("time_ns",),
 }
 
 _BENCH_CLIENT = (
@@ -200,10 +203,6 @@ ALLOW_FILES: dict[str, str] = {
 _REPLACED_RUNNER = "the real model runner, which a simulated run replaces"
 _REPLACED_TRANSFER = "a transfer backend the simulator replaces with a priced one"
 _LOG_ONLY = "times real work for a log line; nothing in the simulated record reads it"
-_TRACE = (
-    "a request's OpenTelemetry span times, exported only when tracing is "
-    "configured; no simulated result reads them"
-)
 _COMPILE = "torch.compile at startup, before the simulated window"
 _LOAD = "loads or warms up the model at startup, before the simulated window"
 _WORKER_RPC = (
@@ -575,9 +574,6 @@ _KEPT_REAL = (
     ("atom/model_ops/eplb.py", "plan", "time.perf_counter", "K9", _EPLB, 2),
     ("atom/model_ops/eplb.py", "_migrate", "time.perf_counter", "K9", _EPLB, 2),
     ("atom/model_ops/eplb_swap.py", "plan", "time.perf_counter", "K9", _EPLB, 2),
-    ("atom/observability/tracing.py", "now", "time.perf_counter_ns", "K9", _TRACE, 1),
-    ("atom/observability/tracing.py", "enqueue", "time.perf_counter_ns", "K9", _TRACE, 1),
-    ("atom/observability/tracing.py", "enqueue", "time.time_ns", "K9", _TRACE, 1),
     ("atom/structured_output/validation.py", "_prepare", "time.monotonic", "K8", (
         "the 60 s bound on structured-output admission's worker grammar "
         "preflight; a simulated run does not model structured output"), 3),

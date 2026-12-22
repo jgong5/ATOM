@@ -30,7 +30,6 @@ from test_drive_runfile import build
 from test_memory_readings import DOCUMENT
 from test_parity_record import LADDER, _drive
 
-from atom.compass import parity
 from atom.compass.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -47,6 +46,7 @@ from atom.compass.bench import measure
 from atom.compass.drive import serve, trace_steps
 from atom.compass.parity.served import served
 from atom.compass.run.step_grid import keyed_of
+from compass.cost import records
 from compass.cost.records import READY_FILE, RUN_FILE, RUN_JSON, STEPS
 
 TREE = Path(__file__).resolve().parents[2]
@@ -209,8 +209,8 @@ def test_each_dp_rank_publishes_its_steps_engine_and_requests(tmp_path, monkeypa
             body = read.read_member(stem, rank, extension)
             assert body == (out / STEPS / name).read_bytes()
             (unpacked / name).write_bytes(body)
-    record = parity.read(out / STEPS)
-    assert parity.read(unpacked) == record
+    record = records.read(out / STEPS)
+    assert records.read(unpacked) == record
     named = {
         r: sorted({row[0] for step in steps for row in step["batch"]})
         for r, steps in record.items()

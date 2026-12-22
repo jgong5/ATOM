@@ -30,12 +30,16 @@ one answer. A prefill leaf's signature is read first by `prefill_leaf`, so a
 leaf whose sizes DeepSeek-V4's sparse prefill derives from T is one family
 over its token counts.
 
+A point at a shape stating the rows its DP group's MoE gathers, ``G``, is
+keyed by G only where its leaf holds them (`holds_g`): those points are
+families of their own, their integers read among themselves. Any other leaf
+runs on its own rows, as attention does, and its point is keyed as at the
+shape less its G, in one family with the leaf's points at every G and at
+none.
+
 A family's dimensions are the shape's counts its masked integers follow, a
 decode's B always, at its T where it states one (a drafter's own leaves at the
-rows they ran, the step padded to B), the rows its MoE gathers, ``G``, where
-every point states them and its masked integers follow them: a leaf that does
-not read them, as attention does not, is read at any ``G``
-(a shape that states no ``G`` gathers every rank's T, and is another family),
+rows they ran, the step padded to B), ``G`` among them,
 ``pad``, the pad rows of a padded decode's MoE, where some point of the family
 states its real rows (`measure ops`' ``R=``): the rows its ids route
 (`exchange.routed_rows`) less those, 0 at a point stating none, so a family
@@ -68,7 +72,8 @@ its leaf (`exchange.exchange`), the rows it moves: a point stored before
 stating G is a family of its own, over EP times the rows its largest rank
 sends (`exchange.exchange_at`), whatever family it stored. Points at one
 coordinate, its other counts or contexts dropped, are one point at their mean
-time. `interpolate` prices a query at a measured point as
+time where they launched the same kernels; else the coordinate is left out
+(`fit`). `interpolate` prices a query at a measured point as
 that point; between points, multilinearly over the neighbours that bracket it
 along each dimension, when they all launched the same kernels. It declines
 any other query: outside the measured range, with a neighbour missing, or
@@ -106,7 +111,13 @@ from compass.cost.artifacts.publishing import conditions, op_points, publish
 from compass.cost.cost import CostTerm
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostSource
-from compass.pricing.op.op_graph import LISTED, PERMILLE, _ran_at_each, band
+from compass.pricing.op.op_graph import (
+    LISTED,
+    PERMILLE,
+    _ran_at_each,
+    band,
+    leading_counts,
+)
 
 PROG = "compass fit ops"
 #: What a masked integer reads as in a family's signature.
@@ -226,18 +237,33 @@ def _tokens_at(members) -> list[int]:
 
 
 def skeleton(shape: str, leaf: str, at=()) -> str:
-    """The phase of `shape` and `leaf`'s signature with every integer masked."""
+    """`_head`, and `leaf`'s signature with every integer masked."""
     sig = _walk(_read(shape, leaf, at)[0], lambda i, v: MASK, [0])
-    return _text([shape.split()[0], sig])
+    return _text([_head(shape, leaf), sig])
 
 
 def family(shape: str, leaf: str, free, at=()) -> str:
-    """The phase of `shape`, ``G`` after it when `shape` states one, and
-    `leaf`'s signature with the positions `free` holds masked: the integers
-    that follow the shape."""
+    """`_head`, and `leaf`'s signature with the positions `free` holds
+    masked: the integers that follow the shape."""
     sig = _walk(_read(shape, leaf, at)[0], lambda i, v: MASK if i in free else v, [0])
-    head = shape.split()[0] + (" G" if "G" in shape_counts(shape) else "")
-    return _text([head, sig])
+    return _text([_head(shape, leaf), sig])
+
+
+def _head(shape: str, leaf: str) -> str:
+    """The phase of `shape`, ``G`` after it where `leaf` holds the G `shape`
+    states (`holds_g`)."""
+    held = holds_g(json.loads(leaf), shape_counts(shape).get("G"))
+    return shape.split()[0] + " G" * held
+
+
+def holds_g(leaf: dict, gathered: int | None) -> bool:
+    """Whether `leaf`, a leaf or its signature, runs on the `gathered` rows
+    its DP group's MoE gathers, G: it leads with G or one more
+    (`op_graph.leading_counts`). None states no G."""
+    if gathered is None:
+        return False
+    leads = leading_counts(leaf)
+    return any(type(n) is int and n - gathered in (0, 1) for n in leads)
 
 
 def shape_counts(shape: str) -> dict:
@@ -294,8 +320,12 @@ def fit(points) -> dict:
     ``all_gather_with_padding`` and ``reduce_scatter_with_unpadding`` pad
     every rank to the same rows and keep it; and ``left_out``, each point
     whose leaf may have run at two places in its family (`ran_counts`) or a
-    compressor's stating no rows, by its shape, operator and why; and
-    ``tokens`` (`_tokens_at`)."""
+    compressor's stating no rows, by its shape, operator and why, and each
+    coordinate whose points launched other kernels, by its family, operator,
+    coordinates and why, a family left with no point dropped;
+    ``tokens`` (`_tokens_at`); and ``g_held_only``, true: G keys a family only
+    where its leaf holds G (`_head`), which a list without it did for every
+    leaf at a shape stating G."""
     from compass.pricing.op.capture.peers import MORI
     from compass.pricing.op.exchange import (
         DP_GROUP,
@@ -332,7 +362,7 @@ def fit(points) -> dict:
     # a prefill skeleton splits by where its positions read as T hold it
     t_at, refined = {}, {}
     for skel, members in groups.items():
-        if skel.startswith('["prefill"'):
+        if skel.startswith('["prefill'):
             t_at[skel] = _tokens_at(members)
         tokens = t_at.get(skel, ())
         for p in members:
@@ -431,17 +461,29 @@ def fit(points) -> dict:
                 f["points"] = {c[:i] + c[i + 1 :]: v for c, v in f["points"].items()}
         merged = []
         for c, got in f["points"].items():
-            if any(k != got[0][1] for _, k in got):
-                raise ValueError(
-                    f"{name} launched {got[0][1]} and other kernels at {f['dims']} "
-                    f"= {list(c)}: no one price stands there"
+            kernels = {tuple(k) for _, k in got}
+            if len(kernels) > 1:
+                why = (
+                    f"its points at {f['dims']} = {list(c)} launched "
+                    f"{len(kernels)} kernel sets: no one price stands there"
                 )
+                gone = {"family": name, "op": f["op"], "at": list(c), "why": why}
+                left_out.append(gone)
+                continue
             merged.append([list(c), statistics.mean(ns for ns, _ in got), got[0][1]])
         f["points"] = merged
         if "row_bytes" in f:
             one = f["row_bytes"]
             f["row_bytes"] = one.pop() if len(one) == 1 else None
-    return {"free": free_of, "tokens": t_at, "families": families, "left_out": left_out}
+    for name in [n for n, f in families.items() if not f["points"]]:
+        del families[name]  # its leaves are priced as an unmeasured signature's
+    return {
+        "free": free_of,
+        "tokens": t_at,
+        "g_held_only": True,
+        "families": families,
+        "left_out": left_out,
+    }
 
 
 def _either(counts) -> str:
@@ -490,14 +532,20 @@ def held_out(params) -> list[dict]:
     collective's `row_bytes` away); a hidden band is a point whose kernels are
     not the ones its neighbours launched. Each family gets its `declined`
     gaps, [dimension, the other coordinates, low, high, reason]: the
-    neighbours of a hidden band or of a point with an error over `LIMIT`; and
+    neighbours of a hidden band, of a point with an error over `LIMIT`, or of
+    a coordinate `fit` left out for its points' kernels; and
     its `brackets`, [dimension, the other coordinates, low, high], the
     neighbours each other point was priced from."""
+    mixed: dict[str, set] = {}
+    for gone in params["left_out"]:
+        if "family" in gone:  # its points launched other kernels
+            mixed.setdefault(gone["family"], set()).add(tuple(gone["at"]))
     rows = []
     for name, f in params["families"].items():
         points = {tuple(c): (ns, k) for c, ns, k in f["points"]}
         f["declined"], f["brackets"] = [], []
-        for c, (ns, own) in points.items():
+        left = mixed.get(name, set())  # no one price stands there
+        for c in [*points, *left]:
             for i, dim in enumerate(f["dims"]):
                 rest = c[:i] + c[i + 1 :]
                 line = {
@@ -508,9 +556,16 @@ def held_out(params) -> list[dict]:
                 xs = [x for (x,) in line]
                 if not (xs and min(xs) < c[i] < max(xs)):
                     continue
+                gap = [dim, list(rest), max(x for x in xs if x < c[i])]
+                gap.append(min(x for x in xs if x > c[i]))
+                if c in left:
+                    why = f"the points at {dim} = {c[i]} launched other kernels"
+                    f["declined"].append([*gap, why])
+                    continue
                 one = f.get("row_bytes") or 1
                 if c[i] - one in xs and c[i] + one in xs:
                     continue
+                ns, own = points[c]
                 row = {"op": f["op"], "phase": json.loads(name)[0], "dim": dim}
                 row |= {"at": list(c), "measured_ns": ns}
                 try:
@@ -523,8 +578,6 @@ def held_out(params) -> list[dict]:
                     "error": priced / ns - 1 if ns else None,
                     "hidden_band": kernels != own,
                 }
-                gap = [dim, list(rest), max(x for x in xs if x < c[i])]
-                gap.append(min(x for x in xs if x > c[i]))
                 bad = row["hidden_band"] and "launched other kernels than"
                 if not bad and abs(row["error"] or 0) > LIMIT:
                     bad = f"reads {row['error']:+.1%} off"
@@ -571,7 +624,10 @@ class PriceList(CostSource):
     (`exchange.exchange`) at its message bytes, MORI's at a step stating G
     its family apart, over EP times the rows its largest rank sends: the most
     tokens a rank of its DP group scheduled, where the bound states them after
-    its real rows, else as the capture splits G. A leaf asked at the list of
+    its real rows, else as the capture splits G. Any other leaf at a step
+    stating G is read in a family keyed by G only where it holds G
+    (`holds_g`), else in its family at its own rows; a list fitted without
+    ``g_held_only`` (`fit`) declines one that holds G. A leaf asked at the list of
     bounds it may have run at (`op_graph._ran_at_each`) takes the answer they
     all give, and is declined, naming them, where they differ. It also
     declines inside a gap the fit declined, and prefill rows whose cached
@@ -619,8 +675,11 @@ class PriceList(CostSource):
         elif phase == "prefill" and "tokens" not in self.params:
             why = "the price list keys prefill families as before; refit it"
             return self.refuse(f"{kind}: {why}")
+        elif "g_held_only" not in self.params and holds_g(leaf, bound[3]):
+            why = "the price list keys a leaf holding G as before; refit it"
+            return self.refuse(f"{kind}: {why}")
         else:
-            # `_read`'s T
+            # `_read`'s T, and G, which keys its family where the leaf holds it
             shape = f"{phase} T={bound[1]}" if phase == "prefill" else phase
             shape += "" if bound[3] is None else f" G={bound[3]}"
             name, at = self._family(shape, sig), {}

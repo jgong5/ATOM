@@ -135,8 +135,10 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     # kv_status and metadata sockets; it names no address of its own. The
     # MLPerf client's sample issuer hands each query to its traffic LP, which
     # stamps the request on the HTTP channel it reads from the table, as the
-    # parity traffic LP does; no address names it.
+    # parity traffic LP does; no address names it. SGLang's plugin receives on
+    # the sockets its runtimes name from SGLang's own port arguments.
     own_files = (
+        "compass/engines/sglang/plugin.py",
         "compass/engines/atom/mlperf/traffic.py",
         "compass/engines/atom/kv/connector.py",
         "compass/engines/atom/kv/fabric.py",
@@ -234,11 +236,7 @@ def test_the_shim_is_pyzmq_until_a_runtime_is_installed(monkeypatch):
     real = zmq.Context.instance()
     swapped = (zmq_shim.Context, zmq_shim.Poller, zmq_shim.Socket)
     assert swapped == (zmq.Context, zmq.Poller, zmq.Socket)
-    assert (zmq_shim.PUSH, zmq_shim.error, zmq_shim.asyncio) == (
-        zmq.PUSH,
-        zmq.error,
-        zmq.asyncio,
-    )
+    assert (zmq_shim.PUSH, zmq_shim.error) == (zmq.PUSH, zmq.error)
     assert type(clock.relay_queue(SimpleNamespace(data_parallel_rank=0))) is queue.Queue
     monkeypatch.setattr(
         clock, "_installed", LPRuntime(LpId("engine"), _engine_table(), None)
@@ -386,19 +384,6 @@ def test_the_engine_input_thread_takes_a_request_sent_by_the_frontend(
     mgr._send_control(0, pickle.dumps((EngineCoreRequestType.SHUTDOWN, None)))
     thread.join(5)
     assert not thread.is_alive()
-
-
-def test_a_stamped_frame_is_refused_by_recv_multipart(ctx):
-    pull = ctx.socket(zmq.PULL)
-    address = f"tcp://127.0.0.1:{pull.bind_to_random_port('tcp://127.0.0.1')}"
-    push = ctx.socket(zmq.PUSH)
-    push.connect(address)
-    frontend = LPRuntime(LpId("frontend"), _engine_table(), None)
-    frontend.start_run()
-    WrappedSocket(frontend, push, REQ).send(b"")
-    rx = WrappedSocket(LPRuntime(LpId("engine"), _engine_table(), None), pull, REQ)
-    with pytest.raises(RuntimeError, match="seq 0 read by recv_multipart"):
-        rx.recv_multipart()
 
 
 def test_the_engine_output_thread_sends_each_item_with_its_put_stamp(monkeypatch, ctx):

@@ -4,7 +4,7 @@
 import argparse
 import json
 
-from compass.engines.atom.parity import compare
+from compass.tools.parity import compare
 
 parser = argparse.ArgumentParser(
     prog="python -m atom.compass.parity", description=__doc__

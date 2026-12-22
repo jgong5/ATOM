@@ -49,8 +49,8 @@ from atom.compass.backends.step_linear_fit import (
     main,
     mark_held_out,
 )
-from atom.compass.parity import read
 from atom.compass.runner.projection import kda_counts
+from compass.cost.records import read
 
 PREFILL = {
     "step": 0.02,

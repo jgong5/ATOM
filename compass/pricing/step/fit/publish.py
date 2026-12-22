@@ -156,7 +156,7 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
     store = ArtifactStore(args.store)
     # A list may name an entry another names too; it is one sample.
     listed = dict.fromkeys(t for i in tokens for t in _listed(i))
-    measurements = [store.key_from_token(Kind.STEP_MEASUREMENT, t) for t in listed]
+    measurements = list(map(store.keys_by_token(Kind.STEP_MEASUREMENT), listed))
     floored = None
     if ops:
         points, measured, keyed = op_points(store, map(Path, ops))

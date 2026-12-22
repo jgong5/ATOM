@@ -27,6 +27,7 @@ from atom.compass.bench import ops
 from atom.compass.run import PRICE_LIST
 from atom.compass.validate.__main__ import _warm_over_cold
 from compass.cost.artifacts.publishing import op_points
+from compass.pricing.op import exchange
 
 MIGRATE = (
     pathlib.Path(__file__).resolve().parents[2] / "scripts/compass/migrate_keys.py"
@@ -106,7 +107,9 @@ def _as_keyed_before(store_root, old_root, layout):
         (member,) = document["members"]
         body = (entry.parent / member).read_bytes()
         record = json.loads(body)
-        point = ops.point_digest(record["shape"], record["context"], record["leaf"])
+        point = exchange.point_digest(
+            record["shape"], record["context"], record["leaf"]
+        )
         document["key"] |= layout | {"point": point}
         document["topology"] = ranks.widths
         names = [member_name("point", r, "json") for r in ranks.ranks()]
@@ -150,7 +153,7 @@ def test_a_point_keys_the_layout_only_when_its_leaf_is_a_collective(
     assert key["off"](*on_group) != key["on"](*on_group)
     assert key["off"](*tbo) != key["on"](*tbo)
     # a leaf's digest is the one its point had when every key stated the layout
-    assert key["on"](*point).values["point"] == ops.point_digest(*point)
+    assert key["on"](*point).values["point"] == exchange.point_digest(*point)
     assert not set(EP_ON) & set(key["on"](*point, True).values)
 
 

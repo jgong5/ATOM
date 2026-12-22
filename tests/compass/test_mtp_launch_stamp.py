@@ -10,7 +10,8 @@ from test_parity_record import _config, _drive
 from test_parity_recurrence import MS
 
 from atom.compass.backends.step_labels import ANCHORS, mtp_copy
-from atom.compass.parity import ENV, read
+from atom.compass.parity import ENV
+from compass.cost.records import read
 
 #: Milliseconds forward `AT`'s host stalls between recording its launch's event
 #: and stamping the launch's entry: under the 0.5 ms margin from its launch

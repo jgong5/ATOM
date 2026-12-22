@@ -3,7 +3,7 @@
 SLO mark, the frontier and the result table, written into OUT as `RESULTS`.
 
 A simulated point's metrics come from its run directory. InferenceX's are
-`validate.curves.metrics`': throughput per GPU of the input and output tokens,
+`report.curves.metrics`': throughput per GPU of the input and output tokens,
 p90 interactivity, p90 E2E-normalized interactivity and p90 TTFT. The search
 adds two over the same records (`curves.profiled`): the throughput per GPU of
 the tokens the engine computed, the input and output tokens less
@@ -60,33 +60,52 @@ the SLO, with its bracket and whether it is at the top edge
 recommendation or a runner-up.
 
 `cells` does so for a budget space's cells, each its `size.Cell`: its
-record, no metric, in `SIZING` by concurrency; its lines, its pairs' inputs
-and judged deployments, its levels and rounds, each simulated deployment
-with its layouts, counts, GPUs of the budget, placement and checks, joined
-by its point's name with its row's metrics and SLO mark, each other with why
-it was not simulated, and last, among the simulated points meeting the SLO
-with no refusal, the one with the most throughput per GPU, every one tied
-named, or, where none meets it, the one with no refusal with the lowest TTFT
-p90. A cell's outcomes, whether each simulated point met the SLO with no
-refusal and its throughput per GPU, are read from the rows (`outcomes`).
+record, no metric, in `SIZING` by concurrency; its lines, its levels or none
+within 1 + s, the margins in force, its pairs' inputs and judged
+deployments, its rounds, each simulated deployment with its layouts, counts,
+GPUs of the budget, placement and checks, joined by its point's name with
+its row's metrics and SLO mark, B* with its throughput per GPU read from its
+row, each level its closed-loop bound skipped with its inputs, each bound a
+simulated point passed with both values, each other deployment with why it
+was not simulated, a bounded one with its estimate, and the ceiling. With
+the pairs lacking a law bounded (`Lacking`), each layout lacking a law is
+open, its highest bound above B*, with its pair's commands, highest bound
+first; with no bound, a pair of it having no start on the step roofline; or
+bounded out, with the deployment holding its highest bound; or past 1 + s,
+with its least binding ratio; each in the record too. Last, among the
+simulated points meeting the SLO with no refusal, the one with the most
+throughput per GPU, every one tied named, or, where none meets it, the one
+with no refusal with the lowest TTFT p90. A cell's outcomes, whether each
+simulated point met the SLO with no refusal and its throughput per GPU, are
+read from the rows (`outcomes`).
 """
 
 import json
 import shlex
 from pathlib import Path
+from typing import Any, NamedTuple
 
 from compass.cost.artifacts import machine_platform
 from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json, read_jsonl
-from compass.cost.records import RUN_FILE, SIDE_LAW
+from compass.cost.records import (
+    BORROWED,
+    RUN_FILE,
+    SIDE_LAW,
+    _candidate,
+    _ended,
+    _env,
+    calibrating,
+    started_store,
+)
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import lacking
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.run.step_grid import keyed
 from compass.pricing.step.accuracy import GATE
-from compass.tools.advice import simulate, size
-from compass.tools.validate import curves
+from compass.tools.advice import bounds, simulate, size
+from compass.tools.report import curves
 
 #: The results, in OUT.
 RESULTS = "results.json"
@@ -244,44 +263,202 @@ def outcomes(written: dict, cell) -> dict:
     return held
 
 
-def cells(searched: dict, written: dict, out: Path) -> list[str]:
-    """Each budget cell in `searched`, its `size.Cell` by concurrency,
+class Lacking(NamedTuple):
+    """A concurrency's pairs with a side lacking a law, bounded from a search
+    of the same space on the step roofline: `cell`, a `size.Cell` over those
+    it started, at their step prices lowered by the roofline's margin, never
+    walked, or None; why each other has no start there, by pair; each pair's
+    sides lacking a law, ``{side: layout}``; each pair's state, holding the
+    commands that make what it lacks; and the budget, its ``gpus`` and
+    ``nodes``."""
+
+    cell: Any
+    unstarted: dict
+    sides: dict
+    states: dict
+    budget: dict
+
+
+def cells(searched: dict, written: dict, out: Path, lacking=None) -> list[str]:
+    """Each budget cell in `searched`, its `size.Cell` by concurrency, and
+    each concurrency's pairs lacking a law in `lacking`, its `Lacking`,
     written into `out` as `SIZING`; and its lines, its simulated deployments
-    joined with their rows in the results `written`, the last naming those
-    meeting the SLO with the most throughput per GPU, or that none meets it."""
+    joined with their rows in the results `written`, each skip with its bound
+    or ratio and inputs, B*'s throughput per GPU read from its row, the last
+    naming those meeting the SLO with the most throughput per GPU, or that
+    none meets it."""
     rows, held, said = {r["point"]: r for r in written["rows"]}, {}, []
-    for c, cell in searched.items():
-        got = outcomes(written, cell)
-        record = held[f"c{c}"] = cell.record(got)
-        budget, levels = record["budget"], ", ".join(map(str, record["levels"]))
-        said.append(
-            f"cell c{c} within {budget['gpus']} GPUs on {budget['nodes']} nodes: "
-            + (f"levels {levels}" if levels else "no level, no deployment stable")
-        )
-        for pair, one in record["pairs"].items():
-            said += [f"pair {pair}:", *(f"  {line}" for line in size.lines(one))]
-        said.append("rounds:")
-        for k, taken in enumerate(record["rounds"], 1):
-            said.append(f"  round {k}: " + ", ".join(f"{p} ({w})" for p, w in taken))
-        said.append("simulated, in the order the rounds ran them:")
-        for one in record["simulated"]:
-            said += [
-                f"  {_deployed(one, budget)}",
-                f"    {_joined(rows[one['point']])}",
-            ]
-        said.append("not simulated, each with why:")
-        said += [
-            f"  {_deployed(one, budget)}: {one['why']}"
-            for one in record["not_simulated"]
-        ]
-        if record["none_meets"]:
-            said.append(_lowest([rows[one["point"]] for one in record["simulated"]]))
+    lacking = lacking or {}
+    for c in [*searched, *(n for n in lacking if n not in searched)]:
+        cell, lack = searched.get(c), lacking.get(c)
+        got = outcomes(written, cell) if cell else {}
+        record = held[f"c{c}"] = cell.record(got) if cell else {"concurrency": c}
+        best = record.get("best")
+        if cell:
+            said += _walked(c, record, rows)
+        else:
+            b = lack.budget
+            said.append(
+                f"cell c{c} within {b['gpus']} GPUs on {b['nodes']} nodes:"
+                " no pair searchable"
+            )
+        if lack:
+            star = (rows[best]["throughput per GPU"] or 0.0) if best else None
+            record["lacking"] = _unlaid(lack, best, star)
+            if lack.cell:
+                record["lacking_pairs"] = {
+                    pair: search.record() for pair, search in lack.cell.searches.items()
+                }
+            said += _unlaid_lines(record["lacking"])
+        if not cell or record["none_meets"]:
+            said.append(
+                _lowest([rows[one["point"]] for one in record.get("simulated", [])])
+            )
         else:
             meeting = {cell.named(k): t or 0.0 for k, (met, t) in got.items() if met}
             top = max(meeting.values())
             tied = [o for o in record["simulated"] if meeting.get(o["point"]) == top]
-            said.append(_most(tied, rows, budget))
+            said.append(_most(tied, rows, record["budget"]))
     (out / SIZING).write_text(json.dumps(held, indent=1) + "\n")
+    return said
+
+
+def _walked(c: int, record: dict, rows: dict) -> list[str]:
+    """A walked cell's lines from its `record`, its simulated deployments
+    joined with their `rows`: its levels, or none within 1 + s; the margins
+    in force; its pairs' inputs and judged deployments; its rounds; each
+    simulated deployment; B*; each level its closed-loop bound skips, with
+    its inputs; each bound a simulated point passed; each deployment not
+    simulated with why, a bounded one with its estimate; the ceiling."""
+    budget, levels = record["budget"], ", ".join(map(str, record["levels"]))
+    margins = record["margins"]
+    s = 1 + margins["stability"]["value"]
+    said = [
+        f"cell c{c} within {budget['gpus']} GPUs on {budget['nodes']} nodes: "
+        + (f"levels {levels}" if levels else f"no level, none within 1 + s, {s:.2f}"),
+        "the margins in force:",
+        *(
+            f"  {k} {m['value']:g}: worst {m['worst']}, {m['where']}; {m['source']}"
+            for k, m in margins.items()
+        ),
+    ]
+    for pair, one in record["pairs"].items():
+        said += [f"pair {pair}:", *(f"  {line}" for line in size.lines(one))]
+    said.append("rounds:")
+    for k, taken in enumerate(record["rounds"], 1):
+        said.append(f"  round {k}: " + ", ".join(f"{p} ({w})" for p, w in taken))
+    said.append("simulated, in the order the rounds ran them:")
+    for one in record["simulated"]:
+        said += [
+            f"  {_deployed(one, budget)}",
+            f"    {_joined(rows[one['point']])}",
+        ]
+    if best := record["best"]:
+        said.append(
+            f"B*: {best}'s throughput per GPU, "
+            f"{_shown(rows[best], 'throughput per GPU')} tok/s/GPU"
+        )
+    for one in record["skipped_levels"]:
+        said.append(
+            f"level {one['gpus']}'s deployments not simulated skipped: C {one['C']},"
+            f" Z {one['Z']:.4g} s, ISL {one['ISL']:,.0f}, OSL {one['OSL']:,.0f}, G "
+            f"{one['gpus']}, margin {one['margin']:g}: its closed-loop bound C x (ISL"
+            f" + OSL) / (Z x G) x (1 + margin), {one['bound']:,.0f}, at most B*, "
+            f"{one['best']}'s" + (", unproven" if one["unproven"] else "")
+        )
+    for one in record["violations"]:
+        got = _shown(rows[one["point"]], "throughput per GPU")
+        said.append(
+            f"{one['point']} passed its {one['bound']} bound: throughput per GPU "
+            f"{got} over {one['value']:,.0f}, {size.above(one['ratio'], 1.0)} times"
+        )
+    said.append("not simulated, each with why:")
+    each = 1 + margins["estimate"]["value"]
+    for one in record["not_simulated"]:
+        estimate = ""
+        if bound := one.get("bounds"):
+            estimate = f"; estimated {bound['estimate'] / each:,.0f} a GPU"
+        said.append(f"  {_deployed(one, budget)}: {one['why']}{estimate}")
+    if record["ceiling"]:
+        said.append(
+            f"the walk stopped at the {record['ceiling']}-point ceiling: each open"
+            " deployment is not proven"
+        )
+    return said
+
+
+def _unlaid(lack: Lacking, best: str | None, star: float | None) -> list[dict]:
+    """Each layout lacking a law in `lack`, open while a deployment using it
+    within the stability margin has its bound above B* `star`, `best`'s, or
+    with no B*, with the deployment holding its highest bound and that pair's
+    commands; else with a pair the step-roofline search did not start, no
+    bound, with why; else bounded out, with that deployment and B*'s point;
+    else past 1 + s, with its least binding ratio. Open first, highest bound
+    first, then no bound, bounded out and past 1 + s."""
+    cell, laid = lack.cell, {}
+    for pair, sides in lack.sides.items():
+        for side, name in sides.items():
+            laid.setdefault((side, name), []).append(pair)
+    held = []
+    for (side, name), pairs in laid.items():
+        one = {"side": side, "layout": name}
+        keys = [k for k in (cell.placed if cell else ()) if k[0] in pairs]
+        within = [k for k in keys if bounds.within(cell.bound(k).ratio, cell.margins)]
+        top = max(within, key=lambda k: cell.bound(k).least, default=None)
+        unstarted = {p: lack.unstarted[p] for p in pairs if p in lack.unstarted}
+        if top and (star is None or cell.bound(top).least > star):
+            state = lack.states[top[0]]
+            made = state["made_by"] or state.get("resumed_by", []) or state["why"]
+            one |= {"state": "open", "pair": top[0], "pair_state": state["state"]}
+            one |= _bounded(cell, top) | {"made_by": made}
+        elif unstarted:
+            one |= {"state": "no bound", "unstarted": unstarted}
+        elif top:
+            one |= {"state": "bounded out", "best": best} | _bounded(cell, top)
+        else:
+            low = min(keys, key=lambda k: cell.bound(k).ratio)
+            r = cell.row(low)
+            s = 1 + cell.margins["stability"].value
+            one |= {"state": "past 1 + s", "point": cell.named(low), "s": s}
+            one |= {"binds": r.binds, "ratio": r.ratios[r.binds]}
+        held.append(one)
+    order = ("open", "no bound", "bounded out", "past 1 + s")
+    return sorted(held, key=lambda o: (order.index(o["state"]), -o.get("bound", 0)))
+
+
+def _bounded(cell, key) -> dict:
+    """The deployment at `key` in `cell` and its bounds, the lesser first."""
+    b = cell.bound(key)
+    return {
+        "point": cell.named(key),
+        "bound": b.least,
+        "closed-loop": b.closed_loop,
+        "estimate": b.estimate,
+    }
+
+
+def _unlaid_lines(laid: list) -> list[str]:
+    """The lines of `_unlaid`'s `laid`."""
+    said = ["each layout lacking a law, at step roofline prices lowered by its margin:"]
+    for one in laid:
+        at = f"  {one['side']} {one['layout']}: {one['state']}"
+        if "bound" in one:
+            at += (
+                f", highest bound {one['bound']:,.0f} at {one['point']} (closed-loop "
+                f"{one['closed-loop']:,.0f}, estimate {one['estimate']:,.0f})"
+            )
+        if one["state"] == "open":
+            said.append(f"{at}; its pair {one['pair']}, {one['pair_state']}:")
+            said += [f"    {c}" for c in one["made_by"]]
+        elif one["state"] == "no bound":
+            said += [at] + [f"    pair {p}: {w}" for p, w in one["unstarted"].items()]
+        elif one["state"] == "bounded out":
+            said.append(f"{at}, at most B*, {one['best']}'s")
+        else:
+            said.append(
+                f"{at}, {one['s']:.2f}: its least binding ratio {one['binds']} "
+                f"{size.above(one['ratio'], one['s'])} at {one['point']}"
+            )
     return said
 
 
@@ -521,18 +698,18 @@ def _calibrating(
     (one,) = point["instances"].values()
     machine = compass_run._machine(read_json(run / RUN_FILE))
     traces = {"TRACES": expansion["workload"]["traces"]}
-    with check._env(one["env"] | traces):
+    with _env(one["env"] | traces):
         config = drive_run._config(one["args"], machine.value("device.arch"))
         key = [config.model, machine_platform(machine), keyed(config)]
-        made, ended = check.calibrating(out, candidate["name"])
+        made, ended = calibrating(out, candidate["name"])
         latest = ended or made
         lender = calibrations.setdefault(json.dumps(key, sort_keys=True), latest)
-        started = check.started_store(lender)
+        started = started_store(lender)
         into = started or str(lender / "store")
         # The point's own calibration, or one whose store it was looked up in.
         store = judged["candidates"][candidate["name"]]["store"]
         reads = lender == latest or Path(into) == Path(store)
-        if reads and check._ended(lender):
+        if reads and _ended(lender):
             why = (
                 f"the calibration in {lender} has ended, so calibrate.sh records "
                 "nothing more there, and its records taken again in a new directory "
@@ -541,7 +718,7 @@ def _calibrating(
             return [f"no calibrate.sh command: {why}"]
         if lender == latest:
             return [lacking.calibration(made, one["args"], config, started, one["env"])]
-        borrowed = [check.BORROWED.format(check._candidate(lender), lender, into)]
+        borrowed = [BORROWED.format(_candidate(lender), lender, into)]
         return borrowed + ([] if reads else [check._readings_by(lender, into, one)])
 
 

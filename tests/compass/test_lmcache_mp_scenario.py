@@ -69,7 +69,7 @@ from atom.compass.detect.scenario import check_run, expected_timeline
 from atom.compass.drive.serve import ON_ARCH, SERVER
 from atom.compass.kv.lmcache_server import reply_channel
 from atom.compass.parity import ENV as RECORD
-from atom.compass.parity import StepRecording, read
+from atom.compass.parity import StepRecording
 from atom.compass.parity.traffic import bodies
 from atom.compass.run import metrics
 from atom.compass.runner import overrides
@@ -82,6 +82,7 @@ from atom.kv_transfer.offload.metadata import (
 from atom.model_engine.dp_routing.share_cache import ShareCacheRouter
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
+from compass.cost.records import read
 from tests.compass.held_ports import held_ports
 
 PREFIX_WORDS = 600  # two whole 256-token chunks

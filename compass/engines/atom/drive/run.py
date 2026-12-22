@@ -419,13 +419,13 @@ def _ep_width(atom_args, machine) -> int:
     """`run.ep_width` of the model ATOM's arguments `atom_args` build on the meta
     device of `machine`'s arch, in a process of its own: the build declares a
     device process-wide, which the server this process starts must not inherit."""
-    from compass.engines.atom.bench.ops import _child
+    from compass.cost.node import _child
 
     return _child(_built_ep_width, atom_args, machine.value("device.arch"))
 
 
 def _built_ep_width(atom_args, arch: str) -> int:
-    from compass.engines.atom.validate.bound import _build
+    from compass.engines.atom.run.modules import _build
 
     engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
     with tempfile.TemporaryDirectory(prefix="compass-run-ep-") as tmpdir:
@@ -552,7 +552,7 @@ def _config(atom_args, arch: str | None = None):
     if arch is not None:
         from transformers.dynamic_module_utils import init_hf_modules
 
-        from compass.engines.atom.bench.ops import _child
+        from compass.cost.node import _child
 
         # A model's remote code loads in the child, which writes it to
         # transformers' module cache; its config classes load here from there.

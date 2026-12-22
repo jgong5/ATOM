@@ -124,7 +124,7 @@ M=(--store "$OUT/store")
 mkdir -p "$OUT/store" && cp -r "$READINGS/platform_readings" "$OUT/store/" ||
     fail readings "$READINGS holds no platform_readings"
 CAL=353-$((352 + N)) CELL=0-$((N - 1))
-step tool python3 -m atom.compass.parity.blocked "$OUT/tool"
+step tool python3 -m compass.tools.parity.blocked "$OUT/tool"
 step memory python3 -c "$CLI" measure memory --gpu "$GPU" "${M[@]}" --out "$OUT/memory" -- "${ATOM_ARGS[@]}"
 serve warm "$OUT/warm" "$CELL" "$AIPERF_PYTHON" record --gpu "$GPU"
 ROCP_TOOL_LIBRARIES=$OUT/tool/libcompass_blocked.so \

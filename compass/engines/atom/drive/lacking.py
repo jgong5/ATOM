@@ -850,9 +850,9 @@ def _unclassified(atom_args, arch: str) -> list[str]:
     stage's, which refuses every step it is asked for; none when it classifies
     all. Above one stage, a module is named with the stage it sits in. Each
     build declares a device process-wide, so it runs in a process of its own."""
+    from compass.cost.node import _child
     from compass.cost.work import UNCLASSIFIED
-    from compass.engines.atom.bench.ops import _child
-    from compass.engines.atom.validate.bound import walked
+    from compass.engines.atom.run.modules import walked
 
     names, stages = [], runfile._engine_args(atom_args).pipeline_parallel_size
     for stage in range(stages):

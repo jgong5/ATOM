@@ -10,8 +10,9 @@
 
 - Compass 替换前向计算。每一步的耗时由空间文件的后端给出：step linear law（用真实服务在 GPU 上录的记录拟合），
   或者只用 step roofline。寻优本身在 CPU 上跑，不用 GPU 设备。
-- law 按实例配置建 key：模型、平台、head 的 ATOM digest、单个实例的 ATOM 参数和进 key 的环境变量。x 和 y 不改变
-  key，所以一对 P/D 两侧的一次校准，覆盖这一对上的所有 xPyD 形状
+- law 按实例配置建 key：模型、平台、head 的 ATOM digest，以及 `keyed` 从单个实例的 ATOM 参数和环境变量读出的引擎配置，
+  它读哪些见 [calib/README.md](../../../scripts/compass/calib/README.md#1-which-variables-re-key-the-laws-and-the-readings)；
+  其他参数和变量不改变 law 的 key。x 和 y 也不改变 key，所以一对 P/D 两侧的一次校准，覆盖这一对上的所有 xPyD 形状
   （[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
   某一侧换了 TP、DP 或 EP，就是另一个 key，要另做校准。
 - 用 step roofline 时（`"backend": "step_roofline"`），不查 law：每个点用每一侧的显存读数，不做校准，只和同一次
@@ -63,6 +64,9 @@
 - PD 配比写成一个形状维度，每个值是 `{"deployment": "<x>p<y>d"}`，两侧只在 `common` 里写一次；并行策略写成
   设置某一侧 TP、DP 或 EP 参数的取值；
 - recipe 里某个值随并发变化时，每个并发一个候选：一侧多于一个实例时，`per_concurrency` 会被拒绝；
+- 给定 GPU 和节点预算、不列形状和实例数时：用 `*-budget-*.json` 模板，按
+  [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 填写，`mooncake_store` 每个 prefill
+  world 一个 entry，`margins` 只在用户要放宽某个 margin 时写；
 - `backend` 按用户的选择写：用 step linear law 就不写，用 roofline 写 `step_roofline`。
 
 ## 第 2 步：检查
@@ -108,6 +112,11 @@ cell X 这一对和 IRSW4 录的参数逐项相同，它等 [#4691](https://gith
 每个 GPU 步骤都要在它的机器上单独跑。之后再运行 `compass advice SPACE OUT`，可以过一阵再跑，也可以在新会话里跑，
 SPACE 和 OUT 不变。
 
+预算空间用 step linear law 时，只校准界没有排除的 layout：按
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 加 `--roofline` 运行，把每个 `open`
+layout 的命令按最高界从高到低给用户看；`bounded out` 或 `past 1 + s` 的 layout 不用校准。每次校准之后，先用不变的
+SPACE 重跑，再放宽 margin。
+
 ## 第 4 步：寻优
 
 一对的两侧都在各自的 key 上之后，这一对上的所有形状都可搜索：重新运行 `compass advice SPACE OUT`，让它仿真。重跑会
@@ -126,13 +135,15 @@ SPACE 和 OUT 不变。
 ## 第 6 步：报告
 
 按打印的结果表（每个点带它的 SLO 标记）、`OUT/dashboard.html`、每个点的评分状态和外推占比、第 5 步的误差，以及寻优遇到的每条
-下面列的限制。
+下面列的限制。预算空间还要报告每个 cell 的输出行：每个跳过及其界、注明 `unproven` 的地方、在点数上限处仍 open 的每个
+部署，以及最后一行。
 
 ## 限制
 
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
   （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
+- 预算寻优：见指南[该节](../../../scripts/compass/ADVICE.md#a-budget-search-budget)链接的未决问题。
 
 ## 常见问题
 
@@ -142,7 +153,7 @@ SPACE 和 OUT 不变。
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | 模型目录里的文件是链接，指向容器没挂载的路径 | 把链接的目标也只读挂进容器 |
 | `readings ...: measure, requirement 1: ... ATOM src` | store 里的读数是在另一棵树上测的 | 用户同意后，跑打印的 `compass measure memory` 命令 |
-| `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | 分支上的 DeepSeek-V4.1 拒绝 EPLB | 问用户：作为偏离去掉 EPLB，或者这个候选不参加 |
+| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | 分支上的 DeepSeek-V4.1 拒绝 decode TBO（`--enable-tbo all`） | 问用户：作为偏离去掉它，或者这个候选不参加 |
 | `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |
 | 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | 不用提前交接（见限制） |
 | 运行拒绝，报 `0 < router_in_s < router_s` | P 侧 host law 没有 stated router hop | 带上 stated hop 重新拟合（第 3 步） |
