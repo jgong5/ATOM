@@ -7,7 +7,6 @@ list interpolates across a band split, holds out a point between two splits
 as any other, and the plan halves no band split; a kernel that changes still
 declines and is still halved."""
 
-
 import pytest
 from test_op_work import leaf, t
 
