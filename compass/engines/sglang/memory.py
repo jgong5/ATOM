@@ -6,14 +6,9 @@ rank's device readings. It imports no SGLang module."""
 
 from compass.cost.memory.readings import DeviceReadings
 
-#: The ``peak_torch`` terms a device holds once the model has loaded: the
-#: weights and buffers, and the residue the allocator retains from the load.
-LOADED = ("weights", "buffers", "load residue")
-
 
 def free_bytes(readings: DeviceReadings) -> tuple[int, int]:
     """The free bytes before the load, the readings' total less ``non_torch``,
-    and after it, less the ``LOADED`` terms too."""
+    and after it, less what the device holds once loaded too."""
     before = readings.total.total - readings.non_torch.total
-    held = {t.name: t.nbytes for t in readings.peak_torch.terms}
-    return before, before - sum(held[name] for name in LOADED)
+    return before, before - readings.loaded
