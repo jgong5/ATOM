@@ -95,6 +95,12 @@ given, and a cell whose real run it refuses as not graded is listed under
 they are; one whose files are all missing has ``one_real.py`` run from that
 tree over its runs, its output kept beside the page. Without it, the files
 are taken unchecked.
+
+A simulated run whose report states a ``what_if`` key, set where its run file
+changed one of Compass's own assumptions (``atom.compass.run.what_if``), is a
+what-if run that no real run can match: it is listed under "Not shown",
+naming each key, and never compared, and a cell left with no other simulated
+run is not shown.
 """
 
 from __future__ import annotations
@@ -665,6 +671,19 @@ def build(cells: list[dict], window: float, args) -> dict:
             dict(s, sim=True) for s in cell["sims"]
         ]
         reports = [read_report(r["report"]) for r in runs]
+        kept = []
+        for run, rep in zip(runs, reports):
+            if run["sim"] and (keys := rep["meta"].get("what_if")):
+                not_shown.append(
+                    f"{where(cell)}: {run['label']}: a what-if run, which no real"
+                    f" run can match: {', '.join(keys)}"
+                )
+            else:
+                kept.append((run, rep))
+        if len(kept) == 1 < len(runs):  # every simulated run a what-if
+            continue
+        runs, reports = map(list, zip(*kept))
+        cell["sims"] = runs[1:]
         found = {
             r["label"]: d
             for r, rep in zip(runs, reports)
@@ -1166,7 +1185,7 @@ dl.defs dd { margin: 0; color: var(--ink2); }
   </section>
   <section class="card" id="skippedCard" hidden>
     <h3>Not shown</h3>
-    <div class="caption small">Directories the scan found that are not a complete cell (a run still going, a report not written yet), and cells whose real run <code>one_real.py</code> refuses, with its reason.</div>
+    <div class="caption small">Directories the scan found that are not a complete cell (a run still going, a report not written yet), cells whose real run <code>one_real.py</code> refuses, with its reason, and what-if runs, with their keys.</div>
     <ul class="warnings small" id="skipped"></ul>
   </section>
   <p class="small muted" id="footer" style="margin:18px 0 30px"></p>

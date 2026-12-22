@@ -8,7 +8,7 @@
 #
 # Usage: deploy.sh OUT run|record <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>
 #        deploy.sh B export <flags> --prefill ... --decode ... --router -- <router args>
-#        deploy.sh OUT run --bundle B [<per-run flags>] -- --model DIR
+#        deploy.sh OUT run --bundle B [<per-run and what-if flags>] -- --model DIR [<changes>]
 #   OUT            the deployment's directory, absent or empty
 #   <flags>        run: `compass run`'s run-file flags: the backend, --device,
 #                  --ptl, --network across nodes,
@@ -132,7 +132,8 @@
 # server (client.sh); no client starts here. It serves until SIGTERM or SIGINT,
 # then stops the instances, the router and the authority, writes OUT/run.json,
 # the command line, the KV link, whether the decode ran on another node
-# (`across_nodes`), the run file and the router's command, and,
+# (`across_nodes`), the run file, each what-if key it sets with its value
+# (`what_if`, `run.what_if`) and the router's command, and,
 # once a client's export is complete (OUT/artifacts/client_run.json), each
 # request's split, OUT/request_split.json (compass/engines/atom/report/split.py), CI's
 # Prometheus report of a simulated run's series, OUT/prometheus.html, or why
@@ -210,14 +211,16 @@
 # resolves its side, under its own variables too, and refuses what the run
 # lacks, --on, whose uses are --kv-over-network and a side's variables, and a
 # run switch set. run --bundle B checks B, refusing --prefill, --decode,
-# --router and any other run flag but the per-run ones beside it, then runs the
-# deployment B holds as run, its files from B, the model directory DIR, under
-# the variables B records. `compass run --bundle B --check -- --model DIR`
-# checks B and stops.
+# --router and any other run flag but the per-run and what-if ones beside it,
+# then runs the deployment B holds as run, its files from B, the model
+# directory DIR, under the variables B records, and <changes>: ATOM arguments,
+# both sides', then --prefill --, --decode -- or --router -- and that side's or
+# the router's, a change that moves a key refused naming it.
+# `compass run --bundle B --check -- --model DIR` checks B and stops.
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
-USAGE="usage: deploy.sh OUT run|record|export <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>, or deploy.sh OUT run --bundle B [<per-run flags>] -- --model DIR"
+USAGE="usage: deploy.sh OUT run|record|export <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>, or deploy.sh OUT run --bundle B [<per-run and what-if flags>] -- --model DIR [<changes>]"
 bad() { echo "deploy: $1; $USAGE" >&2; exit 2; }
 fail() { echo "deploy: $1" >&2; exit 1; }
 push() { local -n into=$1; into+=("$2"); } # ARRAY WORD
@@ -754,7 +757,9 @@ for line in held:
     if port != "-":
         run["instances"][-1]["handshake_port"] = int(port)
 if os.path.exists(out + "/run_file.json"):
+    from atom.compass.run import what_if
     run["run_file"] = json.load(open(out + "/run_file.json"))
+    run["what_if"] = what_if(run["run_file"])
 open(out + "/run.json.part", "w").write(json.dumps(run))' \
     "$OUT" "$KV_LINK" "$ACROSS_NODES" "${#instances[@]}" "${instances[@]}" "${#ARGV[@]}" "${ARGV[@]}" "${ROUTER[@]}"
 mv "$OUT/run.json.part" "$OUT/run.json"

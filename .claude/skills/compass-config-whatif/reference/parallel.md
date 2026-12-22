@@ -196,7 +196,7 @@ format. Keyed through the quant config hash.
 | Model | Prefill / aggregated | Decode | Refused or limited |
 |---|---|---|---|
 | DeepSeek-V4 / V4-Pro | TP8 low c; TP8 + DPA (+TBO) c64-256; P/D P DEP8 + mega + EPLB; PCP tp4·pcp2 | TP8 low c; TP8 + DPA from c64 | mono pure TP8 only; no PP; block forced 256 |
-| DeepSeek-V4.1-Flash | TP4 whole-expert EP primary; TP2 c1-32, DTP2 c64, DEP2 c128/256; P/D P DEP2/DEP4 + mega + EPLB | D TP8 mono with `none` at c1-32; D DEP8 mega from c64; D-side EPLB only at c1280/c2048 | no PP, PCP, DCP; no DP without DPA; no decode TBO; prefill TBO only with multi-rank DPA; block forced 128; DSpark with 5 draft tokens only, no relaxed MTP; compile level 0 or 3, and at level 3 FULL graphs or eager only |
+| DeepSeek-V4.1-Flash | TP4 whole-expert EP primary; TP2 c1-32, DTP2 c64, DEP2 c128/256; P/D P DEP2/DEP4 + mega + EPLB | D TP8 mono with `none` at c1-32; D DEP8 mega from c64; D-side EPLB only at c1280/c2048 | no PP, PCP, DCP; no DP without DPA; no decode TBO; prefill TBO only with multi-rank DPA; block forced 128; DSpark with 5 draft tokens only, no relaxed MTP, no `--spec-decode-kv-cache-dtype` (the draft caches in the target's pool; its dtype is `--dspark-config` `draft_kv_dtype`); compile level 0 or 3, and at level 3 FULL graphs or eager only |
 | DeepSeek-R1 / V3 | TP8 (MTP3); TP8 + DCP8; DPA + EP + TBO | TP8 (± DCP8) | FP8 MoE needs `ATOM_FUSE_SHARED_EXPERT=0` under MoRI v1; EP mega needs MXFP4/A8W4 |
 | GLM-5 / 5.2 | TP4 (MI355 FP4), TP8 (MI300X FP8), DPA (+EP), PCP tp2·pcp2; P/D P TP1×PP4 | TP4 mono C1-2; TP4 C4-10; TP4+DCP4 C16-48; P/D D TP4×DCP4 | DPA + PCP; DPA + EP with fp8 KV at gqa 8 |
 | GLM-5.3-Flash | TP4 / TP8 | TP4 / TP8 | PCP, DCP, TBO refused; no mono |

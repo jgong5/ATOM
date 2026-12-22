@@ -13,7 +13,7 @@ from test_fit_ops import _priced
 from test_op_work import leaf, t
 
 from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import counted_rows
+from atom.compass.backends.op_graph import NO_KERNEL, counted_rows
 from atom.compass.bench import ops as bench_ops
 from atom.compass.capture.forward import decode
 from atom.compass.fit import ops
@@ -83,7 +83,9 @@ def test_a_step_completing_an_entry_on_a_row_short_of_its_longest_prices_so():
         MEASURED, step, lambda draft, _: {"seq": []} if draft else _compressor(4), 1
     )
 
-    assert got == {f"op.{OP}.price_list": pytest.approx(_ns(rows, 1007) * 1e-9)}
+    priced = pytest.approx(_ns(rows, 1007) * 1e-9)
+    # The drafter's empty graph launches no kernel: its draft is 0 s.
+    assert got == {f"op.{OP}.price_list": priced, NO_KERNEL: 0.0}
 
 
 def test_a_step_whose_rows_repeat_counts_each_of_them():
@@ -97,7 +99,9 @@ def test_a_step_whose_rows_repeat_counts_each_of_them():
         measured, step, lambda draft, _: {"seq": []} if draft else _compressor(6), 1
     )
 
-    assert got == {f"op.{OP}.price_list": pytest.approx(_ns(rows, 1033) * 1e-9)}
+    priced = pytest.approx(_ns(rows, 1033) * 1e-9)
+    # The drafter's empty graph launches no kernel: its draft is 0 s.
+    assert got == {f"op.{OP}.price_list": priced, NO_KERNEL: 0.0}
 
 
 def test_a_compressor_s_point_stating_no_rows_is_left_out_by_why():
