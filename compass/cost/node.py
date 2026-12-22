@@ -480,6 +480,9 @@ POLL_S = 0.5
 #: Seconds the group has to leave after SIGTERM. ATOM's server waits
 #: ATOM_SHUTDOWN_TIMEOUT_S for its engines, and they as long for their workers.
 STOP_GRACE_S = 60
+#: Seconds `client.sh --stop` gives the command it stops to leave, unless its
+#: WAIT_S says otherwise.
+CLIENT_WAIT_S = 600
 
 
 @contextmanager
@@ -498,23 +501,44 @@ def _stop_signals():
             signal.signal(s, handler)
 
 
-def _stop(group: int, kfd=None) -> None:
+def _stop(group: int, kfd=None, written=None) -> None:
     """SIGTERM the process group `group`; SIGKILL what is left after
     `STOP_GRACE_S`. Given `kfd`, the processes KFD listed before the server
     started, the group has left only once KFD lists none it did not, as it
     lists an exited process until the driver releases it; its memory can
     read as used a while longer, while the driver clears it. KFD names a
     process by a PID a container's /proc may not show, so no PID is mapped:
-    another tenant's process that opened a GPU since holds the stop as long."""
+    another tenant's process that opened a GPU since holds the stop as long.
+    Given `written`, a file the group's leader, process `group`, writes as it
+    stops, the SIGKILL also waits until the leader has written it or exited,
+    at most until `STOP_GRACE_S` before `CLIENT_WAIT_S` runs out: a simulated
+    run's server writes its run summary after SIGTERM, over a minute after a
+    3600 s window."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(group, sig)
         except ProcessLookupError:
             pass
-        for _ in range(int(STOP_GRACE_S / POLL_S)):
+        for k in range(int(max(STOP_GRACE_S, CLIENT_WAIT_S - STOP_GRACE_S) / POLL_S)):
             if not _live(group, kfd):
                 return
+            if k * POLL_S >= STOP_GRACE_S and not (
+                sig == signal.SIGTERM and _writing(group, written)
+            ):
+                break
             time.sleep(POLL_S)
+
+
+def _writing(group: int, written) -> bool:
+    """Whether the group's leader, process `group`, has yet to write `written`
+    and has not exited, a zombie has."""
+    if written is None or written.exists():
+        return False
+    try:
+        stat = Path(f"/proc/{group}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
 def _kfd() -> set[str]:

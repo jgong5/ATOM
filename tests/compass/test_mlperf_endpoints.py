@@ -355,7 +355,7 @@ def _req(i, issued, first, end, osl, tracked=True, error=None):
 
 
 def test_curves_reads_the_window_turns_from_the_export(tmp_path):
-    from compass.tools.validate import curves
+    from compass.tools.report import curves
 
     rs = [
         _req(0, 0.0, 0.5, 10.0, 101),

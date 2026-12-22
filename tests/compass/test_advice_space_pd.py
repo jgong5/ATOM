@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """`space.expand` on a space whose deployment is ``pd``: a prefill and a decode
 shape whose counts `compass advice` sizes, its points holding none, the SLO a
-space holding one may leave out, and each way such a space is refused."""
+space holding one may leave out, and each way such a space is refused; and on
+a 1P1D space whose blocks give its router arguments, ``router``."""
 
 import copy
 import json
@@ -10,6 +11,19 @@ import pytest
 
 from atom.compass.advice.space import expand
 
+#: Two arms of a mesh routing search, each its `atomesh launch` words: A,
+#: cache_aware at 1.0/0/1.0 with the engine picking ranks; B, by DP rank at
+#: 0.8/2/2.0.
+ARMS = {
+    "A": [
+        *("--policy", "cache_aware", "--cache-threshold", "1.0"),
+        *("--balance-abs-threshold", "0", "--balance-rel-threshold", "1.0"),
+    ],
+    "B": [
+        *("--dp-aware", "--policy", "cache_aware", "--cache-threshold", "0.8"),
+        *("--balance-abs-threshold", "2", "--balance-rel-threshold", "2.0"),
+    ],
+}
 #: `test_advice_space.py`'s words for a malformed deployment, with pd after.
 TAKES_A_SHAPE = (
     "deployment takes single or <x>p<y>d, x and y positive integers with no "
@@ -148,6 +162,74 @@ def test_with_no_slo_a_space_holding_a_pd_candidate_reads_ttft_p90_at_most_5_s(
 )
 def test_a_pd_space_is_refused_by_name(tmp_path, change, named):
     space = sized()
+    change(space)
+
+    assert named in refusal(tmp_path, space)
+
+
+def routed() -> dict:
+    """A 1P1D space whose dimension ``arm`` gives arm A, arm B and ``none``
+    their blocks: A's and B's routers their `ARMS`, none's no ``router``."""
+    arms = {arm: {"router": words} for arm, words in ARMS.items()} | {"none": {}}
+    return sized(
+        slo={},
+        common={"basis": "a recipe", "deployment": "1p1d"},
+        dimensions={"arm": arms},
+    )
+
+
+def test_a_p_d_candidate_holds_its_router_words_and_one_giving_none_holds_none(
+    tmp_path,
+):
+    candidates = expanded(tmp_path, routed())["candidates"]
+
+    assert [c.get("router") for c in candidates] == [ARMS["A"], ARMS["B"], None]
+    assert "router" not in candidates[-1]
+
+
+@pytest.mark.parametrize(
+    "change, named",
+    [
+        (
+            lambda s: s["common"].update(router=ARMS["A"]),
+            (
+                f"candidate B: router {' '.join(ARMS['A'])} in common, but "
+                f"router {' '.join(ARMS['B'])} in dimensions.arm.B"
+            ),
+        ),
+        (
+            lambda s: s["common"].update(deployment="single"),
+            "candidate A is single-node, and dimensions.arm.A gives it a router",
+        ),
+        (
+            lambda s: s["dimensions"]["arm"]["A"].update(router="--dp-aware"),
+            (
+                "dimensions.arm.A.router takes a list of atomesh launch "
+                "arguments, each a string"
+            ),
+        ),
+        (
+            lambda s: s["dimensions"]["arm"]["A"].update(
+                router=["--cache-threshold", 0.8]
+            ),
+            (
+                "dimensions.arm.A.router takes a list of atomesh launch "
+                "arguments, each a string"
+            ),
+        ),
+        (
+            lambda s: s["dimensions"]["arm"]["none"].update(
+                prefill={"router": ARMS["B"]}
+            ),
+            "dimensions.arm.none.prefill: unknown field 'router'",
+        ),
+    ],
+    ids=["set apart", "single-node", "a string", "a number", "a side's"],
+)
+def test_a_router_two_blocks_set_apart_or_on_one_server_is_refused_by_name(
+    tmp_path, change, named
+):
+    space = routed()
     change(space)
 
     assert named in refusal(tmp_path, space)

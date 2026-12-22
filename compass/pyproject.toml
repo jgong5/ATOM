@@ -42,3 +42,6 @@ compass = "compass.engines.vllm.plugin:platform"
 # SGLang loads Compass through its general plugin group (compass/engines/sglang/README.md).
 [project.entry-points."sglang.srt.plugins"]
 compass = "compass.engines.sglang.plugin:general"
+
+[project.entry-points."sglang.srt.platforms"]
+compass = "compass.engines.sglang.plugin:platform"

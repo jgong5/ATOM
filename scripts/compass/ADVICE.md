@@ -144,6 +144,13 @@ real-run command. Copy its server command into blocks by these rules.
   commands share goes into the block's own `args` and `env`, what one side alone
   takes into its `prefill` or `decode` block. A recipe with several instances of
   a side is [xPyD](#xpyd-x-prefill-and-y-decode-instances).
+- **The router's arguments**, on a P/D candidate, are the block's `router`: a
+  list of `atomesh launch` words its points' router takes after `compass
+  advice`'s own flags, such as `["--dp-aware", "--cache-threshold", "0.8"]`.
+  Two blocks of one candidate give it one list or none, and a single-node
+  candidate takes none. A word `deploy.sh run` refuses for a simulated router,
+  such as `--prefill`, a limiter or a wall-clock bound, refuses the candidate
+  at its start.
 - **A variant that adds to another**, as the single-node recipe's LMCache variant
   adds variables to the DP attention one, is written whole in its own value.
 - **An LMCache server's command** (`lmcache server ...`) goes into the block's
@@ -187,7 +194,7 @@ when every candidate's recipe sets it:
 | `PYTHONUNBUFFERED` | unset: it orders log lines, not the engine's work |
 | `--block-size`, on a DeepSeek-V4 checkpoint | unset: ATOM sets 256 on any DeepSeek-V4 checkpoint, so the recipe's value has no effect |
 | `ATOM_KV_OFFLOAD_EXTRA_CONFIG`, when it names only the LMCache server's host and port | unset: compass advice sets it to each point's own lmcache server, whose host and port it assigns |
-| the router's `--policy` | unset, not the recipe's: compass advice starts the router with its own flags, the same for every candidate; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does |
+| the router's `--policy` | unset where the block gives no `router`: compass advice starts the router with its own flags, then the block's `router`; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does |
 
 Some things a recipe sets are no instance's and take no departure: the rest of
 the router's command (`deploy.sh` starts it, with `compass advice`'s flags), the
@@ -436,8 +443,10 @@ designed real 1P1D records of the pair, fitted by IRSW4's tools
 command into `OUT/cal/<candidate>`. It takes the space's `calibration_config`,
 a config's name in `pair/`, as `dsv41`, or an absolute path; each side's cards,
 the prefill side's first, its ATOM arguments and its own variables, as the check
-resolved its key; the router's arguments; the space's traces; the candidate's
-`mooncake_store` as `STORE_ENTRY`; and the store:
+resolved its key; `compass advice`'s own router flags
+(`compass/engines/atom/advice/check.py::ROUTER`), never a block's `router`; the
+space's traces; the candidate's `mooncake_store` as `STORE_ENTRY`; and the
+store:
 
 ```
 AITER_LOG_LEVEL=WARNING ... TRACES=... MODEL=... PREFILL_GPU=0,1 DECODE_GPU=2,3,4,5 PREFILL_ARGS='...' DECODE_ARGS='...' PREFILL_ENV='...' ROUTER_ARGS='--backend atom ...' STORE_ENTRY=<the Store's entry> STORE=<the shared store> <T>/scripts/compass/pair/calibrate.sh OUT/cal/4p4d <T>/scripts/compass/pair/dsv41.json
@@ -553,10 +562,10 @@ its results, its calibration included.
   moves over; cell X's names the link its 1P1D record's own writes were fitted
   to. Without one, every transfer is priced on the intra-node link.
 - **The router** starts with `compass advice`'s own flags
-  (`compass/engines/atom/advice/check.py::ROUTER`), and atomesh's default policy,
-  `cache_aware`, chooses among the instances; the recipe's router command is
-  left out (What a space file leaves out). Above one instance a side,
-  `deploy.sh` runs the router as LP `router`, from the binary `ATOMESH` names,
+  (`compass/engines/atom/advice/check.py::ROUTER`), then the candidate's
+  `router`; without one, atomesh's default policy, `cache_aware`, chooses among
+  the instances, the recipe's router command left out (What a space file leaves
+  out). Above one instance a side, or with `--dp-aware`, `deploy.sh` runs the router as LP `router`, from the binary `ATOMESH` names,
   and refuses one built from an uncommitted tree or from router source other
   than the searched tree's `atom/mesh`, as the containers'
   `/usr/local/bin/atomesh` is. Build it in the clone with the image's
