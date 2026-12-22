@@ -1,7 +1,7 @@
 #!/bin/bash
 # sim.sh OUT C D: inside ctr.sh's CPU container (no GPU), one simulation of the PD cells as the record kit
 # records a real: `deploy.sh run --op-graph` of the tree T against store S (each side's price list by its
-# key), refusals aborting the run, ATOM's GPU forward timer off as the reals ran; the KV link from
+# key), refusals aborting the run (ON_REFUSAL=mark marks them), ATOM's GPU forward timer off as the reals ran; the KV link from
 # NETWORK (default nic-400g, assumed), host laws HOST_P and HOST_D when set, and the Store's run-file
 # entry STORE_ENTRY when set, P then on the Store (ATOM_KV_OFFLOAD=mooncake_store); then client.sh's
 # agentx client at concurrency C for D seconds through the router, stopped by the client, the tree's
@@ -15,7 +15,7 @@ OUT=$1 C=$2 D=$3
 : "${T:?T, the tree}" "${S:?S, the store}"
 export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
 export "${ENGINE_ENV[@]}" ATOM_ENABLE_METRICS_DEVICE_TIMER=0 PYTHONPATH=$T
-FLAGS=(--op-graph --device mi355x --ptl disabled --store "$S" --on-refusal abort --kv-over-network
+FLAGS=(--op-graph --device mi355x --ptl disabled --store "$S" --on-refusal "${ON_REFUSAL:-abort}" --kv-over-network
     --network "${NETWORK:-nic-400g}")
 [ -z "${HOST_P:-}" ] || FLAGS+=(--host-laws "$HOST_P")
 [ -z "${HOST_D:-}" ] || FLAGS+=(--host-laws "$HOST_D")
