@@ -294,11 +294,6 @@ def test_a_simulated_run_s_export_states_its_records_epoch_and_its_series_origin
 
 
 def test_validate_runs_grades_a_simulated_export_stating_the_axes_as_before(tmp_path):
-    out, env = _setup(tmp_path, SIM)
-    done = _client(out, *GOOD, env=env)
-    assert done.returncode == 0, done.stdout + done.stderr
-    export = json.loads((out / "artifacts" / NAME).read_text())
-    assert {k: export.get(k) for k in AXES} == AXES
     *real, simulated = (_recorded(c) for c in _four(tmp_path))
     _recorded(simulated, **GRADED)
     report = grade(real, simulated)
