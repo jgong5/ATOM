@@ -140,8 +140,13 @@
 # (server_metrics_export.json) where it ran, and the client run's export,
 # client_run.json (compass/tools/parity/client_run.py), and its workload,
 # workload.json, as cctraces_sim.sh writes it into run.json, so
-# `python -m atom.compass.validate` grades the two in one cell. One client run per OUT:
-# an OUT/client/ there refuses. The server keeps serving unless --stop. Exits 2
+# `python -m atom.compass.validate` grades the two in one cell. Against a
+# simulated server the export also states the clock aiperf's records and the
+# run's Prometheus series share: records_epoch_ns, the ns stamp the records
+# give that clock's 0 (compass/core/carriers.py, EPOCH_NS), and
+# series_origin_s, the Unix second OUT/prometheus.json's series give it, 0.
+# One client run per OUT: an OUT/client/ there refuses. The server keeps
+# serving unless --stop. Exits 2
 # on bad arguments, 90 to 99 as _lib.sh's tree checks refuse, else 1 naming the
 # step that failed. aiperf exiting 1 with the scenario's coverage check as its
 # only exit error is no failure: this prints that check's line and goes on.
@@ -463,11 +468,26 @@ stop_and_fail() {
     fail "$1"
 }
 warn() { echo "client: $1" >&2; }
-# The export, naming each earlier client run --after gave by its path from OUT;
-# a failure goes to $1.
+# The export, stating a simulated server's clock axes and naming each earlier
+# client run --after gave by its path from OUT; a failure goes to $1.
 write_export() {
     (cd / && python3 -m atom.compass.parity.client_run "$OUT/artifacts") ||
         { "$1" "export: atom.compass.parity.client_run exited $? on $OUT/artifacts"; return 1; }
+    # compass-harness stamps the records (compass_harness/timesource.py), and
+    # each LP its series at its own clock's seconds (compass/engines/atom/run/
+    # metrics.py).
+    if [[ -n $run_file ]]; then
+        (cd / && python3 - "$OUT/artifacts/client_run.json") <<'EOF' || { "$1" "export: cannot state the clock axes in $OUT/artifacts/client_run.json"; return 1; }
+import json, sys
+from pathlib import Path
+
+from compass.core.carriers import EPOCH_NS
+
+path = Path(sys.argv[1])
+axes = {"records_epoch_ns": EPOCH_NS, "series_origin_s": 0}
+path.write_text(json.dumps(json.loads(path.read_text()) | axes, sort_keys=True))
+EOF
+    fi
     ((${#after[@]})) || return 0
     python3 - "$OUT" "${after[@]}" <<'EOF' || { "$1" "export: cannot name the earlier client runs in $OUT/artifacts/client_run.json"; return 1; }
 import json, os, sys

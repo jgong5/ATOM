@@ -102,10 +102,16 @@ def test_an_empty_step_is_not_charged():
     rt, executor = _Rt(), _Executor()
     plugin._charge(executor, rt)
     executor.execute_model(_step(0), non_block=True)
-    executor.sample_tokens(None, non_block=True)
+    empty = executor.sample_tokens(None, non_block=True)
     executor.replies[0].set_result(SimpleNamespace())
-    executor.replies[0].result()
+    empty.result()
     assert rt.now == 0.0
+    rt.now = 0.5
+    executor.execute_model(_step(1), non_block=True)
+    priced = executor.sample_tokens(None, non_block=True)
+    executor.replies[1].set_result(SimpleNamespace(seconds=1.0))
+    priced.result()
+    assert rt.now == 1.5  # the empty step left no dispatch time behind
 
 
 def test_request_counts_go_to_the_coordinator():

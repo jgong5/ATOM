@@ -49,6 +49,11 @@ from atom.compass.drive import reuse, serve
 from atom.compass.kv import fabric
 from compass.engines.atom.advice import check
 from compass.tools.advice.check import CLIENT_SWITCHES
+from compass.tools.drive.router_seed import (
+    FROM_ORDER_ENV,
+    SEND_ORDER_SEED_ENV,
+    router_seed,
+)
 
 SERVER = """#!{python}
 import json, os, signal, sys, time
@@ -156,12 +161,19 @@ def simulating(tmp_path, stubbed, monkeypatch):  # noqa: F811
 
 
 def searched(
-    tmp_path, dimensions: dict, out="out", network=None, whole=True, **workload
+    tmp_path,
+    dimensions: dict,
+    out="out",
+    network=None,
+    whole=True,
+    fields=None,
+    **workload,
 ) -> dict:
     """`compass advice` on `dimensions`' candidates at concurrencies 1 and 4,
     on the suite's platform and `network`, with `workload`'s fields in place
-    of its own, into `tmp_path`'s `out`, named whole or, unless `whole`, from
-    `tmp_path` as the working directory; the outcomes the simulation writes."""
+    of its own and `fields` in place of the space's, into `tmp_path`'s `out`,
+    named whole or, unless `whole`, from `tmp_path` as the working directory;
+    the outcomes the simulation writes."""
     flags = platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)
     machine = {"device": flags[1], "ptl": flags[3]}
     space = {
@@ -177,7 +189,7 @@ def searched(
         "slo": {},
         "common": {"basis": "a recipe"},
         "dimensions": {"config": dimensions},
-    }
+    } | (fields or {})
     (tmp_path / "space.json").write_text(json.dumps(space))
     given = str(tmp_path / out) if whole else out
     cli.main(["advice", str(tmp_path / "space.json"), given])
@@ -476,6 +488,45 @@ def test_an_xpyd_point_on_a_side_pair_s_laws_runs_under_its_switches_and_topolog
         "its topology file, COMPASS_TOPOLOGY, and no block of the candidate names "
         "its topology"
     )
+
+
+@pytest.mark.parametrize("deployment", ["single", "1p1d"])
+def test_under_seeds_each_point_runs_once_per_seed_its_client_under_that_seed(
+    tmp_path, simulating, monkeypatch, capsys, deployment
+):
+    """A 1P1D point's deployment also runs under the seed, its router LP's
+    seed drawn from it; a single server's under none."""
+    block, network, pd = {}, None, deployment == "1p1d"
+    if pd:
+        # As the 1P1D test above: readings, and the relay a side pair times.
+        monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
+        publish_readings(tmp_path / "store", simulating.config)
+        law_file(tmp_path, law(simulating, relay=True))
+        block, network = {"deployment": "1p1d", "env": {"STUB_BOTH": "1"}}, NETWORK
+
+    found = searched(tmp_path, {"a": block}, network=network, fields={"seeds": [0, 7]})
+
+    runs, drawn = tmp_path / "out" / simulate.RUNS, set()
+    assert list(found["points"]) == ["a-c1", "a-c4"]
+    for point, held in found["points"].items():
+        assert list(held) == ["seeds"] and list(held["seeds"]) == ["0", "7"]
+        assert not (runs / point).exists()
+        for seed, one in held["seeds"].items():
+            at = runs / f"{point}-s{seed}"
+            assert (one["state"], one["run"], one["tries"]) == ("finished", str(at), 1)
+            ran = json.loads((at / simulate.RAN).read_text())["ran"]
+            assert ran["client"][1] == str(at)
+            assert ran["client_env"][SEND_ORDER_SEED_ENV] == seed
+            seeded = {SEND_ORDER_SEED_ENV: seed, FROM_ORDER_ENV: "1"}
+            assert {k: ran["env"].get(k) for k in seeded} == (
+                seeded if pd else dict.fromkeys(seeded)
+            )
+            drawn.add(router_seed(20260707, ran["env"]))
+    # deploy.sh's router LP seed under each: one draw per seed, never its base.
+    assert (len(drawn) == 2 and 20260707 not in drawn) if pd else drawn == {20260707}
+    printed = capsys.readouterr().out
+    assert f"  a-c4 seed 7: finished in {runs / 'a-c4-s7'}, " in printed
+    assert "4 of 4 runs finished, " in printed
 
 
 def test_with_harness_python_unset_no_point_runs_and_each_says_why(
