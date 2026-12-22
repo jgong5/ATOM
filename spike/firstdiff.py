@@ -35,15 +35,17 @@ def close(x, y, tol: float) -> bool:
 
 
 def same(la: str, lb: str, ignore=(), tol=None) -> bool:
-    la, lb = masked(la, ignore), masked(lb, ignore)
-    if la == lb:
+    if masked(la, ignore) == masked(lb, ignore):
         return True
     if tol is None:
         return False
-    try:
-        return close(json.loads(la), json.loads(lb), tol)
+    try:  # the lines as parsed, each --ignore key left out, since its masked value is no JSON
+        ja, jb = (json.loads(masked(x)) for x in (la, lb))
     except ValueError:
         return False
+    if isinstance(ja, dict) and isinstance(jb, dict):
+        ja, jb = ({k: v for k, v in j.items() if k not in ignore} for j in (ja, jb))
+    return close(ja, jb, tol)
 
 
 def first_diff(a: Path, b: Path, ignore=(), tol=None) -> str:
