@@ -3210,7 +3210,7 @@ def _fold_coefs(steps, vector: dict, routing, cell, held) -> list:
     _FOLDING = (steps, vector, routing, cell)
     try:
         jobs = min(int(os.environ.get("FIT_FOLD_JOBS", "1")), len(held))
-        if jobs <= 1:
+        if jobs <= 1 or _forked():
             return [_fold_coef(c) for c in held]
         import multiprocessing
 
@@ -4553,9 +4553,45 @@ def _fold_laws(samples, options, seed, draft: bool = False):
         "peer_share": _share(options),
         "kda": _kda(options),
     }
-    for run, ranks in _runs(samples, _options(options)[1]).items():
-        others = [s for s in samples if s.provenance["run"] != run]
-        yield run, ranks, fit(others, options, seed, draft)[0]
+    runs = _runs(samples, _options(options)[1])
+    laws = _run_folds(samples, options, seed, draft, list(runs))
+    for (run, ranks), law in zip(runs.items(), laws):
+        yield run, ranks, law
+
+
+#: What `_run_folds` hands its forked workers, which read it from the parent's memory.
+_RUN_FOLDING = None
+
+
+def _run_fold(run):
+    """`fit`'s law on every run of `_RUN_FOLDING`'s samples but `run`."""
+    samples, options, seed, draft = _RUN_FOLDING
+    return fit([s for s in samples if s.provenance["run"] != run], options, seed, draft)[0]
+
+
+def _run_folds(samples, options, seed, draft, runs) -> list:
+    """`_run_fold` of each of `runs`, in their order: in as many forked processes
+    as FIT_FOLD_JOBS names (default 1, in this one), each fold's fit the same
+    whichever process runs it; a worker refits its own folds in itself."""
+    global _RUN_FOLDING
+    _RUN_FOLDING = (samples, options, seed, draft)
+    try:
+        jobs = min(int(os.environ.get("FIT_FOLD_JOBS", "1")), len(runs))
+        if jobs <= 1 or _forked():
+            return [_run_fold(r) for r in runs]
+        import multiprocessing
+
+        with multiprocessing.get_context("fork").Pool(jobs) as pool:
+            return pool.map(_run_fold, runs)
+    finally:
+        _RUN_FOLDING = None
+
+
+def _forked() -> bool:
+    """Whether this process is a fold worker, which may start none of its own."""
+    import multiprocessing
+
+    return multiprocessing.current_process().daemon
 
 
 def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None):
