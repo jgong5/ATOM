@@ -23,7 +23,8 @@ echo "$(date -u +%FT%TZ) memory start $NAME on $H GPUs $GPUS"
 on docker image inspect "$IMG" > /dev/null 2>&1 || on docker pull -q "$IMG" || { echo "memory done rc=90"; exit 90; }
 U=$(on rocm-smi --showuniqueid | awk -F'0x' -v want="$GPUS" 'BEGIN { n = split(want, w, ",") }
     /Unique ID/ { match($0, /GPU\[[0-9]+\]/); i = substr($0, RSTART + 4, RLENGTH - 5)
-                  for (k = 1; k <= n; k++) if (w[k] == i) u[k] = "GPU-" $2 }
+                  id = $2; while (length(id) < 16) id = "0" id
+                  for (k = 1; k <= n; k++) if (w[k] == i) u[k] = "GPU-" id }
     END { for (k = 1; k <= n; k++) printf "%s%s", (k > 1 ? "," : ""), u[k]; print "" }')
 [ "$(tr ',' '\n' <<< "$U" | grep -c GPU-)" = "$(tr ',' '\n' <<< "$GPUS" | wc -l)" ] || { echo "UUIDs $U for $GPUS"; echo "memory done rc=91"; exit 91; }
 echo "cards $GPUS are $U"
