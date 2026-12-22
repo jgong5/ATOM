@@ -530,7 +530,8 @@ def prefill_decode(
     decode_args = side_args("decode", decode_args, SIMULATED)
     shard_headers.refuse(_engine_args(decode_args).model)
     across = kv_link == "inter_node"
-    out, picked = _built(args, prefill_args, across, instances.get("prefill"), True)
+    prefill = instances.get("prefill")
+    out, picked = _built(args, prefill_args, across, prefill, sides=True)
     if args.ids_by_ref is None:
         out[IDS_BY_REF] = one_host
     if run.PRICE_LIST in out:
