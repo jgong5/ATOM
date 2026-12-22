@@ -19,20 +19,21 @@
         {"point": "pbadd", "seed": 119, "store": 64}
       ],
       "load": [{"point": "c256:900", "seed": 110, "warmup": 2, "store": 256}],
-      "c512": [{"point": "c512:900", "seed": 42, "warmup": 10, "store": 512}]
+      "c512": [{"point": "c512:900", "seed": 42, "warmup": 10, "store": 512}],
+      "sd2": [{"point": "sd", "seed": 101, "store": 64}]
     }
   },
   "fits": {
     "prefill": {
       "host": {
         "env": {"COMPASS_FIT_GRADED_ONLY": "1", "COMPASS_FIT_HOST_QUEUE": "8:prefill.E,prefill.W_pre,prefill.E_out;16:prefill.W_inputs,prefill.W_launch,prefill.W_post;4:dummy.E", "COMPASS_FIT_HOST_EQUAL_RUNS": "prefill.E,prefill.W_pre,prefill.E_out,prefill.W_launch,prefill.W_post", "COMPASS_FIT_DUMMY_LOOP": "1", "COMPASS_FIT_ADMIT_PARK": "1", "COMPASS_FIT_SAVE_POLL": "1"},
-        "client_runs": {"cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"], "load": ["c256:900"], "c512": ["c512:900"]},
-        "burst_runs": {"cal": ["sd", "b40", "b48", "pb64"]},
+        "client_runs": {"cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"], "sd2": ["sd"], "load": ["c256:900"], "c512": ["c512:900"]},
+        "burst_runs": {"cal": ["sd", "b40", "b48", "pb64"], "sd2": ["sd"]},
         "stated_hops": {"router_s": 0.0015, "kv_write_req_s": 0.000106}
       },
       "steps": {
         "env": {"COMPASS_PREFILL_LABEL": "record", "COMPASS_FIT_GRADED_ONLY": "1", "COMPASS_FIT_MOE_FOLDS": "covered", "COMPASS_FIT_PREFILL_SEQS_HINGE": "12", "COMPASS_FIT_COPY_CONTENTION": "load"},
-        "client_runs": {"cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"], "load": ["c256:900"], "c512": ["c512:900"]},
+        "client_runs": {"cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"], "sd2": ["sd"], "load": ["c256:900"], "c512": ["c512:900"]},
         "ladder_runs": {"cal": {"ldl": [64], "ldl2": [64]}},
         "contention_runs": {"load": ["c256:900"]},
         "flags": ["--peer-share"]
@@ -41,11 +42,11 @@
     "decode": {
       "host": {
         "env": {"COMPASS_FIT_GRADED_ONLY": "1"},
-        "client_runs": {"cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"], "load": ["c256:900"], "c512": ["c512:900"]}
+        "client_runs": {"cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"], "sd2": ["sd"], "load": ["c256:900"], "c512": ["c512:900"]}
       },
       "steps": {
         "env": {"COMPASS_FIT_MOE_FOLDS": "covered", "COMPASS_PREFILL_LABEL": "record", "COMPASS_FIT_GRADED_ONLY": "1"},
-        "client_runs": {"cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"], "load": ["c256:900"], "c512": ["c512:900"]},
+        "client_runs": {"cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"], "sd2": ["sd"], "load": ["c256:900"], "c512": ["c512:900"]},
         "ladder_runs": {"cal": {"ldl": [64], "ldl2": [64]}}
       }
     }

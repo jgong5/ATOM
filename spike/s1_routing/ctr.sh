@@ -26,6 +26,9 @@ L=/usr/lib/x86_64-linux-gnu
 DEV+=(-v "$(readlink -f $L/libibverbs/libionic-rdmav34.so):$L/libionic.so.1.0.54.0-149.g3304be71:ro")
 if [ -n "$ROCR" ]; then
     DEV+=(--device /dev/kfd --device /dev/dri --group-add keep-groups -e ROCR_VISIBLE_DEVICES="$ROCR")
+    # FlyDSL's AOT builds outlive the container, so a point's first traffic compiles nothing: a point whose
+    # servers compile is left out of every fit (pair/record.sh's JIT gate).
+    DEV+=(-v "$H/agent_team/5333/flydsl_cache:/app/aiter-test/aiter/jit/flydsl_cache")
 else
     DEV+=(-v "$N/empty_kfd:/sys/class/kfd:ro")
 fi
