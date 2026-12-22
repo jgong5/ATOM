@@ -190,3 +190,22 @@ def test_refusals(tmp_path):
     (st / "intake.stamps").write_text("".join(lines))
     p = run("derive_admit.py", "seg", "s", st, "-", 0, "--out", out)
     assert p.returncode != 0 and "4 send, 3 wait" in p.stderr
+
+
+def test_a_record_without_wait_stamps_joins_each_request_by_its_pool_job(tmp_path):
+    # A frontend whose recording hook stamped no wait: each pool job's prep, inside its wait, stands in for it
+    st, coh = record(tmp_path), tmp_path / "coh.json.gz"
+    derive("cohort", "c", tmp_path / "dep", tmp_path / "pt", "--out", coh)
+    derive("seg", "s", st, coh, 0, "--out", tmp_path / "waited.json.gz")
+    lines = (st / "intake.stamps").read_text().splitlines(True)
+    (st / "intake.stamps").write_text("".join(x for x in lines if " wait " not in x))
+    derive("seg", "s", st, coh, 0, "--out", tmp_path / "prep.json.gz")
+    waited = read_gz(tmp_path / "waited.json.gz")["rows"]
+    unwaited = [{k: v for k, v in r.items() if k not in ("w0", "w1")} for r in waited]
+    assert read_gz(tmp_path / "prep.json.gz")["rows"] == unwaited
+    # still one pool job a request
+    lines = (st / "intake.stamps").read_text().splitlines(True)
+    lines.remove(next(line for line in lines if " prep " in line))
+    (st / "intake.stamps").write_text("".join(lines))
+    p = run("derive_admit.py", "seg", "s", st, coh, 0, "--out", tmp_path / "o.json.gz")
+    assert p.returncode != 0 and "4 send, 3 prep" in p.stderr
