@@ -658,6 +658,101 @@ def test_a_combine_point_stored_at_mori_s_whole_buffer_is_priced_at_its_own_rows
     )
 
 
+def _dp_exchange(op, sizes):
+    """ATOM's DP gather (`bench.GATHERV`) or reduce-scatter of `sizes` rows
+    over four ranks, this rank's first, 2048 bytes a row: aiter gathers while
+    the largest rank's rows hold at most 2 MiB a rank times four, 4096 rows."""
+    gathers = op == bench.GATHERV
+    x = {"shape": [sizes[0] if gathers else sum(sizes), 1024], "stride": [1024, 1]}
+    x |= {"dtype": BF16, "role": "activation"}
+    args = {"x": [x] if gathers else x, "sizes": list(sizes)}
+    return {
+        "op": op,
+        "args": args,
+        "out": [[sum(sizes) if gathers else sizes[0], 1024]],
+    }
+
+
+#: Each measured gather's sizes, its cold ns and kernel: aiter's at G 8000 and
+#: 16000 split evenly, RCCL's there with one rank holding all but three rows.
+GATHERED = [
+    ([2000] * 4, 1e5, "aiter_allgatherv"),
+    ([4000] * 4, 2e5, "aiter_allgatherv"),
+    ([7997, 1, 1, 1], 3e5, "ncclDevKernel_AllGather"),
+    ([15997, 1, 1, 1], 5e5, "ncclDevKernel_AllGather"),
+]
+
+
+def _stored(leaf):
+    """`leaf`'s exchange as `measure ops` stored it before an all_gatherv's
+    family named the kernel it launched."""
+    name, nbytes = bench.exchange(leaf)
+    kind, fam = json.loads(name)
+    fam.pop("path", None)
+    return [json.dumps([kind, fam], sort_keys=True), nbytes]
+
+
+def _dp_points(op, measured):
+    """`measure ops` points of `op` at each of `measured`, stored as before."""
+    return [
+        {"shape": f"prefill T={sizes[0]} B=1 G={sum(sizes)}", "context": 0, "op": op}
+        | {"leaf": bench.signature(_dp_exchange(op, sizes)), "cold_ns": ns}
+        | {"exchange": _stored(_dp_exchange(op, sizes)), "kernels": [kernel]}
+        for sizes, ns, kernel in measured
+    ]
+
+
+def test_a_fit_over_both_kernels_keeps_an_all_gatherv_family_for_each():
+    params = ops.fit(_dp_points(bench.GATHERV, GATHERED))
+
+    got = {
+        json.loads(name)[1]["path"]: [c for c, *_ in f["points"]]
+        for name, f in params["families"].items()
+    }
+    assert got == {
+        "aiter": [[8000 * 2048], [16000 * 2048]],
+        "rccl": [[8000 * 2048], [16000 * 2048]],
+    }
+
+
+@pytest.mark.parametrize(
+    "sizes, priced",
+    [
+        ([3000] * 4, 1.5e-4),
+        ([4096, 2635, 2635, 2634], 1.5e-4),
+        ([4097, 2635, 2634, 2634], 4e-4),
+        ([11997, 1, 1, 1], 4e-4),
+    ],
+    ids=["even", "at-the-switch", "past-it", "one-rank"],
+)
+def test_an_all_gatherv_prices_from_the_points_of_the_kernel_it_launches(sizes, priced):
+    # every query gathers 12000 rows, between both kernels' points at 8000 and
+    # 16000: its largest rank's rows pick the kernel
+    params = ops.fit(_dp_points(bench.GATHERV, GATHERED))
+    ops.held_out(params)
+    at = ("prefill", sizes[0], 1, sum(sizes), 0, 0)
+
+    got = ops.PriceList(params).price((_dp_exchange(bench.GATHERV, sizes), at, 0))
+
+    assert got.seconds == pytest.approx(priced)
+
+
+def test_a_list_fitted_before_all_gatherv_named_its_kernel_declines_it_alone():
+    scatter, at = bench.DP_GROUP[1], ("prefill", 3000, 1, 12000, 0, 0)
+    measured = [([2000] * 4, 2e5, "rs"), ([4000] * 4, 4e5, "rs")]
+    points = _dp_points(bench.GATHERV, GATHERED[:2]) + _dp_points(scatter, measured)
+    params = ops.fit(points)
+    del params["gatherv_path"]
+    listed = ops.PriceList(params)
+
+    gathered = listed.price((_dp_exchange(bench.GATHERV, [3000] * 4), at, 0))
+    scattered = listed.price((_dp_exchange(scatter, [3000] * 4), at, 0))
+
+    why = "the price list keys it by no kernel it launched; refit it"
+    assert gathered.reason == f"{bench.GATHERV}: {why}"
+    assert scattered.seconds == pytest.approx(3e-4)
+
+
 V4_DECODE = "aiter.mla:mla_decode_fwd_v4_nm"
 
 
