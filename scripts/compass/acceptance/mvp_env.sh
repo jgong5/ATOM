@@ -68,7 +68,8 @@ if [ -n "$heads" ]; then
 fi
 
 # The container runs as root: bytecode is cached outside the mounted tree.
-docker run -d --name "$name" -v "$root:$root" -e PYTHONPYCACHEPREFIX=/tmp/compass_pycache \
+# Docker's 64 MiB /dev/shm is less than a TP2 serve's shared memory.
+docker run -d --name "$name" -v "$root:$root" -e PYTHONPYCACHEPREFIX=/tmp/compass_pycache --shm-size 16g \
     --entrypoint sleep "$image" infinity
 run_in() { docker exec -w / "$name" "$@"; }
 if [ -n "$heads" ]; then
