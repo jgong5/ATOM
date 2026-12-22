@@ -687,10 +687,11 @@ values from the pair's own nodes and records:
 - KV transfer: the simulated Mooncake connector ([`01` D6](01_execution_and_time_model.md#d6-kv-transfer-simulated-not-carried))
   on the run file's `inter_node` link, its NIC rate stated, so the writes into one D rank
   share its NIC ([`01`, fan-in](01_execution_and_time_model.md#fan-in-on-a-decode-ranks-nic-4307)).
-  The link's latency, port rate and derate come from `scripts/compass/rdma_link.py fit`
-  over a TransferEngine bench on the two nodes and the pair's calibration record, its NIC
-  rate from `rdma_link.py nic` on that link. Each graded real's writes are replayed by
-  `nic ROUND --check`, per D rank, reported and not gated.
+  The link's latency, port rate and derate are fitted on the solo writes of the pair's
+  own calibration record into a network file (#5384's kit adapts #5333's
+  `writes_fit.py`), its NIC rate by `scripts/compass/rdma_link.py nic` on that link. Each
+  graded real's writes are replayed by `nic ROUND --check`, per D rank, reported and not
+  gated.
 - Store: LP `mooncake_store` plays the master ([`01` D6.2](01_execution_and_time_model.md#d62-kv-offload-to-a-shared-mooncake-store-the-master-an-lp-of-its-own)),
   each P rank's puts and gets on its own lanes, its entry from
   `step_linear_fit.fit_offload` on the calibration record's Store lines, its capacity the
@@ -711,7 +712,8 @@ values from the pair's own nodes and records:
   reads `link_latency_s`, `link_bandwidth_bytes_per_s` and `derate` from its `--network`
   and fits `nic_bandwidth_bytes_per_s` alone; the network files in
   `compass/cost/networks/` are pit2's, Crusoe's (`crs005-013-ionic.json`) or assumed
-  (`nic-400g.json`). Fan-in over pair links: on M3's cell X, pair links read the writes
+  (`nic-400g.json`); `rdma_link.py fit` reads a TransferEngine bench whose `target` and
+  `bench` drive all eight cards of each node (`GPUS`), more than the pair's lease holds. Fan-in over pair links: on M3's cell X, pair links read the writes
   20% short at p50, the NIC at its fitted rate within 0.8% (#4467). The hops: 1.5 ms is
   about 0.2% of colocated c8's graded TTFT p90 (0.83 and 0.94 s, #5208). principle:
   README principles 6 and 10 (no bench of one cluster prices another's NICs unstated);
@@ -753,9 +755,9 @@ None.
   store and c8 real1 at the pin, as inputs alone.
 - #5384, the 1P1D spike, and #5383, its per-side price lists: no PR yet; both run ahead
   of this revision by the Ruling on #5101, and no decision rests on their data. D174 is
-  #5383's brief; D154, D154.1, D159 and D175 state what #5384's brief runs, but for the
-  KV link's latency and port rate, which `rdma_link.py nic` reads and does not fit (D175;
-  noted on #5384).
+  #5383's brief; D154, D154.1, D159 and D175 state what #5384's brief runs. Its gap 8
+  names `rdma_link.py nic` for the whole link, which fits only the NIC rate on a link
+  given to it; D175 names the kit's `writes_fit.py` for the rest (noted on #5384).
 - No sync issue: every interface this topic uses is in this repository at the pin.
 
 ---
@@ -812,8 +814,8 @@ brief holds:
   port.
 - #5383: D174, as briefed.
 - #5384: D154's tree for the pair, D154.1's SPD rounds, D159 for P's holes, and D175;
-  its gap 8 takes the link's latency and port rate from `rdma_link.py fit` before `nic`
-  fits the NIC rate on it (D175).
+  its gap 8 fits the link's latency, port rate and derate on the record's solo writes
+  before `nic` fits the NIC rate on that link (D175).
 
 ---
 
@@ -830,4 +832,4 @@ brief holds:
 | D159 | #3667, #4606, the op-level DP prefill phase premium and decode error by ranks running wait for #5075's tables and a FIX verdict; a DP bias a runner rule could carry waits for the owner; another owner's issue is reassigned first. The same for #5384's tables: P's holes, the router hops and the pair's KV and Store terms wait for a FIX verdict that traces a gate to them. | 2026-12-20 (#5102); extended 2026-12-22 (#5382) |
 | D160 | A3 reads, off the cell's graded reals with no simulator run, e, h and f, the device, the four ruled host segments' and the frontend laws' priced less real seconds over one base, those samples' real seconds added; queueing is not in TTFT p90's base; met when \|e + h + f\| <= 10% per cell and metric, A4's error less e + h + f printed beside it, derived, a throughput's error taken on its reciprocal. | 2026-12-21 (#5225) |
 | D174 | A prefill-decode `--op-graph` run file names each side's price list the store holds, one entry per engine config; each process loads its own layout's or none, a side with none priced by the roofline and counted by coverage; `backend`'s digest is over every list (#5383). | 2026-12-22 (#5382) |
-| D175 | The 1P1D on AAC's two nodes prices KV on its own `inter_node` link, latency and port rate from `rdma_link.py fit`, the NIC rate from `nic`, writes into a D rank sharing its NIC; the Store as LP `mooncake_store` from `fit_offload`; LP `fabric` off, its bench and topologies being pit2's; router hops stated, fitted on a FIX verdict. | 2026-12-22 (#5382) |
+| D175 | The 1P1D on AAC's two nodes prices KV on its own `inter_node` link, fitted on its calibration record's solo writes, the NIC rate by `rdma_link.py nic`, writes into a D rank sharing its NIC; the Store as LP `mooncake_store` from `fit_offload`; LP `fabric` off, its bench and topologies being pit2's; router hops stated, fitted on a FIX verdict. | 2026-12-22 (#5382) |
