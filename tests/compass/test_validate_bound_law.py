@@ -4,7 +4,9 @@ gate prices, priced by both, the law's price over the roofline's per phase,
 the lowest ratio named with its step, and the margin, 1 less the lowest, 0
 where no step is below; a step either refuses counted by its reason. The law
 is the one the store holds at the record's key, the newest fit there, priced
-as a simulated run builds it; it is reported, not gated.
+as a simulated run builds it; it is reported, not gated. A data-parallel
+step's view states the group's fields a fit's sample of it states, so a law
+reading them prices it.
 """
 
 import dataclasses
@@ -42,6 +44,8 @@ from atom.compass.fit.publish import RANK
 from atom.compass.validate import bound
 from compass.cost.features import GRAPHS
 from compass.cost.records import source_root
+from compass.cost.shape import DUTY_TAU
+from compass.pricing.step.step_labels import label_run
 
 ROOF = StepRooflineBackend(MACHINE, STACK)
 #: The engine config the record ran under, as its key states it.
@@ -118,6 +122,114 @@ def test_a_step_either_backend_refuses_is_counted_by_its_reason(tmp_path):
     [mixing] = [k for k in r["refused"] if "mixing prefill and decode" in k]
     assert r["refused"][mixing] == 1
     assert f"refused 1 steps: {mixing}" in bound.law_text(r)
+
+
+#: Two ranks' prefill steps: entry and exit in seconds, then each rank's rows,
+#: None for a dummy run.
+DP_STEPS = [
+    (0.0, 0.2, [[4000, 4000, False]], [[300, 300, False]]),
+    (0.25, 0.4, [[2000, 6000, False]], None),
+    (1.0, 1.1, [[500, 6500, False]], [[1200, 1500, False]]),
+    (1.15, 1.3, [[64, 64, False]], [[900, 2400, False]]),
+]
+
+
+def dp_record(path, ranks=2):
+    """`DP_STEPS` as a recording runner writes them: rank 1 runs a dummy at
+    step 1, rank 0 finishes a prompt at step 2 and the group runs step 3
+    eagerly. With `ranks` 1, rank 0's lines on one rank, without `moe_rows`."""
+    for r in range(ranks):
+        lines = []
+        for step, (enter, exit_, *rows) in enumerate(DP_STEPS):
+            own, (t0, t1) = rows[r] or [[1, 1, False]], (enter * 1e9, exit_ * 1e9)
+            line = {
+                "dp_rank": r,
+                "is_dummy_run": rows[r] is None,
+                "rows": own,
+                "rung": None,
+                "batch": [[100 * step + r, q, c] for q, c, _ in rows[r] or ()],
+                "named": [200] if (r, step) == (0, 2) else [],
+                "group_needs_eager": step == 3,
+                "t_enter_ns": int(t0),
+                "t_launch_ns": [int(t0)] * 2,
+                "t_recv_ns": [int(t0)] * 2,
+                "t_exit_ns": int(t1),
+                "d_busy_ns": int(t1 - t0),
+            }
+            if ranks > 1:
+                line["moe_rows"] = sum(x[0][0] if x else 1 for x in rows)
+            lines.append(line)
+        record(path, lines, rank=r)
+    return path
+
+
+#: The group's fields of a step's view.
+GROUP = (
+    "moe_tokens",
+    "group_dummies",
+    "group_max_tokens",
+    "group_needs_eager",
+    "group_tail",
+    "group_prefills",
+    "prefill_duty",
+)
+
+
+def group(view):
+    return {f: getattr(view, f) for f in GROUP}
+
+
+def test_a_dp_step_states_the_group_fields_a_fit_s_sample_of_it_does(tmp_path):
+    rec = dp_record(tmp_path / "dp")
+    sampled = {
+        (f"dp{s.rank}", s.step): group(s.view)
+        for samples, _ in label_run(sorted((rec / "steps").glob("dp*.jsonl")))
+        for s in samples
+    }
+
+    got = {
+        (n.split()[-3], int(n.split()[-1])): group(v) for n, v, _ in bound.steps(rec)
+    }
+
+    assert got == sampled
+    # The fixture moves each field: a dummy, a peak above a rank's own tokens,
+    # a tail, an eager step and a duty within 0 and 1.
+    assert got["dp0", 1]["group_dummies"] == 1
+    assert got["dp1", 0]["group_max_tokens"] == 4000
+    assert got["dp1", 2]["group_tail"] and got["dp1", 3]["group_needs_eager"]
+    assert 0 < got["dp0", 3]["prefill_duty"] < 1
+    # On one rank a step states none of them but its line's group_needs_eager.
+    one = dp_record(tmp_path / "one", ranks=1)
+    for _, v, _ in bound.steps(one):
+        assert group(v) | {"group_needs_eager": False} == group(BatchView(v.requests))
+
+
+def dp_law(columns):
+    """A law whose prefill vector adds `columns` to its base four:
+    `cold_peer_rows` reads a data-parallel step's `prefill_duty`, `padding`
+    its `group_max_tokens`."""
+    fitted = law()
+    prefill = fitted["prefill"]
+    prefill["coefficients"] |= dict.fromkeys(columns, 1e-6)
+    prefill["hull"] = {"facets": [[-1.0] + [0.0] * (len(prefill["coefficients"]) - 1)]}
+    if "cold_peer_rows" in columns:
+        prefill["duty_tau"] = DUTY_TAU
+    if "padding" in columns:
+        prefill["buckets"] = [8192]
+    return fitted
+
+
+@pytest.mark.parametrize(
+    "columns", [("cold_peer_rows",), ("padding",), ("cold_peer_rows", "padding")]
+)
+def test_a_dp_law_reading_the_group_s_fields_prices_every_step(tmp_path, columns):
+    rec = str(dp_record(tmp_path))
+    backend = StepLinearBackend(StepLinearLaw(dp_law(columns)), dp=2)
+
+    r = bound.law([rec], ROOF, {rec: backend})
+
+    # Every forward but rank 1's dummy, none refused for a field it lacks.
+    assert (r["steps"], r["steps_refused"], r["refused"]) == (7, 0, {})
 
 
 def publish(store, engine, params, at="2026-12-01T00:00:00+00:00", **key):
