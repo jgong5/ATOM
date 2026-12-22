@@ -15,9 +15,10 @@ for f in "$R"/runs/*/*.logs/sim.log; do
     cb_rl_*)  # a P/D run's view, as #791's views/sim_<run>: its client run beside the deployment's sides
       p=cellb_$(sed -E 's/^cb_rl_(.*)_scanon$/\1/' <<< "$base")
       pt=$(basename "$(ls -d "$R/runs/$arm/$tag"/c*:* | head -1)") v=$R/runs/$arm/$tag.view
-      mkdir -p "$v" && for x in artifacts client; do ln -sfn "../$tag/$pt/$x" "$v/$x"; done
-      for x in prefill prefill0 prefill1 decode client-0 router.log run.json; do
-        [ -e "$R/runs/$arm/$tag/deploy/$x" ] && ln -sfn "../$tag/deploy/$x" "$v/$x"
+      # The names #791's view of the run links, and only those: its 2P1D view links no prefill side.
+      rm -rf "$v" && mkdir -p "$v"
+      for x in $(ls "$HOME/agent_team/5372/rl791_in/perzhang_rl791/dsv41/views/sim_$base"); do
+        case $x in artifacts | client | server.json) ln -sfn "../$tag/$pt/$x" "$v/$x" ;; *) ln -sfn "../$tag/deploy/$x" "$v/$x" ;; esac
       done
       sim=/runs/$arm/$tag.view ;;
   esac
