@@ -261,8 +261,8 @@ for e in tests/*; do
     [ -d "$e" ] && e=$e/
     [ "$e" = tests/compass/ ] || REST+=(--deselect="$e")
 done
-# others P LINE...: sets OTHERS to a --deselect for each file a LINE deals to a
-# process other than P.
+# others P LINE...: sets OTHERS to a --deselect for each unit, a file or a node
+# id, a LINE deals to a process other than P.
 others() {
     local p=$1 a
     shift
