@@ -48,7 +48,8 @@ memory() {  # SIDE GPUS ROLE PREFIX...: the command as a script in OUT, so a pre
     read -ra vars <<< "${!words}"
     [ "$side" = prefill ] && vars+=("${P_VARS[@]}")
     # A failed reading's directory is kept aside: compass takes one run a directory.
-    [ ! -d "$OUT/memory_$side" ] || [ -d "$OUT/memory_$side/readings" ] || mv "$OUT/memory_$side" "$OUT/memory_$side.failed.$(date +%s)"
+    [ ! -d "$OUT/memory_$side" ] || compgen -G "$OUT/memory_$side/readings/*.json" > /dev/null ||
+        mv "$OUT/memory_$side" "$OUT/memory_$side.failed.$(date +%s)"
     { printf 'cd / && '; printf '%q ' env "${vars[@]}" "PYTHONPATH=$T" "$T/scripts/compass/compass" measure memory --gpu "$gpus" \
         --store "$STORE" --out "$OUT/memory_$side" -- --model "$MODEL"
       set -f; printf '%q ' ${!args}; set +f
