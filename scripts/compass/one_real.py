@@ -19,7 +19,10 @@ milliseconds, and the requests counted. Every run must have been given the
 same client arguments. REAL is refused, as `python -m atom.compass.validate`
 refuses it, when the run.json of a server of its names JIT compiles that server
 ran while it served (`step_labels.refusal`): a stall delays every later
-request, so the error is no longer the simulator's. Below the table it names
+request, so the error is no longer the simulator's. A SIM is refused, naming
+each key, when the run file its run.json holds, or its run.json itself as
+`cctraces_sim.sh` writes it, sets a what-if key (`run.what_if_refusal`): no
+real run can match it. Below the table it names
 REAL's stalled forwards over its graded window (`atom.compass.validate.stalls`):
 seconds the real run lost to one DP rank's slow launch, which a simulated run
 does not charge. Then
@@ -71,6 +74,7 @@ from pathlib import Path
 
 from atom.compass.backends import step_labels
 from atom.compass.backends.json_file import read_json, read_jsonl
+from atom.compass.run import what_if_refusal
 from atom.compass.validate import stalls
 from atom.compass.validate.curves import (
     CLIENT_RUN,
@@ -141,6 +145,10 @@ def main(argv: list[str]) -> int:
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
+    for sim in sims:
+        if why := what_if_run(sim):
+            print(why, file=sys.stderr)
+            return 1
     given = arguments(real)
     for sim in sims:
         if (theirs := arguments(sim)) != given:
@@ -362,6 +370,15 @@ def compiled(real: Path) -> str | None:
         path = side / "run.json"
         if path.is_file() and (built := step_labels.refusal(read_json(path))):
             return f"{side} is not graded: {built}"
+    return None
+
+
+def what_if_run(sim: Path) -> str | None:
+    """Why SIM is not graded: its run.json sets a what-if key
+    (`run.what_if_refusal`); None when it sets none or SIM holds no run.json."""
+    path = sim / "run.json"
+    if path.is_file() and (why := what_if_refusal(read_json(path))):
+        return f"{sim} is not graded: {why}"
     return None
 
 
