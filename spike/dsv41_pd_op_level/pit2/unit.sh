@@ -22,7 +22,7 @@ on() { ssh -o BatchMode=yes "$H" "$@"; }
 echo "$(date -u +%FT%TZ) unit start $NAME on $H GPU $GPU side $SIDE specs: $*"
 on docker image inspect "$IMG" > /dev/null 2>&1 || on docker pull -q "$IMG" || { echo "unit done rc=90"; exit 90; }
 # rocm-smi drops a unique id's leading zeros; ROCm matches its 16 hex digits
-U=$(on rocm-smi --showuniqueid | awk -F'0x' -v g="GPU\\\\[$GPU\\\\]" '$0 ~ g && /Unique ID/ {print "GPU-" $2}')
+U=$(on rocm-smi --showuniqueid | awk -F'0x' -v g="GPU\\\\[$GPU\\\\]" '$0 ~ g && /Unique ID/ {u = $2; while (length(u) < 16) u = "0" u; print "GPU-" u}')
 [ -n "$U" ] || { echo "no UUID for GPU $GPU"; echo "unit done rc=91"; exit 91; }
 echo "card $GPU is $U"
 E=()
