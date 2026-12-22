@@ -519,7 +519,7 @@ def _stop(group: int, kfd=None, written=None) -> None:
             os.killpg(group, sig)
         except ProcessLookupError:
             pass
-        for k in range(int((CLIENT_WAIT_S - STOP_GRACE_S) / POLL_S)):
+        for k in range(int(max(STOP_GRACE_S, CLIENT_WAIT_S - STOP_GRACE_S) / POLL_S)):
             if not _live(group, kfd):
                 return
             if k * POLL_S >= STOP_GRACE_S and not (

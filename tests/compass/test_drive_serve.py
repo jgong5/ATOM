@@ -624,6 +624,23 @@ def test_a_leader_that_never_writes_is_killed_its_grace_before_the_client_s_wait
     assert 3 <= time.monotonic() - start < 8
 
 
+def test_the_grace_holds_where_it_outlasts_the_client_s_wait_less_it(monkeypatch):
+    """A 2 s grace against a 3 s client wait: the bound on the summary wait,
+    1 s, does not cut the grace."""
+    monkeypatch.setattr(node, "STOP_GRACE_S", 2)
+    monkeypatch.setattr(node, "CLIENT_WAIT_S", 3)
+    stubborn = subprocess.Popen(
+        [sys.executable, "-c", IGNORES_SIGTERM],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    stubborn.stdout.readline()
+    start = time.monotonic()
+    node._stop(stubborn.pid)
+    assert stubborn.wait(timeout=5) == -signal.SIGKILL
+    assert time.monotonic() - start >= 2
+
+
 def test_a_leader_that_left_without_writing_holds_the_stop_no_longer_than_the_grace(
     tmp_path, monkeypatch
 ):
