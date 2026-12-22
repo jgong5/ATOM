@@ -1,8 +1,8 @@
 > 本文件是同目录 `SKILL.md`（英文，agent 加载的版本）的中文翻译，内容一致。
 
-# compass-whatif：用 Compass 做配置类 what-if
+# compass-whatif：用 Compass 做 what-if
 
-本 skill 把"如果把 X 改了会怎样"变成一个站得住的仿真答案。它负责其他 Compass skill 不管的这些事：
+本 skill 把"如果把 X 改了会怎样"变成一个站得住的仿真答案，X 是某个 ATOM 设置，或者 Compass 自己的某个假设。它负责其他 Compass skill 不管的这些事：
 - 哪些 ATOM 配置影响性能、怎么影响（`reference/` 下的参数目录）；
 - 每种改动在 Compass 里要花什么代价、Compass 到底会不会给它计价（`reference/coverage.md`）；
 - 怎么读一个 what-if 的差值。
@@ -39,6 +39,23 @@
   - 饱和区可以说吞吐，不能说调度细节；
   - roofline 只能给排序，不能给绝对值。
 
+## Compass 自己的假设
+
+what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某个设置。每个假设都是一个 `compass run` 参数，`deploy.sh run <run flags>` 会原样传下去；space 文件和环境变量都设不了它：
+
+| 开关 | 改的是什么 |
+|---|---|
+| `--host-skip SEG[,SEG...]` | 点名的 host 段在每个实例上都算 0 s，P/D 两侧一样 |
+| `--host-additive` | 每次前向计 host 段加上 device 时间 |
+| `--kv-blocks-factor F`，或 `prefill=F,decode=G` | 每个引擎的 KV 池（或 P/D 每一侧的）乘以它的系数 |
+| `--device-time-factor prefill=F,decode=G`，也可以只给一个键 | 每次前向的 device 秒数乘以它这一类（或它所在 P/D 侧）的系数 |
+
+- 开关没有档位：除了基线的输入，它什么都不需要。它用不上的运行会拒绝它，并说明原因。
+- 用了开关的运行就是 **what-if 运行**：run.json 和运行汇总写明它的 `what_if` 键，报告标题以 `what-if: <keys>` 结尾，所有评分器都会拒绝它，并点名每个键。只有它和基线之差才算结果。
+- 换一份声明的输入（KV 链路、Store entry、接受率、router 的 CPU 队列、卡的 datasheet）是一个配置，不是开关。
+
+每个开关的代码、拒绝条件和能说什么，以及怎样读出 KV 池是否无界，见 `reference/coverage.md` 第 10 节。
+
 ## 规则
 
 入口 skill 的规则照样适用：
@@ -50,7 +67,7 @@
 
 另外：
 
-1. **先给每个改动定档，再承诺任何事。** 用 `compass run --check` 证明档位：它会列出每个缺的输入和每个变了的键字段。
+1. **先给每个改动定档，再承诺任何事。** 用 `compass run --check` 证明档位：它会列出每个缺的输入和每个变了的键字段。开关没有档位：检查它的基线。
 2. **"unpriced"要明说。** 跑起来不等于有答案。不计价设置上跑出"没变化"，不能报告成"这个设置不重要"。
 3. **一次只改一处。** 对照基线时，law、代码树、负载和 seed 都相同，每次都用全新的 server。交互作用单独跑一次。
 4. **开跑前先说预期方向**（来自参数目录）。结果和预期相反，就是要用逐请求拆分去解释的发现，不能丢掉。
@@ -84,7 +101,7 @@
   - 后端，以及它用的 law 或 store；
   - 平台。
 - **负载**：负载本身、并发、时长。
-- **改动**：每个写成 `设置: 原值 → 新值`。
+- **改动**：每个写成 `设置: 原值 → 新值`，开关就写它的参数。
 - **指标**：回答问题要看的指标（每卡吞吐、TTFT p50/p90、TPOT 或 ITL p50/p90、interactivity、命中率），有 SLO 就写上。
 
 要搜很多 P/D 配比或并行布局，是 `compass-advice` skill 的事。本 skill 处理少数几个点名的改动，以及任何 what-if 的解读。
@@ -110,7 +127,8 @@
 - **free**：不用跑任何 GPU 工作；
 - **unpriced**：为什么不计价，以及怎样才能计价。通常要在新值下录一次校准并单独存放，因为没有任何键能把新旧两者区分开；或者明说做不到；
 - **readings** 或 **calibration**：每条 GPU 命令按指南的写法给出，并写明占几张卡、要多久；
-- **refused**：原样转述拒绝信息。
+- **refused**：原样转述拒绝信息；
+- **开关**：不用跑任何 GPU 工作；把它的参数加到基线的命令上。
 
 ## 第 4 步：设计运行
 
@@ -131,7 +149,8 @@
   - router 参数放在 `--router --` 之后；
   - KV 链路用 `--network`；
   - Store 容量改在 entry 的副本里；
-  - 接受率用 `--spec-decode-acceptance-*` 或 `--acceptance-record`。
+  - 接受率用 `--spec-decode-acceptance-*` 或 `--acceptance-record`；
+  - 开关是运行参数，放在 `--` 之前。
 - **开跑前说墙钟时间**：用指南案例的时间，或者说"未知，一个点可能要几个小时"。
 
 仿真跑在 CPU 上。在 pit2 上，纯 CPU 任务只能跑在 `gpool status` 的 `node groups` 行列出的功能测试节点上（gpu-pool 规则 15）。
@@ -158,7 +177,7 @@
 按打印原样报告，每个数旁边标明后端和档位：
 - 每个指标的基线、变体、Δ 和 seed；
 - 拆分显示的机制，以及它是否符合预期方向；
-- 用到的每个 unpriced 或未验证的设置，以及每处外推；
+- 用到的每个 unpriced 或未验证的设置、每个开关及它假设了什么，以及每处外推；
 - 怎样能让结论更强：实测 A/B、在新值下校准，或者更多 seed。
 
 ## FAQ
@@ -173,6 +192,8 @@
 | 只有一个 seed 的尾延迟（p90/p99）变了 | 不算结果。跑成对 seed、比较均值，并引用实测自身的区间 |
 | 变体更快，但拆分显示收益落在这个改动碰不到的阶段 | 检查两次运行是否只差这一个改动：全新 server、相同 seed、相同的负载片段。否则前缀缓存状态和预热会不同 |
 | 一次要改好几处 | 先逐个改，再一起改；交互作用单独跑一次 |
+| "如果 prefill 快 20%、host 时间为 0，或者 KV cache 无限大，会怎样？" | 用开关（Compass 自己的假设）：`--device-time-factor prefill=0.8`、带上要跳过的段的 `--host-skip`、调大 `--kv-blocks-factor F` 直到 KV 池从不被占满（`reference/coverage.md` 第 10 节） |
+| `one_real.py` 或 `validate` 拒绝变体："it is a what-if run, which no real run can match" | 正常：变体用了开关。拿基线和它的实测比；变体只报告它和基线之差 |
 | 问题是 P/D 配比 | x 和 y 都是 free。读 `reference/pd_store.md` 的"Choosing the P/D ratio"；要比较很多配比就用 `compass-advice` |
 
 ## 例子：路由加调度的 what-if（LLM-Booster #945）

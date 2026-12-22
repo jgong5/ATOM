@@ -1,14 +1,14 @@
 ---
 name: compass-whatif
-description: Plan, run and read a Compass configuration what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload. Knows which ATOM parameters move performance, by what mechanism and in which direction, and what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it. Use when asked what-if, what if, which settings matter, change a setting, tier, unpriced, re-key, recalibrate, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 参数调优仿真, 路由策略对比, or a P/D ratio question that changes a few named settings.
+description: Plan, run and read a Compass what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or "what if one of Compass's own assumptions changed" - no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, by what mechanism and in which direction, and what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it, and each assumption switch's flag, refusals and claims. Use when asked what-if, what if, which settings matter, change a setting, tier, unpriced, re-key, recalibrate, faster prefill, faster decode, unbounded KV, more KV cache, no host time, --host-skip, --host-additive, --kv-blocks-factor, --device-time-factor, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 参数调优仿真, 路由策略对比, 假设 what-if, prefill 快 20% 会怎样, KV 无限大, or a P/D ratio question that changes a few named settings.
 ---
 
 # compass-whatif
 
-This skill takes an agent from "what if we changed X" to a simulated answer it can defend. It owns what
-the other Compass skills do not: which ATOM settings move performance and how (the catalog in
-`reference/`), what each change costs in Compass and whether Compass prices it at all
-(`reference/coverage.md`), and how to read a what-if delta. Commands stay with the guides:
+This skill takes an agent from "what if we changed X" to a simulated answer it can defend, X an ATOM setting
+or one of Compass's own assumptions. It owns what the other Compass skills do not: which ATOM settings move
+performance and how (the catalog in `reference/`), what each change costs in Compass and whether Compass prices
+it at all (`reference/coverage.md`), and how to read a what-if delta. Commands stay with the guides:
 [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md) for one server,
 [PD_CONFIG_SEARCH.md](../../../scripts/compass/PD_CONFIG_SEARCH.md) for P/D by hand,
 [ADVICE.md](../../../scripts/compass/ADVICE.md) with the [`compass-advice`](../compass-advice/SKILL.md) skill
@@ -46,13 +46,34 @@ the user.
 - **A result may claim** means, medians and throughput; p90/p99 only as multi-seed means inside the real run's
   own interval; at saturation throughput but not scheduling detail; under the roofline an order, never levels.
 
+## Compass's own assumptions
+
+A what-if may also change an assumption Compass prices by, rather than a setting ATOM has. Each is one
+`compass run` flag, which `deploy.sh run <run flags>` passes on; no space file or variable sets one:
+
+| Switch | What it changes |
+|---|---|
+| `--host-skip SEG[,SEG...]` | the named host segments cost 0 s on every instance, both P/D sides |
+| `--host-additive` | each forward charges its host segments plus its device time |
+| `--kv-blocks-factor F`, or `prefill=F,decode=G` | each engine's KV pool, or each P/D side's, times its factor |
+| `--device-time-factor prefill=F,decode=G`, either key alone | each forward's device seconds times its kind's factor, or its P/D side's |
+
+- A switch has no tier: it needs nothing beyond its baseline's inputs. A run it cannot apply to refuses it, naming
+  why.
+- A run under one is a **what-if run**: run.json and the run summary state its `what_if` keys, its report titles end
+  `what-if: <keys>`, and every grader refuses it, naming each key. Only its difference from its baseline is a result.
+- A copy of a stated input (the KV link, the Store entry, acceptance, the router's CPU queue, the card's datasheet)
+  is a configuration, not a switch.
+
+`reference/coverage.md` section 10 holds each switch's code, refusals and claims, and how to read an unbounded pool.
+
 ## Rules
 
 The entry skill's rules hold: ask, never pick; no GPU work without the user's yes (on pit2 under a gpool
 lease); say how long a simulation takes before starting it; a refusal is a result; report as printed. Also:
 
 1. **Tier every change before promising anything**, and prove the tier with `compass run --check`: it names
-   each lacking input and each key field that moved.
+   each lacking input and each key field that moved. A switch has no tier: check its baseline.
 2. **Say "unpriced" out loud.** A run that starts is not a run that answers. Never report a no-change result on
    an unpriced setting as "it does not matter".
 3. **One change at a time** against the baseline, with the same laws, tree, workload and seeds, each run on a
@@ -86,7 +107,7 @@ Write down with the user, as values they gave:
 - the baseline: model; deployment (one server, 1P1D, xPyD); each side's ATOM arguments and variables (a
   recipe's or a real run's); the backend and its laws or store; the platform;
 - the workload, concurrency and duration;
-- each change, as `setting: from → to`;
+- each change, as `setting: from → to`, or a switch as its flag;
 - the metrics that answer the question (throughput per GPU, TTFT p50/p90, TPOT or ITL p50/p90, interactivity,
   hit rate) and the SLO, if any.
 
@@ -117,7 +138,8 @@ and the line it must print for the tier. Show the user:
 - **unpriced**: why, and what would price it, usually a calibration recorded under the new value and kept
   apart, since no key tells the two apart; or that nothing can;
 - **readings** or **calibration**: each GPU command in its guide's form, with the cards it takes and its time;
-- **refused**: the refusal, verbatim.
+- **refused**: the refusal, verbatim;
+- **a switch**: nothing to run on GPUs; its flag on the baseline's command.
 
 ## Step 4. Design the runs
 
@@ -134,7 +156,7 @@ and the line it must print for the tier. Show the user:
   variables in `PREFILL_ENV` / `DECODE_ENV` or an instance's `--env`; `pd_admission` and chunked transfer in
   `PREFILL_KV_EXTRA` / `DECODE_KV_EXTRA`; router arguments after `--router --`; the KV link in `--network`;
   Store capacity in a copy of its entry; acceptance with `--spec-decode-acceptance-*` or
-  `--acceptance-record`.
+  `--acceptance-record`; a switch as its run flag, before `--`.
 - **Say the wall time** before starting: a guide case's, or "unknown, a point can take hours".
 
 Simulations run on CPU. On pit2, pure-CPU work runs only on the functional-test nodes that the `node groups`
@@ -157,7 +179,7 @@ line of `gpool status` names (gpu-pool rule 15).
 Report as printed, each number beside its backend and tier:
 - baseline and variant per metric, the Δ and the seeds;
 - the mechanism the split shows, and whether it matched the expected direction;
-- every unpriced or unverified setting in play, and every extrapolation;
+- every unpriced or unverified setting in play, every switch and what it assumes, and every extrapolation;
 - what would make it stronger: a real A/B, a calibration under the new value, more seeds.
 
 ## FAQ
@@ -172,6 +194,8 @@ Report as printed, each number beside its backend and tier:
 | A tail (p90/p99) moves in one seed | Not a result. Run paired seeds, compare means, and quote the real run's own interval |
 | The variant is faster, but the split puts the gain in a stage the change cannot touch | Check that the two runs differ only in the change: fresh servers, same seeds, same workload slice. Prefix-cache state and warmup differ otherwise |
 | Several changes at once | One at a time first, then together; the interaction is its own run |
+| "What if prefill were 20% faster, host time were 0, or the KV cache were unbounded?" | A switch (Compass's own assumptions): `--device-time-factor prefill=0.8`, `--host-skip` with the segments, `--kv-blocks-factor F` raised until the pool never fills (`reference/coverage.md` section 10) |
+| `one_real.py` or `validate` refuses the variant: "it is a what-if run, which no real run can match" | Expected: the variant sets a switch. Grade the baseline against its real run; report the variant only as its difference from the baseline |
 | The question is the P/D ratio | x and y are free. Read `reference/pd_store.md` "Choosing the P/D ratio"; for many ratios use `compass-advice` |
 
 ## Example: a routing and scheduler what-if (LLM-Booster #945)
