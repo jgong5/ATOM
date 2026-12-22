@@ -2,9 +2,12 @@
 # fits.sh: inside a GPU-less container (ctr.sh, no ROCR) on a CPU-only lease's node: the side pair's four laws
 # by pair/fit.sh from s1.json's `fits` over OUT's records, its point files named with _ for each : (rec.sh), into
 # STORE; then the c512 record's Mooncake Store entry (tools/store_entry.py) into OUT/fits/c512/. Log OUT/fit.log.
+# The fits run on the search's checkout, task-5332's head with one local commit that prices a DP dummy's decoder
+# tail at its group's running_bs, as ATOM runs it (the head's provider prices it at one request and refuses the
+# P records' dummies); its ATOM digest is the records'.
 set -u
 K=$(cd "$(dirname "$0")" && pwd) H=/shared/amdgpu/home/xingjche_qle
-T=$H/agent_team/trees/5333@557e58f305/ATOM OUT=$H/agent_team/5333/pair STORE=$H/agent_team/5333/store
+T=$H/agent_team/trees/5333-sim@fa94b8ff39/ATOM OUT=$H/agent_team/5333/pair STORE=$H/agent_team/5333/store
 F2=$T/scripts/compass/pair/fit_2node.sh
 sed -e "s/f\"jit_{point}.txt\"/f\"jit_{point.replace(':', '_')}.txt\"/" \
     -e "s/out \/ record \/ point \/ \"artifacts\"/out \/ record \/ point.replace(':', '_') \/ \"artifacts\"/" \
