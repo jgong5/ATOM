@@ -8,6 +8,9 @@ set -u
 K=$(cd "$(dirname "$0")" && pwd) H=/shared/amdgpu/home/xingjche_qle
 T=$H/agent_team/trees/5333-sim@fa94b8ff39/ATOM S=$H/agent_team/5333/search
 set -f; . "$K/arm_a.sh"; set +f
+# arm_a.sh's client arguments and aiperf variables alone: deploy.sh would set PREFILL_ENV and DECODE_ENV in a
+# simulated point's instances, over the space file's.
+unset PREFILL_ENV DECODE_ENV PREFILL_ARGS DECODE_ARGS ROUTER_ARGS
 export AIPERF_EXTRA_ARGS=$CLIENT_ARGS HARNESS_PYTHON=/opt/agentx-venv/bin/python AITER_LOG_LEVEL=WARNING
 export COMPASS_INTEGRATION_REF=origin/task-5332 PYTHONPATH=$T ATOMESH=$T/atom/mesh/target/release/atomesh
 mkdir -p "$S/points"
