@@ -1241,9 +1241,6 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: the two later steps' loop seconds
         # (`SimExecutor._uv_step`), set by the first HTTP request's channel.
         self.uv_step_s: tuple[float, float] | None = None
-        # Under it, a released request not yet read holds the loop's idle
-        # point (`unread_holds`).
-        self.uv_unread = intake_uvloop()
         # Per output thread: its width-1 station, its open job, and the callbacks
         # that job posted.
         self.detok = threading.local()
@@ -1649,17 +1646,6 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 default=None,
             )
 
-    def unread_holds(self) -> bool:
-        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, whether a released request
-        is not yet read, so the loop is not idle at this instant: a poll
-        phase or a turn that `SimExecutor.placed` lets go on finds every
-        request released by then waiting, as `_polls` and `_give_turns` state,
-        however late on the wall the sender's socket brought its bytes (the
-        router stamps a request as it places it and writes it afterwards, so
-        the clock can release it first). Without it (the turn path) it holds
-        nothing, as before."""
-        return self.uv_unread and self.unread() is not None
-
 
 class CompassSelector(selectors.DefaultSelector):
     """The loop's one blocking point: a socket wait, or a next-event request."""
@@ -1722,10 +1708,16 @@ class CompassSelector(selectors.DefaultSelector):
             ready = super().select(0)
             if ready or loop.time() >= deadline:
                 return ready
-            # A positive timeout: nothing is ready or due, the loop is idle now.
+            # A positive timeout: nothing is ready or due, the loop is idle now,
+            # unless a released request is not yet read, so that a poll phase or
+            # a turn that `SimExecutor.placed` lets go on finds every request
+            # released by then waiting, as `_polls` and `_give_turns` state,
+            # however late on the wall the sender's socket brought its bytes
+            # (the router stamps a request as it places it and writes it
+            # afterwards, so the clock can release it first).
             if (
                 not loop.handing_over()
-                and not loop.unread_holds()
+                and loop.unread() is None
                 and loop.executor.idle()
             ):
                 return ready
@@ -2239,7 +2231,8 @@ class HttpChannel:
     its turn: the turns of a burst pass on the wall one tokenizer job at a
     time, and a client whose send stalls on an unread socket past its
     ``TCP_USER_TIMEOUT`` (aiperf's default is 30 s) drops the connection. The
-    app gets the received body messages again from its ``receive``.
+    app gets the received body again from its ``receive``, as one message
+    (`_one_message`).
 
     Released requests take their turns in the order their bodies are in, the
     real frontend reading every socket at once: each one's arrival plus its own
@@ -2248,7 +2241,9 @@ class HttpChannel:
     the same in every run (`compass_harness.traffic_lp`). Each turn goes to the
     first of those waiting once the loop is idle at its instant
     (`CompassEventLoop.turn`), and the loop is not idle until every request
-    released by then is waiting (`CompassEventLoop.handing_over`): a request
+    released by then is waiting (`CompassEventLoop.handing_over`), its bytes
+    read however late on the wall the router writes them
+    (`CompassSelector.select`): a request
     released while others wait, such as a burst's part the traffic LP sends
     after a grant at the same instant, takes its place among them, and which
     requests are ordered together never depends on the wall. So a burst sent
@@ -2404,9 +2399,9 @@ class HttpChannel:
     4.8 ms and the rest 0.74 ms apart, so prefill's first forward closed its
     next batch on 58 requests where the real one took 95. A relayed request
     (decode's) keeps its turn. The requests that go on together take their
-    bodies as one message each (`_one_message`), so they reach their template
-    jobs in turn order, never in the order the harness's own socket split
-    their bodies on the wall.
+    bodies as one message each (`_one_message`, on every intake path), so
+    they reach their template jobs in turn order, never in the order the
+    harness's own socket split their bodies on the wall.
 
     A request comes on a new connection unless the router's pool to this
     server holds one idle no longer than its 50 s (`_connection`: the
@@ -2603,8 +2598,9 @@ class HttpChannel:
                 order = (ready.result(), arrival, seq, ch)
                 async with contextlib.nullcontext() if uv else loop.turn(order):
                     # A request counts as handled only once nothing about it
-                    # still waits on the socket.
-                    body = await reading
+                    # still waits on the socket. Its app takes the body read
+                    # as one message (`_one_message`).
+                    body = _one_message(await reading)
                     cancelled = cancel_seq(body[0].get("body", b""))
                     nbytes = sum(len(m.get("body", b"")) for m in body) + extra
                     taken[0] = nbytes
@@ -2644,8 +2640,6 @@ class HttpChannel:
                                 new=self._connection(at, (ch, seq)),
                             )
                         )
-                        # its app takes the body read as one message (`_one_message`)
-                        body = _one_message(body)
                     if service and cancelled is None and not uv:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
@@ -3024,21 +3018,22 @@ def _no_read_charge(read: UvRead, n: int) -> None:
 
 
 def _one_message(body: list[dict]) -> list[dict]:
-    """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, the body messages `body` of a
-    request the poll phases have read to its end, as its app takes them: one
-    ``http.request`` with every byte and no more to come. uvicorn's receive
-    hands its app every body byte buffered since the app's last receive in one
-    message (uvicorn 0.54 protocols/http/h11_impl.py
-    ``RequestResponseCycle.receive``), and the model's
-    reads (`uv_reads`) are all made before the app goes on. The messages
-    `_body_messages` took off the harness's socket split the body as that
-    socket happened to deliver it on the wall; replayed one by one, the
-    requests a poll phase lets go on together would interleave through their
-    app's await on each receive (Starlette's ``BaseHTTPMiddleware.__call__``,
-    its ``call_next``'s ``receive_or_disconnect``) by that split, and reach
-    the station, their template and tokenizer jobs, in its order rather than
-    in turn order. A body that ends otherwise (a disconnect) is kept as
-    read."""
+    """The body messages `body` of a request read to its end, as its app
+    takes them: one ``http.request`` with every byte and no more to come.
+    uvicorn's receive hands its app every body byte buffered since the app's
+    last receive in one message (uvicorn 0.54 protocols/http/h11_impl.py
+    ``RequestResponseCycle.receive``), and the model reads a body whole (under
+    ``COMPASS_HTTP_INTAKE_UVLOOP=1`` its reads, `uv_reads`, are all made)
+    before the app goes on. The messages `_body_messages` took off the
+    harness's socket split the body as that socket happened to deliver it on
+    the wall, and the app awaits once more on each receive (Starlette's
+    ``BaseHTTPMiddleware.__call__``, its ``call_next``'s
+    ``receive_or_disconnect``). Replayed one by one, they would set by that
+    split where the app's template job reaches the station among the loop's
+    other work at its instant: among the requests a poll phase lets go on
+    together, or, on the turn path, among the stream events of the frames
+    drained as its turn ends, each charged on the loop. A body that ends
+    otherwise (a disconnect) is kept as read."""
     if len(body) < 2 or any(m.get("type") != "http.request" for m in body):
         return body
     whole = b"".join(m.get("body", b"") for m in body)

@@ -257,7 +257,10 @@ under DP-attention is its TP size times its DP size, and an optional
 machine states each stage send carrier under ``interconnect.intra_node.pp``; the traffic LP reads the
 channel table from the run file alone. Each DP rank's engine process hands in
 its own refusals, as ``<lp>.<member>``. A key `RENAMED_KEYS` lists refuses,
-naming its name now.
+naming its name now. A run file that sets a key `WHAT_IF` lists runs a
+what-if: the run summary states each such key with its value under
+``what_if`` (`what_if`), empty for a prediction, and every grader refuses the
+run, naming each (`what_if_refusal`).
 
 A run file that also has ``router_s``, the router's per-request forward or
 null where no entry states it, describes a prefill-decode run over
@@ -488,6 +491,13 @@ RARE_FULL_GC_GEN2 = 1_000_000
 IDS_ROOT = "/dev/shm"
 #: The run-file key that charges each forward its host segments plus its device time.
 HOST_ADDITIVE = "host_additive"
+#: The host segments each host entry, or a pipeline stage's part of one, zeroes
+#: (its ``skip``), as one what-if key.
+HOST_SKIP = "host.skip"
+#: The run file's what-if keys: each changes one of Compass's own assumptions,
+#: so no real run can match a run that sets one, and every grader refuses it
+#: (`what_if_refusal`). Each is a top-level key but `HOST_SKIP`.
+WHAT_IF = (HOST_ADDITIVE, HOST_SKIP)
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
 #: The variables a simulated run's code reads a switch from, which no artifact
@@ -545,7 +555,7 @@ CUT_OFF = "cut_off_at_end"
 PLANNED_BLOCK_WAIT_S = 300.0
 #: The format of the run summary; raise it when a field is added, changes
 #: meaning or goes.
-SUMMARY_SCHEMA_VERSION = 16
+SUMMARY_SCHEMA_VERSION = 17
 #: The terms of a ``host`` entry the frontend charges, each 0 s where it is absent.
 HOST_TERMS = ("http_intake", "tokenizer")
 #: A prefill-decode run's prefill host entry's term pricing the relay of its
@@ -629,6 +639,34 @@ def entries(run: dict, key: str) -> list:
     """The run file's `key` entries: its list, or its one mapping."""
     value = run.get(key, [])
     return [value] if isinstance(value, dict) else value
+
+
+def what_if(run: dict) -> dict:
+    """Each `WHAT_IF` key the run file `run` sets, in that order, with its
+    value: `HOST_SKIP` the segments any host entry or stage part skips, sorted,
+    and any other key its own, unset where absent or false."""
+    out = {}
+    for key in WHAT_IF:
+        if key == HOST_SKIP:
+            hosts = entries(run, "host")
+            parts = [p for h in hosts for p in (h, *(h.get("stages") or ()))]
+            value = sorted({s for p in parts for s in p.get("skip", ())})
+        else:
+            value = run.get(key)
+        if value:
+            out[key] = value
+    return out
+
+
+def what_if_refusal(run: dict) -> str | None:
+    """Why every grader refuses a run whose run.json is `run`: each `what_if`
+    key the run file it holds as ``run_file`` sets, or `run` itself where it
+    holds none, as a run file and `cctraces_sim.sh`'s run.json do, with its
+    value; None where it sets none."""
+    if keys := what_if(run.get("run_file", run)):
+        named = ", ".join(f"{k} {json.dumps(v)}" for k, v in keys.items())
+        return f"it is a what-if run, which no real run can match: {named}"
+    return None
 
 
 def _differ(*mappings) -> list[str]:
@@ -5390,6 +5428,7 @@ def _summary(
         schedule["fallback_reasons"] = None
         schedule["refusals"].update(steps=None, fraction_of_steps=None)
     summary["configuration"] = configuration(run)
+    summary["what_if"] = what_if(run)
     summary["uncharged_host_terms"] = sorted(
         {t for h in entries(run, "host") or [{}] for t in HOST_TERMS if t not in h}
         | {
