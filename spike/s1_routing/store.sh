@@ -11,7 +11,9 @@
 #   store.sh capacity                     the master's mounted capacity and key count
 #   store.sh clear NIC                    every object removed, then checked empty (store_check.py)
 #   store.sh reset ONODE NUMA NIC BYTES   record.sh's STORE_RESET: the master here and an owner of BYTES on
-#                                         mi355-gpu-ONODE mounted when down, then cleared; another capacity refuses
+#                                         mi355-gpu-ONODE mounted when down or at another capacity (record.sh
+#                                         refuses a Store growing within a record, so this is a record's start),
+#                                         then cleared
 #   store.sh down                         this node's Store container removed
 set -u
 : "${PB:?PB, the port base of the record}"
@@ -61,10 +63,9 @@ clear)
   done | tee /dev/stderr | grep -q "^RESULT ok" ;;
 reset)
   onode=$2 numa=$3 nic=$4 bytes=$5 cap=$(metric master_total_capacity_bytes)
-  if [ -z "$cap" ]; then
+  if [ "$cap" != "$bytes" ]; then
+    [ -z "$cap" ] || { say "the Store holds $cap B: remounted at $bytes B"; bash "$0" down; ssh -o BatchMode=yes "mi355-gpu-$onode" PB=$PB bash "$0" down; }
     bash "$0" master && ssh -o BatchMode=yes "mi355-gpu-$onode" PB=$PB MASTER_IP=$IP bash "$0" owner "$numa" "$nic" "$bytes" || exit 1
-  elif [ "$cap" != "$bytes" ]; then
-    say "REFUSE: the Store holds $cap B, not $bytes B"; exit 1
   fi
   up 0 && bash "$0" clear "${CLEAR_NIC:-$nic}" ;;
 down) podman rm -f $C > /dev/null 2>&1; say "removed $C" ;;
