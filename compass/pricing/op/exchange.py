@@ -3,8 +3,9 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """A captured leaf's identity and its exchange between ranks, as `measure ops`
 keys its points and `fit ops` reads them back: its `signature`, a collective's
-family and message bytes (`exchange`, `exchange_at`), the rows a routed leaf
-moves (`routed_rows`), and which leaf kinds depend on context (`_dependent`)."""
+family and message bytes (`exchange`, `exchange_at`), the kernel the DP
+all-gather launches (`gatherv_path`), the rows a routed leaf moves
+(`routed_rows`), and which leaf kinds depend on context (`_dependent`)."""
 
 import hashlib
 import json
@@ -165,14 +166,38 @@ def _dtype(text: str) -> torch.dtype:
     return getattr(torch, text.removeprefix("torch."))
 
 
+def gatherv_path(op: dict) -> str:
+    """The kernel the DP group's `all_gatherv` `op` launches: "aiter", aiter's
+    own all-gatherv, while its largest rank's rows, the most of its `sizes`,
+    times its tensors' row bytes are at most aiter's bytes a rank times its
+    ranks; else "rccl", which aiter leaves a larger gather to
+    (`CustomAllreduce.custom_all_gatherv`). A leaf stating no `sizes` holds
+    its own rows at every rank, as many ranks as its output's rows hold.
+    It reads aiter's byte switch alone, so it names the kernel only off
+    gfx1250 and on a group of 2, 4 or 8 ranks: elsewhere aiter has no
+    all-gatherv kernel and RCCL runs every gather, which it still names
+    "aiter"."""
+    import math
+
+    from aiter.dist.device_communicators.custom_all_reduce import CustomAllreduce
+
+    tensors = [s for _, s in _specs(op["args"])]
+    rows = tensors[0]["shape"][0]
+    sizes = op["args"].get("sizes") or [rows] * (op["out"][0][0] // rows)
+    row = sum(math.prod(t["shape"][1:]) * _dtype(t["dtype"]).itemsize for t in tensors)
+    most = CustomAllreduce._ALL_GATHERV_BYTES_PER_RANK * len(sizes)
+    return "aiter" if max(sizes) * row <= most else "rccl"
+
+
 def exchange(op: dict) -> list | None:
     """A collective leaf's family, decode and prefill alike, and its message
     bytes, the axis it is priced over: the family is its kind, each tensor
-    argument's dtype and row width, its output rows' widths and its arguments
-    neither tensors nor numbers; the bytes the largest of its tensors and its
-    outputs, at its first tensor's dtype, but a MORI combine's its input's,
-    the rows it moves, since it returns MORI's whole buffer, as many rows at
-    every width. None for any other leaf."""
+    argument's dtype and row width, its output rows' widths, its arguments
+    neither tensors nor numbers and, for the DP group's `all_gatherv`, the
+    kernel it launches (`gatherv_path`); the bytes the largest of its tensors
+    and its outputs, at its first tensor's dtype, but a MORI combine's its
+    input's, the rows it moves, since it returns MORI's whole buffer, as many
+    rows at every width. None for any other leaf."""
     import math
 
     if not op["op"].startswith(COLLECTIVES):
@@ -192,6 +217,7 @@ def exchange(op: dict) -> list | None:
         "out": [o[1:] for o in op["out"]],
         "flags": {s: v for s, v in op["args"].items() if isinstance(v, (bool, str))},
     }
+    fam |= {"path": gatherv_path(op)} if op["op"] == GATHERV else {}
     return [json.dumps(["exchange", fam], sort_keys=True), nbytes]
 
 
