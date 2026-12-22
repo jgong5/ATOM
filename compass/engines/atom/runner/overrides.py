@@ -3466,7 +3466,7 @@ def _group_step_seconds(
             if host.mtp:
                 batch.compass_status_deferred = status_deferred(
                     runner.attn_metadata_builder, batch, mode
-                )
+                ) and not os.environ.get("COMPASS_DIAG_STATUS_HOLD")
             if host.queued and host.mtp and view.decode and not view.prefill:
                 # `step_labels.DECODE_QUEUED`: the decode's device gap at its rung.
                 batch.compass_queued_s = host.queued.get(view.capture_rung, 0.0)
