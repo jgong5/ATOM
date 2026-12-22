@@ -16,7 +16,6 @@ import json
 import pathlib
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -70,7 +69,7 @@ def patched(monkeypatch):
         (CoreManager, "_mark_seq_prefill_complete"),
         (CoreManager, "_deliver_terminal_output"),
         (CoreManager, "_release_terminal_seq"),
-        (ThreadPoolExecutor, "submit"),
+        (api_server, "_preprocess_off_loop"),
         (segment_tokenizer.SegmentTokenizer, "_encode_cached"),
         (segment_tokenizer, "_shared_chars"),
     ):
@@ -168,7 +167,8 @@ def test_a_recorded_segment_tokenizer_call_writes_what_its_stored_prefix_search_
 
 def _server(tok):
     """A chat handler as the API server's: the body, the template through the
-    server's binding, the tokenizer pool job, the engine send."""
+    server's binding, the tokenizer pool job through the server's own await of
+    it, the engine send."""
     processor = InputOutputProcessor(
         SimpleNamespace(
             hf_config=SimpleNamespace(model_type="llama"), speculative_config=None
@@ -188,7 +188,7 @@ def _server(tok):
         def do_preprocess():
             return processor.preprocess(prompt, SamplingParams())
 
-        seq = await asyncio.get_running_loop().run_in_executor(None, do_preprocess)
+        seq = await api_server._preprocess_off_loop(do_preprocess)
         manager.add_request([seq])
         return JSONResponse({"prompt_tokens": seq.num_prompt_tokens})
 

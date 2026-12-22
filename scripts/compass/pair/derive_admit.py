@@ -21,7 +21,8 @@ the records and writes OUT alone, one gzipped JSON document.
       app (the loop takes the request; its body read starts), body (read and parsed), tmpl (the chat template, on the
       default executor), wait and prep (the tokenizer), send (handed to the engine), with the tokenizer's segment call
       inside prep. Stamps join in the passes' order: send k and wait k by end; prep k by end; tmpl by end to wait by
-      start; body by end to tmpl by start; app the last app stamp at or before the body's start.
+      start; body by end to tmpl by start; app the last app stamp at or before the body's start. A record with no wait
+      stamp joins prep in its place, and its segments hold no wait (w0, w1).
 """
 
 import argparse
@@ -186,12 +187,15 @@ def seg(name, steps: Path, cohort_path, at, win, out):
                 )
     for v in ev.values():
         v.sort(key=lambda e: (e["end"], e["start"]))
+    # A record whose API server stamped no wait (its recording hook missed the shielded pool job from jgong5/ATOM#3673
+    # to #5425) joins by each pool job's prep in its place: inside the wait, taken off the pool in submit order
+    joined = "wait" if ev["wait"] else "prep"
     sends, waits, preps, tmpls, bodies = (
-        ev[k] for k in ("send", "wait", "prep", "tmpl", "body")
+        ev[k] for k in ("send", joined, "prep", "tmpl", "body")
     )
     if not len(sends) == len(waits) == len(tmpls) == len(bodies):
         raise SystemExit(
-            f"refused: {steps}/intake.stamps holds {len(sends)} send, {len(waits)} wait, {len(tmpls)} tmpl and "
+            f"refused: {steps}/intake.stamps holds {len(sends)} send, {len(waits)} {joined}, {len(tmpls)} tmpl and "
             f"{len(bodies)} body stamps; the join pairs them one to one"
         )
     # thread -> its tokenizer segment calls (start, end, tokens, compared chars)
@@ -282,15 +286,17 @@ def seg(name, steps: Path, cohort_path, at, win, out):
             "bcpu": b["cpu"],
             "P": 0,
             "ttft": x.get("ttft"),
-            "w0": w["start"],
-            "w1": w["end"],
         }
+        if joined == "wait":
+            d |= {"w0": w["start"], "w1": w["end"]}
         if "seg" in r:
             seg0, seg1, tokens, compared = r["seg"]
             d |= {"segtok": tokens, "segcmp": compared, "seg0": seg0, "seg1": seg1}
         rows.append(d)
     dump(out, {"name": name, "sim": False, "T": t, "rows": rows})
-    print(f"{name}: checks {checks}; burst rows {len(burst)}, joined {len(rows)}")
+    print(
+        f"{name}: joined by {joined}; checks {checks}; burst rows {len(burst)}, joined {len(rows)}"
+    )
 
 
 def main():

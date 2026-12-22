@@ -4477,16 +4477,13 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
     ``wait``, the API server's tokenizer pool job, from its submit; ``out``,
     each row of an engine output its output thread took in, and
     ``head``, an SSE response's head sent, size 0. Patches the
-    classes, and every loaded module's binding of ``apply_chat_template``, for
-    the rest of the process.
+    classes, every loaded module's binding of ``apply_chat_template`` and the
+    API server's ``_preprocess_off_loop``, for the rest of the process.
 
     `now_ns`, given, is the clock the stamps read (a simulated frontend's LP
-    clock, `_stamp_sim_intake`), and the executor's ``wait`` is not stamped."""
+    clock, `_stamp_sim_intake`), and the pool job's ``wait`` is not stamped."""
     sim = now_ns is not None
     now_ns = now_ns or time.monotonic_ns
-    import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-
     from starlette.applications import Starlette
     from starlette.requests import Request
 
@@ -4613,30 +4610,22 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
         CoreManager._deliver_terminal_output, "out"
     )
 
-    class Resumed(asyncio.Future):
-        def __await__(self):
-            try:
-                return (yield from super().__await__())
-            finally:
-                stamp("wait", *self.since)
-
     if sim:  # a simulated frontend's executor is its tokenizer station
         return
-    submit = ThreadPoolExecutor.submit
+    from atom.entrypoints.openai import api_server
 
-    def submitted(self, fn, /, *args, **kwargs):
-        since = now_ns(), 0, time.thread_time_ns()
-        job = submit(self, fn, *args, **kwargs)
-        if getattr(fn, "__name__", None) != "do_preprocess":
-            return job
-        # The loop hands the API server's `do_preprocess` to its executor, and
-        # wraps a returned future of its own loop's as it is.
-        resumed = Resumed(loop=asyncio.get_running_loop())
-        resumed.since = since
-        asyncio.futures._chain_future(job, resumed)
-        return resumed
+    off_loop = api_server._preprocess_off_loop
 
-    ThreadPoolExecutor.submit = submitted
+    async def preprocess_off_loop(do_preprocess):
+        # Each handler awaits its pool job here, through a shield that never
+        # awaits the job's own future: stamped from the submit to the resume.
+        start, cpu = now_ns(), time.thread_time_ns()
+        try:
+            return await off_loop(do_preprocess)
+        finally:
+            stamp("wait", start, 0, cpu)
+
+    api_server._preprocess_off_loop = preprocess_off_loop
 
 
 def _end_before_serving(run: dict, e: BaseException) -> None:
