@@ -107,11 +107,12 @@ def simulate(expansion: dict, judged: dict, found: dict, out: Path) -> dict:
         )
     points = {}
     for plan, f in zip(plans, running):
+        held = f.result()
         if plan["seed"] is None:
-            points[plan["name"]] = f.result()
+            points[plan["name"]] = held
         else:
             seeds = points.setdefault(plan["name"], {"seeds": {}})["seeds"]
-            seeds[str(plan["seed"])] = f.result()
+            seeds[str(plan["seed"])] = held
     outcome = {
         "host_cpu": compass_run.host_cpu(),
         "cpus": cpus,
