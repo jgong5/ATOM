@@ -216,7 +216,6 @@ def serve(
         argv += [PROFILER, str(out / TRACE)]
         (out / KINETO_FILE).write_text(KINETO_CONF)
         env.update(TRACE_ENV, KINETO_CONFIG=str((out / KINETO_FILE).absolute()))
-    # The run summary the authority a server co-hosts writes as it stops.
     summary = None
     if run is None:
         env["HIP_VISIBLE_DEVICES"] = hip_visible(gpus)
