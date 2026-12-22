@@ -506,6 +506,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from transformers import AutoTokenizer
 from atom.compass import run as compass_run
+from atom.entrypoints.openai import api_server  # the server a record wraps
 
 model, ready = sys.argv[1], pathlib.Path(sys.argv[2])
 tok = AutoTokenizer.from_pretrained(model)
