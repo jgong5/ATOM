@@ -103,7 +103,7 @@ from compass.cost.artifacts import ArtifactStore, Kind
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
 from compass.engines.atom.features import tbo_split
-from compass.engines.atom.run import OP_GRAPH, PRICE_LIST, STEP_GRID, step_grid
+from compass.engines.atom.run import OP_GRAPH, STEP_GRID, step_grid
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
 from compass.pricing.step.step_labels import group_peaks
@@ -392,17 +392,18 @@ def joined_atom_args(run: dict, atom_args, side) -> list[str]:
 def check(inputs, run: dict, atom_args) -> dict:
     """The coverage of the steps `inputs` hold by the step grid or the op
     graph's price list the run file `run` names, loaded under the config
-    `atom_args` resolve on its machine's device arch; an input that ran under
+    `atom_args` resolve on its machine's device arch, a prefill-decode run's
+    at that config's layout (`run.own_price_list`); an input that ran under
     other `SHAPING` fields refuses."""
-    if run.get(OP_GRAPH) and PRICE_LIST not in run:
+    machine = compass_run._machine(run)
+    store = ArtifactStore(run["store"])
+    config = _config(atom_args, machine.value("device.arch"))
+    if run.get(OP_GRAPH) and compass_run.own_price_list(run, config) is None:
         raise ValueError(
             "--coverage: the store holds no price_list at this run's key, so "
             "the op graph prices every leaf by its roofline and no step is "
             "covered; compass fit ops publishes one"
         )
-    machine = compass_run._machine(run)
-    store = ArtifactStore(run["store"])
-    config = _config(atom_args, machine.value("device.arch"))
     here = step_grid.keyed(config) | {name: getattr(config, name) for name in BOUNDS}
     steps = [s for name in inputs for s in _steps(name, store, here, config.enable_tbo)]
     if run.get(OP_GRAPH):
