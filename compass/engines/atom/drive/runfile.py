@@ -316,14 +316,16 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
             args.local_grants
             if args.wide_local_grants is None
             else args.wide_local_grants
-        ),
+        )
+        and not os.environ.get("COMPASS_DIAG_NARROW_GRANTS"),
         run.STORE_PAIRED: (
             args.decode_lead and bool(args.mooncake_store)
             if args.store_paired is None
             else args.store_paired
         ),
         run.IDS_BY_REF: args.ids_by_ref is True,
-        run.SELECT_SERVE: args.select_serve,
+        run.SELECT_SERVE: args.select_serve
+        and not os.environ.get("COMPASS_DIAG_NO_SELECT_SERVE"),
         run.RARE_FULL_GC: args.rare_full_gc,
     }
     if args.stream_bypass:  # part of the configuration, so written only when on
