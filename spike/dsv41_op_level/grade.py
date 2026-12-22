@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""End-to-end grades of one cell at p90 (steps 0.6 and 0.8), from aiperf's
-exports, beside `python -m compass.tools.validate CELL`: the pin's `validate`
-grades TTFT and TPOT at p50 and the mean, and #5148 brings the p90 grades.
+"""End-to-end figures of one cell at p90 (steps 0.6 and 0.8), from aiperf's
+exports, beside `python -m compass.tools.validate CELL`, which grades them:
+its verdict reads the distance to each real (`validate.runs._grade`), so none
+is given here.
 
     python3 grade.py RUN... [--window 150]
 
@@ -12,7 +13,7 @@ simulated run (a `compass run` --out). Per metric: TTFT p90 and TPOT
 p90 (aiperf's time_to_first_token and inter_token_latency, p90), request and
 output token throughput (avg); each real's value, their mean and spread
 (max over min less one), and each simulated run's error against the reals'
-mean, within 10% or not. Then TTFT p90 per window of the profiling phase,
+mean. Then TTFT p90 per window of the profiling phase,
 from its first request's send, and where the client first starts a
 session past the trace's last (session_num at or past the trace count).
 Stdlib only.
@@ -28,7 +29,6 @@ METRICS = {
     "request throughput (req/s)": ("request_throughput", "avg"),
     "output token throughput (tok/s)": ("output_token_throughput", "avg"),
 }
-TARGET = 0.10
 
 
 def metrics(run: Path) -> dict:
@@ -88,7 +88,7 @@ def main(argv: list[str]) -> None:
         "metric | "
         + " | ".join(d.name for d in reals)
         + " | real mean | real spread | "
-        + " | ".join(f"{d.name} (error, within 10%)" for d in sims)
+        + " | ".join(f"{d.name} (error against the mean)" for d in sims)
     )
     for name in METRICS:
         values = [got[d.name][name] for d in reals]
@@ -97,9 +97,7 @@ def main(argv: list[str]) -> None:
         cols = [f"{v:.4g}" for v in values] + [f"{mean:.4g}", f"{spread:.1%}"]
         for d in sims:
             e = got[d.name][name] / mean - 1.0
-            cols.append(
-                f"{got[d.name][name]:.4g} ({e:+.1%}, {'yes' if abs(e) <= TARGET else 'NO'})"
-            )
+            cols.append(f"{got[d.name][name]:.4g} ({e:+.1%})")
         print(f"{name} | " + " | ".join(cols))
     for d in runs:
         bins, wrap = windows(d, width, traces)

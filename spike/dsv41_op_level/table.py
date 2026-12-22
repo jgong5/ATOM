@@ -13,7 +13,7 @@ Then, per cell and stage, the target op kinds with the largest share of the
 real seconds (each JSON's `terms`, `on_totals`), the mean over the cell's
 reals, `TOP` of them. Then A3's terms per cell and metric where the JSONs hold
 them (`reprice.py --host`'s ``a3``): e and h over the cell's reals' summed
-seconds, each real's own beside; f is not computed, so A3 is not graded.
+seconds, and each real's own e and h; f is not computed, so A3 is not graded.
 Stdlib only.
 """
 
@@ -82,13 +82,13 @@ def main(argv: list[str]) -> None:
 
     if not a3:
         return
-    print("\n| cell | metric | steps | e | h | f | e + h | each real's e + h |")
+    print("\n| cell | metric | steps | e | h | f | e + h | each real's e, h |")
     print("|---|---|---|---|---|---|---|---|")
     for (cell, metric), held in sorted(a3.items()):
         base = sum(t["device_real_s"] + t["host_real_s"] for t in held)
         e = sum(t["device_priced_s"] - t["device_real_s"] for t in held) / base
         h = sum(t["host_priced_s"] - t["host_real_s"] for t in held) / base
-        own = ", ".join(f"{t['e'] + t['h']:+.1%}" for t in held)
+        own = "; ".join(f"{t['e']:+.1%}, {t['h']:+.1%}" for t in held)
         n = sum(t["steps"] for t in held)
         print(f"| {cell} | {metric} | {n} | {e:+.1%} | {h:+.1%} | not computed | {e + h:+.1%} | {own} |")
 
