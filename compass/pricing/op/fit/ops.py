@@ -343,6 +343,7 @@ def fit(points) -> dict:
     unmeasured signature's); and ``tokens`` (`_tokens_at`)."""
     from compass.engines.atom.bench.ops import (
         DP_GROUP,
+        GATHERV,
         _dependent,
         _launched,
         _split,
@@ -361,6 +362,8 @@ def fit(points) -> dict:
             leaf, counts = json.loads(p["leaf"]), shape_counts(p["shape"])
             if p["op"] == f"{MORI}.combine":  # its input's, whatever it stored
                 nbytes = exchange(leaf)[1]
+            if p["op"] == GATHERV:  # by the kernel it launched, whatever it stored
+                fam = exchange(leaf)[0]
             # MORI's at a G apart, whatever family it stored
             fam, nbytes = exchange_at(leaf, [fam, nbytes], counts.get("G"))
             f = families.setdefault(
@@ -490,7 +493,13 @@ def fit(points) -> dict:
             f["row_bytes"] = one.pop() if len(one) == 1 else None
     for name in [n for n, f in families.items() if not f["points"]]:
         del families[name]  # its leaves are priced as an unmeasured signature's
-    return {"free": free_of, "tokens": t_at, "families": families, "left_out": left_out}
+    return {
+        "free": free_of,
+        "tokens": t_at,
+        "gatherv_path": True,
+        "families": families,
+        "left_out": left_out,
+    }
 
 
 def _either(counts) -> str:
@@ -647,7 +656,7 @@ class PriceList(CostSource):
         self._signed: dict[int, tuple] = {}
 
     def price(self, request: tuple) -> CostTerm | Refusal:
-        from compass.engines.atom.bench.ops import exchange_at, routed_rows
+        from compass.engines.atom.bench.ops import GATHERV, exchange_at, routed_rows
         from compass.pricing.op.capture.peers import MORI
 
         if isinstance(request[1], list):  # each bound it may have run at
@@ -662,6 +671,9 @@ class PriceList(CostSource):
         ex, sig = self._sign(leaf)
         if ex and kind.startswith(MORI) and bound[3] is not None:
             ex = exchange_at(leaf, ex, bound[3], bound[7] if len(bound) > 7 else None)
+        if kind == GATHERV and "gatherv_path" not in self.params:
+            why = "the price list keys it by no kernel it launched; refit it"
+            return self.refuse(f"{kind}: {why}")
         if ex:  # a collective: its family over its message bytes
             name, at = ex[0], {"bytes": ex[1]}
             name = name if name in self.params["families"] else None
