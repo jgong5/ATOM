@@ -13,7 +13,9 @@ calls, the draft copy, a prefill's wait for the forward before it) go into that 
 residual, everything of the step that is not its own device time, not host work alone. A forward whose period is no
 longer than its device time gets 0 in every segment, which the fit leaves out (it takes positive labels only). A DP
 dummy forward's segments take the same rule on its own line. L_mtp, and a forward with no host labels (a trace
-run's, one beside a compile), stay as TREE labels them.
+run's, one beside a compile), stay as TREE labels them. Where forwards admit requests but too few keep a positive E for
+the admission term (`admit`) to be fitted, it is stated 0: a run refuses a forward that admits under no admit term,
+and those forwards' periods hold no admission cost past their device time.
 
 With ADDITIVE=0 the labels are TREE's own: the control, which reproduces the graded fit.
 Run from / with nothing on PYTHONPATH; prints, per kind of forward, how many it labelled, how many it zeroed and the
@@ -29,12 +31,22 @@ import sys
 
 tree, args = sys.argv[1], sys.argv[2:]
 sys.path.insert(0, tree)
-for name in ("compass.pricing.step.step_labels", "atom.compass.backends.step_labels"):
-    try:
-        labels = importlib.import_module(name)
-        break
-    except ModuleNotFoundError:
-        continue
+
+
+def module(*names):
+    for name in names:
+        try:
+            return importlib.import_module(name)
+        except ModuleNotFoundError:
+            continue
+    raise ModuleNotFoundError(names)
+
+
+labels = module("compass.pricing.step.step_labels", "atom.compass.backends.step_labels")
+fit = module("compass.pricing.step.fit.host", "atom.compass.fit.host")
+linear = module(
+    "compass.pricing.step.step_linear_fit", "atom.compass.backends.step_linear_fit"
+)
 SEGMENTS = ("E", "W_pre", "W_inputs", "W_launch", "W_post", "E_out", "W_recv")
 shares = {"forwards": [], "dummies": []}
 
@@ -88,8 +100,23 @@ def _label(record, lines, *a, **k):
     return samples, table
 
 
+fitted = fit.host_laws
+
+
+def host_laws(samples, *a, **k):
+    host, report = fitted(samples, *a, **k)
+    if host.get("admit") is None and any(s.admitted[0] for s in samples):
+        park = os.environ.get("COMPASS_FIT_ADMIT_PARK") == "1"
+        host["admit"] = [0.0] * len(
+            linear.ADMIT_PARK_FEATURES if park else linear.ADMIT_FEATURES
+        )
+        report["unfitted"]["admit"] += "; stated 0 by the additive refit"
+    return host, report
+
+
 if os.environ.get("ADDITIVE", "1") != "0":
     labels._label = _label
+    fit.host_laws = host_laws
     atexit.register(summary)
 cli = importlib.import_module("atom.compass.cli")
 sys.argv = ["compass", "fit", "host", *args]
