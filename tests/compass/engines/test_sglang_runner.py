@@ -138,9 +138,15 @@ def _initialize(
     runner, monkeypatch, *, run=None, rt=True, tp_rank=0, drafter=False, **parallel
 ):
     """`Runner.initialize` on a run that passes every refusal but the layer
-    match, with `run`'s keys and the server's `parallel` coordinates over it."""
+    match, with `run`'s keys and the server's `parallel` coordinates over it; a
+    key `run` sets to None is left out of the run file."""
     base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
-    monkeypatch.setattr(runfile, "spec", lambda: None if run is None else base | run)
+    spec = (
+        None
+        if run is None
+        else {k: v for k, v in (base | run).items() if v is not None}
+    )
+    monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
     p = NS(**({"tp_rank": tp_rank, "pp_size": 1, "attn_dp_enabled": False} | parallel))
     monkeypatch.setattr(runner, "get_parallel", lambda: p)
@@ -163,6 +169,7 @@ def _initialize(
         ({"run": {}, "attn_dp_enabled": True}, ValueError, "DP attention True"),
         ({"run": {}, "drafter": True}, ValueError, "no drafter"),
         ({"run": {"on_refusal": "mark"}}, ValueError, "on_refusal abort"),
+        ({"run": {"on_refusal": None}}, ValueError, "on_refusal abort"),
         ({"run": {"step_linear": {}}}, ValueError, "prices them by the step roofline"),
         ({"run": {}}, ValueError, "matches no layer of class Mystery at 0"),
     ],
