@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The memory readings a run file carries, matched to the key a run's readings
-are at.
-
-Each carried item holds ``key``, the `memory_readings` key its readings were
-measured at, and may name where it came from in ``law``. An engine's run takes
-the item at its key, or refuses naming the fields the nearest item differs in.
-"""
+"""The memory readings a run file carries, each item at the ``key`` they were
+measured at, matched to the key a run's readings are at."""
 
 import json
 
@@ -25,16 +20,12 @@ def match(carried, key: Key, what: str, remedy: str) -> dict:
             return item
         if nearest is None or len(fields) < len(nearest[1]):
             nearest = item.get("law", f"item {index}"), fields
-    if nearest is None:
-        raise ArtifactRefusal(
-            Rule.RESOLUTION, f"{what}, and the run file carries no readings", remedy
-        )
-    raise ArtifactRefusal(
-        Rule.RESOLUTION,
-        f"{what}, and the readings {nearest[0]} carries differ in "
-        f"{', '.join(nearest[1])}",
-        remedy,
+    held = (
+        f"the readings {nearest[0]} carries differ in {', '.join(nearest[1])}"
+        if nearest
+        else "the run file carries no readings"
     )
+    raise ArtifactRefusal(Rule.RESOLUTION, f"{what}, and {held}", remedy)
 
 
 def differ(ours: dict, theirs: dict) -> list[str]:
