@@ -733,12 +733,13 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   simulated point meets the SLO, and while none does, a round takes first
   the open deployments holding a side no deployment taken holds, one taken
   earlier in the round counting, each why naming its level and `tries
-  <side>, ...`, then the rest in that order; a side is a role, its layout and its instance
-  count, such as `P TP1.PP4 x1` or `D DEP4 x1`. A simulated point past a
-  bound of its own prints `<point> passed its <bound> bound: ...`, and each
-  skip resting on that bound reads `, unproven`. With no deployment within
-  1 + s, the first round takes three of the deployments no other beats, and
-  later ones B\*'s one-smaller deployments.
+  <side>, ...`, then the rest in that order. A side is a role, its layout
+  and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`. A
+  simulated point past a bound of its own prints `<point> passed its
+  <bound> bound: ...`, and each skip resting on that bound reads
+  `, unproven`. With no deployment within 1 + s, the first round takes
+  three of the deployments no other beats, and later ones B\*'s
+  one-smaller deployments.
 - **The ceiling.** A cell simulates at most 12 points. Stopped there with a
   deployment still open, it prints `the walk stopped at the 12-point
   ceiling: each open deployment is not proven`, each such one reading `open

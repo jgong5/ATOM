@@ -45,11 +45,11 @@ after each round. It reads nothing of ATOM.
 pairs, each its `Search`: each deployment placed on the budget's nodes
 judged by `Search.row` and bounded (`bounds`); the levels, the GPU counts
 holding a deployment within the stability margin; the walk over them in the
-estimate's order, each round from the outcomes its caller states, while none
-meets the SLO after a round the sides not yet taken first, skipping a level
-or a deployment only by a bound or past the stability margin, at most
-`CELL_POINTS` in all; and what it simulated and why each other was not. It
-names no answer.
+estimate's order, each round from the outcomes its caller states (after a
+round with no point meeting the SLO, and while none does, those holding a
+side not yet taken first), skipping a level or a deployment only by a bound
+or past the stability margin, at most `CELL_POINTS` in all; and what it
+simulated and why each other was not. It names no answer.
 
 `main`, the backtest, holds the estimate to recorded step-roofline grid
 points, importing the ATOM part, `size_inputs`, when it runs:
