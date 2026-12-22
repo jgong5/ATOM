@@ -111,11 +111,12 @@ def test_the_routed_experts_and_their_exchange_by_hand(spec):
     step = view((tokens, tokens, False), moe_routed_rows=rows)
     # EP off: every expert a row reaches, at a sixteenth of the intermediate,
     # read once by one kernel, with each row's bf16 input and output and its
-    # two top-k ids and weights; the gate-up output stays inside. The gathered
-    # hidden states and router logits, the output scattered back.
+    # two top-k ids and weights; the gate-up output stays inside. Each
+    # gathered row's bf16 hidden state with its two top-k weights and ids in
+    # fp32, the output scattered back.
     hit = 8 * (1 - (6 / 8) ** rows)
     experts = Work({"bf16": 2 * 20 * (32 + 16) * 32}, hit * 816 + rows * (128 + 16))
-    gather = 2e-6 + rows * (32 + 8) * 2 / 2 / LINK
+    gather = 2e-6 + rows * (32 * 2 + 2 * 2 * 4) / 2 / LINK
     scatter = 2e-6 + rows * 32 * 2 / 2 / LINK
     assert _price([ep_off], step, spec)["roofline.moe"] == pytest.approx(
         _module(experts, spec) + gather + scatter
