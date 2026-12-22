@@ -45,7 +45,7 @@ EOF
   img=docker.io/rocm/atom-dev@sha256:dfab939840610124989d4864fbf7e3e0c5a786ab16c25acfa41c74e939d25d37
   on "podman image exists $img || podman pull -q $img > /dev/null" || { log "image pull failed"; }
   on "mkdir -p $W && cp $QUEUE $W/queue.txt && printf '%s\n' $(tr '\n' ' ' <<< "$slots") > $W/slots.txt && cd $W &&
-    taskset -cp $all \$\$ > /dev/null && setsid nohup bash $H/spike/aac_queue.sh $W/queue.txt $W/slots.txt \
+    setsid nohup taskset -c $all bash $H/spike/aac_queue.sh $W/queue.txt $W/slots.txt \
     > $W/queue.out 2>&1 < /dev/null &" || { log "queue start failed"; }
   log "queue started in $W"
 fi
