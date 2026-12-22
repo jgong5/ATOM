@@ -2576,8 +2576,7 @@ class Stub:
                     held = _bind_peer_embedding(
                         self.runner.drafter.model, self.runner.device
                     )
-                if isinstance(held, torch.nn.Module):
-                    _fill(held, self.runner.device)
+                _fill(held, self.runner.device)
                 return (_module_copy(held) if fresh else held) if module else key
             if isinstance(value, dict) and "affine" in value:
                 return ir.Affine(*value["affine"]).at(self.context)
@@ -4257,12 +4256,25 @@ def _own(module):
     return [t for t in [*held, *module._buffers.values()] if torch.is_tensor(t)]
 
 
-def _fill(module, device) -> None:
-    """`module`'s meta parameters moved to `device` and filled as ATOM's
-    `--load_dummy xavier` fills a model's."""
+def _fill(held, device) -> None:
+    """`held`'s meta parameters moved to `device` and filled as ATOM's
+    `--load_dummy xavier` fills a model's: a module's, or the meta tensors an
+    object that is no module holds itself, by attribute. V4.1's `FusedRoute`
+    holds its gate's selection bias, and its kernel, reading that at a meta
+    tensor's address, 0, faulted on the card."""
+    if not isinstance(held, torch.nn.Module):
+        own = getattr(held, "__dict__", {})
+        meta = {n: t for n, t in own.items() if torch.is_tensor(t) and t.is_meta}
+        if meta:
+            holder = torch.nn.Module()
+            for name, t in meta.items():
+                holder.register_parameter(name, torch.nn.Parameter(t, False))
+            _fill(holder, device)
+            own.update(holder._parameters)
+        return
     meta = [
         (m, n, p)
-        for m in module.modules()
+        for m in held.modules()
         for n, p in m._parameters.items()
         if p is not None and p.is_meta
     ]
@@ -4273,7 +4285,7 @@ def _fill(module, device) -> None:
     for m, n, p in meta:
         t = torch.empty_like(p, device=device)
         m._parameters[n] = torch.nn.Parameter(t, requires_grad=False)
-    initialize_dummy_weights(module, "xavier")
+    initialize_dummy_weights(held, "xavier")
 
 
 def _bind_peer_embedding(draft, device):
