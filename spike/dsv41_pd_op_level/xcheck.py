@@ -147,17 +147,19 @@ def pick(index_path, terms_files, out, per: int, share: float) -> None:
 
 
 def compare(index_path, pick_path, ops_files) -> None:
-    pairs = {tuple(p) for p in json.loads(Path(pick_path).read_text())["pairs"]}
+    pairs = {
+        (s, json.dumps(c)) for s, c in json.loads(Path(pick_path).read_text())["pairs"]
+    }
     aac = {
-        (p["shape"], p["context"], p["leaf"]): p["cold_ns"]
+        (p["shape"], json.dumps(p["context"]), p["leaf"]): p["cold_ns"]
         for p in _points(index_path)
-        if (p["shape"], p["context"]) in pairs
+        if (p["shape"], json.dumps(p["context"])) in pairs
     }
     ratio = defaultdict(list)
     for f in ops_files:
         for line in Path(f).read_text().splitlines():
             r = json.loads(line)
-            a = aac.get((r["shape"], r["context"], _digest(r["leaf"])))
+            a = aac.get((r["shape"], json.dumps(r["context"]), _digest(r["leaf"])))
             if a and r.get("cold_ns"):
                 ratio[r["op"]].append(r["cold_ns"] / a)
     print(f"{'kind':<70} {'points':>6} {'median':>7} {'p10':>6} {'p90':>6} within")
