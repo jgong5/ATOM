@@ -1,6 +1,6 @@
 #!/bin/bash
 # aac_queue.sh QUEUE SLOTS: run QUEUE's points (lines "TAG CASE C ROOF_SHA"; # comments) on this node through
-# aac_screen.sh (RUN=rl791: aac_rl791.sh TAG ROOF_SHA), one point at a time per slot (SLOTS: one OS CPU list a line). A slot takes the next point not yet
+# aac_screen.sh (RUN=rl791 or rl791pd: aac_<RUN>.sh TAG ROOF_SHA), one point at a time per slot (SLOTS: one OS CPU list a line). A slot takes the next point not yet
 # started once its last point's container has exited. Exits when every point has started and every slot is idle.
 # Run it detached; log QUEUE.log, started points QUEUE.started.
 set -u
@@ -23,9 +23,9 @@ worker() {
   while p=$(take) && [ -n "$p" ]; do
     read -r tag cs c sha <<< "$p"
     log "start $sha/$tag (case $cs c=$c) on CPUs $cpus"
-    if [ "${RUN:-screen}" = rl791 ]; then  # a #791 point: TAG at the tree SHA (aac_rl791.sh)
+    if [ "${RUN:-screen}" != screen ]; then  # a #791 point: TAG at the tree SHA (aac_rl791.sh, rl791pd: aac_rl791pd.sh)
       out=/media/NVME/var/tmp/$USER/5372/rl791/runs/$sha ctr=xingjche_5372_rl791_${sha}_$tag
-      CPUS=$cpus bash "$H/aac_rl791.sh" "$tag" "$sha" >> "$Q.log" 2>&1 || { log "launch failed $sha/$tag"; continue; }
+      CPUS=$cpus bash "$H/aac_${RUN}.sh" "$tag" "$sha" >> "$Q.log" 2>&1 || { log "launch failed $sha/$tag"; continue; }
     else
       out=/media/NVME/var/tmp/$USER/5372/screen/$sha ctr=xingjche_5372_${sha}_$tag
       ROOF_SHA=$sha CPUS=$cpus bash "$H/aac_screen.sh" "$tag" "$cs" "$c" >> "$Q.log" 2>&1 || { log "launch failed $sha/$tag"; continue; }

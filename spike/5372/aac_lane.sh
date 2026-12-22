@@ -11,8 +11,8 @@ set -u
 NAME=$1 QUEUE=$2 PER=$3 G=$4 T=$5 P=$6
 H=$HOME/agent_team/5372 AGP=/shared/amdgpu/home/perzhang_qle/aac-pool/bin/agp
 W=/media/NVME/var/tmp/$USER/5372/$NAME S=${SPIKE:-$H/spike}
-# RUN=rl791: QUEUE holds #791 points (aac_rl791.sh), run from SPIKE; else screen points (aac_screen.sh).
-if [ "${RUN:-screen}" = rl791 ]; then CP=xingjche_5372_rl791_ OB=rl791/runs OK='EXIT client=0 server=0'
+# RUN=rl791 or rl791pd: QUEUE holds #791 points (aac_<RUN>.sh), run from SPIKE; else screen points (aac_screen.sh).
+if [ "${RUN:-screen}" != screen ]; then CP=xingjche_5372_rl791_ OB=rl791/runs OK='EXIT client=0'
 else CP=xingjche_5372_ OB=screen OK='EXIT client=0 deploy=0'; fi
 mkdir -p "$H/lanes" "$H/results"
 log() { echo "$(date -u +%FT%TZ) $NAME: $*" >> "$H/lanes/$NAME.log"; }
@@ -48,7 +48,8 @@ EOF
   img=docker.io/rocm/atom-dev@sha256:dfab939840610124989d4864fbf7e3e0c5a786ab16c25acfa41c74e939d25d37
   on "podman image exists $img || podman pull -q $img > /dev/null" || { log "image pull failed"; }
   # A #791 point reads its arm's tree and its own copy of the stores on the node (one copy an arm, under a lock).
-  [ "${RUN:-screen}" = rl791 ] && on "R=/media/NVME/var/tmp/\$USER/5372/rl791; mkdir -p \$R/tree && cd \$R && flock prep.lock bash -c '
+  [ "${RUN:-screen}" != screen ] && on "R=/media/NVME/var/tmp/\$USER/5372/rl791; mkdir -p \$R/tree \$R/build && cd \$R && flock prep.lock bash -c '
+    [ -x build/atomesh_3d18e7b51 ] || cp \$HOME/agent_team/5372/rl791_router/atomesh_3d18e7b51 build/
     [ -d tree/fb7ec3a15/ATOM ] || tar -C tree -xf \$HOME/agent_team/5372/rl791_trees/rl791_trees.tar
     for a in 3d18e7b51 fb7ec3a15; do [ -d stores/\$a/stores/hcT6PF_hkbc ] || { mkdir -p stores/\$a && tar -C stores/\$a -xf \$HOME/agent_team/5372/rl791_stores/rl791_stores.tar; }; done'" &&
     log "rl791 trees and stores ready on the node"

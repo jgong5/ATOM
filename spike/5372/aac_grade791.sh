@@ -12,7 +12,14 @@ for f in "$R"/runs/*/*.logs/sim.log; do
   base=$(sed -E 's/_r[0-9]+$//' <<< "$tag")
   case $base in
     rl_*) p=${base#rl_}; p=${p%_roof_s0}; p=${p/_c/_}; sim=/runs/$arm/$tag ;;
-    cb_rl_*) p=cellb_$(sed -E 's/^cb_rl_(.*)_scanon$/\1/' <<< "$base"); sim=$(ls -d "$R/runs/$arm/$tag"/c*:* | head -1); sim=/runs/${sim#"$R/runs/"} ;;
+    cb_rl_*)  # a P/D run's view, as #791's views/sim_<run>: its client run beside the deployment's sides
+      p=cellb_$(sed -E 's/^cb_rl_(.*)_scanon$/\1/' <<< "$base")
+      pt=$(basename "$(ls -d "$R/runs/$arm/$tag"/c*:* | head -1)") v=$R/runs/$arm/$tag.view
+      mkdir -p "$v" && for x in artifacts client; do ln -sfn "../$tag/$pt/$x" "$v/$x"; done
+      for x in prefill prefill0 prefill1 decode client-0 router.log run.json; do
+        [ -e "$R/runs/$arm/$tag/deploy/$x" ] && ln -sfn "../$tag/deploy/$x" "$v/$x"
+      done
+      sim=/runs/$arm/$tag.view ;;
   esac
   pairs+=("$p=$sim")
 done
@@ -27,6 +34,7 @@ for line in sys.stdin:
         continue
     g = json.loads(line)
     arm, tag = g["sim"].split("/")[2:4]
+    tag = tag.removesuffix(".view")
     rep = re.search(r"_r(\d+)$", tag)
     print(json.dumps({**g, "arm": arm, "rep": int(rep.group(1)) if rep else 1}))
 ' > "$R/grades.jsonl"
