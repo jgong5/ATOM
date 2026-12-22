@@ -19,8 +19,6 @@ rekey() {  # SET SRC STACK STEP... -- HOST...: SRC re-keyed into IN/laws/SET; EN
   find "/tmp/rekey_$set" -xtype l -print -delete | sed 's/^/dropped dangling link: /'
   # entries the caller names in OTHER (paths under the store): of another stack, which the set's laws do not key
   for o in ${OTHER-}; do rm -r "/tmp/rekey_$set/$o"; echo "left out: $o"; done
-  # a spike/ script the caller names in PREP, run on the copy before the re-key
-  if [ -n "${PREP-}" ]; then python3 -I "$HERE/$PREP" "/tmp/rekey_$set"; fi
   local args=() a host=0 new
   for a in "$@"; do
     if ((host)) && [ -n "${HOSTS_FROM-}" ]; then
@@ -29,6 +27,8 @@ rekey() {  # SET SRC STACK STEP... -- HOST...: SRC re-keyed into IN/laws/SET; EN
     fi
     [ "$a" = -- ] && host=1; args+=("$a")
   done
+  # a spike/ script the caller names in PREP, run on the copy before the re-key
+  if [ -n "${PREP-}" ]; then python3 -I "$HERE/$PREP" "/tmp/rekey_$set"; fi
   (cd / && python3 "$T/scripts/compass/pair/rekey.py" "/tmp/rekey_$set" "$IN/laws/$set" "$D" "$stack" "${args[@]}") | tee "$IN/laws/$set.rekey.log"
   rm -rf "/tmp/rekey_$set"
 }
