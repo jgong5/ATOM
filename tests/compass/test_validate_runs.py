@@ -606,7 +606,7 @@ def test_real_cctraces_sim_cells_grade_whatever_run_file_they_were_handed(
     assert grade(real, simulated) == report
 
     (simulated / "run.json").write_text(json.dumps(run))
-    with pytest.raises(ValueError, match="/sim (is not graded|skips host segments)"):
+    with pytest.raises(ValueError, match="/sim is not graded"):
         grade(real, simulated)
 
 
