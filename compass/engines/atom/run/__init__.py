@@ -6027,3 +6027,52 @@ def _owning_ids_dir(run: dict):
         yield
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def _diag_segtok():
+    """jgong5/ATOM#5377 diagnostic, not for landing: under COMPASS_DIAG_SEGTOK=1, a DIAGSEG line on stderr for each
+    segment-tokenizer call, its stored-prefix lookup and its store: the call's ordinal, the prompt's length and stable
+    hashes, its bucket's size, the LRU's entries and bytes, and the stored prompt it reused."""
+    import hashlib
+    import sys
+
+    from atom.model_engine import segment_tokenizer as st
+
+    cls, n = st.SegmentTokenizer, [0]
+    find, store, enc = cls._find_prefix, cls._store_prefix, cls._encode_cached
+
+    def h(s):
+        return hashlib.blake2b(s.encode(), digest_size=6).hexdigest()
+
+    def say(self, what, prompt, *rest):
+        bucket = self._buckets.get(hash(prompt[: st._PREFIX_KEY_CHARS]), ())
+        print("DIAGSEG", what, n[0], len(prompt), h(prompt[: st._PREFIX_KEY_CHARS]), h(prompt),
+              "bucket", len(bucket), "lru", len(self._lru), self._lru.bytes, *rest, file=sys.stderr, flush=True)
+
+    def _find(self, prompt):
+        base, k = find(self, prompt)
+        say(self, "find", prompt, "hit", -1 if base is None else int(base.cut_chars[k]),
+            "-" if base is None else h(base.text))
+        return base, k
+
+    def _store(self, prompt, *a, **kw):
+        out = store(self, prompt, *a, **kw)
+        say(self, "store", prompt)
+        return out
+
+    def _enc(self, prompt, *a, **kw):
+        n[0] += 1
+        return enc(self, prompt, *a, **kw)
+
+    cls._find_prefix, cls._store_prefix, cls._encode_cached = _find, _store, _enc
+
+
+_tokenizer_before_diag = tokenizer
+
+
+def tokenizer(tok, config) -> None:
+    import os
+
+    if os.environ.get("COMPASS_DIAG_SEGTOK"):
+        _diag_segtok()
+    return _tokenizer_before_diag(tok, config)
