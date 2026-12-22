@@ -67,7 +67,7 @@ given a topology or on a workload whose ``select`` is not ``agentx``;
 ``pd``; a space with no ``slo`` and no ``pd`` candidate; an empty expansion;
 more offloading points than `LMCACHE_PORTS` holds; and ``seeds`` listing
 none, a seed twice or one that is not a non-negative integer, or beside a
-block naming an lmcache server. An excluded combination
+point offloading to an lmcache server. An excluded combination
 is never judged. In a budget
 space, also: ``dimensions``, ``exclude``, and a block's ``deployment``,
 ``topology`` or ``per_concurrency``; a ``workload.select`` other than
@@ -180,7 +180,8 @@ def expand(path) -> dict:
             )
         # A sized search's default: TTFT p90 at most 5 s, no interactivity bound.
         space["slo"] = {"max_ttft_p90_s": 5}
-    points = _points(candidates, space["workload"]["concurrency"], where)
+    load = space["workload"]["concurrency"]
+    points = _points(candidates, load, space.get("seeds"), where)
     return _given(space, path) | {"candidates": candidates, "points": points}
 
 
@@ -203,12 +204,19 @@ def _given(space: dict, path) -> dict:
     }
 
 
-def _points(candidates: list, concurrency: list, where: str) -> list:
+def _points(candidates: list, concurrency: list, seeds, where: str) -> list:
     """Each of `candidates` at each concurrency, each point offloading to
-    an lmcache server given its own port."""
+    an lmcache server given its own port, which the runs of its `seeds`,
+    started at once, would share, so seeds refuse one."""
     points = [_point(candidate, n) for candidate in candidates for n in concurrency]
     named = {candidate["name"]: candidate for candidate in candidates}
     offloading = [p for p in points if "lmcache_server" in named[p["candidate"]]]
+    if seeds and offloading:
+        raise ValueError(
+            f"{where}: seeds, and point {offloading[0]['name']} offloads to an "
+            "lmcache server at a port of its own, which the runs of its seeds, "
+            "started at once, would share"
+        )
     if len(offloading) > len(LMCACHE_PORTS):
         raise ValueError(
             f"{where}: {len(offloading)} points offload to an lmcache server, each "
@@ -323,8 +331,8 @@ def pairs(expansion: dict, searchable: dict) -> tuple[list, list]:
             candidates.append(
                 pd | entry | {"name": name, "values": values, "instances": instances}
             )
-    where = expansion["space"]
-    return candidates, _points(candidates, expansion["workload"]["concurrency"], where)
+    where, load = expansion["space"], expansion["workload"]["concurrency"]
+    return candidates, _points(candidates, load, expansion["seeds"], where)
 
 
 def _per_node(space: dict, where: str) -> int:
@@ -560,10 +568,10 @@ def _check(space: dict, where: str) -> None:
     slo = _object(f"{where}: slo", space.get("slo", {}), (), bounds)
     for field, value in slo.items():
         _is(f"{where}: slo.{field}", _number(value) and value > 0, "a positive number")
+    _seeds(space, where)
     _block(f"{where}: common", space.get("common", {}), worlds=budgeted)
     if budgeted:
         _budget(space, where)
-        _seeds(space, where)
         return
     dims = space["dimensions"]
     _is(f"{where}: dimensions", isinstance(dims, dict), "an object")
@@ -590,14 +598,11 @@ def _check(space: dict, where: str) -> None:
                 raise ValueError(f"{where}: exclude[{i}]: unknown dimension {dim!r}")
             if not isinstance(value, str) or value not in dims[dim]:
                 raise ValueError(f"{where}: exclude[{i}]: {dim} has no value {value!r}")
-    _seeds(space, where)
 
 
 def _seeds(space: dict, where: str) -> None:
     """Refuse `space`'s ``seeds`` by name: not a list of non-negative
-    integers, listing none or a seed twice, or beside a block naming an
-    lmcache server, which each point reaches at a port of its own that the
-    runs of its seeds, started at once, would share."""
+    integers, or listing none or a seed twice."""
     if "seeds" not in space:
         return
     seeds = space["seeds"]
@@ -610,19 +615,6 @@ def _seeds(space: dict, where: str) -> None:
         )
     if (twice := next((s for s in seeds if seeds.count(s) > 1), None)) is not None:
         raise ValueError(f"{where}: seeds lists {twice} twice")
-    blocks = {"common": space.get("common", {})} | {
-        f"dimensions.{dim}.{value}": block
-        for dim, values in space.get("dimensions", {}).items()
-        for value, block in values.items()
-    }
-    if at := next(
-        (k for k, block in blocks.items() if "lmcache_server" in block), None
-    ):
-        raise ValueError(
-            f"{where}: seeds, and {at} names an lmcache server, which each point "
-            "reaches at a port of its own: the runs of its seeds, started at once, "
-            "would share it"
-        )
 
 
 def _budget(space: dict, where: str) -> None:

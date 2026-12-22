@@ -171,7 +171,7 @@ def _plan(
     send-order `seed` where given: its ``name``, the point's, and ``seed``;
     its ``at``, ``<point>-s<seed>`` under a seed; as ``ran``, the revision of
     `tree`, the tree that runs it, and its count of uncommitted files, and its
-    server's and its client's commands and variables, the seed's among them;
+    server's and its client's commands and variables, `seeded` under a seed;
     and its ``ranks`` (`check.ranks`)."""
     held = judged["candidates"][candidate["name"]]
     at = out / RUNS / (point["name"] if seed is None else f"{point['name']}-s{seed}")
@@ -185,11 +185,6 @@ def _plan(
     client_env = {"MODEL": expansion["model"], "TRACES": workload["traces"]}
     switched = switches(candidate, verdicts).items()
     client_env |= {k: v for k, v in switched if k in CLIENT_SWITCHES}
-    if seed is not None:
-        client_env[SEND_ORDER_SEED_ENV] = str(seed)
-        if candidate["deployment"] != "single":
-            # deploy.sh draws the router LP's seed from the send-order seed.
-            env = env | {SEND_ORDER_SEED_ENV: str(seed), FROM_ORDER_ENV: "1"}
     ran = {
         "tree": {"revision": tree.revision, "dirty": tree.dirty},
         "server": list(map(str, server)),
@@ -197,8 +192,21 @@ def _plan(
         "client": list(map(str, [*client, "--stop"])),
         "client_env": client_env,
     }
+    ran = ran if seed is None else seeded(ran, seed)
     ranks = check.ranks(point)
     return {"name": point["name"], "seed": seed, "at": at, "ran": ran, "ranks": ranks}
+
+
+def seeded(ran: dict, seed) -> dict:
+    """`ran`, what a point runs (`_plan`), under the send-order `seed`: its
+    client's variables with it, and where its server starts a router
+    (``--router``, `deploy.sh`'s), the server's too and `FROM_ORDER_ENV` on,
+    so the router LP's seed is drawn from it."""
+    seed = str(seed)
+    held = ran | {"client_env": ran["client_env"] | {SEND_ORDER_SEED_ENV: seed}}
+    if "--router" in ran["server"]:
+        held["env"] = ran["env"] | {SEND_ORDER_SEED_ENV: seed, FROM_ORDER_ENV: "1"}
+    return held
 
 
 def _record(plan: dict) -> dict | None:

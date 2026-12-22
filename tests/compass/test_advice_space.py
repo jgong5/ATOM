@@ -616,13 +616,16 @@ def test_seeds_listing_none_a_seed_twice_or_one_not_a_non_negative_integer_are_r
     assert named in refusal(tmp_path, small(seeds=seeds))
 
 
-def test_seeds_beside_a_block_naming_an_lmcache_server_are_refused(tmp_path):
-    given = small()
-    given["dimensions"]["tp"]["tp8"]["lmcache_server"] = {"--l1-size-gb": 8}
+def test_seeds_beside_a_point_offloading_to_an_lmcache_server_are_refused(tmp_path):
+    given = small(seeds=[0, 1])
+    # An empty server block holds no server flag, so no point offloads.
+    given["dimensions"]["tp"]["tp8"]["lmcache_server"] = {}
     (tmp_path / "space.json").write_text(json.dumps(given))
-    assert expand(tmp_path / "space.json")["seeds"] is None
+    assert expand(tmp_path / "space.json")["seeds"] == [0, 1]
+
+    given["dimensions"]["tp"]["tp8"]["lmcache_server"] = {"--l1-size-gb": 8}
 
     assert (
-        "space.json: seeds, and dimensions.tp.tp8 names an lmcache server, which each "
-        "point reaches at a port of its own"
-    ) in refusal(tmp_path, given | {"seeds": [0, 1]})
+        "space.json: seeds, and point tp8-c1 offloads to an lmcache server at a port "
+        "of its own, which the runs of its seeds, started at once, would share"
+    ) in refusal(tmp_path, given)
