@@ -361,10 +361,10 @@ PROG = "compass measure ops"
 #: operator reads a 0-dim host tensor as a number.
 COPIES = ("aten.copy_.", "aten.copy.", "aten._to_copy.", "aten.to.")
 #: The timing protocol's version; it changes whenever the operator a point
-#: times, a count below, the copies a graph reads, what a capture waits for or
-#: what a replay follows
+#: times, a count below, the copies a graph reads, what a capture waits for,
+#: what a replay follows or the tensors a leaf binds
 #: change.
-PROTOCOL = 44
+PROTOCOL = 45
 WARMUPS = 3
 REPEATS = 20
 #: Calls a graph holds, and so the copies it cycles over at most. One count for
@@ -1278,8 +1278,8 @@ def measure(config, todo, llc: int, rank: int = 0) -> list[dict]:
 def _runner(config, rank: int):
     """ATOM's runner at TP `rank` of `config`'s DP rank, its parameters built on
     the meta device and no warmup run, its KV pool allocated at the blocks
-    `POOL` names, else at the fewest blocks a rank has room for, sized by
-    ATOM with the parameters' bytes held
+    `POOL` names, refused past the room ATOM sizes, else at the fewest
+    blocks a rank has room for, sized by ATOM with the parameters' bytes held
     on the device and then freed for the weights each leaf builds, and with
     the MORI exchange ATOM's loader builds before it, MORI's heap with it, in
     its `mori` (`_prepare_finalize`) where its MoE exchanges through MORI, and
@@ -1348,7 +1348,13 @@ def _runner(config, rank: int):
     blocks = runner.get_num_blocks()["num_kvcache_blocks"]
     del held
     _release()  # the pool takes the room the hold had
-    config.num_kvcache_blocks = agreed(int(os.environ.get(POOL) or blocks), cpu_group())
+    pool = int(os.environ.get(POOL) or blocks)
+    if pool > blocks:  # the leaves' weights would find no room beside it
+        raise ValueError(
+            f"the plan's records ran on {pool} KV blocks a rank, and this "
+            f"device's budget holds {blocks}: raise --gpu-memory-utilization"
+        )
+    config.num_kvcache_blocks = agreed(pool, cpu_group())
     before = dict(vars(runner))
     builders = {n: b for n in BUILDERS if (b := getattr(runner, n, None)) is not None}
     old = {id(v) for b in [runner, *builders.values()] for v in [b, *vars(b).values()]}

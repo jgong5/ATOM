@@ -16,13 +16,15 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import _graph, _Runner, _t
 from test_bench_ops_plan import _bench, _plan, _records, bench  # noqa: F401
+from test_bench_ops_ranks import _atom_runner, _AtomRunner, _dpa_config
 
 from atom.compass import ir
-from atom.compass.bench import ops
+from atom.compass.bench import ops, ranks
 from atom.compass.capture.forward import decode
 from atom.utils import forward_context as fctx
 
@@ -100,3 +102,22 @@ def test_a_plan_s_measuring_processes_ask_for_its_records_pool(
         engine.write_text(json.dumps({"num_kvcache_blocks": blocks}))
     _plan(bench, tmp_path, record)
     assert pools and set(pools) == {"445661"}
+
+
+def test_the_runner_takes_the_pool_its_plan_names_within_its_room(monkeypatch):
+    """Before, it allocated the 64 blocks ATOM sized on the device whatever
+    `POOL` named, and allocated a pool past them too."""
+    _atom_runner(monkeypatch)  # ATOM's count on this device: 64 blocks
+
+    def built(pool):
+        monkeypatch.setenv(ops.POOL, str(pool))
+        config = _dpa_config(2)
+        ranks.layout(config)
+        config.parallel_config._managed_distributed_store = True
+        return ops._runner(config, 0)
+
+    runner = built(48)
+    assert _AtomRunner.built[-1].num_kvcache_blocks == 48
+    assert runner.kv_cache.numel() == 48  # the blocks `allocate_kv_cache` got
+    with pytest.raises(ValueError, match="ran on 445661 KV blocks.*holds 64"):
+        built(445_661)
