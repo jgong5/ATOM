@@ -50,9 +50,7 @@ def tcp_run(monkeypatch, tmp_path):
             "broadcast_utility_command_sync",
             CoreManager.broadcast_utility_command_sync,
         )
-        interval = sys.getswitchinterval()
         yield run
-        sys.setswitchinterval(interval)
         # End the co-hosted run, so neither the early-end poller nor the
         # authority's server outlives the test.
         if compass_run._authority is not None:

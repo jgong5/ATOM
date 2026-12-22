@@ -10,7 +10,7 @@ import math
 
 import pytest
 
-from atom.compass.clock import NER, TAR, ClockAuthority, Released
+from atom.compass.clock import NER, TAR, ClockAbort, ClockAuthority, Released
 from atom.compass.clock_transport import connect, connect_here, decode, serve, service
 from atom.compass.clock_transport.wire import GRANT, MalformedMessage, pack
 
@@ -88,6 +88,23 @@ def test_an_lp_in_the_serving_process_is_served_and_granted_unframed():
         assert got == (0.7, {AB: [(0, 0.7)]}) and type(got[1]) is Released
         assert _result(_later(a.recv)) == (1.0, {})
         a.close()
+        b.close()
+    finally:
+        server.close()
+
+
+def test_a_refusal_reaches_the_serving_process_s_lp_as_its_frame():
+    """A run ended while the serving process's LP waits raises its
+    `ClockAbort` there, as it would over a frame."""
+    server = serve(ClockAuthority(_table()), "tcp://127.0.0.1:0")
+    try:
+        b = connect_here(B, server.endpoint)
+        a = _result(_later(connect, A, server.endpoint))
+        b.send((NER, INF, [], INF))
+        pending = _later(b.recv)
+        a.close()
+        with pytest.raises(ClockAbort, match="^a closed its connection"):
+            _result(pending)
         b.close()
     finally:
         server.close()

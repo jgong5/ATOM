@@ -61,6 +61,7 @@ from compass.core.clock import ClockAbort, LpId, Released, lp_table_dump
 from compass.core.runtime import DIAG_S
 
 from .wire import (
+    _GRANT_EXTRAS,
     BIND,
     GRANT,
     PROMISE,
@@ -87,7 +88,8 @@ _SERVED: dict[str, "_Server"] = {}
 
 
 class _Server:
-    """The serve side of one endpoint. It takes in frames and closes."""
+    """The serve side of one endpoint. It takes in frames, the serving
+    process's own LP's messages unframed, and closes."""
 
     def __init__(self, authority, endpoint: str, diag_s: float = DIAG_S) -> None:
         self.endpoint = endpoint
@@ -95,7 +97,9 @@ class _Server:
         self._diag_s = diag_s
         self._lps = [row.lp for row in authority.lp_table()]
         self._slots = {}
-        self._framing = {}  # address -> how its grants are framed, as it bound
+        # address -> how its grants are framed, as it bound; the serving
+        # process's own LP's are copied unframed (`_here_grant`)
+        self._framing = {}
         # Reentrant: a socket carrier binds and sends the bind's reply under it.
         self._lock = threading.RLock()
         self._ended = None  # the refusal frame that ended the run, once one has
@@ -143,24 +147,22 @@ class _Server:
 
     def submit(self, address, frame: bytes) -> None:
         """Serve one request frame from the connection bound to `address`."""
-        message = decode(frame)
-        if message[0] not in REQUESTS:
-            raise MalformedMessage(
-                f"{address} sent {message[0]}; a bound connection sends only "
-                + ", ".join(REQUESTS)
-            )
-        self._serve(address, message, None)
+        self._serve(address, self._request(address, decode(frame)), None)
 
     def _submit_here(self, address, message: tuple) -> None:
         """Serve one request of the serving process's own LP, bound to
         `address` by `_HereConnection`: the message tuple a frame of it
         decodes to (`_here_request`), not the frame."""
+        self._serve(address, _here_request(*self._request(address, message)), None)
+
+    def _request(self, address, message: tuple) -> tuple:
+        """`message`, sent by `address`; refused unless it is a request."""
         if message[0] not in REQUESTS:
             raise MalformedMessage(
                 f"{address} sent {message[0]}; a bound connection sends only "
                 + ", ".join(REQUESTS)
             )
-        self._serve(address, _here_request(*message), None)
+        return message
 
     def _closed(self, address, slot) -> None:
         """The connection bound to `address`, replying through `slot`, closed."""
@@ -314,18 +316,19 @@ class _Connection:
 
 
 class _ReadableSlot:
-    """A reply slot an LP can also wait on with `select`: each reply makes its
-    pipe readable by one byte, which `get` takes with the reply."""
+    """A reply slot an LP can also wait on with `select`: each reply, a frame
+    or a grant `_here_grant` copied, makes its pipe readable by one byte, which
+    `get` takes with the reply."""
 
     def __init__(self) -> None:
         self._replies = queue.SimpleQueue()
         self._read, self._write = os.pipe()
 
-    def put(self, frame: bytes) -> None:
+    def put(self, frame: bytes | tuple) -> None:
         self._replies.put(frame)
         os.write(self._write, b"\0")
 
-    def get(self) -> bytes:
+    def get(self) -> bytes | tuple:
         os.read(self._read, 1)
         return self._replies.get_nowait()
 
@@ -387,7 +390,7 @@ def _here_grant(message: tuple) -> tuple:
         )
     out = Released({c: list(msgs) for c, msgs in released.items()})
     out.ceiling = None if ceiling is None else float(ceiling)
-    for k in ("wide", "horizon"):
+    for k in _GRANT_EXTRAS:
         if (v := getattr(released, k, None)) is not None:
             setattr(out, k, float(v))
     if getattr(released, "stopped", False):
