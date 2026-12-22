@@ -58,8 +58,11 @@ A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
 only each other as their window; on none when the step samples nothing. A view
 does not say which rows finish, so one is counted, the least of every row's:
-a lower bound. A step with decode rows, a split or a data-parallel gather
-replays nothing.
+a lower bound. Under data-parallel attention a rank replays so too
+(`bounded_replay.decoder_stages`), its MoE gathering those rows, the least a
+gather carries; one that finishes no prompt runs the decoder on a tail of
+padding only beside a peer that does, counted as none. A step with decode
+rows or a split replays nothing.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
@@ -505,16 +508,18 @@ class StepRooflineBackend(CostBackend):
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
             return BatchView(block), width * len(rows)
-        grouped = (
-            view.micro_batch_tokens is not None or view.moe_routed_rows is not None
-        )
-        if not m.replay or view.decode or grouped:
+        if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
-        rows = _finishing(view)
+        # A data-parallel dummy forward finishes no prompt, though its view
+        # produces output.
+        rows = () if view.dp_dummy else _finishing(view)
         if not rows:
             return None
         tail = min(rows[0].query_tokens, m.replay)
-        return BatchView((RequestShape(tail, tail, False),)), tail
+        # A data-parallel group's MoE gathers at least this rank's tail rows.
+        gathered = tail if view.moe_routed_rows is not None else None
+        shape = (RequestShape(tail, tail, False),)
+        return BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered), tail
 
     def _serial(self, m: Module, view: BatchView, drafting: bool):
         """A serial drafter's passes on this step, each as the module it runs
