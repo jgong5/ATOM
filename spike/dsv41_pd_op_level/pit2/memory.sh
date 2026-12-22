@@ -39,7 +39,10 @@ q() { printf '%q ' "$@"; }
 measure() {
     local variant=$1 E=(-e PYTHONPATH="$T") e
     shift
-    for e in "${PE[@]}"; do [[ $e == ATOM_KV_OFFLOAD=* || $e == OFFLOAD_PROFILE=* ]] || E+=(-e "$e"); done
+    # over TCP, less the rail matching ATOM takes only under RDMA
+    for e in "${PE[@]}"; do
+        [[ $e == ATOM_KV_OFFLOAD=* || $e == OFFLOAD_PROFILE=* || $e == ATOM_MOONCAKE_MATCHED_RAILS=* ]] || E+=(-e "$e")
+    done
     for e; do E+=(-e "$e"); done
     echo "$(date -u +%FT%TZ) $variant: env ${E[*]}"
     # shellcheck disable=SC2046  # each word quoted for the far shell
