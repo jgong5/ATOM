@@ -5,7 +5,8 @@ segments beside those it skips already, so each costs 0 s on every forward and
 every other segment what it costs without the flag. A prefill-decode
 deployment's entries skip them alike: the flag names no side. It is refused,
 naming the flag, beside no ``--host-laws`` and for a segment outside
-`SEGMENTS`. A run under it is a what-if, its run.json stating ``host.skip``.
+`SEGMENTS`. A run under it is a what-if, its run.json stating ``host.skip``,
+and a bundle's run flags give every segment back to its replay.
 
 The installed runner is `test_host_additive`'s, priced by a step stub, with
 host laws published as `test_drive_runfile` publishes them; the deployment is
@@ -31,14 +32,16 @@ from test_run_step_grid import PLATFORM, deployment, host_laws_key
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.records import RUN_FILE, RUN_JSON
 from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import bundle, runfile
 from compass.engines.atom.drive import run as drive_run
-from compass.engines.atom.drive import runfile
 from compass.engines.atom.runner.overrides import HOST_SEGMENTS, SEGMENTS
 
 #: The segments skipped, as `run.what_if` states them.
 SKIP = ["E", "W_post"]
 #: A prefill's and a decode's host segments, seconds a forward.
 SECONDS = {"E": 2.0**-12, "W_pre": 2.0**-11, "W_launch": 2.0**-10, "W_post": 2.0**-9}
+#: Run flags that parse, naming no file.
+PARSED = ["--device", "d", "--ptl", "disabled", "--store", "s"]
 #: A forward of each kind, as ATOM's scheduler builds it.
 BATCHES = {
     "prefill": lambda: scheduler_of([20, 10]).schedule()[0],
@@ -135,8 +138,18 @@ def test_the_flag_beside_no_host_laws_refuses_naming_it(tmp_path):
 def test_a_segment_outside_segments_refuses_naming_the_flag(capsys):
     parser = argparse.ArgumentParser()
     runfile.add_arguments(parser)
-    platform = ["--device", "d", "--ptl", "disabled", "--store", "s"]
 
     with pytest.raises(SystemExit):
-        parser.parse_args([*platform, "--host-skip", "E,W_mid"])
+        parser.parse_args([*PARSED, "--host-skip", "E,W_mid"])
     assert "argument --host-skip: 'W_mid': no host segment" in capsys.readouterr().err
+
+
+def test_a_bundle_s_run_flags_give_every_segment_back():
+    """`compass run --export` writes a list's run flags a value each, and its
+    replay parses them with `compass run`'s parser, the store given apart."""
+    parser = drive_run._parser()
+    args = parser.parse_args([*PARSED, "--step-roofline", "--host-skip", "W_post,E"])
+
+    words = bundle._run_flags(parser, args, lambda dest, value: value)
+
+    assert parser.parse_args([*words, *PARSED[-2:]]).host_skip == ["W_post", "E"]
