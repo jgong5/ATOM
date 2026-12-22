@@ -71,9 +71,10 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``--host-additive``, off unless given, which charges each forward its host
   segments plus its device time (`run.HOST_ADDITIVE`).
 - ``--host-skip SEG[,SEG...]``, each of `runner.overrides.SEGMENTS`: every
-  host entry, and each pipeline stage's part of one, skips them beside any it
-  skips already (its ``skip``, `run.HOST_SKIP`), so they cost 0 s on every
-  instance, both sides of a prefill-decode run alike. Refused without
+  host entry skips them beside any it skips already (its ``skip``,
+  `run.HOST_SKIP`), as does a pipeline stage's part holding a ``skip`` of its
+  own, so they cost 0 s on every instance and stage, both sides of a
+  prefill-decode run alike. Refused without
   ``--host-laws``: with no host time to skip, it would take no effect.
 - ``--device-time-factor prefill=F,decode=G``, either key alone, each factor
   above 0 and not 1 (`device_time_factor.checked`), as
@@ -417,8 +418,11 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
             resolve(store, "host", k, machine, atom_args)[0] for k in args.host_laws
         ]
         out["host"] = hosts if len(hosts) > 1 else hosts[0]
-        if args.host_skip:  # each stage's part too, whose own skip replaces its entry's
-            for part in (p for h in hosts for p in (h, *(h.get("stages") or ()))):
+        if args.host_skip:
+            # A stage's part holding its own skip too, which replaces its entry's;
+            # one holding none inherits the entry's (`stage_part`).
+            held = [p for h in hosts for p in h.get("stages") or () if "skip" in p]
+            for part in (*hosts, *held):
                 part["skip"] = sorted({*part.get("skip", ()), *args.host_skip})
         picked = _picked(hosts, atom_args, machine.value("device.arch"), instances)
         # A run file's router_s makes it prefill-decode: `prefill_decode` writes it.
