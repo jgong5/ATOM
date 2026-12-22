@@ -186,7 +186,7 @@ def add_arguments(parser) -> None:
     parser.add_argument(
         "--host-skip",
         metavar="SEG[,SEG...]",
-        # Repeated, as a bundle writes a list flag back, it gives them all.
+        # Repeated, it gives every value: a bundle writes a list flag a value each.
         action="extend",
         type=_segments,
         help="host segments every host entry skips, a what-if",
