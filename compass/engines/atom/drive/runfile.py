@@ -449,8 +449,8 @@ def prefill_decode(
     them, each by default one instance in this process's environment.
     Under ``--op-graph`` it names each side's price list the store holds
     (`_price_lists`). Either side's model lacking a shard's header refuses
-    (`build`). With ``args.acceptance_record``, a decode record, it names the record as
-    ``compass run`` does, refusing what either instance would refuse
+    (`build`). With ``args.acceptance_record``, a decode record, it names the
+    record as ``compass run`` does, refusing what either instance would refuse
     as it joins (`drive.run.joined_atom_args`). Without ``--ids-by-ref`` or
     ``--no-ids-by-ref``, ids go by reference when `one_host`: every instance
     starts on this host, whose tmpfs holds the authority's ids directory
@@ -675,8 +675,7 @@ def _price_lists(store, sides: list, machine) -> dict:
     own layout's and a side whose list `store` lacks none (`run._price_list`).
     ``backend`` is the named entries' (`_over_all`), or the op graph's stated
     when it names none."""
-    keys = [_price_list_key(side, machine) for side in sides]
-    layouts = list({json.dumps(k.values, sort_keys=True): k for k in keys}.values())
+    layouts = list(dict.fromkeys(_price_list_key(side, machine) for side in sides))
     held = [k for k in layouts if store.directory_for(k).exists()]
     if not held:
         return {"backend": _stated({run.OP_GRAPH: True})}

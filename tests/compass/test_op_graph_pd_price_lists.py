@@ -158,7 +158,7 @@ def test_a_one_layout_pair_names_its_one_list_as_a_lone_server_does(tmp_path):
 def record(tmp_path):
     """A record of one decode step of two rows, which `g(2, 64, 64)` prices."""
     directory = tmp_path / "record"
-    (directory / STEPS).mkdir(parents=True)
+    (directory / STEPS).mkdir(parents=True, exist_ok=True)
     (directory / RUN_JSON).write_text(json.dumps(IDENTITY))
     line = {"step": 0, "dp_rank": 0, "is_dummy_run": False, "rung": 2}
     line |= {"rows": [[1, 1000, True]] * 2, "produces_output": True}
