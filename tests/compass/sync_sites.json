@@ -10240,6 +10240,66 @@
    "why": "torch.gather indexes a block table on one device; it is not a collective",
    "mechanism": "K9",
    "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
+  },
+  {
+   "id": "compass/engines/sglang/plugin.py::_frontend.init::envs.SGLANG_TIMEOUT_KEEP_ALIVE.get()::queue_get#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "_frontend.init",
+   "call": "envs.SGLANG_TIMEOUT_KEEP_ALIVE.get",
+   "expr": "envs.SGLANG_TIMEOUT_KEEP_ALIVE.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads SGLang's HTTP keep-alive setting from the environment as the frontend registers its event loop's parts; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/plugin.py::_on_idle::threading.Event().wait()::event_wait#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "_on_idle",
+   "call": "threading.Event().wait",
+   "expr": "threading.Event().wait()",
+   "shape": "event_wait",
+   "peer": "none",
+   "why": "the scheduler's idle pass once the run has ended: it parks for good on an event nothing sets, until the harness stops the server",
+   "mechanism": "K9",
+   "mechanism_why": "after the run's end, outside the simulated window"
+  },
+  {
+   "id": "compass/engines/sglang/plugin.py::_sock_recv::socket.poll(0)::poll#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "_sock_recv",
+   "call": "socket.poll",
+   "expr": "socket.poll(0)",
+   "shape": "poll",
+   "peer": "process",
+   "why": "the scheduler asks, on its event loop, whether a request from the frontend has been released to it; a zero bound never idles the loop",
+   "mechanism": "K5",
+   "mechanism_why": "the scheduler end of the request channel, received inline by the clock owner: the poll reports a frame ready once the LP's clock passes its arrival"
+  },
+  {
+   "id": "compass/engines/sglang/plugin.py::_sock_recv::socket.recv()::socket_recv#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "_sock_recv",
+   "call": "socket.recv",
+   "expr": "socket.recv()",
+   "shape": "socket_recv",
+   "peer": "process",
+   "why": "a channel's read: the scheduler takes a request its poll reported ready, and the detokenizer waits for the scheduler's next output",
+   "mechanism": "K5",
+   "mechanism_why": "the receive of the request and output channels, counted at the wait point and delivered once the LP's clock passes the frame's arrival"
+  },
+  {
+   "id": "compass/engines/sglang/plugin.py::_sock_recv::socket.recv(flags=flags)::socket_recv#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "_sock_recv",
+   "call": "socket.recv",
+   "expr": "socket.recv(flags=flags)",
+   "shape": "socket_recv",
+   "peer": "process",
+   "why": "a read of a socket that carries no channel: the scheduler's RPC socket, read without blocking, to which nothing sends under a run",
+   "mechanism": "K9",
+   "mechanism_why": "a non-blocking read of a socket outside the run's channels raises at once and cannot park"
   }
  ],
  "anchors": [

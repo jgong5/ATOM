@@ -38,8 +38,7 @@ from atom.compass.backends.work import (
     reduce_scatter,
 )
 from atom.compass.bench import ops
-from atom.compass.run.modules import walk
-from atom.compass.validate import bound
+from atom.compass.run.modules import walk, walked
 from atom.distributed import pcp_utils
 
 #: Two requests of 9 new tokens, padded to 10 and split round robin over two
@@ -342,7 +341,7 @@ def test_the_v4_flash_tp1_pcp2_build_classifies_every_module(
         "2",
     ]
 
-    modules = ops._child(bound.walked, args, "gfx950")
+    modules = ops._child(walked, args, "gfx950")
 
     assert not [m.name for m in modules if m.kind == UNCLASSIFIED]
     # Every row: the compressors' pooling, 21 CSA layers' two and 20 HCA

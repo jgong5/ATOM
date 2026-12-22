@@ -2848,7 +2848,7 @@ SLO mark.
   request holds them for the transfer of the context the D does not hold, plus its prefill
   at mu_P; what the D holds is its hit in the replay at a cache of 0.9 less that fraction of
   the D KV, the share its running requests and the pending reserve leave.
-- **N\***. Deployments in order of GPUs, each instance's as `compass/tools/validate/curves.py::gpus`
+- **N\***. Deployments in order of GPUs, each instance's as `compass/tools/report/curves.py::gpus`
   counts a side's, its parallel widths multiplied, ties by fewer prefill instances.
   N* is the first GPU count with a stable deployment. A side holds at most C instances,
   one session each; with none stable inside that bound the point is refused, naming the
@@ -3256,7 +3256,7 @@ their help); `atom/config.py` (the TP bound and DCP divisor `Config` asserts,
 `_resolved`, `_classified`, the `measure` verdict);
 `compass/engines/atom/run/memory.py::key_fields`; `compass/engines/atom/run/__init__.py`
 (`_planned_transfer`, `_rank_writes`, a step linear law refused for a DP group across
-nodes); `compass/tools/advice/space.py`; `compass/tools/validate/curves.py::gpus`;
+nodes); `compass/tools/advice/space.py`; `compass/tools/report/curves.py::gpus`;
 `compass/cost/spec/fields.py` (`device.count_per_node`); README principles 1, 2, 6, 7 and
 8.
 
@@ -3351,7 +3351,7 @@ lines stand.
 - **The closed-loop bound (B1).** On an AgentX workload a lane sends its next request only
   after its latest response and its idle, so a deployment of G GPUs serves at most C / Z
   requests a second, C x (ISL + OSL) / (Z x G) tokens a second a GPU, the tokens D111's
-  throughput counts (`compass/tools/validate/curves.py::metrics`, input and output). C is
+  throughput counts (`compass/tools/report/curves.py::metrics`, input and output). C is
   the cell's concurrency; Z, ISL and OSL are the replay's lane values at C
   (`compass/tools/advice/replay.py::lanes`: `idle`, `isl`, `osl`), the ones D139's estimate
   reads. It is applied times (1 + the closed-loop margin), since a window's tokens a request
@@ -3462,7 +3462,7 @@ A6, A7) and the owner's answers quoted there; the
 [Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomment-7915495371) and
 #5159's A1 (kimi_K3_c64); D110, D111, D139, D140, topic 20 D138, `10` D67.1 (the roofline
 at most the measured step); `compass/tools/advice/size.py` (`Cell`, `throughput`, `_order`,
-`AT_LEVEL`, `CELL_POINTS`), `replay.py::lanes`, `validate/curves.py::metrics`,
+`AT_LEVEL`, `CELL_POINTS`), `replay.py::lanes`, `compass/tools/report/curves.py::metrics`,
 `compass/engines/atom/validate/bound.py` (`steps`, `gate`, `backends`),
 `compass/engines/atom/advice/check.py` (`_laid_by_law`, a lacking layout with no side-pair
 command; `_pairing`), `size_inputs.py::inputs`; #5032's 12-GPU output and the roof4 grid's
@@ -3522,8 +3522,11 @@ Store check's line, its one entry fitted at P TP1.PP4
   refused with that line, which the case's report names.
 - **The entries.** Recorded as `01`'s Store calibration does, P records with
   `OFFLOAD_PROFILE=1` at the client runs the world-4 entry was fitted on (its `fit.logs`):
-  world 1 at P DEP2, whose ranks each hold the whole KV and half the experts, world 2 at P
-  TP2, each beside D TP4 on one perf node under one gpool lease; fitted by
+  world 1 at P DEP2, whose ranks each hold the whole KV and half the experts, beside D TP4,
+  world 2 at P TP2 beside D TP2, since ATOM's connector cuts KV heads only from a TP1 producer
+  (`atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._unit_plan`,
+  [Ruling (a) on #5305](https://github.com/jgong5/ATOM/issues/5305#issuecomment-7930680369)),
+  each on one perf node under one gpool lease; fitted by
   `compass/pricing/step/step_linear_fit.py::fit_offload` on the functional-test node, with
   the world-4 entry's `capacity_bytes` and master. The case's space names all three.
 
@@ -4228,7 +4231,7 @@ CPUs.
 |---|---|---|---|
 | V1 | `bound.py --law` over every calibrated law with records present; `MARGINS`' roofline margin set with its report, a one-line PR | none | V1's law beside the roofline |
 | V2 | the backtest at the tip (item 26's command) and #5032's budget outputs through `margins.py`; `MARGINS`' closed-loop, estimate and stability margins set with the report, s at least 0.19, a one-line PR | none | V2's report |
-| The Store entries | P DEP2 and P TP2 records with `OFFLOAD_PROFILE=1` beside D TP4, `fit_offload` on CPU; the entries published, the case's spaces naming them | a whole perf node a world, about 3 h each | none to record; the Store entry by world to use them |
+| The Store entries | P DEP2 beside D TP4 and P TP2 beside D TP2 records with `OFFLOAD_PROFILE=1`, `fit_offload` on CPU; the entries published, the case's spaces naming them | a whole perf node a world, about 3 h each | none to record; the Store entry by world to use them |
 | The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world and the side-pair config, one with `backend: step_roofline`; that one's search (ROOF_OUT), A5's column | none | the bounded walk, the cell's lines, the Store entry by world, V2, the Store entries |
 | The calibrations | the case's step-linear search with `--roofline ROOF_OUT`, each open pair's `pair/calibrate.sh` highest bound first, then the search again, until no layout is open | a whole perf node a pair, about 3.5 h each | the roofline search, V1, MiniMax-M3.1-Flash's side-pair config |
 | The final search, spot check and A6 | the walk on laws to its last line; the spot check's three, ranked next at the last line's level past 1 + s or not, as a listed space at the same head, store and SLO; the two bounded-out layouts closest to B* calibrated, each simulating the deployment holding its bound within 1 + s and its best-estimated one past 1 + s; one past 1 + s meeting the SLO widens s and the cell reruns | two pair recordings | the calibrations |

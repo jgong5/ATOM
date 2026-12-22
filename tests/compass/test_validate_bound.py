@@ -35,6 +35,7 @@ from atom.compass.backends.step_roofline import CONTEXT, Module, StepRooflineBac
 from atom.compass.backends.work import Work, allgather, gemm, price
 from atom.compass.bench import ops
 from atom.compass.bench.ops import signature
+from atom.compass.run import modules as run_modules
 from atom.compass.run.step_grid import BUCKETS
 from atom.compass.validate import bound
 
@@ -254,7 +255,7 @@ def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE
     )
     moe = SimpleNamespace(moe_parallel_config=SimpleNamespace(ep_size=ep))
     tree = SimpleNamespace(modules=lambda: [SimpleNamespace(), moe])
-    monkeypatch.setattr(bound, "_build", lambda *a: (config, tree))
+    monkeypatch.setattr("atom.compass.run.modules._build", lambda *a: (config, tree))
     monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
     monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
     store = tmp_path / "store"
@@ -517,7 +518,7 @@ def _backends(monkeypatch, tmp_path, config, modules=STACK, lookup=graph, ep=1):
     moe = SimpleNamespace(moe_parallel_config=SimpleNamespace(ep_size=ep))
     tree = SimpleNamespace(modules=lambda: [moe])
     spec = config.speculative_config
-    monkeypatch.setattr(bound, "_build", lambda *a: (config, tree))
+    monkeypatch.setattr("atom.compass.run.modules._build", lambda *a: (config, tree))
     monkeypatch.setattr("atom.compass.run.modules.drafter", lambda c: spec)
     monkeypatch.setattr(
         "atom.compass.run.modules.walk",
@@ -593,7 +594,9 @@ def test_a_draft_kv_pass_is_measured_with_its_target_on_a_step_that_samples(tmp_
 @pytest.mark.parametrize("block", [False, True])
 def test_walked_walks_a_block_drafter_with_its_target(monkeypatch, block):
     config = _config(5, block=block)
-    monkeypatch.setattr(bound, "_build", lambda *a: (config, SimpleNamespace()))
+    monkeypatch.setattr(
+        "atom.compass.run.modules._build", lambda *a: (config, SimpleNamespace())
+    )
     monkeypatch.setattr(
         "atom.compass.run.modules.drafter", lambda c: c.speculative_config
     )
@@ -602,7 +605,7 @@ def test_walked_walks_a_block_drafter_with_its_target(monkeypatch, block):
         lambda t, d=None: STACK + DRAFTER * bool(d and d.use_dspark()),
     )
 
-    walked = bound.walked(["--model", "m", "-tp", "4"], "gfx1250")
+    walked = run_modules.walked(["--model", "m", "-tp", "4"], "gfx1250")
 
     assert walked == STACK + DRAFTER * block
 
@@ -714,7 +717,7 @@ def test_walked_at_pcp_2_shards_the_experts_as_atoms_merge_does(
     monkeypatch.setenv("ATOM_PCP_MOE_MERGE", merge)
     args = ["--model", str(tmp_path), "--kv-cache-dtype", "fp8", "-pcp", "2"]
 
-    modules = ops._child(bound.walked, args, "gfx950")
+    modules = ops._child(run_modules.walked, args, "gfx950")
 
     # The intermediate a rank holds, and the ranks the experts span.
     assert {(m.dims[3], m.dims[5]) for m in modules if m.kind == "moe"} == {experts}
