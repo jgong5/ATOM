@@ -263,6 +263,43 @@ def test_the_flags_refuse_two_backends_and_no_platform_or_store(capsys, flags, n
     assert named in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "given,named",
+    [
+        ("prefill=0", "device_time_factor prefill=0.0: a factor is a number above 0"),
+        ("decode=-0.5", "device_time_factor decode=-0.5: a factor is a number above 0"),
+        ("decode=1", "decode=1.0: a factor is a number above 0, and not 1"),
+        ("middle=0.5", "device_time_factor names 'middle'; it takes prefill and decode"),
+        ("prefill", "'prefill' is no key=factor"),
+        ("decode=0.5,decode=0.8", "decode is named twice"),
+    ],
+    ids=["zero", "negative", "one", "another-key", "no-factor", "twice"],
+)
+def test_the_device_time_factor_flag_refuses_naming_why(capsys, given, named):
+    parser = argparse.ArgumentParser()
+    runfile.add_arguments(parser)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([*PLATFORM_AND_STORE, "--device-time-factor", given])
+    assert f"argument --device-time-factor: {named}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flags,written",
+    [
+        ((), None),
+        (("--device-time-factor", "decode=0.8"), {"decode": 0.8}),
+        (("--device-time-factor", "decode=0.8,prefill=2"), {"prefill": 2, "decode": 0.8}),
+    ],
+    ids=["off", "decode", "both"],
+)
+def test_the_device_time_factor_flag_writes_each_kind_s_factor(tmp_path, flags, written):
+    run = build(tmp_path, "--step-roofline", *flags)
+
+    assert run.get(compass_run.DEVICE_TIME_FACTOR) == written
+    assert list(written or ()) == list(run.get(compass_run.DEVICE_TIME_FACTOR, ()))
+
+
 @pytest.mark.parametrize("given", ["unknown", "another-kind"])
 def test_a_token_no_entry_of_the_flags_kind_ends_in_refuses_naming_it(tmp_path, given):
     r = deployment(tmp_path)
