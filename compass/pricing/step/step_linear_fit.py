@@ -3191,6 +3191,35 @@ def _folds(design, y, cell, names, path=None) -> dict:
     return out
 
 
+#: The fold refits `_fold_coefs` hands its forked workers, which read it from the parent's memory.
+_FOLDING = None
+
+
+def _fold_coef(c):
+    """`_fit_vector`'s coefficients on every step of `_FOLDING` but cell `c`'s."""
+    steps, vector, routing, cell = _FOLDING
+    fold = [s for s, o in zip(steps, cell != c) if o]
+    return _fit_vector(fold, vector, routing)["coef"]
+
+
+def _fold_coefs(steps, vector: dict, routing, cell, held) -> list:
+    """`_fold_coef` of each cell of `held`, in `held`'s order: in as many forked
+    processes as FIT_FOLD_JOBS names (default 1, in this one), each fold's
+    refit being the same whichever process runs it."""
+    global _FOLDING
+    _FOLDING = (steps, vector, routing, cell)
+    try:
+        jobs = min(int(os.environ.get("FIT_FOLD_JOBS", "1")), len(held))
+        if jobs <= 1:
+            return [_fold_coef(c) for c in held]
+        import multiprocessing
+
+        with multiprocessing.get_context("fork").Pool(jobs) as pool:
+            return pool.map(_fold_coef, held)
+    finally:
+        _FOLDING = None
+
+
 def _max_affine_errors(steps, vector: dict, routing, cell=None) -> dict:
     """Per cell beside which another holds steps, (the positions of its steps
     in `steps`, the error on each, priced as the max over its ranks, of
@@ -3198,25 +3227,25 @@ def _max_affine_errors(steps, vector: dict, routing, cell=None) -> dict:
     step's cell, its record when None."""
     if cell is None:
         cell = np.array([s[0][0] for s in steps])
+    held = [c for c in sorted(set(cell.tolist())) if (cell != c).any()]
+    coefs = dict(zip(held, _fold_coefs(steps, vector, routing, cell, held)))
     out = {}
-    for c in sorted(set(cell.tolist())):
+    for c in held:
         other = cell != c
-        if other.any():
-            fold = [s for s, o in zip(steps, other) if o]
-            coef = _fit_vector(fold, vector, routing)["coef"]
-            at = np.flatnonzero(~other)
-            error = np.array(
-                [
-                    max(
-                        np.dot(coef, _counts(vector, routing, r[2], *r[5:]))
-                        for r in steps[i]
-                    )
-                    / steps[i][0][3]
-                    - 1.0
-                    for i in at
-                ]
-            )
-            out[c] = (at, error)
+        coef = coefs[c]
+        at = np.flatnonzero(~other)
+        error = np.array(
+            [
+                max(
+                    np.dot(coef, _counts(vector, routing, r[2], *r[5:]))
+                    for r in steps[i]
+                )
+                / steps[i][0][3]
+                - 1.0
+                for i in at
+            ]
+        )
+        out[c] = (at, error)
     return out
 
 
