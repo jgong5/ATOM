@@ -441,6 +441,7 @@ from compass.core.runfile import (
 )
 from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
+from compass.cost import device_time_factor
 from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
@@ -1498,36 +1499,17 @@ def kv_blocks_factor(value: object, sides: bool) -> float | dict[str, float]:
     """`value`, the run file's `KV_BLOCKS_FACTOR`, as the run file holds it: a
     bare factor, every engine's, or, in a run with P/D `sides`, a mapping of
     ``prefill``, ``decode`` or both to that side's factor, in that order.
-    Refused, naming why, for a factor that is no finite number above 0 or is
-    1, which would take no effect, for another key, and for a mapping in a run
-    with no sides, a single server's."""
+    Refused, naming why, as `device_time_factor.checked` and `checked_factor`
+    refuse their key, and for a mapping in a run with no sides, a single
+    server's."""
     if not isinstance(value, dict):
-        return _kv_factor(value)
+        return device_time_factor.checked_factor(value, KV_BLOCKS_FACTOR)
     if not sides:
         raise ValueError(
             f"{KV_BLOCKS_FACTOR} {value!r} names a side, and a single server has "
             "none: it takes a bare factor"
         )
-    kinds = tuple(SIDES.values())
-    if not value or (other := [k for k in value if k not in kinds]):
-        raise ValueError(
-            f"{KV_BLOCKS_FACTOR} names {other or 'no side'}; it takes "
-            f"{' and '.join(kinds)}"
-        )
-    return {k: _kv_factor(value[k], k) for k in kinds if k in value}
-
-
-def _kv_factor(factor: object, side: str | None = None) -> float:
-    """`factor`, a side's where `side` names it, as a float; refused unless a
-    finite number above 0 and not 1."""
-    number = isinstance(factor, (int, float)) and not isinstance(factor, bool)
-    if not (number and math.isfinite(factor) and factor > 0 and factor != 1):
-        named = f"{side}={factor!r}" if side else repr(factor)
-        raise ValueError(
-            f"{KV_BLOCKS_FACTOR} {named}: a factor is a number above 0, and not "
-            "1, which would take no effect"
-        )
-    return float(factor)
+    return device_time_factor.checked(value, KV_BLOCKS_FACTOR)
 
 
 def kv_pool_factor(run: dict | None, config) -> float:

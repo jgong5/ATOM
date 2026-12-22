@@ -14,6 +14,7 @@ for a single server, writes, through `run.spec`, as a server's worker does.
 
 import copy
 import json
+import re
 
 import pytest
 from conftest import MockConfig
@@ -156,6 +157,24 @@ def test_an_engine_with_no_side_refuses_a_side_s_factor_by_name(
 
     with pytest.raises(ValueError, match=r"names a side, and a single server has none"):
         engine(readings).get_num_blocks()
+
+
+@pytest.mark.parametrize(
+    "held,named",
+    [
+        ({}, "kv_blocks_factor is {}; it maps prefill, decode or both to a factor"),
+        ({"middle": 2}, "kv_blocks_factor names 'middle'; it takes prefill and"),
+    ],
+    ids=["empty", "another-key"],
+)
+def test_a_side_s_engine_refuses_a_mapping_of_no_side_by_name(
+    tmp_path, monkeypatch, readings, held, named
+):
+    """No flag writes it: a hand-written or edited run file can."""
+    served(tmp_path, monkeypatch, {**deployed(tmp_path, 1, 1, []), KEY: held})
+
+    with pytest.raises(ValueError, match=f"^{re.escape(named)}"):
+        engine(readings, "D").get_num_blocks()
 
 
 def test_the_factor_multiplies_the_pinned_count(tmp_path, monkeypatch, readings, sized):

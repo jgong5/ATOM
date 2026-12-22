@@ -318,7 +318,7 @@ def test_the_device_time_factor_flag_writes_each_kind_s_factor(
         ("1", "kv_blocks_factor 1.0: a factor is a number above 0, and not 1"),
         ("inf", "kv_blocks_factor inf: a factor is a number above 0"),
         ("decode=-2", "kv_blocks_factor decode=-2.0: a factor is a number above 0"),
-        ("middle=2", "kv_blocks_factor names ['middle']; it takes prefill and decode"),
+        ("middle=2", "kv_blocks_factor names 'middle'; it takes prefill and decode"),
         ("ten", "'ten' is no factor"),
         ("decode=2,decode=4", "decode is named twice"),
     ],
