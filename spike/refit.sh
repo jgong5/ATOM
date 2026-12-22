@@ -11,12 +11,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 switches() {  # the graded fit's switches, from its job's notes on g08
   case $1 in
     480610071d0b | 26c996789c36) echo COMPASS_FIT_HOST_KIND_BLOCKS=1 ;;  # DPA4, M3.1 TP4: HOSTSET=hkb
-    186996e32206) echo COMPASS_PREFILL_LABEL=record COMPASS_ACCEPT_JIT_BUILDS=1 COMPASS_FIT_DECODE_SHARED_CONTEXT=1 \
+    186996e32206) echo COMPASS_FIT_GRADED_ONLY=1 COMPASS_PREFILL_LABEL=record COMPASS_ACCEPT_JIT_BUILDS=1 COMPASS_FIT_DECODE_SHARED_CONTEXT=1 \
       COMPASS_FIT_DECODE_ROWS=1 COMPASS_FIT_PROPOSE_TOKENS=1 COMPASS_PREFILL_WAITS_PREVIOUS=1 COMPASS_HOST_SHORT_LAUNCH=1 ;;
     4f21f709f5f7) echo "COMPASS_FIT_HOST_QUEUE=8:prefill.E,prefill.W_pre,prefill.E_out;16:prefill.W_inputs,prefill.W_launch,prefill.W_post;4:dummy.E" \
       COMPASS_FIT_HOST_EQUAL_RUNS=prefill.E,prefill.W_pre,prefill.E_out,prefill.W_launch,prefill.W_post \
-      COMPASS_FIT_DUMMY_LOOP=1 COMPASS_FIT_ADMIT_PARK=1 COMPASS_FIT_SAVE_POLL=1 ;;  # DSv4.1 1P1D prefill
-    edd307f548bb) ;;  # DSv4.1 1P1D decode: none
+      COMPASS_FIT_DUMMY_LOOP=1 COMPASS_FIT_ADMIT_PARK=1 COMPASS_FIT_SAVE_POLL=1 COMPASS_FIT_GRADED_ONLY=1 ;;  # DSv4.1 1P1D prefill
+    edd307f548bb) echo COMPASS_FIT_GRADED_ONLY=1 ;;  # DSv4.1 1P1D decode
     *) echo "refit.sh: no switches known for $1" >&2; return 1 ;;
   esac
 }
