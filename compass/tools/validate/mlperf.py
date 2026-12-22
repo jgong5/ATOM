@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from compass.engines.atom.mlperf import export, upstream
-from compass.tools.validate import curves
+from compass.tools.report import curves
 
 #: The lines printed, MLPerf's first: (label, section, key, scale).
 LINES = (

@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""SGLang's model worker on a simulated run, which `plugin.general` makes the
+scheduler build in place of SGLang's own.
+
+It builds the model on the meta device and reads no weight, sizes the KV pool
+by SGLang's own arithmetic over the run's memory readings, and charges each
+step what the run's backend prices off the scheduled batch on the scheduler
+LP's clock. It touches no device: the pools are CPU bookkeeping with no KV
+buffer, and there is no attention backend and no graph.
+
+A step's tokens are all 0: the output SGLang detokenizes is not the model's,
+and only its length, which the scheduler and the client set, is simulated.
+"""
+
+import logging
+from unittest import mock
+
+import torch
+from sglang.srt.configs.load_config import LoadConfig
+from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.managers import tp_worker
+from sglang.srt.managers.utils import GenerationBatchResult
+from sglang.srt.mem_cache import kv_cache_configurator
+from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
+from sglang.srt.mem_cache.memory_pool import KVCache, ReqToTokenPool
+from sglang.srt.model_executor import model_runner
+from sglang.srt.model_executor.model_runner_components.layer_setup import (
+    ModelLayerInfo,
+)
+from sglang.srt.model_executor.model_runner_components.load_model_utils import (
+    resolve_sliding_window_size,
+)
+from sglang.srt.model_loader.loader import _get_quantization_config, _initialize_model
+from sglang.srt.model_loader.utils import set_default_torch_dtype
+from sglang.srt.runtime_context import get_parallel
+
+import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
+from compass.core import runfile
+from compass.core import runtime as clock
+from compass.cost.artifacts.naming import RankCoords, Topology, member_name
+from compass.cost.deployment import Deployment
+from compass.cost.memory import graph_pool
+from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
+from compass.cost.registry import build_backend, priced_key
+from compass.cost.spec.machine import MachineSpec
+from compass.cost.work import UNCLASSIFIED
+from compass.engines.sglang import project, walk
+
+logger = logging.getLogger("compass")
+
+#: The run file's carried memory readings, as ATOM's run reads them.
+READINGS = "memory_readings"
+#: The one rank's member a TP1 engine reads.
+MEMBER = member_name("readings", RankCoords(Topology(dp=1, pp=1, pcp=1, tp=1)), "json")
+GIB = 1 << 30
+
+
+class Worker(tp_worker.TpModelWorker):
+    """One TP1 scheduler's worker, priced and charged on the scheduler LP's clock."""
+
+    def _init_model_runner(self):
+        with mock.patch.object(model_runner, "ModelRunner", Runner):
+            super()._init_model_runner()
+
+    def get_pad_input_ids_func(self):
+        return None  # no multimodal input is padded: the meta model has no data
+
+    def forward_batch_generation(self, batch, *args, **kwargs) -> GenerationBatchResult:
+        runner = self.model_runner
+        seconds = runner.backend.price(project.batch_view(batch)).seconds
+        rt = runner.rt
+        if seconds > 0:
+            rt.advance_to(rt.now + seconds)
+        return GenerationBatchResult(
+            logits_output=LogitsProcessorOutput(next_token_logits=None),
+            next_token_ids=torch.zeros(len(batch.reqs), dtype=torch.int64),
+            can_run_cuda_graph=False,
+        )
+
+
+class _NoKV(KVCache):
+    """The KV cache the allocator is built over: its size, and no buffer."""
+
+    def __init__(self, size: int, dtype: torch.dtype, layers: int) -> None:
+        # KVCache.__init__ is not called: it sets up device memory pools.
+        self.size, self.page_size = size, 1
+        self.dtype = self.store_dtype = dtype
+        self.device = "cpu"
+        self.layer_num, self.start_layer, self.end_layer = layers, 0, layers
+        self.mem_usage = 0
+        self.cpu_offloading_chunk_size = 8192
+        self.layer_transfer_counter = None
+        self.enable_custom_mem_pool, self.custom_mem_pool = False, None
+
+    def _none(self, *args):
+        raise RuntimeError("a simulated run's KV cache holds no buffer")
+
+    get_key_buffer = get_value_buffer = get_kv_buffer = set_kv_buffer = _none
+
+    def get_kv_size_bytes(self):
+        return 0, 0
+
+
+class Runner(model_runner.ModelRunner):
+    """SGLang's model runner with the model on the meta device and no pool memory."""
+
+    canary_manager = None
+    prefill_aware_swa = False
+
+    @property
+    def preloaded_weights_bytes(self) -> int:
+        return 0
+
+    def initialize(self):
+        self.run, self.rt = runfile.spec(), clock.installed()
+        if self.run is None or self.rt is None:
+            raise RuntimeError(
+                f"{__name__}.Runner simulates a run: set {runfile.ENV} and start "
+                "the server with compass's general plugin installed"
+            )
+        p = get_parallel()
+        widths = (p.tp_size, p.pp_size, p.dp_size)
+        if widths != (1, 1, 1) or not self.spec_algorithm.is_none():
+            raise ValueError(
+                f"TP {widths[0]}, PP {widths[1]}, DP {widths[2]}, speculative {self.spec_algorithm}: the SGLang "
+                "runner simulates one TP1 scheduler with no drafter"
+            )
+        if self.run.get("on_refusal", "mark") != "abort":
+            raise ValueError(
+                "the run file marks refused steps; the SGLang runner writes no run "
+                "summary to mark them in, so it runs only with on_refusal abort"
+            )
+        if priced_key(self.run) is not None:
+            raise ValueError(
+                f"the run file prices its steps from {priced_key(self.run)}; the "
+                "SGLang runner prices them by the step roofline alone"
+            )
+        self.machine = MachineSpec.from_mapping(self.run["machine"])
+        self.init_memory_saver_adapter()
+        self.sampler = None
+        self.load_model()
+        n = max(
+            self.model_config.num_hidden_layers, self.model_config.num_attention_layers
+        )
+        self.layer_info = ModelLayerInfo(
+            start_layer=0, end_layer=n, num_effective_layers=n
+        )
+        self.configure_kv_cache_dtype()
+        modules = walk.walk(self.model, self.kv_cache_dtype)
+        unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
+        if unmatched:
+            raise ValueError(
+                "the step roofline matches no layer of class "
+                + ", ".join(unmatched)
+                + "; the SGLang runner refuses the run"
+            )
+        self.backend = build_backend(
+            self.run,
+            Deployment(
+                machine=self.machine,
+                modules=modules,
+                hidden=self.model_config.hidden_size,
+                eager=True,
+            ),
+        )
+        self.decode_cuda_graph_runner = None
+        self.attn_backend = None
+
+    def load_model(self):
+        config = self.model_config
+        with set_default_torch_dtype(config.dtype), torch.device("meta"):
+            self.model = _initialize_model(
+                config, LoadConfig(), _get_quantization_config(config, LoadConfig())
+            )
+        self.loader = None
+        self.sliding_window_size = resolve_sliding_window_size(self.model, config)
+        self.dtype = config.dtype
+        self.weight_load_mem_usage = 0
+
+    def alloc_memory_pool(self, memory_pool_config=None, *, draft_parallel_layout=None):
+        """The pools' sizes by SGLang's arithmetic: the device free before the
+        load is the readings' total less ``non_torch``, and after it less the
+        meta build's weights and buffers too."""
+        entries = self.run.get(READINGS) or []
+        if len(entries) != 1:
+            raise ValueError(
+                f"the run file carries {len(entries)} {READINGS} entries; the "
+                "SGLang runner sizes its KV pool from exactly one, its TP1 readings"
+            )
+        source = f"{READINGS}[0] {MEMBER}"
+        memory = MemoryReadings.from_member(entries[0]["members"].get(MEMBER), source)
+        model = ModelTerms.from_tree(self.model, activations=memory.activations())
+        readings = device_readings(
+            self.machine,
+            memory=memory,
+            tp_width=1,
+            model=model,
+            cudagraph_overhead=graph_pool.reserves(enforce_eager=True),
+        )
+        logger.info("%s", readings)
+        before = readings.total.total - readings.non_torch.total
+        after = before - model.weights.nbytes - model.buffers.nbytes
+        self.pre_model_load_memory = before / GIB
+        self.init_kv_cache_configurator(draft_parallel_layout)
+        with mock.patch.object(
+            kv_cache_configurator,
+            "get_available_gpu_memory",
+            lambda *a, **k: after / GIB,
+        ):
+            config = self.kv_cache_configurator._resolve_memory_pool_config(
+                self.pre_model_load_memory
+            )
+        self.memory_pool_config = config
+        self.max_total_num_tokens = config.max_total_num_tokens
+        self.max_running_requests = config.max_running_requests
+        self.req_to_token_pool = ReqToTokenPool(
+            size=self.max_running_requests,
+            max_context_len=self.model_config.context_len,
+            device="cpu",
+            enable_memory_saver=False,
+        )
+        self.token_to_kv_pool = _NoKV(
+            self.max_total_num_tokens, self.kv_cache_dtype, self.layer_info.end_layer
+        )
+        self.token_to_kv_pool_allocator = TokenToKVPoolAllocator(
+            size=self.max_total_num_tokens,
+            dtype=self.kv_cache_dtype,
+            device="cpu",
+            kvcache=self.token_to_kv_pool,
+            need_sort=False,
+        )
+        self.init_ngram_embedding_manager()
+
+    def init_attention_backends(self):
+        self.attn_backend = None
+
+    def init_cuda_graphs(self, capture_decode_cuda_graph: bool = True):
+        self.eager_runner = self.prefill_cuda_graph_runner = None
+        self.graph_memory_usage, self.graph_time_usage = {}, {}

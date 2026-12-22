@@ -33,7 +33,7 @@ DEP2_EPLB = """
 import json, sys
 from types import SimpleNamespace
 root = sys.argv[1]
-from atom.compass.validate.bound import _build
+from atom.compass.run.modules import _build
 args = ["--kv_cache_dtype", "fp8", "--index-cache-dtype", "fp4",
         "--enable-dp-attention", "--enable-expert-parallel", "--enable-eplb",
         "--eplb-config", '{"num_redundant_experts": 32}']

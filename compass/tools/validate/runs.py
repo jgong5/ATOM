@@ -129,6 +129,8 @@ from scipy.stats import ks_2samp
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.records import (
     ARRIVALS,
+    CLIENT_RUN,
+    EXPORT,
     named_by_prefill,
     prefill_join,
     served,
@@ -145,9 +147,6 @@ from compass.engines.atom.run import (
 )
 from compass.tools.drive import aiter_jit
 
-EXPORT = "artifacts/profile_export_aiperf.json"
-#: The export of the client run a `record` or `run` directory grades.
-CLIENT_RUN = "artifacts/client_run.json"
 #: The export's list of the earlier client runs against its servers.
 AFTER = "after"
 #: The one target of every end-to-end metric.
