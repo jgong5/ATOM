@@ -197,7 +197,7 @@ def test_a_simulated_start_lacking_a_header_names_it_and_the_command(tmp_path, c
         "quantization config reads"
     )
     made = (
-        f"PYTHONPATH={TREE} python3 -m atom.compass.drive.shard_headers {tmp_path} "
+        f"PYTHONPATH={TREE} python3 -m compass.engines.atom.drive.shard_headers {tmp_path} "
         "(--repo REPO [--revision REVISION] | --from CHECKPOINT)"
     )
 

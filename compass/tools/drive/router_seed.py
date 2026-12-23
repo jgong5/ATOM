@@ -53,7 +53,7 @@ def router_seed(base: int, environ=None) -> int:
 
 
 def main(argv=None) -> int:
-    """``python3 -m atom.compass.drive.router_seed BASE``: print the router
+    """``python3 -m compass.tools.drive.router_seed BASE``: print the router
     LP's seed for BASE under this environment; exit 2 on a bad switch or base."""
     args = sys.argv[1:] if argv is None else argv
     try:

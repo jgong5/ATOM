@@ -31,7 +31,7 @@ file names lines not yet appended; the server that died first left them there.
 
 `floor` reads the transport from client send to ASGI app call off a server
 `serve` ran and the parity workload's real-run ARRIVALS
-(`atom.compass.parity.traffic`), sent one request in flight: a gap longer than
+(`compass.engines.atom.parity.traffic`), sent one request in flight: a gap longer than
 any request. Prints the median, p10 and p90 in seconds, N and both sha256s as JSON.
 `idle` reads the same run's intake on a loop with no other: the event loop's time
 from each ASGI app call to its pool job's start and from the job's end to its

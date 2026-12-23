@@ -192,7 +192,7 @@ FUSED_MOES = ("aiter.fused_moe_.default", "aiter.rocm_aiter_fused_moe.default")
 
 _ROOT = pathlib.Path(atom.__file__).resolve().parent.parent
 _IS_ATOM: dict = {}
-logger = logging.getLogger("atom.compass.capture.forward")
+logger = logging.getLogger(__name__)
 #: The path of each data file this process opened to read since its first
 #: capture began (`watch_reads`); None before that.
 _READ: set | None = None

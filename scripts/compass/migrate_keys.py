@@ -41,7 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     KEY_FIELDS,
     ArtifactRefusal,
     ArtifactStore,
@@ -59,9 +59,9 @@ from atom.compass.artifacts import (
     member_name,
     rows_for,
 )
-from atom.compass.artifacts.keys import LAYOUT
-from atom.compass.backends.json_file import XZ, read_json, write_json
-from atom.compass.spec import MachineSpec
+from compass.cost.artifacts.keys import LAYOUT
+from compass.cost.json_file import XZ, read_json, write_json
+from compass.cost.spec import MachineSpec
 
 #: The key field that stated the digest.
 OLD = "machine_spec"

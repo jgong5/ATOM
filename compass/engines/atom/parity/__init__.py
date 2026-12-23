@@ -118,9 +118,9 @@ WRITE_THROUGH = "ATOM_COMPASS_PARITY_WRITE_THROUGH"
 #: one's engine id (`records.engine_id`), a real one's host and Mooncake
 #: handshake port.
 INSTANCE_FIELDS = ("remote_engine_id", "remote_host", "remote_handshake_port")
-RUNNER = "atom.compass.parity.runner.RecordingModelRunner"
+RUNNER = "compass.engines.atom.parity.runner.RecordingModelRunner"
 #: The recording runner of a real RapidServe run.
-RAPID = "atom.compass.parity.runner.RecordingRapidServeModelRunner"
+RAPID = "compass.engines.atom.parity.runner.RecordingRapidServeModelRunner"
 #: Profiler ranges a trace run (`busy`) splits a forward's kernels at, on every
 #: TP rank: the target ends where `TARGET_DONE` opens, each drafter pass is the
 #: range named `MARK` and its line field, and a pipeline stage's receive of its

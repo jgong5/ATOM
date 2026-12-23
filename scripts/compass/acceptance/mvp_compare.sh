@@ -86,7 +86,7 @@ mkdir "$dir" && cd "$dir"
 port=$(compass_held_port)
 if [ "$engine" = vllm ]; then
     VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 setsid vllm serve "$model" --host 127.0.0.1 --port "$port" \
-        --enforce-eager --attention-backend ROCM_ATTN --max-model-len 262144 "$@" >server.log 2>&1 &
+        --enforce-eager --max-model-len 262144 "$@" >server.log 2>&1 &
 else
     SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 setsid python3 -m sglang.launch_server \
         --model-path "$model" --host 127.0.0.1 --port "$port" --skip-server-warmup \

@@ -381,7 +381,7 @@ compass_atomesh() {
     local out
     export ATOMESH=${ATOMESH:-$1/atom/mesh/target/release/atomesh}
     export PATH=$(dirname -- "$ATOMESH"):$PATH
-    out=$(python -c 'import sys; from atom.compass.run import router_binary; router_binary(sys.argv[1])' \
+    out=$(python -c 'import sys; from compass.engines.atom.run import router_binary; router_binary(sys.argv[1])' \
         "$ATOMESH" 2>&1) || { WHY="ATOMESH, ${out##*$'\n'}"; return 92; }
 }
 
@@ -804,8 +804,8 @@ compass_sim_router_refusal() {
 # names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
-from atom.compass.drive.serve import ON_ARCH
-from atom.compass.runner.overrides import build_arch
+from compass.engines.atom.drive.serve import ON_ARCH
+from compass.engines.atom.runner.overrides import build_arch
 run = json.load(open(sys.argv[1]))
 "machine" in run and print(*ON_ARCH, build_arch(run))' "$1"
 }
@@ -851,8 +851,8 @@ except (GpuRefusal, argparse.ArgumentTypeError) as refused:
 # PTL or READINGS is unset.
 compass_machine() {
     python3 -c 'import json, sys
-from atom.compass.artifacts import ArtifactStore
-from atom.compass.fit.device import compose
+from compass.cost.artifacts import ArtifactStore
+from compass.cost.spec.fit_device import compose
 device, ptl, readings, stack, out = sys.argv[1:]
 spec = compose(device, ArtifactStore(readings), ptl, stack or None)
 open(out, "w").write(json.dumps(spec.echo()))' \

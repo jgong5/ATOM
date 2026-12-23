@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Each request's latency, split by where its time went:
-`python -m atom.compass.report.split OUT`
+`python -m compass.engines.atom.report.split OUT`
 
 OUT is a run's directory, an instance's as `compass record` or `compass run`
 writes it or a deployment's as `deploy.sh` does, with its client's export
@@ -441,7 +441,7 @@ def write(run) -> dict:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: python -m atom.compass.report.split OUT")
+        sys.exit("usage: python -m compass.engines.atom.report.split OUT")
     out, path = write(sys.argv[1]), Path(sys.argv[1]) / FILE
     if "refused" in out:
         print(f"split: {path}: refused: {out['refused']}")

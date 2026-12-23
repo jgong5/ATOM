@@ -19,8 +19,8 @@ import tomllib
 from test_fit_samples import edit
 from test_fit_steps import LINEAR, clients, record
 
-from atom.compass import cli
 from compass.cost.node import GpuRefusal
+from compass.tools import cli
 
 VERBS = [
     "record",
@@ -42,7 +42,7 @@ def test_the_console_script_is_cli_main():
     pyproject = Path(__file__).parents[2] / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"]
 
-    assert scripts["compass"] == "atom.compass.cli:main"
+    assert scripts["compass"] == "compass.tools.cli:main"
 
 
 def test_help_lists_every_verb(capsys):
@@ -83,7 +83,7 @@ def test_a_gpu_refusal_exits_with_its_message(monkeypatch):
 def test_a_module_not_built_refuses_and_a_missing_dependency_does_not_read_as_one(
     monkeypatch, tmp_path
 ):
-    monkeypatch.setitem(cli.COMMANDS, "run", ("atom.compass.no_such.run", ""))
+    monkeypatch.setitem(cli.COMMANDS, "run", ("compass.no_such.run", ""))
     with pytest.raises(SystemExit, match="^compass run: not built yet$"):
         cli.main(["run", "--device", "d"])
 
@@ -101,7 +101,7 @@ def test_a_module_not_built_refuses_and_a_missing_dependency_does_not_read_as_on
             "plan",
             "compass measure steps --grid plans the step grid's points, and compass run --coverage",
         ),
-        ("validate", "grading is python -m atom.compass.validate"),
+        ("validate", "grading is python -m compass.tools.validate"),
         ("measure collectives", "priced by compass measure ops"),
         ("discover", "renamed compass trace steps"),
         ("trace", "use compass trace steps or compass trace ops"),
@@ -118,8 +118,8 @@ def test_validate_refuses_naming_both_python_m_checks_and_compass_project(words)
         cli.main([*words.split(), "--model", "m"])
 
     assert refused.value.code == (
-        "compass validate: deprecated: grading is python -m atom.compass.validate, "
-        "the analytical bound check python -m atom.compass.validate.bound, and a "
+        "compass validate: deprecated: grading is python -m compass.tools.validate, "
+        "the analytical bound check python -m compass.engines.atom.validate.bound, and a "
         "projection compass project"
     )
 
@@ -127,7 +127,7 @@ def test_validate_refuses_naming_both_python_m_checks_and_compass_project(words)
 def test_project_is_a_command_and_the_bound_check_runs_by_python_m(
     monkeypatch, tmp_path
 ):
-    from atom.compass.validate import project
+    from compass.tools.validate import project
 
     got = []
     monkeypatch.setattr(project, "main", got.append)
@@ -135,13 +135,20 @@ def test_project_is_a_command_and_the_bound_check_runs_by_python_m(
     assert got == [["--model", "m", "rec"]]
 
     spec = tmp_path / "spec.json"
-    bound = ["-m", "atom.compass.validate.bound", "--model", "m", "--device", spec]
+    bound = [
+        "-m",
+        "compass.engines.atom.validate.bound",
+        "--model",
+        "m",
+        "--device",
+        spec,
+    ]
     bound += ["--ptl", "disabled"]
     argv = [sys.executable, *map(str, bound), "--store", "s", "rec"]
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
     assert done.returncode == 1 and "Traceback" not in done.stderr
     assert done.stderr.splitlines()[-1] == (
-        "python -m atom.compass.validate.bound: "
+        "python -m compass.engines.atom.validate.bound: "
         f"[Errno 2] No such file or directory: '{spec}'"
     )
 

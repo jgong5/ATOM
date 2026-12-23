@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from test_calibrate import CLI, DEPLOY, ONE_P_ONE_D, ROUTER, _calibrate, _tree
 
-from atom.compass.drive import lacking
+from compass.engines.atom.drive import lacking
 from compass.tools.drive import bundle
 from compass.tools.drive.bundle import recorded_platform
 
@@ -38,7 +38,7 @@ M31 = (
     / "scripts/compass/spaces/minimax-m31-pd-pit2.json"
 )
 RUN = """import os, sys
-from atom.compass.stub_cli import main as stub
+from compass.tools.stub_cli import main as stub
 def main():
     argv = sys.argv[1:]
     if argv[0] != "run":
@@ -68,8 +68,8 @@ def _stubbed(tmp_path):
     _tree(tmp_path)
     tree = tmp_path / "ATOM"
     for path, text in {
-        "atom/compass/stub_cli.py": CLI,
-        "atom/compass/cli.py": RUN,
+        "compass/tools/stub_cli.py": CLI,
+        "compass/tools/cli.py": RUN,
         "compass/tools/drive/bundle.py": PLATFORM,
         "scripts/compass/deploy_record": DEPLOY,
         "scripts/compass/deploy.sh": EXPORT,

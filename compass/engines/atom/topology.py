@@ -67,7 +67,7 @@ LOOKUP_THREAD = "lookup_thread"
 #: forward. Such a run states its decode side's under `DECODE_HOPS`.
 HOPS = ("admission_s", "ipc_s", "ipc_out_s", "stream_s", "kv_write_req_s", "router_s")
 DECODE_HOPS = "decode_hops"
-#: The run-file key of each backend a flag names (`atom.compass.drive.runfile`).
+#: The run-file key of each backend a flag names (`compass.engines.atom.drive.runfile`).
 STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
 
 #: LP ``router``'s reactions: each message it handles goes on as one of its own
@@ -698,7 +698,7 @@ def channel_table(run: dict) -> ChannelTable:
 
 def _add_fabric(run: dict, table) -> None:
     """LP ``fabric`` and its channels, where the run file's ``fabric`` entry
-    has a term move anything (`atom.compass.kv.fabric.add_fabric`). Refused on
+    has a term move anything (`compass.engines.atom.kv.fabric.add_fabric`). Refused on
     a run that is not prefill-decode: both terms price bytes between
     deployments."""
     from compass.engines.atom.kv import fabric

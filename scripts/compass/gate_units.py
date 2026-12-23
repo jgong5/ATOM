@@ -14,13 +14,13 @@ tests. The table splits a tests/compass file whose seconds exceed its share of
 tests/compass over SHARDS processes, or a tests/compile_only file over its share
 of tests/compile_only over COMPILE_SHARDS, into the groups of its tests that
 must share a process, when there are two or more and every test the run timed
-is one the file defines at its top level. A group holds the tests that share a fixture
+is one the file binds at its top level. A group holds the tests that share a fixture
 instance only the file's tests can request (module or class scope, or a wider
 one the file defines) whose setup took at least 0.05 s in the run, the least
 the table's one decimal shows, and those whose names start with another's,
 since pytest's --deselect matches node-id prefixes. A group's row lists its
-units after its seconds. price deals a split file whole again once it defines a
-test the table does not name.
+units after its seconds. price deals a split file whole again once it binds a
+test, by def, class, assignment or from-import, that the table does not name.
 """
 
 import ast
@@ -34,17 +34,26 @@ import pytest
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _PRICED = 0.05
 _SETUPS = []
-_ITEMS = []
+_USES = []
+
+
+def _bound(node):
+    """The names node's statements bind in its scope, but for `import m`'s: a
+    module is no test."""
+    for d in ast.iter_child_nodes(node):
+        if isinstance(d, _DEFS):
+            yield d.name
+        elif isinstance(d, ast.ImportFrom):
+            yield from (a.asname or a.name for a in d.names)
+        elif isinstance(d, ast.Name) and isinstance(d.ctx, ast.Store):
+            yield d.id
+        else:
+            yield from _bound(d)
 
 
 def _tests(tree):
-    """The names of a module's top-level tests, as pytest collects them."""
-    return {
-        d.name
-        for d in tree.body
-        if isinstance(d, _DEFS)
-        and d.name.startswith("Test" if isinstance(d, ast.ClassDef) else "test")
-    }
+    """The names a module binds at its top level that pytest may collect as tests."""
+    return {n for n in _bound(tree) if n.startswith(("test", "Test"))}
 
 
 def _unit(nodeid):
@@ -72,21 +81,19 @@ def pytest_fixture_setup(fixturedef, request):
             _SETUPS.append(f"{time.perf_counter() - start:.3f} {unit} {key}")
 
 
-def pytest_collection_finish(session):
-    _ITEMS[:] = session.items
+def pytest_runtest_teardown(item):
+    # By now the request also holds what the test fetched with getfixturevalue.
+    unit = _unit(item.nodeid)
+    defs = item._request._arg2fixturedefs.values()
+    keys = {_own(d[-1], unit) for d in defs if d}
+    _USES.append(" ".join([unit, *sorted(filter(None, keys))]))
 
 
 def pytest_terminal_summary(terminalreporter):
     for line in _SETUPS:
         terminalreporter.write_line(f"gate_units: setup {line}")
-    for item in _ITEMS:
-        unit = _unit(item.nodeid)
-        keys = {
-            _own(defs[-1], unit) for defs in item._fixtureinfo.name2fixturedefs.values()
-        }
-        terminalreporter.write_line(
-            " ".join(["gate_units: uses", unit, *sorted(filter(None, keys))])
-        )
+    for line in _USES:
+        terminalreporter.write_line(f"gate_units: uses {line}")
 
 
 def _groups(path, names, uses, cost):

@@ -5,10 +5,10 @@
     PYTHONPATH=$T python3 scripts/compass/gen_v1.py CONFIG OUT [--record RECORD]
 
 CONFIG is a design config (`scripts/compass/calib/*.json`,
-`atom.compass.calib.deploy`): the deployment, the law's columns, the noise and
+`compass.pricing.step.calib.deploy`): the deployment, the law's columns, the noise and
 the acceptance criteria, and the segments. The design reads no law and no
 target workload: each segment is generated from the deployment alone
-(`atom.compass.calib.design`). Writes OUT/<segment>.<lane>.jsonl, one weka
+(`compass.pricing.step.calib.design`). Writes OUT/<segment>.<lane>.jsonl, one weka
 trace a session as `client.sh --traces` sends them, and OUT/design.json (the
 config, and per segment its lanes, pins, concurrency and what its generator
 planned; its deployment as plain fields), then prints one line a lane.
@@ -21,8 +21,8 @@ gives the design for it with no edit.
 import argparse
 from pathlib import Path
 
-from atom.compass.calib import deploy, design
-from atom.compass.drive.runfile import _engine_args
+from compass.engines.atom.drive.runfile import _engine_args
+from compass.pricing.step.calib import deploy, design
 
 
 def main(argv=None) -> None:

@@ -40,9 +40,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from atom.compass.clock import NER, TAR, ChannelTable, ClockAuthority, LpId, LpRegistry
-from atom.compass.clock_transport import connect, encode, serve
-from atom.compass.clock_transport.wire import GRANT
+from compass.core.clock import NER, TAR, ChannelTable, ClockAuthority, LpId, LpRegistry
+from compass.core.clock_transport import connect, encode, serve
+from compass.core.clock_transport.wire import GRANT
 
 
 def _name(k: int) -> LpId:

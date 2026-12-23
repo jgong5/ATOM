@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """How much of a simulated run its cost sources priced past their support
 domains, on the rank that sets each step's time as well as on every rank:
-`python -m atom.compass.report.extrapolation OUT [T0 T1]`
+`python -m compass.tools.report.extrapolation OUT [T0 T1]`
 
 The run summary's ``extrapolated_steps`` counts every rank's step holding a
 term its source extrapolated (`Provenance.extrapolated`). Under DP that counts

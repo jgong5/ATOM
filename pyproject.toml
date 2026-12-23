@@ -13,7 +13,7 @@ dynamic = ["version"]
 dependencies = ["pybind11", "transformers==5.16.1", "zmq", "msgspec", "xxhash", "fastapi>=0.115,<0.137", "psutil", "prometheus_client>=0.25,<0.26", "protobuf", "uvicorn", "uvloop", "aiohttp", "datasets", "einops>=0.7", "openpyxl", "tqdm", "setproctitle", "jsonschema>=4.25,<5", "llguidance==1.9.1", "google-re2>=1.1"]
 
 [project.scripts]
-compass = "atom.compass.cli:main"
+compass = "compass.tools.cli:main"
 
 [project.optional-dependencies]
 # --grpc-port only (atom.grpc.v1): the committed protoc modules check these

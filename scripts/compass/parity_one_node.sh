@@ -140,7 +140,7 @@ if [[ -z ${STORE:-} ]]; then
     gpus=$(compass_gpus smi "${HIP_VISIBLE_DEVICES:-$(seq -s, 0 $((TP * PP - 1)))}")
     # shellcheck disable=SC2086 # SERVER_ARGS is a word list
     ATOM_DP_MASTER_PORT=$(compass_held_port) python3 -c \
-        "from atom.compass.cli import main; main()" measure memory \
+        "from compass.tools.cli import main; main()" measure memory \
         --gpu "$gpus" \
         ${LM_FLAGS:+--beside "lmcache server $LM_FLAGS"} \
         --store "$STORE" --out "$OUT/memory" -- --model "$MODEL" -tp "$TP" \
@@ -206,7 +206,7 @@ if [[ $LMCACHE == 1 ]]; then
     lmcache=$!
 fi
 serve real
-python3 -m atom.compass.parity.traffic "$PORT" "$MODEL" "$OUT/real/record" \
+python3 -m compass.engines.atom.parity.traffic "$PORT" "$MODEL" "$OUT/real/record" \
     "${REQUESTS:-64}" "${GAP_S:-$GAP}" "$PREFIX" "${IMAGES:-0}" "$ALONE" "${LONG_TOKENS:-0}" \
     "${FAMILIES:-1}" \
     >"$OUT/real/traffic.log" 2>&1
@@ -243,7 +243,7 @@ spec = {
 if sides != ".":
     spec["rapidserve"] = True
 if lmcache:
-    from atom.compass.kv.lmcache_server import DECLARED_LAWS as laws
+    from compass.engines.atom.kv.lmcache_server import DECLARED_LAWS as laws
     from atom.utils import envs
 
     # The entry `compass advice` writes, the lookup thread as both runs turn
@@ -256,7 +256,7 @@ CLOCK=()
 if ((TREES > 1)); then
     # The trees share one authority, started on its own.
     CLOCK=(--compass-clock-endpoint "tcp://127.0.0.1:$CLOCK_PORT")
-    setsid python3 -m atom.compass.run --compass-run "$RUN" "${CLOCK[@]}" \
+    setsid python3 -m compass.engines.atom.run --compass-run "$RUN" "${CLOCK[@]}" \
         >"$OUT/sim/authority.log" 2>&1 &
     authority=$!
     until (exec 3<>"/dev/tcp/127.0.0.1/$CLOCK_PORT") 2>/dev/null; do
@@ -266,7 +266,7 @@ if ((TREES > 1)); then
 fi
 on_arch=$(compass_on_arch "$RUN")
 serve sim --compass-run "$RUN" "${CLOCK[@]}"
-ATOM_COMPASS_RUN=$RUN python3 -m atom.compass.parity.traffic "$PORT" "$MODEL" \
+ATOM_COMPASS_RUN=$RUN python3 -m compass.engines.atom.parity.traffic "$PORT" "$MODEL" \
     "$OUT/real/record" >"$OUT/sim/traffic.log" 2>&1 || sim_rc=$?
 leave sim
 for pid in "${servers[@]}" $authority; do
@@ -287,7 +287,7 @@ for side in $SIDES; do
     for ((k = 0; k < PP; k++)); do
         name=${side#.}
         ((PP == 1)) || name=pp$k
-        python3 -m atom.compass.parity "$OUT/real/record/$side" "$OUT/sim/record/$side" \
+        python3 -m compass.tools.parity "$OUT/real/record/$side" "$OUT/sim/record/$side" \
             --stage $k >"$OUT/compare${name:+-$name}.json"
     done
 done

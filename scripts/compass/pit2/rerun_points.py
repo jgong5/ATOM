@@ -30,7 +30,7 @@ def plan(name: str, base: Path, c: int, out: Path, tree=None) -> dict:
     """`base`'s point rerun at concurrency `c` as `name` into `out`'s runs;
     `tree`, a (revision, dirty) pair, read from the tree on PYTHONPATH when
     None."""
-    from atom.compass.advice import simulate
+    from compass.tools.advice import simulate
 
     ran = json.loads((base / simulate.RAN).read_text())["ran"]
     at = out / simulate.RUNS / name
@@ -44,8 +44,8 @@ def plan(name: str, base: Path, c: int, out: Path, tree=None) -> dict:
     client = swap(ran["client"])
     client[client.index("--concurrency") + 1] = str(c)
     if tree is None:
-        from atom.compass.artifacts.provenance import git_tree_root
-        from atom.compass.drive import serve
+        from compass.cost.artifacts.provenance import git_tree_root
+        from compass.engines.atom.drive import serve
 
         root = git_tree_root("atom", str(serve.TREE))
         tree = (root.revision, root.dirty)
@@ -64,7 +64,7 @@ def parse(spec: str) -> tuple[str, Path, int]:
 
 
 def main() -> None:
-    from atom.compass.advice import simulate
+    from compass.tools.advice import simulate
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out", type=Path)

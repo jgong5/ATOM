@@ -3,10 +3,10 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """Each KV receive of a recorded deployment's decode side, from its write-done
 to the first forward holding its request, split by stage:
-`python -m atom.compass.report.kv_receive OUT`
+`python -m compass.tools.report.kv_receive OUT`
 
 OUT is a real deployment's directory, its decode instances as `deploy.sh` lays
-them out, recorded with the parity record on (`atom.compass.parity.writes`).
+them out, recorded with the parity record on (`compass.engines.atom.parity.writes`).
 Each stamp is its DP rank's worker clock, the latest of its TP workers', as
 the engine takes a receive once every worker has reported it. ``completion``
 runs from the last write-done to the return of `_complete_recv`; ``report``
@@ -142,6 +142,6 @@ def write(run) -> dict:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: python -m atom.compass.report.kv_receive OUT")
+        sys.exit("usage: python -m compass.tools.report.kv_receive OUT")
     out = write(sys.argv[1])
     print(json.dumps({k: out[k] for k in ("instances", "all", "unsplit")}, indent=1))

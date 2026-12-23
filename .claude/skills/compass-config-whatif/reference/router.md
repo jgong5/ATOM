@@ -157,7 +157,7 @@ Check total hit first, then its split, then queues, then per-rank balance.
      load-wait effect [measured #945 c7722933154] — the explanation "B reduced Store waits" was retracted.
 2. **Queueing effect** (did requests wait less, or elsewhere?)
    - TTFT split per request: router + P queue + P compute + KV transfer + D first token; Compass writes queue,
-     prefill, kv_transfer and decode per request (`python -m atom.compass.report.split OUT`). P queue ≈ 70% of
+     prefill, kv_transfer and decode per request (`python -m compass.engines.atom.report.split OUT`). P queue ≈ 70% of
      TTFT in every #945 arm [sim].
    - Router: `mesh_worker_requests_active{worker}`, `mesh_worker_prefill_tokens{worker}`,
      `mesh_route_selected_worker_active_requests{branch}` (high on `affinity` = hits queue behind others).

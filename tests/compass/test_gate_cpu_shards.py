@@ -302,6 +302,30 @@ def test_a_file_the_table_splits_runs_each_test_once(tmp_path, new):
     assert pids["f"] == pids["foo"], pids
 
 
+@pytest.mark.parametrize(
+    "bound, whole",
+    [
+        ("test_z = test_g\n", True),
+        ("from test_t1 import test_t1\n", True),
+        ("if True:\n    from test_t1 import test_t1\n", True),
+        ("import test_t1\n", False),
+    ],
+    ids=["assigned", "imported", "in a block", "a module"],
+)
+def test_a_split_file_that_binds_an_unpriced_test_is_priced_whole(
+    tmp_path, bound, whole
+):
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    _split(root)
+    with open(root / "tests" / "compass" / "test_s.py", "a") as f:
+        f.write(bound)
+    price = "python scripts/compass/gate_units.py price"
+    table = "scripts/compass/cpu_gate_durations.txt"
+    out = _run(root, f"{price} {table} tests/compass/test_s.py")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert out.stdout == ("27.0 tests/compass/test_s.py\n" if whole else SPLIT_TABLE)
+
+
 def test_gate_targeted_runs_a_split_file_s_tests_once(tmp_path):
     from test_gate_targeted import _changed
     from test_gate_targeted import _run as _targeted
@@ -360,6 +384,27 @@ def test_regen_prices_each_group_of_a_split_file_s_tests(tmp_path):
         "test_g",
     ], table
     assert rows["test_a test_b"] >= 0.3 and rows["test_g"] >= 0.2, table
+
+
+def test_regen_groups_the_tests_that_fetch_one_fixture_as_they_run(tmp_path):
+    """test_a and test_b name their module fixture only in getfixturevalue;
+    test_z, bound by assignment, is a test of its own."""
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    (root / "tests" / "compass").mkdir()
+    (root / "tests" / "compass" / "test_s.py").write_text(
+        "import time, pytest\n"
+        "@pytest.fixture(scope='module')\ndef shared():\n    time.sleep(0.2)\n"
+        "def test_a(request):\n    request.getfixturevalue('shared')\n"
+        "def test_b(request):\n    request.getfixturevalue('shared')\n"
+        "def test_g():\n    time.sleep(0.2)\n"
+        "test_z = test_g\n"
+    )
+    out = _run(root, "scripts/compass/regen_cpu_gate_durations.sh")
+    assert out.returncode == 0, out.stdout + out.stderr
+    table = (root / "scripts" / "compass" / "cpu_gate_durations.txt").read_text()
+    rows = [line.split()[1:] for line in table.splitlines() if line[0].isdigit()]
+    groups = [" ".join(u.split("::")[1] for u in r) for r in rows if "::" in r[0]]
+    assert sorted(groups) == ["test_a test_b", "test_g", "test_z"], table
 
 
 COMPILE = ["test_k1", "test_k2", "test_k3", "sub/test_k4"]

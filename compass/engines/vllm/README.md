@@ -28,9 +28,8 @@ The authority starts first, over this adapter's topology:
 Then vLLM serves in the same environment, on the simulated worker:
 
     vllm serve Qwen/Qwen3-8B --worker-cls compass.engines.vllm.runner.Worker \
-        --enforce-eager --attention-backend ROCM_ATTN
+        --enforce-eager
 
-With no driver, vLLM cannot pick an attention backend, so the run names one.
 A trace longer than the model's context, 40960 tokens for Qwen3-8B, also
 takes `--max-model-len` with `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`.
 

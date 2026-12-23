@@ -45,7 +45,7 @@ from torch.distributed import TCPStore
 from atom.model_engine.async_proc import AsyncIOProcManager
 from compass.cost import node
 
-RUNNER = "atom.compass.bench.runner.BenchModelRunner"
+RUNNER = "compass.engines.atom.bench.runner.BenchModelRunner"
 
 
 class Signalled(SystemExit):

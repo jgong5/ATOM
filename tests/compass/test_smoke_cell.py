@@ -2,13 +2,13 @@
 """`smoke_cell.sh`: the quickstart's path in order on one idle GPU, each failed
 step named, and the cell's verdict last.
 
-It runs from a copy in a stub tree: `atom.compass.cli` logs each command, a
+It runs from a copy in a stub tree: `compass.tools.cli` logs each command, a
 `record` or `run` writes server.json and the tool its environment loads and
 waits for the SIGTERM `client.sh --stop` sends, then exits 3 when STOP_FAIL is
 in its words, and a fit prints a store token, `fit steps` writing its law with
 UNFITTED as its unfitted vectors; FAIL, matched against a command's words,
 makes it refuse. `compass.tools.parity.blocked` logs the tool it builds.
-`atom.compass.validate` prints a verdict row and a warmup row per run;
+`compass.tools.validate` prints a verdict row and a warmup row per run;
 `client.sh` logs its arguments and its Python, and exits 1 without stopping its
 server when CLIENT_FAIL is in its OUT. A command whose words hold HANG, or
 `client.sh` when HANG is client.sh, writes its pid to `$LOG.hung` and sleeps.
@@ -91,18 +91,18 @@ def _smoke(tmp_path, use="0", stamp=True, **env):
     if stamp:
         (tree / ".compass-commit").write_text("cafe\n")
     stubs = {
-        "atom/compass/cli": CLI,
-        "atom/compass/validate/__main__": VALIDATE,
+        "compass/tools/cli": CLI,
+        "compass/tools/validate/__main__": VALIDATE,
         "compass/tools/parity/blocked": BLOCKED,
     }
     for module, text in stubs.items():
         path = tree / f"{module}.py"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+    (tree / "atom").mkdir()
     for d in (
         "atom",
-        "atom/compass",
-        "atom/compass/validate",
+        "compass/tools/validate",
         "compass",
         "compass/tools",
         "compass/tools/parity",

@@ -59,7 +59,7 @@ service (`CallLaw.gap`). Its numbers are read from the file
 ``COMPASS_KV_CALL_LAW`` names (#3720).
 
 Nothing in this module imports the engine or a tensor library. Reaching it
-through the package around it is not the same import: `atom.compass.kv` loads
+through the package around it is not the same import: `compass.engines.atom.kv` loads
 the connector beside it, and that brings the engine's connector interface, its
 factory, and whatever those pull in.
 None of it is a tensor library and none of it is a device runtime, so the
@@ -487,7 +487,7 @@ CALL_LAW = "COMPASS_KV_CALL_LAW"
 
 
 def call_gap_on() -> bool:
-    """`CALL_GAP` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`CALL_GAP` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(CALL_GAP)
 
 
@@ -650,7 +650,7 @@ CALL_NIC_PS = "COMPASS_KV_CALL_NIC_PS"
 
 
 def call_nic_ps_on() -> bool:
-    """`CALL_NIC_PS` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`CALL_NIC_PS` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(CALL_NIC_PS)
 
 
@@ -915,7 +915,7 @@ GET_NIC = "COMPASS_STORE_GET_NIC"
 
 
 def get_nic_on() -> bool:
-    """`GET_NIC` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`GET_NIC` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(GET_NIC)
 
 
@@ -932,7 +932,7 @@ PUT_NIC = "COMPASS_STORE_PUT_NIC"
 
 
 def put_nic_on() -> bool:
-    """`PUT_NIC` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`PUT_NIC` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(PUT_NIC)
 
 

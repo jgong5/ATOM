@@ -10,7 +10,7 @@ fits and `validate.cost` cut the steps that overlap one, or refuse the record
 `compass.pricing.step.step_labels.builds_since`'s, under the cache roots
 `compass.cost.node._roots` finds.
 
-    python -m atom.compass.drive.aiter_jit RUN_JSON WALL_NS MONOTONIC_NS
+    python -m compass.tools.drive.aiter_jit RUN_JSON WALL_NS MONOTONIC_NS
 
 adds the entries to RUN_JSON for the paths written at or after WALL_NS, and with
 them ``clock_ns``, the pair: WALL_NS and MONOTONIC_NS are the host's wall clock
