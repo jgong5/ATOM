@@ -4002,15 +4002,31 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
     return unpublished
 
 
+def own_price_list(run: dict, config) -> dict | None:
+    """The fields of the `price_list` key the run file names for `config`: its
+    one, or of its list, a prefill-decode run's at two layouts, the one at
+    `config`'s parallel layout (`memory.layout`); None where it names none."""
+    from compass.engines.atom.run import memory
+
+    named = run.get(PRICE_LIST)
+    if not isinstance(named, list):
+        return named
+    own = memory.layout(config)
+    return next((f for f in named if all(f[k] == v for k, v in own.items())), None)
+
+
 def _price_list(run: dict, config, machine):
-    """A `fit.ops.PriceList` of the `price_list` the run file names by its key's
-    fields, loaded from its store under this run's readings, or a refusal naming
-    the reading that differs."""
+    """A `fit.ops.PriceList` of the `price_list` the run file names for `config`
+    (`own_price_list`), loaded from its store under this run's readings, or a
+    refusal naming the reading that differs; None where it names none, so each
+    leaf is priced by its analytical law."""
     from compass.cost.artifacts import ArtifactStore, GateState, Key, Kind
     from compass.engines.atom.run.step_grid import conditions
     from compass.pricing.op.fit.ops import PriceList
 
-    key = Key.of(Kind.PRICE_LIST, **run[PRICE_LIST])
+    if (own := own_price_list(run, config)) is None:
+        return None
+    key = Key.of(Kind.PRICE_LIST, **own)
     entry = ArtifactStore(run["store"]).load(
         key, conditions=conditions(config, machine), gates=GateState.of()
     )
