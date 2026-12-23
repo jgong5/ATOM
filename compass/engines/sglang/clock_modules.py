@@ -50,14 +50,12 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "sglang.srt.entrypoints.engine",
             "sglang.srt.entrypoints.http_server",
             "sglang.srt.entrypoints.http_server_engine",
-            "sglang.srt.entrypoints.ollama.serving",
             "sglang.srt.entrypoints.openai.protocol",
             "sglang.srt.entrypoints.openai.serving_chat",
             "sglang.srt.entrypoints.openai.serving_classify",
             "sglang.srt.entrypoints.openai.serving_completions",
             "sglang.srt.entrypoints.openai.serving_responses",
             "sglang.srt.entrypoints.openai.serving_transcription",
-            "sglang.srt.entrypoints.v1_loads",
             "sglang.srt.eplb.eplb_manager",
             "sglang.srt.eplb.expert_distribution",
             "sglang.srt.hardware_backend.mlx.model_runner",
@@ -166,6 +164,10 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
     "sglang.srt.entrypoints.openai.serving_base": ("monotonic_time",),
     "sglang.srt.entrypoints.anthropic.serving": ("monotonic_time",),
     "sglang.srt.mem_cache.kv.alloc.band": ("_time_mod",),
+    # Request records stamped with the calendar time: an Ollama reply's
+    # `created_at` and `/v1/loads`'s `timestamp`.
+    "sglang.srt.entrypoints.ollama.serving": ("time", "datetime"),
+    "sglang.srt.entrypoints.v1_loads": ("time", "datetime"),
     # The tokenizer's, detokenizer's, schedulers' and DP controller's sockets,
     # and the poller an idle scheduler sleeps on.
     "sglang.srt.managers.tokenizer_manager": ("time", "zmq"),
@@ -342,7 +344,8 @@ _OWN_WORK = (
     "measures the process's own work (a compile pass, a file read) for a log "
     "line; the run does not model it"
 )
-_STAMP = "a calendar stamp in a name or a record, not a duration"
+_STAMP = "a calendar stamp in a file name, which a run clock would repeat across runs"
+_OFFLINE = "an offline tool's manifest; no served process imports the module"
 _IO = (
     "the deadline or duration of a real transfer the process itself makes; the "
     "run does not price it"
@@ -358,7 +361,9 @@ _KEPT_REAL = (
      _OWN_WORK, 1),
     ("sglang/srt/compilation/inductor_pass.py", "end_and_log", "time.perf_counter_ns",
      _OWN_WORK, 1),
-    ("sglang/srt/utils/log_utils.py", "log_json", "datetime.datetime.now", _STAMP, 1),
+    ("sglang/srt/utils/log_utils.py", "log_json", "datetime.datetime.now",
+     ("a log record of an unhooked module, stamped beside the real asctime "
+      "logging puts on every line"), 1),
     ("sglang/srt/utils/process.py", "_wait_for_reap_or_raise", "time.monotonic",
      ("the deadline of a real wait for killed processes to exit, which runs at "
       "shutdown, after the run's +inf grant"), 3),
@@ -383,9 +388,6 @@ _KEPT_REAL = (
      _IO, 2),
     ("sglang/srt/entrypoints/harmony_utils.py", "get_system_message",
      "datetime.datetime.now", "the date a gpt-oss system prompt states: prompt text", 1),
-    ("sglang/srt/entrypoints/ollama/serving.py", "_get_timestamp", "datetime.datetime.now",
-     _STAMP, 1),
-    ("sglang/srt/entrypoints/v1_loads.py", "get_loads", "datetime.datetime.now", _STAMP, 1),
     ("sglang/srt/managers/tokenizer_manager.py", "dump_requests", "datetime.datetime.now",
      _STAMP, 1),
     *(
@@ -395,11 +397,13 @@ _KEPT_REAL = (
     ("sglang/srt/model_executor/runner/flashinfer_autotune.py", "flashinfer_autotune_context",
      "datetime.datetime.now", _STAMP, 1),
     ("sglang/srt/model_loader/ci_weight_validation.py", "_write_per_run_marker",
-     "datetime.datetime.now", _STAMP, 1),
+     "datetime.datetime.now",
+     ("a CI-only run marker, its datetime imported inside the def, out of the "
+      "installer's reach"), 1),
     ("sglang/srt/model_loader/expert_pack/build.py", "now", "datetime.datetime.now",
-     _STAMP, 1),
+     _OFFLINE, 1),
     ("sglang/srt/model_loader/expert_pack/kimi_ggml.py", "create_manifest",
-     "datetime.datetime.now", _STAMP, 1),
+     "datetime.datetime.now", _OFFLINE, 1),
     ("sglang/srt/observability/request_dump.py", "write_crash_dump", "datetime.datetime.now",
      _STAMP, 1),
     ("sglang/srt/observability/request_metrics_exporter.py", "write_record",

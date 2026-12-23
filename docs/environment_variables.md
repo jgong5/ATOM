@@ -512,6 +512,12 @@ and catches it; set it when chasing a corruption that does not reproduce.
 | **ATOM_PREFIX_FAST_WALK** | bool | true | Look the prompt's chain up with C-speed `map` rounds (the first block alone, then 16, 64, ... blocks, so a cold prompt costs one lookup), compare tokens on the last hit block only (all blocks if that one differs), and let `allocate` claim the blocks `can_allocate` found instead of walking the prompt again; any block that changed in between sends it back to the block-by-block walk. `0` walks block by block with a token compare per block. |
 | **ATOM_PREFIX_WALK_MEMO** | bool | true | Reuse a waiting request's prefix walk across the probes that run every scheduler tick: the delayer's head check and probe, the DP chunk-cost estimate, and with `ATOM_PREFILL_SHORT_FIRST_ROWS` the prefill order's walk of the waiting queue (`BlockManager.can_allocate_memoized`). It walks again when a hash the walk read is evicted, remapped to another block or revoked by a republish of its block, the hash at its first miss is published, `clear_cache` runs, more than 8192 such changes happened since its last check, or the request's token count or seed changed. The fit, state gates and replay are re-asked on every tick, so the answer equals the exact probe; admission still probes exactly. `0` re-walks every tick. |
 
+## Prefix cache eviction
+
+| Variable | Type | Default | Description |
+|----------|------|---------|-------------|
+| **ATOM_P1_PREFIX_DEMOTE_DECODE** | bool | false | `1` (no other value) frees a finished request's KV blocks tail first and files the ones holding a token it generated (from the block its first output token lands in) at the prefix cache's evict-first end: spent after vacant blocks and before any other cached block. A later prompt re-hits those only if its client sends that exact output back, while the prompt blocks around them are what a conversation's next turn hits. Unset or any other value: one least-recently-freed order for every cached block. The engine's own pool only; a KV connector's pool ignores it. |
+
 ## gRPC Session
 
 Set on the engine (`--grpc-port`); they act on requests that arrive over a Session

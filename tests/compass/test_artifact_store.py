@@ -21,6 +21,7 @@ import pathlib
 import sys
 
 import pytest
+from test_carried_match import key as readings_key
 
 from atom.compass.artifacts import (
     KEY_FIELDS,
@@ -957,4 +958,21 @@ def test_a_stamped_root_of_unknown_dirtiness_publishes(tmp_path):
     assert (
         _publish_from(ArtifactStore(tmp_path), stamped).provenance.source_roots[0]
         == stamped
+    )
+
+
+def test_a_miss_beside_an_entry_keyed_without_engine_config_names_it(tmp_path):
+    """An entry published before its kind keyed an engine config is still the
+    nearest, each of the engine config's entries named as absent there."""
+    ours = readings_key()
+    planted = tmp_path / ours.kind.value / "planted" / "entry.json"
+    planted.parent.mkdir(parents=True)
+    held = {f: v for f, v in ours.values.items() if f != "engine_config"}
+    planted.write_text(json.dumps({"key": held}))
+
+    with pytest.raises(ArtifactRefusal) as missed:
+        ArtifactStore(tmp_path).read(ours)
+    assert (
+        "the nearest entry differs in engine_config.block_size (None there), "
+        "engine_config.max_num_seqs (None there)" in str(missed.value)
     )
