@@ -1892,7 +1892,7 @@ def label_run(
     n = max(map(len, ranks), default=0)
     starts = [max(_pull(x[i]) for x in ranks if i < len(x)) for i in range(n)]
     dummy_ranks, peaks = group_dummies(ranks), group_peaks(ranks)
-    sent = _group_rows(records[0], ranks) if records else {}
+    sent = _group_rows(records[0], ranks) if len(records) > 1 else {}
     tails, prefills = group_tails(ranks), group_prefills(ranks)
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None

@@ -494,16 +494,18 @@ def test_a_dp2_record_rebuilds_each_step_s_group_counts(tmp_path, monkeypatch):
     path.write_text(full)
 
     # An older record states neither count: `moe_tokens` is rebuilt from every
-    # rank's line at the step, the split is lost.
+    # rank's line at the step, the split is lost, and with it the rows each rank
+    # sent: the record names no token-graph bucket the step may have replayed.
     for path in tmp_path.glob("dp*.jsonl"):
         lines = [json.loads(x) for x in path.read_text().splitlines()]
         for s in lines:
             del s["moe_tokens"]
             s.pop("tbo_tokens", None)
         path.write_text("".join(json.dumps(s) + "\n" for s in lines))
-    for rank, views in enumerate(GROUP):
+    for rank, (decode, prefill) in enumerate(GROUP):
         got = _views(tmp_path / f"dp{rank}.jsonl")
-        assert got == [dataclasses.replace(v, micro_batch_tokens=None) for v in views]
+        prefill = dataclasses.replace(prefill, micro_batch_tokens=None, group_rows=())
+        assert got == [decode, prefill]
 
     # A step some rank's record lacks has no group count.
     path = tmp_path / "dp1.jsonl"

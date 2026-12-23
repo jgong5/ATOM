@@ -553,12 +553,13 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
     ran = ([s for s in r.values() if "rows" in s] for r in at.values())
     peaks = group_peaks(ran) if len(at) > 1 else {}
-    buckets = None
-    if records and (path / RUN_JSON).is_file():
+    buckets, sent = None, {}
+    if len(records) > 1 and (path / RUN_JSON).is_file():
         buckets = stated_buckets(path / STEPS / f"dp{min(records)}.jsonl", ENGINE)
-    elif records:
+    elif len(records) > 1:
         buckets = json.loads(records[min(records)][1]).get(PREFILL_BUCKETS)
-    sent = group_rows([list(r.values()) for r in at.values()], buckets, tbo)
+    if len(records) > 1:
+        sent = group_rows([list(r.values()) for r in at.values()], buckets, tbo)
     return [
         (
             f"{name} dp{rank} step {n}",
