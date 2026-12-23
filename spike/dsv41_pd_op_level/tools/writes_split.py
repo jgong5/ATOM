@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""writes_split.py RECORD...: each Mooncake P/D record's producer KV writes split, as `rdma_link.py nic` reads
-them (`nic_writes`, `in_flight`, writes under STARTUP_S), into the wait from the write request's receipt to its
-first RDMA call and the transfer from that call's start to its write-done; binned by the writes beside it on its
-decode rank's NIC at its midpoint, both as `nic` counts them (receipt to done) and over the transfers alone
-(first call to done). Stdlib only."""
+"""writes_split.py RECORD...: each Mooncake P/D record's producer KV writes, as `rdma_link.py nic` reads them
+(`nic_writes`, `in_flight`, writes under STARTUP_S, receipt to write-done), split by the write line's own stamps
+(`compass/engines/atom/parity/writes.py`) into: queue, the write request's receipt to a send worker's start on it
+(`t_serve_ns`); KV wait, the worker's waits for its chunks' KV (`chunks`: wait_chunk's enter to return); and the
+rest, its RDMA calls and notify. Binned by the writes beside it on its decode rank's NIC at its midpoint, as `nic`
+counts them; and per producer rank, the writes queued at once. Stdlib only."""
 
 import json
 import statistics as st
@@ -15,6 +16,7 @@ BINS = ((0, 0), (1, 1), (2, 3), (4, 10**9))
 
 
 def writes(record):
+    """(producer rank, decode rank, receipt, serve start, KV wait, done) in s, of each joined producer write."""
     served, into = [], {}
     for path in sorted(Path(record).rglob("*.writes.jsonl")):
         rank = path.relative_to(record).as_posix().removesuffix(".writes.jsonl")
@@ -36,30 +38,24 @@ def writes(record):
             continue
         rdma, receipt = w["rdma"], w["t_receipt_ns"]
         end = (w.get("t_notify_ns") or [0, rdma[-1][1]])[1]
-        first = min(c[0] for c in rdma)
+        serve = (w.get("t_serve_ns") or [receipt])[0]
+        kv = sum(c[1] - c[0] for c in w.get("chunks") or ())
         out.append(
-            (
-                next(iter(ranks)),
-                receipt / 1e9,
-                first / 1e9,
-                end / 1e9,
-                sum(c[2] for c in rdma),
-            )
+            (rank, next(iter(ranks)), receipt / 1e9, serve / 1e9, kv / 1e9, end / 1e9)
         )
     return out
 
 
-def beside(ws, start):
-    """Writes beside each on its decode rank's NIC at its midpoint, each write from `start` (1: receipt, 2: first
-    call) to its done."""
+def beside(ws):
+    """Writes beside each on its decode rank's NIC at its midpoint, each from receipt to done (`in_flight`)."""
     by = {}
     for i, w in enumerate(ws):
-        by.setdefault(w[0], []).append(i)
+        by.setdefault(w[1], []).append(i)
     out = [0] * len(ws)
     for q in by.values():
         for i in q:
-            mid = (ws[i][start] + ws[i][3]) / 2
-            out[i] = sum(1 for j in q if j != i and ws[j][start] <= mid <= ws[j][3])
+            mid = (ws[i][2] + ws[i][5]) / 2
+            out[i] = sum(1 for j in q if j != i and ws[j][2] <= mid <= ws[j][5])
     return out
 
 
@@ -69,28 +65,25 @@ def ms(xs):
 
 def main():
     for record in sys.argv[1:]:
-        ws = [w for w in writes(record) if 0 < w[3] - w[1] < STARTUP_S]
+        ws = [w for w in writes(record) if 0 < w[5] - w[2] < STARTUP_S]
         if not ws:
             print(f"{record}: no scored write")
             continue
-        by_nic, by_xfer = beside(ws, 1), beside(ws, 2)
-        n = len(ws)
+        n, b = len(ws), beside(ws)
         print(
-            f"{record}: {n} scored writes; beside >= 1 (as nic counts) {sum(b >= 1 for b in by_nic)} "
-            f"({sum(b >= 1 for b in by_nic) / n:.0%}), >= 2 {sum(b >= 2 for b in by_nic)} "
-            f"({sum(b >= 2 for b in by_nic) / n:.0%}); over transfers alone >= 1 {sum(b >= 1 for b in by_xfer)} "
-            f"({sum(b >= 1 for b in by_xfer) / n:.0%}), >= 2 {sum(b >= 2 for b in by_xfer)} "
-            f"({sum(b >= 2 for b in by_xfer) / n:.0%})"
+            f"{record}: {n} scored writes, {len({w[0] for w in ws})} producer ranks; beside >= 1 "
+            f"{sum(x >= 1 for x in b)} ({sum(x >= 1 for x in b) / n:.0%}), >= 2 {sum(x >= 2 for x in b)} "
+            f"({sum(x >= 2 for x in b) / n:.0%}); p50 ms of total / queue / KV wait / rest"
         )
-        for label, counts in (("as nic counts", by_nic), ("transfers alone", by_xfer)):
-            for lo, hi in BINS:
-                sel = [w for w, b in zip(ws, counts) if lo <= b <= hi]
-                name = f"{lo}+" if hi > 10**6 else f"{lo}" if lo == hi else f"{lo}-{hi}"
-                print(
-                    f"  {label}, {name} beside: {len(sel)} writes; p50 ms total {ms([w[3] - w[1] for w in sel])}, "
-                    f"wait {ms([w[2] - w[1] for w in sel])}, transfer {ms([w[3] - w[2] for w in sel])}; "
-                    f"MiB p50 {st.median(w[4] for w in sel) / 2**20 if sel else 0:.1f}"
-                )
+        for lo, hi in BINS:
+            sel = [w for w, x in zip(ws, b) if lo <= x <= hi]
+            name = f"{lo}+" if hi > 10**6 else f"{lo}" if lo == hi else f"{lo}-{hi}"
+            print(
+                f"  {name} beside: {len(sel)} writes; {ms([w[5] - w[2] for w in sel])} / "
+                f"{ms([w[3] - w[2] for w in sel])} / {ms([w[4] for w in sel])} / "
+                f"{ms([w[5] - w[3] - w[4] for w in sel])}; queue share of the total "
+                f"{sum(w[3] - w[2] for w in sel) / max(1e-12, sum(w[5] - w[2] for w in sel)):.0%}"
+            )
 
 
 if __name__ == "__main__":
