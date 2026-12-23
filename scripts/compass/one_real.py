@@ -28,7 +28,8 @@ seconds the real run lost to one DP rank's slow launch, which a simulated run
 does not charge. Then
 REAL's own 95% interval of TTFT p99, p90 TTFT and TPOT p90 over resamples of
 its sends' 60 s blocks, and whether each SIM's error lies inside it
-(`tails`): a tail holds a few bursts' worth of requests. Then, per
+(`tails`): a tail holds a few bursts' worth of requests. TTFT p50 gets its
+interval the same way. Then, per
 SIM, its requests paired with REAL's by conversation and turn (`paired`): a
 percentile of each run is a rank statistic over its own request set, and E2E's
 middle is sparse (#3720 c=8: 3.5% of requests within 5% of the median), so its
@@ -242,25 +243,28 @@ def paired(real: Path, sim: Path) -> str:
     )
 
 
-#: The tail percentiles `tails` gives an interval, as `run_metrics` names them,
-#: and the width of the send-time blocks it resamples, in seconds.
+#: The percentiles `tails` gives an interval, as `run_metrics` names them (TTFT
+#: p50 last, so the tails' resamples stay as they were), and the width of the
+#: send-time blocks it resamples, in seconds.
 TAILS = {
     "TTFT p99 ms": ("time_to_first_token", 99),
     "p90 TTFT": ("time_to_first_token", 90),
     "TPOT p90 ms": ("inter_token_latency", 90),
+    "TTFT p50 ms": ("time_to_first_token", 50),
 }
 BLOCK_S = 60
 
 
 def tails(real: Path, sims: list[Path], rows: dict) -> str:
-    """The 95% interval of `real`'s own TTFT p99, p90 and TPOT p90 over
+    """The 95% interval of `real`'s own TTFT p99, p90 and p50 and TPOT p90 over
     `RESAMPLES` resamples of `BLOCK_S`-second blocks of its requests' sends,
     and which of `sims`' errors (one_real's table, `rows`) fall inside it. A
     tail is set by a few events, each holding requests sent together: a client
     burst whose follow-ups miss their prefix on the rank the router picks
     (#3720 c=64: the 41 requests sent 300 s into the window held 2.4M new
     tokens in the real run, 3.6M and 4.9M in two simulated ones), so the
-    blocks resample the events, where a resample of requests would not."""
+    blocks resample the events, where a resample of requests would not.
+    Requests sent together share a placement and a queue at the median too."""
     blocks = {}
     for r in profiled(read_jsonl(real / RECORDS)):
         sent = r.get("metadata", {}).get("request_start_ns")
