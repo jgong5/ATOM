@@ -13,7 +13,7 @@ case $POINT in c128) WARMUP=5 ;; c256) WARMUP=3 ;; c512) WARMUP=1 GRACE=3600 ;; 
 serve() {  # OUT: the graded sims' deploy.sh command, at this tree
   local m=(--model "$MODEL" --trust-remote-code -tp 4 --kv_cache_dtype fp8 --enable_prefix_caching --max-model-len 1048576
     --max-num-seqs 512) s=(--method mtp --num-speculative-tokens 3 --spec-decode-acceptance-length 2.34 --timeout-keep-alive 900)
-  "$T/scripts/compass/deploy.sh" "$1" run --kv-over-network --network "$IN/glmB/link.json" \
+  "$T/scripts/compass/deploy.sh" "$1" run --rare-full-gc --kv-over-network --network "$IN/glmB/link.json" \
     --step-linear "$LAWFILES/law_P_cal2.json" --step-linear "$LAWFILES/law_D_cal3.json" \
     --host-laws "$LAWFILES/law_P_cal2.json" --host-laws "$LAWFILES/law_D_cal3.json" \
     --device mi355x --ptl disabled --store "$STORE" \
