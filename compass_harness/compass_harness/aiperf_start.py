@@ -71,8 +71,10 @@ dataset has conversations, 393 in the recipes' cc-traces, the conversations
 start over, and lane 393's sends leave after lane 392's, not beside lane 0's.
 Within a lane it takes the root, then the subagents (``::sa:``), then the flat
 chains (``::fa:``) (``TrajectorySource._snapshot_for``), which ranks sort the
-other way round. With ``COMPASS_HARNESS_SEND_ORDER=aiperf`` the sends of one
-timer or one trigger leave by their credits' numbers instead
+other way round. The children a send starts as it is issued
+(``BranchOrchestrator.on_credit_issued``), then the rest of its lane, leave after
+the last lane's, not beside it. With ``COMPASS_HARNESS_SEND_ORDER=aiperf`` the
+sends of one timer or one trigger leave by their credits' numbers instead
 (`TrafficLP._issue_order`). aiperf numbers a credit as it issues it, so within
 one trigger the numbers are its code order; between two triggers they are the
 wall clock's, so they never order triggers.
