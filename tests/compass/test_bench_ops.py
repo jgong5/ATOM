@@ -3395,6 +3395,63 @@ def test_a_referenced_module_s_meta_parameters_are_filled_as_load_dummy_xavier(
     assert runner.model[0].weight.is_meta  # a module no leaf references
 
 
+class _Route:
+    """V4.1's `FusedRoute` as a leaf binds it: a callable that is no module,
+    held by its MoE layer's experts, holding them and its gate's bias."""
+
+    def __init__(self, layer, bias):
+        self.layer, self.bias, self.routed_scale = layer, bias, 2.5
+
+    def __call__(self, router_logits):
+        raise AssertionError("the op bench runs no forward")
+
+
+def test_an_object_a_leaf_calls_reads_its_meta_tensors_filled_on_the_device(
+    request, tmp_path
+):
+    # `FusedRoute`'s kernel read its gate's bias, a meta parameter, at address
+    # 0, and faulted on the card: at DEPA2 on one card, each of its leaves
+    # refused as "the measuring process died". Each copy reads the bias on
+    # the device, filled as a bias; the experts the object holds are no
+    # tensor of its own, and stay on the meta device.
+    if "COMPASS_ARCH_DECLARED" not in os.environ:
+        # ATOM's loader imports aiter, which needs an arch declared: once per
+        # process, so in a process of its own.
+        env = {**os.environ, "COMPASS_ARCH_DECLARED": "1"}
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            + [f"{__file__}::{request.node.name}"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=900,
+            check=False,
+        )
+        assert done.returncode == 0, done.stdout[-4000:]
+        return
+    driverless.install(str(tmp_path), "gfx942")
+    experts = torch.nn.Linear(3, 2, device="meta")
+    gate = torch.nn.Linear(3, 4, device="meta")
+    experts.fused_route = _Route(experts, gate.bias)
+    runner = _Runner()
+    runner.model.append(experts)
+    stub = ops.Stub(runner, 10_000)
+    stub.placed = [(fctx.ForwardContext(), {})]
+    op = {"op": "x", "args": {"self": {"module": None}}}
+
+    first, fresh = (
+        stub._copy(op, "sig", [{"self": "2.fused_route"}], c)[0]["self"] for c in (0, 1)
+    )
+
+    assert first is experts.fused_route and fresh is not first
+    for route in (first, fresh):
+        assert route.bias.device.type == "cpu"
+        assert torch.equal(route.bias, torch.zeros(4))
+        assert route.layer is experts and route.routed_scale == 2.5
+    assert fresh.bias.data_ptr() != first.bias.data_ptr()
+    assert experts.weight.is_meta
+
+
 @pytest.mark.parametrize("copies", [1, 8])
 def test_every_cold_and_warm_graph_holds_calls_calls_at_any_copies(copies):
     # A replay's fixed cost is spread over a graph's calls: a count that moved
