@@ -9,7 +9,8 @@ waited out; one put while the queues are checked is ATOM's own test
 ATOM's `EngineCore.busy_loop` and input thread (`process_input_sockets`) run on
 the real clock over a fake wire, with ATOM's utility handler and a scheduler
 that has nothing to run. The metrics interval is long, so a wake that is
-missing shows as work taken a whole interval late.
+missing shows as work taken a whole interval late; the metrics test moves the
+loop's clock by hand, so a loaded node's late wake cannot read as a late push.
 """
 
 import contextlib
@@ -221,12 +222,29 @@ def test_a_shutdown_wakes_an_idle_engine(monkeypatch):
         assert not loop.is_alive()
 
 
+def _goes_round(engine, passes=2):
+    """Wait for the idle loop's next `passes` passes: the last one read the
+    loop's clock after this call began."""
+    end, want = time.monotonic() + PROMPT_S, engine.scheduler.passes + passes
+    while engine.scheduler.passes < want:
+        if time.monotonic() > end:
+            pytest.fail(f"the idle loop made no {passes} passes within {PROMPT_S} s")
+        time.sleep(0.001)
+
+
 def test_an_idle_engine_pushes_its_metrics_on_time(monkeypatch):
+    """The parked loop goes round on its own and pushes as its clock reaches
+    each period, never between."""
     engine = _engine()
-    with _serving(engine, monkeypatch, interval=0.1):
-        time.sleep(0.55)
-    gaps = [b - a for a, b in zip(engine.pushes, engine.pushes[1:])]
-    assert len(engine.pushes) >= 4 and max(gaps) < 0.2, engine.pushes
+    now = [0.0]
+    monkeypatch.setattr(engine_core, "monotonic", lambda: now[0])
+    engine.utility_handler.push_metrics = lambda: engine.pushes.append(now[0])
+    with _serving(engine, monkeypatch, interval=1.0):
+        for t in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0):
+            _goes_round(engine)
+            now[0] = t
+        _goes_round(engine)
+        assert engine.pushes == [0.0, 1.0, 2.0, 3.0]
 
 
 def test_pending_kv_work_is_polled_while_the_engine_is_idle(monkeypatch):
