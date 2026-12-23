@@ -732,24 +732,30 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   <m>: ...`. A deployment's bound is the lesser of that and its estimated
   throughput per GPU times 1 plus the estimate's margin; one skipped by the
   estimate's bound reads `its bound <b> at most B*, <point>'s: closed-loop
-  <b1>, estimate <b3>`.
+  <b1>, estimate <b3>`. Below c = 64 (`bounds.BOUNDED_FROM`), where neither
+  margin was measured, neither bound skips anything: the cell prints `below
+  c = 64, the least concurrency their margins were measured at, neither the
+  closed-loop nor the estimate's bound skips anything` after its margins,
+  marks no bound passed, and states each deployment's estimate, not its
+  bounds.
 - **The walk.** Rounds of three open deployments, each within 1 + s, not
-  simulated, its bound above B\* or with no B\* yet, the highest estimated
-  throughput per GPU first, until none is open. After a round in which no
-  simulated point meets the SLO, and while none does, a round takes first
-  the open deployments holding a side no deployment taken holds, one taken
-  earlier in the round counting, each why naming its level and `tries
-  <side>, ...`, then the rest in that order. A side is a role, its layout
-  and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`. A
-  simulated point past a bound of its own prints `<point> passed its
-  <bound> bound: ...`, and each skip resting on that bound reads
-  `, unproven`. With no deployment within 1 + s, the first round takes
-  three of the deployments no other beats, and later ones B\*'s
-  one-smaller deployments.
+  simulated, its bound above B\*, with no B\* yet or below c = 64, the
+  highest estimated throughput per GPU first, until none is open. After a
+  round in which no simulated point meets the SLO, and while none does, a
+  round takes first the open deployments holding a side no deployment taken
+  holds, one taken earlier in the round counting, each why naming its level
+  and `tries <side>, ...`, then the rest in that order. A side is a role,
+  its layout and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`.
+  A simulated point past a bound of its own prints `<point> passed its
+  <bound> bound: ...`, and each skip resting on that bound reads `,
+  unproven`. With no deployment within 1 + s, the first round takes three of
+  the deployments no other beats, and later ones B\*'s one-smaller
+  deployments.
 - **The ceiling.** A cell simulates at most 12 points. Stopped there with a
   deployment still open, it prints `the walk stopped at the 12-point
   ceiling: each open deployment is not proven`, each such one reading `open
-  at the 12-point ceiling, not proven: its bound <b>`. Where no simulated
+  at the 12-point ceiling, not proven: its bound <b>`, or below c = 64 `...:
+  no bound below c = 64; estimated <e> a GPU`. Where no simulated
   point meets the SLO, one left open there may still meet it: the walk took
   each side it had not tried first, not every deployment.
 - **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
@@ -771,12 +777,13 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   prices lowered by its margin:`, each layout `open` first, highest bound
   first, each with its pair's command to calibrate on the user's yes (step
   3); then `no bound`, with why ROOF_OUT holds no start of a pair; `bounded
-  out`, at most B\*; and `past 1 + s`, with its least binding ratio. A
-  layout lacking a law that pairs with nothing within the budget gets no
-  line. Refused by name: with `--layouts`, on a space with no budget or on
-  the step roofline, and where ROOF_OUT's search is not on the step
-  roofline, its expansion differs from SPACE's but in `backend`, or its
-  `layouts.json` states another head.
+  out`, at most B\*; and `past 1 + s`, with its least binding ratio. Below
+  c = 64 a layout with a deployment within 1 + s is open with no bound,
+  `open, no bound below c = 64, at <point>`. A layout lacking a law that
+  pairs with nothing within the budget gets no line. Refused by name: with
+  `--layouts`, on a space with no budget or on the step roofline, and where
+  ROOF_OUT's search is not on the step roofline, its expansion differs from
+  SPACE's but in `backend`, or its `layouts.json` states another head.
 - **Margins.** `bounds.MARGINS` in `compass/tools/advice/bounds.py` holds
   each, its worst case and its source. A space's `margins`, from
   `closed-loop`, `estimate`, `stability` or `roofline` to a number, widens
