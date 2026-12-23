@@ -68,10 +68,8 @@ PLANE_BOUND = {
 }
 #: V4.1's RoPE, over a query's heads or a ratio's index keys, one head.
 ROPE = "aiter.rope_cached_positions_fwd_impl.default"
-#: What a V4.1 point refuses: Engram's hashing, which `measure ops` declines
-#: by name, and a view of a buffer Engram's preparer holds, which no live
-#: metadata of a step names and which launches nothing.
-REFUSED = {"aten.slice.Tensor", *ops.DECLINED}
+#: A view, which launches nothing.
+VIEW = "aten.slice.Tensor"
 #: What V4.1's step holds on the host and passes a leaf, by operator and slot:
 #: the source of each copy of its staged cursors and slots, and the target of
 #: the history its Engram staging reads back.
@@ -175,6 +173,23 @@ def rehearsed(request, rehearsals):
     return got, rehearsals[request.param, "truth"]
 
 
+def unexplained(refused) -> list:
+    """The records of `refused` a V4.1 point should not refuse: all but
+    Engram's hashing, which `measure ops` declines by name, and a view of a
+    buffer Engram's preparer holds (`engram`), which no live metadata names."""
+    return [
+        r
+        for r in refused
+        if not (
+            r["op"] in ops.DECLINED
+            and r["why"].endswith(ops.DECLINED[r["op"]])
+            or r["op"] == VIEW
+            and "self" in r["engram"]
+            and "live metadata has no room for self" in r["why"]
+        )
+    ]
+
+
 def test_every_leaf_reaches_its_launch_but_engram_s_hashing_and_buffer_views(
     rehearsed,
 ):
@@ -189,10 +204,7 @@ def test_every_leaf_reaches_its_launch_but_engram_s_hashing_and_buffer_views(
     assert cached == {"decode B=16", "prefill T=2048 B=1"}
     fresh = [r for r in got["fresh"] if r["shape"] != "prefill T=128 B=1"]
     refused = [r for r in got["cached"] + fresh if r["verdict"] != "reaches launch"]
-    assert refused and {r["op"] for r in refused} <= REFUSED
-    for r in refused:
-        why = ops.DECLINED.get(r["op"], "live metadata has no room for self")
-        assert why in r["why"], r["why"]
+    assert refused and not unexplained(refused), unexplained(refused)
     gathers = [r for r in got["cached"] if r["op"] == ops.UVA_IDS[0]]
     assert {r["shape"] for r in gathers} == cached
     assert all(r["verdict"] == "reaches launch" for r in gathers)
