@@ -24,7 +24,7 @@ worker() {
     read -r tag cs c sha <<< "$p"
     log "start $sha/$tag (case $cs c=$c) on CPUs $cpus"
     if [ "${RUN:-screen}" != screen ]; then  # a #791 point: TAG at the tree SHA (aac_rl791.sh, rl791pd: aac_rl791pd.sh)
-      out=/media/NVME/var/tmp/$USER/5372/rl791/runs/$sha ctr=xingjche_5372_rl791_${sha}_$tag
+      out=/media/NVME/var/tmp/$USER/5372/rl791/runs$([ "$RUN" = rl791cb ] && echo _pc)/$sha ctr=xingjche_5372_rl791_${sha}_$tag
       CPUS=$cpus bash "$H/aac_${RUN}.sh" "$tag" "$sha" >> "$Q.log" 2>&1 || { log "launch failed $sha/$tag"; continue; }
     else
       out=/media/NVME/var/tmp/$USER/5372/screen/$sha ctr=xingjche_5372_${sha}_$tag
