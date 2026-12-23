@@ -14,11 +14,11 @@ import logging
 import weakref
 
 import torch
-from aiter.ops.flydsl.kernels.tensor_shim import _run_compiled
 
 from atom.model_ops.layernorm import RMSNorm
 from atom.models.deepseek_v41.mono.kernels import draft_ctx as dc
 from atom.models.deepseek_v41.mono.kernels.dims import HIDDEN, KV_DIM
+from atom.models.deepseek_v41.mono.launch import launch_draft_ctx
 from atom.mono.runtime.uncached import uncached_bytes
 
 logger = logging.getLogger("atom")
@@ -156,16 +156,16 @@ class MonoDraftContext:
             out[f"draft ctx stage {s} kv_norm"] = kvn
         return out
 
-    def launch(self, launcher, taps, positions, cache, step, peers: dict) -> bool:
-        """The step's context rows into the draft's fp8 windows on
-        ``launcher`` (the step's build), True if it ran; False leaves them to
-        the original path (also where the width has no build of it)."""
-        if launcher is None:
+    def launch(self, key, taps, positions, cache, step, peers: dict) -> bool:
+        """The step's context rows into the draft's fp8 windows on build
+        ``key`` (the step's), True if it ran; False leaves them to the
+        original path (also where the width has no build of it)."""
+        if key is None:
             return False
         args = self._args(taps, positions, cache, step, peers)
         if args is None:
             return False
-        _run_compiled(launcher, *dc.ABI.pack(args), torch.cuda.current_stream())
+        launch_draft_ctx(key, **args)
         return True
 
     def _args(self, taps, positions, cache, step, peers):
@@ -199,24 +199,21 @@ class MonoDraftContext:
             if ids.tolist() != self.layer_ids:
                 return None
             self._checked.add(cache)
-        p = torch.Tensor.data_ptr
         (wp, wps), wkv = self.proj, self.wkv
         kvn = self.kv_norms
         return {
-            "tap0": p(taps[0]), "tap1": p(taps[1]), "tap2": p(taps[2]),
-            "wp": p(wp), "wps": p(wps), "wk0": p(wkv[0][0]), "wk1": p(wkv[1][0]),
-            "wk2": p(wkv[2][0]), "wks0": p(wkv[0][1]), "wks1": p(wkv[1][1]),
-            "wks2": p(wkv[2][1]),
-            "mnorm_w": p(self.mnorm_w), "kvn0": p(kvn[0]), "kvn1": p(kvn[1]),
-            "kvn2": p(kvn[2]), "pos": p(positions), "pos_w": widths[0],
-            "ring_pos": p(step.positions), "ring_pos_w": widths[1],
-            "batch": p(step.batch_ids), "cu": p(step.cu_seqlens_q),
-            "slots": p(step.slots), "cached": p(cached), "cached_w": widths[2],
-            "wptrs": p(ptrs), "layer0": self.layer_ids[0],
-            "layer1": self.layer_ids[1], "layer2": self.layer_ids[2],
-            "ring": ring, "cos": p(self.rope.cos_cache),
-            "sin": p(self.rope.sin_cache), "max_pos": self.rope.cos_cache.shape[0],
-            "parts": p(self.parts), "h8": p(self.h8), "kvp": p(self.kvp),
-            "scratch": p(self.scratch), "sym": peers["sym"],
+            "tap0": taps[0], "tap1": taps[1], "tap2": taps[2], "wp": wp, "wps": wps,
+            "wk0": wkv[0][0], "wk1": wkv[1][0], "wk2": wkv[2][0],
+            "wks0": wkv[0][1], "wks1": wkv[1][1], "wks2": wkv[2][1],
+            "mnorm_w": self.mnorm_w, "kvn0": kvn[0], "kvn1": kvn[1], "kvn2": kvn[2],
+            "pos": positions, "pos_w": widths[0],
+            "ring_pos": step.positions, "ring_pos_w": widths[1],
+            "batch": step.batch_ids, "cu": step.cu_seqlens_q, "slots": step.slots,
+            "cached": cached, "cached_w": widths[2], "wptrs": ptrs,
+            "layer0": self.layer_ids[0], "layer1": self.layer_ids[1],
+            "layer2": self.layer_ids[2], "ring": ring, "cos": self.rope.cos_cache,
+            "sin": self.rope.sin_cache, "max_pos": self.rope.cos_cache.shape[0],
+            "parts": self.parts, "h8": self.h8, "kvp": self.kvp,
+            "scratch": self.scratch, "sym": peers["sym"],
             "peers": peers["peers"], "rank": peers["rank"],
         }  # fmt: skip

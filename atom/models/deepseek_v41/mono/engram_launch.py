@@ -13,10 +13,10 @@ rank's own rows; TP 1 every row. A layer or a step it is not built for keeps
 the original."""
 
 import torch
-from aiter.ops.flydsl.kernels.tensor_shim import _run_compiled
 
 from atom.models.deepseek_v41.mono.kernels import engram as eg
 from atom.models.deepseek_v41.mono.kernels.dims import HC, HIDDEN
+from atom.models.deepseek_v41.mono.launch import launch_engram
 from atom.mono.runtime.uncached import uncached_bytes
 
 # the FP8 linear attributes that decide the weight's stored layout: the
@@ -124,20 +124,21 @@ class MonoEngram:
             return None
         op = self.blocks[layer_id].engram
         return {
-            "c_w": op.wkv.weight.data_ptr(), "c_wk": op.wkv.weight_scale.data_ptr(),
+            "c_w": op.wkv.weight, "c_wk": op.wkv.weight_scale,
             "c_ape": emb.data_ptr() + t0 * eg.WIDTH * emb.element_size(),
-            "c_parts": self.parts_of[layer_id].data_ptr(),
+            "c_parts": self.parts_of[layer_id],
         }  # fmt: skip
 
     def launch(
-        self, launcher, layer_id, state, metadata, peer_args, t0=0, hosted=False
+        self, key, layer_id, state, metadata, peer_args, t0=0, hosted=False
     ) -> bool:
-        """``state`` (owing its post) through the layer's gate into ``out``,
-        the launch's rows from row ``t0`` (a token-parallel step's own); False
-        where the launch does not serve this layer or step (the caller runs
-        the original). ``hosted``: a host layer's launch projected it this
-        step (``host_args``), ``launcher`` the gate alone, on its partials."""
-        if launcher is None or state.pending is None:
+        """``state`` (owing its post) through the layer's gate into ``out``
+        on build ``key``, the launch's rows from row ``t0`` (a token-parallel
+        step's own); False where the launch does not serve this layer or step
+        (the caller runs the original). ``hosted``: a host layer's launch
+        projected it this step (``host_args``), ``key`` the gate alone, on its
+        partials."""
+        if key is None or state.pending is None:
             return False
         rows = state.residual.shape[1]
         emb = self._rows(layer_id, metadata, rows)
@@ -152,15 +153,14 @@ class MonoEngram:
         args = {
             "res": at(state.residual, HC * HIDDEN), "sub": at(state.pending, HIDDEN),
             "post": at(state.post_mix, HC), "comb": at(state.combination, HC * HC),
-            "emb": at(emb, eg.WIDTH), "w": op.wkv.weight.data_ptr(),
-            "ws": op.wkv.weight_scale.data_ptr(),
-            "gate_q": op.q_weight.data_ptr(), "gate_k": op.k_weight.data_ptr(),
+            "emb": at(emb, eg.WIDTH), "w": op.wkv.weight, "ws": op.wkv.weight_scale,
+            "gate_q": op.q_weight, "gate_k": op.k_weight,
             "out": at(self.out, HC * HIDDEN),
-            "parts": (self.parts_of[layer_id] if hosted else self.parts).data_ptr(),
+            "parts": self.parts_of[layer_id] if hosted else self.parts,
             "sym": peer_args["sym"],
             "peers": peer_args["peers"], "rank": peer_args["rank"], "layer": layer_id,
         }  # fmt: skip
-        _run_compiled(launcher, *eg.ABI.pack(args), torch.cuda.current_stream())
+        launch_engram(key, **args)
         return True
 
     def gated(self, rows: int) -> torch.Tensor:

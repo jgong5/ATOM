@@ -10,12 +10,12 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 import torch
-from aiter.ops.flydsl.kernels.tensor_shim import _run_compiled
 
 from atom.model_ops.deepseek_v41.index_plane import FP4_MFMA
 from atom.models.deepseek_v41.config import AttentionMode
 from atom.models.deepseek_v41.mono.kernels import compress as cp
 from atom.models.deepseek_v41.mono.kernels.dims import HEAD_DIM, HIDDEN
+from atom.models.deepseek_v41.mono.launch import launch_compress
 from atom.mono.dsa_indexer import plan as ip
 from atom.mono.runtime.uncached import uncached_bytes
 
@@ -159,10 +159,10 @@ class MonoCompressor:
             for name in ("wkv", "norm_w", "wk", "k_norm_w")
         }
 
-    def launch(self, launcher, rows, spec, cache, step, rope, normed) -> bool:
-        """Layer ``spec``'s compressor for this step on ``launcher`` (the
-        step's build at the layer's ratio, ``StepPlan.compress_key``), True if
-        it ran; False leaves it to the original path (a layer or a step the
+    def launch(self, key, rows, spec, cache, step, rope, normed) -> bool:
+        """Layer ``spec``'s compressor for this step on build ``key`` (the
+        step's at the layer's ratio, ``StepPlan.compress_key``), True if it
+        ran; False leaves it to the original path (a layer or a step the
         launch is not built for, or a step with nothing to compress, which
         that path skips too)."""
         w = self.layers.get(spec.layer_id)
@@ -171,8 +171,7 @@ class MonoCompressor:
         args = self._args(w, rows, spec, cache, step, rope, normed)
         if args is None:
             return False
-        stream = torch.cuda.current_stream()
-        _run_compiled(launcher, *cp.ABI.pack(args), stream)
+        launch_compress(key, **args)
         return True
 
     def ratio_of(self, layer_id: int) -> int:
@@ -240,21 +239,19 @@ class MonoCompressor:
             return None
         if scale is None:
             scale = pages
-        p = torch.Tensor.data_ptr
         return {
             # ``normed`` None: the layer kernel's (K1's, ``layer_args``)
-            "x": 0 if normed is None else p(normed), "w": p(w.wkv),
-            "parts": p(self.parts),
-            "cplan": p(plan.compress_plan_gpu), "ncap": ncap,
-            "wplan": p(plan.write_plan_gpu), "nwcap": nwcap, "slots": p(step.slots),
-            "kv_state": p(kv_state), "score_state": p(score_state),
-            "state_stride": kv_state.stride(0), "ape": p(w.ape),
-            "norm_w": p(w.norm_w), "cos": p(rope.cos_cache), "sin": p(rope.sin_cache),
-            "pages": p(pages), "page_stride": pages.stride(0) * pages.element_size(),
-            "page_scale": p(scale),
+            "x": 0 if normed is None else normed, "w": w.wkv, "parts": self.parts,
+            "cplan": plan.compress_plan_gpu, "ncap": ncap,
+            "wplan": plan.write_plan_gpu, "nwcap": nwcap, "slots": step.slots,
+            "kv_state": kv_state, "score_state": score_state,
+            "state_stride": kv_state.stride(0), "ape": w.ape, "norm_w": w.norm_w,
+            "cos": rope.cos_cache, "sin": rope.sin_cache, "pages": pages,
+            "page_stride": pages.stride(0) * pages.element_size(),
+            "page_scale": scale,
             "scale_stride": scale.stride(0) * scale.element_size(),
-            "tables": p(tables), "wk": p(w.wk), "k_norm_w": p(w.k_norm_w),
-            "ivals": p(units.values), "iscales": p(units.scales),
-            "latent": p(self.latent), "keys": p(self.keys),
-            "scratch": p(self.scratch), "layer": spec.layer_id, "tl": p(self.tl),
+            "tables": tables, "wk": w.wk, "k_norm_w": w.k_norm_w,
+            "ivals": units.values, "iscales": units.scales, "latent": self.latent,
+            "keys": self.keys, "scratch": self.scratch, "layer": spec.layer_id,
+            "tl": self.tl,
         }  # fmt: skip
