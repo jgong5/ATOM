@@ -20,7 +20,7 @@ on() { timeout 300 ssh -n -o BatchMode=yes -o ConnectTimeout=30 "mi355-gpu-$NODE
 # AFTER=<lane>: queue only once that lane has released its lease, to keep this user's total GPUs within the share.
 while [ -n "${AFTER:-}" ] && ! grep -q -E "released|lane exits" "$H/lanes/$AFTER.log" 2> /dev/null; do sleep 120; done
 if [ -z "${LEASE:-}" ]; then
-  out=$($AGP acquire -g "$G" -t "$T" -p "$P" --wait --timeout 12h 2>&1)
+  out=$($AGP acquire -g "$G" -t "$T" -p "$P" --wait --timeout 3h 2>&1)
   rc=$?
   echo "$out" >> "$H/lanes/$NAME.log"
   [ $rc = 0 ] || { log "not granted (rc $rc): lane exits"; exit 1; }
