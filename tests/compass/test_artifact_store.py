@@ -101,9 +101,9 @@ def clean_checkout(monkeypatch):
     every module's binding of it reads the wrapped pair."""
     tree, described = provenance.git_tree_root, provenance.git_described_root
     for target, resolve in (
-        ("artifacts.provenance.git_tree_root", tree),
-        ("artifacts.provenance.git_described_root", described),
-        ("drive.identity.git_tree_root", tree),
+        ("cost.artifacts.provenance.git_tree_root", tree),
+        ("cost.artifacts.provenance.git_described_root", described),
+        ("engines.atom.drive.identity.git_tree_root", tree),
     ):
         monkeypatch.setattr(
             f"compass.{target}",
