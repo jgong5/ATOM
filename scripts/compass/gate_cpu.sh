@@ -159,12 +159,14 @@ compass_harness "$ROOT" || finish $? "$WHY; nothing was run"
 compass_mlperf "$ROOT" || finish $? "$WHY; nothing was run"
 
 # atomesh's unit tests and every Compass cargo target (tests/compass_*.rs) run
-# here, offline, since the gate has no network: from the container's crate
-# cache, under the lockfile that cache was fetched for. test_mesh_clock_client.py
-# skips on the same `cargo metadata` probe, so a diff touching atom/mesh is
-# refused when the probe fails.
+# beside the pytest processes, offline, since the gate has no network: from the
+# container's crate cache, under the lockfile that cache was fetched for.
+# test_mesh_clock_client.py skips on the same `cargo metadata` probe, so a diff
+# touching atom/mesh is refused here, before any test runs, when the probe fails.
 MESH=$ROOT/atom/mesh
 MESH_RC=0
+MESH_TEST=()
+MESH_PID=
 CARGO_BIN=
 if [ -r "$MESH/Cargo.toml" ]; then
     # pytest's cargo calls in atom/mesh run under flock (below), so a missing
@@ -184,7 +186,7 @@ if [ -r "$MESH/Cargo.toml" ]; then
         # (#515) and a thread race that records a placeholder tenant (#514).
         SKIP=(--skip core::worker::tests::test_load_counter_performance
               --skip policies::tree::tests::test_tree_structure_integrity_after_stress)
-        (cd "$MESH" && cargo test "${TARGETS[@]}" -- --exact "${SKIP[@]}") || MESH_RC=$?
+        MESH_TEST=(cargo test "${TARGETS[@]}" -- --exact "${SKIP[@]}")
     else
         WHY=${WHY%%$'\n'*}
         grep -q '^atom/mesh/' <<<"$CHANGED" &&
@@ -297,6 +299,11 @@ if [ "$CS" -gt 1 ]; then
         finish 94 "gate_units.py could not price $COMPASS_COMPILE_SUITE by $DURATIONS; pytest was not run"
     mapfile -t KPACK <<<"$PACKED"
 fi
+# Through the wrapper, so pytest's cargo calls in atom/mesh wait for it.
+if [ "${#MESH_TEST[@]}" -gt 0 ]; then
+    (cd "$MESH" && "${MESH_TEST[@]}") >"$LOGS/mesh" 2>&1 &
+    MESH_PID=$!
+fi
 PIDS=()
 for ((s = 0; s < SHARDS; s++)); do
     others "$s" "${CPACK[@]}"
@@ -371,6 +378,12 @@ if [ -n "$GPU_COLLECT" ]; then
     *) sed -n '/^=* ERRORS =*$/,$p' "$LOGS/g"; CODES+=("$G") ;;
     esac
 fi
+if [ -n "$MESH_PID" ]; then
+    wait "$MESH_PID"
+    MESH_RC=$?
+    printf '\n== atom/mesh, cargo test: rc=%s\n' "$MESH_RC"
+    cat "$LOGS/mesh"
+fi
 RC=0
 RAN=
 for c in "${CODES[@]}"; do
@@ -398,7 +411,7 @@ if [ "$RC" -ne 0 ]; then
     printf 'to run gates one at a time. It is not a Compass defect and is not excluded.\n' >&2
     finish "$RC" "pytest failed; the FAILED and ERROR lines above name the tests"
 fi
-[ "$MESH_RC" -eq 0 ] || finish "$MESH_RC" "cargo test failed in atom/mesh; its output is above pytest's"
+[ "$MESH_RC" -eq 0 ] || finish "$MESH_RC" "cargo test failed in atom/mesh; its output is above, after pytest's"
 
 if [ -n "$GPU_SRC_UNKNOWN" ]; then
     printf 'pytest is green, but the CPU gate is not passed: %s.\n' "$GPU_SRC_UNKNOWN" >&2

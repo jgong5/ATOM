@@ -6,7 +6,8 @@ Each case runs the real script over the throwaway tree of
 ``test_gate_cpu_verdict_through_pipe.py`` plus an ``atom/mesh/Cargo.toml``, with
 a stand-in ``cargo`` first on PATH that logs its environment and arguments and
 exits as told. Nothing needs cargo or a network. The shard case's stand-in logs
-when each of its runs starts and ends instead. The last case builds a small
+when each of its runs starts and ends instead, and the overlap case's waits
+for a pytest test to run. The last case builds a small
 real crate, so it needs cargo, offline, and skips without it.
 """
 
@@ -124,6 +125,37 @@ def test_two_shards_never_run_cargo_in_atom_mesh_at_once(tmp_path):
     assert builds["build c"][2] == str(tmp_path), builds
     first, second = sorted([builds["build a"], builds["build b"]])
     assert first[1] <= second[0], f"two shards built in atom/mesh at once: {builds}"
+
+
+WAITING = """#!/bin/sh
+[ "$1" = test ] || exit 0
+echo start >> "$0.log"
+for i in $(seq 300); do grep -q pytest "$0.log" && break; sleep 0.1; done
+echo end >> "$0.log"
+"""
+MARK = """def test_mark():
+    with open({log!r}, "a") as f:
+        f.write("pytest\\n")
+"""
+
+
+def test_cargo_test_runs_while_a_pytest_process_does(tmp_path):
+    # The stand-in `cargo test` waits up to 30 s for a test to log; run before
+    # pytest, it ends before the test logs.
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    (root / "atom" / "mesh").mkdir(parents=True)
+    (root / "atom" / "mesh" / "Cargo.toml").write_text("")
+    cargo = tmp_path / "bin" / "cargo"
+    cargo.parent.mkdir()
+    cargo.write_text(WAITING)
+    cargo.chmod(0o755)
+    log = cargo.with_suffix(".log")
+    (root / "tests" / "compass").mkdir()
+    (root / "tests" / "compass" / "test_mark.py").write_text(MARK.format(log=str(log)))
+    out = _run(root, f"PATH={cargo.parent}:$PATH {{gate}}")
+    assert "pytest: rc=0" in out.stdout, out.stdout + out.stderr
+    assert log.read_text().split() == ["start", "pytest", "end"], log.read_text()
+    assert "== atom/mesh, cargo test: rc=0" in out.stdout, out.stdout
 
 
 # A crate whose build script runs `cargo --version` from the crate's directory,
