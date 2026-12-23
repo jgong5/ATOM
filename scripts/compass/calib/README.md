@@ -53,8 +53,12 @@ These artifacts depend on the deployment, each through its key
   max-num-batched-tokens, max-model-len), the index cache dtype as ATOM resolved it, the KV
   offload connectors and RapidServe.
 
-An argument or variable outside these lists moves no key. Beside the keys, a run holds the
-laws to what a bound can move:
+An argument or variable outside these lists moves no key, except on DeepSeek-V4.1: `MONO` is
+keyed only where `mono_plan.refusal` names none, so a setting ATOM's mono refusals read
+(`atom/models/deepseek_v41/mono/config.py` `config_refusal` and `atom_refusal`,
+`atom/models/deepseek_v41/mono/hi_gate.py` `refusal`) moves the key wherever it starts or stops
+mono, listed or not. The what-if skill's `reference/coverage.md` section 1 names those settings.
+Beside the keys, a run holds the laws to what a bound can move:
 
 - **The ladder.** A run whose ladder is a non-empty prefix of the laws' is read at their
   ladder (`compass/pricing/step/step_grid_plan.py` `at_ladder`), so they answer it; the

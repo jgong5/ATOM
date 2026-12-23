@@ -190,7 +190,7 @@ Under the roofline, every keyed or readings change is **readings**; host-side ch
 | Router `agentic` and `least_load` policies, `--dp-aware-pools`, `--session-id-headers`, `--session-affinity-ttl-secs`, `--session-affinity-max-entries`, `--session-parent-mode` | unverified | unverified | real atomesh code that nothing refuses, but no simulated run at this head has used it |
 | Router `--kv-events`, `--kv-storage-weight`, gRPC workers (`grpc://`), `--atom-grpc-session` | unverified | unverified | a simulated launch passes none of them, so their paths keep wall-clock code (`tests/compass/rust_router.py`); the #945 gRPC sims ran on local branches |
 | Router `power_of_two` | refused | refused | polls `/get_load` on wall time |
-| Router limiters (`--max-concurrent-requests`, `--rate-limit-tokens-per-second`); retries under a router LP | refused | refused | `scripts/compass/_lib.sh` `compass_sim_router_refusal`; every simulated launch also switches the health check and circuit breaker off |
+| Router limiters (`--max-concurrent-requests`, `--rate-limit-tokens-per-second`); retries under a router LP; a `--backend` (or `--runtime`) other than `atom`, or none (atomesh's default is SGLang's PD dispatch, which Compass does not simulate) | refused | refused | `scripts/compass/_lib.sh` `compass_sim_router_refusal`; every simulated launch also switches the health check and circuit breaker off |
 | Router `--request-timeout-secs`, `--prepare-queue-timeout-ms`, `--prepare-timeout-ms`, `--prepare-queue-capacity` | refused (deploy sets them) | refused | same |
 | Router CPU cost | not priced unless `COMPASS_ROUTER_QUEUE=1` (fitted queue) | not priced | `compass/tools/drive/router_queue.py` |
 | ATOM tree (digest) | calibration (re-key by owner ruling only) | readings (stale) | |
@@ -282,9 +282,9 @@ A search (`compass advice SPACE OUT`, `scripts/compass/ADVICE.md`, the `compass-
 holds `model`, `machine`, `store`, `workload`, then `dimensions` and `exclude`, or a `budget` and its `layouts`;
 optionally `commit`, `calibration_config`, `backend`, `slo`, `common`. Blocks hold `args`, `env`,
 `per_concurrency`, `basis`, `departures`, `deployment` (`single`, `<x>p<y>d`, or `pd` for counts advice
-sizes), `prefill`/`decode`, `mooncake_store`, `lmcache_offload`, `lmcache_server`, `topology`
-(`compass/tools/advice/space.py`). A space file cannot set router arguments: the design's `router` block field
-is refused as unknown. ADVICE.md leaves early-handoff points out of a search: set `ATOM_PD_EARLY_HANDOFF=0` in
+sizes), `prefill`/`decode`, `mooncake_store`, `lmcache_offload`, `lmcache_server`, `topology`, `router`
+(`compass/tools/advice/space.py`); `router` is a P/D candidate's `atomesh launch` words after advice's own
+flags. ADVICE.md leaves early-handoff points out of a search: set `ATOM_PD_EARLY_HANDOFF=0` in
 each prefill side's `env`, since nothing in `compass advice` refuses one.
 `per_concurrency` is refused above one instance a side and on `pd`, and advice runs only at the head's ATOM
 digest.
@@ -349,8 +349,6 @@ Defaults that differ between the trees:
 Limits of `compass advice` for a what-if:
 - ADVICE.md leaves early-handoff points out until jgong5/ATOM#4426 and #4430 close, while `deploy.sh run`
   simulates early handoff with those two defects open;
-- its space file sets no router arguments (`compass/tools/advice/space.py` refuses a `router` block), so a
-  routing what-if runs by hand with `deploy.sh`;
 - it runs only at the head's ATOM digest.
 
 ## 9. Validated with `compass run --check`

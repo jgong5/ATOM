@@ -181,10 +181,18 @@ def test_the_dp_controller_refuses_a_load_aware_method_under_a_run(
     _run(tmp_path)
     monkeypatch.setenv(runfile.ENV, str(tmp_path / "run.json"))
     plugin.general()
-    [(hook, kind)] = [(h, k) for t, h, k in registered if t == plugin.CONTROLLER_INIT]
-    assert kind == "before"
+    runtimes = []
+    rt = SimpleNamespace(start_run=lambda: None)
+    monkeypatch.setattr(plugin, "_runtime", lambda *a: runtimes.append(a) or rt)
+    around = (plugin.CONTROLLER_INIT, "around")
+    [hook] = [h for t, h, k in registered if (t, k) == around]
+    port_args = SimpleNamespace(scheduler_input_ipc_name="ipc://request")
+    manager = SimpleNamespace(workers=[])
+    # The refusal comes before the controller's LP connects to the clock.
     if method == "round_robin":
-        assert hook(object()) is None
+        hook(lambda *a: None, manager, None, port_args)
+        assert len(runtimes) == 1
     else:
         with pytest.raises(ValueError, match=f"--load-balance-method {method}:"):
-            hook(object())
+            hook(lambda *a: None, manager, None, port_args)
+        assert runtimes == []

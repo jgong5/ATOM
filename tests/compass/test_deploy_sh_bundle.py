@@ -183,6 +183,46 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
         assert start["env"]["ATOM_COMPASS_SEED"] == "11"
 
 
+#: Each what-if flag a deployment's replay takes, and the keys its run.json
+#: then states.
+WHAT_IFS = ["--host-additive", "--host-skip", "E", "--kv-blocks-factor", "prefill=2"]
+WHAT_IFS += ["--device-time-factor", "decode=0.5"]
+WHAT_IF = {
+    "host_additive": True,
+    "host.skip": ["E"],
+    "kv_blocks_factor": {"prefill": 2},
+    "device_time_factor": {"decode": 0.5},
+}
+#: A free-tier change of the prefill side's ATOM arguments.
+FREE = ["--long-prefill-token-threshold", "4096"]
+
+
+def test_a_replay_takes_each_what_if_flag_and_a_side_s_and_the_router_s_change(
+    tmp_path, planted, monkeypatch  # noqa: F811
+):
+    monkeypatch.setattr(test_deploy_sh, "UNTIL_S", WAIT_S)
+    words, env = deployment(tmp_path, planted, [[]])
+    b, d = tmp_path / "b", tmp_path / "d"
+    exported = deploy(tmp_path, b, "export", *words, env=env)
+    assert exported.returncode == 0, exported.stderr
+    model = ["--model", str(tmp_path / "DeepSeek-V4-Pro")]
+    changes = ["--prefill", "--", *FREE, "--router", "--", "--policy", "round_robin"]
+
+    _, _, router = served(
+        d, ["--bundle", str(b), *WHAT_IFS, "--", *model, *changes], env
+    )
+
+    assert json.loads((d / "run.json").read_text())["what_if"] == WHAT_IF
+    prefill, decode = (
+        json.loads((d / f"{side}.argv.json").read_text())
+        for side in ("prefill", "decode")
+    )
+    assert prefill[prefill.index(FREE[0]) :][:2] == FREE and FREE[0] not in decode
+    argv = router["argv"]
+    assert argv.count("--policy") == 1
+    assert argv[argv.index("--policy") + 1] == "round_robin"
+
+
 def test_export_resolves_each_instance_under_its_own_env_refusing_one_that_lacks(
     tmp_path, planted  # noqa: F811
 ):

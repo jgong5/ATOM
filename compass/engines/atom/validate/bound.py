@@ -29,9 +29,17 @@ committed copy, as `compass fit device --assume-from` takes them
 the error of projecting it from the other.
 
 A data-parallel step (one with `moe_rows`) is read off every rank's line at
-that step: its `moe_tokens` is the group's scheduled tokens, a dummy rank's
-one, and its `group_prefills` says some rank's line there, not a dummy run,
-holds a prefill row (`step_labels.group_prefills`). Under `--enable-tbo` a
+that step, its group's fields as a fit's sample of it states them
+(`step_labels.label_run`): its `moe_tokens` is the count its line states,
+ATOM's, an empty dummy counting none, or where it states none the group's
+scheduled tokens, a dummy rank's one; a stated count below those tokens
+leaves the dummies' rows out, so its dummies are empty (`empty_dummies`), as
+a simulated run's view states. Its `group_prefills`, `group_tail`,
+`group_dummies` and `group_max_tokens` are read off its ranks' lines there,
+and its `prefill_duty` off its rank's lines before it
+(`step_labels.prefill_duties`), None where one lacks its entry or exit stamp.
+A step on one rank states none of them; every step states its line's
+`group_needs_eager`. Under `--enable-tbo` a
 step's two-batch-overlap split, one rank's included, is the one ATOM's
 prefill rule agrees over its ranks' lines (`features.tbo_split`).
 
@@ -88,11 +96,17 @@ import numpy as np
 
 from compass.cost.cost import fold_parts
 from compass.cost.provenance import Refusal
+from compass.cost.records import group_dummies, group_peaks
 from compass.cost.shape import sum_tokens
 from compass.cost.work import COMM, KERNEL
 from compass.engines.atom.features import tbo_split
 from compass.pricing import BatchView, CostRefused, RequestShape
-from compass.pricing.step.step_labels import group_prefills, group_tokens
+from compass.pricing.step.step_labels import (
+    group_prefills,
+    group_tails,
+    group_tokens,
+    prefill_duties,
+)
 
 PROG = "python -m atom.compass.validate.bound"
 SOURCE = "validate-bound"
@@ -118,19 +132,22 @@ def steps(record, tbo=False, mtp=False):
     seconds. `tbo` is ATOM's `enable_tbo`; `mtp` says the run drafts, which
     any line with `d_target_ns` also says."""
     paths = sorted(Path(record, "steps").glob("dp*[0-9].jsonl"))
-    ranks = [
-        {s["step"]: s for s in map(json.loads, p.read_text().splitlines())}
-        for p in paths
-    ]
+    read = [list(map(json.loads, p.read_text().splitlines())) for p in paths]
+    ranks = [{s["step"]: s for s in lines} for lines in read]
     mtp = mtp or any("d_target_ns" in s for r in ranks for s in r.values())
-    prefills = group_prefills(r.values() for r in ranks)
+    prefills, tails = group_prefills(read), group_tails(read)
+    dummies, peaks = group_dummies(read), group_peaks(read)
+    duties = [
+        {s["step"]: d for s, d in zip(lines, prefill_duties(lines, prefills))}
+        for lines in read
+    ]
     for step in sorted(set().union(*ranks)):
         lines = [r.get(step) for r in ranks]
         whole = None not in lines
-        # num_tokens_across_dp: every rank's scheduled tokens, a dummy's one.
+        # Every rank's scheduled tokens, a dummy's one: an older line's count.
         group = group_tokens(lines)
         split = tbo_split(lines) if tbo and whole else None
-        for path, s in zip(paths, lines):
+        for rank, (path, s) in enumerate(zip(paths, lines)):
             if s is None or s["is_dummy_run"]:
                 continue
             if "d_busy_ns" not in s:
@@ -143,6 +160,7 @@ def steps(record, tbo=False, mtp=False):
             if mtp and "d_target_ns" not in s:
                 yield name, Refusal(SOURCE, UNSPLIT), None
                 continue
+            tokens = group if s.get("moe_tokens") is None else s["moe_tokens"]
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
                 graph_rows=s["rung"],
@@ -153,8 +171,14 @@ def steps(record, tbo=False, mtp=False):
                 target_bs=s.get("target_bs"),
                 produces_output=s["produces_output"],
                 micro_batch_tokens=split,
-                moe_tokens=group if dp else None,
+                moe_tokens=tokens if dp else None,
+                empty_dummies=dp and tokens < group,
+                group_dummies=dummies[step] if dp else 0,
+                group_max_tokens=peaks[step] if dp else None,
+                group_needs_eager=s.get("group_needs_eager", False),
+                group_tail=dp and step in tails,
                 group_prefills=dp and step in prefills,
+                prefill_duty=duties[rank][step] if dp else None,
             )
             measured = s.get("d_target_ns", s["d_busy_ns"])
             if "d_target_ns" in s and s["produces_output"]:

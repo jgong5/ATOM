@@ -378,7 +378,8 @@ import tempfile
 
 import torch
 
-from compass.cost.work import CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
+from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
+from compass.engines import _is
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -1159,13 +1160,6 @@ def _last_stage() -> bool:
     from aiter.dist.parallel_state import get_pp_group
 
     return get_pp_group().is_last_rank
-
-
-def _is(module, *names: str) -> bool:
-    """Whether `module`'s class is, or derives from, a class of `names`."""
-    return any(
-        f"{c.__module__}.{c.__qualname__}" in names for c in type(module).__mro__
-    )
 
 
 def _exactly(module, name: str) -> bool:
@@ -2009,7 +2003,9 @@ def _moe(module, name, parent):
     `ATOM_PCP_MOE_MERGE` folds that group into the MoE group's (`merged`).
     Under expert parallelism over a data-parallel group, `wire` is what
     MoRI's dispatch sends, as ATOM resolves it, and what its combine sends
-    back. A merged MoE's own all-reduce runs over the TP group alone.
+    back; without it, what the group's gather sends, and bf16, which its
+    reduce-scatter sends back. A merged MoE's own all-reduce runs over the TP
+    group alone.
 
     The products read activations at the format of the kernel the method runs.
     Its Triton experts under expert parallelism, and its fused SiLU ones
@@ -2083,7 +2079,17 @@ def _moe(module, name, parent):
         leaves = _is(parent, M3 + "MiniMaxM3MoE")
         reduces = dims[6] > 1 or getattr(parent, "reduce_results", not leaves)
         group = ranks // merge if reduces else 1
-        return Module(name, "moe", dims, fmt, group, fused, act=act, merged=merge > 1)
+        wire = (ACT, ACT)
+        if dims[6] > 1:
+            # A DP gather sends its rows in the method's routed-rows wire, or
+            # as the model made them (`pack_routed_rows`).
+            gathered = sends.dtype if sends else module.moe_config.in_dtype
+            wire = (FORMATS.get(gathered), ACT)
+            if not wire[0]:
+                return None
+        return Module(
+            name, "moe", dims, fmt, group, fused, act=act, wire=wire, merged=merge > 1
+        )
     from atom.model_ops.fused_moe.routed_rows import resolve_routed_rows_wire
 
     mori = config.requested_all2all_backend in ("auto", "mori") and not (

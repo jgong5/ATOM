@@ -85,10 +85,15 @@ import json
 import sys
 from pathlib import Path
 
-from compass.cost.records import LAYOUTS, REUSE, ROUTER, STATES
+from compass.cost.records import LAYOUTS, REUSE, STATES
 from compass.cost.refusal import SizeRefusal
 from compass.engines.atom.advice import size_inputs
-from compass.engines.atom.advice.check import check, layouts, ranks, states
+from compass.engines.atom.advice.check import (
+    check,
+    layouts,
+    ranks,
+    states,
+)
 from compass.engines.atom.run import STEP_ROOFLINE
 from compass.tools.advice import bounds, dashboard, replay, results, simulate, size
 from compass.tools.advice.check import layout_lines, lines, sized, state_lines
@@ -423,7 +428,10 @@ def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
         candidate = candidates[point["candidate"]]
         try:
             got = size_inputs.inputs(
-                Path(state["start"]), expansion["machine"], candidate, point, ROUTER
+                Path(state["start"]),
+                expansion["machine"],
+                candidate,
+                point,
             )
         except SizeRefusal as refusal:
             why = {"why": [str(refusal)], "made_by": [], "points": {}}
@@ -548,7 +556,7 @@ def _lowered(roof: dict, candidate: dict, n: int, lanes, margins: dict) -> size.
         raise ValueError(f"the step-roofline search's start of {name}: {_line(state)}")
     point = next(p for p in expansion["points"] if p["name"] == name)
     at, machine = Path(state["start"]), expansion["machine"]
-    got = size_inputs.inputs(at, machine, candidate, point, ROUTER)
+    got = size_inputs.inputs(at, machine, candidate, point)
     given = size.inputs(got, lanes, expansion["workload"]["traces"])
     mu, itl = bounds.lowered(given.mu.value, given.itl.value, margins)
     m = f", lowered by the roofline's margin {margins['roofline'].value:g}"

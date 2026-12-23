@@ -7,7 +7,9 @@ page goes to OUT/`FILE`, and no other file changes but, as grades below
 says, the reports of the other runs its cell's `GRADES` grades. Every number
 on it is read from a file in OUT, or in the cell holding OUT for its grades
 and its real runs' splits, and a part whose file is missing, or holds nothing
-for it, says so in its place:
+for it, says so in its place. Its title names the run simulated or real, a
+what-if run's ending ``what-if: <keys>``, each what-if key its run file sets
+(`run.what_if`). Its parts:
 
 - the run: simulated, by which backend, or real; one instance, or a
   deployment's two sides, their KV link and the router's arguments; each
@@ -60,6 +62,7 @@ from compass.engines.atom.run import (
     STEP_LINEAR,
     STEP_STUB,
     SUMMARY_FILE,
+    what_if,
 )
 from compass.tools.report import curves, ops, prometheus
 
@@ -477,6 +480,8 @@ def page(run) -> str:
     path = run / SUMMARY_FILE
     summary = read_json(path) if simulated and path.is_file() else None
     title = f"{run.name}: a {'simulated' if simulated else 'real'} run"
+    if keys := simulated and what_if(meta["run_file"]):
+        title += f", what-if: {', '.join(keys)}"
     parts = [
         _part("Run", _run, run, meta),
         _part("Law sources", _laws, meta.get("run_file")),

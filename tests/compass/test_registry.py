@@ -4,8 +4,8 @@
 
 """`build_backend` reads a run file by today's rules and builds, at each site
 that builds a backend, the backend type and step cost the site's own
-constructor gave for the same fixture; a run file carrying memory readings
-needs no store.
+constructor gave for the same fixture; a run file's device time factor wraps
+whatever the rules build; a run file carrying memory readings needs no store.
 """
 
 import dataclasses
@@ -41,6 +41,8 @@ from atom.compass.calib import columns
 from atom.compass.calib.engine import Law
 from atom.compass.run import memory
 from compass.cost.deployment import Deployment
+from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
+from compass.cost.device_time_factor import DeviceTimeFactorBackend
 from compass.engines.atom import topology
 from compass.pricing import build_backend
 
@@ -107,6 +109,22 @@ def test_two_keys_or_none_refuse_naming_them(run, named):
         build_backend(run, ROOFED)
 
 
+def test_a_device_time_factor_wraps_whatever_the_rules_build():
+    """On the decode side every step takes the decode factor; what callers read
+    of the backend beside its price is the fallback's."""
+    decoding = dataclasses.replace(ROOFED, side="D")
+    base = {"step_linear": law(), "step_roofline": True}
+
+    built = build_backend(base | {DEVICE_TIME_FACTOR: {"decode": 0.8}}, decoding)
+
+    assert type(built) is DeviceTimeFactorBackend
+    assert type(built.inner) is StepFallbackBackend
+    assert type(built.first) is StepLinearBackend and built.roofline.idle_group is None
+    unscaled = build_backend(base, decoding)
+    for v in IN_HULL:
+        assert built.price(v).seconds == pytest.approx(0.8 * unscaled.price(v).seconds)
+
+
 def test_a_step_roofline_that_is_not_a_bool_refuses():
     with pytest.raises(TypeError, match="step_roofline is 'yes'; it is true"):
         build_backend({"step_roofline": "yes"}, ROOFED)
@@ -131,6 +149,18 @@ def test_the_runner_s_step_linear(monkeypatch, tmp_path):
     installed = _installed(monkeypatch, tmp_path, step_linear=law())
 
     same(installed, StepLinearBackend(StepLinearLaw(law())))
+
+
+def test_the_runner_s_step_linear_under_a_device_time_factor(monkeypatch, tmp_path):
+    """One server: a step with a prefill row takes the prefill factor."""
+    factor = {DEVICE_TIME_FACTOR: {"prefill": 0.5}}
+    installed = _installed(monkeypatch, tmp_path, step_linear=law(), **factor)
+
+    assert type(installed) is DeviceTimeFactorBackend and installed.side is None
+    base = StepLinearBackend(StepLinearLaw(law()))
+    for v in IN_HULL:
+        f = 0.5 if v.prefill else 1.0
+        assert installed.price(v).seconds == pytest.approx(f * base.price(v).seconds)
 
 
 def test_the_runner_s_step_stub(monkeypatch, tmp_path):

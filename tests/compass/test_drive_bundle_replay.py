@@ -34,7 +34,7 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts.store import ENTRY_FILE, recording
 from atom.compass.drive import run as drive_run
 from atom.compass.spec import layers
-from compass.cost.records import RUN_FILE
+from compass.cost.records import RUN_FILE, RUN_JSON
 from compass.engines.atom.drive import bundle, runfile, serve
 
 #: A server start, which `served` replaces.
@@ -230,15 +230,7 @@ BESIDE = {
         ["--coverage x here, none", "--step-roofline here, none in the bundle"],
     ),
     "the store": (["--store", "s"], None, ["--store s here, --store {b}/store"]),
-    "an ATOM argument": (
-        [],
-        ["--model", "m", "--max-num-seqs", "4"],
-        [
-            "-- --model m --max-num-seqs 4 beside",
-            "arguments --model {{model}} --method",
-        ],
-    ),
-    "no model": ([], [], ["give -- --model DIR alone"]),
+    "no model": ([], [], ["names no model: give -- --model DIR"]),
     "join": (["--join", "run.json"], None, ["refuses --join"]),
     "export": (["--export", "e"], None, ["refuses --export"]),
 }
@@ -313,3 +305,90 @@ def test_a_datasheet_this_tree_holds_apart_from_the_export_s_moves_machine(
         drive_run.main(replaying(b, "--check", atom=source.atom[:2]))
 
     assert f"from its export's at machine{bundle.MOVED}" in str(refused.value)
+
+
+#: The planted server, which first writes its arguments where `SEEING` writes
+#: its environment.
+ARGUING = (
+    "import json, os, sys\n"
+    'json.dump(sys.argv, open(os.environ["PLANTED_ENV"], "w"))\n'
+) + test_drive_trace_steps.PLANTED
+#: A free-tier change: ATOM's scheduler reads it, and no key of the bundle's.
+FREE = ["--long-prefill-token-threshold", "4096"]
+#: Each change a replay takes, by what-if key: its run flags, the ATOM
+#: arguments after the model, and the what-if keys its run.json states.
+CHANGES = {
+    "free tier": ([], FREE, {}),
+    "host_additive": (["--host-additive"], [], {"host_additive": True}),
+    "host.skip": (["--host-skip", "E,W_pre"], [], {"host.skip": ["E", "W_pre"]}),
+    "device_time_factor": (
+        ["--device-time-factor", "decode=0.5"],
+        [],
+        {"device_time_factor": {"decode": 0.5}},
+    ),
+    "kv_blocks_factor": (["--kv-blocks-factor", "2"], [], {"kv_blocks_factor": 2}),
+}
+
+
+@pytest.mark.parametrize("case", ["free tier", *compass_run.WHAT_IF])
+def test_a_free_tier_change_and_each_what_if_flag_replay_beside_the_bundle(
+    case, exported, source, tmp_path, monkeypatch  # noqa: F811
+):
+    b, _ = exported
+    flags, atom, what_if = CHANGES[case]
+    seen = planted(tmp_path, monkeypatch)
+    plant_module(tmp_path, monkeypatch, ARGUING)
+    out = tmp_path / "out"
+
+    drive_run.main(
+        replaying(b, "--out", str(out), *flags, atom=[*source.atom[:2], *atom])
+    )
+
+    assert json.loads((out / RUN_JSON).read_text())["what_if"] == what_if
+    argv = json.loads(seen.read_text())
+    if atom:
+        assert argv[argv.index(atom[0]) :][:2] == atom
+
+
+def test_a_change_that_moves_a_key_refuses_naming_it_before_any_server(
+    exported, source, tmp_path, monkeypatch  # noqa: F811
+):
+    b, _ = exported
+    config = drive_run._config([])
+
+    def configured(atom_args, arch=None):
+        """The bundle's config, at the max_num_seqs ATOM's arguments give."""
+        held = SimpleNamespace(**vars(config))
+        held.max_num_seqs = runfile._engine_args(atom_args).max_num_seqs
+        return held
+
+    monkeypatch.setattr(drive_run, "_config", configured)
+    moved = [*source.atom[:2], "--max-num-seqs", str(config.max_num_seqs + 16)]
+
+    with pytest.raises(ValueError) as refused:
+        drive_run.main(replaying(b, "--out", str(tmp_path / "out"), atom=moved))
+
+    said = str(refused.value)
+    assert "lacking memory readings: missing" in said, said
+    assert f'"max_num_seqs": {config.max_num_seqs + 16}' in said, said
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_what_if_flag_leaves_the_seal_as_it_was(
+    exported, source, monkeypatch  # noqa: F811
+):
+    b, _ = exported
+    named = _document_changed(b, source, monkeypatch)
+
+    with pytest.raises(ValueError) as refused:
+        drive_run.main(replaying(b, "--out", str(b.parent / "out"), "--host-additive"))
+
+    assert all(words in str(refused.value) for words in named), refused.value
+
+
+def test_a_change_replaces_each_argument_it_gives_with_its_values():
+    bundled = ["--model", "m", "--policy", "random", "--dp-aware", "-tp", "8"]
+    bundled += ["--offset", "-1", "--sizes", "1", "2"]
+    change = ["--policy", "round_robin", "-tp=4", "--offset", "2", "--sizes", "4"]
+
+    assert bundle._changed(bundled, change) == ["--model", "m", "--dp-aware", *change]
