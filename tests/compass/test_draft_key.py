@@ -132,8 +132,9 @@ def test_entries_taken_with_one_draft_hold_with_it_and_refuse_the_other(
     theirs, ours = keyed(taken.config)[DRAFT], keyed(here)[DRAFT]
     assert f"{DRAFT} {theirs!r} in the law and {ours!r} here" in out
     assert f"fitted under another ['engine.{DRAFT}']" in out
-    nearest = out.split("the nearest entry differs in engine_config")[1]
-    assert f'"{DRAFT}": "{theirs}"' in nearest.split(" there)")[0]
+    assert (
+        f"the nearest entry differs in engine_config.{DRAFT} ({theirs!r} there)" in out
+    )
 
 
 def test_a_step_grid_bundle_taken_with_one_draft_refuses_the_other(
