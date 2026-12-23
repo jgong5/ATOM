@@ -3,7 +3,7 @@
 
     PYTHONPATH=<tree> python3 -P draft_seq.py --width W [--width ...] --context C --llc-mib M
         --gpu G --store S --out DIR [--rounds N] [--verify W=MS ...] -- ATOM_ARGS
-    python3 draft_seq.py --report DIR
+    python3 draft_seq.py --report DIR [PRICED_BY_W]
     PYTHONPATH=<tree> python3 -P draft_seq.py --reprice DIR REPRICE_ARGS... -- ATOM_ARGS
 
 On one GPU, at each decode width W (a drafter's graph width, its step's rung),
@@ -23,7 +23,8 @@ that refuses alone (a collective, on one rank) is left out of the sequence.
 Each W's record goes to DIR/W<W>.json.
 
 `--report` prints, per W, each op kind's time a pass alone and in sequence
-(median and range over the rounds), a kind holding 5% of the pass alone
+(median and range over the rounds), and given `--reprice`'s
+`priced_by_w.json` its store's price a pass, a kind holding 5% of the pass alone
 starred: a `Par` counts as its longest branch alone, its time in sequence
 split over that branch's kinds pro rata to their times alone.
 
@@ -237,8 +238,11 @@ def kinds(rec) -> tuple[dict, dict]:
     return a, s
 
 
-def report(rec) -> str:
+def report(rec, stored=None) -> str:
+    """`--report`'s lines for one W's record; `stored`, a store's priced
+    seconds a pass by kind at W (`priced_by_w.json`'s), adds that column."""
     a, s = kinds(rec)
+    stored = {k: x * 1e9 for k, x in (stored or {}).items()}
     pass_a = sum(t for k, t in a.items() if k != "par")
     pass_s = [
         sum(v[r] for k, v in s.items() if k != "par") for r in range(len(rec["rounds"]))
@@ -264,6 +268,7 @@ def report(rec) -> str:
         )
     lines.append(
         f"   {'kind (us a pass)':<66}{'alone':>8}{'in seq':>8}  {'range':<13}seq/alone"
+        + f"{'stored':>8}" * bool(stored)
     )
     for k in sorted(a, key=lambda k: -a[k]):
         v, star = s[k], "*" if k != "par" and a[k] >= STAR * pass_a else " "
@@ -271,6 +276,7 @@ def report(rec) -> str:
         lines.append(
             f"  {star}{k[:65]:<66}{a[k] / 1e3:8.1f}{statistics.median(v) / 1e3:8.1f}"
             f"  {min(v) / 1e3:5.1f}-{max(v) / 1e3:<6.1f}{ratio:9.2f}"
+            + f"{stored.get(k, 0.0) / 1e3:8.1f}" * bool(stored)
         )
     return "\n".join(lines)
 
@@ -303,6 +309,7 @@ def reprice(argv: list[str]) -> None:
         for t in cost.draft_terms:
             kind = t.name.removeprefix("draft ").removeprefix("op.")
             kind = kind.removesuffix(".price_list")
+            kind = "par" if kind == "par.resource_bound" else kind  # the floor
             priced[w][kind] += t.seconds
             f = factors[w].get(kind, 1.0)
             by = {b: x * f for b, x in t.by_bound.items()}
@@ -331,11 +338,13 @@ def reprice(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--report":
+    if sys.argv[1] == "--report":  # --report DIR [PRICED_BY_W]
+        by = json.loads(Path(sys.argv[3]).read_text()) if sys.argv[3:] else {}
         for f in sorted(
             Path(sys.argv[2]).glob("W*.json"), key=lambda f: int(f.stem[1:])
         ):
-            print(report(json.loads(f.read_text())))
+            at = by.get(f.stem[1:], {}).get("priced_s")
+            print(report(json.loads(f.read_text()), at))
     elif sys.argv[1] == "--reprice":
         reprice(sys.argv[2:])
     else:
