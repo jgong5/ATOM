@@ -787,8 +787,8 @@ def test_a_chunked_record_replays_on_the_run_s_decisions():
     """`replay_chunked` decides a record's writes with `chunk_writes`, the
     run's function, from its stamps: two transfers to one decode target take
     one link in order; the record's own chunks come back beside them."""
-    from atom.compass.kv.transfer import TransferModel
     from atom.compass.parity.writes import replay_chunked
+    from compass.cost.kv_transfer import TransferModel
 
     s = 10**9
     model = TransferModel(latency_s=0.5, bandwidth_bytes_per_s=1.0, bytes_per_block=1)

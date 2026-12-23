@@ -33,7 +33,6 @@ from atom.compass.kv.connector import (
     WRITE_REQ_KEY,
     SimulatedKVConnectorScheduler,
 )
-from atom.compass.kv.transfer import Link, TransferModel
 from atom.compass.runner import overrides
 from atom.compass.runner.overrides import RunnerRefusal
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
@@ -41,6 +40,7 @@ from atom.model_engine.async_proc import AsyncIOProcManager
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from compass.cost.fallback import StepFallbackBackend
+from compass.cost.kv_transfer import Link, TransferModel
 from compass.engines.atom.topology import prefill_decode_table
 
 #: Seconds per byte a forward pays for a Store load beside it (7.9 ms per GB).

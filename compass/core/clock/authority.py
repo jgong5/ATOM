@@ -201,6 +201,14 @@ grows, so the stage may answer its own NER for a daemon deadline at or below
 it; and its own NER, as its TARs, may pass its ceiling up to the ceiling less
 the cycle term while its sends since the grant allow (`_replay`).
 
+An LP with members states a send floor as a whole: each member states its own
+with its TAR or NER, and the LP's is in force while every member's latest one
+states one, the least of them. As a quiet stage's, it covers every channel out
+of the LP, every channel in is a trigger, and a send logged under it, by any
+member, aborts the run. A trigger released to the LP voids its floor and every
+member's statement, so none made before the release completes a later floor. A decode group states one at a step every rank of it
+idles (the run file's ``decode_idle_floor``, `LPRuntime.advance_group`).
+
 Under `NER_WIDE` (opt-in), every engine LP with no offering channel into it
 (`ner_wide_lps`; engine-D of a prefill-decode run, a pipeline's later stages)
 gets the same for its NERs, without a floor: its grants with a ceiling carry
@@ -604,10 +612,17 @@ class ClockAuthority:
         # Under `NER_WIDE`: the engine LPs answering their own NERs past the
         # ceiling (none unless set).
         self._ner_wide = ner_wide_lps(channels, self._ids, ner_wide)
-        for i in self._pp_quiet:
+        # An LP with members states its floor as a whole (`on_request`), and
+        # it covers and is voided as a quiet stage's is.
+        grouped = (channels.registry.require(lp) for lp in members or ())
+        for i in (*self._pp_quiet, *grouped):
             self._covered[i] = dict.fromkeys(c.name for c in channels.channels_from(i))
             self._triggers[i] = dict.fromkeys(c.name for c in channels.channels_into(i))
         self._floor = {}  # LP -> its send floor in force
+        # LP with members -> member -> the floor its latest TAR or NER stated, or None
+        self._stated = {}
+        # LP -> its earliest unreleased trigger (`_trigger_pending`), once read
+        self._tfirst = {}
         # i -> (j, D(j->i), D over a covered first hop, D over any other)
 
         def first_hop(j, i, covered):
@@ -805,9 +820,10 @@ class ClockAuthority:
         ``(channel, t)``, each a promise of no send on that promising channel
         out of `lp` before `t`, binding the sends logged after this request;
         a ``PROMISE`` makes them alone, with its send log, and gets no reply.
-        `floor` is a TAR's or NER's send floor (no member's): no message on a
-        covered channel out of `lp` departs before it until a trigger is
-        released to `lp`; ``None`` states none.
+        `floor` is a TAR's or NER's send floor: no message on a covered
+        channel out of `lp` departs before it until a trigger is released to
+        `lp`; ``None`` states none. A member states its own, and the LP's is
+        in force while every member's latest TAR or NER states one.
         Returns the replies made due, as ``(lp, G, released)`` in the order
         issued, where ``released`` maps each channel into that LP to its newly
         released ``(seq, arrival)`` pairs; a member's reply is addressed
@@ -892,11 +908,20 @@ class ClockAuthority:
             self._refuse_unjoinable(lp, member, kind, t)
         for name, seq, arrival in log:
             self._register(lp, name, seq, arrival, member)
-        if member is None and kind in (TAR, NER):
+        if kind in (TAR, NER):
+            if floor is not None:
+                floor = _seconds(floor, False, "the send floor of {}", lp)
+            if member is not None:
+                # A group's floor is in force while every member's latest TAR
+                # or NER states one: the least of them.
+                stated = self._stated.setdefault(lp, {})
+                stated[member] = floor
+                whole = len(stated) == len(members) and None not in stated.values()
+                floor = min(stated.values()) if whole else None
             if floor is None:
                 self._floor.pop(lp, None)
             else:
-                self._floor[lp] = _seconds(floor, False, "the send floor of {}", lp)
+                self._floor[lp] = floor
         if self.timeline is not None:
             self._sent[lp] += map(tuple, log)
         for name, at in promises:  # binding only the sends logged after them
@@ -1146,8 +1171,7 @@ class ClockAuthority:
                 f"{channel.lookahead_s}: the promise was broken"
             )
         elif (
-            member is None
-            and name in self._covered[lp]
+            name in self._covered[lp]
             and (h := self._floor.get(lp)) is not None
             and a < h + channel.lookahead_s
         ):
@@ -1174,6 +1198,8 @@ class ClockAuthority:
             self._horizon = max(self._horizon, a)
             self._next_seq[name] = seq + 1
             j = channel.target
+            if j in self._tfirst and name in self._triggers[j]:
+                self._tfirst[j] = min(self._tfirst[j], a)
             state = self._state[j]
             # N[j] is the least of terms this arrival joins: `_n(j)` read with
             # the arrival, as N is kept current. Into an LP with quiet channels
@@ -1345,29 +1371,42 @@ class ClockAuthority:
     def _floored_terms(self, i: LpId) -> tuple[tuple[LpId, float], ...]:
         """`_row(i)`'s terms of the LPs `i` reads directly, while a send floor
         in force may raise some of them (`_floored`)."""
-        nv, floor, refined = self._nv, self._floor, self._floored[i]
+        nv, refined = self._nv, self._floored[i]
         out = []
         for j, d in self._from[i]:
-            n = term = nv[j]
-            term += d
-            if j in refined and (h := floor.get(j)) is not None and h > n:
-                # j sends into an engine no earlier than its floor or its
-                # earliest trigger, and never below its N; the term stays
-                # no less than its unrefined one.
-                reacts = min(h, self._trigger_pending(j))
-                if reacts > n:
-                    dc, du = refined[j]
-                    term = max(term, min(reacts + dc, n + du))
+            n = nv[j]
+            term = n + d
+            if j in refined:
+                term = self._raised(j, n, term, refined[j])
             out.append((j, term))
         return tuple(out)
 
+    def _raised(self, j: LpId, n: float, term: float, hops: tuple) -> float:
+        """`term`, `j`'s ``N[j] + D(j->i)`` at ``N[j]`` = `n`, raised by `j`'s
+        send floor in force: `j` sends on a covered channel no earlier than
+        its floor or its earliest trigger, and never below its N; the term
+        stays no less than its unrefined one. `hops` are `j`'s distances to
+        `i` over a covered first hop and over any other (`_floored`)."""
+        h = self._floor.get(j)
+        if h is None or h <= n:
+            return term
+        reacts = min(h, self._trigger_pending(j))
+        if reacts <= n:
+            return term
+        dc, du = hops
+        return max(term, min(reacts + dc, n + du))
+
     def _trigger_pending(self, j: LpId) -> float:
-        """The earliest unreleased message on a channel into `j` that voids its floor."""
-        pending = self._undelivered
-        return min(
-            (a for n in self._triggers[j] for a in pending[n].values()),
-            default=math.inf,
-        )
+        """The earliest unreleased message on a channel into `j` that voids its
+        floor, kept from its first reading until `j`'s next grant."""
+        first = self._tfirst.get(j)
+        if first is None:
+            pending = self._undelivered
+            first = self._tfirst[j] = min(
+                (a for n in self._triggers[j] for a in pending[n].values()),
+                default=math.inf,
+            )
+        return first
 
     def _lbts(self, i: LpId) -> float:
         """The least of `_row(i)`'s terms, summed in place without building
@@ -1403,16 +1442,18 @@ class ClockAuthority:
         """`_lbts(i)` if `i`, waiting at `n`, is due (``n < _lbts(i)``), else
         None, as soon as one term is at or below `n`. The term that last
         held `i` there is tried first, as it mostly still does. Each term is
-        the sum `_lbts` makes, and the least is taken in its order. With a
-        send floor in force that may raise one of its terms, `_lbts` decides."""
-        if self._floor and self._floored[i]:
-            least = self._lbts(i)
-            return least if n < least else None
+        the sum `_lbts` makes, and the least is taken in its order; a send
+        floor in force raises a term as `_floored_terms` does."""
+        # The terms a floor in force may raise, else None.
+        raised = self._floored[i] if self._floor else None
         nv, starts, held = self._nv, self._starts, self._held_by.get(i)
         if held is not None:
             lead, j, x = held
             if lead is None:
-                if nv[j] + x <= n:
+                term = nv[j] + x
+                if raised and j in raised:
+                    term = self._raised(j, nv[j], term, raised[j])
+                if term <= n:
                     return None
             elif lead:
                 st = starts.get(j)
@@ -1424,6 +1465,8 @@ class ClockAuthority:
         least = math.inf
         for j, d in self._from[i]:
             term = nv[j] + d
+            if raised and j in raised:
+                term = self._raised(j, nv[j], term, raised[j])
             if term <= n:
                 self._held_by[i] = (None, j, d)
                 return None
@@ -1678,10 +1721,14 @@ class ClockAuthority:
             for name, msgs in released.items():
                 if msgs:
                     live[cls[name][1]] = None
-        if i in self._floor and any(
+        self._tfirst.pop(i, None)
+        if (i in self._floor or i in self._stated) and any(
             msgs for name, msgs in released.items() if name in self._triggers[i]
         ):
-            del self._floor[i]  # a trigger it is given voids its floor
+            # A trigger it is given voids its floor, and each member's
+            # statement of one, in force or not yet.
+            self._floor.pop(i, None)
+            self._stated.pop(i, None)
         if i in self._paired_groups:  # the calls it is to answer
             reply_of, out = self._reply_of, self._unanswered
             for name, msgs in released.items():
@@ -1956,6 +2003,7 @@ class ClockAuthority:
         self._starts.clear()
         self._tar_wide.clear()
         self._floor.clear()
+        self._stated.clear()
         clocks, grants = tuple(self._now.items()), dict(self.grants)
         diagnostics = self.diagnostics - self._diagnosed
         served = dict(self.requests_served)

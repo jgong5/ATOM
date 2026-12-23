@@ -131,9 +131,11 @@ def leave(path):
 
 if "PLANTED_LEAVE" in os.environ:
     threading.Thread(target=leave, args=(os.environ["PLANTED_LEAVE"],), daemon=True).start()
-# As atomesh does, it asks each instance first, through any proxy the environment names.
+# As atomesh does, it asks each instance first, through any proxy the environment names,
+# and waits for its answer: deploy.sh's WAIT_S bounds the router's start, and a read
+# bound of its own (10 s) failed on loaded gate nodes.
 for flag in ("--prefill", "--decode"):
-    urllib.request.urlopen(argv[argv.index(flag) + 1] + "/health", timeout=10)
+    urllib.request.urlopen(argv[argv.index(flag) + 1] + "/health")
 # Then it logs how many workers it registered: PLANTED_WORKERS ("none": no
 # line), else each DP rank of the instances, read off the run file beside its log.
 count = os.environ.get("PLANTED_WORKERS")

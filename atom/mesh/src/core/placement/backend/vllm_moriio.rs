@@ -57,15 +57,23 @@ impl VllmMoriioAdapter {
                 return Err(format!("invalid MoRI-IO {key}"));
             }
         }
-        if kv["tp_size"].as_u64().is_none_or(|size| size == 0)
-            || kv["remote_dp_size"].as_u64() != Some(1)
-            || !matches!(kv["remote_dp_size_local"].as_u64(), Some(0 | 1))
-            || kv["remote_dp_rank"].as_u64() != Some(0)
-            || kv["remote_dp_rank_override"] != true
-        {
-            return Err(
-                "MoRI-IO READ requires explicit TP metadata and DP=1 rank ownership".into(),
-            );
+        for key in ["tp_size", "remote_dp_size"] {
+            if kv[key].as_u64().is_none_or(|size| size == 0) {
+                return Err(format!("MoRI-IO READ requires {key} of at least 1"));
+            }
+        }
+        let dp_size = kv["remote_dp_size"].as_u64();
+        let dp_rank = kv["remote_dp_rank"].as_u64();
+        if dp_rank.is_none() || dp_rank >= dp_size {
+            return Err("MoRI-IO READ requires remote_dp_rank below remote_dp_size".into());
+        }
+        // vLLM states 0 when it does not know how many of the ranks its node holds.
+        let dp_size_local = kv["remote_dp_size_local"].as_u64();
+        if dp_size_local != Some(0) && dp_size_local != dp_size {
+            return Err("MoRI-IO READ requires remote_dp_size_local of 0 or remote_dp_size".into());
+        }
+        if kv["remote_dp_rank_override"] != true {
+            return Err("MoRI-IO READ requires remote_dp_rank_override to be true".into());
         }
         let groups = kv["remote_block_ids"]
             .as_array()
@@ -91,8 +99,9 @@ impl BackendAdapter for VllmMoriioAdapter {
         }
     }
 
-    /// DP=1 is a deployment rule, checked by config validation (no DP-aware
-    /// workers) and, for P, by the metadata P returns (`validate_decode_kv`).
+    /// A side's DP ranks stay behind its one URL: config validation refuses
+    /// DP-aware workers, and the metadata P returns names the rank that ran
+    /// (`validate_decode_kv`).
     fn prepare_pair(
         &self,
         _prefill: &dyn Worker,
@@ -224,6 +233,46 @@ mod tests {
             assert!(
                 VllmMoriioAdapter::validate_decode_kv(&kv, &context()).is_err(),
                 "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn moriio_accepts_any_rank_of_a_prefill_dp_group() {
+        let with = |fields: Value| {
+            let mut kv = metadata();
+            kv["remote_dp_size"] = json!(2);
+            kv["remote_dp_size_local"] = json!(2);
+            for (key, value) in fields.as_object().unwrap() {
+                kv[key] = value.clone();
+            }
+            kv
+        };
+        let decode_kv = |kv: &Value| {
+            VllmMoriioAdapter.decode_kv_from_prefill(&json!({"kv_transfer_params": kv}), &context())
+        };
+        for fields in [
+            json!({"remote_dp_rank": 0}),
+            json!({"remote_dp_rank": 1}),
+            json!({"remote_dp_rank": 1, "remote_dp_size_local": 0}),
+        ] {
+            let kv = with(fields);
+            assert_eq!(decode_kv(&kv).unwrap(), kv);
+        }
+        for (key, bad) in [
+            ("remote_dp_rank", json!(2)),
+            ("remote_dp_rank", json!(3)),
+            ("remote_dp_rank", json!(null)),
+            ("remote_dp_size", json!(0)),
+            ("remote_dp_rank_override", json!(false)),
+            ("remote_dp_rank_override", json!(null)),
+            ("remote_dp_size_local", json!(1)),
+            ("remote_dp_size_local", json!(3)),
+        ] {
+            let error = decode_kv(&with(json!({key: bad}))).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("requires {key} ")),
+                "{key} {bad}: {error}"
             );
         }
     }
