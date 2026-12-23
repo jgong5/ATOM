@@ -10,7 +10,7 @@
 #   writes:R  on the P node, the KV link of record R from its solo writes (tools/writes_clean.py,
 #             tools/writes_fit.py, #5333's) into OUT/fits/R/link.json
 # Stops at the first step that fails. From go.sh: PNODE DNODE DCONT PB P_GPU D_GPU P_NICS OWNER_NUMA
-# OWNER_NIC T. Out: OUT on the AAC home, its steps' logs beside them, OUT/rec.log. From #5333's rec.sh,
+# OWNER_NIC T; RAILS (default 14: the smoke on 55+40 logged 14 PD_RAIL_READY lines). Out: OUT on the AAC home, its steps' logs beside them, OUT/rec.log. From #5333's rec.sh,
 # its sed patch rewritten for the pin's record.sh.
 set -u
 K=$(cd "$(dirname "$0")" && pwd) H=/shared/amdgpu/home/xingjche_qle
@@ -25,7 +25,7 @@ IP=$(ssh $SSHO "mi355-gpu-$PNODE" "$(declare -f src); src") DIP=$(ssh $SSHO "mi3
 [ -n "$IP" ] && [ -n "$DIP" ] || { echo "rec: no node address (P $IP, D $DIP)"; exit 1; }
 DON="ssh $SSHO mi355-gpu-$DNODE podman exec $DCONT"
 export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
-export WAIT_S=${WAIT_S:-1800} PYTHONPATH=$T STORE PREFILL_GPU=$P_GPU DECODE_GPU=$D_GPU RAILS=${RAILS:-8}
+export WAIT_S=${WAIT_S:-1800} PYTHONPATH=$T STORE PREFILL_GPU=$P_GPU DECODE_GPU=$D_GPU RAILS=${RAILS:-14}
 export PREFILL_KV_EXTRA="{\"proxy_ip\": \"$IP\"}" DECODE_KV_EXTRA="{\"proxy_ip\": \"$DIP\"}"
 export "CLOCK_PAIR_PREFIX_${DIP//./_}=ssh $SSHO mi355-gpu-$DNODE"
 UNIT=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"]["store_unit_bytes"])' "$CONFIG")
