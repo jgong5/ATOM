@@ -38,9 +38,10 @@ most the view's tokens: the op-level backend hands a `ROUTED` leaf of a
 drafter's pass that does not run the step's tokens the view of its own rows.
 With a reach table (`live_reach`), a decode step's routed experts reach only
 the share of uniform routing's activated experts that live routing reaches at
-the step's rung, for each routing the table states (`live_share`); a decode
-step's routed leaf whose routing and rung the table states no share for is
-refused, naming both.
+its real routed rows' bin, else at the step's rung, for each routing the table
+states (`live_share`); a decode step's routed leaf whose routing and rung the
+table states no share for, and whose rows no bin holds, is refused, naming
+both.
 
 DeepSeek-V4.1's sparse attention and indexer scorers read their entries at the
 geometry their leaf states, over the queries the leaf holds (`_last`): a
@@ -51,6 +52,7 @@ from __future__ import annotations
 
 import bisect
 import inspect
+import itertools
 import math
 from dataclasses import replace
 
@@ -276,32 +278,52 @@ def _dp_exchange(op, view, tp, kv) -> Work:
 
 
 def live_reach(table: dict | None) -> dict:
-    """A reach table as a run file holds it, by (experts, top k), each
-    rung's share of uniform routing's activated experts that live routing
-    reaches: its ``decode`` lists each routing's ``experts`` and ``top_k`` and,
-    by the rung a decode step replays, that share (``rungs``), 1 where its
-    points were drawn uniformly. None holds none; a table that lists no
-    ``decode`` routing is refused."""
+    """A reach table as a run file holds it, by (experts, top k), the share of
+    uniform routing's activated experts that live routing reaches: its
+    ``decode`` lists each routing's ``experts`` and ``top_k`` and, by the rung
+    a decode step replays, that share (``rungs``), 1 where its points were
+    drawn uniformly, and by (least, most), the share at the real rows a decode
+    step routes that a bin of them holds (``bins``, each its ``rows`` and
+    ``share``). None holds none; a table that lists no ``decode`` routing is
+    refused, and one whose bins of a routing overlap."""
     if table is None:
         return {}
     if not table.get("decode"):
         raise ValueError("the reach table lists no decode routing")
     return {
-        (r["experts"], r["top_k"]): {int(b): float(s) for b, s in r["rungs"].items()}
-        for r in (table or {}).get("decode", ())
+        (r["experts"], r["top_k"]): {
+            **_bins(r.get("bins", ())),
+            **{int(b): float(s) for b, s in r["rungs"].items()},
+        }
+        for r in table["decode"]
     }
 
 
-def live_share(reach: dict | None, view, experts: int, k: int) -> float:
+def _bins(bins) -> dict:
+    """A routing's bins of real rows, each its share by (least, most);
+    refused where two overlap."""
+    held = sorted((*b["rows"], float(b["share"])) for b in bins)
+    for (_, most, _), (least, _, _) in itertools.pairwise(held):
+        if least <= most:
+            raise ValueError(f"the reach table's bins overlap at {least} rows")
+    return {(least, most): share for least, most, share in held}
+
+
+def live_share(reach: dict | None, view, experts: int, k: int, rows: int) -> float:
     """The share of uniform routing's activated experts `reach`
     (`live_reach`) states live routing over `experts` at top `k` reaches on a
-    decode step at `view`'s rung, its width where it replayed none; 1 with no
-    table and for a step with a prefill row. A decode step whose routing and
-    rung the table states no share for is refused, naming both."""
+    decode step routing `rows` real rows: a bin's that holds them, else its
+    rung's, its width where it replayed none; 1 with no table and for a step
+    with a prefill row. A decode step whose routing and rung the table states
+    no share for, and whose rows no bin holds, is refused, naming both."""
     if not reach or view.prefill:
         return 1.0
+    shares = reach.get((experts, k), {})
+    for at, share in shares.items():
+        if isinstance(at, tuple) and at[0] <= rows <= at[1]:
+            return share
     rung = view.graph_rows or len(view.requests)
-    share = reach.get((experts, k), {}).get(rung)
+    share = shares.get(rung)
     if share is None:
         raise _Unpriced(
             f"the reach table states no live share for routing over {experts} "
@@ -316,10 +338,10 @@ def _routing(view, tokens, k, experts, ranks, reach=None):
     routed to `k` of `experts` spread over `ranks`, an expectation under
     uniform routing: the busiest rank's expected share under expert
     parallelism; the experts at a decode step at `reach`'s live share of
-    them (`live_share`)."""
+    them at its distinct rows (`live_share`)."""
     real, distinct = routing_rows(view, tokens)
     groups = activated_experts(experts, k, distinct)
-    groups *= live_share(reach, view, experts, k)
+    groups *= live_share(reach, view, experts, k, distinct)
     if ranks == 1:
         return real * k, groups
     return max_rank_load(real, k, experts, ranks), groups / ranks

@@ -2,12 +2,13 @@
 """With a reach table, a decode step's routed experts read the weights of the
 share of uniform routing's activated experts that live routing reaches at the
 step's rung, as the table states it for their routing, uniform routing's where
-it states 1; a decode step's routing or rung the table states no share for is
-refused by name, and a table that lists no decode routing; a prefill step
-reads uniform routing's. A `resource_bound` `Par`'s roofline
-sums that work, so under a price list its longest listed branch stands where
-the roofline over uniform work would have passed it. A run file's
-``--reach`` reaches the backend `run.op_graph` builds.
+it states 1, or at the bin that holds the step's real routed rows, before its
+rung's; a decode step's routing or rung the table states no share for is
+refused by name, and a table that lists no decode routing or whose bins
+overlap; a prefill step reads uniform routing's. A `resource_bound` `Par`'s
+roofline sums that work, so under a price list its longest listed branch
+stands where the roofline over uniform work would have passed it. A run
+file's ``--reach`` reaches the backend `run.op_graph` builds.
 """
 
 import json
@@ -24,6 +25,7 @@ from atom.compass import run as compass_run
 from atom.compass.backends.op_graph import OpGraphBackend
 from atom.compass.backends.op_work import live_reach, work
 from atom.compass.backends.resolver import CostRefused
+from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.backends.work import activated_experts, price
 
 FUSED_MOE = "aiter.fused_moe_.default"
@@ -33,6 +35,18 @@ EIGHT = [(1, 100, True)] * 8
 AT_8 = view(*EIGHT, rung=8)
 #: Rung 16's points drawn uniformly: the table states 1 there.
 UNIFORM_16 = {"decode": [{"experts": 16, "top_k": 2, "rungs": {"16": 1}}]}
+#: One request's rows, at most 6, reach uniform routing's experts; rung 1's
+#: other steps half of them.
+ONE_REQUEST = {
+    "decode": [
+        {
+            "experts": 16,
+            "top_k": 2,
+            "rungs": {"1": 0.5},
+            "bins": [{"rows": [1, 6], "share": 1}],
+        }
+    ]
+}
 
 
 def routed(rows, local=256, hidden=4096, inter=1024):
@@ -94,6 +108,31 @@ def test_a_decode_step_whose_routing_or_rung_the_table_lacks_is_refused(
 
     (why,) = refused.value.declined
     assert why.reason.endswith(f"no live share for routing over {named}")
+
+
+def gathered(real):
+    """A rung-1 decode step whose DP group's MoE gathers 24 rows, `real` real."""
+    one = (RequestShape(6, 100, True),)
+    return BatchView(one, graph_rows=1, moe_routed_rows=24, moe_tokens=real)
+
+
+@pytest.mark.parametrize("real,share", [(6, 1), (18, 0.5)], ids=["6-rows", "18-rows"])
+def test_a_decode_step_s_real_rows_read_their_bin_s_share_before_their_rung_s(
+    real, share
+):
+    hit = activated_experts(16, 2, real)
+
+    got = work(moe(24, 16), gathered(real), 1, "bf16", reach=live_reach(ONE_REQUEST))
+
+    close(got, experts(24, 2 * real, hit * share))
+
+
+def test_a_table_whose_bins_overlap_is_refused():
+    bins = [{"rows": [1, 6], "share": 1}, {"rows": [6, 12], "share": 0.8}]
+    table = {"decode": [{"experts": 16, "top_k": 2, "rungs": {}, "bins": bins}]}
+
+    with pytest.raises(ValueError, match="bins overlap at 6 rows"):
+        live_reach(table)
 
 
 def test_a_table_that_lists_no_decode_routing_is_refused():
