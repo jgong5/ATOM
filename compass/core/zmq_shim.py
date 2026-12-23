@@ -84,6 +84,7 @@ class _Socket:
         view = _Socket(sock.raw)
         view.wrap(sock.rt, sock.into)
         view.buf, view.relay = sock.buf, sock.relay
+        view.sndmore = sock.sndmore  # a message begun on one may end on the other
         view.routes, view.subs = sock.routes, sock.subs  # either sends by what one read
         return view
 
@@ -132,7 +133,7 @@ class _AsyncSocket(_Socket):
     channel address. Its attributes, `close` among them, are the asyncio
     socket's; once named, `raw` is pyzmq's sync shadow of it."""
 
-    _OWN = (*_Socket._OWN, "aio", "wake")
+    _OWN = (*_Socket._OWN, "aio", "wake", "reading")
     _TO = "aio"
 
     def __init__(self, aio: _zmq.asyncio.Socket) -> None:

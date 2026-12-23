@@ -26,19 +26,10 @@ trap 'rc=$?; echo "MVP_COMPARE_RC=$rc"; exit $rc' EXIT
 # A stopped comparison is a failed one.
 trap "exit 143" TERM INT
 engine=${1:-} config=${2:-}
-case $engine:$config in
-vllm:tp1 | sglang:tp1) width=() ;;
-vllm:tp2) width=(--tensor-parallel-size 2) ;;
-vllm:dp2) width=(--data-parallel-size 2 --api-server-count 1) ;;
-sglang:tp2) width=(--tp-size 2) ;;
-sglang:dp2) width=(--dp-size 2) ;;
-*)
-    echo "usage: $0 vllm|sglang tp1|tp2|dp2" >&2
-    exit 2
-    ;;
-esac
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 root=$(cd "$here/../../.." && pwd)
+. "$here/mvp_serve.sh"
+mvp_width "$engine" "$config"
 : "${MODEL:?MODEL names Qwen3-8B's directory, weights included}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
 : "${GPUS:?GPUS names the GPUs of the real serve, as HIP_VISIBLE_DEVICES}"
 model=$(readlink -f -- "$MODEL")
@@ -74,24 +65,18 @@ head -n "${SESSIONS:-1}" "$TRACES" |
     docker exec -i "$gpu" awk -v d="$work/traces" '{f = sprintf("%s/%05d.json", d, NR - 1); print > f; close(f)}'
 docker cp -q "$sim" "$gpu:$work/sim.json"
 
-# The real run, in the container: LIB ENGINE DIR MODEL WORK WAIT_S DURATION_S
-# WIDTH...; mvp.sh's serve and aiperf, without the authority and the worker.
+# The real run, in the container: ROOT ENGINE DIR MODEL WORK WAIT_S
+# DURATION_S WIDTH...; mvp.sh's, without the authority and the worker.
 serve=$(
     cat <<'EOF'
 set -u
-. "$1"
+. "$1/scripts/compass/_lib.sh"
+. "$1/scripts/compass/acceptance/mvp_serve.sh"
 engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7
 shift 7
 mkdir "$dir" && cd "$dir"
 port=$(compass_held_port)
-if [ "$engine" = vllm ]; then
-    VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 setsid vllm serve "$model" --host 127.0.0.1 --port "$port" \
-        --enforce-eager --max-model-len 262144 "$@" >server.log 2>&1 &
-else
-    SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 setsid python3 -m sglang.launch_server \
-        --model-path "$model" --host 127.0.0.1 --port "$port" --skip-server-warmup \
-        --context-length 262144 "$@" >server.log 2>&1 &
-fi
+mvp_server "$engine" "$model" "$port" "$@" >server.log 2>&1 &
 server=$!
 trap 'kill -- -$server >>kill.log 2>&1' EXIT
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
@@ -104,18 +89,11 @@ grep -q "Application startup complete" server.log || { echo "mvp_compare: no ser
 # The services aiperf starts must be children of its CLI process, which the
 # default start method of Python 3.14 (forkserver) breaks; compass-harness sets
 # fork in a simulated run.
-(unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
-    AIPERF_DATASET_MMAP_BASE_PATH=$dir AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec timeout "$((wait_s + duration))" \
-        python3 -c 'import multiprocessing, sys
+mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c 'import multiprocessing, sys
 multiprocessing.set_start_method("fork")
 from aiperf.cli import app
 sys.argv[0] = "aiperf"
-app()' profile --url "127.0.0.1:$port" --model "$model" --tokenizer "$model" \
-        --input-file "$work/traces" --artifact-dir "$dir/artifacts" --export-level raw \
-        --endpoint-type chat --custom-dataset-type weka_trace --concurrency 1 --benchmark-duration "$duration" \
-        --random-seed 20260707 --scenario inferencex-agentx-mvp --unsafe-override --streaming \
-        --use-server-token-count --extra-inputs ignore_eos:true --no-server-metrics --no-gpu-telemetry \
-        --ui none --trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0) >aiperf.log 2>&1
+app()' >aiperf.log 2>&1
 rc=$?
 kill -- -$server >>kill.log 2>&1
 waited $server "$wait_s" || { echo "mvp_compare: the server in $dir is up $wait_s s after it was stopped" >&2; exit 1; }
@@ -123,7 +101,7 @@ exit $rc
 EOF
 )
 rc=0
-docker exec -w / -e HIP_VISIBLE_DEVICES="$GPUS" "$gpu" bash -c "$serve" serve "$root/scripts/compass/_lib.sh" \
+docker exec -w / -e HIP_VISIBLE_DEVICES="$GPUS" "$gpu" bash -c "$serve" serve "$root" \
     "$engine" "$work/run" "$model" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" "${width[@]}" || rc=$?
 docker cp -q "$gpu:$work/run" "$out/real"
 [ $rc = 0 ] || { echo "mvp_compare: the real run exited $rc, see $out/real" >&2; exit $rc; }

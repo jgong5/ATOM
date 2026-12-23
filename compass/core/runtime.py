@@ -78,6 +78,7 @@ import os
 import pickle
 import queue
 import threading
+import time
 
 import zmq
 
@@ -112,14 +113,22 @@ def installed() -> "LPRuntime | None":
     return _installed
 
 
+def served_clock(rt) -> float:
+    """What a hooked clock read takes: the LP clock of `rt`, and once the `+inf`
+    grant ended its run, its last finite clock plus the wall seconds since. A
+    background thread still reads its clock then, such as a trace exporter's."""
+    t = rt.read_clock()
+    return t if t < math.inf else rt.before_inf + (time.monotonic() - rt.inf_wall)
+
+
 def now(real) -> float:
-    """The LP clock while a runtime is installed; otherwise `real()`.
+    """The LP clock (`served_clock`) while a runtime is installed; otherwise `real()`.
 
     A serving-path read passes the machine clock it read before, so a real run
     reads exactly what it did, and a simulated one never calls it.
     """
     runtime = _installed
-    return real() if runtime is None else runtime.read_clock()
+    return real() if runtime is None else served_clock(runtime)
 
 
 def sleep(seconds: float, real) -> None:
@@ -288,6 +297,7 @@ class LPRuntime:
         # The clock it held before the ``+inf`` grant that ended its run, once
         # that grant came: its last finite clock.
         self.before_inf: float | None = None
+        self.inf_wall: float | None = None  # `time.monotonic()` at that grant
         # Sends offered off the owner (`offer`), in order, not yet made.
         self.offers: list = []
         # Whether a TAR a stop's ``+inf`` grant answers raises `RunEnded`, so
@@ -308,6 +318,14 @@ class LPRuntime:
         # those on a channel from no engine LP (`on_trigger`).
         self.floor_fn = None
         self.on_trigger = None
+        # A decode DP member under the run file's ``decode_idle_floor``: what
+        # says it owes a send its own clock settles, which bars its floor
+        # (`advance_group`); None for an LP that states no idle floor. The
+        # daemon deadline its step loop's idle point last stated, its next
+        # metrics push, and the floor the step's first TAR states, once.
+        self.idle_floor_owed = None
+        self.daemon_at = math.inf
+        self.step_floor = None
         # A serving prefill stage under COMPASS_KV_NOTICE_AT_DONE=1
         # (`atom.compass.kv.connector.NOTICE_AT_DONE`): `stop_fn()`, the next
         # time at which it decides its KV writes (``inf`` for none), where the
@@ -347,6 +365,14 @@ class LPRuntime:
         # output step that step's reply stated. Promised here, not in `idle`:
         # `idle` is in `atom_digest`, so editing it strands every fitted law
         # (#4339 moves its simulated branch into this class).
+        if self.idle_floor_owed is not None:
+            # `idle`'s daemon deadline, read from its frame for the same reason.
+            import sys
+
+            caller = sys._getframe(1)
+            mine = caller.f_globals.get("__name__") == __name__
+            if mine and caller.f_code.co_name == "idle":
+                self.daemon_at = caller.f_locals.get("t_daemon", math.inf)
         if (
             self.finish_ch is not None
             and self.in_run
@@ -554,8 +580,16 @@ class LPRuntime:
         past it the step's reply, the one `charge` priced it from, puts the
         next one (``compass_finish_after_s``: 0 where one may surface there,
         else its cost backend's least output step); a reply that says
-        nothing puts it at the pull."""
-        if self.finish_ch is not None and self.in_run:
+        nothing puts it at the pull.
+
+        A decode member that states idle floors (`idle_floor_owed`) states,
+        with its first TAR of a step whose reply says every rank of its
+        group idles (``compass_all_idle``) while it owes no send of its own,
+        a send floor at its next metrics push (`daemon_at`): no send before
+        it unless a message is released to the group."""
+        reply = None
+        reads = self.finish_ch is not None or self.idle_floor_owed is not None
+        if reads and self.in_run:
             import sys
 
             # `charge`'s own frame holds the reply, which it passes no further:
@@ -565,8 +599,13 @@ class LPRuntime:
             mine_too = caller.f_globals.get("__name__") == __name__
             charged = mine_too and caller.f_code.co_name == "charge"
             reply = caller.f_locals.get("reply") if charged else None
+        if self.finish_ch is not None and self.in_run:
             self.finish_after = getattr(reply, "compass_finish_after_s", 0.0)
             self.promise(self.finish_ch, mine + self.finish_after)
+        owed = self.idle_floor_owed
+        idle = owed is not None and getattr(reply, "compass_all_idle", False)
+        # Its next TAR in this call states it, binding the sends logged after.
+        self.step_floor = self.daemon_at if idle and not owed() else None
         rounds = sorted(set(targets))
         asked = [t for t in rounds if t <= mine]
         if self.member is not None and asked:
@@ -576,6 +615,7 @@ class LPRuntime:
                 if self.now == math.inf and self.stop_ended:
                     break
                 self.advance_to(t)
+        self.step_floor = None  # never a later step's
         ended = self.now == math.inf and self.stop_ended
         self.owed = [] if ended else [t for t in rounds if t > mine]
 
@@ -772,6 +812,8 @@ class LPRuntime:
         floor = None
         if self.floor_fn is not None and kind in ("TAR", "NER"):
             floor = self.floor_fn()
+        elif kind == "TAR":  # a decode member's idle floor rides one TAR
+            floor, self.step_floor = self.step_floor, None
         floored = floor is not None
         # Every time a float, as `stamp_send` logs them.
         extra = (
@@ -878,7 +920,8 @@ class LPRuntime:
                         self.diagnostics += 1
                 self._make_offers()  # stamped at `a`, before the next release
             if G == math.inf:
-                self.before_inf = self.now
+                # Before `now`: another thread reads both once it sees +inf.
+                self.before_inf, self.inf_wall = self.now, time.monotonic()
             self.now = G
             order, unreleased = self.unreleased_order, self.unreleased
             while order and order[0][1:] not in unreleased:
@@ -1048,7 +1091,8 @@ class WrappedSocket:
         run an XPUB refuses a publish until every LP it sends to has subscribed:
         zmq would drop the message to one not subscribed, which then waits on
         its stamp forever."""
-        frames, self.sndmore = [*self.sndmore, *frames], []
+        frames = [*self.sndmore, *frames]
+        self.sndmore.clear()  # in place: a shadow holds the same list
         chs = self._out(frames)
         if (
             self.raw.type == zmq.XSUB
@@ -1331,13 +1375,15 @@ class AsyncWrappedSocket(WrappedSocket):
 
     Frames go through pyzmq's sync shadow of the socket. A send is made at once
     and returns a done future; a read returns a future of the next released
-    frame, the loop idling on the LP clock until then. One coroutine reads a
-    socket at a time, as with pyzmq's.
+    frame, the loop idling on the LP clock until then. A blocking read while
+    another is pending, one cancelled but not yet ended included, is refused;
+    pyzmq would queue it.
     """
 
     def __init__(self, rt: LPRuntime, aio, ch: str, *more: str) -> None:
         super().__init__(rt, zmq.Socket.shadow(aio), ch, *more)
         self.aio, self.wake = aio, _Wakeup()
+        self.reading = None  # the last blocking read's future
         self.wake.channels = frozenset(self.into)
         with rt.lock:
             rt.wakes[self] = self.wake
@@ -1352,15 +1398,19 @@ class AsyncWrappedSocket(WrappedSocket):
         if mine:
             os.close(self.wake.fd)
 
-    def send(self, data, *, at: float | None = None, **kw):
-        return self.send_multipart([data], at=at, **kw)
+    def send(self, data, flags: int = 0, *, at: float | None = None, **kw):
+        sent = WrappedSocket.send(self, data, flags, at=at, **kw)
+        return self._done(sent) if flags & zmq.SNDMORE else sent
 
     def send_multipart(self, frames: list, *, at: float | None = None, **kw):
+        return self._done(WrappedSocket.send_multipart(self, frames, at=at, **kw))
+
+    @staticmethod
+    def _done(result):
         import asyncio  # here, not at the top: an import there would move `atom_digest`
 
-        WrappedSocket.send_multipart(self, frames, at=at, **kw)
         done = asyncio.get_running_loop().create_future()
-        done.set_result(None)
+        done.set_result(result)
         return done
 
     def recv(self, flags: int = 0, copy: bool = True, track: bool = False):
@@ -1379,7 +1429,10 @@ class AsyncWrappedSocket(WrappedSocket):
                 "only inline channels"
             )
         if not flags & zmq.NOBLOCK:
-            return asyncio.ensure_future(self._next(copy, shape))
+            if self.reading is not None and not self.reading.done():
+                raise RuntimeError(f"{self.ch}: a read while another is pending")
+            self.reading = asyncio.ensure_future(self._next(copy, shape))
+            return self.reading
         got = asyncio.get_running_loop().create_future()
         self.settle()
         if self.ready():

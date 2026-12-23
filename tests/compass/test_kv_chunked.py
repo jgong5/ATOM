@@ -30,13 +30,14 @@ from test_kv_simulated_connector import PEAKS, model_for
 
 from atom.compass.kv import connector as connector_module
 from atom.compass.kv.connector import TRANSFER_KEY, WRITE_DONE_KEY, WRITE_REQ_KEY
-from atom.compass.kv.transfer import ChunkedSend, Link, TransferModel, chunk_writes
+from atom.compass.kv.transfer import ChunkedSend, chunk_writes
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.model_engine.scheduler import ScheduledBatchOutput
 from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.cost.kv_transfer import Link, TransferModel
 from compass.engines.atom.topology import prefill_decode_table
 
 #: One block a second, half a second of latency a write.
