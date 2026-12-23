@@ -350,14 +350,22 @@ def pp2_cap4_record():
     stages, as over ATOM's IPC boundary: its third and fourth entries wait for
     no tokens, only for its device two forwards back, its ring's two slots."""
     head, last = pp2_record()
-    head[2:] = [_line(n, t, (t, t), (t + 1, t + 2), t + 3, 10) for n, t in ((2, 11), (3, 21))]
+    head[2:] = [
+        _line(n, t, (t, t), (t + 1, t + 2), t + 3, 10) for n, t in ((2, 11), (3, 21))
+    ]
     for s in head[2:]:
         s["batch"][0][0] += s["step"]
     return head, last
 
 
 @pytest.mark.parametrize(
-    "record, stated", [(pp2_record, 2), (pp2_cap4_record, 4), (pp2_cap4_record, 2), (pp2_cap4_record, None)]
+    "record, stated",
+    [
+        (pp2_record, 2),
+        (pp2_cap4_record, 4),
+        (pp2_cap4_record, 2),
+        (pp2_cap4_record, None),
+    ],
 )
 def test_the_script_gates_a_pipeline_at_the_cap_its_head_s_engine_file_states(
     tmp_path, capsys, record, stated
