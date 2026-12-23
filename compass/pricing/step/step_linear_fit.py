@@ -3855,7 +3855,9 @@ def _eager_steps(run, buckets) -> dict[int, frozenset[int]]:
         if not s.cut and s.view.prefill and token_bucket(s.view, buckets) == 0
     }
     dummies = [rank[0].dummies for rank in run]
-    return {n: frozenset(r for r, d in enumerate(dummies) if n in d) for n in steps}
+    return {
+        n: frozenset(r for r, d in enumerate(dummies) if n in d) for n in sorted(steps)
+    }
 
 
 def _eager_design(names) -> tuple[tuple[str, ...], list, object]:
