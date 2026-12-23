@@ -11,8 +11,6 @@ rows beside its own, each deployment's frontend and engine channels; the
 reactions of LP ``router`` are `ROUTER_REACTIONS`.
 """
 
-from collections.abc import Sequence
-
 #: Run-file keys for each prefill-decode side's DP width.
 DP_WIDTHS = {"P": "prefill_data_parallel_size", "D": "decode_data_parallel_size"}
 
@@ -37,9 +35,9 @@ def prefill_decode_rows(
     router_s: float,
     router_in_s: float | None,
     kv_write_req_s: float,
-    kv: Sequence[tuple[str, Sequence[str], Sequence[str]]],
-    prefill: Sequence[str] = ("P",),
-    decode: Sequence[str] = ("D",),
+    kv: list[tuple[str, tuple[str, ...], tuple[str, ...]]],
+    prefill: list[str] | tuple[str, ...] = ("P",),
+    decode: list[str] | tuple[str, ...] = ("D",),
 ) -> tuple[list, list]:
     """The rows of the router's paths, and those of the KV channels.
 

@@ -41,7 +41,7 @@ PREFILL_PP = "prefill_pipeline_parallel_size"
 KV_CHUNKED = "kv_chunked"
 #: The run-file key that each stage of a pipelined prefill serves its own KV
 #: writes (opt-in, `run.kv_serves`: the KV link states a stage's serving,
-#: `kv.transfer.ServeModel`; `deploy.sh run` sets it from the network file):
+#: `ServeModel`; `deploy.sh run` sets it from the network file):
 #: `prefill_decode_table`'s `serve`.
 KV_SERVE = "kv_serve"
 #: The run-file key that a prefill-decode run's prefill answers early, as ATOM
@@ -442,7 +442,7 @@ def prefill_decode_table(
     its reply and drains it, sending nothing on.
 
     With `serve` (opt-in: the KV link states a stage's serving,
-    `kv.transfer.ServeModel`), each stage of a pipelined prefill serves its
+    `ServeModel`), each stage of a pipelined prefill serves its
     own layers' writes, as Mooncake's stage workers do: decode posts its write
     request to every stage, on a ``kv_write_req`` channel each, and each stage
     tells decode its writes are done on ``kv_write_done`` (stage to decode
