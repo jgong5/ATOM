@@ -1003,6 +1003,42 @@ def test_a_simulated_router_refuses_the_caller_s_wall_clock_bounds(
     assert not (tmp_path / "d").exists()
 
 
+#: The named result's router arguments: the detectors off, no backend named.
+NO_BACKEND = [w for w in ROUTER_ARGS if w not in ("--backend", "atom")]
+NO_BACKEND += ["--disable-circuit-breaker", "--disable-retries"]
+
+
+@pytest.mark.parametrize(
+    "router, refusal",
+    [
+        (NO_BACKEND, "carry no --backend, so atomesh runs SGLang's PD dispatch,"),
+        ([*ROUTER_ARGS, "--backend", "sglang"], "carry --backend sglang,"),
+        ([*ROUTER_ARGS, "--backend=vllm"], "carry --backend vllm,"),
+        ([*NO_BACKEND, "--runtime", "vllm"], "carry --runtime vllm,"),
+    ],
+    ids=["none", "sglang", "=vllm", "runtime"],
+)
+def test_a_simulated_router_refuses_a_backend_other_than_atom_before_anything_starts(
+    tmp_path, planted, router, refusal
+):
+    env, flags = planted
+
+    done = subprocess.run(
+        argv(tmp_path, flags, router=router),
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert done.returncode == 2, done.stderr
+    assert f"the router's arguments {refusal}" in done.stderr
+    assert "give --backend atom" in done.stderr
+    assert not (tmp_path / "d").exists()
+
+
 #: Another process, then a server, on the router's ports and the prefill's
 #: block of write requests, two for DP 2 by DP 1.
 SQUAT_ROUTER = """
