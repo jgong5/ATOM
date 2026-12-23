@@ -2272,8 +2272,6 @@ impl PDRouter {
                 }
             };
             if !response.status().is_success() {
-                // Pinned while D's future still holds the decode load.
-                crate::compass_router::refused(response.headers(), true);
                 if crate::compass_router::active() {
                     let refusal = PrefillError::from_response(response).await.into_response();
                     let refusal = crate::compass_router::chunked_refused(refusal, route).await;
