@@ -2362,6 +2362,14 @@ class _RecordingAuthority(RecordingAuthority):
 class _PublishedClock(clock.LPRuntime):
     """An LP runtime whose clock is also written to the file `NOW_ENV` names."""
 
+    in_lookup = False  # in one, a stop's grant raises: `_end_lookups_at_a_stop`
+
+    def next_event(self, t: float, t_daemon: float = math.inf) -> float:
+        G = super().next_event(t, t_daemon)
+        if self.in_lookup and self.stop_ended:
+            raise self.RunEnded(f"{self.me}: a stop ended the run in a lookup")
+        return G
+
     def __init__(self, *args) -> None:
         self.slot = np.memmap(os.environ[NOW_ENV], np.float64, "w+", shape=(1,))
         super().__init__(*args)
@@ -2373,6 +2381,30 @@ class _PublishedClock(clock.LPRuntime):
     @now.setter
     def now(self, t: float) -> None:
         self._now = self.slot[0] = t
+
+
+def _end_lookups_at_a_stop() -> None:
+    """Have a stop end the LMCache lookup it finds unanswered, and each one after
+    it, as a miss. The clock then follows real time, in which a lookup's timeout
+    is longer than the frontend waits before it kills the engine."""
+    from atom.kv_transfer.offload.mp.lookup import _MPLookupClient
+
+    lookup = _MPLookupClient.lookup
+
+    def until_stop(self, *args, **kwargs):
+        rt = clock.installed()
+        if not isinstance(rt, _PublishedClock):
+            return lookup(self, *args, **kwargs)
+        if rt.stop_ended:
+            return None
+        rt.in_lookup = True
+        try:
+            with contextlib.suppress(rt.RunEnded):
+                return lookup(self, *args, **kwargs)
+        finally:
+            rt.in_lookup = False
+
+    _MPLookupClient.lookup = until_stop
 
 
 class _StoppingClock(clock.LPRuntime):
@@ -2784,6 +2816,7 @@ def engine(config):
         from compass.engines.atom.kv.lmcache_mp import substitute
 
         substitute()
+        _end_lookups_at_a_stop()
     _offload_tier(config, run)
     _store_shell(config, run)
     _hand_copies()
