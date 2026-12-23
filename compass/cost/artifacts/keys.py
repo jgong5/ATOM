@@ -305,3 +305,28 @@ def refuse_not_a_key(given: object) -> None:
         "address an entry by Key.of(kind, ...); an API that accepts a path "
         "where a key belongs reproduces the price file that stated no width",
     )
+
+
+def differ(ours: Mapping, theirs: Mapping) -> list[str]:
+    """The key fields `theirs` differs from `ours` in, compared as their JSON
+    text, so `True` and `1` differ. An engine config both state as a JSON
+    object is named by its entries, as ``engine_config.<name>``."""
+    fields = [
+        f
+        for f in sorted(ours.keys() | theirs.keys())
+        if json.dumps(ours.get(f), sort_keys=True)
+        != json.dumps(theirs.get(f), sort_keys=True)
+    ]
+    if "engine_config" not in fields:
+        return fields
+    try:
+        mine, held = (
+            json.loads(k.get("engine_config") or "{}") for k in (ours, theirs)
+        )
+    except (TypeError, ValueError):
+        return fields
+    if not (isinstance(mine, dict) and isinstance(held, dict)):
+        return fields
+    return [f for f in fields if f != "engine_config"] + [
+        f"engine_config.{n}" for n in differ(mine, held)
+    ]

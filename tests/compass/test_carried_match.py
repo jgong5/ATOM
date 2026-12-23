@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from compass.cost.artifacts import ArtifactRefusal, Key, Kind
+from compass.cost.artifacts import ArtifactRefusal, Key, Kind, differ
 from compass.cost.memory.carried import match
 
 ENGINE = {"block_size": 16, "max_num_seqs": 64}
@@ -63,3 +63,9 @@ def test_the_nearest_item_without_a_law_is_named_by_index():
 def test_nothing_carried_refuses_by_name():
     with pytest.raises(ArtifactRefusal, match="no entry, and the run file carries no"):
         match((), key(), "no entry", "measure it")
+
+
+def test_an_engine_config_that_is_not_a_json_object_is_named_whole():
+    ours, theirs = key().values, key().values | {"engine_config": "replay-mns48"}
+
+    assert differ(ours, theirs) == ["engine_config"]
