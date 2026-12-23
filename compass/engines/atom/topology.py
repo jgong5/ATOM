@@ -26,13 +26,12 @@ from compass.core.clock.channels import (
 )
 from compass.core.clock.channels import hop as core_hop
 from compass.core.clock.identity import LpId
+from compass.core.clock.pd import DP_WIDTHS, ROUTER_REACTIONS, prefill_decode_rows
 from compass.core.clock.registry import LpRegistry
 from compass.core.runfile import LOCAL_GRANTS, STORE_PAIRED, WIDE_LOCAL_GRANTS
 
 #: Run-file keys for how many deployments of each prefill-decode side run.
 INSTANCES = {"P": "prefill_instances", "D": "decode_instances"}
-#: Run-file keys for each prefill-decode side's DP width.
-DP_WIDTHS = {"P": "prefill_data_parallel_size", "D": "decode_data_parallel_size"}
 #: The run-file key of a prefill-decode run's prefill pipeline width.
 PREFILL_PP = "prefill_pipeline_parallel_size"
 #: The run-file key that a prefill-decode run transfers its KV chunked
@@ -70,17 +69,6 @@ DECODE_HOPS = "decode_hops"
 #: The run-file key of each backend a flag names (`compass.engines.atom.drive.runfile`).
 STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
 
-#: LP ``router``'s reactions: each message it handles goes on as one of its own
-#: kind, ``final`` a stream's last event under a stream bypass, ``answer`` a
-#: prefill frontend's refusal, and a cancel on
-#: ``http`` goes on as ``http`` or as ``relay`` (``atom/mesh/src/compass_router.rs``).
-ROUTER_REACTIONS = {
-    "http": ("http", "relay"),
-    "relay": ("relay",),
-    "stream": ("stream",),
-    "final": ("final",),
-    "answer": ("answer",),
-}
 #: Under a decode lead: the kind of traffic's cancels, on a channel of
 #: their own to LP router, and of a prefill engine's outputs that finish a
 #: request, on a channel of their own to its frontend.
@@ -512,19 +500,6 @@ def prefill_decode_table(
         )
     ps = [f"P{k}" if prefill > 1 else "P" for k in range(prefill)]
     ds = [f"D{k}" if decode > 1 else "D" for k in range(decode)]
-    paths = [("traffic", f"frontend-{p}", "http", admission_s + router_s) for p in ps]
-    paths += [(f"frontend-{d}", "traffic", "stream", stream_s + router_s) for d in ds]
-    if chunked:
-        paths += [
-            ("traffic", f"frontend-{d}", "http", admission_s + router_s) for d in ds
-        ]
-    else:
-        paths += [
-            (f"frontend-{p}", f"frontend-{d}", "relay", router_s)
-            for p in ps
-            for d in ds
-        ]
-    paths += [(f"frontend-{p}", "traffic", "answer", stream_s + router_s) for p in ps]
     # Each deployment's engine LPs and their channels to its frontend.
     engines, rows = {}, []
     for s in ps + ds:
@@ -556,67 +531,42 @@ def prefill_decode_table(
             ]
         rows += more
     lps = ("traffic", *(lp for s in ps + ds for lp in (f"frontend-{s}", *engines[s])))
-    if router_in_s is None:
-        hops = [(src, dst, kind, total, "inline") for src, dst, kind, total in paths]
-    elif 0.0 < router_in_s < router_s:
-        lps += ("router",)
-        straight = [p for p in paths if stream_bypass and p[2] == "stream"]
-        routed = [p for p in paths if p not in straight]
-        routed += [(src, dst, "final", total) for src, dst, _, total in straight]
-        # Paths sharing an end share that end's hop.
-        hops = dict.fromkeys(
-            hop
-            for src, dst, kind, total in routed
-            for hop in (
-                (src, "router", kind, router_in_s, "thread"),
-                ("router", dst, kind, total - router_in_s, "inline"),
-            )
-        )
-        hops.update(dict.fromkeys((*path, "inline") for path in straight))
-        if decode_lead is not None:
-            hops[("traffic", "router", CANCEL, router_in_s, "thread")] = None
-        if chunked:
-            hops.update(
-                dict.fromkeys(
-                    (f"frontend-{p}", "router", "relay", router_in_s, "thread")
-                    for p in ps
-                )
-            )
-    else:
-        raise ValueError(
-            f"router_in_s is {router_in_s!r} and router_s {router_s!r}; each hop "
-            "through the router LP needs a positive lookahead, so 0 < router_in_s "
-            "< router_s"
-        )
-    pairs = [f"#dp{d}.dp{p}" for d in range(dp_d) for p in range(dp_p)]
-    pairs = [""] if pairs == ["#dp0.dp0"] else pairs
-    done = [f"#dp{p}.dp{d}" for p in range(dp_p) for d in range(dp_d)]
-    done = [""] if done == ["#dp0.dp0"] else done
-    table = _table(
-        lps,
-        [*hops]
-        + [
-            (
-                f"engine-{d}",
-                stage,
-                "kv_write_req" + pair,
-                kv_write_req_s,
-                "inline",
-            )
-            for d in ds
-            for p in ps
-            for stage in (engines[p] if serve else engines[p][:1])
-            for pair in pairs
-        ]
-        + [
-            (stage, f"engine-{d}", "kv_write_done" + pair, kv_write_req_s, "inline")
+    kv = [
+        ("kv_write_req", (f"engine-{d}",) * dp_d, (stage,) * dp_p)
+        for d in ds
+        for p in ps
+        for stage in (engines[p] if serve else engines[p][:1])
+    ]
+    if chunked or serve or early_handoff:
+        kv += [
+            ("kv_write_done", (stage,) * dp_p, (f"engine-{d}",) * dp_d)
             for p in ps
             for stage in engines[p]
             for d in ds
-            for pair in (done if chunked or serve or early_handoff else ())
         ]
-        + rows,
+    hops, writes = prefill_decode_rows(
+        dual=chunked,
+        admission_s=admission_s,
+        stream_s=stream_s,
+        router_s=router_s,
+        router_in_s=router_in_s,
+        kv_write_req_s=kv_write_req_s,
+        kv=kv,
+        prefill=ps,
+        decode=ds,
     )
+    if router_in_s is not None:
+        lps += ("router",)
+    if stream_bypass:
+        # A stream's hops carry its last event alone; the rest go straight.
+        streams = [row for row in hops if row[2] == "stream"]
+        hops = [row for row in hops if row[2] != "stream"]
+        hops += [(src, dst, "final", *rest) for src, dst, _, *rest in streams]
+        total = stream_s + router_s
+        hops += [(f"frontend-{d}", "traffic", "stream", total, "inline") for d in ds]
+    if decode_lead is not None:
+        hops.append(("traffic", "router", CANCEL, router_in_s, "thread"))
+    table = _table(lps, hops + writes + rows)
     if decode_lead is not None:
         mark_decode_lead(table, decode_lead, prefill_pp > 1)
     elif "router" in lps:
