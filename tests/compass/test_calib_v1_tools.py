@@ -238,6 +238,39 @@ def test_a_peer_holding_the_rung_prices_a_rank_below_it(tiny):
     assert held  # the peer's 30k-token row outprices the busy rank's short rows
 
 
+def test_a_rehearsed_eager_group_runs_its_longest_history_tail_and_rest(tiny):
+    """Under a law with an eager prefill vector a step past the largest bucket
+    lasts its group's longest of each phase, whichever ranks hold them, on the
+    device; the step is the priced rank's, which waits for them."""
+    cfg, _, segments, _ = tiny
+    dep, params = cfg.deployment, _law(cfg.deployment.rungs, cfg.deployment.dp)
+    own = params["prefill"]["coefficients"]
+    params["prefill"] = _vector(
+        {**own, "padding": 1e-6},
+        buckets=list(dep.prefill_buckets),
+        eager=_vector({**own, "seqs": 0.002, "out": 0.004}),
+    )
+    law = engine.Law(params, HOST, dep.dp)
+    history = {"query_square", "query_cached", "history"}
+    waited = 0
+    for s in engine.rehearse(cfg, segments, law).steps:
+        if s.kind != "prefill" or s.view.group_max_tokens <= dep.prefill_buckets[-1]:
+            continue
+        ranks = []
+        for _, view, *_ in s.ranks:
+            terms = {
+                t.name.rsplit(".", 1)[-1]: t.seconds
+                for t in law.backend.price(view).terms
+            }
+            h = sum(terms.pop(f) for f in history)
+            tail = terms.pop("seqs") + terms.pop("out")
+            ranks.append((h, tail, sum(terms.values())))
+        assert s.device == pytest.approx(sum(map(max, zip(*ranks))))
+        assert s.ranks[s.priced][2] == s.device
+        waited += s.device > 1.01 * max(map(sum, ranks))
+    assert waited
+
+
 def test_the_second_turns_prefill_together_on_deep_histories(tiny):
     _, _, _, got = tiny
     deep = [

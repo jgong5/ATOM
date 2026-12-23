@@ -12,7 +12,9 @@ from test_speculative_step import _speculative
 from test_step_linear_draft import _fit, _mtp_record, _output
 
 from atom.compass.backends import StepLinearBackend, StepLinearLaw
+from atom.compass.backends.step_stub import StepStubBackend
 from atom.compass.validate.cost import cost_accuracy
+from compass.cost.fallback import StepFallbackBackend
 
 
 def _producer_law(tmp_path):
@@ -74,11 +76,14 @@ def test_a_pipelined_producer_prices_its_draft_on_the_drafter_stage_alone(tmp_pa
     priced = StepLinearBackend(first).price(_output([(8, 8, False)]))
     assert not any(t.name.startswith("draft.") for t in priced.terms)
     for law_at in (first, last):
-        tagged = _speculative(runner(StepLinearBackend(law_at)))
-        got = tagged.forward(prefill(8)).predicted_s
-        assert tagged.refused_commands() == ()
-        assert got == pytest.approx(StepLinearBackend(law_at).price(_output([(8, 8, False)])).seconds)
-        assert got > 0
+        bare = StepLinearBackend(law_at)
+        # Bare, and as a run file's `step_roofline: true` installs it.
+        for backend in (bare, StepFallbackBackend(bare, StepStubBackend())):
+            tagged = _speculative(runner(backend))
+            got = tagged.forward(prefill(8)).predicted_s
+            assert tagged.refused_commands() == ()
+            assert got == pytest.approx(bare.price(_output([(8, 8, False)])).seconds)
+            assert got > 0
     # The drafter stage's price holds its draft-K/V pass on top of the same target.
     assert StepLinearBackend(last).price(_output([(8, 8, False)])).seconds > priced.seconds
 
