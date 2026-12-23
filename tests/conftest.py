@@ -397,6 +397,19 @@ def keep_metrics_unsampled():
         setattr(cls, name, own)
 
 
+@pytest.fixture(autouse=True)
+def keep_switch_interval():
+    """Undo the switch interval a simulated API server set in this process.
+
+    A frontend that hosts the clock authority (`run.frontend`) shortens the
+    interpreter's switch interval for the rest of the process, as a real run
+    needs; every later test in the process would otherwise run at it.
+    """
+    interval = sys.getswitchinterval()
+    yield
+    sys.setswitchinterval(interval)
+
+
 _SHIM_SWAPPED = ("Context", "Poller", "Socket")
 
 
