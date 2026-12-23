@@ -5185,6 +5185,25 @@ GATHERV = "atom.model_ops.moe:all_gatherv"
 DP_GROUP = (GATHERV, "atom.model_ops.moe:reduce_scatterv")
 
 
+def gatherv_path(op: dict) -> str:
+    """The kernel the DP group's `all_gatherv` `op` launches: "aiter", aiter's
+    own all-gatherv, while its largest rank's rows, the most of its `sizes`,
+    times its tensors' row bytes are at most aiter's bytes a rank times its
+    ranks; else "rccl", which aiter leaves a larger gather to
+    (`CustomAllreduce.custom_all_gatherv`). A leaf stating no `sizes` holds
+    its own rows at every rank, as many ranks as its output's rows hold."""
+    import math
+
+    from aiter.dist.device_communicators.custom_all_reduce import CustomAllreduce
+
+    tensors = [s for _, s in _specs(op["args"])]
+    rows = tensors[0]["shape"][0]
+    sizes = op["args"].get("sizes") or [rows] * (op["out"][0][0] // rows)
+    row = sum(math.prod(t["shape"][1:]) * _dtype(t["dtype"]).itemsize for t in tensors)
+    most = CustomAllreduce._ALL_GATHERV_BYTES_PER_RANK * len(sizes)
+    return "aiter" if max(sizes) * row <= most else "rccl"
+
+
 def exchange(op: dict) -> list | None:
     """A collective leaf's family, decode and prefill alike, and its message
     bytes, the axis it is priced over: the family is its kind, each tensor
@@ -5212,6 +5231,7 @@ def exchange(op: dict) -> list | None:
         "out": [o[1:] for o in op["out"]],
         "flags": {s: v for s, v in op["args"].items() if isinstance(v, (bool, str))},
     }
+    fam |= {"path": gatherv_path(op)} if op["op"] == GATHERV else {}
     return [json.dumps(["exchange", fam], sort_keys=True), nbytes]
 
 
