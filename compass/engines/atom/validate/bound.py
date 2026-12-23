@@ -33,7 +33,10 @@ that step: its `moe_tokens` is the group's scheduled tokens, a dummy rank's
 one, and its `group_prefills` says some rank's line there, not a dummy run,
 holds a prefill row (`step_labels.group_prefills`). Under `--enable-tbo` a
 step's two-batch-overlap split, one rank's included, is the one ATOM's
-prefill rule agrees over its ranks' lines (`features.tbo_split`).
+prefill rule agrees over its ranks' lines (`features.tbo_split`). Under a
+DSpark drafter its `draft_group_bs`, the batch its group's drafter runs at, is
+read off its ranks' lines and rank 0's engine file
+(`step_labels.group_draft_widths`).
 
 Gate: a step priced above its measured time is a violation, named by its
 costliest term, an op kind (`op.<kind>`) or a module kind (`roofline.<kind>`).
@@ -83,7 +86,12 @@ from compass.cost.shape import sum_tokens
 from compass.cost.work import COMM, KERNEL
 from compass.engines.atom.features import tbo_split
 from compass.pricing import BatchView, CostRefused, RequestShape
-from compass.pricing.step.step_labels import group_prefills, group_tokens
+from compass.pricing.step.step_labels import (
+    group_draft_widths,
+    group_prefills,
+    group_tokens,
+    stated_engine,
+)
 
 PROG = "python -m atom.compass.validate.bound"
 SOURCE = "validate-bound"
@@ -115,6 +123,11 @@ def steps(record, tbo=False, mtp=False):
     ]
     mtp = mtp or any("d_target_ns" in s for r in ranks for s in r.values())
     prefills = group_prefills(r.values() for r in ranks)
+    widths = (
+        group_draft_widths([list(r.values()) for r in ranks], stated_engine(paths[0]))
+        if paths
+        else {}
+    )
     for step in sorted(set().union(*ranks)):
         lines = [r.get(step) for r in ranks]
         whole = None not in lines
@@ -139,6 +152,7 @@ def steps(record, tbo=False, mtp=False):
                 graph_rows=s["rung"],
                 moe_routed_rows=s.get("moe_rows"),
                 draft_moe_routed_rows=s.get("draft_moe_rows"),
+                draft_group_bs=widths.get(step) if dp else None,
                 draft_bs=s.get("draft_bs"),
                 draft_rows=s.get("draft_rows"),
                 target_bs=s.get("target_bs"),

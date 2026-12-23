@@ -106,7 +106,7 @@ from compass.engines.atom.features import tbo_split
 from compass.engines.atom.run import OP_GRAPH, PRICE_LIST, STEP_GRID, step_grid
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
-from compass.pricing.step.step_labels import group_peaks
+from compass.pricing.step.step_labels import group_draft_widths, group_peaks
 
 PROG = "compass run"
 #: The engine fields that shape a step's batches: the scheduler's bounds, the
@@ -444,9 +444,9 @@ def op_coverage(backend, steps) -> dict:
     group agreed, makes the step its rank's (`dp_rank`) two micro-batches;
     its `group_max_tokens`, the most tokens a rank of the group ran, is the
     step's, as a run's projection states it.
-    Its `target_bs`, `draft_bs`, `draft_moe_rows` and `draft_rows` read its
-    target and its drafter at the widths and rows they ran at, as a simulated
-    run reads them."""
+    Its `target_bs`, `draft_bs`, `draft_moe_rows`, `draft_rows` and
+    `draft_group_bs` read its target and its drafter at the widths and rows
+    they ran at, as a simulated run reads them."""
     by_phase, out = defaultdict(Counter), defaultdict(Counter)
     for _, line in steps:
         split = line.get("tbo_tokens")
@@ -455,6 +455,7 @@ def op_coverage(backend, steps) -> dict:
             graph_rows=line["rung"],
             moe_routed_rows=line.get("moe_rows"),
             draft_moe_routed_rows=line.get("draft_moe_rows"),
+            draft_group_bs=line.get("draft_group_bs"),
             draft_bs=line.get("draft_bs"),
             draft_rows=line.get("draft_rows"),
             target_bs=line.get("target_bs"),
@@ -498,7 +499,9 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     (`tbo`, ATOM's `enable_tbo`), the split `features.tbo_split` agrees over every
     rank's line at that step, one rank's included, else None; and its
     `group_max_tokens`, in a DP group, the most tokens a rank's line runs at
-    that step (`step_labels.group_peaks`), else None."""
+    that step (`step_labels.group_peaks`), else None; and its `draft_group_bs`,
+    the batch its group's DSpark drafter ran at under rank 0's engine
+    (`step_labels.group_draft_widths`), else None."""
     path = Path(name)
     if (path / serve.RUN_JSON).is_file():
         records = {
@@ -534,10 +537,14 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
     ran = ([s for s in r.values() if "rows" in s] for r in at.values())
     peaks = group_peaks(ran) if len(at) > 1 else {}
+    engine = json.loads(records[min(records)][1]) if records else {}
+    widths = group_draft_widths([list(r.values()) for r in at.values()], engine)
     return [
         (
             f"{name} dp{rank} step {n}",
-            line | {"tbo_tokens": splits.get(n), "group_max_tokens": peaks.get(n)},
+            line
+            | {"tbo_tokens": splits.get(n), "group_max_tokens": peaks.get(n)}
+            | {"draft_group_bs": widths.get(n)},
         )
         for rank, steps in at.items()
         for n, line in steps.items()
