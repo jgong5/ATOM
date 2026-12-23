@@ -543,31 +543,40 @@ def test_a_bare_name_loads_a_parameter_set_shipped_with_the_package(monkeypatch)
     assert 0 < p.gap_s < 1e-4 and 0 < p.post_s_per_mb < 0.01
 
 
-# ---- one trigger's sends in rank order (i3xCA-IR) ----
+# ---- one trigger's sends in rank order (i3xCA-IR), or by credit number ----
 
 
 def _rank(conv):
     return (0, "profiling", conv, 0, "")
 
 
-def test_one_trigger_s_sends_leave_in_rank_order_and_triggers_in_their_seeded_place(
-    tmp_path,
+@pytest.mark.parametrize(
+    "aiperf_order, order", [(False, (5, 4, 2, 3, 1, 0)), (True, (4, 5, 2, 3, 0, 1))]
+)
+def test_one_trigger_s_sends_leave_in_rank_or_credit_order_and_triggers_in_their_place(
+    tmp_path, aiperf_order, order
 ):
     """At 10 s, credits 0 and 1 from one return (trigger rank "z"), 2 from
-    another ("a") and 3 with no trigger (its own, rank "c3"); unseeded, the
-    triggers go in their ranks' order (a, c3, z) and one trigger's sends in
-    theirs, whatever order aiperf sent them in: 2, 3, then 1 ("c1") and 0."""
+    another ("a"), 3 with no trigger (its own, rank "c3"), 4 and 5 from one
+    timer. The timer's go first, then unseeded the triggers in their ranks'
+    order (a, c3, z), whatever order aiperf sent them in. One timer's and one
+    trigger's own go in their ranks' order, 5 ("c0") before 4 and 1 ("c1")
+    before 0, or with the aiperf send order in their credits'."""
     model = StartModel(_params(tmp_path, gap_s=0.0), Sizes({}))
     sends = [
         (0, ("T", _rank("z")), _sent("s0", workers=1)),
         (1, ("T", _rank("z")), _sent("s1", workers=1)),
         (2, ("T", _rank("a")), _sent("s2", workers=1)),
         (3, None, _sent("s3", workers=1)),
+        (4, (1, 10.0, 7), _sent("s4", workers=1)),
+        (5, (1, 10.0, 7), _sent("s5", workers=1)),
     ]
 
     async def main():
         prefix = str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}")
-        traffic = TrafficLP(Runtime(), prefix, start_model=model)
+        traffic = TrafficLP(
+            Runtime(), prefix, aiperf_order=aiperf_order, start_model=model
+        )
         stamps, reports = addresses(prefix)
         sub = zmq.asyncio.Context.instance().socket(zmq.SUB)
         sub.connect(stamps)
@@ -575,7 +584,8 @@ def test_one_trigger_s_sends_leave_in_rank_order_and_triggers_in_their_seeded_pl
         await traffic.subscribed(1)
         push = zmq.Context.instance().socket(zmq.PUSH)
         push.connect(reports)
-        ranks = {0: _rank("c2"), 1: _rank("c1"), 2: _rank("c0"), 3: _rank("c3")}
+        convs = ("c2", "c1", "c0", "c3", "c4", "c0")  # by credit number
+        ranks = {num: _rank(conv) for num, conv in enumerate(convs)}
         try:
             for num, origin, s in sends:
                 token = ORIGIN.set(origin)
@@ -585,6 +595,7 @@ def test_one_trigger_s_sends_leave_in_rank_order_and_triggers_in_their_seeded_pl
                     ORIGIN.reset(token)
             for num, *_ in sends:
                 push.send_pyobj((_key(num), 0))
+            assert not traffic._fired  # the aiperf send order's without the model
             return sorted([await sub.recv_pyobj() for _ in sends], key=lambda x: x[2])
         finally:
             traffic.done.cancel()
@@ -592,13 +603,72 @@ def test_one_trigger_s_sends_leave_in_rank_order_and_triggers_in_their_seeded_pl
             sub.close(linger=0)
 
     published = asyncio.run(main())
-    assert [k for k, *_ in published] == [_key(n) for n in (2, 3, 1, 0)]
+    assert [k for k, *_ in published] == [_key(n) for n in order]
 
 
-def test_a_return_s_callback_runs_as_its_credit_s_trigger_under_the_model(tmp_path):
+def _order(aiperf_order, sends, seed=None) -> list:
+    """The credit numbers of one instant's `sends`, each (number, conversation,
+    origin), given in the order aiperf sent them, in the order they leave in."""
+    traffic = TrafficLP.__new__(TrafficLP)
+    traffic.seed, traffic.aiperf_order = seed, aiperf_order
+    traffic._origins = {_key(num): (origin, None) for num, _, origin in sends}
+    sent = [(_rank(conv), _key(num)) for num, conv, _ in sends]
+    return [key[2] for _, key in sorted(sent, key=traffic._issue_order)]
+
+
+@pytest.mark.parametrize("seed", [None, "s4"])
+def test_lanes_replaying_a_conversation_keep_their_order_only_by_credit(seed):
+    """One dispatch over four lanes, the last two replaying the first two's
+    conversations: the ranks put each replay beside its first lane, the credits'
+    numbers keep aiperf's walk. So do one lane's subagent and flat chain."""
+    start = ("T", (-2, "warmup", "", -1, ""))
+    lanes = [(num, conv, start) for num, conv in enumerate(("a", "b", "a", "b"))]
+    assert _order(False, lanes, seed) == [0, 2, 1, 3]
+    assert _order(True, lanes, seed) == [0, 1, 2, 3]
+    lane = [(0, "a", start), (1, "a::sa:subagent_007", start), (2, "a::fa:010", start)]
+    assert _order(False, lane, seed) == [0, 2, 1]
+    assert _order(True, lane, seed) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("seed", [None, "s4"])
+def test_two_returns_of_one_rank_stay_two_triggers_by_credit(seed):
+    """Credits 7 and 8, one turn two lanes replay unmarked, return at one
+    instant and send two requests each; the wall clock says whose callback runs
+    first and how their numbers mix. Return 7's leave first in either run."""
+
+    def run(numbers):
+        sends = [
+            (num, f"c{num}", ("T", _rank("r"), (0, back)))
+            for back, nums in numbers.items()
+            for num in nums
+        ]
+        order = _order(True, sorted(sends), seed)
+        return [next(b for b, nums in numbers.items() if n in nums) for n in order]
+
+    assert run({7: (10, 12), 8: (11, 13)}) == [7, 7, 8, 8]
+    assert run({7: (11, 13), 8: (10, 12)}) == [7, 7, 8, 8]
+
+
+@pytest.mark.parametrize("seed", [None, "s4"])
+@pytest.mark.parametrize("aiperf_order", [False, True])
+def test_a_send_with_no_trigger_may_share_its_rank_with_one(aiperf_order, seed):
+    """Credit 5, of no trigger, is the turn whose return in another lane, credit
+    3, sent credit 6 at the same instant: one place, and an order all the same."""
+    number = ((0, 3),) if aiperf_order else ()
+    sends = [(5, "r", None), (6, "r::sa:x", ("T", _rank("r"), *number))]
+    order = _order(aiperf_order, sends, seed)
+    assert order == _order(aiperf_order, sends[::-1], seed)
+    assert order == ([6, 5] if aiperf_order else [5, 6])
+
+
+@pytest.mark.parametrize("aiperf_order", [False, True])
+def test_a_return_s_callback_runs_as_its_credit_s_trigger_under_the_model(
+    tmp_path, aiperf_order
+):
     """The hold wraps aiperf's return callback: under the start model, with
     the router's rank, the callback (and the tasks it makes) see the returned
-    credit's rank as their trigger; without the model, none."""
+    credit's rank as their trigger, with the aiperf send order its number too;
+    without the model, none."""
     seen = []
 
     async def callback(worker_id, message):
@@ -614,7 +684,10 @@ def test_a_return_s_callback_runs_as_its_credit_s_trigger_under_the_model(tmp_pa
 
     async def one(model):
         traffic = TrafficLP(
-            Runtime(), str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}"), start_model=model
+            Runtime(),
+            str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}"),
+            aiperf_order=aiperf_order,
+            start_model=model,
         )
         try:
             held = traffic.hold(callback, rank)
@@ -629,7 +702,8 @@ def test_a_return_s_callback_runs_as_its_credit_s_trigger_under_the_model(tmp_pa
 
     asyncio.run(one(StartModel(_params(tmp_path), Sizes({}))))
     asyncio.run(one(None))
-    assert seen == [("T", _rank("r")), ("T", _rank("r")), None, None]
+    trigger = ("T", _rank("r"), (0, 7)) if aiperf_order else ("T", _rank("r"))
+    assert seen == [trigger, trigger, None, None]
 
 
 def test_a_phase_start_s_dispatch_is_one_trigger_only_under_the_variable(

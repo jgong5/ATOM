@@ -93,15 +93,27 @@ MIN_FINAL_ROWS = "min_final_prefill_rows"
 #: restoring it (`StateTransfer.replays`), stated only when true and beside
 #: `keyed`'s: a JIT sweep's plan reads it (`compass/engines/atom/drive/sweep_plan.py`).
 REPLAYS_STATE = "replays_state"
+#: The most forwards a pipeline's head keeps in flight
+#: (`pp_engine_core.pp_max_inflight`), stated by each stage of a pipelined
+#: engine and beside `keyed`'s: the stage labels read the head's
+#: (`step_labels.in_flight_cap`).
+PP_MAX_INFLIGHT = "pp_max_inflight"
 #: The grid definition's own fields.
 DEFINITION = ("prefill", "decode", "margin")
 
 
 def keyed_of(engine: dict) -> dict:
     """`run.step_grid.keyed`'s fields of an engine file's mapping `engine`, which
-    adds `UNKEYED`, `PREFILL_BUCKETS`, `DEFERS_OUTPUT`, `MIN_FINAL_ROWS` and
-    `REPLAYS_STATE` to them."""
-    beside = (*UNKEYED, PREFILL_BUCKETS, DEFERS_OUTPUT, MIN_FINAL_ROWS, REPLAYS_STATE)
+    adds `UNKEYED`, `PREFILL_BUCKETS`, `DEFERS_OUTPUT`, `MIN_FINAL_ROWS`,
+    `REPLAYS_STATE` and `PP_MAX_INFLIGHT` to them."""
+    beside = (
+        *UNKEYED,
+        PREFILL_BUCKETS,
+        DEFERS_OUTPUT,
+        MIN_FINAL_ROWS,
+        REPLAYS_STATE,
+        PP_MAX_INFLIGHT,
+    )
     return {k: v for k, v in engine.items() if k not in beside}
 
 

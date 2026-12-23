@@ -534,7 +534,8 @@ def test_a_frontier_cell_s_brackets_stop_at_the_12_point_cut():
 def test_a_cell_plans_at_most_12_points_and_none_twice():
     # At c = 1, one deployment a pair: three pairs at each of five GPU
     # counts, each stable, none meeting. Four rounds of three, the highest
-    # estimates first, then the ceiling, naming the three left open.
+    # estimates first, then the ceiling, naming the three left open, with
+    # no bound below c = 64.
     pairs = {
         f"TP1-TP{g - 1}-{k}": {(1, 1): ((0.1, 0.1, 0.1, 0.1), 100.0 - k)}
         for g in (2, 3, 4, 5, 6)
@@ -559,8 +560,8 @@ def test_a_cell_plans_at_most_12_points_and_none_twice():
         r["point"]: r["why"] for r in _plain(cell.record(outcomes))["not_simulated"]
     }
     assert left == {
-        f"TP1-TP{g}-2-1p1d-c1": "open at the 12-point ceiling, not proven: its bound"
-        " 98,000"
+        f"TP1-TP{g}-2-1p1d-c1": "open at the 12-point ceiling, not proven: no bound"
+        " below c = 64"
         for g in (3, 4, 5)
     }
     assert cell.plan(outcomes) == ()

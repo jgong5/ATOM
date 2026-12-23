@@ -728,14 +728,14 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the summed queue only sets each rank's own host price"
   },
   {
-   "id": "compass/engines/atom/runner/overrides.py::history_phase_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
+   "id": "compass/engines/atom/runner/overrides.py::phase_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
    "file": "compass/engines/atom/runner/overrides.py",
-   "symbol": "history_phase_wait",
+   "symbol": "phase_wait",
    "call": "torch.distributed.all_reduce",
    "expr": "torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)",
    "shape": "collective",
    "peer": "process",
-   "why": "every data-parallel rank's worker takes the group's longest attention over cached history, on the group's CPU group, once per simulated step some rank prefills under COMPASS_PREFILL_PHASE_MAX",
+   "why": "every data-parallel rank's worker takes the group's longest seconds of each phase its step waits on (attention over cached history, a finishing prompt's tail), on the group's CPU group, once per simulated step some rank prefills under COMPASS_PREFILL_PHASE_MAX or a step law with an eager prefill vector",
    "mechanism": "K6",
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
   },

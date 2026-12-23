@@ -33,7 +33,8 @@ the pool cannot hold refuses instead, past the first round (`RAGGED`).
 
 ATOM's runner is built from ATOM's arguments on each GPU `--gpu` names, one
 rank each of the layout the arguments resolve (`ranks`), its parameters on the
-meta device and with no warmup (`_runner`): no forward of the model, its LM
+meta device and with no warmup, under `--plan` its KV pool as large as its
+records' (`POOL`) (`_runner`): no forward of the model, its LM
 head or its sampler runs. Each point reaches the runner as a batch
 (`ReplayRule`) that `ModelRunner.prepare_model` prepares, each row's state
 first seated at its cached context (`replay.seat_states`), so ATOM builds its
@@ -106,7 +107,8 @@ device and filled as `--load_dummy xavier` fills them (`_fill`), and a runner
 attribute this runner's own; a KV tensor is a view of a tensor
 ATOM's KV allocation bound, on the runner or a metadata builder (`_bound`),
 but no view a builder cut from the runner's (`_cut_from`),
-of its layout or `V41_NAMES`' (`_kv`), refused when none is, whose
+of its layout or `V41_NAMES`' (`_kv`), DeepSeek-V4.1's FP8 attention's
+planes whole (`WHOLE`), refused when none is, whose
 name the point records, the same on every copy, and a DeepSeek-V4.1 indptr
 table (`_CACHE`) a leaf other than its scan reads filled, before the leaf is
 timed, for its pass as its forward's first reader fills it
@@ -361,10 +363,10 @@ PROG = "compass measure ops"
 #: operator reads a 0-dim host tensor as a number.
 COPIES = ("aten.copy_.", "aten.copy.", "aten._to_copy.", "aten.to.")
 #: The timing protocol's version; it changes whenever the operator a point
-#: times, a count below, the copies a graph reads, what a capture waits for or
-#: what a replay follows
+#: times, a count below, the copies a graph reads, what a capture waits for,
+#: what a replay follows or the tensors a leaf binds
 #: change.
-PROTOCOL = 44
+PROTOCOL = 45
 WARMUPS = 3
 REPEATS = 20
 #: Calls a graph holds, and so the copies it cycles over at most. One count for
@@ -852,6 +854,12 @@ LISTS = {
     (_ATTEND, "kv_indptr_extend"): 3,
 }
 LISTS |= {(f, s): i for f in _FP8_ATTENTIONS for (_, s), i in LISTS.items()}
+#: DeepSeek-V4.1's FP8 attention's KV slots, which ATOM passes its planes whole
+#: (`PagedAttentionCache.main_view`, `ring_view`): aiter widens the kernel's
+#: offsets where a plane's rows times their stride pass 4 GiB
+#: (`kv_offsets_fit_u32`), so a view at the capture's few rows launches the
+#: narrow twin where a pool as large as the real's launches the wide one.
+WHOLE = {(f, s) for f in _FP8_ATTENTIONS for slots in _FP8_SLOTS for s in slots}
 #: DeepSeek-V4.1's DSpark window read over its FP8 pool, by the slots that take
 #: the drafter's stage layers and the step's state slots, as ATOM passes them
 #: each step (`PagedAttentionCache.read_windows`, `Stub._windows`); its rings,
@@ -947,6 +955,12 @@ RAGGED = "COMPASS_OPS_RAGGED"
 #: The variable naming the reach table `--reach` gives, empty without one: the
 #: run's keys and its measuring processes read it (`_reach_table`).
 REACH = "COMPASS_OPS_REACH"
+#: The variable `--plan` sets for its measuring processes: the most KV blocks a
+#: rank of its records ran on (`_ran_on`), the pool the runner allocates in
+#: place of the one ATOM sizes on this device (`_runner`). A kernel may pick its
+#: variant by the pool's size: aiter's V4.1 FP8 attention widens its offsets
+#: past 4 GiB of a plane (`WHOLE`).
+POOL = "COMPASS_OPS_POOL"
 
 
 def main(argv: list[str]) -> None:
@@ -1265,7 +1279,8 @@ def measure(config, todo, llc: int, rank: int = 0) -> list[dict]:
 
 def _runner(config, rank: int):
     """ATOM's runner at TP `rank` of `config`'s DP rank, its parameters built on
-    the meta device and no warmup run, its KV pool allocated at the fewest
+    the meta device and no warmup run, its KV pool allocated at the blocks
+    `POOL` names, refused past the room ATOM sizes, else at the fewest
     blocks a rank has room for, sized by ATOM with the parameters' bytes held
     on the device and then freed for the weights each leaf builds, and with
     the MORI exchange ATOM's loader builds before it, MORI's heap with it, in
@@ -1331,10 +1346,17 @@ def _runner(config, rank: int):
     runner.mori = _prepare_finalize(modules, mori_only=True)
     # one rank alone has no group to build it on, and `Stub` refuses its leaf
     runner.comm_fused = None if alone else _comm_fused(modules)
+    # ATOM's count, which sizes the per-request state either pool takes
     blocks = runner.get_num_blocks()["num_kvcache_blocks"]
     del held
     _release()  # the pool takes the room the hold had
-    config.num_kvcache_blocks = agreed(blocks, cpu_group())
+    pool = int(os.environ.get(POOL) or blocks)
+    if pool > blocks:  # the leaves' weights would find no room beside it
+        raise ValueError(
+            f"the plan's records ran on {pool} KV blocks a rank, and this "
+            f"device's budget holds {blocks}: raise --gpu-memory-utilization"
+        )
+    config.num_kvcache_blocks = agreed(pool, cpu_group())
     before = dict(vars(runner))
     builders = {n: b for n in BUILDERS if (b := getattr(runner, n, None)) is not None}
     old = {id(v) for b in [runner, *builders.values()] for v in [b, *vars(b).values()]}
@@ -2000,7 +2022,10 @@ class Stub:
             for path, spec in _specs(op["args"])
             if spec["role"] == "kv"
         }
-        self.kv = {k: _kv(spec, k[1], live) for k, (spec, live) in bind.items()}
+        self.kv = {
+            (s, path): _kv(spec, path, live, whole=(timed[s][0]["op"], path) in WHOLE)
+            for (s, path), (spec, live) in bind.items()
+        }
         # a view of a pool holding the state arena past its pages, of fewer rows
         # than the widest of it its leaf takes, is a window ring, as `_plan` reads one
         span = {k: _whole(v["shape"], v["stride"]) for k, (v, _) in bind.items()}
@@ -3322,7 +3347,7 @@ def _meta(spec, slot, live, what="metadata", skip=0) -> tuple[str, torch.Tensor]
     return name, t.as_strided(spec["shape"], spec["stride"], t.storage_offset() + at)
 
 
-def _kv(spec, slot, live, ring=False) -> tuple[str, torch.Tensor | None]:
+def _kv(spec, slot, live, ring=False, whole=False) -> tuple[str, torch.Tensor | None]:
     """The live KV tensor a KV argument is a view of, and its name, picked as
     `_meta` picks among those whose layout past its widest-strided dim's size
     is its own (`_layout`), when any is: the capture's pool sized that one;
@@ -3342,7 +3367,8 @@ def _kv(spec, slot, live, ring=False) -> tuple[str, torch.Tensor | None]:
     first if half a row or wider, else the last: V4.1's FP8 values and scales.
     A `ring` (V4.1's `ring_view`) binds the arena buffer ending its tensor,
     past its start by the bytes its whole rows fall short of whole entries,
-    or refuses past that buffer's."""
+    or refuses past that buffer's. A `whole` one (`WHOLE`) takes the tensor
+    picked at every row it holds, as ATOM passes it, not the capture's rows."""
     shape, stride, dtype = spec["shape"], spec["stride"], _dtype(spec["dtype"])
     nbytes = _whole(shape, stride) * dtype.itemsize
     bufs = {n: (t, _entry(n, live)) for n, t in live.items() if ".buf." in n}
@@ -3385,6 +3411,8 @@ def _kv(spec, slot, live, ring=False) -> tuple[str, torch.Tensor | None]:
         name, view = _meta(spec, slot, own, "KV")
     except ValueError as error:  # the leaf refuses, not the point
         return str(error), None
+    if whole:
+        return name, own[name]
     t, end = own[name], lambda x: x.storage_offset() + _span(x.shape, x.stride())
     rows = live[name] if cols else t  # its rows whole
     for b, e in bufs.values() if ring else ():
@@ -4478,12 +4506,14 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     round by round, numbered on from the last round `out` holds, and after
     each round write every point held, a measured one with its store token, to
     plan.jsonl in `out`; an expert leaf's decode points drawn at the reach
-    table `REACH` names, where it names one (`at_reach`)."""
+    table `REACH` names, where it names one (`at_reach`); each on a runner
+    whose KV pool is as large as the records' (`POOL`)."""
     from compass.cost.artifacts import ArtifactRefusal
     from compass.engines.atom.capture.forward import decode
     from compass.engines.atom.runner.overrides import schedulable_ladder
 
     steps, reach = parts(args.plan, config), _reach_table()
+    pool = _ran_on(args.plan)
     # a drafter's own shapes, past their steps' or a split step's whole one,
     # and the outputs and parts its graphs are read at: a leaf a decode's width's graphs hold is that width's point,
     # and a prefill's family (`_family`) states no W, so a leaf its step's
@@ -4593,7 +4623,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         print(f"round {first + n}: {sum(len(f) for *_, f in todo)} points to measure")
         gpus = len(run["device"])
         # round 0 cuts: `_dependent` reads its points for which kinds move
-        with patch.dict(os.environ, {RAGGED: "1"} if ragged and n else {}):
+        env = {RAGGED: "1"} if ragged and n else {}
+        with patch.dict(os.environ, env | ({POOL: str(pool)} if pool else {})):
             results = _measured(config, todo, args.llc_mib << 20, gpus)
         (into := out / f"round{first + n}").mkdir()
         publish(store, key, config, run, command, results, into)
@@ -4898,6 +4929,19 @@ def parts(names, config) -> list:
             reads += [(DRAFT_KV, shape, True, KV)] * (samples and spec.use_dspark())
         steps.append((line, reads))
     return steps
+
+
+def _ran_on(names) -> int:
+    """The most KV blocks a rank of the record directories `names` ran on, as
+    its `steps/dp<r>.engine.json` states them; 0 where none states any."""
+    return max(
+        (
+            json.loads(p.read_text()).get("num_kvcache_blocks", 0)
+            for name in names
+            for p in Path(name, "steps").glob("*dp*[0-9].engine.json")
+        ),
+        default=0,
+    )
 
 
 def _drafter_at(shape, op: dict, line: dict, config) -> list:

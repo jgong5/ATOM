@@ -27,7 +27,10 @@ No line states its group's dummy forwards: a view's `group_dummies` counts the
 run's rank records whose line at its step is a dummy run (`group_dummies`), and
 its `group_max_tokens` is the most tokens their lines at its step run
 (`group_peaks`), and its `group_rows` the rows each rank's MoE gather sends
-there under the engine file beside them (`group_rows`). Its `prefill_duty` is
+there (`group_rows`): under the token-graph buckets the record states
+(`records.stated_buckets`: its engine file's, else its host key's), unknown,
+``()``, where it states none, and under two-batch overlap where its host key's
+engine states it. Its `prefill_duty` is
 its rank's `shape.PrefillDuty` at its line's `t_enter_ns`, over the rank's
 earlier lines from `t_enter_ns` to `t_exit_ns`, each a prefill forward when
 some rank's line at its step, not a dummy run, holds a prefill row
@@ -298,6 +301,7 @@ from compass.cost.records import (
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
 from compass.pricing.step.launch import ENGINE, with_short
 from compass.pricing.step.launch import path as launch_path
+from compass.pricing.step.step_grid_plan import PP_MAX_INFLIGHT
 
 #: The recent bounds whose tightest places a step on the host clock, of either
 #: window: token copy wait exits for the launch-exposed cut, MTP status-wait
@@ -1795,30 +1799,45 @@ def _pull(step: dict) -> int:
     return step.get("t_pull_ns", step["t_exit_ns"])
 
 
-def waited(steps: list[dict], n: int, pp: int) -> int | None:
+def in_flight_cap(head, pp: int) -> int:
+    """The most forwards the head of a pipeline of `pp` stages keeps in
+    flight, as the engine file beside its rank record `head` (``dp<r>.jsonl``)
+    states it (`PP_MAX_INFLIGHT`), or `pp` where the file or the field is
+    absent, a record of an engine that did not state it. A cap that is not a
+    positive integer refuses."""
+    engine = Path(head).with_suffix(".engine.json")
+    cap = read_json(engine).get(PP_MAX_INFLIGHT, pp) if engine.is_file() else pp
+    if type(cap) is not int or cap < 1:
+        raise ValueError(
+            f"{engine} states {PP_MAX_INFLIGHT} {cap!r}, not a positive integer"
+        )
+    return cap
+
+
+def waited(steps: list[dict], n: int, cap: int) -> int | None:
     """The head's last forward before `n` whose ack `n` is scheduled after, or
-    None, in a pipeline of `pp` stages whose head ran `steps`: `n - pp`, which
-    leaves the in-flight queue only at the last stage's ack, its tokens or a
-    middle chunk's bare ack, or a later one producing output and holding a
-    request of `n`'s, every request of a batch with a decode in it, else the
-    requests `n` decodes."""
+    None, where the head ran `steps` with at most `cap` forwards in flight
+    (`in_flight_cap`): `n - cap`, which leaves the in-flight queue only at the
+    last stage's ack, its tokens or a middle chunk's bare ack, or a later one
+    producing output and holding a request of `n`'s, every request of a batch
+    with a decode in it, else the requests `n` decodes."""
     mine = {k: d for (k, *_), (*_, d) in zip(steps[n]["batch"], steps[n]["rows"])}
-    for m in range(n - 1, max(n - pp, 0) - 1, -1):
+    for m in range(n - 1, max(n - cap, 0) - 1, -1):
         s, decode = steps[m], any(d for *_, d in steps[m]["rows"])
         held = any(k in mine and (decode or mine[k]) for k, *_ in s["batch"])
-        if m == n - pp or (s["produces_output"] and held):
+        if m == n - cap or (s["produces_output"] and held):
             return m
     return None
 
 
-def released(head: list[dict], n: int, pp: int, exit_of) -> tuple:
+def released(head: list[dict], n: int, pp: int, cap: int, exit_of) -> tuple:
     """Forward `n`'s releases in a pipeline of `pp` stages whose head ran
-    `head`: the head's, at the last stage's exit of the forward whose ack it
-    waits for (`waited`), and every later stage's, at the head's call, the later
-    of the head's previous exit and that release; each None where nothing holds
-    it. `exit_of(k, m)` is stage `k`'s exit of forward `m`, measured or
-    predicted, in ns."""
-    w = waited(head, n, pp)
+    `head` with at most `cap` forwards in flight: the head's, at the last
+    stage's exit of the forward whose ack it waits for (`waited`), and every
+    later stage's, at the head's call, the later of the head's previous exit
+    and that release; each None where nothing holds it. `exit_of(k, m)` is
+    stage `k`'s exit of forward `m`, measured or predicted, in ns."""
+    w = waited(head, n, cap)
     tokens = None if w is None else exit_of(pp - 1, w)
     if not n:
         return tokens, None
@@ -1938,9 +1957,9 @@ def _from_release(record, stage: int, starts: list) -> list:
     """`starts`, the times each line's next `E` runs from, each moved to that
     next line's release where later (`released`), on `record`, pipeline stage
     `stage`'s rank record, read with its pipeline's other rank records of its
-    DP rank beside it: stage 0's `dp<r>.jsonl`, stage k's `pp<k>.dp<r>.jsonl`.
-    Stages whose line counts differ refuse, as does a line entered before its
-    release."""
+    DP rank beside it: stage 0's `dp<r>.jsonl`, stage k's `pp<k>.dp<r>.jsonl`,
+    and the head's cap on forwards in flight (`in_flight_cap`). Stages whose
+    line counts differ refuse, as does a line entered before its release."""
     path = Path(record)
     rank = "dp" + path.name.split("dp", 1)[1]
     paths = [path.with_name(rank)]
@@ -1956,9 +1975,9 @@ def _from_release(record, stage: int, starts: list) -> list:
     def exit_of(k: int, m: int) -> int:
         return stages[k][m]["t_exit_ns"]
 
-    out = list(starts)
+    out, cap = list(starts), in_flight_cap(paths[0], len(stages))
     for n, s in enumerate(stages[stage][1:], 1):
-        tokens, call = released(stages[0], n, len(stages), exit_of)
+        tokens, call = released(stages[0], n, len(stages), cap, exit_of)
         if (release := call if stage else tokens) is None:
             continue
         if (early := release - s["t_enter_ns"]) > 0:

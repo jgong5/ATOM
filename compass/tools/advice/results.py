@@ -70,7 +70,8 @@ recommendation or a runner-up.
 
 `cells` does so for a budget space's cells, each its `size.Cell`: its
 record, no metric, in `SIZING` by concurrency; its lines, its levels or none
-within 1 + s, the margins in force, its pairs' inputs and judged
+within 1 + s, the margins in force, below `bounds.BOUNDED_FROM` that no
+bound skips, its pairs' inputs and judged
 deployments, its rounds, each simulated deployment with its layouts, counts,
 GPUs of the budget, placement and checks, joined by its point's name with
 its row's metrics and SLO mark, B* with its throughput per GPU read from its
@@ -78,7 +79,8 @@ row, each level its closed-loop bound skipped with its inputs, each bound a
 simulated point passed with both values, each other deployment with why it
 was not simulated, a bounded one with its estimate, and the ceiling. With
 the pairs lacking a law bounded (`Lacking`), each layout lacking a law is
-open, its highest bound above B*, with its pair's commands, highest bound
+open, its highest bound above B* or its cell below `bounds.BOUNDED_FROM`,
+with its pair's commands, highest bound
 first; with no bound, a pair of it having no start on the step roofline; or
 bounded out, with the deployment holding its highest bound; or past 1 + s,
 with its least binding ratio; each in the record too. Last, among the
@@ -351,6 +353,12 @@ def _walked(c: int, record: dict, rows: dict) -> list[str]:
             for k, m in margins.items()
         ),
     ]
+    if not record["bounded"]:
+        said.append(
+            f"below c = {bounds.BOUNDED_FROM}, the least concurrency their margins"
+            " were measured at, neither the closed-loop nor the estimate's bound"
+            " skips anything"
+        )
     for pair, one in record["pairs"].items():
         said += [f"pair {pair}:", *(f"  {line}" for line in size.lines(one))]
     said.append("rounds:")
@@ -387,6 +395,8 @@ def _walked(c: int, record: dict, rows: dict) -> list[str]:
         estimate = ""
         if bound := one.get("bounds"):
             estimate = f"; estimated {bound['estimate'] / each:,.0f} a GPU"
+        elif "estimate" in one:
+            estimate = f"; estimated {one['estimate']:,.0f} a GPU"
         said.append(f"  {_deployed(one, budget)}: {one['why']}{estimate}")
     if record["ceiling"]:
         said.append(
@@ -403,7 +413,8 @@ def _unlaid(lack: Lacking, best: str | None, star: float | None) -> list[dict]:
     commands; else with a pair the step-roofline search did not start, no
     bound, with why; else bounded out, with that deployment and B*'s point;
     else past 1 + s, with its least binding ratio. Open first, highest bound
-    first, then no bound, bounded out and past 1 + s."""
+    first, then no bound, bounded out and past 1 + s. In a cell not `bounded`
+    an open layout states no bound."""
     cell, laid = lack.cell, {}
     for pair, sides in lack.sides.items():
         for side, name in sides.items():
@@ -415,11 +426,12 @@ def _unlaid(lack: Lacking, best: str | None, star: float | None) -> list[dict]:
         within = [k for k in keys if bounds.within(cell.bound(k).ratio, cell.margins)]
         top = max(within, key=lambda k: cell.bound(k).least, default=None)
         unstarted = {p: lack.unstarted[p] for p in pairs if p in lack.unstarted}
-        if top and (star is None or cell.bound(top).least > star):
+        if top and (star is None or not cell.bounded or cell.bound(top).least > star):
             state = lack.states[top[0]]
             made = state["made_by"] or state.get("resumed_by", []) or state["why"]
             one |= {"state": "open", "pair": top[0], "pair_state": state["state"]}
-            one |= _bounded(cell, top) | {"made_by": made}
+            shown = _bounded(cell, top) if cell.bounded else {"point": cell.named(top)}
+            one |= shown | {"made_by": made}
         elif unstarted:
             one |= {"state": "no bound", "unstarted": unstarted}
         elif top:
@@ -457,6 +469,8 @@ def _unlaid_lines(laid: list) -> list[str]:
                 f"{one['closed-loop']:,.0f}, estimate {one['estimate']:,.0f})"
             )
         if one["state"] == "open":
+            if "bound" not in one:
+                at += f", no bound below c = {bounds.BOUNDED_FROM}, at {one['point']}"
             said.append(f"{at}; its pair {one['pair']}, {one['pair_state']}:")
             said += [f"    {c}" for c in one["made_by"]]
         elif one["state"] == "no bound":

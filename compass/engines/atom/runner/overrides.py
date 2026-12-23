@@ -3371,9 +3371,9 @@ HISTORY_TERMS = frozenset(
 )
 
 
-def history_phase_wait(terms: Any, group: Any) -> float:
+def phase_wait(terms: Any, group: Any, backend: Any) -> float:
     """The seconds this rank's prefill step waits, beyond its own price, for its
-    DP group's longest attention over cached history.
+    DP group's longest phases.
 
     The group's `all_reduce(MAX)` prices a lockstep step as its slowest rank's
     own sum. A real group waits at every layer's collectives, and the layers
@@ -3381,13 +3381,21 @@ def history_phase_wait(terms: Any, group: Any) -> float:
     history: where one rank holds the group's longest history attention and
     another its largest rest (new tokens, rows), the step runs for about the
     longest history attention plus the largest rest, more than either rank's
-    sum. With ``COMPASS_PREFILL_PHASE_MAX=k`` (unset or 0: off) each rank adds
-    ``k`` x (the group's largest `HISTORY_TERMS` seconds - its own), one
-    `all_reduce(MAX)` on `group`, so at ``k`` = 1 the group's max is the
-    longest history attention plus the largest rest. `terms` are the rank's
-    target terms (none for a refused step); `group` the DP group of a step
-    some rank prefills, or None, which waits on nothing. Every rank of the
-    group calls it at the same steps.
+    sum. So each rank adds, for each phase its step waits on, a share of (the
+    group's largest seconds of that phase - its own), every phase in one
+    `all_reduce(MAX)` on `group`; at a share of 1 the group's max is then the
+    longest of each phase plus the largest rest:
+
+    - ``COMPASS_PREFILL_PHASE_MAX=k`` (unset or 0: off), at the share ``k``, the
+      history attention the law's prefill vector prices (`HISTORY_TERMS`);
+    - where the law of `backend` holds an eager vector, in full, the history
+      attention and the output tail that vector prices
+      (`step_linear.EAGER_TERMS`), as `step_linear.eager_waits` counts them
+      where one process holds every rank's price.
+
+    `terms` are the rank's target terms (none for a refused step); `group` the
+    DP group of a step some rank prefills, or None, which waits on nothing.
+    Every rank of the group calls it at the same steps.
 
     #752 cell A v2 DPA4 (U4c law, priced on its records): prefill groups'
     label/price - 1 grows with this premium, (phase - max)/max, on the
@@ -3396,12 +3404,19 @@ def history_phase_wait(terms: Any, group: Any) -> float:
     on the calibration records alone gives k = 1.04.
     """
     k = float(os.environ.get("COMPASS_PREFILL_PHASE_MAX") or 0)
-    if group is None or k <= 0:
+    phases = [(k, HISTORY_TERMS)] if k > 0 else []
+    prefill = getattr(getattr(backend, "law", None), "prefill", None)
+    if getattr(prefill, "eager", None) is not None:
+        from compass.pricing.step.step_linear import EAGER_TERMS
+
+        phases += [(1.0, names) for names in EAGER_TERMS]
+    if group is None or not phases:
         return 0.0
-    own = sum(t.seconds for t in terms if t.name in HISTORY_TERMS)
-    top = torch.tensor([own], dtype=torch.float64)
+    own = [sum(t.seconds for t in terms if t.name in names) for _, names in phases]
+    top = torch.tensor(own, dtype=torch.float64)
     torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)
-    return k * (top.item() - own)
+    longest = top.tolist()
+    return sum(k * (most - s) for (k, _), most, s in zip(phases, longest, own))
 
 
 def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
@@ -3696,7 +3711,7 @@ def _group_step_seconds(
     later stage's receive, in seconds, each 0.0 where the law has none, and `skipped`,
     those its `skip` charged as 0; `device_s` and `draft_s`, the backend's
     target and draft price, the target's with any `replayed_stall`, which
-    ``replayed_stall_s`` then states, and any `history_phase_wait`, which
+    ``replayed_stall_s`` then states, and any `phase_wait`, which
     ``phase_wait_s`` states, and with any `launch_stall`, which
     ``launch_stall_s`` states, and with any copy contention
     (`_copy_contention`), which ``copy_contention_s`` states beside
@@ -3829,10 +3844,10 @@ def _group_step_seconds(
     # `decide` returns the collective's rows for a group of one too.
     many = mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1
     group = dp_group() if many else None
-    # A prefilling group's history attention and the rest wait at different
-    # collectives (`history_phase_wait`).
+    # A prefilling group's history attention, output tail and rest wait at
+    # different collectives (`phase_wait`).
     prefilling = many and not mode.running_tokens_are_unified
-    phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
+    phase_s = phase_wait(terms[:target_terms], group if prefilling else None, backend)
     device_s += phase_s
     copy_s, copy_bytes = 0.0, None
     if not refused:

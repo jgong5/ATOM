@@ -145,9 +145,24 @@ tokens 12-19% over. The
 column gives the short steps their own slope, so `step` and `tokens` follow the
 device-bound ones. A vector with it states `short_tokens`, a positive token
 count.
+A prefill vector stating its `buckets` may hold, under `eager` (`EAGER_KEY`), a
+second vector with its own coefficients and hull: a step its group runs eagerly
+(`token_bucket` 0) is priced by that one, its terms named
+``prefill.eager.<feature>``, and only a step that replays a token graph by the
+first. Such a group's step is not the max over its ranks' sums. The ranks meet
+at every layer's collectives, so the group runs its longest attention over
+cached history, its longest output tail and its longest rest, whichever ranks
+hold them: each rank is charged, beside its own price, what it waits for the
+group's longest of each of `EAGER_PHASES` (`eager_waits`). A dummy forward
+finishes no prompt, so it brings that vector no `seqs` and no `out`. On
+wuhuikx/LLM-Booster#752's cell B (DeepSeek-V4.1, P at DP2 EP2) the device windows
+of an eager step's two prefilling ranks differ by 1 ms at the median where one
+vector over both kinds of step prices them 57 ms apart, and that vector prices
+such a step 5% high where both run near their token budget and no prompt ends.
 
 A law prices one rank's step; the runner takes the group's step as the max
-over its ranks. Its parallel layout is its `engine_config`'s, which a run
+over its ranks, each with its waits (`runner.overrides.phase_wait`). Its
+parallel layout is its `engine_config`'s, which a run
 checks; a law stating `key` is refused. A backend built for a data-parallel
 width above 1 names `UNIFORM_ROUTING` among every step's treatments: the MoE
 segment is priced as if routing spread tokens evenly over the experts, which
@@ -304,6 +319,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "ranks": n,     # a prefill vector with a `GATHER_COLUMNS` column only
               "min_spread": f,  # a prefill vector with `moe_imbalance` or `uneven_rows` only
               "copy_contention": {"seconds_per_byte": {kind: s}, ...},  # prefill only, optional
+              "eager": VECTOR,  # a prefill vector with its "buckets" only, optional
               "declared": "<where it was fitted>",  # optional
               "held_out": {"hull": HULL, "bands": {<band>: ERRORS, ...}}}  # optional
 
@@ -393,6 +409,21 @@ PREFILL_EXTRA = (
 )
 #: The prefill vector's columns over a DP dummy forward run eagerly (`eager_dummy`).
 EAGER_DUMMY = ("eager_dummy", "eager_dummy_tail")
+#: The entry of a prefill vector holding the vector of the steps its group runs
+#: eagerly (`_prefill_vector`), and what names that vector's terms.
+EAGER_KEY = "eager"
+EAGER_KIND = "prefill.eager"
+#: The eager vector's features a data-parallel group waits on apart, phase by
+#: phase, each charged at its largest over the ranks: the attention over cached
+#: history, and a finishing prompt's tail. Its other features are one more phase.
+EAGER_PHASES = (
+    ("query_square", "query_cached", "history"),
+    ("seqs", "seqs_over", "out"),
+)
+#: The names of each of `EAGER_PHASES`' terms.
+EAGER_TERMS = tuple(
+    frozenset(f"{EAGER_KIND}.{f}" for f in phase) for phase in EAGER_PHASES
+)
 #: The prefill vector's columns over a step that replays a prefill token graph
 #: (`graph_columns`): its tokens and its Sum N_Q.(N_KV - N_Q) there, else 0.
 GRAPH_COLUMNS = ("graph_tokens", "graph_query_cached")
@@ -476,7 +507,9 @@ class _Vector:
     `verdicts` keeps the hulls' verdicts on each point a step priced, and
     `kept` each term a step priced by its feature's count and those verdicts:
     a later step whose inputs repeat them takes them back rather than
-    recomputing them (`StepLinearBackend._priced`)."""
+    recomputing them (`StepLinearBackend._priced`). `eager` is a prefill
+    vector's own vector of its group's eager steps, None where it has none
+    (`_prefill_vector`)."""
 
     def __init__(self, name: str, features: tuple[str, ...], spec: Mapping) -> None:
         self.name = name
@@ -595,7 +628,24 @@ class _Vector:
                     f"the {name} vector carries {' and '.join(spread)} and states "
                     f"its min_spread as {self.min_spread!r}, not a non-negative share"
                 )
+        self.eager = None
         self.verdicts, self.kept = _Kept(), _Kept()
+
+
+def _prefill_vector(name: str, spec: Mapping) -> _Vector:
+    """The prefill vector `spec` states, with the one it holds under
+    `EAGER_KEY` as its `eager`. A step is that one's by the vector's `buckets`,
+    so a vector that holds one and states none is refused."""
+    extra = tuple(f for f in PREFILL_EXTRA if f in spec["coefficients"])
+    vector = _Vector(name, PREFILL + extra, spec)
+    if EAGER_KEY in spec:
+        if not vector.buckets:
+            raise ValueError(
+                f"the {name} vector holds an eager vector and states no buckets, "
+                "which say which of its steps run eagerly"
+            )
+        vector.eager = _prefill_vector(f"{name} eager", spec[EAGER_KEY])
+    return vector
 
 
 #: Text model types whose gated delta-net layers (`layer_types`
@@ -680,6 +730,25 @@ def token_bucket(view: BatchView, buckets: tuple[int, ...]) -> int | None:
     if peak is None and not (split or refused):
         return None
     return token_graph_bucket(buckets, peak or 0, split, refused)
+
+
+def eager_phases(terms) -> list[float]:
+    """The seconds of each of `EAGER_PHASES` among one rank's target `terms`: 0
+    each on a step an eager vector does not price."""
+    return [sum(t.seconds for t in terms if t.name in names) for names in EAGER_TERMS]
+
+
+def eager_waits(terms: Mapping) -> dict:
+    """What each rank waits, beyond its own price, at a step of a group whose
+    ranks' target terms are `terms`, {rank: terms}: the group's longest of each
+    of `EAGER_PHASES` less the rank's own. 0 s on a step an eager vector does
+    not price."""
+    phases = {rank: eager_phases(mine) for rank, mine in terms.items()}
+    longest = [max(seconds) for seconds in zip(*phases.values())]
+    return {
+        rank: sum(most - own for most, own in zip(longest, mine))
+        for rank, mine in phases.items()
+    }
 
 
 def token_padding(view: BatchView, buckets: tuple[int, ...]) -> int | None:
@@ -962,17 +1031,12 @@ class StepLinearLaw:
         self.copy_contention = None
         if "prefill" in law:
             prefill = law["prefill"]
-            extra = [f for f in PREFILL_EXTRA if f in prefill["coefficients"]]
-            self.prefill = _Vector("prefill", PREFILL + tuple(extra), prefill)
+            self.prefill = _prefill_vector("prefill", prefill)
             self.copy_contention = law_entry(prefill.get(CONTENTION_KEY))
         # A pipelined prefill's later stages, each its own prefill vector fitted on
         # its own record (`compass fit steps --stage-record`); `prefill` is stage 0's.
         self.stage_prefill = {
-            int(stage): _Vector(
-                f"stage {stage} prefill",
-                PREFILL + tuple(f for f in PREFILL_EXTRA if f in spec["coefficients"]),
-                spec,
-            )
+            int(stage): _prefill_vector(f"stage {stage} prefill", spec)
             for stage, spec in (law.get("stage_prefill") or {}).items()
         }
         # Under a routing plan each decode vector is keyed (rung, route), else by rung.
@@ -1122,17 +1186,21 @@ class StepLinearBackend(CostBackend):
         return CostRefused(view, [Refusal(SOURCE, reason)])
 
     def least_output_step_s(self) -> float:
-        """The prefill vector's `step`, `seqs` and `out` at one sequence, the
-        least a prefill step that produces output is priced at, every other
-        feature being at least 0 and every coefficient not negative (`_Vector`);
-        0 s with no prefill vector, or under a serial drafter's `forward`,
-        which prices such a step apart. A decode engine finishes nothing a
-        decode lead waits on."""
+        """The prefill vector's `step`, `seqs` and `out` at one sequence, or its
+        eager vector's where they are less, the least a prefill step that
+        produces output is priced at, every other feature being at least 0 and
+        every coefficient not negative (`_Vector`); 0 s with no prefill vector,
+        or under a serial drafter's `forward`, which prices such a step apart.
+        A decode engine finishes nothing a decode lead waits on."""
         vector = self.law.prefill
         if vector is None or self.law.forward:
             return 0.0
-        at_one = dict(zip(vector.features, vector.coefficients))
-        return sum(at_one.get(f, 0.0) for f in ("step", "seqs", "out"))
+
+        def least(v: _Vector) -> float:
+            at_one = dict(zip(v.features, v.coefficients))
+            return sum(at_one.get(f, 0.0) for f in ("step", "seqs", "out"))
+
+        return min(least(v) for v in (vector, vector.eager) if v is not None)
 
     def price(self, batch_view: BatchView) -> StepCost:
         if not isinstance(batch_view, BatchView):
@@ -1190,6 +1258,19 @@ class StepLinearBackend(CostBackend):
             vector, kind = law.prefill, "prefill"
             if vector is None:
                 raise self._refuse(batch_view, f"no {what}prefill vector")
+            output = batch_view.produces_output
+            if vector.eager is not None:
+                bucket = token_bucket(batch_view, vector.buckets)
+                if bucket is None:
+                    raise self._refuse(
+                        batch_view,
+                        "no group_max_tokens on this data-parallel step, which "
+                        "says whether its group runs it eagerly",
+                    )
+                if not bucket:
+                    vector, kind = vector.eager, EAGER_KIND
+                    # A dummy forward finishes no prompt of its own.
+                    output = output and not batch_view.dp_dummy
             counts = (
                 1,
                 sum_tokens(prefill),
@@ -1234,7 +1315,6 @@ class StepLinearBackend(CostBackend):
                         f"its group's MoE gather's {feature} is counted from",
                     )
                 counts += (got,)
-            output = batch_view.produces_output
             seqs = len(prefill) if output else 0
             hinge = vector.seqs_hinge
             by_output = {
