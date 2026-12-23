@@ -64,6 +64,16 @@ def topology(config) -> Topology:
     )
 
 
+def layout(config) -> dict:
+    """The parallel layout `config` resolved to, as a key states it (`keys.LAYOUT`)."""
+    return {
+        **topology(config).widths,
+        "enable_expert_parallel": config.enable_expert_parallel,
+        "enable_dp_attention": config.enable_dp_attention,
+        "decode_context_parallel_size": config.decode_context_parallel_size,
+    }
+
+
 def coords(config, rank: int) -> RankCoords:
     """Where the runner of rank `rank` of its engine sits: its DP rank, its
     stage, and in the stage PCP-major, as ATOM's rank arithmetic orders them."""
@@ -96,10 +106,7 @@ def key_fields(config) -> dict:
         engine["enable_rapidserve"] = True
     return {
         "model": _file_digest(config.model, "config.json"),
-        **topology(config).widths,
-        "enable_expert_parallel": config.enable_expert_parallel,
-        "enable_dp_attention": config.enable_dp_attention,
-        "decode_context_parallel_size": config.decode_context_parallel_size,
+        **layout(config),
         "engine_config": json.dumps(engine, sort_keys=True),
     }
 
