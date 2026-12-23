@@ -9,6 +9,8 @@ new_tests_dir: tests/compass
 import_check: python3 -c "import atom; print(atom.__file__)"
 split_loc: 2000
 landing_lock: agent-team/landing-lock
+landing_lock_hours: 4
+gate_base_update: true
 ---
 **This environment.** Each owner runs from their own environment and keeps a
 git-ignored `.claude/agent-team.local.md` in the main worktree
@@ -60,8 +62,11 @@ own `gh` login. Ownership is the assignee:
 - A `gh` login with write access to `repo`, recent enough that `gh pr view`
   accepts `closingIssuesReferences` (`pr_state.py` asks for it on every PR;
   2.45.0 rejects it), and the `gh stack` extension.
-- Every owner runs agent-team 0.19.1 or later: 0.17.1's `overlay.py` rejects
-  `gate_targeted`.
+- Every owner runs agent-team 0.30.1 or later: with `landing_lock` and
+  `gate_base_update: true` it runs full gates outside the landing lock
+  (`overlay.md`, The short window), where an earlier version can land a
+  batch on its targeted commands alone. Each checkout sets `gate_jobs` in
+  its local file (`overlay.md`, `gate_jobs`).
 - Files a git command writes are owned by the user who edits them; if git
   runs as another user (root in a container), chown the worktree after every
   git command that writes files (worktree add, fetch into a branch, merge,
@@ -69,10 +74,11 @@ own `gh` login. Ownership is the assignee:
 - **The CPU gates run in a CPU environment with no GPU driver**:
   `gate_targeted.sh`, the task gate, at each round's head (by default;
   where torch finds a GPU driver it runs as in the GPU container), and
-  `gate_cpu.sh`, the batch gate, on the batch commit before landing
-  (`land.md`, Land a batch), each on a `scripts/compass/snapshot.sh`
-  tarball of its tree (`scripts/compass/README.md`). A red `gate_cpu.sh` is
-  judged against the same run on the base. Not where a driver is present:
+  `gate_cpu.sh`, the batch gate, on a batch of approved PRs outside the
+  landing lock (`land.md`, Short window), each on a
+  `scripts/compass/snapshot.sh` tarball of its tree
+  (`scripts/compass/README.md`). A red batch gate is judged as `land.md`
+  (Judge a red) says. Not where a driver is present:
   kernel tests in the CPU gate run on the device there and fail at the base
   too. New tests in `new_tests_dir` are CPU-only: they pass there with no
   driver.
@@ -115,9 +121,10 @@ own `gh` login. Ownership is the assignee:
   lands only with its wiring PR, in one batch: the blocks and the wiring
   PR form one `gh stack`, the blocks below (Re-basing a stack, below).
   Each block carries `agent-team/hold-landing` until every PR in the stack is
-  approved; one pass then removes the labels and lands the stack
-  bottom-first through `batch.py` (`land.md`, Land a batch), and a batch
-  that stops puts them back. A block held only by `agent-team/hold-landing` and
+  approved. The labels then come off, and the stack takes one batch gate and
+  lands bottom-first in one window (`land.md`, Short window). A batch, gate
+  or Land it, that loses the wiring PR loses its blocks too, and they get
+  `agent-team/hold-landing` back. A block held only by `agent-team/hold-landing` and
   approved at its head does not count toward `max_tasks`. A task whose open
   dependencies all have open PRs is claimable, stacked on them.
   A reviewer traces each added or changed non-test symbol at the head, and
@@ -161,18 +168,27 @@ own `gh` login. Ownership is the assignee:
   `gate_gpu.sh` as a routine. About daily, the owner or an orchestrator runs
   `COMPASS_GPU_GATE_SCOPE=all scripts/compass/gate_gpu.sh` by hand on the
   integration tip; each failure outside the known-failures list is a
-  finding issue. A batch whose diff touches a path in
-  `scripts/compass/gpu_gate_triggers.txt`, where `gate_cpu.sh` exits 98
-  (it lists block tables by name; neither gate runs the device code of
-  EPLB or the CUDA-graph capture bounds), holds one PR, or one stack of building blocks and their wiring PR
-  (Production reachability). Its lander runs `gate_gpu.sh` on the batch
-  commit, then `gate_cpu.sh` there with `COMPASS_GPU_GATE_DONE` set to that
-  commit's full sha.
+  finding issue.
+  - **Trigger PRs.** A trigger PR is one whose diff touches a path in
+    `scripts/compass/gpu_gate_triggers.txt`, where `gate_cpu.sh` exits 98
+    (it lists block tables by name; neither gate runs the device code of
+    EPLB or the CUDA-graph capture bounds), or whose review record's
+    blind-spot call (below) says its batch needs `gate_gpu.sh`.
+  - **Batches.** A batch gate (`SKILL.md`, Land and gate, part 4) holds
+    either PRs with no trigger, or one trigger PR, or one stack of building
+    blocks with its wiring PR (Production reachability). A trigger batch's
+    gate runs in two slot runs on `R.commit` (`land.md`, Short window).
+    The first is `gate_gpu.sh`, in
+    the GPU container, judged as `land.md` (Judge a red) says. When it is
+    green, or its reds are all the branch's and `batch.py except` names
+    them, the second is `gate_task` with `COMPASS_GPU_GATE_DONE` set to
+    `R.commit`'s full sha; `batch.py passed` takes the second's exit. A
+    batch with no trigger runs `gate_task` alone and needs no GPU. When both
+    kinds wait, a session starts the kind it did not gate last. Land it
+    takes covered PRs of both kinds in one window.
   - **The blind-spot call.** A reviewer whose PR changes code that only
     test files outside the CPU gate exercise, and touches no trigger path,
-    states in the review record whether its batch needs `gate_gpu.sh`. When
-    it does, the lander runs `gate_gpu.sh` on the batch commit before
-    `gate_cpu.sh`.
+    states in the review record whether its batch needs `gate_gpu.sh`.
 - **Timing noise.** A red `gate_cpu.sh` on a batch, or a red
   `gate_targeted.sh` on a task that edits the file, can be timing:
   `scripts/compass/README.md` ("A red CPU gate that may not be your diff")
