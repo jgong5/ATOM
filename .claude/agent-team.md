@@ -177,8 +177,8 @@ own `gh` login. Ownership is the assignee:
   - **Batches.** A batch gate (`SKILL.md`, Land and gate, part 4) holds
     either PRs with no trigger, or one trigger PR, or one stack of building
     blocks with its wiring PR (Production reachability). A trigger batch's
-    gate runs in two slot runs on `R.commit` (`land.md`, Short window).
-    The first is `gate_gpu.sh`, in
+    gate runs in two slot runs (`SKILL.md`, Gate slots) on `R.commit`
+    (`land.md`, Short window). The first is `gate_gpu.sh`, in
     the GPU container, judged as `land.md` (Judge a red) says. When it is
     green, or its reds are all the branch's and `batch.py except` names
     them, the second is `gate_task` with `COMPASS_GPU_GATE_DONE` set to
