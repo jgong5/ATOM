@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+
 """`COMPASS_FIT_PREFILL_EAGER`: the prefill steps a data-parallel group runs
 eagerly priced by a vector of their own (`step_linear.EAGER_KEY`), the group's
 step its longest attention over cached history plus its longest output tail plus
@@ -36,7 +39,9 @@ from atom.compass.backends.step_linear import (
     EAGER_KEY,
     EAGER_KIND,
     EAGER_PHASES,
+    SPREAD_COLUMNS,
     dummy_view,
+    eager_waits,
 )
 from atom.compass.backends.step_linear_fit import (
     PREFILL_EAGER_ENV,
@@ -59,6 +64,8 @@ from compass.cost.provenance import Refusal
 
 DP = 2
 BUCKETS = [1024, 4096]
+#: The share of its rows a group's gather is uneven from (`SPREAD_COLUMNS`).
+SPREAD = 0.2
 #: A step that replays a token graph: one rank's price, the group's its largest.
 GRAPH = {
     "step": 0.021,
@@ -93,13 +100,16 @@ def _counts(view, padding=0):
     n = np.array([r.context_tokens for r in view.prefill], dtype=float)
     ends = bool(view.produces_output) and not view.dp_dummy
     state = view.recurrent_state or (0, 0, 0, 0)
+    moe = view.moe_routed_rows or 0
+    idle = DP * (view.group_max_tokens or 0) - moe
+    idle = idle if idle >= SPREAD * moe else 0
     return {
         "step": 1.0,
         "tokens": q.sum(),
         "query_square": (q * q).sum(),
         "query_cached": (q * (n - q)).sum(),
         "history": (n - q).sum(),
-        "moe_rows": float(view.moe_routed_rows or 0),
+        "moe_rows": float(moe),
         "seqs": float(len(q) * ends),
         "out": float(ends),
         "padding": float(padding),
@@ -107,6 +117,8 @@ def _counts(view, padding=0):
         "serial_moe_rows": float(view.moe_routed_rows * (not view.micro_batch_tokens)),
         **dict(zip(("kda_seqs", "kda_saves", "kda_forks", "kda_moves"), state)),
         "kda_pad_blocks": float((-q % 32).sum() / 32) if state[0] else 0.0,
+        "moe_imbalance": float(idle),
+        "uneven_rows": float(moe if idle else 0),
     }
 
 
@@ -594,13 +606,16 @@ WORK = {
     "kda_forks": 3e-4,
     "kda_moves": 1e-4,
     "kda_pad_blocks": 6e-5,
+    "moe_imbalance": 4e-7,
+    "uneven_rows": 6e-7,
 }
 
 
 def test_the_eager_vector_keeps_each_column_that_counts_work_of_an_eager_step(tmp_path):
-    """Rows on a cached history or none, a KDA model's state work, and a random
-    half of the eager steps split for two-batch overlap; half the steps inside
-    the buckets run eagerly too, an attention backend refusing them a graph."""
+    """Rows on a cached history or none, a KDA model's state work, gathers even
+    and uneven, and a random half of the eager steps split for two-batch overlap;
+    half the steps inside the buckets run eagerly too, an attention backend
+    refusing them a graph."""
     planted = {f: c for f, c in (EAGER | WORK).items() if f != "history"}
     rng, steps, eager = np.random.default_rng(5), [], 0
     for i, (views, _) in enumerate(_steps(seed=4, idle=False)):
@@ -629,7 +644,9 @@ def test_the_eager_vector_keeps_each_column_that_counts_work_of_an_eager_step(tm
         steps.append((views, _group_step(views, planted)))
     samples = label_records(_records(tmp_path, steps), DP)[0]
 
-    law = fit(samples, {**ON, "form": "cached_seqs", "kda": True})[0]
+    options = {"form": "cached_seqs", "kda": True}
+    options |= dict.fromkeys(SPREAD_COLUMNS, SPREAD)
+    law = fit(samples, {**ON, **options})[0]
     got = law["prefill"][EAGER_KEY]
     assert got["coefficients"] == pytest.approx(planted, rel=1e-4, abs=0)
     assert got["fit"]["samples"] == eager and got["fit"]["dropped"] == 0
@@ -637,8 +654,10 @@ def test_the_eager_vector_keeps_each_column_that_counts_work_of_an_eager_step(tm
     assert {"padding", "peer_small", "eager_dummy"}.isdisjoint(got["coefficients"])
     backend = StepLinearBackend(StepLinearLaw(json.loads(json.dumps(law))), DP)
     for views, seconds in steps[1:4]:
-        own = [sum(_priced(backend, v).values()) for v in views]
-        assert max(own) <= seconds * (1 + 1e-4)
+        terms = {rank: backend.price(v).terms for rank, v in enumerate(views)}
+        waits = eager_waits(terms)
+        group = max(sum(t.seconds for t in terms[r]) + waits[r] for r in terms)
+        assert group == pytest.approx(seconds, rel=1e-4)
 
 
 def test_records_stating_no_buckets_refuse_the_eager_vector(tmp_path):

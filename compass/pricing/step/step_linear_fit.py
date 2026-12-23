@@ -617,11 +617,30 @@ PHASE_COLUMNS = ("query_cached", "history", "query_square")
 PREFILL_EAGER_ENV = "COMPASS_FIT_PREFILL_EAGER"
 #: The prefill vector's columns its eager vector leaves out: the rows a token
 #: graph pads to, none on a step run eagerly (`gather_rows` is `moe_rows` there),
-#: and what stands for a wait on a peer or a dummy, which its phases price.
-NOT_EAGER = ("padding", *GRAPH_COLUMNS, *GATHER_COLUMNS, *PEER_SHARE, *EAGER_DUMMY)
+#: and what stands for a wait on a peer or a dummy, which its phases price. It
+#: keeps `SPREAD_COLUMNS`, which count on eager steps alone: what an uneven
+#: gather adds to each of its rows is in no phase's wait. On
+#: wuhuikx/LLM-Booster#752's cell A (DeepSeek-V4.1, 4 data-parallel ranks) the
+#: eager steps of a calibration segment left out of the fit price with a scaled
+#: MAD of 2.19% without `uneven_rows`, of 1.98% with it.
+NOT_EAGER = (
+    "padding",
+    *GRAPH_COLUMNS,
+    *(f for f in GATHER_COLUMNS if f not in SPREAD_COLUMNS),
+    *PEER_SHARE,
+    *EAGER_DUMMY,
+)
 #: What a prefill vector states its other columns are counted by, which its eager
-#: vector, keeping those columns, states alike.
-COUNTED_BY = ("seqs_hinge", "duty_tau", "kda_chunk", "short_tokens", "short_knee")
+#: vector states alike.
+COUNTED_BY = (
+    "seqs_hinge",
+    "duty_tau",
+    "kda_chunk",
+    "short_tokens",
+    "short_knee",
+    "ranks",
+    "min_spread",
+)
 #: Prefill `GRAPH_COLUMNS`: `tokens` and `query_cached` on a step replaying a
 #: prefill token graph.
 GRAPH_TOKENS_ENV = "COMPASS_FIT_GRAPH_TOKENS"
