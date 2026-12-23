@@ -19,6 +19,12 @@ export COMPASS_HOST_QUEUE=1 COMPASS_DP_DUMMY_NO_DRAFT=1 COMPASS_TOKENIZER_GIL=1 
   COMPASS_STORE_OWNER_MODEL=1 COMPASS_INTAKE_HULL_EXTRAP=1.10 COMPASS_HTTP_INTAKE_ORDER=send COMPASS_RELAY_LATENCY=fixed \
   COMPASS_COPY_CONTENTION=load COMPASS_LP_PLACE=2 COMPASS_HTTP_ADMIT=dsv41_cal2 COMPASS_HARNESS_AIPERF_START=dsv41_cal2 \
   COMPASS_P_WAKE=dsv41_cal1 COMPASS_TOPOLOGY=$TOPO
+# By the Ruling on jgong5/ATOM#5257 (a), what changes only the sim's wall, no simulated record: the trace set's token-ids
+# store (TOKEN_IDS, default beside TRACES), from which a run reads back the ids an earlier run over the same traces
+# wrote, each tokenizer's apart (compass/engines/atom/run/token_ids.py); a generation-0 threshold of 10,000 in every
+# simulated process (atom/utils/gc_utils.py), which every instance takes from deploy.sh's environment; and serve's
+# --rare-full-gc (#5260).
+export ATOM_COMPASS_TOKEN_IDS=${TOKEN_IDS:-${TRACES%.jsonl}.token_ids} ATOM_GC_THRESHOLD=10000,10,1000000
 unset COMPASS_HARNESS_SEND_ORDER_SEED
 eval "REC=($(cat "$RUN/deploy_cmd.txt"))"
 eval "CREC=($(cat "$RUN/client_cmd.txt"))"
@@ -29,7 +35,7 @@ e = json.load(open(sys.argv[1])); cap = int(open(sys.argv[2]).read())
 e["capacity_bytes"] = cap
 if "capacity_by_client_run" in e: e["capacity_by_client_run"] = [cap]
 json.dump(e, open(sys.argv[3], "w"))' "${ENTRY0:-$IN/m3/mooncake_store_entry.json}" "$RUN/store_cap_mounted.txt" "$entry"
-  local s=("$T/scripts/compass/deploy.sh" "$out" run --kv-over-network --device mi355x --ptl disabled
+  local s=("$T/scripts/compass/deploy.sh" "$out" run --rare-full-gc --kv-over-network --device mi355x --ptl disabled
     --step-linear "$STEP_P" --step-linear "$STEP_D" --host-laws "$HOST_P" --host-laws "$HOST_D"
     --mooncake-store "$entry" --network "${LINK:-$IN/m3/link.json}")
   while [ $i -lt ${#REC[@]} ]; do
