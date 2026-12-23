@@ -2090,6 +2090,25 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             or (self.is_producer and any(s.poll(0) for s in self._socks.values()))
         )
 
+    def owes_own_event(self) -> bool:
+        """Decode: whether it holds work its own clock settles, with no message
+        to wait for first: a write request queued, a receive due, done or
+        failed and not yet reported, a write it times on a NIC or awaits
+        from LP fabric, or a write-done notice released and not yet read. A
+        receive still listening for its notice (`_listening`) waits on a
+        message and owes none; its notice's release voids a floor."""
+        return bool(
+            self._queued
+            or self._due
+            or self._snapshot
+            or any(self._held)
+            or self._failed
+            or self._failed_snapshot
+            or self._awaiting
+            or any(nic.busy() for nic in self._nics.values())
+            or any(s.poll(0) for s in self._done_socks.values())
+        )
+
     # -- a stage's serving of its own writes (the link's `ServeModel`) --------
 
     def served_forward(self, window) -> None:

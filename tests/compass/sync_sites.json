@@ -234,6 +234,18 @@
    "mechanism_why": "the decode end of the kv_write_done channel, received inline by the clock owner: the poll waits only until every frame already released has physically arrived, and reports one ready once the LP's clock passes its arrival"
   },
   {
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler.owes_own_event::s.poll(0)::poll#0",
+   "file": "compass/engines/atom/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler.owes_own_event",
+   "call": "s.poll",
+   "expr": "s.poll(0)",
+   "shape": "poll",
+   "peer": "deployment",
+   "why": "a decode member asks, in the clock call of a step every rank of its group idles, whether a write-done notice has been released to it and not yet read, which bars its send floor; a zero bound never idles the loop",
+   "mechanism": "K5",
+   "mechanism_why": "the decode end of the kv_write_done channel, received inline by the clock owner: the poll waits only until every frame already released has physically arrived, and reports one ready once the LP's clock passes its arrival"
+  },
+  {
    "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.recv()::socket_recv#0",
    "file": "compass/engines/atom/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._heard",
