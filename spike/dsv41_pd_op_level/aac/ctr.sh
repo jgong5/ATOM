@@ -8,7 +8,8 @@
 # driver's ABI), host network and IPC, the node's NVMe work dir N at its own path, the AAC home's
 # agent_team and ~/.ssh (deploy.sh reaches D's node by ssh) at their own paths, the weights at
 # /models/dsv41 (WEIGHTS, else N's NVMe copy, else the home copy), and N's caches as /root/.cache
-# and /root/.triton; each path RO names (space-separated) read-only at its own path. PID 1 is
+# and /root/.triton, N/aiter_flydsl_cache (when it exists) as a GPU container's FlyDSL cache;
+# each path RO names (space-separated) read-only at its own path. PID 1 is
 # ~/aacspk/reaper.py (no catatonit on AAC). From #5075's and #5333's ctr.sh.
 set -eu
 NAME=$1 CPUS=$2 ROCR=${3-}
@@ -31,6 +32,10 @@ lib=$(podman run --rm --entrypoint bash "$IMG" -c "ls $L/libionic.so.1.* 2> /dev
 [ -z "$lib" ] || DEV+=(-v "$(readlink -f $L/libibverbs/libionic-rdmav34.so):$lib:ro")
 if [ -n "$ROCR" ]; then
     DEV+=(--device /dev/kfd --device /dev/dri --group-add keep-groups -e ROCR_VISIBLE_DEVICES="$ROCR")
+    # aiter's FlyDSL builds as an earlier container on this node left them (flydsl_keep.sh), so a
+    # server meets them built rather than building them while it serves (#5075's FLYDSL_NODE_CACHE)
+    F=$N/aiter_flydsl_cache
+    [ ! -d "$F" ] || DEV+=(-v "$F:/app/aiter-test/aiter/jit/flydsl_cache")
 else
     DEV+=(-v "$N/empty_kfd:/sys/class/kfd:ro")
 fi
