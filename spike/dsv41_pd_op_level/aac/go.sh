@@ -65,7 +65,16 @@ cd "$src" && find . -type d -exec mkdir -p "$w"/{} \; && find . -type f | xargs 
 PW=$(weights "$PNODE" | tail -1) DW=$(weights "$DNODE" | tail -1)
 log "weights: P $PW, D $DW"
 [ -n "$PW" ] && [ -n "$DW" ] || { release "#5384 $NAME: weights not on NVMe, nothing run"; exit 1; }
-start() { $ON "$1" env WEIGHTS="$4" bash "$K/ctr.sh" "$2" auto "$3"; }  # NODE NAME ROCR WEIGHTS
+# NODE NAME ROCR WEIGHTS. REUSE=1 keeps a container of the name already running on the lease: the
+# FlyDSL builds an earlier record made live in the container's own aiter tree, which a new
+# container loses, so the next record would build them again while it serves.
+start() {
+    if [ -n "${REUSE:-}" ] && $ON "$1" podman container inspect -f '{{.State.Running}}' "$2" 2> /dev/null | grep -q true; then
+        log "$2 reused on mi355-gpu-$1"
+        return 0
+    fi
+    $ON "$1" env WEIGHTS="$4" bash "$K/ctr.sh" "$2" auto "$3"
+}
 start "$PNODE" xingjche_5384_P "$PROCR" "$PW" && start "$DNODE" xingjche_5384_D "$DROCR" "$DW" ||
     { release "#5384 $NAME: a container failed to start, nothing run"; exit 1; }
 read -r P_GPU P_NICS _ < <($ON "$PNODE" podman exec xingjche_5384_P python3 "$K/gpus.py")
