@@ -1185,8 +1185,8 @@ and replaces `MoRIIOConnectorWorker`. In READ mode the scheduler half opens no s
 and its `request_finished` builds the `kv_transfer_params` that `validate_decode_kv`
 checks, so they stay exact. The worker half registers nothing: its `register_kv_caches`
 and `set_host_xfer_buffer_ops` do nothing. Its `start_load_kv` posts the read, and its
-`get_transfer_results`, which `MoRIIOConnector` calls for the step's finished sets,
-reports the read at the first step at or after its end and sends `kv_read_done` to the
+`get_transfer_results`, which `ActiveKVConnector` reaches through
+`MoRIIOConnector.get_transfer_results` for the step's finished sets, reports the read at the first step at or after its end and sends `kv_read_done` to the
 engine-P of the producer's `remote_dp_rank`; on prefill it reports the blocks sent when
 that notice arrives. It answers `supports_transfer_polling` false, since a poll thread
 runs on the wall clock.
