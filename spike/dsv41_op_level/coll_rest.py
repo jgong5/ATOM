@@ -31,7 +31,8 @@ with no rest the steps send, at quantiles of their sums.
 
 ``measure``: each split timed as `measure ops` times a point (MEASURE_FLAGS:
 its ``--llc-mib --gpu --store --out``), the DP exchange leaves its family needs
-alone, at a prefill shape of the split's first rank's rows and its sum as G.
+alone, at a prefill shape of its largest rank's rows, the split turned to
+start there, and its sum as G.
 
 ``priced``: `reprice.py`'s re-pricing of each real (its gates and cost text,
 into DIR), and per graded prefill step and op how the price list answers its
@@ -198,7 +199,8 @@ def measure(argv) -> None:
     rest = [a for a in argv[:cut] + argv[cut + 2 :] if a != "--experiment"]
     by_shape = {}  # (T, B): its G and its leaves; B tells splits of one T apart
     for each in given["experiment" if "--experiment" in argv else "measure"]:
-        rows = each["rows"]
+        rows = each["rows"]  # from its largest rank: one row names no drafter pass
+        rows = rows[rows.index(max(rows)) :] + rows[: rows.index(max(rows))]
         b = 1 + sum(t == rows[0] for t, _ in by_shape)
         found = {}
         for op in each["ops"]:
