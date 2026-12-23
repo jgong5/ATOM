@@ -34,6 +34,7 @@ REGISTERED = [
     (CONTROLLER + "event_loop", "replace"),
     (M + "io_struct.sock_recv", "replace"),
     ("sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup", "replace"),
+    ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
@@ -50,6 +51,10 @@ NAMED = {
         "replace",
     ): "_init_tp_model_worker",
     (M + "scheduler.Scheduler.on_idle", "around"): "_on_idle",
+    (
+        "sglang.srt.entrypoints.http_server._setup_and_run_http_server",
+        "around",
+    ): "_serve",
 }
 #: The SGLang modules `runner` imports.
 SGLANG = (
