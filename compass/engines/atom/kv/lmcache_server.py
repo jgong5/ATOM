@@ -37,7 +37,6 @@ from __future__ import annotations
 import argparse
 import heapq
 import math
-import pickle
 import sys
 from collections import OrderedDict, deque
 from collections.abc import Callable
@@ -418,35 +417,46 @@ class StationLP:
     its daemon deadline the server's next tick. While it waits it answers at
     once the frames sent outside the run, which carry no stamp (`_answer`).
 
-    A frame is ``[identity, header, payloads...]``, the header ``(channel,
-    arrival, seq)`` as every wrapped socket sends it.
+    Requests and replies go through one `compass.core.runtime.WrappedSocket` over
+    the ROUTER `sock`, on every channel into and out of this LP: a request is
+    ``[identity, payloads...]``, and so is its reply.
     """
 
     def __init__(self, rt, sock, width: dict[str, int]):
-        import zmq
+        from compass.core.runtime import WrappedSocket
 
-        self.zmq, self.rt, self.sock = zmq, rt, sock
+        channels = (*rt.table.channels_into(rt.me), *rt.table.channels_from(rt.me))
+        self.rt, self.sock = rt, WrappedSocket(rt, sock, *(c.name for c in channels))
         self.width = width
         self.queued = {station: deque() for station in width}
         self.busy = dict.fromkeys(width, 0)
         # A heap of (end, start order, station, channel, finish).
         self.jobs: list = []
         self.started = 0
-        self.inbox: dict = {}  # (channel, seq) -> (arrival, frames), read, not taken
 
     def serve(self) -> None:
         """Serve until the ``+inf`` grant."""
-        rt, poller = self.rt, self.zmq.Poller()
-        poller.register(self.sock, self.zmq.POLLIN)
-        poller.register(rt.conn.fileno(), self.zmq.POLLIN)
+        import zmq
+
+        rt, poller = self.rt, zmq.Poller()
+        poller.register(self.sock.raw, zmq.POLLIN)
+        poller.register(rt.conn.fileno(), zmq.POLLIN)
         while True:
-            self._settle()
             self._at(rt.now)
             rt.ask_next_event(*self._deadlines())
             while rt.conn.fileno() not in dict(poller.poll()):
-                self._pull()
+                self._receive()  # nothing is released now: only the unstamped
             if rt.take_grant() == math.inf:
                 return
+
+    def _receive(self) -> None:
+        """Take each request released so far, first waiting for any still on the
+        wire; answer at once one sent outside the run."""
+        for ch, arrival, frames in self.sock.take_released():
+            if arrival is None:
+                self._answer(frames[0], ch, frames[1:])
+            else:
+                self._take(ch, arrival, frames)
 
     def _deadlines(self) -> tuple[float, float]:
         """NER's `t` and daemon deadline."""
@@ -455,20 +465,13 @@ class StationLP:
     def _at(self, now: float) -> None:
         """Everything due at `now`: job ends, the server's ticks, the requests
         released, and the job starts they allow, until no job ends at `now`."""
-        released = sorted(
-            (a, ch, seq)
-            for (ch, seq), (a, _) in self.inbox.items()
-            if seq in self.rt.released[ch]
-        )
-        for arrival, ch, seq in released:
-            self._take(ch, arrival, self.inbox.pop((ch, seq))[1])
+        self._receive()
         while True:
             while self.jobs and self.jobs[0][0] <= now:
                 _, _, station, ch, finish = heapq.heappop(self.jobs)
                 self.busy[station] -= 1
                 if (reply := finish(now)) is not None:
-                    back = reply_channel(ch)
-                    self._send(back, reply, self.rt.stamp_send(back))
+                    self.sock.send_on(reply_channel(ch), reply)
             self._tick(now)
             for station, width in self.width.items():
                 while self.busy[station] < width:
@@ -502,31 +505,6 @@ class StationLP:
         """Answer a request sent on `ch` outside the run."""
         raise NotImplementedError
 
-    def _pull(self) -> None:
-        """Read every frame already here without blocking: answer one sent
-        outside the run, check and hold a stamped one."""
-        while True:
-            try:
-                identity, hdr, *rest = self.sock.recv_multipart(self.zmq.NOBLOCK)
-            except self.zmq.Again:
-                return
-            ch, arrival, seq = pickle.loads(hdr)
-            if arrival is None:
-                self._answer(identity, ch, rest)
-            else:
-                self.rt.check_arrival(ch, arrival, seq)
-                self.inbox[ch, seq] = (arrival, [identity, *rest])
-
-    def _settle(self) -> None:
-        """Wait until every frame released to this LP has physically arrived."""
-        while any(self.rt.unread.values()):
-            self.sock.poll()
-            self._pull()
-
-    def _send(self, ch: str, reply: list[bytes], stamp: tuple) -> None:
-        identity, *rest = reply
-        self.sock.send_multipart([identity, pickle.dumps((ch, *stamp)), *rest])
-
 
 class LMCacheLP(StationLP):
     """LP ``lmcache``: the stand-in's one loop, the clock owner of its process.
@@ -547,7 +525,7 @@ class LMCacheLP(StationLP):
     While it waits it answers at once the frames sent outside the run, which
     carry no stamp: lmcache's startup and teardown requests.
 
-    A frame is ``[identity, header, request id, operation, payloads...]``.
+    A request is ``[identity, request id, operation, payloads...]``.
     """
 
     def __init__(
@@ -598,4 +576,4 @@ class LMCacheLP(StationLP):
     def _answer(self, identity: bytes, ch: str, frames: list[bytes]) -> None:
         reply, effect, _ = self.server.handle([identity, *frames], self.rt.now)
         effect(self.rt.now)
-        self._send(reply_channel(ch), reply, (None, None))
+        self.sock.send_on(reply_channel(ch), reply, stamped=False)

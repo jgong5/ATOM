@@ -897,7 +897,7 @@ class FabricLP:
                 return self.fabric.next_event(), math.inf
 
             def _take(self, ch, arrival, frames):
-                _, payload = frames
+                self._identity[ch], payload = frames
                 kind, *body = pickle.loads(payload)
                 if kind == "writes":
                     for w in body[0]:
@@ -911,42 +911,15 @@ class FabricLP:
                     raise FabricRefusal(f"LP fabric takes no {kind!r} on {ch}")
 
             def _at(self, now):
-                released = sorted(
-                    (a, c, seq)
-                    for (c, seq), (a, _) in self.inbox.items()
-                    if seq in self.rt.released[c]
-                )
-                for arrival, c, seq in released:
-                    self._take(c, arrival, self.inbox.pop((c, seq))[1])
-                self._send_answers(self.fabric.advance(now))
-
-            def _send_answers(self, answers):
-                for ch, payload, done in answers:
+                self._receive()
+                for ch, payload, done in self.fabric.advance(now):
                     back = reply_channel(ch)
-                    identity = self._identity[ch]
                     hop = self.rt.table.lookahead(back)
                     # Never inside the reply channel's lookahead of now.
                     at = None if done is None else max(done + hop, self.rt.now + hop)
-                    stamp = self.rt.stamp_send(back, at)
-                    self.sock.send_multipart(
-                        [identity, pickle.dumps((back, *stamp)), pickle.dumps(payload)]
+                    self.sock.send_on(
+                        back, [self._identity[ch], pickle.dumps(payload)], at
                     )
-
-            def _pull(self):
-                while True:
-                    try:
-                        identity, hdr, *rest = self.sock.recv_multipart(
-                            self.zmq.NOBLOCK
-                        )
-                    except self.zmq.Again:
-                        return
-                    ch, arrival, seq = pickle.loads(hdr)
-                    if arrival is None:
-                        self._answer(identity, ch, rest)
-                    else:
-                        self.rt.check_arrival(ch, arrival, seq)
-                        self._identity[ch] = identity
-                        self.inbox[ch, seq] = (arrival, [identity, *rest])
 
             def _answer(self, identity, ch, frames):
                 raise FabricRefusal(f"a frame on {ch} sent outside the run")
@@ -972,10 +945,11 @@ class FabricClient:
         self.rt, self.ch, self.back = rt, send_ch, reply_channel(send_ch)
         self._endpoint = Path(out_dir) / ENDPOINT_FILE
         self._sock = None
-        self._read: dict = {}  # seq -> (arrival, payload)
 
     def _socket(self):
         import zmq
+
+        from compass.core.runtime import WrappedSocket
 
         if self._sock is None:
             looks = int(ENDPOINT_WAIT_S / ENDPOINT_LOOK_S)
@@ -987,43 +961,23 @@ class FabricClient:
                     )
                 looks -= 1
                 threading.Event().wait(ENDPOINT_LOOK_S)
-            self._sock = zmq.Context.instance().socket(zmq.DEALER)
-            self._sock.connect(self._endpoint.read_text().strip())
+            sock = zmq.Context.instance().socket(zmq.DEALER)
+            sock.connect(self._endpoint.read_text().strip())
+            # An egress post has no answer channel.
+            into = [c.name for c in self.rt.table.channels_into(self.rt.me)]
+            back = [self.back] if self.back in into else []
+            self._sock = WrappedSocket(self.rt, sock, self.ch, *back)
         return self._sock
 
     def send(self, payload, at: float | None = None) -> None:
-        header = pickle.dumps((self.ch, *self.rt.stamp_send(self.ch, at)))
-        self._socket().send_multipart([header, pickle.dumps(payload)])
+        self._socket().send_on(self.ch, [pickle.dumps(payload)], at)
 
     def take(self) -> list:
         """``(arrival, payload)`` of each answer released so far, in arrival
         order, first waiting for any released one still on the wire."""
-        import zmq
-
-        rt = self.rt
-        if self._sock is None or not rt.in_run:
+        if self._sock is None or not self.rt.in_run:
             return []
-        back = self.back
-        while True:
-            while True:
-                try:
-                    header, payload = self._sock.recv_multipart(zmq.NOBLOCK)
-                except zmq.Again:
-                    break
-                ch, arrival, seq = pickle.loads(header)
-                rt.check_arrival(ch, arrival, seq)
-                self._read[seq] = (arrival, payload)
-            with rt.lock:
-                if not rt.unread[back]:
-                    break
-            self._sock.poll()
-        with rt.lock:
-            due = sorted(
-                (a, s) for s, (a, _) in self._read.items() if s in rt.released[back]
-            )
-            for _, seq in due:
-                rt.count_done_locked(back, seq)
-        return [(a, pickle.loads(self._read.pop(s)[1])) for a, s in due]
+        return [(a, pickle.loads(p)) for _, a, [p] in self._sock.take_released()]
 
     def close(self) -> None:
         if self._sock is not None:
