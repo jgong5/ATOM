@@ -580,7 +580,9 @@ taken out; an unstamped one inside the run is rejected INVALID, as an unstamped 
 generation is answered 400. `_preprocess` is a service job of the frontend's executor,
 charged `grpc_prep`, and each `Session.flush` is charged `grpc_stream` before what it
 queues is stamped. The unary calls (PrepareStructuredOutput, GetServerInfo, GetModelInfo,
-HealthCheck) pass unstamped and uncharged, as `/health` does. This amends `01` D5.1: the
+HealthCheck) pass unstamped and uncharged, as `/health` does. A Generate call inside the
+run, which atomesh sends for a request with `n` above 1, is refused by name and counted in
+the run summary's refusals, as an unstamped HTTP generation is. This amends `01` D5.1: the
 servicer joins that loop, and the wire keeps its thread.
 
 - Basis. requirement: the [Ruling on #5333](https://github.com/jgong5/ATOM/issues/5333#issuecomment-7976240701)
@@ -595,7 +597,9 @@ servicer joins that loop, and the wire keeps its thread.
   message waited for the loop to take the first one's write, while the loop sat in a
   2.1 ms `grpc_intake` charge past the router's horizon and the router waited for that
   message (fixed by `8f3968ffc0`); under the router queue a request written later can
-  arrive first (`3450f1cc0c`).
+  arrive first (`3450f1cc0c`). `atom/mesh/src/routers/grpc/engine/atom/mod.rs:
+  AtomCalls::start` sends a request with `n` above 1 as a Generate call, never on the
+  Session.
 - Rejected: the HTTP path priced with gRPC-fitted terms (*Simpler alternative*). Also
   rejected: the whole server on the API loop, the stall above; and the server's own loop
   as a second clock owner of the frontend LP, which has one (`01` D5.1).
@@ -638,8 +642,9 @@ its turn ending once the response task has handled it, each SSE event written me
 none or several, stamped on `router->traffic:stream` (`Job::Event`). Under the LP alone, a
 SubmitBatch holds one RequestSpec, each Session opens before the run, and request ids are
 drawn from the run's seed. Refused by name: `--atom-grpc-session` where an instance names
-no `grpc_url`, and on a gRPC run a prefill answering early, a chunked transfer and a
-stream bypass.
+no `grpc_url`, and on a gRPC run a prefill answering early, a chunked transfer, a stream
+bypass and `COMPASS_ROUTER_QUEUE`, since the prefill entry's queue prices the router there
+(D179).
 
 - Basis. code: `compass/engines/atom/drive/runfile.py: deployment` gives `router_in_s` only
   under `--dp-aware` or several instances, and a router outside the LP passes on the
@@ -699,14 +704,24 @@ frontend serving `--grpc-port`, which `compass record` assigns and names as `ser
 which `deploy.sh record` sets for a gRPC router; `compass record` refuses
 `ATOM_GRPC_DECODE_KV_OUTPUT=1`, which changes D's outputs. #5469's record is S1's pair under
 arm A's gRPC router, at the head on AAC: P DEP2 and D DEP8 on two nodes in one `-g 2,8`
-lease, AgentX c512 for 900 s, every engine argument and variable as #5333's calibration, its
-run list posted as a record. brecAx2 fits nothing and stays the graded run.
+lease, AgentX c512 for 900 s, every engine argument and variable as #5333's calibration
+plus arm A's gRPC one, `ATOM_GRPC_ROUTER_PREFIX_HASH=1` on P and D, its run list posted as a
+record; S1g's simulated run sets the same. The entry names its record's
+`ATOM_GRPC_ROUTER_PREFIX_HASH`, which decides whether `_preprocess` hashes each prompt or
+takes the router's chain, and a gRPC run whose servers set another is refused by name.
+brecAx2 fits nothing and stays the graded run.
 
-- Basis. The owner on #5150 ([answer 3](https://github.com/jgong5/ATOM/issues/5150#issuecomment-7905646402):
+- Basis. The [Ruling on #5101 of 2026-12-21](https://github.com/jgong5/ATOM/issues/5101#issuecomment-7900074081)
+  (a host refit reads new calibration records on AAC, graded reals validate only); the
+  owner on #5150 ([answer 3](https://github.com/jgong5/ATOM/issues/5150#issuecomment-7905646402):
   S1's laws come from a calibration at the head, not a re-key) and
   [the owner's directive](https://github.com/jgong5/ATOM/issues/5150#issuecomment-7915913674)
   (topic 23's GPU runs need no per-run approval); #5101's Scope (GPU spend under the pool's
-  rules, no further ruling). code: brecAx2's `prefill0/run.json` and `decode/run.json` hold
+  rules, no further ruling). code: `atom/entrypoints/grpc/server.py:
+  AtomEngineServicer._submit` drops a Session request's `prompt_hash_chain` unless
+  `ATOM_GRPC_ROUTER_PREFIX_HASH` is set, which brecAx2's `prefill0.sh` and `decode.sh` set
+  and `compass/engines/atom/run/step_grid.py: keyed_env` keys no law by; brecAx2's
+  `prefill0/run.json` and `decode/run.json` hold
   `host_key.atom` `c1b72cb2d0d0...` and were recorded on pit2, where #5333's laws are AAC's
   at `32561f57a52c`; `compass/engines/atom/run/__init__.py: _check_host` and `HOST_TERMS`
   know the HTTP terms alone; `compass/engines/atom/drive/serve.py: OWNED` assigns no
@@ -714,10 +729,23 @@ run list posted as a record. brecAx2 fits nothing and stays the graded run.
   record by patches from Compass. A
   PrepareStructuredOutput call waits on the frontend's loop, so a router's time read as a gap
   between the client's send and P's read holds that loop's backlog: the router's stages need
-  stamps of their own. Prototype: these terms (`5ce5a2b459`, `5b14a02035`) priced recipe A,
-  in sample over 3600 s, at 0.95 of the real's paired p50 for the KV-transfer part, where
-  HTTP's arm A prices it at 603 against 62 ms, with TTFT p50 +6.5% and p90 +19.9%
-  (`/share_nfs/xingjche/grpc_ab/fit/recA_v3/insample.txt`).
+  stamps of their own.
+- Measured. The prototype's terms (`5ce5a2b459`, `5b14a02035`) priced recipe A in sample
+  over 3600 s (`/share_nfs/xingjche/grpc_ab/fit/recA_v3/insample.txt`): throughput +0.1%,
+  TTFT p50 +6.5% and p90 +19.9%, the paired KV-transfer p50 at 0.95 of the real's, where
+  HTTP's arm A prices it at 603 against 62 ms. TTFT p90's excess sits in `queue_s`, the
+  client's send to the first prefill forward (1.204 of the real on totals, +457 ms at the
+  paired p90), and in `prefill_s` (1.106). This design's terms hold little of it. At
+  brecAx2's p90 client body, 1.2 MB, the router's `request_s` is 10.7 ms, its prepare pool
+  1.9 ms and the hops 0.75 ms; P's `grpc_intake` and `grpc_prep` charge 2.9 ms at their p90,
+  in all 1.4 times the record's own loop and executor CPU, and the record's P front, a Session
+  message read to its engine send, stays within 26 ms at p90 in every 60 s window
+  (`/share_nfs/xingjche/agent_team/scratch/5483/pfront.py`). The rest is P's engine queue
+  behind its prefill steps, which the prototype's own P step law priced: from 600 s on, the
+  paired median excess of `queue_s` per 60 s window follows `prefill_s`'s (correlation 0.81
+  over 50 windows), while in the first-turn burst before it `queue_s` swings by up to 1.36 s
+  either way with `prefill_s` within 52 ms. #5469's named result therefore rests on #5333's
+  step laws and on P's queue in that burst far more than on these terms.
 - Rejected: fit from brecAx2's own stamps, which it holds: no GPU, but a re-key across
   digest and host CPU that the owner ruled out for S1, and the graded run pricing itself.
   Also rejected: the HTTP terms refitted on a gRPC record, naming code a Session never runs.
@@ -744,7 +772,12 @@ once without its variable, as its HTTP router's do.
   `32561f57a52c`. The owner ruling on #449 put the router LP's calls in atomesh.
 - Rejected: a call in `start_grpc_server`, as `_served_app` hands HTTP to `HttpChannel`:
   one line, but it moves `atom_digest`, and every law and reading #5333 published refuses
-  at the new head.
+  at the new head. Also rejected, for atomesh: a Compass proxy between the router and the
+  servers, holding Session messages with no atomesh call. It sees neither the router's
+  placement turn and its policies' clock, which #449 keeps in the router's own process, nor
+  its render and encode stages, and adds a hop the deployment lacks. And for the record:
+  atomesh's own tracing, which opens no span under `routers/grpc/`, `routers/prepare/` or
+  `routers/render/`.
 
 ---
 
@@ -841,11 +874,11 @@ the task that wires it (`Wired by`):
 | G1 a frontend's gRPC record stamps (D180, D181) | Python | `compass/engines/atom/run/` (a stamps module, armed by `_record_host`), `compass/engines/atom/drive/serve.py`, `compass/engines/atom/drive/record.py`, `compass/engines/atom/HOOKS.md` | 600 / 700 | `compass record` of a server with `--grpc-port` names `grpc_url` and writes `steps/grpc.stamps`; `ATOM_GRPC_DECODE_KV_OUTPUT=1` refused; `atom_digest` unchanged | none |
 | G2 atomesh's record stamps (D180) | Rust | `atom/mesh/src/compass_stamps.rs` (new); calls in `routers/ingress.rs`, `routers/prepare/mod.rs`, `routers/grpc/pipeline.rs`, `routers/grpc/engine/atom/pair.rs`, `session.rs`, `routers/render/chat_streaming.rs`, `server.rs` | 900 / 660 | a streamed chat over gRPC P/D Sessions against scripted ATOM instances stamps every stage; nothing without the variable. Wired by G3 | none |
 | G3 `deploy.sh record` over gRPC (D178, D180) | shell | `scripts/compass/deploy.sh`, `scripts/compass/_lib.sh` | 45 / 140 | the router takes each `grpc_url`, its stamps land in `OUT/router.stamps`; `--atom-grpc-session` refused where an instance names no `grpc_url` | G1, G2, stacked |
-| G4 the gRPC calibration record (D180) | spike: runs | none | one `-g 2,8` AAC lease, about 2.5 h | S1's pair under arm A's gRPC router, c512 for 900 s, its run list posted | G3 |
-| G5 `compass fit host`'s gRPC terms (D179, D180) | Python | `compass/pricing/step/fit/` (a gRPC host module, `host.py`, a router queue module), `compass/tools/cli.py` | 1,400 / 800 | G4's P and D entries with every gRPC term and P's `router_queue`, in #5333's store | G1, G2; G4 for its named result |
-| G6 the simulated gRPC frontend (D176, D177, D181) | Python | `compass/engines/atom/run/` (a frontend module, installed by `frontend`; `_check_host`), `compass/core/loop.py`, `compass/engines/atom/drive/runfile.py`, `compass/engines/atom/HOOKS.md` | 830 / 1,270 | ATOM's servicer between a scripted router and engine LP: each request held, charged and stamped at its LP time, a cancel's abort at its turn; a gRPC run lacking a term refused. Wired by G8 | none |
+| G4 the gRPC calibration record (D180) | spike: runs | none | one `-g 2,8` AAC lease, about 2.5 h | S1's pair under arm A's gRPC router and `ATOM_GRPC_ROUTER_PREFIX_HASH=1`, c512 for 900 s, its run list posted | G3 |
+| G5 `compass fit host`'s gRPC terms (D179, D180) | Python | `compass/pricing/step/fit/` (a gRPC host module, `host.py`, a router queue module), `compass/tools/cli.py` | 1,400 / 800 | G4's P and D entries with every gRPC term, the record's `ATOM_GRPC_ROUTER_PREFIX_HASH` and P's `router_queue`, in #5333's store | G1, G2; G4 for its named result |
+| G6 the simulated gRPC frontend (D176, D177, D181) | Python | `compass/engines/atom/run/` (a frontend module, installed by `frontend`; `_check_host`), `compass/core/loop.py`, `compass/engines/atom/drive/runfile.py`, `compass/engines/atom/HOOKS.md` | 830 / 1,270 | ATOM's servicer between a scripted router and engine LP: each request held, charged and stamped at its LP time, a cancel's abort at its turn; refused: a gRPC run lacking a term or setting another `ATOM_GRPC_ROUTER_PREFIX_HASH` than its entry, and a Generate call. Wired by G8 | none |
 | G7 the router LP over gRPC (D178, D179) | Rust | `atom/mesh/src/compass_router.rs`; calls in `routers/grpc/pipeline.rs`, `routers/grpc/engine/atom/pair.rs`, `request.rs`, `session.rs`, `routers/render/chat_streaming.rs`, `generate_streaming.rs` | 850 / 680 | ingress, relay and decode outputs held and restamped against a scripted clock and ATOM instances, none or several events an output; a cancel to the HTTP port. Wired by G8 | none |
-| G8 `deploy.sh run` over gRPC (D178) | shell | `scripts/compass/deploy.sh`, `scripts/compass/_lib.sh`, `compass/engines/atom/drive/run.py` | 75 / 140 | a simulated 1P1D gRPC deployment serves its client to the end; early handoff, a chunked transfer and a stream bypass refused | G3, G6, G7, stacked |
+| G8 `deploy.sh run` over gRPC (D178) | shell | `scripts/compass/deploy.sh`, `scripts/compass/_lib.sh`, `compass/engines/atom/drive/run.py` | 75 / 140 | a simulated 1P1D gRPC deployment serves its client to the end; early handoff, a chunked transfer, a stream bypass and `COMPASS_ROUTER_QUEUE` refused | G3, G6, G7, stacked |
 | #5469 arm A over gRPC (S1g) | runs | none | CPU-only `agp` leases | `one_real.py` puts arm A seed 0's TTFT p50 and p90 inside brecAx2's 95% intervals | G4, G5, G8, #5482 |
 
 ---
@@ -867,9 +900,9 @@ the task that wires it (`Wired by`):
 | D171 | S1: DeepSeek-V4.1-Flash 2P1D at c512 over the HTTP router, LLM-Booster#945's simulatable arms as advice points through D110's `router` field, a `seeds` list, laws calibrated at the head on the owner's approval of the runs. | 2026-12-21 (#5150) |
 | D172 | S2: L1 reads S1's arm A beside its real run's report-data, then three what-ifs find the bottleneck; DPA4 single instance as the fallback atom_profiling_skills#244 may ask for, its runs approved first. | 2026-12-21 (#5150) |
 | D173 | What L1 needs from a simulated run: aiperf's records 1 s ahead of `prometheus.json`'s series, both axes stated in the client export; roles, arguments and logs from the run directory; its kind; each input it lacks named, never zero. | 2026-12-21 (#5150) |
-| D176 | A simulated P/D server answers atomesh's gRPC Session: ATOM's servicer on the frontend's `CompassEventLoop`, its wire on thread `AtomGrpcServer`; each RequestSpec held to its stamp's turn, charged `grpc_intake`; `_preprocess` a service job, `grpc_prep`; each flush `grpc_stream`; amends `01` D5.1. | 2026-12-23 (#5483) |
+| D176 | A simulated P/D server answers atomesh's gRPC Session: ATOM's servicer on the frontend's `CompassEventLoop`, its wire on thread `AtomGrpcServer`; each RequestSpec held to its stamp's turn, charged `grpc_intake`; `_preprocess` a service job, `grpc_prep`; each flush `grpc_stream`; a Generate call in the run refused; amends `01` D5.1. | 2026-12-23 (#5483) |
 | D177 | A Session request's stamp rides each leg's `kv_transfer_params`, P's relay stamp its `kv_transfer_params_output`; D's outputs take seqs in Session order; cancels stay HTTP. | 2026-12-23 (#5483) |
-| D178 | `--atom-grpc-session` makes a gRPC run: `grpc_url`s to the router, LP `router` at any instance count, its HTTP turns on the gRPC P/D path; refused without `grpc_url`, and with early handoff, a chunked transfer or a stream bypass. | 2026-12-23 (#5483) |
+| D178 | `--atom-grpc-session` makes a gRPC run: `grpc_url`s to the router, LP `router` at any instance count, its HTTP turns on the gRPC P/D path; refused without `grpc_url`, and with early handoff, a chunked transfer, a stream bypass or `COMPASS_ROUTER_QUEUE`. | 2026-12-23 (#5483) |
 | D179 | On a gRPC run the router's queue, mode `replace`, prices rendering, encoding and decoding per body byte and event, a `router_queue` term of the prefill entry; P and D charge no tokenizer; amends D168's router row. | 2026-12-23 (#5483) |
-| D180 | `grpc_intake`, `grpc_prep`, `grpc_stream`, `grpc_relay` and fitted hops, from a record's frontend and router stamps; #5469's record at the head on AAC; brecAx2 fits nothing. | 2026-12-23 (#5483) |
+| D180 | `grpc_intake`, `grpc_prep`, `grpc_stream`, `grpc_relay` and fitted hops, from a record's frontend and router stamps; #5469's record at the head on AAC under arm A's `ATOM_GRPC_ROUTER_PREFIX_HASH=1`, which the entry names and a run must match; brecAx2 fits nothing. | 2026-12-23 (#5483) |
 | D181 | One bootstrap patch of `start_grpc_server` from `run.frontend`, no call in ATOM's Python, so `atom_digest` holds; atomesh takes the router's calls. | 2026-12-23 (#5483) |
