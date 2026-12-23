@@ -92,7 +92,6 @@ from compass.engines.atom.advice.check import (
     check,
     layouts,
     ranks,
-    router_words,
     states,
 )
 from compass.engines.atom.run import STEP_ROOFLINE
@@ -433,7 +432,6 @@ def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
                 expansion["machine"],
                 candidate,
                 point,
-                router_words(candidate),
             )
         except SizeRefusal as refusal:
             why = {"why": [str(refusal)], "made_by": [], "points": {}}
@@ -558,7 +556,7 @@ def _lowered(roof: dict, candidate: dict, n: int, lanes, margins: dict) -> size.
         raise ValueError(f"the step-roofline search's start of {name}: {_line(state)}")
     point = next(p for p in expansion["points"] if p["name"] == name)
     at, machine = Path(state["start"]), expansion["machine"]
-    got = size_inputs.inputs(at, machine, candidate, point, router_words(candidate))
+    got = size_inputs.inputs(at, machine, candidate, point)
     given = size.inputs(got, lanes, expansion["workload"]["traces"])
     mu, itl = bounds.lowered(given.mu.value, given.itl.value, margins)
     m = f", lowered by the roofline's margin {margins['roofline'].value:g}"
