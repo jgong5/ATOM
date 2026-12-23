@@ -1072,13 +1072,13 @@ leaves is.
 
 Revised 2026-12-23 by the
 [Ruling on #5356](https://github.com/jgong5/ATOM/issues/5356#issuecomment-7972223527).
-Where the DP group's `all_gatherv` runs RCCL, aiter hands RCCL one NCCL group of one
-broadcast per rank, each of that rank's rows (an equal split, one all-gather), and hands
-it `reduce_scatterv` at every size as one reduce per rank alike (aiter's
+Where the DP group's `all_gatherv` runs RCCL, aiter hands it to RCCL as one NCCL group
+of one broadcast per rank, each of that rank's rows (an equal split, one all-gather), and
+`reduce_scatterv`, at every size, as one reduce per rank alike (aiter's
 `communicator_pynccl.py: PyNcclCommunicator.all_gatherv` and `reduce_scatterv`, in
-`nightly_202612101503`, the image #5075 measured in). So their time at one gathered size
-moves with how the ranks split the rows; #5075's four-card units on DeepSeek-V4.1-Flash's
-DPA4 rows, cold medians ([#5208](https://github.com/jgong5/ATOM/pull/5208#issuecomment-7940624168),
+`nightly_202612101503`, the image #5075 measured in). Their time at one gathered size
+moves with how the ranks split the rows, which bytes do not see; #5075's four-card units
+on DeepSeek-V4.1-Flash's DPA4 rows, cold medians ([#5208](https://github.com/jgong5/ATOM/pull/5208#issuecomment-7940624168),
 [every point](https://github.com/jgong5/ATOM/issues/5452#issuecomment-7973276925)):
 
 | G rows | split | rest | `all_gatherv` | `reduce_scatterv` |
@@ -1102,7 +1102,8 @@ order of their rest: 1.16 at 738, 1.94 at 2,446, 1.62 at 4,096, 2.14 at 5,760.
 1. **The split feature is the rest.** A split, every rank's rows of one gather, is
    *stated* when one rank set apart leaves the others within one row of each other, the
    form `capture.peers.split` gives every measured point. Its odd rank is the largest
-   where that holds, else the smallest; its rest is the rows the others hold together.
+   rank when setting it apart leaves the others so, else the smallest; its rest is the
+   rows the others hold together.
    Rejected: the largest rank's rows, as MORI's G family and aiter's switch read them:
    one rank prefilling holds G less 3, so no two such points share a value and no step
    between them interpolates.
@@ -1113,9 +1114,9 @@ order of their rest: 1.16 at 738, 1.94 at 2,446, 1.62 at 4,096, 2.14 at 5,760.
    (`DPMetadata.get_sizes_across_dp`: an idle rank's row, every rank a token graph's
    bucket where one replays (`ForwardMode._pad_to_token_graph`), a micro-batch's own),
    alike on every rank, a dummy's view included; its `all_gatherv`'s kernel follows the
-   largest of them (`exchange.gatherv_path`). Rejected: the scheduled counts, an idle rank's 0 where the
-   gather sends a row; `BatchView.group_max_tokens` alone, which names the kernel but no
-   rest.
+   largest of them (`exchange.gatherv_path`). Rejected: the scheduled counts, an idle
+   rank's 0 where the gather sends a row; `BatchView.group_max_tokens` alone, which names
+   the kernel but no rest.
 3. **The rest is a key, exact.** It joins the family of an RCCL `all_gatherv`, beside
    its kernel path, and of every `reduce_scatterv`; bytes stays the one dimension, one
    byte apart. Rests one row apart are two families, and a query at a rest no point holds
@@ -1161,7 +1162,7 @@ against 117.1 us with four ranks of 1,024 (21.0 MB), #5456. The bench sends the 
 as rank 0, and no point states another order. Unstated steps' gathers are priced
 analytically until a point can state a step's own split.
 
-**Dependencies.** #5075's units, read, not re-measured (above); #5352's kernel path, landed.
+**Dependencies.** #5075's units, read, not re-measured (above); the kernel path, #5352, landed as #5355.
 
 **Summary.** RCCL's DP `all_gatherv` and `reduce_scatterv` price from their stated
 split's own family. Non-goals: aiter's path, the padded pair, MORI, densifying
