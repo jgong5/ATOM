@@ -3,7 +3,7 @@
 
 """The projection a cost backend is priced from: one row per scheduled request.
 
-`BatchView` and `RequestShape` live in `atom.compass.backends` because the scan
+`BatchView` and `RequestShape` live in `compass.pricing` because the scan
 that forbids engine imports reads that package and nothing else. This module is
 their other half and does the opposite: it reads a scheduled batch and the
 runner's graph-capture ladder, and turns them into those two types. Keeping the

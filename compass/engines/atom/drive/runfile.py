@@ -33,7 +33,7 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``hops``, each at the run-file key of its name, ``router_s`` only in a
   prefill-decode run's; without it the run charges no host time and each hop
   its floor (`topology.HOP_FLOOR_S`). The entry's ``ingress`` term, the encoding
-  ingress in front of the deployment (`atom.compass.ingress`), goes to the run
+  ingress in front of the deployment (`compass.pricing.step.ingress`), goes to the run
   file's ``ingress``, a prefill-decode run's from its prefill side's entry,
   refused where it was fitted behind another form of prompt ids than this
   run's ingress sends (``ATOM_FRONT_IDS_B64``, `ingress.refuse_other_ids`).

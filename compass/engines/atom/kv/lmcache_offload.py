@@ -6,7 +6,7 @@ tier's lookups and copies priced on the engine's LP clock.
 `substitute` makes the connector factory build, for `lmcache_offload`, the
 scheduler half `OffloadShell` and the worker half of `compass`, which moves
 nothing; a `multi` that lists it builds `MultiShell`
-(`atom.compass.kv.lmcache_mp`) as its scheduler half.
+(`compass.engines.atom.kv.lmcache_mp`) as its scheduler half.
 
 `OffloadShell` wraps ATOM's `LMCacheOffloadConnectorScheduler`, with the layout
 its config selects, built with `Lookup` in place of LMCache's lookup client:
@@ -74,7 +74,7 @@ unpins a chunk pinned longer than ``pin_timeout_sec``, checking every
 The run file's `ENTRY` holds ``chunk_size``, ``tensor_parallel_size`` (the
 replica's workers, stages x TP) and ``chunk_bytes``, as the deployment it was
 fitted on logged them, and the priced terms `TERMS` names
-(`atom.compass.backends.step_linear_fit.fit_offload`);
+(`compass.pricing.step.step_linear_fit.fit_offload`);
 an entry fitted with a state tier holds `STATE_FIELDS` too, and an entry and a
 deployment that disagree on whether a state tier is kept are refused, as is a
 deployment whose engine plans another state image than the entry's, or that
@@ -100,7 +100,7 @@ import logging
 import math
 from types import SimpleNamespace
 
-logger = logging.getLogger("atom.compass.kv.lmcache_offload")
+logger = logging.getLogger(__name__)
 
 #: The run-file key of the connector's entry.
 ENTRY = "lmcache_offload"
@@ -181,13 +181,13 @@ def substitute() -> None:
 
     registry = KVConnectorFactory._registry
     registry["lmcache_offload"] = registry["lmcache_offload"] | {
-        "worker_module": "atom.compass.kv.connector",
+        "worker_module": "compass.engines.atom.kv.connector",
         "worker_class": "SimulatedKVConnector",
         "scheduler_module": __name__,
         "scheduler_class": OffloadShell.__name__,
     }
     registry["multi"] = registry["multi"] | {
-        "scheduler_module": "atom.compass.kv.lmcache_mp",
+        "scheduler_module": "compass.engines.atom.kv.lmcache_mp",
         "scheduler_class": "MultiShell",
     }
 
@@ -738,7 +738,7 @@ class Lanes:
     counted, and rank 0's logged. `more` maps each further kind of copy to its
     lanes' width and its ``(fixed, per chunk)`` seconds, alike on every rank.
     `OffloadShell` and the Mooncake Store's shell
-    (`atom.compass.kv.mooncake_store`) price their copies here."""
+    (`compass.engines.atom.kv.mooncake_store`) price their copies here."""
 
     def __init__(self, rt, ranks, terms: dict, name: str, more=None) -> None:
         self._rt, self._name = rt, name
@@ -861,7 +861,7 @@ class OffloadShell:
             LMCacheOffloadConnectorScheduler,
             _build_worker,
         )
-        from atom.utils import clock
+        from compass.core import runtime as clock
         from compass.engines.atom.run import spec
 
         self._rt = clock.installed()

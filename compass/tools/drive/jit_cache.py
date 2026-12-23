@@ -4,8 +4,8 @@
 """Restore or save a stack's JIT cache library: `compass.cost.node.library`
 says what a library holds, `restore` and `save` what each does.
 
-    python -m atom.compass.drive.jit_cache restore STORE GPUS
-    python -m atom.compass.drive.jit_cache save STORE GPUS SINCE_NS
+    python -m compass.tools.drive.jit_cache restore STORE GPUS
+    python -m compass.tools.drive.jit_cache save STORE GPUS SINCE_NS
 
 as `cctraces_sim.sh` runs them around a real server: GPUS comma-separated, as
 rocm-smi indexes them, and SINCE_NS wall clock nanoseconds.

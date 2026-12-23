@@ -73,7 +73,7 @@ IPC_LEAD = 2
 
 
 def switch_on(name: str) -> bool:
-    """`atom.compass.switches.switch_on`, imported at the call, as this package
+    """`compass.core.switches.switch_on`, imported at the call, as this package
     imports the compass modules outside it: importing a runner module reads no
     more of `atom` than `test_runner_non_allocating` allows."""
     from compass.core.switches import switch_on as read
@@ -82,7 +82,7 @@ def switch_on(name: str) -> bool:
 
 
 def ipc_on() -> bool:
-    """`PP_IPC` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`PP_IPC` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(PP_IPC)
 
 
@@ -100,7 +100,7 @@ def ipc_on() -> bool:
 #: receiver's ``consumed`` at ``finish_aux`` on a stage that sends on, or in its
 #: receive when no aux block travels), or after it (the last stage's
 #: ``consumed`` at ``finish_aux``, after ``run_model``), as the batch's
-#: ``compass_ipc_sync``, which `atom.compass.runner.overrides.HostDeviceRecurrence`
+#: ``compass_ipc_sync``, which `compass.engines.atom.runner.overrides.HostDeviceRecurrence`
 #: prices as a synchronize: no fitted constant.
 EVENT_SYNC = "COMPASS_PP_IPC_EVENT_SYNC"
 
@@ -176,7 +176,7 @@ class EventCadence:
 #: process-wide ``eventSetLock``, which a HIP event's creation and destruction
 #: take too. So the stage's host holds until its device's streams have run all
 #: they held at the reap (`reap`: the hold), and a Store copy's fence created
-#: or destroyed in a hold waits for its end (`atom.compass.kv.stage_stream`).
+#: or destroyed in a hold waits for its end (`compass.engines.atom.kv.stage_stream`).
 #: The stage loop keeps the lists (`StageSends`) and hands the forward's
 #: runner theirs (``compass_ipc_hold``); `HostDeviceRecurrence` prices the
 #: holds (recv-entry and the ready's add before the launch, finish_aux's add
@@ -226,7 +226,7 @@ def hold_on() -> bool:
 #: reply also states its KERNEL-launch end (``device_kend``), the end of its
 #: launch before the holds of its ``finish_aux`` add and its send's entry (and
 #: before `EVENT_SYNC`'s extension, which `HOLD` replaces), and
-#: `atom.compass.kv.stage_stream.StageTimeline.launched` spreads the forward's
+#: `compass.engines.atom.kv.stage_stream.StageTimeline.launched` spreads the forward's
 #: queued device work over ``[l0, kend]``, not over the held launch: ATOM queues
 #: no model kernel on the forward stream after its send's entry (pp_ipc
 #: `PPIpcSender.send`: the reap, the ack, then every call on the sender's own
@@ -692,7 +692,7 @@ def install(engine, spec) -> None:
     the stage's bounded polls essential while it holds a send or KV work.
     Under `PP_QUIET` a later stage's empty bounded poll is quiet
     (`_quiet_polls`)."""
-    from atom.utils import clock
+    from compass.core import runtime as clock
     from compass.core.clock.authority import PP_QUIET
 
     rt = clock.installed()
@@ -718,7 +718,7 @@ def install(engine, spec) -> None:
 
 
 def _quiet_polls(rt, recv_metadata):
-    """Under ``COMPASS_PP_QUIET=1`` (`atom.compass.clock.authority.PP_QUIET`;
+    """Under ``COMPASS_PP_QUIET=1`` (`compass.core.clock.authority.PP_QUIET`;
     unset, nothing changes), `recv_metadata` whose empty bounded poll is
     quiet: a later stage's idle pass (`PPEngineCoreProc._downstream_busy_loop`)
     polls the head's batch with ``timeout_ms`` above 0 only with no batch left
@@ -766,7 +766,7 @@ def list_requestless(transport) -> list[int]:
     ATOM's head sends such a batch for a KV connector's work alone
     (`PPEngineCoreProc._dispatch_connector_only_batch`), and a later stage
     runs no forward for it."""
-    from atom.utils import clock
+    from compass.core import runtime as clock
 
     rt = clock.installed()
     send, sent, listed = transport.send_metadata, itertools.count(), []

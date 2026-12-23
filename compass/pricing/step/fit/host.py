@@ -47,7 +47,7 @@ Mooncake's write request (`STATED_HOPS`). The report's ``stated_hops`` names
 each, so the entry says which hops were stated rather than fitted.
 
 `--ingress FILE` states the encoding ingress in front of the deployment as the
-entry's ``ingress`` term (`atom.compass.ingress`): FILE's ``ingress``, as
+entry's ``ingress`` term (`compass.pricing.step.ingress`): FILE's ``ingress``, as
 `compass fit ingress` writes it from the ingress's stamps, which no record
 here holds. The report's ``stated_ingress`` names FILE and the term. Fit such
 an entry on records taken behind that ingress: their server took each prompt's
@@ -669,7 +669,7 @@ def stated_hops(words: list[str], fitted: dict) -> dict:
 
 def stated_ingress(path: str) -> dict:
     """The ``ingress`` term `--ingress path` states: the file's ``ingress``,
-    refused unless it is one (`atom.compass.ingress.check`)."""
+    refused unless it is one (`compass.pricing.step.ingress.check`)."""
     got = json.loads(Path(path).read_text())
     if not isinstance(got, dict) or INGRESS not in got:
         raise ValueError(f"--ingress {path}: holds no {INGRESS} term")

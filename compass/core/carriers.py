@@ -281,7 +281,7 @@ _MEMBERS = msgspec.json.Decoder(dict[str, msgspec.Raw])
 _ENCODE = msgspec.json.Encoder()
 #: msgspec's decoder of JSON with no type: `decode_relayed` decodes a relayed
 #: body with it, and a simulated decode frontend's ``Request.json`` every body
-#: (`atom.compass.run.handoff`), so a decoding handed on is the app's own.
+#: (`compass.engines.atom.run.handoff`), so a decoding handed on is the app's own.
 JSON_DECODER = msgspec.json.Decoder()
 #: The ASGI scope key under which `compass.core.loop.HttpChannel` hands a
 #: relayed request's body and its `decode_relayed` decoding on to the app's

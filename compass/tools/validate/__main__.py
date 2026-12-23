@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Grade cells from every source, in one table: `python -m atom.compass.validate CELL...`
+"""Grade cells from every source, in one table: `python -m compass.tools.validate CELL...`
 
 A CELL holds runs of one workload: `step_linear/` (at its run file's step linear law, or
 of several the one fitted under the engine config each real run states) or `step_grid/`
@@ -41,9 +41,9 @@ schedule per side, its end to end once.
 Each cell graded then holds `grades.json`, the rows printed for it and each
 run's results as grading read them, by digest, and grading renders again the
 `report.html` of each of its runs that wrote one when it ended
-(`atom.compass.report.html`), so the report shows them until a run reruns.
+(`compass.tools.report.html`), so the report shows them until a run reruns.
 
-`python -m atom.compass.validate --curves OUT ARM...` draws instead each ARM's
+`python -m compass.tools.validate --curves OUT ARM...` draws instead each ARM's
 points, a directory each, as InferenceX draws agentic results: real and
 simulated curves as charts in OUT, and a verdict per point and metric, as
 `report.curves` states.

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The acceptance checks every simulated deployment's runs are held to.
 
-    python -m atom.compass.detect.scenario OUT_DIR [OUT_DIR ...] [--record LP=DIR ...]
+    python -m compass.engines.atom.detect.scenario OUT_DIR [OUT_DIR ...] [--record LP=DIR ...]
 
 Each OUT_DIR holds one run of one run file, each under its own
 `PYTHONHASHSEED`, with the step table and run summary the authority wrote.
@@ -17,7 +17,7 @@ Each OUT_DIR holds one run of one run file, each under its own
   `taken`, the SSE data lines it took: each request has its ``[DONE]`` and a
   usage chunk counting every token it asked for;
 - with `records`, an engine LP's name to the parity record its run wrote
-  (`atom.compass.parity`): the LP's TAR rows are `expected_timeline`'s.
+  (`compass.engines.atom.parity`): the LP's TAR rows are `expected_timeline`'s.
 - above pipeline width one, the order of the stages' forwards and sends: a
   stage starts a forward no earlier than its input is released to it, a
   middle stage no earlier than its own earlier send settles, and each sends
@@ -594,7 +594,7 @@ def check_run(out_dirs, sent=None, taken=(), records=None, pipeline=None) -> lis
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.detect.scenario", description=__doc__
+        prog="python -m compass.engines.atom.detect.scenario", description=__doc__
     )
     parser.add_argument("out_dirs", nargs="+", help="each run's out_dir")
     parser.add_argument(

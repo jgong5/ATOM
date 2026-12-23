@@ -29,17 +29,13 @@ from pathlib import Path
 
 import numpy as np
 
-from atom.compass.backends import (
-    CostRefused,
-    StepLinearBackend,
-    StepLinearLaw,
-    step_labels,
-)
-from atom.compass.backends.hull import Hull
-from atom.compass.backends.shape import BatchView, RequestShape, sum_context
-from atom.compass.backends.step_linear import EAGER_KIND, dummy_view, eager_waits
-from atom.compass.backends.step_linear_fit import _hull, priced_rank
+from compass.cost.hull import Hull
 from compass.cost.records import group_dummies, group_peaks
+from compass.cost.shape import BatchView, RequestShape, sum_context
+from compass.pricing import CostRefused, StepLinearBackend, StepLinearLaw
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_linear import EAGER_KIND, dummy_view, eager_waits
+from compass.pricing.step.step_linear_fit import _hull, priced_rank
 
 
 def steps(run: str):

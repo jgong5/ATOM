@@ -23,7 +23,7 @@ A MANIFEST and any number of --scan roots merge.
 Each concurrency's real run is CI's collector report (``report-data.json`` by
 ``.github/scripts/atomesh/observability/collect_metrics.py``), each simulated
 run Compass's re-render of the same report from its simulated series
-(``prometheus.json`` by ``atom.compass.report.prometheus``). The page embeds
+(``prometheus.json`` by ``compass.tools.report.prometheus``). The page embeds
 their data (Chart.js comes from cdnjs) and holds:
 
 - an overview of every (model, deployment, parallel configuration) against
@@ -47,7 +47,7 @@ The two clocks: the real run's series are on the wall clock, the simulated
 run's on its simulated clock. Each run is shifted to start at its first graded
 request (the earliest send of a profiling record with no error in
 ``<run>/artifacts/profile_export.jsonl``; a simulated record's ns stamp is its
-simulated time plus ``atom.compass.carriers.EPOCH_NS``) and kept from 0 to the
+simulated time plus ``compass.core.carriers.EPOCH_NS``) and kept from 0 to the
 window, then interpolated onto one grid of the reports' step.
 
 A cell's ``model``, ``deployment`` and ``parallel`` (a string, or a mapping
@@ -97,7 +97,7 @@ tree over its runs, its output kept beside the page. Without it, the files
 are taken unchecked.
 
 A simulated run whose report states a ``what_if`` key, set where its run file
-changed one of Compass's own assumptions (``atom.compass.run.what_if``), is a
+changed one of Compass's own assumptions (``compass.engines.atom.run.what_if``), is a
 what-if run that no real run can match: it is listed under "Not shown",
 naming each key, and never compared, and a cell left with no other simulated
 run is not shown.
@@ -117,7 +117,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-#: atom.compass.carriers.EPOCH_NS: added to each simulated ns stamp a client records.
+#: compass.core.carriers.EPOCH_NS: added to each simulated ns stamp a client records.
 EPOCH_NS = 10**9
 RECORDS = "artifacts/profile_export.jsonl"
 STATS = ("p50", "p90", "p95", "p99", "mean")

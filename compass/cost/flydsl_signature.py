@@ -339,7 +339,7 @@ def read_seed(path: str, selector: Selector) -> frozenset[tuple[str, str]]:
 
 
 def main(argv=None) -> int:
-    """``python -m atom.compass.backends.flydsl_signature seed RUN_DIR POINT --out FILE``: the seed of the record
+    """``python -m compass.cost.flydsl_signature seed RUN_DIR POINT --out FILE``: the seed of the record
     run RUN_DIR (its real P's log under RUN_DIR/real/prefill and
     RUN_DIR/<point>/artifacts/profile_export_raw.jsonl.gz) for its point POINT, from every point that sent before it."""
     import argparse

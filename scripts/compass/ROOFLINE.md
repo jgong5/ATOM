@@ -81,7 +81,7 @@ T=$DATA/ATOM
 AIPERF_WHEEL=<the aiperf wheel>   # README.md: "The compass_harness tests need an agentx-harness wheel"
 hf download deepseek-ai/DeepSeek-V4.1-Flash --revision 314113f8a7dadb388215396ba5fbee2c610a04d6 \
   --exclude '*.safetensors' --local-dir $DATA/DeepSeek-V4.1-Flash
-PYTHONPATH=$T python3 -m atom.compass.drive.shard_headers $DATA/DeepSeek-V4.1-Flash \
+PYTHONPATH=$T python3 -m compass.engines.atom.drive.shard_headers $DATA/DeepSeek-V4.1-Flash \
   --repo deepseek-ai/DeepSeek-V4.1-Flash --revision 314113f8a7dadb388215396ba5fbee2c610a04d6
 hf download semianalysisai/cc-traces-weka-062126 traces.jsonl --repo-type dataset \
   --revision 23f152f6f0f9399a85901b89a6458def0ef16729 --local-dir $DATA/cc-traces
@@ -273,7 +273,7 @@ come from files in `$OUT`, and two commands print the ones a comparison needs. T
 `compass advice` shows them ([19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)):
 
 ```bash
-PYTHONPATH=$T python3 -c 'import sys; from atom.compass.validate import curves; print(curves.metrics(sys.argv[1], simulated=True))' $OUT
+PYTHONPATH=$T python3 -c 'import sys; from compass.tools.report import curves; print(curves.metrics(sys.argv[1], simulated=True))' $OUT
 python3 - $OUT/summary.json <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))

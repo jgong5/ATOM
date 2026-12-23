@@ -3,7 +3,7 @@
 
 """A simulated run's non-KV memory against a real run's, one term at a time.
 
-    python -m atom.compass.memory.check [--tp N] PREDICTED... SERVER_LOG|MEASURED
+    python -m compass.cost.memory.check [--tp N] PREDICTED... SERVER_LOG|MEASURED
 
 PREDICTED is an engine's ``lp-<engine>.json`` in a simulated run's ``out_dir``,
 whose memory section holds the readings its KV pool was sized from, the warmup shape, and
@@ -324,7 +324,7 @@ def check(predicted_file: Path, log: Path, ranks: int = 1, tp: int = 1) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.memory.check",
+        prog="python -m compass.cost.memory.check",
         description="A simulated run's non-KV memory against a real run's, per term.",
     )
     parser.add_argument(

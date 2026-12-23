@@ -362,7 +362,7 @@ class Released(dict):
         # Under `PP_QUIET`, a downstream stage's: the essential horizon at the
         # grant, at or below which a daemon deadline would be granted.
         self.horizon: float | None = None
-        # A stop's ``+inf`` grant (`atom.compass.run`'s authority): the run
+        # A stop's ``+inf`` grant (`compass.engines.atom.run`'s authority): the run
         # ended where a stop found it, not at the finish.
         self.stopped = False
 

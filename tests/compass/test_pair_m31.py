@@ -12,7 +12,7 @@ import pytest
 from test_pair_calibrate import _logged, _run, _setup, _status, _took
 from test_pair_fit import FITS, MODEL, fake_tree, given, run
 
-from atom.compass.advice.space import expand
+from compass.tools.advice.space import expand
 
 ROOT = Path(__file__).resolve().parents[2]
 PAIR = ROOT / "scripts" / "compass" / "pair"
@@ -63,7 +63,7 @@ def test_calibrate_sh_records_and_fits_the_case_s_pair_with_no_design_or_params_
     )
     env.pop("WAIT_S", None)
     tree, o = tmp_path / "ATOM", tmp_path / "o"
-    (tree / "atom/compass/drive/serve.py").write_text("TRACE_STOP_S = 3600\n")
+    (tree / "compass/engines/atom/drive/serve.py").write_text("TRACE_STOP_S = 3600\n")
     deploy = tree / "scripts/compass/deploy.sh"
     deploy.rename(deploy.with_name("deploy_stub.sh"))
     deploy.write_text(DEPLOY)

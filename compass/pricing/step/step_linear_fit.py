@@ -3,10 +3,10 @@
 
 """The step linear law fitted from real step records.
 
-    python -m atom.compass.backends.step_linear_fit RECORD... --out LAW --platform JSON [--form FORM] [--moe-routing E,K] [--engine FILE]
-    python -m atom.compass.backends.step_linear_fit offload LOG... --out ENTRY [--master-flags FLAGS --capacity-bytes BYTES]
-    python -m atom.compass.backends.step_linear_fit figures RECORD... --law LAW [--source NAME] [--form FORM] [--moe-routing E,K] [--engine FILE]
-    python -m atom.compass.backends.step_linear_fit pack PATH...
+    python -m compass.pricing.step.step_linear_fit RECORD... --out LAW --platform JSON [--form FORM] [--moe-routing E,K] [--engine FILE]
+    python -m compass.pricing.step.step_linear_fit offload LOG... --out ENTRY [--master-flags FLAGS --capacity-bytes BYTES]
+    python -m compass.pricing.step.step_linear_fit figures RECORD... --law LAW [--source NAME] [--form FORM] [--moe-routing E,K] [--engine FILE]
+    python -m compass.pricing.step.step_linear_fit pack PATH...
 
 The second form fits a run file's ``lmcache_offload`` entry, beside the law of
 an arm whose records ran the connector, on those runs' server logs
@@ -477,7 +477,7 @@ STREAM_FEATURES = ("seconds", "events", "requests", "bytes")
 #: The windows `fit_stream` reads the loop's CPU over, and the share of each
 #: the loop thread's stamps must span for it to be read.
 STREAM_WINDOW_S, STREAM_SPAN = 10.0, 0.8
-#: The intake stamps the loop thread makes (`atom.compass.run._stamp_intake`).
+#: The intake stamps the loop thread makes (`compass.engines.atom.run._stamp_intake`).
 LOOP_KINDS = frozenset(("app", "body", "send", "recv", "wait", "head"))
 #: What a lone tokenizer call costs: per call, per token, and for a segment
 #: tokenizer call per character its stored-prefix search compared.
@@ -2493,14 +2493,14 @@ STORE_LAWS = {
     "LOOKUP": ("lookup_s", "keys", "elapsed_ms", ()),
 }
 #: The entry's fields a pipelined prefill's ranks may each state apart, the
-#: server's `atom.compass.kv.mooncake_store_server.PER_RANK`; stated here, as
+#: server's `compass.engines.atom.kv.mooncake_store_server.PER_RANK`; stated here, as
 #: this package imports nothing from the engine.
 STORE_PER_RANK = ("chunk_bytes", "save_slots", "load_slots", "store_s", "load_s")
 
 
 def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     """The run file's ``lmcache_offload`` entry, fitted on the server logs of
-    real runs `logs`, each at `OFFLOAD_PROFILE` (`atom.compass.kv.lmcache_offload`),
+    real runs `logs`, each at `OFFLOAD_PROFILE` (`compass.engines.atom.kv.lmcache_offload`),
     and its report.
 
     ``chunk_size`` and ``chunk_bytes`` are what each worker logs at its start,
@@ -2518,7 +2518,7 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     report.
 
     Logs whose workers keep Kimi-K3's state tier give the entry's state fields
-    (`atom.compass.kv.lmcache_offload.STATE_FIELDS`) too, and logs that differ
+    (`compass.engines.atom.kv.lmcache_offload.STATE_FIELDS`) too, and logs that differ
     in whether they keep one, or in a rank's image bytes, refuse:
     ``state_bytes`` is the image each state codec logs, and ``state_store_s``
     and ``state_load_s`` the p50 seconds of the state tier's copies that stored
@@ -5329,7 +5329,7 @@ def offload_main(argv) -> None:
     """``offload LOG... --out ENTRY [--master-flags FLAGS --capacity-bytes
     BYTES]``: write `fit_offload`'s entry, and print each term with its fit."""
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.backends.step_linear_fit offload",
+        prog="python -m compass.pricing.step.step_linear_fit offload",
         description=fit_offload.__doc__.split("\n\n")[0],
     )
     parser.add_argument(
@@ -5456,7 +5456,7 @@ def figures_main(argv) -> None:
     vector was fitted under refuse where the figures grade that vector, as
     do any under a law with no `sources` that names `padding` unfitted."""
     parser = _records_parser(
-        "python -m atom.compass.backends.step_linear_fit figures",
+        "python -m compass.pricing.step.step_linear_fit figures",
         figures_main.__doc__.split("\n\n")[0],
     )
     parser.add_argument("--law", required=True, help="the law file written into")
@@ -5530,7 +5530,7 @@ def pack_main(argv) -> None:
     whose document did not change is stored in the same bytes. A PATH whose
     name does not end in ``.json`` refuses, before any law is stored."""
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.backends.step_linear_fit pack",
+        prog="python -m compass.pricing.step.step_linear_fit pack",
         description=pack_main.__doc__.split("\n\n")[0],
     )
     parser.add_argument("paths", nargs="+", type=Path, help="law files or directories")
@@ -5557,7 +5557,7 @@ def main(argv=None) -> None:
         pack_main(argv[1:])
         return
     parser = _records_parser(
-        "python -m atom.compass.backends.step_linear_fit", __doc__.split("\n\n")[0]
+        "python -m compass.pricing.step.step_linear_fit", __doc__.split("\n\n")[0]
     )
     parser.add_argument(
         "--out",

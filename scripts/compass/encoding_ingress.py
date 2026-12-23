@@ -58,7 +58,7 @@ upstream request handed to the pool, ``head`` the upstream response's head,
 (``encoded``, ``passthrough`` or ``fallback``), ``cancelled`` when the client
 left first; an encoded request's ``ids`` (``json`` or ``b64``) and
 ``spliced``, the form it went on in. The ingress hop is ``sent - recv``. `compass fit ingress` fits a
-simulated run's ``ingress`` term on these stamps (`atom.compass.fit.ingress`).
+simulated run's ``ingress`` term on these stamps (`compass.pricing.step.fit.ingress`).
 `--bodies DIR` keeps the first chat bodies it takes (100 a process) in DIR,
 which the equivalence test replays.
 """

@@ -53,7 +53,7 @@ or of b64 both spliced and not, refuse.
 
 FILE gets ``{"ingress": <term>, "report": <report>}``: `compass fit host
 --ingress FILE` states the term in a `host_laws` entry, and a law file's
-``host`` takes it as its ``ingress`` (`atom.compass.ingress`).
+``host`` takes it as its ``ingress`` (`compass.pricing.step.ingress`).
 """
 
 import argparse

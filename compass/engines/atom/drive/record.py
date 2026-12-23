@@ -20,9 +20,9 @@ engine's stop writes ``steps/dp<r>.acceptance.json``, which `compass run
 Beside them the frontend writes ``steps/tokenizer.jsonl``, each call of the
 served tokenizer with its tokens and its start and end, under a line naming
 the tokenizer's backend and fingerprint, ``steps/intake.stamps``, each HTTP
-request's intake stamps with its body's bytes (`atom.compass.run.tokenizer`),
-and, serving gRPC, ``steps/grpc.stamps``, each stage of its Session calls
-(`run.grpc_stamps`).
+request's intake stamps with its body's bytes
+(`compass.engines.atom.run.tokenizer`), and, serving gRPC, ``steps/grpc.stamps``,
+each stage of its Session calls (`run.grpc_stamps`).
 Until the server stops, their lines are in files in its temp directory, which
 ``steps/<name>.local`` names; the stop, the server's exit or the SIGTERM a stop
 sends, moves them into ``steps/``. A temp directory on NFS or CIFS refuses. A

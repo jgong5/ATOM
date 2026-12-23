@@ -27,7 +27,7 @@ contamination out of the run. And with `free` derived
 as the box that is left, the `min(budget, free)` clamp cannot bind -- the prior
 design needed a `free_was_binding()` guard to refuse records where it had, and
 this one does not. Making it inert is this module's job; ATOM's own budget
-arithmetic runs over these readings in `atom.compass.runner.overrides`, and
+arithmetic runs over these readings in `compass.engines.atom.runner.overrides`, and
 `test_the_min_budget_free_clamp_does_not_bind_on_either_side_of_free` in
 `tests/compass/test_kv_budget_engine.py` checks that the clamp does not bind.
 
@@ -62,7 +62,7 @@ from compass.cost.provenance import Method
 #: `warmup_tokens` (0 over none for an engine that warms up nothing, as
 #: RapidServe's decode), `cudagraph_pool_bytes` null for an engine that captures
 #: nothing, and `record` the digest of the start's log, as
-#: `python -m atom.compass.memory.check` names a run.
+#: `python -m compass.cost.memory.check` names a run.
 ENTRY_FIELDS = (
     "capacity_bytes",
     "driver_and_collective_reserve_bytes",

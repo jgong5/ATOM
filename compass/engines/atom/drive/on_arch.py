@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Run a Python module in a process whose aiter answers a declared device arch.
 
-    python -m atom.compass.drive.on_arch ARCH -m MODULE [ARGS...]
+    python -m compass.engines.atom.drive.on_arch ARCH -m MODULE [ARGS...]
 
 aiter is imported first, as on a device of ARCH (`driverless.import_aiter_on`);
 then MODULE runs as ``python -m MODULE ARGS`` would. `serve` starts a simulated
@@ -46,7 +46,7 @@ def declare(arch: str) -> None:
         i = argv.index("-c") + 1
         argv[i] = (
             f"import sys; sys.path.insert(0, {TREE!r}); "
-            f"from atom.compass.drive.on_arch import declare; declare({arch!r}); "
+            f"from compass.engines.atom.drive.on_arch import declare; declare({arch!r}); "
             f"{argv[i]}"
         )
         return argv

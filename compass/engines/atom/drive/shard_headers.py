@@ -10,7 +10,7 @@ each shard lacking its header, `refuse` refuses such a model, and the command
 writes each header, by HTTP range requests on the checkpoint's Hugging Face
 repository or from a local copy of the checkpoint:
 
-    PYTHONPATH=<tree> python3 -m atom.compass.drive.shard_headers DIR
+    PYTHONPATH=<tree> python3 -m compass.engines.atom.drive.shard_headers DIR
         (--repo REPO [--revision REVISION] | --from CHECKPOINT)
 
 DIR holds the index, as `hf download --exclude '*.safetensors'` leaves it.
@@ -92,7 +92,7 @@ def made_by(model) -> str:
     directory = shlex.quote(str(Path(local_model_dir(model)).resolve()))
     return (
         f"PYTHONPATH={shlex.quote(str(TREE))} python3 -m "
-        f"atom.compass.drive.shard_headers {directory} "
+        f"compass.engines.atom.drive.shard_headers {directory} "
         "(--repo REPO [--revision REVISION] | --from CHECKPOINT)"
     )
 
