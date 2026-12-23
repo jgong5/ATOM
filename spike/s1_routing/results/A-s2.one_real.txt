@@ -1,0 +1,51 @@
+metric                                        real       A-c512-s2     err A-c512-s2
+requests                                 8.395e+04       8.209e+04             -2.2%
+TTFT p50 ms                                  458.3            1209           +163.8%
+TTFT p99 ms                                   8672            9136             +5.4%
+TPOT p50 ms                                  3.898           3.734             -4.2%
+TPOT p90 ms                                  4.151           3.869             -6.8%
+E2E p50 ms                                    2476            3415            +37.9%
+concurrency                                    512             512             +0.0%
+throughput per GPU                       2.847e+05       2.759e+05             -3.1%
+p90 interactivity                            240.9           258.4             +7.3%
+p90 E2E-normalized interactivity             90.36           45.91            -49.2%
+p90 TTFT                                     1.475           4.957           +236.1%
+median TPOT                               0.003898        0.003734             -4.2%
+GPU hit rate                                     -          0.6228                 -
+CPU hit rate                                     -          0.2195                 -
+requests t1                              2.876e+04       2.755e+04             -4.2%
+TTFT p50 ms t1                               525.4            1710           +225.5%
+TTFT p90 ms t1                                3601            7241           +101.1%
+TPOT p50 ms t1                               3.902           3.737             -4.2%
+TPOT p90 ms t1                               4.252           3.868             -9.0%
+requests t2                              2.849e+04       2.802e+04             -1.7%
+TTFT p50 ms t2                               433.3            1070           +146.9%
+TTFT p90 ms t2                               968.3            1857            +91.8%
+TPOT p50 ms t2                               3.908           3.743             -4.2%
+TPOT p90 ms t2                                 4.1           3.878             -5.4%
+requests t3                              2.671e+04       2.652e+04             -0.7%
+TTFT p50 ms t3                               436.3            1200           +175.1%
+TTFT p90 ms t3                                1118            2202            +96.9%
+TPOT p50 ms t3                               3.882           3.722             -4.1%
+TPOT p90 ms t3                               4.076            3.86             -5.3%
+requests t23                              5.52e+04       5.454e+04             -1.2%
+TTFT p50 ms t23                              434.8            1125           +158.8%
+TTFT p90 ms t23                               1028            2049            +99.4%
+TPOT p50 ms t23                              3.896           3.733             -4.2%
+TPOT p90 ms t23                               4.09            3.87             -5.4%
+TTFT1 p50 ms                                 458.3            1207           +163.3%
+TTFT1 p90 ms                                  1475            4954           +235.9%
+TTFT1 p99 ms                                  8672            9134             +5.3%
+TPOT1 p50 ms                                 3.898            3.74             -4.1%
+TPOT1 p90 ms                                 4.151           3.878             -6.6%
+real record /shared/amdgpu/home/xingjche_qle/agent_team/5333/real/brecAx2: 0 stalled forwards, 0.0 s past their group's launch (excess > 0.2 s)
+graded window 3628 s: 0 stalls, 0.0 s (0.0%); per 300 s: 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+whole-group pauses (> 3.0 s past their step's median): 0, 0.0 s; graded window: 0, 0.0 s (0.0%); per 300 s: 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+real tails' own 95% interval over 61 60 s send blocks: TTFT p99 ms -59.3%..+46.6% (A-c512-s2 +5.4% in); p90 TTFT -28.5%..+81.3% (A-c512-s2 +236.1% OUT); TPOT p90 ms -1.8%..+3.0% (A-c512-s2 -6.8% OUT)
+A-c512-s2: E2E paired over the 55238 requests both ran: median ratio +20.7%, on totals +11.7%; real E2E p50's own 95% interval -1.1%..+1.0%
+A-c512-s2: throughput per GPU over the 55238 requests both ran -0.1% (674 ran in the real run only, 17 in A-c512-s2 only); the client's global idle cap skipped real 555.6 s in 4 jumps, A-c512-s2 583.1 s in 41 jumps
+A-c512-s2: prefix hits over the 55238 requests both ran 96.7% against the real run's 96.7% (-0.0 pt), their uncached input tokens +0.3%
+A-c512-s2: warmup prefix hits over the 4792 warmup requests both ran 85.4% against the real run's 85.4% (+0.1 pt); the warmup holds 9% of the real run's prompt tokens, so it moves the GPU hit rate by about +0.0 pt
+real: 0 of 83953 profiled responses carry no text in their first token's chunk
+A-c512-s2: 41851 of 82089 profiled responses carry no text in their first token's chunk; their text came 3.902 ms later at p50, 6.94 ms at p90
+{"real": {"requests": 83953, "TTFT p50 ms": 458.33597299999997, "TTFT p99 ms": 8671.591246760001, "TPOT p50 ms": 3.8981563075313805, "TPOT p90 ms": 4.151253952186844, "E2E p50 ms": 2475.856605, "concurrency": 512, "throughput per GPU": 284721.1910817916, "p90 interactivity": 240.89106846214716, "p90 E2E-normalized interactivity": 90.36331567072854, "p90 TTFT": 1.4748892294, "median TPOT": 0.0038981563075313804, "GPU hit rate": null, "CPU hit rate": null, "requests t1": 28757, "TTFT p50 ms t1": 525.365264, "TTFT p90 ms t1": 3600.9039465999995, "TPOT p50 ms t1": 3.9021736853032523, "TPOT p90 ms t1": 4.251552741016477, "requests t2": 28490, "TTFT p50 ms t2": 433.2906495, "TTFT p90 ms t2": 968.3464462999999, "TPOT p50 ms t2": 3.908413310617284, "TPOT p90 ms t2": 4.099930393012188, "requests t3": 26706, "TTFT p50 ms t3": 436.25295399999993, "TTFT p90 ms t3": 1118.4061325, "TPOT p50 ms t3": 3.8821696763292417, "TPOT p90 ms t3": 4.075690732128454, "requests t23": 55196, "TTFT p50 ms t23": 434.7827685, "TTFT p90 ms t23": 1027.6667295, "TPOT p50 ms t23": 3.896415097982709, "TPOT p90 ms t23": 4.090132922912531, "TTFT1 p50 ms": 458.335973, "TTFT1 p90 ms": 1474.8892294, "TTFT1 p99 ms": 8671.591246760001, "TPOT1 p50 ms": 3.8981563075313805, "TPOT1 p90 ms": 4.151253952186844}, "A-c512-s2": {"requests": 82089, "TTFT p50 ms": 1209.30586, "TTFT p99 ms": 9136.115467519989, "TPOT p50 ms": 3.734172207415421, "TPOT p90 ms": 3.869300331272727, "E2E p50 ms": 3414.922362, "concurrency": 512, "throughput per GPU": 275945.3999492905, "p90 interactivity": 258.4446577893504, "p90 E2E-normalized interactivity": 45.90619608309107, "p90 TTFT": 4.957117027, "median TPOT": 0.003734172207415421, "GPU hit rate": 0.6228123411376526, "CPU hit rate": 0.21947537138372974, "requests t1": 27550, "TTFT p50 ms t1": 1710.1008625, "TTFT p90 ms t1": 7241.399878299999, "TPOT p50 ms t1": 3.736719652954684, "TPOT p90 ms t1": 3.868238409689031, "requests t2": 28019, "TTFT p50 ms t2": 1069.87149, "TTFT p90 ms t2": 1857.3610432000003, "TPOT p50 ms t2": 3.74310656133829, "TPOT p90 ms t2": 3.878045136596629, "requests t3": 26520, "TTFT p50 ms t3": 1199.9378674999998, "TTFT p90 ms t3": 2201.9043508999994, "TPOT p50 ms t3": 3.721915034042553, "TPOT p90 ms t3": 3.860306017081195, "requests t23": 54539, "TTFT p50 ms t23": 1125.033841, "TTFT p90 ms t23": 2048.7375467999996, "TPOT p50 ms t23": 3.7331393006665117, "TPOT p90 ms t23": 3.869899075288392, "TTFT1 p50 ms": 1206.842433, "TTFT1 p90 ms": 4954.223955599998, "TTFT1 p99 ms": 9134.400575479996, "TPOT1 p50 ms": 3.739551172413793, "TPOT1 p90 ms": 3.8775756371506844}}
