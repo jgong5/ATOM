@@ -8,6 +8,7 @@ its sender's channel. Each socket is made and named through
 kind it carries."""
 
 import math
+import threading
 
 import pytest
 import zmq
@@ -255,10 +256,9 @@ def test_an_xpub_stops_publishing_to_an_lp_whose_xsub_closed_in_the_run(ctx, tab
     assert len(hub.send_log) == 1
 
 
-def test_a_publish_before_the_xpub_reads_a_leave_holds_no_closed_lp(ctx):
-    """The XPUB stamps a publish on the channel of an LP whose leave it has not
-    read; that LP's release of it, which zmq dropped, counts as handled."""
-    table = _table(down0="thread")  # a release there waits until it is handled
+def _subscribed_in_run(ctx, table):
+    """Both peers' XSUBs subscribed to the hub's XPUB, then the run started;
+    each peer is granted to 2L, its DOWN channel's seq 0 at L."""
     hub, call = _lp(table, HUB)
     peers = [_lp(table, p, (2 * L, {DOWN[r]: [(0, L)]})) for r, p in enumerate(PEERS)]
     kinds = ("up#dp0", "up#dp1", "down#dp0", "down#dp1")
@@ -272,6 +272,14 @@ def test_a_publish_before_the_xpub_reads_a_leave_holds_no_closed_lp(ctx):
     assert [xpub.recv_multipart() for _ in xsubs] == [[b"\x01"]] * 2
     for rt in (hub, *(rt for rt, _ in peers)):
         rt.start_run()
+    return hub, call, peers, xpub, xsubs
+
+
+def test_a_publish_before_the_xpub_reads_a_leave_holds_no_closed_lp(ctx):
+    """The XPUB stamps a publish on the channel of an LP whose leave it has not
+    read; that LP's release of it, which zmq dropped, counts as handled."""
+    table = _table(down0="thread")  # a release there waits until it is handled
+    hub, call, peers, xpub, xsubs = _subscribed_in_run(ctx, table)
 
     (peer0, peer0_call), (peer1, peer1_call) = peers
     peer0_call(xsubs[0].close, 0)
@@ -283,3 +291,42 @@ def test_a_publish_before_the_xpub_reads_a_leave_holds_no_closed_lp(ctx):
     assert peer0.unhandled[DOWN[0]] == 0 and not peer0.unread[DOWN[0]]
     assert peer1_call(xsubs[1].recv) == b"START_DP_WAVE"
     assert peer1.handled[DOWN[1]] == {0}
+
+
+def test_a_message_released_and_unread_when_its_xsub_closes_holds_no_lp(ctx, table):
+    """zmq drops it with the socket: the close counts it handled."""
+    _, call, ((peer0, peer0_call), _), xpub, xsubs = _subscribed_in_run(ctx, table)
+    call(xpub.send, b"START_DP_WAVE")
+    peer0_call(peer0.next_event, math.inf)
+    assert peer0.inline_pending()
+
+    peer0_call(xsubs[0].close, 0)
+    assert not peer0.inline_pending()
+    assert peer0.handled[DOWN[0]] == {0} and not peer0.unread[DOWN[0]]
+
+
+def test_a_close_leaves_a_message_its_thread_took_to_that_thread(ctx):
+    """A message taken is handled at its thread's next wait point, close or not."""
+    table = _table(down0="thread")
+    _, call, ((peer0, peer0_call), _), xpub, xsubs = _subscribed_in_run(ctx, table)
+    call(xpub.send, b"START_DP_WAVE")
+    owner = threading.Thread(target=peer0_call, args=(peer0.next_event, math.inf))
+    owner.start()  # its release waits until the message is handled
+    assert xsubs[0].recv() == b"START_DP_WAVE"  # this thread takes it
+
+    xsubs[0].close(0)
+    owner.join(0.5)
+    assert owner.is_alive() and peer0.handled[DOWN[0]] == set()
+    peer0.back_at_wait_point()
+    owner.join(5)
+    assert not owner.is_alive() and peer0.handled[DOWN[0]] == {0}
+
+
+def test_an_lp_whose_xsub_closed_in_the_run_cannot_subscribe_again(ctx, table):
+    """Its channel stays closed: a message there would count handled unread."""
+    _, _, ((peer0, peer0_call), _), _, xsubs = _subscribed_in_run(ctx, table)
+    peer0_call(xsubs[0].close, 0)
+
+    again = _socket(ctx, peer0, ("up#dp0", "down#dp0"), zmq.XSUB, False)
+    with pytest.raises(RuntimeError, match=f"^{DOWN[0]}: a subscription in the run"):
+        peer0_call(again.send, b"\x01")

@@ -1063,6 +1063,15 @@ class WrappedSocket:
             )
         if not self.rt.in_run:  # arrival None
             stamps = [(c, None, None) for c in chs]
+        elif (
+            self.raw.type == zmq.XSUB
+            and _subscription(frames[0])
+            and (gone := [c for c in self.into if c in self.rt.closed])
+        ):
+            raise RuntimeError(
+                f"{', '.join(gone)}: a subscription in the run after its XSUB "
+                "closed; every message released there counts as handled unread"
+            )
         elif self.raw.type == zmq.XPUB and (
             unsub := [
                 c for c in chs if not self.subs.get(self.rt.table.channel(c).target)
@@ -1085,13 +1094,20 @@ class WrappedSocket:
         tells an XPUB nothing while another LP stays subscribed, and the XPUB
         hands nothing up. Unstamped, since the XPUB never releases it: a stamped
         one would stay unhandled on the XPUB's clock. Its channels into its LP
-        close with it: a publish the XPUB stamped there before it read the leave
-        counts as handled once released, as zmq drops it. Closing again does
-        nothing."""
+        close with it, as zmq drops what they bring: a message released there
+        and not taken counts as handled now, and one the XPUB stamped there
+        before it read the leave once released. Closing again does nothing."""
         if self.raw.type == zmq.XSUB and self.rt.in_run and not self.raw.closed:
             self.raw.send(pickle.dumps((*self._out([]), None, None)))
-            with self.rt.lock:
-                self.rt.closed.update(c for c in self.into if c in self.rt.released)
+            rt = self.rt
+            with rt.lock:
+                taken = set(rt.taken_by.values())  # counted at its thread's wait point
+                for c in (c for c in self.into if c in rt.released):
+                    rt.closed.add(c)
+                    for seq in rt.released[c] - rt.handled[c]:
+                        if (c, seq) not in taken:
+                            rt.unread[c].discard(seq)
+                            rt.count_done_locked(c, seq)
         getattr(self, "aio", self.raw).close(linger)  # asyncio's, not its shadow
 
     def _out(self, frames: list) -> tuple[str, ...]:
