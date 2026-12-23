@@ -29,7 +29,9 @@ built into the run file a `compass run --op-graph` server would read
   step as, a draft's at the rank it prices the draft at), by method and by
   source: the price list's, or the roofline's (any other source, analytical
   or declared, since a roofline leaf with a stated input is declared,
-  `op_graph._term`), with the roofline share of their sum; ``mismatched``
+  `op_graph._term`), with the roofline share of their sum, and the fork/join
+  floor's (``par.resource_bound`` terms, the drafter's too) as ``floor_s``
+  with its share of that sum, ``floor_share``; ``mismatched``
   counts the steps whose rank chosen here costs other than `cost_accuracy`'s
   price, which a faithful choice leaves at 0.
 - ``coverage``: refused steps with their reasons; priced seconds by method
@@ -74,6 +76,9 @@ HISTORY = (
     "aiter_routed.top_k_per_row_decode.default",
 )
 PREMIUM_BINS = (0.005, 0.02, 0.05, 0.10)
+#: The term a `resource_bound` `Par`'s roofline prices as, a drafter's
+#: prefixed: the fork/join floor.
+FLOOR = "par.resource_bound"
 SEGMENTS = ("W_pre", "W_launch", "E_out", "W_inputs")
 
 
@@ -129,7 +134,8 @@ def measured_g(paths) -> dict:
 
 def tally(terms, into: dict) -> None:
     """Add each of `terms`' seconds to `into` under its method group and its
-    source: ``price list`` for the price list's, else ``roofline``."""
+    source: ``price list`` for the price list's, else ``roofline``; a
+    fork/join floor's (`FLOOR`) under ``floor`` too."""
     from compass.pricing.op.op_graph import LISTED
     from compass.pricing.step import accuracy
 
@@ -137,13 +143,16 @@ def tally(terms, into: dict) -> None:
         p = t.provenance
         into[accuracy.method_group(p.method, p.validated)] += t.seconds
         into["price list" if p.source == LISTED else "roofline"] += t.seconds
+        if t.name.endswith(FLOOR):
+            into["floor"] += t.seconds
 
 
 def share(seconds: dict) -> dict:
     """Seconds by method group, with their analytical share, and for `tally`'s
     seconds by source the roofline's and the price list's, with the roofline
     share; a share is None when nothing was priced or its seconds are not
-    counted (`cost_accuracy`'s methods count no source)."""
+    counted (`cost_accuracy`'s methods count no source); with `tally`'s
+    ``floor``, its seconds and share."""
     from compass.cost.cost import GROUPS
 
     methods = {g: float(seconds[g]) for g in GROUPS if g in seconds}
@@ -159,6 +168,9 @@ def share(seconds: dict) -> dict:
             "roofline_s": roofline,
             "roofline_share": roofline / total if total else None,
         }
+    if "floor" in seconds:
+        floor = float(seconds["floor"])
+        out |= {"floor_s": floor, "floor_share": floor / total if total else None}
     return out
 
 

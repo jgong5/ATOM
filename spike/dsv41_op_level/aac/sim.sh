@@ -1,8 +1,9 @@
 #!/bin/bash
 # sim.sh OUT C D: inside ctr.sh's CPU container (no GPU), one Cell A v2 DPA4 simulation as real.sh
 # records a real: `compass run --op-graph` of the tree T against store S (its price list, by key) with
-# host laws HOST, refusals aborting the run, then client.sh's agentx client at concurrency C for D
-# seconds, stopped by the client, the tree's compass-harness installed into the client's Python.
+# host laws HOST and the reach table REACH when set, refusals aborting the run, then client.sh's
+# agentx client at concurrency C for D seconds, stopped by the client, the tree's compass-harness
+# installed into the client's Python.
 # Logs OUT.run.log, OUT.client.log. Exit: the client's status, else the run's.
 set -u
 H=/shared/amdgpu/home/xingjche_qle
@@ -26,7 +27,7 @@ mkdir -p "${OUT%/*}"
 [ ! -e "$OUT" ] || { echo "sim: $OUT exists" >&2; exit 2; }
 echo "$(date -u +%FT%TZ) run start $OUT C=$C D=$D"
 "$T/scripts/compass/compass" run --op-graph --device mi355x --ptl disabled --store "$S" --host-laws "$HOST" \
-    --on-refusal abort --out "$OUT" -- "${ARGS[@]}" > "$OUT.run.log" 2>&1 &
+    ${REACH:+--reach "$REACH"} --on-refusal abort --out "$OUT" -- "${ARGS[@]}" > "$OUT.run.log" 2>&1 &
 pid=$!
 until [ -s "$OUT/server.json" ]; do
     kill -0 $pid 2> /dev/null || { wait $pid; rc=$?; echo "$(date -u +%FT%TZ) run exited $rc before serving" >&2; exit $((rc ? rc : 1)); }
