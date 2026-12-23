@@ -12,17 +12,22 @@ import pytest
 from test_pair_calibrate import _logged, _run, _setup, _status, _took
 from test_pair_fit import FITS, MODEL, fake_tree, given, run
 
-from atom.compass.advice.space import expand
+from compass.tools.advice.space import expand
 
 ROOT = Path(__file__).resolve().parents[2]
 PAIR = ROOT / "scripts" / "compass" / "pair"
 CONFIG = PAIR / "m31.json"
 BUDGET = ROOT / "scripts/compass/spaces/minimax-m31-budget-mi355x-pit2.json"
-#: Calibration A's client points, by concurrency, and its trace points, each a traced record of its own, in the
-#: order the minimax-m31-pd package's laws name their runs; and the capacity of the world-4 Mooncake Store entry
-#: they ran under.
-CAL, TRACED = (1, 2, 4, 8, 16, 32, 64, 128, 256), (("trace16", 16), ("trace4", 4))
-STORE_BYTES = 549755813888
+#: Calibration A's client points, by concurrency, and the second record's, `hi`; the trace points, each a traced
+#: record of its own, with its seed, `trace16b` repeating `trace16`'s shape; and the Store of the case's recipe, four
+#: 400 GiB owners.
+CAL, HI = (1, 2, 4, 8, 16, 32, 64, 128, 256), (64, 128)
+TRACED = (
+    ("trace16", 16, 20260707),
+    ("trace4", 4, 20260707),
+    ("trace16b", 16, 20260708),
+)
+STORE_BYTES = 4 * 400 * 2**30
 #: deploy.sh in the stub tree: the stub, its WAIT_S logged first, and at its stop the decode side's acceptance
 #: written at the forced length MiniMax-M3.1-Flash's sides state, 4.04 (1 + (3 x 24 + 4) / 25).
 DEPLOY = """#!/bin/bash
@@ -63,7 +68,7 @@ def test_calibrate_sh_records_and_fits_the_case_s_pair_with_no_design_or_params_
     )
     env.pop("WAIT_S", None)
     tree, o = tmp_path / "ATOM", tmp_path / "o"
-    (tree / "atom/compass/drive/serve.py").write_text("TRACE_STOP_S = 3600\n")
+    (tree / "compass/engines/atom/drive/serve.py").write_text("TRACE_STOP_S = 3600\n")
     deploy = tree / "scripts/compass/deploy.sh"
     deploy.rename(deploy.with_name("deploy_stub.sh"))
     deploy.write_text(DEPLOY)
@@ -82,7 +87,7 @@ def test_calibrate_sh_records_and_fits_the_case_s_pair_with_no_design_or_params_
     assert r.returncode == 0, r.stdout + r.stderr
     store = o / "store"
 
-    def served(wait, trace, points, duration, start):
+    def served(wait, trace, points, duration, start, seed):
         pair = f"--prefill --gpu 0,1,2,3{trace} -- --model /m {args['prefill']} "
         pair += (
             f"--decode --gpu 4,5 -- --model /m {args['decode']} --router -- --dp-aware"
@@ -93,7 +98,7 @@ def test_calibrate_sh_records_and_fits_the_case_s_pair_with_no_design_or_params_
         lines += [f"{warm} inflight=0", "warm stopped at 8 rails"]
         for c in points:
             sent = f"--traces 256-392 --concurrency {c} --duration {duration}"
-            sent += f" [--random-seed 20260707{start}] traces.jsonl inflight=0"
+            sent += f" [--random-seed {seed}{start}] traces.jsonl inflight=0"
             lines += [f"store {STORE_BYTES}", f"client c{c}:{duration} {sent}"]
         return [*lines, "stop"]
 
@@ -106,25 +111,32 @@ def test_calibrate_sh_records_and_fits_the_case_s_pair_with_no_design_or_params_
     assert logged[:-4] == [
         f"compass measure memory --gpu 0,1,2,3 --store {store} --out {o}/memory_prefill",
         f"compass measure memory --gpu 4,5 --store {store} --out {o}/memory_decode",
-        *[line for _, c in TRACED for line in served(4200, " --trace", [c], 120, "")],
-        *served("unset", "", CAL, 900, first),
+        *[
+            line
+            for _, c, seed in TRACED
+            for line in served(4200, " --trace", [c], 120, "", seed)
+        ],
+        *served("unset", "", CAL, 900, first, 20260707),
+        *served("unset", "", HI, 900, first, 20260708),
     ]
-    # The traced records in the prefill step fit alone.
-    traced = [[f"{o}/{r}/" in line for r, _ in TRACED] for line in logged[-4:]]
+    # hi in every fit, the traced records in the prefill step fit alone.
+    traced = [[f"{o}/{r}/" in line for r, *_ in TRACED] for line in logged[-4:]]
     assert [line.split()[2] for line in logged[-4:]] == ["host", "steps"] * 2
-    assert traced == [[False, False], [True, True], [False, False], [False, False]]
+    assert traced == [[False] * 3, [True] * 3, [False] * 3, [False] * 3]
+    assert all(f"{o}/hi/" in line for line in logged[-4:])
     tools = ("design.py", "derive_start.py", "derive_admit.py", "fit_admit.py")
     assert _logged(tmp_path, *tools, "pwfit.py") == []
     assert _status(o) == [
         *_took("memory_prefill", "memory_decode", "record_trace16", "record_trace4"),
-        *_took("record_cal", "fit", "pair"),
+        *_took("record_trace16b", "record_cal", "record_hi", "fit", "pair"),
         "end calibration",
     ]
     pair = json.loads((store / "pairs" / "o.json").read_text())
     assert pair["run_switches"] == {}
     assert pair["covered"] == {"prefill": 256, "decode": 256}
-    assert pair["records"] == {r: f"{o}/{r}" for r in ("cal", "trace16", "trace4")}
-    for record, _ in TRACED:
+    records = ("cal", "hi", "trace16", "trace16b", "trace4")
+    assert pair["records"] == {r: f"{o}/{r}" for r in records}
+    for record, *_ in TRACED:
         assert (o / record / "check.txt").read_text().endswith("check: passed\n")
 
 
@@ -173,9 +185,9 @@ def test_fit_sh_takes_cold_peer_rows_on_a_side_of_several_ranks_alone(
 
     for name in FITS:
         side, kind = name.split("/")
-        read = [("cal", CAL, 900)]
+        read = [("cal", CAL, 900), ("hi", HI, 900)]
         if name == "prefill/steps":
-            read += [(record, [c], 120) for record, c in TRACED]
+            read += [(record, [c], 120) for record, c, _ in TRACED]
         head = []
         if kind == "steps":
             head = ["--backend", "step-linear", "--form", "history", "--model", MODEL]

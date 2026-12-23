@@ -8,9 +8,10 @@ offload tier runs): ATOM's code is unchanged, and a run that does not record
 wraps nothing. Every worker, each TP rank included, records its own writes in
 ``dp<rank>.tp<rank>.writes.jsonl`` of the record directory (pipeline stage `k`
 above 0: ``pp<k>.dp<rank>.tp<rank>.writes.jsonl``), named by its connector's
-ranks and replaced at install. Its lines are kept in memory and written at the runner's
-`exit`, so no file call or JSON encoding runs on the transfer path. Times are
-the runner's step clock, the worker's monotonic clock.
+ranks and replaced at install. Its lines are kept in memory, a producer's each
+pickled, and written at the runner's `exit`, so no file call or JSON encoding
+runs on the transfer path and no garbage collection walks a producer's lines.
+Times are the runner's step clock, the worker's monotonic clock.
 
 A producer rank writes a line per write request a send worker serves
 (`_serve_write`): the request's ``request_id`` (decode's), ``transfer_id``
@@ -70,7 +71,7 @@ A consumer rank also writes a line per receive it completed to
 that published the receive, and ``t_report_ns``, when the `get_finished` call
 that first handed it to the engine returned, None where none had by the
 record's end. A report racing the call's exit may precede its exit stamp.
-`atom.compass.report.kv_receive` splits each receive's way from its write-done
+`compass.tools.report.kv_receive` splits each receive's way from its write-done
 to the first forward holding it at these stamps.
 """
 
@@ -78,6 +79,7 @@ import functools
 import json
 import math
 import os
+import pickle
 import threading
 
 #: A consumer's stamps of a write request, on its write-done's line.
@@ -119,7 +121,9 @@ class WriteRecord:
         self.connector, self.clock = connector, clock
         self.deadline_s = PD_TRANSFER_DEADLINE_S
         self.file = path.open("w")
-        self.lines: list[dict] = []
+        # Kept until `write`: a producer's lines pickled (`keep`), a consumer's
+        # as dicts, since a write-done's can still change (`record_write_done`).
+        self.lines: list[bytes] | list[dict] = []
         self.serving = threading.local()  # the line of the write a send worker serves
         self.heard: set[tuple] = set()  # the write-dones already stamped
         # When this thread last took the write-request queue (`_TakeStamped`).
@@ -182,6 +186,13 @@ class WriteRecord:
         # requests a dispatch saw queued, until a send worker serves them.
         self.queued: dict = {}
 
+    def keep(self, line: dict) -> None:
+        """Keep a producer's finished `line` until `write`, pickled: a full
+        garbage collection walks no bytes. It walked each list of a line held as
+        a dict, one per RDMA call: a million in the 21 k lines of a MiniMax-M3.1
+        prefill stage, whose pipeline stood still meanwhile."""
+        self.lines.append(pickle.dumps(line, pickle.HIGHEST_PROTOCOL))
+
     def serve_write(self, call, request_data):
         if getattr(self.serving, "line", None) is not None:
             return call(request_data)  # inside the serve that opened the line
@@ -199,7 +210,7 @@ class WriteRecord:
         finally:
             line["t_serve_ns"] = [start, self.clock()]
             self.serving.line = None
-            self.lines.append(line)
+            self.keep(line)
 
     def dispatch_chunked(self, call):
         # Copied: the listener appends while the dispatcher replaces it.
@@ -230,7 +241,7 @@ class WriteRecord:
         finally:
             line["t_serve_ns"] = [start, self.clock()]
             self.serving.line = None
-            self.lines.append(line)
+            self.keep(line)
 
     def watch(self, state) -> None:
         """Stamp `state`'s waits on the line its calling send worker serves:
@@ -270,7 +281,7 @@ class WriteRecord:
                 if r in ids
             ]
             if pubs:
-                self.lines.append({"t_publish_ns": t, "publish": pubs})
+                self.keep({"t_publish_ns": t, "publish": pubs})
         return call(batch)
 
     def rdma_write(self, call, target, src_addrs, dst_addrs, sizes, *args, **kwargs):
@@ -318,6 +329,8 @@ class WriteRecord:
             # None: a landing request, whose nonce the receiver keeps.
             if asked is not None and asked["write_nonce"] in (None, write_nonce):
                 asked["answered"] = True
+                # `t_send_ns` is the request's own list: a send this write-done
+                # overtook, as a failed write's can, is stamped on it later.
                 line.update((k, asked[k]) for k in REQUEST_STAMPS)
             self.lines.append(line)
         return call(req_id, pp_rank, tp_rank, write_nonce, **kwargs)
@@ -407,6 +420,8 @@ class WriteRecord:
             del self.requested[req_id]
         self.queued.clear()  # failed unserved: the write-done says so
         lines, self.lines = self.lines, []
+        if self.connector.is_producer:
+            lines = map(pickle.loads, lines)
         self.file.write("".join(json.dumps(line) + "\n" for line in lines))
         self.file.flush()
         if not self.connector.is_producer:

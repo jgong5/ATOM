@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""`python -m atom.compass.validate.bound`: the analytical price, at most the
+"""`python -m compass.engines.atom.validate.bound`: the analytical price, at most the
 measured device time on every measured step, at step and at op level.
 
-    python -m atom.compass.validate.bound --model M [--tp N] --device DEV
+    python -m compass.engines.atom.validate.bound --model M [--tp N] --device DEV
         --ptl PTL [--stack STACK] [--ratios-from DEVICE] --store S [--ops DIR]
         [--law] RECORD... [-- ATOM args]
 
@@ -108,7 +108,7 @@ from compass.pricing.step.step_labels import (
     prefill_duties,
 )
 
-PROG = "python -m atom.compass.validate.bound"
+PROG = "python -m compass.engines.atom.validate.bound"
 SOURCE = "validate-bound"
 PHASES = ("decode", "prefill", "mixed")
 #: Priced seconds by the roofline part that set them, and those no part set.

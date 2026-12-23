@@ -2,7 +2,7 @@
 """`compass record`: one instance's real server, with its step record, serving
 whatever client runs reach it until it is stopped.
 
-    compass record --gpu G [--host H] [--store S] [--sweep] [--trace] --out DIR -- <ATOM args>
+    compass record --gpu G [--host H] [--grpc-port [P]] [--store S] [--sweep] [--trace] --out DIR -- <ATOM args>
 
 `serve` starts the server on the GPUs `--gpu` names with the step record on,
 bound to `--host`, 127.0.0.1 unless named, an address a router on another node
@@ -19,8 +19,10 @@ engine's stop writes ``steps/dp<r>.acceptance.json``, which `compass run
 --acceptance-record` reads.
 Beside them the frontend writes ``steps/tokenizer.jsonl``, each call of the
 served tokenizer with its tokens and its start and end, under a line naming
-the tokenizer's backend and fingerprint, and ``steps/intake.stamps``, each HTTP
-request's intake stamps with its body's bytes (`atom.compass.run.tokenizer`).
+the tokenizer's backend and fingerprint, ``steps/intake.stamps``, each HTTP
+request's intake stamps with its body's bytes
+(`compass.engines.atom.run.tokenizer`), and, serving gRPC, ``steps/grpc.stamps``,
+each stage of its Session calls (`run.grpc_stamps`).
 Until the server stops, their lines are in files in its temp directory, which
 ``steps/<name>.local`` names; the stop, the server's exit or the SIGTERM a stop
 sends, moves them into ``steps/``. A temp directory on NFS or CIFS refuses. A
@@ -76,6 +78,12 @@ cover` the steps it ran. At 0, a timing record's lines wait for its exit.
 refuse; so does ATOM's ``--load_dummy``: a record times real weights, and MoE
 routing follows them; and an ``--api-server-count`` above 1, whose front-end
 workers record no response ids, tokenizer lines or intake stamps.
+
+`--grpc-port` has the server also serve ATOM's gRPC service on `--host`, on
+port P or, without one, on a port the driver draws, which ``server.json`` names
+as ``grpc_url``; ATOM's own ``--grpc-port`` refuses, as its other ports do.
+``ATOM_GRPC_DECODE_KV_OUTPUT=1`` refuses: a decode instance's Completions items
+then carry its block tables, which a simulated Session does not send.
 """
 
 import argparse
@@ -85,6 +93,7 @@ from pathlib import Path
 
 from triton import knobs
 
+from atom.utils import envs
 from atom.utils.arg_parser import FlexibleArgumentParser
 from compass.core.recording import write_whole
 from compass.cost.node import add_gpu_flag
@@ -135,6 +144,12 @@ def main(argv: list[str]) -> None:
         )
     if args.trace:
         refuse_trace(atom_args)
+    if envs.ATOM_GRPC_DECODE_KV_OUTPUT:
+        raise ValueError(
+            "ATOM_GRPC_DECODE_KV_OUTPUT=1 is set; a decode instance's gRPC "
+            "Completions items would carry its block tables, which a simulated "
+            "Session does not send"
+        )
     env = {
         AUTOTUNE_CACHE: os.environ.get(AUTOTUNE_CACHE, "1"),
         "TRITON_CACHE_DIR": knobs.cache.dir,
@@ -157,6 +172,7 @@ def main(argv: list[str]) -> None:
             host=args.host,
             store=args.store,
             trace=args.trace,
+            grpc=args.grpc_port,
         )
     run_json = Path(args.out) / RUN_JSON
     builds = builds_since(ready.stat().st_mtime_ns) if ready.exists() else {}
@@ -185,6 +201,15 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
     add_gpu_flag(p)
     p.add_argument("--host", default=serve.HOST, help="the address the server binds")
+    p.add_argument(
+        "--grpc-port",
+        nargs="?",
+        const=serve.GRPC_PORT_ANY,
+        type=int,
+        metavar="P",
+        help="also serve ATOM's gRPC service on --host, on port P or on one the "
+        "driver draws; server.json names it as grpc_url",
+    )
     p.add_argument(
         "--store", help="the artifact store whose JIT cache library the server uses"
     )

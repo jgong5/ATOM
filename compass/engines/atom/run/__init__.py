@@ -11,7 +11,7 @@ drives, over `topology.single_engine_table`. At data-parallel width above one, e
 rank's engine process is a member ``dp<rank>`` of the one engine LP and owns
 its rank's channels. Each pipeline stage's engine process is an engine LP of
 its own, ``engine-pp<stage>``, and each stage's forward waits for the stage
-before it on ``pp_data`` (`atom.compass.runner.pp_send`). Under RapidServe,
+before it on ``pp_data`` (`compass.engines.atom.runner.pp_send`). Under RapidServe,
 which a run file states as ``rapidserve: true``, the prefill and decode engine
 processes are engine LPs ``engine-P`` and ``engine-D``, which send each other
 ``block_assignment`` and ``prefill_done``. The Clock Authority is co-hosted in the frontend's
@@ -34,10 +34,10 @@ member, the frontend's included, connects to.
 - `engine(config)` wraps the engine's construction in its own process the
   same way, and maps every DP rank to the engine LP for the process-group
   check. The engine ignores SIGTERM from just before it says READY. The
-  workers it starts sleep between its calls (`atom.compass.runner.doorbell`).
+  workers it starts sleep between its calls (`compass.engines.atom.runner.doorbell`).
   Under DP the group its engine core builds runs its small collectives over
   shared memory when its ranks share a host
-  (`atom.compass.runner.shm_collectives`).
+  (`compass.engines.atom.runner.shm_collectives`).
 - `runner(runner, tree)` installs the cost backend and the device readings on a
   `CompassModelRunner` where it would build its model, in the worker process.
 - `tokenizer(tokenizer, config)` charges the served tokenizer's ``encode`` and
@@ -202,7 +202,7 @@ states, which the run takes as its own, since it records no graphs; a key statin
 other prefill token-graph buckets than its runner's refuses (`refuse_other_buckets`);
 ``tokenizer``, the served tokenizer's ``backend`` (``fast`` or ``slow``), the
 ``fingerprint`` of the ``tokenizer.json`` it was fitted on (null for a slow
-tokenizer, which loads none, as Kimi-K3.1's tiktoken one: `_fingerprint`), and, each
+tokenizer, which loads none, as Kimi-K3.1's tiktoken one: `tokenizer_fingerprint`), and, each
 optional, ``encode``, one-item calls, ``encode_batch``, a backend
 ``encode_batch`` of several items, ``decode``, and ``segment``, the segment
 tokenizer call's own work over the ids its ``encode_batch`` calls return, each ``fixed_s`` and a
@@ -232,14 +232,14 @@ prefill-decode run one holding each deployment's as ``prefill/`` and
 ``decode/``, ``prefill<k>/`` and ``decode<k>/`` above one of a side, and for a
 RapidServe run each engine's as ``prefill/`` and ``decode/``, or a `compass
 record` real's ``steps/``, whose graded client run its own client sends again:
-each step ends when the real one did, by `atom.compass.parity.replay`, and the
+each step ends when the real one did, by `compass.engines.atom.parity.replay`, and the
 cost backend's price reaches only the cost record; its frontend stamps each
 HTTP intake, `_stamp_sim_intake`),
 ``machine`` (a machine spec mapping), ``store`` (the artifact
 store's root, where `memory` reads the configuration's memory readings) and
 ``backend`` (the backend's ``digest``
 and its fit ``provenance``, which nothing here reads), both written by
-`atom.compass.drive.runfile`, and ``out_dir``,
+`compass.engines.atom.drive.runfile`, and ``out_dir``,
 where the step table, the run summary and each server LP's hand-in go, one
 file written as the LP leaves its loop. It holds the LP's refusals: an
 engine's are the worker's refused commands and the engine's refused clock
@@ -250,7 +250,7 @@ its counts of steps extrapolated and of steps a fallback priced, and of its
 lazy traces with their wall seconds, which the summary's cost half totals,
 with each DP prefill whose G it traced one by one (`_op_graphs`).
 It holds the memory the worker predicts too, for
-``python -m atom.compass.memory.check``, with the assumption a
+``python -m compass.cost.memory.check``, with the assumption a
 `memory_readings` member it read states, which `compass run` records, and
 under ``step_grid`` the bundle's key, digest and ``describe()`` line, which the
 summary carries. A speculative engine's holds its acceptance input and its
@@ -311,7 +311,7 @@ API servers that must share one.
 A deployment that offloads KV to an lmcache server (``lmcache_mp``), the
 prefill side of a prefill-decode run, needs an ``lmcache`` entry, and a run
 file with one needs such a deployment. `frontend(config)` then starts LP
-``lmcache`` (`lmcache`, `atom.compass.kv.lmcache_server.LMCacheLP`) in a
+``lmcache`` (`lmcache`, `compass.engines.atom.kv.lmcache_server.LMCacheLP`) in a
 process of its own, given the deployment's KV block tokens, of which the
 server's chunk must be a whole number. The entry holds ``server``, the
 ``lmcache server`` flags; the request loop's laws, ``lookup_s`` (``[fixed, per
@@ -329,12 +329,12 @@ prices on the machine's ``interconnect.host_link``. Its channels' lookahead is
 ``lookup_thread``, in every LP's table alike, the channels whose handlers offer
 a lookup are offering. `engine(config)`
 has the connector factory build ``lmcache_mp`` as Compass's
-(`atom.compass.kv.lmcache_mp`), whose scheduler half sends each transfer to LP
+(`compass.engines.atom.kv.lmcache_mp`), whose scheduler half sends each transfer to LP
 ``lmcache`` from the step loop.
 
 A deployment that offloads KV to a shared Mooncake Store (``mooncake_store``),
 the prefill side of a prefill-decode run or the run's one deployment, needs a
-``mooncake_store`` entry (`atom.compass.kv.mooncake_store_server`), and a run
+``mooncake_store`` entry (`compass.engines.atom.kv.mooncake_store_server`), and a run
 file with one needs such a deployment. Each such frontend checks its
 deployment against the entry, and the first prefill deployment's, or the one
 deployment's, starts LP ``mooncake_store`` (`mooncake_store`) in a process of
@@ -344,13 +344,13 @@ offering, as its input thread offers an arrival's lookup
 (`topology.add_mooncake_store`); the run file alone sets both, so the authority's
 process marks them as each engine's does. Each such engine has the
 connector factory build ``mooncake_store`` as Compass's
-(`atom.compass.kv.mooncake_store`), whose scheduler half sends the Store's
+(`compass.engines.atom.kv.mooncake_store`), whose scheduler half sends the Store's
 lookups and renewals to LP ``mooncake_store`` and prices its copies on each
 rank's lanes, and a DP member of one parks before its forward, as one
 offloading to ``lmcache_mp`` does.
 
 A deployment that offloads KV through ATOM's in-process ``lmcache_offload``
-needs an ``lmcache_offload`` entry, which `atom.compass.kv.lmcache_offload`
+needs an ``lmcache_offload`` entry, which `compass.engines.atom.kv.lmcache_offload`
 states, and a run file with one needs such a deployment, at DP width 1, but
 for a decode side that offloads nothing: its prefill side may offload alone.
 `engine(config)` then has the connector factory build it as Compass's, whose
@@ -362,14 +362,14 @@ GPU and CPU hit rates: prefix-cache hits and tier loads over the prompt tokens
 the prefix cache counted.
 
 An optional ``ingress`` states an encoding ingress in front of the run's
-first server, or its router (`atom.compass.ingress`), which a ``host`` entry
+first server, or its router (`compass.pricing.step.ingress`), which a ``host`` entry
 may state as a term of its own: the traffic LP prices its hop on the HTTP
 channel, so the channel table is the same, and a server behind it charges no
 prompt encode (`tokenizer`).
 
 The API server's ``--compass-clock-endpoint`` sets `CLOCK_ENV`: the authority
 is not co-hosted but served by `authority`, its own process started before the
-engines (``python -m atom.compass.run``), and every LP connects to that
+engines (``python -m compass.engines.atom.run``), and every LP connects to that
 endpoint. Its frontend is ``frontend-P`` or ``frontend-D`` by ``kv_role``. The
 standalone authority writes the step table and the run summary once every
 server LP has handed in its refusals, which the out_dir both API servers share
@@ -405,7 +405,6 @@ import tempfile
 import threading
 import time
 import traceback
-import warnings
 from collections import Counter
 from pathlib import Path
 
@@ -413,8 +412,8 @@ import numpy as np
 
 import atom
 import compass.engines
-from atom.utils import clock
 from compass.core import hooks
+from compass.core import runtime as clock
 from compass.core.clock import (
     TAR,
     ClockAbort,
@@ -484,6 +483,8 @@ from compass.pricing.step import stage_parts
 from compass.pricing.step.ingress import KEY as INGRESS
 from compass.pricing.step.ingress import check as check_ingress
 from compass.pricing.step.ingress import stated as stated_ingress
+from compass.pricing.step.tokenizer import fingerprint as tokenizer_fingerprint
+from compass.pricing.step.tokenizer import served as served_tokenizer
 
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.
@@ -1246,7 +1247,7 @@ def _check_host(path, host: dict) -> None:
             "its DP group's parked offload loads, or null, "
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, {INGRESS}, "
-            "the encoding ingress in front of the deployment (atom.compass.ingress), "
+            "the encoding ingress in front of the deployment (compass.pricing.step.ingress), "
             f"{IDLE_GROUP_PERIOD} and {DP_WAKE}, "
             f"{LAUNCH_POOL}, the send-pool term COMPASS_HOST_LAUNCH_POOL=1 prices, "
             f"and {' and '.join(RETIRED_HOST_TERMS)}, which nothing prices"
@@ -1943,7 +1944,9 @@ def _start_lp(main: str, *args: str) -> None:
 
 
 #: LP `lmcache`'s process, given the deployment's KV block tokens.
-LMCACHE_MAIN = "import sys; from atom.compass import run; run.lmcache(int(sys.argv[1]))"
+LMCACHE_MAIN = (
+    "import sys; from compass.engines.atom import run; run.lmcache(int(sys.argv[1]))"
+)
 
 
 def lmcache(block_tokens: int) -> None:
@@ -2091,7 +2094,7 @@ def _launch_fabric(config, run: dict, side: str | None) -> None:
 
 
 #: LP `fabric`'s process.
-FABRIC_MAIN = "from atom.compass import run; run.fabric_lp()"
+FABRIC_MAIN = "from compass.engines.atom import run; run.fabric_lp()"
 
 
 def _link_rate(run: dict) -> float:
@@ -2112,7 +2115,7 @@ def _link_rate(run: dict) -> float:
 
 
 def fabric_lp() -> None:
-    """LP `fabric` (`atom.compass.kv.fabric`): every write the NIC model
+    """LP `fabric` (`compass.engines.atom.kv.fabric`): every write the NIC model
     moves and every window the Store owner model moves, on the run's clock
     until its ``+inf`` grant, then its hand-in, which carries its counts as
     ``fabric``. It serves at a port on the clock endpoint's host and names
@@ -2154,9 +2157,7 @@ def fabric_lp() -> None:
 
 
 #: LP `mooncake_store`'s process, given the deployment's KV block tokens.
-MOONCAKE_STORE_MAIN = (
-    "import sys; from atom.compass import run; run.mooncake_store(int(sys.argv[1]))"
-)
+MOONCAKE_STORE_MAIN = "import sys; from compass.engines.atom import run; run.mooncake_store(int(sys.argv[1]))"
 
 
 def mooncake_store(block_tokens: int) -> None:
@@ -2656,7 +2657,7 @@ def _price_images(price: float | None) -> None:
 #: each start derives its own directory and the stop removes it, as before): the
 #: engine names one directory per configuration, `KEPT_PREFIX` + ``<k>`` under
 #: ``torch_compile_cache`` (`kept_cache_dir`), which
-#: `atom.compass.drive.serve.drop_compiled` leaves, so the next start of the same
+#: `compass.engines.atom.drive.serve.drop_compiled` leaves, so the next start of the same
 #: configuration reuses its Triton, Inductor and compiled graphs. A line keeps
 #: ``~/.cache/atom`` on its host, keyed by image, atom digest and arch (the kit's
 #: keep_compiled.sh).
@@ -2867,7 +2868,7 @@ def _offloads(kv, connector: str) -> bool:
 
 def _offload_tier(config, run: dict) -> None:
     """Have the connector factory build ``lmcache_offload`` as Compass's
-    (`atom.compass.kv.lmcache_offload`) when this deployment offloads through
+    (`compass.engines.atom.kv.lmcache_offload`) when this deployment offloads through
     it, once `refuse_offload_tier` holds."""
     from compass.engines.atom.kv import lmcache_offload
 
@@ -2904,7 +2905,7 @@ def refuse_offload_tier(config, run: dict) -> None:
 
 def _store_shell(config, run: dict) -> None:
     """Have the connector factory build ``mooncake_store`` as Compass's
-    (`atom.compass.kv.mooncake_store`) when this deployment offloads to a
+    (`compass.engines.atom.kv.mooncake_store`) when this deployment offloads to a
     Mooncake Store; refuse one whose run file has no ``mooncake_store`` entry,
     under ``ATOM_STORE_ASYNC_RENEW``, or whose layout's request state the Store
     keeps: ATOM's Store scheduler there (`store_scheduler_class`) is the state
@@ -3273,7 +3274,7 @@ def _p_wake_tick(params: dict) -> None:
 def _watch_forwards() -> None:
     """Have the engine's `call_func` tell the simulated KV connector's
     consumer of each forward, the DP group's dummy too, whose priced reply
-    it returns (`atom.compass.kv.connector.forward_returned`), once in a
+    it returns (`compass.engines.atom.kv.connector.forward_returned`), once in a
     process."""
     from atom.model_engine.async_proc import AsyncIOProcManager
     from compass.engines.atom.kv import connector
@@ -4001,15 +4002,31 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
     return unpublished
 
 
+def own_price_list(run: dict, config) -> dict | None:
+    """The fields of the `price_list` key the run file names for `config`: its
+    one, or of its list, a prefill-decode run's at two layouts, the one at
+    `config`'s parallel layout (`memory.layout`); None where it names none."""
+    from compass.engines.atom.run import memory
+
+    named = run.get(PRICE_LIST)
+    if not isinstance(named, list):
+        return named
+    own = memory.layout(config)
+    return next((f for f in named if all(f[k] == v for k, v in own.items())), None)
+
+
 def _price_list(run: dict, config, machine):
-    """A `fit.ops.PriceList` of the `price_list` the run file names by its key's
-    fields, loaded from its store under this run's readings, or a refusal naming
-    the reading that differs."""
+    """A `fit.ops.PriceList` of the `price_list` the run file names for `config`
+    (`own_price_list`), loaded from its store under this run's readings, or a
+    refusal naming the reading that differs; None where it names none, so each
+    leaf is priced by its analytical law."""
     from compass.cost.artifacts import ArtifactStore, GateState, Key, Kind
     from compass.engines.atom.run.step_grid import conditions
     from compass.pricing.op.fit.ops import PriceList
 
-    key = Key.of(Kind.PRICE_LIST, **run[PRICE_LIST])
+    if (own := own_price_list(run, config)) is None:
+        return None
+    key = Key.of(Kind.PRICE_LIST, **own)
     entry = ArtifactStore(run["store"]).load(
         key, conditions=conditions(config, machine), gates=GateState.of()
     )
@@ -4056,11 +4073,6 @@ def _graph_pool(model_runner, machine, model):
     return reserves(piecewise=capture)
 
 
-#: The ``tokenizer`` term's kinds that price a prompt's encode, which a server
-#: behind an encoding ingress does not do (`tokenizer`).
-PROMPT_ENCODE_TERMS = ("encode", "encode_batch", "segment")
-
-
 def tokenizer(tok, config) -> None:
     """Wrap `tok`'s ``encode`` and ``decode``, and its Rust backend's
     ``encode_batch``, with the ``tokenizer`` term of this server's ``host``
@@ -4072,7 +4084,7 @@ def tokenizer(tok, config) -> None:
     Beneath those charges, a segment text or a whole prompt any frontend of
     the deployment has encoded is read back rather than encoded again
     (`token_ids`), charged the same. In a run file that states an encoding
-    ingress, the term's encode kinds (`PROMPT_ENCODE_TERMS`) charge nothing:
+    ingress, the term's encode kinds charge nothing (`served_tokenizer`):
     the ingress encoded the prompt, priced on the traffic LP, and the server
     took its ids.
 
@@ -4098,18 +4110,12 @@ def tokenizer(tok, config) -> None:
     from tokenizers import Tokenizer
 
     from compass.core.loop import wrap_decode, wrap_encode, wrap_encode_batch
-    from compass.cost.spec.rules import FingerprintMismatch
 
     try:
         host, term = tokenizer_term(run, tok, config)
     except BaseException as e:
         _end_before_serving(run, e)
         raise
-    if term is not None and stated_ingress(run) is not None:
-        # A record behind an ingress holds no encode call while its client
-        # runs; the client's own body still reaches this server, which encodes
-        # it for its ids.
-        term = {k: v for k, v in term.items() if k not in PROMPT_ENCODE_TERMS}
     if isinstance(run.get("host"), list):
         _frontend_host = host
     from compass.engines.atom.run import token_ids
@@ -4120,13 +4126,6 @@ def tokenizer(tok, config) -> None:
         token_ids.install_encode(tok, where)
     if term is None:
         return
-    if (loaded := _fingerprint(tok)) not in (None, term["fingerprint"]):
-        warnings.warn(
-            f"the host laws' tokenizer was fitted on {term['fingerprint']}, but "
-            f"the tokenizer.json now loaded hashes to {loaded}",
-            FingerprintMismatch,
-            stacklevel=2,
-        )
     tok.encode = wrap_encode(tok.encode, term.get("encode"))
     tok.decode = wrap_decode(tok.decode, term.get("decode"))
     # ATOM's segment tokenizer, which only a Rust backend gets, encodes a long
@@ -4152,21 +4151,12 @@ def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:
     among several as the runner picks its own (`pick_fitted`), and that entry's
     ``tokenizer`` term, None when it states none: a term fitted on another
     backend than the one `tok`, the tokenizer ATOM's server loaded, runs on is
-    refused."""
+    refused, one fitted on another ``tokenizer.json`` warns, and behind an
+    encoding ingress its encode kinds are dropped (`served_tokenizer`)."""
     picked = {"host": run.get("host", {})}
     pick_fitted(picked, "host", config)
     host = picked["host"]
-    term = host.get("tokenizer")
-    if term is None:
-        return host, None
-    backend = "fast" if tok.is_fast else "slow"
-    if term["backend"] != backend:
-        raise ValueError(
-            f"the host laws' tokenizer was fitted on the {term['backend']} "
-            f"backend and the server loaded the {backend} one, which runs an "
-            "order of magnitude apart on one tokenizer.json"
-        )
-    return host, term
+    return host, served_tokenizer(run, host.get("tokenizer"), tok)
 
 
 #: ``1``: a simulated frontend recording its steps (`parity.ENV`) stamps each
@@ -4183,7 +4173,7 @@ def _stamp_sim_intake(run: dict) -> None:
     reads its job's time), so a simulated burst's path through the frontend
     (``app``, ``body``, ``tmpl``, ``prep``, ``send``, ``out``) reads as a
     recorded one's. It only writes lines: no LP time is charged."""
-    from atom.utils import clock
+    from compass.core import runtime as clock
     from compass.engines.atom import parity
 
     record = os.environ.get(parity.ENV)
@@ -4225,8 +4215,10 @@ def _record_host(tok, record: Path) -> None:
     ``encode``, ``decode``, its Rust backend's ``encode_batch`` and ``segment``,
     with what its stored-prefix search compared, into `TOKENIZER_RECORD`, after
     a first line naming `tok`'s ``backend`` and the ``fingerprint`` of its
-    ``tokenizer.json``; and stamp each HTTP request's intake into
-    `INTAKE_RECORD` (`_stamp_intake`)."""
+    ``tokenizer.json``; stamp each HTTP request's intake into
+    `INTAKE_RECORD` (`_stamp_intake`); and, once the server starts serving
+    gRPC (``--grpc-port``), each stage of its Session calls into
+    ``grpc.stamps`` (`grpc_stamps`)."""
     from tokenizers import Tokenizer
 
     from atom.model_engine.segment_tokenizer import SegmentTokenizer
@@ -4235,7 +4227,8 @@ def _record_host(tok, record: Path) -> None:
     calls = _LineFile(record / TOKENIZER_RECORD)
     backend = "fast" if tok.is_fast else "slow"
     calls.write(
-        json.dumps({"backend": backend, "fingerprint": _fingerprint(tok)}) + "\n"
+        json.dumps({"backend": backend, "fingerprint": tokenizer_fingerprint(tok)})
+        + "\n"
     )
     tok.encode = _recorded(tok.encode, "encode", calls, lambda _, ids: (len(ids), 1))
     tok.decode = _recorded(tok.decode, "decode", calls, lambda a, _: (len(a[0]), 1))
@@ -4265,6 +4258,9 @@ def _record_host(tok, record: Path) -> None:
         ),
     )
     _stamp_intake(_LineFile(record / INTAKE_RECORD))
+    from compass.engines.atom.run import grpc_stamps
+
+    grpc_stamps.install(record, _LineFile)
 
 
 def _record_routes(record: Path) -> None:
@@ -4813,15 +4809,6 @@ def _host_term(name: str) -> dict | None:
     return host.get(name)
 
 
-def _fingerprint(tok) -> str | None:
-    """``sha256:<hex>`` of the ``tokenizer.json`` a fast tokenizer was loaded
-    from, resolved from its ``name_or_path`` as loading did; None without one."""
-    name = getattr(tok, "name_or_path", None)
-    if not (tok.is_fast and name):
-        return None
-    return _file_digest(name, "tokenizer.json")
-
-
 def host_key(config) -> dict:
     """What host laws are keyed by: this host's CPU, ATOM's source less
     `COMPASS_ONLY` with the real-run code of the LP runtime and the clock shims (`atom_digest`), the
@@ -4922,7 +4909,7 @@ def committed_atom_digest(repo: Path, commit: str) -> str:
 
 #: The engine hand-in section that notes each Store load past its lease that
 #: asked the master under COMPASS_STORE_PAST_LEASE_GET=1 (served or failed, not a
-#: refusal); `atom.compass.kv.mooncake_store.PAST_LEASE_GETS`.
+#: refusal); `compass.engines.atom.kv.mooncake_store.PAST_LEASE_GETS`.
 PAST_LEASE_GETS = "past_lease_gets"
 
 
@@ -4991,7 +4978,7 @@ def _engine_hand_in(
     counters (`EngineStats.cache_statistics`); a later pipeline stage's shell
     states none, and its engine hands in no ``offload``. One whose offload
     load wait runs on the run's clock hands in ``load_wait``, its run totals
-    (`atom.compass.kv.load_wait.TOTALS`). `said`, what the workers said
+    (`compass.engines.atom.kv.load_wait.TOTALS`). `said`, what the workers said
     (`_workers_say`) if they were asked already."""
     said = _workers_say(engine_core) if said is None else dict(said)
     rt = clock.installed()

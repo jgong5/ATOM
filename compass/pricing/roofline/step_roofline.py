@@ -4,7 +4,7 @@
 """The step roofline.
 
 `StepRooflineBackend` prices a step from `Module`s, plain descriptors of one
-rank's modules that `atom.compass.run.modules.walk` reads off the meta build.
+rank's modules that `compass.engines.atom.run.modules.walk` reads off the meta build.
 Each module's work comes from its per-rank shapes and the batch (`work`), and
 the module costs one roofline, `max(t0, F / peak, M / BW(M))`, plus the
 collective it joins; a module whose collective runs inside its own kernel

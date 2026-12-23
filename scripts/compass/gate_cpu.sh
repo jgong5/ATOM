@@ -19,7 +19,7 @@
 # one of them fails this gate with an instruction to run gate_gpu.sh. Before
 # that, the rule was a sentence in a design document and nothing read it.
 #
-# tests/compile_only/, upstream's compile-only suite, runs in a process of its
+# tests/compile_only/, upstream's compile-only suite, runs in processes of its
 # own under the arch and CU count its runner sets (_lib.sh, COMPASS_COMPILE_ENV).
 #
 # Run in the CPU container. Regenerate the exclusion list with
@@ -159,12 +159,14 @@ compass_harness "$ROOT" || finish $? "$WHY; nothing was run"
 compass_mlperf "$ROOT" || finish $? "$WHY; nothing was run"
 
 # atomesh's unit tests and every Compass cargo target (tests/compass_*.rs) run
-# here, offline, since the gate has no network: from the container's crate
-# cache, under the lockfile that cache was fetched for. test_mesh_clock_client.py
-# skips on the same `cargo metadata` probe, so a diff touching atom/mesh is
-# refused when the probe fails.
+# beside the pytest processes, offline, since the gate has no network: from the
+# container's crate cache, under the lockfile that cache was fetched for.
+# test_mesh_clock_client.py skips on the same `cargo metadata` probe, so a diff
+# touching atom/mesh is refused here, before any test runs, when the probe fails.
 MESH=$ROOT/atom/mesh
 MESH_RC=0
+MESH_TEST=()
+MESH_PID=
 CARGO_BIN=
 if [ -r "$MESH/Cargo.toml" ]; then
     # pytest's cargo calls in atom/mesh run under flock (below), so a missing
@@ -184,7 +186,7 @@ if [ -r "$MESH/Cargo.toml" ]; then
         # (#515) and a thread race that records a placeholder tenant (#514).
         SKIP=(--skip core::worker::tests::test_load_counter_performance
               --skip policies::tree::tests::test_tree_structure_integrity_after_stress)
-        (cd "$MESH" && cargo test "${TARGETS[@]}" -- --exact "${SKIP[@]}") || MESH_RC=$?
+        MESH_TEST=(cargo test "${TARGETS[@]}" -- --exact "${SKIP[@]}")
     else
         WHY=${WHY%%$'\n'*}
         grep -q '^atom/mesh/' <<<"$CHANGED" &&
@@ -207,15 +209,19 @@ fi
 # process on what another file's collection leaves there, so the others leave
 # it out and it runs in a process that collects it alone. The first rest
 # process prints as it runs, the others' output follows. A process left with no
-# test to run (exit 5) fails the gate only when none ran. A caller's --junitxml
+# test to run (exit 5) fails the gate only when none ran. tests/compile_only is
+# dealt the same way to COMPASS_GATE_COMPILE_SHARDS processes of its own, each
+# collecting only tests/compile_only. A caller's --junitxml
 # or --basetemp path is the first rest process's; compass shard k writes
-# <path>.shard<k>, rest process k <path>.rest<k> and alone file k
-# <path>.alone<k>, since a shared one is overwritten or cleared by every
-# process.
+# <path>.shard<k>, rest process k <path>.rest<k>, alone file k
+# <path>.alone<k> and compile process k <path>.compile<k>, since a shared one
+# is overwritten or cleared by every process.
 SHARDS=${COMPASS_GATE_SHARDS:-$DEFAULT_SHARDS}
 RS=${COMPASS_GATE_REST_SHARDS:-$DEFAULT_REST_SHARDS}
+CS=${COMPASS_GATE_COMPILE_SHARDS:-$DEFAULT_COMPILE_SHARDS}
 [[ $SHARDS =~ ^[0-9]+$ ]] || finish 95 "COMPASS_GATE_SHARDS=$SHARDS is not a count; pytest was not run"
 [[ $RS =~ ^[1-9][0-9]*$ ]] || finish 95 "COMPASS_GATE_REST_SHARDS=$RS is not a count of 1 or more; pytest was not run"
+[[ $CS =~ ^[1-9][0-9]*$ ]] || finish 95 "COMPASS_GATE_COMPILE_SHARDS=$CS is not a count of 1 or more; pytest was not run"
 DURATIONS=$ROOT/scripts/compass/cpu_gate_durations.txt
 [ -r "$DURATIONS" ] || finish 94 "cannot read $DURATIONS; nothing was run"
 CF=()
@@ -225,6 +231,9 @@ mapfile -t RF < <(find tests \( -path tests/compass -o -path tests/plugin -o -pa
     -o -path "$COMPASS_COMPILE_SUITE" \) -prune -o \
     \( -name 'test_*.py' -o -name '*_test.py' \) -print | sort |
     grep -vxF -f <(printf '%s\n' "${IGN[@]#--ignore=}" "${ALONE_FILES[@]}"))
+KF=()
+[ -d "$COMPASS_COMPILE_SUITE" ] && mapfile -t KF < <(find "$COMPASS_COMPILE_SUITE" \( -name 'test_*.py' -o -name '*_test.py' \) |
+    sort | grep -vxF -f <(printf '%s\n' "${COMPILE_IGN[@]#--ignore=}"))
 ALONE=("${ALONE_FILES[@]}")
 # COMPASS_GATE_SELECT names a map gate_map.sh wrote. gate_select.py prints how
 # many test files the diff since the map's commit reaches and then each file
@@ -248,6 +257,7 @@ fi
 [ "$SHARDS" -le "${#CF[@]}" ] || SHARDS=${#CF[@]}
 [ "$SHARDS" -gt 0 ] || RS=1
 [ "$RS" -le "${#RF[@]}" ] || RS=$((${#RF[@]} > 0 ? ${#RF[@]} : 1))
+[ "$CS" -le "${#KF[@]}" ] || CS=${#KF[@]}
 LOGS=$(mktemp -d) || finish 96 "mktemp failed; nothing was run"
 trap 'rm -rf "${HARNESS:-}" "$LOGS"' EXIT
 # More than one of these processes runs cargo in atom/mesh (_lib.sh,
@@ -261,8 +271,8 @@ for e in tests/*; do
     [ -d "$e" ] && e=$e/
     [ "$e" = tests/compass/ ] || REST+=(--deselect="$e")
 done
-# others P LINE...: sets OTHERS to a --deselect for each file a LINE deals to a
-# process other than P.
+# others P LINE...: sets OTHERS to a --deselect for each unit, a file or a node
+# id, a LINE deals to a process other than P.
 others() {
     local p=$1 a
     shift
@@ -271,8 +281,29 @@ others() {
 }
 CPACK=()
 RPACK=()
-[ "$SHARDS" -eq 0 ] || mapfile -t CPACK < <(compass_pack "$DURATIONS" "$SHARDS" "${CF[@]}")
-[ "$RS" -eq 1 ] || mapfile -t RPACK < <(compass_pack "$DURATIONS" "$RS" "${RF[@]}")
+# A unit gate_units.py leaves unprinted would run in every process, so a pack
+# it cannot price fails the gate.
+if [ "$SHARDS" -gt 0 ]; then
+    PACKED=$(compass_pack "$DURATIONS" "$SHARDS" "${CF[@]}") ||
+        finish 94 "gate_units.py could not price tests/compass by $DURATIONS; pytest was not run"
+    mapfile -t CPACK <<<"$PACKED"
+fi
+if [ "$RS" -gt 1 ]; then
+    PACKED=$(compass_pack "$DURATIONS" "$RS" "${RF[@]}") ||
+        finish 94 "gate_units.py could not price the rest of tests/ by $DURATIONS; pytest was not run"
+    mapfile -t RPACK <<<"$PACKED"
+fi
+KPACK=()
+if [ "$CS" -gt 1 ]; then
+    PACKED=$(compass_pack "$DURATIONS" "$CS" "${KF[@]}") ||
+        finish 94 "gate_units.py could not price $COMPASS_COMPILE_SUITE by $DURATIONS; pytest was not run"
+    mapfile -t KPACK <<<"$PACKED"
+fi
+# Through the wrapper, so pytest's cargo calls in atom/mesh wait for it.
+if [ "${#MESH_TEST[@]}" -gt 0 ]; then
+    (cd "$MESH" && "${MESH_TEST[@]}") >"$LOGS/mesh" 2>&1 &
+    MESH_PID=$!
+fi
 PIDS=()
 for ((s = 0; s < SHARDS; s++)); do
     others "$s" "${CPACK[@]}"
@@ -293,13 +324,14 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
     python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider -rfE "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
     PIDS+=($!)
 done
-COMPILE=
-if [ -d "$COMPASS_COMPILE_SUITE" ]; then
-    compass_own ".compile" "$LOGS/tc"
+KPIDS=()
+for ((k = 0; k < CS; k++)); do
+    others "$k" "${KPACK[@]}"
+    compass_own ".compile$((k + 1))" "$LOGS/tc$k"
     env "${COMPASS_COMPILE_ENV[@]}" python -m pytest "$COMPASS_COMPILE_SUITE" "${COMPILE_IGN[@]}" -q --no-header \
-        -p no:cacheprovider -rfE "${UNSEL[@]/#/--deselect=}" "${OWN[@]}" >"$LOGS/c" 2>&1 &
-    COMPILE=$!
-fi
+        -p no:cacheprovider -rfE "${UNSEL[@]/#/--deselect=}" "${OWN[@]}" "${OTHERS[@]}" >"$LOGS/c$k" 2>&1 &
+    KPIDS+=($!)
+done
 # tests/gpu: its collection alone, so that its imports are checked.
 GPU_COLLECT=
 if [ -d "$COMPASS_GPU_SUITE" ]; then
@@ -329,12 +361,13 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
     printf '\n== %s, alone: rc=%s\n' "${ALONE[a]}" "${CODES[-1]}"
     cat "$LOGS/a$a"
 done
-if [ -n "$COMPILE" ]; then
-    wait "$COMPILE"
+for ((k = 0; k < CS; k++)); do
+    wait "${KPIDS[k]}"
     CODES+=($?)
-    printf '\n== %s, apart under %s: rc=%s\n' "$COMPASS_COMPILE_SUITE" "${COMPASS_COMPILE_ENV[*]}" "${CODES[-1]}"
-    cat "$LOGS/c"
-fi
+    printf '\n== %s, process %s of %s, apart under %s: rc=%s\n' "$COMPASS_COMPILE_SUITE" $((k + 1)) "$CS" \
+        "${COMPASS_COMPILE_ENV[*]}" "${CODES[-1]}"
+    cat "$LOGS/c$k"
+done
 if [ -n "$GPU_COLLECT" ]; then
     wait "$GPU_COLLECT"
     G=$?
@@ -344,6 +377,12 @@ if [ -n "$GPU_COLLECT" ]; then
     0 | 5) tail -n 1 "$LOGS/g" ;;
     *) sed -n '/^=* ERRORS =*$/,$p' "$LOGS/g"; CODES+=("$G") ;;
     esac
+fi
+if [ -n "$MESH_PID" ]; then
+    wait "$MESH_PID"
+    MESH_RC=$?
+    printf '\n== atom/mesh, cargo test: rc=%s\n' "$MESH_RC"
+    cat "$LOGS/mesh"
 fi
 RC=0
 RAN=
@@ -372,7 +411,7 @@ if [ "$RC" -ne 0 ]; then
     printf 'to run gates one at a time. It is not a Compass defect and is not excluded.\n' >&2
     finish "$RC" "pytest failed; the FAILED and ERROR lines above name the tests"
 fi
-[ "$MESH_RC" -eq 0 ] || finish "$MESH_RC" "cargo test failed in atom/mesh; its output is above pytest's"
+[ "$MESH_RC" -eq 0 ] || finish "$MESH_RC" "cargo test failed in atom/mesh; its output is above, after pytest's"
 
 if [ -n "$GPU_SRC_UNKNOWN" ]; then
     printf 'pytest is green, but the CPU gate is not passed: %s.\n' "$GPU_SRC_UNKNOWN" >&2

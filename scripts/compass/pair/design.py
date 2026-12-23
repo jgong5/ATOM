@@ -59,9 +59,9 @@ from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
-from atom.compass.calib.design import interleave
-from atom.compass.drive.runfile import _dp_width, _engine_args
 from atom.model_engine.arg_utils import parse_size_list
+from compass.engines.atom.drive.runfile import _dp_width, _engine_args
+from compass.pricing.step.calib.design import interleave
 
 USAGE = "usage: design.py OUT CONFIG --prefill <ATOM args> --decode <ATOM args>"
 K = 1024

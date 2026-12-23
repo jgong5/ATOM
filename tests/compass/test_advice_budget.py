@@ -54,8 +54,10 @@ PICKS = ("answer", "recommend", "runner-up")
 @pytest.fixture
 def budgeted(tmp_path, monkeypatch, stubbed, resolving, sizing):  # noqa: F811
     """`sizing`'s starts and simulation over `resolving`'s layouts, TP1's and
-    TP2's readings published, the margins in force stated."""
+    TP2's readings published, the margins in force stated, the bounds
+    skipping from `C` up."""
     monkeypatch.setattr(bounds, "MARGINS", _margins())
+    monkeypatch.setattr(bounds, "BOUNDED_FROM", C)
     for tp in ("1", "2"):
         publish_readings(tmp_path / "store", tp_alone(stubbed.config, ["-tp", tp]))
     return sizing

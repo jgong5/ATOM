@@ -86,7 +86,7 @@ record segment (#3720) each copy's queue ahead, timed by its own
 device events, is this queue with slope 0.98-1.03 on every rank, saves and
 loads alike.
 
-``COMPASS_PP_IPC_HOLD=1`` (`atom.compass.runner.pp_send.HOLD`, opt-in, with
+``COMPASS_PP_IPC_HOLD=1`` (`compass.engines.atom.runner.pp_send.HOLD`, opt-in, with
 `LAUNCHED_ENV`; unset, nothing changes): each stage's PP IPC event-destroy
 holds, as its runner priced them (the forward reply's ``device_holds``, the
 sixth field of `window_of`), hold its copies' fences: ROCm clr's
@@ -129,7 +129,7 @@ NOTE_MARGIN_S = 1e-3
 
 
 def enabled() -> bool:
-    """`ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`ENV` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(ENV)
 
 
@@ -146,7 +146,7 @@ REPORT_GIVEUP_S = 30.0
 
 
 def report_enabled() -> bool:
-    """`REPORT_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`REPORT_ENV` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(REPORT_ENV)
 
 
@@ -167,7 +167,7 @@ PIPE_ENV = "COMPASS_STORE_PP_REPORT_PIPE"
 
 
 def pipe_enabled() -> bool:
-    """`PIPE_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`PIPE_ENV` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(PIPE_ENV)
 
 
@@ -191,12 +191,12 @@ LAUNCHED_ENV = "COMPASS_STORE_LAUNCHED_QUEUE"
 
 
 def note_at_price() -> bool:
-    """`NOTE_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`NOTE_ENV` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(NOTE_ENV)
 
 
 def launched_queue() -> bool:
-    """`LAUNCHED_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`LAUNCHED_ENV` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(LAUNCHED_ENV)
 
 
@@ -229,7 +229,7 @@ def on_reply(reply) -> None:
     """Hand `reply`, a reply the engine took off its workers' output queue, to
     each price hook (`PRICE_HOOKS`), before ``call_func`` charges it
     (``clock.charge``), so a hook sees a forward at its price, the clock not yet
-    moved for it (`atom.compass.run`'s engine install calls this)."""
+    moved for it (`compass.engines.atom.run`'s engine install calls this)."""
     for hook in tuple(PRICE_HOOKS):
         hook(reply)
 
@@ -868,7 +868,7 @@ def _install_head(transport) -> None:
     read = transport.recv_kv_status
     _READ = read
     if report_enabled():
-        from atom.utils import clock
+        from compass.core import runtime as clock
 
         rt, send = clock.installed(), transport.send_metadata
 
@@ -944,7 +944,7 @@ def drain_sent() -> list:
 
 
 def _install_stage(engine, transport) -> None:
-    from atom.utils import clock
+    from compass.core import runtime as clock
 
     rt, rank, mgr = clock.installed(), engine.pp_rank, engine.runner_mgr
     if getattr(transport, "_kv_status_send", None) is None:

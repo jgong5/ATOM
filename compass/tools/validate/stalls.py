@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A real run's stalled forwards and whole-group pauses:
-`python -m atom.compass.validate.stalls RUN [OUT] [--only stalls|pauses] [--kfd EVICTED]`
+`python -m compass.tools.validate.stalls RUN [OUT] [--only stalls|pauses] [--kfd EVICTED]`
 
 RUN is a real run's directory, a `compass record` `--out` with its client's
 export (`client.sh`). A forward stalls when one DP rank's host takes far longer

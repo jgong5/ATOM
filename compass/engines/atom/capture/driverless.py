@@ -24,7 +24,7 @@ import torch
 
 from atom.mono.runtime import peer_memory
 
-logger = logging.getLogger("atom.compass.capture.driverless")
+logger = logging.getLogger(__name__)
 
 #: What a declared device's datasheet states none of, stated with no source.
 UNSOURCED = {

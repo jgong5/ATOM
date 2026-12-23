@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """ATOM #3772's offload load wait on a simulated run's clock, for an engine
 whose offload tier is the simulated Mooncake Store (`StoreShell`,
-`atom.compass.kv.mooncake_store`).
+`compass.engines.atom.kv.mooncake_store`).
 
 ATOM's step hook (`atom.kv_transfer.offload.load_wait.OffloadLoadWait`,
 ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=1``) starts a tick's early tier loads ahead of
@@ -63,7 +63,7 @@ decisions, ATOM's own `prestart_tier_loads`, `load_wait_tradeoff` and
 
 The hook keeps `TOTALS`, the run's sums of ATOM's log counters, which the
 engine hands in under ``load_wait`` and the run summary states per engine
-(`atom.compass.run`): ATOM's ``[LOAD-WAIT]`` windows reset the counters on the
+(`compass.engines.atom.run`): ATOM's ``[LOAD-WAIT]`` windows reset the counters on the
 wall clock, and the last window is never logged.
 
 Installed by `substitute` (from `mooncake_store.substitute`, on a simulated
@@ -77,8 +77,8 @@ record (`DELAYER_NOTE`). Refused by name on a simulated engine:
 ``ATOM_OFFLOAD_MIDFORWARD_LOAD`` (`MIDFORWARD_REFUSAL`).
 
 Importing this module loads no device runtime, as every module of
-`atom.compass.kv` (`tests/compass/test_kv_driverless_import.py`): ATOM's hook,
-its doorbell and `atom.utils.clock` import torch, so `ClockedLoadWait` is
+`compass.engines.atom.kv` (`tests/compass/test_kv_driverless_import.py`): ATOM's hook,
+its doorbell and `compass.core.runtime` import torch, so `ClockedLoadWait` is
 defined at its first use (`_clocked_load_wait`, as
 `mooncake_store._clocked_lookup` defines its lookup).
 """
@@ -89,7 +89,7 @@ import functools
 import logging
 import math
 
-logger = logging.getLogger("atom.compass.kv.load_wait")
+logger = logging.getLogger(__name__)
 
 #: ``ATOM_OFFLOAD_MIDFORWARD_LOAD`` starts tier loads while the engine waits
 #: for a forward's reply and sends them on the workers' side channel
@@ -141,7 +141,8 @@ def substitute() -> None:
     `progress_doorbell.serve` open no channel there; once in a process."""
     from atom.kv_transfer import progress_doorbell
     from atom.kv_transfer.offload import load_wait
-    from atom.utils import clock, envs
+    from atom.utils import envs
+    from compass.core import runtime as clock
 
     made, serve = load_wait.load_wait_hook, progress_doorbell.serve
     if getattr(made, "compass_clocked", False):
@@ -200,7 +201,7 @@ def _clocked_load_wait():
     clock may be imported; one class in a process."""
     from atom.kv_transfer import progress_doorbell
     from atom.kv_transfer.offload import load_wait
-    from atom.utils import clock
+    from compass.core import runtime as clock
 
     class ClockedLoadWait(load_wait.OffloadLoadWait):
         """`OffloadLoadWait` on the engine LP's clock (module docstring). Each

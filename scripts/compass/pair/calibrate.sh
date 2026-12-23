@@ -169,7 +169,7 @@ EOF
 params() {
     local law
     law=$(python3 -c 'import sys
-from atom.compass.artifacts import ArtifactStore, Kind
+from compass.cost.artifacts import ArtifactStore, Kind
 store = ArtifactStore(sys.argv[1])
 print(store.directory_for(store.key_from_token(Kind.HOST_LAWS, sys.argv[2])))' "$STORE" "$(token prefill/host)") &&
         python3 "$HERE/fit_admit.py" "$OUT" "$CONFIG" && python3 "$HERE/fit_loop.py" "$OUT" "$CONFIG" "$law" &&

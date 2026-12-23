@@ -21,6 +21,7 @@ it would.
 """
 
 import functools
+import inspect
 import math
 import threading
 
@@ -73,6 +74,7 @@ def general() -> None:
         "sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup",
         lambda server_args: None,
     )
+    around("sglang.srt.entrypoints.http_server._setup_and_run_http_server", _serve)
     # SGLang binds threads only where the device is "cpu": the GPU serve a run
     # models binds none, and only `Platform.device_type` makes this one bind.
     replace(
@@ -210,6 +212,23 @@ def _sock_recv(socket, flags: int = 0):
             raise zmq.Again()
         return msgpack_decode(socket.recv())
     return msgpack_decode(socket.recv(flags=flags))
+
+
+def _serve(orig, *args, **kwargs) -> None:
+    """SGLang's HTTP server, which under a run returns only after the run's
+    end; then the subprocess watchdog it was passed stops, as SGLang's own
+    SIGTERM shutdown stops it: `launch_server.py` next kills the schedulers,
+    which the watchdog would take for a crash and answer with SIGQUIT."""
+    bound = inspect.signature(orig).bind(*args, **kwargs).arguments
+    watchdog = bound.get("subprocess_watchdog")
+    if watchdog is None:
+        raise ValueError(
+            "SGLang's HTTP server was passed no subprocess_watchdog, which a run "
+            "stops at its end: left running, it answers the schedulers' exit with "
+            "SIGQUIT"
+        )
+    orig(*args, **kwargs)
+    watchdog.stop()
 
 
 def _init_tp_model_worker(self) -> None:

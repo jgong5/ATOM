@@ -116,7 +116,8 @@ timed, for its pass as its forward's first reader fills it
 fills none; an object is rebuilt from its class
 and state as the capture's replay rebuilds one, its tensors built as any other
 argument's, its activations fresh on every copy, a lifted call's sequence a tuple,
-but a DeepSeek-V4.1 window ring (`RING`) as its layer's of the point's pool (`_ring`).
+but a DeepSeek-V4.1 window ring (`RING`) as its layer's of the point's pool (`_ring`),
+and a FlyDSL stream the stream current at each call (`_on_current_stream`).
 A leaf whose operator cannot run, or that copies to the host or with host
 memory ATOM keeps pageable (`_pageable`), refuses by name.
 On one GPU at a DP-attention layout, the runner is one DP rank's own, TP 1 and DP 1, the
@@ -349,6 +350,7 @@ from compass.pricing.op.exchange import (
     _split,
     _values,
     _widest,
+    at_rows,
     exchange,
     exchange_at,
     point_key,
@@ -363,9 +365,9 @@ PROG = "compass measure ops"
 COPIES = ("aten.copy_.", "aten.copy.", "aten._to_copy.", "aten.to.")
 #: The timing protocol's version; it changes whenever the operator a point
 #: times, a count below, the copies a graph reads, what a capture waits for,
-#: what a replay follows or the tensors a leaf binds
+#: what a replay follows or the tensors or stream a leaf binds
 #: change.
-PROTOCOL = 45
+PROTOCOL = 46
 WARMUPS = 3
 REPEATS = 20
 #: Calls a graph holds, and so the copies it cycles over at most. One count for
@@ -2431,7 +2433,7 @@ class Stub:
             with refused_together():
                 fn = self._comm_fused(op)
         else:
-            fn = _function(op["op"])
+            fn = _on_current_stream(_function(op["op"]))
         m = self.cold_copies.get(sig, n)
         self.loads, self.built, self.drawn = [], {}, None
         if self.flush is None:
@@ -3729,6 +3731,25 @@ def _function(name: str):
     return fn
 
 
+def _on_current_stream(fn):
+    """`fn` with each FlyDSL stream it is passed replaced by the stream current
+    at its call. A FlyDSL launcher a leaf lifts to takes its stream as an
+    argument, which the capture holds as the handle of its device-less stand-in
+    (`driverless.Stream`), a count: the main one's, 0, is a device's null
+    stream, and kernels launched there run outside the graph that times the
+    call, which then captures none of them and times 0."""
+
+    def call(**kwargs):
+        # FlyDSL marks its stream type so; aiter builds one from a raw handle
+        streams = [k for k, v in kwargs.items() if getattr(v, "_is_stream_param", 0)]
+        if streams:
+            raw = torch.cuda.current_stream().cuda_stream
+            kwargs |= {k: type(kwargs[k])(raw) for k in streams}
+        return fn(**kwargs)
+
+    return call
+
+
 def _on_coordinator(name: str, fn):
     """`fn` on this rank's device group of the aiter coordinator a call's
     `group_name` holds (`tp:0`), whatever torch named that group here; refused
@@ -4777,7 +4798,9 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     `records` prices it at the step, as `compass run --coverage` asks it, a
     drafter's leaf under DP at each batch and G a run asks it at
     (`_drafter_at`), a target's MORI leaf at a step stating G at the most
-    tokens a rank of its group ran (`group_max_tokens`). A
+    tokens a rank of its group ran (`group_max_tokens`), and its DP group's
+    exchanges (`DP_GROUP`) at the rows each rank sent (`group_rows`), in the
+    family of their split (`exchange.at_rows`), where its line states them. A
     decode leaf is read at the rows it ran, its shape's T: of a drafter's own
     decode shape past its step's, a leaf its width's graphs hold at that
     width, as `--plan` measures it. A prefill leaf is asked at the B it ran,
@@ -4840,15 +4863,21 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
                 # a target at a G: its group's most tokens, after its real rows
                 stated = not part and at.gathered is not None
                 peak = line.get("group_max_tokens") if stated else None
-                tail = () if peak is None else (None, peak)
+                group = None if part else line.get("group_rows")
+                tail = (
+                    () if peak is None and group is None else (None, peak, rows, group)
+                )
                 if peak is not None and name.startswith(MORI):  # at its largest rank
                     sig = signature(op)
                     fam, tokens = _family(at, None, name, sig, dependent, peak)
+                if group and name in DP_GROUP:  # at the rows its ranks sent
+                    sig = signature(at_rows(op, group))
+                    fam, tokens = _family(at, None, name, sig, dependent)
                 bound = (*at[:4], mean, top, *tail)
                 if decoding:  # its max, then its mean over T, as `OpGraphBackend` asks
                     total = sum(r[1] for r in line["rows"])
                     bound = (*at[:2], at.tokens, at.gathered, top, total / at.tokens)
-                    bound += (None if part else _real(line), peak, rows)
+                    bound += (None if part else _real(line), peak, rows, group)
                 elif asked:  # a prefill's drafter's leaf at each bound a run asks
                     each = [(*b, mean, top) for b, _ in asked]
                     bound = each if each[1:] else each[0]

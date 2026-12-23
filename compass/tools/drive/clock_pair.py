@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """Another node's CLOCK_MONOTONIC against this node's, paired over the command
-that reaches it: `python -m atom.compass.drive.clock_pair FILE [--every S]
+that reaches it: `python -m compass.tools.drive.clock_pair FILE [--every S]
 [--timeout S] -- URL N WORD... [URL N WORD...]`
 
 Each URL is an instance's, as its `server.json` names it, and its N words the
@@ -166,7 +166,7 @@ def _pair_each(path, reached: dict, timeout_s: float) -> bool:
 def main(argv: list) -> int:
     at = argv.index("--") if "--" in argv else len(argv)
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.drive.clock_pair",
+        prog="python -m compass.tools.drive.clock_pair",
         description=__doc__.split("\n\n")[0],
     )
     parser.add_argument("file")

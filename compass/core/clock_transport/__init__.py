@@ -11,7 +11,7 @@ picks the carrier: ``inproc:<name>`` serves in this process (`service`),
 ``tcp://<host>:<port>`` over a socket (`stream`). Both move the same encoded
 frames into one serve side.
 
-This sits beside `atom.compass.clock` rather than inside it because it starts a
+This sits beside `compass.core.clock` rather than inside it because it starts a
 thread and queues frames, and that package reaches nothing.
 """
 

@@ -31,7 +31,7 @@ def plan(point_dir: Path, seed: int, out: Path, tree=None) -> dict:
     """The run of `point_dir`'s point under `seed` into `out`'s runs, as
     `simulate._simulated` takes it; `tree`, a (revision, dirty) pair, read
     from the tree on PYTHONPATH when None."""
-    from atom.compass.advice import simulate
+    from compass.tools.advice import simulate
 
     ran = json.loads((point_dir / simulate.RAN).read_text())["ran"]
     name = f"{point_dir.name}-s{seed}"
@@ -46,8 +46,8 @@ def plan(point_dir: Path, seed: int, out: Path, tree=None) -> dict:
     ran = dict(ran, server=swap(ran["server"]), client=swap(ran["client"]))
     ran = simulate.seeded(ran, seed)
     if tree is None:
-        from atom.compass.artifacts.provenance import git_tree_root
-        from atom.compass.drive import serve
+        from compass.cost.artifacts.provenance import git_tree_root
+        from compass.engines.atom.drive import serve
 
         root = git_tree_root("atom", str(serve.TREE))
         tree = (root.revision, root.dirty)
@@ -56,7 +56,7 @@ def plan(point_dir: Path, seed: int, out: Path, tree=None) -> dict:
 
 
 def main() -> None:
-    from atom.compass.advice import simulate
+    from compass.tools.advice import simulate
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out", type=Path)

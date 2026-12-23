@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026, Advanced Micro Devices, Inc. All rights reserved.
 
 import array
-from collections.abc import Callable, Hashable, Iterable, Iterator
+from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from heapq import heapify, heappop, heappush
 from itertools import islice
@@ -173,6 +173,11 @@ class BlockPool(KVBlockPool):
       `_cached`    still reachable by hash. Least-recently-freed first, so
                    handing one out evicts the coldest content.
 
+    With ``demote_generated`` (`ATOM_P1_PREFIX_DEMOTE_DECODE`), `_demoted`
+    holds the blocks a finished request generated into (`free_finished`):
+    reachable by hash, but spent after the vacant blocks and before any cached
+    one, least-recently-demoted first.
+
     One queue for both would evict a cached block while a vacant one waited
     behind it, purely on release order.
 
@@ -205,6 +210,7 @@ class BlockPool(KVBlockPool):
         protected_ratio: float = 0.5,
         on_remap: Callable[[int], None] | None = None,
         reserve_null_block: bool = False,
+        demote_generated: bool = False,
     ):
         cache_policy = cache_policy.strip().lower()
         if cache_policy not in {"lru", "slru"}:
@@ -249,6 +255,9 @@ class BlockPool(KVBlockPool):
         # without a membership check. `pop` still checks each id it takes.
         self._vacant: list[int] = list(range(self._first_block, num_blocks))
         self._cached = ReleaseOrder(self.max_blocks)
+        # Empty without `demote_generated`, as `_protected` is under LRU.
+        self._demote = bool(demote_generated)
+        self._demoted = ReleaseOrder(self.max_blocks if self._demote else 0)
         self._free: set[int] = set(self._vacant)
         self._used: set[int] = set()
         # Raw PAGE units reserved by multi-unit objects such as state checkpoints.
@@ -320,15 +329,20 @@ class BlockPool(KVBlockPool):
         vacant count, which is the number that actually has to reach zero
         before `blocks_evicted` can start moving.
         """
-        return len(self._cached) + len(self._protected)
+        return len(self._cached) + len(self._protected) + len(self._demoted)
 
     def next_reusable_release(self) -> float | None:
         """Release time of the cached block `_take_free` spends next, or None.
 
         Vacant blocks go before it, so this is what the first allocation past
-        the vacant ones destroys. Stale entries are skipped, as `_take_free`
-        skips them.
+        the vacant ones destroys: a demoted block when there is one, as
+        `_take_free` spends those first. Stale entries are skipped, as
+        `_take_free` skips them.
         """
+        if self._demote:
+            for block_id, released in self._demoted.items():
+                if block_id in self._free and self.blocks[block_id].hash != -1:
+                    return released
         cached = self._cached
         if cached:  # the usual answer: the front entry is live
             block_id = cached.first()
@@ -383,6 +397,7 @@ class BlockPool(KVBlockPool):
         # Only an id in `_reused` can be in `_protected` (see `_take_named`),
         # and only SLRU adds to it, so under LRU an empty set stays empty.
         protected = self._protected if slru else None
+        demoted = self._demoted if self._demote else None
         cached = self._cached
         prev, nxt = cached.prev, cached.next
         unlinked = 0
@@ -406,6 +421,8 @@ class BlockPool(KVBlockPool):
                     unlinked += 1
                 if protected is not None and block_id in reused:
                     protected.discard(block_id)
+                if demoted is not None:
+                    demoted.discard(block_id)
                 use(block_id)
         finally:
             cached.size -= unlinked
@@ -449,6 +466,7 @@ class BlockPool(KVBlockPool):
         # here rather than left to drift.
         self._cached.clear()
         self._protected.clear()
+        self._demoted.clear()
         self._reused.clear()
         self._vacant = sorted(self._free)
         heapify(self._vacant)
@@ -492,6 +510,13 @@ class BlockPool(KVBlockPool):
             if block_id in self._free and self.blocks[block_id].hash == -1:
                 self._free.discard(block_id)
                 return block_id
+        if self._demote:
+            demoted = self._demoted
+            while demoted:
+                block_id, _ = demoted.popleft()
+                if block_id in self._free and self.blocks[block_id].hash != -1:
+                    self._free.discard(block_id)
+                    return block_id
         # `self._cached.popleft()`, inlined: past the vacant blocks every
         # allocation comes through here.
         cached = self._cached
@@ -545,6 +570,8 @@ class BlockPool(KVBlockPool):
         # plain LRU `_reused` is always empty.
         if block_id in self._reused:
             self._protected.discard(block_id)
+        if self._demote:
+            self._demoted.discard(block_id)
 
     def allocate(self, block_id: int) -> Block:
         """Take `block_id` for fresh content, evicting whatever it held."""
@@ -576,7 +603,9 @@ class BlockPool(KVBlockPool):
             self._used.add(block_id)
         return block
 
-    def free(self, block_id: int) -> None:
+    def free(self, block_id: int, demote: bool = False) -> None:
+        """Drop one share of `block_id`; at the last, hashed content goes to
+        `_demoted` with `demote` on a pool that keeps one (see the class doc)."""
         if block_id in self._raw_unit_owner:
             raise AssertionError(
                 f"block {block_id} is a reserved raw unit; use release_units"
@@ -592,7 +621,12 @@ class BlockPool(KVBlockPool):
             stamp = self._stamp_release
             released = monotonic() if stamp else 0.0
             protect = block_id in self._reused
-            order = self._protected if protect else self._cached
+            if protect:
+                order = self._protected
+            elif demote and self._demote:
+                order = self._demoted
+            else:
+                order = self._cached
             # `order.put(block_id, released)`, inlined: this runs once per
             # block of every finished request. Two steps of `put` are left out
             # because they cannot matter here. The time is written only when
@@ -664,6 +698,16 @@ class BlockPool(KVBlockPool):
                 linked += 1
         finally:
             cached.size += linked
+
+    def free_finished(self, block_ids: Sequence[int], first_generated: int) -> None:
+        """Free a finished request's block table tail first, its blocks from
+        index `first_generated` on to `_demoted` under ``demote_generated``."""
+        if not self._demote:
+            self.free_many(reversed(block_ids))
+            return
+        free = self.free
+        for i in range(len(block_ids) - 1, -1, -1):
+            free(block_ids[i], i >= first_generated)
 
     def _trim_protected(self) -> None:
         # Bound protection so new prefixes can compete for cache space.

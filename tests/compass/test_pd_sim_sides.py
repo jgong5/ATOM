@@ -24,9 +24,9 @@ from types import SimpleNamespace
 import pytest
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.compass.run.step_grid import keyed
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run.step_grid import keyed
 from tests.compass.held_ports import held_ports
 
 TREE = Path(__file__).resolve().parents[2]
@@ -59,7 +59,7 @@ from http.server import BaseHTTPRequestHandler as B, HTTPServer
 B.do_GET = lambda h: (h.send_response(200), h.end_headers())
 port = int(sys.argv[sys.argv.index("--server-port") + 1])
 HTTPServer(("127.0.0.1", port), B).serve_forever()' "$@" ;;
-atom.compass.run) exec {sys.executable} -c 'import socket, sys, time
+compass.engines.atom.run) exec {sys.executable} -c 'import socket, sys, time
 s = socket.create_server(("127.0.0.1", int(sys.argv[1].rsplit(":", 1)[1])))
 time.sleep(60)' "$6" ;;
 esac

@@ -23,7 +23,7 @@
 # aiter at load time (atom.model_engine.model_runner, atom.model_ops.linear) -- so on
 # a wedged node a "CPU-only, no hardware" task that reaches the model layer hangs
 # too, and looks like a bug in the task. MEASURED 2026-09-23 on node 18: a bare
-# `import atom`, atom.config, atom.compass, atom.model_engine.llm_engine and
+# `import atom`, atom.config, compass, atom.model_engine.llm_engine and
 # atom.entrypoints.openai_server run no rocminfo.
 set -uo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"

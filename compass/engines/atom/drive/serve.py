@@ -11,7 +11,9 @@ what it finished compiling (`jit_cache`), and at DP and TP both above 1 it
 runs under `LOG_MORE`. ATOM's arguments pass verbatim; the
 driver assigns the host, 127.0.0.1 unless the command names another, its ports
 and the run file, and
-refuses them, and the clock endpoint flag, among ATOM's arguments; an op graph
+refuses them, and the clock endpoint flag, among ATOM's arguments; asked to,
+the server also serves ATOM's gRPC service, on a port the driver assigns
+(``--grpc-port``); an op graph
 run's file also holds ATOM's arguments, from which its engines trace a shape
 the store lacks (`run.ATOM_ARGS`). A simulated server whose run file names
 a machine starts under `on_arch`, which imports aiter as on that machine's
@@ -28,7 +30,8 @@ The server runs this driver's tree in its own process group, so its engine
 processes stop with it, with the open-file soft limit raised as ATOM's own
 server raises it (`atom.utils.set_ulimit`), and writes ``<out>/server.log`` and its step record in
 ``<out>/steps``. Once its ``/health`` first answers, ``<out>/server.json``
-names its URL and process id, its host's wall clock and monotonic nanoseconds
+names its URL, its gRPC service's as ``grpc_url`` when it serves one, and its
+process id, its host's wall clock and monotonic nanoseconds
 read together then (`step_labels.CLOCK`), for a simulated server its clock
 endpoint and run file, and, given an artifact store, the JIT cache library's
 absolute path.
@@ -80,7 +83,7 @@ from compass.pricing.step.step_labels import CLOCK, TRACE
 
 SERVER = (sys.executable, "-m", "atom.entrypoints.openai.api_server")
 #: What a simulated server runs `SERVER`'s program under, before the arch.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch")
 HOST = "127.0.0.1"
 #: Flags ATOM's arguments may not carry, in either spelling ATOM's parser
 #: accepts or any abbreviation argparse expands: the driver assigns the host,
@@ -89,10 +92,13 @@ OWNED = (
     "--host",
     "--server-port",
     "--port",
+    "--grpc-port",
     "--compass-run",
     "--compass-clock-endpoint",
     "--data-parallel-master-port",
 )
+#: `serve`'s `grpc` that serves gRPC on a port drawn as the server's others are.
+GRPC_PORT_ANY = 0
 #: ATOM's profiler, which the driver points at `TRACE` for a trace run alone.
 PROFILER = "--torch-profiler-dir"
 #: A trace run's profiler: kernels and ranges, no Python stacks, shapes or
@@ -160,6 +166,7 @@ def serve(
     joined=False,
     store=None,
     trace=False,
+    grpc=None,
 ) -> None:
     """Serve one instance from ATOM's arguments `atom_args`, writing to the
     directory `out`, until SIGINT or SIGTERM or the server's exit.
@@ -179,6 +186,11 @@ def serve(
     back what it finished compiling since the merge. Once the server has
     stopped, writes run.json from the engine file, and raises `ServeError` when
     no step wrote one.
+
+    `grpc`, not None, has the server also serve ATOM's gRPC service on `host`
+    (``--grpc-port``), on that port, or on one drawn as the others are for
+    `GRPC_PORT_ANY`; ``server.json``'s ``grpc_url``, ``grpc://<host>:<port>``,
+    names it.
     """
     _refuse(atom_args)
     model = _model(atom_args)
@@ -197,10 +209,15 @@ def serve(
         raise ServeError(f"{out} holds an earlier run's files; one run per directory")
     out.mkdir(parents=True, exist_ok=True)
     held = ExitStack()
-    server_port, engine_port, clock_port, dp_port = held.enter_context(_held_ports(4))
+    ports = held.enter_context(_held_ports(5 if grpc == GRPC_PORT_ANY else 4))
+    server_port, engine_port, clock_port, dp_port = ports[:4]
     argv = [*SERVER, *KEEP_ALIVE, *atom_args, "--host", host]
     argv += ["--server-port", str(server_port), "--port", str(engine_port)]
     ready = {"url": f"http://{host}:{server_port}"}
+    if grpc is not None:
+        grpc_port = ports[4] if grpc == GRPC_PORT_ANY else grpc
+        argv += ["--grpc-port", str(grpc_port)]
+        ready["grpc_url"] = f"grpc://{host}:{grpc_port}"
     if library:
         ready["library"] = str(library.absolute())
     # Nor can the environment hand the server a run file or a clock.

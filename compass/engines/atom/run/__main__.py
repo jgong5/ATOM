@@ -6,7 +6,9 @@ import os
 
 from compass.engines.atom import run
 
-parser = argparse.ArgumentParser(prog="python -m atom.compass.run", description=__doc__)
+parser = argparse.ArgumentParser(
+    prog="python -m compass.engines.atom.run", description=__doc__
+)
 parser.add_argument("--compass-run", required=True, help="the run file")
 parser.add_argument(
     "--compass-clock-endpoint", required=True, help="where it listens, tcp://host:port"

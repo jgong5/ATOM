@@ -18,14 +18,14 @@ and again only if a channel is declared afterwards.
 
 A channel into an LP may be marked *offering*: its handler, or a thread its
 handler wakes, offers a send that the clock owner makes at the message's
-arrival (`atom.utils.clock.LPRuntime.offer`), so the authority grants an LP
+arrival (`compass.core.runtime.LPRuntime.offer`), so the authority grants an LP
 waiting in TAR such a message's arrival first (`ClockAuthority`, #3767).
 
 A channel may instead be marked *quiet*: its messages are read at the
 receiver's own next look, never acted on at their arrival, so an LP idling in
 NER is not granted a quiet message's arrival: the message is released with the
 grant that reaches past it (an LP with nothing else to wait for is still woken
-by it). LP fabric's answers are quiet (`atom.compass.kv.fabric`): an engine
+by it). LP fabric's answers are quiet (`compass.engines.atom.kv.fabric`): an engine
 polls them where it polls the completions it would have priced itself.
 
 An LP may declare its reactions (`ChannelTable.mark_reactions`): per kind of

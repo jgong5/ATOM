@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A run's report, one static page for a person to read:
-`python -m atom.compass.report.html OUT`
+`python -m compass.tools.report.html OUT`
 
 OUT is a run's directory as `split` reads it, once its split is written. The
 page goes to OUT/`FILE`, and no other file changes but, as grades below
@@ -29,7 +29,7 @@ what-if run's ending ``what-if: <keys>``, each what-if key its run file sets
   percentiles over the requests it split that the headline metrics count, the
   LMCache tokens those loaded and stored, and why each request it did not
   split was not; or why there is no split;
-- grades, the rows `python -m atom.compass.validate` printed for the cell
+- grades, the rows `python -m compass.tools.validate` printed for the cell
   holding OUT, from the cell's `GRADES`, when OUT is a run it graded and every
   run it graded still holds the results it read (`digest`); grading writes
   that file and then renders the report of each of its runs again, and a
@@ -523,5 +523,5 @@ def write(run) -> Path:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: python -m atom.compass.report.html OUT")
+        sys.exit("usage: python -m compass.tools.report.html OUT")
     write(sys.argv[1])

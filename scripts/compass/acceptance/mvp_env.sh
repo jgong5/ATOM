@@ -8,7 +8,7 @@
 # compass_mvp_<engine>), with this tree mounted at its own path, and installs
 # compass and compass_harness editable from the tree, with aiperf at the
 # harness's pinned commit, into the engine's Python. No package the image
-# ships changes version.
+# ships changes version. MVP_RUN_ARGS, a word list, is added to `docker run`.
 #
 # Where jgong5/<engine> has a branch `compass`, the Python files it changes
 # since the engine's release tag are copied over the installed engine package;
@@ -69,8 +69,9 @@ fi
 
 # The container runs as root: bytecode is cached outside the mounted tree. A TP
 # serve's workers talk over shared memory, past docker's 64 MiB default.
+# shellcheck disable=SC2086 # MVP_RUN_ARGS is a word list
 docker run -d --name "$name" -v "$root:$root" -e PYTHONPYCACHEPREFIX=/tmp/compass_pycache \
-    --shm-size 4g --entrypoint sleep "$image" infinity
+    --shm-size 4g ${MVP_RUN_ARGS:-} --entrypoint sleep "$image" infinity
 run_in() { docker exec -w / "$name" "$@"; }
 if [ -n "$heads" ]; then
     pkg=$(run_in python3 -c "import importlib.util as u; print(u.find_spec('$engine').submodule_search_locations[0])")

@@ -124,7 +124,7 @@ from compass.engines.atom.runner.step_output import (
     filler_token_ids,
 )
 
-logger = logging.getLogger("atom.compass.runner.overrides")
+logger = logging.getLogger(__name__)
 
 # Every name broadcast to a worker whose runner is a `ModelRunner`, and whether
 # the caller blocks on the reply. True means a None return, or a missing method,
@@ -195,7 +195,7 @@ RPC_SURFACE: dict[str, bool] = {
 
 
 def switch_on(name: str) -> bool:
-    """`atom.compass.switches.switch_on`, imported at the call, as this package
+    """`compass.core.switches.switch_on`, imported at the call, as this package
     imports the compass modules outside it: importing a runner module reads no
     more of `atom` than `test_runner_non_allocating` allows."""
     from compass.core.switches import switch_on as read
@@ -261,7 +261,7 @@ def install_device_readings(runner: Any, readings: DeviceReadings) -> None:
         raise RunnerRefusal(
             "the KV budget is sized from the five substituted readings, and "
             f"{type(readings).__name__} is not them; install what "
-            "`atom.compass.memory.device_readings` returned for this width"
+            "`compass.cost.memory.device_readings` returned for this width"
         )
     runner.compass_readings = readings
 
@@ -274,7 +274,7 @@ def _installed_readings(runner: Any) -> DeviceReadings:
             "no device readings are installed on this runner, so there is "
             "nothing for ATOM's KV budget arithmetic to run against; call "
             "`install_device_readings` with what "
-            "`atom.compass.memory.device_readings` produced from a machine "
+            "`compass.cost.memory.device_readings` produced from a machine "
             "spec before the engine asks this worker for a block count."
         )
     return readings
@@ -358,7 +358,7 @@ RETIRED_HOST_TERMS = ("launch_pd", "launch_pa")
 #: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; unset or 0, every launch as the laws
 #: price it): a forward's `W_launch` is the host entry's `LAUNCH_POOL` field's,
 #: which only a fit under ``COMPASS_FIT_HOST_LAUNCH_POOL`` writes
-#: (`atom.compass.fit.launch_pool`): its
+#: (`compass.pricing.step.fit.launch_pool`): its
 #: kind's constant plus ``c1_s x w + c2_s x w^2``, ``w`` the P->D write tasks in
 #: service in its stage's process at its launch's start (a later stage's: once
 #: the stage before's metadata is in), at most the producer's send pool. In
@@ -375,10 +375,10 @@ RETIRED_HOST_TERMS = ("launch_pd", "launch_pa")
 #: launch; leave one segment out (mean-centred) the term's RMSE was 31.5 ms
 #: against 36.8 and 37.5 for terms on the share of the launch P->D calls cover
 #: and on their count. A batch's ``compass_pd_tasks`` are ``(start, end,
-#: tasks)`` spans its serving connector states (`atom.compass.kv.connector.
+#: tasks)`` spans its serving connector states (`compass.engines.atom.kv.connector.
 #: pd_tasks`); the cap is the run's own pool (`connector.send_workers`), never
 #: the field's.
-#: The host entry's field that switch (`atom.compass.kv.connector.HOST_LAUNCH_POOL`)
+#: The host entry's field that switch (`compass.engines.atom.kv.connector.HOST_LAUNCH_POOL`)
 #: prices launches by.
 LAUNCH_POOL = "launch_pool"
 
@@ -388,7 +388,7 @@ def launch_pool_entry(entry: Any, cap: Any = None) -> dict:
     in seconds by kind), ``c1_s`` (seconds a task in service) and ``c2_s``
     (seconds a task squared), none negative; with `cap`, the send pool's size,
     a positive whole number a run reads from its own deployment
-    (`atom.compass.kv.connector.send_workers`), not from the field. Its
+    (`compass.engines.atom.kv.connector.send_workers`), not from the field. Its
     ``centring`` and anything else it states are the fit's record, not read."""
     if not isinstance(entry, dict):
         raise ValueError(f"the host laws' {LAUNCH_POOL} is {entry!r}, not a mapping")
@@ -3098,7 +3098,7 @@ class NonAllocatingRunner(
         deferred stream holds some back), else the cost backend's least
         output step (`CostBackend.least_output_step_s`). A prefill engine
         under a decode lead promises its finishing outputs from it
-        (`atom.utils.clock.LPRuntime.advance_group`).
+        (`compass.core.runtime.LPRuntime.advance_group`).
 
         The reply's `predicted_s` is the step's duration: this rank's batch
         priced by the installed cost backend, then its DP group target, on TP
@@ -3107,7 +3107,7 @@ class NonAllocatingRunner(
         `_group_out`, which `clock.charge` advances after the return, and its
         `device_end` that one's `_device_end`, when the device work the step
         launched ends, which a P/D decode's write request waits for
-        (`atom.compass.kv.connector.forward_returned`).
+        (`compass.engines.atom.kv.connector.forward_returned`).
         A runner with no backend refuses the step rather than report one that
         took no time. ATOM's `dummy_execution` answers with this reply too, so
         an idle DP rank's dummy batch is priced and joins the group's targets.
@@ -3131,7 +3131,7 @@ class NonAllocatingRunner(
         # module stays importable where there is no driver (by the time a step
         # is reported the worker has imported the engine anyway), and the
         # parity package because, at module scope, this module may import no
-        # `atom` package besides `atom.compass.runner` and `atom.compass.memory`
+        # `atom` package besides `compass.engines.atom.runner` and `compass.cost.memory`
         # (`test_only_the_binding_module_reaches_the_engine`).
         from atom.model_engine.scheduler import ScheduledBatchOutput
         from compass.engines.atom.parity import record_step
@@ -3289,7 +3289,7 @@ KV_BLOCKS = "COMPASS_KV_BLOCKS"
 
 
 #: A file of a real record's stalled forwards and whole-group pauses a simulated
-#: run replays (`replayed_stall`), as `python -m atom.compass.validate.stalls RUN OUT` writes it.
+#: run replays (`replayed_stall`), as `python -m compass.tools.validate.stalls RUN OUT` writes it.
 REPLAY_STALLS = "COMPASS_REPLAY_STALLS"
 
 
@@ -3371,9 +3371,9 @@ HISTORY_TERMS = frozenset(
 )
 
 
-def history_phase_wait(terms: Any, group: Any) -> float:
+def phase_wait(terms: Any, group: Any, backend: Any) -> float:
     """The seconds this rank's prefill step waits, beyond its own price, for its
-    DP group's longest attention over cached history.
+    DP group's longest phases.
 
     The group's `all_reduce(MAX)` prices a lockstep step as its slowest rank's
     own sum. A real group waits at every layer's collectives, and the layers
@@ -3381,13 +3381,21 @@ def history_phase_wait(terms: Any, group: Any) -> float:
     history: where one rank holds the group's longest history attention and
     another its largest rest (new tokens, rows), the step runs for about the
     longest history attention plus the largest rest, more than either rank's
-    sum. With ``COMPASS_PREFILL_PHASE_MAX=k`` (unset or 0: off) each rank adds
-    ``k`` x (the group's largest `HISTORY_TERMS` seconds - its own), one
-    `all_reduce(MAX)` on `group`, so at ``k`` = 1 the group's max is the
-    longest history attention plus the largest rest. `terms` are the rank's
-    target terms (none for a refused step); `group` the DP group of a step
-    some rank prefills, or None, which waits on nothing. Every rank of the
-    group calls it at the same steps.
+    sum. So each rank adds, for each phase its step waits on, a share of (the
+    group's largest seconds of that phase - its own), every phase in one
+    `all_reduce(MAX)` on `group`; at a share of 1 the group's max is then the
+    longest of each phase plus the largest rest:
+
+    - ``COMPASS_PREFILL_PHASE_MAX=k`` (unset or 0: off), at the share ``k``, the
+      history attention the law's prefill vector prices (`HISTORY_TERMS`);
+    - where the law of `backend` holds an eager vector, in full, the history
+      attention and the output tail that vector prices
+      (`step_linear.EAGER_TERMS`), as `step_linear.eager_waits` counts them
+      where one process holds every rank's price.
+
+    `terms` are the rank's target terms (none for a refused step); `group` the
+    DP group of a step some rank prefills, or None, which waits on nothing.
+    Every rank of the group calls it at the same steps.
 
     #752 cell A v2 DPA4 (U4c law, priced on its records): prefill groups'
     label/price - 1 grows with this premium, (phase - max)/max, on the
@@ -3396,12 +3404,19 @@ def history_phase_wait(terms: Any, group: Any) -> float:
     on the calibration records alone gives k = 1.04.
     """
     k = float(os.environ.get("COMPASS_PREFILL_PHASE_MAX") or 0)
-    if group is None or k <= 0:
+    phases = [(k, HISTORY_TERMS)] if k > 0 else []
+    prefill = getattr(getattr(backend, "law", None), "prefill", None)
+    if getattr(prefill, "eager", None) is not None:
+        from compass.pricing.step.step_linear import EAGER_TERMS
+
+        phases += [(1.0, names) for names in EAGER_TERMS]
+    if group is None or not phases:
         return 0.0
-    own = sum(t.seconds for t in terms if t.name in HISTORY_TERMS)
-    top = torch.tensor([own], dtype=torch.float64)
+    own = [sum(t.seconds for t in terms if t.name in names) for _, names in phases]
+    top = torch.tensor(own, dtype=torch.float64)
     torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)
-    return k * (top.item() - own)
+    longest = top.tolist()
+    return sum(k * (most - s) for (k, _), most, s in zip(phases, longest, own))
 
 
 def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
@@ -3696,7 +3711,7 @@ def _group_step_seconds(
     later stage's receive, in seconds, each 0.0 where the law has none, and `skipped`,
     those its `skip` charged as 0; `device_s` and `draft_s`, the backend's
     target and draft price, the target's with any `replayed_stall`, which
-    ``replayed_stall_s`` then states, and any `history_phase_wait`, which
+    ``replayed_stall_s`` then states, and any `phase_wait`, which
     ``phase_wait_s`` states, and with any `launch_stall`, which
     ``launch_stall_s`` states, and with any copy contention
     (`_copy_contention`), which ``copy_contention_s`` states beside
@@ -3829,10 +3844,10 @@ def _group_step_seconds(
     # `decide` returns the collective's rows for a group of one too.
     many = mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1
     group = dp_group() if many else None
-    # A prefilling group's history attention and the rest wait at different
-    # collectives (`history_phase_wait`).
+    # A prefilling group's history attention, output tail and rest wait at
+    # different collectives (`phase_wait`).
     prefilling = many and not mode.running_tokens_are_unified
-    phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
+    phase_s = phase_wait(terms[:target_terms], group if prefilling else None, backend)
     device_s += phase_s
     copy_s, copy_bytes = 0.0, None
     if not refused:

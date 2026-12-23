@@ -49,9 +49,9 @@ import re
 import sys
 import threading
 
-from atom.utils.clock import LPRuntime
 from compass.core.carriers import sse_channel, sse_stamp, tracestate_with
 from compass.core.clock_transport import connect
+from compass.core.runtime import LPRuntime
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.mlperf.export import Request
 from compass.engines.atom.parity.traffic import DONE, WALL_S, post

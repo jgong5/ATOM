@@ -40,6 +40,7 @@ from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.model_engine.async_proc import AsyncIOProcManager
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.cost.fallback import StepFallbackBackend
 from compass.engines.atom.topology import prefill_decode_table
 
 #: Seconds per byte a forward pays for a Store load beside it (7.9 ms per GB).
@@ -298,6 +299,30 @@ def test_a_prefill_forward_pays_for_the_copies_in_its_window_and_nothing_else(
     assert _priced(rates, forward, decode, terms) == (0.0, {})
     with pytest.raises(RunnerRefusal, match="no clock"):
         _priced(rates, forward, view, terms, entered=None)
+
+
+def test_a_law_under_the_roofline_fallback_prices_its_copies(monkeypatch):
+    """``step_roofline: true`` wraps the step law, whose copy contention the
+    forward still pays."""
+    monkeypatch.setenv(cc.RUN_ENV, "load")
+    law = SimpleNamespace(copy_contention={"load": LOAD})
+    wrapped = StepFallbackBackend(
+        SimpleNamespace(granularity=None, law=law), SimpleNamespace(granularity=None)
+    )
+    copies = (("load", 0, 10.0, 10.1, 1e9),)
+    forward = SimpleNamespace(
+        is_dummy_run=False, total_seqs_num=1, compass_copies=copies
+    )
+    seconds, got = overrides._copy_contention(
+        SimpleNamespace(config=SimpleNamespace(tensor_parallel_size=1)),
+        wrapped,
+        forward,
+        SimpleNamespace(prefill=(1,), dp_dummy=False),
+        SimpleNamespace(terms=[_term("prefill.step", 0.2)]),
+        10.0,
+    )
+    assert got == pytest.approx({"load": 1e9})
+    assert seconds == pytest.approx(LOAD * 1e9)
 
 
 def _profile(seq, nbytes, ms):

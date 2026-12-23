@@ -9,7 +9,7 @@
 # calibration record, since the prefill vector fits from a trace run alone and a
 # trace run's host segments ran under the profiler; two real `compass record`
 # runs and one `compass run`, serving traces 0 on; then the cell graded by
-# `python -m atom.compass.validate`. Each server serves one `client.sh` run, with
+# `python -m compass.tools.validate`. Each server serves one `client.sh` run, with
 # its warmup, which stops it. The fits run before the real runs, so a failed
 # fit, or a law that leaves a vector unfitted and so refuses every step it
 # prices, costs no more GPU time.
@@ -70,7 +70,7 @@ N=${N_TRACES:-8} DURATION_S=${DURATION_S:-600} WAIT_S=${WAIT_S:-1800}
 TRACE_S=${TRACE_S:-$DURATION_S}
 # shellcheck disable=SC2206 # SERVER_ARGS is a word list
 ATOM_ARGS=(--model "$MODEL" ${SERVER_ARGS:---max-model-len 262144})
-CLI='from atom.compass.cli import main; main()'
+CLI='from compass.tools.cli import main; main()'
 export MODEL TRACES
 mkdir -p "$OUT" && OUT=$(realpath "$OUT")
 [[ -z $(ls -A "$OUT") ]] || { echo "smoke_cell: $OUT is not empty" >&2; exit 2; }
@@ -145,7 +145,7 @@ for k in 1 2; do
 done
 serve step_linear "$OUT/cell/step_linear" "$CELL" "$HARNESS_PYTHON" \
     run --step-linear "$LAW" --host-laws "$HOST" --device "$DEVICE" --ptl "$PTL" "${M[@]}"
-step grade python3 -m atom.compass.validate "$OUT/cell"
+step grade python3 -m compass.tools.validate "$OUT/cell"
 
 cat "$OUT/grade.log"
 verdict=$(awk -F' [|] ' '$3 == "verdict" {print $5}' "$OUT/grade.log")
