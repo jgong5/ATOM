@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 """With a reach table, a decode step's routed experts read the weights of the
 share of uniform routing's activated experts that live routing reaches at the
-step's rung, as the table states it for their routing; any other rung,
-routing or step reads uniform routing's. A `resource_bound` `Par`'s roofline
+step's rung, as the table states it for their routing, uniform routing's where
+it states 1; a decode step's routing or rung the table states no share for is
+refused by name, and a table that lists no decode routing; a prefill step
+reads uniform routing's. A `resource_bound` `Par`'s roofline
 sums that work, so under a price list its longest listed branch stands where
 the roofline over uniform work would have passed it. A run file's
 ``--reach`` reaches the backend `run.op_graph` builds.
@@ -21,6 +23,7 @@ from test_run_step_grid import deployment
 from atom.compass import run as compass_run
 from atom.compass.backends.op_graph import OpGraphBackend
 from atom.compass.backends.op_work import live_reach, work
+from atom.compass.backends.resolver import CostRefused
 from atom.compass.backends.work import activated_experts, price
 
 FUSED_MOE = "aiter.fused_moe_.default"
@@ -28,6 +31,8 @@ FUSED_MOE = "aiter.fused_moe_.default"
 TABLE = {"decode": [{"experts": 16, "top_k": 2, "rungs": {"8": 0.5}}]}
 EIGHT = [(1, 100, True)] * 8
 AT_8 = view(*EIGHT, rung=8)
+#: Rung 16's points drawn uniformly: the table states 1 there.
+UNIFORM_16 = {"decode": [{"experts": 16, "top_k": 2, "rungs": {"16": 1}}]}
 
 
 def routed(rows, local=256, hidden=4096, inter=1024):
@@ -58,16 +63,44 @@ def test_a_decode_step_s_routed_experts_read_the_live_share_at_its_rung():
 @pytest.mark.parametrize(
     "batch,table",
     [
-        (view(*EIGHT, rung=16), TABLE),
-        (AT_8, {"decode": [{"experts": 32, "top_k": 2, "rungs": {"8": 0.5}}]}),
+        (view(*EIGHT, rung=16), UNIFORM_16),
         (view((8, 8, False)), TABLE),
     ],
-    ids=["another-rung", "another-routing", "prefill"],
+    ids=["stated-uniform", "prefill"],
 )
-def test_a_step_the_table_states_no_share_for_reads_uniform_routing_s(batch, table):
+def test_a_rung_stated_at_1_and_a_prefill_step_read_uniform_routing_s(batch, table):
     uniform = work(moe(8, 16), batch, 1, "bf16")
 
     close(work(moe(8, 16), batch, 1, "bf16", reach=live_reach(table)), uniform)
+
+
+@pytest.mark.parametrize(
+    "batch,table,named",
+    [
+        (view(*EIGHT, rung=16), TABLE, "16 experts at top 2 at rung 16"),
+        (
+            AT_8,
+            {"decode": [{"experts": 32, "top_k": 2, "rungs": {"8": 0.5}}]},
+            "16 experts at top 2 at rung 8",
+        ),
+    ],
+    ids=["another-rung", "another-routing"],
+)
+def test_a_decode_step_whose_routing_or_rung_the_table_lacks_is_refused(
+    batch, table, named
+):
+    with pytest.raises(CostRefused) as refused:
+        work(moe(8, 16), batch, 1, "bf16", reach=live_reach(table))
+
+    (why,) = refused.value.declined
+    assert why.reason.endswith(f"no live share for routing over {named}")
+
+
+def test_a_table_that_lists_no_decode_routing_is_refused():
+    other = {"experts": 16, "top_k": 2, "bins": [{"rows": [1, 8], "live": 1}]}
+
+    with pytest.raises(ValueError, match="lists no decode routing"):
+        OpGraphBackend(SPEC, lambda *_, **__: None, kv="bf16", reach=other)
 
 
 def test_a_resource_bound_par_s_roofline_sums_the_live_share():
