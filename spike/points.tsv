@@ -1,0 +1,26 @@
+# cell	point	graded draw	send-order seed	graded err % TTFT p90	TPOT p90	tok/s/GPU	graded real TTFT p90 ms	TPOT p90 ms	tok/s/GPU	real runs (g08)	graded sim run (g08; Cell B's were deleted)
+DPA4	c1	hcT6PF_hkbc_s0	0	-1.59	-1.15	0.82	944.1	2.865	4951	/var/tmp/perzhang_compass/p752/cellA2/a_c1/real1	/var/tmp/perzhang_compass/p752/cellA2/dsv41tune/a_c1/hcT6PF_hkbc_s0
+DPA4	c8	hcT6PF_hkbc_s0	0	-6.08	2.02	-2.4	1053.3	4.074	13290	/var/tmp/perzhang_compass/p752/cellA2/a_c8/real2	/var/tmp/perzhang_compass/p752/cellA2/dsv41tune/a_c8/hcT6PF_hkbc_s0
+DPA4	c32	hcT6PF_hkbc_s0	0	3.61	-4.06	1.82	3227.4	7.405	48962	/var/tmp/perzhang_compass/p752/cellA2/a_c32/real1,/var/tmp/perzhang_compass/p752/cellA2/a_c32/real2	/var/tmp/perzhang_compass/p752/cellA2/dsv41tune/a_c32/hcT6PF_hkbc_s0
+DPA4	c64	hcT6PF_hkbc_s0	0	-0.19	2.34	0.17	5782.8	10.586	80824	/var/tmp/perzhang_compass/p752/cellA2/a_c64/real2,/var/tmp/perzhang_compass/p752/cellA2/a_c64/real3	/var/tmp/perzhang_compass/p752/cellA2/dsv41tune/a_c64/hcT6PF_hkbc_s0
+DPA4	c128	hcT6PF_hkbc_s0	0	2.63	1.88	0.36	8456.3	30.408	113683	/var/tmp/perzhang_compass/p752/cellA2/a_c128/real1,/var/tmp/perzhang_compass/p752/cellA2/a_c128/real2	/var/tmp/perzhang_compass/p752/cellA2/dsv41tune/a_c128/hcT6PF_hkbc_s0
+DPA4	c256	hcT6PF_hkbc_s0	0	-2.97	-5.87	2	41118	155.926	70415	/var/tmp/perzhang_compass/p752/cellA2/a_c256/real1,/var/tmp/perzhang_compass/p752/cellA2/a_c256/real2	/var/tmp/perzhang_compass/p752/cellA2/dsv41tune/a_c256/hcT6PF_hkbc_s0
+DPA4	c512	hcT6PF_hkbc_s0	0	-1.56	-4.54	4.04	569488	338.907	32989	/var/tmp/perzhang_compass/p752/cellA2/a_c512/real2,/var/tmp/perzhang_compass/p752/cellA2/a_c512/real3	/var/tmp/perzhang_compass/p752/cellA2/dsv41tune/a_c512/hcT6PF_hkbc_s0
+M3.1_TP4	c1	v2MFS_hkbx_s0	0	-1.85	-0.22	0.92	439.1	1.633	6183	/var/tmp/perzhang_compass/p752/m31v2/a_c1/real1	/var/tmp/perzhang_compass/p752/m31v2/a_c1/v2MFS_hkbx_s0
+M3.1_TP4	c8	v2MFS_hkbx_s0	0	-0.01	0.06	0.37	267.7	2.231	14880	/var/tmp/perzhang_compass/p752/m31v2/a_c8/real1	/var/tmp/perzhang_compass/p752/m31v2/a_c8/v2MFS_hkbx_s0
+M3.1_TP4	c32	v2MFS_hkbx_s0	0	0.93	0.4	0.22	577.5	6.422	57411	/var/tmp/perzhang_compass/p752/m31v2/a_c32/real1	/var/tmp/perzhang_compass/p752/m31v2/a_c32/v2MFS_hkbx_s0
+M3.1_TP4	c64	v2MFS_hkbx_s0	0	0.18	8.35	0.42	76762.8	232.437	13853	/var/tmp/perzhang_compass/p752/m31v2/a_c64/real1	/var/tmp/perzhang_compass/p752/m31v2/a_c64/v2MFS_hkbx_s0
+M3.1_TP4	c128	v2MFS_hkbx_s0	0	0.48	-8.93	-2.1	393408	221.858	14132	/var/tmp/perzhang_compass/p752/m31v2/a_c128/real1,/var/tmp/perzhang_compass/p752/m31v2/a_c128/real2.jit1	/var/tmp/perzhang_compass/p752/m31v2/a_c128/v2MFS_hkbx_s0
+M3.1_TP4	c256	v2MFS_hkbx_s5	5	-1.28	1.27	-0.16	1042930	717.206	8843	/var/tmp/perzhang_compass/p752/m31v2/a_c256/real1.jit1,/var/tmp/perzhang_compass/p752/m31v2/a_c256/real2	/var/tmp/perzhang_compass/p752/m31v2/a_c256/v2MFS_hkbx_s5
+Qwen3.8_TP1	c1	a1sldsrpt_s0	0	-1.95	2.45	2.68	1113.1	6.232	11968	/var/tmp/perzhang_compass/q38/a_c1/real1,/var/tmp/perzhang_compass/q38/a_c1/real2	/var/tmp/perzhang_compass/q38/a_c1/a1sldsrpt_s0
+Qwen3.8_TP1	c8	a1sldsrpt_s0	0	-5.66	-4	-0.84	831.3	10.865	42450	/var/tmp/perzhang_compass/q38/a_c8/real1,/var/tmp/perzhang_compass/q38/a_c8/real2	/var/tmp/perzhang_compass/q38/a_c8/a1sldsrpt_s0
+Qwen3.8_TP1	c32	a1sldsrpt_s0	0	-5.7	-3.22	2.73	4845.5	56.646	92911	/var/tmp/perzhang_compass/q38/a_c32/real1,/var/tmp/perzhang_compass/q38/a_c32/real2	/var/tmp/perzhang_compass/q38/a_c32/a1sldsrpt_s0
+Qwen3.8_TP1	c64	a1sldsrpt_s0	0	0.2	-0.49	0.42	148497	258.034	30127	/var/tmp/perzhang_compass/q38/a_c64/real1,/var/tmp/perzhang_compass/q38/a_c64/real2	/var/tmp/perzhang_compass/q38/a_c64/a1sldsrpt_s0
+Qwen3.8_TP1	c128	a1sldsrpt_s0	0	-1.3	-3.49	4.55	488676	302.882	25030	/var/tmp/perzhang_compass/q38/a_c128/real1,/var/tmp/perzhang_compass/q38/a_c128/real2	/var/tmp/perzhang_compass/q38/a_c128/a1sldsrpt_s0
+Qwen3.8_TP1	c256	a1sldsrpt_s0	0	0.01	-10.37	0.68	1121610	521.375	22193	/var/tmp/perzhang_compass/q38/a_c256/real1	/var/tmp/perzhang_compass/q38/a_c256/a1sldsrpt_s0
+Qwen3.8_TP1	c512	a1sldsrpt_w2g3600_s0	0	-3.42	-9.41	0.12	1167030	624.084	22198	/var/tmp/perzhang_compass/q38/a_c512/real1	/var/tmp/perzhang_compass/q38/highc/a_c512/a1sldsrpt_w2g3600_s0
+DSv4.1_1P1D	hi_c307	i4r_c307_scanon	-	-7.1	-1.8	0	5721	11.16	223400	/var/tmp/perzhang_cellb2/runs/hi/c307:900	-
+DSv4.1_1P1D	hi_c256	i4r_c256_scanon	-	10.3	-7.2	1	4407	9.096	200100	/var/tmp/perzhang_cellb2/runs/hi/c256:900	-
+DSv4.1_1P1D	r240_c240	i4r_r240_scanon	-	-3.1	0.5	-0.7	4808	8.409	183300	/var/tmp/perzhang_cellb2/runs/r240/c240:900	-
+DSv4.1_1P1D	w1_c64	i4r_w1c64_scanon	-	-1.2	-0.8	0.3	2222	4.872	56970	/var/tmp/perzhang_cellb2/runs/w1/c64:600	-
+DSv4.1_1P1D	w1_c16	i4r_w1c16_scanon	-	-11.6	-0.5	-0.3	1167	3.576	14247	/var/tmp/perzhang_cellb2/runs/w1/c16:600,/var/tmp/perzhang_cellb2/runs/w1r2/c16:600,/var/tmp/perzhang_cellb2/runs/cal/c16:600	-
