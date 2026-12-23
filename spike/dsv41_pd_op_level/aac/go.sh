@@ -4,7 +4,8 @@
 # --wait; NODES, if set, its --node and --strict), the weights on each node's NVMe, the P container
 # (ctr.sh, the P cards, their NUMA node's CPUs) and the D one, then rec.sh STEP... in the P container,
 # the tree T; at its end, or a failure, every container of this task on both nodes removed and the
-# lease released by id with rec.sh's last line. Log: LOGS/go_NAME.log.
+# lease released by id with rec.sh's last line (KEEP=1: kept, for another go.sh with GRANT_FILE).
+# Log: LOGS/go_NAME.log.
 set -u
 NAME=$1 HOURS=$2; shift 2  # HOURS: agp -t, such as 3h30m
 STEPS="$*"
@@ -81,4 +82,6 @@ done
 last=$($ON login tail -1 "$OUT/rec.log")
 log "rec.sh ended: $last"
 $ON login tail -5 "$OUT/rec_$NAME.out"
+# KEEP=1 with GRANT_FILE: the lease and its containers stay for the next go.sh on it
+if [ -n "${KEEP:-}" ]; then log "kept $LEASE for the next steps"; exit 0; fi
 release "#5384 $NAME: ${last#* rec: }"
