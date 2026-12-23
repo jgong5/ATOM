@@ -209,3 +209,31 @@ def test_a_record_without_wait_stamps_joins_each_request_by_its_pool_job(tmp_pat
     (st / "intake.stamps").write_text("".join(lines))
     p = run("derive_admit.py", "seg", "s", st, coh, 0, "--out", tmp_path / "o.json.gz")
     assert p.returncode != 0 and "4 send, 3 prep" in p.stderr
+
+
+def test_an_early_handoff_record_joins_decode_by_the_prefill_transfer_ids(tmp_path):
+    # Under early handoff the prefill server names each transfer `early-<uuid>`: its own transfers map the response id
+    # a step names a request by to it, and the decode side's transfers name it in place of the prefill request id
+    st, coh = record(tmp_path), tmp_path / "coh.json.gz"
+    derive("cohort", "c", tmp_path / "dep", tmp_path / "pt", "--out", coh)
+    plain = read_gz(coh)["rows"]
+    for f in ("dp0.jsonl", "dp1.jsonl"):
+        steps = [json.loads(x) for x in (st / f).read_text().splitlines()]
+        for s in steps:
+            s["named"] = [[q, k, f"p{q}"] for q, k, *_ in s["named"]]
+        jsonl(st / f, steps)
+    dec = tmp_path / "dep/decode/steps/transfers.jsonl"
+    xfers = [json.loads(x) for x in dec.read_text().splitlines()]
+    early = [t | {"transfer_id": f"early-{t['transfer_id']}"} for t in xfers]
+    own = [
+        {
+            "response_id": f"p{t['transfer_id']}",
+            "remote_dp_rank": 0,
+            "transfer_id": e["transfer_id"],
+        }
+        for t, e in zip(xfers, early)
+    ]
+    jsonl(st / "transfers.jsonl", own)
+    jsonl(dec, early)
+    derive("cohort", "c", tmp_path / "dep", tmp_path / "pt", "--out", coh)
+    assert read_gz(coh)["rows"] == plain and sum(r["prof"] for r in plain) == 3

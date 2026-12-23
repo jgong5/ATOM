@@ -10,9 +10,11 @@ the records and writes OUT alone, one gzipped JSON document.
       hand-off to the engine (that line's `send` in intake.stamps), the engine's receipt (line k of
       steps/dp<r>.handoff.jsonl is the k-th route to rank r), each chunk (entry, exit, tokens), the exit of the step
       naming it done, its computed, prompt and Store-loaded tokens, and the response id its KV transfer to the decode
-      side names. A request POINT's client profiled adds its client send, TTFT, tokens, conversation and turn. `T0`
-      is POINT's first profiled send; `stats` counts the routes, the sequences joined, those whose line's rank did
-      not run them and the receipts whose prompt tokens are not the sequence's. Line i is taken as sequence i's, as
+      side names: by its prefill request id, or under early handoff by the transfer id the prefill side's own
+      steps/transfers.jsonl gives the response id the step naming it holds. A request POINT's client profiled adds
+      its client send, TTFT, tokens, conversation and turn. `T0` is POINT's first profiled send; `stats` counts the
+      routes, the sequences joined, those whose line's rank did not run them and the receipts whose prompt tokens are
+      not the sequence's. Line i is taken as sequence i's, as
       IRSW4's original joined them; two requests routed together can swap ids, and then each row holds the other's
       line, hand-off and receipt (jgong5/ATOM#4708).
   derive_admit.py seg NAME STEPS COHORT AT --out OUT.json.gz [--win S]
@@ -51,6 +53,14 @@ def cohort(name, deploy: Path, point: Path, out):
         (t["remote_dp_rank"], t["transfer_id"]): t["response_id"]
         for t in jl(deploy / "decode" / "steps" / "transfers.jsonl")
     }
+    # Under early handoff (#3773) the prefill server names each transfer `early-<uuid>`, and the decode side's
+    # transfers name that in place of the prefill request id: the prefill side's own transfers map its response ids
+    # to them (`parity.prefill_transfer_ids`)
+    own = (
+        {t["response_id"]: t["transfer_id"] for t in jl(st / "transfers.jsonl")}
+        if (st / "transfers.jsonl").is_file()
+        else {}
+    )
     hand = {
         r: [d for d in jl(st / f"dp{r}.handoff.jsonl") if "t_recv_ns" in d]
         for r in ranks
@@ -85,8 +95,11 @@ def cohort(name, deploy: Path, point: Path, out):
                         d = seq(r, e[0])
                         d["loaded"] += e[3] - e[2]
                         d.setdefault("load_t", enter)
-                for nm in s.get("named") or ():
-                    seq(r, nm[0])["done"] = exit_
+                for nm in s.get("named") or ():  # (request id, key[, response id])
+                    d = seq(r, nm[0])
+                    d["done"] = exit_
+                    if len(nm) > 2:
+                        d["response"] = nm[2]
     routes = list(jl(st / "routes.jsonl"))
     with open(st / "intake.stamps") as f:
         sends = [int(w[0]) for w in map(str.split, f) if w[2:3] == ["send"]]
@@ -116,7 +129,7 @@ def cohort(name, deploy: Path, point: Path, out):
     for (r, s), d in seqs.items():
         if not d["chunks"]:
             continue
-        rid = xfer.get((r, s))
+        rid = xfer.get((r, own.get(d.get("response"), s)))
         row = {
             "P": 0,
             "rank": r,
@@ -132,7 +145,7 @@ def cohort(name, deploy: Path, point: Path, out):
             "recv": d.get("recv"),
             "chunks": d["chunks"],
             "route_i": d.get("route_i"),
-            "D": 0 if (r, s) in xfer else None,
+            "D": None if rid is None else 0,
         }
         c = req.get(rid)
         if c:
