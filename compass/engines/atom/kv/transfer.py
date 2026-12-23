@@ -5,9 +5,10 @@
 Writes on different links do not contend, unless the link states a NIC's
 bandwidth (`nic_bandwidth_bytes_per_s`, opt-in): then the writes into one NIC
 share it (`SharedNic`), each rank pair's first write still paying the setup. On
-a recorded 1P1D run at c=256 (#3720), a write alone on its D rank's NIC moved 7.9 GB/s and two to five at once 5.7 to 3.1 GB/s each,
-whatever the prefill rank's other writes or forwards did: one write is held
-to the link's rate, several share a NIC's ~12 GB/s.
+a recorded 1P1D run at c=256 (#3720), a write alone on its D rank's NIC moved
+7.9 GB/s and two to five at once 5.7 to 3.1 GB/s each, whatever the prefill
+rank's other writes or forwards did: one write is held to the link's rate,
+several share a NIC's ~12 GB/s.
 
 A link that states the ``serve_*`` fields (opt-in, `ServeModel`) prices a
 pipelined prefill's writes where they are served: each stage times its own
