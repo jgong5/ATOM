@@ -1595,6 +1595,43 @@ def group_peaks(ranks: Iterable[list[dict]]) -> dict[int, int]:
     return peaks
 
 
+def group_rows(ranks: Iterable[list[dict]], engine: dict) -> dict[int, tuple]:
+    """Per step some of `ranks`, one run's rank records as their lines in rank
+    order, prefills at and each of them holds, the rows each rank sends its
+    DP group's MoE gather, as ATOM's DP sync settles them
+    (`DPMetadata.get_sizes_across_dp`) under `engine`, the engine file they
+    ran under: each rank's tokens, a rank with none, a dummy, the fewest of
+    the others' and one, two under two-batch overlap (``enable_tbo``); or,
+    where the group replays a prefill token graph, every rank the smallest
+    of its ``prefill_buckets`` holding the most of them, none past the
+    largest or where a line states the group eager (``group_needs_eager``)
+    or split for two-batch overlap (``tbo_tokens``)."""
+    buckets = sorted(engine.get("prefill_buckets") or ())
+    lowest = 2 if engine.get("enable_tbo") else 1
+    at = [{s["step"]: s for s in lines} for lines in ranks]
+    rows = {}
+    for step in set.intersection(*map(set, at)) if at else ():
+        lines = [r[step] for r in at]
+        held = [s.get("rows") or () for s in lines]
+        if all(row[2] for r in held for row in r):
+            continue  # every rank decodes, at one height
+        own = [
+            0 if s["is_dummy_run"] else sum(q for q, *_ in h)
+            for s, h in zip(lines, held)
+        ]
+        if not any(own):
+            continue
+        eager = any(s.get("group_needs_eager") or s.get("tbo_tokens") for s in lines)
+        bucket = next((b for b in buckets if b >= max(own)), None)
+        idle = min(min(n for n in own if n), lowest)
+        rows[step] = (
+            (bucket,) * len(own)
+            if bucket and not eager
+            else tuple(n or idle for n in own)
+        )
+    return rows
+
+
 def _peers(path: Path) -> list[Path]:
     """The rank records of `path`'s run, itself among them: those beside it."""
     return sorted(path.parent.glob(path.name.split("dp")[0] + "dp*[0-9].jsonl"))
@@ -1916,6 +1953,7 @@ def label_run(
     n = max(map(len, ranks), default=0)
     starts = [max(_pull(x[i]) for x in ranks if i < len(x)) for i in range(n)]
     dummy_ranks, peaks = group_dummies(ranks), group_peaks(ranks)
+    sent = group_rows(ranks, _engine(records[0])) if records else {}
     tails, prefills = group_tails(ranks), group_prefills(ranks)
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
@@ -1941,10 +1979,18 @@ def label_run(
                 peer_cut=None if cuts is None else cuts[i],
                 group_busy=loop,
                 parked=parked,
+                sent=sent,
             )
         )
         for i, (r, x) in enumerate(zip(records, ranks))
     ]
+
+
+def _engine(record) -> dict:
+    """The engine file beside the rank record `record` (`dp<r>.jsonl`), empty
+    where it has none."""
+    path = Path(record).with_suffix(".engine.json")
+    return read_json(path) if path.exists() else {}
 
 
 def _from_release(record, stage: int, starts: list) -> list:
@@ -2095,6 +2141,7 @@ def _label(
     peer_cut=None,
     group_busy=None,
     parked=None,
+    sent=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
     `prefills` the steps its group prefills at (`group_prefills`), read from
@@ -2145,7 +2192,7 @@ def _label(
         if dummy_ranks is None:
             peers = [read_jsonl(p) for p in _peers(path)]
             dummy_ranks, peaks = group_dummies(peers), group_peaks(peers)
-            tails = group_tails(peers)
+            tails, sent = group_tails(peers), group_rows(peers, _engine(path))
         dummy_host = _dummy_hosts(
             lines,
             peaks,
@@ -2164,7 +2211,7 @@ def _label(
         if dp and dummy_ranks is None:
             peers = [read_jsonl(p) for p in _peers(path)]
             dummy_ranks, peaks = group_dummies(peers), group_peaks(peers)
-            tails = group_tails(peers)
+            tails, sent = group_tails(peers), group_rows(peers, _engine(path))
         if dp and tokens is None:
             if ranks is None:
                 ranks = [{t["step"]: t for t in read_jsonl(p)} for p in _peers(path)]
@@ -2192,6 +2239,7 @@ def _label(
             dp_rank=s["dp_rank"] if dp else None,
             group_dummies=dummy_ranks.get(s["step"], 0) if dp else 0,
             group_max_tokens=peaks.get(s["step"]) if dp else None,
+            group_rows=(sent or {}).get(s["step"]) if dp else None,
             group_needs_eager=s.get("group_needs_eager", False),
             group_tail=dp and s["step"] in (tails or ()),
             group_prefills=dp and s["step"] in prefills,
