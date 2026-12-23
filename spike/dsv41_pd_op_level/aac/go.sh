@@ -1,6 +1,6 @@
 #!/bin/bash
 # go.sh NAME TIME STEP...: one lease of #5384's PD pair on AAC, from g27, under the pool's rules (#5333's
-# go.sh): `agp acquire -g 2,4 --priority low` (P DEPA2 on 2 cards of one node, D DPA4 on 4 of another;
+# go.sh): `agp acquire -g 2,4 --priority PRIO` (default normal) (P DEPA2 on 2 cards of one node, D DPA4 on 4 of another;
 # --wait; NODES, if set, its --node and --strict), the weights on each node's NVMe, the P container
 # (ctr.sh, the P cards, their NUMA node's CPUs) and the D one, then rec.sh STEP... in the P container,
 # the tree T; at its end, or a failure, every container of this task on both nodes removed and the
@@ -23,7 +23,7 @@ if [ -n "${GRANT_FILE:-}" ]; then  # a lease already granted: its acquire's outp
     out=$(cat "$GRANT_FILE") rc=0
 else
     log "acquire -g 2,4 -t $HOURS for: $STEPS"
-    out=$($ON agp acquire -g 2,4 -t "$HOURS" ${NODES:+--node $NODES --strict} --priority low --wait --timeout 12h \
+    out=$($ON agp acquire -g 2,4 -t "$HOURS" ${NODES:+--node $NODES --strict} --priority "${PRIO:-normal}" --wait --timeout 12h \
         -p "jgong5/ATOM#5384 $NAME ($STEPS): DSv4.1-Flash 1P1D, P DEPA2 + D DPA4, Mooncake KV and Store, at ${T##*@}" 2>&1)
     rc=$?
 fi
@@ -85,8 +85,11 @@ $ON "$PNODE" podman exec -d -e PNODE="$PNODE" -e DNODE="$DNODE" -e DCONT=xingjch
     -e P_GPU="$P_GPU" -e D_GPU="$D_GPU" -e P_NICS="$P_NICS" -e OWNER_NIC="$OWNER_NIC" -e OWNER_NUMA="$OWNER_NUMA" \
     xingjche_5384_P bash -c "exec setsid bash $K/rec.sh $STEPS > $OUT/rec_$NAME.out 2>&1"
 log "rec.sh $STEPS started"
+# pgrep's 1: rec.sh is gone; ssh's 255 is a failed look, not an end (12-23 17:52Z: one ended l4reals's wait while
+# c128_r2 still ran)
 while sleep 60; do
-    $ON "$PNODE" podman exec xingjche_5384_P pgrep -f "rec.sh $STEPS" > /dev/null || break
+    $ON "$PNODE" podman exec xingjche_5384_P pgrep -f "rec.sh $STEPS" > /dev/null
+    case $? in 0 | 255) ;; *) break ;; esac
 done
 last=$($ON login tail -1 "$OUT/rec.log")
 log "rec.sh ended: $last"
