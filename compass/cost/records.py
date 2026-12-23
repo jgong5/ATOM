@@ -521,17 +521,6 @@ INPUTS = "inputs"
 #: A candidate's calibration directory after its first, in OUT's `CAL`, by
 #: its count from 2: no candidate's name holds a ``+``.
 AGAIN = "{}+{}"
-#: The router arguments of an xPyD start: ATOM's adapter, which asks the
-#: prefill side for the KV transfer the decode side takes, where the router's
-#: default is SGLang's; and none of the wall-clock failure detectors, which
-#: `deploy.sh run` leaves its caller to switch off.
-ROUTER = (
-    "--backend",
-    "atom",
-    "--disable-health-check",
-    "--disable-circuit-breaker",
-    "--disable-retries",
-)
 #: Where a point's verdicts on the step roofline go, in place of law verdicts,
 #: when SPACE names it the backend; and why one serves.
 ROOFLINE = "roofline"
