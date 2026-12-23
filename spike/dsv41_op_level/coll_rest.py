@@ -290,7 +290,12 @@ def situ(argv) -> None:
         )
         got = defaultdict(lambda: Counter())
         for s in steps:
-            split = "no rest" if rest(rows[s["step"]]) is None else "a rest"
+            sent_ = rows.get(s["step"])
+            split = (
+                "unstated"
+                if sent_ is None
+                else "no rest" if rest(sent_) is None else "a rest"
+            )
             for r in s["ranks"]:
                 if not r["q"] or r["priced"] is None:
                     continue
