@@ -71,7 +71,7 @@ read -r P_GPU P_NICS _ < <($ON "$PNODE" podman exec xingjche_5384_P python3 "$K/
 read -r D_GPU _ OWNER_NUMA OWNER_NIC < <($ON "$DNODE" podman exec xingjche_5384_D python3 "$K/gpus.py")
 log "P GPUs $P_GPU NICs $P_NICS; D GPUs $D_GPU, Store owner on its $OWNER_NIC (NUMA $OWNER_NUMA)"
 [ -n "$P_GPU" ] && [ -n "$D_GPU" ] || { release "#5384 $NAME: cards unreadable, nothing run"; exit 1; }
-$ON "$PNODE" podman exec -d -e PNODE="$PNODE" -e DNODE="$DNODE" -e DCONT=xingjche_5384_D -e PB="$PB" -e T="$T" \
+$ON "$PNODE" podman exec -d -e PNODE="$PNODE" -e DNODE="$DNODE" -e DCONT=xingjche_5384_D -e PB="$PB" -e T="$T" -e P_MONO="${P_MONO:-1}" \
     -e P_GPU="$P_GPU" -e D_GPU="$D_GPU" -e P_NICS="$P_NICS" -e OWNER_NIC="$OWNER_NIC" -e OWNER_NUMA="$OWNER_NUMA" \
     xingjche_5384_P bash -c "exec setsid bash $K/rec.sh $STEPS > $OUT/rec_$NAME.out 2>&1"
 log "rec.sh $STEPS started"
