@@ -396,9 +396,7 @@ def _built(
         factors = _side_factors(args.device_time_factor)
         out[run.DEVICE_TIME_FACTOR] = device_time_factor.checked(factors)
     if args.kv_blocks_factor:  # and this
-        out[run.KV_BLOCKS_FACTOR] = _kv_factors(
-            args.kv_blocks_factor, sides is not None
-        )
+        out[run.KV_BLOCKS_FACTOR] = _kv_factors(args.kv_blocks_factor, bool(sides))
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
     machine = run._machine(out)
