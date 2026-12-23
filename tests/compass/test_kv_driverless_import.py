@@ -173,9 +173,27 @@ def test_importing_it_loads_no_device_runtime(path):
 def test_a_price_is_computed_without_one():
     """The property itself: a transfer priced, then `sys.modules` read."""
     seen = _import_in_a_fresh_interpreter(
-        "atom.compass.kv.transfer",
+        "compass.cost.kv_transfer",
         then="module.TransferModel(1e-6, 1e9, 1000).release_at(1.0, 3)",
     )
     assert Path(seen["file"]).is_relative_to(REPO)
     assert seen["result"] == pytest.approx(1.0 + 1e-6 + 3e-6)
     assert _third_party(seen["added"]) == ALLOWED
+
+
+def test_the_link_model_prices_a_spec_without_an_engine():
+    """Any engine's adapter can price a transfer on the machine's link: the
+    price loads no `atom` and no adapter."""
+    seen = _import_in_a_fresh_interpreter(
+        "compass.cost.kv_transfer",
+        then="module.TransferModel.from_spec(importlib.import_module("
+        "'compass.cost.spec').MachineSpec({"
+        "'interconnect.intra_node.link_bandwidth_bytes_per_s': 2e9, "
+        "'interconnect.intra_node.derate': 0.5, "
+        "'interconnect.intra_node.link_latency_s': 1e-6}), "
+        "1000, module.Scope.INTRA_NODE).release_at(1.0, 3)",
+    )
+    assert seen["result"] == pytest.approx(1.0 + 1e-6 + 3e-6)
+    loaded = set(seen["added"])
+    assert "compass.cost.spec.machine" in loaded
+    assert not {n for n in loaded if f"{n}.".startswith(("atom.", "compass.engines."))}

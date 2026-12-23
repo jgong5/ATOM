@@ -6,8 +6,9 @@ none of them: importing one loads only what that module imports, so a run's
 channel table, which reads `fabric` and `mooncake_store_server`, loads no
 engine module.
 
-`transfer` is arithmetic -- a latency, a derated bandwidth and an exact byte
-count -- and imports nothing from the engine itself.
+`transfer` is arithmetic over the link model of `compass.cost.kv_transfer` -- a
+NIC the writes share, a prefill stage's serving of its writes -- and imports
+nothing from the engine itself.
 
 `handoff` is the parameter blob a producing deployment hands back for the
 router to relay, whose field set belongs to the backend it stands in for and

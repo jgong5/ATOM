@@ -23,14 +23,15 @@ import pytest
 from atom.compass.kv import connector, mooncake_store, transfer
 from atom.compass.kv.stage_stream import Copy, StageNote, StageTimeline, StreamCopies
 from atom.compass.kv.transfer import GetNicLaw, NicPS, PSLaw, Wire, spans_average, spans_average_local
+from compass.cost.kv_transfer import ServeModel
 
 # C 6 B/s, pg 1.5, pp 0.5; chunks of 2 B (stage 0) / 1 B (stage 1)
 PS = PSLaw(call_ps_c0_s=0.1, call_ps_solo_bytes_per_s=4.0, call_ps_nic_bytes_per_s=6.0, call_ps_get_weight=1.5,
            call_ps_put_weight=0.5, call_ps_issue_hold_s=0.0)
 LAW = GetNicLaw(store_get_solo_bytes_per_s=(5.0, 4.0), store_get_chunk_bytes=(2.0, 1.0))
 FLAT = transfer.CallLaw(0.1, 0.0, 1.0, 0.0, 0.0, 0.1)
-ONE = transfer.ServeModel(chunk_bytes=4, call_bandwidth_bytes_per_s=2.0, call_s=0.1, gather_s=0.5, gather_one_s=0.0,
-                          stagger_s=0.0, device_wait=0.2, writes=1)
+ONE = ServeModel(chunk_bytes=4, call_bandwidth_bytes_per_s=2.0, call_s=0.1, gather_s=0.5, gather_one_s=0.0,
+                 stagger_s=0.0, device_wait=0.2, writes=1)
 PUT = mooncake_store.StoreShell._put_price
 GET = mooncake_store.StoreShell._get_price
 
