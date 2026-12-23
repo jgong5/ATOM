@@ -33,6 +33,15 @@ from pathlib import Path
 
 WAIT = "(collective wait for the peers)"
 RUNGS = (1, 2)
+#: Collective kinds share their kernels, so the kernel map cannot tell them
+#: apart: ``table`` sums them as one.
+COLLECTIVES = re.compile(
+    r"all_?gather|reduce_scatter|all_?reduce|all_to_all|nccl|cross_device"
+)
+
+
+def row_of(kind: str) -> str:
+    return "collectives" if COLLECTIVES.search(kind.lower()) and kind != WAIT else kind
 
 
 def kind_of(term: str) -> str:
@@ -226,12 +235,12 @@ def table(argv: list[str]) -> None:
         situ = defaultdict(float)
         for x in rows:
             for k, v in x["in_situ"].items():
-                situ[k] += v
+                situ[row_of(k)] += v
         priced = {n: defaultdict(float) for n in runs}
         for n, xs in runs.items():
             for x in (x for x in xs if x["rung"] == rung):
                 for k, v in x["priced"].items():
-                    priced[n][k] += v
+                    priced[n][row_of(k)] += v
         whole = sum(situ.values())
         real, busy_s = sum(x["real_s"] for x in rows), sum(x["busy_s"] for x in rows)
         print(
