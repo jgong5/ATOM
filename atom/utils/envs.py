@@ -321,10 +321,11 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "ATOM_PREFIX_CACHE_PROTECTED_RATIO": lambda: float(
         os.getenv("ATOM_PREFIX_CACHE_PROTECTED_RATIO", "0.5")
     ),
-    # A finished request's generated KV blocks are evicted before every other
-    # hashed block (`BlockPool.free_finished`); MiniMax-M3.1's recipe sets it.
-    "ATOM_P1_PREFIX_DEMOTE_DECODE": lambda: _flag_env(
-        "ATOM_P1_PREFIX_DEMOTE_DECODE", "0"
+    # `1`: a finished request's generated KV blocks are evicted before every
+    # other hashed block (`BlockPool.free_finished`); MiniMax-M3.1's recipe
+    # sets it. Only `1`, as Compass keys it (`step_grid.KERNEL_SWITCHES`).
+    "ATOM_P1_PREFIX_DEMOTE_DECODE": lambda: (
+        os.getenv("ATOM_P1_PREFIX_DEMOTE_DECODE", "0") == "1"
     ),
     # DeepSeek-V4 bounded replay: when the compressed history hits further than
     # the nearest state checkpoint by more than the window's receptive field,

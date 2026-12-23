@@ -516,7 +516,7 @@ and catches it; set it when chasing a corruption that does not reproduce.
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| **ATOM_P1_PREFIX_DEMOTE_DECODE** | bool | false | Free a finished request's KV blocks tail first and file the ones holding a token it generated (from the block its first output token lands in) at the prefix cache's evict-first end: spent after vacant blocks and before any other cached block. A later prompt re-hits those only if its client sends that exact output back, while the prompt blocks around them are what a conversation's next turn hits. `0`: one least-recently-freed order for every cached block. The engine's own pool only; a KV connector's pool ignores it. |
+| **ATOM_P1_PREFIX_DEMOTE_DECODE** | bool | false | `1` (no other value) frees a finished request's KV blocks tail first and files the ones holding a token it generated (from the block its first output token lands in) at the prefix cache's evict-first end: spent after vacant blocks and before any other cached block. A later prompt re-hits those only if its client sends that exact output back, while the prompt blocks around them are what a conversation's next turn hits. Unset or any other value: one least-recently-freed order for every cached block. The engine's own pool only; a KV connector's pool ignores it. |
 
 ## gRPC Session
 

@@ -56,12 +56,28 @@ def test_a_finished_requests_output_is_evicted_first(demote, order):
     assert [pool.pop() for _ in range(6)] == order
 
 
-def test_a_hit_takes_a_demoted_block_off_the_evict_first_end():
+@pytest.mark.parametrize("hit", ["claim", "claim_many"])
+def test_a_hit_takes_a_demoted_block_off_the_evict_first_end(hit):
     pool = BlockPool(num_blocks=6, demote_generated=True)
     finish_two(pool)
-    pool.claim(pool.lookup(203))  # block 5, A's last output block
+    block_id = pool.lookup(203)  # block 5, A's last output block
+    # `claim_many` is the engine's admission path for a prefix hit.
+    if hit == "claim":
+        pool.claim(block_id)
+    else:
+        pool.claim_many([block_id])
     pool.free(5)  # an unfinished release files it with the cached blocks
     assert [pool.pop() for _ in range(5)] == [4, 1, 0, 3, 2]
+
+
+def test_a_cleared_index_leaves_nothing_on_the_evict_first_end():
+    pool = BlockPool(num_blocks=6, demote_generated=True)
+    finish_two(pool)
+    pool.clear_index()  # every free block is vacant now
+    assert pool.num_reusable_free == 0
+    assert pool.next_reusable_release() is None
+    finish_two(pool)  # the same blocks again, demoted afresh
+    assert [pool.pop() for _ in range(6)] == [5, 4, 1, 0, 3, 2]
 
 
 @pytest.mark.parametrize("demote", [False, True])
@@ -87,11 +103,16 @@ def test_a_pool_without_demotion_keeps_one_order_for_every_release():
     assert [pool.pop() for _ in range(6)] == [5, 4, 3, 2, 1, 0]
 
 
-def test_the_flag_reaches_the_managers_pool(monkeypatch):
-    monkeypatch.setenv("ATOM_P1_PREFIX_DEMOTE_DECODE", "1")
+@pytest.mark.parametrize(
+    ("value", "order"),
+    # Only `1` sets it, as Compass's key reads the variable.
+    [("1", [5, 4, 1, 0, 3, 2]), ("true", [1, 0, 5, 4, 3, 2])],
+)
+def test_the_flag_reaches_the_managers_pool(monkeypatch, value, order):
+    monkeypatch.setenv("ATOM_P1_PREFIX_DEMOTE_DECODE", value)
     bm = BlockManager(MockConfig(enable_prefix_caching=True, num_kvcache_blocks=6))
     finish_two(bm.kv)
-    assert [bm.kv.pop() for _ in range(6)] == [5, 4, 1, 0, 3, 2]
+    assert [bm.kv.pop() for _ in range(6)] == order
 
 
 @pytest.mark.parametrize("finished", [False, True])
@@ -120,3 +141,28 @@ def test_deallocate_names_a_finished_requests_first_output_block(
     bm.deallocate(seq)
     expected = ("finished", table, 1) if finished else ("many", table[::-1])
     assert calls == [expected]
+
+
+def test_under_dcp_the_first_output_entry_spans_every_ranks_tokens(
+    monkeypatch, seq_factory
+):
+    # DCP 2: one block-table entry holds 2 x 4 tokens, so the 7th token lands
+    # in entry 0, not entry 1 as `// block_size` would have it.
+    bm = BlockManager(
+        MockConfig(
+            num_kvcache_blocks=10, kv_cache_block_size=4, decode_context_parallel_size=2
+        )
+    )
+    # As TestPublishLoadedPrefix does: no GPU-only dcp_ops for the block count.
+    monkeypatch.setattr(
+        bm,
+        "num_pool_blocks",
+        lambda n: (n + bm.hash_block_size - 1) // bm.hash_block_size,
+    )
+    calls = []
+    monkeypatch.setattr(bm.kv, "free_finished", lambda ids, first: calls.append(first))
+    seq = seq_factory([1, 2, 3, 4, 5, 6])
+    bm.allocate(seq)
+    seq.status = SequenceStatus.FINISHED
+    bm.deallocate(seq)
+    assert calls == [0]
