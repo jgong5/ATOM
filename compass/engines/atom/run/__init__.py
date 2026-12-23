@@ -4225,8 +4225,10 @@ def _record_host(tok, record: Path) -> None:
     ``encode``, ``decode``, its Rust backend's ``encode_batch`` and ``segment``,
     with what its stored-prefix search compared, into `TOKENIZER_RECORD`, after
     a first line naming `tok`'s ``backend`` and the ``fingerprint`` of its
-    ``tokenizer.json``; and stamp each HTTP request's intake into
-    `INTAKE_RECORD` (`_stamp_intake`)."""
+    ``tokenizer.json``; stamp each HTTP request's intake into
+    `INTAKE_RECORD` (`_stamp_intake`); and, once the server starts serving
+    gRPC (``--grpc-port``), each stage of its Session calls into
+    ``grpc.stamps`` (`grpc_stamps`)."""
     from tokenizers import Tokenizer
 
     from atom.model_engine.segment_tokenizer import SegmentTokenizer
@@ -4265,6 +4267,9 @@ def _record_host(tok, record: Path) -> None:
         ),
     )
     _stamp_intake(_LineFile(record / INTAKE_RECORD))
+    from compass.engines.atom.run import grpc_stamps
+
+    grpc_stamps.install(record, _LineFile)
 
 
 def _record_routes(record: Path) -> None:
