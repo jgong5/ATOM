@@ -8,7 +8,9 @@ closed-loop bound (`closed_loop`), from the replay's lanes at the cell's
 concurrency C. A deployment's bounds (`bound`) are its level's closed-loop
 bound and its estimated throughput per GPU, each times one plus its margin;
 the lesser is the most it can serve. A deployment is bounded only within the
-stability margin s (`within`): its binding check's ratio at most 1 + s.
+stability margin s (`within`): its binding check's ratio at most 1 + s. Below
+`BOUNDED_FROM`, the least concurrency their margins were measured at, neither
+bound skips anything.
 `lowered` gives a pair's step prices lowered by the roofline's margin, the
 most a law runs under the step roofline.
 
@@ -42,6 +44,9 @@ _V1 = (
     "#5282: bound.py --law at 5c0bbac89 over every step linear law the"
     " compass_store index lists, each over its own records"
 )
+#: The least concurrency the closed-loop and the estimate's margins were
+#: measured at: a budget cell below it skips nothing by either bound.
+BOUNDED_FROM = 64
 #: Each margin by name: the closed-loop bound's, the estimate's, the
 #: stability margin s and the step roofline's.
 MARGINS = {

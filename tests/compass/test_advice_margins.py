@@ -172,6 +172,8 @@ def test_the_estimate_s_margin_counts_the_points_within_the_larger_stability_mar
     tmp_path, monkeypatch, stability, worst
 ):
     monkeypatch.setattr(bounds, "MARGINS", _margins(stability=stability))
+    # Each point at c = 8, the bounds' margins counted from there up.
+    monkeypatch.setattr(bounds, "BOUNDED_FROM", 8)
     record, summaries, _ = _backtested(
         tmp_path,
         monkeypatch,
@@ -199,3 +201,37 @@ def test_the_estimate_s_margin_counts_the_points_within_the_larger_stability_mar
     assert held["margins"]["estimate"]["value"] == pytest.approx(
         {"m_1p_c8": 1.0, "m_far_c8": 3.0}[worst]
     )
+
+
+def _point(name: str, concurrency: int, ratio: float, over: float) -> dict:
+    """A point meeting the SLO at `concurrency`, its binding ratio `ratio`,
+    `over` times both its estimate and its B1."""
+    at = {"point": name, "output": "a test", "concurrency": concurrency}
+    rated = {"throughput": over, "over_estimate": over, "over_closed_loop": over}
+    return at | rated | {"ratio": ratio, "met": True, "refusal": None}
+
+
+def test_the_estimate_s_and_the_closed_loop_margins_count_the_points_at_c_64_and_up():
+    # c = 1 and c = 63 run past both bounds, as the replay's c = 1 lanes do;
+    # c = 63 holds the largest binding ratio meeting the SLO.
+    points = [
+        _point("p_c1", 1, 0.5, 11.0),
+        _point("p_c63", 63, 1.1, 1.5),
+        _point("p_c64", 64, 0.8, 1.2),
+        _point("p_c128", 128, 0.9, 1.1),
+    ]
+
+    held = margins.margins(points, 0.19)
+
+    assert held["stability"]["point"] == "p_c63"
+    assert held["stability"]["value"] == pytest.approx(0.1)
+    for name in ("estimate", "closed-loop"):
+        assert held[name]["point"] == "p_c64"
+        assert held[name]["value"] == pytest.approx(0.2)
+    said = margins.lines([], held)
+    assert said[1] == (
+        "the estimate's margin 0.200: the worst simulated over estimated throughput"
+        " within 1 + s at c >= 64, s 0.190, 1.200, p_c64 (a test), c64"
+    )
+    assert said[2].startswith("the closed-loop margin 0.200: the worst simulated")
+    assert said[2].endswith(" over B1 at c >= 64, 1.200, p_c64 (a test), c64")
