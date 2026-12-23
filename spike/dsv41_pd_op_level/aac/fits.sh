@@ -30,6 +30,9 @@ if [ "${1-}" = in ]; then
     # (#5333's fits.sh)
     (cd /app/aiter-test && f=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$f")" &&
         { grep -qxF aiter/jit/flydsl_cache/ "$f" || echo aiter/jit/flydsl_cache/ >> "$f"; })
+    # the ported derive_admit.py's own test (#5445), in this container, not fatal
+    (cd "$T" && python3 -m pytest -q -p no:cacheprovider tests/compass/test_pair_derive_admit.py > "$OUT/test_derive_admit.log" 2>&1)
+    log "test_pair_derive_admit.py rc=$?: $(tail -1 "$OUT/test_derive_admit.log")"
     cd /
     log "fit.sh"
     bash "$P/fit.sh" "$OUT" "$CONFIG" "$T" > "$OUT/fit.log" 2>&1 || { log "fit.sh failed; see $OUT/fit.log"; exit 1; }
