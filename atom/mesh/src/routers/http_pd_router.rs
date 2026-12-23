@@ -488,7 +488,6 @@ impl PrefillError {
     /// Reading the body also records the worker's outcome.
     async fn from_response(response: WorkerResponse) -> Self {
         let status = response.status();
-        crate::compass_router::refused(response.headers(), true);
         let stamp = (response.headers())
             .get(crate::compass_router::ANSWER_HEADER)
             .cloned();
@@ -1467,6 +1466,7 @@ impl PDRouter {
                 })?;
             let status = res.status();
             if !status.is_success() {
+                crate::compass_router::refused(res.headers(), true);
                 let failure = PrefillError::from_response(res).await;
                 warn!(
                     "vLLM prefill {} request_id={} returned status={}: {}",
@@ -1762,6 +1762,7 @@ impl PDRouter {
 
         let prefill_status = prefill_resp.status();
         if !prefill_status.is_success() {
+            crate::compass_router::refused(prefill_resp.headers(), true);
             let failure = PrefillError::from_response(prefill_resp).await;
             error!(
                 "PD prefill {} request_id={} status={}: {}",
@@ -2351,8 +2352,7 @@ impl PDRouter {
             Err(ChunkedError::Prefill(response, _prefill_guard)) => {
                 // D's future, and the decode reservation it holds, were dropped
                 // with the join, so only P stays reserved while its error body
-                // is read; under the router LP a stamped refusal's loads stay
-                // pinned until its turn.
+                // is read.
                 PrefillError::from_response(response).await.into_response()
             }
         }
@@ -2755,6 +2755,7 @@ impl PDRouter {
         response: WorkerResponse,
         prefill_url: &str,
     ) -> Response {
+        crate::compass_router::refused(response.headers(), true);
         let failure = PrefillError::from_response(response).await;
         error!(
             "Prefill server returned error status prefill_url={} status={}: {}",
