@@ -59,6 +59,7 @@ from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from compass.cost import node, records
+from compass.cost.kv_transfer import Scope, TransferModel
 from compass.cost.records import RUN_FILE
 from compass.cost.refusal import SizeRefusal
 from compass.engines.atom import run
@@ -67,7 +68,6 @@ from compass.engines.atom.drive import runfile
 from compass.engines.atom.kv import lmcache_offload, mooncake_store_server
 from compass.engines.atom.kv.lmcache_server import LMCacheRefusal, parse_server_flags
 from compass.engines.atom.kv.mooncake_store_server import MooncakeStoreRefusal
-from compass.engines.atom.kv.transfer import Scope, TransferModel
 from compass.engines.atom.runner.overrides import SIZE_PROBE, SIZE_RECORD
 
 #: The verdicts a point starts under on the step roofline alone, no law named.

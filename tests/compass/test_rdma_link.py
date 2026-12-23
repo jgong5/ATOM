@@ -189,7 +189,8 @@ def test_the_nic_fit_recovers_the_rate_writes_into_one_nic_shared(tmp_path):
     """Writes of two prefill ranks into one NIC, timed by a `SharedNic` of 1.5
     links' worth: the fit finds that rate, and its replay matches them where
     the pair links, which never see the other rank's writes, run fast."""
-    from compass.engines.atom.kv.transfer import TransferModel, shared_completions
+    from compass.cost.kv_transfer import TransferModel
+    from compass.engines.atom.kv.transfer import shared_completions
 
     lat, bw = 1e-3, 8e9
     jobs = [(i * 0.004, (40 + 37 * (i % 7)) * 10**6) for i in range(60)]
@@ -216,7 +217,8 @@ DECODES = ("decode0/dp0.tp0", "decode1/dp0.tp0")
 def fan_in(nic, lat=1e-3, bw=8e9):
     """Two prefill ranks' writes through HCA rdma0 into each of `DECODES`, each
     decode rank's timed by a `SharedNic` of its own at `nic`."""
-    from compass.engines.atom.kv.transfer import TransferModel, shared_completions
+    from compass.cost.kv_transfer import TransferModel
+    from compass.engines.atom.kv.transfer import shared_completions
 
     model = TransferModel(lat, bw, 1, nic_bandwidth_bytes_per_s=nic)
     writes = []

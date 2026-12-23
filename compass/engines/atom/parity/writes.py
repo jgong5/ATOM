@@ -441,7 +441,8 @@ def replay_chunked(lines, model, *, hop_s: float = 0.0) -> dict:
     blocks)`` -- and the record's: each chunk's first write call's start to
     its last's end with its blocks, and the write-done's ``t_notify_ns`` exit;
     in seconds on the record's clock."""
-    from compass.engines.atom.kv.transfer import ChunkedSend, Link, chunk_writes
+    from compass.cost.kv_transfer import Link
+    from compass.engines.atom.kv.transfer import ChunkedSend, chunk_writes
 
     ns = 1e-9
     served = [x for x in lines if x.get("chunked") and x.get("success")]
