@@ -39,6 +39,10 @@ labelled from per-stage trace runs with the handoff in no pass (D54.1).
 `measure ops` draws an EP decode point's expert ids at the model's measured live reach,
 not uniformly (D61.1).
 
+**Revised 2026-12-23 by the [Ruling on #5356](https://github.com/jgong5/ATOM/issues/5356#issuecomment-7972223527):**
+the DP group's `all_gatherv` where it runs RCCL, and its `reduce_scatterv`, are keyed by
+how the ranks split their rows, a step's read from every rank's rows (D60).
+
 **Scope.** How measurements become a model: objective, feature construction, outlier
 handling, guards, and how a functional form is chosen and shown to be right. This is a
 separate concern from the toolchain that produces the data and from the protocol that
@@ -1052,7 +1056,7 @@ reads the most tokens a rank of its DP group scheduled (`BatchView.group_max_tok
 record's step. In a step whose MoE gathers off its default,
 [`22`](22_op_level_dsv41_cell_a.md) D155 keys by G only the leaves whose signature holds
 the gathered rows, at prefill and decode alike; every other leaf of it prices from its
-G-free family.
+G-free family. The DP group's gathers on RCCL are keyed by their split too (below).
 
 Revised 2026-10-23 by the
 [Ruling on #2011](https://github.com/jgong5/ATOM/issues/2011#issuecomment-6365512377):
@@ -1063,6 +1067,114 @@ points holds no held-out point, so it validates nothing. A prefill whose rows' c
 tokens differ is priced at their mean, which no held-out point tested, and stays
 unvalidated. An `op.<kind>.price_list` term is validated when each of its estimated
 leaves is.
+
+### RCCL's DP gathers, by their split
+
+Revised 2026-12-23 by the
+[Ruling on #5356](https://github.com/jgong5/ATOM/issues/5356#issuecomment-7972223527).
+Where the DP group's `all_gatherv` runs RCCL, aiter hands RCCL one NCCL group of one
+broadcast per rank, each of that rank's rows (an equal split, one all-gather), and hands
+it `reduce_scatterv` at every size as one reduce per rank alike (aiter's
+`communicator_pynccl.py: PyNcclCommunicator.all_gatherv` and `reduce_scatterv`, in
+`nightly_202612101503`, the image #5075 measured in). So their time at one gathered size
+moves with how the ranks split the rows; #5075's four-card units on DeepSeek-V4.1-Flash's
+DPA4 rows, cold medians ([#5208](https://github.com/jgong5/ATOM/pull/5208#issuecomment-7940624168),
+[every point](https://github.com/jgong5/ATOM/issues/5452#issuecomment-7973276925)):
+
+| G rows | split | rest | `all_gatherv` | `reduce_scatterv` |
+|---|---|---|---|---|
+| 4,199 | [4196, 1, 1, 1] | 3 | 165.0 us | 353.3 us |
+| 4,343 | [1897, 816, 815, 815] | 2,446 | 333.6 us | 291.6 us |
+| 5,959 | [5956, 1, 1, 1] | 3 | 223.0 us | 480.6 us |
+| 6,071 | [311, 1920, 1920, 1920] | 5,760 | 496.2 us | 404.7 us |
+| 6,659 | [6656, 1, 1, 1] | 3 | 244.0 us | 530.9 us |
+| 6,733 | [2637, 1366, 1365, 1365] | 4,096 | 412.6 us | 424.0 us |
+
+At each pair's near-equal G the spread split takes 1.69 to 2.23 times the `all_gatherv`
+time of one rank holding all, and 0.80 to 0.84 times its `reduce_scatterv` time. One rank
+prefilling beside three idle ones of a row each lies on one line in G: `all_gatherv`
+within 6.1% from 1,579 to 6,659 rows, `reduce_scatterv` within 0.5% from 4,199 to 6,659.
+Spread splits inside that range read 1.16 to 2.14 times the `all_gatherv` line, in no
+order of their rest: 1.16 at 738, 1.94 at 2,446, 1.62 at 4,096, 2.14 at 5,760.
+
+**Decision.**
+
+1. **The split feature is the rest.** A split, every rank's rows of one gather, is
+   *stated* when one rank set apart leaves the others within one row of each other, the
+   form `capture.peers.split` gives every measured point. Its odd rank is the largest
+   where that holds, else the smallest; its rest is the rows the others hold together.
+   Rejected: the largest rank's rows, as MORI's G family and aiter's switch read them:
+   one rank prefilling holds G less 3, so no two such points share a value and no step
+   between them interpolates.
+2. **Both sides read the rows the gather sends.** A measured point reads its leaf's
+   `sizes`: `peers.split`'s counts once ATOM's DP sync gives an idle peer its row, two
+   under two-batch overlap (`sync_dp_metadata`), each rank sent its own
+   (`bench.ops._own_rows`). A step reads every rank's rows of it
+   (`DPMetadata.get_sizes_across_dp`: an idle rank's row, every rank a token graph's
+   bucket where one replays (`ForwardMode._pad_to_token_graph`), a micro-batch's own),
+   alike on every rank, a dummy's view included; its `all_gatherv`'s kernel follows the
+   largest of them (`exchange.gatherv_path`). Rejected: the scheduled counts, an idle rank's 0 where the
+   gather sends a row; `BatchView.group_max_tokens` alone, which names the kernel but no
+   rest.
+3. **The rest is a key, exact.** It joins the family of an RCCL `all_gatherv`, beside
+   its kernel path, and of every `reduce_scatterv`; bytes stays the one dimension, one
+   byte apart. Rests one row apart are two families, and a query at a rest no point holds
+   refuses, as does a list fitted before the key ("refit it"). Rejected: the rest as a
+   second dimension: the spread splits show no trend across rests to interpolate, and
+   `measure ops --plan` traces a shape stating G only at a record's step, so a spread
+   rest holds one point.
+4. **An unstated split refuses**, naming its rows: two prefilling ranks beside idle
+   ones, or decoders of unlike rows beside a prefill. The leaf falls to its analytical
+   law, counted. Rejected: pricing it at the stated split of its largest rank and its
+   rest, which prices a split no point measured as measured (principle 6).
+5. **aiter's path keeps its bytes**, as do the padded pair and MORI's G family.
+   Rejected: aiter's path keyed too: the Ruling keys RCCL's family, and one aiter pair
+   alone suggests aiter moves ([#5456](https://github.com/jgong5/ATOM/issues/5456)).
+
+**Scenarios.**
+
+```
+a DP gather: a point in fit ops, or a step's leaf on each rank of the group
+ |  sizes: a point's leaf's; a step's, every rank's rows its gather sends
+ +- all_gatherv, largest rank x row bytes <= aiter's 2 MiB x ranks ... aiter's family, bytes
+ +- RCCL: an all_gatherv past that, every reduce_scatterv
+     +- unstated (a step only) .............. refused by name -> analytical, counted
+     +- stated, rest r -> family (path, r) over bytes
+          +- on a point, or between two of one kernel ... priced, validated in a bracket
+          +- else ................................ declined -> analytical, counted
+
+ [4196, 1, 1, 1] ................... RCCL, rest 3: the one-rank line
+ [1897, 816, 815, 815] ............. RCCL, rest 2,446: its own point
+ [4720, 1, 1, 1] at a dummy's view . RCCL, rest 3, as at its prefilling peer, not aiter
+ [2444, 1897, 1, 1] ................ RCCL, unstated: refused
+```
+
+**Simpler alternative.** The rest as G less the largest rank's rows for every split, no
+stated test. It prices a step whose other ranks split unlike any point from such a
+point, as measured: principle 6 refuses that, and #5356's exit has each split price from
+its own points. The Ruling's option (a), bytes alone, keeps the 2x it ruled out.
+
+**Low confidence.** None.
+
+**Residuals.** aiter's `allgatherv` took 138.1 us at [149, 1214, 1213, 1213] (19.4 MB)
+against 117.1 us with four ranks of 1,024 (21.0 MB), #5456. The bench sends the odd rank
+as rank 0, and no point states another order. Unstated steps' gathers are priced
+analytically until a point can state a step's own split.
+
+**Dependencies.** #5075's units, read, not re-measured (above); #5352's kernel path, landed.
+
+**Summary.** RCCL's DP `all_gatherv` and `reduce_scatterv` price from their stated
+split's own family. Non-goals: aiter's path, the padded pair, MORI, densifying
+`measure ops --plan`, a point stating a step's own split. #5356 builds it, for both
+leaves: `exchange.py` (`exchange` keys the rest), `fit/ops.py` (`fit` reads each point's
+rest from its leaf; `PriceList.price` reads the step's rows and refuses an unstated split
+or an unkeyed list), `op_graph.py` (`_bound` carries every rank's rows), `cost/shape.py`
+(`BatchView` holds them), `runner/projection.py` (the DP sync's rows), `cost/records.py`
+(a record step's rows per rank), tests. Accepted when, at one G, one rank's line and a
+spread split price from their own families, a dummy's view prices its group's gather as
+its prefilling peer does, and an unstated split refuses by name; #5356's named result
+reads the held-out error near 22 MB and c8's prefill error before and after, the
+unstated steps' seconds counted.
 
 ---
 
@@ -1326,7 +1438,7 @@ choice that must be visible.
 | D57 | Every fit reports provenance, sample count, dropped count, condition number and validity hull. Report an interval or report nothing. MAD rejection drops no host-law sample; the JIT cut keeps it. | 2026-09-18; revised 2026-11-15 (#3383) |
 | D58 | Refuse rather than fall back on a step kind with no samples. The extrapolation guard is a convex hull or k-NN distance, never a per-feature bounding box; an out-of-hull step is priced `estimated` and unvalidated, its source naming the extrapolation, not refused, and graded by cost accuracy as well as reported apart. The step linear law refuses a discrete value it has no vector for, extrapolates outside its fitted hull, and is validated only inside the hull of its held-out steps; a vector it states `declared`, fitted on another subject, prices declared terms; a captured rung no record reached is filled from the fitted rungs beside it, declared and outside its hull. A law fitted on DeepSeek-V4.1 mono records keys each decode vector by rung and route, and fills a rung from its own route's fitted rungs only. | 2026-09-18; revised 2026-10-11 (#765), 2026-10-14 (#952), 2026-10-23 (#2011), 2026-11-02 (#2660), 2026-11-19 (#3737) and 2026-12-11 (#4667) |
 | D59 | A family is validated on independently gathered data, never by LOO. Rank at least three candidates and report all held-out errors. A law that fits one axis is tested on a second before it ships. | 2026-09-18 |
-| D60 | Laws are piecewise over dispatch bands read from recorded kernel identity. A query with no same-band bracket refuses. At the op level `measure ops` records each point's kernels and `fit ops` interpolates only between same-kernel neighbours, and across neither gap beside a hidden band or a point with a held-out error over 5%, holding out no point whose neighbours are one coordinate away on each side, one row's bytes for a collective whose ranks move the same rows (one byte for `all_gatherv`, `reduce_scatterv` and MORI); MORI at a shape stating G is a family of its own over EP times its largest rank's rows, undensified; a declined leaf falls to its analytical law, counted. An interpolated leaf is validated inside a held-out bracket on each line it interpolates along. | 2026-09-18; op level 2026-10-18 (#1489); declined lines 2026-10-19 (#1493), per gap 2026-10-25 (#2107); adjacent neighbours 2026-10-20 (#1746), a collective's 2026-10-22 (#1908); validated brackets 2026-10-23 (#2011); MORI at G 2026-11-18 (#3688) |
+| D60 | Laws are piecewise over dispatch bands read from recorded kernel identity. A query with no same-band bracket refuses. At the op level `measure ops` records each point's kernels and `fit ops` interpolates only between same-kernel neighbours, and across neither gap beside a hidden band or a point with a held-out error over 5%, holding out no point whose neighbours are one coordinate away on each side, one row's bytes for a collective whose ranks move the same rows (one byte for `all_gatherv`, `reduce_scatterv` and MORI); MORI at a shape stating G is a family of its own over EP times its largest rank's rows, undensified; the DP group's `all_gatherv` on RCCL and its `reduce_scatterv` are keyed by their split's rest, the rows its ranks but one hold where the others hold within a row of each other, a point's read from its leaf and a step's from every rank's rows, the kernel by the largest, any other split refused; a declined leaf falls to its analytical law, counted. An interpolated leaf is validated inside a held-out bracket on each line it interpolates along. | 2026-09-18; op level 2026-10-18 (#1489); declined lines 2026-10-19 (#1493), per gap 2026-10-25 (#2107); adjacent neighbours 2026-10-20 (#1746), a collective's 2026-10-22 (#1908); validated brackets 2026-10-23 (#2011); MORI at G 2026-11-18 (#3688); RCCL's DP gathers by split 2026-12-23 ([Ruling on #5356](https://github.com/jgong5/ATOM/issues/5356#issuecomment-7972223527)) |
 | D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `rowmod(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity but an EP decode op point's expert leaf (D61.1); a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735), 2026-11-06 (`rowmod` fitted on its own rows, #2904) and 2026-12-03 (EP op points, #3945) |
 | D61.1 | `measure ops` draws an EP decode point's expert ids at the model's measured live reach: a reach table given by `--reach`, its model, experts, top-k, EP width and drafts the run's, holds live over uniform mean experts reached per rank by group-rows bin; at a decode point each copy of the expert leaf draws within a pool of each rank's experts sized to the bin's reach; rows no bin holds refuse the point; the table's digest is in the point's key. Prefill points, MORI's leaves, EP off, a drafter's leaves and a run given no table draw uniformly. | 2026-12-03 ([Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551), #4346) |
 | D62 | Leading warmth is measured and reported, never charged. Error is reported stratified by the axes the law is linear in. | 2026-09-18 |
