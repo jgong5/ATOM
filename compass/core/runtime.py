@@ -214,6 +214,8 @@ class LPRuntime:
         # without walking every message the run has brought.
         self.unread: dict[str, set[int]] = {ch: set() for ch in into}
         self.unhandled: dict[str, int] = dict.fromkeys(into, 0)
+        # Channels into it whose XSUB closed in the run (`WrappedSocket.close`).
+        self.closed: set[str] = set()
         self.inline = tuple(c for c in into if table.recv_mode(c) is ReceiveMode.INLINE)
         self.threaded = tuple(
             c for c in into if table.recv_mode(c) is ReceiveMode.THREAD
@@ -851,6 +853,9 @@ class LPRuntime:
                         self.unread[ch].add(seq)
                     if seq not in self.handled[ch]:
                         self.unhandled[ch] += 1
+                    if ch in self.closed:  # zmq drops a message to a closed socket
+                        self.unread[ch].discard(seq)
+                        self.count_done_locked(ch, seq)
                 self.unreleased.pop((ch, seq), None)
                 for w in self.wakes.values():
                     if w.channels is None or ch in w.channels:
@@ -1079,9 +1084,14 @@ class WrappedSocket:
         """pyzmq's `close`. An XSUB in the run first sends its header alone: zmq
         tells an XPUB nothing while another LP stays subscribed, and the XPUB
         hands nothing up. Unstamped, since the XPUB never releases it: a stamped
-        one would stay unhandled on the XPUB's clock. Closing again does nothing."""
+        one would stay unhandled on the XPUB's clock. Its channels into its LP
+        close with it: a publish the XPUB stamped there before it read the leave
+        counts as handled once released, as zmq drops it. Closing again does
+        nothing."""
         if self.raw.type == zmq.XSUB and self.rt.in_run and not self.raw.closed:
             self.raw.send(pickle.dumps((*self._out([]), None, None)))
+            with self.rt.lock:
+                self.rt.closed.update(c for c in self.into if c in self.rt.released)
         getattr(self, "aio", self.raw).close(linger)  # asyncio's, not its shadow
 
     def _out(self, frames: list) -> tuple[str, ...]:

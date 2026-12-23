@@ -7,6 +7,8 @@ its sender's channel. Each socket is made and named through
 `compass.core.zmq_shim`, as an adapter's are, its address recorded with each
 kind it carries."""
 
+import math
+
 import pytest
 import zmq
 
@@ -30,16 +32,21 @@ def ctx():
     ctx.destroy(linger=0)
 
 
-@pytest.fixture
-def table():
+def _table(down0="inline"):
+    """Every channel inline, but `down0`'s receive mode for DOWN[0]."""
     registry = LpRegistry()
     for lp in (HUB, *PEERS):
         registry.register(lp)
     table = ChannelTable(registry)
     for r, peer in enumerate(PEERS):
-        table.declare(DOWN[r], HUB, peer, L, "inline")
+        table.declare(DOWN[r], HUB, peer, L, down0 if r == 0 else "inline")
         table.declare(UP[r], peer, HUB, L, "inline")
     return table
+
+
+@pytest.fixture
+def table():
+    return _table()
 
 
 def _lp(table, lp, *grants):
@@ -246,3 +253,33 @@ def test_an_xpub_stops_publishing_to_an_lp_whose_xsub_closed_in_the_run(ctx, tab
     with pytest.raises(RuntimeError, match=f"^{DOWN[0]}, {DOWN[1]}: a publish in"):
         call(xpub.send, b"START_DP_WAVE")
     assert len(hub.send_log) == 1
+
+
+def test_a_publish_before_the_xpub_reads_a_leave_holds_no_closed_lp(ctx):
+    """The XPUB stamps a publish on the channel of an LP whose leave it has not
+    read; that LP's release of it, which zmq dropped, counts as handled."""
+    table = _table(down0="thread")  # a release there waits until it is handled
+    hub, call = _lp(table, HUB)
+    peers = [_lp(table, p, (2 * L, {DOWN[r]: [(0, L)]})) for r, p in enumerate(PEERS)]
+    kinds = ("up#dp0", "up#dp1", "down#dp0", "down#dp1")
+    xpub = _socket(ctx, hub, kinds, zmq.XPUB, True, XPUB_VERBOSE=1)
+    xsubs = [
+        _socket(ctx, rt, (f"up#dp{r}", f"down#dp{r}"), zmq.XSUB, False)
+        for r, (rt, _) in enumerate(peers)
+    ]
+    for xsub in xsubs:
+        xsub.send(b"\x01")
+    assert [xpub.recv_multipart() for _ in xsubs] == [[b"\x01"]] * 2
+    for rt in (hub, *(rt for rt, _ in peers)):
+        rt.start_run()
+
+    (peer0, peer0_call), (peer1, peer1_call) = peers
+    peer0_call(xsubs[0].close, 0)
+    assert xpub.raw.poll(5000)  # its leave is there, unread
+    call(xpub.send, b"START_DP_WAVE")
+    assert hub.send_log == [(DOWN[0], 0, L), (DOWN[1], 0, L)]
+    assert peer0_call(peer0.next_event, math.inf) == 2 * L
+    assert peer0.now == 2 * L and peer0.handled[DOWN[0]] == {0}
+    assert peer0.unhandled[DOWN[0]] == 0 and not peer0.unread[DOWN[0]]
+    assert peer1_call(xsubs[1].recv) == b"START_DP_WAVE"
+    assert peer1.handled[DOWN[1]] == {0}
