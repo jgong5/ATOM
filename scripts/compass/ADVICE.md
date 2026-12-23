@@ -109,6 +109,7 @@ Take each field from what the user asks for:
 | `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
 | `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)) |
+| `seeds` | left out, unless the user compares send orders, as a routing what-if's paired seeds: a list of send-order seeds, such as `[0, 1, 2, 3]`. Each point then runs once per seed, its client under `COMPASS_HARNESS_SEND_ORDER_SEED` and a P/D deployment's router LP seeded from it; a space with a point offloading to an lmcache server takes none |
 
 Then the configurations. One dimension whose values are whole configurations, as
 the DeepSeek-V4-Pro template's `config`, fits any list of configurations. Several
@@ -305,7 +306,8 @@ it has ended, so the simulation prints nothing until its last point ends:
    `OUT/runs/<point>/point.json` appears as each point finishes. At the end,
    each prints `<point>: finished in <dir>, <s> CPU s`, or `failed after 2
    tries` with each try's reason, then a total line. A rerun skips a finished
-   point.
+   point. Under `seeds`, each seed's run is `OUT/runs/<point>-s<seed>/`,
+   printed as `<point> seed <seed>`.
 4. **The results**, in `OUT/results.json`: the SLO, the backend and the result
    table, each row with its SLO mark; the printed lines add the command that
    makes what each coverage report lacks. Nothing is recommended.
@@ -497,6 +499,10 @@ No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
 beside its covered load, and a row on a side pair's laws each side's verdict and
 its figures past 5% ([xPyD](#xpyd-x-prefill-and-y-decode-instances)).
+Under `seeds`, a row's metrics are its seeds' means, each shown before each
+seed's value, such as `512.3 (s0 498.1, s1 526.5)`; the mark and the frontier
+read the means, and a seed's coverage report or failed run is the row's, named
+by its seed.
 
 **The dashboard.** The same run writes `OUT/dashboard.html` and prints
 `the dashboard in OUT/dashboard.html`: one static page of the search, opened
@@ -726,7 +732,9 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   <m>: ...`. A deployment's bound is the lesser of that and its estimated
   throughput per GPU times 1 plus the estimate's margin; one skipped by the
   estimate's bound reads `its bound <b> at most B*, <point>'s: closed-loop
-  <b1>, estimate <b3>`.
+  <b1>, estimate <b3>`. Below c = 64 (`bounds.BOUNDED_FROM`) neither bound
+  skips anything: after its margins the cell prints `below c = 64, ...,
+  neither the closed-loop nor the estimate's bound skips anything`.
 - **The walk.** Rounds of three open deployments, each within 1 + s, not
   simulated, its bound above B\* or with no B\* yet, the highest estimated
   throughput per GPU first, until none is open. After a round in which no
@@ -743,7 +751,8 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 - **The ceiling.** A cell simulates at most 12 points. Stopped there with a
   deployment still open, it prints `the walk stopped at the 12-point
   ceiling: each open deployment is not proven`, each such one reading `open
-  at the 12-point ceiling, not proven: its bound <b>`. Where no simulated
+  at the 12-point ceiling, not proven: its bound <b>`, below c = 64 `no
+  bound below c = 64; estimated <e> a GPU`. Where no simulated
   point meets the SLO, one left open there may still meet it: the walk took
   each side it had not tried first, not every deployment.
 - **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
@@ -765,7 +774,9 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   prices lowered by its margin:`, each layout `open` first, highest bound
   first, each with its pair's command to calibrate on the user's yes (step
   3); then `no bound`, with why ROOF_OUT holds no start of a pair; `bounded
-  out`, at most B\*; and `past 1 + s`, with its least binding ratio. A
+  out`, at most B\*; and `past 1 + s`, with its least binding ratio. Below
+  c = 64 a layout within 1 + s reads `open, no bound below c = 64, at
+  <point>`. A
   layout lacking a law that pairs with nothing within the budget gets no
   line. Refused by name: with `--layouts`, on a space with no budget or on
   the step roofline, and where ROOF_OUT's search is not on the step

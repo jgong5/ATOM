@@ -22,9 +22,10 @@ the others, each with its point, output and concurrency:
 - the stability margin: the largest binding ratio less 1 among the points
   that met the SLO;
 - the estimate's margin: the worst simulated over estimated throughput less
-  1 among the points within 1 + s, s the larger of the stability margin and
-  `bounds.MARGINS`' (``stability``);
-- the closed-loop margin: the worst simulated over B1 less 1 among all.
+  1 among the points at `bounds.BOUNDED_FROM` and up within 1 + s, s the
+  larger of the stability margin and `bounds.MARGINS`' (``stability``);
+- the closed-loop margin: the worst simulated over B1 less 1 among the
+  points at `bounds.BOUNDED_FROM` and up, below which neither bound skips.
 
 Each is 0 at least. FILE, the ``--out``, gets the points and the margins as
 JSON. It sets no margin.
@@ -44,9 +45,9 @@ SAID = {
     "stability": ("the stability margin", "the largest binding ratio meeting the SLO"),
     "estimate": (
         "the estimate's margin",
-        "the worst simulated over estimated throughput within 1 + s",
+        "the worst simulated over estimated throughput within 1 + s at c >= {}",
     ),
-    "closed-loop": ("the closed-loop margin", "the worst simulated over B1"),
+    "closed-loop": ("the closed-loop margin", "the worst simulated over B1 at c >= {}"),
 }
 
 
@@ -161,14 +162,16 @@ def _rated(one: dict, throughput, estimate, loop) -> dict:
 
 def margins(points: list, stability: float) -> dict:
     """The stability, the estimate's and the closed-loop margins over
-    `points`, those with a throughput and no refusal, by name, s the larger
-    of the stability margin and `stability`."""
+    `points`, those with a throughput and no refusal, the last two over those
+    at `bounds.BOUNDED_FROM` and up, by name, s the larger of the stability
+    margin and `stability`."""
     counted = [p for p in points if p["throughput"] is not None and not p["refusal"]]
     held = {"stability": _worst([p for p in counted if p["met"]], "ratio")}
     s = max(held["stability"]["value"], stability)
-    within = [p for p in counted if p["ratio"] <= 1 + s]
+    bounded = [p for p in counted if p["concurrency"] >= bounds.BOUNDED_FROM]
+    within = [p for p in bounded if p["ratio"] <= 1 + s]
     held["estimate"] = _worst(within, "over_estimate") | {"s": s}
-    held["closed-loop"] = _worst(counted, "over_closed_loop")
+    held["closed-loop"] = _worst(bounded, "over_closed_loop")
     return held
 
 
@@ -204,7 +207,7 @@ def lines(points: list, held: dict) -> list[str]:
         said.append(head)
     for name, m in held.items():
         called, what = SAID[name]
-        line = f"{called} {m['value']:.3f}: {what}"
+        line = f"{called} {m['value']:.3f}: {what.format(bounds.BOUNDED_FROM)}"
         if name == "estimate":
             line += f", s {m['s']:.3f}"
         if m["point"] is None:

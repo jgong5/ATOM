@@ -179,15 +179,27 @@ def _decode_asks(pd, seq_factory, tid, t):
     return y, t + L
 
 
-def _answers(pd):
-    """The answers frontend-P has taken so far: ``(channel, arrival, seq,
-    transfer id)``, each as its header stamped it."""
-    deadline = time.monotonic() + 0.2
-    while time.monotonic() < deadline:
-        if pd.frontend.poll(10):
-            hdr, payload = pd.frontend.recv_multipart()
-            pd.answers.append((*pickle.loads(hdr), payload.decode()))
+def _answers(pd, expected):
+    """The answers frontend-P has taken: ``(channel, arrival, seq, transfer
+    id)``, each as its header stamped it. Prefill's socket connects before
+    frontend-P binds, so its first answer waits for zmq's reconnect: this
+    waits up to 5 s for `expected` answers, then until 0.2 s pass with none
+    more, so one past `expected` shows."""
+    deadline = time.monotonic() + 5.0
+    while len(pd.answers) < expected and time.monotonic() < deadline:
+        _take_answer(pd, 10)
+    while _take_answer(pd, 200):
+        pass
     return pd.answers
+
+
+def _take_answer(pd, timeout_ms):
+    """Takes one answer that reaches frontend-P within `timeout_ms`."""
+    if not pd.frontend.poll(timeout_ms):
+        return False
+    hdr, payload = pd.frontend.recv_multipart()
+    pd.answers.append((*pickle.loads(hdr), payload.decode()))
+    return True
 
 
 def test_an_early_request_prefills_before_decode_s_write_request_and_writes_from_it(
@@ -199,7 +211,7 @@ def test_an_early_request_prefills_before_decode_s_write_request_and_writes_from
     pd.p.add(x)
     batches = [_forward(pd.p, pd.rt_p, t) for t in (1.0, 2.0, 3.0)]
     assert [list(b.context_lens) for b in batches] == [[16], [32], [40]]
-    assert _answers(pd) == [(ANSWER, L, 0, tid)], "answered as its first chunk is"
+    assert _answers(pd, 1) == [(ANSWER, L, 0, tid)], "answered as its first chunk is"
     assert conn._pool_pages == pd.p.block_manager.kv.num_usable_blocks
     send, pair, *_ = conn._sends[x.id]
     assert pair is None and not send.writes, "no one reads it yet"
@@ -226,7 +238,7 @@ def test_an_early_request_prefills_before_decode_s_write_request_and_writes_from
     pd.d._update_from_kv_xfer_finished(KVConnectorOutput())
     pd.d.schedule()
     assert y.status is SequenceStatus.RUNNING
-    assert len(_answers(pd)) == 1
+    assert len(_answers(pd, 1)) == 1
 
 
 def test_an_early_request_past_the_rule_waits_unanswered_until_pins_drain(
@@ -247,7 +259,7 @@ def test_an_early_request_past_the_rule_waits_unanswered_until_pins_drain(
     for t in (2.0, 3.0, 60.0):
         _forward(pd.p, pd.rt_p, t)
     assert z.id not in conn._sends and z.status is SequenceStatus.WAITING
-    assert len(_answers(pd)) == 1 and not conn._waiting, "no admission clock"
+    assert len(_answers(pd, 1)) == 1 and not conn._waiting, "no admission clock"
 
     _, a = _decode_asks(pd, seq_factory, "early-x", 61.0)
     _at(pd.rt_p, a, **{REQ: [(0, a)]})
@@ -258,7 +270,7 @@ def test_an_early_request_past_the_rule_waits_unanswered_until_pins_drain(
         assert t < a + 5.0
     _, pair, *_ = conn._sends[z.id]
     assert pair is None and "early-z" in conn._early
-    assert len(_answers(pd)) == 2 and conn._pinned == len(z.block_table)
+    assert len(_answers(pd, 2)) == 2 and conn._pinned == len(z.block_table)
 
 
 def test_an_early_source_aborted_before_its_write_request_fails_decode_s_read(
@@ -300,7 +312,7 @@ def test_a_taken_back_early_allocation_unpins_and_is_not_answered(early):
     assert conn._pinned == 0 and not conn._early and x.id not in conn._sends
     assert not conn._unanswered and conn.admission_ready(x)
     conn.note_scheduled_tokens({x.id: x}, [16])
-    assert _answers(early) == []
+    assert _answers(early, 0) == []
 
 
 def test_a_source_is_answered_once_on_the_first_batch_that_prefills_it(early):
@@ -310,10 +322,10 @@ def test_a_source_is_answered_once_on_the_first_batch_that_prefills_it(early):
     x.block_table = list(range(10))
     conn.update_state_after_alloc(x)
     conn.note_scheduled_tokens({x.id: x}, [0])
-    assert _answers(early) == []
+    assert _answers(early, 0) == []
     conn.note_scheduled_tokens({x.id: x}, [16])
     conn.note_scheduled_tokens({x.id: x}, [16])
-    assert _answers(early) == [(ANSWER, L, 0, "early-once")]
+    assert _answers(early, 1) == [(ANSWER, L, 0, "early-once")]
 
 
 def test_a_request_with_state_waits_for_a_slot_no_early_source_pins(early):

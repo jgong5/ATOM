@@ -2352,9 +2352,14 @@ at the forward's call, its launch after `W_recv` waits for the metadata's arriva
 the tensors', and a non-last stage sends at its launch end (#1324).
 The gate charges a PP record's stages together, step by step, and predicts both waits
 between them that ATOM's stage loops hold outside the recurrence: the head's
-`recv_tokens` before it schedules, released at the last stage's exit of forward `n - pp`
+`recv_tokens` before it schedules, released at the last stage's exit of forward `n - c`
 or of a later output forward holding a request it schedules, and a downstream stage's
 `recv_metadata`, released at the head's call ([#1325](https://github.com/jgong5/ATOM/issues/1325)).
+`c` is the head's cap on forwards in flight, ATOM's `pp_max_inflight`: the stage count
+`pp`, twice it over the HIP IPC stage boundary, or `ATOM_PP_MAX_INFLIGHT`. A pipelined
+record's engine files state it, and a record without it reads `pp`
+([#4736](https://github.com/jgong5/ATOM/issues/4736)); R6's `forward_vars` ring keeps `pp`
+slots.
 On a machine spec's carriers it prices each send as `StageSends` does (`15` D91): the
 receive posted at the prepare end plus `W_recv`, the RCCL parts behind the previous
 frame's, the receiver's device end and its own send's hold, and a sender's device start
@@ -2593,6 +2598,12 @@ an additive change at an existing site. So a simulated run passes uvicorn a stdl
 class through `loop="module:Class"`, where `main` in `api_server.py` already chooses the
 loop. Only the loop implementation changes; processes, threads and the serving topology
 do not (D1), and the frontend's service times come from the model, not from the wall.
+
+ATOM's gRPC server is the one exception to D1 here (`23` D176). In a real run it serves
+grpc.aio on a stdlib loop of its own in thread `AtomGrpcServer`; on a simulated gRPC run its
+servicer's handlers move onto this loop, the frontend LP's one clock owner, while its wire
+keeps that thread and loop, handing each message it reads to this loop and writing each one
+the servicer sends.
 
 ### Control commands
 
@@ -4054,6 +4065,11 @@ get disabled — not virtualized.
 
    A single deployment (M1's stage 1 and M2's first gate, no router) uses the same carriers.
 
+   Over ATOM's gRPC Session (`--atom-grpc-session`, `23` D177 and D178) no header reaches P
+   or D: the router is LP `router` at any instance count, a request's and a relay's stamps
+   ride each leg's `kv_transfer_params`, D's outputs take seqs in their Session's order,
+   and a cancel still goes over HTTP.
+
 **Under `--dp-aware`, or with several instances per role, the router is an LP.** With several
 instances per role, or `--dp-aware`, every policy this router ships
 (`atom/mesh/src/policies/`) reads state that changes over time:
@@ -4433,11 +4449,11 @@ Ordered by how much they could cost.
 | D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound); revised 2026-12-12 (#4748: `store_paired`, the Store's calls in pairs) |
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
-| D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time | 2026-09-28 |
+| D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time; on a gRPC run ATOM's gRPC servicer joins that loop, its wire keeping its own thread (`23` D176) | 2026-09-28; revised 2026-12-23 |
 | D6 | KV transfer is simulated through a connector registered in the existing factory, reproducing Mooncake (what ATOM's PD CI deploys) through scheduler-side hooks only; a rank pair's writes queue on its link, or, where the link states the NIC's rate, the writes into one decode rank share its NIC, decode timing every write into it and prefill its own | 2026-09-18; revised 2026-09-28; link sharing 2026-10-16 (#1157); first-write setup 2026-10-16 (#1172); per-pair links kept under RDMA 2026-11-09 (#1179); fan-in on a decode rank's NIC 2026-11-30 (#4307) |
 | D6.1 | The lmcache MP server is LP `lmcache`, a Compass stand-in on the real ZMQ channels with a content index and two stations; a store or load completes as a stamped reply that the step loop takes in timestamp order; a blocking lookup is a request and reply whose wait is an idle point; inside a DP group each member parks before its forward, amending member join rules 1, 2 and 5, and the last park releases every member at the group's time; it sizes a chunk and the state image from its deployment's published plan before its first job, and its transfer channels are one per DP rank | 2026-10-16 (#1087, #1162); revised 2026-11-17 (#3687) |
 | D6.2 | A shared Mooncake Store's master is LP `mooncake_store`, a Compass stand-in holding objects, leases and Mooncake's eviction, its loop LP `lmcache`'s factored; each rank's lookups and renewals are requests and replies on its lookup channel, a renewal's wait an idle point with D6.1's park in a DP group; each rank's saves and loads are priced on its own lanes (`03` D13.1), a put sent as the save is queued carrying its priced start and end; ATOM's scheduler half runs as real code; the code is `dsv41/dev`'s | 2026-11-19 (#3762); revised 2026-11-24 (#3799) |
-| D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228); under a chunked transfer a request goes to prefill and decode in one turn and prefill's reply is drained (#4383) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26, 2026-12-02 |
+| D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228); under a chunked transfer a request goes to prefill and decode in one turn and prefill's reply is drained (#4383); over ATOM's gRPC Session the router is always LP `router` and its stamps ride each leg's `kv_transfer_params` (`23` D177, D178) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26, 2026-12-02, 2026-12-23 |
 | D8 | Arrivals are messages in transit, covered by the send and receive counts for closed and open workloads alike; the arrival timestamp rides the `tracestate` header | 2026-09-18; revised 2026-09-28 |
 | D9 | The ATOM diff is enumerated (~1,980 lines with tests) and completeness enforced by test rather than by review; ATOM's own suite is the gate (`08` D43.1) | 2026-09-18; revised 2026-09-28 |
 

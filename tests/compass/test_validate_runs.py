@@ -455,7 +455,10 @@ def test_a_cell_record_and_run_wrote_grades_as_the_one_cctraces_sim_wrote(tmp_pa
 @pytest.mark.parametrize(
     "entries, reason",
     [
-        ({"skip": ["E"]}, r"it skips host segments \['E'\], a what-if run"),
+        (
+            {"run_file": {"step_linear": {}, "host": {"laws": {}, "skip": ["E"]}}},
+            r'it is a what-if run, which no real run can match: host\.skip \["E"\]',
+        ),
         (
             {"run_file": {"step_linear": {}}},
             "its run file has no host laws, so it prices no host time",
@@ -603,7 +606,7 @@ def test_real_cctraces_sim_cells_grade_whatever_run_file_they_were_handed(
     assert grade(real, simulated) == report
 
     (simulated / "run.json").write_text(json.dumps(run))
-    with pytest.raises(ValueError, match="/sim (is not graded|skips host segments)"):
+    with pytest.raises(ValueError, match="/sim is not graded"):
         grade(real, simulated)
 
 

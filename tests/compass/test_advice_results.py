@@ -19,8 +19,9 @@ from types import SimpleNamespace
 
 import platforms
 import pytest
-from test_advice_check import resolved, starts
-from test_advice_simulate import simulating, stubbed  # noqa: F401  the fixtures
+from test_advice_check import NETWORK, resolved, starts
+from test_advice_reuse import law, law_file
+from test_advice_simulate import searched, simulating, stubbed  # noqa: F401
 from test_calibrate import _path, _tree
 from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT
@@ -874,3 +875,95 @@ def test_a_4p3d_row_names_its_shape_router_each_side_s_share_covered_load_and_pa
     # The one-node row names none of them.
     assert (s["shape"], s["router"], s["shares"], s["paired"]) == (None,) * 4
     assert printed["s-c512"].split(" | ")[-4:] == ["-"] * 4
+
+
+#: `client.sh` against a simulated server, over `test_advice_simulate`'s stub
+#: client: the stub's run, then the run `made` for its directory copied over
+#: it, its export naming the send-order seed it ran under, as client.sh's does.
+SEEDED_CLIENT = """#!{python}
+import json, os, shutil, subprocess, sys
+from pathlib import Path
+
+at = Path(sys.argv[1])
+if code := subprocess.run([{stub!r}, *sys.argv[1:]]).returncode:
+    sys.exit(code)
+shutil.copytree(Path({made!r}) / at.name, at, dirs_exist_ok=True)
+export = at / "artifacts" / "client_run.json"
+seed = {{"send_order_seed": os.environ["COMPASS_HARNESS_SEND_ORDER_SEED"]}}
+export.write_text(json.dumps(json.loads(export.read_text()) | seed))
+"""
+
+
+def test_a_seeded_1p1d_space_runs_each_point_per_seed_and_its_row_gives_each_mean_and_value(
+    tmp_path, simulating, monkeypatch, capsys  # noqa: F811
+):
+    """The named result: a 1P1D space at seeds 0 and 1, each seed's run a
+    `made` export, seed 1's at c1 twice as slow; at c4 seed 1's a coverage
+    report; at c8 seed 1's client fails. Its SLO, TTFT p90 at most 1.6 times
+    `TTFT`, seed 1 at c1 misses alone, and their mean meets."""
+    monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
+    publish_readings(tmp_path / "store", simulating.config)
+    law_file(tmp_path, law(simulating, relay=True))
+    sides = {"prefill": (1, 1), "decode": (1, 1)}
+    given = {"p-c1-s1": {"scale": 2.0}, "p-c4-s1": {"summary": COVERAGE}}
+    for n in (1, 4, 8):
+        for seed in "01":
+            name = f"p-c{n}-s{seed}"
+            made(tmp_path / "made" / name, n, sides=sides, **given.get(name, {}))
+    client, stub = tmp_path / "seeded", str(simulate.CLIENT)
+    prepared = str(tmp_path / "made")
+    text = SEEDED_CLIENT.format(python=sys.executable, stub=stub, made=prepared)
+    client.write_text(text)
+    client.chmod(0o755)
+    monkeypatch.setattr(simulate, "CLIENT", client)
+    monkeypatch.setenv("STUB_CLIENT_FAIL", "p-c8-s1")
+    block = {"deployment": "1p1d", "env": {"STUB_BOTH": "1"}}
+    fields = {"seeds": [0, 1], "slo": {"max_ttft_p90_s": 1.6 * TTFT}}
+
+    searched(
+        tmp_path, {"p": block}, network=NETWORK, concurrency=[1, 4, 8], fields=fields
+    )
+
+    out = tmp_path / "out"
+    exports = sorted(out.glob(f"{simulate.RUNS}/*/{curves.CLIENT_RUN}"))
+    stated = {e.relative_to(out).parts[1]: json.loads(e.read_text()) for e in exports}
+    assert {run: e["send_order_seed"] for run, e in stated.items()} == {
+        f"p-c{n}-s{seed}": seed for n in (1, 4) for seed in "01"
+    } | {"p-c8-s0": "0"}
+    held = rows(json.loads((out / results.RESULTS).read_text()))
+    assert list(held) == ["p-c1", "p-c4", "p-c8"]
+    c1, tpg = held["p-c1"], TOKENS / 11.65 / 2
+    each = c1["seeds"]
+    assert list(each) == ["0", "1"]
+    assert each["0"]["throughput per GPU"] == pytest.approx(tpg)
+    assert each["1"]["throughput per GPU"] == pytest.approx(tpg / 2)
+    assert (each["0"]["p90 TTFT"], each["1"]["p90 TTFT"]) == pytest.approx(
+        (TTFT, 2 * TTFT)
+    )
+    for metric in results.METRICS:
+        mean = (each["0"][metric] + each["1"][metric]) / 2
+        assert c1[metric] == pytest.approx(mean, rel=1e-12), metric
+    assert (c1["slo_mark"], c1["slo_met"], c1["refusal"]) == ("met", True, None)
+    assert c1["run"] == str(out / simulate.RUNS / "p-c1-s0")
+    c4 = held["p-c4"]
+    assert c4["refusal"] == f"seed 1: coverage report: {REFUSED}, 3 times"
+    assert (c4["grading"], c4["frontier"]) == ("coverage report", False)
+    c8 = held["p-c8"]
+    assert c8["refusal"].startswith(
+        "seed 1 failed after 2 tries: client: aiperf: exited 1; see "
+    )
+    assert (c8["throughput per GPU"], c8["slo_mark"], c8["seeds"]) == (None,) * 3
+    printed = capsys.readouterr().out
+    # Each metric's cell: the mean, then each seed's value, as the column shows one.
+    shown, ttft = (
+        "{} (s0 {}, s1 {})".format(
+            *(results.METRICS[m][1].format(r[m]) for r in (c1, each["0"], each["1"]))
+        )
+        for m in ("throughput per GPU", "p90 TTFT")
+    )
+    (line,) = [x for x in printed.splitlines() if x.startswith("p | 1 | ")]
+    assert line.startswith(f"p | 1 | {shown} | ") and f" | {ttft} | " in line
+    with capsys.disabled():
+        for run, export in stated.items():
+            print(f"\n{run}: send_order_seed {export['send_order_seed']}", end="")
+        print(f"\n{line}")

@@ -406,8 +406,8 @@ def prefill_decode_table(
 
     Requests enter at frontend-P and the stream leaves from frontend-D. Four
     paths cross the router -- the request, the stream, the relay from
-    frontend-P to frontend-D and frontend-P's refusal to traffic, ``answer``
-    (`carriers.answer_channel`), which `chunked` has not -- and each carries
+    frontend-P to frontend-D, which `chunked` has not, and frontend-P's refusal
+    to traffic, ``answer`` (`carriers.answer_channel`) -- and each carries
     its per-request forward cost `router_s`. Without `router_in_s` the router
     has no choice to make, so it is not a process of its own and each path is
     one channel. With it the router
@@ -524,9 +524,7 @@ def prefill_decode_table(
             for p in ps
             for d in ds
         ]
-        paths += [
-            (f"frontend-{p}", "traffic", "answer", stream_s + router_s) for p in ps
-        ]
+    paths += [(f"frontend-{p}", "traffic", "answer", stream_s + router_s) for p in ps]
     # Each deployment's engine LPs and their channels to its frontend.
     engines, rows = {}, []
     for s in ps + ds:
@@ -834,10 +832,12 @@ def least_output_step(run: dict) -> float:
     """The least device seconds the run file's prefill cost backend charges a
     step that produces output (`CostBackend.least_output_step_s`), alike in
     every process: a step linear law's, the least over its laws that hold a
-    prefill vector; 0 s under ``step_roofline``, whose roofline only an
-    engine's meta build can price, under any other backend, and on a
-    pipelined prefill side, whose stages promise nothing."""
+    prefill vector, times the prefill side's device time factor where the run
+    file states one (`device_time_factor.KEY`); 0 s under ``step_roofline``,
+    whose roofline only an engine's meta build can price, under any other
+    backend, and on a pipelined prefill side, whose stages promise nothing."""
     from compass.cost.deployment import Deployment
+    from compass.cost.device_time_factor import KEY
     from compass.pricing import build_backend
 
     if run.get("step_roofline") or STEP_LINEAR not in run or _pp(run, "P") > 1:
@@ -845,9 +845,11 @@ def least_output_step(run: dict) -> float:
     laws = (
         run[STEP_LINEAR] if isinstance(run[STEP_LINEAR], list) else [run[STEP_LINEAR]]
     )
+    factor = {KEY: run[KEY]} if KEY in run else {}
+    prefill = Deployment(side="P")
     return min(
         (
-            build_backend({STEP_LINEAR: law}, Deployment()).least_output_step_s()
+            build_backend({STEP_LINEAR: law, **factor}, prefill).least_output_step_s()
             for law in laws
             if law.get("prefill")
         ),

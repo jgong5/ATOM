@@ -36,6 +36,15 @@ refusal is a coverage report, every other ungraded.
   lacks; a point whose simulation failed, with why; and one whose run directory
   cannot be read. These three have no metrics and no mark.
 
+A point run under SPACE's ``seeds`` reads each seed's run directory as above:
+its metrics, pricing-method shares and extrapolated share are their means over
+the seeds, None where a seed has none, its SLO mark and the frontier read
+those means, and its row keeps each seed's own, ``seeds``, which the table
+shows after each metric's mean; a seed's coverage report makes it one, its
+refusal named by the seed. A seed that failed or whose directory cannot be
+read leaves the point with no metrics, why named by the seed. The run its row
+names is its first seed's.
+
 A P/D point's row also names its shape, the arguments its router ran with,
 the words after ``--router --`` in the server command its point's record
 (`simulate.RAN`) holds, and per side its share, the concurrency over the
@@ -61,7 +70,8 @@ recommendation or a runner-up.
 
 `cells` does so for a budget space's cells, each its `size.Cell`: its
 record, no metric, in `SIZING` by concurrency; its lines, its levels or none
-within 1 + s, the margins in force, its pairs' inputs and judged
+within 1 + s, the margins in force, below `bounds.BOUNDED_FROM` that no
+bound skips, its pairs' inputs and judged
 deployments, its rounds, each simulated deployment with its layouts, counts,
 GPUs of the budget, placement and checks, joined by its point's name with
 its row's metrics and SLO mark, B* with its throughput per GPU read from its
@@ -69,7 +79,8 @@ row, each level its closed-loop bound skipped with its inputs, each bound a
 simulated point passed with both values, each other deployment with why it
 was not simulated, a bounded one with its estimate, and the ceiling. With
 the pairs lacking a law bounded (`Lacking`), each layout lacking a law is
-open, its highest bound above B*, with its pair's commands, highest bound
+open, its highest bound above B* or its cell below `bounds.BOUNDED_FROM`,
+with its pair's commands, highest bound
 first; with no bound, a pair of it having no start on the step roofline; or
 bounded out, with the deployment holding its highest bound; or past 1 + s,
 with its least binding ratio; each in the record too. Last, among the
@@ -342,6 +353,12 @@ def _walked(c: int, record: dict, rows: dict) -> list[str]:
             for k, m in margins.items()
         ),
     ]
+    if not record["bounded"]:
+        said.append(
+            f"below c = {bounds.BOUNDED_FROM}, the least concurrency their margins"
+            " were measured at, neither the closed-loop nor the estimate's bound"
+            " skips anything"
+        )
     for pair, one in record["pairs"].items():
         said += [f"pair {pair}:", *(f"  {line}" for line in size.lines(one))]
     said.append("rounds:")
@@ -378,6 +395,8 @@ def _walked(c: int, record: dict, rows: dict) -> list[str]:
         estimate = ""
         if bound := one.get("bounds"):
             estimate = f"; estimated {bound['estimate'] / each:,.0f} a GPU"
+        elif "estimate" in one:
+            estimate = f"; estimated {one['estimate']:,.0f} a GPU"
         said.append(f"  {_deployed(one, budget)}: {one['why']}{estimate}")
     if record["ceiling"]:
         said.append(
@@ -394,7 +413,8 @@ def _unlaid(lack: Lacking, best: str | None, star: float | None) -> list[dict]:
     commands; else with a pair the step-roofline search did not start, no
     bound, with why; else bounded out, with that deployment and B*'s point;
     else past 1 + s, with its least binding ratio. Open first, highest bound
-    first, then no bound, bounded out and past 1 + s."""
+    first, then no bound, bounded out and past 1 + s. In a cell not `bounded`
+    an open layout states no bound."""
     cell, laid = lack.cell, {}
     for pair, sides in lack.sides.items():
         for side, name in sides.items():
@@ -406,11 +426,12 @@ def _unlaid(lack: Lacking, best: str | None, star: float | None) -> list[dict]:
         within = [k for k in keys if bounds.within(cell.bound(k).ratio, cell.margins)]
         top = max(within, key=lambda k: cell.bound(k).least, default=None)
         unstarted = {p: lack.unstarted[p] for p in pairs if p in lack.unstarted}
-        if top and (star is None or cell.bound(top).least > star):
+        if top and (star is None or not cell.bounded or cell.bound(top).least > star):
             state = lack.states[top[0]]
             made = state["made_by"] or state.get("resumed_by", []) or state["why"]
             one |= {"state": "open", "pair": top[0], "pair_state": state["state"]}
-            one |= _bounded(cell, top) | {"made_by": made}
+            shown = _bounded(cell, top) if cell.bounded else {"point": cell.named(top)}
+            one |= shown | {"made_by": made}
         elif unstarted:
             one |= {"state": "no bound", "unstarted": unstarted}
         elif top:
@@ -448,6 +469,8 @@ def _unlaid_lines(laid: list) -> list[str]:
                 f"{one['closed-loop']:,.0f}, estimate {one['estimate']:,.0f})"
             )
         if one["state"] == "open":
+            if "bound" not in one:
+                at += f", no bound below c = {bounds.BOUNDED_FROM}, at {one['point']}"
             said.append(f"{at}; its pair {one['pair']}, {one['pair_state']}:")
             said += [f"    {c}" for c in one["made_by"]]
         elif one["state"] == "no bound":
@@ -547,6 +570,7 @@ def _row(
         "made_by": [],
         "laws": {side: v["run"] for side, v in laws.items() if "run" in v},
         "run": None,
+        "seeds": None,
     }
     if (shape := candidates[configuration]["deployment"]) != "single":
         # A pd point sizing planned shows its counts; one refused, none.
@@ -558,15 +582,25 @@ def _row(
     if held["state"] != "searchable":
         why = f"{held['state']}: {'; '.join(held['why'])}"
         return row | {"refusal": why, "made_by": held["made_by"]}
-    ran = outcome["points"][name]
-    if ran["state"] != "finished":
-        tried = f"failed after {ran['tries']} tries" if ran["tries"] else "not run"
-        return row | {"refusal": f"{tried}: {'; '.join(ran['why'])}"}
-    run = Path(ran["run"])
-    try:
-        row |= _measured(run)
-    except (OSError, ValueError) as unread:
-        return row | {"refusal": f"no metrics in {run}: {unread}"}
+    ran = simulate.runs(outcome["points"][name])
+    failed = []
+    for seed, one in ran.items():
+        if one["state"] != "finished":
+            tried = f"failed after {one['tries']} tries" if one["tries"] else "not run"
+            seeded = "" if seed is None else f"seed {seed} "
+            failed.append(f"{seeded}{tried}: {'; '.join(one['why'])}")
+    if failed:
+        return row | {"refusal": "; ".join(failed)}
+    measured = {}
+    for seed, one in ran.items():
+        run = Path(one["run"])
+        try:
+            measured[seed] = _measured(run) | {"run": str(run)}
+        except (OSError, ValueError) as unread:
+            return row | {"refusal": f"no metrics in {run}: {unread}"}
+    row |= measured[None] if None in measured else _pooled(measured)
+    # A seeded point's runs ran one deployment: its first seed's stands for it.
+    run = Path(next(iter(measured.values()))["run"])
     if row["shape"]:
         row["router"] = _router(run)
     if row["refusal"] and expansion["backend"] == compass_run.STEP_LINEAR:
@@ -623,6 +657,30 @@ def _router(run: Path) -> str:
     except (OSError, ValueError, KeyError):
         return "not stated"
     return shlex.join(server[server.index("--router") + 2 :])
+
+
+def _pooled(measured: dict) -> dict:
+    """A seeded point's fields from its runs' `measured` (`_measured`), by
+    seed: each metric's, each method's share's and the extrapolated share's
+    mean over the seeds, None where a seed has none; a coverage report where
+    a seed is one, its refusal each such seed's; and ``seeds``, `measured`."""
+    each = list(measured.values())
+
+    def mean(values: list):
+        return None if None in values else sum(values) / len(values)
+
+    pooled = {k: mean([m[k] for m in each]) for k in (*METRICS, "extrapolated_share")}
+    shares = [m["method_shares"] for m in each]
+    methods = (
+        None if None in shares else {g: mean([s[g] for s in shares]) for g in GROUPS}
+    )
+    refused = [f"seed {s}: {m['refusal']}" for s, m in measured.items() if m["refusal"]]
+    return pooled | {
+        "method_shares": methods,
+        "grading": "coverage report" if refused else "ungraded",
+        "refusal": "; ".join(refused) or None,
+        "seeds": measured,
+    }
 
 
 def _measured(run: Path) -> dict:
@@ -743,7 +801,7 @@ def _missed(row: dict, slo: dict) -> list[str]:
             missed.append(f"{metric} no value, bound {slo[bound]:g} {unit}")
         else:
             side = "under" if below else "over"
-            value = _shown(row, metric)
+            value = _shown({metric: row[metric]}, metric)
             missed.append(f"{metric} {value} {unit} {side} {slo[bound]:g} {unit}")
     return missed
 
@@ -759,8 +817,14 @@ def _dominates(a: dict, b: dict) -> bool:
 
 
 def _shown(row: dict, column: str) -> str:
-    """`row`'s `column` as the table shows it."""
+    """`row`'s `column` as the table shows it: a seeded row's metric as its
+    seeds' mean, then each seed's value."""
     value = row[column]
+    if column in METRICS and (seeds := row.get("seeds")):
+        each = ", ".join(
+            f"s{seed} {_shown(one, column)}" for seed, one in seeds.items()
+        )
+        return f"{_shown({column: value}, column)} ({each})"
     if value is None:
         return "-"
     if column in METRICS:

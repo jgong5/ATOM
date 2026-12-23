@@ -8,16 +8,19 @@ credit issue (``COMPASS_CLIENT_CREDIT_S``) beside the tip's aiperf send order
 
 - Each fired timer's task reads its scheduler fire order, and under the start
   model its order in aiperf's issue too.
-- The start model, which orders one instant's sends itself, refuses the
-  aiperf send order; the router refuses the connection pool beside it, whose
-  new-connection marks it does not stamp.
+- The start model takes the aiperf send order for one timer's or one trigger's
+  own sends (``test_harness_aiperf_start.py``); both come from their variables.
+  The router refuses the connection pool beside it, whose new-connection marks
+  it does not stamp.
 - Under a credit time a request takes its pooled connection at its issue,
   not at the instant aiperf sent it.
 
 No device; the start model's tests' clock and parameters."""
 
 import asyncio
+import json
 import math
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -31,9 +34,13 @@ from compass_harness.traffic_lp import (
     TrafficLP,
 )
 from compass_harness.transport import credit_key
-from test_harness_aiperf_start import GrantingClock, Runtime, _params
+from test_harness_aiperf_start import GrantingClock
 
-from compass_harness import router
+from atom.compass import clock_transport
+from atom.compass.clock import ClockAuthority
+from atom.compass.run import ENV as RUN_ENV
+from compass.engines.atom.topology import single_engine_table
+from compass_harness import ADDRESS_ENV, router
 
 
 def _fired(monkeypatch, on: bool) -> list:
@@ -81,16 +88,33 @@ def test_a_fired_task_reads_its_fire_order_and_under_the_model_its_issue(
         assert origins == [None, None, None]
 
 
-def test_the_start_model_refuses_the_aiperf_send_order(tmp_path):
-    model = StartModel(_params(tmp_path), SimpleNamespace())
+@pytest.mark.parametrize("order", ["", "aiperf"])
+def test_the_start_model_and_the_aiperf_send_order_come_from_their_variables(
+    tmp_path, monkeypatch, order
+):
+    run = {"admission_s": 0.54e-3, "ipc_s": 2.0**-10, "stream_s": 2.0**-9}
+    endpoint = f"inproc:test-start-model-{uuid.uuid4().hex}"
+    authority = ClockAuthority(single_engine_table(**run))
+    server = clock_transport.serve(authority, endpoint)
+    run_file = tmp_path / "run.json"
+    run_file.write_text(json.dumps({"clock_endpoint": endpoint, "bound_s": 1e6, **run}))
+    monkeypatch.setenv(RUN_ENV, str(run_file))
+    monkeypatch.setenv(ADDRESS_ENV, str(tmp_path / "lp"))
+    monkeypatch.setenv(ENV, "dsv41_cal1")
+    monkeypatch.setenv(SEND_ORDER_ENV, order)
 
     async def main():
-        with pytest.raises(ValueError, match=SEND_ORDER_ENV):
-            TrafficLP(
-                Runtime(), str(tmp_path / "lp"), aiperf_order=True, start_model=model
-            )
+        traffic = TrafficLP.from_env()
+        for task in (*traffic._tasks, traffic.done):
+            task.cancel()
+        traffic._pub.close(linger=0)
+        traffic._pull.close(linger=0)
+        return traffic.aiperf_order, type(traffic.start_model)
 
-    asyncio.run(main())
+    try:
+        assert asyncio.run(main()) == (order == "aiperf", StartModel)
+    finally:
+        server.close()
 
 
 def test_the_router_refuses_the_connection_pool_beside_the_start_model(monkeypatch):

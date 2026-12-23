@@ -56,12 +56,28 @@ What real aiperf leaves to the wall clock stays to the seed, what it does not
 is deterministic. The sends no timer fired carry their trigger (`triggered`): a
 phase start's dispatch (`phase_start`), or the return whose callback fanned them
 out (its credit's rank). Real aiperf issues one trigger's sends in its own code
-order, which is the rank order (CAL b48 / pb64 / b40 at t = 0: the conversation
-order; pbadd: every root / ``::sa:agent_NNN`` cluster), while independent
-triggers landing on one instant meet in the order the wall clock gives. So
-one instant's sends leave: those timers fired, in their order; then trigger by
-trigger in the traffic LP's seeded order of the triggers, each trigger's in
-rank order; a send with no trigger is a trigger of its own, as before.
+order, while independent triggers landing on one instant meet in the order the
+wall clock gives. So one instant's sends leave: those timers fired, in their
+order; then trigger by trigger in the traffic LP's seeded order of the triggers,
+each trigger's in rank order; a send with no trigger is a trigger of its own, as
+before.
+
+The rank order, by conversation, is that code order while each lane replays a
+conversation of its own and one trigger's sends in a lane are of one kind (CAL
+b48 / pb64 / b40 at t = 0: the conversation order; pbadd: every root /
+``::sa:agent_NNN`` cluster). aiperf walks its lanes (``AgenticReplayStrategy.
+_execute_warmup``, ``_start_accelerated_warmup``): with more lanes than the
+dataset has conversations, 393 in the recipes' cc-traces, the conversations
+start over, and lane 393's sends leave after lane 392's, not beside lane 0's.
+Within a lane it takes the root, then the subagents (``::sa:``), then the flat
+chains (``::fa:``) (``TrajectorySource._snapshot_for``), which ranks sort the
+other way round. The children a send starts as it is issued
+(``BranchOrchestrator.on_credit_issued``), then the rest of its lane, leave after
+the last lane's, not beside it. With ``COMPASS_HARNESS_SEND_ORDER=aiperf`` the
+sends of one timer or one trigger leave by their credits' numbers instead
+(`TrafficLP._issue_order`). aiperf numbers a credit as it issues it, so within
+one trigger the numbers are its code order; between two triggers they are the
+wall clock's, so they never order triggers.
 """
 
 import contextlib
@@ -94,15 +110,17 @@ def enabled() -> bool:
     return bool(os.environ.get(ENV))
 
 
-#: The tag `triggered` puts on ORIGIN: ``(TRIGGER, the trigger's rank)``.
+#: The tag `triggered` puts on ORIGIN: ``(TRIGGER, the trigger's rank)``, then
+#: the trigger's number where the sends go by number (`TrafficLP.hold`).
 TRIGGER = "T"
 
 
 @contextlib.contextmanager
-def triggered(rank: tuple):
+def triggered(rank: tuple, *number):
     """While inside, the sends this task makes, and the tasks it makes, carry
-    the trigger whose rank (shaped as `router.send_rank`'s) is `rank`."""
-    token = ORIGIN.set((TRIGGER, rank))
+    the trigger whose rank (shaped as `router.send_rank`'s) is `rank`, and whose
+    `number`, if given, tells it from another of that rank."""
+    token = ORIGIN.set((TRIGGER, rank, *number))
     try:
         yield
     finally:

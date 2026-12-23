@@ -98,9 +98,12 @@ PINNED = {
     "aiperf.timing.trajectory_source:TrajectorySource._snapshot_for": "01c859011e34d7d002c27c8b985f7d247168916b2da2e74bde8f82b514371ed0",
     "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy._build_handoff_trajectories": "75dc4d46289b7a5667333b3f762705aaeaf88a55aa2b66dfa74545f0e8a73208",
     "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy._build_session_for_trace": "2f67d9a0e6786baf71409b4423f17d1848884e39450cbd8d32c3ee427a89a871",
-    # A real run's services take that binding by fork (session_ids.bind_by_fork):
-    # the one start-method setting aiperf makes, and the service start.
+    # Every service starts by fork: a real run's, to take that binding
+    # (session_ids.bind_by_fork); a simulated run's, to pass aiperf's
+    # parent-death check (start_by_fork): the one start-method setting aiperf
+    # makes, its one caller, and the service start.
     "aiperf.cli_runner._process_setup:_configure_multiprocessing_start_method": "09f9ae3d4d97fec66f7c3559af51b638d51a8330cb9c6f2f2da9e18b9a3c5ceb",
+    "aiperf.cli_runner._single_run:_run_single_benchmark": "b4d42fbb0ee7e23bef8b221451e7a29194cfbc8b22bf21619eff4f9a6936a651",
     "aiperf.controller.multiprocess_service_manager:MultiProcessServiceManager.run_service": "555fbe13a7a51fd7797df905382a8f678752dbb4971bed8092c682d6a1c667ce",
     # The start model (COMPASS_HARNESS_AIPERF_START, aiperf_start) and the
     # connection pool: the sticky entries the router's overrides mirror and
