@@ -40,7 +40,8 @@ class Deployment:
     - `kv`: the KV cache dtype; `split_send_recv`, whether the expert
       all-to-all sends and receives apart (low latency).
     - `graphs`: the op-graph lookup the store answers; `price_list`, the
-      price list the run file names, loaded.
+      price list the run file names, loaded; `reach`, the reach table it
+      holds (`op_work.live_reach`), None for uniform routing.
     - `engine`: the engine config a step grid bundle is keyed by; `eager`,
       whether the engine runs eagerly; `bounds`, its scheduler bounds;
       `conditions`, the readings this run takes under an engine config.
@@ -70,6 +71,7 @@ class Deployment:
     split_send_recv: bool = False
     graphs: Callable | None = None
     price_list: Any = None
+    reach: Mapping | None = None
     engine: Mapping = dataclasses.field(default_factory=dict)
     eager: bool = False
     bounds: Mapping[str, int] = dataclasses.field(default_factory=dict)

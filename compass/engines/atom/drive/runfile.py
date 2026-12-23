@@ -12,8 +12,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``--step-grid KEY``, the store's root and a `step_grid_bundle` entry's key;
   ``--op-graph``, ``true``, and as ``price_list`` the fields of the
   `price_list` key this run's model, parallel layout, platform and ATOM
-  source name, when ``--store`` holds one there. Or none of them and
-  ``--step-roofline`` alone: the step roofline prices every step, its
+  source name, when ``--store`` holds one there, and with ``--reach FILE``
+  FILE's reach table as ``reach`` (`op_work.live_reach`). Or none of them
+  and ``--step-roofline`` alone: the step roofline prices every step, its
   ``backend`` stated (`named_backend`).
   A KEY is the token `Key.token` prints, resolved under ``--store``, or the
   fit's ``--out`` directory, or the copy there, which states it, read as the
@@ -134,6 +135,7 @@ def add_arguments(parser) -> None:
             given |= {"action": "append", "help": FIT_OUT + LAW_FILE}
         backend.add_argument(flag, dest=key, metavar="FILE", **given)
     backend.add_argument("--op-graph", dest=run.OP_GRAPH, action="store_true")
+    parser.add_argument("--reach", metavar="FILE", help="an op graph's reach table")
     parser.add_argument(
         "--host-laws",
         metavar="FILE",
@@ -350,6 +352,8 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
             out["backend"] = _backend(store.read(key))
         else:
             out["backend"] = _stated({run.OP_GRAPH: True})
+        if args.reach:
+            out[run.REACH] = json.loads(Path(args.reach).read_text())
     else:
         name = named
         tokens = getattr(args, name)
