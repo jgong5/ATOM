@@ -183,7 +183,7 @@ class TestTheClockSourceLint:
         )
 
     def test_the_lp_runtime_is_clean_today(self):
-        """The LP runtime sits outside `compass` and is on the simulated path."""
+        """The LP runtime is on the simulated path."""
         assert ClockSourceLint().check(compass.core.runtime.__file__) == (
             0,
             (
