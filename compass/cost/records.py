@@ -41,8 +41,10 @@ from urllib.parse import urlsplit
 from compass.cost.json_file import read_json, read_jsonl
 
 #: The files a recorded real run's frontend writes beside its step record:
-#: each served tokenizer call, and each HTTP request's intake stamps.
+#: each served tokenizer call, each HTTP request's intake stamps, and, when it
+#: serves gRPC, each stage of its Session calls (`run.grpc_stamps`).
 TOKENIZER_RECORD, INTAKE_RECORD = "tokenizer.jsonl", "intake.stamps"
+GRPC_RECORD = "grpc.stamps"
 #: Beside one of those, ``<name>.local`` names the file its lines are in until
 #: the server's stop moves them there (`run._LineFile`).
 LOCAL = ".local"
