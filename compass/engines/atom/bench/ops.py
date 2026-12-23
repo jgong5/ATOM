@@ -115,7 +115,8 @@ timed, for its pass as its forward's first reader fills it
 fills none; an object is rebuilt from its class
 and state as the capture's replay rebuilds one, its tensors built as any other
 argument's, its activations fresh on every copy, a lifted call's sequence a tuple,
-but a DeepSeek-V4.1 window ring (`RING`) as its layer's of the point's pool (`_ring`).
+but a DeepSeek-V4.1 window ring (`RING`) as its layer's of the point's pool (`_ring`),
+and a FlyDSL stream the stream current at each call (`_on_current_stream`).
 A leaf whose operator cannot run, or that copies to the host or with host
 memory ATOM keeps pageable (`_pageable`), refuses by name.
 On one GPU at a DP-attention layout, the runner is one DP rank's own, TP 1 and DP 1, the
@@ -343,9 +344,9 @@ PROG = "compass measure ops"
 COPIES = ("aten.copy_.", "aten.copy.", "aten._to_copy.", "aten.to.")
 #: The timing protocol's version; it changes whenever the operator a point
 #: times, a count below, the copies a graph reads, what a capture waits for,
-#: what a replay follows or the tensors a leaf binds
+#: what a replay follows or the tensors or stream a leaf binds
 #: change.
-PROTOCOL = 45
+PROTOCOL = 46
 WARMUPS = 3
 REPEATS = 20
 #: Calls a graph holds, and so the copies it cycles over at most. One count for
@@ -2463,7 +2464,7 @@ class Stub:
             with refused_together():
                 fn = self._comm_fused(op)
         else:
-            fn = _function(op["op"])
+            fn = _on_current_stream(_function(op["op"]))
         m = self.cold_copies.get(sig, n)
         self.loads, self.built, self.drawn = [], {}, None
         if self.flush is None:
@@ -3803,6 +3804,25 @@ def _function(name: str):
         lead, slot = params[: kinds.index(star)], params[kinds.index(star)]
         return lambda **kw: fn(*map(kw.pop, lead), *kw.pop(slot, ()), **kw)
     return fn
+
+
+def _on_current_stream(fn):
+    """`fn` with each FlyDSL stream it is passed replaced by the stream current
+    at its call. A FlyDSL launcher a leaf lifts to takes its stream as an
+    argument, which the capture holds as the handle of its device-less stand-in
+    (`driverless.Stream`), a count: the main one's, 0, is a device's null
+    stream, and kernels launched there run outside the graph that times the
+    call, which then captures none of them and times 0."""
+
+    def call(**kwargs):
+        # FlyDSL marks its stream type so; aiter builds one from a raw handle
+        streams = [k for k, v in kwargs.items() if getattr(v, "_is_stream_param", 0)]
+        if streams:
+            raw = torch.cuda.current_stream().cuda_stream
+            kwargs |= {k: type(kwargs[k])(raw) for k in streams}
+        return fn(**kwargs)
+
+    return call
 
 
 def _on_coordinator(name: str, fn):
