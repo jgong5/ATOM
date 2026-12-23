@@ -11,8 +11,8 @@ set -u
 NAME=$1 QUEUE=$2 PER=$3 G=$4 T=$5 P=$6
 H=$HOME/agent_team/5372 AGP=/shared/amdgpu/home/perzhang_qle/aac-pool/bin/agp
 W=/media/NVME/var/tmp/$USER/5372/$NAME S=${SPIKE:-$H/spike}
-# RUN=rl791 or rl791pd: QUEUE holds #791 points (aac_<RUN>.sh), run from SPIKE; else screen points (aac_screen.sh).
-if [ "${RUN:-screen}" != screen ]; then CP=xingjche_5372_rl791_ OB=rl791/runs$(case $RUN in rl791cb) echo _pc ;; rl1223) echo _c2 ;; esac) OK='EXIT client=0'
+# RUN=rl791 or rl1223: QUEUE holds #791 or 12-23 points (aac_<RUN>.sh), run from SPIKE; else screen points (aac_screen.sh).
+if [ "${RUN:-screen}" != screen ]; then CP=xingjche_5372_rl791_ OB=rl791/runs$([ $RUN = rl1223 ] && echo _c2) OK='EXIT client=0'
 else CP=xingjche_5372_ OB=screen OK='EXIT client=0 deploy=0'; fi
 mkdir -p "$H/lanes" "$H/results"
 log() { echo "$(date -u +%FT%TZ) $NAME: $*" >> "$H/lanes/$NAME.log"; }

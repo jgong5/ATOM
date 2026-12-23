@@ -4,26 +4,16 @@
 # line a run, its arm and repeat added.
 set -u
 R=/media/NVME/var/tmp/${USER:-root}/5372/rl791 D=/var/tmp/perzhang_rl791/dsv41
-RUNS=${RUNS:-$R/runs} GRADES=${GRADES:-$R/grades.jsonl}   # aac_rl791cb.sh's runs: RUNS=$R/runs_pc
+RUNS=${RUNS:-$R/runs} GRADES=${GRADES:-$R/grades.jsonl}
 IMAGE=docker.io/rocm/atom-dev@sha256:dfab939840610124989d4864fbf7e3e0c5a786ab16c25acfa41c74e939d25d37
 pairs=()
 for f in "$RUNS"/*/*.logs/sim.log; do
   grep -q "EXIT client=0" "$f" || continue
   arm=$(basename "$(dirname "$(dirname "$f")")") tag=$(basename "$(dirname "$f")" .logs)
   base=$(sed -E 's/_r[0-9]+$//' <<< "$tag")
-  case $base in
-    rl_*) p=${base#rl_}; p=${p%_roof_s0}; p=${p/_c/_}; sim=/runs/$arm/$tag ;;
-    cb_rl_*)  # a P/D run's view, as #791's views/sim_<run>: its client run beside the deployment's sides
-      p=cellb_$(sed -E 's/^cb_rl_(.*)_scanon$/\1/' <<< "$base")
-      pt=$(basename "$(ls -d "$RUNS/$arm/$tag"/c*:* | head -1)") v=$RUNS/$arm/$tag.view
-      # The names #791's view of the run links, and only those: its 2P1D view links no prefill side.
-      rm -rf "$v" && mkdir -p "$v"
-      for x in $(ls "$HOME/agent_team/5372/rl791_in/perzhang_rl791/dsv41/views/sim_$base"); do
-        case $x in artifacts | client | server.json) ln -sfn "../$tag/$pt/$x" "$v/$x" ;; *) ln -sfn "../$tag/deploy/$x" "$v/$x" ;; esac
-      done
-      sim=/runs/$arm/$tag.view ;;
-  esac
-  pairs+=("$p=$sim")
+  case $base in rl_*) ;; *) continue ;; esac
+  p=${base#rl_}; p=${p%_roof_s0}; p=${p/_c/_}
+  pairs+=("$p=/runs/$arm/$tag")
 done
 podman run --rm --name xingjche_5372_grade791 -e T=$D/tree/3d18e7b51/ATOM -e PYTHONPATH=$D/tree/3d18e7b51/ATOM \
   -e PYTHONDONTWRITEBYTECODE=1 -v "$R/tree:$D/tree:ro" -v "$HOME/agent_team/5372/rl791_in/perzhang_rl791/dsv41:/dsv41:ro" \

@@ -13,8 +13,8 @@ from pathlib import Path
 
 OLD, NEW = "3d18e7b51", "fb7ec3a15"
 KEYS = ("TTFT P90", "TPOT P90", "thr/GPU")
-MODELS = {"dpa4": "DPA4", "depa2": "DEPA2", "cellb": "1P1D/2P1D"}
-ORDER = ["dpa4", "depa2", "cellb"]
+MODELS = {"dpa4": "DPA4", "depa2": "DEPA2"}
+ORDER = ["dpa4", "depa2"]
 
 
 def point_key(p: str):
@@ -44,6 +44,8 @@ def main(argv) -> int:
     for path in argv[1:]:
         for line in Path(path).read_text().splitlines():
             g = json.loads(line)
+            if g["point"].partition("_")[0] not in MODELS:  # 1P1D/2P1D: tables1223.py
+                continue
             runs.setdefault(g["point"], {}).setdefault(g["arm"], {})[g["rep"]] = g
     points = sorted(runs, key=point_key)
     print(

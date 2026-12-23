@@ -1,15 +1,23 @@
 """args791.py RUN_JSON SIDE: the store, TP width and ATOM arguments (one a line) a #791 run priced SIDE's steps with.
 RUN_JSON is a `compass run` run.json (its argv) or a deploy.sh one (its command: --prefill [--env ...] -- ARGS
---decode -- ARGS --router -- ...); SIDE names a prefill side with `_p`, else the decode side."""
+--decode -- ARGS --router -- ...); SIDE names a prefill side with `_p`, else the decode side.
+"""
+
 import json
 import sys
 
-run, side = json.load(open(sys.argv[1])), sys.argv[2]
+with open(sys.argv[1]) as f:
+    run = json.load(f)
+side = sys.argv[2]
 argv = run.get("command") or run["argv"]
 store = argv[argv.index("--store") + 1]
 if "command" in run:
     i = argv.index("--", argv.index("--prefill" if "_p" in side else "--decode")) + 1
-    ends = [k for k in range(i, len(argv)) if argv[k] in ("--prefill", "--decode", "--router")]
+    ends = [
+        k
+        for k in range(i, len(argv))
+        if argv[k] in ("--prefill", "--decode", "--router")
+    ]
     atom = argv[i : ends[0] if ends else len(argv)]
 else:
     atom = argv[argv.index("--") + 1 :]

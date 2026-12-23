@@ -11,7 +11,6 @@ Prints one JSON line a point. Run in a container with PYTHONPATH=$T: it imports 
 import importlib.util
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -38,23 +37,13 @@ def real_metrics(views: Path) -> dict:
     return out
 
 
-def real_paths(point: str, reals, known: dict) -> list:
-    """The real records POINT's grade row names: Cell A's under p752, Cell B's views/real_<name>_c<C>_<s>."""
+def real_paths(point: str, reals) -> list:
+    """The real records POINT's grade row names, DPA4's and DEPA2's under p752."""
     cell, _, tail = point.partition("_")
     names = reals.split(",") if isinstance(reals, str) else reals
-    if cell in CELL_A:
-        return [
-            f"/var/tmp/perzhang_compass/p752/{CELL_A[cell]}/a_c{tail}/{r}"
-            for r in names
-        ]
-    c = re.search(r"(\d+)$", tail).group(1)
-    out = []
-    for r in names:
-        hit = [p for p in known if Path(p).name.startswith(f"real_{r}_c{c}_")]
-        if len(hit) != 1:
-            raise SystemExit(f"{point}: real {r} at c{c} names {len(hit)} views")
-        out += hit
-    return out
+    return [
+        f"/var/tmp/perzhang_compass/p752/{CELL_A[cell]}/a_c{tail}/{r}" for r in names
+    ]
 
 
 def main(argv) -> int:
@@ -73,7 +62,7 @@ def main(argv) -> int:
         for f in sorted(grade.glob("*.jsonl"))
     }
     for point, sim in (a.split("=", 1) for a in argv[2:]):
-        reals = [known[p] for p in real_paths(point, rows[point]["reals"], known)]
+        reals = [known[p] for p in real_paths(point, rows[point]["reals"])]
         got = one_real.run_metrics(Path(sim), True)
         out = {"point": point, "sim": str(sim), "requests": got["requests"]}
         for key, name in METRICS.items():
