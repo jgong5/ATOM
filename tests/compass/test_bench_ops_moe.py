@@ -16,13 +16,13 @@ import torch
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import TREE, _Runner
 
-from atom.compass.artifacts import ArtifactStore
-from atom.compass.bench import ops
-from atom.compass.bench.routing import Reach
-from atom.compass.capture.forward import decode, prefill
-from atom.compass.spec import MachineSpec
 from atom.model_ops.fused_moe.expert_layout import determine_expert_map
 from atom.utils import forward_context as fctx
+from compass.cost.artifacts import ArtifactStore
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.bench import ops
+from compass.engines.atom.bench.routing import Reach
+from compass.engines.atom.capture.forward import decode, prefill
 
 I32, F32 = "torch.int32", "torch.float32"
 
@@ -447,8 +447,10 @@ def _published(tmp_path, monkeypatch, record):
     run["device"][0]["arch"] = spec.value("device.arch")
     layout = {"dp": 1, "pp": 1, "pcp": 1, "tp": 4, "decode_context_parallel_size": 1}
     layout |= {"enable_expert_parallel": True, "enable_dp_attention": False}
-    monkeypatch.setattr("atom.compass.run.memory.key_fields", lambda c: layout)
-    monkeypatch.setattr("atom.compass.run.step_grid.keyed", lambda c: {"level": 0})
+    monkeypatch.setattr("compass.engines.atom.run.memory.key_fields", lambda c: layout)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.step_grid.keyed", lambda c: {"level": 0}
+    )
     store, key = ArtifactStore(str(tmp_path / "store")), ops.keys(None, run)
     ops.publish(store, key, None, run, "compass measure ops", [record], tmp_path)
     return store, key

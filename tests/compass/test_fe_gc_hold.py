@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A decode frontend's in-flight hand-off holds its prompt's ids where the
-cyclic garbage collector does not walk them (`atom.compass.run.handoff`).
+cyclic garbage collector does not walk them (`compass.engines.atom.run.handoff`).
 
 ATOM's API server takes a relayed chat request on its own route, behind its
 own middleware: FastAPI reads the body through Starlette's ``Request.json``,
@@ -22,12 +22,12 @@ from test_fe_decode_once import _scope
 from test_handoff_codec import _client, _hand_off, pristine  # noqa: F401  fixture
 from test_stream_events import TABLE
 
-from atom.compass.clock import LpId
-from atom.compass.run import handoff
 from atom.entrypoints.openai import api_server, protocol
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import HttpChannel
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.loop import HttpChannel
+from compass.core.runtime import LPRuntime
+from compass.engines.atom.run import handoff
 
 IDS = list(range(70_000, 120_000))
 KV = {"do_remote_prefill": True, "remote_engine_id": "p0", "remote_block_ids": [4, 5]}

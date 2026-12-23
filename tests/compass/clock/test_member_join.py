@@ -33,7 +33,7 @@ import re
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     REPORT,
     TAR,
@@ -44,7 +44,7 @@ from atom.compass.clock import (
     LpRegistry,
     TimelineLog,
 )
-from atom.compass.clock.authority import PATH_SLACK_S
+from compass.core.clock.authority import PATH_SLACK_S
 from compass.engines.atom.topology import single_engine_table
 
 INF = math.inf

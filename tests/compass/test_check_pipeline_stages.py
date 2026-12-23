@@ -19,9 +19,9 @@ import json
 import pytest
 from test_backend_step_roofline_dsa import GLM53, MTP3, PRODUCER
 
-from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
-from atom.compass.drive import lacking
 from compass.cost import node
+from compass.engines.atom.drive import lacking
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED, Module
 
 LEFT = (
     "the step roofline refuses each step it is asked for, leaving these modules "
@@ -73,7 +73,7 @@ def stand_in(monkeypatch):
         ]
 
     monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
-    monkeypatch.setattr("atom.compass.run.modules.walked", walked)
+    monkeypatch.setattr("compass.engines.atom.run.modules.walked", walked)
     return built
 
 

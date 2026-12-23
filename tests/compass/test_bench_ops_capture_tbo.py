@@ -14,9 +14,9 @@ from types import SimpleNamespace
 
 from test_capture_ir import MAIN, TREE
 
-from atom.compass.bench import ops
-from atom.compass.capture.forward import prefill
 from compass.engines.atom import capture
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import prefill
 
 CONFIG = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
 

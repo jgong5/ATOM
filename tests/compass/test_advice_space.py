@@ -10,8 +10,8 @@ import sys
 
 import pytest
 
-from atom.compass import cli
-from atom.compass.advice.space import expand
+from compass.tools import cli
+from compass.tools.advice.space import expand
 
 MODEL = "/models/deepseek-ai/DeepSeek-V4-Pro"
 CONCURRENCY = [1, 2, 4, 8, 16, 32, 64, 128, 256]
@@ -387,7 +387,7 @@ def test_compass_advice_reads_only_the_space_it_is_given(tmp_path):
 
 def test_python_m_runs_compass_advice(tmp_path):
     advise(tmp_path, small(), "first")
-    advice = [sys.executable, "-m", "atom.compass.advice"]
+    advice = [sys.executable, "-m", "compass.tools.advice"]
 
     done = subprocess.run(
         [*advice, str(tmp_path / "space.json"), str(tmp_path / "second")],

@@ -19,9 +19,9 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from atom.compass.clock import LpId, Released
 from atom.observability import tracing
 from compass.core import runtime, time_shim, zmq_shim
+from compass.core.clock import LpId, Released
 from compass.core.runfile import ENV
 from compass.engines.atom.clock_modules import CLOCK_MODULES
 from compass.engines.atom.topology import single_engine_table

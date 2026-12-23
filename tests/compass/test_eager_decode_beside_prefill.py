@@ -16,7 +16,7 @@ from test_eager_dp_dummy import no_eager
 from test_moe_gather_rows import decode
 from test_run_treatments import dp_summary
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     CostRefused,
     Method,

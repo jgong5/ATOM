@@ -23,25 +23,25 @@ from conftest import atom_config_double
 from test_backend_step_linear_fit import _fit
 from test_kv_simulated_connector import geometry, model_for  # noqa: F401
 
-from atom.compass import run as compass_run
-from atom.compass.backends import StepLinearLaw
-from atom.compass.backends import copy_contention as cc
-from atom.compass.backends.step_linear_fit import fit_copy_contention, label_records
-from atom.compass.clock import LpId
-from atom.compass.kv.connector import (
+from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+from atom.model_engine.async_proc import AsyncIOProcManager
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.cost.fallback import StepFallbackBackend
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv.connector import (
     TRANSFER_KEY,
     WRITE_REQ_KEY,
     SimulatedKVConnectorScheduler,
 )
-from atom.compass.kv.transfer import Link, TransferModel
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import RunnerRefusal
-from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
-from atom.model_engine.async_proc import AsyncIOProcManager
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from compass.cost.fallback import StepFallbackBackend
+from compass.engines.atom.kv.transfer import Link, TransferModel
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import RunnerRefusal
 from compass.engines.atom.topology import prefill_decode_table
+from compass.pricing import StepLinearLaw
+from compass.pricing.step import copy_contention as cc
+from compass.pricing.step.step_linear_fit import fit_copy_contention, label_records
 
 #: Seconds per byte a forward pays for a Store load beside it (7.9 ms per GB).
 LOAD = 7.9e-12

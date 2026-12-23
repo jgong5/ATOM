@@ -7,7 +7,7 @@
 run), ``step`` (its step loop's idle point before each step it takes) and
 ``hand_in`` (before its last hand-in); observers run in registration order, and
 one that raises fails the run. The runtime lives in `compass.core.runtime`,
-which imports nothing of ATOM; `atom.utils.clock` is the same module.
+which imports nothing of ATOM.
 """
 
 import os
@@ -15,7 +15,6 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 
@@ -86,15 +85,6 @@ def test_an_observer_that_raises_fails_the_run_where_its_event_came(monkeypatch,
         rt.start_run()
         runtime.idle(lambda: 1.0)
     assert later == []
-
-
-def test_the_old_name_is_the_moved_module():
-    import atom.utils.clock as old
-    from atom.utils import clock
-
-    assert old is clock is runtime
-    with mock.patch("atom.utils.clock.DIAG_S", 1.5):
-        assert runtime.DIAG_S == 1.5
 
 
 def test_the_runtime_and_the_carriers_import_no_atom_module():

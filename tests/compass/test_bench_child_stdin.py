@@ -11,7 +11,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def test_child_runs_from_a_script_read_on_stdin():
-    script = "import operator\nfrom atom.compass.bench.ops import _child\nprint(_child(operator.add, 1, 2))\n"
+    script = "import operator\nfrom compass.engines.atom.bench.ops import _child\nprint(_child(operator.add, 1, 2))\n"
     run = subprocess.run(
         [sys.executable, "-"],
         input=script,

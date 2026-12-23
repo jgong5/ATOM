@@ -30,7 +30,7 @@ import math
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     TAR,
     ChannelTable,
@@ -38,9 +38,8 @@ from atom.compass.clock import (
     LpId,
     LpRegistry,
 )
-from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import kind_of
-from compass.core.clock.channels import DecodeLead
+from compass.core.clock.authority import PATH_SLACK_S
+from compass.core.clock.channels import DecodeLead, kind_of
 from compass.engines.atom.topology import FINISH, prefill_decode_table
 from tests.compass.clock import test_grant_rule as generated
 

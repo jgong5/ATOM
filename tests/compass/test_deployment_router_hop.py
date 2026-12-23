@@ -19,9 +19,9 @@ import pytest
 from test_memory_readings import DOCUMENT
 from test_run_hops import model
 
-from atom.compass import run as compass_run
-from atom.compass.drive import runfile
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.drive import runfile
 
 FLOOR = topology.HOP_FLOOR_S
 #: Deployments whose router runs as LP ``router``: their prefill and decode

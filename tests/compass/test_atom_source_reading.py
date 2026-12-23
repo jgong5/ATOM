@@ -24,8 +24,7 @@ from test_router_binary import commit, git
 from test_run_step_grid import KEY, deployment, publish, readings
 
 import atom
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     GateState,
@@ -36,9 +35,10 @@ from atom.compass.artifacts import (
     member_name,
     module_root,
 )
-from atom.compass.run import memory
-from atom.compass.spec import MachineSpec
 from compass.cost.records import source_root
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import memory
 from compass.pricing.step import step_grid_load
 
 #: What the checkout holds at its first commit.

@@ -31,9 +31,9 @@ import math
 
 import pytest
 
-from atom.compass.clock import NER, TAR, ClockAbort, ClockAuthority, TimelineLog
-from atom.compass.clock.authority import RUNNING
-from atom.compass.clock.channels import ANY, DecodeLead
+from compass.core.clock import NER, TAR, ClockAbort, ClockAuthority, TimelineLog
+from compass.core.clock.authority import RUNNING
+from compass.core.clock.channels import ANY, DecodeLead
 from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.clock import test_decode_lead as promising
 from tests.compass.clock import test_grant_rule as generated

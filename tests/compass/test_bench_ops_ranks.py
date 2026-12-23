@@ -26,11 +26,11 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import _Capture, _captures, _graph, _leaf, _Runner, _t
 from test_bench_ops_plan import CONFIG, _records, bench  # noqa: F401  the fixture
 
-from atom.compass import ir
-from atom.compass.bench import ops, ranks
-from atom.compass.capture.forward import decode, prefill
-from atom.compass.fit import ops as fit
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops, ranks
+from compass.engines.atom.capture.forward import decode, prefill
+from compass.pricing.op import ir
+from compass.pricing.op.fit import ops as fit
 
 GATHER = "atom.model_ops.moe:all_gather_with_padding"
 
@@ -159,7 +159,7 @@ def _measuring_rank(config, todo, refuse, rank):
     refusing `NEG` at `refuse`: from its copy 0, from its copy 1, its first
     call or its capture; or raising as it builds its runner; or, at "profile",
     naming no kernel in its first profile of a call."""
-    from atom.compass.bench import replay
+    from compass.engines.atom.bench import replay
 
     pc = config.parallel_config
     me = pc.data_parallel_rank * config.tensor_parallel_size + rank
@@ -443,7 +443,7 @@ def test_a_capture_names_a_functional_collective_s_group_by_its_coordinator(
     from torch.distributed import _functional_collectives as functional
     from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
-    from atom.compass.capture import driverless, forward
+    from compass.engines.atom.capture import driverless, forward
 
     driverless.install(str(tmp_path), "gfx942")
     driverless.group(4, 2)
@@ -776,13 +776,15 @@ def _dpa_main(argv, bench, tmp_path, monkeypatch, config):  # noqa: F811
     gather and a negation measured in this process on `_AtomRunner`."""
     _, root, _, run = bench
     _atom_runner(monkeypatch)
-    monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: config)
-    monkeypatch.setattr("atom.compass.run.memory.key_fields", _layout)
+    monkeypatch.setattr(
+        "compass.engines.atom.bench.measure.atom_config", lambda a: config
+    )
+    monkeypatch.setattr("compass.engines.atom.run.memory.key_fields", _layout)
     monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
     monkeypatch.setattr(
         "compass.engines.atom.drive.gpu.quiet", lambda *a: contextlib.nullcontext()
     )
-    monkeypatch.setattr("atom.compass.drive.identity.identity", lambda *a: run)
+    monkeypatch.setattr("compass.engines.atom.drive.identity.identity", lambda *a: run)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(fctx._forward_kv_cache_context, "kv_cache_data", {})
     placed = SimpleNamespace(
@@ -793,7 +795,7 @@ def _dpa_main(argv, bench, tmp_path, monkeypatch, config):  # noqa: F811
         assert c is _AtomRunner.built[-1]
         return placed
 
-    monkeypatch.setattr("atom.compass.bench.replay.ReplayRule", rule)
+    monkeypatch.setattr("compass.engines.atom.bench.replay.ReplayRule", rule)
     x = ("self", _t([2, 8], "activation"))
     graph = _graph(_gather(2), _leaf(NEG, x), layers=1)
     monkeypatch.setattr(ops, "graph", lambda *a: graph)

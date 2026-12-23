@@ -45,9 +45,8 @@ from test_run_lacking_rungs import DPA8
 from test_run_step_grid import DOCUMENT, PLATFORM, deployment, host_laws_key, readings
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import cli
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.cost import node
+from compass.cost.artifacts import (
     ArtifactStore,
     Axis,
     GateState,
@@ -57,18 +56,19 @@ from atom.compass.artifacts import (
     keyed_platform,
     member_name,
 )
-from atom.compass.backends import step_linear_fit
-from atom.compass.backends.json_file import read_json
-from atom.compass.drive import reuse
-from atom.compass.drive import run as drive_run
-from atom.compass.fit.publish import RANK
-from atom.compass.memory.readings import PAGE_BOUND
-from atom.compass.run import memory
-from atom.compass.run.step_grid import keyed
-from compass.cost import node
+from compass.cost.json_file import read_json
+from compass.cost.memory.readings import PAGE_BOUND
 from compass.cost.records import REUSE, STATES, source_root
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
+from compass.engines.atom.drive import reuse
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.run import memory
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing.step import step_linear_fit
 from compass.pricing.step.accuracy import GATE
+from compass.pricing.step.fit.publish import RANK
+from compass.tools import cli
 
 #: Rungs 1, 2, 4 and 8 captured within a bound of 8, which the DPA8 law covers.
 COVERED = {"capture_sizes": [1, 2, 4, 8, 16], "max_num_seqs": 8}

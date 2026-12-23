@@ -25,22 +25,24 @@ from test_bench_ops import KEY, TREE, _graph, _leaf, _Runner, _t
 from test_op_graph_arch import config as model_config  # noqa: F401  a fixture
 from test_op_graph_arch import run_readings
 
-from atom.compass import capture, cli, ir
-from atom.compass.artifacts import ArtifactStore, GateState, Kind, Topology, member_name
-from atom.compass.bench import ops
-from atom.compass.capture import driverless, forward, graph_key
-from atom.compass.capture.forward import decode, prefill, structure
-from atom.compass.capture.graph import Traced, build, to_json
-from atom.compass.fit import ops as fit_ops
-from atom.compass.ir.nodes import Reduced
-from atom.compass.run import memory, step_grid, traced_source
-from atom.compass.runner.overrides import schedulable_ladder
-from atom.compass.spec import MachineSpec
 from atom.config import Config
 from atom.model_ops.attentions.pool_layout.v4_pool_geometry import WindowParams
 from atom.utils import forward_context as fctx
+from compass.cost.artifacts import ArtifactStore, GateState, Kind, Topology, member_name
 from compass.cost.artifacts.publishing import op_points
+from compass.cost.spec import MachineSpec
 from compass.engines.atom import capture as trace_ops
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless, forward
+from compass.engines.atom.capture.forward import decode, prefill, structure
+from compass.engines.atom.run import memory, step_grid, traced_source
+from compass.engines.atom.runner.overrides import schedulable_ladder
+from compass.pricing.op import capture, ir
+from compass.pricing.op.capture import graph_key
+from compass.pricing.op.capture.graph import Traced, build, to_json
+from compass.pricing.op.fit import ops as fit_ops
+from compass.pricing.op.ir.nodes import Reduced
+from compass.tools import cli
 
 CONFIG = SimpleNamespace(
     capture_sizes=[1, 2, 4],
@@ -119,8 +121,10 @@ def bench(tmp_path, monkeypatch):
     run["device"][0]["arch"] = spec.value("device.arch")
     layout = {"dp": 1, "pp": 1, "pcp": 1, "tp": 1, "decode_context_parallel_size": 1}
     layout |= {"enable_expert_parallel": False, "enable_dp_attention": False}
-    monkeypatch.setattr("atom.compass.run.memory.key_fields", lambda c: layout)
-    monkeypatch.setattr("atom.compass.run.step_grid.keyed", lambda c: {"level": 0})
+    monkeypatch.setattr("compass.engines.atom.run.memory.key_fields", lambda c: layout)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.step_grid.keyed", lambda c: {"level": 0}
+    )
     monkeypatch.setattr(ops, "graph", _graph_at)
     monkeypatch.setattr(ops, "_child", _bench)
     _bench.calls = 0
@@ -592,7 +596,7 @@ def test_a_decode_step_s_lowest_context_is_over_the_rung_s_rows(rows, rung, lo):
 def test_a_tp2_plan_reads_back_every_point_it_holds(bench, tmp_path, monkeypatch):
     store, root, _, run = bench
     layout = memory.key_fields(None) | {"tp": 2}
-    monkeypatch.setattr("atom.compass.run.memory.key_fields", lambda c: layout)
+    monkeypatch.setattr("compass.engines.atom.run.memory.key_fields", lambda c: layout)
     at_tp2 = (store, root, ops.keys(None, run), run)
     population = _records(tmp_path / "plan", ([[1, 3000, True]], 2))
 
@@ -1049,7 +1053,7 @@ def test_coverage_reads_the_graphs_of_the_plan_s_arch_with_no_gpu(
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", no_gpu)
     monkeypatch.setattr(
-        "atom.compass.bench.measure.atom_config", lambda a: model_config
+        "compass.engines.atom.bench.measure.atom_config", lambda a: model_config
     )
     monkeypatch.setattr(ops, "_child", trace)
     out = tmp_path / "out"
@@ -1089,7 +1093,7 @@ def test_coverage_declares_the_plan_s_arch_to_aiter_before_it_builds_the_config(
         asked.append(list(declared))
         return model_config
 
-    monkeypatch.setattr("atom.compass.bench.measure.atom_config", atom_config)
+    monkeypatch.setattr("compass.engines.atom.bench.measure.atom_config", atom_config)
     store = ArtifactStore(str(tmp_path / "store"))
     _publish_graph(store, model_config, "gfx950", decode(1))
     out = tmp_path / "out"
@@ -1126,7 +1130,9 @@ def test_measure_ops_without_enforce_eager_refuses_by_name_and_traces_nothing(
     graph_mode.enable_dp_attention = False
     graph_mode.compilation_config = SimpleNamespace(level=0)
     traced = []
-    monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: graph_mode)
+    monkeypatch.setattr(
+        "compass.engines.atom.bench.measure.atom_config", lambda a: graph_mode
+    )
     monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(ops, "_child", lambda fn, argv: traced.append(argv))
@@ -1159,7 +1165,7 @@ def test_measure_ops_learns_its_kfd_pid_before_atom_config_opens_a_gpu(
         order.append("atom_config")
         raise InterruptedError
 
-    monkeypatch.setattr("atom.compass.bench.measure.atom_config", atom_config)
+    monkeypatch.setattr("compass.engines.atom.bench.measure.atom_config", atom_config)
     monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
     monkeypatch.setattr("compass.cost.node.kfd_pid", lambda: order.append("kfd_pid"))
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
@@ -1180,12 +1186,14 @@ def test_measure_ops_plan_hands_plan_the_atom_arguments_after_the_separator(
     config.enable_dp_attention = False
     config.compilation_config = SimpleNamespace(level=0)
     got = []
-    monkeypatch.setattr("atom.compass.bench.measure.atom_config", lambda a: config)
+    monkeypatch.setattr(
+        "compass.engines.atom.bench.measure.atom_config", lambda a: config
+    )
     monkeypatch.setattr("compass.cost.node.hip_visible", lambda g: "0")
     monkeypatch.setattr(
         "compass.engines.atom.drive.gpu.quiet", lambda g, out: nullcontext()
     )
-    monkeypatch.setattr("atom.compass.drive.identity.identity", lambda *a: {})
+    monkeypatch.setattr("compass.engines.atom.drive.identity.identity", lambda *a: {})
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(step_grid, "keyed", lambda c: {})
     monkeypatch.setattr(ops, "keys", lambda c, r: None)
@@ -1306,7 +1314,9 @@ def test_measure_journals_each_record_as_it_finishes_it(tmp_path, monkeypatch):
     runner.exit = lambda: None
     placed = SimpleNamespace(block_size=16, batch=lambda view, block, slot: (0, 0))
     monkeypatch.setattr(ops, "_runner", lambda config, rank: runner)
-    monkeypatch.setattr("atom.compass.bench.replay.ReplayRule", lambda c: placed)
+    monkeypatch.setattr(
+        "compass.engines.atom.bench.replay.ReplayRule", lambda c: placed
+    )
     monkeypatch.setenv(ops.JOURNAL, str(journal))
     x = ("self", _t([2, 3], "activation"))
     found = ops.leaves(

@@ -24,14 +24,14 @@ from pathlib import Path
 import pytest
 from test_capture_v41_flash import CONFIG, TP
 
-from atom.compass.drive.on_arch import TREE
+from compass.engines.atom.drive.on_arch import TREE
 
 #: A `trace ops` runner on a declared gfx1250, then ATOM's MLA sizing call for
 #: Kimi-K3's 64-head FP8 decode; it stops, naming it, where aiter would still
 #: rebuild (each call would retry the build).
 PROBE = """
 import json, sys
-from atom.compass.capture import forward
+from compass.engines.atom.capture import forward
 forward.Tracer(sys.argv[1], int(sys.argv[2]), sys.argv[3], arch="gfx1250")
 from aiter import dtypes
 from aiter.jit import core

@@ -31,9 +31,9 @@ from test_capture_packed_window import _geometry, _host_step, _OnDevice, _same
 from test_capture_v41_flash import TEXT, traced
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.bench import ops
-from atom.compass.capture import driverless
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless
 
 ARGS = "--prefill 512 1 -- --kv_cache_dtype fp8"
 ARCHES = ["gfx950", "gfx1250"]
@@ -72,7 +72,7 @@ def _staged(arch) -> dict:
 #: The test again in a process that declares gfx950 before aiter loads, as
 #: Compass's runs declare theirs (`on_arch`): upstream's blockscale
 #: quantization reads aiter's fp8 dtype at import, uint8 with no device.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx950", "-m", "pytest")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch", "gfx950", "-m", "pytest")
 
 
 def _own_process(request):

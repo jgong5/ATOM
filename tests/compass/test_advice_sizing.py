@@ -27,12 +27,12 @@ from test_advice_size_inputs import chunks, rank, rows, written
 from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT
 
-from atom.compass import cli
-from atom.compass import run as compass_run
-from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.kv import fabric
 from compass.engines.atom.runner.overrides import SIZE_PROBE
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED, Module
+from compass.tools import cli
 from compass.tools.advice import __main__ as advice
 from compass.tools.advice import replay, results, simulate, size
 

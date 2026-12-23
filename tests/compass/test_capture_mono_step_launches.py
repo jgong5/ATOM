@@ -35,8 +35,8 @@ from test_capture_step_objects import (
 from test_capture_v41_flash import CONFIG, TREE
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
-from atom.compass import ir
-from atom.compass.capture import driverless, forward
+from compass.engines.atom.capture import driverless, forward
+from compass.pricing.op import ir
 
 ENGINE = " -- --kv_cache_dtype bf16 --index-cache-dtype"
 HI = " --method dspark --num-speculative-tokens 5 --max-model-len 65536"

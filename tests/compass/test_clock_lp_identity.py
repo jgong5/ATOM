@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`atom.compass.clock`: identity, the total order, and what the package may reach.
+"""`compass.core.clock`: identity, the total order, and what the package may reach.
 
 The channel table has its own tests in `clock/test_channels.py`; the package
 guards at the end of this file cover it too. What each test here is defending:
@@ -25,8 +25,8 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass import clock
-from atom.compass.clock import Channel, LpId, LpRegistry
+from compass.core import clock
+from compass.core.clock import Channel, LpId, LpRegistry
 
 CLOCK_PACKAGE = Path(__file__).resolve().parents[2] / "compass" / "core" / "clock"
 

@@ -31,7 +31,7 @@ import threading
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     ARRIVAL,
     NER,
     PARK,
@@ -41,9 +41,9 @@ from atom.compass.clock import (
     LpId,
     Released,
 )
-from atom.compass.detect.determinism import StepTable
-from atom.compass.detect.scenario import _rows
-from atom.utils.clock import LPRuntime
+from compass.core.runtime import LPRuntime
+from compass.core.step_table import StepTable
+from compass.engines.atom.detect.scenario import _rows
 from compass.engines.atom.topology import add_lmcache, single_engine_table
 
 INF = math.inf

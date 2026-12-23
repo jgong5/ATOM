@@ -16,7 +16,7 @@ TREE = pathlib.Path(__file__).resolve().parents[2]
 
 CALL = """
 import json, sys
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx942")
 import torch
 from torch.fx.experimental.symbolic_shapes import ShapeEnv

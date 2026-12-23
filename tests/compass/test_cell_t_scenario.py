@@ -34,16 +34,16 @@ from test_dp_slice import (  # noqa: F401
 )
 from test_spec_scenario import MACHINE, STUB
 
-from atom.compass.backends.json_file import read_jsonl
-from atom.compass.backends.work import (
+from compass.cost.json_file import read_jsonl
+from compass.cost.spec import MachineSpec
+from compass.cost.work import (
     Work,
     activated_experts,
     allreduce,
     bounds,
     max_rank_load,
 )
-from atom.compass.detect.scenario import check_run
-from atom.compass.spec import MachineSpec
+from compass.engines.atom.detect.scenario import check_run
 
 MODEL = "ATOM_COMPASS_DSPARK_MODEL"
 #: The registration's server flags, less ``--model``, which `run_dp_slice` adds.

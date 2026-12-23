@@ -32,14 +32,17 @@ from test_memory_readings import DOCUMENT, META_8B
 from test_parity_device_window import BUSY, GAP, _recorded
 from test_parity_record import _config, _drive
 
-from atom.compass.backends import (
+from compass.cost.cost import EAGER_DECODE_BESIDE_PREFILL, eager_beside_peer
+from compass.engines.atom.parity import ENV, StepRecord
+from compass.engines.atom.runner import projection
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.cost import EAGER_DECODE_BESIDE_PREFILL, eager_beside_peer
-from atom.compass.backends.step_labels import (
+from compass.pricing.step.step_grid_plan import PP_MAX_INFLIGHT
+from compass.pricing.step.step_labels import (
     PREFILL_LABEL_ENV,
     TABLE_VERSION,
     digest,
@@ -48,16 +51,13 @@ from atom.compass.backends.step_labels import (
     label_run,
     write_table,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     fit,
     fit_host,
     label_records,
     main,
     mark_held_out,
 )
-from atom.compass.parity import ENV, StepRecord
-from atom.compass.runner import projection
-from compass.pricing.step.step_grid_plan import PP_MAX_INFLIGHT
 
 KEY = {"host_cpu": "planted cpu", "atom": "0" * 64, "model": None, "engine": {}}
 
@@ -203,8 +203,8 @@ def test_a_seed_fixes_the_shuffles_and_the_same_inputs_give_the_same_bytes(tmp_p
 
 
 def test_record_readers_take_rank_records_and_leave_their_tables(tmp_path):
-    from atom.compass.validate.runs import _steps as graded_steps
     from compass.cost.records import read
+    from compass.tools.validate.runs import _steps as graded_steps
 
     (tmp_path / "steps").mkdir()
     record = _record(tmp_path / "steps" / "dp0.jsonl", _steps(6, n=40))
@@ -218,7 +218,7 @@ def test_record_readers_take_rank_records_and_leave_their_tables(tmp_path):
 def test_the_command_s_laws_load_in_a_run_file(tmp_path, monkeypatch):
     from test_run_step_grid import deployment, run_file
 
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     r = deployment(tmp_path, enable_dp_attention=False, enable_expert_parallel=False)
     key = compass_run.host_key(r.config)
@@ -255,7 +255,7 @@ def test_host_laws_fitted_under_a_stated_engine_load_at_that_engine(
 ):
     from test_run_step_grid import deployment, run_file
 
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     r = deployment(tmp_path, enable_dp_attention=False, enable_expert_parallel=False)
     key = compass_run.host_key(r.config)
@@ -342,7 +342,7 @@ def _pair(steps, parts):
 
 
 def test_a_dp_pair_s_cost_lines_start_E_at_the_group_s_latest_pull(tmp_path):
-    from atom.compass.drive.record import write_engine_and_costs
+    from compass.engines.atom.drive.record import write_engine_and_costs
 
     # Rank 1 pulls after rank 0 after even lines and before it after odd ones.
     records, pulls = _pair(tmp_path / "steps", ((3,), (2, 6)))
@@ -795,7 +795,7 @@ def test_a_pipeline_producer_s_head_gets_its_cost_lines_and_engine_entry(
     row is no decode step: it gives no sample."""
     from test_drive_record import ENGINE
 
-    from atom.compass.drive.record import write_engine_and_costs
+    from compass.engines.atom.drive.record import write_engine_and_costs
 
     head = _producer(tmp_path)
     assert not any("t_recv_ns" in s or "t_read_ns" in s for s in head)
@@ -819,7 +819,7 @@ def test_a_head_with_a_decode_step_and_no_token_read_exit_refuses(tmp_path):
     """A decode step is cut by where its device started on the host clock, which
     only a token read exit places: `pp2`'s head with one refuses, writing no
     cost lines and no `engine` entry."""
-    from atom.compass.drive.record import write_engine_and_costs
+    from compass.engines.atom.drive.record import write_engine_and_costs
 
     head = _producer(tmp_path)
     head[5] |= {"rows": [[1, 4096, True]], "batch": [[0, 1, 4096]]}

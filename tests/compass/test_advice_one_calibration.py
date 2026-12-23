@@ -37,8 +37,8 @@ from test_advice_results import _calibrated
 from test_advice_reuse import resolved_here
 from test_memory_readings import publish_readings
 
-from atom.compass.drive import lacking
 from compass.engines.atom.advice import check
+from compass.engines.atom.drive import lacking
 
 #: A candidate with no law, and one at its law key: the --max-model-len the
 #: stubbed resolution reads keys its readings, and no law; and their arguments.

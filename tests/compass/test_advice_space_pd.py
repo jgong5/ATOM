@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from atom.compass.advice.space import expand
+from compass.tools.advice.space import expand
 
 #: Two arms of a mesh routing search, each its `atomesh launch` words: A,
 #: cache_aware at 1.0/0/1.0 with the engine picking ranks; B, by DP rank at

@@ -19,12 +19,12 @@ from types import SimpleNamespace
 import torch.distributed as dist
 from aiter.dist.shm_broadcast import MessageQueue
 
-from atom.compass import run as compass_run
-from atom.compass.runner.doorbell import RingingQueue, SleepingWorker
 from atom.model_engine import async_proc
 from atom.model_engine.block_table_codec import BlockTableDeltaDecoder
-from atom.utils import clock
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.doorbell import RingingQueue, SleepingWorker
 
 IDLE_S = 0.5
 

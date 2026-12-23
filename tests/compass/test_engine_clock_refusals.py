@@ -13,9 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass import run as compass_run
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 
 
 def test_a_clock_call_refused_on_an_engine_thread_is_a_summary_refusal(

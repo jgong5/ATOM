@@ -18,9 +18,9 @@ from test_capture_v4_pro import CONFIG as V4_PRO
 from test_key_index_cache_dtype import TREE, served
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.compass.run.step_grid import BUCKETS
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run.step_grid import BUCKETS
 
 LAWS = TREE / "scripts" / "compass" / "laws"
 TP8 = "deepseek-v4-pro-tp8-mi355x-crs005-{}-host.json.xz"

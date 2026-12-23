@@ -13,19 +13,19 @@ import numpy as np
 import pytest
 from test_backend_step_labels import _pair
 
-from atom.compass import run as compass_run
-from atom.compass.backends.launch_features import (
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import (
     GRAPHS,
     REGISTRY,
     DeepseekV41,
     LaunchFeatures,
     stated,
 )
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_labels import DUMMY_SEGMENTS, Sample, label_run
-from atom.compass.backends.step_linear import dummy_view
-from atom.compass.backends.step_linear_fit import DUMMY, fit_host
-from atom.compass.runner.overrides import DUMMY_KIND, HostDeviceRecurrence
+from compass.engines.atom.runner.overrides import DUMMY_KIND, HostDeviceRecurrence
+from compass.pricing.step.step_labels import DUMMY_SEGMENTS, Sample, label_run
+from compass.pricing.step.step_linear import dummy_view
+from compass.pricing.step.step_linear_fit import DUMMY, fit_host
 
 ARCH = "PlantedDummyForCausalLM"
 #: The planted group peak past which a step's dummies launch eagerly.

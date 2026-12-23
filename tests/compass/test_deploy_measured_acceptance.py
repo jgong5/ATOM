@@ -27,10 +27,10 @@ from test_run_measured_acceptance import mtp, recorded
 from test_run_speculative_summary import RATES, _stated
 from test_run_step_grid import deployment
 
-from atom.compass import run as compass_run
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile, serve
 from atom.model_engine.engine_stats import EngineStats
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile, serve
 
 ROLES = {"P": "kv_producer", "D": "kv_consumer"}
 DPA2 = ["-tp", "2", "--enable-dp-attention"]

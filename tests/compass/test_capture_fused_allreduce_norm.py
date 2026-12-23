@@ -14,7 +14,7 @@ import types
 import torch
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
-from atom.compass.capture import driverless, forward
+from compass.engines.atom.capture import driverless, forward
 
 FP8_BLOCK = {
     "quant_method": "fp8",

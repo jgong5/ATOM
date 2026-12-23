@@ -31,7 +31,16 @@ from types import SimpleNamespace
 import pytest
 from conftest import MockConfig
 
-from atom.compass.backends import (
+from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
+from atom.model_engine.sequence import Sequence, SequenceType
+from atom.sampling_params import SamplingParams
+from compass.cost.shape import (
+    sum_context,
+    sum_query_cached,
+    sum_query_context,
+    sum_query_square,
+)
+from compass.pricing import (
     BatchView,
     Coefficients,
     CostBackend,
@@ -42,22 +51,13 @@ from atom.compass.backends import (
     StepStubBackend,
     fold_step,
 )
-from atom.compass.backends.shape import (
-    sum_context,
-    sum_query_cached,
-    sum_query_context,
-    sum_query_square,
-)
-from atom.compass.backends.step_stub import (
+from compass.pricing.step.step_stub import (
     CANDIDATE,
     DECLARED_NOTE,
     DEPTH_STANDS_IN,
     PER_STACK_LAYER,
     UNCHECKED_RUNG,
 )
-from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
-from atom.model_engine.sequence import Sequence, SequenceType
-from atom.sampling_params import SamplingParams
 
 # The two switches that publish ATOM's attention aggregates. Both are settable
 # from outside the scheduler -- one an env flag read once into

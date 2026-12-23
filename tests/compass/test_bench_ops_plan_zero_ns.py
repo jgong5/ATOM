@@ -15,8 +15,8 @@ from test_bench_ops_plan import (  # noqa: F401  a fixture
     bench,
 )
 
-from atom.compass.bench import ops
-from atom.compass.fit import ops as fit_ops
+from compass.engines.atom.bench import ops
+from compass.pricing.op.fit import ops as fit_ops
 
 #: The RCCL kernel a profile kept from the all-reduce before the call.
 STRAY = "ncclDevKernel_Generic_1(ncclDevKernelArgsStorage<4096ul>)"

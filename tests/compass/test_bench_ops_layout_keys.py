@@ -21,13 +21,13 @@ from test_bench_ops import _graph, _leaf, _t
 from test_bench_ops_plan import CONFIG, _records, bench  # noqa: F401  a fixture
 from test_bench_ops_ranks import NEG, _dpa_config, _dpa_main
 
-from atom.compass import cli
-from atom.compass.artifacts import ArtifactStore, Kind, Topology, member_name
-from atom.compass.bench import ops
-from atom.compass.run import PRICE_LIST
-from atom.compass.validate.__main__ import _warm_over_cold
+from compass.cost.artifacts import ArtifactStore, Kind, Topology, member_name
 from compass.cost.artifacts.publishing import op_points
+from compass.engines.atom.bench import ops
+from compass.engines.atom.run import PRICE_LIST
 from compass.pricing.op import exchange
+from compass.tools import cli
+from compass.tools.validate.__main__ import _warm_over_cold
 
 MIGRATE = (
     pathlib.Path(__file__).resolve().parents[2] / "scripts/compass/migrate_keys.py"
@@ -83,7 +83,7 @@ def _plan_at(layout, bench, monkeypatch, out, population, root=None):  # noqa: F
     store at `root`, the fixture's when None; what it measured, by op."""
     _, fixture_root, _, run = bench
     root = root or fixture_root
-    monkeypatch.setattr("atom.compass.run.memory.key_fields", lambda c: layout)
+    monkeypatch.setattr("compass.engines.atom.run.memory.key_fields", lambda c: layout)
     monkeypatch.setattr(ops, "graph", _graphs(layout["enable_expert_parallel"]))
     monkeypatch.setattr(ops, "_child", _bench)
     _bench.measured = []
@@ -137,7 +137,7 @@ def test_a_point_keys_the_layout_only_when_its_leaf_is_a_collective(
     *_, run = bench
     key = {}
     for name, layout in (("off", EP_OFF), ("on", EP_ON)):
-        fields = "atom.compass.run.memory.key_fields"
+        fields = "compass.engines.atom.run.memory.key_fields"
         monkeypatch.setattr(fields, lambda c, layout=layout: layout)
         key[name] = ops.keys(None, run)
     point = ("decode B=2", 1000, '{"op":"aiter.gemm"}')
@@ -240,7 +240,7 @@ def test_warm_over_cold_reads_a_point_on_a_group_only_at_its_price_list_s_layout
     region = _graph(_leaf("aiter.gemm", x), _leaf(FUSED, x, ("group_name", "tp:0")))
     point = {"shape": "decode B=2", "context": 9, "cold_ns": 1.0}
     for n, layout in enumerate((EP_OFF, EP_ON)):
-        at = "atom.compass.run.memory.key_fields"
+        at = "compass.engines.atom.run.memory.key_fields"
         monkeypatch.setattr(at, lambda c, layout=layout: layout)
         records = [
             point | {"op": op["op"], "leaf": sig, "warm_over_cold": 0.5 + n}

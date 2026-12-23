@@ -12,7 +12,7 @@ the gap is cut as idle.
 import pytest
 from test_parity_recurrence import MS, _labelled, _law, line
 
-from atom.compass.parity import recurrence
+from compass.tools.parity import recurrence
 
 
 def _record(held: bool) -> list[dict]:

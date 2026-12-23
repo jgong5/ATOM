@@ -14,9 +14,9 @@ from types import SimpleNamespace
 import torch
 from test_bench_ops import _graph, _leaf, _Runner, _t
 
-from atom.compass.bench import ops
-from atom.compass.capture import driverless
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless
 
 I32, I64 = "torch.int32", "torch.int64"
 STAGE = "atom.spec_decode.dspark_proposer:DSparkProposer._stage_anchors"
@@ -29,7 +29,7 @@ INVERSE = "aiter._inverse_rope_group_quant_kernel.default"
 #: The test again in a process that declares gfx1250 before aiter loads, as
 #: Compass's runs declare theirs (`on_arch`): upstream's blockscale
 #: quantization reads aiter's fp8 dtype at import, uint8 with no device.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx1250", "-m", "pytest")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch", "gfx1250", "-m", "pytest")
 
 
 def _in_own_process(request) -> bool:

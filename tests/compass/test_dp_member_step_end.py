@@ -24,17 +24,17 @@ from test_dp_slice import _deployment
 from test_dp_step_max import dp2, prefill, runner  # noqa: F401
 from test_vertical_slice import _run_file
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.clock import NER, ClockAuthority, LpId
-from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.runner.overrides import HostDeviceRecurrence
-from atom.utils import clock
-from atom.utils.clock import LPRuntime, WrappedSocket
 from atom.utils.distributed import utils
+from compass.core import clock_transport
+from compass.core import runtime as clock
+from compass.core.clock import NER, ClockAuthority, LpId
+from compass.core.clock.authority import PATH_SLACK_S
+from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 from compass.engines.atom.topology import single_engine_table
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 from tests.compass import sync_scan
 
 TABLE = single_engine_table(

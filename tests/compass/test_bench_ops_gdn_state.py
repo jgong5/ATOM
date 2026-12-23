@@ -24,11 +24,11 @@ from test_bench_replay_state import MTP1, gdn_config
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 from test_prefill_host_reads import gdn_attn  # importable with no device
 
-from atom.compass import ir
-from atom.compass.bench import ops, replay
-from atom.compass.capture.forward import decode, prefill
 from atom.config import KVCacheTensor
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops, replay
+from compass.engines.atom.capture.forward import decode, prefill
+from compass.pricing.op import ir
 
 pytestmark = pytest.mark.usefixtures("unpriced")
 

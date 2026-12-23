@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass.backends.step_labels import ACCEPT_BUILDS_ENV, BUILDS
+from compass.pricing.step.step_labels import ACCEPT_BUILDS_ENV, BUILDS
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts" / "compass" / "compare_dashboard.py"

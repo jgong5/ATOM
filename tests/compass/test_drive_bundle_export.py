@@ -25,13 +25,13 @@ from test_run_lacking import COVERED, checked, served
 from test_run_measured_acceptance import mtp
 from test_run_step_grid import deployment
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Kind
-from atom.compass.drive import run as drive_run
-from atom.compass.run.step_grid import TABLES as TABLES_PREFIX
 from compass.cost import node
+from compass.cost.artifacts import ArtifactStore, Kind
 from compass.cost.records import STEPS
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.run.step_grid import TABLES as TABLES_PREFIX
 
 #: The stack the export records, as `identity._stack` reads one.
 STACK = {"rocm": "7.2.4", "aiter": "183a6ce66", "rccl": "2.27.7", "torch": "2.10.0"}

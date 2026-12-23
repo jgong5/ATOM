@@ -22,16 +22,16 @@ import pytest
 import torch
 from test_backend_step_roofline_v4 import BOUND, EP_OFF, LINK, _module, _price, view
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import Module, StepRooflineBackend
-from atom.compass.backends.work import (
+from compass.cost.spec import MachineSpec
+from compass.cost.work import (
     Work,
     activated_experts,
     gemm,
     max_rank_load,
 )
-from atom.compass.runner.overrides import FactoriesOnMeta
-from atom.compass.spec import MachineSpec
+from compass.engines.atom.runner.overrides import FactoriesOnMeta
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("deepseek_v3_config.json")
@@ -147,7 +147,7 @@ def test_a_meta_tensor_moved_to_the_gpu_stays_on_meta_and_not_to_the_host():
 BUILD = """
 import json, pathlib, sys, torch
 mode, root = sys.argv[1], pathlib.Path(sys.argv[2])
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(str(root), "gfx950")
 tp = int(mode[2]) if mode.startswith("tp") else 1
 driverless.group(tp, 1)
@@ -160,8 +160,8 @@ config = Config(model=str(root / "model"), tensor_parallel_size=tp, load_dummy="
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
-from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
-from atom.compass.run.modules import walk
+from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from compass.engines.atom.run.modules import walk
 model = support_model_arch_dict[config.hf_config.architectures[0]]
 torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():

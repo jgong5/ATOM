@@ -143,12 +143,12 @@ def ops_placements(
     from test_bench_ops import KEY, _graph, _leaf, _state, _t
     from test_bench_ops import _Runner as OpsRunner
 
-    from atom.compass import ir
-    from atom.compass.bench import ops, replay
-    from atom.compass.capture.forward import decode
-    from atom.compass.ir.nodes import Reduced
     from atom.model_ops.attentions.deepseek_v41.fp8_attention import _split
     from atom.utils import forward_context as fctx
+    from compass.engines.atom.bench import ops, replay
+    from compass.engines.atom.capture.forward import decode
+    from compass.pricing.op import ir
+    from compass.pricing.op.ir.nodes import Reduced
 
     point = point or decode(2)
     tokens = point.tokens * (1 + drafts if point.phase == "decode" else 1)
@@ -264,8 +264,8 @@ def kv_bound(slots):
     the name it binds and how far its first byte lies from that view there."""
     import torch
 
-    from atom.compass.bench import ops
     from atom.model_ops.attentions.deepseek_v41.cache import PagedAttentionCache
+    from compass.engines.atom.bench import ops
 
     bench = cache_of()
     capture = PagedAttentionCache(bench.geometry, 4, slots, "cpu")
@@ -288,14 +288,14 @@ def kv_bound(slots):
 
 
 def main(root: pathlib.Path) -> None:
-    from atom.compass.capture import driverless
+    from compass.engines.atom.capture import driverless
 
     driverless.install(tempfile.mkdtemp(), "gfx950")
 
     import torch
 
-    from atom.compass.bench import replay
     from atom.model_ops.attentions.deepseek_v41.metadata import RequestSpan
+    from compass.engines.atom.bench import replay
 
     batches = pickle.loads((root / "batches.pkl").read_bytes())
     plain, drafted = batches.pop("rule"), batches.pop("drafted")
@@ -389,7 +389,7 @@ def main(root: pathlib.Path) -> None:
 
     seen["ops"] = ops_placements(plain, replay.seat_states)
     seen["ops_unseated"] = ops_placements(plain, lambda *_: None)
-    from atom.compass.capture.forward import decode as width, prefill
+    from compass.engines.atom.capture.forward import decode as width, prefill
 
     # DSpark5's verify rows, tentative; a chunk past a cached prefix, scaled
     # down from cell A's 2048 on 8192 to the cache's 64 PAGEs
@@ -436,8 +436,8 @@ def main(root: pathlib.Path) -> None:
     seen["ops_v41_wide_tail"] = ops_placements(plain, query=48, tail=48, **cut)
     seen["kv_bound"] = {slots: kv_bound(slots) for slots in (8, 2)}
 
-    from atom.compass.bench.runner import BenchModelRunner
-    from atom.compass.parity.runner import RecordingModelRunner
+    from compass.engines.atom.bench.runner import BenchModelRunner
+    from compass.engines.atom.parity.runner import RecordingModelRunner
 
     cache, builder = fresh()
     reached = []

@@ -23,15 +23,15 @@ import torch
 import torch.distributed as dist
 from test_bench_window import BUSY, MS, PREPARE, Bench, batch
 
-from atom.compass.bench import window
+from compass.engines.atom.bench import window
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aiter_stub import stubbed_aiter
 
 with stubbed_aiter():
-    from atom.compass.bench import engine
     from atom.model_engine import async_proc
     from atom.utils import init_exit_handler
+    from compass.engines.atom.bench import engine
 
 BLOCKS = 7
 

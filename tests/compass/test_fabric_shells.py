@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import pytest
 from test_fabric import CAL, LATENCY, LINK, PARAMS, top
 
-from atom.compass.kv import fabric
-from atom.compass.kv.connector import SimulatedKVConnectorScheduler
-from atom.compass.kv.mooncake_store import DeferredLanes
-from atom.compass.kv.transfer import TransferModel
+from compass.engines.atom.kv import fabric
+from compass.engines.atom.kv.connector import SimulatedKVConnectorScheduler
+from compass.engines.atom.kv.mooncake_store import DeferredLanes
+from compass.engines.atom.kv.transfer import TransferModel
 
 TERMS = {"load_s": [0.003, 0.00035], "store_s": [0.0276, 0.0011]}
 
@@ -56,7 +56,7 @@ def test_the_next_load_end_is_its_priced_end_until_its_answer_moves_it():
     unanswered load counts at its priced end, a lower bound the clock may pass
     while the answer is due; the answer moves it by its extra; a handed-back
     load counts no more. A save's end is `Lanes`' own."""
-    from atom.compass.kv.mooncake_store import StoreShell
+    from compass.engines.atom.kv.mooncake_store import StoreShell
 
     rt, ln = lanes(workers=1)
     assert ln.next_end("load") == math.inf
@@ -87,7 +87,7 @@ def test_with_every_extra_zero_the_loads_are_lanes_own():
     answer is taken."""
     import random
 
-    from atom.compass.kv.lmcache_offload import Lanes
+    from compass.engines.atom.kv.lmcache_offload import Lanes
 
     rng = random.Random(11)
     rt, ln = lanes(workers=4)
@@ -245,7 +245,7 @@ def test_the_store_model_alone_keeps_decode_s_links_and_posts_their_bytes():
     c = connector(False, "egress")
     import collections
 
-    from atom.compass.kv.transfer import Link
+    from compass.engines.atom.kv.transfer import Link
 
     c._links = collections.defaultdict(lambda: [Link(m) for m in c._transfer])
     c._fabric = FakeClient()
@@ -269,8 +269,8 @@ def test_off_the_connector_has_no_fabric_mode():
 def _store_shell(monkeypatch, board):
     import threading
 
-    from atom.compass.kv.mooncake_store import StoreShell
     from atom.kv_transfer.offload.mooncake_store import keys as store_keys
+    from compass.engines.atom.kv.mooncake_store import StoreShell
 
     monkeypatch.setattr(
         store_keys,
@@ -294,7 +294,7 @@ def test_f2p_sees_each_load_at_its_lanes_interval_then_its_answered_end(monkeypa
     load joins the Board as it is queued, over Lanes' start and priced end, so
     the forward its own step dispatches pays for it; its answer stretches it
     to the answered end, and an extra of 0 leaves the Board as Lanes left it."""
-    from atom.compass.backends.copy_contention import Board
+    from compass.pricing.step.copy_contention import Board
 
     board = Board(("load",))
     _, sh = _store_shell(monkeypatch, board)
@@ -315,7 +315,7 @@ def test_f2p_sees_each_load_at_its_lanes_interval_then_its_answered_end(monkeypa
 
 
 def test_a_load_the_board_dropped_as_ended_comes_back_for_its_extra():
-    from atom.compass.backends.copy_contention import Board
+    from compass.pricing.step.copy_contention import Board
 
     board = Board(("load",))
     board.add("load", 0.0, 1.0, 100.0, rank=0)

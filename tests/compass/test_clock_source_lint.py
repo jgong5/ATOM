@@ -5,8 +5,9 @@ import os
 
 import pytest
 
-import atom.compass
-import atom.utils.clock
+import atom
+import compass
+import compass.core.runtime
 from compass.tools.clock_scan import ClockScan
 from tests.compass.clock_source import (
     ALLOW_FILES,
@@ -32,7 +33,7 @@ def step_seconds(rows):
 
 #: The tree the lint is run over: the package that was actually imported,
 #: not a path relative to wherever pytest happened to be started.
-SIMULATED_PATH = os.path.dirname(atom.compass.__file__)
+SIMULATED_PATH = os.path.dirname(compass.__file__)
 #: ATOM's own tree, whose allow-listed files sit beside the core it gates.
 ATOM_TREE = os.path.dirname(atom.__file__)
 
@@ -121,7 +122,7 @@ CLOCK_READS_THAT_FIRE = {
     ),
     "stdlib-beside-the-shim": (
         (
-            "from atom.utils import time_shim as time\nimport time as wall\n\n\n"
+            "from compass.core import time_shim as time\nimport time as wall\n\n\n"
             "def f():\n    return time.monotonic() + wall.monotonic()\n"
         ),
         "engine.py:6  time.monotonic  in f",
@@ -154,7 +155,7 @@ CLOCK_READS_THAT_ARE_NOT = {
     "relative-module": "from . import time\n\n\ndef f():\n    return time.monotonic()\n",
     "relative-name": "from .time import monotonic\n\n\ndef f():\n    return monotonic()\n",
     "the-time-shim": (
-        "from atom.utils import time_shim as time\n\n\ndef f():\n"
+        "from compass.core import time_shim as time\n\n\ndef f():\n"
         "    return time.time() + time.monotonic() + time.perf_counter()\n"
     ),
 }
@@ -183,7 +184,7 @@ class TestTheClockSourceLint:
 
     def test_the_lp_runtime_is_clean_today(self):
         """The LP runtime sits outside `compass` and is on the simulated path."""
-        assert ClockSourceLint().check(atom.utils.clock.__file__) == (
+        assert ClockSourceLint().check(compass.core.runtime.__file__) == (
             0,
             (
                 "clock-source lint: clean over 1 module(s), 0 file(s) allow-listed, "

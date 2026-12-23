@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The ``tcp`` carrier of `atom.compass.clock_transport`, against the in-process one.
+"""The ``tcp`` carrier of `compass.core.clock_transport`, against the in-process one.
 
 The same scripted runs go over both carriers and each LP's reply frames are
 compared byte for byte. The socket server runs in a thread of this process,
@@ -16,7 +16,7 @@ import threading
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     TAR,
     BackdatedEvent,
@@ -26,7 +26,7 @@ from atom.compass.clock import (
     LpId,
     LpRegistry,
 )
-from atom.compass.clock_transport import MalformedMessage, connect, decode, serve
+from compass.core.clock_transport import MalformedMessage, connect, decode, serve
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 from .test_clock_transport import (
@@ -104,8 +104,8 @@ RUNS = {
 
 CHILD = """
 import sys
-from atom.compass.clock import ClockAuthority
-from atom.compass.clock_transport import serve
+from compass.core.clock import ClockAuthority
+from compass.core.clock_transport import serve
 from compass.engines.atom.topology import prefill_decode_table
 
 server = serve(ClockAuthority(prefill_decode_table(**{kwargs!r})), {endpoint!r})

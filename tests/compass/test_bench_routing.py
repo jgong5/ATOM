@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from atom.compass.bench import routing
+from compass.engines.atom.bench import routing
 
 EXPERTS, K = 16, 2
 

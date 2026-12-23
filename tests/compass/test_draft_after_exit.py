@@ -13,7 +13,13 @@ from test_dp_step_max import runner
 from test_parity_recurrence import MS, line
 from test_runner_step_semantics import _drive
 
-from atom.compass.backends import (
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
+    MTP_COPY,
+    MTP_SEGMENT,
+    HostDeviceRecurrence,
+)
+from compass.pricing import (
     CostBackend,
     CostTerm,
     Granularity,
@@ -21,13 +27,7 @@ from atom.compass.backends import (
     Provenance,
     StepCost,
 )
-from atom.compass.backends.step_labels import label_run
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import (
-    MTP_COPY,
-    MTP_SEGMENT,
-    HostDeviceRecurrence,
-)
+from compass.pricing.step.step_labels import label_run
 
 
 class Drafted(CostBackend):

@@ -24,13 +24,13 @@ from test_bench_ops_drafter import CHUNK, MTP, _mtp, _ranks
 from test_bench_ops_plan import bench  # noqa: F401  a fixture
 from test_work import SPEC
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import LISTED, OpGraphBackend
-from atom.compass.backends.provenance import Method
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.bench import ops
-from atom.compass.capture.forward import prefill
-from atom.compass.fit import ops as fit_ops
+from compass.cost.provenance import Method
+from compass.cost.resolver import CostRefused
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import prefill
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.fit import ops as fit_ops
+from compass.pricing.op.op_graph import LISTED, OpGraphBackend
 
 #: `MTP`, of two drafts, at DP 2.
 DP = SimpleNamespace(**vars(MTP), parallel_config=SimpleNamespace(data_parallel_size=2))
