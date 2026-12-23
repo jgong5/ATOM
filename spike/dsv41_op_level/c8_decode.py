@@ -5,7 +5,8 @@ reals at rungs 1 and 2, from #5075's traced c8 window.
     PYTHONPATH=<tree> python3 -P c8_decode.py price --record REC --kernels MAP \
         --out FILE.jsonl RUN_FLAGS... -- ATOM_ARGS...
     python3 c8_decode.py table NAME=FILE.jsonl [NAME=FILE.jsonl ...] [--record REC]
-    PYTHONPATH=<tree> python3 -P c8_decode.py reprice --scale KIND=FACTOR... REPRICE_ARGS...
+    PYTHONPATH=<tree> python3 -P c8_decode.py reprice [--scale KIND=FACTOR[@ROWS]] \
+        [--add NAME=SECONDS] REPRICE_ARGS...
 
 ``price`` (in the tree's container, with a store): each rank's forwards in
 REC's kineto traces (REC/trace, or --traces) are aligned to its record lines
@@ -22,12 +23,15 @@ beside another can read under its price. A step where a rank's traced forward
 ran other tokens than its line (a replay beside the decode) is left out. One
 JSON line per step.
 
-``table`` (stdlib): per rung and op kind, in situ seconds, alone, their share
-of the gated rank's busy time, and each NAME's priced seconds and in situ
-over priced, the collective kinds as one row; with REC, per rung and ranks
+``table`` (stdlib): per rung, the gaps between kernels; per op kind, in situ
+seconds, alone, their share of the real, and each NAME's priced seconds and
+in situ over priced, the collective kinds as one row, and the time no kernel
+ran (the real less the busy time); with REC, per rung and ranks
 running, the window's d_target p50 over the same record's outside it (the
-profiler's cost). ``reprice``: `reprice.py` with named op kinds' prices at
-decode rungs 1 and 2 scaled, the cause the window names corrected.
+profiler's cost); fused_moe_'s in situ and priced time a step by the step's
+real routed rows. ``reprice``: `reprice.py` with, at decode rungs 1 and 2,
+named op kinds' prices scaled and named terms added: the causes the window
+names, corrected.
 """
 
 from __future__ import annotations
@@ -43,6 +47,9 @@ from pathlib import Path
 
 WAIT = "(collective wait for the peers)"
 RUNGS = (1, 2)
+#: A stretch with no target kernel running longer than this, us, is a gap: a
+#: kernel follows the one before it in about 1 us.
+GAP_US = 3
 #: Collective kinds share their kernels, so the kernel map cannot tell them
 #: apart: ``table`` sums them as one.
 COLLECTIVES = re.compile(
@@ -114,7 +121,8 @@ def aligned(traces: Path, lines: list[list[dict]]) -> dict:
 def in_situ(group: dict, rank: int, kmap: dict) -> tuple[dict, float]:
     """`rank`'s target kernels by op kind, each collective's wait for the last
     rank to reach it apart: [kernel seconds, seconds no other kernel ran];
-    and the union of their spans, seconds."""
+    the union of their spans, seconds; and each stretch over `GAP_US` between
+    them where none ran, seconds."""
     from compass.engines.atom.parity import busy
 
     kernels = {
@@ -143,13 +151,15 @@ def in_situ(group: dict, rank: int, kmap: dict) -> tuple[dict, float]:
         kinds[kind][0] += (b - a) / 1e6
         if b > a:
             on[a].append(i)
-    running = set()
+    running, gaps = set(), []
     for t0, t1 in itertools.pairwise(edges):
         running = {i for i in running if pieces[i][1] > t0} | set(on[t0])
         busy_us += (t1 - t0) * bool(running)
         if len(running) == 1:
             kinds[pieces[next(iter(running))][2]][1] += (t1 - t0) / 1e6
-    return {k: v for k, v in kinds.items() if v[0] > 0}, busy_us / 1e6
+        elif not running and t1 - t0 > GAP_US:
+            gaps.append((t1 - t0) / 1e6)
+    return {k: v for k, v in kinds.items() if v[0] > 0}, busy_us / 1e6, gaps
 
 
 def price(argv: list[str]) -> None:
@@ -223,7 +233,7 @@ def price(argv: list[str]) -> None:
             for t in costs[top].terms:
                 if not t.name.startswith("draft_kv "):
                     priced[kind_of(t.name)] += t.seconds
-            kinds, busy_s = in_situ(group, top, kmap)
+            kinds, busy_s, gaps = in_situ(group, top, kmap)
             line = running[top]
             out.write(
                 json.dumps(
@@ -237,6 +247,7 @@ def price(argv: list[str]) -> None:
                         "real_s": min(x["d_target_ns"] for x in running.values()) / 1e9,
                         "d_target_s": line["d_target_ns"] / 1e9,
                         "busy_s": busy_s,
+                        "gaps_s": gaps,
                         "priced_s": costs[top].target_seconds,
                         "in_situ": kinds,
                         "priced": dict(priced),
@@ -274,8 +285,13 @@ def table(argv: list[str]) -> None:
         situ["(two or more kernels at once)"] = [
             busy_s - sum(v[1] for v in situ.values())
         ] * 2
+        situ["(no kernel running: real less busy)"] = [real - busy_s] * 2
+        gaps = [x["gaps_s"] for x in rows]
+        each = [g for x in gaps for g in x]
         print(
-            f"\nrung {rung}: {len(rows)} steps; real {real:.3f} s; gated rank busy {busy_s:.3f} s"
+            f"\nrung {rung}: {len(rows)} steps; real {real:.3f} s; gated rank busy {busy_s:.3f} s; "
+            f"gaps over {GAP_US} us a step p50 {statistics.median(map(len, gaps))}, each p50 "
+            f"{statistics.median(each) * 1e6:.2f} us, a step p50 {statistics.median(map(sum, gaps)) * 1e6:.0f} us"
         )
         for n, xs in runs.items():
             got = [x for x in xs if x["rung"] == rung]
@@ -285,7 +301,7 @@ def table(argv: list[str]) -> None:
                 f"  {n}: priced {total:.3f} s, total {total / real - 1:+.1%}, p50 {statistics.median(err):+.1%}"
             )
         print(
-            "  kind | in situ s | alone s | share of busy | "
+            "  kind | in situ s | alone s | share of real | "
             + " | ".join(f"{n} priced s | over {n}" for n in runs)
         )
         for k in sorted(
@@ -294,7 +310,7 @@ def table(argv: list[str]) -> None:
         ):
             if (
                 max([situ[k][0]] + [d.get(k, 0) for d in priced.values()])
-                < 0.002 * busy_s
+                < 0.002 * real
             ):
                 continue
             cells = [
@@ -303,9 +319,32 @@ def table(argv: list[str]) -> None:
                 for n in runs
             ]
             print(
-                f"  {k[:70]} | {situ[k][0]:.4f} | {situ[k][1]:.4f} | {situ[k][0] / busy_s:.1%} | "
+                f"  {k[:70]} | {situ[k][0]:.4f} | {situ[k][1]:.4f} | {situ[k][0] / real:.1%} | "
                 + " | ".join(cells)
             )
+    # fused_moe_ by the step's real routed rows: its in-situ time against each
+    # run's price (the live reach's points against uniform's)
+    moe = "aiter.fused_moe_.default"
+    print(
+        "\nrung, ranks running, real MoE rows | steps | fused_moe_ in situ us a step | "
+        + " | ".join(f"{n} us | over {n}" for n in runs)
+    )
+    keys = sorted({(x["rung"], x["ran"], x["moe_tokens"]) for x in first})
+    for key in keys:
+        at = {
+            n: [x for x in xs if (x["rung"], x["ran"], x["moe_tokens"]) == key]
+            for n, xs in runs.items()
+        }
+        got = at[next(iter(runs))]
+        situ_us = sum(x["in_situ"].get(moe, [0])[0] for x in got) / len(got) * 1e6
+        cells = []
+        for n in runs:
+            p_us = sum(x["priced"].get(moe, 0) for x in at[n]) / len(at[n]) * 1e6
+            cells.append(f"{p_us:.0f} | {situ_us / p_us:.2f}")
+        print(
+            f"{key[0]}, {key[1]}, {key[2]} | {len(got)} | {situ_us:.0f} | "
+            + " | ".join(cells)
+        )
     if args.record:
         lo, hi = min(x["step"] for x in first), max(x["step"] for x in first)
         steps = defaultdict(list)
@@ -334,8 +373,10 @@ def table(argv: list[str]) -> None:
 
 def reprice(argv: list[str]) -> None:
     """`reprice.py` (beside this script) with each decode step at rung 1 or 2
-    priced with the op kinds ``--scale KIND=FACTOR`` names scaled: the
-    window's cause corrected, an experiment, never a gate."""
+    priced with ``--scale KIND=FACTOR[@ROWS]``'s op kinds scaled (at ROWS,
+    only where the step's group routes that many real rows) and
+    ``--add NAME=SECONDS`` added as a term: the causes the window names,
+    corrected; an experiment, never a gate."""
     import dataclasses
 
     from compass.cost.cost import StepCost
@@ -344,11 +385,16 @@ def reprice(argv: list[str]) -> None:
     sys.path.insert(0, str(Path(__file__).parent))
     import reprice as R
 
-    scale, rest, i = {}, [], 0
+    scale, add, rest, i = [], {}, [], 0
     while i < len(argv):
-        if argv[i] == "--scale" and "--" not in argv[:i]:
-            kind, factor = argv[i + 1].rsplit("=", 1)
-            scale[kind], i = float(factor), i + 2
+        if argv[i] in ("--scale", "--add") and "--" not in argv[:i]:
+            name, value = argv[i + 1].rsplit("=", 1)
+            if argv[i] == "--add":
+                add[name] = float(value)
+            else:
+                factor, _, rows = value.partition("@")
+                scale.append((name, float(factor), int(rows) if rows else None))
+            i += 2
         else:
             rest.append(argv[i])
             i += 1
@@ -358,25 +404,32 @@ def reprice(argv: list[str]) -> None:
         backend = built(*a, **k)
         price = backend.price
 
-        def scaled(view):
+        def corrected(view):
             cost = price(view)
             rung = view.graph_rows or len(view.requests)
             if rung not in RUNGS or not all(r.decode for r in view.requests):
                 return cost
             terms = []
             for t in cost.terms:
-                f = scale.get(kind_of(t.name), 1.0)
+                f = 1.0
+                for kind, factor, rows in scale:
+                    if kind == kind_of(t.name) and rows in (None, view.moe_tokens):
+                        f *= factor
                 bound = {b: v * f for b, v in t.by_bound.items()}
                 terms.append(
                     dataclasses.replace(t, seconds=t.seconds * f, by_bound=bound)
                 )
+            terms += [
+                dataclasses.replace(terms[0], name=n, seconds=v, by_bound={})
+                for n, v in add.items()
+            ]
             return StepCost(terms, cost.treatments, cost.draft_terms)
 
-        backend.price = scaled
+        backend.price = corrected
         return backend
 
     compass_run.op_graph = op_graph
-    print(f"scaled at decode rungs {RUNGS}: {scale}", flush=True)
+    print(f"at decode rungs {RUNGS}: scaled {scale}, added {add}", flush=True)
     R.main(rest)
 
 
