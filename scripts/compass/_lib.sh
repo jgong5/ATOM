@@ -589,10 +589,12 @@ compass_cargo_lock() {
 }
 
 # The CPU gates' default pytest process counts: gate_cpu.sh runs tests/compass
-# as DEFAULT_SHARDS processes and the rest of tests/ as DEFAULT_REST_SHARDS
-# more; gate_targeted.sh runs its selection in as many as both.
+# as DEFAULT_SHARDS processes, the rest of tests/ as DEFAULT_REST_SHARDS more
+# and tests/compile_only as DEFAULT_COMPILE_SHARDS more; gate_targeted.sh runs
+# its selection in as many as the first two.
 DEFAULT_SHARDS=32
 DEFAULT_REST_SHARDS=4
+DEFAULT_COMPILE_SHARDS=3
 
 # compass_pack TABLE N FILE...: prints "<process> <unit>" for each unit of each
 # FILE, the file or, where TABLE (cpu_gate_durations.txt) splits it, each of its

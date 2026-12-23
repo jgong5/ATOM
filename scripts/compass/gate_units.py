@@ -5,13 +5,15 @@
 """The units the CPU gates deal their test files in, priced by cpu_gate_durations.txt.
 
   gate_units.py price TABLE FILE...   "<seconds> <unit>..." for each unit of each FILE
-  gate_units.py table LOG SHARDS      the table's rows from a gate run's --durations=0 log
+  gate_units.py table LOG SHARDS COMPILE_SHARDS
+                                      the table's rows from a gate run's --durations=0 log
 
 A unit is a test file, or a node id `<file>::<name>` of one of its top-level
 tests. The table splits a tests/compass file whose seconds exceed its share of
-tests/compass over SHARDS processes into the groups of its tests that must
-share a process, when there are two or more and every test the run timed is one
-the file defines at its top level. A group holds the tests that request a
+tests/compass over SHARDS processes, or a tests/compile_only file over its share
+of tests/compile_only over COMPILE_SHARDS, into the groups of its tests that
+must share a process, when there are two or more and every test the run timed
+is one the file defines at its top level. A group holds the tests that request a
 fixture of wider than function scope the file defines, and those whose names
 start with another's, since pytest's --deselect matches node-id prefixes. A
 group's row lists its units after its seconds. price deals a split file whole
@@ -138,7 +140,7 @@ def price(table, *files):
             print(whole.get(path, sum(float(r[0]) for r in groups)), path)
 
 
-def table(log, shards):
+def table(log, shards, compile_shards):
     secs = collections.defaultdict(collections.Counter)
     with open(log, errors="replace") as f:
         for line in f:
@@ -148,15 +150,14 @@ def table(log, shards):
             )
             if m:
                 secs[m[2]][m[3]] += float(m[1])
-    share = sum(
-        sum(c.values()) for p, c in secs.items() if p.startswith("tests/compass/")
-    ) / int(shards)
+    procs = {"tests/compass/": int(shards), "tests/compile_only/": int(compile_shards)}
+    share = {
+        s: sum(sum(c.values()) for p, c in secs.items() if p.startswith(s)) / n
+        for s, n in procs.items()
+    }
     for path, c in sorted(secs.items()):
-        tree = (
-            _parse(path)
-            if path.startswith("tests/compass/") and sum(c.values()) > share
-            else None
-        )
+        suite = next((s for s in procs if path.startswith(s)), None)
+        tree = _parse(path) if suite and sum(c.values()) > share[suite] else None
         names = _tests(tree) if tree else set()
         groups = _groups(tree, names) if names and c.keys() <= names else []
         if len(groups) < 2:

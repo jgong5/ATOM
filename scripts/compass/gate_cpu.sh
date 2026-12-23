@@ -19,7 +19,7 @@
 # one of them fails this gate with an instruction to run gate_gpu.sh. Before
 # that, the rule was a sentence in a design document and nothing read it.
 #
-# tests/compile_only/, upstream's compile-only suite, runs in a process of its
+# tests/compile_only/, upstream's compile-only suite, runs in processes of its
 # own under the arch and CU count its runner sets (_lib.sh, COMPASS_COMPILE_ENV).
 #
 # Run in the CPU container. Regenerate the exclusion list with
@@ -207,15 +207,19 @@ fi
 # process on what another file's collection leaves there, so the others leave
 # it out and it runs in a process that collects it alone. The first rest
 # process prints as it runs, the others' output follows. A process left with no
-# test to run (exit 5) fails the gate only when none ran. A caller's --junitxml
+# test to run (exit 5) fails the gate only when none ran. tests/compile_only is
+# dealt the same way to COMPASS_GATE_COMPILE_SHARDS processes of its own, each
+# collecting only tests/compile_only. A caller's --junitxml
 # or --basetemp path is the first rest process's; compass shard k writes
-# <path>.shard<k>, rest process k <path>.rest<k> and alone file k
-# <path>.alone<k>, since a shared one is overwritten or cleared by every
-# process.
+# <path>.shard<k>, rest process k <path>.rest<k>, alone file k
+# <path>.alone<k> and compile process k <path>.compile<k>, since a shared one
+# is overwritten or cleared by every process.
 SHARDS=${COMPASS_GATE_SHARDS:-$DEFAULT_SHARDS}
 RS=${COMPASS_GATE_REST_SHARDS:-$DEFAULT_REST_SHARDS}
+CS=${COMPASS_GATE_COMPILE_SHARDS:-$DEFAULT_COMPILE_SHARDS}
 [[ $SHARDS =~ ^[0-9]+$ ]] || finish 95 "COMPASS_GATE_SHARDS=$SHARDS is not a count; pytest was not run"
 [[ $RS =~ ^[1-9][0-9]*$ ]] || finish 95 "COMPASS_GATE_REST_SHARDS=$RS is not a count of 1 or more; pytest was not run"
+[[ $CS =~ ^[1-9][0-9]*$ ]] || finish 95 "COMPASS_GATE_COMPILE_SHARDS=$CS is not a count of 1 or more; pytest was not run"
 DURATIONS=$ROOT/scripts/compass/cpu_gate_durations.txt
 [ -r "$DURATIONS" ] || finish 94 "cannot read $DURATIONS; nothing was run"
 CF=()
@@ -225,6 +229,9 @@ mapfile -t RF < <(find tests \( -path tests/compass -o -path tests/plugin -o -pa
     -o -path "$COMPASS_COMPILE_SUITE" \) -prune -o \
     \( -name 'test_*.py' -o -name '*_test.py' \) -print | sort |
     grep -vxF -f <(printf '%s\n' "${IGN[@]#--ignore=}" "${ALONE_FILES[@]}"))
+KF=()
+[ -d "$COMPASS_COMPILE_SUITE" ] && mapfile -t KF < <(find "$COMPASS_COMPILE_SUITE" \( -name 'test_*.py' -o -name '*_test.py' \) |
+    sort | grep -vxF -f <(printf '%s\n' "${COMPILE_IGN[@]#--ignore=}"))
 ALONE=("${ALONE_FILES[@]}")
 # COMPASS_GATE_SELECT names a map gate_map.sh wrote. gate_select.py prints how
 # many test files the diff since the map's commit reaches and then each file
@@ -248,6 +255,7 @@ fi
 [ "$SHARDS" -le "${#CF[@]}" ] || SHARDS=${#CF[@]}
 [ "$SHARDS" -gt 0 ] || RS=1
 [ "$RS" -le "${#RF[@]}" ] || RS=$((${#RF[@]} > 0 ? ${#RF[@]} : 1))
+[ "$CS" -le "${#KF[@]}" ] || CS=${#KF[@]}
 LOGS=$(mktemp -d) || finish 96 "mktemp failed; nothing was run"
 trap 'rm -rf "${HARNESS:-}" "$LOGS"' EXIT
 # More than one of these processes runs cargo in atom/mesh (_lib.sh,
@@ -293,13 +301,16 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
     python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider -rfE "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
     PIDS+=($!)
 done
-COMPILE=
-if [ -d "$COMPASS_COMPILE_SUITE" ]; then
-    compass_own ".compile" "$LOGS/tc"
+KPACK=()
+[ "$CS" -le 1 ] || mapfile -t KPACK < <(compass_pack "$DURATIONS" "$CS" "${KF[@]}")
+KPIDS=()
+for ((k = 0; k < CS; k++)); do
+    others "$k" "${KPACK[@]}"
+    compass_own ".compile$((k + 1))" "$LOGS/tc$k"
     env "${COMPASS_COMPILE_ENV[@]}" python -m pytest "$COMPASS_COMPILE_SUITE" "${COMPILE_IGN[@]}" -q --no-header \
-        -p no:cacheprovider -rfE "${UNSEL[@]/#/--deselect=}" "${OWN[@]}" >"$LOGS/c" 2>&1 &
-    COMPILE=$!
-fi
+        -p no:cacheprovider -rfE "${UNSEL[@]/#/--deselect=}" "${OWN[@]}" "${OTHERS[@]}" >"$LOGS/c$k" 2>&1 &
+    KPIDS+=($!)
+done
 # tests/gpu: its collection alone, so that its imports are checked.
 GPU_COLLECT=
 if [ -d "$COMPASS_GPU_SUITE" ]; then
@@ -329,12 +340,13 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
     printf '\n== %s, alone: rc=%s\n' "${ALONE[a]}" "${CODES[-1]}"
     cat "$LOGS/a$a"
 done
-if [ -n "$COMPILE" ]; then
-    wait "$COMPILE"
+for ((k = 0; k < CS; k++)); do
+    wait "${KPIDS[k]}"
     CODES+=($?)
-    printf '\n== %s, apart under %s: rc=%s\n' "$COMPASS_COMPILE_SUITE" "${COMPASS_COMPILE_ENV[*]}" "${CODES[-1]}"
-    cat "$LOGS/c"
-fi
+    printf '\n== %s, process %s of %s, apart under %s: rc=%s\n' "$COMPASS_COMPILE_SUITE" $((k + 1)) "$CS" \
+        "${COMPASS_COMPILE_ENV[*]}" "${CODES[-1]}"
+    cat "$LOGS/c$k"
+done
 if [ -n "$GPU_COLLECT" ]; then
     wait "$GPU_COLLECT"
     G=$?
