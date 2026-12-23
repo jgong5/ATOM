@@ -11,10 +11,11 @@ takes them; SD5.json is that script's output on SD5. Over each prefill step of
 the traced window, per rank holding tokens:
 
 - in situ: the target pass's kernels as `parity.busy.forwards` reads them, by
-  kind group (the kernel map's op kind, `trace_attr.py`'s groups), a
-  collective's wait for its peers inside its kernel: their seconds, the union
-  of their spans, and each instant two of them run at once by their pair of
-  groups (three or more apart);
+  op kind (the kernel map's, ``unmapped`` for a kernel it does not map, which
+  no price covers) and kind group (`trace_attr.py`'s), a collective's wait for
+  its peers inside its kernel: their seconds, the union of their spans, and
+  each instant two of them run at once by their pair of kinds (three or more
+  apart);
 - priced: the step's target re-priced, each graph priced whole, with what each
   `Par` join credits: its branches' prices less the prices it returns, by the
   kind group of each price (a `max` join drops its shorter branches; a
@@ -22,10 +23,13 @@ the traced window, per rank holding tokens:
   where that binds), times the repeats around it.
 
 Prints the window's table, in points of the rank-steps' d_target, beside SD5's
-(`winsplit.py`'s rows of SD5.json): each group's after-join gap, as SD5's, the
-join credit inside it, and its own price miss (gap plus credit). The in situ
-overlap splits into the joins' credit and what none models; the gaps, the
-overlap, outside kernels and the rank-against-kind residual sum to the error.
+(`winsplit.py`'s rows of SD5.json): each group's after-join gap, as SD5's, but
+without the seconds its unmapped kernels run beside another kernel, which get
+their own row; the join credit inside it, and its own price miss (gap plus
+credit). The in situ overlap splits into those unmapped kernels' seconds, the
+joins' credit and what none models; the gaps, the overlap, outside kernels and
+the rank-against-kind residual sum to the rank-step error. Then the overlap by
+pair of kinds, and SD5's gate error, a group step's at its costliest rank.
 """
 
 import argparse
@@ -130,8 +134,8 @@ def instrument(op_graph) -> dict:
 
 
 def sweep(spans) -> tuple:
-    """The union of `spans` (start us, end us, group) in seconds, and the
-    seconds two of them run at once by their pair of groups."""
+    """The union of `spans` (start us, end us, kind) in seconds, and the
+    seconds two of them run at once by their pair of kinds."""
     ev = sorted([(a, 1, g) for a, _, g in spans] + [(b, -1, g) for _, b, g in spans])
     on, last, union, pairs = Counter(), None, 0.0, Counter()
     for t, d, g in ev:
@@ -206,14 +210,14 @@ def main(argv):
             if x["is_dummy_run"] or not x.get("rows"):
                 continue
             spans = [
-                (a, b, group_of(kmap.get(nm, nm[:60])))
+                (a, b, kmap.get(nm, "unmapped: " + nm[:60]))
                 for a, b, _, part, _, nm, _ in f["kernels"]
                 if part == "target"
             ]
             union, pairs = sweep(spans)
             real = Counter()
-            for a, b, g in spans:
-                real[g] += (b - a) / 1e6
+            for a, b, kind in spans:
+                real[group_of(kind.removeprefix("unmapped: "))] += (b - a) / 1e6
             cost = backend.price(views[r][x["step"]])
             post = Counter()
             for t in cost.terms:
@@ -236,47 +240,58 @@ def table(rows, sd5):
             tot[f].update(x[f])
     D, P, U = (sum(x[f] for x in rows) for f in ("d_target", "priced", "union"))
     K, C = sum(tot["real"].values()), sum(tot["credit"].values())
-    sd = {
-        (s["step"], x["rank"]): x
-        for s in sd5["prefill_steps"]
-        for x in s["ranks"]
-        if x["q"]
-    }
+    # The seconds an unmapped kernel, which no price covers, runs beside
+    # another kernel: in its group's in situ seconds and in the overlap alike.
+    hid = Counter()
+    for key, s in tot["pairs"].items():
+        if un := [k for k in key.split(" / ") if k.startswith("unmapped: ")]:
+            hid[group_of(un[0].removeprefix("unmapped: "))] += s
+    H = sum(hid.values())
+    steps = sd5["prefill_steps"]
+    sd = {(s["step"], x["rank"]): x for s in steps for x in s["ranks"] if x["q"]}
     dt, busy = (sum(x[f] for x in sd.values()) for f in ("d_target", "busy"))
+    p5 = sum(x["priced"] for x in sd.values())
     g5 = sd5["by_group"]["prefill target"]
-    k5 = sum(v["real_s"] for v in g5.values())
-    pt = lambda s: f"{100 * s / D:+.1f}"
+    k5, q5 = (sum(v[f] for v in g5.values()) for f in ("real_s", "priced_s"))
+    gate = sum(max(x["priced"] for x in s["ranks"]) for s in steps) / sum(
+        min(x["d_target"] for x in s["ranks"] if x["q"]) for s in steps
+    )
+    pt, p5t = (lambda s: f"{100 * s / D:+.2f}"), (lambda s: f"{100 * s / dt:+.2f}")
     print(
         f"rank-steps {len(rows)} (SD5's {len(sd)}) of {len({x['step'] for x in rows})} steps: "
-        f"d_target {D:.2f} s, priced {P:.2f} s, error {100 * (P / D - 1):+.1f}%; target "
-        f"kernels {K:.2f} s, their union {U:.2f} s (SD5's busy {busy:.2f} s)\n"
+        f"d_target {D:.2f} s, priced {P:.2f} s, error {100 * (P / D - 1):+.1f}% (SD5's gate "
+        f"error, a step's costliest rank, {100 * (gate - 1):+.1f}%); target kernels "
+        f"{K:.2f} s, their union {U:.2f} s (SD5's busy {busy:.2f} s)\n"
         f"joins {dict(tot['joins'])}, the roofline binding at "
         f"{sum(x['floors'] for x in rows)}; largest |priced - SD5's| of a rank-step "
         f"{max(abs(x['priced'] - sd[x['step'], x['rank']]['priced']) for x in rows):.1e} s"
     )
     print("| row | SD5 | restated | join credit inside | own price miss |")
     print("|---|---|---|---|---|")
-    for g in sorted(
-        set(g5) | set(tot["real"]), key=lambda g: tot["post"][g] - tot["real"][g]
-    ):
-        s5 = (
-            f"{100 * (g5[g]['priced_s'] - g5[g]['real_s']) / dt:+.1f}"
-            if g in g5
-            else ""
-        )
-        gap, c = tot["post"][g] - tot["real"][g], tot["credit"][g]
-        print(f"| {g} | {s5} | {pt(gap)} | {pt(c)} | {pt(gap + c)} |")
-    print(f"| two-stream overlap | {100 * (k5 - busy) / dt:+.1f} | {pt(K - U)} | | |")
+    gaps = {
+        g: tot["post"][g] - tot["real"][g] + hid[g] for g in set(g5) | set(tot["real"])
+    }
+    for g in sorted(gaps, key=gaps.get):
+        s5 = p5t(g5[g]["priced_s"] - g5[g]["real_s"]) if g in g5 else ""
+        c = tot["credit"][g]
+        print(f"| {g} | {s5} | {pt(gaps[g])} | {pt(c)} | {pt(gaps[g] + c)} |")
+    print(f"| unmapped kernels beside another (priced 0) | | {pt(-H)} | | |")
+    print(f"| two-stream overlap | {p5t(k5 - busy)} | {pt(K - U)} | | |")
+    print(f"| of it, unmapped kernels beside another | | {pt(H)} | | |")
     print(f"| of it, credited by a join | | {pt(C)} | | |")
-    print(f"| of it, modeled by none | | {pt(K - U - C)} | | |")
-    print(f"| outside kernels | {100 * (busy - dt) / dt:+.1f} | {pt(U - D)} | | |")
-    print(f"| rank against kind residual | | {pt(P - sum(tot['post'].values()))} | | |")
+    print(f"| of it, modeled by none | | {pt(K - U - H - C)} | | |")
+    print(f"| outside kernels | {p5t(busy - dt)} | {pt(U - D)} | | |")
+    res = P - sum(tot["post"].values())
+    print(f"| rank against kind residual | {p5t(p5 - q5)} | {pt(res)} | | |")
+    print(f"| sum | {p5t(p5 - dt)} | {pt(P - D)} | | |")
     print(
-        f"| sum | {100 * (sum(x['priced'] for x in sd.values()) / dt - 1):+.1f} | {pt(P - D)} | | |"
+        "| in situ overlap, by pair of kinds, over 1 ms | s | points |\n|---|---|---|"
     )
-    print("| in situ overlap, by pair of kind groups | s | points |\n|---|---|---|")
     for key, s in tot["pairs"].most_common():
-        print(f"| {key} | {s:.2f} | {pt(s)} |")
+        if s >= 1e-3:
+            print(f"| {key} | {s:.4f} | {pt(s)} |")
+    rest = sum(s for s in tot["pairs"].values() if s < 1e-3)
+    print(f"| the rest | {rest:.4f} | {pt(rest)} |")
 
 
 if __name__ == "__main__":
