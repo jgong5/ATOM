@@ -261,8 +261,8 @@ for e in tests/*; do
     [ -d "$e" ] && e=$e/
     [ "$e" = tests/compass/ ] || REST+=(--deselect="$e")
 done
-# others P LINE...: sets OTHERS to a --deselect for each file a LINE deals to a
-# process other than P.
+# others P LINE...: sets OTHERS to a --deselect for each unit, a file or a node
+# id, a LINE deals to a process other than P.
 others() {
     local p=$1 a
     shift
@@ -271,8 +271,18 @@ others() {
 }
 CPACK=()
 RPACK=()
-[ "$SHARDS" -eq 0 ] || mapfile -t CPACK < <(compass_pack "$DURATIONS" "$SHARDS" "${CF[@]}")
-[ "$RS" -eq 1 ] || mapfile -t RPACK < <(compass_pack "$DURATIONS" "$RS" "${RF[@]}")
+# A unit gate_units.py leaves unprinted would run in every process, so a pack
+# it cannot price fails the gate.
+if [ "$SHARDS" -gt 0 ]; then
+    PACKED=$(compass_pack "$DURATIONS" "$SHARDS" "${CF[@]}") ||
+        finish 94 "gate_units.py could not price tests/compass by $DURATIONS; pytest was not run"
+    mapfile -t CPACK <<<"$PACKED"
+fi
+if [ "$RS" -gt 1 ]; then
+    PACKED=$(compass_pack "$DURATIONS" "$RS" "${RF[@]}") ||
+        finish 94 "gate_units.py could not price the rest of tests/ by $DURATIONS; pytest was not run"
+    mapfile -t RPACK <<<"$PACKED"
+fi
 PIDS=()
 for ((s = 0; s < SHARDS; s++)); do
     others "$s" "${CPACK[@]}"

@@ -247,3 +247,139 @@ def test_each_process_has_a_temp_root_of_its_own_outside_pytests_numbering(
     temps = {m.name.split(".")[1]: m.read_text() for m in ran.iterdir()}
     assert len(temps) == len(set(temps.values())) == 5, temps
     assert not any("pytest-of-" in t for t in temps.values()), temps
+
+
+#: The table splits tests/compass/test_s.py: test_f beside test_foo, which a
+#: --deselect of test_f also drops, then test_g and test_h each alone.
+SPLIT = [["f", "foo"], ["g"], ["h"]]
+SPLIT_TABLE = "".join(
+    "9.0 " + " ".join(f"tests/compass/test_s.py::test_{n}" for n in group) + "\n"
+    for group in SPLIT
+)
+
+
+def _split(root, new=()):
+    """test_s.py, the table that splits it, and two unpriced compass files."""
+    ran = root / "ran"
+    ran.mkdir()
+    names = [n for group in SPLIT for n in group] + list(new)
+    (root / "tests" / "compass").mkdir(parents=True, exist_ok=True)
+    for path, tests in [("test_s", names), ("test_t1", ["t1"]), ("test_t2", ["t2"])]:
+        text = "".join(
+            TEST.format(name=n, head="", ok=True, ran=str(ran)) for n in tests
+        )
+        (root / "tests" / "compass" / f"{path}.py").write_text(text)
+    (root / "scripts" / "compass" / "cpu_gate_durations.txt").write_text(SPLIT_TABLE)
+    return ran, names
+
+
+def _dealt(ran, names):
+    pids = {}
+    for marker in ran.iterdir():
+        name, pid = marker.name.split(".")
+        pids.setdefault(name, []).append(pid)
+    assert all(len(p) == 1 for p in pids.values()), pids
+    return {pids[n][0] for n in names}, pids
+
+
+@pytest.mark.parametrize("new", [(), ("g2",)])
+def test_a_file_the_table_splits_runs_each_test_once(tmp_path, new):
+    """Dealt by its groups, test_s.py runs them in three processes; once it
+    defines test_g2, a test the table does not name, it is dealt whole."""
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    ran, names = _split(root, new)
+    out = _run(root, "COMPASS_GATE_SHARDS=3 {gate}")
+    assert out.returncode == 98, out.stdout + out.stderr
+    procs, pids = _dealt(ran, names)
+    assert sorted(pids) == sorted(names + ["t1", "t2"]), pids
+    assert len(procs) == (1 if new else 3), pids
+    assert pids["f"] == pids["foo"], pids
+
+
+def test_gate_targeted_runs_a_split_file_s_tests_once(tmp_path):
+    from test_gate_targeted import _changed
+    from test_gate_targeted import _run as _targeted
+    from test_gate_targeted import _tree as _targeted_tree
+
+    root = _targeted_tree(tmp_path / "ATOM")
+    ran, names = _split(root)
+    files = [f"tests/compass/test_{n}.py" for n in ("s", "t1", "t2")]
+    lst = _changed(root, *files)
+    out = _targeted(root, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_JOBS="3")
+    assert out.returncode == 0, out.stdout + out.stderr
+    procs, pids = _dealt(ran, names)
+    assert sorted(pids) == sorted(names + ["t1", "t2"]), pids
+    assert len(procs) == 3 and pids["f"] == pids["foo"], pids
+
+
+def test_regen_prices_each_group_of_a_split_file_s_tests(tmp_path):
+    """test_a and test_b share a module fixture, test_c and test_d one imported
+    from another module, test_foo's id starts with test_f's: each pair is one
+    row, its seconds the sum of its tests'. A cheap autouse module fixture from
+    tests/conftest.py, which every test shares, joins none."""
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    text = (
+        "import time, pytest\n"
+        "from fixtures_s import imported  # noqa: F401\n"
+        "@pytest.fixture(scope='module')\ndef shared():\n    time.sleep(0.2)\n"
+        "@pytest.fixture\ndef uses(shared):\n    pass\n"
+        "def test_a(shared):\n    pass\ndef test_b(uses):\n    time.sleep(0.1)\n"
+        "def test_c(imported):\n    pass\ndef test_d(imported):\n    pass\n"
+        "def test_f():\n    pass\ndef test_foo():\n    pass\n"
+        "def test_g():\n    time.sleep(0.2)\n"
+    )
+    fixture = "import time, pytest\n@pytest.fixture(scope='module')\ndef {}():\n{}"
+    (root / "tests" / "compass").mkdir()
+    (root / "tests" / "compass" / "test_s.py").write_text(text)
+    (root / "tests" / "compass" / "fixtures_s.py").write_text(
+        fixture.format("imported", "    time.sleep(0.2)\n")
+    )
+    (root / "tests" / "conftest.py").write_text(
+        fixture.format("cheap", "    pass\n").replace(
+            "'module'", "'module', autouse=True"
+        )
+    )
+    out = _run(root, "scripts/compass/regen_cpu_gate_durations.sh")
+    assert out.returncode == 0, out.stdout + out.stderr
+    table = (root / "scripts" / "compass" / "cpu_gate_durations.txt").read_text()
+    rows = {
+        " ".join(u.split("::")[1] for u in units): float(s)
+        for s, *units in (line.split() for line in table.splitlines())
+        if s != "#" and "::" in units[0]
+    }
+    assert sorted(rows) == [
+        "test_a test_b",
+        "test_c test_d",
+        "test_f test_foo",
+        "test_g",
+    ], table
+    assert rows["test_a test_b"] >= 0.3 and rows["test_g"] >= 0.2, table
+
+
+def test_a_pack_gate_units_cannot_price_fails_the_gate(tmp_path):
+    """Unpriced, test_s.py's tests would each run in every process."""
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    ran, _ = _split(root)
+    (root / "scripts" / "compass" / "gate_units.py").write_text("raise SystemExit(3)\n")
+    out = _run(root, "COMPASS_GATE_SHARDS=3 {gate}")
+    assert out.returncode == 94, out.stdout + out.stderr
+    last = out.stdout.splitlines()[-1]
+    assert "gate_units.py could not price tests/compass" in last, last
+    assert not list(ran.iterdir())
+
+
+def test_gate_targeted_fails_on_a_pack_gate_units_cannot_price(tmp_path):
+    from test_gate_targeted import _changed
+    from test_gate_targeted import _run as _targeted
+    from test_gate_targeted import _tree as _targeted_tree
+
+    root = _targeted_tree(tmp_path / "ATOM")
+    ran, _ = _split(root)
+    (root / "scripts" / "compass" / "gate_units.py").write_text("raise SystemExit(3)\n")
+    files = [f"tests/compass/test_{n}.py" for n in ("s", "t1", "t2")]
+    lst = _changed(root, *files)
+    out = _targeted(root, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_JOBS="3")
+    assert out.returncode == 94, out.stdout + out.stderr
+    last = out.stdout.splitlines()[-1]
+    assert "gate_units.py could not price the selected files" in last, last
+    assert not list(ran.iterdir())
