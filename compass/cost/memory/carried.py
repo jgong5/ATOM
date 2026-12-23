@@ -4,9 +4,7 @@
 """The memory readings a run file carries, each item at the ``key`` they were
 measured at, matched to the key a run's readings are at."""
 
-import json
-
-from compass.cost.artifacts import ArtifactRefusal, Key, Rule
+from compass.cost.artifacts import ArtifactRefusal, Key, Rule, differ
 
 
 def match(carried, key: Key, what: str, remedy: str) -> dict:
@@ -26,17 +24,3 @@ def match(carried, key: Key, what: str, remedy: str) -> dict:
         else "the run file carries no readings"
     )
     raise ArtifactRefusal(Rule.RESOLUTION, f"{what}, and {held}", remedy)
-
-
-def differ(ours: dict, theirs: dict) -> list[str]:
-    """The key fields `theirs` differs from `ours` in, the engine config's by
-    name, as ``engine_config.<name>``."""
-    fields = sorted(ours.keys() | theirs.keys())
-    differ = [f for f in fields if theirs.get(f) != ours.get(f)]
-    if "engine_config" not in differ:
-        return differ
-    mine, held = (json.loads(k.get("engine_config") or "{}") for k in (ours, theirs))
-    names = [n for n in sorted(mine.keys() | held.keys()) if mine.get(n) != held.get(n)]
-    return [f for f in differ if f != "engine_config"] + [
-        f"engine_config.{n}" for n in names
-    ]
