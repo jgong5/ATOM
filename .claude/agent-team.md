@@ -9,6 +9,7 @@ new_tests_dir: tests/compass
 import_check: python3 -c "import atom; print(atom.__file__)"
 split_loc: 2000
 landing_lock: agent-team/landing-lock
+gate_base_update: true
 ---
 **This environment.** Each owner runs from their own environment and keeps a
 git-ignored `.claude/agent-team.local.md` in the main worktree
@@ -76,6 +77,12 @@ own `gh` login. Ownership is the assignee:
   kernel tests in the CPU gate run on the device there and fail at the base
   too. New tests in `new_tests_dir` are CPU-only: they pass there with no
   driver.
+- **The short window.** `landing_lock` with `gate_base_update: true` turns
+  it on (agent-team 0.30.1, `parallel-gate.md`): `gate_cpu.sh` runs once per
+  batch of approved PRs, outside the landing lock, and the lock covers only
+  the merge and the PRs' own targeted commands. A regression those miss
+  lands, and the next batch's `gate_cpu.sh` finds it. A run lands with
+  agent-team 0.30.1 or later; an older one updates first.
 - **Python resolution.** Run `python3` and `pytest` from the tree's root, or
   with `PYTHONPATH` set to it, and run `import_check` before trusting a
   result: an environment with another ATOM checkout resolves `atom` there
