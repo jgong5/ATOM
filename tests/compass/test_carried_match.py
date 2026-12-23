@@ -69,3 +69,10 @@ def test_an_engine_config_that_is_not_a_json_object_is_named_whole():
     ours, theirs = key().values, key().values | {"engine_config": "replay-mns48"}
 
     assert differ(ours, theirs) == ["engine_config"]
+
+
+def test_an_engine_config_differing_only_in_form_is_named_whole():
+    ours = key().values
+    theirs = ours | {"engine_config": json.dumps(ENGINE | {"max_num_seqs": 64.0})}
+
+    assert differ(ours, theirs) == ["engine_config"]

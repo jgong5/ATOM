@@ -309,7 +309,8 @@ def refuse_not_a_key(given: object) -> None:
 
 def differ(ours: Mapping, theirs: Mapping) -> list[str]:
     """The key fields `theirs` differs from `ours` in, the engine config's by
-    name, as ``engine_config.<name>``, where both state it as a JSON object."""
+    name, as ``engine_config.<name>``, where both state it as a JSON object
+    and an entry's value differs; otherwise ``engine_config`` whole."""
     fields = sorted(ours.keys() | theirs.keys())
     differ = [f for f in fields if theirs.get(f) != ours.get(f)]
     if "engine_config" not in differ:
@@ -322,6 +323,8 @@ def differ(ours: Mapping, theirs: Mapping) -> list[str]:
             n for n in sorted(mine.keys() | held.keys()) if mine.get(n) != held.get(n)
         ]
     except (AttributeError, TypeError, ValueError):
+        names = []
+    if not names:
         return differ
     return [f for f in differ if f != "engine_config"] + [
         f"engine_config.{n}" for n in names

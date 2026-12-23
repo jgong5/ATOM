@@ -466,7 +466,9 @@ class ArtifactStore:
                 for field in differ(key.values, there):
                     head, _, name = field.partition(".")
                     held = (
-                        json.loads(there[head]).get(name) if name else there.get(head)
+                        json.loads(there.get(head) or "{}").get(name)
+                        if name
+                        else there.get(head)
                     )
                     named.append(f"{field} ({held!r} there)")
             except (OSError, ValueError, KeyError, TypeError):
