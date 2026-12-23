@@ -73,9 +73,9 @@ Within a lane it takes the root, then the subagents (``::sa:``), then the flat
 chains (``::fa:``) (``TrajectorySource._snapshot_for``), which ranks sort the
 other way round. With ``COMPASS_HARNESS_SEND_ORDER=aiperf`` the sends of one
 timer or one trigger leave by their credits' numbers instead
-(`TrafficLP._issue_order`): it numbers them as it issues them, so within one
-trigger they are its code order. Between two triggers they are the wall clock's,
-so they never order triggers.
+(`TrafficLP._issue_order`). aiperf numbers a credit as it issues it, so within
+one trigger the numbers are its code order; between two triggers they are the
+wall clock's, so they never order triggers.
 """
 
 import contextlib
