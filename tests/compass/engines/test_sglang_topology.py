@@ -181,8 +181,9 @@ def test_the_dp_controller_refuses_a_load_aware_method_under_a_run(
     _run(tmp_path)
     monkeypatch.setenv(runfile.ENV, str(tmp_path / "run.json"))
     plugin.general()
-    [(hook, kind)] = [(h, k) for t, h, k in registered if t == plugin.CONTROLLER_INIT]
-    assert kind == "before"
+    # The controller's constructor also carries its LP's around hook.
+    before = (plugin.CONTROLLER_INIT, "before")
+    [hook] = [h for t, h, k in registered if (t, k) == before]
     if method == "round_robin":
         assert hook(object()) is None
     else:

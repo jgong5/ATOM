@@ -60,7 +60,9 @@ run past it (`completion`): the entry's attention runs only then, and costs
 more where its rows go on into the next entry, so the cost alternates with
 every row's context against the ratio, and each answer is read from points
 alike. A collective's
-points name their family themselves, `measure ops`'s `exchange`, and its one
+points name their family themselves, `measure ops`'s `exchange`, but an
+``all_gatherv``'s is read from its leaf, whatever family it stored, so its
+points split by the kernel each launched (`exchange.gatherv_path`); its one
 dimension is their message bytes; one apart along it is one row's bytes
 (``row_bytes``, a decode's B or a prefill's T being its rows), when every point
 moves that many bytes per row. Where ranks' row counts can differ (``all_gatherv``,
@@ -70,7 +72,10 @@ rank to the same rows and keep one row. A MORI combine's bytes are read from
 its leaf (`exchange.exchange`), the rows it moves: a point stored before
 `exchange` sized it so keeps MORI's whole buffer. A MORI point at a shape
 stating G is a family of its own, over EP times the rows its largest rank
-sends (`exchange.exchange_at`), whatever family it stored. Points at one
+sends (`exchange.exchange_at`), whatever family it stored. A point's kernels
+are each kernel it launched, once, in the order of its first launch
+(`exchange._launched`): a banded leaf whose context adds bands launches the
+same kernels more often, and its time stays on one line. Points at one
 coordinate, its other counts or contexts dropped, are one point at their mean
 time where they launched the same kernels; else the coordinate is left out
 (`fit`). `interpolate` prices a query at a measured point as
@@ -323,12 +328,15 @@ def fit(points) -> dict:
     compressor's stating no rows, by its shape, operator and why, and each
     coordinate whose points launched other kernels, by its family, operator,
     coordinates and why, a family left with no point dropped;
-    ``tokens`` (`_tokens_at`); and ``g_held_only``, true: G keys a family only
+    ``tokens`` (`_tokens_at`); ``g_held_only``, true: G keys a family only
     where its leaf holds G (`_head`), which a list without it did for every
-    leaf at a shape stating G."""
+    leaf at a shape stating G; and ``gatherv_path``, true: an ``all_gatherv``
+    family holds the kernel its points launched, which a list without it
+    did not."""
     from compass.pricing.op.capture.peers import MORI
     from compass.pricing.op.exchange import (
         DP_GROUP,
+        GATHERV,
         _dependent,
         _launched,
         _split,
@@ -346,6 +354,8 @@ def fit(points) -> dict:
             leaf, counts = json.loads(p["leaf"]), shape_counts(p["shape"])
             if p["op"] == f"{MORI}.combine":  # its input's, whatever it stored
                 nbytes = exchange(leaf)[1]
+            if p["op"] == GATHERV:  # by the kernel it launched, whatever it stored
+                fam = exchange(leaf)[0]
             # MORI's at a G apart, whatever family it stored
             fam, nbytes = exchange_at(leaf, [fam, nbytes], counts.get("G"))
             f = families.setdefault(
@@ -481,6 +491,7 @@ def fit(points) -> dict:
         "free": free_of,
         "tokens": t_at,
         "g_held_only": True,
+        "gatherv_path": True,
         "families": families,
         "left_out": left_out,
     }
@@ -627,7 +638,8 @@ class PriceList(CostSource):
     its real rows, else as the capture splits G. Any other leaf at a step
     stating G is read in a family keyed by G only where it holds G
     (`holds_g`), else in its family at its own rows; a list fitted without
-    ``g_held_only`` (`fit`) declines one that holds G. A leaf asked at the list of
+    ``g_held_only`` (`fit`) declines one that holds G, and one fitted without
+    ``gatherv_path`` an ``all_gatherv``. A leaf asked at the list of
     bounds it may have run at (`op_graph._ran_at_each`) takes the answer they
     all give, and is declined, naming them, where they differ. It also
     declines inside a gap the fit declined, and prefill rows whose cached
@@ -655,7 +667,7 @@ class PriceList(CostSource):
 
     def price(self, request: tuple) -> CostTerm | Refusal:
         from compass.pricing.op.capture.peers import MORI
-        from compass.pricing.op.exchange import exchange_at, routed_rows
+        from compass.pricing.op.exchange import GATHERV, exchange_at, routed_rows
 
         if isinstance(request[1], list):  # each bound it may have run at
             leaf, bounds, work = request
@@ -669,6 +681,9 @@ class PriceList(CostSource):
         ex, sig = self._sign(leaf)
         if ex and kind.startswith(MORI) and bound[3] is not None:
             ex = exchange_at(leaf, ex, bound[3], bound[7] if len(bound) > 7 else None)
+        if kind == GATHERV and "gatherv_path" not in self.params:
+            why = "the price list keys it by no kernel it launched; refit it"
+            return self.refuse(f"{kind}: {why}")
         if ex:  # a collective: its family over its message bytes
             name, at = ex[0], {"bytes": ex[1]}
             name = name if name in self.params["families"] else None

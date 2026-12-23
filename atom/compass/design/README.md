@@ -2,7 +2,7 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D120, D122–D140 and D154–D173, and their sub-decisions** are indexed at the
+**Decisions D0–D120, D122–D140 and D154–D175, and their sub-decisions** are indexed at the
 end of this file; D121 is held for the open design PR
 [#3955](https://github.com/jgong5/ATOM/pull/3955), and D141–D153 for the open design PR
 [#5017](https://github.com/jgong5/ATOM/pull/5017). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
@@ -255,7 +255,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | — | Open items, assumptions, gaps | [`12_open_items.md`](12_open_items.md) | — |
 | — | How it gets built: tasks, waves, gates, GPU queue | [`16_execution_plan.md`](16_execution_plan.md) | — |
 | all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the split of the tool modules that run ATOM, the vLLM/SGLang MVP and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D138 |
-| L3/L5 | Empirical op-level pricing on DeepSeek-V4.1-Flash's Cell A v2 D configuration: the graded tree and each grading round's store, gathered-row keys, the indexer's bands, a record real's replay and its limit, A3's terms read off the reals' own records, the full-length run, and each acceptance item mapped to its issues | [`22_op_level_dsv41_cell_a.md`](22_op_level_dsv41_cell_a.md) | D154–D160 |
+| L3/L5 | Empirical op-level pricing on DeepSeek-V4.1-Flash's Cell A v2 D configuration and its 1P1D: the graded tree and each grading round's store, gathered-row keys, the indexer's bands, a record real's replay and its limit, A3's terms read off the reals' own records, the full-length run, each side of the pair from its own price list, the pair's KV link and Store fitted on its own nodes, and each acceptance item mapped to its issues | [`22_op_level_dsv41_cell_a.md`](22_op_level_dsv41_cell_a.md) | D154–D160, D174–D175 |
 | L5 | What-if runs that tune ATOM with no GPU: which runs are what-ifs and how the graders refuse them, the host-skip, KV and device-time switches, what-ifs on a bundle, the what-if skill's route, a Mesh routing policy search and a bottleneck analysis L1 reads, and what L1 needs from a simulated run | [`23_what_if_runs.md`](23_what_if_runs.md) | D161–D173 |
 
 ### B. A simulated step, end to end
@@ -612,7 +612,7 @@ The documents use these precisely; a reader will bounce off without them.
 | Doc | Title | What it settles |
 |---|---|---|
 | [`16`](16_execution_plan.md) | The Execution Plan | Tasks are a **pool**, capped at 5 in flight, with context durable in the task's GitHub issue and PR rather than in an agent. Phase 0 de-risks five assumptions before any build work. Effort in lines of code, not dates. Detailed through Wave 3, deliberately sketched beyond. |
-| [`22`](22_op_level_dsv41_cell_a.md) | Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration | #5101's acceptance items walked through the op-level path at a pin before #5048: Compass-only fixes ported onto the pin, each grading round on a store of its own; G keys only the leaves that run on the gathered rows; the indexer timed in ATOM's bands; A3's device, host and frontend misprices read off the reals' own records, a `compass record` real's replay kept for scheduling parity; the rest waits for #5075's tables. |
+| [`22`](22_op_level_dsv41_cell_a.md) | Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration and Its 1P1D | #5101's acceptance items walked through the op-level path at a pin before #5048: Compass-only fixes ported onto the pin, each grading round on a store of its own; G keys only the leaves that run on the gathered rows; the indexer timed in ATOM's bands; A3's device, host and frontend misprices read off the reals' own records, a `compass record` real's replay kept for scheduling parity; the 1P1D's sides priced each from its own layout's price list, its KV link and Store fitted on its own AAC nodes with LP `fabric` off; the rest waits for #5075's and #5384's tables. |
 
 ### Part VIII — How a user searches, after v1
 
@@ -652,7 +652,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
 | D108 – D117, D122, D123, D139, D140 (+ D140.1, D140.2) | `19` Adoption |
 | D124 – D138 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
-| D154 – D160 | `22` Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration |
+| D154 – D160, D174 – D175 | `22` Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration and Its 1P1D |
 | D161 – D173 | `23` What-If Runs That Tune ATOM With No GPU |
 
 ### Headline decisions

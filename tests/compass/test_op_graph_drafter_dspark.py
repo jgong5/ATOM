@@ -26,7 +26,13 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactStore, Kind, Topology
 from atom.compass.backends import BatchView, CostRefused, RequestShape
 from atom.compass.backends.cost import fold_seconds
-from atom.compass.backends.op_graph import DRAFT, DRAFT_KV, KV, OpGraphBackend
+from atom.compass.backends.op_graph import (
+    DRAFT,
+    DRAFT_KV,
+    KV,
+    NO_KERNEL,
+    OpGraphBackend,
+)
 from atom.compass.backends.op_work import work
 from atom.compass.backends.work import gemm, price
 from atom.compass.capture import forward
@@ -188,8 +194,10 @@ def test_a_run_prices_a_middle_chunk_s_draft_kv_pass_as_its_draft(captured):
     cost = _run(root, graphs).price(MIDDLE)
 
     assert not [t for t in cost.terms if t.name.startswith(DRAFT_KV)]
-    assert {t.name: t.seconds for t in cost.draft_terms} == _terms(
-        graphs["no output draft", PREFILL], DRAFT, MIDDLE
+    # A pass that launches no kernel is the one draft term of 0 s.
+    drafted = _terms(graphs["no output draft", PREFILL], DRAFT, MIDDLE)
+    assert {t.name: t.seconds for t in cost.draft_terms} == (
+        drafted or {NO_KERNEL: 0.0}
     )
 
 

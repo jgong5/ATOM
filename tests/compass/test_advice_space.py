@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from atom.compass import cli
+from atom.compass.advice.space import expand
 
 MODEL = "/models/deepseek-ai/DeepSeek-V4-Pro"
 CONCURRENCY = [1, 2, 4, 8, 16, 32, 64, 128, 256]
@@ -570,3 +571,61 @@ def test_a_topology_set_apart_on_one_server_or_on_a_side_is_refused_by_name(
         block["topology"] = value
 
     assert named.format(tmp_path.resolve()) in refusal(tmp_path, space)
+
+
+def test_seeds_join_the_expansion_as_given_its_points_the_same_and_none_unset(
+    tmp_path,
+):
+    plain = advise(tmp_path, small(), "plain")
+    seeded = advise(tmp_path, small(seeds=[3, 0]), "seeded")
+
+    assert (plain["seeds"], seeded["seeds"]) == (None, [3, 0])
+    # A seed is no point of its own: compass advice runs each point once per seed.
+    assert seeded["points"] == plain["points"]
+
+
+NOT_A_SEED = "space.json: seeds takes a list of send-order seeds, non-negative integers"
+
+
+@pytest.mark.parametrize(
+    "seeds, named",
+    [
+        ([], "space.json: seeds lists none; left out, each point runs once"),
+        ([0, 1, 0], "space.json: seeds lists 0 twice"),
+        ([5, 5], "space.json: seeds lists 5 twice"),
+        ([-1], NOT_A_SEED),
+        ([1.0], NOT_A_SEED),
+        ([True], NOT_A_SEED),
+        (["0"], NOT_A_SEED),
+        (0, NOT_A_SEED),
+    ],
+    ids=[
+        "none",
+        "0 twice",
+        "5 twice",
+        "negative",
+        "float",
+        "bool",
+        "string",
+        "no list",
+    ],
+)
+def test_seeds_listing_none_a_seed_twice_or_one_not_a_non_negative_integer_are_refused(
+    tmp_path, seeds, named
+):
+    assert named in refusal(tmp_path, small(seeds=seeds))
+
+
+def test_seeds_beside_a_point_offloading_to_an_lmcache_server_are_refused(tmp_path):
+    given = small(seeds=[0, 1])
+    # An empty server block holds no server flag, so no point offloads.
+    given["dimensions"]["tp"]["tp8"]["lmcache_server"] = {}
+    (tmp_path / "space.json").write_text(json.dumps(given))
+    assert expand(tmp_path / "space.json")["seeds"] == [0, 1]
+
+    given["dimensions"]["tp"]["tp8"]["lmcache_server"] = {"--l1-size-gb": 8}
+
+    assert (
+        "space.json: seeds, and point tp8-c1 offloads to an lmcache server at a port "
+        "of its own, which the runs of its seeds, started at once, would share"
+    ) in refusal(tmp_path, given)

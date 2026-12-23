@@ -267,6 +267,13 @@ class DeviceReadings:
             for term in reading.declared
         )
 
+    @property
+    def loaded(self) -> int:
+        """The bytes of `peak_torch` a device holds once its model has loaded:
+        its weights, buffers and load residue, those of the three it carries."""
+        held = ("weights", "buffers", "load residue")
+        return sum(t.nbytes for t in self.peak_torch.terms if t.name in held)
+
     def table(self) -> str:
         """Every reading as its terms. There is no rendering that is five totals."""
         head = [f"device readings at TP{self.tp_width}, spec {self.spec_digest}"]

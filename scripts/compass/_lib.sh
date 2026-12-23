@@ -748,11 +748,16 @@ fi
 
 # compass_sim_router_refusal LP WORD...: why a simulated router refuses its
 # `atomesh launch` arguments WORD..., or nothing. LP is 1 where the router runs
-# as LP `router`, whose retry resends a request under its first seq.
+# as LP `router`, whose retry resends a request under its first seq. Its
+# backend (`--backend`, alias `--runtime`) must be `atom`: atomesh defaults to
+# `sglang`, and Compass simulates ATOM's PD dispatches alone.
 compass_sim_router_refusal() {
-    local lp=$1 word why
+    local lp=$1 word prev= why backends=()
     shift
     for word; do
+        [[ $prev != --backend && $prev != --runtime ]] || backends+=("$prev $word")
+        [[ $word != --backend=* && $word != --runtime=* ]] || backends+=("${word%%=*} ${word#*=}")
+        prev=$word
         case ${word%%=*} in
         --prefill | --decode)
             echo "the router's arguments carry ${word%%=*}, a worker more for a simulated router to choose"
@@ -772,6 +777,16 @@ compass_sim_router_refusal() {
                 return
             fi ;;
         esac
+    done
+    if ((${#backends[@]} == 0)); then
+        echo "the router's arguments carry no --backend, so atomesh runs SGLang's PD dispatch, which Compass does not simulate: give --backend atom"
+        return
+    fi
+    for word in "${backends[@]}"; do
+        if [[ ${word#* } != atom ]]; then
+            echo "the router's arguments carry $word, a PD dispatch Compass does not simulate: give --backend atom"
+            return
+        fi
     done
     if ((lp)) && [[ " $* " != *" --disable-retries "* ]]; then
         why="carry --dp-aware"

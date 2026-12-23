@@ -109,6 +109,23 @@ def test_a_seeded_run_is_the_point_s_own_in_its_directory_on_the_tree_given(tmp_
     }, "read afresh, not copied"
 
 
+def test_a_seeded_run_of_a_deployment_with_a_router_seeds_its_server_as_advice_does(
+    tmp_path,
+):
+    point, ran = _point(tmp_path)
+    recorded = json.loads((point / "point.json").read_text())
+    recorded["ran"]["server"] += ["--router", "--", "--backend", "atom"]
+    (point / "point.json").write_text(json.dumps(recorded))
+
+    p = seed_sims.plan(point, 3, tmp_path / "seeds", tree=("new", 0))
+
+    seed = {"COMPASS_HARNESS_SEND_ORDER_SEED": "3"}
+    assert p["ran"]["client_env"] == ran["client_env"] | seed
+    assert p["ran"]["env"] == ran["env"] | seed | {
+        "COMPASS_ROUTER_SEED_FROM_ORDER": "1"
+    }
+
+
 def test_a_rerun_takes_its_concurrency_and_a_point_json_of_another_directory_is_refused(
     tmp_path,
 ):
