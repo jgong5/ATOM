@@ -698,6 +698,8 @@ router's CPU is no switch, which amends D168's row.
   `COMPASS_ROUTER_QUEUE_PARAMS`, unkeyed, so HTTP bench values could price a gRPC run
   unseen.
 
+<a id="d180-a-grpc-record-at-the-head-fits-the-sessions-host-terms"></a>
+
 ### D180. A gRPC record at #5333's ATOM fits the Session's host terms
 
 A gRPC host entry prices `grpc_intake {fixed_s, per_token_s}` at a request's turn, the
