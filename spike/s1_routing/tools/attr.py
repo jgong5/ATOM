@@ -1,14 +1,17 @@
 """attr.py RUN...: per run directory (a `deploy.sh` OUT, real or simulated), the attribution the what-if skill's
 reference/router.md names for a routing arm, over the profiling phase's successful requests: the total prefix
 hit (cached over input tokens), its Store share (`lmcache_load_tokens`) and HBM share (the rest), the queue,
-prefill and KV-transfer seconds from `request_split.json` (mean and p90), and per DP rank of each side the mean
-rows a forward over its non-dummy steps, with the busiest rank over the mean. One JSON line a run.
+prefill and KV-transfer seconds from its request split (`eased_split.split_of`: its own, else eased; mean and
+p90), and per DP rank of each side the mean rows a forward over its non-dummy steps, with the busiest rank over the
+mean. One JSON line a run. Run with PYTHONPATH at a compass checkout.
 """
 
 import json
 import statistics
 import sys
 from pathlib import Path
+
+from eased_split import split_of
 
 
 def p90(xs):
@@ -37,7 +40,7 @@ def balance(side: Path) -> dict | None:
 for run in map(Path, sys.argv[1:]):
     reqs = [
         r
-        for r in json.loads((run / "request_split.json").read_text())["requests"]
+        for r in split_of(run)["requests"]
         if r.get("phase") == "profiling" and r.get("status") == "success"
     ]
     tokens = sum(r["input_tokens"] for r in reqs)
