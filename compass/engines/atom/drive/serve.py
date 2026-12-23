@@ -33,7 +33,9 @@ read together then (`step_labels.CLOCK`), for a simulated server its clock
 endpoint and run file, and, given an artifact store, the JIT cache library's
 absolute path.
 SIGINT or SIGTERM to the command, or the server's exit, stops the whole group:
-SIGTERM first, SIGKILL for what is left after `STOP_GRACE_S`.
+SIGTERM first, SIGKILL for what is left after `STOP_GRACE_S`, or, for a server
+that co-hosts its authority, once it has also written the run summary or left
+(`_stop`).
 A real server's stop, for the GPU check after it, lasts until KFD, which
 frees a process's GPU memory after it exits, lists no process it did not list
 before the server started. Then ``<out>/run.json`` gets the run's identity,
@@ -69,6 +71,7 @@ from compass.engines.atom.run import (
     KEEP_ENV,
     KEPT_PREFIX,
     OP_GRAPH,
+    SUMMARY_FILE,
     _machine,
     _write_whole,
 )
@@ -119,6 +122,9 @@ POLL_S = 0.5
 #: Seconds the group has to leave after SIGTERM. ATOM's server waits
 #: ATOM_SHUTDOWN_TIMEOUT_S for its engines, and they as long for their workers.
 STOP_GRACE_S = 60
+#: Seconds `client.sh --stop` gives the command it stops to leave, unless its
+#: WAIT_S says otherwise.
+CLIENT_WAIT_S = 600
 #: ATOM_SHUTDOWN_TIMEOUT_S for a server this driver starts: a worker writes its
 #: step record at its exit, and one blocked in a Mooncake sync write at SIGTERM
 #: exits only once the write returns, within Mooncake's default 30 s timeout
@@ -218,6 +224,7 @@ def serve(
         argv += [PROFILER, str(out / TRACE)]
         (out / KINETO_FILE).write_text(KINETO_CONF)
         env.update(TRACE_ENV, KINETO_CONFIG=str((out / KINETO_FILE).absolute()))
+    summary = None
     if run is None:
         env["HIP_VISIBLE_DEVICES"] = hip_visible(gpus)
         env |= log_more(atom_args)
@@ -230,6 +237,7 @@ def serve(
         else:
             endpoint = f"tcp://{host}:{clock_port}"
             run = {**run, "out_dir": str(out), "clock_endpoint": endpoint}
+            summary = out / SUMMARY_FILE
         run_file.write_text(json.dumps(run))
         argv += ["--compass-run", str(run_file)]
         if "machine" in run:
@@ -275,7 +283,7 @@ def serve(
             if trace and "pid" in ready and server.poll() is None:
                 _post(host, server_port, "/stop_profile", TRACE_STOP_S)
         finally:
-            _stop(server.pid, kfd)
+            _stop(server.pid, kfd, summary)
             server.wait()
             drop_compiled(out / LOG_FILE)
             if library:
@@ -419,23 +427,44 @@ def _stop_signals():
             signal.signal(s, handler)
 
 
-def _stop(group: int, kfd=None) -> None:
+def _stop(group: int, kfd=None, written=None) -> None:
     """SIGTERM the process group `group`; SIGKILL what is left after
     `STOP_GRACE_S`. Given `kfd`, the processes KFD listed before the server
     started, the group has left only once KFD lists none it did not, as it
     lists an exited process until the driver releases it; its memory can
     read as used a while longer, while the driver clears it. KFD names a
     process by a PID a container's /proc may not show, so no PID is mapped:
-    another tenant's process that opened a GPU since holds the stop as long."""
+    another tenant's process that opened a GPU since holds the stop as long.
+    Given `written`, a file the group's leader, process `group`, writes as it
+    stops, the SIGKILL also waits until the leader has written it or exited,
+    at most until `STOP_GRACE_S` before `CLIENT_WAIT_S` runs out: a simulated
+    run's server writes its run summary after SIGTERM, over a minute after a
+    3600 s window."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(group, sig)
         except ProcessLookupError:
             pass
-        for _ in range(int(STOP_GRACE_S / POLL_S)):
+        for k in range(int(max(STOP_GRACE_S, CLIENT_WAIT_S - STOP_GRACE_S) / POLL_S)):
             if not _live(group, kfd):
                 return
+            if k * POLL_S >= STOP_GRACE_S and not (
+                sig == signal.SIGTERM and _writing(group, written)
+            ):
+                break
             time.sleep(POLL_S)
+
+
+def _writing(group: int, written) -> bool:
+    """Whether the group's leader, process `group`, has yet to write `written`
+    and has not exited, a zombie has."""
+    if written is None or written.exists():
+        return False
+    try:
+        stat = Path(f"/proc/{group}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
 def _kfd() -> set[str]:
