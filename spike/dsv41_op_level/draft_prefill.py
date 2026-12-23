@@ -12,20 +12,23 @@ label is its line's `d_busy` less `d_target` (and its draft-KV pass on a step
 that produces output); the gate grades the least of a step's ranks that ran
 no dummy forward, as `step_labels` and `accuracy` do. Per graded real (RECORD
 its `compass record` directory; STEPS #5075's `attr_reprice.py` rows, whose
-draft rows are the gate's steps in its order; GATES `reprice.py`'s JSON of
-the price list graded, whose ``prefill draft`` errors give each step's
-price), with the real's own decode drafter label at a width (the median over
-its decode steps at it: the graph as the real runs it after a target decode):
+draft rows are the gate's steps in its order, each with the rank it was priced
+at, of the price list graded where #5075 has them, a count of rows another
+list priced printed; GATES `reprice.py`'s JSON of the price list graded, whose
+``prefill draft`` errors give each step's price), with the real's own decode
+drafter label at a width (the median over its decode steps at it: the graph
+as the real runs it after a target decode):
 
 - the gate: steps, total error, per-step p50;
 - its excess (real less priced seconds) split: a step whose label passes
-  `STALL` times that decode median at its W (a host stall: its device idled
-  inside the drafter's window); the prefill premium, its label less that
-  median; the group width, that median less the median at the width of the
-  rank it was priced at; the points at W, that median less its price;
-- re-priced: host stalls cut; then each step priced at the store's price for
-  its group's W (the median price of the real's steps priced at that width);
-  then at its decode median there; total and p50 each.
+  `STALL` times that decode median at its W (a stall: the drafter's window
+  waited on a rank that reached it late); the prefill premium, its label less
+  that median; the group width, that median less the median at the width of
+  the rank it was priced at; the points at W, that median less its price;
+- re-priced, stalls cut: as graded; at the store's price for its group's W
+  (the median price of the real's steps priced at that width); with the
+  prefill premium (times its W's prefill label p50 over its decode median);
+  with both; at its decode median at its group's W; total and p50 each.
 
 Per traced real (`compass record --trace`, kineto traces under RECORD/trace):
 the drafter label median by stage and W against the graded reals' (profiler
@@ -47,7 +50,7 @@ from collections import defaultdict
 from multiprocessing import Pool
 from pathlib import Path
 
-#: A drafter label past this many times its decode median at W waited on its host.
+#: A drafter label past this many times its decode median at W waited on a late rank.
 STALL = 3.0
 COLLECTIVE = re.compile(
     r"cross_device_reduce|allgather|all_gather|all_?reduce|allReduce|\bar_ll"
@@ -116,6 +119,7 @@ def graded(name, record, steps_jsonl, gates_json):
     real = [r["real"] for r in rows]
     price = [r * (1 + e) for r, e in zip(real, errs)]
     off = sum(abs(r["real"] - st[r["step"]][2]) > 1e-6 for r in rows)
+    other = sum(abs(r["price"] / p - 1) > 1e-3 for r, p in zip(rows, price))
     wg = [st[r["step"]][1] for r in rows]
     wo = [st[r["step"]][3][r["priced_at"]] for r in rows]
     # the store's price of the drafter graph at W: steps priced at that width
@@ -128,7 +132,7 @@ def graded(name, record, steps_jsonl, gates_json):
     parts = defaultdict(float)
     for r, p, g, o, s in zip(real, price, wg, wo, stall):
         if s:
-            parts["host stall"] += r - p
+            parts["stall"] += r - p
         elif g not in dec or o not in dec:
             parts["no decode reference"] += r - p
         else:
@@ -136,11 +140,18 @@ def graded(name, record, steps_jsonl, gates_json):
             parts["group width"] += dec[g] - dec[o]
             parts["points at W"] += dec[o] - p
     kept = [i for i, s in enumerate(stall) if not s]
+    pre = defaultdict(list)  # W -> the kept steps' labels
+    for i in kept:
+        pre[wg[i]].append(real[i])
+    premium = {x: statistics.median(v) / dec[x] for x, v in pre.items() if x in dec}
 
     def priced_at(f):
         return errors([f(i) for i in kept], [real[i] for i in kept])
 
-    print(f"\n== {name}: {len(rows)} prefill draft steps ({off} labels off the gate's)")
+    print(
+        f"\n== {name}: {len(rows)} prefill draft steps ({off} labels off the gate's,"
+        f" {other} rows priced by another list)"
+    )
     print(
         f"   gate: total {errors(price, real)[0]:+.1%}  p50 {errors(price, real)[1]:+.1%}"
         f"   excess {excess * 1e3:.1f} ms"
@@ -149,13 +160,18 @@ def graded(name, record, steps_jsonl, gates_json):
         print(f"   {k:<20} {v * 1e3:8.1f} ms  {v / excess:6.1%} of the excess")
     for i in (i for i, s in enumerate(stall) if s):
         print(
-            f"   host stall: step {rows[i]['step']} W={wg[i]} label {real[i] * 1e3:.2f} ms,"
+            f"   stall: step {rows[i]['step']} W={wg[i]} label {real[i] * 1e3:.2f} ms,"
             f" price {price[i] * 1e3:.3f} ms"
         )
     for what, f in (
-        ("host stalls cut", lambda i: price[i]),
-        ("and priced at the group's W", lambda i: at.get(wg[i], price[i])),
-        ("and at its decode label there", lambda i: dec.get(wg[i], price[i])),
+        ("stalls cut, as graded", lambda i: price[i]),
+        ("at the group's W", lambda i: at.get(wg[i], price[i])),
+        ("with the prefill premium", lambda i: price[i] * premium.get(wg[i], 1)),
+        (
+            "at the group's W, with it",
+            lambda i: at.get(wg[i], price[i]) * premium.get(wg[i], 1),
+        ),
+        ("at its decode label there", lambda i: dec.get(wg[i], price[i])),
     ):
         t, p50 = priced_at(f)
         print(f"   {what:<31} total {t:+.1%}  p50 {p50:+.1%}")
