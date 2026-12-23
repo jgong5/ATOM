@@ -13,8 +13,8 @@ import pathlib
 import pytest
 from test_spec_schema import document, refusal_from
 
-from atom.compass.spec import MachineSpec
-from atom.compass.spec.rules import Rule
+from compass.cost.spec import MachineSpec
+from compass.cost.spec.rules import Rule
 
 MACHINES = pathlib.Path(__file__).resolve().parents[2] / "tests/compass/machines"
 CURVE = [[4096, 1.1e11], [1048576, 3.0e12], [4294967296, 6.4e12]]

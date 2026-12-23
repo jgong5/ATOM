@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactRefusal, provenance
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.cost.artifacts import ArtifactRefusal, provenance
+from compass.engines.atom import run as compass_run
 
 
 def _run(tmp_path, monkeypatch) -> dict:

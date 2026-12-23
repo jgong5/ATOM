@@ -22,17 +22,17 @@ from test_parity_recurrence import _labelled, _law
 from test_parity_recurrence import record as recurrence_record
 from test_run_step_grid import deployment, publish, run_file
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform
-from atom.compass.backends.launch_features import GRAPHS, REGISTRY, LaunchFeatures
-from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
-from atom.compass.parity import recurrence
-from atom.compass.runner.overrides import (
+from compass.cost.artifacts import Kind, keyed_platform
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import GRAPHS, REGISTRY, LaunchFeatures
+from compass.engines.atom.runner.overrides import (
     FORWARD_KINDS,
     HOST_SEGMENTS,
     HostDeviceRecurrence,
 )
 from compass.pricing.step.launch import PATHS
+from compass.tools.parity import recurrence
 
 ARCH = "PathsForCausalLM"
 BUCKET = 4000

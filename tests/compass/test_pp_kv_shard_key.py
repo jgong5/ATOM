@@ -32,8 +32,8 @@ import pathlib
 
 from transformers import PretrainedConfig
 
-from atom.compass.backends import KvGeometry, Parallelism
 from atom.models.utils import get_pp_indices
+from compass.pricing import KvGeometry, Parallelism
 
 CONFIG_JSON = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
 HYBRID_DICT = json.loads(CONFIG_JSON.read_text())["text_config"]

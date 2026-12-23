@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 import pytest
 
-from atom.compass.runner.overrides import (
+from compass.engines.atom.runner.overrides import (
     RPC_SURFACE,
     NonAllocatingRunner,
     RunnerRefusal,

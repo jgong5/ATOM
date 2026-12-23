@@ -20,14 +20,14 @@ import numpy as np
 import pytest
 from test_backend_step_linear_fit import _record
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear import hull_axes, padded
-from atom.compass.backends.step_linear_fit import env_options, fit, label_records
+from compass.pricing.step.step_linear import hull_axes, padded
+from compass.pricing.step.step_linear_fit import env_options, fit, label_records
 
 #: Each rung's rows: the rung's own graph runs them, padded below the rung.
 ROWS = {4: (3, 4), 8: (5, 8), 16: (9, 16)}

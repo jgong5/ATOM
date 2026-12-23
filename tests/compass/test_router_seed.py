@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`atom.compass.drive.router_seed`: under COMPASS_ROUTER_SEED_FROM_ORDER=1 a
+"""`compass.tools.drive.router_seed`: under COMPASS_ROUTER_SEED_FROM_ORDER=1 a
 set send-order seed draws the router LP's seed too; off, or in the canonical
 order, the router's seed is the base as before. `deploy.sh` hands the router
 LP that seed (test_deploy_sh.py). No device."""
@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from atom.compass.drive import router_seed as rs
+from compass.tools.drive import router_seed as rs
 
 BASE = 20260707
 
@@ -58,7 +58,7 @@ def test_a_switch_value_other_than_0_or_1_is_refused(value):
 
 def test_the_command_prints_the_seed_and_exits_2_on_a_bad_switch_or_base(monkeypatch):
     run = lambda env, *args: subprocess.run(
-        [sys.executable, "-m", "atom.compass.drive.router_seed", *args],
+        [sys.executable, "-m", "compass.tools.drive.router_seed", *args],
         env=env, capture_output=True, text=True, check=False,
     )  # fmt: skip
     import os

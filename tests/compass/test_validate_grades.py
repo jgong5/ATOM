@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""What grading keeps, `python -m atom.compass.validate CELL...`: the rows it
+"""What grading keeps, `python -m compass.tools.validate CELL...`: the rows it
 prints, in the cell's `grades.json`, and the report of each of the cell's runs
 rendered again to show them while none of its runs ran again, its simulated
 run's showing the real runs' per-request splits beside its own. The cells are
@@ -14,12 +14,12 @@ import pytest
 from test_report_html import _Page
 from test_validate_main import _as_recorded, _rows
 
-from atom.compass.report import html, split
-from atom.compass.run import SUMMARY_FILE
-from atom.compass.validate import __main__ as validate
-from atom.compass.validate import curves
-from atom.compass.validate.__main__ import main
-from atom.compass.validate.runs import EXPORT
+from compass.engines.atom.report import split
+from compass.engines.atom.run import SUMMARY_FILE
+from compass.tools.report import curves, html
+from compass.tools.validate import __main__ as validate
+from compass.tools.validate.__main__ import main
+from compass.tools.validate.runs import EXPORT
 
 RUNS = ["real0", "real1", "real2", "step_linear"]
 SHOWN = f"Cell c4, graded on its runs {', '.join(RUNS)}."
@@ -173,7 +173,7 @@ def test_a_rerun_s_report_renders_the_reports_its_cell_graded_again(
     _rerun(cell, rerun)
     monkeypatch.chdir(cell / rerun)
 
-    html.write(".")  # `python -m atom.compass.report.html .` inside the rerun
+    html.write(".")  # `python -m compass.tools.report.html .` inside the rerun
 
     graded = ", ".join(RUNS)
     stale = f"None: {cell / html.GRADES} grades {graded}; {rerun} changed since."
@@ -209,8 +209,8 @@ def test_a_report_leaves_the_others_while_its_cell_is_ungraded_or_unchanged(
 def test_a_cell_and_a_run_given_as_the_working_directory_are_named(
     capsys, tmp_path, monkeypatch
 ):
-    """`cd CELL && python -m atom.compass.validate .`, then a report written
-    from inside a run, `python -m atom.compass.report.html .`."""
+    """`cd CELL && python -m compass.tools.validate .`, then a report written
+    from inside a run, `python -m compass.tools.report.html .`."""
     cell = _cell(capsys, tmp_path)
     monkeypatch.chdir(cell)
     _graded(capsys, ".")

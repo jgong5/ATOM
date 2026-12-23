@@ -28,9 +28,9 @@ import torch
 from test_backend_step_roofline_v4 import view
 from test_run_modules_minimax_m3 import M3
 
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.step_roofline import UNCLASSIFIED, StepRooflineBackend
-from atom.compass.spec import MachineSpec
+from compass.cost.resolver import CostRefused
+from compass.cost.spec import MachineSpec
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED, StepRooflineBackend
 
 MACHINE = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
 #: A long prefill and a decode: every step of a refused walk is refused.
@@ -74,7 +74,7 @@ def test_an_m3_model_built_for_sequence_parallel_prefill_is_refused_by_name(
     naming the switch and the step size it shards from, and every step is
     refused. Built without, the walk goes into it as before (here a pipeline
     stage's stand-in, which prices nothing)."""
-    from atom.compass.run import modules
+    from compass.engines.atom.run import modules
 
     monkeypatch.delenv("ATOM_M3_SP_MIN_TOKENS", raising=False)
     model = _stub(
@@ -116,7 +116,7 @@ def test_an_expert_parallel_moe_under_eplb_is_refused_by_name(monkeypatch):
     monkeypatch.setattr(mla, "BUILD", mla.BUILD.replace('kv_cache_dtype="fp8",', on))
     walked = mla._build("tp8ep8", config)
 
-    from atom.compass.run.modules import EPLB
+    from compass.engines.atom.run.modules import EPLB
 
     # Its first MoE layer, the fourth, names EPLB; nothing else is refused.
     assert [m.name for m in walked if m.kind == UNCLASSIFIED] == [

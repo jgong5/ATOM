@@ -23,10 +23,10 @@ from safetensors.torch import save_file
 from test_memory_readings import CONFIG_JSON
 from test_run_lacking import _parsed, checked, lacked
 
-from atom.compass.drive import runfile
-from atom.compass.drive.shard_headers import INDEX, TREE, main, missing
 from atom.config import QuantizationConfig
 from atom.model_loader.weight_utils import unquantized_layer_keys
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.drive.shard_headers import INDEX, TREE, main, missing
 
 #: Each shard, the layer whose weight it stores, and its dtype.
 SHARDS = {

@@ -23,21 +23,21 @@ from test_backend_step_linear_fit import SPEC, _fit, _record, _steps
 from test_dp_step_max import Recording, dp2, prefill, runner  # noqa: F401  dp2
 from test_step_linear_draft import _mtp_record
 
-from atom.compass.backends import (
+from compass.cost.work import activated_experts
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     fit,
     label_records,
     main,
     mark_held_out,
 )
-from atom.compass.backends.work import activated_experts
-from atom.compass.validate.cost import cost_accuracy
+from compass.tools.validate.cost import cost_accuracy
 
 DP = 4
 RUNG = 4
@@ -370,7 +370,7 @@ def test_a_routed_rung_fits_each_fold_of_the_form_it_adopts_once(cells, monkeypa
     """Both records hold enough steps at the rung for `rowmod` to hold each
     out without its column: it takes the experts column's folds the column
     was chosen on, and the law is the one it writes fitting them again."""
-    from atom.compass.backends import step_linear_fit
+    from compass.pricing.step import step_linear_fit
 
     errors, fitted = step_linear_fit._max_affine_errors, []
 

@@ -23,10 +23,10 @@ from test_ids_by_ref import by_ref  # noqa: F401  the fixture
 from test_memory_readings import DOCUMENT
 from test_run_hops import model, parsed
 
-from atom.compass import run as compass_run
-from atom.compass.drive import runfile
-from atom.compass.run import handoff
 from compass.core.runfile import WIDE_LOCAL_GRANTS
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.run import handoff
 
 
 @pytest.mark.parametrize(

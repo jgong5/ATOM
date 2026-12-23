@@ -15,11 +15,14 @@ from test_report_html import _Page
 from test_runner_step_semantics import _drive
 from test_work import SPEC
 
-from atom.compass import parity
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.report import html, ops
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import HostDeviceRecurrence, install_cost_backend
+from compass.engines.atom import parity
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
+    HostDeviceRecurrence,
+    install_cost_backend,
+)
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.tools.report import html, ops
 
 GATING = "aiter.topk_gating_fwd.default"
 INDPTR = "atom.model_ops.v4_kernels.paged_decode_indices:build_v4_paged_decode_indptr"

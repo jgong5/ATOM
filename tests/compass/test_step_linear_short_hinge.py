@@ -18,8 +18,8 @@ import numpy as np
 import pytest
 from test_backend_step_linear_fit import _engine_file, _record
 
-from atom.compass.backends import BatchView, RequestShape, StepLinearBackend, StepLinearLaw
-from atom.compass.backends.step_linear_fit import SHORT_HINGE_ENV, env_options, fit, label_records
+from compass.pricing import BatchView, RequestShape, StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_linear_fit import SHORT_HINGE_ENV, env_options, fit, label_records
 
 KNEE = 2048
 TRUTH = {"step": 0.012, "tokens": 6e-6, "query_square": 2.5e-11, "query_cached": 1.4e-11, "short_hinge": 4.5e-6}

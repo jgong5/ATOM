@@ -18,18 +18,18 @@ import numpy as np
 import pytest
 from test_backend_step_linear_fit import _engine_file, _record
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear import (
+from compass.pricing.step.step_linear import (
     graph_columns,
     token_bucket,
     token_padding,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     GRAPH_QUERY_CACHED_ENV,
     GRAPH_TOKENS_ENV,
     env_options,

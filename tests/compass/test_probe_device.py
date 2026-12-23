@@ -3,9 +3,9 @@ refuse."""
 
 import pytest
 
-from atom.compass.drive import device_probe
-from atom.compass.spec import SpecRefusal
-from atom.compass.spec.rules import Rule
+from compass.cost.spec import SpecRefusal
+from compass.cost.spec.rules import Rule
+from compass.tools.drive import device_probe
 
 #: Samples as a probe writes them: GEMM seconds per shape, read, write and copy
 #: seconds per size moved, copy the fastest and its rate dipping on the

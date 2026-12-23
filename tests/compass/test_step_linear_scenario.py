@@ -49,15 +49,15 @@ from test_vertical_slice import (
 )
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.compass.carriers import tracestate_with
-from atom.compass.detect.scenario import check_run
-from atom.compass.drive import runfile
-from atom.compass.drive.serve import ON_ARCH, SERVER
-from atom.compass.parity.traffic import DONE, bodies
-from atom.compass.run.step_grid import READ_OFF_DEFAULT
+from compass.core.carriers import tracestate_with
+from compass.cost.json_file import read_json
 from compass.cost.records import read
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.drive.serve import ON_ARCH, SERVER
+from compass.engines.atom.parity.traffic import DONE, bodies
+from compass.engines.atom.run.step_grid import READ_OFF_DEFAULT
 from tests.compass.held_ports import held_ports
 
 LAW = (
@@ -111,14 +111,14 @@ def law_env(**more) -> dict:
 #: install, and to its host laws; its engine config at the law's ladder.
 INSTALL = """
 import json, sys
-from atom.compass.capture.driverless import import_aiter_on
+from compass.engines.atom.capture.driverless import import_aiter_on
 import_aiter_on(sys.argv[1])
 from types import SimpleNamespace
-from atom.compass import run
-from atom.compass.artifacts import machine_platform
-from atom.compass.backends.step_grid_plan import at_ladder
-from atom.compass.drive import run as drive_run
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom import run
+from compass.cost.artifacts import machine_platform
+from compass.pricing.step.step_grid_plan import at_ladder
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.run.step_grid import keyed
 spec, sets = (json.loads(open(a).read()) for a in sys.argv[2:4])
 model = sys.argv[4]
 run.spec = lambda: spec

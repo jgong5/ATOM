@@ -25,13 +25,13 @@ import pytest
 from test_backend_step_roofline_mla import BUILD, MI355X, TREE, _build
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
-from atom.compass.backends.step_roofline import (
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, all_to_all
+from compass.pricing.roofline.step_roofline import (
     Module,
     StepRooflineBackend,
     _block_keys,
 )
-from atom.compass.backends.work import Work, all_to_all
-from atom.compass.spec import MachineSpec
 
 #: The published MiniMax-M3 text config at its widths, cut to its first dense
 #: and first sparse attention layer, both with a dense MLP. Its text config

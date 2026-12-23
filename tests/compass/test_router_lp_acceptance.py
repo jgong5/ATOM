@@ -48,19 +48,19 @@ from capabilities import capability
 from test_pd_slice import PD
 from test_vertical_slice import CONSTANT, TREE, _retry, _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.carriers import (
+from compass.core.carriers import (
     relay_carried,
     stamp_split_events,
     stream_channels,
     tracestate_stamp,
     with_relay_stamp,
 )
-from atom.compass.clock import LpId
-from atom.compass.clock_transport import connect
-from atom.compass.detect.scenario import check_run
-from atom.compass.parity.traffic import Traffic
-from atom.utils.clock import LPRuntime, channel_of
+from compass.core.clock import LpId
+from compass.core.clock_transport import connect
+from compass.core.runtime import LPRuntime, channel_of
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.parity.traffic import Traffic
 from tests.compass.held_ports import held_ports
 
 MESH = TREE / "atom" / "mesh"
@@ -330,7 +330,7 @@ def run_router_lp(
             authority = _launch(
                 out,
                 "authority",
-                [sys.executable, "-m", "atom.compass.run", "--compass-run"]
+                [sys.executable, "-m", "compass.engines.atom.run", "--compass-run"]
                 + [str(run_file), "--compass-clock-endpoint", endpoint],
                 PYTHONHASHSEED=hash_seed,
                 PYTHONPATH=str(TREE),

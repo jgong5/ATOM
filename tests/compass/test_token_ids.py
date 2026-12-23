@@ -23,14 +23,14 @@ from test_segment_tokenizer_charge import (
 from test_served_tokenizer import TERM
 from tokenizers import AddedToken, Encoding, processors
 
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.compass.run import token_ids
 from atom.model_engine.llm_engine import InputOutputProcessor
 from atom.model_engine.segment_tokenizer import _MIN_CACHED_CHARS
 from atom.sampling_params import SamplingParams
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import token_ids
 from compass.engines.atom.topology import single_engine_table
 
 

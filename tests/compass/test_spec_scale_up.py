@@ -10,8 +10,8 @@ import pytest
 from test_spec_origin import mixed
 from test_spec_schema import STACK, document, read, refusal_from
 
-from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.compass.spec.rules import Rule
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.cost.spec.rules import Rule
 
 MI455 = "mi455x-72gpu"
 

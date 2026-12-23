@@ -10,11 +10,11 @@ import json
 import pytest
 from test_dp_slice import _deployment
 
-from atom.compass import run as compass_run
 from atom.config import ParallelConfig
 from atom.diffusion.engine import diffusion_engine
 from atom.plugin import prepare
-from atom.utils import clock
+from compass.core import runtime as clock
+from compass.engines.atom import run as compass_run
 
 
 @pytest.fixture

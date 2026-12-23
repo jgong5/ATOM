@@ -21,11 +21,11 @@ from test_memory_readings import DOCUMENT
 from test_run_measured_acceptance import mtp
 from test_run_step_grid import deployment, publish
 
-from atom.compass import run as compass_run
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile, serve
-from atom.compass.run import memory
 from compass.cost.records import STEPS
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile, serve
+from compass.engines.atom.run import memory
 
 #: A decode record's accepted-draft histogram, one draft a step.
 HISTOGRAM = {"draft_tokens": 1, "distribution": {"0": 3, "1": 5}}

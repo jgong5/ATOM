@@ -10,8 +10,8 @@ import json
 import pytest
 from test_backend_step_linear_fit import _engine_file
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.step_linear_fit import fit, label_records
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_linear_fit import fit, label_records
 
 MS = 1_000_000
 #: The launch an eager output prefill takes whatever its tokens (#3720 cell B: 55-56 ms).

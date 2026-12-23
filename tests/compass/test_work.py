@@ -14,7 +14,9 @@ import random
 import pytest
 from test_spec_schema import document
 
-from atom.compass.backends.work import (
+from compass.cost.spec import MachineSpec
+from compass.cost.spec.rules import SpecRefusal
+from compass.cost.work import (
     Collective,
     Work,
     activated_experts,
@@ -30,8 +32,6 @@ from atom.compass.backends.work import (
     price,
     reduce_scatter,
 )
-from atom.compass.spec import MachineSpec
-from atom.compass.spec.rules import SpecRefusal
 
 #: The node-18 MI308X spec's numbers, written here so a probe that moves the
 #: shipped file does not move the hand count.

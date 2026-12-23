@@ -9,8 +9,8 @@ numbers would make both tests vacuous.
 
 import pytest
 
-from atom.compass.spec import SpecRefusal, across_ranks
-from atom.compass.spec.rules import Rule
+from compass.cost.spec import SpecRefusal, across_ranks
+from compass.cost.spec.rules import Rule
 
 MIB = 1024**2
 

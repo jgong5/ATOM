@@ -22,8 +22,8 @@ from test_backend_step_roofline_mla import BUILD, TREE, _build
 from test_backend_step_roofline_mla import CONFIG as V3
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
-from atom.compass.backends.step_roofline import Module
-from atom.compass.backends.work import Work
+from compass.cost.work import Work
+from compass.pricing.roofline.step_roofline import Module
 
 #: A dense model whose linears are all MXFP4, as Quark exports them.
 MXFP4 = {"dtype": "fp4", "qscheme": "per_group", "group_size": 32, "ch_axis": -1}

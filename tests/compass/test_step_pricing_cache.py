@@ -19,21 +19,21 @@ import torch.distributed as dist
 from test_dp_step_max import decode, dp2, runner  # noqa: F401  the dp2 fixture
 from test_parity_record import BLOCK, _config, _Runner
 
-from atom.compass.backends import step_linear
-from atom.compass.backends.launch_features import LaunchFeatures
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
-from atom.compass.parity import ENV
-from atom.compass.runner import projection, shm_collectives
-from atom.compass.runner.overrides import (
+from atom.model_engine.scheduler import Scheduler
+from atom.model_engine.sequence import Sequence
+from atom.sampling_params import SamplingParams
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.features import LaunchFeatures
+from compass.engines.atom.parity import ENV
+from compass.engines.atom.runner import projection, shm_collectives
+from compass.engines.atom.runner.overrides import (
     HOST_SEGMENTS,
     OUT_SEGMENT,
     HostDeviceRecurrence,
     install_cost_backend,
 )
-from atom.model_engine.scheduler import Scheduler
-from atom.model_engine.sequence import Sequence
-from atom.sampling_params import SamplingParams
+from compass.pricing.step import step_linear
+from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
 
 
 def box(*highs):

@@ -9,8 +9,9 @@ import math
 
 import pytest
 
-from atom.utils import clock, compass_loop
-from atom.utils.compass_loop import GIL_TOKEN_ENV, Station, gil_token_s
+from compass.core import loop as compass_loop
+from compass.core import runtime as clock
+from compass.core.loop import GIL_TOKEN_ENV, Station, gil_token_s
 
 RATE = {"fixed_s": 0.001, "tokens_per_s": 1000.0}  # 1 ms + 1 ms a token
 
@@ -125,7 +126,7 @@ def _place2(station, jobs):
 
 
 def test_spread_one_is_the_locked_share_after_the_own_work():
-    from atom.utils.compass_loop import Station as St
+    from compass.core.loop import Station as St
 
     jobs = [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])]
     assert (
@@ -136,7 +137,7 @@ def test_spread_one_is_the_locked_share_after_the_own_work():
 
 
 def test_spread_cuts_the_locked_share_between_slices_of_own_work():
-    from atom.utils.compass_loop import Station as St
+    from compass.core.loop import Station as St
 
     # One job alone: 1 s own in 2 slices, 0.5 s locked in 2 pieces: 0.5 own, 0.25 lock, 0.5 own, 0.25 lock = 1.5 s.
     station = St(2, gil=True, spread=2)
@@ -160,7 +161,7 @@ def test_spread_cuts_the_locked_share_between_slices_of_own_work():
 
 @pytest.mark.parametrize("value, want", [(None, 1), ("", 1), ("1", 1), ("16", 16)])
 def test_the_spread_switch(monkeypatch, value, want):
-    from atom.utils.compass_loop import GIL_SPREAD_ENV, SimExecutor, gil_spread
+    from compass.core.loop import GIL_SPREAD_ENV, SimExecutor, gil_spread
 
     if value is None:
         monkeypatch.delenv(GIL_SPREAD_ENV, raising=False)
@@ -177,7 +178,7 @@ def test_the_spread_switch(monkeypatch, value, want):
 
 @pytest.mark.parametrize("value", ["0", "-2", "x", "1.5"])
 def test_a_bad_spread_is_refused(monkeypatch, value):
-    from atom.utils.compass_loop import GIL_SPREAD_ENV, gil_spread
+    from compass.core.loop import GIL_SPREAD_ENV, gil_spread
 
     monkeypatch.setenv(GIL_SPREAD_ENV, value)
     with pytest.raises(ValueError, match=GIL_SPREAD_ENV):

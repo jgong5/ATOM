@@ -15,11 +15,12 @@ from conftest import MockConfig
 from test_dp_step_max import decode, dp2, prefill, runner  # noqa: F401
 from test_parity_recurrence import MS, line
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.cost import CostTerm, StepCost
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.run import _graph_pool
-from atom.compass.runner.overrides import (
+from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
+from atom.model_engine.sequence import Sequence
+from atom.sampling_params import SamplingParams
+from compass.cost.cost import CostTerm, StepCost
+from compass.engines.atom.run import _graph_pool
+from compass.engines.atom.runner.overrides import (
     HOST_SEGMENTS,
     MTP_SEGMENT,
     HostDeviceRecurrence,
@@ -27,10 +28,9 @@ from atom.compass.runner.overrides import (
     drafts_on_meta,
     schedulable_ladder,
 )
-from atom.compass.runner.step_output import DeferredTokenStream
-from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
-from atom.model_engine.sequence import Sequence
-from atom.sampling_params import SamplingParams
+from compass.engines.atom.runner.step_output import DeferredTokenStream
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 REQUESTS, MAX_TOKENS = 16, 200
 

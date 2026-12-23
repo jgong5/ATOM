@@ -35,19 +35,23 @@ from test_dp_slice import (  # noqa: F401
 )
 from test_vertical_slice import CONSTANT, MODEL, NEEDS_A_RUN, _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_jsonl
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import LpId
-from atom.compass.detect.determinism import StepTable
-from atom.compass.detect.scenario import check_run, pipeline_timeline, stage_timelines
-from atom.compass.runner import pp_send
-from atom.compass.runner.overrides import start_on_host
-from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.core.step_table import StepTable
+from compass.cost.json_file import read_jsonl
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import (
+    check_run,
+    pipeline_timeline,
+    stage_timelines,
+)
+from compass.engines.atom.runner import pp_send
+from compass.engines.atom.runner.overrides import start_on_host
 from compass.engines.atom.topology import single_engine_table
+from compass.pricing.step.step_stub import Coefficients
 
 IPC = 2.0**-14
 L_DATA, L_ACK = pp_send.lookaheads(

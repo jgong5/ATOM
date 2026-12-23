@@ -29,10 +29,11 @@ from test_step_linear_token_padding import (
     _view,
 )
 
-from atom.compass.backends import StepLinearBackend, StepLinearLaw, step_linear_fit
-from atom.compass.backends.json_file import read_jsonl
-from atom.compass.parity import ENV
-from atom.compass.runner.overrides import install_cost_backend
+from compass.cost.json_file import read_jsonl
+from compass.engines.atom.parity import ENV
+from compass.engines.atom.runner.overrides import install_cost_backend
+from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step import step_linear_fit
 
 #: One-request prefills on deep histories, each in a bucket well short of its top.
 EAGER = [[(n, n + 30000, False)] for n in (300, 1100, 2100, 4200, 6200)]

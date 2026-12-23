@@ -33,24 +33,24 @@ from test_backend_step_linear_fit import (
 )
 from test_parity_record import _drive
 
-from atom.compass.backends import (
+from compass.cost.records import read
+from compass.engines.atom.runner.projection import kda_counts
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_labels import digest
-from atom.compass.backends.step_linear import KDA, KDA_CHUNK, kda_layers
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_labels import digest
+from compass.pricing.step.step_linear import KDA, KDA_CHUNK, kda_layers
+from compass.pricing.step.step_linear_fit import (
     _features,
     fit,
     label_records,
     main,
     mark_held_out,
 )
-from atom.compass.runner.projection import kda_counts
-from compass.cost.records import read
 
 PREFILL = {
     "step": 0.02,
@@ -293,8 +293,8 @@ def test_a_record_states_each_steps_kda_counts_for_a_kda_model(
 def test_fit_steps_model_turns_the_columns_on_for_a_model_with_kda_layers(tmp_path):
     from test_memory_readings import CONFIG_JSON
 
-    from atom.compass.fit.steps import _model_kda
     from compass.engines.atom.fit import model_config
+    from compass.pricing.step.fit.steps import _model_kda
 
     kimi, other = tmp_path / "kimi", tmp_path / "other"
     for directory, config in ((kimi, KIMI_JSON), (other, CONFIG_JSON)):
@@ -305,7 +305,7 @@ def test_fit_steps_model_turns_the_columns_on_for_a_model_with_kda_layers(tmp_pa
 
 
 def test_a_data_parallel_dummy_runs_no_state_work_beside_a_kda_peer():
-    from atom.compass.backends.step_linear import dummy_view, kda_columns
+    from compass.pricing.step.step_linear import dummy_view, kda_columns
 
     peer = BatchView((RequestShape(300, 300, False),), recurrent_state=(1, 1, 0, 2))
     assert dummy_view(peer).recurrent_state == (0, 0, 0, 0)

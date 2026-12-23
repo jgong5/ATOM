@@ -5,7 +5,7 @@ probed field states one."""
 import pytest
 from test_spec_origin import three_origins
 
-from atom.compass.spec import MachineSpec, SpecRefusal
+from compass.cost.spec import MachineSpec, SpecRefusal
 
 #: A probed number of `three_origins`, to state a band on.
 BANDWIDTH = "device.memory.bandwidth_bytes_per_s"

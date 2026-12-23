@@ -17,10 +17,6 @@ from conftest import MockConfig
 from test_dp_step_max import Recording, dp2  # noqa: F401
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 
-from atom.compass.backends.shape import RequestShape
-from atom.compass.runner import projection
-from atom.compass.runner.overrides import NonAllocatingRunner, install_cost_backend
-from atom.compass.runner.step_output import DeferredTokenStream
 from atom.model_engine.prefill_delayer import PrefillDelayer
 from atom.model_engine.scheduler import ScheduledBatch, Scheduler
 from atom.model_engine.sequence import (
@@ -32,6 +28,13 @@ from atom.model_engine.sequence import (
 from atom.sampling_params import SamplingParams
 from atom.utils.graph_holders import release_registered_graphs
 from atom.utils.region_graph import TokenGraph
+from compass.cost.shape import RequestShape
+from compass.engines.atom.runner import projection
+from compass.engines.atom.runner.overrides import (
+    NonAllocatingRunner,
+    install_cost_backend,
+)
+from compass.engines.atom.runner.step_output import DeferredTokenStream
 
 BLOCK, BUDGET = 16, 1024
 ATOM = ("prefill_token_graphs", "warmup_max_tokens", "dummy_execution")

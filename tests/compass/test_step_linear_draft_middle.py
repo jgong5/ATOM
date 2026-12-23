@@ -12,14 +12,14 @@ import json
 import pytest
 from test_backend_step_linear_fit import _record, _steps, traced
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_labels import label
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_labels import label
+from compass.pricing.step.step_linear_fit import (
     DRAFT_MIDDLE,
     DRAFT_MIDDLE_ENV,
     env_options,

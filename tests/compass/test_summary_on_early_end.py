@@ -18,10 +18,10 @@ import pytest
 from aiter_stub import stubbed_aiter
 from test_dp_slice import _deployment
 
-from atom.compass import run as compass_run
-from atom.compass.clock_transport import service
-from atom.utils import clock
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.core.clock_transport import service
+from compass.engines.atom import run as compass_run
 
 
 @pytest.mark.parametrize(

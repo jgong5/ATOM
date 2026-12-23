@@ -32,18 +32,18 @@ from test_memory_readings import DOCUMENT
 from test_parity_record import _config
 from test_step_linear_draft import _mtp_record
 
-from atom.compass.backends import (
+from atom.utils.region_graph import TokenGraph
+from compass.engines.atom.parity import _record as parity_record
+from compass.engines.atom.runner import projection
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
-    step_linear_fit,
 )
-from atom.compass.backends.step_labels import digest
-from atom.compass.parity import _record as parity_record
-from atom.compass.runner import projection
-from atom.utils.region_graph import TokenGraph
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.step_labels import digest
 
 #: ATOM's default prefill token-graph buckets, which the trace runs recorded.
 BUCKETS = [256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 7168]

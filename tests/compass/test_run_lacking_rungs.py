@@ -19,8 +19,8 @@ from test_memory_readings import DOCUMENT
 from test_run_lacking import checked, served
 from test_run_step_grid import deployment
 
-from atom.compass.backends.json_file import read_json
 from atom.model_engine.arg_utils import EngineArgs
+from compass.cost.json_file import read_json
 
 LAWS = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "laws"
 #: Decode rungs 1, 2, 4, 8, 12, 16, 20, 24 and 28; no eager vector, no draft law.

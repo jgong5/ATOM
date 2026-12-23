@@ -19,19 +19,19 @@ import numpy as np
 import pytest
 from test_backend_step_linear_fit import _engine_file, traced
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear import (
+from compass.pricing.step.step_linear import (
     PEER_SHARE,
     dummy_view,
     hull_axes,
     peer_share,
 )
-from atom.compass.backends.step_linear_fit import fit, label_records
+from compass.pricing.step.step_linear_fit import fit, label_records
 
 LAW = {
     "step": 0.02,

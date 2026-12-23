@@ -7,20 +7,20 @@ off by default. No device."""
 
 import pytest
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear import (
+from compass.pricing.step.step_linear import (
     GATHER_COLUMNS,
     PREFILL_EXTRA,
     gather_column,
     hull_axes,
     tail_peers,
 )
-from atom.compass.backends.step_linear_fit import _columns, _gathered, env_options
+from compass.pricing.step.step_linear_fit import _columns, _gathered, env_options
 
 DP = 4
 BUCKETS = (256, 512, 1024, 2048, 4096)

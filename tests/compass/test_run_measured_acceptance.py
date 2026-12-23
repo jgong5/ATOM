@@ -17,12 +17,12 @@ import pytest
 from test_drive_run import flags, stub, unstarted
 from test_run_speculative_summary import RATES, _served, _stated
 
-from atom.compass import parity
-from atom.compass import run as compass_run
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile, serve
 from atom.model_engine.engine_stats import EngineStats
 from compass.cost.records import STEPS
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile, serve
 
 
 def mtp(k):

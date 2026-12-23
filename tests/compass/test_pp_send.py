@@ -14,12 +14,12 @@ from types import SimpleNamespace
 import pytest
 import zmq
 
-from atom.compass.clock import LpId
-from atom.compass.runner import pp_send
-from atom.compass.runner.overrides import HostDeviceRecurrence
-from atom.compass.runner.pp_send import CarrierModel, StageSends
-from atom.utils import clock
-from atom.utils.clock import LPRuntime, WrappedSocket
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom.runner import pp_send
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.runner.pp_send import CarrierModel, StageSends
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
 

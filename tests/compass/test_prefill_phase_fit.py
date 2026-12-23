@@ -8,7 +8,7 @@ it was."""
 import numpy as np
 import pytest
 
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     PHASE_COLUMNS,
     PREFILL_PHASE_MAX_ENV,
     _fit_form,

@@ -17,13 +17,13 @@ from test_platform_compose import law, model, parsed
 from test_validate_bound import LINES, _main
 from test_validate_project import MACHINES, ran
 
-from atom.compass.artifacts import ArtifactStore, Key, Kind
-from atom.compass.backends.json_file import read_json
-from atom.compass.drive import runfile
-from atom.compass.fit import device
-from atom.compass.fit.device import COPIES, compose
-from atom.compass.spec.layers import stack_of
-from atom.compass.validate import bound
+from compass.cost.artifacts import ArtifactStore, Key, Kind
+from compass.cost.json_file import read_json
+from compass.cost.spec import fit_device as device
+from compass.cost.spec.fit_device import COPIES, compose
+from compass.cost.spec.layers import stack_of
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.validate import bound
 
 #: MI355X gfx950's copy, folded from every probe record at its key.
 COPY = COPIES / "8f44fdb6fc43.json"

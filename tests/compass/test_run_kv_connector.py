@@ -18,18 +18,18 @@ from test_memory_readings import DOCUMENT
 from test_pd_planned_block import publish
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.backends import KvGeometry
-from atom.compass.clock import ClockAuthority, LpId
-from atom.compass.clock_transport import serve
-from atom.compass.kv.connector import (
+from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+from atom.utils.distributed import utils as dist_utils
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority, LpId
+from compass.core.clock_transport import serve
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv.connector import (
     WRITE_DONE_KEY,
     WRITE_REQ_KEY,
     SimulatedKVConnectorScheduler,
 )
-from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
-from atom.utils import clock
-from atom.utils.distributed import utils as dist_utils
+from compass.pricing import KvGeometry
 
 BLOCK_SIZE = 64
 BLOCKS = 10

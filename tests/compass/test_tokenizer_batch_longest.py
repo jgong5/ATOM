@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 """COMPASS_TOKENIZER_BATCH_LONGEST: a several-item encode_batch charged over its
-longest encoding (`atom.utils.compass_loop.wrap_encode_batch`)."""
+longest encoding (`compass.core.loop.wrap_encode_batch`)."""
 
 from types import SimpleNamespace
 
 import pytest
 
-from atom.utils import compass_loop
-from atom.utils.compass_loop import BATCH_LONGEST_ENV, wrap_encode_batch
+from compass.core import loop as compass_loop
+from compass.core.loop import BATCH_LONGEST_ENV, wrap_encode_batch
 
 ONE = {"fixed_s": 0.001, "tokens_per_s": 1e6}
 SEVERAL = {"fixed_s": 0.002, "tokens_per_s": 5e5}
