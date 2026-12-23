@@ -115,15 +115,20 @@ def test_a_group_s_floor_holds_another_lp_only_once_every_member_states_it(
 
 def test_a_prefill_engine_s_write_done_voids_the_floor_and_a_member_restates_it():
     ca = _authority()
-    ca.on_request(P, NER, INF, [])
-    _step(ca, 2.0, (8.0, 8.0))
-    # A prefill engine's write-done to dp0, arriving at 3, holds the frontend to 4.
-    assert ca.on_request(P, NER, INF, [(DONE, 0, 3.0)]) == []
     assert ca.on_request(F, TAR, 6.0, []) == []
+    # A prefill engine's write-done to dp0, arriving at 3.
+    assert ca.on_request(P, NER, INF, [(DONE, 0, 3.0)]) == []
+
+    # Floored at 2, the group holds the frontend to the write-done plus the hop, 4.
+    replies = _step(ca, 2.0, (8.0, 8.0))
+    assert _granted(replies, (D, "dp0")) == [2.0]
+    assert _granted(replies, F) == []
 
     # The group's next step releases it: the floor is void, the frontend held at 5.
     replies = _step(ca, 4.0, (8.0, 8.0))
-    assert _granted(replies, (D, "dp0")) == [4.0]
+    assert [(g, r[DONE]) for i, g, r in replies if i == (D, "dp0")] == [
+        (4.0, [(0, 3.0)])
+    ]
     assert _granted(replies, F) == []
 
     # Both members state it again: the frontend is let past the group.
@@ -132,6 +137,7 @@ def test_a_prefill_engine_s_write_done_voids_the_floor_and_a_member_restates_it(
 
 def test_a_member_s_send_under_the_floor_aborts_the_run():
     ca = _authority()
+    ca.on_request(F, TAR, 2.5, [])
     ca.on_request(P, NER, INF, [])
     _step(ca, 2.0, (8.0, 8.0))
     with pytest.raises(ClockAbort, match="below engine-D's send floor 8.0"):
@@ -153,7 +159,9 @@ class _Conn:
         self.sent.append(request)
 
     def recv(self):
-        return self.sent[-1][1], {}
+        request = self.sent[-1]  # a member returns at the last round it asked
+        rounds = request[6] if len(request) > 6 else []
+        return (rounds[-1] if rounds else request[1]), {}
 
 
 @pytest.fixture
