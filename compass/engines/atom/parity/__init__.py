@@ -411,6 +411,7 @@ def _record(runner):
             from compass.pricing.step.step_grid_plan import (
                 DEFERS_OUTPUT,
                 MIN_FINAL_ROWS,
+                PP_MAX_INFLIGHT,
                 PREFILL_BUCKETS,
                 REPLAYS_STATE,
                 UNKEYED,
@@ -432,6 +433,13 @@ def _record(runner):
             state = getattr(runner, "state_runtime", None)
             if state is not None and state.transfer.replays:
                 engine[REPLAYS_STATE] = True
+            if pp:  # the head's cap, as `PPEngineCoreProc.__init__` resolves it
+                from atom.distributed.pp_ipc import pp_ipc_enabled
+                from atom.model_engine.pp_engine_core import pp_max_inflight
+
+                size = runner.config.pipeline_parallel_size
+                ipc = pp_ipc_enabled(runner.config)
+                engine[PP_MAX_INFLIGHT] = pp_max_inflight(size, ipc)
             engine[PREFILL_BUCKETS] = list(TokenGraph.captured_sizes("prefill"))
             processor = getattr(runner, "tokenID_processor", None)
             engine[DEFERS_OUTPUT] = getattr(processor, "is_deferred_out", True)

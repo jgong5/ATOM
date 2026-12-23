@@ -57,6 +57,7 @@ from atom.compass.backends.step_linear_fit import (
 )
 from atom.compass.parity import ENV, StepRecord
 from atom.compass.runner import projection
+from compass.pricing.step.step_grid_plan import PP_MAX_INFLIGHT
 
 KEY = {"host_cpu": "planted cpu", "atom": "0" * 64, "model": None, "engine": {}}
 
@@ -584,12 +585,12 @@ def test_a_dp_view_counts_its_step_s_dummy_forwards_from_every_rank_s_line(tmp_p
 QUARTER, RECV = 0.25, [2e-5, 2e-9, 5e-6]
 
 
-def pp2(steps, seed, key=KEY, later=QUARTER) -> tuple[list[dict], list[dict]]:
+def pp2(steps, seed, key=KEY, later=QUARTER, cap=2) -> tuple[list[dict], list[dict]]:
     """Each stage's lines of a two-stage pipeline's record in `steps`, under
     `key`, of `_steps(seed)`'s prefills, every fourth a middle chunk, one
     request's chunk in each beside those it admits, written by the wait rules:
     the head called at the later of its last exit and stage 1's exit of the
-    forward two back, which acks it, and stage 1 at the later of its own last
+    forward `cap` back, which acks it, and stage 1 at the later of its own last
     exit and the head's call, each entering its `E` after.
     The head runs `LAWS`' segments and its admissions' `HOST_ADMIT`, and reads
     no token; stage 1 runs `LAWS`' at `later`, its launch waiting after `RECV`
@@ -605,7 +606,7 @@ def pp2(steps, seed, key=KEY, later=QUARTER) -> tuple[list[dict], list[dict]]:
         output, x = bool(n % 4), (1, sum(r[0] for r in rows), len(rows))
         new = [(q, c - q) for q, c, _ in rows[1:]]
         admit = (min(len(new), 1), sum(q for q, _ in new), sum(c for _, c in new))
-        ack = n > 1 and last[n - 2]["t_exit_ns"]
+        ack = n >= cap and last[n - cap]["t_exit_ns"]
         call = max(head[-1]["t_exit_ns"] if n else 0, ack or 0)
         ids = [0] + [10_000 + n * 10 + j for j in range(len(rows) - 1)]
         for k, (lines, scale) in enumerate(zip(stages, (1, later))):
@@ -708,6 +709,47 @@ def test_a_stage_entered_before_its_release_refuses(tmp_path, stage):
     named = f"{path} step 5 enters 1.000 ms before the release it waits for"
     with pytest.raises(ValueError, match=re.escape(named)):
         label_run([path], stage=stage)
+
+
+@pytest.mark.parametrize("cap, stated", [(4, 4), (2, 2), (4, 2), (4, None)])
+def test_each_stage_s_e_runs_from_the_release_its_head_s_stated_cap_gives(
+    tmp_path, cap, stated
+):
+    """`pp2`'s record with its head keeping `cap` forwards in flight, twice
+    the stage count as over ATOM's IPC boundary or the stage count, its engine
+    file stating `stated`: stating its cap, each stage labels the planted `E`.
+    Stating the stage count, or no cap, of a head that kept twice it, the
+    head enters a forward before stage 1's exit of the forward two back, a
+    release it never waited for, and refuses."""
+    stages = pp2(tmp_path, 19, cap=cap)
+    if stated is not None:
+        engine = tmp_path / "dp0.engine.json"
+        engine.write_text(json.dumps({PP_MAX_INFLIGHT: stated}))
+    if stated != cap:
+        early = r"dp0\.jsonl step \d+ enters [\d.]+ ms before the release it waits for"
+        with pytest.raises(ValueError, match=early):
+            label_run([tmp_path / "dp0.jsonl"], stage=0)
+        return
+    for k, (lines, scale) in enumerate(zip(stages, (1, QUARTER))):
+        [(samples, _)] = label_run([tmp_path / f"{'pp1.' * k}dp0.jsonl"], stage=k)
+        assert [s.step for s in samples] == [s["step"] for s in lines]
+        for s, line in zip(samples[1:], lines[1:]):
+            if s.admitted[0] and not k:
+                continue
+            x = (1, sum(r[0] for r in line["rows"]), len(line["rows"]))
+            planted = scale * np.dot(LAWS[host_kind(s.view)]["E"], x)
+            assert s.host["E"] == pytest.approx(planted, abs=2e-9), (k, s.step)
+
+
+@pytest.mark.parametrize("stated", [0, -2, 2.0, "4", True, None])
+def test_a_head_stating_a_cap_that_is_no_positive_integer_refuses(tmp_path, stated):
+    pp2(tmp_path, 19)
+    engine = tmp_path / "dp0.engine.json"
+    engine.write_text(json.dumps({PP_MAX_INFLIGHT: stated}))
+
+    named = f"{engine} states {PP_MAX_INFLIGHT} {stated!r}, not a positive integer"
+    with pytest.raises(ValueError, match=re.escape(named)):
+        label_run([tmp_path / "pp1.dp0.jsonl"], stage=1)
 
 
 def test_a_pipeline_whose_stages_ran_other_forwards_refuses(tmp_path):
