@@ -619,6 +619,8 @@ _PARALLEL_TOKENIZER = {"TOKENIZERS_PARALLELISM": "true"}
 INSTALL_WRITTEN = Path("_version.py")
 STEP_ROOFLINE = "step_roofline"
 OP_GRAPH, PRICE_LIST = "op_graph", "price_list"
+#: The run-file key of an op graph run's reach table (`op_work.live_reach`).
+REACH = "reach"
 #: The run-file key of ATOM's arguments an op graph run's server was started with.
 ATOM_ARGS = "atom_args"
 #: The run-file key of the frontend's seconds to prepare one image of a chat request.
@@ -3715,6 +3717,7 @@ def deployment(
             config, "enable_low_latency", False
         )
         fields["price_list"] = PRICE_LIST in run and _price_list(run, config, machine)
+        fields["reach"] = run.get(REACH)
         fields["drafts"] = drafted.num_speculative_tokens if drafted else 0
         fields["block_drafter"] = bool(drafted) and drafted.use_dspark()
         # A P/D producer's idle group's dummies (`op_graph`, Idle group).

@@ -43,10 +43,13 @@ tokens a row.
 Each leaf is one pricing unit, `max(t0, F / peak, M / BW(M), t_comm)` over its
 work (`op_work.work`): its own tensors at the captured shape, the state it
 reads at the step's rows, attention's context in `kv`, the run's KV cache
-format, the routed experts over the run's `ep` ranks. A leaf that launches
-no kernel costs nothing. A step prices once the leaves of a kind that agree on
-every part of a leaf the kind's work has read, a leaf whose work reads nothing
-of the step keeps its price and its work, or that it launches no kernel. A
+format, the routed experts over the run's `ep` ranks, at a decode step at the
+live share of uniform routing's experts the run's reach table states
+(`reach`, `op_work.live_share`), as a `resource_bound` `Par`'s roofline then
+sums them. A leaf that launches no kernel costs nothing. A step prices once
+the leaves of a kind that agree on every part of a leaf the kind's work has
+read, a leaf whose work reads nothing of the step keeps its price and its
+work, or that it launches no kernel. A
 graph keeps the prices of each of its leaves outside a `Par` and of each `Par`
 (`_Plan`) until what they read of the step moves: its view, read by a work a
 price takes, or an item of its bound a price list read (`_Read`). A later
@@ -144,7 +147,7 @@ from compass.cost.provenance import Method, Provenance, Refusal, combine
 from compass.cost.resolver import CostRefused, CostSource, Resolver
 from compass.cost.shape import IMAGES, BatchView
 from compass.cost.work import Work, _reads, binding, micro_batches, overlap
-from compass.pricing.op.op_work import ROUTED, _tensors, work
+from compass.pricing.op.op_work import ROUTED, _tensors, live_reach, work
 
 SOURCE = "op-graph"
 LISTED = "price-list"
@@ -542,6 +545,7 @@ class OpGraphBackend(CostBackend):
         drafts: int = 0,
         block: bool = False,
         idle_group: int | None = None,
+        reach: dict | None = None,
     ) -> None:
         self.machine = machine
         #: A P/D producer's data-parallel width, whose idle group's dummies
@@ -556,6 +560,7 @@ class OpGraphBackend(CostBackend):
         self.split_send_recv = split_send_recv
         self.drafts = drafts
         self.block = block
+        self.reach = live_reach(reach)
         self.name = machine.values.get("name", "")
         self._stated_as: dict[str, str] = {}
         # By leaf object: the leaf, the text of what its price reads of it, and
@@ -1104,7 +1109,7 @@ class OpGraphBackend(CostBackend):
         leaf = kept[0]
         try:
             seen = _Seen(leaf, self._reads.setdefault(leaf["op"], set()))
-            w = work(seen, view, self.tp, self.kv, self.ep)
+            w = work(seen, view, self.tp, self.kv, self.ep, self.reach)
         except CostRefused as exc:
             w = tuple(exc.declined)
         except ValueError as exc:
@@ -1188,8 +1193,9 @@ class OpGraphBackend(CostBackend):
 
 def build(entry, deployment) -> OpGraphBackend:
     """The ``op_graph`` builder (`registry.BUILDERS`): the backend over the
-    deployment's op-graph lookup, with its price list when it names one; on a
-    P/D producer, its data-parallel width as `idle_group`."""
+    deployment's op-graph lookup, with its price list when it names one and
+    its reach table; on a P/D producer, its data-parallel width as
+    `idle_group`."""
     d = deployment
     return OpGraphBackend(
         d.machine,
@@ -1204,4 +1210,5 @@ def build(entry, deployment) -> OpGraphBackend:
         drafts=d.drafts,
         block=d.block_drafter,
         idle_group=(d.dp if d.dp_attention else 1) if d.side == "P" else None,
+        reach=d.reach,
     )
