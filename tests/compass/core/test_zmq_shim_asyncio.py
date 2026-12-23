@@ -7,6 +7,7 @@ poller wait on the LP clock, as vLLM's API server reads its engines' output."""
 
 import asyncio
 import math
+import os
 import threading
 import uuid
 from types import SimpleNamespace
@@ -154,3 +155,62 @@ def test_a_frame_released_while_in_flight_is_handed_over_before_a_later_one(nobl
         assert asyncio.run(frontend()) == [b"earlier", b"later"]
     finally:
         ctx.term()
+
+
+def _closing(monkeypatch, conn, case):
+    """Runs `case(pull, rt)` on an asyncio loop, `pull` the shim's asyncio PULL
+    connected to the recorded output address, so the socket of `OUT`."""
+    registry = LpRegistry()
+    for lp in (FRONTEND, ENGINE):
+        registry.register(lp)
+    table = ChannelTable(registry)
+    table.declare(OUT, ENGINE, FRONTEND, 0.001, "inline")
+    rt = clock.LPRuntime(FRONTEND, table, conn)
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    in_addr, out_addr = (f"inproc://{k}-{uuid.uuid4().hex}" for k in ("in", "out"))
+    clock.name_endpoints(0, in_addr, "", out_addr)
+    ctx = zmq.Context()
+
+    async def run():
+        pull = zmq_shim.asyncio.Context(ctx).socket(zmq.PULL)
+        pull.connect(out_addr)
+        assert isinstance(pull, clock.AsyncWrappedSocket) and pull in rt.wakes
+        return await case(pull, rt)
+
+    try:
+        return asyncio.run(run())
+    finally:
+        ctx.term()
+
+
+def test_a_closed_asyncio_socket_leaves_no_wakeup_for_a_release(monkeypatch):
+    async def case(pull, rt):
+        fd = pull.wake.fd
+        pull.close(linger=0)
+        pull.close(linger=0)
+        assert pull not in rt.wakes
+        with pytest.raises(OSError):
+            os.fstat(fd)
+        rt.next_event(math.inf)  # releases the frame on OUT
+        return rt.released[OUT]
+
+    assert _closing(monkeypatch, FakeConn((0.003, {OUT: [(0, 0.002)]})), case) == {0}
+
+
+def test_closing_under_a_pending_read_ends_it_cancelled(monkeypatch):
+    async def case(pull, rt):
+        errors = []
+        asyncio.get_running_loop().set_exception_handler(lambda _, c: errors.append(c))
+        read = pull.recv_multipart()
+        for _ in range(3):  # the read waits in pyzmq's poller
+            await asyncio.sleep(0)
+        assert not read.done()
+        pull.close(linger=0)  # as vLLM's shutdown, before it cancels the reader
+        read.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await read
+        await asyncio.sleep(0)  # pyzmq unwatches the closed fd
+        return errors, pull in rt.wakes
+
+    assert _closing(monkeypatch, FakeConn(), case) == ([], False)

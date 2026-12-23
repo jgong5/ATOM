@@ -593,3 +593,14 @@ def test_the_owners_poll_bound_is_essential_only_while_it_holds_work(ctx):
     assert call(owner_poll, rt, socks, 100) == []
     assert [m[1:4:2] for m in rt.conn.sent] == [(math.inf, 0.1), (0.2, 0.2)]
     assert rt.now == 0.2
+
+
+def test_the_owners_poll_reads_no_socket_once_the_run_is_over(ctx):
+    """The run ends while the owner's poll idles with nothing released: the
+    poll returns none, its sockets last read before the +inf grant."""
+    rt, call = _rt(ENGINE, (math.inf, {}))
+    rx = WrappedSocket(rt, _pair(ctx, "req", zmq.PUSH, zmq.PULL)[1], REQ)
+    pull, reads = rx.pull, []
+    rx.pull = lambda: (reads.append(rt.now), pull())
+    assert call(owner_poll, rt, [rx], None) == []
+    assert rt.now == math.inf and reads == [0.0]

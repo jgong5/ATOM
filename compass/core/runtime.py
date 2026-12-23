@@ -155,7 +155,7 @@ class _Wakeup(threading.Event):
 
     def __init__(self) -> None:
         super().__init__()
-        # ponytail: one eventfd per receiving thread, never closed; threads are few
+        # ponytail: a receiving thread's eventfd is never closed; threads are few
         self.fd = os.eventfd(0, os.EFD_NONBLOCK)
         self.channels: frozenset[str] | None = None
 
@@ -1315,6 +1315,16 @@ class AsyncWrappedSocket(WrappedSocket):
         self.wake.channels = frozenset(self.into)
         with rt.lock:
             rt.wakes[self] = self.wake
+
+    def close(self, linger: int | None = None) -> None:
+        """`WrappedSocket.close`, and its wakeup's eventfd closed: taken out of
+        `rt.wakes` first, under the lock a release sets them under, so no
+        release writes to a closed fd. Closing again does nothing."""
+        with self.rt.lock:
+            mine = self.rt.wakes.pop(self, None) is not None
+        super().close(linger)
+        if mine:
+            os.close(self.wake.fd)
 
     def send(self, data, *, at: float | None = None, **kw):
         return self.send_multipart([data], at=at, **kw)
