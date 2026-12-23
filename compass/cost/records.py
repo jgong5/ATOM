@@ -300,6 +300,43 @@ def group_peaks(ranks: Iterable[list[dict]]) -> dict[int, int]:
     return peaks
 
 
+def group_rows(ranks: Iterable[list[dict]], engine: dict) -> dict[int, tuple]:
+    """Per step some of `ranks`, one run's rank records as their lines in rank
+    order, prefills at and each of them holds, the rows each rank sends its
+    DP group's MoE gather, as ATOM's DP sync settles them
+    (`DPMetadata.get_sizes_across_dp`) under `engine`, the engine file they
+    ran under: each rank's tokens, a rank with none, a dummy, the fewest of
+    the others' and one, two under two-batch overlap (``enable_tbo``); or,
+    where the group replays a prefill token graph, every rank the smallest
+    of its ``prefill_buckets`` holding the most of them, none past the
+    largest or where a line states the group eager (``group_needs_eager``)
+    or split for two-batch overlap (``tbo_tokens``)."""
+    buckets = sorted(engine.get("prefill_buckets") or ())
+    lowest = 2 if engine.get("enable_tbo") else 1
+    at = [{s["step"]: s for s in lines} for lines in ranks]
+    rows = {}
+    for step in set.intersection(*map(set, at)) if at else ():
+        lines = [r[step] for r in at]
+        held = [s.get("rows") or () for s in lines]
+        if all(row[2] for r in held for row in r):
+            continue  # every rank decodes, at one height
+        own = [
+            0 if s["is_dummy_run"] else sum(q for q, *_ in h)
+            for s, h in zip(lines, held)
+        ]
+        if not any(own):
+            continue
+        eager = any(s.get("group_needs_eager") or s.get("tbo_tokens") for s in lines)
+        bucket = next((b for b in buckets if b >= max(own)), None)
+        idle = min(min(n for n in own if n), lowest)
+        rows[step] = (
+            (bucket,) * len(own)
+            if bucket and not eager
+            else tuple(n or idle for n in own)
+        )
+    return rows
+
+
 def sides(run) -> list[Path]:
     """Where `run`'s servers wrote their records: the prefill/ and decode/ of a
     deployment `deploy.sh` wrote, or, above one instance of a side, that side's

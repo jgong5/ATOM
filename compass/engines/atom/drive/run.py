@@ -105,7 +105,7 @@ from pathlib import Path
 
 from compass.core.recording import write_whole
 from compass.cost.artifacts import ArtifactStore, Kind
-from compass.cost.records import RUN_FILE, RUN_JSON, STEPS, group_peaks
+from compass.cost.records import RUN_FILE, RUN_JSON, STEPS, group_peaks, group_rows
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
 from compass.engines.atom.features import tbo_split
@@ -447,8 +447,9 @@ def op_coverage(backend, steps) -> dict:
     step out. A step the backend refuses is left out under ``step refused``.
     A line's `tbo_tokens`, the two-batch-overlap split its data-parallel
     group agreed, makes the step its rank's (`dp_rank`) two micro-batches;
-    its `group_max_tokens`, the most tokens a rank of the group ran, is the
-    step's, as a run's projection states it.
+    its `group_max_tokens`, the most tokens a rank of the group ran, and its
+    `group_rows`, the rows each rank's MoE gather sent, are the step's, as a
+    run's projection states them.
     Its `target_bs`, `draft_bs`, `draft_moe_rows` and `draft_rows` read its
     target and its drafter at the widths and rows they ran at, as a simulated
     run reads them."""
@@ -467,6 +468,7 @@ def op_coverage(backend, steps) -> dict:
             micro_batch_tokens=split and tuple(map(tuple, split)),
             dp_rank=split and line.get("dp_rank"),
             group_max_tokens=line.get("group_max_tokens"),
+            group_rows=line.get("group_rows"),
         )
         try:
             cost = backend.price(view)
@@ -501,9 +503,11 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     engine states other `SHAPING` fields than `here` refuses, naming each.
     Whatever a line states, its `tbo_tokens` is, under two-batch overlap
     (`tbo`, ATOM's `enable_tbo`), the split `features.tbo_split` agrees over every
-    rank's line at that step, one rank's included, else None; and its
-    `group_max_tokens`, in a DP group, the most tokens a rank's line runs at
-    that step (`records.group_peaks`), else None."""
+    rank's line at that step, one rank's included, else None; and, in a DP
+    group, its `group_max_tokens`, the most tokens a rank's line runs at
+    that step (`records.group_peaks`), and its `group_rows`, the rows each
+    rank's MoE gather sends there under the engine its ranks ran
+    (`records.group_rows`), else None."""
     path = Path(name)
     if (path / RUN_JSON).is_file():
         records = {
@@ -539,10 +543,14 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
     ran = ([s for s in r.values() if "rows" in s] for r in at.values())
     peaks = group_peaks(ran) if len(at) > 1 else {}
+    engine = json.loads(records[min(records)][1]) if records else {}
+    sent = group_rows([list(r.values()) for r in at.values()], engine)
     return [
         (
             f"{name} dp{rank} step {n}",
-            line | {"tbo_tokens": splits.get(n), "group_max_tokens": peaks.get(n)},
+            line
+            | {"tbo_tokens": splits.get(n), "group_max_tokens": peaks.get(n)}
+            | {"group_rows": sent.get(n) if len(at) > 1 else None},
         )
         for rank, steps in at.items()
         for n, line in steps.items()
