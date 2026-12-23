@@ -4819,7 +4819,7 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
                 if peak is not None and name.startswith(MORI):  # at its largest rank
                     sig = signature(op)
                     fam, tokens = _family(at, None, name, sig, dependent, peak)
-                if group is not None and name in DP_GROUP:  # at the rows its ranks sent
+                if group and name in DP_GROUP:  # at the rows its ranks sent
                     sig = signature(at_rows(op, group))
                     fam, tokens = _family(at, None, name, sig, dependent)
                 bound = (*at[:4], mean, top, *tail)

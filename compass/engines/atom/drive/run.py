@@ -105,12 +105,21 @@ from pathlib import Path
 
 from compass.core.recording import write_whole
 from compass.cost.artifacts import ArtifactStore, Kind
-from compass.cost.records import RUN_FILE, RUN_JSON, STEPS, group_peaks, group_rows
+from compass.cost.records import (
+    PREFILL_BUCKETS,
+    RUN_FILE,
+    RUN_JSON,
+    STEPS,
+    group_peaks,
+    group_rows,
+    stated_buckets,
+)
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
 from compass.engines.atom.features import tbo_split
 from compass.engines.atom.run import OP_GRAPH, PRICE_LIST, STEP_GRID, step_grid
 from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
 
 PROG = "compass run"
@@ -506,8 +515,9 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     rank's line at that step, one rank's included, else None; and, in a DP
     group, its `group_max_tokens`, the most tokens a rank's line runs at
     that step (`records.group_peaks`), and its `group_rows`, the rows each
-    rank's MoE gather sends there under the engine its ranks ran
-    (`records.group_rows`), else None."""
+    rank's MoE gather sends there under the prefill token-graph buckets its
+    rank 0 states (`records.group_rows`, `records.stated_buckets`; a store
+    entry's engine member's), else None."""
     path = Path(name)
     if (path / RUN_JSON).is_file():
         records = {
@@ -543,8 +553,12 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
     ran = ([s for s in r.values() if "rows" in s] for r in at.values())
     peaks = group_peaks(ran) if len(at) > 1 else {}
-    engine = json.loads(records[min(records)][1]) if records else {}
-    sent = group_rows([list(r.values()) for r in at.values()], engine)
+    buckets = None
+    if records and (path / RUN_JSON).is_file():
+        buckets = stated_buckets(path / STEPS / f"dp{min(records)}.jsonl", ENGINE)
+    elif records:
+        buckets = json.loads(records[min(records)][1]).get(PREFILL_BUCKETS)
+    sent = group_rows([list(r.values()) for r in at.values()], buckets, tbo)
     return [
         (
             f"{name} dp{rank} step {n}",

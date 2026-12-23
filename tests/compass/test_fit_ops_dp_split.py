@@ -46,6 +46,8 @@ MEASURED = [
 ]
 #: A bound no collective's price reads.
 AT = ("prefill", 1, 1, None, 0, 0)
+#: An eager run's engine file: it records no prefill token-graph bucket.
+EAGER = {"data_parallel_size": DP, "prefill_buckets": [], "enable_tbo": False}
 #: Why a split that sets no rank apart declines.
 UNSTATED = "sets no rank apart from others within a row of each other"
 
@@ -138,11 +140,12 @@ def test_a_list_fitted_before_the_key_declines_a_keyed_leaf_and_aiter_keeps_byte
     assert old.price((aiter, AT, None)).seconds == pytest.approx(1.5e-4)
 
 
-def _decided(monkeypatch, own, rank, eager=True, tbo=False):
+def _decided(monkeypatch, own, rank, eager=True, tbo=False, refused=False):
     """Rank `rank`'s view of a step whose ranks schedule `own` tokens, one
     prefill each or none, as `projection.batch_view` builds it from the
     `ForwardMode` ATOM's `decide` settles, the DP sync's all-gather answered
-    with each peer's row."""
+    with each peer's row; with `refused`, each rank's attention refusing the
+    step a graph."""
     fields = 9 if tbo else 5
 
     def all_gather(gathered, local, group=None):
@@ -170,7 +173,7 @@ def _decided(monkeypatch, own, rank, eager=True, tbo=False):
         dp_size=DP,
         dp_group=None,
         enforce_eager=eager,
-        step_needs_eager=False,
+        step_needs_eager=refused,
         capture_sizes=np.array([1, 2, 4], dtype=np.int32),
         is_block_drafter=False,
         tbo_on=tbo,
@@ -199,17 +202,26 @@ def test_a_dp_dummy_s_projected_step_prices_its_gathers_as_its_prefilling_peer(
 
 
 @pytest.mark.parametrize(
-    "own, eager, tbo, rows",
+    "own, eager, tbo, refused, rows",
     [
-        ((0, 7997, 0, 0), True, False, (1, 7997, 1, 1)),
-        ((2444, 1897, 0, 0), True, False, (2444, 1897, 1, 1)),
-        ((0, 7997, 0, 0), True, True, (2, 7997, 2, 2)),
-        ((0, 3000, 0, 0), False, False, (4096,) * 4),
+        ((0, 7997, 0, 0), True, False, False, (1, 7997, 1, 1)),
+        ((2444, 1897, 0, 0), True, False, False, (2444, 1897, 1, 1)),
+        ((0, 7997, 0, 0), True, True, False, (2, 7997, 2, 2)),
+        ((0, 3000, 0, 0), False, False, False, (4096,) * 4),
+        ((0, 5000, 0, 0), False, False, False, (1, 5000, 1, 1)),
+        ((0, 3000, 0, 0), False, False, True, (1, 3000, 1, 1)),
     ],
-    ids=["idle-row", "two-prefilling", "idle-under-tbo", "token-graph"],
+    ids=[
+        "idle-row",
+        "two-prefilling",
+        "idle-under-tbo",
+        "token-graph",
+        "past-the-largest-bucket",
+        "graph-refused",
+    ],
 )
 def test_a_recorded_step_s_rows_are_those_atom_s_dp_sync_settles(
-    monkeypatch, own, eager, tbo, rows
+    monkeypatch, own, eager, tbo, refused, rows
 ):
     from compass.cost.records import group_rows
 
@@ -218,15 +230,17 @@ def test_a_recorded_step_s_rows_are_those_atom_s_dp_sync_settles(
         [{"step": 0, "is_dummy_run": not n, "rows": [[n or 1, n or 1, False]]}]
         for n in own
     ]
+    for (line,) in lines if refused else ():
+        line["group_needs_eager"] = True
     # an eager run records no token graph
-    engine = {"prefill_buckets": [] if eager else [1024, 4096], "enable_tbo": tbo}
+    buckets = [] if eager else [1024, 4096]
 
     projected = {
-        _decided(monkeypatch, own, r, eager, tbo).group_rows for r in range(DP)
+        _decided(monkeypatch, own, r, eager, tbo, refused).group_rows for r in range(DP)
     }
 
     assert projected == {rows}
-    assert group_rows(lines, engine) == {0: rows}
+    assert group_rows(lines, buckets, tbo) == {0: rows}
 
 
 def _lines(steps, rank):
@@ -246,19 +260,43 @@ def _lines(steps, rank):
     return out
 
 
-def _recorded(path, steps):
+def _recorded(path, steps, engine=EAGER, key=None):
     """A record directory of `steps` on `DP` ranks, each rank's lines
-    (`_lines`) beside the engine file they ran under, eager."""
+    (`_lines`) beside the engine file they ran under, an eager one by default,
+    and the host key `key` where given."""
     (path / STEPS).mkdir(parents=True)
     (path / RUN_JSON).write_text("{}")
-    engine = {"data_parallel_size": DP, "prefill_buckets": [], "enable_tbo": False}
     paths = []
     for rank in range(DP):
         record = path / STEPS / f"dp{rank}.jsonl"
         record.write_text("".join(json.dumps(x) + "\n" for x in _lines(steps, rank)))
         _engine_file(record, engine)
+        if key is not None:
+            record.with_suffix(".key.json").write_text(json.dumps(key))
         paths.append(record)
     return paths
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["in-its-host-key", "nowhere"])
+def test_a_record_older_than_its_engine_file_s_buckets_reads_them_or_declines(
+    tmp_path, keyed
+):
+    # one rank prefills 3000 tokens; its engine file states no buckets
+    graphs = {"architecture": None, "token": {"prefill": [1024, 4096]}}
+    key = {"engine": {"launch_graphs": graphs}} if keyed else None
+    engine = {"data_parallel_size": DP, "enable_tbo": False}
+    paths = _recorded(tmp_path, [(3000, 0, 0, 0)], engine, key)
+
+    [sample] = label_run([str(p) for p in paths])[0][0]
+
+    if keyed:  # every rank replays the 4096-row bucket
+        assert sample.view.group_rows == (4096,) * 4
+        return
+    assert sample.view.group_rows == ()
+    cost = _backend().price(sample.view)
+    why = "its record states no prefill token-graph bucket, so not the rows its ranks sent"
+    reasons = {r.reason for t in cost.terms for r in t.refusals}
+    assert {f"{op}: {why}" for op in (GATHER, SCATTER)} <= reasons
 
 
 def test_a_recorded_dp_step_prices_its_gathers_at_the_rows_its_ranks_sent(tmp_path):

@@ -148,6 +148,18 @@ def _per_request(
     return total
 
 
+def token_graph_bucket(buckets, peak: int, split: bool, refused: bool) -> int:
+    """The prefill token-graph bucket a data-parallel group's step replays, as
+    ATOM's `ForwardMode._pad_to_token_graph` picks it: the smallest of
+    `buckets`, ascending, that holds `peak`, the most tokens a rank of the
+    group runs; 0 past the largest, on a step the group splits for two-batch
+    overlap (`split`) and on one an attention backend refuses a graph for
+    (`refused`), all of which ATOM runs eagerly."""
+    if split or refused:
+        return 0
+    return next((b for b in buckets if b >= peak), 0)
+
+
 def sum_tokens(rows: Sequence[RequestShape]) -> int:
     """Query tokens this step computes."""
     return _per_request(rows, lambda r: r.query_tokens)
@@ -297,7 +309,8 @@ class BatchView:
     never fewer than this rank's; None on one rank. `group_rows` is every
     rank's rows its group's MoE gather sends at this step, in rank order
     (ATOM's `DPMetadata.get_sizes_across_dp`): its tokens, an idle rank's
-    row, or each rank's token-graph bucket where one replays; None on one
+    row, or each rank's token-graph bucket where one replays; ``()`` where
+    the step may replay a bucket its record does not state; None on one
     rank or when the caller did not say. `group_needs_eager` says
     the attention backend of some rank of the group, a group of one included,
     refuses a graph for this step (`DPSyncResult.any_rank_needs_eager`), so

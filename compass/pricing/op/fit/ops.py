@@ -647,7 +647,7 @@ class PriceList(CostSource):
     rows at the step (`exchange.at_rows`), where the bound states them
     (`GROUP`), else as its leaf's `sizes` state them, one on RCCL in the
     family of their split's rest (`exchange.rest`), declined, naming them,
-    where they state none. Any other leaf at a step
+    where they state none, and where the bound states its rows unknown. Any other leaf at a step
     stating G is read in a family keyed by G only where it holds G
     (`holds_g`), else in its family at its own rows; a list fitted without
     ``g_held_only`` (`fit`) declines one that holds G, one fitted without
@@ -698,6 +698,9 @@ class PriceList(CostSource):
         leaf, bound, _ = request  # as `BOUND` lays it out
         kind, phase = leaf["op"], bound[0]
         rows = bound[GROUP] if kind in DP_GROUP and len(bound) > GROUP else None
+        if rows == ():
+            why = "its record states no prefill token-graph bucket, so not the rows "
+            return self.refuse(f"{kind}: {why}its ranks sent")
         ex, sig = self._sign(leaf, rows)
         if ex and kind.startswith(MORI) and bound[3] is not None:
             ex = exchange_at(leaf, ex, bound[3], bound[7] if len(bound) > 7 else None)

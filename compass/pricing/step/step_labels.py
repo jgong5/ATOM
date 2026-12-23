@@ -288,10 +288,16 @@ from pathlib import Path
 
 from compass.cost import node
 from compass.cost.json_file import read_json, read_jsonl
-from compass.cost.records import group_dummies, group_peaks, group_rows, join_stamps
+from compass.cost.records import (
+    group_dummies,
+    group_peaks,
+    group_rows,
+    join_stamps,
+    stated_buckets,
+)
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
+from compass.pricing.step.launch import ENGINE, with_short
 from compass.pricing.step.launch import path as launch_path
-from compass.pricing.step.launch import with_short
 
 #: The recent bounds whose tightest places a step on the host clock, of either
 #: window: token copy wait exits for the launch-exposed cut, MTP status-wait
@@ -1886,7 +1892,7 @@ def label_run(
     n = max(map(len, ranks), default=0)
     starts = [max(_pull(x[i]) for x in ranks if i < len(x)) for i in range(n)]
     dummy_ranks, peaks = group_dummies(ranks), group_peaks(ranks)
-    sent = group_rows(ranks, _engine(records[0])) if records else {}
+    sent = _group_rows(records[0], ranks) if records else {}
     tails, prefills = group_tails(ranks), group_prefills(ranks)
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
@@ -1919,11 +1925,13 @@ def label_run(
     ]
 
 
-def _engine(record) -> dict:
-    """The engine file beside the rank record `record` (`dp<r>.jsonl`), empty
-    where it has none."""
-    path = Path(record).with_suffix(".engine.json")
-    return read_json(path) if path.exists() else {}
+def _group_rows(record, ranks) -> dict[int, tuple]:
+    """`group_rows` of `ranks`, the rank records beside `record` as their
+    lines, under the buckets `record` states and two-batch overlap where its
+    host key's engine states it, as `_label` reads it."""
+    key = Path(record).with_suffix(".key.json")
+    tbo = (read_json(key) if key.exists() else {}).get("engine", {}).get("enable_tbo")
+    return group_rows(ranks, stated_buckets(record, ENGINE), bool(tbo))
 
 
 def _from_release(record, stage: int, starts: list) -> list:
@@ -2127,7 +2135,7 @@ def _label(
         if dummy_ranks is None:
             peers = [read_jsonl(p) for p in _peers(path)]
             dummy_ranks, peaks = group_dummies(peers), group_peaks(peers)
-            tails, sent = group_tails(peers), group_rows(peers, _engine(path))
+            tails, sent = group_tails(peers), _group_rows(path, peers)
         dummy_host = _dummy_hosts(
             lines,
             peaks,
@@ -2146,7 +2154,7 @@ def _label(
         if dp and dummy_ranks is None:
             peers = [read_jsonl(p) for p in _peers(path)]
             dummy_ranks, peaks = group_dummies(peers), group_peaks(peers)
-            tails, sent = group_tails(peers), group_rows(peers, _engine(path))
+            tails, sent = group_tails(peers), _group_rows(path, peers)
         if dp and tokens is None:
             if ranks is None:
                 ranks = [{t["step"]: t for t in read_jsonl(p)} for p in _peers(path)]

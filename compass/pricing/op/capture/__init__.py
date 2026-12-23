@@ -186,7 +186,8 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     its group's ranks ran the step as a dummy forward (`group_dummies`) and,
     in a DP group, the most tokens a rank of it ran (`group_max_tokens`) and,
     at a step some rank prefills, the rows each rank sends its MoE gather
-    (`group_rows`), as its steps' engine file ran them. A
+    (`group_rows`), under the buckets its rank 0 states (`stated_buckets`)
+    and `tbo`. A
     decode step verifies
     as many drafts in each row as its shortest row does. Under two-batch
     overlap (`tbo`, ATOM's `enable_tbo`) a step its ranks split, one rank
@@ -212,7 +213,12 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     padded width, as the op-level backend prices that rank
     (`step_linear.dummy_view`); any other dummy forward is no step."""
     from compass.cost.features import provider
-    from compass.cost.records import group_dummies, group_peaks, group_rows
+    from compass.cost.records import (
+        group_dummies,
+        group_peaks,
+        group_rows,
+        stated_buckets,
+    )
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
     from compass.pricing.op.op_graph import drafter_g, step_shape, verified
@@ -228,9 +234,8 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
         dp, splits, dummies = len(ranks), {}, group_dummies(ranks)
         # a line that states no rows, as a bare dummy run's, runs none
         peaks = group_peaks([s for s in lines if "rows" in s] for lines in ranks)
-        held = paths and paths[0].with_suffix(".engine.json")
-        engine = json.loads(held.read_text()) if held and held.is_file() else {}
-        sent = group_rows(ranks, engine) if dp > 1 else {}
+        buckets = stated_buckets(paths[0], "atom") if dp > 1 else None
+        sent = group_rows(ranks, buckets, tbo) if dp > 1 else {}
         if tbo and ranks:
             at = [{s["step"]: s for s in lines} for lines in ranks]
             for step in set.intersection(*map(set, at)):

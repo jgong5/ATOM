@@ -86,6 +86,9 @@ SIMULATED_ENGINE_ID = "compass-simulated"
 #: What of a step-record line is the batch it measures; a planned line may also
 #: state the KV blocks its rows share, `shared`.
 VIEW = ("rows", "rung", "produces_output")
+#: A rank record's engine file's prefill token-graph buckets its runner
+#: recorded, where it recorded some.
+PREFILL_BUCKETS = "prefill_buckets"
 
 
 def source_root(digest: str) -> str:
@@ -300,19 +303,37 @@ def group_peaks(ranks: Iterable[list[dict]]) -> dict[int, int]:
     return peaks
 
 
-def group_rows(ranks: Iterable[list[dict]], engine: dict) -> dict[int, tuple]:
+def stated_buckets(record, engine: str) -> list | None:
+    """The prefill token-graph buckets the rank record `record` (`dp<r>.jsonl`)
+    of `engine` states: its engine file's `PREFILL_BUCKETS`, else its host
+    key's graph sets' (`features.stated`); None where neither does."""
+    from compass.cost import features
+
+    path = Path(record)
+    own = path.with_suffix(".engine.json")
+    raw = json.loads(own.read_text()) if own.exists() else {}
+    if PREFILL_BUCKETS in raw:
+        return raw[PREFILL_BUCKETS]
+    key = path.with_suffix(".key.json")
+    stated = key.exists() and json.loads(key.read_text())
+    graphs = features.stated(engine, stated)[1]
+    return None if graphs is None else graphs["token"]["prefill"]
+
+
+def group_rows(ranks: Iterable[list[dict]], buckets, tbo=False) -> dict[int, tuple]:
     """Per step some of `ranks`, one run's rank records as their lines in rank
     order, prefills at and each of them holds, the rows each rank sends its
     DP group's MoE gather, as ATOM's DP sync settles them
-    (`DPMetadata.get_sizes_across_dp`) under `engine`, the engine file they
-    ran under: each rank's tokens, a rank with none, a dummy, the fewest of
-    the others' and one, two under two-batch overlap (``enable_tbo``); or,
-    where the group replays a prefill token graph, every rank the smallest
-    of its ``prefill_buckets`` holding the most of them, none past the
-    largest or where a line states the group eager (``group_needs_eager``)
-    or split for two-batch overlap (``tbo_tokens``)."""
-    buckets = sorted(engine.get("prefill_buckets") or ())
-    lowest = 2 if engine.get("enable_tbo") else 1
+    (`DPMetadata.get_sizes_across_dp`): each rank's tokens, a rank with none,
+    a dummy, the fewest of the others' and one, two under two-batch overlap
+    (`tbo`); or every rank the prefill token-graph bucket of `buckets` the
+    group replays (`shape.token_graph_bucket`), a line stating the group
+    eager (``group_needs_eager``) or split (``tbo_tokens``) where it runs
+    none. With `buckets` None, records that state none (`stated_buckets`),
+    a step that may replay one states its rows unknown, ``()``."""
+    from compass.cost.shape import token_graph_bucket
+
+    lowest = 2 if tbo else 1
     at = [{s["step"]: s for s in lines} for lines in ranks]
     rows = {}
     for step in set.intersection(*map(set, at)) if at else ():
@@ -326,14 +347,14 @@ def group_rows(ranks: Iterable[list[dict]], engine: dict) -> dict[int, tuple]:
         ]
         if not any(own):
             continue
-        eager = any(s.get("group_needs_eager") or s.get("tbo_tokens") for s in lines)
-        bucket = next((b for b in buckets if b >= max(own)), None)
+        split = any(s.get("tbo_tokens") for s in lines)
+        refused = any(s.get("group_needs_eager") for s in lines)
+        if buckets is None and not (split or refused):
+            rows[step] = ()
+            continue
+        bucket = token_graph_bucket(buckets or (), max(own), split, refused)
         idle = min(min(n for n in own if n), lowest)
-        rows[step] = (
-            (bucket,) * len(own)
-            if bucket and not eager
-            else tuple(n or idle for n in own)
-        )
+        rows[step] = (bucket,) * len(own) if bucket else tuple(n or idle for n in own)
     return rows
 
 
