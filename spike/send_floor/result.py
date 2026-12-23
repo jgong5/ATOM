@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: MIT
+"""The send-floor spike's figures (stdlib only).
+
+result.py RUN [--sockmon FILE]: RUN/result.json from a finished spike/timed.sh run RUNS/TAG:
+    setting     from RUN/env.txt: default, send-floor, pp-quiet or tar-cut (spike/send_floor/queue.sh)
+    window_s, warmup_s, start, end   the aiperf window (#4921's spike/window.py line in RUN/timed.log)
+    wall_s, startup_s, client_rc, deploy_rc   RUN/timed.json
+    outside_cores, rq_share   over the window (RUN/sample.json "window")
+    socket_outside   busy cores on the lane's socket outside its CPUs over the window, mean and max, and lane_mhz,
+                     its CPUs' busy-weighted clock (sockmon.py's rows, spike/send_floor/lane.sh), when FILE is given
+    calls, grants    the graded client run's clock-authority requests and grants (its client-<last>/summary.json:
+                     cost.requests_total, schedule.grants_total)
+    step_table       sha256 and rows of the authority's step_table.txt; steps: one sha256 over every engine step
+                     record (steps/*.jsonl) with ATOM's per-run request and early-handoff ids renumbered by first use
+    summary          sha256 of aiperf's profile_export_aiperf.csv (the client summary)
+    errors           clock errors and tracebacks in the logs; aborts: each line naming a send below a send floor
+result.py --table RUN...: the PR's table, one row per point and setting; each setting's round k against that point's
+    default of round k (tags end in _r<k>; a round's runs share one host and one set of CPUs); then one line a run.
+"""
+
+import hashlib
+import json
+import re
+import socket
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}")
+ERROR = re.compile(r"BackdatedEvent|Straggler|ClockAbort|ServeError|Traceback")
+ABORT = re.compile(r"below \S+ send floor")
+SWITCHES = {
+    "COMPASS_SEND_FLOOR": "send-floor",
+    "COMPASS_PP_QUIET": "pp-quiet",
+    "COMPASS_CA_TAR_CUT": "tar-cut",
+}
+
+
+def sha(path, lines=False):
+    h, n = hashlib.sha256(), 0
+    with open(path, "rb") as f:
+        for line in f:
+            h.update(line)
+            n += 1
+    return [h.hexdigest(), n] if lines else h.hexdigest()
+
+
+def steps(sim):
+    ids, h = {}, hashlib.sha256()
+    for f in sorted(sim.glob("**/steps/*.jsonl")):
+        h.update(str(f.relative_to(sim)).encode())
+        with open(f, "rb") as lines:
+            for line in lines:
+                h.update(
+                    ID.sub(lambda m: b"R%d" % ids.setdefault(m[0], len(ids)), line)
+                )
+    return h.hexdigest()
+
+
+def grep(paths, pattern):
+    out = []
+    for p in paths:
+        with open(p, errors="replace") as f:
+            out += [line.strip()[:300] for line in f if pattern.search(line)]
+    return out
+
+
+def utc(stamp):
+    return (
+        datetime.fromisoformat(stamp.rstrip("Z"))
+        .replace(tzinfo=timezone.utc)
+        .timestamp()
+    )
+
+
+def result(run, sockmon=None):
+    run, sim = Path(run), Path(run) / "sim"
+    env = dict(
+        x.split("=", 1) for x in (run / "env.txt").read_text().splitlines() if "=" in x
+    )
+    on = [SWITCHES[k] for k in SWITCHES if env.get(k) == "1"]
+    setting = "pp-quiet" if "pp-quiet" in on else "+".join(on) or "default"
+    log = (run / "timed.log").read_text()
+    head = re.search(r": (\S+) (\S+), tree \S+ \((\w+)\), CPUs (\S+)", log)
+    w = dict(
+        kv.split("=", 1) for kv in re.findall(r"\b(?:window|warmup|start|end)=\S+", log)
+    )
+    win = json.loads((run / "sample.json").read_text()).get("window", {})
+    last = max(
+        sim.glob("client-*/summary.json"),
+        key=lambda p: int(p.parent.name.split("-")[1]),
+    )
+    s = json.loads(last.read_text())
+    logs = [
+        p
+        for p in (*run.glob("*.log"), *sim.glob("*.log"), *sim.glob("*/*.log"))
+        if p.is_file()
+    ]
+    out = {
+        "tag": run.name,
+        "cell": head[1],
+        "point": head[2],
+        "head": head[3],
+        "cpus": head[4],
+        "host": socket.gethostname().split(".")[0],
+        "setting": setting,
+        "window_s": float(w["window"]),
+        "warmup_s": float(w["warmup"]),
+        "start": w["start"],
+        "end": w["end"],
+        **json.loads((run / "timed.json").read_text()),
+        "outside_cores": win.get("outside_cores"),
+        "rq_share": win.get("rq_share"),
+        "calls": s["cost"]["requests_total"],
+        "grants": s["schedule"]["grants_total"],
+        "step_table": sha(sim / "step_table.txt", lines=True),
+        "steps": steps(sim),
+        "summary": sha(sim / "artifacts" / "profile_export_aiperf.csv"),
+        "errors": len(grep(logs, ERROR)),
+        "aborts": grep(logs, ABORT),
+    }
+    if sockmon:
+        t0, t1 = utc(out["start"]), utc(out["end"])
+        with open(sockmon) as f:
+            rows = [r for r in map(json.loads, f) if t0 <= r["t"] <= t1]
+        busy = [r["socket_busy_outside"] for r in rows]
+        mhz = [r["lane_mhz_w"] for r in rows if r.get("lane_mhz_w")]
+        out["socket_outside"] = (
+            [round(sum(busy) / len(busy), 2), max(busy)] if busy else None
+        )
+        out["lane_mhz"] = round(sum(mhz) / len(mhz)) if mhz else None
+    (run / "result.json").write_text(json.dumps(out, indent=1))
+    print(
+        f"{out['tag']}: window {out['window_s']} s, calls {out['calls']:,}, aborts {len(out['aborts'])}"
+    )
+
+
+def row(cell, point, setting, xs, base):
+    """One table row: `xs` and `base` map round -> result, the setting's and the point's default's."""
+    ks = sorted(xs)
+    by = lambda f, fmt: " / ".join(fmt(xs[k][f]) for k in ks)
+    if setting == "default":
+        change = whole = steps = summary = "-"
+    else:
+        rel = lambda f: " / ".join(
+            f"{(xs[k][f] / base[k][f] - 1) * 100:+.1f}%" if k in base else "-"
+            for k in ks
+        )
+        same = lambda f: all(k in base and xs[k][f] == base[k][f] for k in ks)
+        change, whole = rel("window_s"), rel("wall_s")
+        steps = "yes" if same("step_table") and same("steps") else "no"
+        summary = "yes" if same("summary") else "no"
+    grants = " to ".join(f"{g:,}" for g in sorted({xs[k]["grants"] for k in ks}))
+    aborts = sum(len(xs[k]["aborts"]) for k in ks)
+    return (
+        f"| {cell} {point} | {setting} | {by('window_s', lambda v: f'{v:.1f}')} | {change} | {whole} | "
+        f"{by('calls', lambda v: f'{v:,}')} | {grants} | {steps} | {summary} | {aborts} |"
+    )
+
+
+def table(runs):
+    rows = [
+        json.loads((Path(r) / "result.json").read_text())
+        for r in runs
+        if (Path(r) / "result.json").is_file()
+    ]
+    points = {}
+    for x in rows:
+        x["round"] = int(x["tag"].rsplit("_r", 1)[1])
+        points.setdefault((x["cell"], x["point"]), {}).setdefault(x["setting"], {})[
+            x["round"]
+        ] = x
+    print(
+        "| point | setting | window s, by round | change from default | whole run, change | authority calls "
+        "| grants | step tables identical | client summary identical | aborts |"
+    )
+    print("|" + "---|" * 10)
+    for (cell, point), by in points.items():
+        for setting in sorted(by, key=lambda s: (s != "default", s)):
+            print(row(cell, point, setting, by[setting], by.get("default", {})))
+    print()
+    for x in sorted(
+        rows,
+        key=lambda x: (
+            x["cell"],
+            x["point"],
+            x["round"],
+            x["setting"] != "default",
+            x["setting"],
+        ),
+    ):
+        sock = "/".join(map(str, x.get("socket_outside") or ["n/a"]))
+        print(
+            f"{x['tag']} {x['host']} cpus={x['cpus']} head={x['head'][:10]} window={x['window_s']} "
+            f"warmup={x['warmup_s']} wall={x['wall_s']} {x['start']}..{x['end']} calls={x['calls']} "
+            f"grants={x['grants']} steps={x['step_table'][0][:12]}/{x['steps'][:12]} summary={x['summary'][:12]} "
+            f"rc={x['client_rc']}/{x['deploy_rc']} errors={x['errors']} aborts={len(x['aborts'])} "
+            f"outside_set={x['outside_cores']} rq_share={x['rq_share']} outside_socket={sock} "
+            f"MHz={x.get('lane_mhz') or 'n/a'}"
+        )
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--table":
+        table(sys.argv[2:])
+    else:
+        result(sys.argv[1], sys.argv[3] if sys.argv[2:3] == ["--sockmon"] else None)

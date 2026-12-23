@@ -1,0 +1,5 @@
+# P: DSv4.1-Flash 1P1D c256 (#4921's cell P). Round 2 runs its two settings in the other order.
+P c256 default P_c256_default_r1 14400
+P c256 send-floor P_c256_send-floor_r1 14400
+P c256 send-floor P_c256_send-floor_r2 14400
+P c256 default P_c256_default_r2 14400

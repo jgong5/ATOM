@@ -1,0 +1,9 @@
+# M: MiniMax-M3.1-Flash 1P1D, prefill TP1 x PP4 (cell M31PD) c64. Round 2 runs its settings in the reverse order.
+M31PD c64 default M_c64_default_r1 21600
+M31PD c64 send-floor M_c64_send-floor_r1 21600
+M31PD c64 tar-cut M_c64_tar-cut_r1 21600
+M31PD c64 pp-quiet M_c64_pp-quiet_r1 21600
+M31PD c64 pp-quiet M_c64_pp-quiet_r2 21600
+M31PD c64 tar-cut M_c64_tar-cut_r2 21600
+M31PD c64 send-floor M_c64_send-floor_r2 21600
+M31PD c64 default M_c64_default_r2 21600

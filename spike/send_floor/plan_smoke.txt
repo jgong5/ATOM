@@ -1,0 +1,7 @@
+# Smokes, untimed (each SMOKE_S graded seconds): every cell and setting starts and ends at this tree.
+M31PD c8 default sm_M_c8_default_r1 3600
+M31PD c8 pp-quiet sm_M_c8_pp-quiet_r1 3600
+M31PD c8 send-floor sm_M_c8_send-floor_r1 3600
+P c256 send-floor sm_P_c256_send-floor_r1 7200
+Qwen3.8_TP1 c64 send-floor sm_Q_c64_send-floor_r1 3600
+8P16D c1228 send-floor sm_X_c1228_send-floor_r1 10800
