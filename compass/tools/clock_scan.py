@@ -29,10 +29,11 @@ or below `TREE` itself when there is none.
 
 **Which reads the installer reaches.** A read is hooked when its module is
 listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` or their
-`_ns` forms (the shim's six), it runs only when a def is called, and the chain of names it is
-called through reaches a listed name before an alias bound at import. A listed
-name counts only where it resolves to the module's own global, the one
-`install` rebinds. A listed module hands out whichever clock is current when
+`_ns` forms (the time shim's six) or `datetime.datetime`'s `now`, `utcnow` or
+`today` (the datetime shim's three), it runs only when a def is called, and the
+chain of names it is called through reaches a listed name before an alias
+bound at import. A listed name counts only where it resolves to the module's
+own global, the one `install` rebinds. A listed module hands out whichever clock is current when
 the attribute is read, so a clock read off it counts only when it is read at
 the call. Anything else is unhooked: the CPU clocks, which the shim keeps real;
 `clock_gettime`, whose clock is its argument; a read that runs at import, before the post-import hook rebinds; an
@@ -148,8 +149,14 @@ CLOCK_READS = (
     "datetime.datetime.today",
 )
 
-#: The reads `compass.core.time_shim` takes onto the run's clock.
-HOOKED_READS = tuple(f"time.{name}" for name in time_shim.READERS)
+#: The reads `compass.core.time_shim` and `compass.core.datetime_shim` take onto
+#: the run's clock.
+HOOKED_READS = (
+    *(f"time.{name}" for name in time_shim.READERS),
+    "datetime.datetime.now",
+    "datetime.datetime.utcnow",
+    "datetime.datetime.today",
+)
 
 #: The names a call is resolved toward: the clocks, and the callable whose first
 #: argument is a clock kept as a value.

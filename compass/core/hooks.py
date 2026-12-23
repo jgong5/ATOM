@@ -11,16 +11,19 @@ them. `install` rebinds each such global by what it is bound to:
 - `time.time`, `time.monotonic`, `time.perf_counter` and their `_ns` forms
   (as `from time import monotonic` binds them): the shim's reader for each,
   `time_shim.READERS`;
+- the `datetime` module and its `datetime` class (as `from datetime import
+  datetime` binds it): `compass.core.datetime_shim` and its `datetime`;
 - the `zmq` module: `compass.core.zmq_shim`;
 - an asyncio loop factory (`asyncio.new_event_loop`, `uvloop.new_event_loop`
   or an event loop class): `compass.core.loop.CompassEventLoop`.
 
 Each shim takes the standard library's or pyzmq's own while no LP runtime is
-installed. Only the listed modules' globals change: `sys.modules["time"]` and
-every other module keep the real clock.
+installed. Only the listed modules' globals change: `sys.modules["time"]`,
+`sys.modules["datetime"]` and every other module keep the real clock.
 """
 
 import asyncio
+import datetime
 import os
 import sys
 import time
@@ -58,7 +61,8 @@ def _rebind(module, names: tuple[str, ...]) -> None:
             raise ValueError(
                 f"{module.__name__}.{name} binds {held!r}: install hooks the time "
                 "module, its time, monotonic and perf_counter and their _ns "
-                "forms, the zmq module and an asyncio loop factory"
+                "forms, the datetime module and its datetime class, the zmq "
+                "module and an asyncio loop factory"
             )
         setattr(module, name, hooks[id(held)])
 
@@ -68,12 +72,14 @@ def _hooks() -> dict[int, object]:
     own maps to itself, so a module installed twice keeps its hooks."""
     import zmq
 
-    from compass.core import time_shim, zmq_shim
+    from compass.core import datetime_shim, time_shim, zmq_shim
     from compass.core.loop import CompassEventLoop
 
     hooks = {
         time: time_shim,
         **{getattr(time, name): read for name, read in time_shim.READERS.items()},
+        datetime: datetime_shim,
+        datetime.datetime: datetime_shim.datetime,
         zmq: zmq_shim,
         asyncio.new_event_loop: CompassEventLoop,
     }
