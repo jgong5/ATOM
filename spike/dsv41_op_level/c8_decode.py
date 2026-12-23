@@ -47,8 +47,8 @@ from pathlib import Path
 
 WAIT = "(collective wait for the peers)"
 RUNGS = (1, 2)
-#: A stretch with no target kernel running longer than this, us, is a gap: a
-#: kernel follows the one before it in about 1 us.
+#: A stretch with no target kernel running longer than this, us, is a gap:
+#: back-to-back kernels leave about 1 us a step between them in all.
 GAP_US = 3
 #: Collective kinds share their kernels, so the kernel map cannot tell them
 #: apart: ``table`` sums them as one.
@@ -118,7 +118,7 @@ def aligned(traces: Path, lines: list[list[dict]]) -> dict:
     return out
 
 
-def in_situ(group: dict, rank: int, kmap: dict) -> tuple[dict, float]:
+def in_situ(group: dict, rank: int, kmap: dict) -> tuple[dict, float, list]:
     """`rank`'s target kernels by op kind, each collective's wait for the last
     rank to reach it apart: [kernel seconds, seconds no other kernel ran];
     the union of their spans, seconds; and each stretch over `GAP_US` between
