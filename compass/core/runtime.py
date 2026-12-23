@@ -1048,7 +1048,8 @@ class WrappedSocket:
         run an XPUB refuses a publish until every LP it sends to has subscribed:
         zmq would drop the message to one not subscribed, which then waits on
         its stamp forever."""
-        frames, self.sndmore = [*self.sndmore, *frames], []
+        frames = [*self.sndmore, *frames]
+        self.sndmore.clear()  # in place: a shadow holds the same list
         chs = self._out(frames)
         if (
             self.raw.type == zmq.XSUB
@@ -1331,13 +1332,15 @@ class AsyncWrappedSocket(WrappedSocket):
 
     Frames go through pyzmq's sync shadow of the socket. A send is made at once
     and returns a done future; a read returns a future of the next released
-    frame, the loop idling on the LP clock until then. One coroutine reads a
-    socket at a time, as with pyzmq's.
+    frame, the loop idling on the LP clock until then. A blocking read while
+    another is pending, one cancelled but not yet ended included, is refused;
+    pyzmq would queue it.
     """
 
     def __init__(self, rt: LPRuntime, aio, ch: str, *more: str) -> None:
         super().__init__(rt, zmq.Socket.shadow(aio), ch, *more)
         self.aio, self.wake = aio, _Wakeup()
+        self.reading = None  # the last blocking read's future
         self.wake.channels = frozenset(self.into)
         with rt.lock:
             rt.wakes[self] = self.wake
@@ -1352,15 +1355,19 @@ class AsyncWrappedSocket(WrappedSocket):
         if mine:
             os.close(self.wake.fd)
 
-    def send(self, data, *, at: float | None = None, **kw):
-        return self.send_multipart([data], at=at, **kw)
+    def send(self, data, flags: int = 0, *, at: float | None = None, **kw):
+        sent = WrappedSocket.send(self, data, flags, at=at, **kw)
+        return self._done(sent) if flags & zmq.SNDMORE else sent
 
     def send_multipart(self, frames: list, *, at: float | None = None, **kw):
+        return self._done(WrappedSocket.send_multipart(self, frames, at=at, **kw))
+
+    @staticmethod
+    def _done(result):
         import asyncio  # here, not at the top: an import there would move `atom_digest`
 
-        WrappedSocket.send_multipart(self, frames, at=at, **kw)
         done = asyncio.get_running_loop().create_future()
-        done.set_result(None)
+        done.set_result(result)
         return done
 
     def recv(self, flags: int = 0, copy: bool = True, track: bool = False):
@@ -1379,7 +1386,10 @@ class AsyncWrappedSocket(WrappedSocket):
                 "only inline channels"
             )
         if not flags & zmq.NOBLOCK:
-            return asyncio.ensure_future(self._next(copy, shape))
+            if self.reading is not None and not self.reading.done():
+                raise RuntimeError(f"{self.ch}: a read while another is pending")
+            self.reading = asyncio.ensure_future(self._next(copy, shape))
+            return self.reading
         got = asyncio.get_running_loop().create_future()
         self.settle()
         if self.ready():
