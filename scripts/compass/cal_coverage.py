@@ -5,9 +5,10 @@
     cal_coverage.py LAW [--population RUN[:A-B] ...] RECORD...
 
 LAW is a step linear law (`step_linear_law.json`, or its `params` as law.json),
-whose target prefill vector and decode vectors name the features. A DP step is
-taken as the fit and `validate.cost` take it: at its priced rank
-(`step_linear_fit.priced_rank`, the rank LAW prices highest; a prefill step's
+whose target prefill vector, that one's eager vector where it holds one, and
+decode vectors name the features. A DP step is taken as the fit and
+`validate.cost` take it: at its priced rank (`step_linear_fit.priced_rank`, the
+rank LAW prices highest, its `step_linear.eager_waits` added; a prefill step's
 dummy forwards at their `step_linear.dummy_view`), its point that rank's features
 on its vector's hull axes (`step_linear.hull_axes`), its seconds the smallest of
 its ranks' `d_busy_ns`. With no `--population` a step is held when it lies in its
@@ -33,7 +34,7 @@ from compass.cost.records import group_dummies, group_peaks
 from compass.cost.shape import BatchView, RequestShape, sum_context
 from compass.pricing import CostRefused, StepLinearBackend, StepLinearLaw
 from compass.pricing.step import step_labels
-from compass.pricing.step.step_linear import dummy_view
+from compass.pricing.step.step_linear import EAGER_KIND, dummy_view, eager_waits
 from compass.pricing.step.step_linear_fit import _hull, priced_rank
 
 
@@ -82,22 +83,26 @@ class Points(StepLinearBackend):
     """A step's priced rank's target vector and hull point."""
 
     def _priced(self, law, vector, kind, counts, what):
-        if not what and kind in ("prefill", "decode") and self.got is None:
+        target = kind in ("prefill", EAGER_KIND, "decode")
+        if not what and target and self.got is None:
             self.got = (vector, tuple(counts[i] for i in vector.axes))
         return super()._priced(law, vector, kind, counts, what)
 
     def step(self, views: dict):
         """(vector or why none, point) of the step whose ranks are `views`."""
-        priced = {}
+        priced, terms = {}, {}
         for r, view in views.items():
             self.got = None
             try:
                 cost = self.price(view)
             except CostRefused:
                 return "refused", None
-            context = sum_context(view.requests)
+            context, terms[r] = sum_context(view.requests), cost.terms
             priced[r] = ((cost.target_seconds, len(view.requests), context), self.got)
-        top = priced_rank({r: p[0] for r, p in priced.items()})
+        waits = eager_waits(terms)
+        top = priced_rank(
+            {r: (p[0] + waits[r], *p[1:]) for r, (p, _) in priced.items()}
+        )
         return priced[top][1] or ("eager", None)
 
 
@@ -118,7 +123,10 @@ def main(argv=None) -> None:
                 vector, x = points.step(views)
                 if x is not None:
                     held[vector.name].append(x)
-        for vector in [points.law.prefill, *points.law.decode.values()]:
+        vectors = [points.law.prefill, *points.law.decode.values()]
+        if (eager := points.law.prefill.eager) is not None:
+            vectors.append(eager)
+        for vector in vectors:
             names = tuple(vector.features[i] for i in vector.axes)
             if len(held[vector.name]) > len(names):
                 hull = _hull(np.array(held[vector.name], dtype=np.float64), names)

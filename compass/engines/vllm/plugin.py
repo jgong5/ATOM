@@ -60,6 +60,9 @@ RENDERER_JOBS = frozenset(
         "vllm.renderers.base.BaseRenderer._decode",
     }
 )
+#: The ``tokenizer`` term's kinds the renderer's jobs charge, with the term's
+#: checks.
+TOKENIZER_TERMS = frozenset({"backend", "fingerprint", "encode", "decode"})
 
 
 def general() -> None:
@@ -119,6 +122,7 @@ def _runtime(lp: LpId, run: dict) -> clock.LPRuntime:
 
 def _frontend(run: dict) -> None:
     dp = run.get("data_parallel_size", 1)
+    term = _tokenizer_term(run)
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import envs
@@ -156,6 +160,7 @@ def _frontend(run: dict) -> None:
     from vllm.entrypoints.launchers import app as app_module
     from vllm.entrypoints.launchers.api_server import entry
     from vllm.renderers import base as renderers
+    from vllm.renderers import hf
     from vllm.v1.engine import coordinator, core_client
 
     bind = core_client.get_engine_zmq_bind_addresses
@@ -190,12 +195,7 @@ def _frontend(run: dict) -> None:
         middleware(args, app, *rest)
         app.add_middleware(loop.HttpChannel, stamp=stamp)
 
-    # The renderer's pool runs its jobs off the loop, so its jobs go to the
-    # loop's executor, which times them on the frontend LP's clock.
-    def submit(self, fn, /, *args, **kwargs):
-        executor = asyncio.get_running_loop().executor
-        return executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)
-
+    serving = _renderer(run, term, renderers, hf)
     serve = entry.serve_http
 
     # The server's startup asks its engine cores outside the run: the traffic
@@ -203,6 +203,7 @@ def _frontend(run: dict) -> None:
     # under its first request's hop. Each engine core, then the server, starts
     # its run as the server starts serving.
     async def serve_http(app, *args, **kwargs):
+        serving(app)
         await app.state.engine_client.engine_core.call_utility_all_async(START_RUN)
         rt.start_run()
         return await serve(app, *args, **kwargs)
@@ -212,7 +213,97 @@ def _frontend(run: dict) -> None:
     coordinator.DPCoordinator.__init__ = dp_coordinator_init
     coordinator.DPCoordinatorProc.run_coordinator = staticmethod(_coordinator)
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
-    renderers._SwappableExecutor.submit = submit
+
+
+def _tokenizer_term(run: dict) -> dict | None:
+    """The ``tokenizer`` term of the run file `run`'s ``host`` entry, None when
+    it states none. A run file stating what the renderer's jobs would not
+    charge is refused: a ``host`` entry per engine config, a ``host`` key other
+    than ``key`` and ``tokenizer``, and a term kind other than `TOKENIZER_TERMS`."""
+    host = run.get("host")
+    if host is None:
+        return None
+    if isinstance(host, list):
+        raise TypeError(
+            "the run file holds a host entry per engine config; the vLLM adapter's "
+            "API server serves one, so state one host entry"
+        )
+    if extra := sorted(set(host) - {"key", "tokenizer"}):
+        raise ValueError(
+            f"the run file's host entry states {', '.join(extra)}, which the vLLM "
+            "adapter does not charge: state only key and tokenizer"
+        )
+    term = host.get("tokenizer")
+    if term is not None and (extra := sorted(set(term) - TOKENIZER_TERMS)):
+        raise ValueError(
+            f"the run file's host tokenizer term states {', '.join(extra)}, which "
+            "the vLLM renderer's jobs do not charge: state only "
+            f"{', '.join(sorted(TOKENIZER_TERMS))}"
+        )
+    return term
+
+
+def _renderer(run: dict, term: dict | None, base, hf):
+    """Hook vLLM's renderer, `base` and `hf` its ``vllm.renderers.base`` and
+    ``vllm.renderers.hf`` modules: its pool's jobs go to the loop's executor,
+    which times them on the frontend LP's clock, and under the stated
+    ``tokenizer`` term `term` its encodes and decodes are charged the term's
+    price, as its pool and the pool's tokenizer copies run them. Returns the
+    API server's call as it starts serving, given its app: it checks `term`
+    against the renderer's tokenizer and sets the station's width to the
+    renderer's ``renderer_num_workers``."""
+    from compass.core import loop
+    from compass.pricing.step.tokenizer import served
+
+    def submit(self, fn, /, *args, **kwargs):
+        executor = asyncio.get_running_loop().executor
+        return executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)
+
+    price = {}
+    decode = base.BaseRenderer._decode
+    priced = {"decode": lambda ids, self, *a, **k: decode(self, ids, *a, **k)}
+
+    def serving(app) -> None:
+        client = app.state.engine_client
+        if term is not None:
+            price.update(served(run, term, client.renderer.tokenizer))
+            priced["decode"] = loop.wrap_decode(priced["decode"], price.get("decode"))
+        width = client.vllm_config.model_config.renderer_num_workers
+        asyncio.get_running_loop().executor.width = width
+
+    def encoded(tokens: int) -> None:
+        loop._charge_encode(loop._price(price.get("encode"), tokens), tokens)
+
+    def tokenize_prompt(tokenize):
+        @functools.wraps(tokenize)
+        def charged(self, *args, **kwargs):
+            tokens = tokenize(self, *args, **kwargs)
+            encoded(len(tokens["prompt_token_ids"]))
+            return tokens
+
+        return charged
+
+    @functools.wraps(decode)
+    def _decode(self, ids, *args, **kwargs):
+        return priced["decode"](ids, self, *args, **kwargs)
+
+    template = hf.safe_apply_chat_template
+
+    @functools.wraps(template)
+    def safe_apply_chat_template(*args, **kwargs):
+        out = template(*args, **kwargs)
+        if isinstance(out, list):  # tokenized: its ids
+            encoded(len(out))
+        return out
+
+    base._SwappableExecutor.submit = submit
+    if term is not None:
+        # HfRenderer's override calls no super(): each class's is wrapped.
+        for cls in (base.BaseRenderer, hf.BaseHfRenderer):
+            cls._tokenize_prompt = tokenize_prompt(cls._tokenize_prompt)
+        base.BaseRenderer._decode = _decode
+        hf.safe_apply_chat_template = safe_apply_chat_template
+    return serving
 
 
 def _ranks(kind: str, dp: int) -> tuple[str, ...]:
