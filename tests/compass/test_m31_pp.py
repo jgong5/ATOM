@@ -26,7 +26,7 @@ from atom.compass import run as compass_run
 from atom.compass.clock import LpId
 from atom.compass.kv import connector
 from atom.compass.kv.stage_stream import Copy, StageTimeline, StreamCopies, window_of
-from atom.compass.kv.transfer import DeviceQueue, ServeModel, StageServe
+from atom.compass.kv.transfer import DeviceQueue, StageServe
 from atom.compass.runner import overrides, pp_send
 from atom.compass.runner.overrides import (
     COST_WINDOW_ENV,
@@ -45,6 +45,7 @@ from atom.compass.runner.pp_send import (
     reap,
 )
 from atom.utils.clock import LPRuntime
+from compass.cost.kv_transfer import ServeModel
 from compass.engines.atom.topology import single_engine_table
 from compass.pricing.step import stage_parts
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner

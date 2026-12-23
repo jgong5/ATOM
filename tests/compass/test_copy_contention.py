@@ -29,13 +29,13 @@ from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.core.runtime import LPRuntime
 from compass.cost.fallback import StepFallbackBackend
+from compass.cost.kv_transfer import Link, TransferModel
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.kv.connector import (
     TRANSFER_KEY,
     WRITE_REQ_KEY,
     SimulatedKVConnectorScheduler,
 )
-from compass.engines.atom.kv.transfer import Link, TransferModel
 from compass.engines.atom.runner import overrides
 from compass.engines.atom.runner.overrides import RunnerRefusal
 from compass.engines.atom.topology import prefill_decode_table

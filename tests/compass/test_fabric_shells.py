@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import pytest
 from test_fabric import CAL, LATENCY, LINK, PARAMS, top
 
+from compass.cost.kv_transfer import TransferModel
 from compass.engines.atom.kv import fabric
 from compass.engines.atom.kv.connector import SimulatedKVConnectorScheduler
 from compass.engines.atom.kv.mooncake_store import DeferredLanes
-from compass.engines.atom.kv.transfer import TransferModel
 
 TERMS = {"load_s": [0.003, 0.00035], "store_s": [0.0276, 0.0011]}
 
@@ -245,7 +245,7 @@ def test_the_store_model_alone_keeps_decode_s_links_and_posts_their_bytes():
     c = connector(False, "egress")
     import collections
 
-    from compass.engines.atom.kv.transfer import Link
+    from compass.cost.kv_transfer import Link
 
     c._links = collections.defaultdict(lambda: [Link(m) for m in c._transfer])
     c._fabric = FakeClient()

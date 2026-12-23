@@ -24,11 +24,11 @@
   "nodes": 2
  },
  "common": {
-  "basis": "the roof4 grid's MiniMax-M3.1-Flash recipe (roof4/bin/env_m31.sh): recipes/mesh/MiniMax-M3.1-PD-PP4-MooncakeStore.md at ROCm/ATOM 0368ec741, P PP4 eager, D TP4 with indexer CP or D DEP4",
+  "basis": "the roof4 grid's MiniMax-M3.1-Flash recipe (roof4/bin/env_m31.sh): recipes/mesh/MiniMax-M3.1-PD-PP4-MooncakeStore.md at ROCm/ATOM 0368ec741, P PP4 eager, D TP4 with indexer CP or D DEP4; with rr2's three settings by Ruling (c) on https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794: a Store of 4 x 400 GiB, chunked transfer off with ATOM_PD_EARLY_HANDOFF=0 on the prefill, prefill --max-num-seqs 24",
   "mooncake_store": {
-   "1": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world1.json",
-   "2": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world2.json",
-   "4": "/share_nfs/xingjche/roof4/m31/mooncake_store.json"
+   "1": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world1_cap4x400.json",
+   "2": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world2_cap4x400.json",
+   "4": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world4_cap4x400.json"
   },
   "args": {
    "--trust-remote-code": true,
@@ -52,13 +52,13 @@
    "GLOO_SOCKET_IFNAME": "lo",
    "MORI_SOCKET_IFNAME": "lo",
    "NCCL_SOCKET_IFNAME": "lo",
-   "PREFILL_KV_EXTRA": "{\"handshake_port\":6301,\"protocol\":\"rdma\",\"enable_chunked_transfer\":true,\"chunked_admission_timeout_s\":1500}",
+   "PREFILL_KV_EXTRA": "{\"handshake_port\":6301,\"protocol\":\"rdma\",\"enable_chunked_transfer\":false,\"chunked_admission_timeout_s\":1500}",
    "DECODE_KV_EXTRA": "{\"handshake_port\":6301,\"protocol\":\"rdma\",\"ib_device\":\"rdma4,rdma5,rdma6,rdma7\",\"pd_admission\":{\"enabled\":true,\"max_pending_kv_fraction\":0.15,\"num_reserved_decode_tokens\":512}}"
   },
   "prefill": {
    "args": {
     "--enforce-eager": true,
-    "--max-num-seqs": 128,
+    "--max-num-seqs": 24,
     "--max-num-batched-tokens": 8192
    },
    "env": {
@@ -67,7 +67,8 @@
     "OFFLOAD_LOAD_WORKERS": "1",
     "OFFLOAD_MIN_LOAD_TOKENS": "0",
     "OFFLOAD_PROFILE": "1",
-    "MC_MAX_MR_SIZE": "1073741824"
+    "MC_MAX_MR_SIZE": "1073741824",
+    "ATOM_PD_EARLY_HANDOFF": "0"
    }
   }
  },

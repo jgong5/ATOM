@@ -137,7 +137,7 @@ write-request channel), whose blocks are freed then, as Mooncake's head frees
 the shared page table on the consumer's release. On a `Link`; a shared NIC is
 refused.
 
-Under a link that states a stage's serving (opt-in, `transfer.ServeModel`,
+Under a link that states a stage's serving (opt-in, `kv_transfer.ServeModel`,
 the run file's ``kv_serve``), a pipelined prefill's writes are timed where
 they are served, as Mooncake's stage workers serve theirs: decode posts its
 write request to every stage, each stage times its own layers' writes on its
@@ -184,6 +184,7 @@ from atom.kv_transfer.disaggregation.base import (
 )
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata
 from compass.core.switches import switch_on
+from compass.cost.kv_transfer import Link, TransferModel
 from compass.cost.records import engine_id
 from compass.engines.atom.kv.handoff import transfer_params, whole_number
 from compass.engines.atom.kv.transfer import (
@@ -194,14 +195,12 @@ from compass.engines.atom.kv.transfer import (
     CallLaw,
     ChunkedSend,
     DeviceQueue,
-    Link,
     NicPS,
     PSLaw,
     SendWorkers,
     SerialServe,
     SharedNic,
     StageServe,
-    TransferModel,
     Wire,
     call_gap_on,
     call_nic_ps_on,
@@ -615,7 +614,7 @@ def send_workers(kv_config: dict) -> int:
 
 def refuse_unserved_switches() -> None:
     """Refuse, on a producer whose link states no serving (no ``serve_*`` field,
-    `transfer.ServeModel.from_spec`), every switch that prices a serving
+    `kv_transfer.ServeModel.from_spec`), every switch that prices a serving
     stage's writes, which takes no effect there: the send pool (`SEND_POOL`),
     its arrival order (`TAKE_ARRIVAL`), its workers (`SERIAL_SLOTS`), the call
     law (`transfer.CALL_GAP`), the NIC's fluid (`transfer.CALL_NIC_PS`) and
