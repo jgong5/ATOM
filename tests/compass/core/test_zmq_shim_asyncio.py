@@ -174,9 +174,12 @@ def _closing(monkeypatch, conn, case):
 
     async def run():
         pull = zmq_shim.asyncio.Context(ctx).socket(zmq.PULL)
-        pull.connect(out_addr)
-        assert isinstance(pull, clock.AsyncWrappedSocket) and pull in rt.wakes
-        return await case(pull, rt)
+        try:
+            pull.connect(out_addr)
+            assert isinstance(pull, clock.AsyncWrappedSocket) and pull in rt.wakes
+            return await asyncio.wait_for(case(pull, rt), 30)
+        finally:
+            pull.close(linger=0)  # `ctx.term` blocks while it is open
 
     try:
         return asyncio.run(run())
@@ -238,6 +241,5 @@ def test_a_blocking_read_is_refused_only_while_another_is_pending(monkeypatch):
             return [*got, await pull.recv()]  # after one that ended
         finally:
             push.close(linger=0)
-            pull.close(linger=0)
 
     assert _closing(monkeypatch, FakeConn(), case) == [b"0", b"1"]
