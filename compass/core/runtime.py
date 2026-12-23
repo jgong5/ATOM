@@ -318,6 +318,14 @@ class LPRuntime:
         # those on a channel from no engine LP (`on_trigger`).
         self.floor_fn = None
         self.on_trigger = None
+        # A decode DP member under the run file's ``decode_idle_floor``: what
+        # says it owes a send its own clock settles, which bars its floor
+        # (`advance_group`); None for an LP that states no idle floor. The
+        # daemon deadline its step loop's idle point last stated, its next
+        # metrics push, and the floor the step's first TAR states, once.
+        self.idle_floor_owed = None
+        self.daemon_at = math.inf
+        self.step_floor = None
         # A serving prefill stage under COMPASS_KV_NOTICE_AT_DONE=1
         # (`atom.compass.kv.connector.NOTICE_AT_DONE`): `stop_fn()`, the next
         # time at which it decides its KV writes (``inf`` for none), where the
@@ -357,6 +365,14 @@ class LPRuntime:
         # output step that step's reply stated. Promised here, not in `idle`:
         # `idle` is in `atom_digest`, so editing it strands every fitted law
         # (#4339 moves its simulated branch into this class).
+        if self.idle_floor_owed is not None:
+            # `idle`'s daemon deadline, read from its frame for the same reason.
+            import sys
+
+            caller = sys._getframe(1)
+            mine = caller.f_globals.get("__name__") == __name__
+            if mine and caller.f_code.co_name == "idle":
+                self.daemon_at = caller.f_locals.get("t_daemon", math.inf)
         if (
             self.finish_ch is not None
             and self.in_run
@@ -564,8 +580,16 @@ class LPRuntime:
         past it the step's reply, the one `charge` priced it from, puts the
         next one (``compass_finish_after_s``: 0 where one may surface there,
         else its cost backend's least output step); a reply that says
-        nothing puts it at the pull."""
-        if self.finish_ch is not None and self.in_run:
+        nothing puts it at the pull.
+
+        A decode member that states idle floors (`idle_floor_owed`) states,
+        with its first TAR of a step whose reply says every rank of its
+        group idles (``compass_all_idle``) while it owes no send of its own,
+        a send floor at its next metrics push (`daemon_at`): no send before
+        it unless a message is released to the group."""
+        reply = None
+        reads = self.finish_ch is not None or self.idle_floor_owed is not None
+        if reads and self.in_run:
             import sys
 
             # `charge`'s own frame holds the reply, which it passes no further:
@@ -575,8 +599,13 @@ class LPRuntime:
             mine_too = caller.f_globals.get("__name__") == __name__
             charged = mine_too and caller.f_code.co_name == "charge"
             reply = caller.f_locals.get("reply") if charged else None
+        if self.finish_ch is not None and self.in_run:
             self.finish_after = getattr(reply, "compass_finish_after_s", 0.0)
             self.promise(self.finish_ch, mine + self.finish_after)
+        owed = self.idle_floor_owed
+        idle = owed is not None and getattr(reply, "compass_all_idle", False)
+        # Its next TAR in this call states it, binding the sends logged after.
+        self.step_floor = self.daemon_at if idle and not owed() else None
         rounds = sorted(set(targets))
         asked = [t for t in rounds if t <= mine]
         if self.member is not None and asked:
@@ -586,6 +615,7 @@ class LPRuntime:
                 if self.now == math.inf and self.stop_ended:
                     break
                 self.advance_to(t)
+        self.step_floor = None  # never a later step's
         ended = self.now == math.inf and self.stop_ended
         self.owed = [] if ended else [t for t in rounds if t > mine]
 
@@ -782,6 +812,8 @@ class LPRuntime:
         floor = None
         if self.floor_fn is not None and kind in ("TAR", "NER"):
             floor = self.floor_fn()
+        elif kind == "TAR":  # a decode member's idle floor rides one TAR
+            floor, self.step_floor = self.step_floor, None
         floored = floor is not None
         # Every time a float, as `stamp_send` logs them.
         extra = (

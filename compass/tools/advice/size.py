@@ -882,6 +882,7 @@ READ = ("device", "ptl", "stack", "network", "store", "step_roofline")
 READ += ("mooncake_store", "lmcache_offload", "kv_over_network")
 RAN = ("on_refusal", "local_grants", "wide_local_grants", "ids_by_ref")
 RAN += ("stream_bypass", "decode_lead", "store_paired", "select_serve", "rare_full_gc")
+RAN += ("decode_idle_floor",)
 #: Prints, as one JSON line, the variables bash holds and the words given it.
 DUMP = """"$0" -c 'import json, os, sys
 print(json.dumps([dict(os.environ), sys.argv[1:]]))'"""

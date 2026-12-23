@@ -62,7 +62,10 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   lead's delays and promises (`topology.DECODE_LEAD`); ``--store-paired``, on
   with the decode lead and ``--mooncake-store`` unless ``--no-store-paired``,
   which declares the Store's calls answered in pairs
-  (`compass.core.runfile.STORE_PAIRED`); ``--ids-by-ref``, which
+  (`compass.core.runfile.STORE_PAIRED`); ``--decode-idle-floor``, on unless
+  ``--no-decode-idle-floor``, which has a decode DP group state a send floor
+  at a step every rank of it idles
+  (`compass.core.runfile.DECODE_IDLE_FLOOR`); ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
   every instance runs on this host, else off unless given, refused under a
@@ -105,6 +108,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from compass.core.runfile import (
+    DECODE_IDLE_FLOOR,
     IDS_BY_REF,
     LOCAL_GRANTS,
     RARE_FULL_GC,
@@ -191,6 +195,9 @@ def add_arguments(parser) -> None:
     parser.add_argument("--decode-lead", action="store_true")
     # Unset: on with the decode lead and a Store entry.
     parser.add_argument("--store-paired", action=argparse.BooleanOptionalAction)
+    parser.add_argument(
+        "--decode-idle-floor", action=argparse.BooleanOptionalAction, default=True
+    )
     parser.add_argument(
         "--select-serve", action=argparse.BooleanOptionalAction, default=True
     )
@@ -380,6 +387,7 @@ def _built(
             if args.store_paired is None
             else args.store_paired
         ),
+        DECODE_IDLE_FLOOR: args.decode_idle_floor,
         IDS_BY_REF: args.ids_by_ref is True,
         SELECT_SERVE: args.select_serve,
         RARE_FULL_GC: args.rare_full_gc,

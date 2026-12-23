@@ -33,7 +33,11 @@ client's connection is no longer bound, and its end ends nothing.
 
 Frames and closes reach the serve side as bytes: a carrier hands it encoded
 frames and it decodes them, so the in-process carrier here moves the same bytes
-a socket would; a socket's end reaches it as a ``None`` request. An address
+a socket would; a socket's end reaches it as a ``None`` request. The one
+exception is the serving process's own LP (`connect_here`): its requests and
+grants cross as the message tuples their binary frames decode to
+(`_HereConnection`), a frame's encoding and decoding being most of an
+in-process call's own cost (jgong5/ATOM#5151). An address
 bound with a binary frame (`wire.pack`), as every connection here binds, gets
 its grants in them; atomesh's router binds with JSON and gets JSON. An LP waits
 for its reply on its own slot and under no lock shared with another connection,
@@ -53,10 +57,11 @@ import os
 import queue
 import threading
 
-from compass.core.clock import ClockAbort, LpId, lp_table_dump
+from compass.core.clock import ClockAbort, LpId, Released, lp_table_dump
 from compass.core.runtime import DIAG_S
 
 from .wire import (
+    _GRANT_EXTRAS,
     BIND,
     GRANT,
     PROMISE,
@@ -83,7 +88,8 @@ _SERVED: dict[str, "_Server"] = {}
 
 
 class _Server:
-    """The serve side of one endpoint. It takes in frames and closes."""
+    """The serve side of one endpoint. It takes in frames, the serving
+    process's own LP's messages unframed, and closes."""
 
     def __init__(self, authority, endpoint: str, diag_s: float = DIAG_S) -> None:
         self.endpoint = endpoint
@@ -91,7 +97,9 @@ class _Server:
         self._diag_s = diag_s
         self._lps = [row.lp for row in authority.lp_table()]
         self._slots = {}
-        self._framing = {}  # address -> how its grants are framed, as it bound
+        # address -> how its grants are framed, as it bound; the serving
+        # process's own LP's are copied unframed (`_here_grant`)
+        self._framing = {}
         # Reentrant: a socket carrier binds and sends the bind's reply under it.
         self._lock = threading.RLock()
         self._ended = None  # the refusal frame that ended the run, once one has
@@ -139,13 +147,22 @@ class _Server:
 
     def submit(self, address, frame: bytes) -> None:
         """Serve one request frame from the connection bound to `address`."""
-        message = decode(frame)
+        self._serve(address, self._request(address, decode(frame)), None)
+
+    def _submit_here(self, address, message: tuple) -> None:
+        """Serve one request of the serving process's own LP, bound to
+        `address` by `_HereConnection`: the message tuple a frame of it
+        decodes to (`_here_request`), not the frame."""
+        self._serve(address, _here_request(*self._request(address, message)), None)
+
+    def _request(self, address, message: tuple) -> tuple:
+        """`message`, sent by `address`; refused unless it is a request."""
         if message[0] not in REQUESTS:
             raise MalformedMessage(
                 f"{address} sent {message[0]}; a bound connection sends only "
                 + ", ".join(REQUESTS)
             )
-        self._serve(address, message, None)
+        return message
 
     def _closed(self, address, slot) -> None:
         """The connection bound to `address`, replying through `slot`, closed."""
@@ -299,18 +316,19 @@ class _Connection:
 
 
 class _ReadableSlot:
-    """A reply slot an LP can also wait on with `select`: each reply makes its
-    pipe readable by one byte, which `get` takes with the reply."""
+    """A reply slot an LP can also wait on with `select`: each reply, a frame
+    or a grant `_here_grant` copied, makes its pipe readable by one byte, which
+    `get` takes with the reply."""
 
     def __init__(self) -> None:
         self._replies = queue.SimpleQueue()
         self._read, self._write = os.pipe()
 
-    def put(self, frame: bytes) -> None:
+    def put(self, frame: bytes | tuple) -> None:
         self._replies.put(frame)
         os.write(self._write, b"\0")
 
-    def get(self) -> bytes:
+    def get(self) -> bytes | tuple:
         os.read(self._read, 1)
         return self._replies.get_nowait()
 
@@ -321,17 +339,63 @@ class _ReadableSlot:
 class _HereConnection(_Connection):
     """A connection from the process that serves the endpoint, whatever its
     scheme: no socket, and `fileno` is readable while a reply waits, as a
-    socket's is."""
+    socket's is.
+
+    Its requests and grants cross as the message tuples their binary frames
+    decode to, unframed (jgong5/ATOM#5151): a request's lists are the
+    sender's to give (`LPRuntime` builds them for the request and keeps none),
+    and a grant's releases are copied as decoding copies them
+    (`_here_grant`). A refusal still crosses as its frame."""
 
     def __init__(self, server: _Server, lp: LpId, member: str | None = None) -> None:
         self._server = server
         self._lp, self._slot, self.joined = server.bind(
             pack((BIND, lp, member)), _ReadableSlot()
         )
+        with server._lock:
+            server._framing[self._lp] = _here_grant
         self.member = member
+
+    def send(self, request: tuple) -> None:
+        self._server._submit_here(self._lp, request)
+
+    def recv(self) -> tuple:
+        frame = self._slot.get()
+        if type(frame) is tuple:
+            return frame[1:]
+        _, *reply = _reply(frame)
+        return tuple(reply)
 
     def fileno(self) -> int:
         return self._slot.fileno()
+
+
+def _here_request(kind, t, log, t_daemon, *more) -> tuple:
+    """A request as `wire.decode` reads its binary frame, but for the checks
+    of a peer's frame: the times as floats, the rest the sender's own."""
+    return (kind, float(t), log, float(t_daemon), *more)
+
+
+def _here_grant(message: tuple) -> tuple:
+    """A grant as `wire.decode` reads the binary frame `wire.pack` makes of
+    it: its time and ceiling, never NaN, as floats, its releases in a
+    `Released` of their own, with ``wide``, ``horizon`` and ``stopped`` as
+    the frame carries them."""
+    _, g, released, *ended = message
+    ceiling = getattr(released, "ceiling", None)
+    if math.isnan(g) or ceiling is not None and math.isnan(ceiling):
+        raise MalformedMessage(
+            f"{message!r} is not a message: a grant's time and ceiling are "
+            f"never NaN: {g}, {ceiling}"
+        )
+    out = Released({c: list(msgs) for c, msgs in released.items()})
+    out.ceiling = None if ceiling is None else float(ceiling)
+    for k in _GRANT_EXTRAS:
+        if (v := getattr(released, k, None)) is not None:
+            setattr(out, k, float(v))
+    if getattr(released, "stopped", False):
+        out.stopped = True
+    return (GRANT, float(g), out, *ended)
 
 
 def serve(
