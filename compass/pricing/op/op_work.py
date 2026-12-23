@@ -38,7 +38,9 @@ most the view's tokens: the op-level backend hands a `ROUTED` leaf of a
 drafter's pass that does not run the step's tokens the view of its own rows.
 With a reach table (`live_reach`), a decode step's routed experts reach only
 the share of uniform routing's activated experts that live routing reaches at
-the step's rung, for each routing the table states (`live_share`).
+the step's rung, for each routing the table states (`live_share`); a decode
+step's routed leaf whose routing and rung the table states no share for is
+refused, naming both.
 
 DeepSeek-V4.1's sparse attention and indexer scorers read their entries at the
 geometry their leaf states, over the queries the leaf holds (`_last`): a
@@ -277,8 +279,13 @@ def live_reach(table: dict | None) -> dict:
     """A reach table as a run file holds it, by (experts, top k), each
     rung's share of uniform routing's activated experts that live routing
     reaches: its ``decode`` lists each routing's ``experts`` and ``top_k`` and,
-    by the rung a decode step replays, that share (``rungs``). None holds
-    none."""
+    by the rung a decode step replays, that share (``rungs``), 1 where its
+    points were drawn uniformly. None holds none; a table that lists no
+    ``decode`` routing is refused."""
+    if table is None:
+        return {}
+    if not table.get("decode"):
+        raise ValueError("the reach table lists no decode routing")
     return {
         (r["experts"], r["top_k"]): {int(b): float(s) for b, s in r["rungs"].items()}
         for r in (table or {}).get("decode", ())
@@ -288,12 +295,19 @@ def live_reach(table: dict | None) -> dict:
 def live_share(reach: dict | None, view, experts: int, k: int) -> float:
     """The share of uniform routing's activated experts `reach`
     (`live_reach`) states live routing over `experts` at top `k` reaches on a
-    decode step at `view`'s rung, its width where it replayed none; 1 where
-    it states none, and for a step with a prefill row."""
+    decode step at `view`'s rung, its width where it replayed none; 1 with no
+    table and for a step with a prefill row. A decode step whose routing and
+    rung the table states no share for is refused, naming both."""
     if not reach or view.prefill:
         return 1.0
     rung = view.graph_rows or len(view.requests)
-    return reach.get((experts, k), {}).get(rung, 1.0)
+    share = reach.get((experts, k), {}).get(rung)
+    if share is None:
+        raise _Unpriced(
+            f"the reach table states no live share for routing over {experts} "
+            f"experts at top {k} at rung {rung}"
+        )
+    return share
 
 
 def _routing(view, tokens, k, experts, ranks, reach=None):
