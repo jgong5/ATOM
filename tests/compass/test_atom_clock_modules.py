@@ -16,13 +16,15 @@ from types import SimpleNamespace
 
 import zmq
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from atom.compass.clock import LpId, Released
 from atom.observability import tracing
 from compass.core import runtime, time_shim, zmq_shim
 from compass.core.runfile import ENV
 from compass.engines.atom.clock_modules import CLOCK_MODULES
+from compass.engines.atom.topology import single_engine_table
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -143,3 +145,41 @@ def test_under_a_run_s_hooks_a_traced_request_s_spans_start_on_the_lp_clock(
     request, root = spans["atom.request"], spans["engine.request"]
     assert root.parent.span_id == request.context.span_id
     assert request.start_time == root.start_time == 12_500_000_000
+
+
+def test_a_request_span_open_at_the_run_s_end_is_exported_at_shutdown(monkeypatch):
+    """The `+inf` grant that ends the run comes while `atom.request` is open:
+    the SDK stamps its end, and its batch processor's shutdown reads the clock,
+    past that grant, both from the last LP clock on, and no read raises."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(BatchSpanProcessor(exporter))
+    warned = []
+    monkeypatch.setattr(tracing, "_warn_once", lambda: warned.append(1))
+    monkeypatch.setattr(tracing, "_ENABLED", True)
+    monkeypatch.setattr(tracing, "_provider", provider)
+    monkeypatch.setattr(tracing, "_cached_tracer", provider.get_tracer("atom"))
+    monkeypatch.setattr(tracing, "_provider_pid", os.getpid())
+    stop = Released()
+    stop.stopped = True
+    grants = [(12.5, {}), (float("inf"), stop)]
+    conn = SimpleNamespace(send=lambda msg: None, recv=lambda: grants.pop(0))
+    table = single_engine_table(admission_s=0.0, ipc_s=0.001, stream_s=0.0)
+    rt = runtime.LPRuntime(LpId("frontend"), table, conn)
+
+    async def app(scope, receive, send):
+        rt.next_event(float("inf"))
+
+    scope = {"type": "http", "method": "POST", "path": "/v1/completions"}
+    runtime.install(rt)
+    try:
+        rt.start_run()
+        rt.advance_to(12.5)
+        asyncio.run(tracing.TraceMiddleware(app)(scope, None, None))
+        tracing.shutdown()
+    finally:
+        runtime.install(None)
+    (request,) = exporter.get_finished_spans()
+    assert (request.name, request.start_time) == ("atom.request", 12_500_000_000)
+    assert 12_500_000_000 <= request.end_time < 13_500_000_000
+    assert not warned

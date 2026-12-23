@@ -19,6 +19,7 @@ import pytest
 
 from atom.compass.clock import LpId, Released
 from atom.utils.clock import LPRuntime, Straggler
+from compass.core import runtime, time_shim
 from compass.engines.atom.topology import single_engine_table
 
 ENGINE, FRONTEND = LpId("engine"), LpId("frontend")
@@ -534,6 +535,36 @@ def test_a_stop_s_inf_grant_to_a_tar_ends_the_run_and_asks_no_later_round():
     with pytest.raises(LPRuntime.RunEnded, match=r"^advance_to from engine after"):
         call(rt.advance_to, 1.0)
     rt.close()
+
+
+def test_the_hooked_reads_go_on_from_the_last_clock_after_the_inf_grant():
+    """Past the grant that ended the run each hooked read is the last finite
+    clock plus the wall seconds since: finite, an integer in nanoseconds, and
+    never going back."""
+    rt, call = _runtime(ENGINE, (12.5, {}), (INF, _stop()))
+    rt.start_run()
+    seconds = (time_shim.read_time, time_shim.read_monotonic)
+    nanoseconds = (
+        time_shim.READERS["time_ns"],
+        lambda: time_shim.time_ns(),
+        lambda: time_shim.clock_gettime_ns(time.CLOCK_MONOTONIC),
+    )
+    runtime.install(rt)
+    try:
+        call(rt.advance_to, 12.5)
+        assert [read() for read in seconds] == [12.5] * 2
+        assert [read() for read in nanoseconds] == [12_500_000_000] * 3
+        assert call(rt.next_event, INF) == INF
+        assert (rt.now, rt.before_inf) == (INF, 12.5)
+        for read in (*seconds, lambda: time_shim.time(), lambda: time_shim.monotonic()):
+            first, second = read(), read()
+            assert 12.5 <= first <= second < 13.5
+        for read in nanoseconds:
+            first, second = read(), read()
+            assert type(first) is int
+            assert 12_500_000_000 <= first <= second < 13_500_000_000
+    finally:
+        runtime.install(None)
 
 
 def test_an_owner_that_unwinds_leaves_its_step_at_a_tar_s_inf_grant():
