@@ -21,9 +21,11 @@ from pathlib import Path
 from test_deploy_sh import INSTANCE, argv, planted  # noqa: F401
 
 #: As ATOM's API server whose engine core raised at start: the line ATOM logs
-#: (`atom/model_engine/engine_core.py`, `run_engine`), then no answer, ever.
+#: (`atom/model_engine/engine_core.py`, `run_engine`), then no answer, ever,
+#: and a stop that takes a while, as a server's teardown does.
 RAISED = """\
 if os.environ.get("PLANTED_RAISE") == os.path.basename(out):
+    signal.signal(signal.SIGTERM, lambda *_: (time.sleep(3), os._exit(0)))
     open(out + "/server.log", "w").write("[atom 14:05:17] run_engine failed\\n")
     while True:
         time.sleep(1)
@@ -59,12 +61,9 @@ def test_an_instance_whose_engine_raised_at_start_ends_the_deployment_naming_it(
     # Well before WAIT_S (60 s here), which it would have waited out.
     assert time.monotonic() - started < int(env["WAIT_S"])
     assert not (tmp_path / "d" / "server.json").exists()
-    # The waiting instance is stopped with the deployment.
+    # The waiting instance has left by the time the script has.
     pid = int((tmp_path / "d" / "decode.pid").read_text())
-    deadline = time.monotonic() + 30
-    while _alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    assert not _alive(pid)
+    assert not _alive(pid), _shown(pid)
 
 
 def test_atom_still_logs_the_line_the_script_reads():
@@ -81,3 +80,15 @@ def _alive(pid: int) -> bool:
     # A zombie has left; its parent has not reaped it yet.
     with open(f"/proc/{pid}/stat") as stat:
         return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def _shown(pid: int) -> str:
+    """Process `pid`'s command line, state and signals."""
+    proc = Path(f"/proc/{pid}")
+    try:
+        status = (proc / "status").read_text().splitlines()
+        command = (proc / "cmdline").read_text().replace("\0", " ")
+    except (FileNotFoundError, ProcessLookupError):
+        return "it has left since"
+    kept = [s for s in status if s.startswith(("State", "PPid", "Sig", "ShdPnd"))]
+    return "\n".join([command, *kept])

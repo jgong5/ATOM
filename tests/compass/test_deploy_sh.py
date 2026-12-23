@@ -637,6 +637,45 @@ def test_a_record_s_stop_reaches_an_instance_elsewhere_through_its_prefix(
     assert (d / "prefill1" / "run.json").exists()
 
 
+def test_a_stop_that_arrives_as_an_instance_leaves_still_ends_the_script(
+    tmp_path, planted
+):
+    """A stop's trap breaks into bash's `wait -n`, which then loses a child that
+    left at that moment: the script waited for that one for ever. Here it shares
+    its processor with a busy process, so it wakes only once both have come."""
+    env, _ = planted
+    words = argv(tmp_path, ["--gpu", "0,1"])
+    words[3] = "record"
+    d = tmp_path / "d"
+    script = subprocess.Popen(words, env=env, cwd=tmp_path)
+    cpu = min(os.sched_getaffinity(0))
+    busy = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    try:
+        _until(d / "server.json", script)
+        prefill = psutil.Process(int((d / "prefill.pid").read_text()))
+        os.sched_setaffinity(busy.pid, {cpu})
+        os.sched_setaffinity(script.pid, {cpu})
+        os.setpriority(os.PRIO_PROCESS, script.pid, 10)
+        time.sleep(1)  # the script waits on its processes
+
+        prefill.kill()
+        with contextlib.suppress(psutil.NoSuchProcess):
+            while prefill.status() != psutil.STATUS_ZOMBIE:
+                pass
+        script.send_signal(signal.SIGTERM)
+        time.sleep(1)
+        busy.kill()
+
+        assert script.wait(timeout=60) == 1  # the killed prefill's
+    finally:
+        busy.kill()
+        busy.wait()
+        with contextlib.suppress(psutil.NoSuchProcess):
+            for left in psutil.Process(script.pid).children():
+                left.kill()
+        script.wait()
+
+
 def test_a_side_s_variable_that_is_no_name_value_word_exits_2(tmp_path, planted):
     env, flags = planted
     env["PREFILL_ENV"] = (
@@ -785,7 +824,7 @@ def test_a_router_lp_that_leaves_as_the_traffic_closes_waits_for_the_client_s_st
         while Path(f"/proc/{router}").exists():
             time.sleep(0.1)
         if ended:
-            time.sleep(1)  # the script has seen the router leave
+            time.sleep(2)  # the script has seen the router leave
             # client.sh --stop: SIGTERM to the parent of the process server.json names.
             ready = json.loads((d / "server.json").read_text())
             os.kill(_parent(ready["pid"]), signal.SIGTERM)
