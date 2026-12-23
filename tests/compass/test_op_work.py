@@ -309,6 +309,16 @@ def test_a_leaf_that_launches_no_kernel_has_no_work(op):
     assert work(op, ONE, 2, "bf16") is None
 
 
+@pytest.mark.parametrize(
+    "name", ["aten.item.default", "aten._local_scalar_dense.default"]
+)
+def test_a_read_of_one_element_to_the_host_launches_no_kernel(name):
+    # A capture records a device tensor's `tolist` as one `item` an element,
+    # as a P/D producer reads its sampled ids back; a meta tensor has no
+    # element to read, so a meta-device call of it would raise.
+    assert work(leaf(name, [], self=t([], I32)), ONE, 2, "bf16") is None
+
+
 @pytest.mark.parametrize("dtype, size", [("torch.float8_e4m3fn", 1), (F32, 4)])
 def test_a_dtype_view_launches_nothing_where_a_cast_of_the_same_plane_copies(
     dtype, size

@@ -36,7 +36,7 @@ from test_backend_step_roofline import COMPUTE, MEMORY, ROOFLINE, _spec
 from test_capture_ir import CONFIG, TREE, WIDTH_2, _ops, capture
 from test_memory_readings import DOCUMENT, WORKER
 from test_op_graph_arch import ENGINE
-from test_op_work import leaf, t
+from test_op_work import I32, leaf, t
 from test_op_work_v4_attention import FP8, POOL, decode
 from test_work import SPEC
 
@@ -1407,6 +1407,27 @@ def test_a_dp_prefill_s_block_drafter_takes_the_list_s_price_at_its_target_s_g()
         pytest.approx(3.0),
     )
     assert term.provenance.method is Method.MEASURED
+
+
+def test_a_dp_producer_s_sampling_prefill_prices_the_ids_it_reads_back_as_nothing():
+    # A P/D producer whose model keeps recurrent state reads each step's
+    # sampled ids back to the host at once (`tolist`), after its target's
+    # forward: its drafter's graph opens with one `aten.item` a row, as
+    # DeepSeek-V4.1's DEPA2 prefill side traces it.
+    ids = [leaf("aten.item.default", [], self=t([], I32)) for _ in range(2)]
+    unbind = leaf("aten.unbind.int", [[], []], self=t([2], I32))
+    drafter = {"seq": [unbind, *ids, g(2, 64, 64)]}
+
+    def graph(phase, tokens, seqs, samples, gathered=None, draft=False):
+        return drafter if draft is True else g(9, 64, 64)
+
+    rows = (RequestShape(5, 5, False), RequestShape(4, 4, False))
+    step = replace(FINAL, requests=rows, moe_routed_rows=12)
+    cost = OpGraphBackend(SPEC, graph, kv="bf16", dp=2, drafts=5, block=True).price(
+        step
+    )
+
+    assert cost.draft_seconds == price(gemm(2, 64, 64), SPEC)
 
 
 def _published(tmp_path, root=None):
