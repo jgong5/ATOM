@@ -4,7 +4,8 @@
 """A captured leaf's identity and its exchange between ranks, as `measure ops`
 keys its points and `fit ops` reads them back: its `signature`, a collective's
 family and message bytes (`exchange`, `exchange_at`), the kernel the DP
-all-gather launches (`gatherv_path`), the rows a routed leaf moves
+all-gather launches (`gatherv_path`), how the DP group's ranks split an
+exchange's rows (`rank_rows`, `rest`, `at_rows`), the rows a routed leaf moves
 (`routed_rows`), and which leaf kinds depend on context (`_dependent`)."""
 
 import hashlib
@@ -166,24 +167,57 @@ def _dtype(text: str) -> torch.dtype:
     return getattr(torch, text.removeprefix("torch."))
 
 
+def rank_rows(op: dict) -> list[int]:
+    """Every rank's rows of the DP group's exchange `op` (`DP_GROUP`), in rank
+    order: its `sizes`, else its own rows at every rank, as many ranks as its
+    side holding every rank's rows holds."""
+    if sizes := op["args"].get("sizes"):
+        return list(sizes)
+    tensors = [s for _, s in _specs(op["args"])]
+    own, every = sorted((tensors[0]["shape"][0], op["out"][0][0]))
+    return [own] * (every // own)
+
+
+def rest(split) -> int | None:
+    """The rest of `split`, every rank's rows of one DP exchange: the rows its
+    ranks but one hold together, where setting that one apart leaves the
+    others within a row of each other, the largest rank where that does so,
+    else the smallest; None where neither does, a split that states no rest."""
+    for odd in (max(split), min(split)):
+        others = list(split)
+        others.remove(odd)
+        if max(others, default=0) - min(others, default=0) <= 1:
+            return sum(others)
+    return None
+
+
+def at_rows(op: dict, rows) -> dict:
+    """The DP group's exchange `op` (`DP_GROUP`) where its ranks send `rows`,
+    each rank's in rank order, as a step's gather sends them: its `sizes`
+    those, and its side holding every rank's rows, a gather's outputs or a
+    reduce-scatter's input, their sum."""
+    every, args = sum(rows), op["args"] | {"sizes": list(rows)}
+    if op["op"] == GATHERV:
+        return op | {"args": args, "out": [[every, *o[1:]] for o in op["out"]]}
+    x = args["x"]
+    return op | {"args": args | {"x": x | {"shape": [every, *x["shape"][1:]]}}}
+
+
 def gatherv_path(op: dict) -> str:
     """The kernel the DP group's `all_gatherv` `op` launches: "aiter", aiter's
-    own all-gatherv, while its largest rank's rows, the most of its `sizes`,
-    times its tensors' row bytes are at most aiter's bytes a rank times its
-    ranks; else "rccl", which aiter leaves a larger gather to
-    (`CustomAllreduce.custom_all_gatherv`). A leaf stating no `sizes` holds
-    its own rows at every rank, as many ranks as its output's rows hold.
-    It reads aiter's byte switch alone, so it names the kernel only off
-    gfx1250 and on a group of 2, 4 or 8 ranks: elsewhere aiter has no
-    all-gatherv kernel and RCCL runs every gather, which it still names
-    "aiter"."""
+    own all-gatherv, while its largest rank's rows (`rank_rows`) times its
+    tensors' row bytes are at most aiter's bytes a rank times its ranks; else
+    "rccl", which aiter leaves a larger gather to
+    (`CustomAllreduce.custom_all_gatherv`). It reads aiter's byte switch
+    alone, so it names the kernel only off gfx1250 and on a group of 2, 4 or
+    8 ranks: elsewhere aiter has no all-gatherv kernel and RCCL runs every
+    gather, which it still names "aiter"."""
     import math
 
     from aiter.dist.device_communicators.custom_all_reduce import CustomAllreduce
 
     tensors = [s for _, s in _specs(op["args"])]
-    rows = tensors[0]["shape"][0]
-    sizes = op["args"].get("sizes") or [rows] * (op["out"][0][0] // rows)
+    sizes = rank_rows(op)
     row = sum(math.prod(t["shape"][1:]) * _dtype(t["dtype"]).itemsize for t in tensors)
     most = CustomAllreduce._ALL_GATHERV_BYTES_PER_RANK * len(sizes)
     return "aiter" if max(sizes) * row <= most else "rccl"
@@ -193,11 +227,13 @@ def exchange(op: dict) -> list | None:
     """A collective leaf's family, decode and prefill alike, and its message
     bytes, the axis it is priced over: the family is its kind, each tensor
     argument's dtype and row width, its output rows' widths, its arguments
-    neither tensors nor numbers and, for the DP group's `all_gatherv`, the
-    kernel it launches (`gatherv_path`); the bytes the largest of its tensors
-    and its outputs, at its first tensor's dtype, but a MORI combine's its
-    input's, the rows it moves, since it returns MORI's whole buffer, as many
-    rows at every width. None for any other leaf."""
+    neither tensors nor numbers, for the DP group's `all_gatherv` the kernel
+    it launches (`gatherv_path`), and for one on RCCL and every
+    `reduce_scatterv` the `rest` of its split (`rank_rows`), None where it
+    states none: RCCL's time at one size moves with the split; the bytes the
+    largest of its tensors and its outputs, at its first tensor's dtype, but a
+    MORI combine's its input's, the rows it moves, since it returns MORI's
+    whole buffer, as many rows at every width. None for any other leaf."""
     import math
 
     if not op["op"].startswith(COLLECTIVES):
@@ -217,7 +253,10 @@ def exchange(op: dict) -> list | None:
         "out": [o[1:] for o in op["out"]],
         "flags": {s: v for s, v in op["args"].items() if isinstance(v, (bool, str))},
     }
-    fam |= {"path": gatherv_path(op)} if op["op"] == GATHERV else {}
+    if op["op"] == GATHERV:
+        fam["path"] = gatherv_path(op)
+    if op["op"] in DP_GROUP and fam.get("path") != "aiter":
+        fam["rest"] = rest(rank_rows(op))
     return [json.dumps(["exchange", fam], sort_keys=True), nbytes]
 
 

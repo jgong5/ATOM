@@ -360,6 +360,7 @@ from compass.cost import json_file
 from compass.cost.cost import fold_seconds
 from compass.cost.json_file import read_jsonl
 from compass.cost.records import app_call
+from compass.cost.records import stated_buckets as record_buckets
 from compass.cost.shape import (
     DUTY_TAU,
     sum_context,
@@ -5238,16 +5239,9 @@ def engine_config(records) -> dict:
 
 
 def stated_buckets(record) -> list | None:
-    """The prefill token-graph buckets the record `record` (`dp<r>.jsonl`) states:
-    its engine file's, else its host key's graph sets'; None where neither does."""
-    engine = Path(record).with_suffix(".engine.json")
-    raw = json.loads(engine.read_text()) if engine.exists() else {}
-    if PREFILL_BUCKETS in raw:
-        return raw[PREFILL_BUCKETS]
-    key = Path(record).with_suffix(".key.json")
-    stated = key.exists() and json.loads(key.read_text())
-    graphs = step_features.stated(step_launch.ENGINE, stated)[1]
-    return None if graphs is None else graphs["token"]["prefill"]
+    """The prefill token-graph buckets the ATOM record `record` (`dp<r>.jsonl`)
+    states (`records.stated_buckets`)."""
+    return record_buckets(record, step_launch.ENGINE)
 
 
 def recorded_level(record) -> dict:

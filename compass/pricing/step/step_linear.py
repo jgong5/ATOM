@@ -364,6 +364,7 @@ from compass.cost.shape import (
     sum_query_cached,
     sum_query_square,
     sum_tokens,
+    token_graph_bucket,
 )
 from compass.cost.work import activated_experts
 from compass.pricing.step.copy_contention import LAW_KEY as CONTENTION_KEY
@@ -719,19 +720,16 @@ def moe_column(
 
 
 def token_bucket(view: BatchView, buckets: tuple[int, ...]) -> int | None:
-    """The prefill token-graph bucket `view`'s step replays: the smallest of
-    `buckets`, ascending, that holds its group's `group_max_tokens` (on one
-    rank its own tokens); 0 past the largest, on a step the group split for
-    two-batch overlap and on one an attention backend refuses a graph for
-    (`group_needs_eager`), all of which ATOM runs eagerly
-    (`ForwardMode._pad_to_token_graph`). None for a data-parallel view
-    stating no `group_max_tokens`."""
-    if view.micro_batch_tokens or view.group_needs_eager:
-        return 0
+    """The prefill token-graph bucket of `buckets` `view`'s step replays
+    (`shape.token_graph_bucket`), at its group's `group_max_tokens` (on one
+    rank its own tokens), its two-batch-overlap split and its
+    `group_needs_eager`. None for a data-parallel view stating no
+    `group_max_tokens` at a step it does not run eagerly."""
+    split, refused = bool(view.micro_batch_tokens), view.group_needs_eager
     peak = sum_tokens(view.requests) if view.moe_routed_rows is None else view.group_max_tokens
-    if peak is None:
+    if peak is None and not (split or refused):
         return None
-    return next((b for b in buckets if b >= peak), 0)
+    return token_graph_bucket(buckets, peak or 0, split, refused)
 
 
 def eager_phases(terms) -> list[float]:
