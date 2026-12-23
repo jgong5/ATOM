@@ -46,21 +46,22 @@ class _Forwarding(type):
         return issubclass(sub, _real)
 
 
-def _lp_time(tz=None):
+def _read(real, tz, *args):
+    # A real run calls the standard read itself, passed in as `time_shim` passes its clocks.
+    if _clock.installed() is None:
+        return real(*args)
     return _real.fromtimestamp(_time_shim.read_time(), tz)
 
 
 class datetime(metaclass=_Forwarding):
     @staticmethod
     def now(tz=None):
-        return _real.now(tz) if _clock.installed() is None else _lp_time(tz)
+        return _read(_real.now, tz, tz)
 
     @staticmethod
     def today():
-        return _real.today() if _clock.installed() is None else _lp_time()
+        return _read(_real.today, None)
 
     @staticmethod
     def utcnow():
-        if _clock.installed() is None:
-            return _real.utcnow()
-        return _lp_time(_datetime.timezone.utc).replace(tzinfo=None)
+        return _read(_real.utcnow, _datetime.timezone.utc).replace(tzinfo=None)
