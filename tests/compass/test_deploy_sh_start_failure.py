@@ -14,11 +14,12 @@ waits, as such a server does. Nothing needs a driver.
 """
 
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
 
-from test_deploy_sh import INSTANCE, argv, planted  # noqa: F401
+from test_deploy_sh import INSTANCE, SSH, argv, planted  # noqa: F401
 
 #: As ATOM's API server whose engine core raised at start: the line ATOM logs
 #: (`atom/model_engine/engine_core.py`, `run_engine`), then no answer, ever,
@@ -62,6 +63,45 @@ def test_an_instance_whose_engine_raised_at_start_ends_the_deployment_naming_it(
     assert time.monotonic() - started < int(env["WAIT_S"])
     assert not (tmp_path / "d" / "server.json").exists()
     # The waiting instance has left by the time the script has.
+    pid = int((tmp_path / "d" / "decode.pid").read_text())
+    assert not _alive(pid), _shown(pid)
+
+
+def test_a_failed_start_leaves_no_instance_a_prefix_started_elsewhere(
+    tmp_path, planted  # noqa: F811
+):
+    """The prefix, signalled, ends before its instance, as ssh does: the script
+    sees the instance itself leave, though its group is signalled meanwhile."""
+    env, _ = planted
+    (tmp_path / "instance.py").write_text(
+        INSTANCE.replace("os.makedirs(out)\n", "os.makedirs(out)\n" + RAISED, 1)
+    )
+    ssh = tmp_path / "bin" / "ssh"
+    ssh.write_text(SSH)
+    ssh.chmod(0o755)
+    env |= {"PLANTED_RAISE": "decode", "PLANTED_ON": str(tmp_path / "on.log")}
+    words = argv(tmp_path, ["--gpu", "0,1"])
+    words[3] = "record"
+    at = words.index("--decode") + 1
+    words[at:at] = ["--on", f"{ssh} node-b"]
+    script = subprocess.Popen(
+        words,
+        env=env,
+        cwd=tmp_path,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    asked = tmp_path / "on.log"
+    while script.poll() is None and not (
+        asked.exists() and "tail --pid" in asked.read_text()
+    ):
+        time.sleep(0.05)
+    if script.poll() is None:
+        os.killpg(script.pid, signal.SIGTERM)
+    _, err = script.communicate(timeout=60)
+
+    assert script.returncode == 1, err
     pid = int((tmp_path / "d" / "decode.pid").read_text())
     assert not _alive(pid), _shown(pid)
 

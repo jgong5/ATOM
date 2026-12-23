@@ -676,6 +676,35 @@ def test_a_stop_that_arrives_as_an_instance_leaves_still_ends_the_script(
         script.wait()
 
 
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_to_the_process_group_stops_a_ready_deployment_as_one_to_the_script(
+    tmp_path, planted, sig
+):
+    """Ctrl-C, or `timeout`, signals the script's whole process group, so also
+    the `sleep` it waits in, as it serves and, the second time, as it stops."""
+    env, _ = planted
+    slow = INSTANCE.replace("def stop(*_):\n", "def stop(*_):\n    time.sleep(3)\n")
+    (tmp_path / "instance.py").write_text(slow)
+    words = argv(tmp_path, ["--gpu", "0,1"])
+    words[3] = "record"
+    d = tmp_path / "d"
+    # A gate's background shard ignores SIGINT, which bash could then not trap.
+    words = ["env", "--default-signal=INT", *words]
+    script = subprocess.Popen(words, env=env, cwd=tmp_path, start_new_session=True)
+    try:
+        _until(d / "server.json", script)
+        for _ in range(2):
+            time.sleep(1)  # the script is in a sleep
+            os.killpg(script.pid, sig)
+
+        assert script.wait(timeout=60) == 0
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(script.pid, signal.SIGKILL)
+        script.wait()
+    assert (d / "run.json").exists()
+
+
 def test_a_side_s_variable_that_is_no_name_value_word_exits_2(tmp_path, planted):
     env, flags = planted
     env["PREFILL_ENV"] = (
