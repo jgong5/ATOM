@@ -3472,8 +3472,8 @@ lines stand.
   as D140's SLO-only rerun does.
 - **Where the bounds hold.** The closed-loop and the estimate's margins come from the points
   at c = 64 and up (`bounds.BOUNDED_FROM`). A cell below c = 64 skips nothing by either
-  bound: no level, no deployment, no layout lacking a law; its walk takes the open
-  deployments within 1 + s in the estimate's order to the ceiling, it marks no bound passed,
+  bound: no level, no deployment, no layout lacking a law; its walk goes on in its order
+  until the ceiling or until no deployment within 1 + s is left, it marks no bound passed,
   and its lines say that neither bound skips. The stability margin holds at every
   concurrency.
 - **V1, the roofline's margin.** `compass/engines/atom/validate/bound.py --law` prices each

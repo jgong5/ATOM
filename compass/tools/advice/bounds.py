@@ -32,16 +32,16 @@ class Margin(NamedTuple):
 
 
 #: Where the closed-loop and the estimate's margins were found.
-_M3 = "the roof4 grid's m31_M3_c1: MiniMax-M3.1-Flash, 1P2D on 12 GPUs, c = 1"
+_M5 = "the roof4 grid's m31_M5_c64: MiniMax-M3.1-Flash, 2P1D on 12 GPUs, c = 64"
 #: The report that measured the closed-loop, the estimate's and the stability
 #: margins over every simulated point, and the one that measured the step
 #: roofline's over every calibrated law.
 _V2 = (
-    "#5282: margins.py at 5c0bbac89 over #4881's backtest points and #5032's"
+    "#5282: V2 at 931e74492, margins.py over #4881's backtest points and #5032's"
     " budget, spot-check and reference points"
 )
 _V1 = (
-    "#5282: bound.py --law at 5c0bbac89 over every step linear law the"
+    "#5282: V1 at 931e74492, bound.py --law over every step linear law the"
     " compass_store index lists, each over its own records"
 )
 #: The least concurrency the closed-loop and the estimate's margins were
@@ -51,16 +51,16 @@ BOUNDED_FROM = 64
 #: stability margin s and the step roofline's.
 MARGINS = {
     "closed-loop": Margin(
-        10.068,
-        "2,819.6 tokens a second a GPU, 11.067 times its closed-loop bound, 254.8",
-        _M3,
-        _V2,
+        0.048,
+        "42,835.7 tokens a second a GPU, 1.048 times its closed-loop bound, 40,887.1",
+        _M5,
+        _V2 + ", those at c = 64 and up",
     ),
     "estimate": Margin(
-        10.281,
-        "2,819.6 tokens a second a GPU, 11.281 times its estimate, 249.9",
-        _M3,
-        _V2,
+        0.213,
+        "42,835.7 tokens a second a GPU, 1.212 times its estimate, 35,343.2",
+        _M5,
+        _V2 + ", those at c = 64 and up; 0.213 by the Ruling (c) on #5282",
     ),
     "stability": Margin(
         0.19,
@@ -71,8 +71,10 @@ MARGINS = {
     ),
     "roofline": Margin(
         0.0,
-        "none: no step of any law's records is priced by both",
-        "none",
+        "no step below the step roofline: the lowest law over it 1.346, 32.715 ms"
+        " over 24.300 ms",
+        "DeepSeek-V4.1-Flash's 8P16D prefill law f6540b609698 on x8_c1228_r8's"
+        " prefill0, DP rank 1, step 17704",
         _V1,
     ),
 }
