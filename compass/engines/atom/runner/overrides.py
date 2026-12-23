@@ -1197,9 +1197,7 @@ def _resident(readings: DeviceReadings, config: Any) -> int:
             f"{PAGE_BOUND}; take them again with compass measure memory, or pass "
             "--index-cache-dtype fp8, whose workspace does not read it."
         )
-    held = ("weights", "buffers", "load residue")
-    resident = sum(t.nbytes for t in readings.peak_torch.terms if t.name in held)
-    return resident + (readings.page_bound.nbytes if fp4 else 0)
+    return readings.loaded + (readings.page_bound.nbytes if fp4 else 0)
 
 
 def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:
@@ -2815,7 +2813,7 @@ class NonAllocatingRunner(
         written down anywhere in this package. The two methods above are, and
         `super()` does the rest.
 
-        The reply is the base's, forwarded unaltered, and `EngineCore.__init__`
+        The reply is the base's, altered only below, and `EngineCore.__init__`
         (`atom/model_engine/engine_core.py`) fixes its four keys:
         `num_kvcache_blocks` and `state_runtime` are subscripted, `pool_entries`
         and `pool_entries_per_req` are taken with a `{}` default. The block
@@ -2840,6 +2838,11 @@ class NonAllocatingRunner(
         (`publish_planned_transfer`). On a simulated engine each rank writes
         its pool record too, and under a sizing probe its side's designed
         steps priced (`write_size_record`).
+
+        Before that record, a run file's KV blocks factor, a what-if,
+        multiplies the count, the pinned one included (`KV_BLOCKS`), by this
+        engine's factor (`run.kv_pool_factor`), and the paged class's entry
+        with it: a request's state slots stay as sized.
 
         The decode process of intra-GPU prefill/decode disaggregation is
         refused rather than sized. ATOM's own runner for that answers a block
@@ -2872,6 +2875,25 @@ class NonAllocatingRunner(
             logger.info("%s=%d: the KV pool at %d blocks, not the %d sized", KV_BLOCKS, pinned, pinned, sized)
             entries = {k: pinned if int(v) == sized else v for k, v in dict(reply.get("pool_entries") or {}).items()}
             reply = {**reply, "num_kvcache_blocks": pinned, "pool_entries": entries}
+        from compass.engines.atom import run
+
+        if (factor := run.kv_pool_factor(run.spec(), self.config)) != 1:
+            count = int(reply["num_kvcache_blocks"])
+            if (scaled := round(count * factor)) < 1:
+                raise RunnerRefusal(
+                    f"{run.KV_BLOCKS_FACTOR} {factor:g} leaves no block of the "
+                    f"{count} sized; the block manager needs one"
+                )
+            logger.info(
+                "%s %g: the KV pool at %d blocks, not the %d sized",
+                run.KV_BLOCKS_FACTOR,
+                factor,
+                scaled,
+                count,
+            )
+            paged = {self.pool_plan.paged_class: scaled}
+            entries = {**reply["pool_entries"], **paged}
+            reply = {**reply, "num_kvcache_blocks": scaled, "pool_entries": entries}
         self.kv_pool_sizing = SizedKVPool(
             num_kvcache_blocks=int(reply["num_kvcache_blocks"]),
             entries=dict(reply["pool_entries"]),

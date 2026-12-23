@@ -175,7 +175,6 @@ from compass.cost.records import (
     READY_FILE,
     REUSE,
     ROOFLINE,
-    ROUTER,
     STARTS,
     STATES,
     STATUS,
@@ -248,6 +247,17 @@ REFITS = (
     "no calibrate.sh command: the calibration in {} has ended on the inputs a "
     "new one would take, its law at this configuration's key at the head's ATOM "
     "digest, so a new one refits the law it published into {}"
+)
+#: The router arguments of an xPyD start: ATOM's adapter, which asks the
+#: prefill side for the KV transfer the decode side takes, where the router's
+#: default is SGLang's; and none of the wall-clock failure detectors, which
+#: `deploy.sh run` leaves its caller to switch off.
+ROUTER = (
+    "--backend",
+    "atom",
+    "--disable-health-check",
+    "--disable-circuit-breaker",
+    "--disable-retries",
 )
 #: What a start runs: a server on one node, a deployment on xPyD.
 COMPASS, DEPLOY = (

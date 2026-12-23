@@ -20,7 +20,8 @@ so one call prices every instance of a signature at a view.
 
 Aten operators share one extractor, whose F is `torch.utils.flop_counter`'s
 formula where it has one. A leaf that launches no kernel (a view, an
-allocation, a wait, one whose outputs hold no element) has no work: None. A collective spans the `tp` ranks of
+allocation, a wait, a read of one element to the host, one whose outputs hold
+no element) has no work: None. A collective spans the `tp` ranks of
 the tensor-parallel group unless the leaf states its group size. A kind with
 no extractor, or a leaf its extractor cannot price, is refused by name.
 
@@ -88,6 +89,11 @@ FORMATS = {
 #: Aten operators that allocate and launch nothing: aiter's non-custom gather
 #: allocates its buffer with `new_empty` (ROCm/aiter#8095).
 ALLOCATIONS = ("aten.empty.", "aten.empty_like.", "aten.new_empty.")
+#: Aten operators that read one element of a device tensor to the host, a copy
+#: the host waits on that launches no kernel: a capture records a tensor's
+#: `tolist` as one `item` an element, as a P/D producer whose model keeps
+#: recurrent state reads each step's sampled ids back at once.
+SCALAR_READS = ("aten.item.", "aten._local_scalar_dense.")
 
 
 class _Unpriced(Exception):
@@ -940,10 +946,10 @@ def _aten(op, view, tp, kv) -> Work | None:
     call of it returns, and torch's flop formula when it has one. A view,
     which aliases its input, writes nothing and keeps the dtype, launches no
     kernel; nor does a dtype view, which reads the same bytes as another
-    dtype, or an allocation. A cast, also aliased, copies when its dtype
-    differs."""
+    dtype, an allocation, or a read of one element to the host. A cast, also
+    aliased, copies when its dtype differs."""
     name, args = op["op"], op["args"]
-    if name.startswith(ALLOCATIONS) or name == "aten.view.dtype":
+    if name.startswith(ALLOCATIONS + SCALAR_READS) or name == "aten.view.dtype":
         return None
     _, packet, overload = name.split(".")
     target = getattr(getattr(torch.ops.aten, packet), overload)

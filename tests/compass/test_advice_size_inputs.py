@@ -223,6 +223,18 @@ def test_the_router_s_words_name_its_policies_and_atomesh_s_defaults_the_rest(tm
     assert got["dp_aware"].value is False
 
 
+def test_with_no_router_words_given_the_candidate_s_blocks_give_them(tmp_path):
+    at = started(tmp_path / "s")
+    candidate = {"router": ["--dp-aware", "--cache-threshold", "0.5"]}
+    got = inputs(at, MACHINE, candidate, point())
+    assert got["dp_aware"].value is True
+    assert got["threshold"] == (0.5, "router --cache-threshold")
+    # A backtest point's recorded words, none here, stand for the candidate's.
+    got = inputs(at, MACHINE, candidate, point(), [])
+    assert got["dp_aware"].value is False
+    assert got["threshold"] == (0.3, f"{DEFAULT} --cache-threshold")
+
+
 def test_a_transfer_is_priced_as_the_simulated_connector_prices_one_on_the_network(
     tmp_path,
 ):

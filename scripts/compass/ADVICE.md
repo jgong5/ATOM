@@ -109,6 +109,7 @@ Take each field from what the user asks for:
 | `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
 | `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)) |
+| `seeds` | left out, unless the user compares send orders, as a routing what-if's paired seeds: a list of send-order seeds, such as `[0, 1, 2, 3]`. Each point then runs once per seed, its client under `COMPASS_HARNESS_SEND_ORDER_SEED` and a P/D deployment's router LP seeded from it; a space with a point offloading to an lmcache server takes none |
 
 Then the configurations. One dimension whose values are whole configurations, as
 the DeepSeek-V4-Pro template's `config`, fits any list of configurations. Several
@@ -305,7 +306,8 @@ it has ended, so the simulation prints nothing until its last point ends:
    `OUT/runs/<point>/point.json` appears as each point finishes. At the end,
    each prints `<point>: finished in <dir>, <s> CPU s`, or `failed after 2
    tries` with each try's reason, then a total line. A rerun skips a finished
-   point.
+   point. Under `seeds`, each seed's run is `OUT/runs/<point>-s<seed>/`,
+   printed as `<point> seed <seed>`.
 4. **The results**, in `OUT/results.json`: the SLO, the backend and the result
    table, each row with its SLO mark; the printed lines add the command that
    makes what each coverage report lacks. Nothing is recommended.
@@ -497,6 +499,10 @@ No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
 beside its covered load, and a row on a side pair's laws each side's verdict and
 its figures past 5% ([xPyD](#xpyd-x-prefill-and-y-decode-instances)).
+Under `seeds`, a row's metrics are its seeds' means, each shown before each
+seed's value, such as `512.3 (s0 498.1, s1 526.5)`; the mark and the frontier
+read the means, and a seed's coverage report or failed run is the row's, named
+by its seed.
 
 **The dashboard.** The same run writes `OUT/dashboard.html` and prints
 `the dashboard in OUT/dashboard.html`: one static page of the search, opened

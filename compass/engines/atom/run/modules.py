@@ -379,6 +379,7 @@ import tempfile
 import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
+from compass.engines import _is
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -1159,13 +1160,6 @@ def _last_stage() -> bool:
     from aiter.dist.parallel_state import get_pp_group
 
     return get_pp_group().is_last_rank
-
-
-def _is(module, *names: str) -> bool:
-    """Whether `module`'s class is, or derives from, a class of `names`."""
-    return any(
-        f"{c.__module__}.{c.__qualname__}" in names for c in type(module).__mro__
-    )
 
 
 def _exactly(module, name: str) -> bool:

@@ -33,7 +33,10 @@ space's calibration config, a side pair's, by a config's name in
 ``scripts/compass/pair/`` or an absolute path, joins the expansion as given,
 None when unset, and its
 ``backend``, what prices each point's steps: `BACKENDS`' first, step linear
-laws, when unset, or the step roofline alone, which needs no law.
+laws, when unset, or the step roofline alone, which needs no law. Its
+``seeds``, a list of send-order seeds, join it as given, None when unset:
+each point then runs once per seed (`simulate`), and its result row gives
+each metric's mean over them beside each seed's value (`results`).
 
 A space may state ``budget``, ``{"gpus": G, "nodes": N}``, in place of
 ``dimensions``: it then lists no shape, and its expansion holds no candidate
@@ -62,7 +65,9 @@ single-node candidate given a side, a topology or a router; a ``pd`` candidate
 given a topology or on a workload whose ``select`` is not ``agentx``;
 ``per_concurrency`` on a shape with more than one instance of a side, or on
 ``pd``; a space with no ``slo`` and no ``pd`` candidate; an empty expansion;
-and more offloading points than `LMCACHE_PORTS` holds. An excluded combination
+more offloading points than `LMCACHE_PORTS` holds; and ``seeds`` listing
+none, a seed twice or one that is not a non-negative integer, or beside a
+point offloading to an lmcache server. An excluded combination
 is never judged. In a budget
 space, also: ``dimensions``, ``exclude``, and a block's ``deployment``,
 ``topology`` or ``per_concurrency``; a ``workload.select`` other than
@@ -175,7 +180,8 @@ def expand(path) -> dict:
             )
         # A sized search's default: TTFT p90 at most 5 s, no interactivity bound.
         space["slo"] = {"max_ttft_p90_s": 5}
-    points = _points(candidates, space["workload"]["concurrency"], where)
+    load = space["workload"]["concurrency"]
+    points = _points(candidates, load, space.get("seeds"), where)
     return _given(space, path) | {"candidates": candidates, "points": points}
 
 
@@ -189,6 +195,7 @@ def _given(space: dict, path) -> dict:
         "calibration_config",
         "workload",
         "slo",
+        "seeds",
     )
     return {
         "space": str(Path(path).resolve()),
@@ -197,12 +204,19 @@ def _given(space: dict, path) -> dict:
     }
 
 
-def _points(candidates: list, concurrency: list, where: str) -> list:
+def _points(candidates: list, concurrency: list, seeds, where: str) -> list:
     """Each of `candidates` at each concurrency, each point offloading to
-    an lmcache server given its own port."""
+    an lmcache server given its own port, which the runs of its `seeds`,
+    started at once, would share, so seeds refuse one."""
     points = [_point(candidate, n) for candidate in candidates for n in concurrency]
     named = {candidate["name"]: candidate for candidate in candidates}
     offloading = [p for p in points if "lmcache_server" in named[p["candidate"]]]
+    if seeds and offloading:
+        raise ValueError(
+            f"{where}: seeds, and point {offloading[0]['name']} offloads to an "
+            "lmcache server at a port of its own, which the runs of its seeds, "
+            "started at once, would share"
+        )
     if len(offloading) > len(LMCACHE_PORTS):
         raise ValueError(
             f"{where}: {len(offloading)} points offload to an lmcache server, each "
@@ -317,8 +331,8 @@ def pairs(expansion: dict, searchable: dict) -> tuple[list, list]:
             candidates.append(
                 pd | entry | {"name": name, "values": values, "instances": instances}
             )
-    where = expansion["space"]
-    return candidates, _points(candidates, expansion["workload"]["concurrency"], where)
+    where, load = expansion["space"], expansion["workload"]["concurrency"]
+    return candidates, _points(candidates, load, expansion["seeds"], where)
 
 
 def _per_node(space: dict, where: str) -> int:
@@ -506,7 +520,7 @@ def _check(space: dict, where: str) -> None:
         )
     need = ("model", "machine", "store", "workload")
     need += ("budget",) if budgeted else ("dimensions",)
-    given = ("commit", "calibration_config", "backend", "slo", "common")
+    given = ("commit", "calibration_config", "backend", "slo", "common", "seeds")
     given += ("layouts", "margins") if budgeted else ("exclude",)
     _object(where, space, need, given)
     _is(f"{where}: model", _text(space["model"]), "a model directory or name")
@@ -554,6 +568,7 @@ def _check(space: dict, where: str) -> None:
     slo = _object(f"{where}: slo", space.get("slo", {}), (), bounds)
     for field, value in slo.items():
         _is(f"{where}: slo.{field}", _number(value) and value > 0, "a positive number")
+    _seeds(space, where)
     _block(f"{where}: common", space.get("common", {}), worlds=budgeted)
     if budgeted:
         _budget(space, where)
@@ -583,6 +598,23 @@ def _check(space: dict, where: str) -> None:
                 raise ValueError(f"{where}: exclude[{i}]: unknown dimension {dim!r}")
             if not isinstance(value, str) or value not in dims[dim]:
                 raise ValueError(f"{where}: exclude[{i}]: {dim} has no value {value!r}")
+
+
+def _seeds(space: dict, where: str) -> None:
+    """Refuse `space`'s ``seeds`` by name: not a list of non-negative
+    integers, or listing none or a seed twice."""
+    if "seeds" not in space:
+        return
+    seeds = space["seeds"]
+    ok = isinstance(seeds, list) and all(type(s) is int and s >= 0 for s in seeds)
+    _is(f"{where}: seeds", ok, "a list of send-order seeds, non-negative integers")
+    if not seeds:
+        raise ValueError(
+            f"{where}: seeds lists none; left out, each point runs once, under no "
+            "send-order seed"
+        )
+    if (twice := next((s for s in seeds if seeds.count(s) > 1), None)) is not None:
+        raise ValueError(f"{where}: seeds lists {twice} twice")
 
 
 def _budget(space: dict, where: str) -> None:

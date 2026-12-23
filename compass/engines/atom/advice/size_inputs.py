@@ -27,8 +27,8 @@ with the point's instances, its candidate and the router's words:
   price of b rows on the slowest DP rank over the acceptance length the side
   states (``--spec-decode-acceptance-length``), else 1;
 - the recipe: the router's prefill and decode policies, ``cache_threshold``
-  and ``--dp-aware`` from the words the caller passes (`check.router_words`
-  for `compass advice`, a point's recorded words for the backtest), atomesh's
+  and ``--dp-aware`` from the words the caller passes (a point's recorded
+  words for the backtest), else the candidate's (`check.router_words`), atomesh's
   defaults where they are unset; the decode side's ``--dp-load-balance``,
   refused under ``ATOM_DP_SESSION_AFFINITY`` above one DP rank;
   the tokens of the prefill instance's CPU tier, from the offload connector
@@ -108,10 +108,11 @@ def start(
 
 
 def inputs(
-    at: Path, machine: dict, candidate: dict, point: dict, router
+    at: Path, machine: dict, candidate: dict, point: dict, router=None
 ) -> dict[str, Input]:
     """The sizing inputs of `point`, `candidate`'s 1P1D on `machine`, from its
-    start in `at` and the router words `router`, by name: ``prefill.kv``,
+    start in `at` and the router words `router`, `candidate`'s
+    (`check.router_words`) when None, by name: ``prefill.kv``,
     ``.slots``, ``.dp``, ``.gpus`` and their decode twins, ``mu``, ``itl``,
     ``prefill_policy``, ``decode_policy``, ``threshold``, ``dp_aware``,
     ``dp_load_balance``, ``tier``, ``store``, ``admission``, ``transfer``."""
@@ -128,7 +129,7 @@ def inputs(
     p_args, d_args = (point["instances"][s]["args"] for s in SIDES)
     got["mu"] = _mu(p_args, _priced("prefill", p_args, records))
     got["itl"] = _itl(d_args, _priced("decode", d_args, records))
-    got |= _router(router)
+    got |= _router(check.router_words(candidate) if router is None else router)
     got["dp_load_balance"] = _balance(point["instances"]["decode"], got["decode.dp"])
     prefill = {p: r for p, r in records.items() if r["side"] == "P"}
     got["tier"] = _tier(point, candidate, prefill)

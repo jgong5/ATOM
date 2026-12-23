@@ -171,6 +171,16 @@ pipeline stage and a ``replay`` refuse: each forward's device starts no
 earlier than its launch's end and its exit waits for its device end, so it
 charges its host segments plus its device time, a what-if the graders refuse,
 `HostDeviceRecurrence`'s ``additive``),
+``device_time_factor`` (optional: ``prefill``, ``decode`` or both, each mapped
+to a factor above 0 and not 1, which a ``replay`` refuses: each forward's
+device seconds, its drafter's too, times its kind's factor, a prefill-decode
+side's on that side, a what-if the graders refuse,
+`compass.cost.device_time_factor`),
+``kv_blocks_factor`` (optional: a factor above 0 and not 1, every engine's,
+or, in a prefill-decode run, ``prefill``, ``decode`` or both, each mapped to
+one, a side not named keeping its own: each engine's KV pool, the block count
+ATOM's budget arithmetic gives over the substituted readings, times its
+factor, a what-if the graders refuse, `kv_pool_factor`),
 ``image_preprocess_s`` (optional: seconds the frontend takes to prepare one
 image of a chat request; without it a request with an image is refused),
 ``host`` (optional: ``laws``, per forward kind and host segment, coefficients
@@ -431,8 +441,11 @@ from compass.core.runfile import (
 )
 from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
+from compass.cost import device_time_factor
 from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
+from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
+from compass.cost.device_time_factor import SIDES
 from compass.cost.records import (
     ATOM_PY,
     DP_WAKE,
@@ -494,10 +507,13 @@ HOST_ADDITIVE = "host_additive"
 #: The host segments each host entry, or a pipeline stage's part of one, zeroes
 #: (its ``skip``), as one what-if key.
 HOST_SKIP = "host.skip"
+#: The run-file key that multiplies each engine's KV pool, or each P/D side's,
+#: by a factor (`kv_pool_factor`).
+KV_BLOCKS_FACTOR = "kv_blocks_factor"
 #: The run file's what-if keys: each changes one of Compass's own assumptions,
 #: so no real run can match a run that sets one, and every grader refuses it
 #: (`what_if_refusal`). Each is a top-level key but `HOST_SKIP`.
-WHAT_IF = (HOST_ADDITIVE, HOST_SKIP)
+WHAT_IF = (HOST_ADDITIVE, HOST_SKIP, DEVICE_TIME_FACTOR, KV_BLOCKS_FACTOR)
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
 #: The variables a simulated run's code reads a switch from, which no artifact
@@ -655,6 +671,26 @@ def what_if(run: dict) -> dict:
             value = run.get(key)
         if value:
             out[key] = value
+    return out
+
+
+def less_what_if(run: dict) -> dict:
+    """The run file `run` without its `WHAT_IF` keys, where `what_if` reads
+    them: `HOST_SKIP` each host entry's and stage part's ``skip``, any other
+    key itself."""
+    out = {k: v for k, v in run.items() if k not in WHAT_IF}
+    if "host" in out:
+        hosts = [_unskipped(h) for h in entries(out, "host")]
+        out["host"] = hosts if isinstance(out["host"], list) else hosts[0]
+    return out
+
+
+def _unskipped(part: dict) -> dict:
+    """A host entry, or a stage part of one, without its ``skip``, each of its
+    stage parts' too."""
+    out = {k: v for k, v in part.items() if k != "skip"}
+    if part.get("stages"):
+        out["stages"] = [_unskipped(p) for p in part["stages"]]
     return out
 
 
@@ -1457,6 +1493,37 @@ def _pd_side(config) -> str | None:
     if kv is None:
         return None
     return "P" if kv.get("kv_role", "kv_producer") == "kv_producer" else "D"
+
+
+def kv_blocks_factor(value: object, sides: bool) -> float | dict[str, float]:
+    """`value`, the run file's `KV_BLOCKS_FACTOR`, as the run file holds it: a
+    bare factor, every engine's, or, in a run with P/D `sides`, a mapping of
+    ``prefill``, ``decode`` or both to that side's factor, in that order.
+    Refused, naming why, as `device_time_factor.checked` and `checked_factor`
+    refuse their key, and for a mapping in a run with no sides, a single
+    server's."""
+    if not isinstance(value, dict):
+        return device_time_factor.checked_factor(value, KV_BLOCKS_FACTOR)
+    if not sides:
+        raise ValueError(
+            f"{KV_BLOCKS_FACTOR} {value!r} names a side, and a single server has "
+            "none: it takes a bare factor"
+        )
+    return device_time_factor.checked(value, KV_BLOCKS_FACTOR)
+
+
+def kv_pool_factor(run: dict | None, config) -> float:
+    """The factor the KV pool of the engine `config` configures takes of the
+    run file `run`'s `KV_BLOCKS_FACTOR` (`kv_blocks_factor`): its bare
+    factor, else its P/D side's (`_pd_side`); 1 for a side not named and with
+    no key, as on a real run, which has no run file."""
+    if not run or KV_BLOCKS_FACTOR not in run:
+        return 1.0
+    side = _pd_side(config)
+    factors = kv_blocks_factor(run[KV_BLOCKS_FACTOR], side is not None)
+    if isinstance(factors, dict):
+        return factors.get(SIDES[side], 1.0)
+    return factors
 
 
 def _pd_name(config, run: dict) -> str | None:
@@ -3350,11 +3417,11 @@ def runner(model_runner, tree) -> None:
                 "a run file's replay ends each step where the real one did, in "
                 "place of its host laws, and this one has both"
             )
-        if run.get(HOST_ADDITIVE):
+        if changed := [k for k in (HOST_ADDITIVE, DEVICE_TIME_FACTOR) if run.get(k)]:
             raise ValueError(
                 "a run file's replay ends each step where the real one did, and "
-                f"this one also has {HOST_ADDITIVE}, which adds host and device "
-                "time the replay does not price"
+                f"this one also has {' and '.join(changed)}, which changes host "
+                "or device time the replay does not price"
             )
         from compass.engines.atom import parity
         from compass.engines.atom.parity.replay import ReplayHost
@@ -3583,6 +3650,7 @@ def deployment(
         fields["modules"] = walk(tree, drafter(config))
         hf = config.hf_config
         fields["hidden"] = getattr(hf, "text_config", hf).hidden_size
+    if roofline or DEVICE_TIME_FACTOR in run:
         fields["side"] = _pd_side(config)
     if STEP_GRID in run:
         from compass.engines.atom.run import step_grid
@@ -4409,16 +4477,14 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
     ``wait``, the API server's tokenizer pool job, from its submit; ``out``,
     each row of an engine output its output thread took in, and
     ``head``, an SSE response's head sent, size 0. Patches the
-    classes, and every loaded module's binding of ``apply_chat_template``, for
-    the rest of the process.
+    classes, every loaded module's binding of ``apply_chat_template`` and each
+    API server module's ``_preprocess_off_loop`` (`handoff._servers`), for the
+    rest of the process; refuses a process with no API server module.
 
     `now_ns`, given, is the clock the stamps read (a simulated frontend's LP
-    clock, `_stamp_sim_intake`), and the executor's ``wait`` is not stamped."""
+    clock, `_stamp_sim_intake`), and the pool job's ``wait`` is not stamped."""
     sim = now_ns is not None
     now_ns = now_ns or time.monotonic_ns
-    import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-
     from starlette.applications import Starlette
     from starlette.requests import Request
 
@@ -4545,30 +4611,32 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
         CoreManager._deliver_terminal_output, "out"
     )
 
-    class Resumed(asyncio.Future):
-        def __await__(self):
-            try:
-                return (yield from super().__await__())
-            finally:
-                stamp("wait", *self.since)
-
     if sim:  # a simulated frontend's executor is its tokenizer station
         return
-    submit = ThreadPoolExecutor.submit
+    from compass.engines.atom.run import handoff
 
-    def submitted(self, fn, /, *args, **kwargs):
-        since = now_ns(), 0, time.thread_time_ns()
-        job = submit(self, fn, *args, **kwargs)
-        if getattr(fn, "__name__", None) != "do_preprocess":
-            return job
-        # The loop hands the API server's `do_preprocess` to its executor, and
-        # wraps a returned future of its own loop's as it is.
-        resumed = Resumed(loop=asyncio.get_running_loop())
-        resumed.since = since
-        asyncio.futures._chain_future(job, resumed)
-        return resumed
+    def pool_waited(off_loop):
+        async def preprocess_off_loop(do_preprocess):
+            # Each handler awaits its pool job here, through a shield that never
+            # awaits the job's own future: stamped from the submit to the resume.
+            start, cpu = now_ns(), time.thread_time_ns()
+            try:
+                return await off_loop(do_preprocess)
+            finally:
+                stamp("wait", start, 0, cpu)
 
-    ThreadPoolExecutor.submit = submitted
+        return preprocess_off_loop
+
+    # The server's handlers read their own module's binding: `python -m` runs
+    # them in ``__main__``, which an import by name would not reach.
+    servers = handoff._servers()
+    if not servers:
+        raise RuntimeError(
+            f"no {handoff.SERVER} module is loaded, whose tokenizer pool waits "
+            "the intake stamps would hold"
+        )
+    for server in servers:
+        server._preprocess_off_loop = pool_waited(server._preprocess_off_loop)
 
 
 def _end_before_serving(run: dict, e: BaseException) -> None:

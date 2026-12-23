@@ -22,8 +22,13 @@ its shape verifying no draft (`verifies`, ``V=0``), and a step also reads its
 drafter's graph, `graph(..., draft=True)`,
 the work ATOM queues after `forward_done_event` on a step that samples, else
 from its first draft pass on: its prices are its `draft_terms`, named
-``draft op.<kind>``. Sampling is the target's. A decode's drafter is read at its
-rows run at the step's width: its first pass runs the rows' tokens unpadded.
+``draft op.<kind>``. A drafter whose graph launches no kernel at its step is
+one draft term of 0 s, ``draft op.none``, so its step's draft is priced, not
+missing: a P/D producer's DSpark drafter, which writes its context KV and
+proposes nothing (ATOM's `Drafter.context_kv_only`), on a middle chunk, whose
+draft-KV pass writes no draft context. Sampling is the target's. A decode's
+drafter is read at its rows run at the step's width: its first pass runs the
+rows' tokens unpadded.
 A target that replays no graph yet pads past its rows (`target_bs`) is read
 at that width, `W=`: an eager decode's model, a sampling prefill's LM head.
 A block drafter (`block`) runs its draft-KV pass between its target's forward
@@ -135,6 +140,9 @@ TBO = "op.tbo"
 NONE = "; no successor: the analytical law is the last op-level source"
 #: The prefix of a drafter's terms.
 DRAFT = "draft "
+#: The one draft term, of 0 s, of a step whose drafter's graph launches no
+#: kernel.
+NO_KERNEL = DRAFT + "op.none"
 #: The prefix of a block drafter's draft-KV pass's terms on a step that
 #: samples, and what its graph's structure adds to its drafter's.
 DRAFT_KV, KV = "draft_kv ", "kv"
@@ -572,7 +580,8 @@ class OpGraphBackend(CostBackend):
 
     def _graphs(self, batch_view: BatchView, at, region) -> StepCost:
         """A step at its target's graph `region`, from the graph at `at`, and
-        its drafter's graphs; with no `region`, its drafter's alone."""
+        its drafter's graphs, whose prices are its draft terms, or with none
+        `NO_KERNEL`; with no `region`, its drafter's alone."""
         drafted_at, drafted = (
             self._region(batch_view, draft=True) if self.drafts else (None, None)
         )
@@ -608,6 +617,10 @@ class OpGraphBackend(CostBackend):
             cost = self._planned(plan, batch_view, bounds)
         else:
             cost = self._whole(plan, batch_view, bounds, (at, drafted_at))
+        if drafted is not None and not cost.draft_terms:
+            said = f"the drafter's graph at {drafted_at} launches no kernel"
+            none = CostTerm(NO_KERNEL, 0.0, Provenance(Method.ANALYTICAL, said, SOURCE))
+            cost = StepCost(cost.terms, cost.treatments, [none])
         if len(self._viewed) >= VIEWED:
             self._viewed.clear()
         self._viewed[batch_view, graph] = cost

@@ -263,6 +263,122 @@ def test_the_flags_refuse_two_backends_and_no_platform_or_store(capsys, flags, n
     assert named in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "given,named",
+    [
+        ("prefill=0", "device_time_factor prefill=0.0: a factor is a number above 0"),
+        ("decode=-0.5", "device_time_factor decode=-0.5: a factor is a number above 0"),
+        (
+            "decode=1",
+            "device_time_factor decode=1.0: a factor is a number above 0, and not 1",
+        ),
+        (
+            "middle=0.5",
+            "device_time_factor names 'middle'; it takes prefill and decode",
+        ),
+        ("prefill", "'prefill' is no key=factor"),
+        ("decode=0.5,decode=0.8", "decode is named twice"),
+    ],
+    ids=["zero", "negative", "one", "another-key", "no-factor", "twice"],
+)
+def test_the_device_time_factor_flag_refuses_naming_why(capsys, given, named):
+    parser = argparse.ArgumentParser()
+    runfile.add_arguments(parser)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([*PLATFORM_AND_STORE, "--device-time-factor", given])
+    assert f"argument --device-time-factor: {named}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flags,written",
+    [
+        ((), None),
+        (("--device-time-factor", "decode=0.8"), {"decode": 0.8}),
+        (
+            ("--device-time-factor", "decode=0.8,prefill=2"),
+            {"prefill": 2, "decode": 0.8},
+        ),
+    ],
+    ids=["off", "decode", "both"],
+)
+def test_the_device_time_factor_flag_writes_each_kind_s_factor(
+    tmp_path, flags, written
+):
+    run = build(tmp_path, "--step-roofline", *flags)
+
+    assert run.get(compass_run.DEVICE_TIME_FACTOR) == written
+    assert list(written or ()) == list(run.get(compass_run.DEVICE_TIME_FACTOR, ()))
+
+
+@pytest.mark.parametrize(
+    "given,named",
+    [
+        ("0", "kv_blocks_factor 0.0: a factor is a number above 0"),
+        ("1", "kv_blocks_factor 1.0: a factor is a number above 0, and not 1"),
+        ("inf", "kv_blocks_factor inf: a factor is a number above 0"),
+        ("decode=-2", "kv_blocks_factor decode=-2.0: a factor is a number above 0"),
+        ("middle=2", "kv_blocks_factor names 'middle'; it takes prefill and decode"),
+        ("ten", "'ten' is no factor"),
+        ("decode=2,decode=4", "decode is named twice"),
+    ],
+    ids=["zero", "one", "infinite", "negative", "another-key", "no-factor", "twice"],
+)
+def test_the_kv_blocks_factor_flag_refuses_naming_why(capsys, given, named):
+    parser = argparse.ArgumentParser()
+    runfile.add_arguments(parser)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([*PLATFORM_AND_STORE, "--kv-blocks-factor", given])
+    assert f"argument --kv-blocks-factor: {named}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags,written", [((), None), (("10",), 10.0)])
+def test_a_single_server_s_run_file_holds_its_bare_kv_blocks_factor(
+    tmp_path, flags, written
+):
+    given = ("--kv-blocks-factor", *flags) if flags else ()
+
+    run = build(tmp_path, "--step-roofline", *given)
+
+    assert run.get(compass_run.KV_BLOCKS_FACTOR) == written
+
+
+def test_a_single_server_refuses_a_side_s_kv_blocks_factor_by_name(tmp_path):
+    with pytest.raises(
+        ValueError, match="kv_blocks_factor {'decode': 4.0} names a side"
+    ):
+        build(tmp_path, "--step-roofline", "--kv-blocks-factor", "decode=4")
+
+
+@pytest.mark.parametrize(
+    "given,written",
+    [
+        ("10", 10.0),
+        ("decode=4", {"decode": 4.0}),
+        ("decode=4,prefill=0.5", {"prefill": 0.5, "decode": 4.0}),
+    ],
+    ids=["whole", "decode", "both"],
+)
+def test_a_prefill_decode_run_file_holds_the_kv_blocks_factor_whole_or_by_side(
+    tmp_path, given, written
+):
+    stub = tmp_path / "stub.json"
+    stub.write_text(json.dumps(dataclasses.asdict(Coefficients())))
+    parser = argparse.ArgumentParser()
+    runfile.add_arguments(parser)
+    flags = ["--step-stub", str(stub), "--kv-blocks-factor", given]
+    flags += platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)
+    args = parser.parse_args([*flags, "--store", str(tmp_path / "store")])
+    model = ["--model", str(tmp_path)]
+
+    run = runfile.prefill_decode(args, model, model, "intra_node")
+
+    # In prefill, decode order whatever the flag's.
+    held = run[compass_run.KV_BLOCKS_FACTOR]
+    assert json.dumps(held) == json.dumps(written)
+
+
 @pytest.mark.parametrize("given", ["unknown", "another-kind"])
 def test_a_token_no_entry_of_the_flags_kind_ends_in_refuses_naming_it(tmp_path, given):
     r = deployment(tmp_path)

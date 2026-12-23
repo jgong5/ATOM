@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -66,7 +65,6 @@ FORMATS = {
     "torch.float8_e4m3fn": "fp8",
     "torch.float8_e4m3fnuz": "fp8",
 }
-LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 DESCEND, NOTHING = object(), object()
 
 
@@ -100,7 +98,7 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     ``unclassified`` `Module` a type, which the runner refuses the run by,
     naming its class."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
-    from compass.cost.work import UNCLASSIFIED, Module
+    from compass.cost.work import LAYER, UNCLASSIFIED, Module
 
     found: list[Module] = []
     seen: set[type] = set()

@@ -78,7 +78,7 @@ def test_a_log_with_no_pool_line_adds_nothing_and_says_so(tmp_path):
 def test_a_callers_own_pool_flag_is_refused_only_under_a_recorded_log(tmp_path):
     log = tmp_path / "router.log"
     log.write_text(POOL)
-    refusal = "compass_sim_router_refusal 0 --policy random --prepare-workers 8"
+    refusal = "compass_sim_router_refusal 0 --policy random --backend atom --prepare-workers 8"
     assert "the recorded router's prepare pool" in _bash(refusal, log).stdout
     assert _bash(refusal).stdout == ""
 

@@ -95,6 +95,8 @@ def test_the_router_takes_a_recipe_s_arguments_as_given_and_a_year_s_bounds(
         ("--prepare-timeout-ms=15000", "carry --prepare-timeout-ms,"),
         ("--request-timeout-secs 1800", "carry --request-timeout-secs,"),
         ("--prefill http://127.0.0.1:9", "carry --prefill,"),
+        ("--backend sglang", "carry --backend sglang,"),
+        ("--backend=vllm", "carry --backend vllm,"),
     ],
     ids=lambda v: v.split()[0].split("=")[0] if v.startswith("--") else "",
 )
@@ -109,7 +111,30 @@ def test_router_args_deploy_sh_refuses_exit_2_before_anything_starts(
 
 
 def test_a_dp_aware_router_without_disable_retries_exits_2(tmp_path):
-    done, _ = _pd_sim(tmp_path, "--dp-aware --policy random")
+    done, _ = _pd_sim(tmp_path, "--dp-aware --policy random --backend atom")
 
     assert done.returncode == 2, done.stderr
     assert "carry --dp-aware but not --disable-retries:" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "backend, refusal",
+    [
+        ("", "carry no --backend, so atomesh runs SGLang's PD dispatch,"),
+        ("--runtime vllm", "carry --runtime vllm,"),
+        ("--backend=atom", None),
+    ],
+    ids=["none", "runtime", "=atom"],
+)
+def test_router_args_run_only_on_backend_atom_else_exit_2_before_anything_starts(
+    tmp_path, backend, refusal
+):
+    done, argv = _pd_sim(tmp_path, f"{RECIPE.replace(' --backend atom', '')} {backend}")
+
+    if refusal is None:
+        assert done.returncode == 1, done.stderr
+        assert "--backend=atom" in argv
+        return
+    assert done.returncode == 2, done.stderr
+    assert f"pd_sim: the router's arguments {refusal}" in done.stderr
+    assert argv == [] and not list(tmp_path.glob("*.log"))
