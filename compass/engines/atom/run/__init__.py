@@ -152,6 +152,11 @@ the decode lead and a ``mooncake_store`` entry: LP mooncake_store answers calls
 in pairs, `channels.ChannelTable.mark_paired`, so LBTS holds an LP on the Store
 only while a call of its own engine is on its way or unanswered; the schedule
 and the sends are the same),
+``decode_idle_floor`` (optional, ``false``, the default, or ``true``: a decode
+DP group, at a step every rank of it idles, states a send floor at the least
+of its members' next metrics pushes, so LBTS holds another LP on it only to
+that floor or to a message on its way to it, `idle_floor_owed`; the schedule
+and the sends are the same),
 ``ids_by_ref`` (optional, ``false``, the default, or ``true`` in a
 prefill-decode run not under a chunked transfer, ``kv_chunked``, whose router
 drains prefill's reply: its prefill frontends hand a prompt's ids to its
@@ -433,6 +438,7 @@ from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported
 from compass.core.recording import serve as serve_recording
 from compass.core.runfile import (
     CLOCK_ENV,
+    DECODE_IDLE_FLOOR,
     ENV,
     IDS_BY_REF,
     RARE_FULL_GC,
@@ -5151,6 +5157,28 @@ def _stamp_arrivals(engine_core) -> None:
     )
 
 
+def idle_floor_owed(engine_core):
+    """A decode DP member's `LPRuntime.idle_floor_owed` under the run file's
+    `DECODE_IDLE_FLOOR`: whether it owes a send its own clock settles, so
+    states no floor. That is a transfer reported since this pass's
+    `schedule()`, leaving a parked request ready for the next (as
+    `EngineCore._idle_deadline` reads it), or its KV connector's own work
+    (`SimulatedKVConnectorScheduler.owes_own_event`). None for an engine
+    whose connector is not a simulated decode side's."""
+    scheduler = getattr(engine_core, "scheduler", None)
+    kv = getattr(scheduler, "kv_connector", None)
+    owes = getattr(kv, "owes_own_event", None)
+    if owes is None or kv.is_producer:
+        return None
+
+    def owed() -> bool:
+        ready = scheduler.finished_recving_kv_req_ids
+        failed = getattr(scheduler, "failed_recving_kv_req_ids", ())
+        return bool(ready or failed or owes())
+
+    return owed
+
+
 @contextlib.contextmanager
 def engine_loop(engine_core):
     """Around the engine's loop: `engine_done` once it leaves, which raises if
@@ -5214,6 +5242,8 @@ def engine_loop(engine_core):
                 run, engine_core, sections, k
             )
             clock.installed().unwinds = True
+            if run.get(DECODE_IDLE_FLOOR) is True and clock.installed().member is not None:
+                clock.installed().idle_floor_owed = idle_floor_owed(engine_core)
         elif os.environ.get(parity.ENV):
             clock.stamp_input(engine_core)
             stop = functools.partial(

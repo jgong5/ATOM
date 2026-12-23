@@ -3202,6 +3202,9 @@ class NonAllocatingRunner(
         if not soon and getattr(self, "_least_output_s", None) is None:
             self._least_output_s = backend.least_output_step_s()
         out.compass_finish_after_s = 0.0 if soon else self._least_output_s
+        # Every rank of its DP group idles, and this one holds back no rows: a
+        # decode member's idle floor (`LPRuntime.advance_group`).
+        out.compass_all_idle = getattr(self, "_all_idle", False) and not soon
         out.out_s = getattr(self, "_out_s", None)
         out.group_out = getattr(self, "_group_out", None)
         out.device_end = getattr(self, "_device_end", None)
@@ -3729,12 +3732,14 @@ def _group_step_seconds(
             "sweep of dummy prefills, which run no attention, and "
             f"{type(backend).__name__} prices no forward without attention"
         )
-    from compass.cost.cost import IDLE_DP_GROUP, ProvenanceMix, fold_seconds
+    from compass.cost.cost import IDLE_DP_GROUP, ProvenanceMix, fold_seconds, idle_group
     from compass.cost.resolver import CostRefused
     from compass.cost.shape import PrefillDuty
 
     if mode is None:
         mode = forward_mode(batch, runner)
+    # Whether every rank of its DP group runs this step as a dummy (`idle_group`).
+    vars(runner)["_all_idle"] = False
     # Built on a runner's first step only, as `setdefault` would build one each step.
     mix = vars(runner).get("_priced") or vars(runner).setdefault(
         "_priced", ProvenanceMix()
@@ -3779,6 +3784,9 @@ def _group_step_seconds(
             stated["skips_attention"] = True
         if stated:
             view = dataclasses.replace(view, **stated)
+        if mode.sync is not None:
+            width = len(mode.sync.scheduled_tokens_per_dp_rank)
+            vars(runner)["_all_idle"] = idle_group(view, width)
         if isinstance(host, HostDeviceRecurrence):
             batch.compass_launch = host.predicted(view)
             if queue is not None:
