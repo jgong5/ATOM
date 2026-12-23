@@ -123,6 +123,8 @@ SIGNED = 1 << 14
 BOUND = (None, "T", "B", "G", "context")
 #: Where a bound states its rows, `op_graph.counted_rows`.
 ROWS = 8
+#: Where a bound states every rank's rows its DP group's gather sends.
+GROUP = 9
 
 
 class Declined(ValueError):
@@ -343,7 +345,6 @@ def fit(points) -> dict:
     unmeasured signature's); and ``tokens`` (`_tokens_at`)."""
     from compass.engines.atom.bench.ops import (
         DP_GROUP,
-        GATHERV,
         _dependent,
         _launched,
         _split,
@@ -362,7 +363,7 @@ def fit(points) -> dict:
             leaf, counts = json.loads(p["leaf"]), shape_counts(p["shape"])
             if p["op"] == f"{MORI}.combine":  # its input's, whatever it stored
                 nbytes = exchange(leaf)[1]
-            if p["op"] == GATHERV:  # by the kernel it launched, whatever it stored
+            if p["op"] in DP_GROUP:  # by its kernel and split, whatever it stored
                 fam = exchange(leaf)[0]
             # MORI's at a G apart, whatever family it stored
             fam, nbytes = exchange_at(leaf, [fam, nbytes], counts.get("G"))
@@ -497,6 +498,7 @@ def fit(points) -> dict:
         "free": free_of,
         "tokens": t_at,
         "gatherv_path": True,
+        "split_rest": True,
         "families": families,
         "left_out": left_out,
     }
@@ -656,7 +658,13 @@ class PriceList(CostSource):
         self._signed: dict[int, tuple] = {}
 
     def price(self, request: tuple) -> CostTerm | Refusal:
-        from compass.engines.atom.bench.ops import GATHERV, exchange_at, routed_rows
+        from compass.engines.atom.bench.ops import (
+            DP_GROUP,
+            GATHERV,
+            exchange_at,
+            rank_rows,
+            routed_rows,
+        )
         from compass.pricing.op.capture.peers import MORI
 
         if isinstance(request[1], list):  # each bound it may have run at
@@ -668,11 +676,22 @@ class PriceList(CostSource):
             return self.refuse(f"{leaf['op']}: {ran}")
         leaf, bound, _ = request  # as `BOUND` lays it out
         kind, phase = leaf["op"], bound[0]
-        ex, sig = self._sign(leaf)
+        rows = bound[GROUP] if kind in DP_GROUP and len(bound) > GROUP else None
+        ex, sig = self._sign(leaf, rows)
         if ex and kind.startswith(MORI) and bound[3] is not None:
             ex = exchange_at(leaf, ex, bound[3], bound[7] if len(bound) > 7 else None)
         if kind == GATHERV and "gatherv_path" not in self.params:
             why = "the price list keys it by no kernel it launched; refit it"
+            return self.refuse(f"{kind}: {why}")
+        split = json.loads(ex[0])[1] if kind in DP_GROUP else {}
+        if "rest" in split and "split_rest" not in self.params:
+            why = "the price list keys it by no split of its rows; refit it"
+            return self.refuse(f"{kind}: {why}")
+        if "rest" in split and split["rest"] is None:
+            why = (
+                f"its split {list(rows or rank_rows(leaf))} sets no rank apart "
+                "from others within a row of each other"
+            )
             return self.refuse(f"{kind}: {why}")
         if ex:  # a collective: its family over its message bytes
             name, at = ex[0], {"bytes": ex[1]}
@@ -686,7 +705,10 @@ class PriceList(CostSource):
             shape += "" if bound[3] is None else f" G={bound[3]}"
             name, at = self._family(shape, sig), {}
         if name is None:
-            return self.refuse(f"{kind}: no point of its signature was measured")
+            why = "no point of its signature was measured"
+            if "rest" in split:
+                why = f"no point of its split's rest {split['rest']} was measured"
+            return self.refuse(f"{kind}: {why}")
         dims, top = self.params["families"][name]["dims"], None
         at |= {d: bound[i] for i, d in enumerate(BOUND) if d in dims}
         if "pad" in dims:  # the rows it routes past the step's real ones
@@ -713,18 +735,20 @@ class PriceList(CostSource):
             f"op.{kind}", ns * 1e-9, Provenance(method, validated=validated)
         )
 
-    def _sign(self, leaf: dict) -> tuple:
-        """`leaf`'s `bench.ops.exchange`, and its `bench.ops.signature` when it
-        is no collective, kept by leaf object: a run asks each leaf of its
-        graphs every step."""
-        from compass.engines.atom.bench.ops import exchange, signature
+    def _sign(self, leaf: dict, rows=None) -> tuple:
+        """`leaf`'s `bench.ops.exchange`, a DP exchange's where its ranks send
+        `rows` when given (`bench.ops.at_rows`), and its `bench.ops.signature`
+        when it is no collective, kept by leaf object and rows: a run asks
+        each leaf of its graphs every step."""
+        from compass.engines.atom.bench.ops import at_rows, exchange, signature
 
-        got = self._signed.get(id(leaf))
+        key = id(leaf), rows
+        got = self._signed.get(key)
         if got is None:
             if len(self._signed) >= SIGNED:
                 self._signed.clear()
-            ex = exchange(leaf)
-            got = self._signed[id(leaf)] = (leaf, ex, None if ex else signature(leaf))
+            ex = exchange(leaf if rows is None else at_rows(leaf, rows))
+            got = self._signed[key] = (leaf, ex, None if ex else signature(leaf))
         return got[1:]
 
     def _family(self, shape: str, sig: str) -> str | None:
