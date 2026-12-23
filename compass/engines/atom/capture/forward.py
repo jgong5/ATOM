@@ -943,8 +943,11 @@ class _Recorder(TorchDispatchMode):
         its routing through its experts' `fused_route`, a callable `FusedRoute`
         (#3938). Else `runner.drafter.model.<module path>.<name>` where one of
         the drafter's model does: V4.1's DSpark draft reads its anchors through
-        the `PeerEmbedding` it holds (`write_peer_stream_state`). None where
-        none does."""
+        the `PeerEmbedding` it holds (`write_peer_stream_state`). Else
+        `runner.<attr>.<path>` the fewest attributes deep (`_reached`): V4.1's
+        Engram staging gathers through `runner.attn_metadata_builder.engram.
+        host.lookup.overlap.gather`, a callable `UvaGather`. None where none
+        does."""
         held = vars(self.runner).items() if self.runner is not None else ()
         for attr, owner in held:
             if not hasattr(owner, "__dict__"):
@@ -957,7 +960,7 @@ class _Recorder(TorchDispatchMode):
             model = getattr(self.runner, "model", None)
             drafter = getattr(getattr(self.runner, "drafter", None), "model", None)
             trees = (("", model), ("runner.drafter.model.", drafter))
-            paths[id(value)] = value, next(
+            found = next(
                 (
                     prefix + (f"{path}.{name}" if path else name)
                     for prefix, tree in trees
@@ -968,7 +971,27 @@ class _Recorder(TorchDispatchMode):
                 ),
                 None,
             )
+            paths[id(value)] = value, found or self._reached(value)
         return paths[id(value)][1]
+
+    def _reached(self, value) -> str | None:
+        """`runner.<attr>.<name>...` where a chain of attributes from one of
+        the runner's holds `value`, through objects that are no module, tensor,
+        class, function or Python module, the shortest first; None where none
+        does. A replay finds it again by those attributes (`referenced`)."""
+        skipped = torch.nn.Module, torch.Tensor, type, types.ModuleType
+        skipped += types.FunctionType, types.MethodType
+        held = vars(self.runner).items() if self.runner is not None else ()
+        queue, seen = [(f"runner.{attr}", owner) for attr, owner in held], set()
+        for path, owner in queue:  # breadth first: the walk appends as it goes
+            if id(owner) in seen or isinstance(owner, skipped):
+                continue
+            seen.add(id(owner))
+            for name, v in getattr(owner, "__dict__", {}).items():
+                if v is value:
+                    return f"{path}.{name}"
+                queue.append((f"{path}.{name}", v))
+        return None
 
     def _reduced(self, value):
         """An object as pickle reduces it, its state a dict of attributes each
@@ -1732,6 +1755,89 @@ def _v41(recorder, hf):
     return stack
 
 
+def _engram(builder, recorder):
+    """DeepSeek-V4.1's Engram preparer on its metadata `builder`, built as a
+    start that reads the checkpoint builds it, over stand-ins for what a
+    capture reads none of: each step then runs ATOM's staging, the n-gram
+    hashing, the UVA gather of every Engram layer's rows and, at TP above one,
+    their all-gather, each its own leaves.
+
+    A capture loads no checkpoint (`--load_dummy`), so ATOM builds no preparer.
+    Here its hash mapping is the config's, over a compressed vocabulary of
+    zeros where the tokenizer's would be; each table is the config's rows on
+    the meta device, and this rank's shard of them is held as fake bytes
+    where ATOM holds it, page-locked on the host (or in HBM), at device
+    address 0. No value of either reaches a leaf: the gather's leaf names the
+    gather by its attributes from the runner (`_Recorder._held`), which a
+    measuring runner holds over its own page-locked tables.
+
+    ATOM forks a prefill's lookup onto the staging's side stream, which the
+    first Engram layer joins, and no `Par` crosses a layer's edge: the
+    staging's stream is the compute stream here, so the lookup is priced in
+    line. A step pays most of its span anyway, as the compute stream's kernels
+    wait for the CUs its grid holds: in a traced DPA4 c128 window at the
+    uncapped grid, each prefill's gather overlapped write_stream_state for
+    82% of its span (9 ms beside 10.9 ms; 5 us alone) and the next kernel for
+    the rest. A lookup ATOM runs on the host, its device staging off, is
+    refused.
+    """
+    from atom.model_ops.engram import host_memory
+    from atom.model_ops.engram.device import uva
+    from atom.model_ops.engram.device.runtime import EngramInputPreparer, EngramUva
+    from atom.model_ops.engram.host import EngramHost, EngramPrefetcher
+    from atom.model_ops.engram.mapping import (
+        CompressedTokenizer,
+        EngramConfig,
+        NgramHashMapping,
+    )
+    from atom.model_ops.engram.tables import HostEmbeddingTable
+
+    hf = builder.config
+    if builder.engram is not None or not hf.engram_layer_ids:
+        return
+    config = EngramConfig.from_hf(hf.to_dict())
+    vocab = CompressedTokenizer.__new__(CompressedTokenizer)
+    vocab.lookup_table = numpy.zeros(hf.vocab_size, numpy.int64)
+    vocab.num_new_token = config.compressed_vocab_size
+    mapping = NgramHashMapping(config, vocab)
+    tables = {
+        layer: HostEmbeddingTable(
+            torch.empty(rows, config.head_dim, dtype=torch.bfloat16, device="meta"),
+            rows,
+            config.head_dim,
+        )
+        for layer, rows in zip(config.layer_ids, config.num_embeddings)
+    }
+
+    def pinned(sources, share=None):  # page-locked on the host
+        return tuple(recorder.pin(torch.empty_like(s, device="cpu")) for s in sources)
+
+    def placed(sources, device):  # in HBM (ATOM_ENGRAM_UVA_HBM)
+        return tuple(torch.empty_like(s, device=device) for s in sources)
+
+    with (
+        patch.object(host_memory, "pin_rows", pinned),
+        patch.object(host_memory, "to_device", placed),
+        patch.object(uva, "shard_device_address", lambda shard: 0),
+    ):
+        host = EngramHost(
+            EngramPrefetcher(mapping, tables),
+            builder.max_num_batched_tokens,
+            config.num_hash_heads,
+            config.head_dim,
+            builder.device,
+            device_lookup=EngramUva,
+        )
+    if host.overlap is None:
+        host.shutdown()
+        raise ValueError(
+            "DeepSeek-V4.1's Engram lookup runs on the host here (ATOM_ENGRAM_UVA "
+            "or ATOM_ENGRAM_OVERLAP off): a capture stages its device staging alone"
+        )
+    host.overlap.stream = torch.cuda.current_stream(builder.device)
+    builder.engram = EngramInputPreparer(mapping, host)
+
+
 def _build_runner(config, fake_mode):
     """ATOM's `ModelRunner`, built in the mode in the model's dtype, which it
     leaves torch's default for the steps, as ATOM's runner does.
@@ -2125,6 +2231,8 @@ class Tracer:
             stack.enter_context(_v4_attention(v4, recorder))
         if v41 := "atom.models.deepseek_v41.runtime" in sys.modules:
             stack.enter_context(_v41(recorder, config.hf_config))
+            with fake_mode, pinned, torch.inference_mode():
+                _engram(runner.attn_metadata_builder, recorder)
         self.v41 = v41
         stacks = [
             module

@@ -464,6 +464,15 @@ def main(out, argv) -> None:
         with unset_fake_temporarily():
             return torch.zeros(minlength, dtype=torch.int64)
 
+    runner_of = ops._runner
+
+    def engram_staged(config, rank):
+        # a card's runner builds its Engram preparer off the checkpoint, which
+        # the empty dummy holds none of: the capture's stand-in instead
+        runner = runner_of(config, rank)
+        forward._engram(runner.attn_metadata_builder, recorder)
+        return runner
+
     from atom.model_ops.attentions.deepseek_v41.cache import PagedAttentionCache
 
     with contextlib.ExitStack() as stack:
@@ -471,6 +480,7 @@ def main(out, argv) -> None:
         for owner, name, value in (
             (ModelRunner, "_setup_device_and_distributed", on_device),
             (ModelRunner, "_read_device_memory", readings),
+            (ops, "_runner", engram_staged),
             (ops, "_function", launching),
             (triton_jit.JITFunction, "run", typed),
             (ops, "_deep", cloning),

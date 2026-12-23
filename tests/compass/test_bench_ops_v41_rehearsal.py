@@ -177,14 +177,18 @@ def test_every_leaf_reaches_its_launch_but_a_host_copy(rehearsed):
     """Each leaf's call, Triton's typing of each argument it launches with
     included, reaches its launch, each row bound in its plane, the indexer's
     at a prefill past cached tokens too; but the cursors' copy to the host,
-    which `measure ops` refuses by name, at every point."""
+    which `measure ops` refuses by name, at every point, and Engram's
+    hashing, which it declines by name (`ops.DECLINED`)."""
     got, _ = rehearsed
     cached = {r["shape"] for r in got["cached"]}
     assert cached == {"decode B=16", "prefill T=2048 B=1"}
     fresh = [r for r in got["fresh"] if r["shape"] != "prefill T=128 B=1"]
     refused = [r for r in got["cached"] + fresh if r["verdict"] != "reaches launch"]
-    assert refused and {r["op"] for r in refused} == {HOST_COPY}
-    assert all("no CUDA graph captures" in r["why"] for r in refused)
+    declined = [r for r in refused if r["op"] in ops.DECLINED]
+    assert all(r["why"].endswith(ops.DECLINED[r["op"]]) for r in declined)
+    copies = [r for r in refused if r not in declined]
+    assert copies and {r["op"] for r in copies} == {HOST_COPY}
+    assert all("no CUDA graph captures" in r["why"] for r in copies)
     past = {r["op"] for r in got["cached"] if r["shape"] == "prefill T=2048 B=1"}
     assert PLANE_BOUND <= past
     triton = [

@@ -66,6 +66,45 @@ def test_a_runner_attribute_is_the_runner_s_own_and_an_object_is_rebuilt():
     assert set(kwargs["by_ratio"][4].flatten().tolist()) == {3}
 
 
+#: DeepSeek-V4.1's Engram UVA gather, as the capture names the one it calls.
+GATHER = "runner.attn_metadata_builder.engram.host.lookup.overlap.gather"
+
+
+def test_engram_s_uva_gather_reads_each_copy_s_own_rows_of_the_runner_s_shards():
+    """The gather the leaf calls is the runner's own, over the shards it holds;
+    its row ids, metadata no buffer of the step holds, are drawn within each
+    layer's shard, a copy's own draw at every call."""
+    runner = _Runner()
+    # layer 0's shard holds rows [10, 20), layer 1's [100, 105)
+    gather = SimpleNamespace(_shards=[(None, None, 10, 20), (None, None, 100, 105)])
+    held = gather
+    for name in reversed(GATHER.split(".")[2:]):
+        held = SimpleNamespace(**{name: held})
+    runner.attn_metadata_builder = held
+    leaf = _leaf(
+        ops.UVA_IDS[0],
+        ("self", ir.ModuleRef(GATHER)),
+        ("ids", _t([2, 3, 4], "metadata", stride=[64, 4, 1], dtype="torch.int64")),
+        ("out", _t([2, 3, 1, 8], "activation", dtype="torch.bfloat16")),
+        ("head_start", 0),
+        ("local_heads", 1),
+        ("total_heads", 4),
+    )
+    stub = ops.Stub(runner, 10_000)
+    stub.leaves = ops.leaves(_graph(leaf, layers=1)["region"])
+    [(sig, (op, instances))] = stub.leaves.items()
+    stub._prepare((3, 0))
+
+    first, again, other = (stub._copy(op, sig, instances, c)[0] for c in (0, 0, 1))
+
+    assert first["self"] is gather
+    ids = first["ids"]
+    assert (ids.shape, ids.stride()) == ((2, 3, 4), (64, 4, 1))
+    assert 10 <= ids[0].min() and ids[0].max() < 20
+    assert 100 <= ids[1].min() and ids[1].max() < 105
+    assert torch.equal(again["ids"], ids) and not torch.equal(other["ids"], ids)
+
+
 class _Kernel:
     """A Triton kernel that records each launch's grid and keyword arguments
     and runs nothing."""

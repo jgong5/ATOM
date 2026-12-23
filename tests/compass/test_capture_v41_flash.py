@@ -27,6 +27,7 @@ from test_capture_ir import MAIN, _decoder, _ops
 
 from atom.compass.artifacts import ArtifactStore, Kind, Topology
 from atom.compass.capture.forward import V41_ATTENTION, V41_OPENED, V41_SCORERS
+from atom.utils import envs
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 # `deepseek-ai/DeepSeek-V4.1-Flash` at the revision its `reference_manifest.json`
@@ -349,3 +350,41 @@ def test_a_mono_refusal_the_deployment_makes_too_is_declared_by_the_graphs_it_tu
         width = int(shape.split("B=")[1]) if shape.startswith("decode") else None
         why = [dict(zip(("runner", "width", "why"), declined(width)))]
         assert declared.get("mono") == (why if width else None), shape
+
+
+#: Engram's UVA gather: its leaf, and the gather it calls, the runner's own.
+UVA = "atom.model_ops.engram.device.uva:UvaGather.__call__"
+GATHER = "runner.attn_metadata_builder.engram.host.lookup.overlap.gather"
+#: Engram's hashing, of a step's lookbacks and every layer's row ids.
+SNAPSHOT = "atom.model_ops.engram.device.hashing:engram_snapshot"
+
+
+@pytest.mark.parametrize(
+    "shape, rows, programs",
+    [
+        ("prefill T=512 B=1", 512, envs.ATOM_ENGRAM_UVA_SIDE_PROGRAMS),
+        ("decode B=16", 16, 0),
+    ],
+    ids=["prefill", "decode"],
+)
+def test_engram_s_staging_gathers_every_layer_s_rows_in_line_through_the_runner_s_gather(
+    shape, rows, programs, tmp_path_factory
+):
+    """ATOM's staging runs on the capture's stand-in preparer: its hashing and
+    one UVA gather of both Engram layers' rows of this rank's heads, which a
+    prefill forks with its side stream's cap of programs, on the compute
+    stream ahead of the layers, its gather named by its path from the runner."""
+    graph, _ = capture(tmp_path_factory, SHAPES + ARGS)[shape]
+
+    ops = _ops(graph["region"])
+    assert [op["op"] for op in ops].count(SNAPSHOT) == 1
+    [gather] = [op for op in ops if op["op"] == UVA]
+    assert gather in graph["region"]["seq"]  # no Par holds it, nor a layer
+    args, layers = gather["args"], len(TEXT["engram_layer_ids"])
+    heads = (TEXT["engram_max_ngram_size"] - 1) * TEXT["engram_n_heads"]
+    assert args["self"] == {"module": GATHER}
+    assert args["ids"]["shape"] == [layers, rows, heads]
+    assert args["out"]["shape"] == [layers, rows, heads // TP, TEXT["engram_head_dim"]]
+    held = {k: args[k] for k in ("head_start", "local_heads", "total_heads")}
+    assert held == {"head_start": 0, "local_heads": heads // TP, "total_heads": heads}
+    assert args["max_programs"] == programs

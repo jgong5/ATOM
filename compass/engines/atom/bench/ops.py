@@ -100,7 +100,9 @@ prefill's tail rows that runs more than once takes, on a copy past its first
 occurrence (copy c mod its occurrences), what layer 39 passes a `QUERIED`
 slot; an integer the capture
 found affine in a decode step's context is taken at the point's, and the
-batch-id build's length is the point's KV tokens (`_summed`); a module or
+batch-id build's length is the point's KV tokens (`_summed`); DeepSeek-V4.1's
+Engram UVA gather's row ids are drawn within each layer's shard of the
+gather it calls, the runner's own (`UVA_IDS`); a module or
 context key is the one each instance names, its module's meta parameters, or
 the meta tensors an object that is no module holds itself, moved to the
 device and filled as `--load_dummy xavier` fills them (`_fill`), and a runner
@@ -118,7 +120,8 @@ and state as the capture's replay rebuilds one, its tensors built as any other
 argument's, its activations fresh on every copy, a lifted call's sequence a tuple,
 but a DeepSeek-V4.1 window ring (`RING`) as its layer's of the point's pool (`_ring`).
 A leaf whose operator cannot run, or that copies to the host or with host
-memory ATOM keeps pageable (`_pageable`), refuses by name.
+memory ATOM keeps pageable (`_pageable`), refuses by name, as does
+DeepSeek-V4.1's Engram hashing (`DECLINED`).
 On one GPU at a DP-attention layout, the runner is one DP rank's own, TP 1 and DP 1, the
 graphs read and the lines written keep the layout, and a collective leaf
 refuses: it is measured across the layout's ranks, each on its own rows
@@ -444,6 +447,22 @@ GATHERED = {
     "aten.embedding.default": ("weight", "indices"),
     "atom.model_ops.triton_hash_topk:hash_topk_triton": ("tid2eid", "ids"),
 }
+#: DeepSeek-V4.1's Engram UVA gather and the slot of the row ids it reads its
+#: tables' rows at over the bus, its `self` the runner's own gather over the
+#: page-locked shards ATOM read from the checkpoint: each copy's ids are drawn
+#: within each layer's shard (`_uva_rows`), as its hashing spreads them.
+UVA_IDS = "atom.model_ops.engram.device.uva:UvaGather.__call__", "ids"
+#: Leaves the bench declines by operator, and why: DeepSeek-V4.1's Engram
+#: hashing, whose tables, cursor and staging its preparer holds apart from any
+#: buffer `_meta` binds; their roofline prices them.
+DECLINED = dict.fromkeys(
+    (
+        "atom.model_ops.engram.device.hashing:engram_snapshot",
+        "atom.model_ops.engram.device.hashing:engram_cursor_rows",
+    ),
+    "Engram's hashing reads the hash tables, cursor and staging its preparer "
+    "holds, which no metadata of the point's step names",
+)
 #: The operator whose metadata slots are named as the fields of DeepSeek-V4's
 #: HCA decode workspace: aiter defines its schema and the workspace together.
 HCA_DECODE = "aiter.mla_decode_v4_ps_asm.default"
@@ -1647,6 +1666,8 @@ class Stub:
         meta = dict(self.kv)
         untold = len(set(self.pages.values())) > 1  # V4.1 compressing at several
         for sig, (op, _) in self.leaves.items():
+            if op["op"] in DECLINED:  # binds nothing (`_timed_leaf`)
+                continue
             writes, rows = _writes(op["op"]), _pass_rows(op)
             read = len(self.placed) < self.reads.get(sig, len(self.placed) + 1)
             # a band's rows past its first (`_band_op`), but its plane: ATOM
@@ -1674,6 +1695,8 @@ class Stub:
                 index = bool(self.pages) and _written(op, path)
                 index = None if index == "tiles" and not self.paged else index
                 if spec.get("device") == "cpu":  # `_copy` builds it on the host
+                    continue
+                if (op["op"], path) == UVA_IDS:  # `_copy` draws them
                     continue
                 act = self.specs and spec["role"] == "activation"
                 listed = LISTS.get((op["op"], path)) if act else None
@@ -2128,6 +2151,8 @@ class Stub:
         try:
             if "refuses" in op:  # its operator at its width (`_dispatched`)
                 raise ValueError(op["refuses"])
+            if op["op"] in DECLINED:
+                raise ValueError(DECLINED[op["op"]])
             if key in self.fills:  # as its pass's first reader fills them
                 cache, step = self.fills[key]
                 cache.indptrs(
@@ -2539,6 +2564,8 @@ class Stub:
                 )
             if isinstance(value, dict) and value.get("device") == "cpu":
                 return _host(value, self.runner.device.type != "cpu")
+            if (op["op"], path) == UVA_IDS:  # drawn below, in `self`'s shards
+                return _random(value, self.runner.device)
             if path == ids:  # copy c's own rows of the one table
                 out = self._tensor(value, meta.get((sig, path)), True)
                 n, rows = out.numel(), op["args"][table]["shape"][0]
@@ -2643,7 +2670,10 @@ class Stub:
             return value
 
         args = op["args"].items()
-        return {s: build(s, v, like[0][s] if like else None) for s, v in args}, snap
+        built = {s: build(s, v, like[0][s] if like else None) for s, v in args}
+        if op["op"] == UVA_IDS[0]:
+            _uva_rows(built["self"], built["ids"], c)
+        return built, snap
 
     def _workspace(self, op) -> tuple[torch.Tensor, bool]:
         """`_topk_workspace` for the top-k leaf `op` at the point's context."""
@@ -4147,6 +4177,17 @@ def _random(spec, device) -> torch.Tensor:
     else:
         flat = torch.zeros(n, device=device, dtype=dtype)
     return flat.as_strided(spec["shape"], spec["stride"])
+
+
+def _uva_rows(gather, ids, c) -> None:
+    """`ids` ([layers, tokens, heads]) filled with row indices drawn uniformly
+    within each layer's shard of the UVA `gather` (each shard's first row and
+    the row past it), copy `c`'s own draw, on the host: a hash spreads a
+    head's ids uniformly over its rows, and a shard is a run of whole heads'
+    rows, far past any TLB's reach."""
+    seed = torch.Generator().manual_seed(SEED + c)
+    for layer, (*_, start, end) in enumerate(gather._shards):
+        ids[layer].copy_(torch.randint(start, end, ids[layer].shape, generator=seed))
 
 
 def _pageable(op) -> str | None:
