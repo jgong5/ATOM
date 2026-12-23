@@ -125,6 +125,9 @@ class BlockPool(KVBlockPool):
         # stale entries.
         self._vacant: list[int] = list(range(self._first_block, num_blocks))
         self._cached: OrderedDict[int, float] = OrderedDict()
+        # jgong5/ATOM#5377 diagnostic, not for landing: the graded tree's evict-first end for a finished
+        # request's generated blocks (ATOM_P1_PREFIX_DEMOTE_DECODE, `BlockManager.deallocate`).
+        self._demoted: OrderedDict[int, float] = OrderedDict()
         self._free: set[int] = set(self._vacant)
         self._used: set[int] = set()
         # Raw PAGE units reserved by multi-unit objects such as state checkpoints.
@@ -182,7 +185,7 @@ class BlockPool(KVBlockPool):
         vacant count, which is the number that actually has to reach zero
         before `blocks_evicted` can start moving.
         """
-        return len(self._cached) + len(self._protected)
+        return len(self._cached) + len(self._protected) + len(self._demoted)
 
     def next_reusable_release(self) -> float | None:
         """Release time of the cached block `_take_free` spends next, or None.
@@ -291,6 +294,7 @@ class BlockPool(KVBlockPool):
         # here rather than left to drift.
         self._cached.clear()
         self._protected.clear()
+        self._demoted.clear()
         self._reused.clear()
         self._vacant = sorted(self._free)
         heapify(self._vacant)
@@ -305,6 +309,7 @@ class BlockPool(KVBlockPool):
         """
         block = self.blocks[block_id]
         self._protected.pop(block_id, None)
+        self._demoted.pop(block_id, None)
         self._reused.discard(block_id)
         dropped = False
         if block.hash != -1 and self._hash_to_block_id.get(block.hash) == block_id:
@@ -331,6 +336,11 @@ class BlockPool(KVBlockPool):
         while self._vacant:
             block_id = heappop(self._vacant)
             if block_id in self._free and self.blocks[block_id].hash == -1:
+                self._free.discard(block_id)
+                return block_id
+        while self._demoted:
+            block_id, _ = self._demoted.popitem(last=False)
+            if block_id in self._free and self.blocks[block_id].hash != -1:
                 self._free.discard(block_id)
                 return block_id
         while self._cached:
@@ -362,6 +372,7 @@ class BlockPool(KVBlockPool):
         self._free.discard(block_id)
         self._cached.pop(block_id, None)
         self._protected.pop(block_id, None)
+        self._demoted.pop(block_id, None)
 
     def allocate(self, block_id: int) -> Block:
         """Take `block_id` for fresh content, evicting whatever it held."""
@@ -393,7 +404,7 @@ class BlockPool(KVBlockPool):
             self._used.add(block_id)
         return block
 
-    def free(self, block_id: int) -> None:
+    def free(self, block_id: int, demote: bool = False) -> None:
         if block_id in self._raw_unit_owner:
             raise AssertionError(
                 f"block {block_id} is a reserved raw unit; use release_units"
@@ -409,6 +420,8 @@ class BlockPool(KVBlockPool):
             if block_id in self._reused:
                 self._protected[block_id] = released
                 self._trim_protected()
+            elif demote:
+                self._demoted[block_id] = released
             else:
                 self._cached[block_id] = released
             return

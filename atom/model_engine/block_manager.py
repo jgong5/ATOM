@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2024-2026, Advanced Micro Devices, Inc. All rights reserved.
 
+import os
 import array
 import logging
 from collections import deque
@@ -3969,8 +3970,16 @@ class BlockManager:
             self.kv.free(block_id)
 
     def deallocate(self, seq: Sequence):
-        for block_id in reversed(seq.block_table):
-            self.kv.free(block_id)
+        # jgong5/ATOM#5377 diagnostic, not for landing: the graded tree's ATOM_P1_PREFIX_DEMOTE_DECODE, a
+        # finished request's generated blocks to the evict-first end, tail first.
+        if os.environ.get("ATOM_P1_PREFIX_DEMOTE_DECODE") == "1" and seq.is_finished:
+            first_gen = seq.num_prompt_tokens // self.block_size
+            table = seq.block_table
+            for i in range(len(table) - 1, -1, -1):
+                self.kv.free(table[i], i >= first_gen)
+        else:
+            for block_id in reversed(seq.block_table):
+                self.kv.free(block_id)
         seq.num_cached_tokens = 0
         # The block table is gone, so nothing of this seq is hashed any more.
         # Covers preemption too, which frees through here and re-prefills.
