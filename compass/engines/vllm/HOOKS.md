@@ -9,6 +9,7 @@ attribute; none edits vLLM's source, and the fork
 |---|---|---|
 | `vllm.general_plugins` entry `compass` | `vllm/plugins/__init__.py` `load_general_plugins`, called in every process vLLM starts | `plugin.general`: `compass.core.hooks.install(CLOCK_MODULES)` |
 | `vllm.platform_plugins` entry `compass` | `vllm/platforms/__init__.py` `resolve_current_platform_cls_qualname` | `plugin.platform`: under a run, `plugin.Platform`, the ROCm platform answering the run's device, whose TP group communicator is vLLM's base one, on the group's CPU group, and which sets no device |
+| `backends["amd"].driver.is_active` in `triton.backends` | `vllm/triton_utils/importing.py`, which sets `HAS_TRITON` from it once, at import | `plugin._triton_amd_active`: under a run, Triton's AMD driver active before vLLM's ROCm platform is imported, so vLLM's own search picks the attention backend it picks on the device |
 | `time`, `monotonic`, `perf_counter` globals | each module `CLOCK_MODULES` lists with them | the run's clock |
 | `datetime` global, the module or its `datetime` class | `vllm/snapshot/runtime.py`, `vllm/usage/usage_lib.py` | the run's clock for `datetime.now`, `utcnow` and `today`: a snapshot manifest's `created_at`, a usage report's timestamp |
 | `zmq` global | `vllm/v1/engine/core.py`, `coordinator.py`, `core_client.py` | the engine core's, the coordinator's and the client's sockets; in `coordinator.py`, `plugin._CoordinatorZmq`, whose `Poller` starts the coordinator's run and polls on its LP clock |

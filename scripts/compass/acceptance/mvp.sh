@@ -127,7 +127,7 @@ auth=$!
 # outgrow Qwen3-8B's 40960 tokens of context.
 if [ "$engine" = vllm ]; then
     VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 setsid vllm serve "$work/model" --host 127.0.0.1 --port "$port" \
-        --worker-cls compass.engines.vllm.runner.Worker --enforce-eager --attention-backend ROCM_ATTN \
+        --worker-cls compass.engines.vllm.runner.Worker --enforce-eager \
         --max-model-len 262144 "$@" >server.log 2>&1 &
 else
     SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 setsid python3 -m sglang.launch_server \
