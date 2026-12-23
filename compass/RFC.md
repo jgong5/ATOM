@@ -324,7 +324,8 @@ The cut is an edit, not a copy. These are the edits the assignment assumes:
 - **Branches on later pull requests.** `measure_device.py` gains `--pp` in pull request 4,
   with the module it calls. The model walk's `walked`, which reads a run's arguments, comes
   in pull request 5. The tables of clock users, of commands and of environment writes gain a
-  row with each module they name.
+  row with each module they name. The table of clock reads counts two in ATOM's
+  `warmup_model`, where ours counts three: the third is in an edit that is not part of Compass.
 - **Tests on later stages' data.** Some test files have a stage-1 subject but use a fitted
   law, an operator graph or another later module as sample data. They are rewritten on the
   data of the pull requests so far.
@@ -513,7 +514,8 @@ what changes in the file:
   - `2`, `3` or `4`: that stage
   - `p`: a later pull request of stage 1. This is the fourth for the `--pp` cases of
     `test_measure_device.py` and `test_fit_device.py`, and the fifth for the one case of
-    `test_meta_build_device.py`, which starts a server
+    `test_meta_build_device.py`, which starts a server. `test_fit_device.py` also takes the
+    MI308X file as its sample where it took one that stage 1 does not bring
   - `d`: a device whose files stage 1 does not bring
   - `v`: the vLLM and SGLang adapters
 
