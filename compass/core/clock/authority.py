@@ -201,6 +201,13 @@ grows, so the stage may answer its own NER for a daemon deadline at or below
 it; and its own NER, as its TARs, may pass its ceiling up to the ceiling less
 the cycle term while its sends since the grant allow (`_replay`).
 
+An LP with members states a send floor as a whole: each member states its own
+with its TAR or NER, and the LP's is in force while every member's latest one
+states one, the least of them. As a quiet stage's, it covers every channel out
+of the LP, every channel in is a trigger, and a send logged under it, by any
+member, aborts the run. A decode group states one at a step every rank of it
+idles (the run file's ``decode_idle_floor``, `LPRuntime.advance_group`).
+
 Under `NER_WIDE` (opt-in), every engine LP with no offering channel into it
 (`ner_wide_lps`; engine-D of a prefill-decode run, a pipeline's later stages)
 gets the same for its NERs, without a floor: its grants with a ceiling carry

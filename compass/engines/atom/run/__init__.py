@@ -1095,6 +1095,10 @@ def spec() -> dict | None:
         raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
     if type(add := run.get(HOST_ADDITIVE, False)) is not bool:
         raise ValueError(f"{path}: {HOST_ADDITIVE} is {add!r}; it is true or false")
+    if type(floor := run.get(DECODE_IDLE_FLOOR, False)) is not bool:
+        raise ValueError(
+            f"{path}: {DECODE_IDLE_FLOOR} is {floor!r}; it is true or false"
+        )
     if "lmcache" in run:
         from atom.utils import envs
 
@@ -5243,7 +5247,10 @@ def engine_loop(engine_core):
                 run, engine_core, sections, k
             )
             clock.installed().unwinds = True
-            if run.get(DECODE_IDLE_FLOOR) is True and clock.installed().member is not None:
+            if (
+                run.get(DECODE_IDLE_FLOOR) is True
+                and clock.installed().member is not None
+            ):
                 clock.installed().idle_floor_owed = idle_floor_owed(engine_core)
         elif os.environ.get(parity.ENV):
             clock.stamp_input(engine_core)

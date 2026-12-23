@@ -358,7 +358,8 @@ class LPRuntime:
             import sys
 
             caller = sys._getframe(1)
-            if caller.f_code.co_name == "idle" and caller.f_globals.get("__name__") == __name__:
+            mine = caller.f_globals.get("__name__") == __name__
+            if mine and caller.f_code.co_name == "idle":
                 self.daemon_at = caller.f_locals.get("t_daemon", math.inf)
         if (
             self.finish_ch is not None
@@ -575,7 +576,8 @@ class LPRuntime:
         a send floor at its next metrics push (`daemon_at`): no send before
         it unless a message is released to the group."""
         reply = None
-        if (self.finish_ch is not None or self.idle_floor_owed is not None) and self.in_run:
+        reads = self.finish_ch is not None or self.idle_floor_owed is not None
+        if reads and self.in_run:
             import sys
 
             # `charge`'s own frame holds the reply, which it passes no further:
