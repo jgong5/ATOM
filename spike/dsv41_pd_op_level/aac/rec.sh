@@ -26,7 +26,7 @@ IP=$(ssh $SSHO "mi355-gpu-$PNODE" "$(declare -f src); src") DIP=$(ssh $SSHO "mi3
 [ -n "$IP" ] && [ -n "$DIP" ] || { echo "rec: no node address (P $IP, D $DIP)"; exit 1; }
 DON="ssh $SSHO mi355-gpu-$DNODE podman exec $DCONT"
 export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
-export WAIT_S=${WAIT_S:-1800} PYTHONPATH=$T STORE PREFILL_GPU=$P_GPU DECODE_GPU=$D_GPU RAILS=${RAILS:-14}
+export WAIT_S=${WAIT_S:-1800} PYTHONPATH=${SERVE_T:-$T} STORE PREFILL_GPU=$P_GPU DECODE_GPU=$D_GPU RAILS=${RAILS:-14}
 export PREFILL_KV_EXTRA="{\"proxy_ip\": \"$IP\"}" DECODE_KV_EXTRA="{\"proxy_ip\": \"$DIP\"}"
 export "CLOCK_PAIR_PREFIX_${DIP//./_}=ssh $SSHO mi355-gpu-$DNODE"
 UNIT=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"]["store_unit_bytes"])' "$CONFIG")
@@ -46,12 +46,17 @@ log() { echo "$(date -u +%FT%TZ) rec: $*" | tee -a "$OUT/rec.log"; }
 # --kv-over-network (the decode side's --on makes the KV link inter_node), and a point's files named
 # with _ for its : (AAC's NFS refuses a : in a name).
 # beside the tree's record.sh, whose _lib.sh and helpers it reads by its own directory (#5333's rec.sh)
-R2=$T/scripts/compass/pair/record_2node.sh
+# ST, the tree the servers run: SERVE_T, else T. Triton keys a kernel's cache by its source's path, so
+# servers of one tree path find the kernels an earlier start of that path compiled; a record or real
+# run from another tree's copy compiles them again while it serves (#5384, 12-23: 52 on P's first c128
+# real). The spike commits change no file a server runs, so one path serves every record and real.
+ST=${SERVE_T:-$T}
+R2=$ST/scripts/compass/pair/record_2node.sh
 sed -e 's/^flags=(--kv-over-network)$/eval "PO=($PREFILL_OWN)"; eval "DO=($DECODE_OWN)"\nflags=()/' \
     -e 's/--prefill --gpu "\$PREFILL_GPU" -- --model/--prefill --gpu "$PREFILL_GPU" "${PO[@]}" -- --model/' \
     -e 's/--decode --gpu "\$DECODE_GPU" -- --model/--decode --gpu "$DECODE_GPU" "${DO[@]}" -- --model/' \
     -e 's/\$D\/\$point/$D\/${point\/\/:\/_}/g; s/jit_\$point\.txt/jit_${point\/\/:\/_}.txt/g' \
-    -e 's/pts+=("\$point")/pts+=("${point\/\/:\/_}")/' "$T/scripts/compass/pair/record.sh" > "$R2"
+    -e 's/pts+=("\$point")/pts+=("${point\/\/:\/_}")/' "$ST/scripts/compass/pair/record.sh" > "$R2"
 for w in 'eval "PO=' '"${PO[@]}" -- --model' '"${DO[@]}" -- --model' '$D/${point//:/_}/dataset_mmap' 'jit_${point//:/_}.txt' 'pts+=("${point//:/_}")'; do
     grep -qF "$w" "$R2" || { log "record_2node.sh: the patch did not apply ($w)"; exit 1; }
 done
@@ -60,7 +65,7 @@ deploy() {
     read -ra PA <<< "$PREFILL_ARGS"
     read -ra DA <<< "$DECODE_ARGS"
     read -ra RA <<< "$ROUTER_ARGS"
-    "$T/scripts/compass/deploy.sh" "$1" record --store "$STORE" --prefill --gpu "$P_GPU" "${PO[@]}" -- --model "$MODEL" \
+    "$ST/scripts/compass/deploy.sh" "$1" record --store "$STORE" --prefill --gpu "$P_GPU" "${PO[@]}" -- --model "$MODEL" \
         "${PA[@]}" --decode --gpu "$D_GPU" "${DO[@]}" -- --model "$MODEL" "${DA[@]}" --router -- "${RA[@]}" > "$1.deploy.log" 2>&1 &
     DEPLOY=$!
     until [ -s "$1/server.json" ]; do
@@ -91,7 +96,7 @@ for step in "$@"; do
         ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((8 * UNIT)) >> "$OUT/smoke.store.log" 2>&1
         rm -rf "$OUT/smoke"
         if deploy "$OUT/smoke"; then
-            "$T/scripts/compass/client.sh" "$OUT/smoke" --agentx --concurrency 8 --duration 300 --stop > "$OUT/smoke.client.log" 2>&1
+            "$ST/scripts/compass/client.sh" "$OUT/smoke" --agentx --concurrency 8 --duration 300 --stop > "$OUT/smoke.client.log" 2>&1
             rc=$?
             kill -TERM $DEPLOY 2> /dev/null
             wait $DEPLOY
@@ -105,7 +110,7 @@ for step in "$@"; do
         mkdir -p "${R%/*}"
         ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
         if deploy "$R"; then
-            "$T/scripts/compass/client.sh" "$R" --agentx --concurrency "$c" --duration "$secs" --stop > "$R.client.log" 2>&1
+            "$ST/scripts/compass/client.sh" "$R" --agentx --concurrency "$c" --duration "$secs" --stop > "$R.client.log" 2>&1
             rc=$?
             ((rc == 0)) || kill -TERM $DEPLOY 2> /dev/null
             wait $DEPLOY || ((rc)) || rc=$?
