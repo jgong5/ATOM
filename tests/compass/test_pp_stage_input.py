@@ -23,6 +23,7 @@ from atom.compass.runner.pp_send import CarrierModel, StageSends
 from atom.utils.clock import LPRuntime
 from compass.cost.records import read
 from compass.engines.atom.topology import single_engine_table
+from compass.pricing.step.step_grid_plan import PP_MAX_INFLIGHT
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
 
 CARRIER = CarrierModel(1024, 2.0**-10, 2.0**-12, 2.0**-20, 2.0**-8)
@@ -344,6 +345,43 @@ def test_the_script_gates_every_stage_of_a_pipeline_record(tmp_path, capsys):
     assert "dp0 pp0 kind" in out and "dp0 pp1 kind" in out
 
 
+def pp2_cap4_record():
+    """`pp2_record` with its head keeping 4 forwards in flight, twice its
+    stages, as over ATOM's IPC boundary: its third and fourth entries wait for
+    no tokens, only for its device two forwards back, its ring's two slots."""
+    head, last = pp2_record()
+    head[2:] = [_line(n, t, (t, t), (t + 1, t + 2), t + 3, 10) for n, t in ((2, 11), (3, 21))]
+    for s in head[2:]:
+        s["batch"][0][0] += s["step"]
+    return head, last
+
+
+@pytest.mark.parametrize(
+    "record, stated", [(pp2_record, 2), (pp2_cap4_record, 4), (pp2_cap4_record, 2), (pp2_cap4_record, None)]
+)
+def test_the_script_gates_a_pipeline_at_the_cap_its_head_s_engine_file_states(
+    tmp_path, capsys, record, stated
+):
+    """Each record passes at the cap its head kept, its third entry waiting
+    for no tokens at twice the stage count; a head that kept twice it, gated at
+    the stage count, stated or not, enters it before that release."""
+    stages = record()
+    for name, steps in zip(("dp0", "pp1.dp0"), stages):
+        (tmp_path / f"{name}.jsonl").write_text(
+            "".join(json.dumps(s) + "\n" for s in steps)
+        )
+    if stated is not None:
+        engine = {"tensor_parallel_size": 1, PP_MAX_INFLIGHT: stated}
+        (tmp_path / "dp0.engine.json").write_text(json.dumps(engine))
+    if stated is None or record is pp2_cap4_record and stated == 2:
+        with pytest.raises(ValueError, match="stage 0 step 2 enters 9.000 ms before"):
+            recurrence.main(str(tmp_path))
+        return
+    assert recurrence.main(str(tmp_path)) == 0
+    for report in recurrence.pipeline(stages, cap=stated):
+        assert report["pass"] and report["total"] == pytest.approx(0, abs=1e-9)
+
+
 def test_a_stage_entered_before_its_release_is_refused_by_name():
     head, last = pp2_record()
     head[2]["t_enter_ns"] -= MS
@@ -529,6 +567,10 @@ def _record_last_stage(tmp_path, monkeypatch, pp):
     runner whose processor reads each output forward's tokens itself; the
     batches and the record directory."""
     batches = _drive(tmp_path / "simulated", monkeypatch, {0: [0]})[0][0]
+    # A stage's record states its head's cap, read from ATOM's PP engine core,
+    # whose import reads aiter's own parallel_state, not the stand-in below.
+    import atom.model_engine.pp_engine_core  # noqa: F401
+
     group = _Group()
     monkeypatch.setitem(
         sys.modules,

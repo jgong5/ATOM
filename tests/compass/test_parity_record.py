@@ -627,6 +627,35 @@ def test_a_record_states_a_replaying_state_transfer_only_and_keys_none(
     assert "replays_state" not in keyed_of(engine)
 
 
+@pytest.mark.parametrize(
+    "pp, stage, producer, cap", [(1, 0, False, None), (2, 1, False, 2), (4, 3, True, 8)]
+)
+def test_each_pipeline_stage_states_the_head_s_cap_on_forwards_in_flight_keying_none(
+    tmp_path, monkeypatch, pp, stage, producer, cap
+):
+    """A pipeline stage's engine file states the cap ATOM's head resolves: the
+    stage count, or twice it over the HIP IPC stage boundary, which a MiniMax-M3
+    P/D producer at PP4, one rank a stage, takes on gfx950. Off a pipeline it
+    states none."""
+    monkeypatch.setenv(ENV, str(tmp_path))
+    for name in ("ATOM_PP_IPC", "ATOM_PP_MAX_INFLIGHT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("aiter.jit.utils.chip_info.get_gfx_runtime", lambda: "gfx950")
+    config = _config(
+        pipeline_parallel_size=pp,
+        prefill_context_parallel_size=1,
+        sequence_parallel_size=1,
+    )
+    config.parallel_config.pipeline_parallel_rank = stage
+    if producer:
+        config.hf_config.architectures = ["MiniMaxM3SparseForConditionalGeneration"]
+        config.kv_transfer_config = {"kv_connector": "mooncake"}
+    record = _record(SimpleNamespace(rank=0, config=config)).path
+    engine = json.loads(record.with_suffix(".engine.json").read_text())
+    assert engine.get("pp_max_inflight") == cap
+    assert "pp_max_inflight" not in keyed_of(engine)
+
+
 def test_the_mixin_records_from_the_first_forward_after_construction(
     tmp_path, monkeypatch
 ):

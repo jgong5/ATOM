@@ -2352,9 +2352,14 @@ at the forward's call, its launch after `W_recv` waits for the metadata's arriva
 the tensors', and a non-last stage sends at its launch end (#1324).
 The gate charges a PP record's stages together, step by step, and predicts both waits
 between them that ATOM's stage loops hold outside the recurrence: the head's
-`recv_tokens` before it schedules, released at the last stage's exit of forward `n - pp`
+`recv_tokens` before it schedules, released at the last stage's exit of forward `n - c`
 or of a later output forward holding a request it schedules, and a downstream stage's
 `recv_metadata`, released at the head's call ([#1325](https://github.com/jgong5/ATOM/issues/1325)).
+`c` is the head's cap on forwards in flight, ATOM's `pp_max_inflight`: the stage count
+`pp`, twice it over the HIP IPC stage boundary, or `ATOM_PP_MAX_INFLIGHT`. A pipelined
+record's engine files state it, and a record without it reads `pp`
+([#4736](https://github.com/jgong5/ATOM/issues/4736)); R6's `forward_vars` ring keeps `pp`
+slots.
 On a machine spec's carriers it prices each send as `StageSends` does (`15` D91): the
 receive posted at the prepare end plus `W_recv`, the RCCL parts behind the previous
 frame's, the receiver's device end and its own send's hold, and a sender's device start
