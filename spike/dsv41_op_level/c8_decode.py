@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: MIT
+"""#5571: which op kinds price DeepSeek-V4.1's c8 decode target under its
+reals at rungs 1 and 2, from #5075's traced c8 window.
+
+    PYTHONPATH=<tree> python3 -P c8_decode.py price --record REC --kernels MAP \
+        --out FILE.jsonl RUN_FLAGS... -- ATOM_ARGS...
+    python3 c8_decode.py table NAME=FILE.jsonl [NAME=FILE.jsonl ...] [--record REC]
+
+``price`` (in the tree's container, with a store): each rank's forwards in
+REC's kineto traces (REC/trace, or --traces) are aligned to its record lines as #5075's
+`trace_attr.py` aligns them: the first step where every rank's token run
+matches, the best forward-to-forward interval fit among those. Each decode
+step at rung 1 or 2 is kept at its gated rank, the running rank whose price
+is largest: its target kernels' device seconds by op kind (MAP, `kernel_map.py`:
+kernel name to the op kind whose points launch it most), each collective's
+wait for the last rank to reach it apart; and its price by op kind, the
+backend `run.op_graph` builds from RUN_FLAGS (`--reach` for Ruling (a)).
+One JSON line per step. ``table`` (stdlib): per rung and op kind, in situ
+seconds, their share, each NAME's priced seconds and in situ over priced;
+with REC, the window's d_target p50 over the same record's outside it, per
+rung and ranks running (the profiler's cost).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+WAIT = "(collective wait for the peers)"
+RUNGS = (1, 2)
+
+
+def kind_of(term: str) -> str:
+    return term.removeprefix("op.").removesuffix(".price_list")
+
+
+def decoding(line: dict) -> bool:
+    return (
+        not line["is_dummy_run"]
+        and bool(line.get("rows"))
+        and all(r[2] for r in line["rows"])
+    )
+
+
+def aligned(traces: Path, lines: list[list[dict]]) -> dict:
+    """{step: {rank: (forward, line)}} over the window `traces` hold."""
+    from compass.engines.atom.parity import busy
+
+    traces = sorted(traces.rglob("*.pt.trace.json.gz"))
+    fs = {
+        int(re.search(r"dp(\d+)_tp", str(t)).group(1)): busy.forwards(t) for t in traces
+    }
+    n = min(len(f) for f in fs.values())
+    probe = min(60, n)
+    starts = None
+    for r, f in fs.items():
+        toks = [
+            0 if x["is_dummy_run"] else sum(w[0] for w in x.get("rows") or [])
+            for x in lines[r]
+        ]
+        want = [x["tokens"] for x in f[:probe]]
+        here = {k for k in range(len(toks) - probe + 1) if toks[k : k + probe] == want}
+        starts = here if starts is None else starts & here
+
+    def misfit(k):
+        f, ls = fs[min(fs)], lines[min(fs)]
+        m = min(200, n - 1, len(ls) - k - 1)
+        dt = [
+            abs(
+                (f[i + 1]["run"] - f[i]["run"]) * 1e3
+                - (ls[k + i + 1]["t_enter_ns"] - ls[k + i]["t_enter_ns"])
+            )
+            for i in range(m)
+        ]
+        return sum(dt) / max(m, 1)
+
+    k = min(starts, key=misfit)
+    print(
+        f"window: {n} forwards a rank from line {k}, {len(starts)} token matches",
+        flush=True,
+    )
+    out = defaultdict(dict)
+    for r, f in fs.items():
+        for fwd, line in zip(f[:n], lines[r][k:]):
+            out[line["step"]][r] = (fwd, line)
+    return out
+
+
+def in_situ(group: dict, rank: int, kmap: dict) -> tuple[dict, float]:
+    """`rank`'s target kernel seconds by op kind, its collective waits apart,
+    and the union of its target kernels' spans."""
+    from compass.engines.atom.parity import busy
+
+    kernels = {
+        r: [k for k in f["kernels"] if k[3] == "target" and k[4] != "d_draft_kv_ns"]
+        for r, (f, _) in group.items()
+    }
+    calls = {
+        r: [k for k in ks if busy.COLLECTIVE.search(k[5])] for r, ks in kernels.items()
+    }
+    # a rank's n-th collective starts in effect when the last rank reaches it
+    starts = {}
+    if len({len(c) for c in calls.values()}) == 1:
+        for i, k in enumerate(calls[rank]):
+            starts[id(k)] = min(max(k[0], max(c[i][0] for c in calls.values())), k[1])
+    kinds = defaultdict(float)
+    for k in kernels[rank]:
+        start = starts.get(id(k), k[0])
+        kinds[WAIT] += (start - k[0]) / 1e6
+        kinds[kmap.get(k[5], "unmapped: " + k[5][:60])] += (k[1] - start) / 1e6
+    spans, total, end = sorted((k[0], k[1]) for k in kernels[rank]), 0.0, None
+    for a, b in spans:
+        total += max(0, b - max(a, end if end is not None else a))
+        end = b if end is None else max(end, b)
+    return dict(kinds), total / 1e6
+
+
+def price(argv: list[str]) -> None:
+    split = argv.index("--")
+    p = argparse.ArgumentParser(prog="c8_decode.py price")
+    p.add_argument("--record", required=True)
+    p.add_argument("--traces", help="the kineto traces' directory, default REC/trace")
+    p.add_argument("--kernels", required=True)
+    p.add_argument("--out", required=True)
+    from compass.engines.atom.drive import runfile
+
+    runfile.add_arguments(p)
+    args, atom_args = p.parse_args(argv[:split]), argv[split + 1 :]
+    from compass.cost.json_file import read_json, read_jsonl
+    from compass.cost.resolver import CostRefused
+    from compass.engines.atom import run as compass_run
+    from compass.engines.atom.drive import run as drive_run
+    from compass.pricing.step import step_labels
+
+    kmap = {
+        k: max(v, key=v.get)
+        for k, v in json.loads(Path(args.kernels).read_text()).items()
+    }
+    record = Path(args.record)
+    run = runfile.build(args, atom_args)
+    machine = compass_run._machine(run)
+    config = drive_run._config(atom_args, machine.value("device.arch"))
+    env = read_json(record / "steps" / "dp0.engine.json")["env"]
+    backend = compass_run.op_graph(
+        {**run, compass_run.ATOM_ARGS: list(atom_args)},
+        config,
+        machine,
+        1,
+        lazy={},
+        env=env,
+    )
+    ranks = sorted((record / "steps").glob("dp[0-9].jsonl"))
+    lines = [read_jsonl(r) for r in ranks]
+    views = [
+        {s.step: s.view for s in samples}
+        for samples, _ in step_labels.label_run(ranks, spans=[])
+    ]
+    with open(args.out, "w") as out:
+        for step, group in sorted(
+            aligned(Path(args.traces or record / "trace"), lines).items()
+        ):
+            running = {r: line for r, (_, line) in group.items() if decoding(line)}
+            if (
+                len(group) < len(lines)
+                or not running
+                or any(
+                    not decoding(x) and not x["is_dummy_run"] for _, x in group.values()
+                )
+            ):
+                continue
+            rung = max(x.get("rung") or 0 for x in running.values())
+            if rung not in RUNGS:
+                continue
+            try:
+                costs = {r: backend.price(views[r][step]) for r in running}
+            except (CostRefused, KeyError) as refused:
+                print(f"step {step} not priced: {refused}"[:300], flush=True)
+                continue
+            top = max(costs, key=lambda r: costs[r].target_seconds)
+            priced = defaultdict(float)
+            for t in costs[top].terms:
+                if not t.name.startswith("draft_kv "):
+                    priced[kind_of(t.name)] += t.seconds
+            kinds, busy_s = in_situ(group, top, kmap)
+            line = running[top]
+            out.write(
+                json.dumps(
+                    {
+                        "step": step,
+                        "rung": rung,
+                        "ran": len(running),
+                        "rank": top,
+                        "ctx": max(w[1] for w in line["rows"]),
+                        "moe_tokens": line.get("moe_tokens"),
+                        "real_s": min(x["d_target_ns"] for x in running.values()) / 1e9,
+                        "d_target_s": line["d_target_ns"] / 1e9,
+                        "busy_s": busy_s,
+                        "priced_s": costs[top].target_seconds,
+                        "in_situ": kinds,
+                        "priced": dict(priced),
+                    }
+                )
+                + "\n"
+            )
+
+
+def table(argv: list[str]) -> None:
+    p = argparse.ArgumentParser(prog="c8_decode.py table")
+    p.add_argument("priced", nargs="+", metavar="NAME=FILE")
+    p.add_argument("--record")
+    args = p.parse_args(argv)
+    runs = {
+        n: [json.loads(t) for t in Path(f).read_text().splitlines()]
+        for n, f in (a.split("=", 1) for a in args.priced)
+    }
+    first = next(iter(runs.values()))
+    for rung in RUNGS:
+        rows = [x for x in first if x["rung"] == rung]
+        if not rows:
+            continue
+        situ = defaultdict(float)
+        for x in rows:
+            for k, v in x["in_situ"].items():
+                situ[k] += v
+        priced = {n: defaultdict(float) for n in runs}
+        for n, xs in runs.items():
+            for x in (x for x in xs if x["rung"] == rung):
+                for k, v in x["priced"].items():
+                    priced[n][k] += v
+        whole = sum(situ.values())
+        real, busy_s = sum(x["real_s"] for x in rows), sum(x["busy_s"] for x in rows)
+        print(
+            f"\nrung {rung}: {len(rows)} steps; real (gated d_target) {real:.3f} s, gated rank's kernels {whole:.3f} s, busy {busy_s:.3f} s"
+        )
+        for n, xs in runs.items():
+            got = [x for x in xs if x["rung"] == rung]
+            err = [x["priced_s"] / x["real_s"] - 1 for x in got]
+            print(
+                f"  {n}: priced {sum(x['priced_s'] for x in got):.3f} s, total {sum(x['priced_s'] for x in got) / real - 1:+.1%}, p50 {statistics.median(err):+.1%}"
+            )
+        print(
+            "  kind | in situ s | share | "
+            + " | ".join(f"{n} priced s | in situ over {n}" for n in runs)
+        )
+        for k in sorted(
+            set(situ) | {k for d in priced.values() for k in d},
+            key=lambda k: -situ.get(k, 0),
+        ):
+            if (
+                max([situ.get(k, 0)] + [d.get(k, 0) for d in priced.values()])
+                < 0.002 * whole
+            ):
+                continue
+            cells = [
+                f"{priced[n].get(k, 0):.4f} | "
+                + (f"{situ.get(k, 0) / priced[n][k]:.2f}" if priced[n].get(k) else "-")
+                for n in runs
+            ]
+            print(
+                f"  {k[:70]} | {situ.get(k, 0):.4f} | {situ.get(k, 0) / whole:.1%} | "
+                + " | ".join(cells)
+            )
+    if args.record:
+        window = {x["step"] for x in first}
+        lo, hi = min(window), max(window)
+        held = defaultdict(lambda: ([], []))
+        for path in sorted(Path(args.record, "steps").glob("dp[0-9].jsonl")):
+            for t in path.read_text().splitlines():
+                x = json.loads(t)
+                if decoding(x) and x.get("rung") in RUNGS:
+                    held[x["rung"]][not lo <= x["step"] <= hi].append(
+                        x["d_target_ns"] / 1e6
+                    )
+        print(
+            "\nrung | window d_target p50 ms (lines) | outside p50 ms (lines) | window over outside"
+        )
+        for rung, (a, b) in sorted(held.items()):
+            if a and b:
+                print(
+                    f"{rung} | {statistics.median(a):.3f} ({len(a)}) | {statistics.median(b):.3f} ({len(b)}) | {statistics.median(a) / statistics.median(b):.3f}"
+                )
+
+
+if __name__ == "__main__":
+    {"price": price, "table": table}[sys.argv[1]](sys.argv[2:])
