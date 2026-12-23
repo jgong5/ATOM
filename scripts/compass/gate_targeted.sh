@@ -229,7 +229,9 @@ if [ "${#RUN[@]}" -gt 0 ]; then
         [ "$JOBS" -le "${#MAIN[@]}" ] || JOBS=${#MAIN[@]}
         [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
             compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
-        mapfile -t PACK < <(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}")
+        PACKED=$(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}") ||
+            finish 94 "gate_units.py could not price the selected files by cpu_gate_durations.txt; the files outside cpu_gate_alone.txt were not run"
+        mapfile -t PACK <<<"$PACKED"
         PIDS=()
         for ((j = JOBS - 1; j >= 0; j--)); do
             mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")

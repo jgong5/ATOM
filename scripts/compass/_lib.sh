@@ -601,7 +601,8 @@ DEFAULT_COMPILE_SHARDS=3
 # tests that TABLE names (gate_units.py), dealt to processes 0..N-1 longest
 # first, a group of units together, each to the process with the fewest
 # seconds so far by TABLE, then the fewest units. An unlisted file, or every
-# file when TABLE is unreadable, counts 0.
+# file when TABLE is unreadable, counts 0. Fails, under the caller's pipefail,
+# when gate_units.py does.
 compass_pack() {
     local table=$1 n=$2
     shift 2

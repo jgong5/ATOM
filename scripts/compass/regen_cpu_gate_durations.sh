@@ -6,7 +6,8 @@
 # per test file, the setup, call and teardown pytest reports for its tests
 # (pytest leaves out a phase under 5 ms), or per group of its tests for a
 # tests/compass file over its share of DEFAULT_SHARDS processes, or tests/compile_only
-# file over its share of DEFAULT_COMPILE_SHARDS (gate_units.py).
+# file over its share of DEFAULT_COMPILE_SHARDS (gate_units.py, also loaded into
+# the run as a plugin, so the groups follow pytest's fixtures).
 # Run it as the gate runs, in the CPU container on a snapshot with no other gate
 # beside it, so the seconds are read under the gate's own load, and again when a
 # test file's time moves or a split file gains a test.
@@ -19,7 +20,7 @@ ROOT=$(compass_tree_root) || exit $?
 OUT=$ROOT/scripts/compass/cpu_gate_durations.txt
 LOG=$(mktemp) || exit 96
 trap 'rm -f "$LOG" "$OUT.tmp"' EXIT
-env -u COMPASS_GATE_SELECT "$ROOT/scripts/compass/gate_cpu.sh" --durations=0 "$@" | tee "$LOG"
+env -u COMPASS_GATE_SELECT "$ROOT/scripts/compass/gate_cpu.sh" --durations=0 -p scripts.compass.gate_units "$@" | tee "$LOG"
 grep -qx 'pytest: rc=0' "$LOG" || { echo "regen: pytest was not green; $OUT left untouched" >&2; exit 1; }
 {
     printf '# Seconds per test file, or per group of its tests, in the CPU gate, by which\n'

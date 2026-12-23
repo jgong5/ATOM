@@ -279,8 +279,24 @@ others() {
 }
 CPACK=()
 RPACK=()
-[ "$SHARDS" -eq 0 ] || mapfile -t CPACK < <(compass_pack "$DURATIONS" "$SHARDS" "${CF[@]}")
-[ "$RS" -eq 1 ] || mapfile -t RPACK < <(compass_pack "$DURATIONS" "$RS" "${RF[@]}")
+# A unit gate_units.py leaves unprinted would run in every process, so a pack
+# it cannot price fails the gate.
+if [ "$SHARDS" -gt 0 ]; then
+    PACKED=$(compass_pack "$DURATIONS" "$SHARDS" "${CF[@]}") ||
+        finish 94 "gate_units.py could not price tests/compass by $DURATIONS; pytest was not run"
+    mapfile -t CPACK <<<"$PACKED"
+fi
+if [ "$RS" -gt 1 ]; then
+    PACKED=$(compass_pack "$DURATIONS" "$RS" "${RF[@]}") ||
+        finish 94 "gate_units.py could not price the rest of tests/ by $DURATIONS; pytest was not run"
+    mapfile -t RPACK <<<"$PACKED"
+fi
+KPACK=()
+if [ "$CS" -gt 1 ]; then
+    PACKED=$(compass_pack "$DURATIONS" "$CS" "${KF[@]}") ||
+        finish 94 "gate_units.py could not price $COMPASS_COMPILE_SUITE by $DURATIONS; pytest was not run"
+    mapfile -t KPACK <<<"$PACKED"
+fi
 PIDS=()
 for ((s = 0; s < SHARDS; s++)); do
     others "$s" "${CPACK[@]}"
@@ -301,8 +317,6 @@ for ((a = 0; a < ${#ALONE[@]}; a++)); do
     python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider -rfE "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
     PIDS+=($!)
 done
-KPACK=()
-[ "$CS" -le 1 ] || mapfile -t KPACK < <(compass_pack "$DURATIONS" "$CS" "${KF[@]}")
 KPIDS=()
 for ((k = 0; k < CS; k++)); do
     others "$k" "${KPACK[@]}"
