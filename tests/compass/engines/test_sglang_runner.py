@@ -30,7 +30,6 @@ M = "sglang.srt.managers."
 CONTROLLER = M + "data_parallel_controller.DataParallelController."
 #: Each hook `general` registers under a run: its target and hook type.
 REGISTERED = [
-    (CONTROLLER + "__init__", "before"),
     (CONTROLLER + "__init__", "around"),
     (CONTROLLER + "event_loop", "replace"),
     (M + "io_struct.sock_recv", "replace"),
@@ -44,7 +43,6 @@ REGISTERED = [
 ]
 #: The registrations whose hook is a function of the plugin's, by name.
 NAMED = {
-    (CONTROLLER + "__init__", "before"): "check_dispatch",
     (CONTROLLER + "event_loop", "replace"): "_controller_loop",
     (M + "io_struct.sock_recv", "replace"): "_sock_recv",
     (

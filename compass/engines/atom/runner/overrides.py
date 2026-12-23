@@ -1197,9 +1197,7 @@ def _resident(readings: DeviceReadings, config: Any) -> int:
             f"{PAGE_BOUND}; take them again with compass measure memory, or pass "
             "--index-cache-dtype fp8, whose workspace does not read it."
         )
-    held = ("weights", "buffers", "load residue")
-    resident = sum(t.nbytes for t in readings.peak_torch.terms if t.name in held)
-    return resident + (readings.page_bound.nbytes if fp4 else 0)
+    return readings.loaded + (readings.page_bound.nbytes if fp4 else 0)
 
 
 def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:

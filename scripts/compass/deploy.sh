@@ -52,7 +52,9 @@
 #                  (`runfile.deployment`). run refuses --prefill and --decode, a worker more to
 #                  choose, and --max-concurrent-requests and
 #                  --rate-limit-tokens-per-second, a limiter on the wall
-#                  clock; it sets --request-timeout-secs,
+#                  clock, and a --backend (or --runtime) other than atom, or
+#                  none: atomesh's default is SGLang's, and Compass simulates
+#                  ATOM's PD dispatches alone; it sets --request-timeout-secs,
 #                  --prepare-queue-timeout-ms, --prepare-timeout-ms and
 #                  --prepare-queue-capacity
 #                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS; with

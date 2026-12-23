@@ -255,28 +255,20 @@ class _CoordinatorZmq:
 
 
 class _Poller(clock.WrappedPoller):
-    """The coordinator's poller: a poll is an idle point until a channel
-    socket's arrival or its timeout on the LP clock, as `WrappedSocket.poll`'s.
-    A socket no channel carries is not polled."""
+    """The coordinator's poller: a poll is the clock owner's `owner_poll` over
+    its channel sockets. A socket no channel carries is not polled."""
 
     def register(self, sock, flags: int = zmq.POLLIN) -> None:
         if isinstance(sock, clock.WrappedSocket):
             self.socks.append(sock)
 
     def poll(self, timeout: int | None = None) -> list[tuple]:
-        rt = self.rt
-        bound = math.inf if timeout is None else rt.now + timeout / 1000.0
-        while True:
-            for s in self.socks:
-                s.settle()
-            ready = [(s, zmq.POLLIN) for s in self.socks if s.ready()]
-            if ready or rt.now >= bound:
-                return ready
-            rt.next_event(bound if rt.holds_work() else math.inf, bound)
-            if rt.now == math.inf:
-                # The run is over, and a clock read would raise: vLLM stops
-                # the coordinator with the server.
-                threading.Event().wait()
+        ready = clock.owner_poll(self.rt, self.socks, timeout)
+        if self.rt.now == math.inf:
+            # The run is over, and a clock read would raise: vLLM stops
+            # the coordinator with the server.
+            threading.Event().wait()
+        return [(s, zmq.POLLIN) for s in ready]
 
 
 def _no_send_floor() -> None:
