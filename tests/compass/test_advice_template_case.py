@@ -21,7 +21,7 @@ import pytest
 from test_advice_space_store import entries
 from test_advice_template_budget import SPACES
 
-from compass.tools.advice import layouts, space
+from compass.tools.advice import space
 
 STEP_LINEAR = SPACES / "minimax-m31-case-c64-mi355x-pit2.json"
 STEP_ROOFLINE = SPACES / "minimax-m31-case-c64-roofline-mi355x-pit2.json"
@@ -56,8 +56,11 @@ def test_each_pair_holds_its_prefill_world_s_store_entry(tmp_path, path):
     assert expansion["slo"] == {"max_ttft_p90_s": 5}
     assert expansion["calibration_config"] == "m31"
     assert {point["concurrency"] for point in points} == {64}
+    # The Store's writer ranks of a prefill: 1 under attention DP, else TP,
+    # times PP.
     world = {
-        one["name"]: layouts.Layout(**one["values"]).store_world
+        one["name"]: (1 if one["values"]["dp_attention"] else one["values"]["tp"])
+        * one["values"]["pp"]
         for one in laid["prefill"]
     }
     held = {}
