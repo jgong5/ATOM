@@ -34,7 +34,8 @@ script before a container starts, naming the file. Without the branch the
 engine is the image's own.
 
 A container of that name already present is refused; remove it yourself to
-start again.
+start again. `MVP_RUN_ARGS`, a word list, is added to its `docker run`
+(`mvp_compare.sh` passes the GPUs there).
 
 ## `mvp.sh vllm|sglang tp1|tp2|dp2`
 
@@ -72,6 +73,38 @@ container. `TRACES` is cc-traces-256k's `traces.jsonl`. `SESSIONS` (default
 `DURATION_S`, and each process has to leave once aiperf has. `OUT` (default a new temporary directory) gets
 `clock_scan.txt` and each run's directory, `run1` and `run2`, with its run
 file, logs, aiperf's artifacts and step table.
+
+## `mvp_compare.sh vllm|sglang tp1|tp2|dp2`
+
+```
+GPUS=0 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> scripts/compass/acceptance/mvp_compare.sh vllm tp1
+GPUS=2,3 MVP_CONTAINER=my_sglang MODEL=... TRACES=... scripts/compass/acceptance/mvp_compare.sh sglang dp2
+```
+
+Prints a table of TTFT p90, TPOT p90, request throughput and output token
+throughput, simulated beside real, then `MVP_COMPARE_RC=<rc>`. No threshold.
+
+Run it on the docker host of an MI308X node. It first runs `mvp.sh` with the
+same arguments; its `run1` is the simulated side. Then it serves Qwen3-8B for
+real on the GPUs `GPUS` names (`HIP_VISIBLE_DEVICES`, as many as the width)
+in `MVP_GPU_CONTAINER` (default `<MVP_CONTAINER>_gpu`), which `mvp_env.sh`
+makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
+`compass_harness` are uninstalled from it, so the engine and aiperf run as
+they ship and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
+flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
+sides differ only in the worker and the clock. The metrics are the ones
+`compass.tools.validate.runs` grades; a stat missing from either export, or a
+failed request on either side, fails the run.
+
+`MODEL` is Qwen3-8B's directory with its weights. Its `config.json` must state
+a rope that covers the servers' 262144 tokens, such as YaRN at factor 8 over
+32768 positions (`"rope_scaling": {"rope_type": "yarn", "factor": 8.0,
+"original_max_position_embeddings": 32768}`, Qwen's long-context recipe); the
+script refuses one that does not. Both sides read that file. Without it, a real
+vLLM forward past 40960 positions faults the GPU. `TRACES`, `SESSIONS`,
+`DURATION_S` and `WAIT_S` are `mvp.sh`'s. `OUT` (default a new temporary
+directory) gets `sim`, `mvp.sh`'s output, and `real`, the real run's directory
+with its logs and aiperf's artifacts.
 
 ## `roofline_nogpu.sh [--device D]`
 
