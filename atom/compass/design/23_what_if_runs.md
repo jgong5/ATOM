@@ -14,7 +14,10 @@ Revised 2026-12-23 for the design issue [#5483](https://github.com/jgong5/ATOM/i
 D176 to D181 simulate atomesh's gRPC Session transport, so S1's arm A runs as LLM-Booster#945
 ran it, for [#5469](https://github.com/jgong5/ATOM/issues/5469) under the
 [Ruling on #5333](https://github.com/jgong5/ATOM/issues/5333#issuecomment-7976240701); their
-code is cited at `7ffeed6018`, and the prototype they port at `86f23b5aa3`.
+code is cited at `7ffeed6018`, and the prototype they port at `86f23b5aa3`. Revised again
+2026-12-23 for the design issue [#5499](https://github.com/jgong5/ATOM/issues/5499): D180
+names the tree #5503 records on and #5469 simulates on once the head leaves #5333's ATOM
+digest, its code cited at `2e30fdff32`.
 
 What ATOM's settings do and what each costs in Compass is the
 [`compass-config-whatif`](../../../.claude/skills/compass-config-whatif/SKILL.md) skill's,
@@ -164,16 +167,22 @@ decode `round_robin`; DS is prefill `dp_sticky`; B+4096 is B with the prefill si
 ### S1g. Arm A over atomesh's gRPC Session
 
 ```
-  calibration at the head, once (D180)
+  the tree (D180): B, the newest integration commit at #5333's atom_digest
+    32561f57a52c, plus a port of each landed PR the spike consumes;
+    digest.py prints that digest before any lease
+    |
+    v
+  calibration at #5333's ATOM, once (D180)
     deploy.sh record, router --atom-grpc-session --fastokens-models '*',
       P DEP2 + D DEP8 on two AAC nodes, AgentX c512 900 s
       frontends: steps/grpc.stamps   router: router.stamps   clock pairs
-    compass fit host -> P entry: grpc_*, grpc_relay, hops, router_queue (D179)
-                        D entry: grpc_*, hops
+    compass fit host, at its own head, keyed at the record's digest
+      -> P entry: grpc_*, grpc_relay, hops, router_queue (D179)
+         D entry: grpc_*, hops
     |
     v
-  deploy.sh run, arm A's router arguments; run file: grpc, router_in_s,
-    router_queue from P's entry; #5333's step laws, Store entry, link
+  deploy.sh run on the tree, arm A's router arguments; run file: grpc,
+    router_in_s, router_queue from P's entry; #5333's step laws, Store entry, link
     |
   traffic --http, tracestate--> router LP (D178)
                                  request turn: parse, render, encode, pick;
@@ -689,7 +698,7 @@ router's CPU is no switch, which amends D168's row.
   `COMPASS_ROUTER_QUEUE_PARAMS`, unkeyed, so HTTP bench values could price a gRPC run
   unseen.
 
-### D180. A gRPC record at the head fits the Session's host terms
+### D180. A gRPC record at #5333's ATOM fits the Session's host terms
 
 A gRPC host entry prices `grpc_intake {fixed_s, per_token_s}` at a request's turn, the
 loop's other work a request fitted into it; `grpc_prep {fixed_s, per_token_s}`, the
@@ -703,10 +712,10 @@ frontend serving `--grpc-port`, which `compass record` assigns and names as `ser
 `grpc_url`, and from `router.stamps`, written by atomesh under `ATOM_COMPASS_ROUTER_STAMPS`,
 which `deploy.sh record` sets for a gRPC router; `compass record` refuses
 `ATOM_GRPC_DECODE_KV_OUTPUT=1`, which changes D's outputs. #5469's record is S1's pair under
-arm A's gRPC router, at the head on AAC: P DEP2 and D DEP8 on two nodes in one `-g 2,8`
-lease, AgentX c512 for 900 s, every engine argument and variable as #5333's calibration
-plus arm A's gRPC one, `ATOM_GRPC_ROUTER_PREFIX_HASH=1` on P and D, its run list posted as a
-record; S1g's simulated run sets the same. The entry names its record's
+arm A's gRPC router, on AAC at #5333's ATOM (*The tree*, below): P DEP2 and D DEP8 on two
+nodes in one `-g 2,8` lease, AgentX c512 for 900 s, every engine argument and variable as
+#5333's calibration plus arm A's gRPC one, `ATOM_GRPC_ROUTER_PREFIX_HASH=1` on P and D, its
+run list posted as a record; S1g's simulated run sets the same. The entry names its record's
 `ATOM_GRPC_ROUTER_PREFIX_HASH`, which decides whether `_preprocess` hashes each prompt or
 takes the router's chain, and a gRPC run whose servers set another is refused by name.
 brecAx2 fits nothing and stays the graded run.
@@ -749,6 +758,53 @@ brecAx2 fits nothing and stays the graded run.
 - Rejected: fit from brecAx2's own stamps, which it holds: no GPU, but a re-key across
   digest and host CPU that the owner ruled out for S1, and the graded run pricing itself.
   Also rejected: the HTTP terms refitted on a gRPC record, naming code a Session never runs.
+
+**The tree (#5499).** #5503 records and #5469 simulates at #5333's ATOM, `atom_digest`
+`32561f57a52c` (X), at which #5333's step laws, host laws and memory readings are keyed,
+wherever the head has moved. Each spike cuts its branch from B, the newest commit of
+`feature/atomcompass_new` at X when the spike starts: the tip while the tip holds X, else
+the first parent of the first commit that moved the digest. Each landed PR that the
+spike's `Depends on` lines reach, directly or through their own, and that B lacks is a port
+on that branch: its squash commit cherry-picked whole, in landing order, the commit naming
+the landed commit and PR and stating that `atom_digest` is unchanged, as `22` D154's ports
+onto its pin do. A port that conflicts takes the landed commit it needs as a port too,
+named. Nothing is merged: a task branch's parents carry whatever moved the digest. Before
+the spike takes the lease its record or run uses, `scripts/compass/pair/digest.py` prints X
+for the tree commit, run as `scripts/compass/PD_CONFIG_SEARCH.md` (*Simulating your own
+ATOM tree*) runs it: over the commit's `atom/` and `compass/core` runtime and shims from
+`git archive`, with the tree's own `compass/engines/atom/run/__init__.py`. The run list
+names the tree commit, B, each port and X. #5503's record then shows X as each instance's
+`run.json` `host_key.atom` before #5505 fits. #5505 fits at its own head, and the code
+tasks develop and land at the integration branch as cut. A change a spike needs that moves
+the digest is not ported: it is a re-pin, #5333's pair calibrated again at a new pin, which
+the owner decides.
+
+- Basis. The owner's [Ruling (c) on #5470](https://github.com/jgong5/ATOM/issues/5470#issuecomment-7977528385)
+  lands it at the integration branch, off PD's critical path, where its launchers in
+  `atom/models/deepseek_v41/mono/` move the digest, while topic 22's work keeps its pin;
+  `22` D154 keeps a pin and its ports, and leaves a re-pin to the owner; README principle
+  10 (costly measurements reused, stated where used); agent-team's default principle
+  *Measure first; prefer two-way doors* (no GPU spent, and a recalibration stays open).
+  code: `compass/engines/atom/drive/runfile.py: law_readings` looks laws up at the run's
+  own `run.atom_source()`, so #5469 at another digest refuses on the CPU, while nothing
+  refuses a record at another digest, whose fit would key the gRPC entries apart from
+  #5333's step laws; `compass/pricing/step/fit/samples.py` takes each record's `run.json`
+  `host_key`, by whose `atom` `fit/host.py` keys the entry, so a fit at any head keys G4's
+  entries at X; `digest.py` and `compass/engines/atom/run/__init__.py:
+  committed_atom_digest` read a commit's digest with no GPU. #5333 calibrated at
+  `557e58f305`; since then the digest's inputs changed only inside names `COMPASS_ONLY`
+  lists, and `digest.py` prints X at `2e30fdff32`. D154's ports are commits on `task-5075`
+  and `task-5384`, each naming its landed PR.
+- Rejected: recalibrate #5333's pair at the moved head. About 4.2 h of 10-card AAC leases
+  and fits over about 11 h of CPU-only leases by #5333's run records, while AAC cards are
+  scarce, for an ATOM change whose every launch, by #5470's exit criterion, packs what it
+  packed before; and it still needs a pin, since the head can move again between the
+  calibration, the record and the run. Also rejected: re-key #5333's laws, which the owner's answer 3 on #5150 rules out
+  for S1; a base fixed now, which makes every G PR landing while the head still holds X a
+  port; and the tip less the commits that moved the digest (their revert, or
+  `PD_CONFIG_SEARCH.md`'s aligned tree): one commit per mover instead of a port per PR, but
+  the tip's Compass, written against the moved ATOM, then runs on X's, a mismatch only a
+  run or the CPU gate shows, and a mover that Compass later adapts to does not revert alone.
 
 ### D181. One bootstrap patch hooks ATOM's gRPC server; atomesh takes the router's calls
 
@@ -835,13 +891,13 @@ and D33's, and README's scope rows "API server, tokenizer" and "Atomesh router".
 client export's clock axes; the skill's assumption switches and its rename; S1 and S2.
 For #5469: simulated P/D servers answering atomesh's gRPC Session, its carriers, the router
 LP on the gRPC P/D path with its queue, the gRPC host terms, their stamps, fit and record,
-and arm A over gRPC against brecAx2 (S1g).
+and arm A over gRPC against brecAx2 (S1g), the record and the run at #5333's ATOM (D180).
 
 **Non-goals.** ATOM settings Compass refuses or leaves unverified (D164),
 `--engine-decode-rank` and `agentic` among them; over gRPC, early handoff, chunked
 transfer and a stream bypass (D178), Generate calls and a single server; S1's fan rerun
-over gRPC; a perfect-routing upper bound,
-which LLM-Booster#945 asked for on 2026-12-17 (the owner on #5150, answer 1); LLM-Booster#841's fixed and
+over gRPC; #5333's pair recalibrated at a head past its digest (D180); a perfect-routing
+upper bound, which LLM-Booster#945 asked for on 2026-12-17 (the owner on #5150, answer 1); LLM-Booster#841's fixed and
 per-token split (D167); Store or link factors (D168); a `compass whatif` command and
 what-if blocks in a space (D163); any change in jgong5/atom_profiling_skills.
 
@@ -874,12 +930,12 @@ the task that wires it (`Wired by`):
 | G1 a frontend's gRPC record stamps (D180, D181) | Python | `compass/engines/atom/run/` (a stamps module, armed by `_record_host`), `compass/engines/atom/drive/serve.py`, `compass/engines/atom/drive/record.py`, `compass/engines/atom/HOOKS.md` | 600 / 700 | `compass record` of a server with `--grpc-port` names `grpc_url` and writes `steps/grpc.stamps`; `ATOM_GRPC_DECODE_KV_OUTPUT=1` refused; `atom_digest` unchanged | none |
 | G2 atomesh's record stamps (D180) | Rust | `atom/mesh/src/compass_stamps.rs` (new); calls in `routers/ingress.rs`, `routers/prepare/mod.rs`, `routers/grpc/pipeline.rs`, `routers/grpc/engine/atom/pair.rs`, `session.rs`, `routers/render/chat_streaming.rs`, `server.rs` | 900 / 660 | a streamed chat over gRPC P/D Sessions against scripted ATOM instances stamps every stage; nothing without the variable. Wired by G3 | none |
 | G3 `deploy.sh record` over gRPC (D178, D180) | shell | `scripts/compass/deploy.sh`, `scripts/compass/_lib.sh` | 45 / 140 | the router takes each `grpc_url`, its stamps land in `OUT/router.stamps`; `--atom-grpc-session` refused where an instance names no `grpc_url` | G1, G2, stacked |
-| G4 the gRPC calibration record (D180) | spike: runs | none | one `-g 2,8` AAC lease, about 2.5 h | S1's pair under arm A's gRPC router and `ATOM_GRPC_ROUTER_PREFIX_HASH=1`, c512 for 900 s, its run list posted | G3 |
+| G4 the gRPC calibration record (D180) | spike: runs | none | one `-g 2,8` AAC lease, about 2.5 h | S1's pair under arm A's gRPC router and `ATOM_GRPC_ROUTER_PREFIX_HASH=1`, c512 for 900 s, on D180's tree, `digest.py` printing #5333's digest before the lease; its run list posted, naming the tree commit, its base and each port | G3 |
 | G5 `compass fit host`'s gRPC terms (D179, D180) | Python | `compass/pricing/step/fit/` (a gRPC host module, `host.py`, a router queue module), `compass/tools/cli.py` | 1,400 / 800 | G4's P and D entries with every gRPC term, the record's `ATOM_GRPC_ROUTER_PREFIX_HASH` and P's `router_queue`, in #5333's store | G1, G2; G4 for its named result |
 | G6 the simulated gRPC frontend (D176, D177, D181) | Python | `compass/engines/atom/run/` (a frontend module, installed by `frontend`; `_check_host`), `compass/core/loop.py`, `compass/engines/atom/drive/runfile.py`, `compass/engines/atom/HOOKS.md` | 830 / 1,270 | ATOM's servicer between a scripted router and engine LP: each request held, charged and stamped at its LP time, a cancel's abort at its turn; refused: a gRPC run lacking a term or setting another `ATOM_GRPC_ROUTER_PREFIX_HASH` than its entry, and a Generate call. Wired by G8 | none |
 | G7 the router LP over gRPC (D178, D179) | Rust | `atom/mesh/src/compass_router.rs`; calls in `routers/grpc/pipeline.rs`, `routers/grpc/engine/atom/pair.rs`, `request.rs`, `session.rs`, `routers/render/chat_streaming.rs`, `generate_streaming.rs` | 850 / 680 | ingress, relay and decode outputs held and restamped against a scripted clock and ATOM instances, none or several events an output; a cancel to the HTTP port. Wired by G8 | none |
 | G8 `deploy.sh run` over gRPC (D178) | shell | `scripts/compass/deploy.sh`, `scripts/compass/_lib.sh`, `compass/engines/atom/drive/run.py` | 75 / 140 | a simulated 1P1D gRPC deployment serves its client to the end; early handoff, a chunked transfer, a stream bypass and `COMPASS_ROUTER_QUEUE` refused | G3, G6, G7, stacked |
-| #5469 arm A over gRPC (S1g) | runs | none | CPU-only `agp` leases | `one_real.py` puts arm A seed 0's TTFT p50 and p90 inside brecAx2's 95% intervals | G4, G5, G8, #5482 |
+| #5469 arm A over gRPC (S1g) | runs | none | CPU-only `agp` leases | on D180's tree, its digest checked as G4's: `one_real.py` puts arm A seed 0's TTFT p50 and p90 inside brecAx2's 95% intervals | G4, G5, G8, #5482 |
 
 ---
 
@@ -904,5 +960,5 @@ the task that wires it (`Wired by`):
 | D177 | A Session request's stamp rides each leg's `kv_transfer_params`, P's relay stamp its `kv_transfer_params_output`; D's outputs take seqs in Session order; cancels stay HTTP. | 2026-12-23 (#5483) |
 | D178 | `--atom-grpc-session` makes a gRPC run: `grpc_url`s to the router, LP `router` at any instance count, its HTTP turns on the gRPC P/D path; refused without `grpc_url`, and with early handoff, a chunked transfer, a stream bypass or `COMPASS_ROUTER_QUEUE`. | 2026-12-23 (#5483) |
 | D179 | On a gRPC run the router's queue, mode `replace`, prices rendering, encoding and decoding per body byte and event, a `router_queue` term of the prefill entry; P and D charge no tokenizer; amends D168's router row. | 2026-12-23 (#5483) |
-| D180 | `grpc_intake`, `grpc_prep`, `grpc_stream`, `grpc_relay` and fitted hops, from a record's frontend and router stamps; #5469's record at the head on AAC under arm A's `ATOM_GRPC_ROUTER_PREFIX_HASH=1`, which the entry names and a run must match; brecAx2 fits nothing. | 2026-12-23 (#5483) |
+| D180 | `grpc_intake`, `grpc_prep`, `grpc_stream`, `grpc_relay` and fitted hops, from a record's frontend and router stamps; #5469's record on AAC under arm A's `ATOM_GRPC_ROUTER_PREFIX_HASH=1`, which the entry names and a run must match; brecAx2 fits nothing. #5503 records and #5469 simulates at #5333's `atom_digest`, on the newest integration commit at it plus a port of each landed PR the spike consumes, `digest.py` printing it before any lease; a change a spike needs that moves the digest is a re-pin, the owner's. | 2026-12-23 (#5483); revised 2026-12-23 (#5499) |
 | D181 | One bootstrap patch of `start_grpc_server` from `run.frontend`, no call in ATOM's Python, so `atom_digest` holds; atomesh takes the router's calls. | 2026-12-23 (#5483) |
