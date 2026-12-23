@@ -399,7 +399,7 @@ run.json (`compass/engines/atom/drive/run.py` `write_grading`, and `deploy.sh`'s
 (`run.what_if`); a prediction's is empty. Its `report.html` and `prometheus.html` titles end `what-if: <keys>`.
 Every reader that compares a simulated run with real ones refuses it through one check (`run.what_if_refusal`),
 naming each key and value ("it is a what-if run, which no real run can match: ..."): `python -m
-atom.compass.validate` (`compass/tools/validate/runs.py` `_run_file_not_graded`), its `--curves`
+compass.tools.validate` (`compass/tools/validate/runs.py` `_run_file_not_graded`), its `--curves`
 (`compass/tools/report/curves.py` `point`) and `scripts/compass/one_real.py` (`what_if_run`, exit 1);
 `scripts/compass/compare_dashboard.py` lists it under "Not shown" from `prometheus.json`'s `meta.what_if` (`build`).
 `compass trace steps` refuses one too (`compass/tools/drive/trace_steps.py` `main`). A run without host laws, and one

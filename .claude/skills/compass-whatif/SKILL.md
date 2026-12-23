@@ -199,21 +199,32 @@ Report as printed, each number beside its backend and tier:
 | `one_real.py` or `validate` refuses the variant: "it is a what-if run, which no real run can match" | Expected: the variant sets a switch. Grade the baseline against its real run; report the variant only as its difference from the baseline |
 | The question is the P/D ratio | x and y are free. Read `reference/pd_store.md` "Choosing the P/D ratio"; for many ratios use `compass-advice` |
 
-## Example: a routing and scheduler what-if (LLM-Booster #945)
+## Example: LLM-Booster #945's routing arms as advice points (S1)
 
-- **Baseline**: DeepSeek-V4.1-Flash 2P1D (P 2× DEP2 with EPLB, D DEP8), Mooncake Store, gRPC Session, AgentX
-  c512; arm A is the recipe's router, cache_aware 1.0/0/1.0, with the engines picking DP ranks.
-- **Question**: does routing by prefix affinity, with a cap on long prefills, lower TTFT tails?
-- **Tier**: every change is a router argument or `--long-prefill-token-threshold` on P, so free on the same laws
-  and readings. The gRPC path ran on a local branch, which this head does not simulate: unverified here.
-- **Expected** (`reference/router.md`, `reference/engine.md`): `--dp-aware` with an affinity triple moves hits
-  from the Store to HBM at equal total hit; a router-picked decode rank raises ITL through D rank imbalance; a
-  long-prefill cap lets short requests behind a long one start sooner.
-- **Simulated** (4-5 paired seeds, as #945 reports them): the hit split HBM/Store moved 56.8/39.2 → 75.7/20.3 at
-  equal total hit and throughput, within 1-1.9 points of hardware; arm B (`--dp-aware` 0.8/2/2.0) raised ITL
-  +3.4/+4.3% (hardware +3.4/+3.1%); BE, the same with the decode rank left to the engine, removed it; BE plus P
-  `--long-prefill-token-threshold 4096` cut 3600 s TTFT p90 by 25.9%, in all five seeds, with throughput and
-  total hit unchanged, while on A the same threshold made p90 +5.7%.
-- **Read**: the tails moved through queue redistribution in bursts, not through Store waits; that explanation
-  was retracted after counting `[LOAD-WAIT]` lines. The hardware A/B is pending, so the p90 gain stays a
-  simulated claim.
+- **Baseline**: DeepSeek-V4.1-Flash 2P1D (P 2× DEP2 with EPLB, D DEP8), Mooncake Store, AgentX c512, 3600 s, over
+  the HTTP router; arm A is #945's real arm A (brecAx2): the recipe's router, cache_aware 1.0/0/1.0, with the
+  engines picking DP ranks. Laws: IRSW4's side pair, recorded at 557e58f305 on the owner's yes.
+- **Question**: what each of #945's simulatable routing arms does to throughput, the hit split, ITL and the P side.
+- **Tier**: every change is a router argument or a P `--dp-load-balance` or `--long-prefill-token-threshold`, so
+  free on the same laws and readings. #945's arms ran gRPC Sessions; the head simulates the HTTP router, a
+  departure the space states. One `compass advice` space ran them all, each arm a point through its `router` and
+  `prefill` blocks, under `seeds` 0 to 3 (topic 23, D171).
+- **Baseline check** (`one_real.py`, arm A against brecAx2): throughput -3.0 %, prefix hit 96.6 against 96.7 %,
+  TPOT p90 -6.8 %, outside the real run's own interval. TTFT p90 4.9 s against 1.5 s: D's HTTP frontend parses
+  every relayed request, which gRPC skips. So TTFT and the SLO marks are an HTTP deployment's, never a claim.
+- **Expected** (`reference/router.md`): affinity moves hits from the Store to HBM at equal total hit; a
+  router-picked decode rank (`--dp-aware`) raises ITL through D rank imbalance.
+- **Simulated** (4 paired seeds; a change counts when all four agree in sign and its mean passes 2 %, or 1 pp for
+  a hit share):
+  - throughput within 1 % of A for every arm but DS (B with prefill `dp_sticky`), -5.7 %; total hit unchanged;
+  - hits Store → HBM: B +18.9 pp (real B +16.2 to +16.6 at 3600 s, +19.0 to +19.5 at 900 s), I88a +17.4, Aps
+    +15.6, B1125 +9.5, DS +39.3; C, Alr and Alt none;
+  - ITL p90: B +4.1 %, BRR +4.7 %, B4096 +4.2 % (real B +3.1 %); the arms without `--dp-aware` within 0.1 %;
+  - P side (queue + prefill, mean): I88a -14.3 %, Aps -11.2 %, B1125 -7.0 %; B +6.0 %, B4096 +10.3 %, DS +215 %.
+- **Read**: the claims are the hit split, ITL and the P side. B's hit shift and ITL match #945's real B; no other
+  arm has a real run here, so their deltas are the model's. B4096 does not show the p90 gain #945 simulated for BE
+  with the same threshold.
+- **Runs**: AAC `/shared/amdgpu/home/xingjche_qle/agent_team/5333/search_admit/points/<arm>-s<seed>/`; the table
+  and the paired deltas in [jgong5/ATOM#5421](https://github.com/jgong5/ATOM/pull/5421)'s
+  `spike/s1_routing/results/`; the report on
+  [LLM-Booster #945](https://github.com/wuhuikx/LLM-Booster/issues/945#issuecomment-8005679140).

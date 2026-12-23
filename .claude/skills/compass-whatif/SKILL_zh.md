@@ -198,19 +198,20 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 | `one_real.py` 或 `validate` 拒绝变体："it is a what-if run, which no real run can match" | 正常：变体用了开关。拿基线和它的实测比；变体只报告它和基线之差 |
 | 问题是 P/D 配比 | x 和 y 都是 free。读 `reference/pd_store.md` 的"Choosing the P/D ratio"；要比较很多配比就用 `compass-advice` |
 
-## 例子：路由加调度的 what-if（LLM-Booster #945）
+## 例子：把 LLM-Booster #945 的路由组当作 advice 点（S1）
 
-- **基线**：DeepSeek-V4.1-Flash 2P1D（P 为 2× DEP2 带 EPLB，D 为 DEP8），Mooncake Store，gRPC Session，AgentX c512。A 组是 recipe 的 router：cache_aware 1.0/0/1.0，DP rank 由引擎选。
-- **问题**：按前缀亲和路由，再加上限制长 prefill，能不能降低 TTFT 尾延迟？
-- **档位**：每个改动都是 router 参数，或者 P 侧的 `--long-prefill-token-threshold`，所以都是 free，沿用同一套 law 和读数。gRPC 路径是在本地分支上跑的，当前 head 不仿真 gRPC，所以这里算未验证。
-- **预期**（来自 `reference/router.md` 和 `reference/engine.md`）：
-  - `--dp-aware` 配合亲和阈值，会把命中从 Store 挪到 HBM，总命中不变；
-  - 由 router 选 decode rank，会因为 D rank 不均衡而推高 ITL；
-  - 限制长 prefill 可以让排在长请求后面的短请求更早开始。
-- **仿真结果**（4 到 5 对 seed，以 #945 报告的为准）：
-  - HBM/Store 命中拆分从 56.8/39.2 变成 75.7/20.3，总命中和吞吐不变，和真机相差 1 到 1.9 个点；
-  - B 组（`--dp-aware` 0.8/2/2.0）的 ITL 升高 +3.4/+4.3%（真机 +3.4/+3.1%）；
-  - BE 组（同 B，但 decode rank 交给引擎选）消除了 ITL 的升高；
-  - BE 再加 P 侧 `--long-prefill-token-threshold 4096`，3600 s 的 TTFT p90 降了 25.9%，5 个 seed 全部改善，吞吐和总命中不变；
-  - 同样的阈值加在 A 组上，p90 反而升高 +5.7%。
-- **解读**：尾延迟的变化来自突发期间排队的重新分布，不是 Store 等待。"Store 等待减少"的解释在统计 `[LOAD-WAIT]` 行之后已撤回。真机 A/B 还没做完，所以 p90 的收益目前只是仿真结论。
+- **基线**：DeepSeek-V4.1-Flash 2P1D（P 为 2× DEP2 带 EPLB，D 为 DEP8），Mooncake Store，AgentX c512，3600 s，走 HTTP router。A 组就是 #945 真跑的 A 组（brecAx2）：recipe 的 router，cache_aware 1.0/0/1.0，DP rank 由引擎选。law 来自 IRSW4 的 side pair，在 557e58f305 上录制，录制前得到了 owner 的同意。
+- **问题**：#945 里能仿真的每个路由组，对吞吐、命中拆分、ITL 和 P 侧各有什么影响。
+- **档位**：每个改动都是 router 参数，或者 P 侧的 `--dp-load-balance`、`--long-prefill-token-threshold`，所以都是 free，沿用同一套 law 和读数。#945 的各组跑的是 gRPC Session；head 仿真的是 HTTP router，这一点作为偏离写在 space 里。所有组在一个 `compass advice` space 里跑完：每组是一个点，通过它的 `router` 和 `prefill` 块设置，`seeds` 为 0 到 3（topic 23，D171）。
+- **基线核对**（`one_real.py`，A 组对 brecAx2）：
+  - 吞吐 -3.0 %，前缀命中 96.6 % 对 96.7 %；
+  - TPOT p90 -6.8 %，落在实测自身的区间之外；
+  - TTFT p90 4.9 s 对 1.5 s：D 的 HTTP frontend 要解析每个转发来的请求，gRPC 不用。所以 TTFT 和 SLO 标记都是 HTTP 部署的，不能当结论。
+- **预期**（来自 `reference/router.md`）：亲和路由会把命中从 Store 挪到 HBM，总命中不变；由 router 选 decode rank（`--dp-aware`）会因为 D rank 不均衡而推高 ITL。
+- **仿真结果**（4 对 seed；四个 seed 同号、且均值超过 2 %（命中占比超过 1 个点）才算变化）：
+  - 除 DS（B 加 prefill `dp_sticky`）为 -5.7 % 外，每组吞吐都在 A 的 1 % 以内，总命中不变；
+  - 命中从 Store 挪到 HBM：B +18.9 个点（真机 B 在 3600 s 时 +16.2 到 +16.6，900 s 时 +19.0 到 +19.5），I88a +17.4，Aps +15.6，B1125 +9.5，DS +39.3；C、Alr、Alt 不变；
+  - ITL p90：B +4.1 %，BRR +4.7 %，B4096 +4.2 %（真机 B +3.1 %）；不带 `--dp-aware` 的组都在 0.1 % 以内；
+  - P 侧（排队加 prefill，均值）：I88a -14.3 %，Aps -11.2 %，B1125 -7.0 %；B +6.0 %，B4096 +10.3 %，DS +215 %。
+- **解读**：能说的是命中拆分、ITL 和 P 侧。B 的命中挪动和 ITL 与 #945 真机的 B 对得上；其他组这里没有真跑，它们的差值只是模型给的。B4096 没有复现 #945 仿真里 BE 加同样阈值得到的 p90 收益。
+- **运行**：AAC `/shared/amdgpu/home/xingjche_qle/agent_team/5333/search_admit/points/<arm>-s<seed>/`；结果表和配对差值在 [jgong5/ATOM#5421](https://github.com/jgong5/ATOM/pull/5421) 的 `spike/s1_routing/results/`；报告在 [LLM-Booster #945](https://github.com/wuhuikx/LLM-Booster/issues/945#issuecomment-8005679140)。
