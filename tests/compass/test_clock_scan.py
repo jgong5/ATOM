@@ -18,13 +18,14 @@ from compass.core.runfile import ENV
 from compass.tools import clock_scan
 
 #: A listed module: the reads in the defs named in HOOKED take the run's clock
-#: once its `time`, `monotonic` and `now` are rebound; every other read stays
-#: on the machine's.
+#: once its `time`, `monotonic`, `now`, `datetime` and `wall_datetime` are
+#: rebound; every other read stays on the machine's.
 HOOKED_MODULE = """\
 import datetime
 import functools
 import time
 import time as wall
+from datetime import datetime as wall_datetime
 from time import monotonic, perf_counter
 
 STARTED = time.time()
@@ -115,6 +116,10 @@ def nested_datetime():
     return datetime.datetime.now(), inner
 
 
+def class_datetime():
+    return wall_datetime.now()
+
+
 def class_import():
     class A:
         import time
@@ -186,8 +191,11 @@ def comprehension_target(modules):
 def two_lambdas():
     return (lambda time: time.perf_counter()), (lambda: time.monotonic())
 """
-LISTED = {"scanned.hooked": ("time", "monotonic", "now")}
-HOOKED = {"mono", "module_attribute", "from_import", "listed_alias", "ns_clock"}
+LISTED = {"scanned.hooked": ("time", "monotonic", "now", "datetime", "wall_datetime")}
+HOOKED = {
+    *("mono", "module_attribute", "from_import", "listed_alias", "ns_clock"),
+    *("nested_datetime", "class_datetime"),
+}
 
 #: An unlisted module: one read the adapter keeps by site, the others not.
 PLAIN_MODULE = """\
@@ -266,12 +274,6 @@ UNHOOKED = [
     ("hooked", "    return time.process_time()", "time.process_time", "cpu_clock"),
     ("hooked", "    return wall.monotonic()", "time.monotonic", "second_import"),
     ("hooked", "    return time.monotonic()", "time.monotonic", "local_import"),
-    (
-        "hooked",
-        "    return datetime.datetime.now(), inner",
-        "datetime.datetime.now",
-        "nested_datetime",
-    ),
     ("hooked", "        t0 = time.monotonic()", "time.monotonic", "A"),
     ("hooked", "        t0 = monotonic()", "time.monotonic", "B"),
     ("hooked", "        def m(self, c=monotonic):", "time.monotonic", "m"),
@@ -395,7 +397,11 @@ READS = {
     ),
     "nested_datetime": (
         "    return datetime.datetime.now(), inner",
-        lambda m, w: m.nested_datetime()[0],
+        lambda m, w: m.nested_datetime()[0].timestamp(),
+    ),
+    "class_datetime": (
+        "    return wall_datetime.now()",
+        lambda m, w: m.class_datetime().timestamp(),
     ),
     "class": ("    clock = time.monotonic", lambda m, w: m.Window.clock()),
     "step": ("def step(wall_clock=time.monotonic):", lambda m, w: m.step()),

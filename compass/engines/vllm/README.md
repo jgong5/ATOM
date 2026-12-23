@@ -46,7 +46,11 @@ engine core's `compass_start_run` utility, whose run starts at the next get
 of its input queue, then starts its own run. The coordinator starts its run
 once every engine core has subscribed to it. The API server's renderer jobs
 (chat template, tokenization, detokenization) run on its loop's executor,
-on the frontend LP's clock. An empty input queue is an engine LP's idle point.
+on the frontend LP's clock, at `renderer_num_workers` servers. Under the run
+file's `host` entry `tokenizer` term, each encode a job runs is charged the
+term's `encode` price over its ids and each decode its `decode` price, after
+the term's backend and `tokenizer.json` fingerprint are checked against the
+renderer's tokenizer as the server starts serving. An empty input queue is an engine LP's idle point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -70,7 +74,9 @@ graphs, speculative decoding, a run file whose backend is priced from a profile,
 a run file that marks refused steps (`on_refusal` other than `abort`), and a
 model with a layer the step roofline does not match, named by its class. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
-lockstep waves, which the topology does not declare), and the send floor.
+lockstep waves, which the topology does not declare), the send floor, and a
+`host` entry the renderer's jobs would not charge: a list of them, a key other
+than `key` and `tokenizer`, or an `encode_batch` or `segment` term.
 
 ## The topology
 

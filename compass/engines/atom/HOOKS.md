@@ -28,6 +28,14 @@ What stays a call in ATOM's source is what carries more than a clock read.
 | the `compass` connector | `atom/kv_transfer/disaggregation/factory.py` | the simulated KV transfer, registered in ATOM's connector factory |
 | the Compass runner qualnames | `atom/config.py` `RAPIDSERVE_RUNNERS` | the simulated RapidServe runner and the memory-reading one |
 
+A recorded real server's gRPC Session stamps need no call in ATOM's source:
+`run.tokenizer` (`_record_host`) replaces
+`atom/entrypoints/grpc/server.py` `start_grpc_server` with a start that, under
+the same record, has `run/grpc_stamps.py` patch the server's
+`AtomEngineServicer`, `Sessions`, `Session` and codec functions to stamp each
+stage of a Session call into ``steps/grpc.stamps``. A real run without a
+record, and a simulated run, patch nothing.
+
 Two adapter functions call `hooks.install` with modules outside
 `CLOCK_MODULES`, because they hold only under a condition the list cannot
 state:

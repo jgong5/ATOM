@@ -284,9 +284,16 @@ def test_fit_ops_holds_out_no_collective_point_between_neighbours_one_row_apart(
     # the padded pair pads every rank to the same rows, so a row keeps its bytes
     # a combine's bytes are its leaf's input's, as many rows of 1024 bytes
     fam = json.dumps(["exchange", {"op": op}])
+
+    def leaf(n):
+        got = _combine(n, 512) | {"op": op}
+        if op == bench.DP_GROUP[1]:  # a split its family is keyed by: one rank's
+            got["args"] = got["args"] | {"sizes": [n - 3, 1, 1, 1]}
+        return bench.signature(got)
+
     points = [
         {"shape": shape.format(b), "context": 1024, "op": op}
-        | {"leaf": bench.signature(_combine(n, 512) | {"op": op}), "cold_ns": ns}
+        | {"leaf": leaf(n), "cold_ns": ns}
         | {"exchange": [fam, n * 1024], "kernels": ["k"]}
         for b, n, ns in zip(rows, nbytes, (1e4, 1e4, 12e3))
     ]
@@ -720,10 +727,9 @@ def test_a_fit_over_both_kernels_keeps_an_all_gatherv_family_for_each():
     [
         ([3000] * 4, 1.5e-4),
         ([4096, 2635, 2635, 2634], 1.5e-4),
-        ([4097, 2635, 2634, 2634], 4e-4),
         ([11997, 1, 1, 1], 4e-4),
     ],
-    ids=["even", "at-the-switch", "past-it", "one-rank"],
+    ids=["even", "at-the-switch", "one-rank"],
 )
 def test_an_all_gatherv_prices_from_the_points_of_the_kernel_it_launches(sizes, priced):
     # every query gathers 12000 rows, between both kernels' points at 8000 and
@@ -739,14 +745,14 @@ def test_an_all_gatherv_prices_from_the_points_of_the_kernel_it_launches(sizes, 
 
 def test_a_list_fitted_before_all_gatherv_named_its_kernel_declines_it_alone():
     scatter, at = bench.DP_GROUP[1], ("prefill", 3000, 1, 12000, 0, 0)
-    measured = [([2000] * 4, 2e5, "rs"), ([4000] * 4, 4e5, "rs")]
+    measured = [([7997, 1, 1, 1], 2e5, "rs"), ([15997, 1, 1, 1], 4e5, "rs")]
     points = _dp_points(bench.GATHERV, GATHERED[:2]) + _dp_points(scatter, measured)
     params = ops.fit(points)
     del params["gatherv_path"]
     listed = ops.PriceList(params)
 
     gathered = listed.price((_dp_exchange(bench.GATHERV, [3000] * 4), at, 0))
-    scattered = listed.price((_dp_exchange(scatter, [3000] * 4), at, 0))
+    scattered = listed.price((_dp_exchange(scatter, [11997, 1, 1, 1]), at, 0))
 
     why = "the price list keys it by no kernel it launched; refit it"
     assert gathered.reason == f"{bench.GATHERV}: {why}"

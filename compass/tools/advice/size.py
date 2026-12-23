@@ -502,6 +502,8 @@ class Cell:
         self.margins = bounds.MARGINS if margins is None else margins
         first = next(iter(searches.values()))
         self.concurrency, self.lanes = first.concurrency, first.inputs.lanes.value
+        #: Whether the closed-loop and the estimate's bounds skip anything.
+        self.bounded = self.concurrency >= bounds.BOUNDED_FROM
         self.rounds, self.placed, self._cut = [], {}, []
         gpus, nodes = budget["gpus"], (budget["nodes"], budget["count_per_node"])
         for pair, search in searches.items():
@@ -558,7 +560,8 @@ class Cell:
         (x, y))``, whether it met the SLO with no refusal. With a level, the
         next `AT_LEVEL` open deployments in the walk's order: within the
         stability margin, not simulated, and bound above B* (`best`'s
-        throughput per GPU) or with no B* yet; after a round, while no point
+        throughput per GPU) or with no B* yet, any in a cell not `bounded`;
+        after a round, while no point
         meets the SLO, those holding a side not yet taken first (`_untried`).
         With none, the first round takes the frontier's nearest to stable,
         each later one B*'s point's one-smaller deployments in its pair, its
@@ -612,10 +615,11 @@ class Cell:
         and, within the stability margin, its bounds; B*'s point, each level
         its closed-loop bound skips, each simulated point passing a bound of
         its own, the ceiling where the walk stopped at it, and the margins in
-        force, from `outcomes`, each value plain; no point's metric."""
+        force, from `outcomes`, each value plain; no point's metric; and
+        `bounded`, a cell not bounded skipping no level and passing no bound."""
         planned, budget, lanes = self.planned(), self.budget, self.lanes
         best, star = self.best(outcomes), self._star(outcomes)
-        violations = self._violations(outcomes)
+        violations = self._violations(outcomes) if self.bounded else []
         passed = {v["bound"] for v in violations}
         margin = self.margins["closed-loop"].value
         skipped = [
@@ -655,6 +659,7 @@ class Cell:
             "violations": violations,
             "ceiling": CELL_POINTS if stopped and self._open(outcomes) else None,
             "margins": {k: m._asdict() for k, m in self.margins.items()},
+            "bounded": self.bounded,
         }
 
     def _shown(self, key) -> dict:
@@ -672,9 +677,10 @@ class Cell:
         }
 
     def _star(self, outcomes) -> float | None:
-        """B*: the throughput per GPU of `best`'s point, None with none."""
+        """B* as the bounds hold it: the throughput per GPU of `best`'s
+        point, None with none or in a cell not `bounded`."""
         best = self.best(outcomes)
-        return None if best is None else outcomes[best][1] or 0.0
+        return None if best is None or not self.bounded else outcomes[best][1] or 0.0
 
     def _open(self, outcomes) -> list:
         """The walk's deployments not simulated whose bound is above B*, or
@@ -731,7 +737,8 @@ class Cell:
         """Why the deployment at `key` was not simulated and, within the
         stability margin, its bounds, against B* `star`, `best`'s; a skip by
         a bound is unproven where a simulated point passed each of its bounds
-        at most B*, every one in `passed`."""
+        at most B*, every one in `passed`. In a cell not `bounded`, open with
+        its estimate, no bound."""
         r = self.row(key)
         if not self.levels:
             return {"why": self._off_frontier(key)}
@@ -744,6 +751,9 @@ class Cell:
             at = "open"
             if len(self.planned()) >= CELL_POINTS:
                 at = f"open at the {CELL_POINTS}-point ceiling, not proven"
+            if not self.bounded:
+                why = f"{at}: no bound below c = {bounds.BOUNDED_FROM}"
+                return {"estimate": self.throughput(key), "why": why}
             return held | {"why": f"{at}: its bound {b.least:,.0f}"}
         of = f"at most B*, {self.named(best)}'s"
         if b.closed_loop <= star:

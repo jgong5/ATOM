@@ -31,7 +31,12 @@ from compass.cost.resolver import CostRefused
 from compass.pricing.step import step_linear_fit
 from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid import StepGridBackend
-from compass.pricing.step.step_linear import StepLinearBackend, dummy_view, key_parts
+from compass.pricing.step.step_linear import (
+    StepLinearBackend,
+    dummy_view,
+    eager_waits,
+    key_parts,
+)
 from compass.pricing.step.step_linear_fit import PAUSE_S, WARM_FACTOR, _band
 
 WITHIN = 0.10
@@ -77,7 +82,9 @@ def _leading_slow(
     its own record: about the fitted centre a record the law prices off
     throughout leads slow throughout, and grades none of its steps (#3720's
     r256: store_bL's rung 32, fitted MAD 0.8%, priced every step 7.5% low, and
-    each one was named warm)."""
+    each one was named warm). An eager prefill step is one of the prefill
+    vector's, slow by its scatter, whichever of its two vectors prices it, as
+    the fit names its warm steps."""
     out = set()
     for key in sorted({p[0] for p in priced}):
         mine = [p for p in priced if p[0] == key]
@@ -196,15 +203,17 @@ def run_accuracy(
             band = _band(key, max((r[1] for r in group.values()), key=lambda c: c[1]))
             _count(declined, band, seconds, refused.declined)
             continue
-        top = step_linear_fit.priced_rank(
-            {i: (c.target_seconds, group[i][1]) for i, c in costs.items()}
-        )
+        # Each rank with what it waits for its group at an eager prefill step, as
+        # a run charges it.
+        waits = eager_waits({i: c.terms for i, c in costs.items()})
+        prices = {i: c.target_seconds + waits[i] for i, c in costs.items()}
+        top = step_linear_fit.priced_rank({i: (prices[i], group[i][1]) for i in costs})
         extrapolated += any(t.provenance.extrapolated for t in costs[top].terms)
         # A step a dummy is priced highest on is banded, and its draft priced, at
         # its busiest forwarding rank: a dummy's draft is none of its labels.
         busiest = max((i for i in group if step in views[i]), key=lambda i: group[i][1])
         real = top if step in views[top] else busiest
-        band, price = _band(key, group[real][1]), costs[top].target_seconds
+        band, price = _band(key, group[real][1]), prices[top]
         # Each term of a fallback's answer carries what declined the step.
         if costs[top].refusals:
             _count(fell, band, seconds, dict.fromkeys(costs[top].refusals))

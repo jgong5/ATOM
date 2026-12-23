@@ -554,9 +554,9 @@ the owner's ruling, as #5075's named result says. An issue assigned to another l
 run of #5101's acts on it.
 
 - Basis. #5101's Scope: the open work includes "the issues a FIX verdict files". code:
-  `compass/engines/atom/runner/overrides.py: history_phase_wait` sums only
-  `HISTORY_TERMS`, step-linear term names, so an op-level run adds no phase wait
-  whatever `COMPASS_PREFILL_PHASE_MAX` says. principle: Measure first. Overlay
+  `compass/engines/atom/runner/overrides.py: phase_wait` sums only `HISTORY_TERMS`
+  and a step law's `EAGER_TERMS`, step-linear term names, so an op-level run adds no
+  phase wait whatever `COMPASS_PREFILL_PHASE_MAX` says. principle: Measure first. Overlay
   (`.claude/agent-team.md`, *Several owners*): a run acts only on issues assigned to its
   own login.
 - Rejected: brief them all now. #3667 is a design question by its labels, and its size
