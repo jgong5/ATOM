@@ -295,9 +295,12 @@ enqueues nothing.
 For native vLLM MoRI-IO READ, select `--backend vllm --vllm-kv-connector moriio-read`
 with `--pd-disaggregation --prefill http://P:8000 --decode http://D:8000`.
 Configure both workers with `MoRIIOConnector`, `read_mode: true`, empty `proxy_ip`,
-and distinct routable handshake/notify listeners. This mode uses static URLs,
-equal TP and DP=1; it does not query Mooncake bootstrap or implement ZMQ discovery.
-The default vLLM connector remains Mooncake.
+and distinct routable handshake/notify listeners. This mode uses static URLs and
+equal TP; it does not query Mooncake bootstrap or implement ZMQ discovery.
+A side may run several DP ranks on one node behind its one URL, with `--dp-aware`
+off: decode reads from the prefill rank that `remote_dp_rank` names. vLLM v0.35.0
+gives DP ranks separate MoRI-IO ports for MoE models only, so a dense model's
+ranks collide on one port. The default vLLM connector remains Mooncake.
 
 READ runs prefill non-streaming for one token, then validates and relays its
 `kv_transfer_params` to decode along with the original generation request. The
