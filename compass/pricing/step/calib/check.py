@@ -156,15 +156,16 @@ def record_steps(
                 prefill_duty=duty,
                 recurrent_state=tuple(s["kda"]) if "kda" in s else None,
             )
-            views.append((r, view, *law.price(view)))
+            views.append((r, view))
         if not views:
             continue
-        priced = max(range(len(views)), key=lambda i: (views[i][2], i))
-        top_rank, top = views[priced][0], views[priced][1]
+        costs = law.price_group(views)
+        priced = max(range(len(views)), key=lambda i: (costs[i][2], i))
+        top_rank, top = views[priced]
         line = group[top_rank][0]
         device_ns = line.get("d_target_ns", line.get("d_busy_ns"))
         device = None if device_ns is None else device_ns * 1e-9
-        law_device = max(v[2] + v[3] for v in views)
+        law_device = max(target + draft for *_, target, draft in costs)
         if labels is not None:
             label = labels.get((top_rank, n))
             bound = label is not None
@@ -192,7 +193,7 @@ def record_steps(
                 law_device,
                 0.0,
                 bound,
-                views,
+                costs,
                 priced,
             )
         )

@@ -105,3 +105,57 @@ def test_a_population_s_hull_replaces_the_law_s(tmp_path):
     # A step range of the population leaves its deep steps out.
     rows = _rows(law, real, "--population", f"{dry}:0-2")
     assert rows["decode rung 1"][:2] == ["4", "75.0%"]
+
+
+def _group_record(path: Path, tokens) -> Path:
+    """Two ranks' prefill steps, one a chunk of each of `tokens`: rank 0 a
+    2000-token chunk on a 500k-token history beside it."""
+    (path / "steps").mkdir(parents=True)
+    for r in range(2):
+        lines = [
+            {
+                "step": i,
+                "dp_rank": r,
+                "is_dummy_run": False,
+                "produces_output": False,
+                "rows": [[2000, 502_000, False]] if r == 0 else [[n, n, False]],
+                "rung": None,
+                "moe_rows": 2000 + n,
+                "moe_tokens": 2000 + n,
+                "d_busy_ns": 300_000_000,
+            }
+            for i, n in enumerate(tokens)
+        ]
+        (path / "steps" / f"dp{r}.jsonl").write_text(
+            "".join(json.dumps(x) + "\n" for x in lines)
+        )
+    return path
+
+
+def test_a_prefill_its_group_ran_eagerly_is_counted_under_its_eager_vector(tmp_path):
+    """The rank a step is priced at is the one that holds the group's largest
+    rest, which waits for its peer's longer history: the new tokens' rank."""
+    file = _law(tmp_path / "law.json")
+    law = json.loads(file.read_text())
+    prefill = law["params"]["prefill"]
+    prefill["coefficients"] = {**VECTOR, "history": 4e-7, "padding": 0.0}
+    prefill["buckets"] = [4096]
+    names = ["query_cached", "history"]
+    held = {"equal": {**dict.fromkeys(names, 0)}, "facets": prefill["hull"]["facets"]}
+    prefill["hull"] = held | {"equal": {**held["equal"], "padding": 0}}
+    facets = [[-1, 0, 8000], [1, 0, -10_000], [0, -1, 8000**2], [0, 1, -(10_000**2)]]
+    prefill["eager"] = {
+        "coefficients": {**VECTOR, "tokens": 1e-5, "history": 4e-7},
+        "hull": held | {"facets": facets},
+    }
+    file.write_text(json.dumps(law))
+    real = _group_record(tmp_path / "real", [3000, 9000, 9500, 12_000])
+
+    rows = _rows(file, real)
+    assert rows["prefill eager"] == ["3", "66.7%", "0.9", "66.7%"]
+    assert rows["prefill"][0] == "1" and rows["prefill all"][0] == "4"
+    assert "eager" not in rows  # the decodes a prefilling peer runs beside, 0 s
+
+    dry = _group_record(tmp_path / "dry", [8000, 9000, 9500, 12_000, 14_000, 16_000])
+    rows = _rows(file, real, "--population", dry)
+    assert rows["prefill eager"][:2] == ["3", "100.0%"]

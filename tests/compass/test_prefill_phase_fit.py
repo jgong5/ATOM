@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 """`COMPASS_FIT_PREFILL_PHASE_MAX`: the target prefill vector fitted under the
-runner's phase-wise group rule (`runner.overrides.history_phase_wait`), a
-step's cost the max over its ranks of each rank's price plus `k` x (the
-group's largest history-term seconds less the rank's own). Off, the fit is the
-max-affine one it was."""
+runner's phase-wise group rule (`runner.overrides.phase_wait`), a step's cost
+the max over its ranks of each rank's price plus `k` x (the group's largest
+history-term seconds less the rank's own). Off, the fit is the max-affine one
+it was."""
 
 import numpy as np
 import pytest

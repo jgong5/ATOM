@@ -25,11 +25,13 @@ with. What it holds:
   tokens and emits `acceptance` tokens a step on average; it leaves once its
   output is reached.
 - A step's device seconds are the max over its ranks of the law's target and
-  draft price; its host seconds the host law's per-step segments at the
-  costliest rank; it lasts the larger. A decode is GPU-bound when its device
-  outlasts the host's step (otherwise its launch is exposed, which a fit
-  cuts); a prefill when its device outlasts its host launch by more than
-  `step_labels.PACED_S` (otherwise its launch paces it, which a fit cuts).
+  draft price, a target with what its rank waits for the group at an eager
+  prefill step (`Law.price_group`); its host seconds the host law's per-step
+  segments at the costliest rank; it lasts the larger. A decode is GPU-bound
+  when its device outlasts the host's step (otherwise its launch is exposed,
+  which a fit cuts); a prefill when its device outlasts its host launch by
+  more than `step_labels.PACED_S` (otherwise its launch paces it, which a fit
+  cuts).
 - A pipeline's law (`stages`, a part a stage) is rehearsed a stage at a time
   (`Law`'s `stage`): every stage runs every forward, priced by its own part,
   and no decode step is GPU-bound there, as a fit cuts a stage's decode steps
@@ -50,6 +52,7 @@ import itertools
 from collections import deque
 from dataclasses import dataclass, field, replace
 
+from compass.cost.cost import fold_seconds
 from compass.cost.deployment import Deployment
 from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
@@ -60,6 +63,7 @@ from compass.pricing.step.calib.design import Lane, Segment, Session
 from compass.pricing.step.step_labels import PACED_S
 from compass.pricing.step.step_linear import (
     dummy_view,
+    eager_waits,
     key_parts,
     rung_key,
 )
@@ -110,6 +114,10 @@ def stages(law: dict) -> int | None:
     return None if parts is None else len(parts)
 
 
+def _seconds(terms) -> float:
+    return fold_seconds(t.seconds for t in terms)
+
+
 class Law:
     """A step law (`params` of `step_linear_law.json`, or law.json) and a host
     law (`params` of host_laws.json), pricing one rank's view; given the
@@ -153,14 +161,32 @@ class Law:
         self.host = stage_parts.host_part(host, n, at, "host laws").get("laws", {})
         self.refused = 0
 
-    def price(self, view: BatchView) -> tuple[float, float]:
-        """(target, draft) seconds of `view`; (0, 0) where the law refuses it."""
+    def _terms(self, view: BatchView) -> tuple:
+        """The step law's target and draft terms of `view`, none where it
+        refuses it."""
         try:
             cost = self.backend.price(view)
         except CostRefused:
             self.refused += 1
-            return 0.0, 0.0
-        return cost.target_seconds, cost.draft_seconds
+            return (), ()
+        return cost.terms, cost.draft_terms
+
+    def price(self, view: BatchView) -> tuple[float, float]:
+        """(target, draft) seconds of `view`; (0, 0) where the law refuses it."""
+        target, draft = self._terms(view)
+        return _seconds(target), _seconds(draft)
+
+    def price_group(self, views) -> list[tuple]:
+        """The ranks of one step, `views`' (rank, view) each, as (rank, view,
+        target s, draft s): each view's `price`, its target with what the rank
+        waits for its group at an eager prefill step
+        (`step_linear.eager_waits`), as a run charges it."""
+        ranks = [(rank, view, *self._terms(view)) for rank, view in views]
+        waits = eager_waits({rank: target for rank, _, target, _ in ranks})
+        return [
+            (rank, view, _seconds(target) + waits[rank], _seconds(draft))
+            for rank, view, target, draft in ranks
+        ]
 
     def host_s(self, kind: str, tokens: int, seqs: int, segments=HOST_STEP) -> float:
         laws = self.host.get(kind, {})
@@ -180,8 +206,8 @@ class Step:
     device: float
     host: float
     gpu_bound: bool
-    #: (rank, view, target s, draft s) of every rank that ran a forward that
-    #: prices: rows, or a dummy at a prefill step
+    #: `Law.price_group`'s (rank, view, target s, draft s) of every rank that ran
+    #: a forward that prices: rows, or a dummy at a prefill step
     ranks: list
     priced: int  # the index in `ranks` of the costliest rank (the fit's row)
 
@@ -325,7 +351,7 @@ class Engine:
         ]
         tail = any(q == req.left for rows in plan.values() for req, q in rows)
         moe = sum(tokens.values())  # a dummy's row reaches no expert (#3682)
-        ranks = []
+        views = []
         for k, rows in plan.items():
             shapes = tuple(
                 RequestShape(q, req.cached + req.done + q, False) for req, q in rows
@@ -343,13 +369,14 @@ class Engine:
                 prefill_duty=self.ranks[k].duty.at(t),
                 recurrent_state=dep.recurrent_state(shapes),
             )
-            ranks.append((k, view, *self.law.price(view)))
-        peer = ranks[0][1]
+            views.append((k, view))
+        peer = views[0][1]
         for k in dummies:
             view = replace(
                 dummy_view(peer), dp_rank=k, prefill_duty=self.ranks[k].duty.at(t)
             )
-            ranks.append((k, view, *self.law.price(view)))
+            views.append((k, view))
+        ranks = self.law.price_group(views)
         priced = max(range(len(ranks)), key=lambda i: (ranks[i][2], i))
         device = max(x[2] + x[3] for x in ranks)
         top = ranks[priced][1]
