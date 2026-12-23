@@ -978,9 +978,10 @@ positive one raises every bound):
 | D TP8, DP8, TEP8, DEP8 | 42,850 (G 12, B1) | bounded out |
 
 With B* at 64,082 or more, the open layouts are the two P TP1.PP4 forms and the four width-2
-decodes. Beyond #5285's three pairs the case records none of them: its step-linear search
-names each layout still lacking a law as open, with its pair's command
-([Ruling on A1 and A6](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7990487920)).
+decodes. Of them, the case calibrates only the pairs its top-ranked deployments use
+([Ruling on the step-linear comparison](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7998927914));
+its step-linear search names each other layout still lacking a law as open, with its pair's
+command ([Ruling on A1 and A6](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7990487920)).
 Prefill worlds 1 and 2 add pairs this output refused; their bounds come with the
 step-roofline search under D140.2's entries.
 
@@ -989,8 +990,12 @@ step-roofline search under D140.2's entries.
 As the owner's
 [Ruling on the proposal](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7985098755)
 and [Ruling on A1 and A6](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7990487920)
-set it: the recipe settled first, the step-roofline ranking pruned by real runs, step
-linear as a comparison, and no layout calibrated anyway. At the right, the proposal
+set it, with [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794)
+and the
+[Ruling on the step-linear comparison](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7998927914):
+the recipe settled first, as `rr2`'s three settings, the step-roofline ranking pruned by
+real runs, no layout calibrated anyway for A6, and step linear as a comparison, on laws
+calibrated anew for the pairs the top-ranked deployments use. At the right, the proposal
 Ruling's items and #5247's acceptance items each step serves.
 
 ```
@@ -1001,8 +1006,11 @@ Ruling's items and #5247's acceptance items each step serves.
                                     |
  Store entries at worlds 1 and 2: P records on a perf node under gpool, fit_offload on CPU
                                     |
- the recipe settled on CPU (#5530): the 8-GPU 1P1D at c = 64, one setting
- changed at a time; the case's spaces carry it at the case's head (#5284)        item 1
+ the recipe: rr2's three settings, by Ruling (c) on #5530: Store 4 x 400 GiB,
+   chunked transfer off (ATOM_PD_EARLY_HANDOFF=0 on the prefill), prefill
+   --max-num-seqs 24; #5530's 3,600 s window check on both layouts
+ the case's spaces carry it at the case's head (#5284), with its prefill
+   layouts' memory readings at --max-num-seqs 24 (#5578)                         item 1
                                     |
  compass advice ROOF_SPACE ROOF_OUT        (backend step_roofline, c = 64, CPU, #5287)
    the cell's walk and last line on the roofline                                 A1, A5
@@ -1019,15 +1027,23 @@ Ruling's items and #5247's acceptance items each step serves.
      whose bound is above R* re-enters by its bound                                  A6
    until none is left; at 6 runs or 90 GPU-hours, a ruling request
                                     |
- step linear, the comparison (#5285, #5286)                                      item 4
-   #5285's three pairs refit once #4736 lands, published to the case's store
-   compass advice SPACE OUT --roofline ROOF_OUT               (step linear laws, CPU)
+ step linear, the comparison (#5579, #5286)                                      item 4
+   once #5287 ranks: the pairs its top-ranked deployments use, calibrated anew on
+     the recipe, #5285's laws moved aside; pair/calibrate.sh on a pit2 perf node
+     under gpool, two records a side (#5576), fits on CPU; each law passing the
+     reuse check; past 60 GPU-hours, apart from the loop's, a ruling request
+   compass advice SPACE OUT --roofline ROOF_OUT                       (their laws, CPU)
      each layout lacking a law: bounded out with its bound, or named open
-     with its pair's pair/calibrate.sh command, highest bound first; none recorded   A1
+     with its pair's pair/calibrate.sh command, highest bound first, uncalibrated    A1
      its last line's pick, against the loop's best real run
                                     |
  the acceptance report on #5247 (#5289)                      items 1 to 4, A1, A5 to A8
 ```
+
+The recipe takes the three settings together: neither backend ranked them one by one on
+#5530's points, and the real TTFT p90 was 7.89 s on the current recipe (#4256, D TP4.ICP)
+against 0.746 s for `rr2`. #5530's report names what else `rr2` changed, which the case does
+not take.
 
 The loop rests on the bound the
 [proposal](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7978994241)'s evidence
@@ -3448,9 +3464,15 @@ replaces #5247's A0 and A2 to A4: the step-roofline search ranks what the bounds
 roofline throughput per GPU, real runs prune that ranking, and step linear stays as a
 comparison. The owner's
 [Ruling on A1 and A6](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7990487920)
-adds no calibration: A6's two layouts calibrated anyway give way to the real-run loop's
-re-check (*A6's points*). Neither changes what the code does; scenario 27 draws the case
-as they rule it.
+adds no calibration for A6: its two layouts calibrated anyway give way to the real-run
+loop's re-check (*A6's points*). The owner's
+[Ruling on the step-linear comparison](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7998927914)
+meets D112's requirement 4 for the comparison by calibration, not by a design change: the
+pairs the top-ranked deployments use are calibrated anew on the case's recipe, two records
+a side, each law passing the reuse check, and every other layout is named lacking a law;
+[Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794)
+settles that recipe as `rr2`'s three settings. None changes what the code does; scenario
+27 draws the case as they rule it.
 
 **Rule.**
 
@@ -3640,7 +3662,8 @@ summaries (scenario 26); README principles 6, 7, 8 and 10.
 - Each pair lacking a law started on the roofline inside the step-linear search: the
   check's verdicts change, meeting #5237 in `check.py`.
 - A step-roofline shortlist calibrated and the rest dropped: the owner rejected it in the
-  requirement's source.
+  requirement's source. The comparison's calibration of the top-ranked pairs (scenario 27)
+  drops none: each layout it leaves uncalibrated is named lacking a law.
 - A6's two bounded-out layouts, those whose highest bound is closest to B*, calibrated
   anyway, each simulating the deployment holding that bound within 1 + s and the
   best-estimated one past 1 + s: dropped by the
@@ -4311,10 +4334,14 @@ widened at run time, and a Store entry at world 8.
 
 36. #5247's A0, as the
     [Ruling on the proposal](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7985098755)
-    replaces it with its items 1 and 2: the case's AgentX recipe is settled on CPU, the
-    8-GPU 1P1D at c = 64 with one setting changed at a time, and the case's spaces carry it
-    at the case's head. There the step-roofline search ranks every deployment its bounds
-    leave by roofline throughput per GPU, each skip with its bound (27).
+    replaces it with its items 1 and 2. The case's AgentX recipe is `rr2`'s three settings
+    by [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794):
+    a Store of 4 x 400 GiB, chunked transfer off with `ATOM_PD_EARLY_HANDOFF=0` on the
+    prefill, and prefill `--max-num-seqs` 24, checked over #5530's 3,600 s window on both
+    its layouts; the case's spaces carry it at the case's head, and its store holds the
+    prefill layouts' memory readings at 24. There the step-roofline search ranks every
+    deployment its bounds leave by roofline throughput per GPU, each skip with its bound
+    (27).
 37. #5247's A1 and goal 2: on the step roofline, `--layouts` and the cell's lines list every
     layout at widths 1, 2, 4 and 8 searchable, refused with ATOM's or the connector's line,
     or bounded out with its bound, none lacking readings; prefill worlds 1, 2 and 4 are
@@ -4330,9 +4357,13 @@ widened at run time, and a Store entry at world 8.
     drops each deployment whose roofline throughput per GPU is below R*, the best real run
     meeting the SLO, and repeats until none is left. A skip made against a simulated best
     is checked again against R*. At 6 runs or 90 GPU-hours the loop stops with a ruling
-    request (the Ruling on A1 and A6). #5285's three pairs refit, the step-linear search on
-    what the bounds leave names its pick, and the report states whether that pick is the
-    real best (27).
+    request (the Ruling on A1 and A6). By the
+    [Ruling on the step-linear comparison](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7998927914),
+    the pairs the top-ranked deployments use are calibrated anew on the case's recipe, two
+    records a side, each closing once every law it publishes passes the reuse check, within
+    60 GPU-hours apart from the loop's or after a ruling request; the step-linear search on
+    their laws names its pick, every other layout lacking a law, and the report states
+    whether that pick is the real best (27).
 39. #5247's A5: each deployment the loop ran and the step-roofline search's last line, each
     priced by the step roofline beside its real run with its errors, not graded (27).
 40. #5247's A6, as the Ruling on A1 and A6 grades it: no spot-check point meets the SLO and
@@ -4465,10 +4496,10 @@ last start ends; fits, simulations and searches run on the functional-test node'
 | V1 | `bound.py --law` over every calibrated law with records present; `MARGINS`' roofline margin set with its report, a one-line PR | none | V1's law beside the roofline |
 | V2 | the backtest at the tip (item 26's command) and #5032's budget outputs through `margins.py`; `MARGINS`' closed-loop, estimate and stability margins set with the report, s at least 0.19, a one-line PR | none | V2's report |
 | The Store entries | P DEP2 beside D TP4 and P TP2 beside D TP2 records with `OFFLOAD_PROFILE=1`, `fit_offload` on CPU; the entries published, the case's spaces naming them | a whole perf node a world, about 3 h each | none to record; the Store entry by world to use them |
-| The recipe | #5530: the 8-GPU 1P1D at c = 64, P TP1.PP4 beside D TP4.ICP and beside D DEP4, on the step roofline, one recipe setting changed at a time against #4256's and `rr2`'s real runs; #5284 puts the settled recipe in the case's two spaces and pins the case's head | one memory reading of P TP1.PP4 at `--max-num-seqs` 24, a 4-GPU functional lease ([Ruling (auto) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7988697592)) | the case's two spaces (PR #5525) |
+| The recipe | #5530: `rr2`'s three settings by [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794), its 3,600 s window check on the 8-GPU 1P1D, P TP1.PP4 beside D TP4.ICP and beside D DEP4; #5284 puts the three in the case's two spaces and pins the case's head; #5578 measures there the readings of the case's prefill layouts at `--max-num-seqs` 24 | one memory reading of P TP1.PP4 at `--max-num-seqs` 24, a 4-GPU functional lease ([Ruling (auto) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7988697592)); #5578's readings, one functional node, about 16 GPU-hours leased | the case's two spaces (PR #5525); #5578 the case's head |
 | The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world, the side-pair config and the settled recipe, one with `backend: step_roofline`; at the case's head, that one's search to its last line (ROOF_OUT), its spot check, and its ranking of what the bounds leave by roofline throughput per GPU (#5287) | none | the bounded walk, the cell's lines, the Store entry by world, V2, the Store entries, the recipe |
-| The calibrations | #5285's three pairs, P TP1.PP4 beside D TEP2, D DEP4 and D TP4.ICP, refit on CPU once #4736 lands, each law's V1 line, published to the case's store; no other layout calibrated | the pairs' recordings on perf nodes, a whole node a pair; none more | V1, MiniMax-M3.1-Flash's side-pair config, #4736 |
-| The comparison search | #5286: the case's step-linear search with `--roofline ROOF_OUT` on #5285's laws to its last line; each layout lacking a law bounded out with its bound or named open with its pair's command, none recorded; its pick, for the report | none | the roofline search, the calibrations |
+| The calibrations | #5579: #5285's laws moved out of the case's store; the pairs the ranking's top-ranked deployments use calibrated anew on the case's recipe by their `pair/calibrate.sh` commands, two records a side (#5576), fits on CPU, each law passing the reuse check, each law's V1 line; no other layout calibrated | the pairs' recordings on pit2's perf nodes, a whole node a pair, 30 to 60 GPU-hours apart from the loop's; past 60, a ruling request | V1, the roofline search's ranking, #5576 |
+| The comparison search | #5286: the case's step-linear search with `--roofline ROOF_OUT` on #5579's laws to its last line; each other layout lacking a law bounded out with its bound or named open with its pair's command, not calibrated; its pick, for the report | none | the roofline search, the calibrations |
 | The real-run loop | #5288: the ranking's highest run for real, seed 42, at the placement its cell line printed, `deploy.sh OUT record` then `client.sh` at c = 64 for the space's window; each deployment below R* by roofline throughput per GPU, or past 7 s by roofline TTFT p90, dropped; each skip against B* whose bound is above R* re-entered; until none is left | at most 6 runs and 90 GPU-hours, one lease a run, about 1.75 h each; past either cap, a ruling request | the roofline search |
 | The report | items 36 to 42 on #5247 (#5289), with each run's commit, space, CPU hours and lease | none | every run above |
 
@@ -4492,7 +4523,7 @@ last start ends; fits, simulations and searches run on the functional-test node'
 | D123 | xPyD deployments: a block's `deployment` takes `<x>p<y>d`, every instance of a side taking its block, `per_concurrency` refused above one instance a side; laws looked up by key, which x and y move not, the reuse check judging one instance a side, adding a fifth requirement, a P/D prefill side's `relay` term, and holding a side pair's laws, those its `pair.json` names, to IRSW4's Cell C validation in place of the fourth's 5% gate, their figures reported; cell X's side pair priced by IRSW4's laws re-keyed to the head and checked by one real `hi` c307:900 record, the reproduction, passing when the record is within 5% of IRSW4's own and its replay's TTFT p90 within 7.1% of the record's, the prefill step law gaining the `idle_group_s` the head's fit states on IRSW4's records, IRSW4's four records re-recorded only on a failure; each side pair calibrated by IRSW4 (#4479): designed real 1P1D records of the pair on one node and both sides' fits, recorded and fitted by one command of the tree, `scripts/compass/pair/calibrate.sh`, IRSW4's tools taken beyond DeepSeek-V4.1 by a config a model, which writes the pair's run switches, params and covered load into `pair.json`; `compass advice` printing that command once a side pair, into the shared store or the calibration's own, and no `calibrate.sh` record list; a P/D point run under IRSW4's 2P2D switches from its pair's `pair.json` and under its shape's topology, a block field; each point's C/x and C/y reported beside its side's covered load; the block field `router` optional, left out Compass's flags and atomesh's default policy; one Store a point from prefill instance 0; D111's GPU count over every instance; results D111's, rows naming the shape and router. Amends D109, D110, D111, D112, D113 and `07` D119. | 2026-12-06 ([#4483](https://github.com/jgong5/ATOM/issues/4483), [first Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7454167831)); IRSW4's calibration the same day ([second Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129), [#4492](https://github.com/jgong5/ATOM/issues/4492)); a pair's laws against requirement 4, 2026-12-07 ([Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973)); cell X's side pair re-keyed from IRSW4's laws and checked by one real record, not recalibrated at the head, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)); the reproduction as that re-key and check, its band from IRSW4's Cell B validation, re-recording IRSW4's four records outside it, 2026-12-08 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7488043905)); both conditions gated, real against real within 5% and the replay within TTFT p90 ±7.1%, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7508139871)); the prefill step law given one measured term, `idle_group_s`, at the re-key, no coefficient refitted, as #4380 (#4518, landed after the 12-08 Ruling) makes the head refuse it without one, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7509688365)); M3 cut to one code task, the reuse check admitting a side pair's laws, and one CPU case, cell X's 4P4D at c = 512 on IRSW4's re-keyed laws equal to a hand-run `deploy.sh run`, the rest backlog, 2026-12-09 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7537305242)) |
 | D139 | A P/D deployment sized by Compass: `deployment` `pd`, a listed shape pair with no counts, on AgentX alone, `slo` optional there; the replay's lanes write its probe file first, and the check gives it its one start, 1P1D under that probe; the estimate, #4881's checks on inputs read from Compass (the start's pool record and its side's step prices through the backend its run installed, the connector's record and price of a transfer, the recipe, a replay of the space's traces), gives N*; round 1 simulates N*'s stable splits and their one-smaller and one-larger neighbours, later rounds the bracket of the smallest simulated deployment meeting the SLO and one step up a search, at most 8 points a shape pair, each `pd` point showing its simulated deployments with their SLO marks and that one's bracket and edge, recommending none; every judged deployment's checks, binding check and sources written and printed; a backtest command for the grid points. An `lmcache_offload` prefill's tier is the entry's chunks that fit in a rank's LMCache pool less the state tier's bytes, times the chunk size; the backtest rebuilds a grid point with its run file's offload entry and, where its env script defines `role_env`, each side's variables as its sim script exports them. Amends D110 (`slo`), D109 (the SLO-only rerun) and D123's rejected range of x and y, for `pd` alone. | 2026-12-15 ([#4882](https://github.com/jgong5/ATOM/issues/4882), the requirement on [#4881](https://github.com/jgong5/ATOM/issues/4881)); the `lmcache_offload` tier and Kimi-K3's rebuild 2026-12-18 ([#5007](https://github.com/jgong5/ATOM/issues/5007)); the point its rounds read and no recommendation the same day ([Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746)) |
 | D140 | A P/D deployment's layouts and counts chosen within a GPU and node budget: a space states `budget` and lists no shapes or counts; each side's layouts generated from ATOM's parallel dimensions at widths 1, 2, 4 and 8 within one node and the budget, the recipe's settings by layout from `layouts` rules, each layout once with the recipe's draft where it states one; phase one judges each layout once (ATOM's resolution, the readings, the roofline's classification, layouts ATOM resolves alike grouped), `--layouts` listing them; phase two pairs the searchable sides as `pd` candidates, each judged by its one 1P1D start; each concurrency's cell walks the GPU levels holding a stable deployment from N*, at most three a level by estimated throughput per GPU, then the bracket of its pivot, the simulated point with the most throughput per GPU among those meeting the SLO, the frontier's three nearest where none is stable, at most 12 points, each deployment not simulated with why; any placement on the budget's nodes; each cell's simulated deployments shown with the GPUs each uses of the budget, its checks and its result row, its last line the one meeting the SLO with the most throughput per GPU, every tied one, or that none meets the SLO, with the lowest TTFT p90; nothing else printed as an answer, recommendation or runner-up. Amends D110 (`dimensions`), D109 (`--layouts`), D111 (no recommendation or runner-up) and D139's search, for budget spaces alone. | 2026-12-17 ([#5016](https://github.com/jgong5/ATOM/issues/5016), the requirement on [#5015](https://github.com/jgong5/ATOM/issues/5015)); each cell's simulated deployments shown and none recommended, the same day ([Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089), [#5035](https://github.com/jgong5/ATOM/issues/5035)); widths 1, 2, 4 and 8, each layout once with the recipe's MTP, and each cell's last line its SLO-meeting deployment with the most throughput per GPU, 2026-12-21 ([Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900014043), [Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900126890), [#5232](https://github.com/jgong5/ATOM/issues/5232)) |
-| D140.1 | The budget search pruned only by bounds, on either backend: the closed-loop bound skips a GPU level, the estimate times its validated margin a deployment, both against the best SLO-meeting simulated point, and the estimate's checks a deployment only past the stability margin s V2 measures, at least 0.19; one walk in the estimate's order, three open deployments a round, the 12-point ceiling named; a bound a point passes printed, its cell's skips unproven; margins in code with their sources, widened only by a space; V1 a law beside the roofline on its records, V2 the estimate and the closed-loop bound against #4881's and #5032's points; on step linear laws each layout lacking a law bounded by the same space's roofline search, its prices lowered by V1's margin, or open, listed highest bound first with its pair's command; after a round with none meeting, and while none does, the deployments with a side, a layout and its count, not yet taken first. Amends D140's cell and phase two. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), the requirement on [#5247](https://github.com/jgong5/ATOM/issues/5247)); the stability margin the same day ([Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomment-7915495371)); the sides while none meets 2026-12-22 ([#5318](https://github.com/jgong5/ATOM/issues/5318), [Ruling](https://github.com/jgong5/ATOM/issues/5318#issuecomment-7938688648)); a layout lacking a law open, not calibrated, and A6's re-check against real runs 2026-12-23 ([Ruling on the proposal](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7985098755), [Ruling on A1 and A6](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7990487920)) |
+| D140.1 | The budget search pruned only by bounds, on either backend: the closed-loop bound skips a GPU level, the estimate times its validated margin a deployment, both against the best SLO-meeting simulated point, and the estimate's checks a deployment only past the stability margin s V2 measures, at least 0.19; one walk in the estimate's order, three open deployments a round, the 12-point ceiling named; a bound a point passes printed, its cell's skips unproven; margins in code with their sources, widened only by a space; V1 a law beside the roofline on its records, V2 the estimate and the closed-loop bound against #4881's and #5032's points; on step linear laws each layout lacking a law bounded by the same space's roofline search, its prices lowered by V1's margin, or open, listed highest bound first with its pair's command; after a round with none meeting, and while none does, the deployments with a side, a layout and its count, not yet taken first. Amends D140's cell and phase two. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), the requirement on [#5247](https://github.com/jgong5/ATOM/issues/5247)); the stability margin the same day ([Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomment-7915495371)); the sides while none meets 2026-12-22 ([#5318](https://github.com/jgong5/ATOM/issues/5318), [Ruling](https://github.com/jgong5/ATOM/issues/5318#issuecomment-7938688648)); a layout lacking a law open, not calibrated, and A6's re-check against real runs 2026-12-23 ([Ruling on the proposal](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7985098755), [Ruling on A1 and A6](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7990487920)); the comparison's laws calibrated anew for the top-ranked pairs on `rr2`'s recipe, two records a side, the same day ([Ruling on the step-linear comparison](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7998927914), [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794)) |
 | D140.2 | A Mooncake Store entry per prefill world: a budget space's `mooncake_store` by prefill world, each pair taking its prefill's world's entry; worlds 1 and 2 recorded at P DEP2 and P TP2. Amends D110 for budget spaces. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), [#5244](https://github.com/jgong5/ATOM/issues/5244)) |
 
 ---
