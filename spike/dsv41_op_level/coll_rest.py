@@ -9,8 +9,8 @@ are measured?
         MEASURE_FLAGS... -- ATOM_ARGS...
     PYTHONPATH=<tree> python3 coll_rest.py priced --rests FILE --out DIR
         --real NAME=RECORD... RUN_FLAGS... -- ATOM_ARGS...
-    PYTHONPATH=<tree> python3 coll_rest.py situ --rests FILE
-        --window NAME=ATTR_JSON=RECORD...
+    PYTHONPATH=<tree> python3 coll_rest.py situ --window NAME=ATTR_JSON=RECORD...
+    PYTHONPATH=<tree> python3 coll_rest.py spread EXPERIMENT_DIR RESTS_DIR
 
 The DP group's MoE exchanges (`bench.ops.DP_GROUP`) of a prefill step are read
 at the rows its ranks send (`step_labels.group_rows`, #5528's) as `fit ops`
@@ -41,6 +41,10 @@ exchange at the rows it sends: ``measured``, ``estimated``, or its refusal.
 output on the store graded, and its record), the collective kernels' seconds
 in situ, less the wait for the peers, beside that wait and their price, by the
 step's split: with no rest, or with one.
+
+``spread``: each point ``measure --experiment`` timed, a split with no rest,
+beside the point of the same op ``measure`` timed nearest it in bytes, and
+their time a byte over that point's.
 """
 
 from __future__ import annotations
@@ -323,6 +327,28 @@ def situ(argv) -> None:
             )
 
 
+def spread(argv) -> None:
+    def timed(unit):
+        return [
+            (p["op"].split(":")[1], p["exchange"][1], p["cold_ns"], p["leaf"])
+            for p in lines_of(Path(unit))
+            if "refused" not in p
+        ]
+
+    def sizes(leaf):
+        return json.loads(leaf)["args"]["sizes"]
+
+    held = timed(argv[1])
+    for op, nbytes, ns, leaf in sorted(timed(argv[0])):
+        near = min((h for h in held if h[0] == op), key=lambda h: abs(h[1] - nbytes))
+        ratio = (ns / nbytes) / (near[2] / near[1])
+        print(
+            f"{op} {sizes(leaf)} {nbytes} B {ns / 1e3:.1f} us; nearest "
+            f"{sizes(near[3])} {near[1]} B {near[2] / 1e3:.1f} us; a byte {ratio:.3f}x"
+        )
+
+
 if __name__ == "__main__":
     commands = {"rests": rests, "measure": measure, "priced": priced, "situ": situ}
+    commands["spread"] = spread
     commands[sys.argv[1]](sys.argv[2:])
