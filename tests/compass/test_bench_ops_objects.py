@@ -66,7 +66,9 @@ def test_a_runner_attribute_is_the_runner_s_own_and_an_object_is_rebuilt():
     assert set(kwargs["by_ratio"][4].flatten().tolist()) == {3}
 
 
-#: DeepSeek-V4.1's Engram UVA gather, as the capture names the one it calls.
+#: DeepSeek-V4.1's Engram UVA gather: its leaf, and the gather it calls, as
+#: the capture names it.
+UVA = "atom.model_ops.engram.device.uva:UvaGather.__call__"
 GATHER = "runner.attn_metadata_builder.engram.host.lookup.overlap.gather"
 
 
@@ -82,7 +84,7 @@ def test_engram_s_uva_gather_reads_each_copy_s_own_rows_of_the_runner_s_shards()
         held = SimpleNamespace(**{name: held})
     runner.attn_metadata_builder = held
     leaf = _leaf(
-        ops.UVA_IDS[0],
+        UVA,
         ("self", ir.ModuleRef(GATHER)),
         ("ids", _t([2, 3, 4], "metadata", stride=[64, 4, 1], dtype="torch.int64")),
         ("out", _t([2, 3, 1, 8], "activation", dtype="torch.bfloat16")),

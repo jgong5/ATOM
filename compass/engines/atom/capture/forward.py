@@ -1124,6 +1124,10 @@ def _patches(recorder):
       no device. Pad 0 is exact, by the host alone, with no collective. That
       is a lower bound: on the card a shape may take zero rows on the GEMM's
       M, or, where no pad is exact, keep the replicated head.
+    * DeepSeek-V4.1's Engram snapshot checks that a verify step's cursor
+      candidates alias no history by their storages' addresses, which no
+      fake holds: a fake storage's address is its own (`_cdata`), the one
+      address of every view of it.
     """
     import flydsl
     import triton
@@ -1144,6 +1148,7 @@ def _patches(recorder):
         rejection_sampler,
     )
     from atom.model_ops.attentions import gdn_attn
+    from atom.model_ops.engram.device import staging as engram_staging
     from atom.model_ops.fused_moe import comm_fused_moe
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import CpuGpuBuffer, forward_context
@@ -1295,6 +1300,15 @@ def _patches(recorder):
         with patch.object(recorder, "counted", live):
             return attach(builder, md, num_reqs, is_prefill)
 
+    snapshot, data_ptr = engram_staging.engram_snapshot, torch.UntypedStorage.data_ptr
+
+    def own_address(storage):
+        return storage._cdata if storage.device.type == "meta" else data_ptr(storage)
+
+    def engram_snapshot(*args, **kwargs):
+        with patch.object(torch.UntypedStorage, "data_ptr", own_address):
+            return snapshot(*args, **kwargs)
+
     _device._device_constructors()  # cached while the constructors are torch's
     unpatched = [
         (fly.JitFunction, "__call__", fly.JitFunction.__call__),
@@ -1345,6 +1359,7 @@ def _patches(recorder):
             lambda *a: [pad == 0 for pad in dp_vocab_shard_pad.PAD_CANDIDATES],
         ),
         (dp_vocab_shard_pad, "group_min_each", lambda values, group: values),
+        (engram_staging, "engram_snapshot", engram_snapshot),
         *peers.comm_fused(recorder, comm_fused_moe),
         *_mono(recorder, unpatched),
     ):
@@ -1792,8 +1807,11 @@ def _engram(builder, recorder):
     )
     from atom.model_ops.engram.tables import HostEmbeddingTable
 
+    # another model's builder holds no preparer to build
+    if getattr(builder, "engram", True) is not None:
+        return
     hf = builder.config
-    if builder.engram is not None or not hf.engram_layer_ids:
+    if not hf.engram_layer_ids:
         return
     config = EngramConfig.from_hf(hf.to_dict())
     vocab = CompressedTokenizer.__new__(CompressedTokenizer)

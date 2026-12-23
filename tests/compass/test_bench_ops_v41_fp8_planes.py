@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import torch
 from test_bench_ops import _Runner
-from test_bench_ops_v41_rehearsal import HARNESS, HOST_COPY
+from test_bench_ops_v41_rehearsal import HARNESS, REFUSED
 from test_capture_mi455_cells import TREE
 from test_capture_packed_window import _geometry, _same
 from test_capture_v41_flash import RATIOS, traced
@@ -263,14 +263,15 @@ def rehearsed(tmp_path_factory, model_dir):  # noqa: F811
 def test_every_leaf_on_a_raw_plane_reaches_its_launch(arch, shape, rehearsed):
     """Before, 16 of a prefill's 17 refused leaves and 15 of a decode's 16
     refused on a raw plane: the staging, the window write, the decode's RoPE,
-    the compressor and the views that type the planes. Now only the cursors'
-    copy to the host refuses, and each launch's raw slots bind the ring, or
-    the ratio's pool paged, by name: gfx950's decode RoPE too, in its query's
-    RMSNorm's launch, which held the step and refused every arch's trace
-    before it passed its launcher the step's fields."""
+    the compressor and the views that type the planes. Now only Engram's
+    hashing and the views of its preparer's buffers refuse (`REFUSED`), and
+    each launch's raw slots bind the ring, or the ratio's pool paged, by
+    name: gfx950's decode RoPE too, in its query's RMSNorm's launch, which
+    held the step and refused every arch's trace before it passed its
+    launcher the step's fields."""
     records = rehearsed[arch, shape]
     refused = [r for r in records if r["verdict"] != "reaches launch"]
-    assert refused and {r["op"] for r in refused} == {HOST_COPY}, refused
+    assert refused and {r["op"] for r in refused} <= REFUSED, refused
 
     checked = set()
     for r in records:

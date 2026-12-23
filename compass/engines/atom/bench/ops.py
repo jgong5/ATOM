@@ -2043,7 +2043,8 @@ class Stub:
             (s, path): (spec, _named(op, path, spec, held, self.known) or held)
             for s, (op, _) in timed.items()
             for path, spec in _specs(op["args"])
-            if spec["role"] == "kv"
+            # a host one, as V4.1's staged cursors' host side, `_copy` builds
+            if spec["role"] == "kv" and spec.get("device") != "cpu"
         }
         self.kv = {
             (s, path): _kv(spec, path, live, whole=(timed[s][0]["op"], path) in WHOLE)
