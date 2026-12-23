@@ -2,13 +2,13 @@
 """With a reach table, a decode step's routed experts read the weights of the
 share of uniform routing's activated experts that live routing reaches at the
 step's rung, as the table states it for their routing, uniform routing's where
-it states 1, or at the bin that holds the step's real routed rows, before its
-rung's; a decode step's routing or rung the table states no share for is
-refused by name, and a table that lists no decode routing or whose bins
-overlap; a prefill step reads uniform routing's. A `resource_bound` `Par`'s
-roofline sums that work, so under a price list its longest listed branch
-stands where the roofline over uniform work would have passed it. A run
-file's ``--reach`` reaches the backend `run.op_graph` builds.
+it states 1, or the share it states up to the step's real routed rows, before
+its rung's; a decode step's routing or rung the table states no share for is
+refused by name, and a table that lists no decode routing; a prefill step
+reads uniform routing's. A `resource_bound` `Par`'s roofline
+sums that work, so under a price list its longest listed branch stands where
+the roofline over uniform work would have passed it. A run file's
+``--reach`` reaches the backend `run.op_graph` builds.
 """
 
 import json
@@ -43,7 +43,7 @@ ONE_REQUEST = {
             "experts": 16,
             "top_k": 2,
             "rungs": {"1": 0.5},
-            "bins": [{"rows": [1, 6], "share": 1}],
+            "rows": {"6": 1},
         }
     ]
 }
@@ -117,7 +117,7 @@ def gathered(real):
 
 
 @pytest.mark.parametrize("real,share", [(6, 1), (18, 0.5)], ids=["6-rows", "18-rows"])
-def test_a_decode_step_s_real_rows_read_their_bin_s_share_before_their_rung_s(
+def test_a_decode_step_s_real_rows_read_the_share_up_to_them_before_their_rung_s(
     real, share
 ):
     hit = activated_experts(16, 2, real)
@@ -125,14 +125,6 @@ def test_a_decode_step_s_real_rows_read_their_bin_s_share_before_their_rung_s(
     got = work(moe(24, 16), gathered(real), 1, "bf16", reach=live_reach(ONE_REQUEST))
 
     close(got, experts(24, 2 * real, hit * share))
-
-
-def test_a_table_whose_bins_overlap_is_refused():
-    bins = [{"rows": [1, 6], "share": 1}, {"rows": [6, 12], "share": 0.8}]
-    table = {"decode": [{"experts": 16, "top_k": 2, "rungs": {}, "bins": bins}]}
-
-    with pytest.raises(ValueError, match="bins overlap at 6 rows"):
-        live_reach(table)
 
 
 def test_a_table_that_lists_no_decode_routing_is_refused():
