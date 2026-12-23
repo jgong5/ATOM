@@ -27,7 +27,7 @@ NAMES = {
     "w1c16": "1P1D w1 c16",
     "w1c64": "1P1D w1 c64",
     "p2c128": "2P1D c128",
-    "c600_2p2d": "2P2D c600",
+    "c600_2p2d": "2P2D c600, law arm only, no roofline run",
 }
 
 
