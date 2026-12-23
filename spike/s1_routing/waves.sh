@@ -1,14 +1,14 @@
 #!/bin/bash
 # waves.sh: from g27, S1's 44 points again after nodes 55 and 43 ran out of memory (12-23 05:06Z and 05:12Z), in
-# four waves of at most three arms a node (about 850 GB an arm at its peak), each fanned out (fan.sh,
+# four waves of at most three arms a node (about 850 GB an arm at its peak). Wave 1, I88a Aps Alr on 43, runs
+# already (leases A4daa61 A7096e3 Af3e95d, granted 05:49Z); each other wave is fanned out (fan.sh,
 # FAN_SKIP_PAIR=1, FAN_NODES its node) once its conditions hold:
-#   1. 43: A B C
 #   2. 44: B1125 Alt, once perzhang's lease A93b489 has ended
-#   3. 43: BRR DS B4096, once wave 1's arms have ended
-#   4. 40 or 55, whichever first: I88a Aps Alr, once PD's lease A834bdf (P on 55, D on 40) has ended
+#   3. 43: BRR DS B4096, once wave 1's three leases have ended
+#   4. 40 or 55, whichever first: A B C, once PD's lease A834bdf (P on 55, D on 40) has ended
 # and the node's available memory (`free -g`, read over ssh while any lease of this account runs there; a node
 # the pool lists free counts as 3000 GB) is at least 900 GB an arm plus HEADROOM_GB (default 100: three arms need
-# 2800 of a node's 3023). Never node 45. First it moves the 32 points the two kills left into
+# 2800 of a node's 3023). Never node 45. First it moves the 32 points the two kills left (not wave 1's) into
 # search_admit/stopped/oom_1223/; once a wave holds a lease on its node, it removes this spike's dead containers
 # left there (not running, not one of its own arms). Exits once every wave is fanned out; each arm's lease ends
 # with its arm (gocpu.sh). Stop it with `kill $(cat LOGS/waves.pid)`: arms already fanned out keep running.
@@ -23,18 +23,14 @@ echo $$ > "$LOGS/waves.pid"
 log() { echo "$(date -u +%FT%TZ) waves: $*" >&2; }
 # The dead containers each node holds: 43's four arms (podman stopped them as it lost its pause process), and 55's.
 declare -A DEAD=([43]="A B C B1125" [55]="Alt BRR DS B4096")
-declare -A ARMS=([1]="A B C" [2]="B1125 Alt" [3]="BRR DS B4096" [4]="I88a Aps Alr")
-declare -A NODES=([1]="43" [2]="44" [3]="43" [4]="40 55")
-declare -A AFTER=([2]="A93b489" [4]="A834bdf")
+declare -A ARMS=([2]="B1125 Alt" [3]="BRR DS B4096" [4]="A B C")
+declare -A NODES=([2]="44" [3]="43" [4]="40 55")
+# The leases each wave waits out: wave 3's are wave 1's, which runs on its node.
+declare -A AFTER=([2]="A93b489" [3]="A4daa61 A7096e3 Af3e95d" [4]="A834bdf")
 declare -A OLD LAUNCHED
 
-# The lease gocpu.sh last logged granted to ARM, and whether it has released it.
+# The lease gocpu.sh last logged granted to ARM.
 granted() { grep -E "gocpu $1: GRANTED A[0-9a-f]+ on mi355-gpu-[0-9]+$" "$LOGS/go_$1.log" 2> /dev/null | tail -1 | awk '{print $5}'; }
-ended() {
-    local l
-    l=$(granted "$1")
-    [ -n "$l" ] && [ "$l" != "${OLD[$1]-}" ] && grep -q "gocpu $1: released $l" "$LOGS/go_$1.log"
-}
 avail() { $ON "$1" bash -c "free -g | awk 'NR==2{print \$7}'" 2> /dev/null; }
 status() { $ON agp status 2> /dev/null; }
 # A lease has ended once a status that could be read no longer lists it.
@@ -51,11 +47,8 @@ $ON login bash -c 'cd /shared/amdgpu/home/xingjche_qle/agent_team/5333/search_ad
         [ -e "$f" ] && mv "$f" stopped/oom_1223/; done; done; ls stopped/oom_1223 | wc -l' || { log "could not move the points"; exit 1; }
 
 ready() {  # ready WAVE: the node its conditions hold on, if any
-    local w=$1 n need have a arms
-    [ -n "${AFTER[$w]-}" ] && ! lease_gone "${AFTER[$w]}" && return 1
-    if [ "$w" = 3 ]; then
-        for a in ${ARMS[1]}; do ended "$a" || return 1; done
-    fi
+    local w=$1 n need have l arms
+    for l in ${AFTER[$w]-}; do lease_gone "$l" || return 1; done
     read -ra arms <<< "${ARMS[$w]}"
     need=$((${#arms[@]} * 900 + HEADROOM_GB))
     for n in ${NODES[$w]}; do
@@ -80,7 +73,7 @@ clean() {  # clean NODE: this spike's dead containers there, once a lease of thi
     done
 }
 
-pending="1 2 3 4"
+pending="2 3 4"
 while [ -n "$pending" ]; do
     for w in $pending; do
         n=$(ready "$w") || continue
