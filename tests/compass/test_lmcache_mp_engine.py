@@ -308,7 +308,8 @@ def test_an_engine_stopped_in_an_unanswered_lookup_hands_in_before_it_is_killed(
     tmp_path, monkeypatch, factory, sent_ahead
 ):
     engine = Engine(tmp_path, monkeypatch, busy=1, lookup_s=[20.0, 0.0])
-    client = engine.shell._inner._impl._lookup_client
+    tier = engine.shell._inner._impl
+    n = {"num_prompt_tokens": len(TOKENS), "num_cached_tokens": 0}
     # A stopped frontend ends every LP's run so. It holds the clock until then,
     # so the server never answers r0; r1 is asked once the run is over.
     end = ("TAR", math.inf, [], math.inf)
@@ -317,14 +318,16 @@ def test_an_engine_stopped_in_an_unanswered_lookup_hands_in_before_it_is_killed(
     workers = SimpleNamespace(call_func=lambda name, wait_out: said[name])
     with compass_run.engine_loop(SimpleNamespace(runner_mgr=workers)):
         if sent_ahead:
-            assert client.submit(list(TOKENS), "r0")
+            assert tier._lookup_client.submit(list(TOKENS), "r0")
         stop.start()
         asked = time.monotonic()
-        hits = [client.lookup(list(TOKENS), r) for r in ("r0", "r1")]
+        for r in ("r0", "r1"):
+            seq = SimpleNamespace(id=r, token_ids=TOKENS, **n)
+            assert tier._fresh_tier_lookup(seq, r) is None
     took = time.monotonic() - asked
     record = Path(engine.run["out_dir"], compass_run.LP_FILE.format("engine"))
-    assert record.exists() and hits == [None, None]
     assert took < envs.ATOM_SHUTDOWN_TIMEOUT_S  # `CoreManager.close` kills it then
+    assert record.exists()
     assert engine.finish() == {"refusals": []}
 
 
