@@ -294,7 +294,11 @@ class BatchView:
     group's (DeepSeek-V4.1); False on one rank. `group_max_tokens` is the most
     tokens any rank of the group scheduled at this step, which ATOM picks the
     step's prefill token-graph bucket by (`ForwardMode._pad_to_token_graph`),
-    never fewer than this rank's; None on one rank. `group_needs_eager` says
+    never fewer than this rank's; None on one rank. `group_rows` is every
+    rank's rows its group's MoE gather sends at this step, in rank order
+    (ATOM's `DPMetadata.get_sizes_across_dp`): its tokens, an idle rank's
+    row, or each rank's token-graph bucket where one replays; None on one
+    rank or when the caller did not say. `group_needs_eager` says
     the attention backend of some rank of the group, a group of one included,
     refuses a graph for this step (`DPSyncResult.any_rank_needs_eager`), so
     the group runs it eagerly and replays no token graph for its prefill.
@@ -339,6 +343,7 @@ class BatchView:
     group_dummies: int = 0
     empty_dummies: bool = False
     group_max_tokens: int | None = None
+    group_rows: tuple[int, ...] | None = None
     group_needs_eager: bool = False
     group_tail: bool = False
     prefill_duty: float | None = None
@@ -369,6 +374,8 @@ class BatchView:
                     f"recurrent state {counts!r} is not four counts: state rows, "
                     "saves, forks and moves"
                 )
+        if self.group_rows is not None:
+            object.__setattr__(self, "group_rows", tuple(self.group_rows))
         peak = self.group_max_tokens
         if peak is not None and peak < sum_tokens(rows):
             raise ValueError(

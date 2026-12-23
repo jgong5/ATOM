@@ -59,7 +59,8 @@ composes host time.
 Two-batch overlap. A step the data-parallel group split (`BatchView.micro_batch_tokens`) runs
 this rank's tokens as two micro-batches (`work.micro_batches`), each
 priced from the graph at its own prefill shape and the group's rows of it
-(`moe_routed_rows`), the most a rank runs of it its `group_max_tokens`, the second
+(`moe_routed_rows`), the most a rank runs of it its `group_max_tokens` and
+what each rank runs of it its `group_rows`, the second
 with the step's output and the first with none,
 each traced as a micro-batch (`forward.structure`).
 Each graph's prices in run order fall into segments that alternate streams: an
@@ -757,9 +758,12 @@ class OpGraphBackend(CostBackend):
         states the real rows its MoE runs (`real_rows`), and any other None;
         a target at a step stating G then the most tokens a rank of its DP
         group scheduled (`group_max_tokens`), where its view states them,
-        which MORI's exchange there is priced by, and any other None; and
+        which MORI's exchange there is priced by, and any other None;
         every bound its rows (`counted_rows`): a compressor's price reads how
-        they complete a compressed entry (`fit.ops.completion`)."""
+        they complete a compressed entry (`fit.ops.completion`); and a
+        target's every rank's rows its DP group's gather sends
+        (`BatchView.group_rows`), which the DP exchanges on RCCL are priced
+        by, a drafter's None."""
         rung = view.graph_rows if self.padded and not draft else None
         rows = [(r.query_tokens, r.decode) for r in view.requests]
         phase, t, b = step_shape(rows, rung, self.drafts)
@@ -789,6 +793,7 @@ class OpGraphBackend(CostBackend):
         bound += (real if phase == "decode" and not draft else None,)
         stated = g is not None and not draft
         bound += (view.group_max_tokens if stated else None, counted_rows(rows))
+        bound += (None if draft else view.group_rows,)
         if not width:
             return bound
         if ran == t:
@@ -904,9 +909,14 @@ class OpGraphBackend(CostBackend):
         listed = bool(self.resolver)
         for k, half in enumerate(halves):
             output = k == 1 and view.produces_output
-            # the most tokens a rank of the group runs in this micro-batch
-            peak = max(view.micro_batch_tokens[k])
-            half = replace(half, produces_output=output, group_max_tokens=peak)
+            # the tokens each rank of the group runs in this micro-batch
+            each = tuple(view.micro_batch_tokens[k])
+            half = replace(
+                half,
+                produces_output=output,
+                group_max_tokens=max(each),
+                group_rows=each,
+            )
             shape, region = self._region(half, micro_batch=True)
             at.append(shape)
             bound = self.resolver and self._bound(half)
