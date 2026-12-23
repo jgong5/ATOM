@@ -16,9 +16,9 @@ starts its run (`START_RUN`), then the server. The coordinator's run starts
 once every engine core has subscribed to it.
 
 `platform`, a ``vllm.platform_plugins`` entry, names `Platform`, vLLM's ROCm
-platform answering the run's device from its machine spec, so a simulated run
-needs no driver. Without a run file (`compass.core.runfile.ENV`) both return
-at once and vLLM runs as it would.
+platform answering the run's device from its machine spec, and reports Triton's
+AMD driver active, so a simulated run needs no driver. Without a run file
+(`compass.core.runfile.ENV`) both return at once and vLLM runs as it would.
 """
 
 import asyncio
@@ -502,8 +502,18 @@ def platform() -> str | None:
     return f"{__name__}.Platform" if runfile.spec() is not None else None
 
 
+def _triton_amd_active() -> None:
+    """Reports Triton's AMD driver active, as it is on the run's device. vLLM reads
+    it once, at import: with none active it puts a placeholder for Triton, which an
+    attention backend it lists cannot import over."""
+    from triton.backends import backends
+
+    backends["amd"].driver.is_active = staticmethod(lambda: True)
+
+
 @functools.cache
 def _platform() -> type:
+    _triton_amd_active()
     import torch
 
     from compass.cost.spec.machine import MachineSpec
