@@ -8,6 +8,7 @@
 #             deployed, client.sh's agentx client at concurrency C for SECS seconds, stopped
 #   <record>  pair/record.sh OUT pd.json <record> across the two nodes (pd.json's cal and hi); warm
 #             pd_warm.json's warm record, short windows, to fill the kept compile caches
+#   probe:NAME:C:SECS  an ungraded real into OUT/probes/NAME with #5075's routing probe on P (PROBE)
 #   writes:R  on the P node, the KV link of record R from its solo writes (tools/writes_clean.py,
 #             tools/writes_fit.py, #5333's) into OUT/fits/R/link.json
 # Stops at the first step that fails. From go.sh: PNODE DNODE DCONT PB P_GPU D_GPU P_NICS OWNER_NUMA
@@ -117,6 +118,33 @@ for step in "$@"; do
         else
             rc=1
         fi ;;
+    probe:*)
+        # an ungraded real as real:* runs it, P's server under #5075's routing probe (probe4,
+        # reach_probe5075.py in PROBE, loaded by a .pth line in this container's Python where
+        # REACH5075_PROBE is set): each P DP rank's MoE calls' routed experts beside its step
+        # record (steps/dp<r>.ids). Under MoRI each rank is handed only its own rows, before the
+        # dispatch, on global expert ids. The probe syncs the device every step: no time it gives is graded.
+        IFS=: read -r _ name c secs <<< "$step"
+        R=$OUT/probes/$name PROBE=${PROBE:-$H/agent_team/5384/probe4}
+        [ ! -e "$R" ] || { log "$R exists"; exit 2; }
+        [ -f "$PROBE/reach_probe5075.py" ] || { log "no probe in $PROBE"; exit 2; }
+        mkdir -p "${R%/*}"
+        site=$(python3 -c 'import site; print(site.getsitepackages()[0])')
+        echo 'import os, sys; os.environ.get("REACH5075_PROBE") and (sys.path.append(os.environ["REACH5075_PROBE"]), __import__("reach_probe5075"))' > "$site/reach5075.pth"
+        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
+        PE0=$PREFILL_ENV
+        export PREFILL_ENV="$PREFILL_ENV REACH5075_PROBE=$PROBE"
+        if deploy "$R"; then
+            "$ST/scripts/compass/client.sh" "$R" --agentx --concurrency "$c" --duration "$secs" --stop > "$R.client.log" 2>&1
+            rc=$?
+            ((rc == 0)) || kill -TERM $DEPLOY 2> /dev/null
+            wait $DEPLOY || ((rc)) || rc=$?
+        else
+            rc=1
+        fi
+        export PREFILL_ENV=$PE0
+        rm -f "$site/reach5075.pth"
+        log "$step: probe files in P's steps: $(ls "$R/prefill/steps" 2> /dev/null | grep -c -E 'ids|slots')" ;;
     writes:*)
         r=${step#writes:} F=$OUT/fits/${step#writes:}
         mkdir -p "$F"
