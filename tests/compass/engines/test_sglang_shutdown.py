@@ -2,11 +2,14 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """SGLang's shutdown under a run: once the HTTP server returns, after the
-run's end, the subprocess watchdog stops before `launch_server.py` kills the
-schedulers, so their killed exits trigger no SIGQUIT.
+run's end, the subprocess watchdog it was passed stops before
+`launch_server.py` kills the schedulers, so their killed exits trigger no
+SIGQUIT. A server passed no watchdog is refused before it runs.
 """
 
 from types import SimpleNamespace
+
+import pytest
 
 from compass.engines.sglang import plugin
 
@@ -20,16 +23,40 @@ class Watchdog:
 
 
 def test_the_watchdog_stops_once_the_server_returns():
-    manager = SimpleNamespace(_subprocess_watchdog=Watchdog())
-    serving = []
+    watchdog, serving = Watchdog(), []
 
-    def server(server_args, tokenizer_manager, *args, **kwargs):
-        serving.append((tokenizer_manager._subprocess_watchdog.running, args, kwargs))
+    # SGLang v1.0.0's parameters; it sets no attribute of the tokenizer manager.
+    def server(
+        server_args,
+        tokenizer_manager,
+        template_manager,
+        port_args,
+        scheduler_infos,
+        subprocess_watchdog,
+        execute_warmup_func=None,
+        launch_callback=None,
+        reserved_socket=None,
+    ):
+        serving.append((subprocess_watchdog.running, scheduler_infos, reserved_socket))
 
-    plugin._serve(server, "args", manager, "infos", reserved_socket=None)
-    assert serving == [(True, ("infos",), {"reserved_socket": None})]
-    assert not manager._subprocess_watchdog.running
+    manager = SimpleNamespace(_subprocess_watchdog=None)
+    plugin._serve(
+        server, "args", manager, None, None, "infos", watchdog, reserved_socket="socket"
+    )
+    assert serving == [(True, "infos", "socket")]
+    assert not watchdog.running
 
 
-def test_a_server_without_a_watchdog_returns():
-    plugin._serve(lambda *a: None, "args", SimpleNamespace(_subprocess_watchdog=None))
+def test_a_server_passed_no_watchdog_is_refused():
+    served = []
+
+    def without(server_args):
+        served.append(server_args)
+
+    def optional(server_args, subprocess_watchdog=None):
+        served.append(server_args)
+
+    for server, args in ((without, ()), (optional, ()), (optional, (None,))):
+        with pytest.raises(ValueError, match="subprocess_watchdog"):
+            plugin._serve(server, "args", *args)
+    assert not served
