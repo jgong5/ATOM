@@ -210,7 +210,10 @@ def batch_view(
     that collective, as a recording real run does not, passes none. ATOM's
     dummy is an empty batch (`is_dummy`), so a data-parallel view's
     `empty_dummies` holds. The most
-    tokens any rank scheduled is its `group_max_tokens`. A single
+    tokens any rank scheduled is its `group_max_tokens`, and the rows each
+    rank's MoE gather sends, the running tokens `decide` settled in the
+    runner's `running_tokens_per_dp_rank` (ATOM's
+    `DPMetadata.get_sizes_across_dp`), where it holds one, its `group_rows`. A single
     rank reads none of the collective's other counts, though `decide` returns
     them for a group of one. Every rank, a lone one too, reads the
     collective's `any_rank_needs_eager`, whether an attention backend refused
@@ -236,7 +239,7 @@ def batch_view(
     """
     draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = None
     draft_group_bs = None
-    group_max_tokens = None
+    group_max_tokens = group_rows = None
     drafter = getattr(runner, "drafter", None)
     # `EagleProposer`, whose mid-step pass `step` is None without a draft graph.
     if hasattr(drafter, "step") and drafter.mtp_k > 1:
@@ -255,6 +258,8 @@ def batch_view(
         dp_rank = runner.config.parallel_config.data_parallel_rank
         gathered = moe_tokens = int(mode.sync.scheduled_tokens_per_dp_rank.sum())
         group_max_tokens = int(mode.sync.scheduled_tokens_per_dp_rank.max())
+        settled = getattr(runner, "running_tokens_per_dp_rank", None)
+        group_rows = None if settled is None else tuple(map(int, settled))
         if mode.running_tokens_are_unified:
             moe_rows = _data_parallel_size(runner) * mode.running_tokens
         else:
@@ -297,6 +302,7 @@ def batch_view(
         empty_dummies=dp_rank is not None,
         group_prefills=dp_rank is not None and not mode.running_tokens_are_unified,
         group_max_tokens=group_max_tokens,
+        group_rows=group_rows,
         group_needs_eager=mode.sync is not None and mode.sync.any_rank_needs_eager,
         group_tail=(
             dp_rank is not None

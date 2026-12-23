@@ -187,6 +187,7 @@ class TestPerRequestSums:
             "group_dummies",
             "empty_dummies",
             "group_max_tokens",
+            "group_rows",
             "group_needs_eager",
             "group_tail",
             "prefill_duty",

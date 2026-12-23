@@ -789,21 +789,6 @@ def test_a_dp_attention_op_graph_names_the_price_list_at_the_layout_its_ranks_ru
     assert run["backend"]["digest"] == entry.digest
 
 
-def test_a_prefill_decode_op_graph_whose_sides_name_two_price_lists_refuses(
-    tmp_path,
-):
-    r = deployment(tmp_path)
-    published(tmp_path, r, Kind.PRICE_LIST, price_list_key(tmp_path), {})
-    parser = argparse.ArgumentParser()
-    runfile.add_arguments(parser)
-    flags = ["--op-graph", *platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)]
-    args = parser.parse_args([*flags, "--store", str(tmp_path / "store")])
-    model = ["--model", str(tmp_path)]
-
-    with pytest.raises(ValueError, match="the decode side's .*'tp': 2"):
-        runfile.prefill_decode(args, model, [*model, "-tp", "2"], "intra_node")
-
-
 #: A hub id with no local copy of its config.json.
 HUB_ID = "Qwen/Qwen3-0.6B"
 

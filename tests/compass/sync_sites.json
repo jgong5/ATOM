@@ -366,6 +366,18 @@
    "mechanism_why": "installed only by a real run recording its steps (_record_host); a simulated run never installs it, and its streams go through HttpChannel"
   },
   {
+   "id": "compass/engines/atom/run/grpc_stamps.py::_Sliced.__await__::coro.send(sent)::p2p#0",
+   "file": "compass/engines/atom/run/grpc_stamps.py",
+   "symbol": "_Sliced.__await__",
+   "call": "coro.send",
+   "expr": "coro.send(sent)",
+   "shape": "p2p",
+   "peer": "none",
+   "why": "a recorded real server's gRPC admission or unary call, resumed by the task awaiting it, one run between two of its suspensions at a time, so each run is stamped with its own CPU; a generator's send, which parks nothing",
+   "mechanism": "K9",
+   "mechanism_why": "installed only by a real run recording its steps (_record_host) once its gRPC server starts; a simulated run never installs it"
+  },
+  {
    "id": "compass/engines/atom/run/__init__.py::engine_loop::ask.join(10.0)::join#0",
    "file": "compass/engines/atom/run/__init__.py",
    "symbol": "engine_loop",

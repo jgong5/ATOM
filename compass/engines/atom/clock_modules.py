@@ -95,6 +95,10 @@ ALLOW_FILES: dict[str, str] = {
         "time reads; and a recorded real run's tokenizer-call and HTTP intake "
         "stamps, which a simulated run never installs"
     ),
+    "compass/engines/atom/run/grpc_stamps.py": (
+        "a recorded real server's gRPC Session stamps, which a simulated run "
+        "never installs"
+    ),
     "compass/engines/atom/parity/runner.py": (
         "a real runner's step timestamps; a simulated run runs its own runner "
         "and never imports this module"
