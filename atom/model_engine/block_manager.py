@@ -314,6 +314,7 @@ class BlockManager:
             on_remap=self._note_index_change,
             reserve_null_block=state_runtime.checkpoint_spec is not None,
             kv_connector=kv_connector,
+            demote_generated=envs.ATOM_P1_PREFIX_DEMOTE_DECODE,
         )
         # Sequences whose prompt chain a content-sharing pool was already asked
         # for (`_fetch_shared_prefix`), by the seed it was asked under.
@@ -4046,7 +4047,13 @@ class BlockManager:
         self.kv.free_many(block_ids)
 
     def deallocate(self, seq: Sequence):
-        self.kv.free_many(reversed(seq.block_table))
+        if seq.is_finished:
+            # Its blocks from the entry its first output token lands in (an
+            # entry spans `hash_block_size` tokens) are its generated ones.
+            first = seq.num_prompt_tokens // self.hash_block_size
+            self.kv.free_finished(seq.block_table, first)
+        else:
+            self.kv.free_many(reversed(seq.block_table))
         seq.num_cached_tokens = 0
         # The block table is gone, so nothing of this seq is hashed any more.
         # Covers preemption too, which frees through here and re-prefills.
