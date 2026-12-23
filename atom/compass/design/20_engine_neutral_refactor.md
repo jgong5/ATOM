@@ -271,7 +271,8 @@ and stay. The CLI reaches both, downward.
 
 `mvp.sh vllm pd` starts two `vllm serve`, each with the deployment's own
 `--kv-transfer-config` (`MoRIIOConnector`, READ mode, `kv_producer` or `kv_consumer`),
-and atomesh with `--backend vllm_moriio`. The command lines are the real run's; under the
+and atomesh with `--backend vllm --vllm-kv-connector moriio-read` (the connector's
+default, `mooncake`, routes vLLM's push flow). The command lines are the real run's; under the
 run the general plugin rebinds the connector's name to Compass's stand-in, which keeps
 vLLM's scheduler half and prices the read. At DP2 a side, engine-P below is the prefill
 rank that `kv_transfer_params` names, and engine-D the decode rank that frontend-D chose.
@@ -1158,7 +1159,7 @@ clock flags are the router's (`01` D7):
 
 | Engine | Engine flags | atomesh | Router flow |
 |---|---|---|---|
-| vLLM | `--kv-transfer-config` `MoRIIOConnector`, READ, `kv_role` `kv_producer` or `kv_consumer` | `--backend vllm_moriio` | `PdFlow::PullAfterPrefill`, `dispatch_relay_internal` |
+| vLLM | `--kv-transfer-config` `MoRIIOConnector`, READ, `kv_role` `kv_producer` or `kv_consumer` | `--backend vllm --vllm-kv-connector moriio-read` | `PdFlow::PullAfterPrefill`, `dispatch_relay_internal` |
 | SGLang | `--disaggregation-mode prefill` or `decode`, the default transfer backend `mooncake` | `--backend sglang` | `PdFlow::Dual`, `execute_dual_dispatch_internal` |
 
 vLLM's image ships MoRI and NIXL and no Mooncake, atomesh has no NIXL backend, and the
@@ -1224,8 +1225,29 @@ of one, decode's own `KVArgs` page size and KV dtype (both sides run the same mo
 flags), and `follow_bootstrap_room` true, prefill's `auto`. `_resolve_prefill_dp_rank`
 then takes `bootstrap_room % dp_size` with no query. The Manager's
 `register_buffer_to_engine`, `deregister_buffer_to_engine` and `set_kv_buffer_tensors` do
-nothing. Its `submit_prefill_recompute`, the rebootstrap after a weight update, is refused
-by name: the MVP updates no weights.
+nothing. Its `submit_prefill_recompute` is refused by name. SGLang calls it only for a
+decode request that rebootstraps, so that prefill recomputes its prefix
+(`disaggregation/decode.py` `DecodePreallocQueue._submit_prefill_recompute`). A request
+rebootstraps in two cases. One is a memory retraction on a pool that keeps no host copy
+(`mem_cache/common.py` `retraction_needs_rebootstrap`: a HiSparse allocator or a
+DeepSeek-V4 pool). The other is a `/pause_generation` in `retract` mode, which holds the
+retracted requests until `/continue_generation` (`Scheduler._retract_batches`,
+`hold_rebootstrap`). The MVP takes neither path. Qwen3-8B without `--enable-hisparse`
+backs a retracted request up to the host and restores it, and the MVP's traffic sends no
+`/pause_generation`.
+
+The Manager subclasses `BaseKVManager`, as `fake/conn.py`'s does, and takes each base
+default Mooncake's Manager does not override. `supports_host_destination` stays false,
+as Mooncake's does, so a decode host-receive threshold below one fails as it does on
+Mooncake. `should_verify_kv_checksum` stays true, as Mooncake's does. The checksum
+digests device KV, which a run never holds, so the adapter refuses
+`--disaggregation-enable-kv-checksum` by name. `enable_deferred_decode_kv_release`
+differs. `MooncakeKVManager` sets `supports_deferred_decode_kv_release`, and with
+`SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE` on by default, a decode request
+aborted with its transfer in flight holds its pages until prefill's `ABORT_ACK`.
+Compass's Manager leaves it false: no adapter in the MVP models a cancel, and the
+stand-in fails no transfer, so no transfer is aborted. An abort's deferred release is
+[#5541](https://github.com/jgong5/ATOM/issues/5541)'s.
 
 The Manager, Sender and Receiver follow `disaggregation/fake/conn.py`'s shape with
 Mooncake's order:
@@ -1242,7 +1264,11 @@ ends every transfer at once and carries no metadata.
 
 **Topology.** A P/D run file states `router_s` and each side's DP width under ATOM's keys
 (`prefill_data_parallel_size`, `decode_data_parallel_size`), as ATOM's does, and each
-process takes its side from its engine's own flag (`kv_role`, `--disaggregation-mode`). Each side's
+process takes its side from its engine's own flag (`kv_role`, `--disaggregation-mode`).
+Every adapter reader of the run file's `data_parallel_size` reads its side's width
+instead: vLLM's `runner.py` `Worker.member`, which names the readings member a rank sizes
+its KV cache from, and its `plugin.py` and `topology.py`; SGLang's `plugin.py` and
+`topology.py`. Each side's
 rows are the adapter's single-instance rows with its LP names suffixed `-P` or `-D`
 (`frontend-P`, `engine-P`; `scheduler-D`), so the router's LP names are ATOM's.
 `prefill_decode_table`'s engine-neutral half moves to L0, `compass/core/clock/pd.py`:
@@ -1294,7 +1320,10 @@ the run's room ids. #5408 stays in the backlog with its push half and #5224. `mv
 calls `scripts/compass/_lib.sh` `compass_sim_router_refusal` as `deploy.sh` and
 `pd_sim.sh` do and appends `COMPASS_SIM_ROUTER_BOUNDS`; the backend the refusal accepts
 becomes its argument, `atom` from those two scripts and the engine's backend from
-`mvp.sh`.
+`mvp.sh`. For `vllm` it also requires `--vllm-kv-connector moriio-read` and refuses
+any other connector by name, the default `mooncake` included: `atom/mesh/src/routers/http_pd_router.rs`
+routes `mooncake` and `moriio-write` through vLLM's push flows, which Compass does not
+simulate.
 
 **The adapters.** `ADAPTER.kv_connector` (D133) is `compass.engines.vllm.kv` and
 `compass.engines.sglang.kv`. No fork edit is planned: the registry entry, `get_kv_class`
@@ -1416,10 +1445,10 @@ generated output counts as generated data (#1196, #4810's second Ruling).
 | W32 | The recording authority in L0, and the MVP's authority process | L0, L3, L4 | `compass/core/{step_table,recording,runfile}.py` (from `engines/atom/detect/determinism.py`, `run/__init__.py`'s `_RecordingAuthority` and `PER_RUN`), `compass/core/clock/channels.py` (`FRONTEND`, `TRAFFIC`), `compass/engines/atom/run/{__init__,__main__}.py`, `compass/engines/atom/detect/scenario.py`, `compass/tools/authority.py`, the alias table, the tests and scripts naming what moves, `tests/compass/core/test_recording.py` | 300 / 120 | A5 | W4 |
 | W33 | The L0 P/D builder (D182); every existing test that builds ATOM's P/D table (`git grep -l prefill_decode_table tests`) passes unmodified | L0, L3 | `compass/core/clock/pd.py` (from `compass/engines/atom/topology.py` `prefill_decode_table`'s router paths, router hops, `ROUTER_REACTIONS`, rank pairs and `DP_WIDTHS`), `compass/engines/atom/topology.py`, `tests/compass/core/test_pd_table.py` | 200 / 100 | A3, A5 | W4 |
 | W34 | The KV link model in L1 (D182) | L1, L3 | `compass/cost/kv_transfer.py` (`Scope`, `SERVE_FIELDS`, `ServeModel`, `TransferModel`, `Link` from `compass/engines/atom/kv/transfer.py`), `compass/engines/atom/kv/transfer.py`, the readers of what moves, the alias table, the tests and scripts naming what moves | 200 / 20 | A1, A3 | W2 |
-| W35 | vLLM P/D: the MoRI-IO READ stand-in, the transfer group and connector calls in the worker (`runner.py` `Worker.initialize_from_config`, `execute_model`), the sides' topology at TP1, TP2 and DP2 x TP1 | L3 | `compass/engines/vllm/{__init__,kv,plugin,runner,topology}.py`, `HOOKS.md`, `tests/compass/engines/test_vllm_pd.py` | 600 / 220 | A5 | W21, W33, W34 |
-| W36 | SGLang P/D: the `get_kv_class` stand-in with its bootstrap server and `prefill_info_table` from the run file, `follow_bootstrap_room` in `DISPATCH_METHODS`, the sides' topology at TP1, TP2 and DP2 x TP1 | L3 | `compass/engines/sglang/{__init__,kv,plugin,topology}.py`, `HOOKS.md`, `tests/compass/engines/test_sglang_pd.py` | 650 / 230 | A5 | W23, W33, W34, W37 |
+| W35 | vLLM P/D: the MoRI-IO READ stand-in, the transfer group and connector calls in the worker (`runner.py` `Worker.initialize_from_config`, `execute_model`), the sides' topology at TP1, TP2 and DP2 x TP1, each side's DP width where `data_parallel_size` is read today (`runner.py` `Worker.member`, `plugin.py`, `topology.py`) | L3 | `compass/engines/vllm/{__init__,kv,plugin,runner,topology}.py`, `HOOKS.md`, `tests/compass/engines/test_vllm_pd.py` | 600 / 220 | A5 | W21, W33, W34 |
+| W36 | SGLang P/D: the `get_kv_class` stand-in with its bootstrap server and `prefill_info_table` from the run file, `follow_bootstrap_room` in `DISPATCH_METHODS`, the Manager's `BaseKVManager` defaults set against Mooncake's and `--disaggregation-enable-kv-checksum` refused, the sides' topology at TP1, TP2 and DP2 x TP1, each side's DP width where `data_parallel_size` is read today (`plugin.py`, `topology.py`) | L3 | `compass/engines/sglang/{__init__,kv,plugin,topology}.py`, `HOOKS.md`, `tests/compass/engines/test_sglang_pd.py` | 650 / 230 | A5 | W23, W33, W34, W37 |
 | W37 | atomesh's Dual flow on the router LP (#5408's Dual half, an M4 task under #4814), its room ids from the run's RNG | atomesh | `atom/mesh/src/routers/http_pd_router.rs` (`execute_dual_dispatch_internal`), `atom/mesh/src/compass_router.rs`, `atom/mesh/src/core/placement/backend/sglang.rs` (`generate_room_id`), their Rust tests | 270 / 170 | A5 | none |
-| W38 | The P/D cells | L4 | `scripts/compass/acceptance/{mvp,mvp_compare}.sh` (`pd`), their run templates, `scripts/compass/_lib.sh` (`compass_sim_router_refusal`'s backend argument), `scripts/compass/{deploy,pd_sim}.sh` | 250 / 0 | A5, A7 | W24, W25, W35, W36, W39 |
+| W38 | The P/D cells | L4 | `scripts/compass/acceptance/{mvp,mvp_compare}.sh` (`pd`), their run templates, `scripts/compass/_lib.sh` (`compass_sim_router_refusal`'s backend argument, and `--vllm-kv-connector moriio-read` required for `vllm`), `scripts/compass/{deploy,pd_sim}.sh` | 250 / 0 | A5, A7 | W24, W25, W35, W36, W39 |
 | W39 | atomesh's MoRI-IO READ check past DP1 a side | atomesh | `atom/mesh/src/core/placement/backend/vllm_moriio.rs` (`validate_decode_kv`, `prepare_pair`'s doc), its Rust tests | 60 / 60 | A5 | none |
 | W27 | Contracts without ignore lists; the gate and the standalone check at the tip | all | `pyproject.toml` `[tool.importlinter]` | 20 / 0 | A1, A2, A3 | W1 to W26, W28 to W39 |
 
@@ -1451,4 +1480,4 @@ take an MI308X node.
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |
 | D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |
 | D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). Revised: `parity/busy.py`'s `floored` stays in ATOM's part, read by ATOM's feature provider. Revised: `bench/measure`'s `grid_plan`, `read_inputs`, `_read` and `AGAINST` leave for `pricing/step/fit/steps.py`, not `records`, since they read L2's step plan (D136). Revised: the old names `atom.compass.drive.gpu` and `.bundle` resolve to their tools parts, exceptions to the Old names rule until #5219 deletes the alias. Revised: the old name `atom.compass.parity.blocked` resolves to its ATOM part, a third exception, since at its tools part the finder would hide the ATOM part. Revised: `atom.compass.advice.check` resolves to its tools part, as `drive.gpu` does. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)); revised 2026-12-21 ([#4832](https://github.com/jgong5/ATOM/issues/4832), [Ruling](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)); revised 2026-12-21 ([#4868](https://github.com/jgong5/ATOM/issues/4868), [Ruling](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)); revised 2026-12-21 ([#4869](https://github.com/jgong5/ATOM/issues/4869)) |
-| D182 | P/D on the vLLM and SGLang adapters, one instance a side, each side TP1, TP2 or DP2 x TP1 with equal TP: vLLM's `MoRIIOConnector` READ under atomesh `vllm_moriio`, its `validate_decode_kv` past DP1, SGLang's `mooncake` under atomesh `sglang` with run-seeded room ids, the command lines the real run's; Compass stands in for the transfer engine only, through vLLM's connector registry with `MoRIIOConnectorScheduler` kept and the transfer group built in the worker's `initialize_from_config`, and through a REPLACE of SGLang's `get_kv_class` whose bootstrap server serves nothing and whose Manager fills `prefill_info_table` from the run file; `prefill_decode_table`'s router and rank-pair half in L0 `compass/core/clock/pd.py`, the link model in L1 `compass/cost/kv_transfer.py` with ATOM's fitted laws left in the adapter and refused; #5408's Dual half an M4 task, the rest #5541. | 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling) |
+| D182 | P/D on the vLLM and SGLang adapters, one instance a side, each side TP1, TP2 or DP2 x TP1 with equal TP: vLLM's `MoRIIOConnector` READ under atomesh `--backend vllm --vllm-kv-connector moriio-read`, its `validate_decode_kv` past DP1, SGLang's `mooncake` under atomesh `sglang` with run-seeded room ids, the command lines the real run's; Compass stands in for the transfer engine only, through vLLM's connector registry with `MoRIIOConnectorScheduler` kept and the transfer group built in the worker's `initialize_from_config`, and through a REPLACE of SGLang's `get_kv_class` whose bootstrap server serves nothing and whose Manager fills `prefill_info_table` from the run file; `prefill_decode_table`'s router and rank-pair half in L0 `compass/core/clock/pd.py`, the link model in L1 `compass/cost/kv_transfer.py` with ATOM's fitted laws left in the adapter and refused; #5408's Dual half an M4 task, the rest #5541. | 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling) |
