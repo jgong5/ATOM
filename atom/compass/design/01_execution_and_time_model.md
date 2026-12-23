@@ -737,7 +737,10 @@ brought in is unhandled, and its `+inf` grant releases any still held
 (`LPRuntime.holds_unstamped`). That keeps a SHUTDOWN behind such frames read before it is
 taken (#1278). It also holds a frame from before its sender's window, so one read in one
 poll with a stamped frame sent after it reaches ATOM second. A send stamped after the
-`+inf` grant carries arrival `+inf`, which no grant releases.
+`+inf` grant carries arrival `+inf`, which no grant releases. A hooked clock read after it,
+such as a trace exporter's at shutdown, takes the LP's last finite clock plus the wall
+seconds since the grant (`compass/core/runtime.py::served_clock`), so it stays finite and
+never goes back.
 
 Counting is exact: release and completion are per `(channel, seq)`, so a channel need not
 be FIFO and arrivals on one channel need not be monotone — concurrent HTTP requests do

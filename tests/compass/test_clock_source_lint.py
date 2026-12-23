@@ -185,7 +185,10 @@ class TestTheClockSourceLint:
         """The LP runtime sits outside `compass` and is on the simulated path."""
         assert ClockSourceLint().check(atom.utils.clock.__file__) == (
             0,
-            "clock-source lint: clean over 1 module(s), 0 file(s) allow-listed",
+            (
+                "clock-source lint: clean over 1 module(s), 0 file(s) allow-listed, "
+                "2 read(s) kept real by site"
+            ),
         )
 
     def test_the_lint_fires_on_a_seeded_read_and_names_every_one(self, tmp_path):

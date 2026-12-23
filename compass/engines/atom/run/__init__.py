@@ -601,6 +601,7 @@ COMPASS_ONLY = {
     "utils/zmq_shim.py": None,
     "../compass/core/runtime.py": {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
+        "served_clock",
         *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
         *("_poll_bound", "_poll_deadlines", "owner_poll"),
         *("AsyncWrappedSocket", "AsyncWrappedPoller"),
@@ -4173,7 +4174,7 @@ def _stamp_sim_intake(run: dict) -> None:
     reads its job's time), so a simulated burst's path through the frontend
     (``app``, ``body``, ``tmpl``, ``prep``, ``send``, ``out``) reads as a
     recorded one's. It only writes lines: no LP time is charged."""
-    from atom.utils import clock
+    from compass.core.time_shim import read_monotonic_ns
     from compass.engines.atom import parity
 
     record = os.environ.get(parity.ENV)
@@ -4181,14 +4182,10 @@ def _stamp_sim_intake(run: dict) -> None:
     if not stamped or not record:
         return
 
-    def lp_ns() -> int:
-        rt = clock.installed()
-        return time.monotonic_ns() if rt is None else round(rt.read_clock() * 1e9)
-
     Path(record).mkdir(parents=True, exist_ok=True)
     global _sim_intake
-    _sim_intake = (_LineFile(Path(record) / INTAKE_RECORD), lp_ns)
-    _stamp_intake(_sim_intake[0], now_ns=lp_ns)
+    _sim_intake = (_LineFile(Path(record) / INTAKE_RECORD), read_monotonic_ns)
+    _stamp_intake(_sim_intake[0], now_ns=read_monotonic_ns)
 
 
 #: The simulated intake stamps' file and LP clock (`_stamp_sim_intake`), once on.

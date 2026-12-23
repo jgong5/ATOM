@@ -78,6 +78,7 @@ import os
 import pickle
 import queue
 import threading
+import time
 
 import zmq
 
@@ -112,14 +113,22 @@ def installed() -> "LPRuntime | None":
     return _installed
 
 
+def served_clock(rt) -> float:
+    """What a hooked clock read takes: the LP clock of `rt`, and once the `+inf`
+    grant ended its run, its last finite clock plus the wall seconds since. A
+    background thread still reads its clock then, such as a trace exporter's."""
+    t = rt.read_clock()
+    return t if t < math.inf else rt.before_inf + (time.monotonic() - rt.inf_wall)
+
+
 def now(real) -> float:
-    """The LP clock while a runtime is installed; otherwise `real()`.
+    """The LP clock (`served_clock`) while a runtime is installed; otherwise `real()`.
 
     A serving-path read passes the machine clock it read before, so a real run
     reads exactly what it did, and a simulated one never calls it.
     """
     runtime = _installed
-    return real() if runtime is None else runtime.read_clock()
+    return real() if runtime is None else served_clock(runtime)
 
 
 def sleep(seconds: float, real) -> None:
@@ -288,6 +297,7 @@ class LPRuntime:
         # The clock it held before the ``+inf`` grant that ended its run, once
         # that grant came: its last finite clock.
         self.before_inf: float | None = None
+        self.inf_wall: float | None = None  # `time.monotonic()` at that grant
         # Sends offered off the owner (`offer`), in order, not yet made.
         self.offers: list = []
         # Whether a TAR a stop's ``+inf`` grant answers raises `RunEnded`, so
@@ -878,7 +888,8 @@ class LPRuntime:
                         self.diagnostics += 1
                 self._make_offers()  # stamped at `a`, before the next release
             if G == math.inf:
-                self.before_inf = self.now
+                # Before `now`: another thread reads both once it sees +inf.
+                self.before_inf, self.inf_wall = self.now, time.monotonic()
             self.now = G
             order, unreleased = self.unreleased_order, self.unreleased
             while order and order[0][1:] not in unreleased:

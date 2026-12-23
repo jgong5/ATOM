@@ -3,8 +3,9 @@
 
 Every name is the standard library's own, looked up on each read, except the
 wall, monotonic and performance clocks: while an LP runtime is installed,
-`time`, `monotonic` and `perf_counter` read its clock (`LPRuntime.read_clock`),
-their `_ns` forms read it in integer nanoseconds, and `clock_gettime` and
+`time`, `monotonic` and `perf_counter` read its clock (`runtime.served_clock`:
+past the run's end, its last finite clock plus the wall seconds since), their
+`_ns` forms read it in integer nanoseconds, and `clock_gettime` and
 `clock_gettime_ns` read it for a wall or monotonic clock id. The CPU clocks
 (`process_time`, `thread_time`, their `_ns` forms and the CPU-time clock ids)
 stay real: host CPU time is not modelled. A clock id that is neither raises
@@ -68,7 +69,7 @@ class _TimeShim(ModuleType):
 
 
 def _ns(rt):
-    return lambda: round(rt.read_clock() * _NS)
+    return lambda: round(clock.served_clock(rt) * _NS)
 
 
 def _clock_gettime(rt, real: str, ns: bool):
@@ -80,14 +81,18 @@ def _clock_gettime(rt, real: str, ns: bool):
                 f"time.{real}({clk_id}): the clock id is neither a wall or "
                 "monotonic clock nor a CPU-time one"
             )
-        return round(rt.read_clock() * _NS) if ns else rt.read_clock()
+        now = clock.served_clock(rt)
+        return round(now * _NS) if ns else now
 
     return read
 
 
 #: Each name read on the LP clock -> what it is under a runtime `rt`.
 _LP_READS = {
-    **dict.fromkeys(("time", "monotonic", "perf_counter"), lambda rt: rt.read_clock),
+    **dict.fromkeys(
+        ("time", "monotonic", "perf_counter"),
+        lambda rt: lambda: clock.served_clock(rt),
+    ),
     **dict.fromkeys(("time_ns", "monotonic_ns", "perf_counter_ns"), _ns),
     "clock_gettime": lambda rt: _clock_gettime(rt, "clock_gettime", ns=False),
     "clock_gettime_ns": lambda rt: _clock_gettime(rt, "clock_gettime_ns", ns=True),
@@ -109,7 +114,7 @@ for _name, _on_lp in _LP_READS.items():
 
 def _now_ns(real) -> int:
     rt = clock.installed()
-    return real() if rt is None else round(rt.read_clock() * _NS)
+    return real() if rt is None else round(clock.served_clock(rt) * _NS)
 
 
 def read_time() -> float:
