@@ -284,9 +284,16 @@ def test_fit_ops_holds_out_no_collective_point_between_neighbours_one_row_apart(
     # the padded pair pads every rank to the same rows, so a row keeps its bytes
     # a combine's bytes are its leaf's input's, as many rows of 1024 bytes
     fam = json.dumps(["exchange", {"op": op}])
+
+    def leaf(n):
+        got = _combine(n, 512) | {"op": op}
+        if op == bench.DP_GROUP[1]:  # a split its family is keyed by: one rank's
+            got["args"] = got["args"] | {"sizes": [n - 3, 1, 1, 1]}
+        return bench.signature(got)
+
     points = [
         {"shape": shape.format(b), "context": 1024, "op": op}
-        | {"leaf": bench.signature(_combine(n, 512) | {"op": op}), "cold_ns": ns}
+        | {"leaf": leaf(n), "cold_ns": ns}
         | {"exchange": [fam, n * 1024], "kernels": ["k"]}
         for b, n, ns in zip(rows, nbytes, (1e4, 1e4, 12e3))
     ]

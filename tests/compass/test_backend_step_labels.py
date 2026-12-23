@@ -414,7 +414,8 @@ def _dp_view(rows, rank, **group):
 
 #: Each rank's views of a DP2 group's steps: a decode graph at rung 4 whose
 #: gather pads the group's 4 real rows to 8, then a prefill step split in two,
-#: which the group prefills (`group_prefills`).
+#: which the group prefills (`group_prefills`), each rank's rows sent
+#: (`group_rows`).
 GROUP = [
     [
         _dp_view(
@@ -432,6 +433,7 @@ GROUP = [
             moe_tokens=900,
             micro_batch_tokens=((300, 200), (200, 200)),
             group_max_tokens=500,
+            group_rows=(500, 400),
             group_prefills=True,
         ),
     ]
@@ -482,11 +484,13 @@ def test_a_dp2_record_rebuilds_each_step_s_group_counts(tmp_path, monkeypatch):
     for rank, views in enumerate(GROUP):
         assert _views(tmp_path / f"dp{rank}.jsonl") == views
 
-    # A new record keeps its counts on a step another rank's record lacks.
+    # A new record keeps its counts on a step another rank's record lacks, but
+    # not the rows that rank sent.
     path = tmp_path / "dp1.jsonl"
     full = path.read_text()
     path.write_text(full.splitlines(keepends=True)[0])
-    assert _views(tmp_path / "dp0.jsonl") == GROUP[0]
+    prefill = dataclasses.replace(GROUP[0][1], group_rows=None)
+    assert _views(tmp_path / "dp0.jsonl") == [GROUP[0][0], prefill]
     path.write_text(full)
 
     # An older record states neither count: `moe_tokens` is rebuilt from every
