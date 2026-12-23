@@ -177,7 +177,10 @@ def _closing(monkeypatch, conn, case):
         try:
             pull.connect(out_addr)
             assert isinstance(pull, clock.AsyncWrappedSocket) and pull in rt.wakes
-            return await asyncio.wait_for(case(pull, rt), 30)
+            async with asyncio.timeout(30) as bound:
+                result = await case(pull, rt)
+            assert not bound.expired()  # a case may catch the bound's own cancel
+            return result
         finally:
             pull.close(linger=0)  # `ctx.term` blocks while it is open
 
