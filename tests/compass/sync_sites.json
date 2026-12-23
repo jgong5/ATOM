@@ -548,9 +548,9 @@
    "mechanism_why": "a done future returns at once"
   },
   {
-   "id": "compass/engines/vllm/plugin.py::_frontend.submit::executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)::executor_handoff#0",
+   "id": "compass/engines/vllm/plugin.py::_renderer.submit::executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)::executor_handoff#0",
    "file": "compass/engines/vllm/plugin.py",
-   "symbol": "_frontend.submit",
+   "symbol": "_renderer.submit",
    "call": "executor.submit",
    "expr": "executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)",
    "shape": "executor_handoff",
