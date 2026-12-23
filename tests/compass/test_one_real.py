@@ -70,6 +70,26 @@ def test_tails_name_each_simulated_error_against_the_real_run_s_block_interval(
     assert "step_linear +10.0%" in line
 
 
+def test_ttft_p50_names_each_simulated_error_against_the_real_run_s_block_interval(
+    tmp_path,
+):
+    # one request in each of three 60 s send blocks, TTFT 100, 200 and 300 ms:
+    # a resample's median is 100 when two or three of its blocks are the first
+    # (7 in 27), 300 when they are the last (7 in 27), else 200, so the real
+    # p50's interval runs from -50% to +50%
+    sends = [(10.0, 100.0), (70.0, 200.0), (130.0, 300.0)]
+    real = _timed_ttft(tmp_path / "real1", sends)
+    near = _timed_ttft(tmp_path / "near", [(t, 1.1 * ms) for t, ms in sends])
+    far = _timed_ttft(tmp_path / "far", [(t, 2.0 * ms) for t, ms in sends])
+
+    done = _one_real(real, near, far)
+
+    assert done.returncode == 0, done.stderr
+    (line,) = [x for x in done.stdout.splitlines() if x.startswith("real tails")]
+    assert "over 3 60 s send blocks" in line
+    assert "TTFT p50 ms -50.0%..+50.0% (near +10.0% in, far +100.0% OUT)" in line
+
+
 def _replayed(d, sends, idle=None):
     """A run at c=8 of profiling requests `sends`, each (conversation, turn,
     send s, end s, input tokens[, cached tokens]) with 10 output tokens, its
