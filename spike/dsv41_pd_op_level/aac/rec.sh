@@ -44,7 +44,8 @@ log() { echo "$(date -u +%FT%TZ) rec: $*" | tee -a "$OUT/rec.log"; }
 # The pin's record.sh across two nodes: each side's own flags on deploy.sh's line, no
 # --kv-over-network (the decode side's --on makes the KV link inter_node), and a point's files named
 # with _ for its : (AAC's NFS refuses a : in a name).
-R2=$OUT/record_2node.sh
+# beside the tree's record.sh, whose _lib.sh and helpers it reads by its own directory (#5333's rec.sh)
+R2=$T/scripts/compass/pair/record_2node.sh
 sed -e 's/^flags=(--kv-over-network)$/eval "PO=($PREFILL_OWN)"; eval "DO=($DECODE_OWN)"\nflags=()/' \
     -e 's/--prefill --gpu "\$PREFILL_GPU" -- --model/--prefill --gpu "$PREFILL_GPU" "${PO[@]}" -- --model/' \
     -e 's/--decode --gpu "\$DECODE_GPU" -- --model/--decode --gpu "$DECODE_GPU" "${DO[@]}" -- --model/' \
