@@ -8,7 +8,9 @@ closed-loop bound (`closed_loop`), from the replay's lanes at the cell's
 concurrency C. A deployment's bounds (`bound`) are its level's closed-loop
 bound and its estimated throughput per GPU, each times one plus its margin;
 the lesser is the most it can serve. A deployment is bounded only within the
-stability margin s (`within`): its binding check's ratio at most 1 + s.
+stability margin s (`within`): its binding check's ratio at most 1 + s. Below
+`BOUNDED_FROM`, the least concurrency their margins were measured at, neither
+bound skips anything.
 `lowered` gives a pair's step prices lowered by the roofline's margin, the
 most a law runs under the step roofline.
 
@@ -31,34 +33,49 @@ class Margin(NamedTuple):
 
 #: Where the closed-loop and the estimate's margins were found.
 _M5 = "the roof4 grid's m31_M5_c64: MiniMax-M3.1-Flash, 2P1D on 12 GPUs, c = 64"
+#: The report that measured the closed-loop, the estimate's and the stability
+#: margins over every simulated point, and the one that measured the step
+#: roofline's over every calibrated law.
+_V2 = (
+    "#5282: V2 at 931e74492, margins.py over #4881's backtest points and #5032's"
+    " budget, spot-check and reference points"
+)
+_V1 = (
+    "#5282: V1 at 931e74492, bound.py --law over every step linear law the"
+    " compass_store index lists, each over its own records"
+)
+#: The least concurrency the closed-loop and the estimate's margins were
+#: measured at: a budget cell below it skips nothing by either bound.
+BOUNDED_FROM = 64
 #: Each margin by name: the closed-loop bound's, the estimate's, the
 #: stability margin s and the step roofline's.
 MARGINS = {
     "closed-loop": Margin(
         0.048,
-        "42,836 tokens a second a GPU, 4.8% over its closed-loop bound, 40,887",
+        "42,835.7 tokens a second a GPU, 1.048 times its closed-loop bound, 40,887.1",
         _M5,
-        "#5248: the grid's summary against the replay of its traces at c = 64,"
-        " seed 42",
+        _V2 + ", those at c = 64 and up",
     ),
     "estimate": Margin(
         0.213,
-        "42,836 tokens a second a GPU, 21.3% over its estimate, 35,328",
+        "42,835.7 tokens a second a GPU, 1.212 times its estimate, 35,343.2",
         _M5,
-        "#5248: the grid's summary against #5032's 12-GPU search at 589b8cea1",
+        _V2 + ", those at c = 64 and up; 0.213 by the Ruling (c) on #5282",
     ),
     "stability": Margin(
         0.19,
-        "a 2P1D the estimate calls unstable at prefill load 1.19 met TTFT p90"
+        "a 2P1D the estimate calls unstable at prefill load 1.186 met TTFT p90"
         " 3.82 s",
-        "kimi_K3_c64",
-        "#5159's A1, taken by the Ruling (c) on #5251",
+        "the roof4 grid's kimi_K3_c64: Kimi-K3, 2P1D on 24 GPUs, c = 64",
+        _V2 + "; held at #5159's 0.19 there, by the Ruling (c) on #5251",
     ),
     "roofline": Margin(
         0.0,
-        "none",
-        "none",
-        "no step linear law is measured against the step roofline yet",
+        "no step below the step roofline: the lowest law over it 1.346, 32.715 ms"
+        " over 24.300 ms",
+        "DeepSeek-V4.1-Flash's 8P16D prefill law f6540b609698 on x8_c1228_r8's"
+        " prefill0, DP rank 1, step 17704",
+        _V1,
     ),
 }
 
