@@ -312,8 +312,7 @@ def stated_buckets(record, engine: str) -> list | None:
     from compass.cost import features
 
     path = Path(record)
-    own = path.with_suffix(".engine.json")
-    raw = json.loads(own.read_text()) if own.exists() else {}
+    raw = stated_engine(path)
     if PREFILL_BUCKETS in raw:
         return raw[PREFILL_BUCKETS]
     key = path.with_suffix(".key.json")
@@ -358,6 +357,31 @@ def group_rows(ranks: Iterable[list[dict]], buckets, tbo=False) -> dict[int, tup
         idle = min(min(n for n in own if n), lowest)
         rows[step] = (bucket,) * len(own) if bucket else tuple(n or idle for n in own)
     return rows
+
+
+def stated_engine(record) -> dict:
+    """The engine file beside the rank record `record` (`dp<r>.jsonl`), or
+    ``{}`` where it has none."""
+    path = Path(record).with_suffix(".engine.json")
+    return read_json(path) if path.exists() else {}
+
+
+def group_draft_widths(ranks: Sequence[list[dict]], engine: dict) -> dict[int, int]:
+    """Per step of `ranks`, one run's rank records as their lines, the batch
+    a block drafter's pass runs at on every rank of their DP group, ATOM's
+    `ForwardMode.decide`'s `running_bs`: the smallest rung of the ladder their
+    `engine` file states that holds the most rows a rank scheduled, a dummy
+    none, at least one; past the ladder, that count. Empty for a group of
+    one, or where `engine` states no DSpark drafter."""
+    if len(ranks) < 2 or (engine.get("speculative") or (None,))[0] != "dspark":
+        return {}
+    widest: dict[int, int] = {}
+    for lines in ranks:
+        for s in lines:
+            rows = 0 if s["is_dummy_run"] else len(s["rows"])
+            widest[s["step"]] = max(rows, widest.get(s["step"], 1))
+    ladder = engine["ladder"]
+    return {step: next((r for r in ladder if r >= n), n) for step, n in widest.items()}
 
 
 def sides(run) -> list[Path]:

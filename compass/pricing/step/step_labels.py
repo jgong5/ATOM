@@ -41,7 +41,9 @@ A view also takes its line's `target_bs`, `draft_bs`, `draft_moe_rows` and
 graph reads, and its `group_needs_eager`, which a line states only where it is
 true, so a record written before the field reads false throughout, and its
 `kda`, which a KDA model's lines state (`runner.projection.kda_counts`), None
-where a line states none.
+where a line states none. No line states the batch a DSpark drafter ran at
+in a data-parallel group, its view's `draft_group_bs`: it is rebuilt from
+every rank's line and the record's engine file (`group_draft_widths`).
 
 A decode step's device label is its device busy time, `d_busy_ns`, plus the
 device work queued since the previous forward's exit, `d_gap_ns`. A decode step
@@ -292,11 +294,13 @@ from pathlib import Path
 from compass.cost import node
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.records import (
+    group_draft_widths,
     group_dummies,
     group_peaks,
     group_rows,
     join_stamps,
     stated_buckets,
+    stated_engine,
 )
 from compass.cost.shape import BatchView, PrefillDuty, RequestShape
 from compass.pricing.step.launch import ENGINE, with_short
@@ -1912,6 +1916,7 @@ def label_run(
     starts = [max(_pull(x[i]) for x in ranks if i < len(x)) for i in range(n)]
     dummy_ranks, peaks = group_dummies(ranks), group_peaks(ranks)
     sent = _group_rows(records[0], ranks) if len(records) > 1 else {}
+    widths = group_draft_widths(ranks, stated_engine(records[0])) if records else {}
     tails, prefills = group_tails(ranks), group_prefills(ranks)
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
@@ -1938,6 +1943,7 @@ def label_run(
                 group_busy=loop,
                 parked=parked,
                 sent=sent,
+                widths=widths,
             )
         )
         for i, (r, x) in enumerate(zip(records, ranks))
@@ -2102,6 +2108,7 @@ def _label(
     group_busy=None,
     parked=None,
     sent=None,
+    widths=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
     `prefills` the steps its group prefills at (`group_prefills`), read from
@@ -2112,8 +2119,9 @@ def _label(
     `group_busy` by line index (`group_busy`), with which each dummy's engine
     loop is labelled too (`DUMMY_LOOP_ENV`), none when None; `parked` by step
     each sample's `parked` (`group_parked`), 0 when None; `sent` by step the
-    rows each rank's MoE gather sends (`group_rows`), read with `peaks` from
-    the rank records beside it when those are."""
+    rows each rank's MoE gather sends (`group_rows`) and `widths` by step the
+    batch its group's block drafter ran at (`group_draft_widths`), read with
+    `peaks` from the rank records beside it when those are."""
     path = Path(record)
     steps = [s for s in lines if not s["is_dummy_run"]]
     dummies = frozenset(s["step"] for s in lines if s["is_dummy_run"])
@@ -2155,6 +2163,7 @@ def _label(
             peers = [read_jsonl(p) for p in _peers(path)]
             dummy_ranks, peaks = group_dummies(peers), group_peaks(peers)
             tails, sent = group_tails(peers), _group_rows(path, peers)
+            widths = group_draft_widths(peers, stated_engine(path))
         dummy_host = _dummy_hosts(
             lines,
             peaks,
@@ -2174,6 +2183,7 @@ def _label(
             peers = [read_jsonl(p) for p in _peers(path)]
             dummy_ranks, peaks = group_dummies(peers), group_peaks(peers)
             tails, sent = group_tails(peers), _group_rows(path, peers)
+            widths = group_draft_widths(peers, stated_engine(path))
         if dp and tokens is None:
             if ranks is None:
                 ranks = [{t["step"]: t for t in read_jsonl(p)} for p in _peers(path)]
@@ -2192,6 +2202,7 @@ def _label(
             graph_rows=s["rung"],
             moe_routed_rows=s.get("moe_rows"),
             draft_moe_routed_rows=s.get("draft_moe_rows"),
+            draft_group_bs=(widths or {}).get(s["step"]) if dp else None,
             draft_bs=s.get("draft_bs"),
             draft_rows=s.get("draft_rows"),
             target_bs=s.get("target_bs"),
