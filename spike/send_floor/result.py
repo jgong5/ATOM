@@ -11,7 +11,7 @@ result.py RUN [--sockmon FILE]: RUN/result.json from a finished spike/timed.sh r
     calls, grants    the graded client run's clock-authority requests and grants (its client-<last>/summary.json:
                      cost.requests_total, schedule.grants_total)
     step_table       sha256 and rows of the authority's step_table.txt; steps: one sha256 over every engine step
-                     record (steps/*.jsonl) with ATOM's per-run request and early-handoff ids renumbered by first use
+                     record (steps/*.jsonl) with ATOM's per-run request, early-handoff and transfer ids renumbered by first use
     summary          sha256 of aiperf's profile_export_aiperf.csv (the client summary)
     errors           clock errors and tracebacks in the logs; aborts: each line naming a send below a send floor
 result.py --table RUN...: the PR's table, one row per point and setting; each setting's round k against that point's
@@ -26,7 +26,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}")
+ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}|xfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 ERROR = re.compile(r"BackdatedEvent|Straggler|ClockAbort|ServeError|Traceback")
 ABORT = re.compile(r"below \S+ send floor")
 SWITCHES = {
