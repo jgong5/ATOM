@@ -23,10 +23,13 @@ beside another can read under its price. A step where a rank's traced forward
 ran other tokens than its line (a replay beside the decode) is left out. One
 JSON line per step.
 
-``table`` (stdlib): per rung, the gaps between kernels; per op kind, in situ
-seconds, alone, their share of the real, and each NAME's priced seconds and
-in situ over priced, the collective kinds as one row, and the time no kernel
-ran (the real less the busy time); with REC, per rung and ranks
+``table`` (stdlib): per rung, the gaps between kernels, where they sit and
+what of the forward's other parts runs in them; each NAME's miss in seconds
+that sum to it (the time no kernel ran, and per kind its shared-out seconds
+less its price); per op kind, in situ seconds, alone, shared out, their
+share of the real, and each NAME's priced seconds and in situ over priced,
+the collective kinds as one row, and the time no kernel ran (the real less
+the busy time); with REC, per rung and ranks
 running, the window's d_target p50 over the same record's outside it (the
 profiler's cost); fused_moe_'s in situ and priced time a step by the step's
 real routed rows. ``reprice``: `reprice.py` with, at decode rungs 1 and 2,
@@ -120,11 +123,15 @@ def aligned(traces: Path, lines: list[list[dict]]) -> dict:
 
 def in_situ(group: dict, rank: int, kmap: dict) -> tuple[dict, float, list]:
     """`rank`'s target kernels by op kind, each collective's wait for the last
-    rank to reach it apart: [kernel seconds, seconds no other kernel ran];
-    the union of their spans, seconds; and each stretch over `GAP_US` between
-    them where none ran, seconds."""
+    rank to reach it apart: [kernel seconds, seconds no other kernel ran,
+    seconds shared out (each stretch split evenly among the kernels running,
+    so they sum to the busy time)]; the union of their spans, seconds; and
+    each stretch over `GAP_US` between them where none ran: [seconds, the
+    kind that ended it began after, the kind that ended it, seconds a row of
+    the forward's other parts (draft, hand-off, copies) ran in it]."""
     from compass.engines.atom.parity import busy
 
+    forward = group[rank][0]["kernels"]
     kernels = {
         r: [k for k in f["kernels"] if k[3] == "target" and k[4] != "d_draft_kv_ns"]
         for r, (f, _) in group.items()
@@ -144,21 +151,33 @@ def in_situ(group: dict, rank: int, kmap: dict) -> tuple[dict, float, list]:
             (k[0], start, WAIT),
             (start, k[1], kmap.get(k[5], "unmapped: " + k[5][:60])),
         ]
-    kinds = defaultdict(lambda: [0.0, 0.0])
+    kinds = defaultdict(lambda: [0.0, 0.0, 0.0])
     edges = sorted({t for a, b, _ in pieces for t in (a, b)})
-    on, busy_us = defaultdict(list), 0.0
+    on, ends, busy_us = defaultdict(list), defaultdict(list), 0.0
     for i, (a, b, kind) in enumerate(pieces):
         kinds[kind][0] += (b - a) / 1e6
         if b > a:
             on[a].append(i)
+            ends[b].append(i)
+    others = [k for k in forward if k not in kernels[rank]]
     running, gaps = set(), []
     for t0, t1 in itertools.pairwise(edges):
         running = {i for i in running if pieces[i][1] > t0} | set(on[t0])
         busy_us += (t1 - t0) * bool(running)
+        for i in running:
+            kinds[pieces[i][2]][2] += (t1 - t0) / len(running) / 1e6
         if len(running) == 1:
             kinds[pieces[next(iter(running))][2]][1] += (t1 - t0) / 1e6
         elif not running and t1 - t0 > GAP_US:
-            gaps.append((t1 - t0) / 1e6)
+            covered = sum(max(0.0, min(k[1], t1) - max(k[0], t0)) for k in others)
+            gaps.append(
+                [
+                    (t1 - t0) / 1e6,
+                    pieces[ends[t0][0]][2] if ends[t0] else "-",
+                    pieces[on[t1][0]][2] if on[t1] else "-",
+                    covered / 1e6,
+                ]
+            )
     return {k: v for k, v in kinds.items() if v[0] > 0}, busy_us / 1e6, gaps
 
 
@@ -248,6 +267,7 @@ def price(argv: list[str]) -> None:
                         "d_target_s": line["d_target_ns"] / 1e9,
                         "busy_s": busy_s,
                         "gaps_s": gaps,
+                        "lost": group[top][0]["lost"],
                         "priced_s": costs[top].target_seconds,
                         "in_situ": kinds,
                         "priced": dict(priced),
@@ -271,27 +291,39 @@ def table(argv: list[str]) -> None:
         rows = [x for x in first if x["rung"] == rung]
         if not rows:
             continue
-        situ = defaultdict(lambda: [0.0, 0.0])
+        situ = defaultdict(lambda: [0.0, 0.0, 0.0])
         for x in rows:
-            for k, (s, alone) in x["in_situ"].items():
-                situ[row_of(k)][0] += s
-                situ[row_of(k)][1] += alone
+            for k, v in x["in_situ"].items():
+                for i in range(3):
+                    situ[row_of(k)][i] += v[i]
         priced = {n: defaultdict(float) for n in runs}
         for n, xs in runs.items():
             for x in (x for x in xs if x["rung"] == rung):
                 for k, v in x["priced"].items():
                     priced[n][row_of(k)] += v
         real, busy_s = sum(x["real_s"] for x in rows), sum(x["busy_s"] for x in rows)
-        situ["(two or more kernels at once)"] = [
-            busy_s - sum(v[1] for v in situ.values())
-        ] * 2
-        situ["(no kernel running: real less busy)"] = [real - busy_s] * 2
-        gaps = [x["gaps_s"] for x in rows]
+        overlap = busy_s - sum(v[1] for v in situ.values())
+        situ["(two or more kernels at once)"] = [overlap, overlap, 0.0]
+        situ["(no kernel running: real less busy)"] = [real - busy_s] * 3
+        gaps = [[g[0] for g in x["gaps_s"]] for x in rows]
         each = [g for x in gaps for g in x]
         print(
             f"\nrung {rung}: {len(rows)} steps; real {real:.3f} s; gated rank busy {busy_s:.3f} s; "
             f"gaps over {GAP_US} us a step p50 {statistics.median(map(len, gaps))}, each p50 "
-            f"{statistics.median(each) * 1e6:.2f} us, a step p50 {statistics.median(map(sum, gaps)) * 1e6:.0f} us"
+            f"{statistics.median(each) * 1e6:.2f} us, a step p50 {statistics.median(map(sum, gaps)) * 1e6:.0f} us; "
+            f"other parts' rows in them {sum(g[3] for x in rows for g in x['gaps_s']) * 1e6:.1f} us in all; "
+            f"device rows lost {sum(x['lost'] for x in rows)}"
+        )
+        # where the gaps sit: the kinds either side, us a step
+        at = defaultdict(float)
+        for x in rows:
+            for g in x["gaps_s"]:
+                at[g[1], g[2]] += g[0] / len(rows) * 1e6
+        print("  gaps by the kinds either side, us a step:")
+        for (a, b), us in sorted(at.items(), key=lambda kv: -kv[1])[:6]:
+            print(f"    {us:7.1f}  {a[:50]} -> {b[:50]}")
+        print(
+            f"    {sum(sorted(at.values())[:-6]):7.1f}  the rest ({max(0, len(at) - 6)} pairs)"
         )
         for n, xs in runs.items():
             got = [x for x in xs if x["rung"] == rung]
@@ -300,8 +332,24 @@ def table(argv: list[str]) -> None:
             print(
                 f"  {n}: priced {total:.3f} s, total {total / real - 1:+.1%}, p50 {statistics.median(err):+.1%}"
             )
+        # the miss in seconds that sum to it: the time no kernel ran, and
+        # per kind its shared-out seconds less its price
+        for n, xs in runs.items():
+            total = sum(x["priced_s"] for x in xs if x["rung"] == rung)
+            part = {
+                k: situ[k][2] - priced[n].get(k, 0.0)
+                for k in set(situ) | set(priced[n])
+                if k != "(two or more kernels at once)"
+            }
+            big = sorted(part, key=lambda k: -abs(part[k]))[:8]
+            rest = sum(v for k, v in part.items() if k not in big)
+            print(
+                f"  {n} miss {real - total:.4f} s = "
+                + " + ".join(f"{k[:40]} {part[k]:.4f}" for k in big)
+                + f" + {len(part) - len(big)} other kinds {rest:.4f} (sum {sum(part.values()):.4f})"
+            )
         print(
-            "  kind | in situ s | alone s | share of real | "
+            "  kind | in situ s | alone s | shared s | share of real | "
             + " | ".join(f"{n} priced s | over {n}" for n in runs)
         )
         for k in sorted(
@@ -319,8 +367,8 @@ def table(argv: list[str]) -> None:
                 for n in runs
             ]
             print(
-                f"  {k[:70]} | {situ[k][0]:.4f} | {situ[k][1]:.4f} | {situ[k][0] / real:.1%} | "
-                + " | ".join(cells)
+                f"  {k[:70]} | {situ[k][0]:.4f} | {situ[k][1]:.4f} | {situ[k][2]:.4f} | "
+                f"{situ[k][0] / real:.1%} | " + " | ".join(cells)
             )
     # fused_moe_ by the step's real routed rows: its in-situ time against each
     # run's price (the live reach's points against uniform's)
