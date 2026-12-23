@@ -3413,9 +3413,12 @@ owner's [Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomm
 a deployment the estimate calls unstable is skipped only past a stability margin V2
 measures. By the owner's [Ruling on #5318](https://github.com/jgong5/ATOM/issues/5318#issuecomment-7938688648)
 a cell whose simulated points all miss the SLO still walks to one that meets it, within the
-ceiling, before the case's search. It amends D140's cell, whose level rounds and pivot
-bracket give way to one bounded walk, and phase two on step linear laws. D140's placement,
-frontier, last line and lines stand.
+ceiling, before the case's search. By the owner's
+[Ruling (c) on #5282](https://github.com/jgong5/ATOM/issues/5282#issuecomment-7979175913)
+the closed-loop and the estimate's bounds hold from c = 64 up, where their margins were
+measured. It amends D140's cell, whose level rounds and pivot bracket give way to one
+bounded walk, and phase two on step linear laws. D140's placement, frontier, last line and
+lines stand.
 
 **Rule.**
 
@@ -3467,6 +3470,12 @@ frontier, last line and lines stand.
   another, its check in `compass/tools/advice/space.py`. A rerun changing only the SLO or
   the margins re-plans each cell from OUT's outcomes and simulates only what its rounds add,
   as D140's SLO-only rerun does.
+- **Where the bounds hold.** The closed-loop and the estimate's margins come from the points
+  at c = 64 and up (`bounds.BOUNDED_FROM`). A cell below c = 64 skips nothing by either
+  bound: no level, no deployment, no layout lacking a law; its walk goes on in its order
+  until the ceiling or until no deployment within 1 + s is left, it marks no bound passed,
+  and its lines say that neither bound skips. The stability margin holds at every
+  concurrency.
 - **V1, the roofline's margin.** `compass/engines/atom/validate/bound.py --law` prices each
   step of a law's records as `bound` does, by the step roofline, and by the store's step
   linear law at the record's key, and reports the law over the roofline per step, the
@@ -3479,10 +3488,11 @@ frontier, last line and lines stand.
   come from, and #5032's through its budget outputs, each cell rebuilt as `compass advice`
   builds it (`compass/tools/advice/__main__.py::_searches`, `size.Cell`) beside its result
   rows. It prints each with its point: the worst simulated over estimated throughput among
-  the points within the stability margin, the estimate's margin; the worst over B1 among
-  all, the closed-loop margin; and the largest binding ratio less 1 among the points that
-  met the SLO, the stability margin, at least 0.19, kimi_K3_c64's (a 2P1D called unstable
-  at prefill load 1.19 that met at TTFT p90 3.82 s, #5159's A1).
+  the points at c = 64 and up within the stability margin, the estimate's margin; the worst
+  over B1 among the points at c = 64 and up, the closed-loop margin; and the largest
+  binding ratio less 1 among the points that met the SLO, at any concurrency, the
+  stability margin, at least 0.19, kimi_K3_c64's (a 2P1D called unstable at prefill load
+  1.19 that met at TTFT p90 3.82 s, #5159's A1).
 - **A6's points.** The spot check is #5247's: the three deployments the estimate ranks
   next at the last line's level after those the cell simulated, by estimated throughput
   per GPU, past 1 + s or not. Each of A6's two layouts, the bounded-out ones whose highest
@@ -3554,7 +3564,8 @@ A6, A7) and the owner's answers quoted there; the
 #5159's A1 (kimi_K3_c64); the
 [Ruling on #5318](https://github.com/jgong5/ATOM/issues/5318#issuecomment-7938688648) and
 #5032's c = 64 outputs at 589b8cea1 with their spot checks and references (scenario 28);
-D110, D111, D139, D140, topic 20 D138, `10` D67.1 (the roofline
+the [Ruling (c) on #5282](https://github.com/jgong5/ATOM/issues/5282#issuecomment-7979175913)
+and #5282's V2 report; D110, D111, D139, D140, topic 20 D138, `10` D67.1 (the roofline
 at most the measured step); `compass/tools/advice/size.py` (`Cell`, `throughput`, `_order`,
 `AT_LEVEL`, `CELL_POINTS`), `replay.py::lanes`, `compass/tools/report/curves.py::metrics`,
 `compass/engines/atom/validate/bound.py` (`steps`, `gate`, `backends`),
@@ -3580,6 +3591,13 @@ summaries (scenario 26); README principles 6, 7, 8 and 10.
   points one search ran (principle 10). Margins in the space alone: a user could narrow
   one below what was measured. The `margins` check in `__main__.py`: `space._check`
   refuses a field it does not list, so the field is the space's.
+- The closed-loop and the estimate's margins over every concurrency's points, as first
+  built, the Ruling's (a): at c = 1 the replay leaves out the idle aiperf skips (#5366), so
+  c = 1 points ran up to 11.1 times their B1 and 11.3 times their estimate, margins that
+  prune nothing; that excess is a model error, not a margin. At c = 16 points passed their
+  B1 by up to 1.35 for a cause not yet found.
+- A margin per concurrency over its own points, the Ruling's (b): c = 8 holds four points,
+  all GLM-5.3-Flash, and c = 96 none.
 - V1 at the size probe's designed steps: a start a law, its arguments rebuilt from its
   key. V2 inside `size.py`'s backtest: the walk's task edits that file.
 - Each pair lacking a law started on the roofline inside the step-linear search: the

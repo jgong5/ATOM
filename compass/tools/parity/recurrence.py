@@ -103,16 +103,19 @@ def _kind(step, busy: bool) -> str:
     return "decode" if all(d for *_, d in step["rows"]) else "prefill"
 
 
-def pipeline(stages: list[list[dict]], carriers=None) -> list[dict]:
+def pipeline(stages: list[list[dict]], carriers=None, cap=None) -> list[dict]:
     """One DP rank's stages charged step by step, `check`'s report for each:
     each entry released as `step_labels.released` releases it, on the measured
     exits, and called at that release on the predicted ones: the head's at the
     last stage's exit of the forward whose ack it waits for, each
     downstream entry at the head's call. With `carriers`, ``(models,
-    row_bytes)``, each send rides the carriers (`_charged`)."""
+    row_bytes)``, each send rides the carriers (`_charged`). The head keeps at
+    most `cap` forwards in flight, the stage count where None
+    (`step_labels.in_flight_cap`)."""
     if len({len(s) for s in stages}) > 1:
         raise ValueError(f"stages of {[len(s) for s in stages]} steps")
     pp, head = len(stages), stages[0]
+    cap = pp if cap is None else cap
     out, held = [[] for _ in stages], [[] for _ in stages]
     runs = [
         _charged(s, (i, pp), out[i - 1] if i else None, held[i], carriers, nxt)
@@ -127,7 +130,8 @@ def pipeline(stages: list[list[dict]], carriers=None) -> list[dict]:
 
     for n in range(len(head)):
         (tokens, call), (due, called) = (
-            step_labels.released(head, n, pp, exits) for exits in (measured, predicted)
+            step_labels.released(head, n, pp, cap, exits)
+            for exits in (measured, predicted)
         )
         held[0].append(tokens is not None and (tokens, due))
         out[0].append(next(runs[0]))
@@ -432,8 +436,10 @@ def warm_steps(law: dict, run: str) -> set[int]:
 
 
 def main(record: str, machine=None, row_bytes=None, law=None) -> int:
-    """Print the gate per DP rank and pipeline stage of `record`, or with the
-    law file `law` its `priced` grade per DP rank; 1 if any fails."""
+    """Print the gate per DP rank and pipeline stage of `record`, each
+    pipeline's head keeping the forwards in flight its engine file states
+    (`step_labels.in_flight_cap`), or with the law file `law` its `priced`
+    grade per DP rank; 1 if any fails."""
     carriers = None
     if machine:
         spec = MachineSpec.from_mapping(json.loads(Path(machine).read_text()))
@@ -465,7 +471,8 @@ def main(record: str, machine=None, row_bytes=None, law=None) -> int:
             warm, jit = warm_steps(law, run), jit_steps(law, run)
             reports = [priced(steps, samples, law, warm, jit)]
         elif pp > 1:
-            reports = pipeline([d[rank] for d in stages], carriers)
+            cap = step_labels.in_flight_cap(path, pp)
+            reports = pipeline([d[rank] for d in stages], carriers, cap)
         else:
             reports = [check(steps)]
         runs += [(i, rank, report) for i, report in enumerate(reports)]
