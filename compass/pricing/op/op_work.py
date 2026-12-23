@@ -37,6 +37,9 @@ the activation format its kind names; their expert-parallel width is the run's
 `ep`, the experts `ep` times a rank's. On one rank a leaf's real rows are at
 most the view's tokens: the op-level backend hands a `ROUTED` leaf of a
 drafter's pass that does not run the step's tokens the view of its own rows.
+With a reach table (`live_reach`), a decode step's routed experts reach only
+the share of uniform routing's activated experts that live routing reaches at
+the step's rung, for each routing the table states (`live_share`).
 
 DeepSeek-V4.1's sparse attention and indexer scorers read their entries at the
 geometry their leaf states, over the queries the leaf holds (`_last`): a
@@ -276,29 +279,55 @@ def _dp_exchange(op, view, tp, kv) -> Work:
     return _boundary(op) + collective(ranks, every)
 
 
-def _routing(view, tokens, k, experts, ranks):
+def live_reach(table: dict | None) -> dict:
+    """A reach table as a run file holds it, by (experts, top k), each
+    rung's share of uniform routing's activated experts that live routing
+    reaches: its ``decode`` lists each routing's ``experts`` and ``top_k`` and,
+    by the rung a decode step replays, that share (``rungs``). None holds
+    none."""
+    return {
+        (r["experts"], r["top_k"]): {int(b): float(s) for b, s in r["rungs"].items()}
+        for r in (table or {}).get("decode", ())
+    }
+
+
+def live_share(reach: dict | None, view, experts: int, k: int) -> float:
+    """The share of uniform routing's activated experts `reach`
+    (`live_reach`) states live routing over `experts` at top `k` reaches on a
+    decode step at `view`'s rung, its width where it replayed none; 1 where
+    it states none, and for a step with a prefill row."""
+    if not reach or view.prefill:
+        return 1.0
+    rung = view.graph_rows or len(view.requests)
+    return reach.get((experts, k), {}).get(rung, 1.0)
+
+
+def _routing(view, tokens, k, experts, ranks, reach=None):
     """The routes and activated experts of `tokens` rows, those that route
     (`routing_rows`: a DP gather's real rows, one rank's own tokens) each
     routed to `k` of `experts` spread over `ranks`, an expectation under
     uniform routing: the busiest rank's expected share under expert
-    parallelism."""
+    parallelism; the experts at a decode step at `reach`'s live share of
+    them (`live_share`)."""
     real, distinct = routing_rows(view, tokens)
     groups = activated_experts(experts, k, distinct)
+    groups *= live_share(reach, view, experts, k)
     if ranks == 1:
         return real * k, groups
     return max_rank_load(real, k, experts, ranks), groups / ranks
 
 
-def _fused_moe(op, view, tp, kv, ep) -> Work:
+def _fused_moe(op, view, tp, kv, ep, reach=None) -> Work:
     """The experts on `hidden_states`' rows, each route through one expert's
     gate-up and down products. Every `topk_ids` column is the router's,
-    routed as `_routing` says, unless the leaf states its layer's `top_k` and
-    `fused_shared_experts`: then only the first `top_k` are, and aiter's top-k
-    table gives each fused shared expert every row a gather carries, pad rows
-    too, or on one rank the step's own tokens (`routing_rows`), under expert
-    parallelism dealt to rank `row mod ep`, which holds them all; the columns
-    past both reach no expert. Under expert parallelism `w1` holds this rank's
-    share of `ep` times its routed experts, and its fused shared ones.
+    routed as `_routing` says under `reach`, unless the leaf states its
+    layer's `top_k` and `fused_shared_experts`: then only the first `top_k`
+    are, and aiter's top-k table gives each fused shared expert every row a
+    gather carries, pad rows too, or on one rank the step's own tokens
+    (`routing_rows`), under expert parallelism dealt to rank `row mod ep`,
+    which holds them all; the columns past both reach no expert. Under expert
+    parallelism `w1` holds this rank's share of `ep` times its routed experts,
+    and its fused shared ones.
 
     With a nonzero `quant_type` the op quantizes `hidden_states` to the
     weights' format inside it, so both products run at that format; otherwise
@@ -310,7 +339,7 @@ def _fused_moe(op, view, tp, kv, ep) -> Work:
     (rows, hidden), k = args["hidden_states"]["shape"], args["topk_ids"]["shape"][1]
     local, up = args["w1"]["shape"][:2]
     top, shared = stated.get("top_k", k), stated.get("fused_shared_experts", 0)
-    routed, groups = _routing(view, rows, top, (local - shared) * ep, ep)
+    routed, groups = _routing(view, rows, top, (local - shared) * ep, ep, reach)
     own = rows if view.moe_routed_rows is not None else routing_rows(view, rows)[0]
     dealt = -(-own // ep) if shared else 0
     picks, groups = routed + dealt * shared, groups + shared
@@ -325,7 +354,7 @@ def _fused_moe(op, view, tp, kv, ep) -> Work:
     return Work(flops.flops_by_format, weights * groups / local + io * ran / rows)
 
 
-def _comm_fused(op, view, tp, kv, ep) -> Work:
+def _comm_fused(op, view, tp, kv, ep, reach=None) -> Work:
     """aiter's comm-fused MoE: the experts on `hidden_states`' rows as
     `_fused_moe` prices them, and the reduction its stage 2 fuses, across the
     `tp` ranks aiter built it for, of the experts' output at the rows' dtype:
@@ -335,21 +364,21 @@ def _comm_fused(op, view, tp, kv, ep) -> Work:
     hidden = args["hidden_states"]
     nbytes = math.prod(hidden["shape"]) * _size(hidden["dtype"])
     reduce = reduce_scatter if args["comm"] == "rs" else allreduce
-    return _fused_moe(op, view, tp, kv, ep) + reduce(args["tp"], nbytes)
+    return _fused_moe(op, view, tp, kv, ep, reach) + reduce(args["tp"], nbytes)
 
 
 def _experts(act: str):
     """One of aiter's Triton grouped GEMMs of the routed experts, `x` in `act`
     through fp4 weights `w` (each expert's `K x N` packed two to a byte),
-    routed as `_routing` says: `routing_data` states the top k, the gather or
-    scatter index one slot per route. Under expert parallelism over `ep` ranks
-    `w` holds this rank's share of `ep` times its experts. M is the leaf's
-    boundary: each activated expert's weights and scales read once, and the
-    rows' tensors and its output (SwiGLU's half of the gate-up, or the tokens'
-    rows a scatter reduces into, unless `y_out` holds them and so they are
-    read as an argument) at the share of routes this rank runs."""
+    routed as `_routing` says under `reach`: `routing_data` states the top k,
+    the gather or scatter index one slot per route. Under expert parallelism
+    over `ep` ranks `w` holds this rank's share of `ep` times its experts. M is
+    the leaf's boundary: each activated expert's weights and scales read
+    once, and the rows' tensors and its output (SwiGLU's half of the gate-up,
+    or the tokens' rows a scatter reduces into, unless `y_out` holds them and
+    so they are read as an argument) at the share of routes this rank runs."""
 
-    def extract(op, view, tp, kv, ep) -> Work:
+    def extract(op, view, tp, kv, ep, reach=None) -> Work:
         args = op["args"]
         x, w = args["x"], args["w"]
         k = dict((args.get("routing_data") or {}).get("state", ())).get("n_expts_act")
@@ -360,7 +389,7 @@ def _experts(act: str):
         tokens = routes // k
         width = int(x["shape"][-1] * _size(x["dtype"]) / ELEMENT_BYTES[act])
         n = round(_bytes(w) / local / (width * ELEMENT_BYTES["fp4"]))
-        routed, groups = _routing(view, tokens, k, local * ep, ep)
+        routed, groups = _routing(view, tokens, k, local * ep, ep, reach)
         flops = grouped_gemm(routed, n, width, groups, act, "fp4").flops_by_format
         held = ("w", "w_scales", "bias")
         weights = sum(_bytes(t) for s in held for t in _tensors(args.get(s)))
@@ -1311,12 +1340,19 @@ ROUTED |= EXPERTS.keys()
 
 
 def work(
-    op: dict, view: BatchView, tp: int, kv_format: str, ep: int = 1
+    op: dict,
+    view: BatchView,
+    tp: int,
+    kv_format: str,
+    ep: int = 1,
+    reach: dict | None = None,
 ) -> Work | None:
     """`op`'s work on a step of `view`'s rows in a TP group of `tp` ranks
     whose KV cache holds `kv_format` (a work format, "bf16" or "fp8"), its
-    experts sharded over `ep` ranks, or None when it launches no kernel. A
-    kind with no extractor, or a leaf its extractor cannot price, is refused."""
+    experts sharded over `ep` ranks and at a decode step reaching `reach`'s
+    live share of uniform routing's (`live_share`), or None when it launches
+    no kernel. A kind with no extractor, or a leaf its extractor cannot
+    price, is refused."""
     name = op["op"]
     extract = EXTRACTORS.get(name) or (name.startswith("aten.") and _aten)
     if not extract:
@@ -1327,7 +1363,9 @@ def work(
     if op["out"] and not any(map(math.prod, op["out"])):
         return None
     try:
-        return extract(op, view, tp, kv_format, *([ep] if name in SHARDED else []))
+        shards = [ep] if name in SHARDED else []
+        live = {"reach": reach} if reach and name in ROUTED else {}
+        return extract(op, view, tp, kv_format, *shards, **live)
     except _Unpriced as error:
         reason = f"the op kind {name}: {error}"
     raise CostRefused(view, [Refusal(SOURCE, reason)])
