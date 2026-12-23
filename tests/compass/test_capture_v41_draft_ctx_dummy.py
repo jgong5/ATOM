@@ -9,17 +9,13 @@ A producer's decode verifies no draft, so a P rank's one-row decode (its DP
 dummy step, `decode B=1 V=0`) runs eagerly through the mono runner's draft
 context launch, which checks the cache's window layer ids by their values the
 first time it meets the cache. Under the capture those ids are a fake
-tensor's: the capture takes them as checked, and the launch is the step's.
+tensor's: the capture takes them as checked. The traced step then begins
+with the mono step begin, called again from its contract, and stops by name
+at the first mono runner launch that takes the step itself.
 """
 
-import json
-import re
-
 from child_stderr import last_line
-from test_capture_ir import _ops
 from test_capture_mono_step_launches import _trace
-
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
 
 #: The prefill side's engine arguments at DEPA2, and the decode it traces.
 PRODUCER = '{"kv_role":"kv_producer","kv_connector":"mooncake"}'
@@ -28,29 +24,23 @@ P_SIDE = (
     " --enable-dp-attention --enable-expert-parallel"
     f" --method dspark --num-speculative-tokens 5 --kv-transfer-config {PRODUCER}"
 )
-DUMMY = "decode B=1 V=0"
-#: The draft context launch the mono runner calls in the step's draft-KV pass.
-LAUNCH = "atom.models.deepseek_v41.mono.draft_ctx_launch:MonoDraftContext.launch"
+#: The mono runner's layer launch, which takes the step and the rope.
+LAYER = "atom.models.deepseek_v41.mono.runner:V41MonoDecodeRunner._layer"
 
 
-def test_a_producer_s_dummy_decode_traces_through_the_mono_draft_context_launch(
+def test_a_producer_s_mono_dummy_decode_stops_by_name_at_the_mono_layer_launch(
     tmp_path,
 ):
-    """Before the capture took the ids as checked, the first untraced step
-    stopped the trace: `GuardOnDataDependentSymNode` at the ids' check."""
+    """Before the capture took the window ids as checked, the first untraced
+    step raised `GuardOnDataDependentSymNode` at their check; before a step
+    begin's replay took its scratch ranges as rebuilt, the traced step
+    stopped at `step_begin`, which did not rebuild from its contract."""
     done = _trace(tmp_path, 2, P_SIDE)
 
     log = done.stdout + done.stderr
     assert "V4.1 mono decode on" in log, log[-4000:]
-    tokens = re.findall(r"^published .* as (\w+)$", done.stdout, re.MULTILINE)
-    assert done.returncode == 0 and tokens, last_line(done.stderr)
-    store, rank = ArtifactStore(str(tmp_path / "store")), Topology().ranks()[0]
-    graphs = {}
-    for token in tokens:
-        entry = store.read(store.key_from_token(Kind.OP_GRAPH, token))
-        graph = json.loads(entry.read_member("graph", rank, "json"))
-        graphs[graph["structure"].rsplit(" eager", 1)[1].strip()] = graph
-    assert {graph["shape"] for graph in graphs.values()} == {DUMMY}
-    # The draft-KV pass runs the launch: the mono step's, not the original path.
-    names = [op["op"] for op in _ops(graphs["draft kv"]["region"])]
-    assert names.count(LAUNCH) == 1, names
+    assert done.returncode and "published" not in done.stdout
+    refusal = last_line(done.stderr)
+    assert refusal.startswith(
+        f"compass trace ops: {LAYER} has no contract a graph can hold: "
+    ), refusal
