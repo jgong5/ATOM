@@ -37,7 +37,10 @@ from compass.pricing.step.step_linear_fit import _stamps
 #: Everything the stamps patch, by owner.
 PATCHED = (
     (grpc_session.Sessions, ("open",)),
-    (grpc_session.Session, ("close", "enter", "preprocessed", "send", "flush")),
+    (
+        grpc_session.Session,
+        ("close", "enter", "preprocessed", "refuse", "send", "flush"),
+    ),
     (
         grpc_server.AtomEngineServicer,
         ("_read", "_submit", "Session", *grpc_stamps.UNARY),
@@ -55,10 +58,16 @@ STAGES = ("recv", "adm", "prep", "send", "done", "write")
 
 @pytest.fixture
 def restored(monkeypatch):
-    """Every class and module the stamps patch, put back after the test."""
+    """Every class and module the stamps patch, put back after the test, and
+    the gRPC server's own start, which a record armed earlier in the process
+    leaves wrapped."""
     for owner, names in PATCHED:
         for name in names:
             monkeypatch.setattr(owner, name, vars(owner)[name])
+    start = grpc_server.start_grpc_server
+    monkeypatch.setattr(
+        grpc_server, "start_grpc_server", getattr(start, "__wrapped__", start)
+    )
 
 
 @pytest.fixture
@@ -213,6 +222,20 @@ def test_a_prefill_s_completion_is_stamped_with_its_relay_payload(
     )
     ((_, write),) = [(r, k) for r, k in _of(lines, "write") if k["msg"] == "2"]
     assert write["type"] == "completions"
+
+
+def test_a_request_refused_at_admission_is_stamped_with_its_ids(
+    record, serve, monkeypatch  # noqa: F811
+):
+    batch = _submit_batch((3, "rid-x", []))  # no prompt: its admission refuses it
+    messages = _session(serve, monkeypatch, FakeEngine(), batch, 2)
+    assert [m.WhichOneof("body") for m in messages] == ["ready", "rejected"]
+    lines = _lines(record)
+    ((_, adm),) = _of(lines, "adm")
+    ((_, done),) = _of(lines, "done")
+    assert adm["err"] == "ValueError" and not _of(lines, "prep")
+    assert (done["rid"], done["eid"], done["seq"]) == ("rid-x", adm["eid"], "3")
+    assert done["why"] == f"rej{v1.RejectedRequest.INVALID}"
 
 
 def test_a_unary_call_is_stamped_slice_by_slice(

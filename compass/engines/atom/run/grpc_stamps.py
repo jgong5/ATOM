@@ -353,6 +353,18 @@ def stamp_grpc(stamp: Stamps) -> None:
         return session_preprocessed(self, submission, seq, read)
 
     Session.preprocessed = preprocessed_request
+    session_refuse = Session.refuse
+
+    def refuse_submission(self, submission, rejection):
+        # `refuse` ends `submission` before it sends the Rejected item, whose
+        # ``done`` line names it.
+        self.compass_refused = submission
+        try:
+            return session_refuse(self, submission, rejection)
+        finally:
+            self.compass_refused = None
+
+    Session.refuse = refuse_submission
 
     for name in UNARY:
         handler = getattr(AtomEngineServicer, name)
@@ -514,8 +526,15 @@ def _coding(code, coded: dict, out: bool):
 
 def _items_done(stamp: Stamps, session, msg: int, kind: str, items) -> None:
     """A ``done`` line for each Completions or Rejected item of message `msg`."""
+    refused = getattr(session, "compass_refused", None)
     for item in items:
         submission = session.live.get(item.seq_id)
+        if (
+            submission is None
+            and refused is not None
+            and refused.client_id == item.seq_id
+        ):
+            submission = refused
         eid = None if submission is None else submission.engine_id
         if kind == "completions":
             kv = item.kv_transfer_params_output
