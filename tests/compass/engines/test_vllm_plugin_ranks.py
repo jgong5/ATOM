@@ -6,7 +6,9 @@ engine core process runs, the channels its sockets carry, the coordinator's
 poll, the request counts an engine core sends its coordinator, and a step
 charged once on the engine LP's clock whatever the TP width."""
 
+import math
 import queue
+import threading
 from concurrent.futures import Future
 from types import SimpleNamespace
 
@@ -147,6 +149,18 @@ def test_the_coordinators_poll_waits_on_the_lp_clock():
     ready = _Sock(True)
     poller.register(ready)
     assert poller.poll(250) == [(ready, zmq.POLLIN)] and rt.now == 0.25
+
+
+def test_the_coordinators_poll_parks_once_the_run_is_over():
+    """A poll with no bound idles to the +inf grant: it parks the coordinator's
+    thread rather than return to a loop whose next clock read would raise."""
+    rt = _Rt()
+    poller = plugin._Poller(rt)
+    poller.register(_Sock(False))
+    polling = threading.Thread(target=poller.poll, daemon=True)
+    polling.start()
+    polling.join(0.5)
+    assert rt.now == math.inf and polling.is_alive()
 
 
 def test_an_engine_core_starts_its_run_once_the_server_starts_serving(monkeypatch):

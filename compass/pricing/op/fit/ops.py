@@ -60,9 +60,12 @@ run past it (`completion`): the entry's attention runs only then, and costs
 more where its rows go on into the next entry, so the cost alternates with
 every row's context against the ratio, and each answer is read from points
 alike. A collective's
-points name their family themselves, `measure ops`'s `exchange`, but an
-``all_gatherv``'s is read from its leaf, whatever family it stored, so its
-points split by the kernel each launched (`exchange.gatherv_path`); its one
+points name their family themselves, `measure ops`'s `exchange`, but the DP
+group's ``all_gatherv``'s and ``reduce_scatterv``'s is read from its leaf,
+whatever family it stored, so an ``all_gatherv``'s points split by the kernel
+each launched (`exchange.gatherv_path`), and one on RCCL's and a
+``reduce_scatterv``'s by the rest of the split their leaf states
+(`exchange.rest`), each rest a family of its own; its one
 dimension is their message bytes; one apart along it is one row's bytes
 (``row_bytes``, a decode's B or a prefill's T being its rows), when every point
 moves that many bytes per row. Where ranks' row counts can differ (``all_gatherv``,
@@ -134,10 +137,12 @@ LIMIT = 0.05
 #: The leaves a `PriceList` keeps the signatures of; past it, it forgets them.
 SIGNED = 1 << 14
 #: The dimensions a bound states by place, as `op_graph.OpGraphBackend._bound`
-#: lays them out: (phase, T, B, G, context, last, real, largest, rows).
+#: lays them out: (phase, T, B, G, context, last, real, largest, rows, group).
 BOUND = (None, "T", "B", "G", "context")
 #: Where a bound states its rows, `op_graph.counted_rows`.
 ROWS = 8
+#: Where a bound states every rank's rows its DP group's gather sends.
+GROUP = 9
 
 
 class Declined(ValueError):
@@ -330,13 +335,14 @@ def fit(points) -> dict:
     coordinates and why, a family left with no point dropped;
     ``tokens`` (`_tokens_at`); ``g_held_only``, true: G keys a family only
     where its leaf holds G (`_head`), which a list without it did for every
-    leaf at a shape stating G; and ``gatherv_path``, true: an ``all_gatherv``
+    leaf at a shape stating G; ``gatherv_path``, true: an ``all_gatherv``
     family holds the kernel its points launched, which a list without it
+    did not; and ``split_rest``, true: the DP group's exchanges on RCCL are
+    keyed by their split's rest (`exchange.rest`), which a list without it
     did not."""
     from compass.pricing.op.capture.peers import MORI
     from compass.pricing.op.exchange import (
         DP_GROUP,
-        GATHERV,
         _dependent,
         _launched,
         _split,
@@ -354,7 +360,7 @@ def fit(points) -> dict:
             leaf, counts = json.loads(p["leaf"]), shape_counts(p["shape"])
             if p["op"] == f"{MORI}.combine":  # its input's, whatever it stored
                 nbytes = exchange(leaf)[1]
-            if p["op"] == GATHERV:  # by the kernel it launched, whatever it stored
+            if p["op"] in DP_GROUP:  # by its kernel and split, whatever it stored
                 fam = exchange(leaf)[0]
             # MORI's at a G apart, whatever family it stored
             fam, nbytes = exchange_at(leaf, [fam, nbytes], counts.get("G"))
@@ -492,6 +498,7 @@ def fit(points) -> dict:
         "tokens": t_at,
         "g_held_only": True,
         "gatherv_path": True,
+        "split_rest": True,
         "families": families,
         "left_out": left_out,
     }
@@ -635,11 +642,17 @@ class PriceList(CostSource):
     (`exchange.exchange`) at its message bytes, MORI's at a step stating G
     its family apart, over EP times the rows its largest rank sends: the most
     tokens a rank of its DP group scheduled, where the bound states them after
-    its real rows, else as the capture splits G. Any other leaf at a step
+    its real rows, else as the capture splits G; the DP group's
+    ``all_gatherv`` and ``reduce_scatterv`` as its ranks send every rank's
+    rows at the step (`exchange.at_rows`), where the bound states them
+    (`GROUP`), else as its leaf's `sizes` state them, one on RCCL in the
+    family of their split's rest (`exchange.rest`), declined, naming them,
+    where they state none, and where the bound states its rows unknown. Any other leaf at a step
     stating G is read in a family keyed by G only where it holds G
     (`holds_g`), else in its family at its own rows; a list fitted without
-    ``g_held_only`` (`fit`) declines one that holds G, and one fitted without
-    ``gatherv_path`` an ``all_gatherv``. A leaf asked at the list of
+    ``g_held_only`` (`fit`) declines one that holds G, one fitted without
+    ``gatherv_path`` an ``all_gatherv``, and one fitted without
+    ``split_rest`` a DP exchange its split's rest keys. A leaf asked at the list of
     bounds it may have run at (`op_graph._ran_at_each`) takes the answer they
     all give, and is declined, naming them, where they differ. It also
     declines inside a gap the fit declined, and prefill rows whose cached
@@ -662,12 +675,18 @@ class PriceList(CostSource):
         self._table = functools.cache(self._table)
         self._index = functools.cache(self._index)
         self._brackets = functools.cache(self._brackets)
-        # By leaf object, which each entry holds so its id names it alone
+        # By leaf object and rows, each entry holding its leaf so its id names it alone
         self._signed: dict[int, tuple] = {}
 
     def price(self, request: tuple) -> CostTerm | Refusal:
         from compass.pricing.op.capture.peers import MORI
-        from compass.pricing.op.exchange import GATHERV, exchange_at, routed_rows
+        from compass.pricing.op.exchange import (
+            DP_GROUP,
+            GATHERV,
+            exchange_at,
+            rank_rows,
+            routed_rows,
+        )
 
         if isinstance(request[1], list):  # each bound it may have run at
             leaf, bounds, work = request
@@ -678,11 +697,25 @@ class PriceList(CostSource):
             return self.refuse(f"{leaf['op']}: {ran}")
         leaf, bound, _ = request  # as `BOUND` lays it out
         kind, phase = leaf["op"], bound[0]
-        ex, sig = self._sign(leaf)
+        rows = bound[GROUP] if kind in DP_GROUP and len(bound) > GROUP else None
+        if rows == ():
+            why = "its record states no prefill token-graph bucket, so not the rows "
+            return self.refuse(f"{kind}: {why}its ranks sent")
+        ex, sig = self._sign(leaf, rows)
         if ex and kind.startswith(MORI) and bound[3] is not None:
             ex = exchange_at(leaf, ex, bound[3], bound[7] if len(bound) > 7 else None)
         if kind == GATHERV and "gatherv_path" not in self.params:
             why = "the price list keys it by no kernel it launched; refit it"
+            return self.refuse(f"{kind}: {why}")
+        split = json.loads(ex[0])[1] if kind in DP_GROUP else {}
+        if "rest" in split and "split_rest" not in self.params:
+            why = "the price list keys it by no split of its rows; refit it"
+            return self.refuse(f"{kind}: {why}")
+        if "rest" in split and split["rest"] is None:
+            why = (
+                f"its split {list(rows or rank_rows(leaf))} sets no rank apart "
+                "from others within a row of each other"
+            )
             return self.refuse(f"{kind}: {why}")
         if ex:  # a collective: its family over its message bytes
             name, at = ex[0], {"bytes": ex[1]}
@@ -699,7 +732,10 @@ class PriceList(CostSource):
             shape += "" if bound[3] is None else f" G={bound[3]}"
             name, at = self._family(shape, sig), {}
         if name is None:
-            return self.refuse(f"{kind}: no point of its signature was measured")
+            why = "no point of its signature was measured"
+            if "rest" in split:
+                why = f"no point of its split's rest {split['rest']} was measured"
+            return self.refuse(f"{kind}: {why}")
         dims, top = self.params["families"][name]["dims"], None
         at |= {d: bound[i] for i, d in enumerate(BOUND) if d in dims}
         if "pad" in dims:  # the rows it routes past the step's real ones
@@ -726,18 +762,20 @@ class PriceList(CostSource):
             f"op.{kind}", ns * 1e-9, Provenance(method, validated=validated)
         )
 
-    def _sign(self, leaf: dict) -> tuple:
-        """`leaf`'s `exchange.exchange`, and its `exchange.signature` when it
-        is no collective, kept by leaf object: a run asks each leaf of its
-        graphs every step."""
-        from compass.pricing.op.exchange import exchange, signature
+    def _sign(self, leaf: dict, rows=None) -> tuple:
+        """`leaf`'s `exchange.exchange`, a DP exchange's where its ranks send
+        `rows` when given (`exchange.at_rows`), and its `exchange.signature`
+        when it is no collective, kept by leaf object and rows: a run asks
+        each leaf of its graphs every step."""
+        from compass.pricing.op.exchange import at_rows, exchange, signature
 
-        got = self._signed.get(id(leaf))
+        key = id(leaf), rows
+        got = self._signed.get(key)
         if got is None:
             if len(self._signed) >= SIGNED:
                 self._signed.clear()
-            ex = exchange(leaf)
-            got = self._signed[id(leaf)] = (leaf, ex, None if ex else signature(leaf))
+            ex = exchange(leaf if rows is None else at_rows(leaf, rows))
+            got = self._signed[key] = (leaf, ex, None if ex else signature(leaf))
         return got[1:]
 
     def _family(self, shape: str, sig: str) -> str | None:

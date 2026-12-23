@@ -627,6 +627,35 @@ def test_a_record_states_a_replaying_state_transfer_only_and_keys_none(
     assert "replays_state" not in keyed_of(engine)
 
 
+@pytest.mark.parametrize(
+    "pp, stage, producer, cap", [(1, 0, False, None), (2, 1, False, 2), (4, 3, True, 8)]
+)
+def test_each_pipeline_stage_states_the_head_s_cap_on_forwards_in_flight_keying_none(
+    tmp_path, monkeypatch, pp, stage, producer, cap
+):
+    """A pipeline stage's engine file states the cap ATOM's head resolves: the
+    stage count, or twice it over the HIP IPC stage boundary, which a MiniMax-M3
+    P/D producer at PP4, one rank a stage, takes on gfx950. Off a pipeline it
+    states none."""
+    monkeypatch.setenv(ENV, str(tmp_path))
+    for name in ("ATOM_PP_IPC", "ATOM_PP_MAX_INFLIGHT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("aiter.jit.utils.chip_info.get_gfx_runtime", lambda: "gfx950")
+    config = _config(
+        pipeline_parallel_size=pp,
+        prefill_context_parallel_size=1,
+        sequence_parallel_size=1,
+    )
+    config.parallel_config.pipeline_parallel_rank = stage
+    if producer:
+        config.hf_config.architectures = ["MiniMaxM3SparseForConditionalGeneration"]
+        config.kv_transfer_config = {"kv_connector": "mooncake"}
+    record = _record(SimpleNamespace(rank=0, config=config)).path
+    engine = json.loads(record.with_suffix(".engine.json").read_text())
+    assert engine.get("pp_max_inflight") == cap
+    assert "pp_max_inflight" not in keyed_of(engine)
+
+
 def test_the_mixin_records_from_the_first_forward_after_construction(
     tmp_path, monkeypatch
 ):
@@ -697,9 +726,11 @@ def test_a_real_runner_records_the_batch_it_was_handed_and_times_its_forward(
 
     monkeypatch.setenv(ENV, str(tmp_path / "real"))
     runner = _Recorded(0, _config())
+    # A launch provider with features, as DeepSeek-V4.1's: a dict on each line.
+    launch = {"eager_body": 1.0, "eager_tail": 0.0}
+    runner._launch = SimpleNamespace(features=tuple(launch), observe=lambda _: launch)
     assert [runner.forward(b) for b in batches] == ["ran"] * len(batches)
-    # Held lines cost later full collections nothing: one untracks a line's
-    # innermost tuples, the next the rest of it.
+    # Held lines cost a full collection nothing, whatever a line holds.
     gc.collect()
     gc.collect()
     held = runner._parity_record.lines
@@ -708,6 +739,7 @@ def test_a_real_runner_records_the_batch_it_was_handed_and_times_its_forward(
     real, simulated = read(tmp_path / "real")[0], read(tmp_path / "simulated")[0]
     for step, inside in zip(real, runner.inside, strict=True):
         assert step.pop("t_enter_ns") <= inside <= step.pop("t_exit_ns")
+        assert step.pop("launch") == launch
     assert real == simulated
     report = compare(tmp_path / "real", tmp_path / "simulated")
     assert report["first_divergence"] == {0: None}

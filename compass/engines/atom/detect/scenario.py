@@ -69,7 +69,7 @@ from compass.engines.atom.runner.pp_send import (
     woken,
 )
 from compass.pricing.step.step_grid_plan import DEFERS_OUTPUT
-from compass.pricing.step.step_labels import waited
+from compass.pricing.step.step_labels import in_flight_cap, waited
 from compass.pricing.step.step_stub import Coefficients
 
 DONE = "data: [DONE]"
@@ -303,13 +303,15 @@ def _pipeline_order(engine: str, pp: int, channels, tars, arrived) -> list[str]:
 
 
 def stage_timelines(
-    table: str, engine: str, stages, layers: int, parts, requestless=()
+    table: str, engine: str, stages, layers: int, parts, requestless=(), cap=None
 ) -> list[str]:
     """The pipeline ``<engine>-pp<k>``'s TAR rows and its ``meta``, ``pp_data``,
     ``pp_ack`` and ``tokens`` releases, computed under a constant step stub
     with no host laws, against the step table's: the first that differs, a
     line per stage and channel. The table's ``meta`` releases are counted
-    past `requestless`, the head's sends with no request (`_forwards`).
+    past `requestless`, the head's sends with no request (`_forwards`). The
+    head keeps at most `cap` forwards in flight, the stage count where None
+    (`step_labels.in_flight_cap`).
 
     `stages` holds each stage's steps on DP rank 0 (`records.read`),
     `layers` the model's layer count, and `parts(tokens)` a stage's send of a
@@ -323,7 +325,7 @@ def stage_timelines(
 
     - the last stage acks each forward to the head on ``tokens`` as it
       returns, with its tokens or, a middle chunk, none;
-    - the head launches while fewer than `pp` forwards are in flight and the
+    - the head launches while fewer than `cap` forwards are in flight and the
       forward its batch waits for (`step_labels.waited`) is retired, each
       retired at its ack. A batch with a request the head has not run starts
       where the table starts it: when the request reached the head is the
@@ -339,6 +341,7 @@ def stage_timelines(
     run, got, arrived = _rows(table)
     stub, channels = Coefficients(**run.get("step_stub", {})), channel_table(run)
     pp, lp = len(stages), [f"{engine}-pp{k}" for k in range(len(stages))]
+    cap = pp if cap is None else cap
     _forwards(arrived, engine, pp, requestless)
     if not stub.shape_blind or any(h.get("laws") for h in entries(run, "host")):
         return [
@@ -438,8 +441,8 @@ def stage_timelines(
             launched = 0
             while (
                 n < len(head)
-                and len(flight) < pp
-                and waited(head, n, pp) in {None, *taken}
+                and len(flight) < cap
+                and waited(head, n, cap) in {None, *taken}
                 and (arrival(n) <= s.now or math.isclose(arrival(n), s.now))
             ):
                 for k in range(1, pp):
@@ -552,7 +555,8 @@ def _requestless(directory: Path) -> dict:
 def check_run(out_dirs, sent=None, taken=(), records=None, pipeline=None) -> list[str]:
     """Every failed check over the runs in `out_dirs`, one line each. A record
     holding stages above 0 is a pipeline's: `pipeline` is `stage_timelines`'
-    ``(layers, parts)``."""
+    ``(layers, parts)``, and its head's cap on forwards in flight the one its
+    engine file states (`step_labels.in_flight_cap`)."""
     out_dirs = [Path(d) for d in out_dirs]
     tables = [(d / STEP_TABLE_FILE).read_text() for d in out_dirs]
     listed = [_requestless(d) for d in out_dirs]
@@ -581,7 +585,10 @@ def check_run(out_dirs, sent=None, taken=(), records=None, pipeline=None) -> lis
         else:
             stages = [s[0] for s in stages]
             requestless = listed[0].get(f"{lp}-pp0", ())
-            failed += stage_timelines(tables[0], lp, stages, *pipeline, requestless)
+            cap = in_flight_cap(Path(directory) / "dp0.jsonl", len(stages))
+            failed += stage_timelines(
+                tables[0], lp, stages, *pipeline, requestless, cap
+            )
     return failed
 
 

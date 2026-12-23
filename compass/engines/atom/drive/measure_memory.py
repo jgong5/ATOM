@@ -99,7 +99,6 @@ FRONTEND = {
     "--default-chat-template-kwargs": {},
     "--request-log": {},
     "--api-server-count": {"type": int},
-    "--grpc-port": {"type": int},
     "--accept-ec-transfer-params": {"action": "store_true"},
 }
 #: Where in `READINGS` a RapidServe decode engine writes its readings.

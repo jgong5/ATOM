@@ -28,7 +28,8 @@ from compass_harness.timesource import ClockTimer
 #: The order the scheduler fired the timer whose task is running, across every
 #: scheduler: a fired timer's task, and the tasks it starts, read it. The
 #: traffic LP under ``COMPASS_HARNESS_SEND_ORDER=aiperf`` stamps one instant's
-#: sends in it (`compass_harness.traffic_lp.TrafficLP.send`).
+#: sends in it (`compass_harness.traffic_lp.TrafficLP.send`); under the start
+#: model it reads `aiperf_start.ORIGIN` instead.
 FIRE_ORDER: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "compass_fire_order", default=None
 )

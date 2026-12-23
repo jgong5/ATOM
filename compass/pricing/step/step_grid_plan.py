@@ -69,6 +69,7 @@ import bisect
 import itertools
 from collections import defaultdict
 
+from compass.cost.records import PREFILL_BUCKETS  # also beside `keyed`'s
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, RequestShape
 from compass.pricing.step.step_grid import StepGrid
@@ -81,9 +82,6 @@ BOUNDS = ("max_num_seqs", "max_num_batched_tokens", "max_model_len")
 TARGET = (*BOUNDS, "kv_cache_block_size", "num_kvcache_blocks", "ladder")
 #: The fields an engine file states beside `run.step_grid.keyed`'s.
 UNKEYED = (*BOUNDS, "num_kvcache_blocks", "enable_prefix_caching")
-#: The engine file's prefill token-graph buckets its runner recorded, where it
-#: recorded some, also beside `keyed`'s.
-PREFILL_BUCKETS = "prefill_buckets"
 #: Whether the engine's token processor defers each step's sampled ids a step
 #: (`scheduler.defers_output`), also beside `keyed`'s: `check_run` reads it.
 DEFERS_OUTPUT = "deferred_output"
@@ -95,15 +93,27 @@ MIN_FINAL_ROWS = "min_final_prefill_rows"
 #: restoring it (`StateTransfer.replays`), stated only when true and beside
 #: `keyed`'s: a JIT sweep's plan reads it (`compass/engines/atom/drive/sweep_plan.py`).
 REPLAYS_STATE = "replays_state"
+#: The most forwards a pipeline's head keeps in flight
+#: (`pp_engine_core.pp_max_inflight`), stated by each stage of a pipelined
+#: engine and beside `keyed`'s: the stage labels read the head's
+#: (`step_labels.in_flight_cap`).
+PP_MAX_INFLIGHT = "pp_max_inflight"
 #: The grid definition's own fields.
 DEFINITION = ("prefill", "decode", "margin")
 
 
 def keyed_of(engine: dict) -> dict:
     """`run.step_grid.keyed`'s fields of an engine file's mapping `engine`, which
-    adds `UNKEYED`, `PREFILL_BUCKETS`, `DEFERS_OUTPUT`, `MIN_FINAL_ROWS` and
-    `REPLAYS_STATE` to them."""
-    beside = (*UNKEYED, PREFILL_BUCKETS, DEFERS_OUTPUT, MIN_FINAL_ROWS, REPLAYS_STATE)
+    adds `UNKEYED`, `PREFILL_BUCKETS`, `DEFERS_OUTPUT`, `MIN_FINAL_ROWS`,
+    `REPLAYS_STATE` and `PP_MAX_INFLIGHT` to them."""
+    beside = (
+        *UNKEYED,
+        PREFILL_BUCKETS,
+        DEFERS_OUTPUT,
+        MIN_FINAL_ROWS,
+        REPLAYS_STATE,
+        PP_MAX_INFLIGHT,
+    )
     return {k: v for k, v in engine.items() if k not in beside}
 
 

@@ -35,6 +35,8 @@ vector in its form; ``moe_tokens``, each rung also a `moe_tokens` coefficient), 
 `COMPASS_FIT_UNEVEN_ROWS=1` (prefill `uneven_rows`, over the same spread),
 `COMPASS_FIT_GRAPH_TOKENS=1` and `COMPASS_FIT_GRAPH_QUERY_CACHED=1` (prefill
 `graph_tokens` and `graph_query_cached`),
+`COMPASS_FIT_PREFILL_EAGER=1` (a vector of their own for the prefill steps a
+group ran eagerly, `eager` in the prefill vector),
 `COMPASS_FIT_MOE_SELECT=insample` (each decode rung's MoE column by its fit on
 all its steps; ``fallback``, only where its records hold out none), `COMPASS_FIT_PEER_TOKENS` (decode `peer_tokens`: ``1`` at
 each rung whose `moe_experts` column is saturated, else the rungs named) and
@@ -159,6 +161,7 @@ from compass.pricing.step.fit.host import dp_records, idle_group
 from compass.pricing.step.fit.samples import MEMBER
 from compass.pricing.step.step_grid_plan import keyed_of, plan
 from compass.pricing.step.step_labels import digest
+from compass.pricing.step.step_linear import EAGER_KEY
 from compass.pricing.step.step_linear_fit import recorded_level
 
 PROG = "compass fit steps"
@@ -498,7 +501,14 @@ def _scaled_stage(stage, first, samples, vector) -> tuple[dict, dict]:
     ratios = np.array([mine[n] / base[n] for n in long])
     scale = float(np.median(ratios))
     p10, p90 = np.percentile(ratios, [10, 90]).tolist()
-    scaled = dict(vector, coefficients={k: v * scale for k, v in vector["coefficients"].items()})
+
+    def times(v):
+        coefficients = {k: c * scale for k, c in v["coefficients"].items()}
+        return {**v, "coefficients": coefficients}
+
+    scaled = times(vector)
+    if EAGER_KEY in vector:
+        scaled[EAGER_KEY] = times(vector[EAGER_KEY])
     figures = {
         "form": "scaled",
         "scale": scale,

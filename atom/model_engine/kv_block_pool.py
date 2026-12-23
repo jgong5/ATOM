@@ -165,6 +165,11 @@ class KVBlockPool(ABC):
         for block_id in block_ids:
             self.free(block_id)
 
+    def free_finished(self, block_ids: Sequence[int], first_generated: int) -> None:
+        """Free a finished request's block table, tail first; `BlockPool`
+        evicts its blocks from index `first_generated` on first, on request."""
+        self.free_many(reversed(block_ids))
+
     # ------------------------------ raw units ------------------------------ #
     @abstractmethod
     def reserve_units(self, count: int, owner: Hashable) -> list[int] | None: ...
@@ -301,6 +306,7 @@ def make_block_pool(
     protected_ratio: float = 0.5,
     reserve_null_block: bool = False,
     kv_connector: Any = None,
+    demote_generated: bool = False,
 ) -> KVBlockPool:
     """The scheduler-side pool: the connector's if it provides one, else ATOM's."""
     if kv_connector is not None:
@@ -324,6 +330,7 @@ def make_block_pool(
         protected_ratio=protected_ratio,
         on_remap=on_remap,
         reserve_null_block=reserve_null_block,
+        demote_generated=demote_generated,
     )
 
 
