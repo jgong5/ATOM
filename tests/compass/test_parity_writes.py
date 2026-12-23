@@ -12,6 +12,7 @@ same way. A producer is recorded alike when a multi connector holds it beside
 an offload tier, as a prefill instance with the Mooncake Store runs.
 """
 
+import gc
 import importlib
 import json
 import threading
@@ -477,6 +478,33 @@ def test_a_write_request_is_stamped_from_its_load_to_its_send(
     assert a["t_write_done_ns"] >= a["t_send_ns"][0][1]
 
 
+def test_a_send_its_write_done_overtook_is_stamped_on_that_line(
+    mc, tmp_path, monkeypatch
+):
+    """A producer that refuses a write request answers at once, while D may
+    still be in the call that sent it: the send's stamp comes after the
+    write-done's, and is on its line all the same."""
+    consumer = _receiving(mc, [])
+
+    def answered(_addr, parts, repeat=1):
+        nonce = msgpack.loads(parts[1])["write_nonce"]
+        consumer._record_write_done("d-a", 0, 0, nonce, success=False)
+
+    consumer._send_on_socket = answered
+    monkeypatch.setattr(mc.torch.cuda, "synchronize", lambda *a: None)
+    monkeypatch.setenv(ENV, str(tmp_path / "decode"))
+    decode = _runner(consumer, monkeypatch)
+    receives = {"d-a": _receive("a", [5, 6, 7])}
+    consumer.start_load_kv(
+        SimpleNamespace(request_id_to_transfer_id={}, reqs_to_recv=receives)
+    )
+    assert consumer._post_queued_write_requests()
+    decode.exit()
+    line = _lines(tmp_path / "decode" / "dp6.tp0.writes.jsonl")["d-a"]
+    ((enter, left),) = line["t_send_ns"]
+    assert enter <= line["t_write_done_ns"] <= left
+
+
 def test_an_unrecorded_run_wraps_nothing(mc, monkeypatch):
     monkeypatch.delenv(ENV, raising=False)
     log, requests = [], _requests()[:2]
@@ -733,6 +761,26 @@ def test_a_chunked_write_is_stamped_per_chunk_and_its_publications(
     ]
     assert before <= stamps[0] and stamps == sorted(stamps)
     assert publishes[0]["t_publish_ns"] <= line["chunks"][0][1]
+
+
+def test_a_garbage_collection_walks_no_line_a_producer_holds(mc, tmp_path, monkeypatch):
+    """Each line a producer holds until `exit` costs a full collection nothing:
+    a publication's, and a write's with its `rdma` calls, chunked or whole."""
+    producer, state, prefill = _chunked_producer(mc, [], monkeypatch, tmp_path)
+    producer.publish_prefill_chunks(
+        SimpleNamespace(req_ids=["p-a"], context_lens=[10], total_seqs_num_prefill=1)
+    )
+    state.finish({"first_token_id": 7})
+    chunked = {"chunked_transfer": True, "consumer_tp_size": 1, "consumer_tp_rank": 0}
+    requests = _requests()[:2]
+    requests[0] |= chunked
+    _serve(mc, monkeypatch, producer, requests)
+    held = prefill._writes.lines
+    assert len(held) == 3 and not any(map(gc.is_tracked, held))
+    prefill.exit()
+    path = tmp_path / "prefill" / "dp2.tp0.writes.jsonl"
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert sorted(len(line.get("rdma", ())) for line in lines) == [0, 1, 1]
 
 
 def test_a_chunked_record_replays_on_the_run_s_decisions():
