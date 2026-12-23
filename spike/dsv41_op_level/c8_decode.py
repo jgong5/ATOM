@@ -5,6 +5,7 @@ reals at rungs 1 and 2, from #5075's traced c8 window.
     PYTHONPATH=<tree> python3 -P c8_decode.py price --record REC --kernels MAP \
         --out FILE.jsonl RUN_FLAGS... -- ATOM_ARGS...
     python3 c8_decode.py table NAME=FILE.jsonl [NAME=FILE.jsonl ...] [--record REC]
+    PYTHONPATH=<tree> python3 -P c8_decode.py reprice --scale KIND=FACTOR... REPRICE_ARGS...
 
 ``price`` (in the tree's container, with a store): each rank's forwards in
 REC's kineto traces (REC/trace, or --traces) are aligned to its record lines
@@ -17,13 +18,16 @@ each collective's wait for the last rank to reach it apart, and of those the
 seconds no other of its kernels ran; and its price by op kind, from the
 backend `run.op_graph` builds from RUN_FLAGS (`--reach` for Ruling (a)). A
 `Par` region's price keeps its longest branch's kinds, so a kind that ran
-beside another can read under its price. One JSON line per step.
+beside another can read under its price. A step where a rank's traced forward
+ran other tokens than its line (a replay beside the decode) is left out. One
+JSON line per step.
 
 ``table`` (stdlib): per rung and op kind, in situ seconds, alone, their share
 of the gated rank's busy time, and each NAME's priced seconds and in situ
 over priced, the collective kinds as one row; with REC, per rung and ranks
 running, the window's d_target p50 over the same record's outside it (the
-profiler's cost).
+profiler's cost). ``reprice``: `reprice.py` with named op kinds' prices at
+decode rungs 1 and 2 scaled, the cause the window names corrected.
 """
 
 from __future__ import annotations
@@ -62,6 +66,10 @@ def decoding(line: dict) -> bool:
     )
 
 
+def tokens(line: dict) -> int:
+    return 0 if line["is_dummy_run"] else sum(w[0] for w in line.get("rows") or [])
+
+
 def aligned(traces: Path, lines: list[list[dict]]) -> dict:
     """{step: {rank: (forward, line)}} over the window `traces` hold."""
     from compass.engines.atom.parity import busy
@@ -74,10 +82,7 @@ def aligned(traces: Path, lines: list[list[dict]]) -> dict:
     probe = min(60, n)
     starts = None
     for r, f in fs.items():
-        toks = [
-            0 if x["is_dummy_run"] else sum(w[0] for w in x.get("rows") or [])
-            for x in lines[r]
-        ]
+        toks = [tokens(x) for x in lines[r]]
         want = [x["tokens"] for x in f[:probe]]
         here = {k for k in range(len(toks) - probe + 1) if toks[k : k + probe] == want}
         starts = here if starts is None else starts & here
@@ -203,6 +208,11 @@ def price(argv: list[str]) -> None:
             rung = max(x.get("rung") or 0 for x in running.values())
             if rung not in RUNGS:
                 continue
+            # a traced forward that ran more tokens than its line (a replay
+            # beside the decode) is not that line's step alone
+            if any(f["tokens"] != tokens(x) for f, x in group.values()):
+                print(f"step {step}: a forward's tokens are not its line's", flush=True)
+                continue
             try:
                 costs = {r: backend.price(views[r][step]) for r in running}
             except (CostRefused, KeyError) as refused:
@@ -322,5 +332,53 @@ def table(argv: list[str]) -> None:
                 )
 
 
+def reprice(argv: list[str]) -> None:
+    """`reprice.py` (beside this script) with each decode step at rung 1 or 2
+    priced with the op kinds ``--scale KIND=FACTOR`` names scaled: the
+    window's cause corrected, an experiment, never a gate."""
+    import dataclasses
+
+    from compass.cost.cost import StepCost
+    from compass.engines.atom import run as compass_run
+
+    sys.path.insert(0, str(Path(__file__).parent))
+    import reprice as R
+
+    scale, rest, i = {}, [], 0
+    while i < len(argv):
+        if argv[i] == "--scale" and "--" not in argv[:i]:
+            kind, factor = argv[i + 1].rsplit("=", 1)
+            scale[kind], i = float(factor), i + 2
+        else:
+            rest.append(argv[i])
+            i += 1
+    built = compass_run.op_graph
+
+    def op_graph(*a, **k):
+        backend = built(*a, **k)
+        price = backend.price
+
+        def scaled(view):
+            cost = price(view)
+            rung = view.graph_rows or len(view.requests)
+            if rung not in RUNGS or not all(r.decode for r in view.requests):
+                return cost
+            terms = []
+            for t in cost.terms:
+                f = scale.get(kind_of(t.name), 1.0)
+                bound = {b: v * f for b, v in t.by_bound.items()}
+                terms.append(
+                    dataclasses.replace(t, seconds=t.seconds * f, by_bound=bound)
+                )
+            return StepCost(terms, cost.treatments, cost.draft_terms)
+
+        backend.price = scaled
+        return backend
+
+    compass_run.op_graph = op_graph
+    print(f"scaled at decode rungs {RUNGS}: {scale}", flush=True)
+    R.main(rest)
+
+
 if __name__ == "__main__":
-    {"price": price, "table": table}[sys.argv[1]](sys.argv[2:])
+    {"price": price, "table": table, "reprice": reprice}[sys.argv[1]](sys.argv[2:])
