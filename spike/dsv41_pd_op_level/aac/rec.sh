@@ -6,7 +6,8 @@
 #             for 300 s, then stopped, so the servers' JIT and Inductor caches hold their builds
 #   real:NAME:C:SECS   one graded real into OUT/reals/NAME: the Store emptied at C units, the pair
 #             deployed, client.sh's agentx client at concurrency C for SECS seconds, stopped
-#   <record>  pair/record.sh OUT pd.json <record> across the two nodes (pd.json's cal and hi)
+#   <record>  pair/record.sh OUT pd.json <record> across the two nodes (pd.json's cal and hi); warm
+#             pd_warm.json's warm record, short windows, to fill the kept compile caches
 #   writes:R  on the P node, the KV link of record R from its solo writes (tools/writes_clean.py,
 #             tools/writes_fit.py, #5333's) into OUT/fits/R/link.json
 # Stops at the first step that fails. From go.sh: PNODE DNODE DCONT PB P_GPU D_GPU P_NICS OWNER_NUMA
@@ -118,6 +119,9 @@ for step in "$@"; do
             python3 -I "$(dirname "$K")/tools/writes_fit.py" "$F/writes" --out "$F/link.json" \
                 --name "aac-$PNODE-$DNODE-pd-$r" > "$F/writes_fit.txt" 2>&1
         rc=$? ;;
+    # warm: pd_warm.json's record, every calibration point at short windows and c128 too, which fills
+    # the kept compile caches (COMPASS_KEEP_COMPILED) so the records after it compile nothing
+    warm) bash "$R2" "$OUT" "$(dirname "$K")/pd_warm.json" warm; rc=$? ;;
     *) bash "$R2" "$OUT" "$CONFIG" "$step"; rc=$? ;;
     esac
     log "$step: rc=$rc"
