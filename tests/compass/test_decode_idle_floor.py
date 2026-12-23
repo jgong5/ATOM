@@ -144,6 +144,22 @@ def test_a_member_s_send_under_the_floor_aborts_the_run():
         ca.on_request(D, TAR, 3.0, [(OUT0, 0, 3.0)], member="dp0")
 
 
+def test_a_member_s_statement_before_a_release_completes_no_later_floor():
+    """dp0 states a floor and dp1 none; the step releases a write-done to dp0;
+    dp1 states one at the next step before dp0 answers the write-done."""
+    ca = _authority()
+    ca.on_request(F, TAR, 2.5, [])
+    ca.on_request(P, NER, INF, [(DONE, 0, 1.5)])
+    replies = _step(ca, 2.0, (8.0, None))
+    assert [(g, r[DONE]) for i, g, r in replies if i == (D, "dp0")] == [
+        (2.0, [(0, 1.5)])
+    ]
+
+    ca.on_request(D, TAR, 4.0, [], member="dp1", floor=8.0)
+    # dp0's answer is no send under a floor: its statement went with the release.
+    ca.on_request(D, TAR, 4.0, [(OUT0, 0, 3.0)], member="dp0")
+
+
 # --- the member ---------------------------------------------------------------
 
 
@@ -278,6 +294,18 @@ def test_a_transfer_reported_and_not_yet_scheduled_is_owed(ready):
     scheduler = SimpleNamespace(kv_connector=kv, finished_recving_kv_req_ids=ready)
     owed = compass_run.idle_floor_owed(SimpleNamespace(scheduler=scheduler))
     assert owed() is bool(ready)
+
+
+def test_a_decode_engine_that_reports_its_prefill_backlog_states_no_floor():
+    """Under ``--dp-load-balance share_cache`` the backlog report is a send of
+    its own, made a pass after the backlog changed."""
+    scheduler = SimpleNamespace(
+        kv_connector=_decode_side(), finished_recving_kv_req_ids=[]
+    )
+    engine = SimpleNamespace(scheduler=scheduler, _report_backlog=True)
+    assert compass_run.idle_floor_owed(engine) is None
+    engine._report_backlog = False
+    assert compass_run.idle_floor_owed(engine)() is False
 
 
 def test_a_prefill_side_or_another_connector_states_no_floor():

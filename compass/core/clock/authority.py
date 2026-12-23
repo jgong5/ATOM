@@ -205,7 +205,8 @@ An LP with members states a send floor as a whole: each member states its own
 with its TAR or NER, and the LP's is in force while every member's latest one
 states one, the least of them. As a quiet stage's, it covers every channel out
 of the LP, every channel in is a trigger, and a send logged under it, by any
-member, aborts the run. A decode group states one at a step every rank of it
+member, aborts the run. A trigger released to the LP voids its floor and every
+member's statement, so none made before the release completes a later floor. A decode group states one at a step every rank of it
 idles (the run file's ``decode_idle_floor``, `LPRuntime.advance_group`).
 
 Under `NER_WIDE` (opt-in), every engine LP with no offering channel into it
@@ -819,9 +820,10 @@ class ClockAuthority:
         ``(channel, t)``, each a promise of no send on that promising channel
         out of `lp` before `t`, binding the sends logged after this request;
         a ``PROMISE`` makes them alone, with its send log, and gets no reply.
-        `floor` is a TAR's or NER's send floor (no member's): no message on a
-        covered channel out of `lp` departs before it until a trigger is
-        released to `lp`; ``None`` states none.
+        `floor` is a TAR's or NER's send floor: no message on a covered
+        channel out of `lp` departs before it until a trigger is released to
+        `lp`; ``None`` states none. A member states its own, and the LP's is
+        in force while every member's latest TAR or NER states one.
         Returns the replies made due, as ``(lp, G, released)`` in the order
         issued, where ``released`` maps each channel into that LP to its newly
         released ``(seq, arrival)`` pairs; a member's reply is addressed
@@ -1720,11 +1722,13 @@ class ClockAuthority:
                 if msgs:
                     live[cls[name][1]] = None
         self._tfirst.pop(i, None)
-        if i in self._floor and any(
+        if (i in self._floor or i in self._stated) and any(
             msgs for name, msgs in released.items() if name in self._triggers[i]
         ):
-            del self._floor[i]  # a trigger it is given voids its floor
-            self._stated.pop(i, None)  # each member's with it
+            # A trigger it is given voids its floor, and each member's
+            # statement of one, in force or not yet.
+            self._floor.pop(i, None)
+            self._stated.pop(i, None)
         if i in self._paired_groups:  # the calls it is to answer
             reply_of, out = self._reply_of, self._unanswered
             for name, msgs in released.items():

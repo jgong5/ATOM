@@ -5169,7 +5169,12 @@ def idle_floor_owed(engine_core):
     `schedule()`, leaving a parked request ready for the next (as
     `EngineCore._idle_deadline` reads it), or its KV connector's own work
     (`SimulatedKVConnectorScheduler.owes_own_event`). None for an engine
-    whose connector is not a simulated decode side's."""
+    whose connector is not a simulated decode side's, and for one that
+    reports its prefill backlog (``--dp-load-balance share_cache``): that
+    report is a send of its own, made on a changed backlog in a later pass
+    than the change."""
+    if getattr(engine_core, "_report_backlog", False):
+        return None
     scheduler = getattr(engine_core, "scheduler", None)
     kv = getattr(scheduler, "kv_connector", None)
     owes = getattr(kv, "owes_own_event", None)

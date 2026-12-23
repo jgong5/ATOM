@@ -1932,11 +1932,16 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
     floor, it covers every channel out of the group, and every channel in is a trigger:
     another LP's term for the group is then the later of `N` and the earlier of the floor
     and its earliest unreleased message, plus the distance (`ClockAuthority._raised`). A
-    message released to the group voids it, and a send logged under it aborts the run.
+    message released to the group voids it and each member's statement of one, in force or
+    not, so a statement made before the release never completes a later floor; a send
+    logged under it aborts the run.
     ATOM and the runner still run every step, so the schedule and the sends are those of a
     run without the key, which is per-run and on unless `--no-decode-idle-floor`. Basis:
-    code, the metrics push is the one send a decode engine's loop makes of its own while
-    every rank idles (`EngineUtilityHandler.push_metrics`); measured, 8P16D C1228 with early
+    code, a decode engine's loop makes two sends of its own while every rank idles: the
+    metrics push (`EngineUtilityHandler.push_metrics`), which the floor waits for, and,
+    under `--dp-load-balance share_cache`, the prefill backlog report
+    (`DPEngineCoreProc._report_prefill_backlog`), sent a pass after its change, under which
+    a member states no floor; measured, 8P16D C1228 with early
     handoff on, its window 4429.7 s to 3698.8 s on AAC, the warmup, which holds nearly all
     the idle steps, 1594.2 s to 959.3 s, client records and step tables identical with the
     key off. The profiling phase's busy decode steps keep the rest
