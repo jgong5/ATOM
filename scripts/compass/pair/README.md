@@ -224,8 +224,7 @@ for each pair lacking a law (jgong5/ATOM#5285).
   pair's calibration stops before `cal`'s hours.
 - The Store: `store_unit_bytes` is 1,717,986,918,400 B and each point's `store` 1, the Store of the case's recipe,
   four 400 GiB owners in one master (jgong5/ATOM#5530's
-  [Ruling (c)](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794)), the `capacity_bytes` of the
-  Store entries the case's spaces name.
+  [Ruling (c)](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794)).
 - `fits`: each side's step linear and host law on `cal`'s and `hi`'s points, and the prefill step law on the traced
   records' too, as the package's were fitted, under no `COMPASS_` switch.
 - No `design`, `params` or switch in `run_switches`: no record sends a designed segment, and the package's laws were
