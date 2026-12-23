@@ -1464,9 +1464,9 @@ def _machine(run: dict):
 
 def kv_serves(run: dict) -> bool:
     """Whether a prefill-decode run's KV link states a stage's serving
-    (`kv.transfer.ServeModel`), which `KV_SERVE` then turns on; refused on a
+    (`kv_transfer.ServeModel`), which `KV_SERVE` then turns on; refused on a
     prefill side of one stage, whose head serves every layer's writes."""
-    from compass.engines.atom.kv.transfer import Scope, ServeModel
+    from compass.cost.kv_transfer import Scope, ServeModel
 
     if "router_s" not in run or "kv_link" not in run:
         return False
@@ -1712,7 +1712,7 @@ def _planned_transfer(config) -> tuple:
     from atom.kv_transfer.disaggregation.staging_config import (
         minimax_landing_admitted,
     )
-    from compass.engines.atom.kv.transfer import Scope, TransferModel
+    from compass.cost.kv_transfer import Scope, TransferModel
 
     run = spec()
     if not _block_file(Path(os.environ[NOW_ENV])).exists():
@@ -1957,8 +1957,8 @@ def lmcache(block_tokens: int) -> None:
     engine's model with them."""
     import zmq
 
+    from compass.cost.kv_transfer import TransferModel
     from compass.engines.atom.kv.lmcache_server import LMCacheLP, LMCacheServer
-    from compass.engines.atom.kv.transfer import TransferModel
 
     _outlive_the_group_stop()
     run = spec()

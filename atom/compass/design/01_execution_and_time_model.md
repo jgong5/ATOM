@@ -3293,7 +3293,7 @@ per step per member.
 **Service time.** Two stations in the server LP: the request loop, one server, FIFO,
 pricing a LOOKUP by a declared law in prompt chunks and the bookkeeping requests at a
 declared constant; and the copy engine, a stated width, pricing a STORE or RETRIEVE as a
-`TransferModel` (`kv/transfer.py`) over the machine spec's host link, `bytes` the
+`TransferModel` (`compass/cost/kv_transfer.py`) over the machine spec's host link, `bytes` the
 chunks moved times a chunk's bytes (*Sizing*, below). The copy engine applies no
 derate, unlike `TransferModel.from_spec` on a fabric link: the spec states the host link
 as a copy reaches it, not as a peak (`spec/fields.py`, `interconnect.host_link`;

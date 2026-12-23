@@ -5,7 +5,8 @@ import math
 
 import pytest
 
-from atom.compass.kv.transfer import Link, SharedNic, TransferModel
+from atom.compass.kv.transfer import SharedNic
+from compass.cost.kv_transfer import Link, TransferModel
 
 BLOCK, SLOT = 470016, 47071236
 

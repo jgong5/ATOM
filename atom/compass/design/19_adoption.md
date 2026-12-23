@@ -2899,7 +2899,7 @@ SLO mark.
     for the P side (D123); `pd_admission` from the D side's resolved `kv_transfer_config`
     (`atom/kv_transfer/disaggregation/pd_admission.py::PdAdmissionController.from_config`).
   - *The network*: one transfer as the simulated connector prices it,
-    `compass/engines/atom/kv/transfer.py::TransferModel` over the space's
+    `compass/cost/kv_transfer.py::TransferModel` over the space's
     `machine.network`, latency plus bytes over the derated link, the bytes from the record
     the start's prefill side already writes for its connector
     (`compass/engines/atom/runner/overrides.py::publish_planned_transfer`: the planned
@@ -3049,7 +3049,7 @@ topic 20 D129 and D138; D111, D112, D123, D140; `compass/tools/advice/space.py::
 `compass/engines/atom/run/__init__.py::runner` (the readings and the backend installed
 before ATOM sizes the pool); `compass/engines/atom/topology.py::least_output_step` (a step roofline is priced only from
 a meta build); `compass/engines/atom/advice/check.py::serving` (`fabric.TOPOLOGY_ENV` handed
-to a start); `compass/engines/atom/kv/transfer.py`; `atom/mesh/src/policies/cache_aware.rs`;
+to a start); `compass/cost/kv_transfer.py`; `atom/mesh/src/policies/cache_aware.rs`;
 `atom/kv_transfer/disaggregation/pd_admission.py`; `scripts/compass/client.sh`'s agentx
 flags; `tests/compass/test_advice_space.py`, which refuses a space without `slo`; README
 principles 6, 7 and 8. For the `lmcache_offload` tier and Kimi-K3's rebuild (#5007):

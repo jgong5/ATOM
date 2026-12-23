@@ -250,7 +250,7 @@ def spread3(values) -> list:
 
 
 def fifo(jobs, latency, bandwidth) -> list:
-    from compass.engines.atom.kv.transfer import Link, TransferModel
+    from compass.cost.kv_transfer import Link, TransferModel
 
     one = Link(TransferModel(latency, bandwidth, bytes_per_block=1))
     return [one.start(a, n) for a, n in jobs]
@@ -456,7 +456,8 @@ def nic_writes(record) -> tuple:
 def nic_replay(found, latency, bandwidth, nic) -> list:
     """Each write's replayed seconds: on its pair's `Link` with `nic` 0, else
     on its decode rank's `SharedNic`."""
-    from compass.engines.atom.kv.transfer import TransferModel, shared_completions
+    from compass.cost.kv_transfer import TransferModel
+    from compass.engines.atom.kv.transfer import shared_completions
 
     model = TransferModel(latency, bandwidth, 1, nic_bandwidth_bytes_per_s=nic)
     unit = (lambda w: w[0]) if nic == 0 else (lambda w: w[1])
