@@ -81,9 +81,9 @@ def result(run, sockmon=None):
     on = [SWITCHES[k] for k in SWITCHES if env.get(k) == "1"]
     setting = "pp-quiet" if "pp-quiet" in on else "+".join(on) or "default"
     log = (run / "timed.log").read_text()
-    head = re.search(r": (\S+) (\S+), tree \S+ \((\w+)\), CPUs (\S+)", log)
+    head = re.search(r": (\S+) (\S+), tree \S+ \((\w+)\), CPUs ([^\s,]+)", log)
     w = dict(
-        kv.split("=", 1) for kv in re.findall(r"\b(?:window|warmup|start|end)=\S+", log)
+        kv.split("=", 1) for kv in re.findall(r"\b(?:window|warmup|start|end)=[^\s;]+", log)
     )
     win = json.loads((run / "sample.json").read_text()).get("window", {})
     last = max(

@@ -8,7 +8,8 @@
 #   send-floor  COMPASS_SEND_FLOOR=1
 #   pp-quiet    COMPASS_PP_QUIET=1 COMPASS_CA_TAR_CUT=1 (the authority refuses the first without the second)
 #   tar-cut     COMPASS_CA_TAR_CUT=1
-# After each run, spike/send_floor/result.py writes RUNS/TAG/result.json.
+# Each run is pinned to CPUS (rootless podman has no cpuset controller here: everything `podman exec` starts inherits
+# the caller's CPU list), its siblings SIBS idle. After each run, spike/send_floor/result.py writes RUNS/TAG/result.json.
 # Environment: CONTAINER, CPUS, SIBS, LOCK, TREE (the measured tree, at its own path in the container), ATOMESH, IN, RUNS;
 # SOCKMON, the lane's sockmon.py rows, for result.py; SMOKE_S, a smoke's graded seconds (the cells' own).
 set -u
@@ -28,7 +29,7 @@ while read -r cell point setting tag to; do
   esac
   for try in 1 2 3; do
     log "start $cell $point $setting $tag (try $try), load $(cut -d' ' -f1-3 /proc/loadavg)"
-    flock "$LOCK" podman exec -w / -e CPUS="$CPUS" -e SIBS="$SIBS" -e ATOMESH="$ATOMESH" -e RUNS="$RUNS" -e IN="$IN" \
+    flock "$LOCK" taskset -c "$CPUS" podman exec -w / -e CPUS="$CPUS" -e SIBS="$SIBS" -e ATOMESH="$ATOMESH" -e RUNS="$RUNS" -e IN="$IN" \
       ${SMOKE_S:+-e SMOKE_S="$SMOKE_S"} "${env[@]}" "$CONTAINER" nice -n 0 timeout "${to:-21600}" bash "$TREE/spike/timed.sh" "$cell" "$point" "$tag" \
       > "$RUNS/$tag.out" 2>&1
     rc=$?
