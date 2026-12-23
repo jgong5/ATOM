@@ -22,7 +22,7 @@ import pytest
 from test_check_fp8_arch import machine, worker
 from test_key_quantization_remap import QWEN35
 
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.run.step_grid import keyed
 
 TREE = Path(__file__).resolve().parents[2]
 #: A module named by a file in PLANTED_DIR runs that file.
@@ -43,8 +43,8 @@ if __name__ == "__main__":
     if "--compass-run" not in sys.argv:
         print("Uvicorn running", flush=True)
         time.sleep(600)
-    from atom.compass.bench.measure import atom_config
-    from atom.compass.run.step_grid import keyed
+    from compass.engines.atom.bench.measure import atom_config
+    from compass.engines.atom.run.step_grid import keyed
     config = atom_config(sys.argv[1:], server=True)
     with open(os.environ["PARSED"], "a") as f:
         f.write(keyed(config)["quantization"] + "\\n")
@@ -58,8 +58,8 @@ time.sleep(600)
 PLANTED = {
     "atom.entrypoints.openai.api_server": SERVER,
     "atom.entrypoints.openai_server": SERVER,
-    "atom.compass.run.__main__": AUTHORITY,
-    "atom.compass.parity.traffic": "",
+    "compass.engines.atom.run.__main__": AUTHORITY,
+    "compass.engines.atom.parity.traffic": "",
 }
 EAGER = ["--enforce-eager"]
 #: Each script, the run file it is given (None: it writes its own), its

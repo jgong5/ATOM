@@ -2,8 +2,8 @@
 """`client.sh --sweep`: a cell's JIT sweep sent to a running server, and its
 coverage kept in the JIT cache library of the server's stack.
 
-    python -m atom.compass.drive.sweep send OUT TRACES A B
-    python -m atom.compass.drive.sweep cover OUT
+    python -m compass.engines.atom.drive.sweep send OUT TRACES A B
+    python -m compass.engines.atom.drive.sweep cover OUT
 
 `send` plans the cell's points (`sweep_plan.plan`) from the engine files in
 ``OUT/steps`` and TRACES' traces A to B, each line one trace, counted from 0,

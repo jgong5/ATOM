@@ -15,9 +15,9 @@ from compass.cost.refusal import refusing
 
 #: Each command, to its module and what it does.
 COMMANDS = {
-    "record": ("atom.compass.drive.record", "a real run's step record [GPU]"),
+    "record": ("compass.engines.atom.drive.record", "a real run's step record [GPU]"),
     "trace steps": (
-        "atom.compass.drive.trace_steps",
+        "compass.tools.drive.trace_steps",
         "the steps a simulated run schedules, published as a shape_population",
     ),
     "trace ops": (
@@ -25,46 +25,46 @@ COMMANDS = {
         "steps traced with no device, an op_graph per shape",
     ),
     "measure steps": (
-        "atom.compass.bench.measure",
+        "compass.engines.atom.bench.measure",
         "batches replayed or planned, measured on the bench [GPU]",
     ),
     "measure ops": (
-        "atom.compass.bench.ops",
+        "compass.engines.atom.bench.ops",
         "each op_graph leaf timed alone on one device, cold [GPU]",
     ),
     "measure memory": (
-        "atom.compass.drive.measure_memory",
+        "compass.engines.atom.drive.measure_memory",
         "an engine start's memory readings [GPU]",
     ),
     "measure device": (
-        "atom.compass.drive.measure_device",
+        "compass.tools.drive.measure_device",
         "one node's probe record: its cards' attainable rates and floors [GPU]",
     ),
     "fit steps": ("compass.engines.atom.fit", "a step-level backend's fit"),
     "fit ops": (
-        "atom.compass.fit.ops",
+        "compass.pricing.op.fit.ops",
         "a price_list from measure ops's measurements",
     ),
-    "fit host": ("atom.compass.fit.host", "the host laws, fitted on real runs"),
+    "fit host": ("compass.pricing.step.fit.host", "the host laws, fitted on real runs"),
     "fit ingress": (
-        "atom.compass.fit.ingress",
+        "compass.pricing.step.fit.ingress",
         "an encoding ingress's hop, fitted on its stamps",
     ),
     "fit device": (
-        "atom.compass.fit.device",
+        "compass.cost.spec.fit_device",
         "a platform's readings, from probe records or another device's",
     ),
     "carry memory": (
-        "atom.compass.run.memory",
+        "compass.engines.atom.run.memory",
         "a measure memory entry's readings, written into a law file",
     ),
-    "run": ("atom.compass.drive.run", "a simulated serve"),
+    "run": ("compass.engines.atom.drive.run", "a simulated serve"),
     "project": (
-        "atom.compass.validate.project",
+        "compass.tools.validate.project",
         "real runs' steps priced analytically on another device, published as a projection",
     ),
     "advice": (
-        "atom.compass.advice.__main__",
+        "compass.tools.advice.__main__",
         "a space file's candidates and their points, written into OUT",
     ),
 }
@@ -76,8 +76,8 @@ REFUSED = {
         "and compass run --coverage checks a run's coverage before it starts"
     ),
     "validate": (
-        "deprecated: grading is python -m atom.compass.validate, the analytical "
-        "bound check python -m atom.compass.validate.bound, and a projection "
+        "deprecated: grading is python -m compass.tools.validate, the analytical "
+        "bound check python -m compass.engines.atom.validate.bound, and a projection "
         "compass project"
     ),
     "measure collectives": "deprecated: collectives are priced by compass measure ops",

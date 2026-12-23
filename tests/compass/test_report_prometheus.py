@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""A simulated run's Prometheus report, `python -m atom.compass.report.prometheus
+"""A simulated run's Prometheus report, `python -m compass.tools.report.prometheus
 OUT`: the series each LP's sampler writes (`metrics.Sampler`), backfilled by
 promtool and served by Prometheus to CI's report, both tools stubbed, and
 Prometheus's query API too, as tests/test_observability_report.py stubs it;
@@ -26,9 +26,9 @@ from test_client_sh import COMMAND, GOOD, _client, _setup
 from test_deploy_sh import _until, argv, planted  # noqa: F401  the planted fixture
 from test_report_split import _deployment
 
-from atom.compass.report import html, prometheus
-from atom.compass.run import metrics
-from atom.utils import clock
+from compass.core import runtime as clock
+from compass.engines.atom.run import metrics
+from compass.tools.report import html, prometheus
 
 #: A deployment's run file, two DP members a side.
 PD = {"router_s": 2.0**-12, "kv_write_req_s": 2.0**-10}
@@ -253,7 +253,7 @@ def test_client_sh_stop_writes_it_before_report_html_and_its_failure_fails_no_st
     done = _client(out, *GOOD, "--stop", env=env)
 
     assert done.returncode == 0, done.stdout + done.stderr
-    failed = "client: prometheus: atom.compass.report.prometheus exited 1"
+    failed = "client: prometheus: compass.tools.report.prometheus exited 1"
     assert (failed in done.stderr) == unwritable
     page = (out / html.FILE).read_text()
     assert ("No Prometheus report: a real run" in page) != unwritable

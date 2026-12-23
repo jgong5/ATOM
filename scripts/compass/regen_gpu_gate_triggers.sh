@@ -164,7 +164,7 @@ N_DEAD=$((N_CPU - N_LIVE))
 # imports run as its code's do. A reference only such a string makes that names
 # no path in this tree is skipped, not refused: a test may write a script into a
 # scratch tree, as tests/compass/test_calibrate_bundle.py's imports
-# atom.compass.stub_cli, a module only that tree holds (#4524). A reference code
+# compass.tools.stub_cli, a module only that tree holds (#4524). A reference code
 # makes that names no path still refuses, below.
 #
 # code_only: the files named on stdin, as text with their string literals

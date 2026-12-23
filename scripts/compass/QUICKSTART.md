@@ -31,7 +31,7 @@ forward step costs what a fitted law predicts. No GPU is used.
 | memory readings | What an engine start reads off the device. `compass measure memory` takes them once per configuration, and a simulated run sizes its KV pool from them. |
 | run | `compass run`: the same server, simulated. Its forward steps are priced by the fitted laws. |
 | cell | One configuration and workload in one directory: two or more real runs (`real1/`, `real2/`) and one simulated run (`step_linear/`). |
-| grading | `python -m atom.compass.validate CELL`: the simulated run against the real runs, each metric against the real runs' own spread. A developer check, outside the `compass` CLI. |
+| grading | `python -m compass.tools.validate CELL`: the simulated run against the real runs, each metric against the real runs' own spread. A developer check, outside the `compass` CLI. |
 
 ## Environment
 
@@ -108,7 +108,7 @@ container, entered with `docker exec -it ${USER}_compass_gpu bash`.
   `/data/xingjche/compass/inputs/cc-traces-weka-062126-256k`, mounted at `/cc`.
   A simulated step on a host without the weights takes the model directory less its
   `*.safetensors`, then each shard's header, which ATOM's quantization config reads:
-  `PYTHONPATH=$T python3 -m atom.compass.drive.shard_headers DIR --from CHECKPOINT`,
+  `PYTHONPATH=$T python3 -m compass.engines.atom.drive.shard_headers DIR --from CHECKPOINT`,
   CHECKPOINT the full directory.
 - **Disk.** At most about 400 MB a run, 8 GB the full cell and 180 MB the smoke
   cell, measured when the raw export kept every prompt; it now keeps none and is
@@ -152,7 +152,7 @@ cd /                             # so no checkout's atom shadows $T's
 
 Its `AITER_LOG_LEVEL` counts: a law refuses a run whose
 environment differs from its records', and `smoke_cell.sh` sets that level too.
-Every `python3 -m atom.compass...` below runs with `PYTHONPATH=$T`: without it,
+Every `python3 -m compass...` below runs with `PYTHONPATH=$T`: without it,
 `atom` is the image's own copy in `/app/ATOM`.
 
 The simulated client's venv, once:
@@ -363,7 +363,7 @@ Writes the step record, `step_table.txt`, `run.json` (what grading reads) and
 **6. Grading** (developer check, CPU, seconds per cell, outside the `compass` CLI).
 
 ```bash
-PYTHONPATH=$T python3 -m atom.compass.validate $R/cell/c1 $R/cell/c4 $R/cell/c16
+PYTHONPATH=$T python3 -m compass.tools.validate $R/cell/c1 $R/cell/c4 $R/cell/c16
 ```
 
 Grade a cell once its `real1`, `real2` and `step_linear` runs are complete; a

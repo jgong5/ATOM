@@ -109,10 +109,10 @@ TERMS = ("lookup_s", "store_s", "load_s")
 #: last repeating, its first ``capacity_bytes``'s.
 CLIENT_RUN_FIELDS = ("clear_between_client_runs", "capacity_by_client_run")
 #: An optional field only a run under ``COMPASS_STORE_STAGE_STREAM=1`` reads
-#: (`atom.compass.kv.stage_stream.check_terms`): each rank's copy floors, its
+#: (`compass.engines.atom.kv.stage_stream.check_terms`): each rank's copy floors, its
 #: windows' chunks and the share of the running forward each kind waits. The
 #: prefill head's shell refuses it with the switch off
-#: (`atom.compass.kv.mooncake_store.stage_stream_on`): every process of the run
+#: (`compass.engines.atom.kv.mooncake_store.stage_stream_on`): every process of the run
 #: checks the entry here, and the switch is the prefill engine's alone.
 STAGE_FIELD = "stage_stream"
 #: The entry's fields a pipelined prefill's writer ranks may each state apart:
@@ -180,7 +180,7 @@ PAST_LEASE_GET = "COMPASS_STORE_PAST_LEASE_GET"
 
 
 def past_lease_get() -> bool:
-    """`PAST_LEASE_GET` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`PAST_LEASE_GET` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(PAST_LEASE_GET)
 
 
@@ -349,7 +349,7 @@ def client_run_capacity(entry: dict, k: int) -> int:
 
 def check_plans(entry: dict, plans: dict, block_tokens: int) -> None:
     """Refuse a member of the engines LP mooncake_store serves whose published
-    plan (`atom.compass.run.publish_transfer`) gives a chunk, its KV block's
+    plan (`compass.engines.atom.run.publish_transfer`) gives a chunk, its KV block's
     bytes over the entry's ``chunk_tokens`` of `block_tokens`, or a TP world
     other than the entry's, at which its laws were fitted. Under a pipelined
     prefill each stage's members (``-pp<k>``) plan their own layers' chunk,

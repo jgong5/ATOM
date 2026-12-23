@@ -36,15 +36,15 @@ them). The form moves the forwarded body's bytes a token and how the router
 and the servers parse them, so a run file whose ingress sends the other form
 is refused (`refuse_other_ids`): a run sends b64 under ``ATOM_FRONT_IDS_B64=1``,
 the variable the ingress reads (`scripts/compass/encoding_ingress.py`).
-`compass fit ingress` fits one from an ingress's stamps (`atom.compass.fit.ingress`).
+`compass fit ingress` fits one from an ingress's stamps (`compass.pricing.step.fit.ingress`).
 The ingress's own refusals (``--queued`` beyond the busy threads answers 503)
 are not priced: a simulated ingress takes every request.
 
 A `host_laws` entry states its deployment's ingress as its ``ingress`` term,
-which `atom.compass.drive.runfile` writes into the run file, a prefill-decode
+which `compass.engines.atom.drive.runfile` writes into the run file, a prefill-decode
 run's from its prefill side's entry; a run file with no ``ingress`` sends as
-it did before. Only aiperf's traffic LP prices it: `atom.compass.parity.traffic`
-and the JIT sweep (`atom.compass.drive.sweep`) send as they did. The module
+it did before. Only aiperf's traffic LP prices it: `compass.engines.atom.parity.traffic`
+and the JIT sweep (`compass.engines.atom.drive.sweep`) send as they did. The module
 imports nothing of ATOM's, so an aiperf worker reads it without loading the
 engine.
 """

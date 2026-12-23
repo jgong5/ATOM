@@ -187,7 +187,7 @@ on inputs derived from its records (sections 7 and 8), each where the fits read 
 - `write_pair.py` writes the pair's `pair.json` into STORE as `pairs/<OUT's name>.json`, which no kind of the store
   reads and `compass/engines/atom/drive/reuse.py` finds by its `tokens`, the four laws' tokens, each side's step law then its
   host laws, prefill first, each resolved in STORE as `ArtifactStore.key_from_token` resolves it; `run_switches`, the
-  config's `run_switches`, each one `atom.compass.run.RUN_SWITCHES` names, and the three params switches naming
+  config's `run_switches`, each one `compass.engines.atom.run.RUN_SWITCHES` names, and the three params switches naming
   `OUT/params/` by absolute path; `covered`, each side's covered load, the most requests a point the config's `fits`
   name held in flight, its client run export's `phases.profiling.concurrency`; `config`; and `records`. Its docstring
   lists what it refuses.
@@ -256,7 +256,7 @@ python3 scripts/compass/pair/repro_compare.py law $PKG/laws/v2gA_h0bsq_r3kpsC $W
   [--same KEY]`: OUT = PARENT with that one entry replaced by the fit's; `OUT.laws` = `PARENT.laws`; `FIT_ENV.txt` as
   the originals wrote it; refuses a failed fit, a token or entry name that does not match, or any other difference;
   writes `OUT.graft.json` (inputs, sha256s, `tree_sha256` of OUT).
-- `digest.py ATOM_PKG_DIR RUN_INIT_PY`: `atom.compass.run.atom_digest` without importing atom.
+- `digest.py ATOM_PKG_DIR RUN_INIT_PY`: `compass.engines.atom.run.atom_digest` without importing atom.
 
 ## 2. `COMPASS_HTTP_ADMIT=dsv41_cal2`
 
@@ -334,13 +334,13 @@ HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' STEP_TERMS='
 ENGINE_TERMS='{"1ef15307edea": {"mono": {"poll_sleep_units": 16}}, "78e61d86647c": {"mono": {"poll_sleep_units": 16}},
   "6281b2dfba98": {"mono": {"poll_sleep_units": 16}}}' \
 PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py OLD_STORE NEW_STORE \
-  $(cd / && PYTHONPATH=$HEAD python3 -c 'from atom.compass.run import atom_digest; print(atom_digest())') \
+  $(cd / && PYTHONPATH=$HEAD python3 -c 'from compass.engines.atom.run import atom_digest; print(atom_digest())') \
   'rocm 7.2.4 / aiter <the image aiter> / rccl 2.27.7' 1ef15307edea 9d1144915c99 -- 78e61d86647c 81218f891e9b
 ```
 
 `rekey.py OLD NEW ATOM_DIGEST STACK STEP_TOKEN... -- HOST_TOKEN...` moves every step, host, memory, platform and
 probe entry to the head's atom digest and software stack and adds `fit_src` to the step and host keys, without a refit;
-prints each named token's new one and `TOKENS ...`. It needs a head whose `atom.compass.backends.step_linear_fit` has
+prints each named token's new one and `TOKENS ...`. It needs a head whose `compass.pricing.step.step_linear_fit` has
 `fit_src` (main since #4291, so this tree once merged there); on 752/dev trees, this branch's base, it cannot import.
 
 `HOST_TERMS`, a JSON object, adds those top-level terms to each host entry's params before its `fit_src` is computed;

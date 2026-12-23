@@ -70,7 +70,7 @@ A consumer rank also writes a line per receive it completed to
 that published the receive, and ``t_report_ns``, when the `get_finished` call
 that first handed it to the engine returned, None where none had by the
 record's end. A report racing the call's exit may precede its exit stamp.
-`atom.compass.report.kv_receive` splits each receive's way from its write-done
+`compass.tools.report.kv_receive` splits each receive's way from its write-done
 to the first forward holding it at these stamps.
 """
 

@@ -106,7 +106,7 @@ setsid "$ATOMESH" launch --host 127.0.0.1 --port "$ROUTER_PORT" \
     --prometheus-port "$(compass_held_port)" --log-level debug >"$OUT/real/router.log" 2>&1 &
 pids+=($!)
 compass_wait_up router "${pids[-1]}" "http://127.0.0.1:$ROUTER_PORT/v1/models"
-python3 -c 'import sys; from pathlib import Path; from atom.compass.parity.traffic import bodies, real
+python3 -c 'import sys; from pathlib import Path; from compass.engines.atom.parity.traffic import bodies, real
 port, model, record, n, gap_s, long = sys.argv[1:]
 real(int(port), bodies(model, int(n), long=int(long)), float(gap_s), Path(record), wait=False, long=int(long))' \
     "$ROUTER_PORT" "$MODEL" "$OUT/real/record" "${REQUESTS:-16}" "${GAP_S:-0.01}" "${LONG:-0}" \
@@ -180,7 +180,7 @@ until grep -qs "pd_sim: ready" "$OUT/sim/pd_sim.out"; do
     kill -0 "${pids[-1]}" 2>/dev/null || { echo "parity_pd: pd_sim.sh exited" >&2; exit 1; }
     sleep 1
 done
-ATOM_COMPASS_RUN=$RUN python3 -m atom.compass.parity.traffic "$ROUTER_PORT" "$MODEL" \
+ATOM_COMPASS_RUN=$RUN python3 -m compass.engines.atom.parity.traffic "$ROUTER_PORT" "$MODEL" \
     "$OUT/real/record" >"$OUT/sim/traffic.log" 2>&1
 wait "${pids[-1]}"
 pids=()

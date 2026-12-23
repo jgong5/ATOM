@@ -201,7 +201,7 @@ ROCM=$(python -c 'import torch; print(torch.version.hip)' 2>/dev/null || echo UN
 # version is most worth recording. module_root resolves a top-level name with
 # importlib.util.find_spec, which executes nothing, and its import chain loads
 # neither aiter nor torch.
-AITER_DIR=$(python -c 'from atom.compass.artifacts.provenance import module_root; print(module_root("aiter"))' 2>/dev/null)
+AITER_DIR=$(python -c 'from compass.cost.artifacts.provenance import module_root; print(module_root("aiter"))' 2>/dev/null)
 if [ -n "$AITER_DIR" ]; then
     AITER=$(git -C "$AITER_DIR" describe --tags --always --dirty 2>/dev/null || echo UNKNOWN)
 else

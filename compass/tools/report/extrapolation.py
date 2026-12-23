@@ -2,14 +2,14 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """`compass.cost.extrapolation`'s tally of a simulated run, printed:
-`python -m atom.compass.report.extrapolation OUT [T0 T1]`."""
+`python -m compass.tools.report.extrapolation OUT [T0 T1]`."""
 
 import json
 import sys
 
 from compass.cost.extrapolation import of_run
 
-USAGE = "usage: python -m atom.compass.report.extrapolation OUT [T0 T1]"
+USAGE = "usage: python -m compass.tools.report.extrapolation OUT [T0 T1]"
 
 
 def main(argv: list[str]) -> None:

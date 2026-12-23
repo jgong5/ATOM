@@ -3,7 +3,7 @@
 
     PYTHONPATH=$T python3 scripts/compass/one_real.py [--loose-arguments] REAL SIM [SIM...]
 
-`python -m atom.compass.validate` grades a cell against the spread of two or
+`python -m compass.tools.validate` grades a cell against the spread of two or
 more real runs and refuses one. When the budget is one real GPU run, as for a
 law fitted on that run's own record, this prints each SIM's metrics beside
 REAL's and the relative error of each, and grades nothing: an error against
@@ -16,14 +16,14 @@ are `validate.curves.metrics`' (InferenceX's agentic ones, over the profiling
 records with no error) and, over the same records, TTFT p50 and p99, TPOT p50
 and p90 (aiperf's inter-token latency, per request) and E2E latency p50, in
 milliseconds, and the requests counted. Every run must have been given the
-same client arguments. REAL is refused, as `python -m atom.compass.validate`
+same client arguments. REAL is refused, as `python -m compass.tools.validate`
 refuses it, when the run.json of a server of its names JIT compiles that server
 ran while it served (`step_labels.refusal`): a stall delays every later
 request, so the error is no longer the simulator's. A SIM is refused, naming
 each key, when the run file its run.json holds, or its run.json itself as
 `cctraces_sim.sh` writes it, sets a what-if key (`run.what_if_refusal`): no
 real run can match it. Below the table it names
-REAL's stalled forwards over its graded window (`atom.compass.validate.stalls`):
+REAL's stalled forwards over its graded window (`compass.tools.validate.stalls`):
 seconds the real run lost to one DP rank's slow launch, which a simulated run
 does not charge. Then
 REAL's own 95% interval of TTFT p99, p90 TTFT and TPOT p90 over resamples of
@@ -72,11 +72,11 @@ import re
 import sys
 from pathlib import Path
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.json_file import read_json, read_jsonl
-from atom.compass.run import what_if_refusal
-from atom.compass.validate import stalls
-from atom.compass.validate.curves import (
+from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import sides
+from compass.engines.atom.run import what_if_refusal
+from compass.pricing.step import step_labels
+from compass.tools.report.curves import (
     CLIENT_RUN,
     RECORDS,
     _metric,
@@ -86,7 +86,7 @@ from atom.compass.validate.curves import (
     percentile,
     profiled,
 )
-from compass.cost.records import sides
+from compass.tools.validate import stalls
 
 #: The latency percentiles added to `metrics`', aiperf field and percentile, in ms.
 LATENCIES = {

@@ -79,7 +79,7 @@ PROG = "compass measure memory"
 OUT_ENV = "ATOM_COMPASS_MEMORY_OUT"
 #: The command `--beside` names, which the start runs before the engine.
 BESIDE_ENV = "ATOM_COMPASS_MEMORY_BESIDE"
-RUNNER = "atom.compass.drive.memory_runner.MemoryReadingModelRunner"
+RUNNER = "compass.engines.atom.drive.memory_runner.MemoryReadingModelRunner"
 RAPIDSERVE_RUNNER = (
     "atom.compass.drive.rapidserve_memory_runner.MemoryReadingRapidServeModelRunner"
 )

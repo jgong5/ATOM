@@ -63,7 +63,7 @@ from compass.cost.spec import SpecRefusal
 from compass.tools.drive import device_probe, pp_probe
 
 PROG = "compass measure device"
-MODULE = "atom.compass.drive.measure_device"
+MODULE = "compass.tools.drive.measure_device"
 #: Bytes of the host-link probe's small copy, whose seconds are its latency.
 HOST_SMALL = 4
 #: Seconds a probe's cards may take to read idle once KFD lists its process no

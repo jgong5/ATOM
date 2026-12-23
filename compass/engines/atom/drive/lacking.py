@@ -117,7 +117,7 @@ NAMES = {
 MADE_BY = {
     "platform": "compass measure device on each node, then compass fit device",
     STEP_STUB: "a JSON file of the stated fields of backends.step_stub.Coefficients",
-    OFFLOAD: "python -m atom.compass.backends.step_linear_fit offload LOG... --out "
+    OFFLOAD: "python -m compass.pricing.step.step_linear_fit offload LOG... --out "
     "ENTRY, on real runs' server logs at OFFLOAD_PROFILE=1",
     STEP_GRID: "compass trace steps, compass measure steps --grid, then compass "
     "fit steps --backend step-grid",

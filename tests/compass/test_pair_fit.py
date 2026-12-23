@@ -190,14 +190,15 @@ def run(*args, env=None, cwd=None):
 
 
 def fake_tree(tmp_path: Path) -> Path:
-    """A tree whose `compass` CLI (the script and atom.compass.cli) records its argv and COMPASS_ environment and
+    """A tree whose `compass` CLI (the script and compass.tools.cli) records its argv and COMPASS_ environment and
     publishes token abc123, or fails a fit of the kind FAKE_FAIL names."""
     t = tmp_path / "tree" / "ATOM"
-    (t / "atom/compass").mkdir(parents=True)
+    (t / "atom").mkdir(parents=True)
+    (t / "compass/tools").mkdir(parents=True)
     (t / "compass/engines/atom/run").mkdir(parents=True)
     (t / "scripts/compass").mkdir(parents=True)
     (t / "atom/__init__.py").write_text("")
-    (t / "atom/compass/__init__.py").write_text("")
+    (t / "compass/__init__.py").write_text("")
     (t / "compass/engines/atom/run/__init__.py").write_text("COMPASS_ONLY = {}\n")
     cli = (
         "import json, os, sys\n"
@@ -210,11 +211,11 @@ def fake_tree(tmp_path: Path) -> Path:
         "        sys.exit(3)\n"
         "    print('published', argv[1], 'abc123')\n"
     )
-    (t / "atom/compass/cli.py").write_text(cli)
+    (t / "compass/tools/cli.py").write_text(cli)
     script = t / "scripts/compass/compass"
     script.write_text(
         f"#!/bin/sh\nPYTHONPATH={t} exec {sys.executable} -c "
-        "'import sys; from atom.compass.cli import main; main(sys.argv[1:])' \"$@\"\n"
+        "'import sys; from compass.tools.cli import main; main(sys.argv[1:])' \"$@\"\n"
     )
     script.chmod(0o755)
     return t

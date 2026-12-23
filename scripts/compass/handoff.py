@@ -4,7 +4,7 @@
     PYTHONPATH=$T python3 scripts/compass/handoff.py RECORD_DIR [LAW_FILE]
 
 Reads each ``dp<r>.handoff.jsonl`` a recorded engine writes beside its step
-record ``dp<r>.jsonl`` (`atom.compass.run.engine`). Segments: ``recv``, the
+record ``dp<r>.jsonl`` (`compass.engines.atom.run.engine`). Segments: ``recv``, the
 input thread's receipt of a request frame to its queue put; ``queue``, that
 put to the busy loop's get; ``past pull``, the part of ``queue`` after the
 busy loop's idle point in the pass that got it, since a simulated busy loop
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from atom.compass.backends.json_file import read_json, read_jsonl
+from compass.cost.json_file import read_json, read_jsonl
 
 
 def _bucket(n: int) -> int:

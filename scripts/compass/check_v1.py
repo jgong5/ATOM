@@ -16,7 +16,7 @@ Prints, and writes RECORD/check.json and RECORD/check.md: each segment's
 combinations with `floor` or more planned or actual GPU-bound steps, planned
 and actual, those under half the plan (`short`) and those not planned
 (`unplanned`); each vector's identifiability on the record's own GPU-bound
-steps (`atom.compass.calib.ident`); and per vector the relative residuals of
+steps (`compass.pricing.step.calib.ident`); and per vector the relative residuals of
 its base form fitted on the record, overall and per segment (I5). Exits 1
 when a vector fails or a planned combination falls short.
 
@@ -43,8 +43,8 @@ import os
 import sys
 from pathlib import Path
 
-from atom.compass.backends.step_labels import PREFILL_LABEL_ENV
-from atom.compass.calib import check, deploy, engine, ident, report
+from compass.pricing.step.calib import check, deploy, engine, ident, report
+from compass.pricing.step.step_labels import PREFILL_LABEL_ENV
 
 
 def _render(part: dict) -> list[str]:

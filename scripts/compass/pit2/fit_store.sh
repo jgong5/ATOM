@@ -38,6 +38,6 @@ MASTER=${MASTER_FLAGS:-"--rpc_port=26051 --rpc_thread_num=32 --enable_http_metad
 --http_metadata_server_host=0.0.0.0 --http_metadata_server_port=26080 --metrics_port=26090 \
 --default_kv_lease_ttl=10000 --eviction_high_watermark_ratio=0.88 --eviction_ratio=0.02 \
 --allocation_strategy=random --memory_allocator=offset --client_ttl=10"}
-cd / && PYTHONPATH=$PIT2_TREE nice -n 19 python3 -m atom.compass.backends.step_linear_fit offload "${logs[@]}" \
+cd / && PYTHONPATH=$PIT2_TREE nice -n 19 python3 -m compass.pricing.step.step_linear_fit offload "${logs[@]}" \
     --out "$ENTRY" --master-flags "$MASTER" --capacity-bytes "${CAPACITY_BYTES:-$((4 * 128 * 1024 * 1024 * 1024))}"
 echo "FIT_STORE_EXIT $?"

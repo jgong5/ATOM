@@ -6,4 +6,4 @@
 # Neither the working directory nor PYTHONPATH can put another `atom` first.
 . "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/_lib.sh"
 ROOT=$(compass_tree_root) || exit $?
-PYTHONPATH=$ROOT exec python3 -P -c 'from atom.compass.cli import main; main()' "$@"
+PYTHONPATH=$ROOT exec python3 -P -c 'from compass.tools.cli import main; main()' "$@"

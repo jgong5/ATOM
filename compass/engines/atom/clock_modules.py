@@ -218,7 +218,7 @@ _STATE_TIER = (
 _STEP_HOOK = (
     "the KV offload load wait (#3772) and the forward timing it reads, an engine "
     "step hook installed only when the offload tier loads early; a simulated "
-    "engine's is the Store shell's clocked hook (atom.compass.kv.load_wait), "
+    "engine's is the Store shell's clocked hook (compass.engines.atom.kv.load_wait), "
     "which holds, answers and takes its tick on the LP clock, so only its log "
     "windows read these, and the wall seconds handed to it are ignored"
 )

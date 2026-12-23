@@ -418,10 +418,10 @@ def _inputs(tree):
     build, and the directory of the input its gate_inputs.txt lists, built."""
     files = {
         "scripts/compass/gate_inputs.txt": INPUT + "\n",
-        "atom/compass/__init__.py": "",
-        "atom/compass/drive/__init__.py": "",
-        "atom/compass/drive/shard_headers.py": "def missing(model):\n    return []\n",
-        "atom/compass/run.py": ROUTER,
+        "compass/__init__.py": "",
+        "compass/tools/drive/__init__.py": "",
+        "compass/engines/atom/drive/shard_headers.py": "def missing(model):\n    return []\n",
+        "compass/engines/atom/run.py": ROUTER,
         "atom/mesh/target/release/atomesh": "#!/bin/sh\n",
         "tests/test_inputs.py": "import os\nimport shutil\n\n\ndef test_inputs():\n"
         "    assert os.environ['ATOM_COMPASS_SLICE_MODEL'].endswith('/org/tiny')\n"

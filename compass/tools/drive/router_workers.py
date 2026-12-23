@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """A simulated `--dp-aware` router's start, checked against its deployment:
-`python3 -m atom.compass.drive.router_workers RUN_FILE ROUTER_LOG`.
+`python3 -m compass.tools.drive.router_workers RUN_FILE ROUTER_LOG`.
 
 Atomesh reads each prefill worker's TP size once, as it builds its routes,
 from the workers registered then. Its wait for them ends once each configured

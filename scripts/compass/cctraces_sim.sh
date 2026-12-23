@@ -205,7 +205,7 @@ if ((REAL)); then
     gpu=$(compass_gpus smi "$gpu")
     gpu_processes before
     jit_since=$(date +%s%N)
-    [[ -z ${STORE:-} ]] || python3 -m atom.compass.drive.jit_cache restore "$STORE" "$gpu"
+    [[ -z ${STORE:-} ]] || python3 -m compass.tools.drive.jit_cache restore "$STORE" "$gpu"
 fi
 if [[ $MODE == 1p1d ]]; then
     # pd_sim.sh takes the authority's port from its own variable; the run file
@@ -296,14 +296,14 @@ while kill -0 $server 2>/dev/null && ((SECONDS < deadline)); do sleep 1; done
 kill -0 $server 2>/dev/null && { echo "cctraces_sim: the deployment is still up $WAIT_S s after aiperf" >&2; exit 1; }
 wait $server || rc=$((rc || REAL ? rc : $?))
 ((REAL)) && { kill -KILL -- -$server 2>/dev/null || true; gpu_processes after; }
-[[ $MODE == 1p1d ]] || python3 -c 'import sys; from atom.compass.drive import serve; serve.drop_compiled(sys.argv[1])' "$OUT/server.log"
-((REAL)) && { python3 -m atom.compass.drive.aiter_jit "$OUT/run.json" "$serving_ns" "$serving_monotonic_ns" || rc=$((rc ? rc : 1)); }
-((REAL)) && [[ -n ${STORE:-} ]] && { python3 -m atom.compass.drive.jit_cache save "$STORE" "$gpu" "$jit_since" || rc=$((rc ? rc : 1)); }
+[[ $MODE == 1p1d ]] || python3 -c 'import sys; from compass.engines.atom.drive import serve; serve.drop_compiled(sys.argv[1])' "$OUT/server.log"
+((REAL)) && { python3 -m compass.tools.drive.aiter_jit "$OUT/run.json" "$serving_ns" "$serving_monotonic_ns" || rc=$((rc ? rc : 1)); }
+((REAL)) && [[ -n ${STORE:-} ]] && { python3 -m compass.tools.drive.jit_cache save "$STORE" "$gpu" "$jit_since" || rc=$((rc ? rc : 1)); }
 # The raw records keep each response's chunks, so the export names each request
 # by its response id; once it is written, they are compressed. A run that
 # failed before aiperf wrote any has none.
 if [[ -e $OUT/artifacts/profile_export_raw.jsonl ]]; then
-    { python3 -m atom.compass.parity.client_run "$OUT/artifacts" &&
+    { python3 -m compass.tools.parity.client_run "$OUT/artifacts" &&
         gzip "$OUT/artifacts/profile_export_raw.jsonl"; } || rc=$((rc ? rc : 1))
 fi
 

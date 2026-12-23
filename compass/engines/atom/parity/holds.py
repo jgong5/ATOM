@@ -7,12 +7,12 @@ ATOM's offload load wait (`atom.kv_transfer.offload.load_wait`, on by default
 with a Mooncake Store tier, ``ATOM_OFFLOAD_LOAD_WAIT_HOLD``) holds a step ahead
 of `schedule()` for the tier loads it started. The hold runs inside the next
 forward's `E` (from the input pull to the forward's entry,
-`atom.compass.backends.step_labels`), and a simulated run prices it on its own
-clock (`atom.compass.kv.load_wait.ClockedLoadWait`): an `E` host law fitted
+`compass.pricing.step.step_labels`), and a simulated run prices it on its own
+clock (`compass.engines.atom.kv.load_wait.ClockedLoadWait`): an `E` host law fitted
 with it inside would price it twice. So a recorded engine stamps each hold
 and the labels take it out of `E`.
 
-On a real recording outside a pipeline (`atom.compass.run.engine`), `install`
+On a real recording outside a pipeline (`compass.engines.atom.run.engine`), `install`
 wraps `OffloadLoadWait._wait_for_loads`: each hold is a line
 
     {"t_hold_ns": [start, end], "loads": n, "pending": m}

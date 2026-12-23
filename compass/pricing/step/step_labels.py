@@ -224,7 +224,7 @@ pull after the previous exit, and `E_out` from the exit to the pull after it.
 Where it stamps the engine's offload load-wait holds (`dp<r>.holds.jsonl`,
 `parity.holds`, ROCm/ATOM #3772), `E` leaves out the holds between the line
 before's exit and its own entry (``hold_ns``): a simulated run prices the
-hold on its own clock (`atom.compass.kv.load_wait`), not in `E`.
+hold on its own clock (`compass.engines.atom.kv.load_wait`), not in `E`.
 `L_mtp` is `mtp_copy`'s time on a forward whose MTP status wait began before
 the event it waits for, and 0 on one whose wait follows its launch, as its
 `W_inputs`. A forward has no host label when a timed compile
@@ -307,7 +307,7 @@ HOST_SEGMENTS = ("E", "W_pre", "W_launch", "W_post")
 DRAFT_PASSES = "d_draft_passes_ns"
 TABLE_VERSION = 1
 #: run.json's entry naming the JIT modules and kernels its server compiled while
-#: it served (`atom.compass.drive.aiter_jit`); a server that compiled none has none.
+#: it served (`compass.tools.drive.aiter_jit`); a server that compiled none has none.
 BUILDS = "aiter_jit_builds"
 #: run.json's entry timing each of those compiles: its ``compiler``, ``name``,
 #: ``artifact`` (the path its files share) and the wall clock mtimes of its
@@ -2321,9 +2321,9 @@ def builds_since(since_ns: int) -> dict:
     directory of its own there, points Triton and Inductor into it, and the
     stop removes it, so every process pays its compiles. Under
     ``COMPASS_KEEP_COMPILED=1`` a start reuses a kept directory there
-    (`compass.run.kept_cache_dir`), still left out: what it holds is what
-    every process paid before; a record's listing of compile-cache writes (the
-    kit's) places a new write in its windows for the stall gate."""
+    (`compass.engines.atom.run.kept_cache_dir`), still left out: what it holds
+    is what every process paid before; a record's listing of compile-cache
+    writes (the kit's) places a new write in its windows for the stall gate."""
     spans = {}
     atom_cache = Path(os.path.expanduser("~/.cache/atom"))
     for root, compiler in node._roots().items():

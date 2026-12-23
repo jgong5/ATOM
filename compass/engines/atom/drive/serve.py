@@ -80,7 +80,7 @@ from compass.pricing.step.step_labels import CLOCK, TRACE
 
 SERVER = (sys.executable, "-m", "atom.entrypoints.openai.api_server")
 #: What a simulated server runs `SERVER`'s program under, before the arch.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch")
 HOST = "127.0.0.1"
 #: Flags ATOM's arguments may not carry, in either spelling ATOM's parser
 #: accepts or any abbreviation argparse expands: the driver assigns the host,

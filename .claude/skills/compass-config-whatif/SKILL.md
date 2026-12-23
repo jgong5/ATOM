@@ -129,7 +129,7 @@ and the line it must print for the tier. Show the user:
 - **Seeds.** For tails, and for any routing what-if, run paired seeds (four or five) and compare their means.
   Call a change only when every pair agrees, |Δ| > ~2% and it exceeds the validated error.
 - **Coverage.** A concurrency, context length or hit rate far from the records is extrapolated, never refused:
-  read the extrapolated share (`python -m atom.compass.report.extrapolation OUT/runs/<point>`) and say it.
+  read the extrapolated share (`python -m compass.tools.report.extrapolation OUT/runs/<point>`) and say it.
 - **Express the change** as `reference/coverage.md` section 5 says: ATOM arguments after `--`; a side's
   variables in `PREFILL_ENV` / `DECODE_ENV` or an instance's `--env`; `pd_admission` and chunked transfer in
   `PREFILL_KV_EXTRA` / `DECODE_KV_EXTRA`; router arguments after `--router --`; the KV link in `--network`;
@@ -144,7 +144,7 @@ line of `gpool status` names (gpu-pool rule 15).
 
 1. Tabulate each metric: baseline, variant, Δ, with the backend and what it may claim.
 2. Compare each Δ with the expected direction from Step 2.
-3. Attribute it: `python -m atom.compass.report.split OUT` (queue, prefill, kv_transfer and decode per request)
+3. Attribute it: `python -m compass.engines.atom.report.split OUT` (queue, prefill, kv_transfer and decode per request)
    on both runs; for a routing change, `reference/router.md` "How to attribute a routing change" (total hit,
    HBM vs Store split, queues, per-rank balance).
 4. Read each run's trust table (`summary.json`, `report.html`): coverage report, seconds by method, refusals,

@@ -17,11 +17,11 @@ places unpinned sessions by.
 
 With LAW (a step linear law: `step_linear_law.json` or its `params` as
 law.json) and HOST (`host_laws.json`), the design is rehearsed on them
-(`atom.compass.calib.engine`): per segment its rehearsed span, steps and
+(`compass.pricing.step.calib.engine`): per segment its rehearsed span, steps and
 GPU-bound steps and its combinations (`report.combos`, what `check_v1.py`
 compares a record against); the predicted GPU minutes, the server's start
 and every segment's overhead included; and each vector's identifiability over
-the GPU-bound steps (`atom.compass.calib.ident`: rank, VIF, G, levels) against
+the GPU-bound steps (`compass.pricing.step.calib.ident`: rank, VIF, G, levels) against
 the config's acceptance criteria. With TARGET (repeatable), a target
 workload's record, real or simulated (`compass run` writes the same step
 lines), each vector's error is also reported at that record's GPU-bound
@@ -44,7 +44,7 @@ import json
 import time
 from pathlib import Path
 
-from atom.compass.calib import check, deploy, design, engine, ident, report
+from compass.pricing.step.calib import check, deploy, design, engine, ident, report
 
 SERVER_ENV = {"ATOM_DP_SESSION_AFFINITY": "1", "ATOM_DP_LB_REQ_EQUIV": "1000000000"}
 EVENT = "every lane of the segment before has exited and the server holds no request"
