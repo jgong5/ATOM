@@ -370,8 +370,10 @@ functions on import, so a wheel from another commit fails the same way.
 
 `gate_cpu.sh` runs atomesh's unit tests (`cargo test --lib`) and every Compass
 cargo target, selected by file name (`atom/mesh/tests/compass_*.rs`, so a new
-Compass target must carry the prefix), in `atom/mesh` before pytest, with `CARGO_NET_OFFLINE=true` unless the caller set
-it, and fails after pytest if they fail. `tests/compass/test_mesh_clock_client.py`
+Compass target must carry the prefix), in `atom/mesh` in the background as the pytest processes start, with
+`CARGO_NET_OFFLINE=true` unless the caller set it. They run through the cargo wrapper the pytest processes share,
+so no two cargo runs in `atom/mesh` overlap (`_lib.sh`, `compass_cargo_serial`); their output prints after pytest's,
+and the gate fails if they fail. `tests/compass/test_mesh_clock_client.py`
 skips when `cargo metadata` fails, and the gate runs the same probe first: when it
 fails and the diff touches `atom/mesh`, the gate exits 96 before pytest and names
 cargo's error; otherwise it prints a `mesh:` line and goes on. It skips, by exact name,
