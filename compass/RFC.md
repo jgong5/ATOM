@@ -196,8 +196,7 @@ released ROCm image with no GPU device. It replays agentic coding traces through
 concurrency 1 for 60 virtual seconds, twice, and compares the two step tables. It also
 counts the clock reads the hooks miss.
 
-The six results, from [PR #5380](https://github.com/jgong5/ATOM/pull/5380) (issue
-[#4865](https://github.com/jgong5/ATOM/issues/4865)), at commit `3a4fd14a3`:
+The six results, recorded at commit `3a4fd14a3` of the fork:
 
 | Engine | Width | Exit code | Step tables equal | Unhooked clock reads | Requests |
 |---|---|---|---|---|---|
@@ -209,16 +208,14 @@ The six results, from [PR #5380](https://github.com/jgong5/ATOM/pull/5380) (issu
 | SGLang | DP2 | 0 | yes | 0 | 8 |
 
 The SGLang DP2 row is a second attempt. The first one exited 131 after its first serve had
-written the same step table: SGLang's subprocess watchdog raced the server's shutdown.
-[#5435](https://github.com/jgong5/ATOM/issues/5435) tracked it and is fixed.
+written the same step table: SGLang's subprocess watchdog raced the server's shutdown. That
+race is fixed.
 
 ### The same runs beside real servers
 
 [`mvp_compare.sh`](../scripts/compass/acceptance/README.md) then serves the same model with
-the same flags and traces on real MI308X GPUs, with Compass uninstalled. The six tables,
-from [PR #5559](https://github.com/jgong5/ATOM/pull/5559) (issue
-[#4866](https://github.com/jgong5/ATOM/issues/4866)), at commit `6bfde1789`. Each cell is
-simulated / real:
+the same flags and traces on real MI308X GPUs, with Compass uninstalled. The six results,
+recorded at commit `6bfde1789` of the fork. Each cell is simulated / real:
 
 | Engine | Width | TTFT p90, ms | TPOT p90, ms | Requests/s | Output tokens/s | Requests finished |
 |---|---|---|---|---|---|---|
@@ -244,7 +241,7 @@ it. What a reader should know about the gap:
   the throughput cover different turns of the traces.
 - The SGLang TP1 row is a rerun on a warm server. The first run finished one request, with
   a TTFT of 66890 ms, because that request waited 60.2 s for a kernel build. The other
-  rows were not rerun warm ([#5553](https://github.com/jgong5/ATOM/issues/5553)).
+  rows were not rerun warm.
 - Both sides read a model configuration with Qwen's YaRN rope at factor 8, because the
   traces outgrow the 40960 tokens the stock configuration covers.
 
@@ -277,30 +274,58 @@ own tests and pass them without the later ones.
 
 | Pull request | Code lines | Test lines |
 |---|---|---|
-| 1. The core | 10,700 | 17,000 |
-| 2. The cost interface, the step roofline and device data | 5,900 | 9,100 |
-| 3. The memory model, the artifact store and `measure device` | 7,500 | 6,800 |
-| 4. The ATOM adapter | 11,700 | 17,600 |
-| 5. Serving end to end and `measure memory` | 6,300 | 11,500 |
-| **Total** | **42,100** | **62,000** |
+| 1. The core | 10,900 | 4,700 |
+| 2. The cost interface, the step roofline and device data | 6,800 | 3,600 |
+| 3. The memory model, the artifact store and `measure device` | 7,600 | 5,100 |
+| 4. The ATOM adapter | 15,000 | 36,000 |
+| 5. Serving end to end and `measure memory` | 7,500 | 21,400 |
+| **Total** | **47,800** | **70,800** |
 
-These are large pull requests. If the maintainers want a sixth, the fourth splits into the
-adapter with its hooks (7,300) and the simulated runner (4,400).
+These are large pull requests, the fourth most of all. It does not split along a file
+boundary: the adapter's `run/` and `runner/` packages import each other.
+
+**How the files were assigned.** A script read the imports of every stage-1 file at the
+commit above: at the top level, inside functions, by module name in a string, and in the
+tests' fixtures and helpers. Each file goes to the first pull request that holds everything
+it needs. With the edits below, no file imports one from a later pull request, and no file
+is in two of them. A test that starts an ATOM process therefore comes with the adapter or with
+serving, even where its subject is the clock or the roofline. That is why the first two
+have few tests for their size.
 
 **How the lines were counted.** The unit is a file's lines at the commit above, comments and
-fixtures included, rounded to the hundred. Several files also serve later stages:
-`run/__init__.py`, `runner/overrides.py`, `topology.py`, `drive/run.py` and
-`drive/runfile.py` of the ATOM adapter, and two files below it. There, a function that
-serves only a later stage is left out, and the lines outside functions are scaled by the
-share that stays. A function that stays is counted whole, with its later-stage branches, so
-the code estimates lean high. Test files are counted whole.
+fixtures included, rounded to the hundred. Six files of the ATOM adapter also serve later
+stages: `run/__init__.py`, `run/step_grid.py`, `runner/overrides.py`, `topology.py`,
+`drive/run.py` and `drive/runfile.py`. There, a function that serves only a later stage is
+left out, and the lines outside functions are scaled by the share that stays. A function
+that stays is counted whole, with its later-stage branches, so the code estimates lean high.
+A test file is cut the same way: its cases that need a later stage are left out. A file that
+is mostly such cases comes whole with that stage, unless its subject is in stage 1.
 
-The cut is an edit, not a copy. At the commit above, stage-1 modules still import later
-stages at their top level: the pricing package registers the step grid, and the run module
-imports the fitted host terms. Some tests do too: one of the core's reads the vLLM and
-SGLang topologies. Each pull request removes those branches from what it
-brings, and the later stage brings them back. The pull requests are cut from the
-development branch after this RFC is accepted, so their sizes will move with it.
+The cut is an edit, not a copy. These are the edits the assignment assumes:
+
+- **Later stages' branches.** At the commit above, stage-1 modules still import later
+  stages. The pricing package registers the step grid, for example, and the run module
+  imports the fitted host terms. Each pull request removes those branches from what it
+  brings, and the later stage brings them back.
+- **Branches on later pull requests.** `measure_device.py` gains `--pp` in pull request 4,
+  with the module it calls. The model walk's `walked`, which reads a run's arguments, comes
+  in pull request 5. The tables of clock users and of commands gain a row with each module
+  they name.
+- **Tests on later stages' data.** Fourteen test files have a stage-1 subject but use a
+  fitted law, an operator graph or another later-stage module as sample data. They are
+  rewritten on stage-1 data and counted whole.
+- **Shared test helpers.** About 2,000 lines of helpers that one test file borrows from a
+  later one move to shared fixture modules. Tests that read the description of one of our
+  own machines read a device file from pull request 2 instead.
+- **Names.** Compass began inside ATOM, as `atom.compass` and a few modules under
+  `atom/utils/` such as `atom.utils.clock`. At the commit above, ATOM's hook calls and part
+  of Compass still use those names, through a temporary alias package and four small
+  modules. The development branch replaces every use with the `compass` name and deletes
+  the alias before the pull requests are cut. No pull request brings an old name or an alias.
+
+The pull requests are cut from the development branch after this RFC is accepted, so their
+sizes will move with it. The [appendix](#appendix-the-test-files-of-each-pull-request) names
+every test file.
 
 ### 1. The core
 
@@ -310,24 +335,26 @@ The virtual clock and everything a process needs to live on it.
 - `compass/core/`: the clock authority, its transport, the logical-process runtime, the
   event loop, the clock hooks, the run-file reader and the step table
 - the import-linter contracts in the root `pyproject.toml`, over the layers present
-- tests: `tests/compass/core/`, `tests/compass/clock/`, `tests/compass/test_layers.py` and
-  the tests of the event loop, carriers and switches
+- tests: the parts of `tests/compass/clock/` and `tests/compass/core/` that need no engine,
+  the import contracts, and the tests of the carriers, the switches and the tokenizer lock
 
 It can be reviewed with no knowledge of engines. Its tests run logical processes against
-each other and check the order of grants and messages.
+each other and check the order of grants and messages. The rest of the clock's tests build
+their processes from ATOM's topology, so they come with pull request 4.
 
 ### 2. The cost interface, the step roofline and device data
 
 - `compass/cost/`: the backend interface, `BatchView`, `StepCost`, provenance, the
   registry, the fallback, the feature-provider interface, the work counting, and
-  `compass/cost/spec/` for the machine description
+  `compass/cost/spec/` for the machine description, without `fit_device.py`
 - `compass/cost/devices/`: MI308X, MI355X and H100
 - `compass/pricing/__init__.py`, `compass/pricing/roofline/`, and from
   `compass/pricing/step/` the constant-time stub and the request-ingress price
-- tests: `tests/compass/test_backend_*.py` for the interface, the roofline and the stub,
-  and `tests/compass/test_spec_*.py`
+- tests: the backend interface, the resolver, the stub, the work counting, the machine
+  description, and the roofline on shapes written by hand
 
-It is arithmetic over shapes: no process, engine or device takes part.
+It is arithmetic over shapes: no process, engine or device takes part. Most roofline tests
+price a model that ATOM's model walk reads, so they come with pull request 4.
 
 ### 3. The memory model, the artifact store and `measure device`
 
@@ -338,28 +365,32 @@ It is arithmetic over shapes: no process, engine or device takes part.
   device's readings, then stated as assumed
 - `scripts/compass/laws/platform_readings/`: one committed set of MI355X readings
 - `compass/tools/drive/`: `device_probe.py`, `measure_device.py`, `gpu.py`
-- tests: `tests/compass/test_artifact_*.py`, `test_memory_*.py`, `test_kv_budget.py`,
-  `test_platform_*.py`, `test_measure_device.py`, `test_probe_device.py`
+- `compass/tools/cli.py`: the `compass` command, with `measure device` and `fit device` only.
+  Each later pull request adds its own commands to this file's table.
+- tests: the store, the records, the memory comparison, the probe, and both commands
 
 `compass measure device` is an **optional probe**. It measures the compute rates, memory
-bandwidth and link rates of the cards in one node. Until pull request 5 brings the command
-line, it runs as a Python module.
+bandwidth and link rates of the cards in one node. Here it comes without its `--pp` option,
+which needs ATOM's pipeline send and is added by pull request 4. The tests of the KV budget
+and the memory readings run ATOM's runner, so they come with pull request 4 too.
 
 ### 4. The ATOM adapter
 
 - `compass/engines/__init__.py`: the adapter interface
 - `compass/engines/atom/`: the topology, the clock modules, `HOOKS.md`, the event loop's
-  ATOM parts, `run/` (the start of each logical process, the model walk) and `runner/`
+  ATOM parts, the feature providers, `run/` (the start of each logical process, the model
+  walk), `runner/`, and from `capture/` the module that builds a model with no driver
+- `compass/pricing/step/launch.py`: the facts about a step's kernel launch that the feature
+  providers state
 - `compass/tools/clock_scan.py`, and `compass/tools/drive/pp_probe.py`, the pipeline send
-  measurement that `measure device --pp` adds
+  measurement, with the `--pp` option of `measure device`
 - the hook calls in ATOM: about 190 lines added and 45 removed, against ATOM's main at
   `cb55b491b`, in `atom/entrypoints/openai/api_server.py`, `atom/plugin/prepare.py`,
   `atom/utils/distributed/utils.py`, and in `atom/model_engine/`: `engine_core.py`,
   `engine_core_mgr.py`, `pp_engine_core.py`, `llm_engine.py`, `async_proc.py` and
   `prefill_delayer.py`
-- tests: `tests/compass/runner/`, `test_vertical_slice.py`, `test_tp_slice.py`,
-  `test_dp_slice.py`, `test_pp_*.py`, `test_runner_*.py`, `test_run_modules*.py`,
-  `test_engine_adapter.py`, `test_clock_scan.py`
+- tests: the simulated runner, the model walk, the roofline per model, pipeline
+  parallelism, the event loop, the KV budget, and the clock on ATOM's topology
 
 This is the only pull request that edits ATOM's own source, and so the one that most needs
 ATOM's maintainers. Without a run file the hooks install nothing, and a real server keeps
@@ -368,14 +399,17 @@ its own clock, sockets, loop and runner.
 ### 5. Serving end to end and `measure memory`
 
 - `compass_harness/`: aiperf on the virtual clock
-- `compass/tools/cli.py`, `compass/tools/authority.py`: the `compass` command and a
-  standalone clock authority
+- `compass/tools/authority.py`: a standalone clock authority
+- `compass/tools/parity/client_run.py`: the client run's summary
 - `compass/engines/atom/drive/`: `run.py`, `runfile.py`, `serve.py`, `identity.py`, `gpu.py`,
-  `measure_memory.py`, `memory_runner.py`
-- `scripts/compass/cctraces_sim.sh`, and from `scripts/compass/acceptance/` the scripts
-  `standalone.sh` and `roofline_nogpu.sh` with their data
-- tests: `tests/compass/test_harness_*.py`, `test_drive_*.py`, `test_compass_cli.py`,
-  `test_measure_memory.py`, `test_cctraces_sim_*.py`, `test_standalone_sh.py`
+  `on_arch.py`, `shard_headers.py`, `measure_memory.py`, `memory_runner.py`, and the `run`
+  and `measure memory` commands
+- `scripts/compass/preflight.sh`, the GPU check that `drive/gpu.py` runs
+- `scripts/compass/cctraces_sim.sh` with its `_lib.sh`, and from
+  `scripts/compass/acceptance/` the scripts `standalone.sh` and `roofline_nogpu.sh` with
+  their data
+- tests: aiperf on the virtual clock, the run file, the server's start and stop, whole
+  simulated runs, and `measure memory`
 
 `compass measure memory` is an **optional probe**. It starts a real ATOM engine once and
 records what its memory went to.
@@ -404,3 +438,119 @@ requires a probe.
   less complete.
 - **Where should the vLLM and SGLang adapters live?** They are evidence for the interface
   here, and no stage above includes them. They could join ATOM or go to their own engines.
+
+## Appendix: the test files of each pull request
+
+Paths are under `tests/compass/`. In a file marked `*`, the cases or helpers that need a
+later stage are left out or moved to a shared fixture module. A file marked `+` is rewritten
+on stage-1 data.
+
+Pull request 1:
+
+```text
+clock/deployments.py* clock/test_ca_select.py* clock/test_clock_transport_socket.py*
+clock/test_clock_transport_threads.py clock/test_grant_scan.py* clock/test_lbts_in_place.py
+clock/test_member_ceiling.py clock/test_pdes_protocol.py core/test_channels_hops.py*
+core/test_datetime_shim.py core/test_hooks.py core/test_observers.py
+core/test_shared_sockets.py core/test_time_shim.py core/test_zmq_shim_asyncio.py
+core/test_zmq_shim_multipart.py core/test_zmq_shim_sndmore.py
+test_batch_longest_under_gil_token.py test_ca_calls_hold_no_lock.py test_carriers.py*
+test_clock_lp_identity.py test_clock_order_across_processes.py test_layers.py
+test_lp_id_one_per_name.py test_relay_carrier.py* test_switches.py*
+test_tokenizer_batch_longest.py test_tokenizer_gil.py test_tokenizer_gil_token.py
+```
+
+Pull request 2:
+
+```text
+qwen3_5_27b_config.json test_backend_interface.py+ test_backend_kv_geometry.py
+test_backend_provenance.py* test_backend_resolver.py+ test_backend_step_cost.py*
+test_backend_step_roofline_glm5_next.py test_backend_step_stub.py test_cost_work_moves.py*
+test_moe_gather_pad_rows.py* test_pipeline_minimum.py test_pp_kv_shard_key.py
+test_spec_bands.py test_spec_layers.py test_spec_origin.py test_spec_ranks.py
+test_spec_roofline_fields.py test_spec_scale_up.py test_work.py
+```
+
+Pull request 3:
+
+```text
+platforms.py test_artifact_invalidation.py+ test_artifact_store.py+ test_carried_match.py
+test_fit_device.py test_measure_device.py test_memory_compare.py* test_memory_method.py
+test_probe_device.py test_records.py test_refusal.py test_spec_schema.py*
+```
+
+Pull request 4:
+
+```text
+clock/test_channels.py* clock/test_cheaper_clock_paths.py clock/test_client_runs.py*
+clock/test_clock_transport.py* clock/test_grant_rule.py* clock/test_lp_runtime.py*
+clock/test_m31_clock.py* clock/test_member_join.py* clock/test_observability.py
+clock/test_path_rounding.py* clock/test_wrappers.py* clock_source.py core/test_loop_parts.py
+core/test_loop_split.py deepseek_v3_config.json deepseek_v4_pro_config.json
+glm5_3_flash_config.json mimo_v2_flash_config.json muse_spark_open_config.json
+qwen3_5_0_8b_config.json qwen3_8_flash_next_config.json qwen3_next_80b_a3b_config.json
+runner/test_one_blas_thread.py set_iteration.py* test_admission_e.py*
+test_atom_clock_modules.py test_backend_step_roofline.py*
+test_backend_step_roofline_dpa_prefill.py test_backend_step_roofline_dsa.py*
+test_backend_step_roofline_kda.py test_backend_step_roofline_mla.py+
+test_backend_step_roofline_mla_dcp.py* test_backend_step_roofline_pcp.py*
+test_backend_step_roofline_qwen38.py test_backend_step_roofline_v4.py*
+test_backend_step_roofline_v41.py test_channel_sites.py* test_client_run_summary.py
+test_clock_scan.py test_clock_source_lint.py test_compass_event_loop.py*
+test_cost_backend_install.py test_detok_station.py test_doorbell.py test_dp_park.py
+test_dp_slice.py* test_draft_after_exit.py* test_engine_adapter.py
+test_engine_clock_refusals.py test_fe_fastpaths.py test_feature_providers.py*
+test_filler_tokens.py test_group_waited_seconds.py* test_host_device_recurrence.py*
+test_http_admit.py test_idle_engine_waits_for_input.py* test_key_kernel_switches.py*
+test_kv_budget.py test_kv_budget_engine.py* test_launch_short.py* test_loop_post_order.py
+test_m31_pp.py* test_memory_check.py+ test_memory_readings.py* test_meta_build_device.py*
+test_meta_build_patches_together.py test_meta_build_tp_gather.py test_mono_projection.py*
+test_mono_route.py test_mono_run_plan.py test_mtp_prepare_split.py* test_pp_carriers.py*
+test_pp_drafter.py* test_pp_frames_retire.py test_pp_launch_once.py* test_pp_launch_send.py
+test_pp_recv_wake.py* test_pp_send.py test_pp_send_allgather.py* test_pp_stage_idle.py
+test_pp_stages.py* test_pp_store_hand_in.py test_pp_stream_holds.py
+test_prefill_delayer_clock.py test_prompt_ids_reach_the_sequence_as_an_array.py
+test_refused_bootstraps.py test_refused_serving_forms.py* test_registry.py+
+test_run_modules_dspark_draft.py test_run_modules_dspark_v4.py test_run_modules_eagle3.py
+test_run_modules_fp4.py+ test_run_modules_glm5_next.py test_run_modules_gpt_oss.py+
+test_run_modules_kimi_k3.py+ test_run_modules_mega.py test_run_modules_mtp.py
+test_run_modules_mtp_next.py test_run_modules_muse_spark.py test_run_refusal_summary.py*
+test_run_speculative_summary.py test_run_summary_identity.py test_run_summary_wall.py
+test_runner_control_refusals.py test_runner_dynamic_chunking.py* test_runner_eplb_unbuilt.py
+test_runner_no_device.py test_runner_non_allocating.py test_runner_projection.py
+test_runner_size_record.py* test_send_floor_settle.py test_served_tokenizer.py*
+test_serving_clock_reads.py test_set_iteration_lint.py* test_spec_vendor.py
+test_status_deferred.py* test_step_loop_hooks.py* test_stop_between_client_runs.py
+test_summary_on_early_end.py test_token_ids.py test_tokenizer_station.py
+test_weights_meta_build.py
+```
+
+Pull request 5:
+
+```text
+core/recording_step_table_client_run_0.txt core/recording_step_table_end.txt
+core/test_recording.py core/test_topology.py* core/topology_base.json.xz held_ports.py
+kimi_k3_config.json on_arch_apart.py qwen3_0_6b_config.json test_aiperf_offline_switches.py*
+test_cctraces_sim_compass_run.py test_cctraces_sim_compiled_cache.py
+test_cctraces_sim_contaminated.py* test_cctraces_sim_no_export.py test_cctraces_sim_smoke.py
+test_cctraces_sim_triton_cache.py* test_cctraces_sim_wait.py test_check_fp8_arch.py*
+test_client_runs_slice.py test_cohosted_frontend_clock.py test_compass_cli.py*
+test_declared_arch_prebuilt.py test_dp_member_step_end.py* test_dp_step_max.py*
+test_drive_gpu.py* test_drive_grpc_port.py* test_drive_identity.py+ test_drive_run.py+
+test_drive_runfile.py+ test_drive_serve.py* test_eager_decode_beside_prefill.py*
+test_fractional_acceptance.py test_gc_threshold.py* test_harness_aiperf_start.py*
+test_harness_pacing.py* test_harness_start_method.py test_harness_timesource.py*
+test_harness_traffic_lp.py* test_harness_transport.py* test_held_ports.py
+test_key_index_cache_dtype.py* test_measure_memory.py* test_meta_build_qwen38_ep.py
+test_meta_build_qwen38_ple.py test_meta_build_shared_mxfp8.py test_moe_empty_dummies.py*
+test_moe_gather_rows.py* test_moe_tmoe_binding.py test_page_bound_reading.py
+test_parity_client_run.py* test_pp_send_parts.py test_preflight_gfx1250.py*
+test_process_group_lp.py* test_refused_step_continues.py* test_refused_tokenizer_server.py
+test_run_check_side.py* test_run_treatments.py test_runner_gpu_forward.py*
+test_runner_prefill_buckets.py* test_runner_rpc_surface.py* test_runner_step_semantics.py*
+test_shard_headers.py* test_shm_collectives.py test_sim_glm_build.py
+test_sim_kimi_dcp_build.py test_simulated_spawn_arch.py test_speculative_step.py*
+test_stage_price.py test_standalone_sh.py test_start_model_beside_send_order.py
+test_stopped_server.py* test_tbo_forward_mode.py test_tp_slice.py+ test_traffic_credit.py
+test_vertical_slice.py* test_wide_local_grants.py*
+```
