@@ -60,8 +60,6 @@ def general() -> None:
     from sglang.srt.managers import io_struct
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
-    HookRegistry.register(CONTROLLER_INIT, check_dispatch, HookType.BEFORE)
-
     # A pickled frame goes out on pyzmq's own socket, past its channel's stamp:
     # a run's sockets carry SGLang's msgpack frames, whatever the environment.
     io_struct._USE_PICKLE_IPC = False
@@ -90,13 +88,15 @@ def general() -> None:
         MANAGERS + "detokenizer_manager.DetokenizerManager.__init__",
         _lp(run, _detokenizer, _detokenizer_wired),
     )
-    controller = MANAGERS + "data_parallel_controller.DataParallelController."
-    around(controller + "__init__", _lp(run, _controller, _controller_wired))
-    replace(controller + "event_loop", _controller_loop)
+    around(CONTROLLER_INIT, _lp(run, _controller, _controller_wired))
+    replace(
+        MANAGERS + "data_parallel_controller.DataParallelController.event_loop",
+        _controller_loop,
+    )
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
 
 
-def check_dispatch(*args, **kwargs) -> None:
+def check_dispatch() -> None:
     """Refuse the DP controller's ``--load-balance-method`` unless the run's
     channels carry what it reads."""
     from sglang.srt.runtime_context import get_parallel
@@ -171,6 +171,8 @@ def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
 
 
 def _controller(run: dict, port_args):
+    # Refused here, before `_lp` connects the controller's LP to the clock.
+    check_dispatch()
     return LpId(CONTROLLER), {port_args.scheduler_input_ipc_name: "request"}
 
 
