@@ -171,8 +171,9 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     LOG=$LOGS/log
     trap 'rm -rf "${HARNESS:-}" "$LOGS"' EXIT
     mapfile -t ALL < <(find tests \( -name 'test_*.py' -o -name '*_test.py' \) | sort)
-    # run_tests FILE...: one process that collects all of tests/, as
-    # gate_cpu.sh's do, and deselects every test file but FILE...: run alone, a
+    # run_tests UNIT...: one process that collects all of tests/, as
+    # gate_cpu.sh's do, and deselects every test file but those of UNIT..., a
+    # file or a node id compass_pack deals, and the units in OTHERS: run alone, a
     # file can reach rocminfo at collection that it does not reach in the batch.
     # run_tests --alone FILE: one process that collects FILE alone, as gate_cpu.sh
     # runs a file cpu_gate_alone.txt lists.
@@ -189,8 +190,8 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             scope=("$@")
             envs=("${COMPASS_COMPILE_ENV[@]}")
         else
-            mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "$@"))
-            scope+=("${desel[@]/#/--deselect=}")
+            mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "${@%%::*}"))
+            scope+=("${desel[@]/#/--deselect=}" "${OTHERS[@]}")
         fi
         env "${envs[@]}" python -m pytest "${scope[@]}" "${MARKS[@]}" -q --no-header \
             -p no:cacheprovider "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
@@ -206,7 +207,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # The cc-traces smoke replays turns longer than the slice model's context,
     # so in the GPU container it runs alone, as gate_gpu.sh runs it.
     SMOKE=tests/compass/test_cctraces_sim_smoke.py
-    MAIN=() ALONE=
+    MAIN=() OTHERS=() ALONE=
     for f in "${RUN[@]}"; do
         if [ -n "$GPU" ] && [ "$f" = "$SMOKE" ]; then
             ALONE=1
@@ -228,10 +229,13 @@ if [ "${#RUN[@]}" -gt 0 ]; then
         [ "$JOBS" -le "${#MAIN[@]}" ] || JOBS=${#MAIN[@]}
         [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
             compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
-        mapfile -t PACK < <(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}")
+        PACKED=$(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}") ||
+            finish 94 "gate_units.py could not price the selected files by cpu_gate_durations.txt; the files outside cpu_gate_alone.txt were not run"
+        mapfile -t PACK <<<"$PACKED"
         PIDS=()
         for ((j = JOBS - 1; j >= 0; j--)); do
             mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")
+            mapfile -t OTHERS < <(printf '%s\n' "${PACK[@]}" | grep -v "^$j " | sed -n 's/^[0-9]* \(.*::.*\)/--deselect=\1/p')
             compass_own "$([ "$j" -eq 0 ] || printf .shard%s $((j + 1)))" "$LOGS/t$j"
             if [ "$j" -eq 0 ]; then
                 run_tests "${DEALT[@]}"

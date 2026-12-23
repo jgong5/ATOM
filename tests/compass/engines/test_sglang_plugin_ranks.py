@@ -37,7 +37,9 @@ class Socket:
 @pytest.fixture
 def sglang(monkeypatch):
     """The parallel context the hooks read, set per test."""
-    parallel = types.SimpleNamespace(tp_rank=0, dp_rank=None, dp_size=1)
+    parallel = types.SimpleNamespace(
+        tp_rank=0, dp_rank=None, dp_size=1, load_balance_method="round_robin"
+    )
     modules = {
         "sglang": types.ModuleType("sglang"),
         "sglang.srt": types.ModuleType("sglang.srt"),

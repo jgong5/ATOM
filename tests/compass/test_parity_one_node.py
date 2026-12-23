@@ -18,10 +18,10 @@ import pytest
 from test_drive_gpu import GPU45, SHOWHW
 from test_launcher_held_ports import HELD, SQUAT
 
-from atom.compass.artifacts import machine_platform
-from atom.compass.kv.lmcache_server import DECLARED_LAWS
-from atom.compass.runner.pp_send import carrier_models
-from atom.compass.spec import MachineSpec
+from compass.cost.artifacts import machine_platform
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.kv.lmcache_server import DECLARED_LAWS
+from compass.engines.atom.runner.pp_send import carrier_models
 
 ROOT = Path(__file__).resolve().parents[2]
 #: Node 18's MI308X: its readings, PP carriers included, read at PTL enabled.
@@ -31,7 +31,7 @@ NODE18 = json.loads(
 STUB = """#!/bin/bash
 await() { for _ in {1..600}; do [ -e "$1" ] && return; sleep 0.1; done; exit 1; }
 # The simulated run file names a machine: its servers start under on_arch.
-[ "$2" = atom.compass.drive.on_arch ] && shift 3
+[ "$2" = compass.engines.atom.drive.on_arch ] && shift 3
 case "$1 $2" in
 "-m atom.entrypoints.openai.api_server")
     # As a real DP pair's group handshake orders them: rank 1 starts after rank 0,
@@ -52,19 +52,19 @@ case "$1 $2" in
     # A simulated server's run ends after its traffic.
     case "$*" in *--compass-run*) await "$STUB_LOG.sent"; exit 0 ;; esac
     exec sleep 60 ;;
-"-m atom.compass.parity.traffic")
+"-m compass.engines.atom.parity.traffic")
     [ -n "${ATOM_COMPASS_RUN-}" ] && touch "$STUB_LOG.sent" && exit 0
     mkdir -p "$5" && echo '{"sent_ns": [0], "admitted_ns": [2000000]}' > "$5/arrivals.json"
     exit 0 ;;
-"-m atom.compass.parity")
+"-m compass.tools.parity")
     echo "$*" >> "$STUB_LOG.compare"
     echo '{"steps": {"0": {"compared": 3, "identical": 3}}, "first_divergence": {"0": null}}'
     exit 0 ;;
-"-c from atom.compass.cli import main; main()")
+"-c from compass.tools.cli import main; main()")
     echo "${*//$'\\n'/ } GPU_MAX_HW_QUEUES=${GPU_MAX_HW_QUEUES-} ATOM_NUMA_BIND=${ATOM_NUMA_BIND-}" >> "$STUB_LOG"
     echo "${ATOM_KV_OFFLOAD-}" > "$STUB_LOG.offload"
     exit "${MEASURE_RC:-0}" ;;
-"-m atom.compass.run")
+"-m compass.engines.atom.run")
     echo "$*" >> "$STUB_LOG"
     "$REAL_PYTHON" -c 'import socket, sys
 socket.create_server(("127.0.0.1", int(sys.argv[1].rpartition(":")[2]))).accept()' "$6"
@@ -164,7 +164,7 @@ def test_dp_two_trees_runs_two_rank_pairs_on_their_own_gpus_and_one_authority(
     )
     endpoint = json.loads(run.read_text())["clock_endpoint"]
     flags = f"--compass-run {run} --compass-clock-endpoint {endpoint}"
-    assert authority == f"-m atom.compass.run {flags}"
+    assert authority == f"-m compass.engines.atom.run {flags}"
     for side in (real, [sim0, sim1]):
         trees = [line.split(" --data-parallel-size ", 1)[1].split() for line in side]
         for k, tree in enumerate(trees):

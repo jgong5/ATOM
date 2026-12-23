@@ -117,8 +117,6 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "vllm.platforms.rocm_device_memory",
             "vllm.renderers.base",
             "vllm.renderers.online_renderer",
-            "vllm.snapshot.runtime",
-            "vllm.usage.usage_lib",
             "vllm.utils.cuda_process_checkpoint",
             "vllm.utils.mem_utils",
             "vllm.utils.watch_dog",
@@ -167,6 +165,10 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
     "vllm.entrypoints.rl.online.metrics": ("perf_counter",),
     "vllm.entrypoints.serve.dev.sleep.metrics": ("perf_counter",),
     "vllm.v1.kv_offload.cpu.manager": ("monotonic",),
+    # Records stamped with the calendar time: a snapshot manifest's `created_at`
+    # and a usage report's timestamp.
+    "vllm.snapshot.runtime": ("time", "datetime"),
+    "vllm.usage.usage_lib": ("time", "datetime"),
     # The engine core's input and output sockets, the coordinator's, and the
     # client's; the API server's own are zmq.asyncio's.
     "vllm.v1.engine.core": ("time", "zmq"),
@@ -199,7 +201,7 @@ ALLOW_FILES: dict[str, str] = dict.fromkeys(
 )
 
 _LOG = "times a debug log line; no simulated time reads it"
-_STAMP = "a calendar stamp in a name or a record, not a duration"
+_STAMP = "a calendar stamp in a name, which a run clock would repeat across runs"
 _FLYDSL = "times a FlyDSL kernel build, which a simulated run never compiles"
 _ALIAS = (
     "reads the run's clock: an alias of the hooked `time`'s clock, taken on each "
@@ -211,7 +213,8 @@ _SHUTDOWN = (
 )
 # fmt: off
 _KEPT_REAL = (
-    ("vllm/logger.py", "_trace_calls", "datetime.datetime.now", _LOG, 1),
+    ("vllm/logger.py", "_trace_calls", "datetime.datetime.now",
+     "a call-trace log line of an unhooked module", 1),
     ("vllm/compilation/passes/vllm_inductor_pass.py", "begin", "time.perf_counter_ns", _LOG, 1),
     ("vllm/compilation/passes/vllm_inductor_pass.py", "end_and_log", "time.perf_counter_ns",
      _LOG, 1),
@@ -220,9 +223,6 @@ _KEPT_REAL = (
     ("vllm/config/vllm.py", "enable_trace_function_call_for_thread", "datetime.datetime.now",
      _STAMP, 1),
     ("vllm/config/vllm.py", "__post_init__", "time.time_ns", _STAMP, 1),
-    ("vllm/snapshot/runtime.py", "make_manifest", "datetime.datetime.now", _STAMP, 1),
-    ("vllm/usage/usage_lib.py", "_get_current_timestamp_ns", "datetime.datetime.now",
-     _STAMP, 1),
     ("vllm/entrypoints/openai/parser/harmony_utils.py", "get_system_message",
      "datetime.datetime.now", "the date a gpt-oss system prompt states: prompt text", 1),
     ("vllm/distributed/device_communicators/shm_broadcast.py", "spin_until_readable",

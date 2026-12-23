@@ -175,7 +175,7 @@ store "$first"
 flags=(--kv-over-network) trace=() waits=()
 [[ -z ${STORE-} ]] || flags+=(--store "$STORE")
 if ((traced)); then
-    stop_s=$(python3 -c 'from atom.compass.drive.serve import TRACE_STOP_S as s; print(s)') || fail "no serve TRACE_STOP_S"
+    stop_s=$(python3 -c 'from compass.engines.atom.drive.serve import TRACE_STOP_S as s; print(s)') || fail "no serve TRACE_STOP_S"
     trace=(--trace) waits=(WAIT_S=$((${WAIT_S:-600} + stop_s)))  # 600: deploy.sh's default
 fi
 env "${waits[@]}" "$ROOT/scripts/compass/deploy.sh" "$D/real" record "${flags[@]}" --prefill --gpu "$PREFILL_GPU" \
@@ -230,9 +230,9 @@ import os
 import sys
 from pathlib import Path
 
-from atom.compass.artifacts.provenance import git_tree_root, module_root
-from atom.compass.drive import run, runfile
-from atom.compass.run.step_grid import keyed
+from compass.cost.artifacts.provenance import git_tree_root, module_root
+from compass.engines.atom.drive import run, runfile
+from compass.engines.atom.run.step_grid import keyed
 
 d, digest, *points = sys.argv[1:]
 d, env, bad = Path(d), dict(os.environ), []

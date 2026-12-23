@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """A client run's export, written from an aiperf run's raw records.
 
-    python -m atom.compass.parity.client_run ARTIFACTS
+    python -m compass.tools.parity.client_run ARTIFACTS
 
 ARTIFACTS is the artifact directory of an aiperf run at ``--export-level raw``;
 its ``client_run.json`` gets the export `served` reads. ``requests`` names the
@@ -201,7 +201,7 @@ def write(artifacts) -> tuple[Path, dict, int]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.parity.client_run",
+        prog="python -m compass.tools.parity.client_run",
         description=__doc__.split("\n\n")[0],
     )
     parser.add_argument("artifacts", help="an aiperf run's artifact directory")

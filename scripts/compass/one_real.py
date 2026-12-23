@@ -3,7 +3,7 @@
 
     PYTHONPATH=$T python3 scripts/compass/one_real.py [--loose-arguments] REAL SIM [SIM...]
 
-`python -m atom.compass.validate` grades a cell against the spread of two or
+`python -m compass.tools.validate` grades a cell against the spread of two or
 more real runs and refuses one. When the budget is one real GPU run, as for a
 law fitted on that run's own record, this prints each SIM's metrics beside
 REAL's and the relative error of each, and grades nothing: an error against
@@ -16,19 +16,20 @@ are `validate.curves.metrics`' (InferenceX's agentic ones, over the profiling
 records with no error) and, over the same records, TTFT p50 and p99, TPOT p50
 and p90 (aiperf's inter-token latency, per request) and E2E latency p50, in
 milliseconds, and the requests counted. Every run must have been given the
-same client arguments. REAL is refused, as `python -m atom.compass.validate`
+same client arguments. REAL is refused, as `python -m compass.tools.validate`
 refuses it, when the run.json of a server of its names JIT compiles that server
 ran while it served (`step_labels.refusal`): a stall delays every later
 request, so the error is no longer the simulator's. A SIM is refused, naming
 each key, when the run file its run.json holds, or its run.json itself as
 `cctraces_sim.sh` writes it, sets a what-if key (`run.what_if_refusal`): no
 real run can match it. Below the table it names
-REAL's stalled forwards over its graded window (`atom.compass.validate.stalls`):
+REAL's stalled forwards over its graded window (`compass.tools.validate.stalls`):
 seconds the real run lost to one DP rank's slow launch, which a simulated run
 does not charge. Then
 REAL's own 95% interval of TTFT p99, p90 TTFT and TPOT p90 over resamples of
 its sends' 60 s blocks, and whether each SIM's error lies inside it
-(`tails`): a tail holds a few bursts' worth of requests. Then, per
+(`tails`): a tail holds a few bursts' worth of requests. TTFT p50 gets its
+interval the same way. Then, per
 SIM, its requests paired with REAL's by conversation and turn (`paired`): a
 percentile of each run is a rank statistic over its own request set, and E2E's
 middle is sparse (#3720 c=8: 3.5% of requests within 5% of the median), so its
@@ -72,11 +73,11 @@ import re
 import sys
 from pathlib import Path
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.json_file import read_json, read_jsonl
-from atom.compass.run import what_if_refusal
-from atom.compass.validate import stalls
-from atom.compass.validate.curves import (
+from compass.cost.json_file import read_json, read_jsonl
+from compass.cost.records import sides
+from compass.engines.atom.run import what_if_refusal
+from compass.pricing.step import step_labels
+from compass.tools.report.curves import (
     CLIENT_RUN,
     RECORDS,
     _metric,
@@ -86,7 +87,7 @@ from atom.compass.validate.curves import (
     percentile,
     profiled,
 )
-from compass.cost.records import sides
+from compass.tools.validate import stalls
 
 #: The latency percentiles added to `metrics`', aiperf field and percentile, in ms.
 LATENCIES = {
@@ -242,25 +243,28 @@ def paired(real: Path, sim: Path) -> str:
     )
 
 
-#: The tail percentiles `tails` gives an interval, as `run_metrics` names them,
-#: and the width of the send-time blocks it resamples, in seconds.
+#: The percentiles `tails` gives an interval, as `run_metrics` names them (TTFT
+#: p50 last, so the tails' resamples stay as they were), and the width of the
+#: send-time blocks it resamples, in seconds.
 TAILS = {
     "TTFT p99 ms": ("time_to_first_token", 99),
     "p90 TTFT": ("time_to_first_token", 90),
     "TPOT p90 ms": ("inter_token_latency", 90),
+    "TTFT p50 ms": ("time_to_first_token", 50),
 }
 BLOCK_S = 60
 
 
 def tails(real: Path, sims: list[Path], rows: dict) -> str:
-    """The 95% interval of `real`'s own TTFT p99, p90 and TPOT p90 over
+    """The 95% interval of `real`'s own TTFT p99, p90 and p50 and TPOT p90 over
     `RESAMPLES` resamples of `BLOCK_S`-second blocks of its requests' sends,
     and which of `sims`' errors (one_real's table, `rows`) fall inside it. A
     tail is set by a few events, each holding requests sent together: a client
     burst whose follow-ups miss their prefix on the rank the router picks
     (#3720 c=64: the 41 requests sent 300 s into the window held 2.4M new
     tokens in the real run, 3.6M and 4.9M in two simulated ones), so the
-    blocks resample the events, where a resample of requests would not."""
+    blocks resample the events, where a resample of requests would not.
+    Requests sent together share a placement and a queue at the median too."""
     blocks = {}
     for r in profiled(read_jsonl(real / RECORDS)):
         sent = r.get("metadata", {}).get("request_start_ns")

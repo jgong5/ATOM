@@ -64,7 +64,8 @@
 //! turn sends a cancel to the other leg where the request still is; a later
 //! one sends nothing on. A request answered with any other failure once its relay has
 //! gone to decode ends the run, naming the failure: decode would wait on the
-//! clock for it.
+//! clock for it. So does a chunked prefill leg's failure with no stamp while
+//! its request is at its decode too ([`chunked_prefill_failed`]).
 
 use std::{
     cell::RefCell,
@@ -689,6 +690,27 @@ pub async fn chunked_refused(response: Response, path: &str) -> Response {
         Some(text) => lp.refusal(seq, &text, response, Some(path)).await,
         None => response,
     }
+}
+
+/// Under a chunked transfer: the prefill leg's failure `response`. One with no
+/// stamp, of a request still at its decode too ([`Placed::also`]), ends the
+/// run, naming it: decode waits on the clock for KV that prefill never
+/// writes. `response` as it is without the clock, when stamped, or once its
+/// request has ended or its prefill reply was drained.
+pub async fn chunked_prefill_failed(response: Response) -> Response {
+    let (Some(lp), Ok(seq)) = (LP.get(), REQUEST.try_with(|h| h.borrow().seq)) else {
+        return response;
+    };
+    let decode = (lp.requests.lock().get(&seq)).and_then(|at| at.also.clone());
+    let Some((channel, _, at)) = decode.filter(|_| stamped(&response).is_none()) else {
+        return response;
+    };
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 16).await;
+    fail(format!(
+        "request {seq} failed {status} in its prefill while at {channel} as seq {at}: {}",
+        String::from_utf8_lossy(&body.unwrap_or_default())
+    ))
 }
 
 /// The seq a cancel's body `{"compass_cancel": <seq>}` names; None for any other body.

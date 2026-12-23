@@ -173,10 +173,10 @@ if ((${#SIDES[@]})); then
     read -ra PREFILL_VARS <<<"${PREFILL_ENV-}"
     read -ra DECODE_VARS <<<"${DECODE_ENV-}"
     ATOM_ARGS=()
-    TRACE_STOP_S=$(cd / && python3 -c 'from atom.compass.drive.serve import TRACE_STOP_S as s; print(s)') ||
+    TRACE_STOP_S=$(cd / && python3 -c 'from compass.engines.atom.drive.serve import TRACE_STOP_S as s; print(s)') ||
         bad "cannot read serve's TRACE_STOP_S"
 fi
-CLI='from atom.compass.cli import main; main()'
+CLI='from compass.tools.cli import main; main()'
 export MODEL TRACES
 sha=$(compass_head_sha "$ROOT") ||
     bad "$ROOT is neither a git checkout nor a snapshot.sh tree, and a fit refuses it"

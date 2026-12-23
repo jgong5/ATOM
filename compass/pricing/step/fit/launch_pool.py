@@ -137,7 +137,7 @@ def _solve(x, y, w, median: bool):
 
 
 def clean_on() -> bool:
-    """`CLEAN_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`CLEAN_ENV` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(CLEAN_ENV)
 
 

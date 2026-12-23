@@ -143,7 +143,7 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
   - |Δ| > 约 2%；
   - 超过已验证的误差。
 - **覆盖范围。** 并发、上下文长度或命中率离录制数据太远时，Compass 会外推而不会拒绝。要读出外推比例并说出来：
-  `python -m atom.compass.report.extrapolation OUT/runs/<point>`
+  `python -m compass.tools.report.extrapolation OUT/runs/<point>`
 - **怎样表达改动**，详见 `reference/coverage.md` 第 5 节：
   - ATOM 参数放在 `--` 之后；
   - 一侧的环境变量放 `PREFILL_ENV` / `DECODE_ENV`，或某个实例的 `--env`；
@@ -162,7 +162,7 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 1. 每个指标列出基线、变体和 Δ，标明后端和它能说什么。
 2. 把每个 Δ 和第 2 步的预期方向对比。
 3. 做归因：
-   - 两次运行都跑 `python -m atom.compass.report.split OUT`，得到每个请求的 queue、prefill、kv_transfer、decode；
+   - 两次运行都跑 `python -m compass.engines.atom.report.split OUT`，得到每个请求的 queue、prefill、kv_transfer、decode；
    - 路由改动按 `reference/router.md` 的"How to attribute a routing change"：总命中、HBM 与 Store 的命中拆分、排队、各 rank 的均衡。
 4. 读每次运行的信任表（`summary.json`、`report.html`）：
    - 覆盖报告；

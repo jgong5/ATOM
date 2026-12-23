@@ -14,9 +14,9 @@ They then age on the clock the simulated run prices on, as `block_manager.py`'s
 reads do. They are not in `CLOCK_MODULES`, since `StateOffloadIndex` also
 serves an engine that offloads KV without a state tier, whose reads stay real.
 
-`atom.compass.kv.lmcache_offload` installs it when it builds a `kimi_k3` state
+`compass.engines.atom.kv.lmcache_offload` installs it when it builds a `kimi_k3` state
 tier. It lives here, beside the other patches a simulated run installs
-(`fe_fastpaths`, `token_ids`), and not in `atom.compass.kv`, whose modules name
+(`fe_fastpaths`, `token_ids`), and not in `compass.engines.atom.kv`, whose modules name
 no clock at all (`tests/compass/test_kv_simulated_connector.py`).
 """
 

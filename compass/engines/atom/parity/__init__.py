@@ -38,9 +38,10 @@ settles its previous send, whose wait holds the stream until the next stage
 takes that send; an idle
 `flush_pp_send` since the last forward that settled a pending send is `t_flush_ns`. The events are polled,
 never waited on, so a line is finished once its exit event has completed. A
-real runner's lines are kept in memory and written at its `exit`, so no file
-call or JSON encoding runs between its forwards; a worker that never reaches
-`exit` (SIGKILL, a native crash) leaves an empty record. With `WRITE_THROUGH`
+real runner's lines are kept in memory, each pickled, and written at its `exit`,
+so no file call or JSON encoding runs between its forwards and no garbage
+collection walks them; a worker that never reaches `exit` (SIGKILL, a native
+crash) leaves an empty record. With `WRITE_THROUGH`
 set to 1, as `compass record --sweep` sets it for a record nothing grades, a
 real runner writes and flushes its finished lines at each forward instead,
 never waiting on a window still open, so a worker that dies keeps every line
@@ -98,6 +99,7 @@ import importlib
 import json
 import os
 import pathlib
+import pickle
 import sys
 import time
 from itertools import pairwise
@@ -116,9 +118,9 @@ WRITE_THROUGH = "ATOM_COMPASS_PARITY_WRITE_THROUGH"
 #: one's engine id (`records.engine_id`), a real one's host and Mooncake
 #: handshake port.
 INSTANCE_FIELDS = ("remote_engine_id", "remote_host", "remote_handshake_port")
-RUNNER = "atom.compass.parity.runner.RecordingModelRunner"
+RUNNER = "compass.engines.atom.parity.runner.RecordingModelRunner"
 #: The recording runner of a real RapidServe run.
-RAPID = "atom.compass.parity.runner.RecordingRapidServeModelRunner"
+RAPID = "compass.engines.atom.parity.runner.RecordingRapidServeModelRunner"
 #: Profiler ranges a trace run (`busy`) splits a forward's kernels at, on every
 #: TP rank: the target ends where `TARGET_DONE` opens, each drafter pass is the
 #: range named `MARK` and its line field, and a pipeline stage's receive of its
@@ -151,12 +153,13 @@ class StepRecord:
         # file system an open and a close per simulated step took most of its
         # wall time.
         self.file = self.path.open("w")
-        # Finished lines, not yet written. Built of tuples, not lists, so a
-        # full collection untracks them: a million list-built lines held made
-        # each full collection 0.8 s. ponytail: unless `write_through`, the
-        # whole record is held in the worker's memory until `exit`; bound it if
-        # a run outgrows that.
-        self.lines: list[dict] = []
+        # Finished lines, not yet written, each pickled (1-2 us): a full garbage
+        # collection walks no bytes. It walked every line held as a dict, since
+        # a dict inside one (`launch`) keeps it tracked for good: 260 k lines
+        # stopped a prefill worker 0.2-0.3 s each time, and with it its whole DP
+        # group. ponytail: unless `write_through`, the whole record is held in
+        # the worker's memory until `exit`; bound it if a run outgrows that.
+        self.lines: list[bytes] = []
         self.write_through = write_through
         self.dp_rank = dp_rank
         self.step = 0
@@ -352,14 +355,16 @@ class StepRecord:
                 if fields is None:
                     return
                 line.update(fields)
-            self.lines.append(line)
+            self.lines.append(pickle.dumps(line, pickle.HIGHEST_PROTOCOL))
             self.pending.popleft()
 
     def write(self, wait: bool = True) -> None:
         """Append the finished lines to the file, flushed, so a worker killed
         after this keeps them; with `wait`, first wait for every open window."""
         self.flush(wait)
-        self.file.write("".join(json.dumps(line) + "\n" for line in self.lines))
+        self.file.write(
+            "".join(json.dumps(pickle.loads(line)) + "\n" for line in self.lines)
+        )
         self.file.flush()
         self.lines.clear()
 
@@ -406,6 +411,7 @@ def _record(runner):
             from compass.pricing.step.step_grid_plan import (
                 DEFERS_OUTPUT,
                 MIN_FINAL_ROWS,
+                PP_MAX_INFLIGHT,
                 PREFILL_BUCKETS,
                 REPLAYS_STATE,
                 UNKEYED,
@@ -427,6 +433,13 @@ def _record(runner):
             state = getattr(runner, "state_runtime", None)
             if state is not None and state.transfer.replays:
                 engine[REPLAYS_STATE] = True
+            if pp:  # the head's cap, as `PPEngineCoreProc.__init__` resolves it
+                from atom.distributed.pp_ipc import pp_ipc_enabled
+                from atom.model_engine.pp_engine_core import pp_max_inflight
+
+                size = runner.config.pipeline_parallel_size
+                ipc = pp_ipc_enabled(runner.config)
+                engine[PP_MAX_INFLIGHT] = pp_max_inflight(size, ipc)
             engine[PREFILL_BUCKETS] = list(TokenGraph.captured_sizes("prefill"))
             processor = getattr(runner, "tokenID_processor", None)
             engine[DEFERS_OUTPUT] = getattr(processor, "is_deferred_out", True)

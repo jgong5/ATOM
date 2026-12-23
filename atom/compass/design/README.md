@@ -2,7 +2,7 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D120, D122–D140 and D154–D175, and their sub-decisions** are indexed at the
+**Decisions D0–D120, D122–D140 and D154–D182, and their sub-decisions** are indexed at the
 end of this file; D121 is held for the open design PR
 [#3955](https://github.com/jgong5/ATOM/pull/3955), and D141–D153 for the open design PR
 [#5017](https://github.com/jgong5/ATOM/pull/5017). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
@@ -78,11 +78,11 @@ ATOM's real code owns still never touch a device.
 | **Shared KV offload Store (`mooncake_store`)** | **SIMULATED**, on `dsv41/dev` | The Mooncake Store's master is LP `mooncake_store`, holding objects without bytes, their leases and Mooncake's eviction; each rank's lookups are requests and replies to it, its saves and loads are priced on its own lanes, and ATOM's scheduler half runs as real code. `01` D6.2 |
 | **Prefix caching** | **REUSED, unmodified** | The hit *is* ATOM's hit, at ATOM's 64-token block granularity. Its effect on prefill cost is a cost-model term, not an inference. `03` |
 | **Scheduler / admission / chunking** | **REUSED, unmodified** | The whole point. Same decisions as a real run. `01`, `03` |
-| **API server, tokenizer** | **REUSED, real** | Real HTTP, real uvicorn, real tokenizer — run for its *effect*, with a modelled duration charged for its *time*. `06` D33 |
+| **API server, tokenizer** | **REUSED, real** | Real HTTP, real uvicorn, real tokenizer — run for its *effect*, with a modelled duration charged for its *time*. Over atomesh's gRPC Session, ATOM's real gRPC servicer on the frontend's clock, its host terms charged per request and step; P and D then tokenize nothing, and the router's tokenizing is priced by its queue. `06` D33, `23` D176, D179 |
 | **Device memory readings** | **SUBSTITUTED** | The five readings are built from the machine spec, the model and a `memory_readings` entry `compass measure memory` took on the target, or the readings a shipped law carries, assumed, instead of the runtime, so a host without the device can model it. The budget *arithmetic* around them is ATOM's. `03` D14, `07` D38, D41 |
 | **Wall-clock time** | **SUBSTITUTED** | Every clock read and timer the Clock Authority can reach runs on virtual time, failure detectors and metrics cadence included. Only the Atomesh router's bounds and health check, set by its flags, OS-level process-death detection and the control-command reply deadline stay real ([`01` K8](01_execution_and_time_model.md#d4-the-interception-contract-which-waits-must-be-touched)). `01` D5, `11` D72 |
 | **Collectives / comms** | **SIMULATED** (cost only) | Priced from measurements or the spec; no collective actually runs on a device. `07` D40 |
-| **Atomesh router** | **REUSED, configured** | No Compass change beyond the `--worker-request-timeout-secs` option (#478); a simulated launch sets it and `--request-timeout-secs` large and switches the health check and circuit breaker off. The simulated timeline rides carriers the router already relays: the `compass` entry of the `tracestate` header on requests, a field in `kv_transfer_params` on the prefill-to-decode forward, and SSE comment lines on streamed output. `01` D7, `06` D30 |
+| **Atomesh router** | **REUSED, configured** | Its routing code runs unchanged; a simulated launch sets `--worker-request-timeout-secs` (#478) and `--request-timeout-secs` large and switches the health check and circuit breaker off. Where its decisions read time-varying state, and on every gRPC run, it is LP `router` through Compass's calls in atomesh, which do nothing without the clock endpoint. The simulated timeline rides carriers the router relays: over HTTP the `compass` entry of the `tracestate` header on requests, a field in `kv_transfer_params` on the prefill-to-decode forward, and SSE comment lines on streamed output; over ATOM's gRPC Session an entry of each leg's `kv_transfer_params` and the Session's message order. `01` D7, `06` D30, `23` D177, D178 |
 | **Serving *decisions*** | **NOT MODELLED** | Compass predicts the time decisions consume, not the decisions themselves — because it reuses the code that makes them. *(A simple serving simulation is planned as a future part of Compass; explicitly out of scope for this work.)* |
 
 **The rule underneath the table:** anything that is *arithmetic* is reused; anything that is
@@ -231,7 +231,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L2 | `CompassModelRunner`, the seam | [`02_model_runner_and_cost_backend.md`](02_model_runner_and_cost_backend.md) | D10, D11 |
 | L2 | M1 fake model | [`02`](02_model_runner_and_cost_backend.md) | D12 |
 | L2 | Simulated KV connector, the shared offload servers | [`01`](01_execution_and_time_model.md) | D6, D6.1, D6.2 |
-| L2 | Atomesh handling | [`01`](01_execution_and_time_model.md), [`06`](06_workload_harness_contract.md) | D7, D30 |
+| L2 | Atomesh handling | [`01`](01_execution_and_time_model.md), [`06`](06_workload_harness_contract.md), [`23`](23_what_if_runs.md) | D7, D30, D177, D178 |
 | L2 | Prometheus metrics under virtual time | [`11_metrics_support.md`](11_metrics_support.md) | D71–D77 |
 | L3 | `CostBackend` interface, granularity, the method vocabulary | [`02`](02_model_runner_and_cost_backend.md) | D11 |
 | L3 | Memory model, KV pool reuse, the `lmcache_offload` tier | [`03_memory_and_kv_model.md`](03_memory_and_kv_model.md) | D13–D16 (+ D13.1) |
@@ -254,9 +254,9 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L1/L3 | Parallelism: TP, DP, PP, EP | [`15_parallelism_support.md`](15_parallelism_support.md) | D88–D94 (+ D90.1, D92.1) |
 | — | Open items, assumptions, gaps | [`12_open_items.md`](12_open_items.md) | — |
 | — | How it gets built: tasks, waves, gates, GPU queue | [`16_execution_plan.md`](16_execution_plan.md) | — |
-| all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the split of the tool modules that run ATOM, the vLLM/SGLang MVP and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D138 |
+| all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the split of the tool modules that run ATOM, the vLLM/SGLang MVP with its prefill-decode, and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D138, D182 |
 | L3/L5 | Empirical op-level pricing on DeepSeek-V4.1-Flash's Cell A v2 D configuration and its 1P1D: the graded tree and each grading round's store, gathered-row keys, the indexer's bands, a record real's replay and its limit, A3's terms read off the reals' own records, the full-length run, each side of the pair from its own price list, the pair's KV link and Store fitted on its own nodes, and each acceptance item mapped to its issues | [`22_op_level_dsv41_cell_a.md`](22_op_level_dsv41_cell_a.md) | D154–D160, D174–D175 |
-| L5 | What-if runs that tune ATOM with no GPU: which runs are what-ifs and how the graders refuse them, the host-skip, KV and device-time switches, what-ifs on a bundle, the what-if skill's route, a Mesh routing policy search and a bottleneck analysis L1 reads, and what L1 needs from a simulated run | [`23_what_if_runs.md`](23_what_if_runs.md) | D161–D173 |
+| L5 | What-if runs that tune ATOM with no GPU: which runs are what-ifs and how the graders refuse them, the host-skip, KV and device-time switches, what-ifs on a bundle, the what-if skill's route, a Mesh routing policy search and a bottleneck analysis L1 reads, and what L1 needs from a simulated run; the search's arm A over atomesh's gRPC Session: the simulated servers' Session, its carriers, the router LP and its queue on the gRPC path, the gRPC host terms and the record that fits them, ATOM's hook points | [`23_what_if_runs.md`](23_what_if_runs.md) | D161–D173, D176–D181 |
 
 ### B. A simulated step, end to end
 
@@ -651,9 +651,9 @@ The documents use these precisely; a reader will bounce off without them.
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
 | D108 – D117, D122, D123, D139, D140 (+ D140.1, D140.2) | `19` Adoption |
-| D124 – D138 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
+| D124 – D138, D182 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
 | D154 – D160, D174 – D175 | `22` Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration and Its 1P1D |
-| D161 – D173 | `23` What-If Runs That Tune ATOM With No GPU |
+| D161 – D173, D176 – D181 | `23` What-If Runs That Tune ATOM With No GPU |
 
 ### Headline decisions
 

@@ -42,7 +42,8 @@
 #                       reads them (defaults random, random, none)
 #   ROUTER_ARGS         `atomesh launch` arguments, word-split, in place of those
 #                       three's: a recipe's own, as deploy.sh takes them, the
-#                       router's wall-clock detectors switched off by the caller;
+#                       router's wall-clock detectors switched off by the caller
+#                       and --backend atom among them;
 #                       refused, exit 2, as deploy.sh refuses them
 #                       (compass_sim_router_refusal); --dp-aware among them
 #                       makes the router LP `router`
@@ -178,7 +179,7 @@ if ((${#dp_aware[@]} || PREFILLS > 1 || DECODES > 1)); then
     lp=$(python3 - "$RUN_FILE" "$ATOMESH" "$PREFILL_PORT" "$DECODE_PORT" <<'EOF'
 import json, sys
 from pathlib import Path
-from atom.compass.run import ROUTER, channel_table, hop, router_binary, worker_order
+from compass.engines.atom.run import ROUTER, channel_table, hop, router_binary, worker_order
 
 path = Path(sys.argv[1])
 run = json.loads(path.read_text())
@@ -200,7 +201,7 @@ EOF
         ATOM_COMPASS_ROUTER_WORKERS="{$(IFS=,; echo "${workers[*]}")}")
 fi
 
-python3 -m atom.compass.run --compass-run "$RUN_FILE" --compass-clock-endpoint "$CLOCK" \
+python3 -m compass.engines.atom.run --compass-run "$RUN_FILE" --compass-clock-endpoint "$CLOCK" \
     >"$OUT/authority.log" 2>&1 &
 authority=$!
 until (exec 3<>"/dev/tcp/127.0.0.1/$CLOCK_PORT") 2>/dev/null; do
@@ -244,7 +245,7 @@ env "${router_env[@]}" "${launch[@]}" >"$OUT/router.log" 2>&1 &
 compass_wait_up router $! "http://127.0.0.1:$ROUTER_PORT/v1/models" failed
 # As deploy.sh serves it: a --dp-aware router that counted every worker.
 if ((${#dp_aware[@]})); then
-    why=$(python3 -m atom.compass.drive.router_workers "$RUN_FILE" "$OUT/router.log" 2>&1) || {
+    why=$(python3 -m compass.tools.drive.router_workers "$RUN_FILE" "$OUT/router.log" 2>&1) || {
         echo "pd_sim: $why" >&2
         exit 1
     }

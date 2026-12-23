@@ -104,10 +104,10 @@ def _setup(tmp_path):
         {
             f"{COMPASS}/preflight.sh": _preflight(0),
             "atom/__init__.py": "",
-            "atom/compass/__init__.py": "",
-            "atom/compass/artifacts/__init__.py": "",
+            "compass/__init__.py": "",
+            "compass/cost/artifacts/__init__.py": "",
             **{
-                f"atom/compass/artifacts/{name}": (artifacts / name).read_text()
+                f"compass/cost/artifacts/{name}": (artifacts / name).read_text()
                 for name in ("provenance.py", "rules.py")
             },
             # rules.py's refusal is the cost layer's.

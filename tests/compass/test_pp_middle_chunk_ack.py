@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """A pipeline's head retires a middle chunk at the last stage's ack, as it
 retires a forward that produces output at its tokens: ATOM's head keeps at
-most `pp` forwards in flight and acks each, so its forward `n` waits for the
-last stage's ack of forward `n - pp` whether or not that one produced output.
+most its cap of forwards in flight, the stage count `pp` or twice it over the
+HIP IPC stage boundary, and acks each, so its forward `n` waits for the last
+stage's ack of forward `n - cap` whether or not that one produced output.
 A record's labels and the simulated pipeline's computed timeline both
 hold the head to it."""
 
@@ -88,9 +89,10 @@ CHUNK_RELEASES = {
 }
 
 
-def _chunk_timelines(tars=CHUNK_TARS, releases=CHUNK_RELEASES) -> list[str]:
-    """`stage_timelines` of `CHUNKS` on two stages of one layer each, against
-    a step table of `tars` and `releases`."""
+def _chunk_timelines(tars=CHUNK_TARS, releases=CHUNK_RELEASES, cap=None) -> list:
+    """`stage_timelines` of `CHUNKS` on two stages of one layer each, the head
+    keeping `cap` forwards in flight, against a step table of `tars` and
+    `releases`."""
     run = {
         "admission_s": 0.54e-3,
         "ipc_s": IPC6,
@@ -111,6 +113,7 @@ def _chunk_timelines(tars=CHUNK_TARS, releases=CHUNK_RELEASES) -> list[str]:
         [CHUNKS, CHUNKS],
         2,
         lambda _: [("gloo", 8), ("rccl", 8)],
+        cap=cap,
     )
 
 
@@ -128,3 +131,36 @@ def test_the_head_launches_pp_forwards_on_from_a_middle_chunk_at_its_ack():
     assert _chunk_timelines(releases=bare) == [
         f"{TOKENS} seq 0 is {(K2,)}; the pipeline implies {(K0,)}"
     ]
+
+
+#: `CHUNKS` with the head keeping 4 forwards in flight, twice its stages, as
+#: over ATOM's IPC boundary: forward 2 launches on the head's wake on ack 0,
+#: `W0`, before forward 0's ack, and its send leaves on the wake on ack 1,
+#: `W1`; its batch reaches the last stage at `M2C`, which ends its device work
+#: at `END2C`.
+W0, W1 = A0 + WAKE, A1 + _woken(A1 - A0)
+M2C = W0 + IPC6
+A2C = M2C + T
+END2C = A2C + T + X
+CAP4_TARS = [
+    *CHUNK_TARS[:3],
+    ("engine-pp0", W0, W0, "TAR"),
+    ("engine-pp0", A1, W1, "TAR"),
+    ("engine-pp0", A2C, A2C + _woken(A2C - A1), "TAR"),
+    *CHUNK_TARS[6:8],
+    ("engine-pp1", M2C, END2C, "TAR"),
+]
+CAP4_RELEASES = {
+    ("engine-pp1", META1): (1 + IPC6, 1 + IPC6, M2C),
+    ("engine-pp1", DATA): (1 + L, W0 + L, W1 + L),
+    ("engine-pp0", ACK): (A0, A1, A2C),
+    ("engine-pp0", TOKENS): (K0, K1, END2C + IPC6),
+}
+
+
+def test_a_head_keeping_twice_its_stages_in_flight_launches_before_the_first_ack():
+    assert _chunk_timelines(CAP4_TARS, CAP4_RELEASES, cap=4) == []
+    # At the stage count, forward 2 waits for forward 0's ack.
+    assert _chunk_timelines(CAP4_TARS, CAP4_RELEASES, cap=2)[0] == (
+        f"engine-pp0: TAR row 3 is {(W0, W0)}; the pipeline implies {(A1, W1)}"
+    )

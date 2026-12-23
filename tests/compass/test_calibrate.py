@@ -5,7 +5,7 @@ each record one deployment of both sides, each side FIT names measured and
 fitted, and two sharing a prefill side published into one store.
 
 It runs from a copy in a stub tree, as `test_smoke_cell.py` drives
-`smoke_cell.sh`: `atom.compass.cli` logs each command; a `record` writes
+`smoke_cell.sh`: `compass.tools.cli` logs each command; a `record` writes
 server.json and waits for the SIGTERM `client.sh --stop` sends, then with
 `--trace` writes its busy lines, or exits 1 without them when NO_BUSY; `measure
 memory` and a fit write their readable copy with a token, the law with one
@@ -163,23 +163,23 @@ def _tree(tmp_path):
         (scripts / name).write_text(text)
         (scripts / name).chmod(0o755)
     (tmp_path / "ATOM" / ".compass-commit").write_text("cafe\n")
-    (tmp_path / "ATOM" / "atom" / "compass").mkdir(parents=True)
-    (tmp_path / "ATOM" / "atom" / "compass" / "cli.py").write_text(CLI)
+    (tmp_path / "ATOM" / "atom").mkdir()
     (tmp_path / "ATOM" / "compass" / "tools" / "parity").mkdir(parents=True)
+    (tmp_path / "ATOM" / "compass" / "tools" / "cli.py").write_text(CLI)
     (tmp_path / "ATOM" / "compass" / "tools" / "parity" / "blocked.py").write_text(
         BLOCKED
     )
-    (tmp_path / "ATOM" / "atom" / "compass" / "drive").mkdir()
-    (tmp_path / "ATOM" / "atom" / "compass" / "drive" / "serve.py").write_text(
-        f"TRACE_STOP_S = {TRACE_STOP_S}\n"
-    )
+    drive = tmp_path / "ATOM" / "compass" / "engines" / "atom" / "drive"
+    drive.mkdir(parents=True)
+    (drive / "serve.py").write_text(f"TRACE_STOP_S = {TRACE_STOP_S}\n")
     for d in (
         "atom",
-        "atom/compass",
-        "atom/compass/drive",
         "compass",
         "compass/tools",
         "compass/tools/parity",
+        "compass/engines",
+        "compass/engines/atom",
+        "compass/engines/atom/drive",
     ):
         (tmp_path / "ATOM" / d / "__init__.py").write_text("")
     shim = tmp_path / "bin" / "python3"

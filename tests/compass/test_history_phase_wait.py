@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """``COMPASS_PREFILL_PHASE_MAX``: a DP group's prefill step priced as its longest
-attention over cached history plus its largest rest (`history_phase_wait`),
+attention over cached history plus its largest rest (`phase_wait`),
 not as its slowest rank's own sum. Two ranks run as two threads on a gloo
 group (`test_dp_step_max`'s `dp2`). No device.
 """
@@ -44,9 +44,9 @@ def _terms(history, rest):
 def test_off_unset_or_without_a_group(monkeypatch):
     monkeypatch.delenv("COMPASS_PREFILL_PHASE_MAX", raising=False)
     monkeypatch.setattr(torch.distributed, "all_reduce", None)
-    assert overrides.history_phase_wait(_terms(0.1, 0.2), object()) == 0.0
+    assert overrides.phase_wait(_terms(0.1, 0.2), object(), None) == 0.0
     monkeypatch.setenv("COMPASS_PREFILL_PHASE_MAX", "1")
-    assert overrides.history_phase_wait(_terms(0.1, 0.2), None) == 0.0
+    assert overrides.phase_wait(_terms(0.1, 0.2), None, None) == 0.0
 
 
 def test_each_rank_waits_for_the_group_s_longest_history(monkeypatch):
@@ -57,12 +57,12 @@ def test_each_rank_waits_for_the_group_s_longest_history(monkeypatch):
         torch.distributed, "all_reduce", lambda t, op=None, group=None: t.fill_(top)
     )
     priced = [
-        h + r + overrides.history_phase_wait(_terms(h, r), object()) for h, r in ranks
+        h + r + overrides.phase_wait(_terms(h, r), object(), None) for h, r in ranks
     ]
     assert max(priced) == pytest.approx(top + max(r for _, r in ranks))
     # a refused or dummy rank, no history of its own, waits the whole top; draft terms are not history
     monkeypatch.setenv("COMPASS_PREFILL_PHASE_MAX", "0.5")
-    assert overrides.history_phase_wait((), object()) == pytest.approx(0.15)
+    assert overrides.phase_wait((), object(), None) == pytest.approx(0.15)
 
 
 def test_a_dp_group_prices_longest_history_plus_largest_rest(

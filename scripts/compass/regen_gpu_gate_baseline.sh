@@ -45,7 +45,7 @@ SHA=$(python -c 'import sys, tarfile; print(tarfile.open(sys.argv[1]).pax_header
 # The stack, read as gate_gpu.sh reads it, through this tree's atom.
 TORCH=$(python -c 'import torch; print(torch.__version__)' 2>/dev/null || echo UNKNOWN)
 ROCM=$(python -c 'import torch; print(torch.version.hip)' 2>/dev/null || echo UNKNOWN)
-AITER_DIR=$(python -c 'from atom.compass.artifacts.provenance import module_root; print(module_root("aiter"))' 2>/dev/null)
+AITER_DIR=$(python -c 'from compass.cost.artifacts.provenance import module_root; print(module_root("aiter"))' 2>/dev/null)
 if [ -n "$AITER_DIR" ]; then
     AITER=$(git -C "$AITER_DIR" describe --tags --always --dirty 2>/dev/null || echo UNKNOWN)
 else

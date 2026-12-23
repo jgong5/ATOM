@@ -25,9 +25,9 @@ from pathlib import Path
 
 def merge(full: Path, part: Path, candidates: list[str], out: Path) -> dict:
     """The merged search's results, written into `out` with its inputs."""
-    from atom.compass.advice import results
-    from atom.compass.advice.simulate import SIMULATED
     from compass.cost.records import REUSE, STATES
+    from compass.tools.advice import results
+    from compass.tools.advice.simulate import SIMULATED
 
     def read(p: Path):
         return json.loads(p.read_text())
@@ -56,7 +56,7 @@ def merge(full: Path, part: Path, candidates: list[str], out: Path) -> dict:
 
 
 def main(argv: list[str]) -> None:
-    from atom.compass.advice import dashboard, results
+    from compass.tools.advice import dashboard, results
 
     if len(argv) < 4:
         raise SystemExit(__doc__)

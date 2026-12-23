@@ -3,10 +3,10 @@
 
 """The step linear law fitted from real step records.
 
-    python -m atom.compass.backends.step_linear_fit RECORD... --out LAW --platform JSON [--form FORM] [--moe-routing E,K] [--engine FILE]
-    python -m atom.compass.backends.step_linear_fit offload LOG... --out ENTRY [--master-flags FLAGS --capacity-bytes BYTES]
-    python -m atom.compass.backends.step_linear_fit figures RECORD... --law LAW [--source NAME] [--form FORM] [--moe-routing E,K] [--engine FILE]
-    python -m atom.compass.backends.step_linear_fit pack PATH...
+    python -m compass.pricing.step.step_linear_fit RECORD... --out LAW --platform JSON [--form FORM] [--moe-routing E,K] [--engine FILE]
+    python -m compass.pricing.step.step_linear_fit offload LOG... --out ENTRY [--master-flags FLAGS --capacity-bytes BYTES]
+    python -m compass.pricing.step.step_linear_fit figures RECORD... --law LAW [--source NAME] [--form FORM] [--moe-routing E,K] [--engine FILE]
+    python -m compass.pricing.step.step_linear_fit pack PATH...
 
 The second form fits a run file's ``lmcache_offload`` entry, beside the law of
 an arm whose records ran the connector, on those runs' server logs
@@ -282,7 +282,13 @@ column `gather_pad_rows` in its place, the gather's pad rows alone, and
 `padding`, at any `dp`, to records stating their prefill buckets
 (`GRAPH_TOKENS_ENV`, `GRAPH_QUERY_CACHED_ENV`); `short_hinge` at a knee K adds
 the prefill column of that name, max(0, K - Sum N_Q), after the form's columns,
-the vector stating K as `short_knee` (`SHORT_HINGE_ENV`); `moe_select` ``insample`` makes each
+the vector stating K as `short_knee` (`SHORT_HINGE_ENV`); `prefill_eager` fits,
+after the target's prefill vector and leaving it as it is, one of their own for
+the prefill steps the group ran eagerly, under the vector's `eager`, each of
+their phases (`step_linear.EAGER_PHASES`) charged at its largest over the
+ranks, as the runner charges it: records stating no prefill buckets refuse it,
+and records of too few such steps name it under `unfitted`, as
+`prefill.eager` (`_fit_eager`, `PREFILL_EAGER_ENV`); `moe_select` ``insample`` makes each
 target decode rung adopt the MoE column its fit on all its steps prices nearest
 (`_moe_column`, `MOE_SELECT_ENV`), and ``fallback`` only each rung its records
 cannot hold out, which adopts none under the default rule; `moe_both` adds to
@@ -318,7 +324,10 @@ per host law. The law's own form's errors are written into it: under each
 vector's `held_out`, the convex hull of the rows they were priced by, each
 step's costliest rank's, and their percentiles per band, which `StepLinearLaw`
 reads to mark a term validated. A cheaper rank's row is not hulled: no error was
-measured at it. A vector whose held-out steps span no hull gets none.
+measured at it. A vector whose held-out steps span no hull gets none. A step
+the law's eager vector prices is priced by the other runs' eager vector and
+written under it, not under the prefill vector; a fold whose runs fit none
+grades no such step.
 The law and its report also state, under `figures`, per held-out run and kind
 (`prefill`, `decode`, and `draft` for a drafter's draft), `FIGURES` of that run's
 own steps priced by the law fitted on the others, as `validate.cost` grades a
@@ -351,6 +360,7 @@ from compass.cost import json_file
 from compass.cost.cost import fold_seconds
 from compass.cost.json_file import read_jsonl
 from compass.cost.records import app_call
+from compass.cost.records import stated_buckets as record_buckets
 from compass.cost.shape import (
     DUTY_TAU,
     sum_context,
@@ -366,6 +376,9 @@ from compass.pricing.step.step_linear import (
     DECODE,
     EAGER,  # noqa: F401  # read as step_linear_fit.EAGER, the eager rung's key
     EAGER_DUMMY,
+    EAGER_KEY,
+    EAGER_KIND,
+    EAGER_PHASES,
     GATHER_COLUMNS,
     GRAPH_COLUMNS,
     HISTORY,
@@ -397,6 +410,7 @@ from compass.pricing.step.step_linear import (
     rowmod,
     rung_key,
     serial_passes,
+    token_bucket,
     token_padding,
 )
 
@@ -463,7 +477,7 @@ STREAM_FEATURES = ("seconds", "events", "requests", "bytes")
 #: The windows `fit_stream` reads the loop's CPU over, and the share of each
 #: the loop thread's stamps must span for it to be read.
 STREAM_WINDOW_S, STREAM_SPAN = 10.0, 0.8
-#: The intake stamps the loop thread makes (`atom.compass.run._stamp_intake`).
+#: The intake stamps the loop thread makes (`compass.engines.atom.run._stamp_intake`).
 LOOP_KINDS = frozenset(("app", "body", "send", "recv", "wait", "head"))
 #: What a lone tokenizer call costs: per call, per token, and for a segment
 #: tokenizer call per character its stored-prefix search compared.
@@ -591,7 +605,7 @@ TAIL_PEERS_ENV = "COMPASS_FIT_TAIL_PEERS"
 #: few long ones; one column over both prices a burst of short ones high.
 SEQS_HINGE_ENV = "COMPASS_FIT_PREFILL_SEQS_HINGE"
 #: The target prefill vector fitted under the runner's phase-wise group rule
-#: (`COMPASS_PREFILL_PHASE_MAX`, `runner.overrides.history_phase_wait`): a
+#: (`COMPASS_PREFILL_PHASE_MAX`, `runner.overrides.phase_wait`): a
 #: positive blend `k`, unset or 0 off. A step then costs the max over its ranks
 #: of each rank's price plus `k` x (the group's largest `PHASE_COLUMNS` seconds
 #: less the rank's own), as the runner charges it (`_fit_form`'s `phase`).
@@ -599,6 +613,35 @@ PREFILL_PHASE_MAX_ENV = "COMPASS_FIT_PREFILL_PHASE_MAX"
 #: The prefill columns of a rank's attention over its rows' cached history,
 #: the runner's `HISTORY_TERMS`.
 PHASE_COLUMNS = ("query_cached", "history", "query_square")
+#: Whether the prefill steps a group ran eagerly get a vector of their own under
+#: the target prefill vector's `eager` (``1`` on; `_fit_eager`).
+PREFILL_EAGER_ENV = "COMPASS_FIT_PREFILL_EAGER"
+#: The prefill vector's columns its eager vector leaves out: the rows a token
+#: graph pads to, none on a step run eagerly (`gather_rows` is `moe_rows` there),
+#: and what stands for a wait on a peer or a dummy, which its phases price. It
+#: keeps `SPREAD_COLUMNS`, which count on eager steps alone: what an uneven
+#: gather adds to each of its rows is in no phase's wait. On
+#: wuhuikx/LLM-Booster#752's cell A (DeepSeek-V4.1, 4 data-parallel ranks) the
+#: eager steps of a calibration segment left out of the fit price with a scaled
+#: MAD of 2.19% without `uneven_rows`, of 1.98% with it.
+NOT_EAGER = (
+    "padding",
+    *GRAPH_COLUMNS,
+    *(f for f in GATHER_COLUMNS if f not in SPREAD_COLUMNS),
+    *PEER_SHARE,
+    *EAGER_DUMMY,
+)
+#: What a prefill vector states its other columns are counted by, which its eager
+#: vector states alike.
+COUNTED_BY = (
+    "seqs_hinge",
+    "duty_tau",
+    "kda_chunk",
+    "short_tokens",
+    "short_knee",
+    "ranks",
+    "min_spread",
+)
 #: Prefill `GRAPH_COLUMNS`: `tokens` and `query_cached` on a step replaying a
 #: prefill token graph.
 GRAPH_TOKENS_ENV = "COMPASS_FIT_GRAPH_TOKENS"
@@ -908,6 +951,21 @@ def _kda_kept(kda) -> tuple:
     return KDA if kda is True else tuple(f for f in KDA if f in kda)
 
 
+def _eager_apart(options) -> bool:
+    """Whether the prefill vector holds one of their own for the steps its group
+    ran eagerly (`_fit_eager`): as `options`' `prefill_eager` states, False by
+    default. The records' prefill buckets say which steps those are, so
+    `options` stating none refuse it."""
+    if not (options or {}).get("prefill_eager"):
+        return False
+    if not _buckets(options):
+        raise ValueError(
+            "prefill_eager reads which prefill steps ran eagerly from the "
+            "records' prefill buckets, and they state none"
+        )
+    return True
+
+
 def _min_spread(cols) -> float | None:
     """The `min_spread` `cols`' `moe_imbalance` and `uneven_rows` share
     (`_columns` refuses two), or None with neither."""
@@ -1016,7 +1074,7 @@ def env_options(environ=None) -> dict:
     environment by default, set: `ROW_PADDING_ENV`, `GATHER_ROWS_ENV` (or at
     ``pad``), `MOE_IMBALANCE_ENV` and `UNEVEN_ROWS_ENV` at ``1`` (the last two
     with `MOE_MIN_SPREAD_ENV`'s share), `GRAPH_TOKENS_ENV` and
-    `GRAPH_QUERY_CACHED_ENV` at ``1``, the
+    `GRAPH_QUERY_CACHED_ENV` at ``1``, `PREFILL_EAGER_ENV` at ``1``, the
     `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
     `MOE_FOLDS_ENV` cells, the `PEER_TOKENS_ENV` and
     `DRAFT_PEER_TOKENS_ENV` rungs, the `SHORT_PROPOSE_ENV` token count,
@@ -1076,6 +1134,8 @@ def env_options(environ=None) -> dict:
         if not 0 < k < math.inf:
             raise ValueError(f"{PREFILL_PHASE_MAX_ENV}={phase} is not a positive blend")
         out["phase_max"] = k
+    if _switch(env, PREFILL_EAGER_ENV):
+        out["prefill_eager"] = True
     if spread is not None and not {"moe_imbalance", "uneven_rows"} & set(out):
         raise ValueError(
             f"{MOE_MIN_SPREAD_ENV} is moe_imbalance's and uneven_rows'; set "
@@ -2433,14 +2493,14 @@ STORE_LAWS = {
     "LOOKUP": ("lookup_s", "keys", "elapsed_ms", ()),
 }
 #: The entry's fields a pipelined prefill's ranks may each state apart, the
-#: server's `atom.compass.kv.mooncake_store_server.PER_RANK`; stated here, as
+#: server's `compass.engines.atom.kv.mooncake_store_server.PER_RANK`; stated here, as
 #: this package imports nothing from the engine.
 STORE_PER_RANK = ("chunk_bytes", "save_slots", "load_slots", "store_s", "load_s")
 
 
 def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     """The run file's ``lmcache_offload`` entry, fitted on the server logs of
-    real runs `logs`, each at `OFFLOAD_PROFILE` (`atom.compass.kv.lmcache_offload`),
+    real runs `logs`, each at `OFFLOAD_PROFILE` (`compass.engines.atom.kv.lmcache_offload`),
     and its report.
 
     ``chunk_size`` and ``chunk_bytes`` are what each worker logs at its start,
@@ -2458,7 +2518,7 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     report.
 
     Logs whose workers keep Kimi-K3's state tier give the entry's state fields
-    (`atom.compass.kv.lmcache_offload.STATE_FIELDS`) too, and logs that differ
+    (`compass.engines.atom.kv.lmcache_offload.STATE_FIELDS`) too, and logs that differ
     in whether they keep one, or in a rank's image bytes, refuse:
     ``state_bytes`` is the image each state codec logs, and ``state_store_s``
     and ``state_load_s`` the p50 seconds of the state tier's copies that stored
@@ -2936,7 +2996,7 @@ def _fit_form(
     kept: str = "step",
     drops: bool = True,
     protect: np.ndarray | None = None,
-    phase: tuple | None = None,
+    phase: tuple | list[tuple] | None = None,
     weight=None,
 ) -> dict:
     """One form fitted by max-affine regression: step `i`'s label `y[i]` is the
@@ -2978,6 +3038,8 @@ def _fit_form(
     runner's phase-wise group rule (`PREFILL_PHASE_MAX_ENV`): each pass solves
     on the row `x_b + k mask (x_a - x_b)` of the priced rank `b` and the rank
     `a` holding the largest masked part, and settles only when both picks hold.
+    A list of such pairs, whose masks share no feature, waits for each phase
+    apart, on the rank that holds the largest of it (`_fit_eager`).
 
     Returns the solve's figures: `pick`, each step's rank, at a tie the rank
     of larger features (`priced_rank`, prices folded as a run folds them);
@@ -3016,17 +3078,25 @@ def _fit_form(
         return coef, cols
 
     if phase is not None:
-        blend, mask = phase[0], np.asarray(phase[1], dtype=np.float64)
+        phases = [
+            (blend, np.asarray(mask, dtype=np.float64))
+            for blend, mask in (phase if isinstance(phase, list) else [phase])
+        ]
 
         def apart(c):
-            return np.where(real, (flat @ (c * mask)).reshape(n, width), -np.inf)
+            """Each phase's part of every rank's price."""
+            return [
+                np.where(real, (flat @ (c * mask)).reshape(n, width), -np.inf)
+                for _, mask in phases
+            ]
 
         def price(c):
-            a = apart(c)
-            own = np.where(real, (flat @ c).reshape(n, width), -np.inf)
-            return np.where(
-                real, own + blend * (a.max(axis=1, keepdims=True) - a), -np.inf
-            )
+            total = np.where(real, (flat @ c).reshape(n, width), -np.inf)
+            for (blend, _), a in zip(phases, apart(c)):
+                total = np.where(
+                    real, total + blend * (a.max(axis=1, keepdims=True) - a), -np.inf
+                )
+            return total
 
     else:
 
@@ -3062,15 +3132,19 @@ def _fit_form(
             if passes == FIT_PASSES:
                 return c, cols, on, passes, "limit"
             passes += 1
-            rows = x[steps, pick]
+            own = rows = x[steps, pick]
             if phase is not None:
-                held = apart(c).argmax(axis=1)
-                rows = rows + blend * mask * (x[steps, held] - rows)
+                held = [a.argmax(axis=1) for a in apart(c)]
+                for (blend, mask), h in zip(phases, held):
+                    rows = rows + blend * mask * (x[steps, h] - own)
             rows = rows[keep] / per(scale[keep])[:, None]
             full, solved = solve(rows, ((y - offset) / per(scale))[keep])
             same = (price(full).argmax(axis=1)[keep] == pick[keep]).all()
             if phase is not None:
-                same = same and (apart(full).argmax(axis=1)[keep] == held[keep]).all()
+                same = same and all(
+                    (a.argmax(axis=1)[keep] == h[keep]).all()
+                    for a, h in zip(apart(full), held)
+                )
             if same:
                 c, cols, on = full, solved, picked
             else:
@@ -3771,6 +3845,102 @@ def _fit_steps(
     return solved
 
 
+def _eager_steps(run, buckets) -> dict[int, frozenset[int]]:
+    """The steps of `run`, one run's ranks' samples, whose group prefilled them
+    eagerly (`token_bucket` 0 at `buckets`), each to the ranks that ran it as a
+    dummy forward."""
+    steps = {
+        s.step
+        for rank in run
+        for s in rank
+        if not s.cut and s.view.prefill and token_bucket(s.view, buckets) == 0
+    }
+    dummies = [rank[0].dummies for rank in run]
+    return {
+        n: frozenset(r for r, d in enumerate(dummies) if n in d) for n in sorted(steps)
+    }
+
+
+def _eager_design(names) -> tuple[tuple[str, ...], list, object]:
+    """The features of the eager vector of a prefill vector of `names`, all but
+    `NOT_EAGER`; its phases, as `_fit_form` takes them; and what gives a rank's
+    counts of the features from its row's counts of `names`: a rank `idle` at
+    the step, its dummy forward's, finishes no prompt, so it has no count of a
+    tail's features, as the backend prices it."""
+    features = tuple(f for f in names if f not in NOT_EAGER)
+    phases = [
+        (1.0, [float(f in phase) for f in features])
+        for phase in EAGER_PHASES
+        if any(f in phase for f in features)
+    ]
+    at = [(names.index(f), f in EAGER_PHASES[1]) for f in features]
+
+    def counts(row, idle: bool) -> tuple:
+        return tuple(0 if idle and tail else row[j] for j, tail in at)
+
+    return features, phases, counts
+
+
+def _eager_prices(vector: dict, rows: Mapping, idle) -> dict:
+    """An eager step's ranks priced by the eager vector of the prefill `vector`:
+    {rank: (its counts of the eager vector's features, its own seconds, what it
+    waits for its group's longest of each phase)} of `rows`, {rank: its counts
+    of `vector`'s features}, the ranks `idle` running the step as dummies."""
+    features, phases, counts = _eager_design(list(vector["coefficients"]))
+    coef = np.array([vector[EAGER_KEY]["coefficients"][f] for f in features])
+    mine = {rank: counts(row, rank in idle) for rank, row in rows.items()}
+    seconds = np.array(list(mine.values())) * coef
+    parts = seconds @ np.array([mask for _, mask in phases]).T
+    waits = (parts.max(axis=0) - parts).sum(axis=1)
+    return {
+        rank: (count, float(own), float(wait))
+        for (rank, count), own, wait in zip(mine.items(), seconds.sum(axis=1), waits)
+    }
+
+
+def _fit_eager(steps, ran, vector: dict) -> dict:
+    """The eager vector of the prefill `vector`, fitted on `steps`, each step its
+    ranks' `fit` rows in rank order: on those `ran`, each run's `_eager_steps`,
+    names, `_fit_form` with the group waiting for each of `EAGER_PHASES` apart,
+    as the runner charges it. One vector over these steps and the ones a token
+    graph replays trades one kind off against the other, and the max over the
+    ranks' sums misses the wait: on wuhuikx/LLM-Booster#752's cell B
+    (DeepSeek-V4.1, P at DP2 EP2) the scaled MAD of the eager steps falls from
+    1.87% to 1.07%, and on records left out of the fit from 1.85% to 1.26%."""
+    features, phases, counts = _eager_design(list(vector["coefficients"]))
+    mine, kept = [], np.zeros(0, dtype=bool)
+    for step in steps:
+        idle = ran[step[0][0]].get(step[0][4])
+        if idle is not None:
+            rows = enumerate(step)
+            mine.append([(*r[:2], counts(r[2], i in idle), *r[3:]) for i, r in rows])
+    if mine:
+        solved = _fit_steps(mine, features, lambda r: r[2], phase=phases)
+        kept = solved["keep"]
+    if kept.sum() <= len(features):
+        raise ValueError(f"{int(kept.sum())} steps for {len(features)} coefficients")
+    points = [r[2] for r, keep in zip(solved["rows"], kept) if keep]
+    axes = list(hull_axes(features))
+    return {
+        "coefficients": dict(zip(features, map(float, solved["coef"]))),
+        "hull": _hull(
+            np.array(points, dtype=np.float64)[:, axes],
+            tuple(features[i] for i in axes),
+        ),
+        "fit": {
+            "samples": int(kept.sum()),
+            "dropped": int((~kept).sum()),
+            "condition": solved["condition"],
+            "centre": solved["centre"],
+            "mad": solved["mad"],
+            "zero": solved["zero"],
+            "all_rows": solved["all_rows"],
+            "passes": solved["passes"],
+        },
+        **{k: vector[k] for k in COUNTED_BY if k in vector},
+    }
+
+
 def _serial(samples, options) -> bool:
     """Whether the prefill vector adds `serial_moe_rows`: as `options` states,
     else when the group split some data-parallel prefill step of `samples`;
@@ -3827,6 +3997,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     its solve the slower steps a
     `PEER_SHARE` column marks on some rank (`_fit_form`'s `protect`); its
     `fit` then counts under `peer_tail` those kept past the MAD band.
+    `prefill_eager`, false by default, adds to it the vector of the steps its
+    group ran eagerly (`_eager_apart`, `_fit_eager`).
     `propose_tokens`, false by default, adds `tokens` to the draft law's
     `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
     `propose_query_cached`, only with it, `query_cached` after `tokens`
@@ -3853,6 +4025,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     share = not draft and _share(options)
     keep_tail = not draft and _keep_peer_tail(options)
     blend = None if draft else (options or {}).get("phase_max")
+    apart = not draft and _eager_apart(options)
     kda = not draft and _kda(options)
     cols = _columns(options, draft)
     select = (not draft and (options or {}).get("moe_select")) or MOE_SELECTS[0]
@@ -4163,16 +4336,21 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     vector["ranks"] = dp
                 if (spread := _min_spread(cols)) is not None:
                     vector["min_spread"] = spread
+                if apart:
+                    ran = [_eager_steps(run, buckets) for run in runs.values()]
+                    try:
+                        vector[EAGER_KEY] = _fit_eager(steps, ran, vector)
+                    except (ValueError, QhullError) as e:
+                        law["unfitted"][EAGER_KIND] = str(e).splitlines()[0]
                 law["prefill"] = vector
             else:
                 law["decode"][k] = vector
-    vectors = [("prefill", law.get("prefill")), *law["decode"].items()]
     report = {
         "provenance": [
             {k: v for k, v in run[0][0].provenance.items() if k != "requests"}
             for run in runs.values()
         ],
-        "vectors": {k: {**v["fit"], "hull": v["hull"]} for k, v in vectors if v},
+        "vectors": {k: {**v["fit"], "hull": v["hull"]} for k, v in _vectors(law)},
         "held_out": {},
     }
     middle = bool((options or {}).get("draft_middle"))
@@ -4211,6 +4389,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     return law, report
 
 
+def _vectors(law: dict) -> list[tuple[str, dict]]:
+    """The prefill, eager and decode vectors `law` holds, each under its name."""
+    prefill = law.get("prefill") or {}
+    named = [("prefill", prefill), (EAGER_KIND, prefill.get(EAGER_KEY))]
+    return [(k, v) for k, v in [*named, *law["decode"].items()] if v]
+
+
 def fit_copy_contention(
     samples, extra, options, law: dict, tracked, directories
 ) -> tuple[dict, dict]:
@@ -4219,11 +4404,12 @@ def fit_copy_contention(
     its report: `copy_contention.fit` over every prefill step of `samples` and
     of `extra`, records only this fit prices (``--contention-run``), each
     step's label (less its draft-KV pass, as `fit` labels it) against each
-    rank's row priced by the law's prefill vector, plus its contention over
-    the copies its record states on that rank (`copy_contention.record_copies`,
-    from the record directory `directories` names by run). The rows are
-    `fit`'s, under the same `options`, the eager and serial columns as
-    `samples` give them."""
+    rank's row priced by the law's prefill vector, or on a step its eager
+    vector prices by that one, with the rank's waits (`_eager_prices`), plus
+    its contention over the copies its record states on that rank
+    (`copy_contention.record_copies`, from the record directory `directories`
+    names by run). The rows are `fit`'s, under the same `options`, the eager
+    and serial columns as `samples` give them."""
     from compass.pricing.step import copy_contention
 
     if not law.get("prefill"):
@@ -4254,15 +4440,17 @@ def fit_copy_contention(
         for s in [*samples, *extra]
     ]
     steps, per_run = [], {}
+    apart = EAGER_KEY in law["prefill"]
     for run, ranks in _runs(every, dp).items():
         copies = copy_contention.record_copies(directories[run], tracked)
         got, _, _ = _groups(ranks, form, **grouping)
+        ran = _eager_steps(ranks, grouping["buckets"]) if apart else {}
         n = 0
         for group in got:
             first = next(iter(group.values()))
             if first[0] != "prefill":
                 continue
-            priced = []
+            prices = {}  # by rank, its own seconds and what it waits for its group
             for rank, row in group.items():
                 x = np.asarray(row[1], dtype=np.float64)
                 if len(x) != len(coef):
@@ -4270,9 +4458,16 @@ def fit_copy_contention(
                         f"{run} step {first[3]}: a prefill row of {len(x)} features "
                         f"against the law's {len(coef)} ({', '.join(names)})"
                     )
-                price = float(x @ coef)
-                bytes_ = copy_contention.record_columns(copies, rank, first[3], price)
-                priced.append((price, bytes_ or {}))
+                prices[rank] = float(x @ coef), 0.0
+            if first[3] in ran:
+                rows = {rank: row[1] for rank, row in group.items()}
+                eager = _eager_prices(law["prefill"], rows, ran[first[3]])
+                prices = {rank: (own, wait) for rank, (_, own, wait) in eager.items()}
+            priced = []
+            for rank, (own, wait) in prices.items():
+                # The copies that meet the forward run in the window it runs itself.
+                bytes_ = copy_contention.record_columns(copies, rank, first[3], own)
+                priced.append((own + wait, bytes_ or {}))
             steps.append((first[2], priced))
             n += 1
         per_run[str(directories[run])] = n
@@ -4529,12 +4724,15 @@ def _fold_laws(samples, options, seed, draft: bool = False):
         yield run, ranks, fit(others, options, seed, draft)[0]
 
 
-def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None):
+def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=None):
     """Each step of each run, warm steps left out, priced as its costliest rank
     by the law fitted on the other runs, `folds`' when given, else
     `_fold_laws`', under `draft` as `fit` fits a draft law: (run, vector,
     band, that rank's (counts, context, tokens, dummies), relative error), the
-    error nan where that law has no vector; `counts` with its `peer_tokens`."""
+    error nan where that law has no vector; `counts` with its `peer_tokens`.
+    `whole`, `fit`'s law on every run, fitted here when None, names the warm
+    steps, and a step its eager vector prices is `EAGER_KIND`'s: priced by the
+    other runs' eager vector, each rank with its waits (`_eager_prices`)."""
     form = _options(options)[0]
     options = {
         **(options or {}),
@@ -4544,11 +4742,13 @@ def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None
         "peer_share": _share(options),
         "kda": _kda(options),
     }
-    if warm is None:
-        warm = fit(samples, options, seed, draft)[0]["warm_steps"]
+    if whole is None:
+        whole = fit(samples, options, seed, draft)[0]
+    warm, apart = whole["warm_steps"], EAGER_KEY in (whole.get("prefill") or {})
     folds = _fold_laws(samples, options, seed, draft) if folds is None else folds
     for i, (run, ranks, law) in enumerate(folds):
         routing = _law_routing(law)
+        ran = _eager_steps(ranks, _buckets(options)) if apart else {}
         for group in _groups(
             ranks,
             form,
@@ -4568,13 +4768,21 @@ def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None
                 continue
             vector = law["decode"].get(key) if key != "prefill" else law.get(key)
             mine = [(r[1], *r[4:8]) for r in group.values()]
-            price, error = [c[1] for c, *_ in mine], float("nan")
-            if vector is not None:
+            price, error, name = [c[1] for c, *_ in mine], float("nan"), key
+            if step in ran:
+                name = EAGER_KIND
+                if EAGER_KEY in (vector or {}):
+                    rows = {rank: r[1] for rank, r in group.items()}
+                    eager = _eager_prices(vector, rows, ran[step]).values()
+                    mine = [(c, *m[1:]) for (c, *_), m in zip(eager, mine)]
+                    price = [own + wait for _, own, wait in eager]
+                    error = max(price) / seconds - 1.0
+            elif vector is not None:
                 c = list(vector["coefficients"].values())
                 price = [float(np.dot(c, _counts(vector, routing, *m))) for m in mine]
                 error = max(price) / seconds - 1.0
             top = mine[priced_rank({j: (p, mine[j][0]) for j, p in enumerate(price)})]
-            yield run, key, _band(key, top[0]), top, error
+            yield run, name, _band(key, top[0]), top, error
 
 
 def _row_rungs(rungs, groups=None) -> list:
@@ -4852,7 +5060,7 @@ def mark_held_out(
     folds = list(_fold_laws(samples, options, seed, draft))
     rows = [
         r
-        for r in _held_out(samples, options, seed, law["warm_steps"], draft, folds)
+        for r in _held_out(samples, options, seed, law, draft, folds)
         if not math.isnan(r[4])
     ]
     if not draft:
@@ -4860,9 +5068,9 @@ def mark_held_out(
     for run in dict.fromkeys(r[0] for r in rows):
         report["held_out"][run] = _bands([r for r in rows if r[0] == run])
     routing = _law_routing(law)
-    for key, vector in [("prefill", law.get("prefill")), *law["decode"].items()]:
+    for key, vector in _vectors(law):
         mine = [r for r in rows if r[1] == key]
-        if vector is None or not mine:
+        if not mine:
             continue
         points = [_counts(vector, routing, *r[3]) for r in mine]
         names = tuple(vector["coefficients"])
@@ -5031,16 +5239,9 @@ def engine_config(records) -> dict:
 
 
 def stated_buckets(record) -> list | None:
-    """The prefill token-graph buckets the record `record` (`dp<r>.jsonl`) states:
-    its engine file's, else its host key's graph sets'; None where neither does."""
-    engine = Path(record).with_suffix(".engine.json")
-    raw = json.loads(engine.read_text()) if engine.exists() else {}
-    if PREFILL_BUCKETS in raw:
-        return raw[PREFILL_BUCKETS]
-    key = Path(record).with_suffix(".key.json")
-    stated = key.exists() and json.loads(key.read_text())
-    graphs = step_features.stated(step_launch.ENGINE, stated)[1]
-    return None if graphs is None else graphs["token"]["prefill"]
+    """The prefill token-graph buckets the ATOM record `record` (`dp<r>.jsonl`)
+    states (`records.stated_buckets`)."""
+    return record_buckets(record, step_launch.ENGINE)
 
 
 def recorded_level(record) -> dict:
@@ -5128,7 +5329,7 @@ def offload_main(argv) -> None:
     """``offload LOG... --out ENTRY [--master-flags FLAGS --capacity-bytes
     BYTES]``: write `fit_offload`'s entry, and print each term with its fit."""
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.backends.step_linear_fit offload",
+        prog="python -m compass.pricing.step.step_linear_fit offload",
         description=fit_offload.__doc__.split("\n\n")[0],
     )
     parser.add_argument(
@@ -5245,7 +5446,8 @@ def figures_main(argv) -> None:
     The records must be the runs LAW states under `runs`, and are folded under
     their engine config as the command fits them, and under the `form` and
     `moe_routing` LAW states, a `--form` or `--moe-routing` that contradicts
-    them refusing, with `KDA`'s columns where its prefill vector has them. A law whose `sources` splits its vectors takes one source's
+    them refusing, with `KDA`'s columns and an eager vector where its prefill
+    vector has them. A law whose `sources` splits its vectors takes one source's
     at a time: `--source` names it, the records must be its `runs`, they are
     folded under `--form` and `--moe-routing`, as its provenance states them,
     and the figures, of the steps its `vectors` price, go under it; a source
@@ -5254,7 +5456,7 @@ def figures_main(argv) -> None:
     vector was fitted under refuse where the figures grade that vector, as
     do any under a law with no `sources` that names `padding` unfitted."""
     parser = _records_parser(
-        "python -m atom.compass.backends.step_linear_fit figures",
+        "python -m compass.pricing.step.step_linear_fit figures",
         figures_main.__doc__.split("\n\n")[0],
     )
     parser.add_argument("--law", required=True, help="the law file written into")
@@ -5291,6 +5493,7 @@ def figures_main(argv) -> None:
     options["draft_moe_routing"] = _law_routing(law.get("draft", {}))
     fitted_with = (law.get("prefill") or {}).get("coefficients", {})
     options["kda"] = tuple(f for f in KDA if f in fitted_with) or False
+    options["prefill_eager"] = EAGER_KEY in (law.get("prefill") or {})
     given = {s.provenance["run"] for s in samples}
     if differ := sorted(given ^ set(runs)):
         raise ValueError(
@@ -5327,7 +5530,7 @@ def pack_main(argv) -> None:
     whose document did not change is stored in the same bytes. A PATH whose
     name does not end in ``.json`` refuses, before any law is stored."""
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.backends.step_linear_fit pack",
+        prog="python -m compass.pricing.step.step_linear_fit pack",
         description=pack_main.__doc__.split("\n\n")[0],
     )
     parser.add_argument("paths", nargs="+", type=Path, help="law files or directories")
@@ -5354,7 +5557,7 @@ def main(argv=None) -> None:
         pack_main(argv[1:])
         return
     parser = _records_parser(
-        "python -m atom.compass.backends.step_linear_fit", __doc__.split("\n\n")[0]
+        "python -m compass.pricing.step.step_linear_fit", __doc__.split("\n\n")[0]
     )
     parser.add_argument(
         "--out",

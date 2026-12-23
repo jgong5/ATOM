@@ -190,7 +190,7 @@ Under the roofline, every keyed or readings change is **readings**; host-side ch
 | Router `agentic` and `least_load` policies, `--dp-aware-pools`, `--session-id-headers`, `--session-affinity-ttl-secs`, `--session-affinity-max-entries`, `--session-parent-mode` | unverified | unverified | real atomesh code that nothing refuses, but no simulated run at this head has used it |
 | Router `--kv-events`, `--kv-storage-weight`, gRPC workers (`grpc://`), `--atom-grpc-session` | unverified | unverified | a simulated launch passes none of them, so their paths keep wall-clock code (`tests/compass/rust_router.py`); the #945 gRPC sims ran on local branches |
 | Router `power_of_two` | refused | refused | polls `/get_load` on wall time |
-| Router limiters (`--max-concurrent-requests`, `--rate-limit-tokens-per-second`); retries under a router LP | refused | refused | `scripts/compass/_lib.sh` `compass_sim_router_refusal`; every simulated launch also switches the health check and circuit breaker off |
+| Router limiters (`--max-concurrent-requests`, `--rate-limit-tokens-per-second`); retries under a router LP; a `--backend` (or `--runtime`) other than `atom`, or none (atomesh's default is SGLang's PD dispatch, which Compass does not simulate) | refused | refused | `scripts/compass/_lib.sh` `compass_sim_router_refusal`; every simulated launch also switches the health check and circuit breaker off |
 | Router `--request-timeout-secs`, `--prepare-queue-timeout-ms`, `--prepare-timeout-ms`, `--prepare-queue-capacity` | refused (deploy sets them) | refused | same |
 | Router CPU cost | not priced unless `COMPASS_ROUTER_QUEUE=1` (fitted queue) | not priced | `compass/tools/drive/router_queue.py` |
 | ATOM tree (digest) | calibration (re-key by owner ruling only) | readings (stale) | |
@@ -232,7 +232,7 @@ A run that starts is not a run that answers. The kinds:
    - neighbours on the device (no OOM, fragmentation or admission cliff from them).
 3. **Outside what the calibration saw.** Concurrency, context lengths, batch compositions or hit rates the
    records did not hold are extrapolated, never refused. Read the extrapolated share
-   (`python -m atom.compass.report.extrapolation OUT/runs/<point>`) and the coverage report. A decode law fitted
+   (`python -m compass.tools.report.extrapolation OUT/runs/<point>`) and the coverage report. A decode law fitted
    on P-bound 1P1D records reached only rungs ≤ 20-30; at c1280 3P1D it priced y 170k vs 524k real per GPU,
    and a designed decode calibration (rows 1-128) brought it to +2.1% (`evidence.md` §11).
 
@@ -315,7 +315,7 @@ Before trusting a delta, check the baseline:
 2. In sample: simulate the recorded configuration and workload, then
    `PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM` (per-metric errors, the real run's tail
    intervals, per-request paired E2E, hits).
-3. Where they part: `python -m atom.compass.report.split OUT` (per request: queue, prefill, kv_transfer,
+3. Where they part: `python -m compass.engines.atom.report.split OUT` (per request: queue, prefill, kv_transfer,
    decode); `compass.tools.parity.compare` on the real and simulated `steps/`.
 4. The trust table in `summary.json` / `report.html`: coverage report, seconds by method (estimated,
    unvalidated, declared, analytical), treatments, refusals, uncharged host terms, unmeasured hops, and the

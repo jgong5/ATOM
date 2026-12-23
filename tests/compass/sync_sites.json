@@ -366,16 +366,16 @@
    "mechanism_why": "installed only by a real run recording its steps (_record_host); a simulated run never installs it, and its streams go through HttpChannel"
   },
   {
-   "id": "compass/engines/atom/run/__init__.py::_stamp_intake.submitted::submit(self, fn, *args, **kwargs)::executor_handoff#0",
-   "file": "compass/engines/atom/run/__init__.py",
-   "symbol": "_stamp_intake.submitted",
-   "call": "submit",
-   "expr": "submit(self, fn, *args, **kwargs)",
-   "shape": "executor_handoff",
-   "peer": "thread",
-   "why": "a recorded real server's thread pool submit, which stamps the loop's CPU clock at the tokenizer pool job's submit and hands the job on as it was given",
+   "id": "compass/engines/atom/run/grpc_stamps.py::_Sliced.__await__::coro.send(sent)::p2p#0",
+   "file": "compass/engines/atom/run/grpc_stamps.py",
+   "symbol": "_Sliced.__await__",
+   "call": "coro.send",
+   "expr": "coro.send(sent)",
+   "shape": "p2p",
+   "peer": "none",
+   "why": "a recorded real server's gRPC admission or unary call, resumed by the task awaiting it, one run between two of its suspensions at a time, so each run is stamped with its own CPU; a generator's send, which parks nothing",
    "mechanism": "K9",
-   "mechanism_why": "installed only by a real run recording its steps (_record_host); a simulated run never installs it, and its pool jobs go through SimExecutor"
+   "mechanism_why": "installed only by a real run recording its steps (_record_host) once its gRPC server starts; a simulated run never installs it"
   },
   {
    "id": "compass/engines/atom/run/__init__.py::engine_loop::ask.join(10.0)::join#0",
@@ -560,9 +560,9 @@
    "mechanism_why": "a done future returns at once"
   },
   {
-   "id": "compass/engines/vllm/plugin.py::_frontend.submit::executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)::executor_handoff#0",
+   "id": "compass/engines/vllm/plugin.py::_renderer.submit::executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)::executor_handoff#0",
    "file": "compass/engines/vllm/plugin.py",
-   "symbol": "_frontend.submit",
+   "symbol": "_renderer.submit",
    "call": "executor.submit",
    "expr": "executor.submit(fn.func, *fn.args, *args, **fn.keywords, **kwargs)",
    "shape": "executor_handoff",
@@ -740,14 +740,14 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the summed queue only sets each rank's own host price"
   },
   {
-   "id": "compass/engines/atom/runner/overrides.py::history_phase_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
+   "id": "compass/engines/atom/runner/overrides.py::phase_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
    "file": "compass/engines/atom/runner/overrides.py",
-   "symbol": "history_phase_wait",
+   "symbol": "phase_wait",
    "call": "torch.distributed.all_reduce",
    "expr": "torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)",
    "shape": "collective",
    "peer": "process",
-   "why": "every data-parallel rank's worker takes the group's longest attention over cached history, on the group's CPU group, once per simulated step some rank prefills under COMPASS_PREFILL_PHASE_MAX",
+   "why": "every data-parallel rank's worker takes the group's longest seconds of each phase its step waits on (attention over cached history, a finishing prompt's tail), on the group's CPU group, once per simulated step some rank prefills under COMPASS_PREFILL_PHASE_MAX or a step law with an eager prefill vector",
    "mechanism": "K6",
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
   },

@@ -105,12 +105,21 @@ from pathlib import Path
 
 from compass.core.recording import write_whole
 from compass.cost.artifacts import ArtifactStore, Kind
-from compass.cost.records import RUN_FILE, RUN_JSON, STEPS, group_peaks
+from compass.cost.records import (
+    PREFILL_BUCKETS,
+    RUN_FILE,
+    RUN_JSON,
+    STEPS,
+    group_peaks,
+    group_rows,
+    stated_buckets,
+)
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
 from compass.engines.atom.features import tbo_split
-from compass.engines.atom.run import OP_GRAPH, PRICE_LIST, STEP_GRID, step_grid
+from compass.engines.atom.run import OP_GRAPH, STEP_GRID, step_grid
 from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
 
 PROG = "compass run"
@@ -397,17 +406,18 @@ def joined_atom_args(run: dict, atom_args, side) -> list[str]:
 def check(inputs, run: dict, atom_args) -> dict:
     """The coverage of the steps `inputs` hold by the step grid or the op
     graph's price list the run file `run` names, loaded under the config
-    `atom_args` resolve on its machine's device arch; an input that ran under
+    `atom_args` resolve on its machine's device arch, a prefill-decode run's
+    at that config's layout (`run.own_price_list`); an input that ran under
     other `SHAPING` fields refuses."""
-    if run.get(OP_GRAPH) and PRICE_LIST not in run:
+    machine = compass_run._machine(run)
+    store = ArtifactStore(run["store"])
+    config = _config(atom_args, machine.value("device.arch"))
+    if run.get(OP_GRAPH) and compass_run.own_price_list(run, config) is None:
         raise ValueError(
             "--coverage: the store holds no price_list at this run's key, so "
             "the op graph prices every leaf by its roofline and no step is "
             "covered; compass fit ops publishes one"
         )
-    machine = compass_run._machine(run)
-    store = ArtifactStore(run["store"])
-    config = _config(atom_args, machine.value("device.arch"))
     here = step_grid.keyed(config) | {name: getattr(config, name) for name in BOUNDS}
     steps = [s for name in inputs for s in _steps(name, store, here, config.enable_tbo)]
     if run.get(OP_GRAPH):
@@ -447,8 +457,9 @@ def op_coverage(backend, steps) -> dict:
     step out. A step the backend refuses is left out under ``step refused``.
     A line's `tbo_tokens`, the two-batch-overlap split its data-parallel
     group agreed, makes the step its rank's (`dp_rank`) two micro-batches;
-    its `group_max_tokens`, the most tokens a rank of the group ran, is the
-    step's, as a run's projection states it.
+    its `group_max_tokens`, the most tokens a rank of the group ran, and its
+    `group_rows`, the rows each rank's MoE gather sent, are the step's, as a
+    run's projection states them.
     Its `target_bs`, `draft_bs`, `draft_moe_rows` and `draft_rows` read its
     target and its drafter at the widths and rows they ran at, as a simulated
     run reads them."""
@@ -467,6 +478,7 @@ def op_coverage(backend, steps) -> dict:
             micro_batch_tokens=split and tuple(map(tuple, split)),
             dp_rank=split and line.get("dp_rank"),
             group_max_tokens=line.get("group_max_tokens"),
+            group_rows=line.get("group_rows"),
         )
         try:
             cost = backend.price(view)
@@ -501,9 +513,12 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     engine states other `SHAPING` fields than `here` refuses, naming each.
     Whatever a line states, its `tbo_tokens` is, under two-batch overlap
     (`tbo`, ATOM's `enable_tbo`), the split `features.tbo_split` agrees over every
-    rank's line at that step, one rank's included, else None; and its
-    `group_max_tokens`, in a DP group, the most tokens a rank's line runs at
-    that step (`records.group_peaks`), else None."""
+    rank's line at that step, one rank's included, else None; and, in a DP
+    group, its `group_max_tokens`, the most tokens a rank's line runs at
+    that step (`records.group_peaks`), and its `group_rows`, the rows each
+    rank's MoE gather sends there under the prefill token-graph buckets its
+    rank 0 states (`records.group_rows`, `records.stated_buckets`; a store
+    entry's engine member's), else None."""
     path = Path(name)
     if (path / RUN_JSON).is_file():
         records = {
@@ -539,10 +554,19 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
     ran = ([s for s in r.values() if "rows" in s] for r in at.values())
     peaks = group_peaks(ran) if len(at) > 1 else {}
+    buckets, sent = None, {}
+    if len(records) > 1 and (path / RUN_JSON).is_file():
+        buckets = stated_buckets(path / STEPS / f"dp{min(records)}.jsonl", ENGINE)
+    elif len(records) > 1:
+        buckets = json.loads(records[min(records)][1]).get(PREFILL_BUCKETS)
+    if len(records) > 1:
+        sent = group_rows([list(r.values()) for r in at.values()], buckets, tbo)
     return [
         (
             f"{name} dp{rank} step {n}",
-            line | {"tbo_tokens": splits.get(n), "group_max_tokens": peaks.get(n)},
+            line
+            | {"tbo_tokens": splits.get(n), "group_max_tokens": peaks.get(n)}
+            | {"group_rows": sent.get(n) if len(at) > 1 else None},
         )
         for rank, steps in at.items()
         for n, line in steps.items()

@@ -381,7 +381,7 @@ compass_atomesh() {
     local out
     export ATOMESH=${ATOMESH:-$1/atom/mesh/target/release/atomesh}
     export PATH=$(dirname -- "$ATOMESH"):$PATH
-    out=$(python -c 'import sys; from atom.compass.run import router_binary; router_binary(sys.argv[1])' \
+    out=$(python -c 'import sys; from compass.engines.atom.run import router_binary; router_binary(sys.argv[1])' \
         "$ATOMESH" 2>&1) || { WHY="ATOMESH, ${out##*$'\n'}"; return 92; }
 }
 
@@ -589,24 +589,27 @@ compass_cargo_lock() {
 }
 
 # The CPU gates' default pytest process counts: gate_cpu.sh runs tests/compass
-# as DEFAULT_SHARDS processes and the rest of tests/ as DEFAULT_REST_SHARDS
-# more; gate_targeted.sh runs its selection in as many as both.
-DEFAULT_SHARDS=16
+# as DEFAULT_SHARDS processes, the rest of tests/ as DEFAULT_REST_SHARDS more
+# and tests/compile_only as DEFAULT_COMPILE_SHARDS more; gate_targeted.sh runs
+# its selection in as many as the first two.
+DEFAULT_SHARDS=32
 DEFAULT_REST_SHARDS=4
+DEFAULT_COMPILE_SHARDS=3
 
-# compass_pack TABLE N FILE...: prints "<process> <file>" for each FILE, dealt
-# to processes 0..N-1 longest first, each to the process with the fewest
-# seconds so far by TABLE (cpu_gate_durations.txt), then the fewest files. An
-# unlisted file, or every file when TABLE is unreadable, counts 0.
+# compass_pack TABLE N FILE...: prints "<process> <unit>" for each unit of each
+# FILE, the file or, where TABLE (cpu_gate_durations.txt) splits it, each of its
+# tests that TABLE names (gate_units.py), dealt to processes 0..N-1 longest
+# first, a group of units together, each to the process with the fewest
+# seconds so far by TABLE, then the fewest units. An unlisted file, or every
+# file when TABLE is unreadable, counts 0. Fails, under the caller's pipefail,
+# when gate_units.py does.
 compass_pack() {
     local table=$1 n=$2
     shift 2
-    printf '%s\n' "$@" |
-        awk -v table="$table" 'BEGIN { while ((getline l < table) > 0) if (split(l, a, " ") == 2 && a[1] !~ /^#/) t[a[2]] = a[1] }
-            { print ($0 in t ? t[$0] : 0), $0 }' |
+    python "$(dirname -- "${BASH_SOURCE[0]}")/gate_units.py" price "$table" "$@" |
         sort -k1,1gr -k2,2 |
         awk -v n="$n" '{ m = 0; for (i = 1; i < n; i++) if (s[i] < s[m] || (s[i] == s[m] && c[i] < c[m])) m = i
-            s[m] += $1; c[m]++; print m, $2 }'
+            s[m] += $1; c[m]++; for (i = 2; i <= NF; i++) print m, $i }'
 }
 
 # compass_own SUFFIX BASETEMP: sets OWN to the caller's pytest arguments, ARGS,
@@ -748,11 +751,16 @@ fi
 
 # compass_sim_router_refusal LP WORD...: why a simulated router refuses its
 # `atomesh launch` arguments WORD..., or nothing. LP is 1 where the router runs
-# as LP `router`, whose retry resends a request under its first seq.
+# as LP `router`, whose retry resends a request under its first seq. Its
+# backend (`--backend`, alias `--runtime`) must be `atom`: atomesh defaults to
+# `sglang`, and Compass simulates ATOM's PD dispatches alone.
 compass_sim_router_refusal() {
-    local lp=$1 word why
+    local lp=$1 word prev= why backends=()
     shift
     for word; do
+        [[ $prev != --backend && $prev != --runtime ]] || backends+=("$prev $word")
+        [[ $word != --backend=* && $word != --runtime=* ]] || backends+=("${word%%=*} ${word#*=}")
+        prev=$word
         case ${word%%=*} in
         --prefill | --decode)
             echo "the router's arguments carry ${word%%=*}, a worker more for a simulated router to choose"
@@ -773,6 +781,16 @@ compass_sim_router_refusal() {
             fi ;;
         esac
     done
+    if ((${#backends[@]} == 0)); then
+        echo "the router's arguments carry no --backend, so atomesh runs SGLang's PD dispatch, which Compass does not simulate: give --backend atom"
+        return
+    fi
+    for word in "${backends[@]}"; do
+        if [[ ${word#* } != atom ]]; then
+            echo "the router's arguments carry $word, a PD dispatch Compass does not simulate: give --backend atom"
+            return
+        fi
+    done
     if ((lp)) && [[ " $* " != *" --disable-retries "* ]]; then
         why="carry --dp-aware"
         [[ " $* " == *" --dp-aware "* ]] || why="choose among a side's instances as LP router"
@@ -786,8 +804,8 @@ compass_sim_router_refusal() {
 # names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
-from atom.compass.drive.serve import ON_ARCH
-from atom.compass.runner.overrides import build_arch
+from compass.engines.atom.drive.serve import ON_ARCH
+from compass.engines.atom.runner.overrides import build_arch
 run = json.load(open(sys.argv[1]))
 "machine" in run and print(*ON_ARCH, build_arch(run))' "$1"
 }
@@ -833,8 +851,8 @@ except (GpuRefusal, argparse.ArgumentTypeError) as refused:
 # PTL or READINGS is unset.
 compass_machine() {
     python3 -c 'import json, sys
-from atom.compass.artifacts import ArtifactStore
-from atom.compass.fit.device import compose
+from compass.cost.artifacts import ArtifactStore
+from compass.cost.spec.fit_device import compose
 device, ptl, readings, stack, out = sys.argv[1:]
 spec = compose(device, ArtifactStore(readings), ptl, stack or None)
 open(out, "w").write(json.dumps(spec.echo()))' \

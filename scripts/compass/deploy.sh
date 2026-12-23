@@ -52,7 +52,9 @@
 #                  (`runfile.deployment`). run refuses --prefill and --decode, a worker more to
 #                  choose, and --max-concurrent-requests and
 #                  --rate-limit-tokens-per-second, a limiter on the wall
-#                  clock; it sets --request-timeout-secs,
+#                  clock, and a --backend (or --runtime) other than atom, or
+#                  none: atomesh's default is SGLang's, and Compass simulates
+#                  ATOM's PD dispatches alone; it sets --request-timeout-secs,
 #                  --prepare-queue-timeout-ms, --prepare-timeout-ms and
 #                  --prepare-queue-capacity
 #                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS; with
@@ -72,7 +74,7 @@
 #   SEED           the router LP's seed (default 20260707, client.sh's)
 #   COMPASS_ROUTER_SEED_FROM_ORDER
 #                  1: with COMPASS_HARNESS_SEND_ORDER_SEED set, the router
-#                  LP's seed is atom.compass.drive.router_seed's draw of SEED
+#                  LP's seed is compass.tools.drive.router_seed's draw of SEED
 #                  and that seed, so each send order seed also draws the
 #                  router's tie-breaks; unset or 0, or with no send order
 #                  seed, the router LP's seed is SEED (any other value exits 2)
@@ -361,7 +363,7 @@ RUN_FILE= CLOCK=
 [[ $cmd == record ]] || RUN_FILE=$OUT/run_file.json
 ROUTER_SEED=${SEED:-20260707}
 if [[ -n $ROUTER_LP ]]; then
-    ROUTER_SEED=$(cd / && python3 -m atom.compass.drive.router_seed "$ROUTER_SEED") || bad "SEED=${SEED:-} is no router seed"
+    ROUTER_SEED=$(cd / && python3 -m compass.tools.drive.router_seed "$ROUTER_SEED") || bad "SEED=${SEED:-} is no router seed"
 fi
 # The ports, all held together so no two are the same: the router's and its
 # metrics', and each side's KV block. Simulated, both sides share one block of
@@ -373,12 +375,13 @@ fi
 ports=$(DEPLOY_KV_CHUNKED=$KV_CHUNKED python3 - $$ "$RUN_FILE" "$KV_LINK" "$ACROSS_NODES" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${picks[@]}" <<'EOF'
 import functools, json, os, random, socket, subprocess, sys
 from pathlib import Path
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.drive import router_queue, runfile, serve
-from atom.compass.drive.run import side_env
-from atom.compass.kv import fabric as compass_fabric
-from atom.compass.spec import SpecRefusal
+from compass.engines.atom import run as compass_run
+from compass.cost.artifacts import ArtifactRefusal
+from compass.tools.drive import router_queue
+from compass.engines.atom.drive import runfile, serve
+from compass.engines.atom.drive.run import side_env
+from compass.engines.atom.kv import fabric as compass_fabric
+from compass.cost.spec import SpecRefusal
 
 # Python names a program read from stdin <stdin>, a file that a process this
 # one spawns to resolve a side's config would run as its main, and not find.
@@ -530,7 +533,7 @@ trap 'stop_remote; kill $(jobs -p) 2>/dev/null || true' EXIT
 authority=
 if [[ $cmd == run ]]; then
     CLOCK=tcp://127.0.0.1:$CLOCK_PORT
-    python3 -m atom.compass.run --compass-run "$RUN_FILE" --compass-clock-endpoint "$CLOCK" \
+    python3 -m compass.engines.atom.run --compass-run "$RUN_FILE" --compass-clock-endpoint "$CLOCK" \
         >"$OUT/authority.log" 2>&1 &
     authority=$!
     until (exec 3<>"/dev/tcp/127.0.0.1/$CLOCK_PORT") 2>/dev/null; do
@@ -570,7 +573,7 @@ print(json.dumps({**extra, **kv}))' "$kv" "${!side_extra}" "$SIM_KV_KEYS" "$cmd"
         "$OUT/$name.pid" "$ROOT/scripts/compass/_lib.sh" "$ROOT" "$ROOT" "$PWD" >"$OUT/$name.sh"
     # Its variables, after compass_env so they win, quoted so a JSON value arrives whole.
     ((${#vars[@]} == 0)) || printf ' %q' env "${vars[@]}" >>"$OUT/$name.sh"
-    printf ' %q' python3 -c 'from atom.compass.cli import main; main()' "${command[@]}" >>"$OUT/$name.sh"
+    printf ' %q' python3 -c 'from compass.tools.cli import main; main()' "${command[@]}" >>"$OUT/$name.sh"
     "${prefix[@]}" bash "$OUT/$name.sh" >"$OUT/$name.log" 2>&1 &
     pids[i]=$!
 }
@@ -610,7 +613,7 @@ if [[ $cmd == record ]]; then
         unset -n on
     done
 fi
-pair=(python3 -m atom.compass.drive.clock_pair "$OUT/clock_pairs.jsonl" --timeout "$PREFIX_S")
+pair=(python3 -m compass.tools.drive.clock_pair "$OUT/clock_pairs.jsonl" --timeout "$PREFIX_S")
 # The router's requests to each instance, and the wait on the router, go
 # direct, never through a proxy the environment names.
 hosts=127.0.0.1
@@ -637,7 +640,7 @@ if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
     # URL's frontend LP.
     order=$(python3 - "$RUN_FILE" "$NP" "${urls[@]}" <<'EOF'
 import json, sys
-from atom.compass.run import worker_order
+from compass.engines.atom.run import worker_order
 
 run_file, np_, *urls = sys.argv[1:]
 url = {"P": urls[: int(np_)], "D": urls[int(np_) :]}
@@ -664,7 +667,7 @@ compass_wait_up router $R "http://127.0.0.1:$ROUTER_PORT/v1/models"
 # its routes need, each instance's DP ranks: one that counted fewer fails each
 # request on a rank registered later after its relay is stamped.
 if [[ -n $RUN_FILE && " ${router[*]} " == *" --dp-aware "* ]]; then
-    why=$(python3 -m atom.compass.drive.router_workers "$RUN_FILE" "$OUT/router.log" 2>&1) || fail "$why"
+    why=$(python3 -m compass.tools.drive.router_workers "$RUN_FILE" "$OUT/router.log" 2>&1) || fail "$why"
 fi
 # A stop from here on, one server.json's reader sends included, also stops the
 # prefill instances, so the wait below ends even when the stop comes before it:
@@ -757,18 +760,18 @@ for line in held:
     if port != "-":
         run["instances"][-1]["handshake_port"] = int(port)
 if os.path.exists(out + "/run_file.json"):
-    from atom.compass.run import what_if
+    from compass.engines.atom.run import what_if
     run["run_file"] = json.load(open(out + "/run_file.json"))
     run["what_if"] = what_if(run["run_file"])
 open(out + "/run.json.part", "w").write(json.dumps(run))' \
     "$OUT" "$KV_LINK" "$ACROSS_NODES" "${#instances[@]}" "${instances[@]}" "${#ARGV[@]}" "${ARGV[@]}" "${ROUTER[@]}"
 mv "$OUT/run.json.part" "$OUT/run.json"
 if [[ -s $OUT/artifacts/client_run.json ]]; then
-    (cd / && python3 -m atom.compass.report.split "$OUT") ||
-        { echo "deploy: split: atom.compass.report.split exited $?" >&2; rc=1; }
-    (cd / && python3 -m atom.compass.report.prometheus "$OUT") ||
-        echo "deploy: prometheus: atom.compass.report.prometheus exited $?" >&2
-    (cd / && python3 -m atom.compass.report.html "$OUT") ||
-        { echo "deploy: report: atom.compass.report.html exited $?" >&2; rc=1; }
+    (cd / && python3 -m compass.engines.atom.report.split "$OUT") ||
+        { echo "deploy: split: compass.engines.atom.report.split exited $?" >&2; rc=1; }
+    (cd / && python3 -m compass.tools.report.prometheus "$OUT") ||
+        echo "deploy: prometheus: compass.tools.report.prometheus exited $?" >&2
+    (cd / && python3 -m compass.tools.report.html "$OUT") ||
+        { echo "deploy: report: compass.tools.report.html exited $?" >&2; rc=1; }
 fi
 exit $rc

@@ -21,6 +21,7 @@ it would.
 """
 
 import functools
+import inspect
 import math
 import threading
 
@@ -60,8 +61,6 @@ def general() -> None:
     from sglang.srt.managers import io_struct
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
-    HookRegistry.register(CONTROLLER_INIT, check_dispatch, HookType.BEFORE)
-
     # A pickled frame goes out on pyzmq's own socket, past its channel's stamp:
     # a run's sockets carry SGLang's msgpack frames, whatever the environment.
     io_struct._USE_PICKLE_IPC = False
@@ -75,6 +74,7 @@ def general() -> None:
         "sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup",
         lambda server_args: None,
     )
+    around("sglang.srt.entrypoints.http_server._setup_and_run_http_server", _serve)
     # SGLang binds threads only where the device is "cpu": the GPU serve a run
     # models binds none, and only `Platform.device_type` makes this one bind.
     replace(
@@ -90,13 +90,15 @@ def general() -> None:
         MANAGERS + "detokenizer_manager.DetokenizerManager.__init__",
         _lp(run, _detokenizer, _detokenizer_wired),
     )
-    controller = MANAGERS + "data_parallel_controller.DataParallelController."
-    around(controller + "__init__", _lp(run, _controller, _controller_wired))
-    replace(controller + "event_loop", _controller_loop)
+    around(CONTROLLER_INIT, _lp(run, _controller, _controller_wired))
+    replace(
+        MANAGERS + "data_parallel_controller.DataParallelController.event_loop",
+        _controller_loop,
+    )
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
 
 
-def check_dispatch(*args, **kwargs) -> None:
+def check_dispatch() -> None:
     """Refuse the DP controller's ``--load-balance-method`` unless the run's
     channels carry what it reads."""
     from sglang.srt.runtime_context import get_parallel
@@ -171,6 +173,8 @@ def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
 
 
 def _controller(run: dict, port_args):
+    # Refused here, before `_lp` connects the controller's LP to the clock.
+    check_dispatch()
     return LpId(CONTROLLER), {port_args.scheduler_input_ipc_name: "request"}
 
 
@@ -208,6 +212,23 @@ def _sock_recv(socket, flags: int = 0):
             raise zmq.Again()
         return msgpack_decode(socket.recv())
     return msgpack_decode(socket.recv(flags=flags))
+
+
+def _serve(orig, *args, **kwargs) -> None:
+    """SGLang's HTTP server, which under a run returns only after the run's
+    end; then the subprocess watchdog it was passed stops, as SGLang's own
+    SIGTERM shutdown stops it: `launch_server.py` next kills the schedulers,
+    which the watchdog would take for a crash and answer with SIGQUIT."""
+    bound = inspect.signature(orig).bind(*args, **kwargs).arguments
+    watchdog = bound.get("subprocess_watchdog")
+    if watchdog is None:
+        raise ValueError(
+            "SGLang's HTTP server was passed no subprocess_watchdog, which a run "
+            "stops at its end: left running, it answers the schedulers' exit with "
+            "SIGQUIT"
+        )
+    orig(*args, **kwargs)
+    watchdog.stop()
 
 
 def _init_tp_model_worker(self) -> None:

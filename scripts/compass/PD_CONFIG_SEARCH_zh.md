@@ -98,7 +98,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 5. 相信排序之前
 
-- **每一侧的外推占比。** 结果行的 `extrapolated share of steps` 统计所有 rank 上被 law 在支撑域之外定价的 step；`PYTHONPATH=$T python3 -m atom.compass.report.extrapolation OUT/runs/<point>` 按实例拆开，并给出每个组 step 的关键 rank。结果行的 `share per instance, beside its covered load` 和 `verdict on a side pair's laws, figures past 5%` 见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The results** 一条；其 law 没有任何 side pair 条目指名的一侧（如手工校准的一侧）显示 `covered unknown` 和 `-`。
+- **每一侧的外推占比。** 结果行的 `extrapolated share of steps` 统计所有 rank 上被 law 在支撑域之外定价的 step；`PYTHONPATH=$T python3 -m compass.tools.report.extrapolation OUT/runs/<point>` 按实例拆开，并给出每个组 step 的关键 rank。结果行的 `share per instance, beside its covered load` 和 `verdict on a side pair's laws, figures past 5%` 见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The results** 一条；其 law 没有任何 side pair 条目指名的一侧（如手工校准的一侧）显示 `covered unknown` 和 `-`。
 - **基准候选对照它的真实运行。** recipe 自己的形状在它的并发下有真实运行。若真实运行由 `deploy.sh record` 产生，`scripts/compass/one_real.py` 打印该点的误差。若由 recipe 自己的启动脚本产生，没有引擎录制：按窗口比较它和该点的 aiperf 导出，做法同完整案例的 `bin/errtab.py`。真实运行遇到故障时，比如 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），只比较故障之前的窗口。
 
 ## 6. 汇报
@@ -193,7 +193,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 - **冲突**保留用户的行为和 Compass 的钩子，两边各加各的就都保留。案例里：`protocol.py` 改用 Compass 的 time shim，Mooncake 连接器两边的常量都保留，MoE 和 kernel 文件取用户的。
 - **Compass 路径以外的文件**，按集成分支上改过它的提交分：只有 Compass 的提交，保留；只有其他提交，取用户的版本（`git checkout <commit> -- <file>`，用户树里没有的就删掉）；两类都有，保留 Compass 的部分，其余取用户的。后两类里，Compass 依赖的部分都保留。案例的依赖列在 ALIGNMENT.md 第 2 节：CAP-2（[#150](https://github.com/jgong5/ATOM/pull/150)）、路由的 fan-out 超时（[#478](https://github.com/jgong5/ATOM/pull/478)）、`--spec-decode-acceptance-rates`（[#1523](https://github.com/jgong5/ATOM/pull/1523)）、atomesh 构建戳（[#1153](https://github.com/jgong5/ATOM/pull/1153)）、offload 的 `lookup_would_defer` 时钟（[#3759](https://github.com/jgong5/ATOM/issues/3759)）、连接器工厂的延迟导入、V4.1 连接器拒绝的措辞、路由的 load guard 类型、agent-team 文档和测试。第三条命令什么都没列出的文件，是在某次合并的冲突解决里改的：案例的 `kv_store/scheduler.py` 只有 Compass 的时钟读取，保留。
-- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。按设计会失败的测试只有两种：测集成分支上退回用户版本、又不是 Compass 依赖的功能的测试，以及测头部 digest 下入库 laws 的测试。测 Compass 依赖部分的测试失败，说明对齐丢了这部分：把它加回来。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里、LP 运行时实跑代码之外修，digest 不变：案例的 `e24b6af82`、`33e0d1fdb` 和 `7c940caa2` 不在头部上，所以带同样功能的树需要类似的修改。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `atom.utils.clock` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
+- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。按设计会失败的测试只有两种：测集成分支上退回用户版本、又不是 Compass 依赖的功能的测试，以及测头部 digest 下入库 laws 的测试。测 Compass 依赖部分的测试失败，说明对齐丢了这部分：把它加回来。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里、LP 运行时实跑代码之外修，digest 不变：案例的 `e24b6af82`、`33e0d1fdb` 和 `7c940caa2` 不在头部上，所以带同样功能的树需要类似的修改。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `compass.core.runtime` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
 
 案例的每个判断都在 ALIGNMENT.md 第 2、4、5 节。对齐不用 GPU；案例的提交从 `a118d04b8` 到 `d235a70fb`，跨 3.5 小时。
 

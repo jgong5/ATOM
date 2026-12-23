@@ -16,7 +16,7 @@ on its wall time: the standard library's JSON and pydantic held 14.4% of the
   which for every body it decodes is ``json.loads``'s; ``json.loads`` reads or
   refuses any other. A relayed body is decoded once: the decoding
   `compass.core.loop.HttpChannel` made of it to read its stamp
-  (`atom.compass.carriers.decode_relayed`) comes in the request's scope, and
+  (`compass.core.carriers.decode_relayed`) comes in the request's scope, and
   the first reading of the same bytes takes it. A list of ids msgspec takes as
   non-negative ints is those ints, as pydantic returns them; pydantic coerces
   or refuses any other.
@@ -39,7 +39,7 @@ What a run is charged is unchanged: no charge reads the wall time these take.
 
 In a run whose run file sets ``ids_by_ref``, the prefill side hands ids that
 are non-negative ints within 64 bits to decode by reference: it writes them
-to a file in the run's directory (`atom.compass.run.ids_dir`) as the buffer
+to a file in the run's directory (`compass.engines.atom.run.ids_dir`) as the buffer
 of an array of unsigned ints, 32 bits each where they fit and else 64, after
 a header naming which (`_keep`), and puts ``[REF, pid, n, bytes]`` in their
 place, the file's name and the bytes of the ids' text, which the router
@@ -93,7 +93,7 @@ _IDS = list[Annotated[int, msgspec.Meta(ge=0)]]
 _ENCODE = msgspec.json.Encoder()
 
 #: The run's directory through which ids go by reference, which `install`
-#: sets (`atom.compass.run.ids_dir`); None for none.
+#: sets (`compass.engines.atom.run.ids_dir`); None for none.
 _DIR: str | None = None
 #: Whether this process reads a hand-off: a decode side's, which `install` sets.
 _TAKING = False
@@ -312,7 +312,7 @@ def install(side: str | None, ids_dir: str | None = None) -> None:
 
 def _servers() -> list:
     """ATOM's API server modules in this process: run as ``__main__``
-    (``python -m``, `atom.compass.drive.on_arch`), imported, or both."""
+    (``python -m``, `compass.engines.atom.drive.on_arch`), imported, or both."""
     found = {}
     for mod in (sys.modules.get("__main__"), sys.modules.get(SERVER)):
         if getattr(getattr(mod, "__spec__", None), "name", None) == SERVER:

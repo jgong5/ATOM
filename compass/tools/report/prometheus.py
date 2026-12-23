@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A simulated run's Prometheus report, ATOM's CI report over its series:
-`python -m atom.compass.report.prometheus OUT`
+`python -m compass.tools.report.prometheus OUT`
 
 OUT is a run's directory as `split` reads it. Each engine member and frontend
 LP of a simulated run wrote its series there as it handed in (`metrics.FILE`).
@@ -233,5 +233,5 @@ def _backfill(promtool: str, files: list, tsdb: Path) -> tuple:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: python -m atom.compass.report.prometheus OUT")
+        sys.exit("usage: python -m compass.tools.report.prometheus OUT")
     write(sys.argv[1])

@@ -26,10 +26,21 @@ from atom.utils.clock import (
     WrappedPoller,
     WrappedSocket,
     _Wakeup,
+    owner_poll,
 )
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
-from .test_lp_runtime import ENGINE, FRONTEND, IPC, OUT, REQ, FakeConn, _owner, _table
+from .test_lp_runtime import (
+    CTL,
+    ENGINE,
+    FRONTEND,
+    IPC,
+    OUT,
+    REQ,
+    FakeConn,
+    _owner,
+    _table,
+)
 
 
 @pytest.fixture
@@ -569,3 +580,27 @@ def test_outside_the_run_an_inline_receive_waits_on_the_socket(ctx):
     call(rt.next_event, math.inf)
     rt.end_run()  # the window closes at the +inf grant
     outside_the_run([("NER", math.inf, [])])
+
+
+def test_the_owners_poll_bound_is_essential_only_while_it_holds_work(ctx):
+    """The owner's poll over two channel sockets, nothing ever released: each
+    poll idles until its bound, a daemon deadline unless the owner holds work."""
+    rt, call = _rt(ENGINE, (0.1, {}), (0.2, {}))
+    pulls = [_pair(ctx, name, zmq.PUSH, zmq.PULL)[1] for name in ("req", "ctl")]
+    socks = [WrappedSocket(rt, pull, ch) for pull, ch in zip(pulls, (REQ, CTL))]
+    assert call(owner_poll, rt, socks, 100) == []
+    rt.holds_work = lambda: True
+    assert call(owner_poll, rt, socks, 100) == []
+    assert [m[1:4:2] for m in rt.conn.sent] == [(math.inf, 0.1), (0.2, 0.2)]
+    assert rt.now == 0.2
+
+
+def test_the_owners_poll_reads_no_socket_once_the_run_is_over(ctx):
+    """The run ends while the owner's poll idles with nothing released: the
+    poll returns none, its sockets last read before the +inf grant."""
+    rt, call = _rt(ENGINE, (math.inf, {}))
+    rx = WrappedSocket(rt, _pair(ctx, "req", zmq.PUSH, zmq.PULL)[1], REQ)
+    pull, reads = rx.pull, []
+    rx.pull = lambda: (reads.append(rt.now), pull())
+    assert call(owner_poll, rt, [rx], None) == []
+    assert rt.now == math.inf and reads == [0.0]

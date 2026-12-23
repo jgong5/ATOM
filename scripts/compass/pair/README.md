@@ -187,7 +187,7 @@ on inputs derived from its records (sections 7 and 8), each where the fits read 
 - `write_pair.py` writes the pair's `pair.json` into STORE as `pairs/<OUT's name>.json`, which no kind of the store
   reads and `compass/engines/atom/drive/reuse.py` finds by its `tokens`, the four laws' tokens, each side's step law then its
   host laws, prefill first, each resolved in STORE as `ArtifactStore.key_from_token` resolves it; `run_switches`, the
-  config's `run_switches`, each one `atom.compass.run.RUN_SWITCHES` names, and the three params switches naming
+  config's `run_switches`, each one `compass.engines.atom.run.RUN_SWITCHES` names, and the three params switches naming
   `OUT/params/` by absolute path; `covered`, each side's covered load, the most requests a point the config's `fits`
   name held in flight, its client run export's `phases.profiling.concurrency`; `config`; and `records`. Its docstring
   lists what it refuses.
@@ -199,19 +199,34 @@ IRSW4's 2P2D set.
 
 `m31.json` calibrates a MiniMax-M3.1-Flash side pair as the `minimax-m31-pd` package's laws were calibrated
 (`/share_nfs/xingjche/compass_store/minimax-m31-pd/SOURCE.md`: calibration A, P PP4 + D TP4, and B, P PP4 + D DEP4,
-recorded 2026-11-25 under `/share_nfs/xingjche/m31pd/search/cal/`). Its first use is the case of jgong5/ATOM#5247,
-whose budget space names it as `calibration_config` for each pair lacking a law (jgong5/ATOM#5285).
+recorded 2026-11-25 under `/share_nfs/xingjche/m31pd/search/cal/`), with a second client record beside A's, as
+`dsv41.json` has. Its first use is the case of jgong5/ATOM#5247, whose budget space names it as `calibration_config`
+for each pair lacking a law (jgong5/ATOM#5285).
 
-- `records`: `trace16` and `trace4`, traced, calibration A's trace points, concurrency 16 and 4 for 120 s, each on a
-  deployment of its own as A's were: on one, c4's lanes would resend c16's first prompts, which the prefix cache
-  serves. Then `cal`, its client points, concurrency 1 to 256, doubling, 900 s each, every trajectory from its first
-  turn. Each is `client.sh`'s base
-  mode over traces 256 to 392 at seed 20260707, as A's client runs were. The Store stays at the capacity of the
-  world-4 entry the records ran under (`/share_nfs/xingjche/roof4/m31/mooncake_store.json`, `capacity_bytes`):
-  `store_unit_bytes` is that capacity and each point's `store` 1. The traced records go first: `compass record
-  --trace` refuses a prefill running data-parallel ranks, so such a pair's calibration stops before `cal`'s hours.
-- `fits`: each side's step linear and host law on `cal`'s points, and the prefill step law on the traced records'
-  too, as the package's were fitted, under no `COMPASS_` switch.
+- `records`, each point `client.sh`'s base mode over traces 256 to 392, in this order:
+  - `trace16` and `trace4`, traced, calibration A's trace points, concurrency 16 and 4 for 120 s at seed 20260707,
+    each on a deployment of its own as A's were: on one, c4's lanes would resend c16's first prompts, which the prefix
+    cache serves.
+  - `trace16b`, traced, `trace16`'s point again at seed 20260708. A pipeline prefill's step law labels only traced
+    records' steps, and the first traced record in a fresh container compiles the FlyDSL AOT builds the JIT library
+    does not keep (jgong5/ATOM#5433), so its JIT gate leaves it out of every fit: `trace16b` keeps two labelled runs
+    for the fit to hold each out.
+  - `cal`, calibration A's client points, concurrency 1 to 256, doubling, 900 s each at seed 20260707, every
+    trajectory from its first turn.
+  - `hi`, the second client record, the case's concurrency 64 and the rung above, 900 s each at seed 20260708, every
+    trajectory from its first turn. With two records, each law's fit holds each out, so each law states the
+    cost-accuracy figures the reuse check requires (jgong5/ATOM#5247's
+    [Ruling on the step-linear comparison](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7998927914)).
+    Recorded after `cal`, its servers take the kernels `cal`'s points compiled from the JIT cache library, so the
+    compiles whose JIT gate leaves one of `cal`'s points out do not leave `hi`'s out too.
+
+  The traced records go first: `compass record --trace` refuses a prefill running data-parallel ranks, so such a
+  pair's calibration stops before `cal`'s hours.
+- The Store: `store_unit_bytes` is 1,717,986,918,400 B and each point's `store` 1, the Store of the case's recipe,
+  four 400 GiB owners in one master (jgong5/ATOM#5530's
+  [Ruling (c)](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794)).
+- `fits`: each side's step linear and host law on `cal`'s and `hi`'s points, and the prefill step law on the traced
+  records' too, as the package's were fitted, under no `COMPASS_` switch.
 - No `design`, `params` or switch in `run_switches`: no record sends a designed segment, and the package's laws were
   fitted and searched under none.
 
@@ -256,7 +271,7 @@ python3 scripts/compass/pair/repro_compare.py law $PKG/laws/v2gA_h0bsq_r3kpsC $W
   [--same KEY]`: OUT = PARENT with that one entry replaced by the fit's; `OUT.laws` = `PARENT.laws`; `FIT_ENV.txt` as
   the originals wrote it; refuses a failed fit, a token or entry name that does not match, or any other difference;
   writes `OUT.graft.json` (inputs, sha256s, `tree_sha256` of OUT).
-- `digest.py ATOM_PKG_DIR RUN_INIT_PY`: `atom.compass.run.atom_digest` without importing atom.
+- `digest.py ATOM_PKG_DIR RUN_INIT_PY`: `compass.engines.atom.run.atom_digest` without importing atom.
 
 ## 2. `COMPASS_HTTP_ADMIT=dsv41_cal2`
 
@@ -334,13 +349,13 @@ HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' STEP_TERMS='
 ENGINE_TERMS='{"1ef15307edea": {"mono": {"poll_sleep_units": 16}}, "78e61d86647c": {"mono": {"poll_sleep_units": 16}},
   "6281b2dfba98": {"mono": {"poll_sleep_units": 16}}}' \
 PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py OLD_STORE NEW_STORE \
-  $(cd / && PYTHONPATH=$HEAD python3 -c 'from atom.compass.run import atom_digest; print(atom_digest())') \
+  $(cd / && PYTHONPATH=$HEAD python3 -c 'from compass.engines.atom.run import atom_digest; print(atom_digest())') \
   'rocm 7.2.4 / aiter <the image aiter> / rccl 2.27.7' 1ef15307edea 9d1144915c99 -- 78e61d86647c 81218f891e9b
 ```
 
 `rekey.py OLD NEW ATOM_DIGEST STACK STEP_TOKEN... -- HOST_TOKEN...` moves every step, host, memory, platform and
 probe entry to the head's atom digest and software stack and adds `fit_src` to the step and host keys, without a refit;
-prints each named token's new one and `TOKENS ...`. It needs a head whose `atom.compass.backends.step_linear_fit` has
+prints each named token's new one and `TOKENS ...`. It needs a head whose `compass.pricing.step.step_linear_fit` has
 `fit_src` (main since #4291, so this tree once merged there); on 752/dev trees, this branch's base, it cannot import.
 
 `HOST_TERMS`, a JSON object, adds those top-level terms to each host entry's params before its `fit_src` is computed;

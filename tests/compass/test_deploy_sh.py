@@ -29,14 +29,14 @@ import pytest
 from test_launcher_held_ports import HELD, SQUAT
 from test_memory_readings import DOCUMENT
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
 from atom.kv_transfer.offload.mooncake_store.config import parse_mooncake_store_config
 from atom.model_engine.arg_utils import (
     compose_kv_offload_config,
     kv_offload_connector_config,
 )
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.pricing.step.step_stub import Coefficients
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/deploy.sh"
@@ -131,15 +131,17 @@ def leave(path):
 
 if "PLANTED_LEAVE" in os.environ:
     threading.Thread(target=leave, args=(os.environ["PLANTED_LEAVE"],), daemon=True).start()
-# As atomesh does, it asks each instance first, through any proxy the environment names.
+# As atomesh does, it asks each instance first, through any proxy the environment names,
+# and waits for its answer: deploy.sh's WAIT_S bounds the router's start, and a read
+# bound of its own (10 s) failed on loaded gate nodes.
 for flag in ("--prefill", "--decode"):
-    urllib.request.urlopen(argv[argv.index(flag) + 1] + "/health", timeout=10)
+    urllib.request.urlopen(argv[argv.index(flag) + 1] + "/health")
 # Then it logs how many workers it registered: PLANTED_WORKERS ("none": no
 # line), else each DP rank of the instances, read off the run file beside its log.
 count = os.environ.get("PLANTED_WORKERS")
 run_file = os.path.join(os.path.dirname(os.readlink("/proc/self/fd/1")), "run_file.json")
 if count is None and os.path.exists(run_file):
-    from atom.compass.run import worker_order
+    from compass.engines.atom.run import worker_order
     count = sum(map(len, worker_order(json.load(open(run_file))).values()))
 if count not in (None, "none"):
     print(f"Workers initialized: {count} total, {count} healthy", flush=True)
@@ -167,9 +169,9 @@ def planted(tmp_path):
         (tmp_path / f"{name}.py").write_text(body)
     (bindir / "python3").write_text(
         "#!/bin/sh\n"
-        f'case "$1 $2" in "-m atom.compass.run") exec {sys.executable} '
+        f'case "$1 $2" in "-m compass.engines.atom.run") exec {sys.executable} '
         f'{tmp_path}/authority.py "$@" ;; esac\n'
-        f'case "$2" in *atom.compass.cli*) shift 2; exec {sys.executable} '
+        f'case "$2" in *compass.tools.cli*) shift 2; exec {sys.executable} '
         f'{tmp_path}/instance.py "$@" ;; esac\n'
         f'exec {sys.executable} "$@"\n'
     )
@@ -1003,6 +1005,42 @@ def test_a_simulated_router_refuses_the_caller_s_wall_clock_bounds(
     assert not (tmp_path / "d").exists()
 
 
+#: The named result's router arguments: the detectors off, no backend named.
+NO_BACKEND = [w for w in ROUTER_ARGS if w not in ("--backend", "atom")]
+NO_BACKEND += ["--disable-circuit-breaker", "--disable-retries"]
+
+
+@pytest.mark.parametrize(
+    "router, refusal",
+    [
+        (NO_BACKEND, "carry no --backend, so atomesh runs SGLang's PD dispatch,"),
+        ([*ROUTER_ARGS, "--backend", "sglang"], "carry --backend sglang,"),
+        ([*ROUTER_ARGS, "--backend=vllm"], "carry --backend vllm,"),
+        ([*NO_BACKEND, "--runtime", "vllm"], "carry --runtime vllm,"),
+    ],
+    ids=["none", "sglang", "=vllm", "runtime"],
+)
+def test_a_simulated_router_refuses_a_backend_other_than_atom_before_anything_starts(
+    tmp_path, planted, router, refusal
+):
+    env, flags = planted
+
+    done = subprocess.run(
+        argv(tmp_path, flags, router=router),
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert done.returncode == 2, done.stderr
+    assert f"the router's arguments {refusal}" in done.stderr
+    assert "give --backend atom" in done.stderr
+    assert not (tmp_path / "d").exists()
+
+
 #: Another process, then a server, on the router's ports and the prefill's
 #: block of write requests, two for DP 2 by DP 1.
 SQUAT_ROUTER = """
@@ -1024,7 +1062,7 @@ def test_each_port_a_run_hands_a_server_is_held_from_another_process_first(
     python3 = (bindir / "python3").read_text().split("\n", 1)
     (bindir / "python3").write_text(
         f"{python3[0]}\n"
-        'case "$1 $2" in "-m atom.compass.run")\n'
+        'case "$1 $2" in "-m compass.engines.atom.run")\n'
         f'    {sys.executable} -c "$SQUAT" "${{6##*:}}" >>{seen};;\n'
         f"esac\n{python3[1]}"
     )
@@ -1088,9 +1126,9 @@ def test_a_record_holds_a_handshake_port_for_each_gpu_its_prefill_runs(
 
 
 #: COMPASS_ROUTER_SEED_FROM_ORDER=1's draw for send-order seed 1 under the
-#: default SEED (`atom.compass.drive.router_seed`).
+#: default SEED (`compass.tools.drive.router_seed`).
 _ROUTER_SEED_1 = str(
-    __import__("atom.compass.drive.router_seed", fromlist=["router_seed"]).router_seed(
+    __import__("compass.tools.drive.router_seed", fromlist=["router_seed"]).router_seed(
         20260707,
         {"COMPASS_ROUTER_SEED_FROM_ORDER": "1", "COMPASS_HARNESS_SEND_ORDER_SEED": "1"},
     )

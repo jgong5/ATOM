@@ -750,6 +750,7 @@ class SimExecutor(ThreadPoolExecutor):
         self.loop = loop
         self.station: Station | None = None
         self.passthrough = 0  # wait jobs in flight
+        self._width: int | None = None
         self.refusals: list[str] = []  # run-summary reasons, ``executor:<name>``
         self.settle: dict[int, partial | None] = {}  # finished, not yet placed
         self.done = queue.SimpleQueue()  # (k, settle) from the serving thread
@@ -775,17 +776,34 @@ class SimExecutor(ThreadPoolExecutor):
             self.placing = self.loop.create_future()
         await self.placing
 
+    @property
+    def width(self) -> int | None:
+        """The station's width `start_run` freezes, when set; None for the
+        pool's less the wait jobs resident then."""
+        return self._width
+
+    @width.setter
+    def width(self, n: int) -> None:
+        if self.station is not None:
+            raise RuntimeError("the station's width froze as the run started")
+        self._width = n
+
     def shutdown(self, wait=True, *, cancel_futures=False):
         self.serial.shutdown(wait, cancel_futures=cancel_futures)
         super().shutdown(wait, cancel_futures=cancel_futures)
 
     def start_run(self) -> None:
-        """Freeze the width: the pool's, less the wait jobs resident now. Under
-        `ADMIT_ENV` the station's lock is shared and the timers of its jobs'
-        results follow their completions as they move (`_moved`)."""
+        """Freeze the width: `width` when set, else the pool's less the wait
+        jobs resident now. Under `ADMIT_ENV` the station's lock is shared and
+        the timers of its jobs' results follow their completions as they move
+        (`_moved`)."""
         shared = http_admit() is not None
         self.station = Station(
-            self._max_workers - self.passthrough,
+            (
+                self._max_workers - self.passthrough
+                if self._width is None
+                else self._width
+            ),
             gil=(os.environ.get(GIL_ENV) or "0") == "1",
             spread=gil_spread(),
             shared=shared,

@@ -53,7 +53,7 @@ field, read where the worker process instantiates its runner. Installing this
 class needs no change to ATOM.
 """
 
-COMPASS_RUNNER_QUALNAME = "atom.compass.runner.model_runner.CompassModelRunner"
+COMPASS_RUNNER_QUALNAME = "compass.engines.atom.runner.model_runner.CompassModelRunner"
 #: Its RapidServe form, which a simulated RapidServe run names.
 COMPASS_RAPIDSERVE_QUALNAME = (
     "atom.compass.runner.model_runner.CompassRapidServeModelRunner"

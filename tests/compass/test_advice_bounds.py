@@ -5,7 +5,9 @@ B* 59,505 the closed-loop bound skips levels 9 to 12, the estimate's bound
 level 8's 1P2D and its 1P4D at ratio 1.18, and twenty stay open, more than
 the 12-point ceiling; a deployment at ratio 1.20 is past 1 + s; a level-6
 point meeting at 75,000 ends the walk after its first plan; a point above
-its bound marks the skips resting on that bound unproven.
+its bound marks the skips resting on that bound unproven. One concurrency
+lower, at c = 63, neither bound skips anything: the walk takes the
+estimate's order to the ceiling, and the cell's lines say so.
 
 `M31_C64` is #5032's 12-GPU search's output at 589b8cea1, its c = 64 cell
 rebuilt at d6fb8e3c8 as `compass advice` builds it (`__main__._searches`,
@@ -17,7 +19,7 @@ replay's lanes at c = 64, seed 42. Each test states its margins.
 import pytest
 from test_advice_cell import BUDGET, _cell, _keys, _margins, _plain
 
-from compass.tools.advice import bounds, replay
+from compass.tools.advice import bounds, replay, results
 
 #: The replay of the case's traces at c = 64: Z, ISL and OSL.
 LANES = replay.Lanes(42, 64, (), 18.474, 140594.2, 1032.1, 205158.0)
@@ -113,12 +115,12 @@ def _rows() -> dict:
     return stated
 
 
-def _walked(meets_at: float, margins: dict = CASE):
-    """The case's cell under `margins`, its first round's third point
-    meeting the SLO at `meets_at`, each other point missing at 50,000 a GPU,
-    walked to its end: the cell, its outcomes and its rounds after the
+def _walked(meets_at: float, margins: dict = CASE, lanes=LANES):
+    """The case's cell under `margins` and `lanes`, its first round's third
+    point meeting the SLO at `meets_at`, each other point missing at 50,000 a
+    GPU, walked to its end: the cell, its outcomes and its rounds after the
     first."""
-    cell = _cell(_rows(), LANES, BUDGET, margins=margins)
+    cell = _cell(_rows(), lanes, BUDGET, margins=margins)
     first = _keys(cell.plan())
     outcomes = {k: (False, 50e3) for k in first} | {first[2]: (True, meets_at)}
     later = []
@@ -238,3 +240,76 @@ def test_a_level_6_point_meeting_at_75000_ends_the_walk_and_a_bound_passed_marks
     assert all(
         r["unproven"] == ("closed-loop" in passed) for r in record["skipped_levels"]
     )
+
+
+def _said(cell, outcomes: dict, out) -> list[str]:
+    """The cell's lines (`results.cells`) into `out`, each simulated point's
+    row its outcome in `outcomes`, its other metrics unstated."""
+    rows = [
+        dict.fromkeys(results.METRICS)
+        | {
+            "point": cell.named(k),
+            "slo_met": met,
+            "slo_mark": "met" if met else "missed",
+            "refusal": None,
+            "throughput per GPU": got,
+        }
+        for k, (met, got) in outcomes.items()
+    ]
+    return results.cells({cell.concurrency: cell}, {"rows": rows}, out)
+
+
+@pytest.mark.parametrize("concurrency", [64, 63])
+def test_at_c_64_both_bounds_skip_and_below_it_neither(tmp_path, concurrency):
+    lanes = LANES._replace(concurrency=concurrency)
+    cell, outcomes, later = _walked(75_000.0, lanes=lanes)
+
+    record = _plain(cell.record(outcomes))
+    left = {r["point"]: r for r in record["not_simulated"]}
+    whys = {r["why"] for r in left.values() if not r["why"].startswith("past 1 + s")}
+    said = _said(cell, outcomes, tmp_path)
+    cut = (
+        "below c = 64, the least concurrency their margins were measured at,"
+        " neither the closed-loop nor the estimate's bound skips anything"
+    )
+    if concurrency == 64:
+        # B* at 75,000 passes level 8's B1 and up, 64,274, and level 6's
+        # estimate's bounds, at most 74,714: the walk ends after round 1.
+        assert later == [] and len(cell.planned()) == 3 and record["bounded"]
+        assert [r["gpus"] for r in record["skipped_levels"]] == [8, 9, 10, 11, 12]
+        assert {w.split(" ")[0] for w in whys} == {"level", "its"}
+        assert [v["bound"] for v in record["violations"]] == ["estimate"]
+        assert cut not in said
+        return
+    # Neither bound skips: the walk takes the estimate's order to the ceiling,
+    # and the point past its estimate's bound marks nothing.
+    assert [len(r) for r in [cell.rounds[0], *later]] == [3, 3, 3, 3]
+    assert len(cell.planned()) == 12 and not record["bounded"]
+    assert record["skipped_levels"] == record["violations"] == []
+    assert whys == {"open at the 12-point ceiling, not proven: no bound below c = 64"}
+    held = left["TP1.PP4-DEP4-mtp-1p1d-c63"]
+    assert "bounds" not in held and held["estimate"] == pytest.approx(52_149.4)
+    assert said[6] == cut
+    assert any(line.endswith("; estimated 52,149 a GPU") for line in said)
+
+
+@pytest.mark.parametrize("concurrency, state", [(64, "bounded out"), (63, "open")])
+def test_a_layout_lacking_a_law_is_bounded_out_at_c_64_and_open_below_it(
+    concurrency, state
+):
+    # D DEP4's highest bound, its 1P1D's estimate's, 63,257, is below B*.
+    cell = _cell(_rows(), LANES._replace(concurrency=concurrency), margins=CASE)
+    pair = "TP1.PP4-DEP4-mtp"
+    states = {pair: {"state": "missing a law", "why": [], "made_by": ["calibrate"]}}
+    lack = results.Lacking(cell, {}, {pair: {"decode": "DEP4"}}, states, BUDGET)
+
+    (one,) = results._unlaid(lack, "TP1.PP4-DP2-mtp-1p1d-c64", 75_000.0)
+
+    assert one["state"] == state
+    assert one["point"] == f"{pair}-1p1d-c{concurrency}"
+    assert ("bound" in one) is (concurrency == 64)
+    if concurrency == 63:
+        assert results._unlaid_lines([one])[1] == (
+            f"  decode DEP4: open, no bound below c = 64, at {one['point']}; its"
+            f" pair {pair}, missing a law:"
+        )

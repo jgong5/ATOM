@@ -54,35 +54,38 @@ class Priced(ModelRunnerOutput):
     seconds: float = 0.0
 
 
+def refuse_unsimulated(vllm_config, run) -> None:
+    """Raise unless `Worker` simulates the engine `vllm_config` describes under
+    the run file `run`."""
+    pc, sc = vllm_config.parallel_config, vllm_config.speculative_config
+    eager = vllm_config.model_config.enforce_eager
+    if pc.pipeline_parallel_size != 1 or sc is not None or not eager:
+        raise ValueError(
+            f"PP {pc.pipeline_parallel_size}, enforce_eager {eager}, "
+            f"speculative {sc is not None}: "
+            "the vLLM worker simulates eager TP and DP over one pipeline "
+            "stage, with no drafter"
+        )
+    if run is None:
+        raise RuntimeError(f"{__name__}.Worker simulates a run: set {runfile.ENV}")
+    if run.get("on_refusal", "mark") != "abort":
+        raise ValueError(
+            "the run file marks refused steps; the vLLM worker writes no run "
+            "summary to mark them in, so it runs only with on_refusal abort"
+        )
+    if priced_key(run) is not None:
+        raise ValueError(
+            f"the run file prices its steps from {priced_key(run)}; the "
+            "vLLM worker prices them by the step roofline alone"
+        )
+
+
 class Worker(WorkerBase):
     """One rank's worker of an eager engine, at any TP and DP width."""
 
     def init_device(self) -> None:
-        pc, sc = self.parallel_config, self.speculative_config
-        if (
-            pc.pipeline_parallel_size != 1
-            or sc is not None
-            or not self.model_config.enforce_eager
-        ):
-            raise ValueError(
-                f"PP {pc.pipeline_parallel_size}, enforce_eager "
-                f"{self.model_config.enforce_eager}, speculative {sc is not None}: "
-                "the vLLM worker simulates eager TP and DP over one pipeline "
-                "stage, with no drafter"
-            )
         self.run = runfile.spec()
-        if self.run is None:
-            raise RuntimeError(f"{__name__}.Worker simulates a run: set {runfile.ENV}")
-        if self.run.get("on_refusal", "mark") != "abort":
-            raise ValueError(
-                "the run file marks refused steps; the vLLM worker writes no run "
-                "summary to mark them in, so it runs only with on_refusal abort"
-            )
-        if priced_key(self.run) is not None:
-            raise ValueError(
-                f"the run file prices its steps from {priced_key(self.run)}; the "
-                "vLLM worker prices them by the step roofline alone"
-            )
+        refuse_unsimulated(self.vllm_config, self.run)
         self.machine = MachineSpec.from_mapping(self.run["machine"])
         init_worker_distributed_environment(
             self.vllm_config,

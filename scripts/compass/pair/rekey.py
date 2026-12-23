@@ -24,7 +24,7 @@ entry of the kinds in REKEYED moves:
     {"idle_group_s": 0.0045}}', that entry's params take those top-level
     terms before its fit_src is computed, and no other step entry's do. A
     head that prices an idle DP group's dummy step from the step law
-    (atom.compass.run.idle_group_s) refuses a DP-attention law holding
+    (compass.engines.atom.run.idle_group_s) refuses a DP-attention law holding
     neither the term nor a decode vector at the dummy's rung; a token that
     names no step entry, or an entry that already holds a term at another
     value, refuses.
@@ -65,13 +65,13 @@ from pathlib import Path
 
 import write_pair
 
-from atom.compass.artifacts import Axis, Conditions, GateState, Key, Kind
-from atom.compass.artifacts.fingerprints import Reading
-from atom.compass.artifacts.naming import Topology
-from atom.compass.artifacts.provenance import Provenance
-from atom.compass.artifacts.store import ArtifactStore
-from atom.compass.backends.step_linear_fit import fit_src
-from atom.compass.memory.readings import ASSUMED
+from compass.cost.artifacts import Axis, Conditions, GateState, Key, Kind
+from compass.cost.artifacts.fingerprints import Reading
+from compass.cost.artifacts.naming import Topology
+from compass.cost.artifacts.provenance import Provenance
+from compass.cost.artifacts.store import ArtifactStore
+from compass.cost.memory.readings import ASSUMED
+from compass.pricing.step.step_linear_fit import fit_src
 
 REKEYED = (
     Kind.STEP_LINEAR_LAW,

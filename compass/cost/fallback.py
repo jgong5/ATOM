@@ -56,6 +56,13 @@ class StepFallbackBackend(CostBackend):
         pipeline's width; None where the first states none."""
         return getattr(self.first, "stage", None)
 
+    @property
+    def law(self):
+        """The law the first backend prices by, None where it has none: what a
+        runner reads off a law beside its prices (a group's waits, copy
+        contention, a stage's drafter) holds under the fallback too."""
+        return getattr(self.first, "law", None)
+
     def all_gather_s(self, rows: int) -> float:
         """A pipeline stage's all-gather of a sharded tensor, priced by the
         first backend, or by the roofline where the first prices none."""

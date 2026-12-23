@@ -48,6 +48,7 @@ from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
 from compass.engines.sglang import project, walk
+from compass.engines.sglang.memory import free_bytes
 
 logger = logging.getLogger("compass")
 
@@ -195,8 +196,8 @@ class Runner(model_runner.ModelRunner):
     def alloc_memory_pool(self, memory_pool_config=None, *, draft_parallel_layout=None):
         """The pools' sizes by SGLang's arithmetic: the device free before the
         load is this rank's readings' total less ``non_torch``, and after it
-        less the meta build's weights and buffers too; as SGLang's, each is
-        the least over the scheduler's ranks."""
+        less the meta build's weights and buffers and the load residue too; as
+        SGLang's, each is the least over the scheduler's ranks."""
         entries = self.run.get(READINGS) or []
         if len(entries) != 1:
             raise ValueError(
@@ -218,8 +219,7 @@ class Runner(model_runner.ModelRunner):
             cudagraph_overhead=graph_pool.reserves(enforce_eager=True),
         )
         logger.info("%s", readings)
-        before = readings.total.total - readings.non_torch.total
-        after = before - model.weights.nbytes - model.buffers.nbytes
+        before, after = free_bytes(readings)
         world = p.world_group
         self.pre_model_load_memory = _least(
             before, world.world_size > 1, world.cpu_group

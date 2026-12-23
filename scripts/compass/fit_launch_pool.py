@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """fit_launch_pool.py SRC_STORE DST_STORE HOST_TOKEN SPEC.json: under COMPASS_FIT_HOST_LAUNCH_POOL=mean|median
 (#3720), a law store DST that is SRC with the host_laws entry HOST_TOKEN (a pipelined prefill's host laws) also stating
-the send-pool term `COMPASS_HOST_LAUNCH_POOL` prices (`atom.compass.runner.overrides.LAUNCH_POOL`), fitted on the
-segments SPEC names by `atom.compass.fit.launch_pool.fit` (its report under the same name). Every other byte of the
+the send-pool term `COMPASS_HOST_LAUNCH_POOL` prices (`compass.engines.atom.runner.overrides.LAUNCH_POOL`), fitted on the
+segments SPEC names by `compass.pricing.step.fit.launch_pool.fit` (its report under the same name). Every other byte of the
 entry and of the store is SRC's; a run without COMPASS_HOST_LAUNCH_POOL=1 prices nothing from the new field.
 
 SPEC: {"segments": [{"name", "steps": <record's prefill steps dir>, "window": {"raw":
@@ -16,13 +16,13 @@ import shutil
 import sys
 from pathlib import Path
 
-from atom.compass.artifacts import Kind
-from atom.compass.artifacts.fingerprints import Conditions, Reading
-from atom.compass.artifacts.provenance import Provenance, roots_for
-from atom.compass.artifacts.store import ArtifactStore
-from atom.compass.fit import launch_pool
-from atom.compass.runner.overrides import LAUNCH_POOL, launch_pool_entry
-from atom.compass.runner.pp_send import ipc_constants
+from compass.cost.artifacts import Kind
+from compass.cost.artifacts.fingerprints import Conditions, Reading
+from compass.cost.artifacts.provenance import Provenance, roots_for
+from compass.cost.artifacts.store import ArtifactStore
+from compass.engines.atom.runner.overrides import LAUNCH_POOL, launch_pool_entry
+from compass.engines.atom.runner.pp_send import ipc_constants
+from compass.pricing.step.fit import launch_pool
 
 
 def main(argv) -> None:

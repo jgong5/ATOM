@@ -68,7 +68,7 @@ skill.
 | how one configuration serves one workload: a single server, 1P1D or xPyD at a concurrency | 1. one case | laws: [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md); roofline: [ROOFLINE.md](../../../scripts/compass/ROOFLINE.md), steps 0 to 5 |
 | how many prefill and decode instances (a P/D ratio, xPyD), or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
 | fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) |
-| how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
+| how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
 | what one or a few changed settings would do to a deployment (an ATOM argument or variable, a router threshold, the workload, or one of Compass's own assumptions), which settings matter for it, or what a change costs in Compass | 6. a what-if | the [`compass-whatif`](../compass-whatif/SKILL.md) skill, under any backend |
 
@@ -106,10 +106,10 @@ under the roofline is an ask for readings.
 - Both commands need a real run of the simulated configuration under the same client
   arguments. Without one, a real run is GPU work: show it with its cards and time.
 - `one_real.py` prints each error against one real run and grades nothing; `python -m
-  atom.compass.validate` grades a cell holding two or more real runs.
+  compass.tools.validate` grades a cell holding two or more real runs.
 - Under the roofline, a result is a bound, not a prediction: no grade applies.
-  `python -m atom.compass.validate.bound` checks that it prices a real record's steps at
-  most at their measured device time ([README.md](../../../scripts/compass/README.md#the-analytical-bound--python--m-atomcompassvalidatebound)).
+  `python -m compass.engines.atom.validate.bound` checks that it prices a real record's steps at
+  most at their measured device time ([README.md](../../../scripts/compass/README.md#the-analytical-bound--python--m-compassenginesatomvalidatebound)).
 
 ### 5. Own tree
 

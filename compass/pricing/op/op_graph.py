@@ -22,8 +22,13 @@ its shape verifying no draft (`verifies`, ``V=0``), and a step also reads its
 drafter's graph, `graph(..., draft=True)`,
 the work ATOM queues after `forward_done_event` on a step that samples, else
 from its first draft pass on: its prices are its `draft_terms`, named
-``draft op.<kind>``. Sampling is the target's. A decode's drafter is read at its
-rows run at the step's width: its first pass runs the rows' tokens unpadded.
+``draft op.<kind>``. A drafter whose graph launches no kernel at its step is
+one draft term of 0 s, ``draft op.none``, so its step's draft is priced, not
+missing: a P/D producer's DSpark drafter, which writes its context KV and
+proposes nothing (ATOM's `Drafter.context_kv_only`), on a middle chunk, whose
+draft-KV pass writes no draft context. Sampling is the target's. A decode's
+drafter is read at its rows run at the step's width: its first pass runs the
+rows' tokens unpadded.
 A target that replays no graph yet pads past its rows (`target_bs`) is read
 at that width, `W=`: an eager decode's model, a sampling prefill's LM head.
 A block drafter (`block`) runs its draft-KV pass between its target's forward
@@ -59,7 +64,8 @@ composes host time.
 Two-batch overlap. A step the data-parallel group split (`BatchView.micro_batch_tokens`) runs
 this rank's tokens as two micro-batches (`work.micro_batches`), each
 priced from the graph at its own prefill shape and the group's rows of it
-(`moe_routed_rows`), the most a rank runs of it its `group_max_tokens`, the second
+(`moe_routed_rows`), the most a rank runs of it its `group_max_tokens` and
+what each rank runs of it its `group_rows`, the second
 with the step's output and the first with none,
 each traced as a micro-batch (`forward.structure`).
 Each graph's prices in run order fall into segments that alternate streams: an
@@ -135,6 +141,9 @@ TBO = "op.tbo"
 NONE = "; no successor: the analytical law is the last op-level source"
 #: The prefix of a drafter's terms.
 DRAFT = "draft "
+#: The one draft term, of 0 s, of a step whose drafter's graph launches no
+#: kernel.
+NO_KERNEL = DRAFT + "op.none"
 #: The prefix of a block drafter's draft-KV pass's terms on a step that
 #: samples, and what its graph's structure adds to its drafter's.
 DRAFT_KV, KV = "draft_kv ", "kv"
@@ -572,7 +581,8 @@ class OpGraphBackend(CostBackend):
 
     def _graphs(self, batch_view: BatchView, at, region) -> StepCost:
         """A step at its target's graph `region`, from the graph at `at`, and
-        its drafter's graphs; with no `region`, its drafter's alone."""
+        its drafter's graphs, whose prices are its draft terms, or with none
+        `NO_KERNEL`; with no `region`, its drafter's alone."""
         drafted_at, drafted = (
             self._region(batch_view, draft=True) if self.drafts else (None, None)
         )
@@ -608,6 +618,10 @@ class OpGraphBackend(CostBackend):
             cost = self._planned(plan, batch_view, bounds)
         else:
             cost = self._whole(plan, batch_view, bounds, (at, drafted_at))
+        if drafted is not None and not cost.draft_terms:
+            said = f"the drafter's graph at {drafted_at} launches no kernel"
+            none = CostTerm(NO_KERNEL, 0.0, Provenance(Method.ANALYTICAL, said, SOURCE))
+            cost = StepCost(cost.terms, cost.treatments, [none])
         if len(self._viewed) >= VIEWED:
             self._viewed.clear()
         self._viewed[batch_view, graph] = cost
@@ -762,9 +776,12 @@ class OpGraphBackend(CostBackend):
         states the real rows its MoE runs (`real_rows`), and any other None;
         a target at a step stating G then the most tokens a rank of its DP
         group scheduled (`group_max_tokens`), where its view states them,
-        which MORI's exchange there is priced by, and any other None; and
+        which MORI's exchange there is priced by, and any other None;
         every bound its rows (`counted_rows`): a compressor's price reads how
-        they complete a compressed entry (`fit.ops.completion`)."""
+        they complete a compressed entry (`fit.ops.completion`); and a
+        target's every rank's rows its DP group's gather sends
+        (`BatchView.group_rows`), which the DP exchanges on RCCL are priced
+        by, a drafter's None."""
         rung = view.graph_rows if self.padded and not draft else None
         rows = [(r.query_tokens, r.decode) for r in view.requests]
         phase, t, b = step_shape(rows, rung, self.drafts)
@@ -794,6 +811,7 @@ class OpGraphBackend(CostBackend):
         bound += (real if phase == "decode" and not draft else None,)
         stated = g is not None and not draft
         bound += (view.group_max_tokens if stated else None, counted_rows(rows))
+        bound += (None if draft else view.group_rows,)
         if not width:
             return bound
         if ran == t:
@@ -909,9 +927,14 @@ class OpGraphBackend(CostBackend):
         listed = bool(self.resolver)
         for k, half in enumerate(halves):
             output = k == 1 and view.produces_output
-            # the most tokens a rank of the group runs in this micro-batch
-            peak = max(view.micro_batch_tokens[k])
-            half = replace(half, produces_output=output, group_max_tokens=peak)
+            # the tokens each rank of the group runs in this micro-batch
+            each = tuple(view.micro_batch_tokens[k])
+            half = replace(
+                half,
+                produces_output=output,
+                group_max_tokens=max(each),
+                group_rows=each,
+            )
             shape, region = self._region(half, micro_batch=True)
             at.append(shape)
             bound = self.resolver and self._bound(half)

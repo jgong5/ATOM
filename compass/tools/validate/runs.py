@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Schedule agreement and end-to-end results: a simulated cell against N real runs of it.
 
-    python -m atom.compass.validate.runs SIMULATED REAL...
+    python -m compass.tools.validate.runs SIMULATED REAL...
 
 Each argument is a run directory: its step record in `steps/` and aiperf's
 export in `artifacts/profile_export_aiperf.json`. SIMULATED is the cell at its
@@ -614,7 +614,7 @@ def priced_apart(cell) -> str | None:
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.validate.runs",
+        prog="python -m compass.tools.validate.runs",
         description=__doc__.split("\n\n")[0],
     )
     parser.add_argument("simulated", help="the simulated cell at its backend")
