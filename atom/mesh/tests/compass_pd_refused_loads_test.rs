@@ -5,9 +5,10 @@
 //! router LP, against a scripted clock authority and two workers on the side
 //! placed by `least_load`. Request a is placed at 0.5 and refused at 1.5;
 //! request b is placed at 1.0 between them, so it sees a's load wherever the
-//! wall clock puts a's refusal. Three cases: prefill refuses a, with two
+//! wall clock puts a's refusal. The cases: prefill refuses a, with two
 //! prefill workers; prefill refuses a under a chunked transfer, which sent a to
-//! decode too, with two decode workers; decode refuses a's relay, with two
+//! decode too, with two decode workers; decode refuses a under a chunked
+//! transfer, with two decode workers; decode refuses a's relay, with two
 //! decode workers; and on the late-kv dispatch (`atom_pd_concurrent`), with
 //! two prefill workers, prefill refuses a, or decode refuses a before prefill
 //! answers. Each run is a process of its own (the router LP is one per
@@ -57,6 +58,7 @@ const RUN_ENV: &str = "COMPASS_REFUSED_LOADS_RUN";
 enum Case {
     Prefill,
     Chunked,
+    ChunkedDecode,
     Decode,
     LateKv,
     LateKvDecode,
@@ -77,7 +79,8 @@ type Shared = (
 /// `frontend-P->router:answer` from prefill, else `frontend-D->router:stream`.
 /// Under a decode refusal of a relay prefill relays each; elsewhere the side
 /// that does not refuse answers only once a cancel came, with 499 and no stamp,
-/// as a frontend hung up by one does: under a chunked transfer decode gets one.
+/// as a frontend hung up by one does: under a chunked transfer the other leg
+/// gets one.
 /// Each answers a cancel 204.
 async fn worker(
     State((prefill, index, case, (seen, slow, b_in, cancels))): State<(bool, usize, Case, Shared)>,
@@ -97,7 +100,11 @@ async fn worker(
     if prefill && !a {
         b_in.notify_one();
     }
-    let refuses = prefill != matches!(case, Case::Decode | Case::LateKvDecode);
+    let by_decode = matches!(
+        case,
+        Case::Decode | Case::LateKvDecode | Case::ChunkedDecode
+    );
+    let refuses = prefill != by_decode;
     if refuses && a && slow {
         b_in.notified().await;
     }
@@ -168,7 +175,7 @@ async fn run(case: Case, slow: bool) {
             "frontend-P->router:relay": [[0, 0.75], [1, 1.75]],
             "frontend-D->router:stream": [[0, 1.5], [1, 2.5]],
         }),
-        Case::LateKvDecode => json!({
+        Case::LateKvDecode | Case::ChunkedDecode => json!({
             "traffic->router:http": [[0, 0.5], [1, 1.0]],
             "frontend-D->router:stream": [[0, 1.5], [1, 2.5]],
         }),
@@ -194,6 +201,7 @@ async fn run(case: Case, slow: bool) {
     let (answer, to_decode) = match case {
         Case::Prefill | Case::LateKv => ("answer", "relay\": 0.5"),
         Case::Chunked => ("answer", "http\": 0.0625"),
+        Case::ChunkedDecode => ("stream", "http\": 0.0625"),
         Case::Decode | Case::LateKvDecode => ("stream", "relay\": 0.5"),
     };
     let lookaheads = format!(
@@ -243,7 +251,7 @@ async fn run(case: Case, slow: bool) {
         Arc::new(Semaphore::new(0)),
     );
     let mut info = json!({"tp_size": 1, "kv_role": "kv_producer"});
-    if case == Case::Chunked {
+    if matches!(case, Case::Chunked | Case::ChunkedDecode) {
         info["chunked_transfer"] = json!({
             "remote_host": "compass-simulated.invalid", "remote_handshake_port": 6301,
             "remote_pp_size": 1, "block_size": 16, "dcp_size": 1,
@@ -386,6 +394,14 @@ fn a_chunked_prefill_refusal_places_the_next_decode_alike_in_two_runs() {
     two_runs(
         "a_chunked_prefill_refusal_places_the_next_decode_alike_in_two_runs",
         Case::Chunked,
+    );
+}
+
+#[test]
+fn a_chunked_decode_refusal_places_the_next_decode_alike_in_two_runs() {
+    two_runs(
+        "a_chunked_decode_refusal_places_the_next_decode_alike_in_two_runs",
+        Case::ChunkedDecode,
     );
 }
 
