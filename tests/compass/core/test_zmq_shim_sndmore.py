@@ -9,7 +9,9 @@ done."""
 import math
 import threading
 import uuid
+from types import SimpleNamespace
 
+import pytest
 import zmq
 
 from compass.core import clock_transport, zmq_shim
@@ -98,3 +100,74 @@ def test_the_engine_s_tracked_three_frame_output_reaches_the_frontend_s_pull_as_
     assert result == ([[OUTPUTS, b"aux1", b"aux2"], [b"one"]], 0.001)
     assert sent == [True, zmq.MessageTracker]
     assert authority.final_clocks is not None and rt.now == math.inf
+
+
+@pytest.mark.parametrize("begun_on", ["socket", "shadow"])
+def test_a_message_begun_with_sndmore_ends_on_the_asyncio_push_and_arrives_whole(
+    monkeypatch, begun_on
+):
+    """Two messages, each begun on the shim's asyncio PUSH or on its shadow."""
+    table = _table()
+    authority = ClockAuthority(table)
+    endpoint = f"inproc:test-zmq-sndmore-{uuid.uuid4().hex}"
+    server = clock_transport.serve(authority, endpoint)
+    rt = clock.LPRuntime(FRONTEND, table, clock_transport.connect(FRONTEND, endpoint))
+    monkeypatch.setattr(clock, "_installed", rt)
+    req_addr, out_addr = (f"inproc://{k}-{uuid.uuid4().hex}" for k in ("in", "out"))
+    clock.name_endpoints(0, req_addr, "", out_addr)
+    ctx = zmq_shim.Context()
+    engine_in = zmq.Socket(ctx, zmq.PULL)
+    engine_in.bind(req_addr)
+    got = []
+
+    def engine():
+        ert = clock.LPRuntime(ENGINE, table, clock_transport.connect(ENGINE, endpoint))
+        ert.start_run()
+        pull = clock.WrappedSocket(ert, engine_in, REQ)
+        got.extend((pull.recv_multipart(), ert.now) for _ in range(2))
+        ert.next_event(math.inf)
+        ert.close()
+
+    thread = threading.Thread(target=engine, daemon=True)
+    loop = CompassEventLoop()
+
+    async def frontend():
+        push = zmq_shim.asyncio.Context(ctx).socket(zmq.PUSH)
+        push.connect(req_addr)
+        shadow = zmq_shim.Socket.shadow(push)
+        rt.start_run()
+        trackers = []
+        for a, b in ((b"a", b"b"), (b"c", b"d")):
+            if begun_on == "shadow":
+                shadow.send(a, zmq.SNDMORE)
+            else:
+                held = push.send(a, zmq.SNDMORE, copy=False, track=True)
+                assert held.done()
+                trackers.append(await held)
+            trackers.append(await push.send(b, copy=False, track=True))
+        push.close(linger=0)
+        return trackers
+
+    thread.start()
+    try:
+        trackers = loop.run_until_complete(frontend())
+        loop.run_forever()  # the finish grants +inf and stops the loop
+        loop.close()
+        thread.join(10)
+    finally:
+        server.close()
+        engine_in.close(linger=0)
+    assert got == [([b"a", b"b"], 0.001), ([b"c", b"d"], 0.001)]
+    assert {type(t) for t in trackers} == {zmq.MessageTracker}
+    assert authority.final_clocks is not None and rt.now == math.inf
+
+
+def test_a_send_without_flags_hands_the_raw_socket_none():
+    seen = []
+    raw = SimpleNamespace(
+        type=zmq.PUSH, send_multipart=lambda frames, **kw: seen.append(kw)
+    )
+    push = clock.WrappedSocket(clock.LPRuntime(ENGINE, _table(), None), raw, OUT)
+    push.send(b"plain")
+    push.send(b"flagged", zmq.NOBLOCK)
+    assert seen == [{}, {"flags": zmq.NOBLOCK}]

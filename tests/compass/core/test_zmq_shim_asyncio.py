@@ -174,9 +174,15 @@ def _closing(monkeypatch, conn, case):
 
     async def run():
         pull = zmq_shim.asyncio.Context(ctx).socket(zmq.PULL)
-        pull.connect(out_addr)
-        assert isinstance(pull, clock.AsyncWrappedSocket) and pull in rt.wakes
-        return await case(pull, rt)
+        try:
+            pull.connect(out_addr)
+            assert isinstance(pull, clock.AsyncWrappedSocket) and pull in rt.wakes
+            async with asyncio.timeout(30) as bound:
+                result = await case(pull, rt)
+            assert not bound.expired()  # a case may catch the bound's own cancel
+            return result
+        finally:
+            pull.close(linger=0)  # `ctx.term` blocks while it is open
 
     try:
         return asyncio.run(run())
@@ -214,3 +220,29 @@ def test_closing_under_a_pending_read_ends_it_cancelled(monkeypatch):
         return errors, pull in rt.wakes
 
     assert _closing(monkeypatch, FakeConn(), case) == ([], False)
+
+
+def test_a_blocking_read_is_refused_only_while_another_is_pending(monkeypatch):
+    async def case(pull, rt):
+        ctx = zmq.Context.shadow(pull.context.underlying)
+        engine = clock.LPRuntime(ENGINE, rt.table, FakeConn())  # outside its run
+        push = clock.WrappedSocket(engine, ctx.socket(zmq.PUSH), OUT)
+        try:
+            push.raw.bind(pull.get(zmq.LAST_ENDPOINT))
+            read = pull.recv()
+            for again in (pull.recv, pull.recv_multipart):
+                with pytest.raises(RuntimeError, match="another is pending"):
+                    again()
+            assert isinstance(pull.recv(flags=zmq.NOBLOCK).exception(), zmq.Again)
+            read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+            read = pull.recv()  # after one cancelled
+            push.send(b"0")
+            got = [await read]
+            push.send(b"1")
+            return [*got, await pull.recv()]  # after one that ended
+        finally:
+            push.close(linger=0)
+
+    assert _closing(monkeypatch, FakeConn(), case) == [b"0", b"1"]
