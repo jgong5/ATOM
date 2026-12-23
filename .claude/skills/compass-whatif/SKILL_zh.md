@@ -209,16 +209,15 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
   - 用 aiperf 1.0.9 代替 0.12.0；
   - P 侧关掉前向中途的 Store 加载，仿真的 Store 会拒绝它；
   - KV 池在 P 侧是真跑的 -5.5 %，D 侧是 -1.1 %。
-- **基线核对**（`one_real.py`，A 组 seed 0 对 brecAx2）：
-  - 吞吐 -3.0 %，前缀命中 96.6 % 对 96.7 %；
-  - 有两项落在实测自身的区间之外：TPOT p90 -6.8 %（区间 -1.8 到 +3.0 %），E2E p50 +37.9 %（区间 -1.1 到 +1.0 %）；
-  - TTFT p90 4.9 s 对 1.5 s：D 的 HTTP frontend 要解析每个转发来的请求，gRPC 不用。
-  - 所以 A 组没有通过验证：p90、E2E 和 TTFT 的数字都不能当结论，下面的差值都是相对仿真的 A 组。
+- **基线核对**（`one_real.py`，A 组 seed 0 对 brecAx2，seed 1 到 3 相同）：
+  - 吞吐（-3.0 %）和总前缀命中（96.6 % 对 96.7 %）站得住；
+  - A 组在这几项上偏离实测：TPOT p90 -6.8 %（实测自身的区间 -1.8 到 +3.0 %），E2E p50 +37.9 %（实测 ±1 %），TTFT（p90 4.9 s 对 1.5 s：HTTP 传输，加上一段它解释不了的残差，见 [jgong5/ATOM#5622](https://github.com/jgong5/ATOM/issues/5622)），HBM 占比（53.7 % 对 56.6 %）；
+  - 所以 A 组没有通过验证：ITL、E2E 和 TTFT 都未经验证，p90 都不能当结论，下面的差值都是相对仿真的 A 组。
 - **预期**（来自 `reference/router.md`）：亲和路由会把命中从 Store 挪到 HBM，总命中不变；由 router 选 decode rank（`--dp-aware`）会因为 D rank 不均衡而推高 ITL。
 - **仿真结果**（4 对 seed；四个 seed 同号、且均值超过 2 %（命中占比超过 1 个点）才算变化）：
   - 除 DS（B 加 prefill `dp_sticky`）为 -5.7 % 外，每组吞吐都在 A 的 1 % 以内，总命中不变；
   - 命中从 Store 挪到 HBM：DS +39.3 个点，B4096 +19.2，B +18.9，BRR +18.6，I88a +17.4，Aps +15.6，B1125 +9.5；C、Alr、Alt 不变；
   - ITL p50：BRR +3.5 %，B +3.0 %，B4096 +3.0 %，DS +2.5 %；不带 `--dp-aware` 的组都在 0.1 % 以内；
   - P 侧（排队加 prefill，均值）：I88a -14.3 %，Aps -11.2 %，B1125 -7.0 %，Alr -2.5 %；DS +215 %，B4096 +10.3 %，B +6.0 %，BRR +4.6 %，C +4.2 %。
-- **解读**：能说的是命中拆分、ITL p50 和 P 侧，而且都以上面的偏离为前提；P 侧是在没有前向中途 Store 加载的情况下跑的。只有 B 组有真跑：#945 真机的 B 在 3600 s 时把命中挪了 +16.2 到 +16.6 个点，ITL p50 +3.4 %，这里是 +18.9 个点和 +3.0 %。其他组的差值只是模型给的。
+- **解读**：能说的是相对仿真 A 组的差值：命中拆分、ITL p50 和 P 侧，而且都以上面的偏离为前提。A 组的 TPOT 偏离时，ITL 仍未经验证；P 侧是在没有前向中途 Store 加载的情况下跑的。只有 B 组有真跑：它的命中挪动 +18.9 个点，和真机 B 在 3600 s 时的 +16.2 到 +16.6 个点相差超过 #945 的 1.9 个点命中拆分误差；它的 ITL p50 是 +3.0 %，真机是 +3.4 %。其他组的差值只是模型给的。
 - **运行**：AAC `/shared/amdgpu/home/xingjche_qle/agent_team/5333/search_admit/points/<arm>-s<seed>/`；结果表和配对差值在 [jgong5/ATOM#5421](https://github.com/jgong5/ATOM/pull/5421) 的 `spike/s1_routing/results/`；报告在 [LLM-Booster #945](https://github.com/wuhuikx/LLM-Booster/issues/945#issuecomment-8005679140)。

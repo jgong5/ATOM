@@ -211,11 +211,12 @@ Report as printed, each number beside its backend and tier:
 - **Departures** from the real arms, stated in the space and the #945 report: the HTTP router and frontends for
   gRPC Sessions; AAC for pit2; aiperf 1.0.9 for 0.12.0; P's mid-forward Store loads off, which a simulated Store
   refuses; a KV pool P -5.5 % and D -1.1 % of the real run's.
-- **Baseline check** (`one_real.py`, arm A seed 0 against brecAx2): throughput -3.0 %, prefix hit 96.6 against
-  96.7 %. Two departures lie outside the real run's own interval: TPOT p90 -6.8 % (-1.8 to +3.0 %) and E2E p50
-  +37.9 % (-1.1 to +1.0 %). TTFT p90 is 4.9 s against 1.5 s: D's HTTP frontend parses every relayed request,
-  which gRPC skips. So A is not validated: no p90, E2E or TTFT figure is a claim, and every delta below is against
-  the simulated A.
+- **Baseline check** (`one_real.py`, arm A seed 0 against brecAx2, seeds 1 to 3 alike): throughput (-3.0 %) and
+  total prefix hit (96.6 against 96.7 %) hold. A departs on TPOT p90 (-6.8 %, the real run's own interval -1.8 to
+  +3.0 %), E2E p50 (+37.9 %, real ±1 %), TTFT (p90 4.9 s against 1.5 s: the HTTP transport and a residual it does
+  not explain, [jgong5/ATOM#5622](https://github.com/jgong5/ATOM/issues/5622)) and the HBM share (53.7 against
+  56.6 %). So A is not validated: ITL, E2E and TTFT are unvalidated, no p90 is a claim, and every delta below is
+  against the simulated A.
 - **Expected** (`reference/router.md`): affinity moves hits from the Store to HBM at equal total hit; a
   router-picked decode rank (`--dp-aware`) raises ITL through D rank imbalance.
 - **Simulated** (4 paired seeds; a change counts when all four agree in sign and its mean passes 2 %, or 1 pp for
@@ -226,9 +227,11 @@ Report as printed, each number beside its backend and tier:
   - ITL p50: BRR +3.5 %, B +3.0 %, B4096 +3.0 %, DS +2.5 %; the arms without `--dp-aware` within 0.1 %;
   - P side (queue + prefill, mean): I88a -14.3 %, Aps -11.2 %, B1125 -7.0 %, Alr -2.5 %; DS +215 %, B4096
     +10.3 %, B +6.0 %, BRR +4.6 %, C +4.2 %.
-- **Read**: the claims are the hit split, ITL p50 and the P side, each conditional on the departures; the P side
-  ran without mid-forward Store loads. Only B has a real run: #945's real B moved hits +16.2 to +16.6 pp at
-  3600 s and ITL p50 +3.4 %, against +18.9 pp and +3.0 % here. The other arms' deltas are the model's.
+- **Read**: the claims are deltas from the simulated A in the hit split, ITL p50 and the P side, each conditional
+  on the departures: ITL stays unvalidated while A's TPOT departs, and the P side ran without mid-forward Store
+  loads. Only B has a real run: its +18.9 pp hit shift departs from the real B's +16.2 to +16.6 pp at 3600 s by
+  more than #945's 1.9 pp hit-split error, and its ITL p50 is +3.0 % against the real +3.4 %. The other arms'
+  deltas are the model's.
 - **Runs**: AAC `/shared/amdgpu/home/xingjche_qle/agent_team/5333/search_admit/points/<arm>-s<seed>/`; the table
   and the paired deltas in [jgong5/ATOM#5421](https://github.com/jgong5/ATOM/pull/5421)'s
   `spike/s1_routing/results/`; the report on
