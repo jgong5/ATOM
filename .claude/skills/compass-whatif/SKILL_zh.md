@@ -202,16 +202,23 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 
 - **基线**：DeepSeek-V4.1-Flash 2P1D（P 为 2× DEP2 带 EPLB，D 为 DEP8），Mooncake Store，AgentX c512，3600 s，走 HTTP router。A 组就是 #945 真跑的 A 组（brecAx2）：recipe 的 router，cache_aware 1.0/0/1.0，DP rank 由引擎选。law 来自 IRSW4 的 side pair，在 557e58f305 上录制，录制前得到了 owner 的同意。
 - **问题**：#945 里能仿真的每个路由组，对吞吐、命中拆分、ITL 和 P 侧各有什么影响。
-- **档位**：每个改动都是 router 参数，或者 P 侧的 `--dp-load-balance`、`--long-prefill-token-threshold`，所以都是 free，沿用同一套 law 和读数。#945 的各组跑的是 gRPC Session；head 仿真的是 HTTP router，这一点作为偏离写在 space 里。所有组在一个 `compass advice` space 里跑完：每组是一个点，通过它的 `router` 和 `prefill` 块设置，`seeds` 为 0 到 3（topic 23，D171）。
-- **基线核对**（`one_real.py`，A 组对 brecAx2）：
+- **档位**：每个改动都是 router 参数，或者 P 侧的 `--dp-load-balance`、`--long-prefill-token-threshold`，所以都是 free，沿用同一套 law 和读数。所有组在一个 `compass advice` space 里跑完：每组是一个点，通过它的 `router` 和 `prefill` 块设置，`seeds` 为 0 到 3（topic 23，D171）。
+- **偏离**（相对真跑的各组，写在 space 和 #945 的报告里）：
+  - 用 HTTP router 和 frontend 代替 gRPC Session；
+  - 用 AAC 代替 pit2；
+  - 用 aiperf 1.0.9 代替 0.12.0；
+  - P 侧关掉前向中途的 Store 加载，仿真的 Store 会拒绝它；
+  - KV 池在 P 侧是真跑的 -5.5 %，D 侧是 -1.1 %。
+- **基线核对**（`one_real.py`，A 组 seed 0 对 brecAx2）：
   - 吞吐 -3.0 %，前缀命中 96.6 % 对 96.7 %；
-  - TPOT p90 -6.8 %，落在实测自身的区间之外；
-  - TTFT p90 4.9 s 对 1.5 s：D 的 HTTP frontend 要解析每个转发来的请求，gRPC 不用。所以 TTFT 和 SLO 标记都是 HTTP 部署的，不能当结论。
+  - 有两项落在实测自身的区间之外：TPOT p90 -6.8 %（区间 -1.8 到 +3.0 %），E2E p50 +37.9 %（区间 -1.1 到 +1.0 %）；
+  - TTFT p90 4.9 s 对 1.5 s：D 的 HTTP frontend 要解析每个转发来的请求，gRPC 不用。
+  - 所以 A 组没有通过验证：p90、E2E 和 TTFT 的数字都不能当结论，下面的差值都是相对仿真的 A 组。
 - **预期**（来自 `reference/router.md`）：亲和路由会把命中从 Store 挪到 HBM，总命中不变；由 router 选 decode rank（`--dp-aware`）会因为 D rank 不均衡而推高 ITL。
 - **仿真结果**（4 对 seed；四个 seed 同号、且均值超过 2 %（命中占比超过 1 个点）才算变化）：
   - 除 DS（B 加 prefill `dp_sticky`）为 -5.7 % 外，每组吞吐都在 A 的 1 % 以内，总命中不变；
-  - 命中从 Store 挪到 HBM：B +18.9 个点（真机 B 在 3600 s 时 +16.2 到 +16.6，900 s 时 +19.0 到 +19.5），I88a +17.4，Aps +15.6，B1125 +9.5，DS +39.3；C、Alr、Alt 不变；
-  - ITL p90：B +4.1 %，BRR +4.7 %，B4096 +4.2 %（真机 B +3.1 %）；不带 `--dp-aware` 的组都在 0.1 % 以内；
-  - P 侧（排队加 prefill，均值）：I88a -14.3 %，Aps -11.2 %，B1125 -7.0 %；B +6.0 %，B4096 +10.3 %，DS +215 %。
-- **解读**：能说的是命中拆分、ITL 和 P 侧。B 的命中挪动和 ITL 与 #945 真机的 B 对得上；其他组这里没有真跑，它们的差值只是模型给的。B4096 没有复现 #945 仿真里 BE 加同样阈值得到的 p90 收益。
+  - 命中从 Store 挪到 HBM：DS +39.3 个点，B4096 +19.2，B +18.9，BRR +18.6，I88a +17.4，Aps +15.6，B1125 +9.5；C、Alr、Alt 不变；
+  - ITL p50：BRR +3.5 %，B +3.0 %，B4096 +3.0 %，DS +2.5 %；不带 `--dp-aware` 的组都在 0.1 % 以内；
+  - P 侧（排队加 prefill，均值）：I88a -14.3 %，Aps -11.2 %，B1125 -7.0 %，Alr -2.5 %；DS +215 %，B4096 +10.3 %，B +6.0 %，BRR +4.6 %，C +4.2 %。
+- **解读**：能说的是命中拆分、ITL p50 和 P 侧，而且都以上面的偏离为前提；P 侧是在没有前向中途 Store 加载的情况下跑的。只有 B 组有真跑：#945 真机的 B 在 3600 s 时把命中挪了 +16.2 到 +16.6 个点，ITL p50 +3.4 %，这里是 +18.9 个点和 +3.0 %。其他组的差值只是模型给的。
 - **运行**：AAC `/shared/amdgpu/home/xingjche_qle/agent_team/5333/search_admit/points/<arm>-s<seed>/`；结果表和配对差值在 [jgong5/ATOM#5421](https://github.com/jgong5/ATOM/pull/5421) 的 `spike/s1_routing/results/`；报告在 [LLM-Booster #945](https://github.com/wuhuikx/LLM-Booster/issues/945#issuecomment-8005679140)。

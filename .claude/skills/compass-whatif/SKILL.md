@@ -206,24 +206,29 @@ Report as printed, each number beside its backend and tier:
   engines picking DP ranks. Laws: IRSW4's side pair, recorded at 557e58f305 on the owner's yes.
 - **Question**: what each of #945's simulatable routing arms does to throughput, the hit split, ITL and the P side.
 - **Tier**: every change is a router argument or a P `--dp-load-balance` or `--long-prefill-token-threshold`, so
-  free on the same laws and readings. #945's arms ran gRPC Sessions; the head simulates the HTTP router, a
-  departure the space states. One `compass advice` space ran them all, each arm a point through its `router` and
-  `prefill` blocks, under `seeds` 0 to 3 (topic 23, D171).
-- **Baseline check** (`one_real.py`, arm A against brecAx2): throughput -3.0 %, prefix hit 96.6 against 96.7 %,
-  TPOT p90 -6.8 %, outside the real run's own interval. TTFT p90 4.9 s against 1.5 s: D's HTTP frontend parses
-  every relayed request, which gRPC skips. So TTFT and the SLO marks are an HTTP deployment's, never a claim.
+  free on the same laws and readings. One `compass advice` space ran them all, each arm a point through its
+  `router` and `prefill` blocks, under `seeds` 0 to 3 (topic 23, D171).
+- **Departures** from the real arms, stated in the space and the #945 report: the HTTP router and frontends for
+  gRPC Sessions; AAC for pit2; aiperf 1.0.9 for 0.12.0; P's mid-forward Store loads off, which a simulated Store
+  refuses; a KV pool P -5.5 % and D -1.1 % of the real run's.
+- **Baseline check** (`one_real.py`, arm A seed 0 against brecAx2): throughput -3.0 %, prefix hit 96.6 against
+  96.7 %. Two departures lie outside the real run's own interval: TPOT p90 -6.8 % (-1.8 to +3.0 %) and E2E p50
+  +37.9 % (-1.1 to +1.0 %). TTFT p90 is 4.9 s against 1.5 s: D's HTTP frontend parses every relayed request,
+  which gRPC skips. So A is not validated: no p90, E2E or TTFT figure is a claim, and every delta below is against
+  the simulated A.
 - **Expected** (`reference/router.md`): affinity moves hits from the Store to HBM at equal total hit; a
   router-picked decode rank (`--dp-aware`) raises ITL through D rank imbalance.
 - **Simulated** (4 paired seeds; a change counts when all four agree in sign and its mean passes 2 %, or 1 pp for
   a hit share):
   - throughput within 1 % of A for every arm but DS (B with prefill `dp_sticky`), -5.7 %; total hit unchanged;
-  - hits Store → HBM: B +18.9 pp (real B +16.2 to +16.6 at 3600 s, +19.0 to +19.5 at 900 s), I88a +17.4, Aps
-    +15.6, B1125 +9.5, DS +39.3; C, Alr and Alt none;
-  - ITL p90: B +4.1 %, BRR +4.7 %, B4096 +4.2 % (real B +3.1 %); the arms without `--dp-aware` within 0.1 %;
-  - P side (queue + prefill, mean): I88a -14.3 %, Aps -11.2 %, B1125 -7.0 %; B +6.0 %, B4096 +10.3 %, DS +215 %.
-- **Read**: the claims are the hit split, ITL and the P side. B's hit shift and ITL match #945's real B; no other
-  arm has a real run here, so their deltas are the model's. B4096 does not show the p90 gain #945 simulated for BE
-  with the same threshold.
+  - hits Store → HBM: DS +39.3 pp, B4096 +19.2, B +18.9, BRR +18.6, I88a +17.4, Aps +15.6, B1125 +9.5; C, Alr and
+    Alt none;
+  - ITL p50: BRR +3.5 %, B +3.0 %, B4096 +3.0 %, DS +2.5 %; the arms without `--dp-aware` within 0.1 %;
+  - P side (queue + prefill, mean): I88a -14.3 %, Aps -11.2 %, B1125 -7.0 %, Alr -2.5 %; DS +215 %, B4096
+    +10.3 %, B +6.0 %, BRR +4.6 %, C +4.2 %.
+- **Read**: the claims are the hit split, ITL p50 and the P side, each conditional on the departures; the P side
+  ran without mid-forward Store loads. Only B has a real run: #945's real B moved hits +16.2 to +16.6 pp at
+  3600 s and ITL p50 +3.4 %, against +18.9 pp and +3.0 % here. The other arms' deltas are the model's.
 - **Runs**: AAC `/shared/amdgpu/home/xingjche_qle/agent_team/5333/search_admit/points/<arm>-s<seed>/`; the table
   and the paired deltas in [jgong5/ATOM#5421](https://github.com/jgong5/ATOM/pull/5421)'s
   `spike/s1_routing/results/`; the report on
