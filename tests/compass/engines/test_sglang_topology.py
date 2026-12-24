@@ -97,9 +97,15 @@ def test_dp2_declares_each_rank_and_the_controller(tmp_path, method):
     [
         ({"load_balance_method": "shortest"}, "is shortest; .*only by round_robin, "),
         *(
-            (more | {"load_balance_method": method}, f"is {method}: only a run of one")
+            (
+                {width: 1, "load_balance_method": method} | more,
+                f"is {method}, and its {width} is 1: ",
+            )
             for method in ("total_requests", "total_tokens")
-            for more in ({"data_parallel_size": 1}, {"router_s": 1e-3})
+            for width, more in (
+                ("data_parallel_size", {}),
+                ("decode_data_parallel_size", {"router_s": 1e-3}),
+            )
         ),
     ],
 )

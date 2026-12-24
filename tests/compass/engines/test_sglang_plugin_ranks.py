@@ -54,6 +54,7 @@ def sglang(monkeypatch):
     modules["sglang.srt.managers.load_snapshot"] = types.SimpleNamespace(
         ShmLoadSnapshotReader=lambda path, dp_size: (path, dp_size),
         _zmq_addr_for=lambda port_args: "ipc://load",
+        should_use_zmq=lambda: True,
     )
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
@@ -225,6 +226,13 @@ def test_a_load_a_rank_cannot_send_stops_it(sglang, tp_rank, writer, load, raise
             publish()
     else:
         assert publish() == load
+
+
+def test_a_prefill_rank_s_unsent_load_does_not_stop_it(sglang):
+    loads = sys.modules["sglang.srt.managers.load_snapshot"]
+    loads.should_use_zmq = lambda: False
+    scheduler = types.SimpleNamespace(load_snapshot_writer=None)
+    assert plugin._publish_load(lambda self, force: None, scheduler) is None
 
 
 @pytest.mark.parametrize("fault", [None, "decode", "write", "read"])
