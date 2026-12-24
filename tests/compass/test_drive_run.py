@@ -3,8 +3,8 @@
 the server starts, and what run.json records for grading once it stops.
 
 The server is planted: it leaves a step record written by hand and copies a run
-summary into its out_dir; the summary after a refused step is the one
-`test_refused_step_continues.py` produces.
+summary into its out_dir; the summary after a refused step is written as
+`test_refused_step_continues.py` drives one, under a stub that refuses decodes.
 """
 
 import dataclasses
@@ -19,15 +19,16 @@ from installed_run import _installed
 from test_dp_step_max import runner
 from test_drive_runfile import build
 from test_memory_readings import ASSUMED, DOCUMENT, READINGS
-from test_refused_step_continues import REFUSED, drive, finish, no_eager_rung
+from test_refused_step_continues import drive, finish
 from test_refused_step_continues import run_file as refusing_run_file
 
 from compass.core.clock import RefusalTally
 from compass.cost.records import RUN_FILE, RUN_JSON
+from compass.cost.resolver import CostRefused, Refusal
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.drive import serve
-from compass.pricing.step.step_stub import Coefficients
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 #: run.json's identity, as `serve` writes it once its server stops.
 IDENTITY = {
@@ -98,13 +99,22 @@ def flags(tmp_path, *backend, atom=()):
     return [*backend, *common, "--", "--model", str(tmp_path), *atom]
 
 
+class NoDecode(StepStubBackend):
+    """The stub, refusing each step with no prefill."""
+
+    def price(self, batch_view):
+        if not batch_view.prefill:
+            raise CostRefused(batch_view, [Refusal("step-stub", "no decode")])
+        return super().price(batch_view)
+
+
 def refused_summary(directory, monkeypatch):
     """The run summary written after a refused step, in `directory`."""
     directory.mkdir()
     with monkeypatch.context() as patch:
         patch.setattr(torch.distributed, "all_reduce", None)
         run = refusing_run_file(directory, patch)
-        r = runner(no_eager_rung())
+        r = runner(NoDecode())
         drive(r)
         finish(patch, directory, run, r)
     return directory / compass_run.SUMMARY_FILE
@@ -145,7 +155,9 @@ def test_run_json_records_the_summarys_refusals_the_roofline_and_the_backend(
     handed = json.loads((out / RUN_FILE).read_text())
     refusals = json.loads(summary.read_text())["schedule"]["refusals"]
     assert written["refusals"] == refusals
-    assert [reason for reason, _ in refusals["reasons"]] == [REFUSED]
+    assert [reason for reason, _ in refusals["reasons"]] == [
+        "cost:step-stub: no decode"
+    ]
     assert written["run_file"] == handed and handed["out_dir"] == str(out)
     assert written["step_roofline"] is handed["step_roofline"] is True
     assert written["skip"] == [] and written["coverage"] is None
