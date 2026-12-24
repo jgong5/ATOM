@@ -1471,12 +1471,20 @@ class AsyncWrappedSocket(WrappedSocket):
     def close(self, linger: int | None = None) -> None:
         """`WrappedSocket.close`, and its wakeup's eventfd closed: taken out of
         `rt.wakes` first, under the lock a release sets them under, so no
-        release writes to a closed fd. Closing again does nothing."""
+        release writes to a closed fd. In a running loop the eventfd closes in
+        the next iteration, after pyzmq has unwatched its number for a pending
+        read: closed sooner, a new descriptor could take the number and lose
+        its own watch. Closing again does nothing."""
+        import asyncio  # here, not at the top: an import there would move `atom_digest`
+
         with self.rt.lock:
             mine = self.rt.wakes.pop(self, None) is not None
         super().close(linger)
         if mine:
-            os.close(self.wake.fd)
+            try:
+                asyncio.get_running_loop().call_soon(os.close, self.wake.fd)
+            except RuntimeError:  # no running loop
+                os.close(self.wake.fd)
 
     def send(self, data, flags: int = 0, *, at: float | None = None, **kw):
         sent = WrappedSocket.send(self, data, flags, at=at, **kw)
