@@ -9,7 +9,7 @@ B=$(cd "$(dirname "$0")/.." && pwd)
 SIDE=$1 S=$2 OUT=$3
 shift 3
 side_args "$SIDE" || exit 2
-: "${HOST:?HOST, the side's host laws token}"
+: "${HOST:?HOST, the host laws token of the side}"
 export "${ENGINE_ENV[@]}"
 [ "$SIDE" != P ] || [ -z "${P_MONO:-}" ] || export ATOM_MONO_ENABLE=$P_MONO
 cd /
