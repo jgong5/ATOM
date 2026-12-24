@@ -1,0 +1,5 @@
+# X: DSv4.1-Flash 8P16D C1228 (#4921's cell 8P16D). Round 2 runs its two settings in the other order.
+8P16D c1228 default X_c1228_default_r1 36000
+8P16D c1228 send-floor X_c1228_send-floor_r1 36000
+8P16D c1228 send-floor X_c1228_send-floor_r2 36000
+8P16D c1228 default X_c1228_default_r2 36000
