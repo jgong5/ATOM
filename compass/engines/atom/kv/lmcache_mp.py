@@ -24,7 +24,10 @@ previous call, since the engine's aggregation answers one poll behind.
 as it puts it on the client's queue; lmcache's polling thread sends it, takes
 each reply once a grant releases it and sets its future. A wait on that future
 on the step loop is an idle point until the reply or the wait's bound. Frames
-outside the run go unstamped.
+outside the run go unstamped. A stop ends each lookup still unanswered once the
+replies its grant released are read, as a miss: the clock then follows real time,
+in which a lookup's timeout is longer than the frontend waits before it kills
+the engine.
 
 With ``OFFLOAD_MP_LOOKUP_THREAD``, the shell replaces the lookup driver's thread
 with `_OwnedDriver`, whose passes the clock owner makes (`LPRuntime.offer`):
@@ -172,6 +175,8 @@ class LMCacheMPShell:
         if self._ranks:
             return
         client = getattr(self._inner._impl, "_lookup_client", None)
+        if client is not None:
+            client._wait_interval = partial(self._wait_again, client._wait_interval)
         driver = getattr(client, "_driver", None)
         if driver is not None:
             driver.stop()
@@ -192,6 +197,13 @@ class LMCacheMPShell:
                 rank._begin_restore = _restored
             self._ranks.append(rank)
         self._tp = KVOutputAggregator(world_size=tp)
+
+    def _wait_again(self, interval) -> float:
+        """How long a sent-ahead lookup, just found unanswered, waits before it
+        looks again; after a stop it does not."""
+        if self._rt.stop_ended:
+            raise self._rt.RunEnded("a stop ended the run before the lookup's reply")
+        return interval()
 
     def build_connector_meta(self):
         """ATOM's metadata, after each rank has submitted its share of it."""
@@ -431,7 +443,9 @@ def clocked_adapter(cls, config, **kwargs):
 
     class Future(MessagingFuture):
         def wait(self, timeout=None):
-            if not rt.in_run or threading.current_thread() is not rt.owner:
+            # After a stop the clock is at +inf, past every bound: no wait is left.
+            on_clock = rt.in_run or rt.stop_ended
+            if not on_clock or threading.current_thread() is not rt.owner:
                 return super().wait(timeout)
             end = rt.now + (math.inf if timeout is None else timeout)
             while not self.query() and rt.now < end:

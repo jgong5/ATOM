@@ -2362,14 +2362,6 @@ class _RecordingAuthority(RecordingAuthority):
 class _PublishedClock(clock.LPRuntime):
     """An LP runtime whose clock is also written to the file `NOW_ENV` names."""
 
-    in_lookup = False  # in one, a stop's grant raises: `_end_lookups_at_a_stop`
-
-    def next_event(self, t: float, t_daemon: float = math.inf) -> float:
-        G = super().next_event(t, t_daemon)
-        if self.in_lookup and self.stop_ended:
-            raise self.RunEnded(f"{self.me}: a stop ended the run in a lookup")
-        return G
-
     def __init__(self, *args) -> None:
         self.slot = np.memmap(os.environ[NOW_ENV], np.float64, "w+", shape=(1,))
         super().__init__(*args)
@@ -2381,30 +2373,6 @@ class _PublishedClock(clock.LPRuntime):
     @now.setter
     def now(self, t: float) -> None:
         self._now = self.slot[0] = t
-
-
-def _end_lookups_at_a_stop() -> None:
-    """Have a stop end the LMCache lookup it finds unanswered, and each one after
-    it, as a miss. The clock then follows real time, in which a lookup's timeout
-    is longer than the frontend waits before it kills the engine."""
-    from atom.kv_transfer.offload.mp.lookup import _MPLookupClient
-
-    lookup = _MPLookupClient.lookup
-
-    def until_stop(self, *args, **kwargs):
-        rt = clock.installed()
-        if not isinstance(rt, _PublishedClock):
-            return lookup(self, *args, **kwargs)
-        if rt.stop_ended:
-            return None
-        rt.in_lookup = True
-        try:
-            with contextlib.suppress(rt.RunEnded):
-                return lookup(self, *args, **kwargs)
-        finally:
-            rt.in_lookup = False
-
-    _MPLookupClient.lookup = until_stop
 
 
 class _StoppingClock(clock.LPRuntime):
@@ -2816,7 +2784,6 @@ def engine(config):
         from compass.engines.atom.kv.lmcache_mp import substitute
 
         substitute()
-        _end_lookups_at_a_stop()
     _offload_tier(config, run)
     _store_shell(config, run)
     _hand_copies()
@@ -3011,6 +2978,45 @@ def _reply_hooks() -> None:
     AsyncIOProcManager.call_func = hooked
 
 
+def _end_step_at_a_stop() -> None:
+    """Leave the step, by `RunEnded`, once a stop's ``+inf`` grant has ended the
+    run. The grant that answers a TAR raises by itself (`LPRuntime.unwinds`);
+    one that answers a wait inside the step, a tier lookup's or a DP park's,
+    returns to it, and the rest of the step would run past the run's end."""
+    rt = clock.installed()
+    if rt is not None and rt.stop_ended:
+        raise rt.RunEnded(
+            f"{rt.me}: the +inf grant ended the run in a wait of its step, "
+            f"from {rt.before_inf}"
+        )
+
+
+def _end_steps_at_a_stop(engine_core) -> None:
+    """A stop met inside a step of `engine_core` ends it (`_end_step_at_a_stop`)
+    as ``schedule`` returns, before the batch is counted or sent to a stage, and
+    before any forward: a later pipeline stage's batch may come with the stop."""
+    scheduler = getattr(engine_core, "scheduler", None)
+    workers = engine_core.runner_mgr
+    call = workers.call_func
+
+    def dispatching(func_name, *args, **kwargs):
+        if func_name in FORWARD_CALLS:
+            _end_step_at_a_stop()
+        return call(func_name, *args, **kwargs)
+
+    workers.call_func = dispatching
+    if scheduler is None or not hasattr(scheduler, "schedule"):
+        return
+    schedule = scheduler.schedule
+
+    def scheduling(*args, **kwargs):
+        result = schedule(*args, **kwargs)
+        _end_step_at_a_stop()
+        return result
+
+    scheduler.schedule = scheduling
+
+
 def _park_before_dispatch() -> None:
     """A DP member parks as its last clock call before it dispatches a forward,
     real or the DP dummy, and asks no TAR from its DP state sync to that park.
@@ -3030,6 +3036,7 @@ def _park_before_dispatch() -> None:
         if func_name in FORWARD_CALLS and rt and rt.in_run:
             cpu, at = time.thread_time(), rt.now
             rt.park()
+            _end_step_at_a_stop()
             parks = rt.__dict__.setdefault("parks", [])
             parks.append((at, rt.now, time.thread_time() - cpu))
         return call(self, func_name, *args, **kwargs)
@@ -5183,7 +5190,8 @@ def engine_loop(engine_core):
     In a run the engine ignores SIGTERM until it has handed in: ATOM's handler
     would stop the workers inside a clock call, before they say what their
     steps cost. A stop reaches the engine as the ``+inf`` grant instead. One
-    that answers a TAR mid-step leaves the step at once (`LPRuntime.unwinds`):
+    that answers a TAR mid-step leaves the step at once (`LPRuntime.unwinds`),
+    and one that answers a wait in it, before its forward (`_end_step_at_a_stop`):
     the rest of it, its later group rounds and the worker calls after them,
     falls past the run's end, and a worker the stop's group SIGTERM reached
     takes no more step calls. The engine then hands in as at the finish, the
@@ -5221,6 +5229,8 @@ def engine_loop(engine_core):
                 sections[pp_send.REQUESTLESS] = listed
         if run is not None and os.environ.get(QUEUE_ENV) == "1":
             _stamp_arrivals(engine_core)
+        if run is not None:
+            _end_steps_at_a_stop(engine_core)
         if run is not None and STEP_GRID in run:
             workers = engine_core.runner_mgr
             bundle = workers.call_func("step_grid_bundle", wait_out=True)

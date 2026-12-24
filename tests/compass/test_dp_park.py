@@ -5,7 +5,8 @@ A member waiting on the lmcache MP server asks for time alone while its peers,
 their forwards dispatched, wait on it in the predicted forward's gather. Each
 peer's park stands in its rounds, the member's time moves alone, and the last
 park releases every member at its clock. Between the DP state sync and the
-park a member asks no TAR.
+park a member asks no TAR. A stop that answers the park, or another wait in a
+step, ends the step before its forward.
 """
 
 import json
@@ -14,6 +15,7 @@ import queue
 import threading
 import uuid
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import zmq
@@ -23,10 +25,19 @@ from test_vertical_slice import _run_file
 
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
-from atom.compass.clock import NER, PARK, TAR, ClockAbort, ClockAuthority, LpId
+from atom.compass.clock import (
+    NER,
+    PARK,
+    TAR,
+    ClockAbort,
+    ClockAuthority,
+    LpId,
+    Released,
+)
 from atom.model_engine.async_proc import AsyncIOProcManager
 from atom.model_engine.block_table_codec import BlockTableDeltaEncoder
-from atom.model_engine.engine_core import DPEngineCoreProc
+from atom.model_engine.engine_core import DPEngineCoreProc, EngineCore
+from atom.model_engine.pp_engine_core import PPEngineCoreProc
 from atom.utils import clock
 from atom.utils.clock import LPRuntime, WrappedSocket
 from atom.utils.distributed import utils
@@ -245,3 +256,75 @@ def test_an_idle_step_that_waits_alone_parks_and_releases_its_peer_at_its_now(dp
     assert handled == [(b"r", 0.25 + table.lookahead(REQUEST))]
     server.close()
     ctx.destroy(linger=0)
+
+
+@pytest.mark.parametrize("wait", ["lookup", "pp head lookup", "pp batch", "dp park"])
+def test_a_stop_that_answers_a_wait_in_a_step_ends_it_before_its_forward(
+    monkeypatch, tmp_path, wait
+):
+    """A tier lookup in ``schedule``, a later pipeline stage's wait for its batch
+    and a DP member's park each return from a stop's ``+inf`` grant: no forward
+    starts after it and no batch is counted or sent on."""
+    path = _run_file(tmp_path)
+    run = json.loads(path.read_text())
+    monkeypatch.setenv(compass_run.ENV, str(path))
+    monkeypatch.setattr(compass_run, "_member", None)
+    asked = []
+    stop = Released()
+    stop.stopped = True
+
+    def grant():
+        t = asked[-1][1]
+        return (t, {}) if t < INF else (INF, stop)
+
+    conn = SimpleNamespace(send=asked.append, recv=grant)
+    rt = LPRuntime(ENGINE, compass_run.channel_table(run), conn)
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    said = {"refused_commands": [], "priced_steps": {}, "predicted_memory": {}}
+
+    def call_func(self, name, *args, wait_out=False):
+        assert name not in compass_run.FORWARD_CALLS, "a forward after the stop"
+        return said.get(name)
+
+    monkeypatch.setattr(AsyncIOProcManager, "call_func", call_func)
+    core = MagicMock(kv_transfer_enabled=False, step_hooks=[], pp_size=1)
+    core.runner_mgr = object.__new__(AsyncIOProcManager)
+    core.scheduler.engine_stats = core.scheduler.kv_connector = None
+    batch = MagicMock(req_ids=[7], connector_meta_output=None)
+
+    def waited(answer):
+        def answering(*args, **kwargs):
+            assert rt.next_event(INF) == INF
+            return answer
+
+        return answering
+
+    core.scheduler.schedule = waited((batch, {7: None}))
+    if wait == "lookup":
+        step = EngineCore._process_engine_step_inner
+    elif wait == "pp head lookup":
+        step, core._in_flight, core.pp_max_inflight = (
+            PPEngineCoreProc._pp_head_step,
+            [],
+            1,
+        )
+    elif wait == "pp batch":
+        step = PPEngineCoreProc._downstream_busy_loop
+        core.pp_transport.recv_metadata = waited(batch)
+        core._idle_deadline.return_value = 0.25
+        core.pull_and_process_input_queue.return_value = False
+        core._is_engine_held.return_value = False
+    else:
+        step = DPEngineCoreProc._execute_dummy_batch
+        monkeypatch.setattr(
+            DPEngineCoreProc, "_sync_dp_state", DPEngineCoreProc._sync_dp_state
+        )
+        compass_run._park_before_dispatch()
+    with compass_run.engine_loop(core):
+        step(core)
+    assert asked[-1][:2] == ("PARK" if wait == "dp park" else "NER", INF)
+    core.scheduler.metrics.record_forward.assert_not_called()
+    core.pp_transport.send_metadata.assert_not_called()
+    hand_in = json.loads((tmp_path / compass_run.LP_FILE.format("engine")).read_text())
+    assert hand_in["refusals"] == [] and compass_run.ENDED_MID_STEP in hand_in

@@ -24,6 +24,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import test_vertical_slice
@@ -74,6 +75,7 @@ from atom.kv_transfer.offload.metadata import (
     SaveSpec,
 )
 from atom.kv_transfer.offload.mp import native_state_worker, transfer
+from atom.model_engine.engine_core import EngineCore
 from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
 from atom.utils import clock, envs, forward_context
 from atom.utils.distributed import utils as dist_utils
@@ -304,30 +306,66 @@ NATIVE_BLOCKS = SimpleNamespace(
 
 
 @pytest.mark.parametrize("sent_ahead", [False, True])
-def test_an_engine_stopped_in_an_unanswered_lookup_hands_in_before_it_is_killed(
-    tmp_path, monkeypatch, factory, sent_ahead
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_stop_in_a_lookup_ends_the_step_with_the_reply_it_released(
+    tmp_path, monkeypatch, factory, sent_ahead, answered
 ):
-    engine = Engine(tmp_path, monkeypatch, busy=1, lookup_s=[20.0, 0.0])
-    tier = engine.shell._inner._impl
-    n = {"num_prompt_tokens": len(TOKENS), "num_cached_tokens": 0}
-    # A stopped frontend ends every LP's run so. It holds the clock until then,
-    # so the server never answers r0; r1 is asked once the run is over.
-    end = ("TAR", math.inf, [], math.inf)
-    stop = threading.Timer(0.5, engine.idle[0].send, [end])
+    engine = Engine(tmp_path, monkeypatch, busy=1, lookup_s=[0.0, 0.0])
+    tier, rt, frontend = engine.shell._inner._impl, engine.rt, engine.idle[0]
+    copy = LATENCY_S + CHUNKS * engine.chunk_bytes / BANDWIDTH
+    asked = _at_step(IPC + copy + IPC) + 3 * STEP  # past the store of the prefix
+    # The frontend holds the clock from here to the stop. The lookup's last reply
+    # arrives two round trips and the server's time after `asked`: it is on its
+    # way under the later hold, and not yet sent under the other.
+    hold = asked + (2 * IPC + REQUEST_S if answered else 0.0)
+    frontend.send(("TAR", hold, [], math.inf))
+    engine.build(_save("r0"))
+    while rt.now < asked - STEP / 2:
+        engine.step()
+
+    def stop():  # as a stopped frontend ends every LP's run
+        frontend.recv()
+        until = time.monotonic() + 30
+        while answered and ("lmcache->engine:lookup#dp0", 1) not in rt.unreleased:
+            assert time.monotonic() < until, "the server never sent its last reply"
+            time.sleep(0.01)
+        time.sleep(0.5)
+        stopped.append(time.monotonic())
+        frontend.send(("TAR", math.inf, [], math.inf))
+
+    hits, stopped = [], []
+
+    def schedule():
+        seq = SimpleNamespace(
+            id="r1",
+            token_ids=TOKENS,
+            num_prompt_tokens=len(TOKENS),
+            num_cached_tokens=0,
+        )
+        hits.append(tier._fresh_tier_lookup(seq, "r1"))
+        return MagicMock(req_ids=["r1"], connector_meta_output=None), {"r1": seq}
+
     said = {"refused_commands": [], "priced_steps": {}, "predicted_memory": {}}
-    workers = SimpleNamespace(call_func=lambda name, wait_out: said[name])
-    with compass_run.engine_loop(SimpleNamespace(runner_mgr=workers)):
+
+    def call_func(name, *args, wait_out=False):
+        assert name != "forward", f"a forward after the stop, on {hits}"
+        return said[name]
+
+    core = MagicMock(kv_transfer_enabled=False, step_hooks=[], pp_size=1)
+    core.runner_mgr = SimpleNamespace(call_func=call_func)
+    core.scheduler = MagicMock(schedule=schedule, engine_stats=None, kv_connector=None)
+    with compass_run.engine_loop(core):
         if sent_ahead:
-            assert tier._lookup_client.submit(list(TOKENS), "r0")
-        stop.start()
-        asked = time.monotonic()
-        for r in ("r0", "r1"):
-            seq = SimpleNamespace(id=r, token_ids=TOKENS, **n)
-            assert tier._fresh_tier_lookup(seq, r) is None
-    took = time.monotonic() - asked
+            assert tier._lookup_client.submit(list(TOKENS), "r1")
+        threading.Thread(target=stop, daemon=True).start()
+        EngineCore._process_engine_step_inner(core)
+    # `CoreManager.close` kills an engine that takes longer.
+    assert time.monotonic() - stopped[0] < envs.ATOM_SHUTDOWN_TIMEOUT_S
+    assert [hit or 0 for hit in hits] == [CHUNKS * CHUNK if answered else 0]
+    core.scheduler.metrics.record_forward.assert_not_called()
     record = Path(engine.run["out_dir"], compass_run.LP_FILE.format("engine"))
-    assert took < envs.ATOM_SHUTDOWN_TIMEOUT_S  # `CoreManager.close` kills it then
-    assert record.exists()
+    hand_in = json.loads(record.read_text())
+    assert hand_in["refusals"] == [] and compass_run.ENDED_MID_STEP in hand_in
     assert engine.finish() == {"refusals": []}
 
 
