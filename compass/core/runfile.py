@@ -41,6 +41,7 @@ DECODE_IDLE_FLOOR = "decode_idle_floor"
 #: change how many calls a run makes, not its schedule.
 PER_RUN = (
     "clock_endpoint",
+    "kv_read_done_address",
     "out_dir",
     "client_runs",
     "router",

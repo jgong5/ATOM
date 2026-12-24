@@ -62,6 +62,10 @@ COMPASS_WRITES = {
         f"{_ENTRY}: a simulated vLLM API server's multiprocessing method, spawn, "
         "which vLLM reads as it starts the engine core"
     ),
+    "compass/engines/vllm/kv.py::serve_side": (
+        f"{_ENTRY}: which side of a prefill-decode run this vLLM server is, for "
+        "the engine core it starts"
+    ),
     "atom/entrypoints/openai/api_server.py::main": (
         "the server's --compass-run and --compass-clock-endpoint, set at its "
         "entrypoint for the engine processes it starts"

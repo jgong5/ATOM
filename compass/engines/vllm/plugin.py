@@ -13,7 +13,9 @@ sockets to its channels. A TP worker's process holds no runtime: its engine
 core charges the step (`_charge`). The API server's startup is answered
 outside the run; as it starts serving (`entry.serve_http`), each engine core
 starts its run (`START_RUN`), then the server. The coordinator's run starts
-once every engine core has subscribed to it.
+once every engine core has subscribed to it. On a prefill-decode run each
+server's LPs are its side's (`compass.engines.vllm.kv.side`), and every process
+takes MoRI-IO's connector from `kv.standin`.
 
 `platform`, a ``vllm.platform_plugins`` entry, names `Platform`, vLLM's ROCm
 platform answering the run's device from its machine spec, and reports Triton's
@@ -23,6 +25,7 @@ AMD driver active, so a simulated run needs no driver. Without a run file
 
 import asyncio
 import collections
+import dataclasses
 import functools
 import math
 import multiprocessing
@@ -40,10 +43,10 @@ from compass.core import runtime as clock
 from compass.core.clock.channels import FRONTEND
 from compass.core.clock.identity import LpId
 from compass.core.clock_transport import connect
+from compass.engines.vllm import kv
 from compass.engines.vllm.clock_modules import CLOCK_MODULES
-from compass.engines.vllm.topology import COORDINATOR
+from compass.engines.vllm.topology import COORDINATOR, engines, lp_name, width
 
-ENGINE = LpId("engine")
 #: The engine core's utility the API server calls as it starts serving: the
 #: engine LP's run starts at the next get of its input queue.
 START_RUN = "compass_start_run"
@@ -70,6 +73,8 @@ def general() -> None:
     run = runfile.spec()
     if run is None:
         return
+    if "router_s" in run:
+        kv.install()
     name = multiprocessing.current_process().name
     if multiprocessing.parent_process() is None:
         _serve(run)
@@ -79,16 +84,17 @@ def general() -> None:
 
 def _engine_lp(run: dict, name: str) -> LpId:
     """The LP of the engine core process `name`: ``engine`` for vLLM's one
-    ``EngineCore``, ``engine-dp<r>`` for its ``EngineCore_DP<r>``."""
-    dp = run.get("data_parallel_size", 1)
-    rank = name.removeprefix("EngineCore_DP")
-    if dp == 1 and name == "EngineCore":
-        return ENGINE
-    if dp > 1 and rank.isdigit() and int(rank) < dp:
-        return LpId(f"engine-dp{rank}")
+    ``EngineCore``, ``engine-dp<r>`` for its ``EngineCore_DP<r>``, with this
+    process's side of a prefill-decode run."""
+    lps = engines(run, kv.side(run))
+    dp = len(lps)
+    one = name == "EngineCore"
+    rank = "0" if one else name.removeprefix("EngineCore_DP")
+    if one == (dp == 1) and rank.isdigit() and int(rank) < dp:
+        return LpId(lps[int(rank)])
     raise ValueError(
-        f"engine core process {name!r} under a run file whose data_parallel_size "
-        f"is {dp}: the topology is the run file's, so serve at its DP width"
+        f"engine core process {name!r} under a run file whose DP width is {dp}: "
+        "the topology is the run file's, so serve at its DP width"
     )
 
 
@@ -100,6 +106,7 @@ def _serve(run: dict) -> None:
     cmd = serve_module.ServeSubcommand.cmd
 
     def serve(args):
+        kv.serve_side(run, args)
         _frontend(run)
         return cmd(args)
 
@@ -121,7 +128,8 @@ def _runtime(lp: LpId, run: dict) -> clock.LPRuntime:
 
 
 def _frontend(run: dict) -> None:
-    dp = run.get("data_parallel_size", 1)
+    side = kv.side(run)
+    dp = width(run, side)
     term = _tokenizer_term(run)
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
@@ -156,7 +164,7 @@ def _frontend(run: dict) -> None:
         server_keep_alive=lambda: float(envs.VLLM_HTTP_TIMEOUT_KEEP_ALIVE),
         early_handoff_header=None,
     )
-    rt = _runtime(FRONTEND, run)
+    rt = _runtime(LpId(lp_name(FRONTEND.name, side)), run)
     from vllm.entrypoints.launchers import app as app_module
     from vllm.entrypoints.launchers.api_server import entry
     from vllm.renderers import base as renderers
@@ -319,10 +327,11 @@ def _coordinator(**kwargs) -> None:
     the run."""
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
-    rt = _runtime(LpId(COORDINATOR), run)
+    side = kv.side(run)
+    rt = _runtime(LpId(lp_name(COORDINATOR, side)), run)
     rt.endpoints |= {
         kwargs["front_publish_address"]: ("subscribe", "stats"),
-        kwargs["back_output_address"]: _ranks("stats", run["data_parallel_size"]),
+        kwargs["back_output_address"]: _ranks("stats", width(run, side)),
     }
     from vllm.v1.engine import coordinator
 
@@ -371,8 +380,12 @@ def _no_send_floor() -> None:
 
 def _engine(run: dict, lp: LpId) -> None:
     rt = _runtime(lp, run)
-    from vllm.v1.engine.core import EngineCoreProc
+    from vllm.v1.engine import core
+    from vllm.v1.executor.uniproc_executor import UniProcExecutor
 
+    EngineCoreProc = core.EngineCoreProc
+    if kv.side(run):
+        core.time = _CoreTime(core.time)
     relayed = threading.Event()
     inputs = EngineCoreProc.process_input_sockets
     outputs = EngineCoreProc.process_output_sockets
@@ -399,7 +412,13 @@ def _engine(run: dict, lp: LpId) -> None:
 
     def run_busy_loop(self):
         self.input_queue.__class__ = _IdleQueue
-        _charge(self.model_executor, rt)
+        transfers = None
+        if kv.side(run):
+            transfers = kv.Transfers(
+                rt, run, self.scheduler.connector, self.vllm_config
+            )
+        inline = isinstance(self.model_executor, UniProcExecutor)
+        _charge(self.model_executor, rt, transfers, inline)
         return busy_loop(self)
 
     EngineCoreProc.process_input_sockets = process_input_sockets
@@ -408,36 +427,111 @@ def _engine(run: dict, lp: LpId) -> None:
     setattr(EngineCoreProc, START_RUN, _start_run)
 
 
-def _charge(executor, rt: clock.LPRuntime) -> None:
+class _CoreTime:
+    """The engine core module's `time` on a prefill-decode run: the clock hooks',
+    except `sleep`, which idles on the engine LP's clock. An engine core with
+    nothing to schedule but requests that wait on a notice sleeps between its
+    looks for one, so only that wait moves the clock to the notice."""
+
+    def __init__(self, shim) -> None:
+        self.shim = shim
+
+    def __getattr__(self, name: str):
+        return getattr(self.shim, name)
+
+    def sleep(self, seconds: float) -> None:
+        clock.sleep(seconds, self.shim.sleep)
+
+
+@dataclasses.dataclass(slots=True)
+class _Step:
+    """A step dispatched to the device, its output not yet taken."""
+
+    start: float  # it starts no earlier: its dispatch, then its reads' last end
+    end: float | None = None
+    output: Future | None = None
+
+
+def _charge(
+    executor,
+    rt: clock.LPRuntime,
+    transfers: kv.Transfers | None = None,
+    inline: bool = False,
+) -> None:
     """Charge each step `executor` runs on `rt`, the engine LP's clock, at the
     price its output carries (`runner.Priced`).
 
     A step is dispatched with its batch and runs after the step before it on
     the device; its output is ready when the clock reaches its end.
+
+    With `transfers`, a prefill-decode run's, a step also starts after the KV
+    reads its connector metadata names. They start at its dispatch, or, where
+    the metadata orders them after the compute stream, at the end of the step
+    before. The worker waits for them before it takes the next step, whose reads
+    start no earlier than theirs end, and an `inline` executor, which runs its
+    worker in the engine core, holds the engine core until then. A step's output
+    carries the KV sends that ended by its end; one with no tokens to run, by its
+    dispatch.
     """
-    dispatched: collections.deque[float] = collections.deque()
+    steps: collections.deque[_Step] = collections.deque()
+    # Each step whose reads have not started, its metadata, and the step they wait for.
+    waiting: collections.deque[tuple[_Step, object, _Step]] = collections.deque()
     finish = -math.inf
     execute, sample = executor.execute_model, executor.sample_tokens
 
-    def ready(output):
+    def settle(step: _Step, seconds: float) -> float:
         nonlocal finish
+        if step.end is None:
+            step.end = finish = max(step.start, finish) + seconds
+        return step.end
+
+    def ready(output):
         seconds = getattr(output, "seconds", None)
-        if seconds is not None:
-            finish = max(dispatched.popleft(), finish) + seconds
-            if finish > rt.now:
-                rt.advance_to(finish)
-        return output
+        if seconds is None:
+            return output
+        end = settle(steps.popleft(), seconds)
+        if end > rt.now:
+            rt.advance_to(end)
+        if transfers is None:
+            return output
+        while waiting and waiting[0][2].end is not None:
+            step, reads, _ = waiting.popleft()
+            step.start = transfers.read(reads, max(step.start, end))
+        return kv.reported(output, transfers.sent())
 
     def whole(out, then):
         return _Whole(out, then) if isinstance(out, Future) else then(out)
 
     def execute_model(scheduler_output, non_block=False):
-        if scheduler_output.total_num_scheduled_tokens:
-            dispatched.append(rt.now)
-        return whole(execute(scheduler_output, non_block), lambda out: out)
+        step = _Step(rt.now)
+        tokens = scheduler_output.total_num_scheduled_tokens
+        sent = []
+        if transfers is not None:
+            reads = scheduler_output.kv_connector_metadata
+            ordered = steps and reads.order_reads_after_compute_stream
+            if inline and ordered:
+                for before in steps:
+                    end = settle(before, before.output.result().seconds)
+                step.start = max(step.start, end)
+            if not inline and (ordered or waiting):
+                after = steps[-1] if ordered else waiting[-1][2]
+                waiting.append((step, reads, after))
+            else:
+                step.start = transfers.read(reads, step.start)
+            if inline and step.start > rt.now:
+                rt.advance_to(step.start)
+            if not tokens and not steps:
+                sent = transfers.sent()
+        if tokens:
+            steps.append(step)
+        out = execute(scheduler_output, non_block)
+        return whole(out, lambda out: kv.reported(out, sent) if sent else out)
 
     def sample_tokens(grammar_output, non_block=False):
-        return whole(sample(grammar_output, non_block), ready)
+        out = sample(grammar_output, non_block)
+        if steps and isinstance(out, Future):
+            steps[-1].output = out
+        return whole(out, ready)
 
     executor.execute_model, executor.sample_tokens = execute_model, sample_tokens
 

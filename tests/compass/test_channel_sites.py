@@ -132,7 +132,8 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     # query or renewal leaves through the Store shell's sends in place of
     # AsyncStoreLookup's workers, and the shell names each channel it stamps.
     # LP fabric's loop and its engine clients read and name each channel from
-    # the table and each frame's header. The Store's stage stream sends its
+    # the table and each frame's header, and vLLM's KV stand-in names its own from
+    # the table. The Store's stage stream sends its
     # notes, and the head its metadata, on the pipeline transport's own
     # kv_status and metadata sockets; it names no address of its own. The
     # MLPerf client's sample issuer hands each query to its traffic LP, which
@@ -149,6 +150,7 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
         "compass/engines/atom/kv/mooncake_store.py",
         "compass/engines/atom/kv/stage_stream.py",
         "compass/engines/atom/runner/pp_send.py",
+        "compass/engines/vllm/kv.py",
         "atom/kv_transfer/offload/chunked_scheduler.py",
         "atom/kv_transfer/offload/mooncake_store/async_lookup.py",
     )
