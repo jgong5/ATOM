@@ -28,6 +28,7 @@ import hashlib
 import math
 import os
 import pickle
+import re
 
 import zmq
 from sglang.srt.disaggregation.base.conn import (
@@ -60,6 +61,9 @@ from compass.engines.sglang import topology
 CALL_LAW = "COMPASS_KV_CALL_LAW"
 #: The transfer backend whose messages and aborts the stand-ins keep.
 BACKEND = "mooncake"
+#: The run-file key of the address each side's first DP rank binds for the other
+#: side's KV messages; each further rank takes the next port.
+ADDRESSES = {"P": "prefill_kv_address", "D": "decode_kv_address"}
 
 #: This process's manager: a scheduler has one.
 manager = None
@@ -79,11 +83,12 @@ def kv_class(orig, transfer_backend, class_type):
 
 
 def _address(run: dict, lp: str) -> str:
-    """The KV socket LP `lp` binds, which its peers derive too.
-
-    shortcut: an abstract Unix socket, so both servers run on one host in one
-    network namespace; #5663 states an address a side in the run file.
-    """
+    """The KV socket LP `lp` binds, which its peers derive too: its side's address
+    in the run file, else an abstract Unix socket of one network namespace."""
+    side = lp[-1]
+    if ADDRESSES[side] in run:
+        host, _, port = run[ADDRESSES[side]].rpartition(":")
+        return f"{host}:{int(port) + topology.schedulers(run, side).index(lp)}"
     key = f"{run['clock_endpoint']} {lp}"
     return f"ipc://@compass-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
 
@@ -107,6 +112,15 @@ def check(run: dict) -> None:
             f"{CALL_LAW} is set: the SGLang adapter prices a KV write whole, not "
             "call by call"
         )
+    stated = [key for key in ADDRESSES.values() if key in run]
+    if len(stated) == 1:
+        raise ValueError(
+            f"the run file states {stated[0]} alone: state both of "
+            f"{' and '.join(ADDRESSES.values())}, or neither"
+        )
+    for key in stated:
+        if not re.fullmatch(r"tcp://[^\s:/]+:[0-9]+", str(run[key])):
+            raise ValueError(f"{key} is {run[key]!r}, not tcp://host:port")
     _model(run, 1)  # refuses the link, whatever a page holds
 
 
