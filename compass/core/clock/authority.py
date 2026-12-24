@@ -223,7 +223,6 @@ carries requests in and replies out.
 
 import heapq
 import math
-import types
 from dataclasses import dataclass, field
 
 from .channels import ChannelTable, kind_of
@@ -363,8 +362,7 @@ class Released(dict):
     the time below which its LP may advance on its own, or None.
 
     Each attribute is the class's default until a grant sets it on the
-    instance: one is made every grant, and a dict's own ``__init__`` is the
-    cheapest (jgong5/ATOM#5151)."""
+    instance: one is made every grant, so it sets none (jgong5/ATOM#5151)."""
 
     ceiling: float | None = None
     # The ceiling without its cycle term, below which the LP answers its
@@ -377,10 +375,14 @@ class Released(dict):
     # ended where a stop found it, not at the finish.
     stopped: bool = False
 
+    def __init__(self, released=(), /) -> None:
+        super().__init__(released)
+
 
 _INF = math.inf
-#: An empty mapping to read in place of a missing entry, never written (#5151).
-_EMPTY = types.MappingProxyType({})
+#: An empty mapping to read in place of a missing entry (#5151). Every use only
+#: reads it (`get`, `values`); nothing may write it.
+_EMPTY: dict = {}
 
 
 def _seconds(value, finite: bool, what: str, *args) -> float:
