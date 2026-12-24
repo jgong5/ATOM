@@ -35,7 +35,9 @@ def prefills(log):
         chunks.append((rank, new, cached))
         if not pending:
             assert len({c[0] for c in chunks}) == 1, chunks
-            requests.append((rank, sum(c[1] for c in chunks), chunks[0][2], len(chunks)))
+            requests.append(
+                (rank, sum(c[1] for c in chunks), chunks[0][2], len(chunks))
+            )
             chunks = []
     return requests
 
@@ -63,7 +65,9 @@ def serve(files, name):
         key = (meta["conversation_id"], meta["agent_depth"], meta["turn_index"])
         assert key not in out, key
         out[key] = (rank, new, cached, chunks, ttft)
-    print(f"{name}: {len(out)} finished, {len(log) - len(out)} cut off")
+    mean = sum(r[4] for r in out.values()) / len(out) / 1e6
+    cut = len(log) - len(out)
+    print(f"{name}: {len(out)} finished, mean TTFT {mean:.2f} ms, {cut} cut off")
     return out
 
 
@@ -94,7 +98,9 @@ def main():
             print(f"{turn} not matched: not finished under {', '.join(absent)}")
             continue
         a, b, c = tp2[key], tp1[key], dp2[key]
-        cells = "|".join(f"{r[1]:7}{r[2]:7}{r[3]:3}{r[4] / 1e6:14.6f} " for r in (a, b, c))
+        cells = "|".join(
+            f"{r[1]:7}{r[2]:7}{r[3]:3}{r[4] / 1e6:14.6f} " for r in (a, b, c)
+        )
         note = ""
         if b[1:4] == c[1:4]:
             over = abs(c[4] - b[4]) > hop_ns + 2  # each TTFT is rounded to 1 ns
@@ -112,7 +118,10 @@ def main():
     print(f"\n{len(matched)} matched requests, summed TTFT ms: ", end="")
     print(f"TP2 {a / 1e6:.3f}, TP1 {b / 1e6:.3f}, DP2 {c / 1e6:.3f}")
     print(f"R = DP2/TP2 = {c / a:.4f}")
-    for name, ratio in (("DP2/TP1 (routing + hop)", c / b), ("TP1/TP2 (one device)", b / a)):
+    for name, ratio in (
+        ("DP2/TP1 (routing + hop)", c / b),
+        ("TP1/TP2 (one device)", b / a),
+    ):
         print(f"{name} = {ratio:.4f}, {100 * math.log(ratio) / whole:.1f}% of ln R")
 
 
