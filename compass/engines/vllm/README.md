@@ -97,7 +97,7 @@ Beside a one-instance run's keys, the run file states:
 | `router_s`, `router_in_s` | the router's hops; with `router_in_s`, atomesh is LP `router` |
 | `kv_link` | the machine spec's link the reads move on, `intra_node` or `inter_node` |
 | `kv_write_req_s` | the hop of a decode rank's `kv_read_done` notice |
-| `kv_read_done_address` | `tcp://host:port`; decode rank d and prefill rank p meet at `port` + d x (prefill DP width) + p |
+| `kv_read_done_address` | `tcp://host:port`; decode rank d and prefill rank p meet at `port` + d x (prefill DP width) + p. `host` is a numeric IPv4 address of the prefill server's own host that decode reaches, not `0.0.0.0`; a loopback address serves only two servers on one host |
 | `prefill_data_parallel_size`, `decode_data_parallel_size` | each side's DP width; one not stated is `data_parallel_size`, else 1 |
 | `decode_hops` | the decode side's `ipc_s`, `ipc_out_s` and `stream_s` |
 
@@ -111,10 +111,11 @@ request's blocks until its `kv_read_done` arrives, and reports it sent with the 
 step that ends at or after that.
 
 A prefill-decode run refuses WRITE mode, another connector, a side served at a DP width
-other than the run file's, unequal TP widths, `COMPASS_KV_CALL_LAW`, and a link
-that states `serve_*` fields or `nic_bandwidth_bytes_per_s`, which are fitted to
-ATOM's transfers. `vllm serve` refuses each of these before it loads the model, except
-unequal TP widths: no server knows the other side's until a decode step reads from it.
+other than the run file's, unequal TP widths, `COMPASS_KV_CALL_LAW`, a
+`kv_read_done_address` with another host or with no port from 1, and a link that states `serve_*` fields or
+`nic_bandwidth_bytes_per_s`, which are fitted to ATOM's transfers. `vllm serve`
+refuses each of these before it loads the model, except unequal TP widths: no server
+knows the other side's until a decode step reads from it.
 
 ## The topology
 

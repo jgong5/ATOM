@@ -527,7 +527,8 @@ stop_instance() { # I [SIG]: signal instance I's command, SIGTERM by default, th
     timeout "$PREFIX_S" "${prefix[@]}" kill -"${2:-TERM}" "$pid" </dev/null 2>/dev/null || true
 }
 # I DEADLINE: see instance I leave if an --on prefix runs it, since it can outlive
-# that prefix, as past a dropped ssh; at DEADLINE it gets SIGKILL.
+# that prefix, as past a dropped ssh; at DEADLINE, or once the prefix fails
+# again, it gets SIGKILL.
 await_remote() {
     local -n prefix=on_$1
     local pid

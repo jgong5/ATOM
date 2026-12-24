@@ -409,6 +409,35 @@ def test_a_server_with_no_notice_address_is_refused():
         kv.serve_side(run, _args())
 
 
+@pytest.mark.parametrize("role", kv.ROLES)
+@pytest.mark.parametrize(
+    "address, served",
+    [
+        ("tcp://127.0.0.1:1", True),
+        ("tcp://10.0.0.1:6100", True),
+        ("tcp://0.0.0.0:6100", False),
+        ("tcp://*:6100", False),
+        ("tcp://lo:6100", False),
+        ("tcp://decode:6100", False),
+        ("tcp://[::1]:6100", False),
+        ("tcp://10.0.0.1", False),
+        ("tcp://10.0.0.1:", False),
+        ("tcp://10.0.0.1:0", False),
+    ],
+)
+def test_each_side_serves_a_notice_address_the_other_reaches(
+    monkeypatch, role, address, served
+):
+    monkeypatch.setenv(kv.SIDE, "")
+    run = _run(**{kv.ADDRESS: address})
+    if served:
+        kv.serve_side(run, _args(role))
+        assert kv.side(run) == kv.ROLES[role]
+    else:
+        with pytest.raises(ValueError, match=f"^{kv.ADDRESS} is"):
+            kv.serve_side(run, _args(role))
+
+
 SERVE = {
     "serve_chunk_bytes": 1024,
     "serve_call_bandwidth_bytes_per_s": 1e9,

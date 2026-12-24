@@ -51,11 +51,14 @@ PINNED = {
     # exit error, and the records manager finishes on its cancel.
     "aiperf.controller.system_controller:SystemController._process_service_error_message": "a335d7bf50eceae7491304e6446a1005ea705f5e9bd5c5e987f9a9d463dbc2f8",
     "aiperf.records.records_manager:RecordsManager._on_profile_cancel_command": "35a893e20a65736d7eba322512eac6fb0ed6c547d5cf261714d18e11c99b7ff7",
-    # CompassSystemController: the registrations it reads, the configure step it
-    # extends, the shutdown barrier it joins, and the bus that routes TrafficDone.
+    # CompassSystemController: the registrations it reads, the configure and start
+    # steps it extends, what the start step raises on, the shutdown barrier it
+    # joins, and the bus that routes TrafficDone.
     "aiperf.controller.system_controller:SystemController._handle_register_service_command": "0edc5a6a8e649410ba574ac704a717c1207c23eefb39431f78aea362006e82f3",
     "aiperf.controller.system_controller:SystemController._start_services": "6e84837b1501ac352b247ef461108ed4b58ab248ab1b730e0d1a028271c8e5e3",
     "aiperf.controller.system_controller:SystemController._profile_configure_all_services": "9e78f32092ccae6cfcfbef42ed982ee467606e06f58c906fc0554624b231d0e0",
+    "aiperf.controller.system_controller:SystemController._start_profiling_all_services": "b263ff71a47e2fda37ea210f1811e7d42ac6cc054e2ee8e5324ca92716b8db6e",
+    "aiperf.controller.system_controller:SystemController._parse_responses_for_errors": "9568a175e3b46c9fb657361e7f017cbb3292a00c95f4a7d9480cba58658d5b01",
     "aiperf.controller.system_controller:SystemController._check_and_trigger_shutdown": "7bc0ea5878358a526714c99e3df5268ef28034e403ef540278073545b96e31a9",
     "aiperf.controller.result_join_coordinator:ResultJoinCoordinator": "f180e123c7a6fc4f04effc0ffc9c4170152decfdc8185493c5cc5544c54954a1",
     "aiperf.zmq.pub_client:ZMQPubClient._determine_topic": "6e4985da168ac2055429f2b650d36409a2af5e7cf8ca02cc8c2ebd0d9bd05b94",

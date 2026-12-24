@@ -427,7 +427,7 @@ from compass.core.clock import (
     RunSummary,
 )
 from compass.core.clock.channels import EARLY_ANSWER, FRONTEND, TRAFFIC
-from compass.core.clock_transport import connect, connect_here, serve
+from compass.core.clock_transport import MalformedMessage, connect, connect_here, serve
 from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported)
     AUTHORITY_FILE,
     STEP_TABLE_FILE,
@@ -509,8 +509,9 @@ INSTANCE_KEY = "compass_instance"
 RARE_FULL_GC_GEN2 = 1_000_000
 #: The interpreter's switch interval in an API server that hosts the clock
 #: authority: a thread serving the other LPs' requests waits for the lock at most
-#: this long, not CPython's 5 ms (jgong5/ATOM#5262).
-AUTHORITY_SWITCH_INTERVAL_S = 0.001
+#: this long, not CPython's 5 ms (jgong5/ATOM#5262); 0.5 ms takes DPA4 c128
+#: 2.4 s below 1 ms, and 0.25 ms no further (jgong5/ATOM#5151).
+AUTHORITY_SWITCH_INTERVAL_S = 0.0005
 #: The tmpfs root of a run's `ids_dir`.
 IDS_ROOT = "/dev/shm"
 #: The run-file key that charges each forward its host segments plus its device time.
@@ -569,9 +570,9 @@ ACCEPTANCE_FILE = "dp{}.acceptance.json"
 ACCEPTANCE_RECORD = "acceptance_record"
 #: Wall seconds the summary's writer waits for the server LPs' refusals.
 HAND_IN_WAIT_S = 300.0
-#: The hand-in section of an engine whose step a stop's ``+inf`` grant ended
-#: (`engine_loop`): where the grant came. Teardown only: the run's steps and
-#: refusals are those at the grant.
+#: The hand-in section of an engine whose step, or utility command, a stop's
+#: ``+inf`` grant ended (`engine_loop`): where the grant came. Teardown only: the
+#: run's steps and refusals are those at the grant.
 ENDED_MID_STEP = "ended_mid_step"
 #: The hand-in section of an LP that read stamped frames a stop's ``+inf`` grant
 #: left unreleased (`clock.LPRuntime.cut_off`), ``[channel, seq, arrival]``
@@ -2407,12 +2408,12 @@ class _StoppingClock(clock.LPRuntime):
     """An LP runtime that, when its run ends before its ``+inf`` grant, at a
     stop, first ends every LP's run through the authority with a TAR to
     ``+inf``, carrying its send log, so each engine leaves its loop and hands
-    in before the server closes the engines. A run a refusal ended has nothing
-    left to end."""
+    in before the server closes the engines. A run a refusal ended, or whose
+    authority died, has nothing left to end."""
 
     def end_run(self) -> None:
         if self.now != math.inf:
-            with contextlib.suppress(ClockAbort):
+            with contextlib.suppress(ClockAbort, MalformedMessage, OSError):
                 self._ca_send(TAR, math.inf, math.inf)
                 while self.conn.recv()[0] != math.inf:  # up to its own +inf grant
                     pass
@@ -3026,7 +3027,11 @@ def _end_steps_at_a_stop(engine_core) -> None:
     as ``schedule`` returns, before the batch is counted or sent to a stage, as a
     pipeline head's completion wait returns, before its batch is post-processed,
     as a stage's wait for a frame or its ack returns, before the frame is read,
-    and before any forward: a later stage's batch may come with the stop."""
+    and before any forward: a later stage's batch may come with the stop. A stop
+    met inside a utility command ends the loop as the command returns, as ATOM
+    answers it with the error its pipeline drain raised. A later stage flushes its
+    send between batches, so a stop there leaves no step: the loop's next idle
+    point ends it."""
 
     def ending(method):
         def ended(*args, **kwargs):
@@ -3048,9 +3053,24 @@ def _end_steps_at_a_stop(engine_core) -> None:
     def dispatching(func_name, *args, **kwargs):
         if func_name in FORWARD_CALLS:
             _end_step_at_a_stop()
-        return call(func_name, *args, **kwargs)
+        try:
+            return call(func_name, *args, **kwargs)
+        except rt.RunEnded:
+            if func_name != "flush_pp_send" or getattr(engine_core, "pp_rank", 0) == 0:
+                raise
 
     workers.call_func = dispatching
+    handler = getattr(engine_core, "utility_handler", None)
+    if handler is not None:
+        dispatch = handler.dispatch_command
+
+        def commanding(*args, **kwargs):
+            ended = rt.stop_ended  # at the idle point a DP group's held command follows
+            dispatch(*args, **kwargs)
+            if not ended:
+                _end_step_at_a_stop()
+
+        handler.dispatch_command = commanding
     if scheduler is not None and hasattr(scheduler, "schedule"):
         scheduler.schedule = ending(scheduler.schedule)
 
@@ -5256,8 +5276,9 @@ def engine_loop(engine_core):
     would stop the workers inside a clock call, before they say what their
     steps cost. A stop reaches the engine as the ``+inf`` grant instead. One
     that answers a TAR mid-step leaves the step at once (`LPRuntime.unwinds`),
-    and one that answers a wait in it, before its forward or the completion's
-    post-processing (`_end_step_at_a_stop`): the rest of it, its later group
+    and one that answers a wait in it, before or after its forward, or in a
+    utility command's pipeline drain, as the wait or the command returns
+    (`_end_steps_at_a_stop`): the rest of it, its later group
     rounds and the worker calls after them, falls past the run's end, and a
     worker the stop's group SIGTERM reached takes no more step calls. The engine
     then hands in as at the finish, the grant's place under `ENDED_MID_STEP`,

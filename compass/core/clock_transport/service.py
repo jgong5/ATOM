@@ -213,8 +213,10 @@ class _Server:
                             for i, *reply in grants
                         ]
                         # A client run ended: its client, granted +inf, resigned.
-                        if any(len(reply) > 3 for reply in grants):
-                            resigned = [i for i, g, *_ in grants if g == math.inf]
+                        for reply in grants:  # a loop, not a generator (#5151)
+                            if len(reply) > 3:
+                                resigned = [i for i, g, *_ in grants if g == math.inf]
+                                break
                 except Exception as fault:  # noqa: BLE001 - ends the run, named
                     self._ended = self._ending(fault)
                     replies = [(i, self._ended) for i in list(self._slots)]

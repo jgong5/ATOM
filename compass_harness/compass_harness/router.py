@@ -150,21 +150,19 @@ class CompassCreditRouter(StickyCreditRouter):
             asyncio.ensure_future(self._fail(done.exception()))
 
     async def _fail(self, error: BaseException) -> None:
-        """Fail the run in aiperf, then stop the loop, which fails this service.
+        """Fail the run in aiperf, and leave this service up.
 
         The controller records the error and exits non-zero once the records
         manager has finished on the cancel; nothing else would tell it, since
-        it never watches a service process after registration."""
-        try:
-            await self._bus.publish(
-                BaseServiceErrorMessage(
-                    service_id=self.service_id, error=ErrorDetails.from_exception(error)
-                )
+        it never watches a service process after registration. Its shutdown ends
+        this process: ending it here would drop what ZeroMQ has not sent yet."""
+        await self._bus.publish(
+            BaseServiceErrorMessage(
+                service_id=self.service_id, error=ErrorDetails.from_exception(error)
             )
-            await self._bus.publish(
-                ProfileCancelCommand(
-                    service_id=self.service_id, reason_detail=f"traffic LP: {error!r}"
-                )
+        )
+        await self._bus.publish(
+            ProfileCancelCommand(
+                service_id=self.service_id, reason_detail=f"traffic LP: {error!r}"
             )
-        finally:
-            asyncio.get_running_loop().stop()
+        )

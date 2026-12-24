@@ -121,6 +121,8 @@ def stop(*_):
     os._exit(0)
 
 signal.signal(signal.SIGTERM, stop)
+# atomesh handles SIGINT too, even started with it ignored, as bash's `&` does.
+signal.signal(signal.SIGINT, stop)
 
 def leave(path):
     # Once PLANTED_LEAVE exists: its words to the log, then exit 1, as fail() does.
@@ -729,17 +731,18 @@ def test_a_stop_before_the_script_keeps_a_process_s_id_still_ends_that_process(
     assert not left
 
 
+@pytest.mark.parametrize("cmd", ["record", "run"])
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_a_signal_to_the_process_group_stops_a_ready_deployment_as_one_to_the_script(
-    tmp_path, planted, sig
+    tmp_path, planted, sig, cmd
 ):
     """Ctrl-C, or `timeout`, signals the script's whole process group, so also
     the `sleep` it waits in, as it serves and, the second time, as it stops."""
-    env, _ = planted
+    env, flags = planted
     slow = INSTANCE.replace("def stop(*_):\n", "def stop(*_):\n    time.sleep(3)\n")
     (tmp_path / "instance.py").write_text(slow)
-    words = argv(tmp_path, ["--gpu", "0,1"])
-    words[3] = "record"
+    words = argv(tmp_path, flags if cmd == "run" else ["--gpu", "0,1"])
+    words[3] = cmd
     d = tmp_path / "d"
     # A gate's background shard ignores SIGINT, which bash could then not trap.
     words = ["env", "--default-signal=INT", *words]
@@ -754,6 +757,9 @@ def test_a_signal_to_the_process_group_stops_a_ready_deployment_as_one_to_the_sc
     finally:
         _end(script, d)
     assert (d / "run.json").exists()
+    # A run's router stops last, once the authority has written its summary.
+    stop = json.loads((tmp_path / "router.json.stop").read_text())
+    assert stop is (cmd == "run")
 
 
 def test_a_side_s_variable_that_is_no_name_value_word_exits_2(tmp_path, planted):
