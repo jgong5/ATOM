@@ -520,18 +520,20 @@ def test_a_frontend_whose_authority_dies_leaves_with_the_first_error(tmp_path, d
     assert not frontend.in_run
 
 
-def _over_an_authority(monkeypatch, tmp_path):
-    """A frontend in its run, installed, and the authority it asks, with its server."""
+def _over_an_authority(
+    monkeypatch, tmp_path, lp=compass_run.FRONTEND, cls=compass_run._StoppingClock
+):
+    """`lp` in its run, installed, and the authority it asks, with its server."""
     run = _run_file(tmp_path)
     monkeypatch.setenv(compass_run.ENV, str(run))
     ca = compass_run._RecordingAuthority(json.loads(run.read_text()))
     server = clock_transport.serve(ca, "tcp://127.0.0.1:0")
-    conn = clock_transport.connect(compass_run.FRONTEND, server.endpoint)
+    conn = clock_transport.connect(lp, server.endpoint)
     conn._server._sock.settimeout(10)
-    frontend = compass_run._StoppingClock(compass_run.FRONTEND, TABLE, conn)
-    monkeypatch.setattr(clock, "_installed", frontend)
-    frontend.start_run()
-    return frontend, ca, server
+    rt = cls(lp, TABLE, conn)
+    monkeypatch.setattr(clock, "_installed", rt)
+    rt.start_run()
+    return rt, ca, server
 
 
 @pytest.mark.parametrize("dies", ["before the stop", "before its answer"])
@@ -566,6 +568,27 @@ def test_an_advance_whose_authority_died_ends_the_run_with_the_first_error(
         frontend.advance_to(0.5)
     assert left.value.__context__ is None
     assert not frontend.in_run
+
+
+@pytest.mark.parametrize("then", ["charges", "idles"])
+@pytest.mark.parametrize("call", ["advance_to", "next_event"])
+def test_an_engine_that_swallowed_its_clock_error_leaves_with_that_error(
+    monkeypatch, tmp_path, call, then
+):
+    """ATOM's offload schedulers log what their tier lookup raised and go on: the
+    engine's next charge or idle point raises that same error, not a later one,
+    and an engine with nothing to charge does not go round its loop for ever."""
+    engine = compass_run.ENGINE
+    rt, _, server = _over_an_authority(monkeypatch, tmp_path, engine, LPRuntime)
+    server.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as first:
+        getattr(rt, call)(0.5)
+    with pytest.raises(clock_transport.MalformedMessage) as left:
+        if then == "charges":
+            clock.charge(SimpleNamespace(predicted_s=0.5))
+        for _ in range(3):  # passes of a loop that charges nothing
+            clock.idle(lambda: math.inf)
+    assert left.value is first.value
 
 
 def test_a_loop_whose_callback_met_a_dead_authority_leaves_with_its_error(
