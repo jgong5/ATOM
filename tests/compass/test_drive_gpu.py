@@ -21,7 +21,7 @@ from compass.engines.atom.drive.gpu import PREFLIGHT, quiet
 from compass.tools.drive.gpu import smi_gpus
 
 FREE = "No KFD PIDs currently running\n"
-#: As node 18's rocm-smi prints it, a process on GPU 7 added; a process on no
+#: As an MI308X node's rocm-smi prints it, a process on GPU 7 added; a process on no
 #: GPU has no list after its line.
 LISTING = """\
 KFD process information:
@@ -34,7 +34,7 @@ PID 4242 is using 1 DRM device(s):
 7
 """
 EIGHT = (0, 1, 2, 3, 4, 5, 6, 7)
-#: `rocm-smi --showhw` on node 18 (MI308X), whose GPUs' KFD nodes run in
+#: `rocm-smi --showhw` on an MI308X node, whose GPUs' KFD nodes run in
 #: rocm-smi's order, so each GPU's HIP ordinal is its rocm-smi index.
 SHOWHW = """\
 
@@ -53,10 +53,10 @@ GPU  NODE  DID     GUID   GFX VER  GFX RAS  SDMA RAS  UMC RAS  VBIOS            
 ==============================================================================================================
 ============================================ End of ROCm SMI Log =============================================
 """
-#: The same on mi355-gpu-45 (MI355X), where they do not: HIP device 0 is
+#: The same on an MI355X node, where they do not: HIP device 0 is
 #: rocm-smi GPU 3 (bus 0x75, KFD node 2), and rocm-smi GPUs 0 and 1 are HIP
 #: devices 1 and 3.
-GPU45 = """\
+MI355X_HW = """\
 
 
 ======================================== ROCm System Management Interface ========================================
@@ -169,7 +169,7 @@ def test_the_gpu_flag_is_required_and_has_no_default(capsys):
 
 @pytest.mark.parametrize(
     "table, gpus, hip",
-    [(SHOWHW, (0, 1), "0,1"), (GPU45, (0, 1), "1,3"), (GPU45, (7, 3), "4,0")],
+    [(SHOWHW, (0, 1), "0,1"), (MI355X_HW, (0, 1), "1,3"), (MI355X_HW, (7, 3), "4,0")],
 )
 def test_a_gpu_s_hip_ordinal_is_its_kfd_node_s_rank(
     tmp_path, monkeypatch, table, gpus, hip
@@ -179,8 +179,8 @@ def test_a_gpu_s_hip_ordinal_is_its_kfd_node_s_rank(
     assert hip_visible(gpus) == hip
 
 
-#: `rocm-smi --showuniqueid` on `GPU45`'s node, as pit2-p03-g08 prints it.
-UNIQUE45 = """\
+#: `rocm-smi --showuniqueid` on `MI355X_HW`'s node, as another MI355X node prints it.
+MI355X_UNIQUE = """\
 
 
 ============================ ROCm System Management Interface ============================
@@ -199,19 +199,19 @@ GPU[7]\t\t: Unique ID: 0xe34f75a476cede3d
 
 
 def _uuids(*gpus):
-    """`ROCR_VISIBLE_DEVICES` naming `GPU45`'s `gpus` by unique id, in order,
+    """`ROCR_VISIBLE_DEVICES` naming `MI355X_HW`'s `gpus` by unique id, in order,
     as the GPU pool's lease does."""
-    ids = [r.split("0x")[1] for r in UNIQUE45.splitlines() if r.startswith("GPU[")]
+    ids = [r.split("0x")[1] for r in MI355X_UNIQUE.splitlines() if r.startswith("GPU[")]
     return ",".join(f"GPU-{ids[g]}" for g in gpus)
 
 
 def _plant_unique(tmp_path, monkeypatch, mask):
-    """`_plant` on `GPU45`'s node, its rocm-smi printing `UNIQUE45` too, under
+    """`_plant` on `MI355X_HW`'s node, its rocm-smi printing `MI355X_UNIQUE` too, under
     ROCm's mask `mask`, or none when it is None."""
     _plant(tmp_path, monkeypatch, FREE)
     bindir = tmp_path / "bin"
-    (bindir / "showhw").write_text(GPU45)
-    (bindir / "unique").write_text(UNIQUE45)
+    (bindir / "showhw").write_text(MI355X_HW)
+    (bindir / "unique").write_text(MI355X_UNIQUE)
     smi = bindir / "rocm-smi"
     case = f'case "$*" in *--showuniqueid*) cat {bindir}/unique;;'
     smi.write_text(smi.read_text().replace('case "$*" in', case, 1))
@@ -219,7 +219,7 @@ def _plant_unique(tmp_path, monkeypatch, mask):
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", mask)
 
 
-#: (ROCm's mask, rocm-smi GPUs, their HIP ordinals) on `GPU45`'s node.
+#: (ROCm's mask, rocm-smi GPUs, their HIP ordinals) on `MI355X_HW`'s node.
 MASKED = [
     # A lease of GPUs 4-7, listed in KFD node order (6, 7, 8, 9).
     (_uuids(7, 4, 6, 5), (4, 5, 6, 7), "1,3,2,0"),
@@ -349,7 +349,7 @@ def test_preflight_exports_the_hip_devices_of_the_free_rocm_smi_gpus(
 ):
     _plant(tmp_path, monkeypatch, FREE)
     bindir = tmp_path / "bin"
-    (bindir / "showhw").write_text(GPU45)
+    (bindir / "showhw").write_text(MI355X_HW)
     # rocm-smi GPUs 0 and 1 idle and empty, the rest busy.
     use = "".join(f"GPU[{i}]\t\t: GPU use (%): {0 if i < 2 else 100}\n" for i in EIGHT)
     (bindir / "use").write_text(use)
@@ -516,9 +516,9 @@ def test_the_test_session_names_its_kfd_entry_by_its_first_open():
 def test_memory_is_read_on_the_kfd_node_of_the_named_rocm_smi_gpu(
     tmp_path, monkeypatch
 ):
-    # On gpu-45 rocm-smi GPU 0 is KFD node 3, the second GPU node.
+    # On that node rocm-smi GPU 0 is KFD node 3, the second GPU node.
     out = _plant(tmp_path, monkeypatch, LISTING)
-    _kfd(tmp_path, monkeypatch, gpu=1, vram=2 << 20, table=GPU45)
+    _kfd(tmp_path, monkeypatch, gpu=1, vram=2 << 20, table=MI355X_HW)
     refused = "^GPU 0 has PID 3362894 on it before the run, so it was not started$"
     with pytest.raises(GpuRefusal, match=refused), quiet((0, 1), out):
         pass

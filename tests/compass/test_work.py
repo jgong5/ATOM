@@ -33,7 +33,7 @@ from compass.cost.work import (
     reduce_scatter,
 )
 
-#: The node-18 MI308X spec's numbers, written here so a probe that moves the
+#: The MI308X spec's numbers, written here so a probe that moves the
 #: shipped file does not move the hand count.
 BF16 = 344e12 * 0.7
 CURVE = [[4096, 1.1e11], [4294967296, 4.505e12]]

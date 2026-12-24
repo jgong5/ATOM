@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "name": "mi355x-gpu40",
+  "name": "mi355x-node1",
   "provenance": {
-    "authored_by": "compass agent for jgong5",
+    "authored_by": "compass agent",
     "date": "2026-11-09",
     "origin": "mixed",
     "origins": {
@@ -23,35 +23,35 @@
       },
       "device.name": {
         "origin": "probed",
-        "model": "/shared/data/amd_int/models/DeepSeek-V4-Pro",
+        "model": "deepseek-ai/DeepSeek-V4-Pro",
         "width": 8,
         "source_root": "commit:b71c071d3",
         "record": "sha256:300adea69f618f9da5fd7258c927c14000b2f247a1bad8c02bd74928b62ce787"
       },
       "device.arch": {
         "origin": "probed",
-        "model": "/shared/data/amd_int/models/DeepSeek-V4-Pro",
+        "model": "deepseek-ai/DeepSeek-V4-Pro",
         "width": 8,
         "source_root": "commit:b71c071d3",
         "record": "sha256:300adea69f618f9da5fd7258c927c14000b2f247a1bad8c02bd74928b62ce787"
       },
       "device.count_per_node": {
         "origin": "probed",
-        "model": "/shared/data/amd_int/models/DeepSeek-V4-Pro",
+        "model": "deepseek-ai/DeepSeek-V4-Pro",
         "width": 8,
         "source_root": "commit:b71c071d3",
         "record": "sha256:300adea69f618f9da5fd7258c927c14000b2f247a1bad8c02bd74928b62ce787"
       },
       "device.memory.capacity_bytes": {
         "origin": "probed",
-        "model": "/shared/data/amd_int/models/DeepSeek-V4-Pro",
+        "model": "deepseek-ai/DeepSeek-V4-Pro",
         "width": 8,
         "source_root": "commit:b71c071d3",
         "record": "sha256:300adea69f618f9da5fd7258c927c14000b2f247a1bad8c02bd74928b62ce787"
       },
       "device.software_pinned_to": {
         "origin": "probed",
-        "model": "/shared/data/amd_int/models/DeepSeek-V4.1-Flash",
+        "model": "deepseek-ai/DeepSeek-V4.1-Flash",
         "width": 4,
         "source_root": "commit:d698ff75e",
         "record": "sha256:2930e1e2345ffbffe41d6a7158c1deab9ea3a3c8f5d123752588d699209e6670"
@@ -227,7 +227,7 @@
       "pp",
       "peaks"
     ],
-    "notes": "one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo start at b71c071d3 | run.json's stack, one TP4 start at d698ff75e after aiter_c90842add0.sh | MI355X datasheet | no probe fills these | no card has a ptl directory | compass measure device --pp at f6a31245c, twice on mi355-gpu-43, a node of gpu-40's cluster, under rocm/atom-dev:nightly_202612080903 (rocm 7.2.4, rccl 2.27.7 and torch as stated, aiter a4be7a9bf, which no PP send runs): on 2026-12-11, GPUs 6,5 beside another job's and GPUs 3,0 on the idle node, each probe_record 025a49e38112 in a store of its own; folded by compass fit device's fold, each term the median of the two records and its band their two values | probe_device.py: GEMM, read, write, copy, graph and link samples; its record ran aiter 41d4d8d7e, and every kernel it timed is byte-identical under 09d256420: aiter_c90842add0.sh rebuilds no module that holds one"
+    "notes": "one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo start at b71c071d3 | run.json's stack, one TP4 start at d698ff75e after aiter_c90842add0.sh | MI355X datasheet | no probe fills these | no card has a ptl directory | compass measure device --pp at f6a31245c, twice on another node of this cluster, under rocm/atom-dev:nightly_202612080903 (rocm 7.2.4, rccl 2.27.7 and torch as stated, aiter a4be7a9bf, which no PP send runs): on 2026-12-11, GPUs 6,5 beside another job's and GPUs 3,0 on the idle node, each probe_record 025a49e38112 in a store of its own; folded by compass fit device's fold, each term the median of the two records and its band their two values | probe_device.py: GEMM, read, write, copy, graph and link samples; its record ran aiter 41d4d8d7e, and every kernel it timed is byte-identical under 09d256420: aiter_c90842add0.sh rebuilds no module that holds one"
   },
   "device": {
     "vendor": "amd",

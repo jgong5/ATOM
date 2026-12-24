@@ -32,7 +32,7 @@ U = 2.0**-10
 BLOCK = 1024
 IPC = 2.0**-14
 MACHINE = json.loads(
-    (Path(__file__).parents[1] / "machines" / "mi355x-gpu40.json").read_text()
+    (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
 LINK = {
     "link_bandwidth_bytes_per_s": 2 * BLOCK / U,

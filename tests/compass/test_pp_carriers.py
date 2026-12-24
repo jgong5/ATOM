@@ -22,7 +22,7 @@ from compass.tools.drive import pp_probe as probe
 from compass.tools.parity import recurrence
 
 TREE = Path(__file__).resolve().parents[2]
-SPEC = TREE / "tests/compass/machines/mi308x-hjbog39.json"
+SPEC = TREE / "tests/compass/machines/mi308x-node2.json"
 
 #: gloo free; each RCCL tensor of one 500-byte token rendezvous in 0.5 ms.
 MODELS = {

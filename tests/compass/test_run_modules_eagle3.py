@@ -15,7 +15,7 @@ takes the down projection's all-reduce.
 MiniMax-M3's EAGLE3 drafter (`test_draft_key.EAGLE3`, its config.json) is
 built over MiniMax-M3 cut to two dense-attention layers, which the roofline
 prices (`test_run_modules_minimax_m3`), at TP 4 on
-`tests/compass/machines/mi355x-gpu40.json`; an EAGLE 3.1 head with
+`tests/compass/machines/mi355x-node1.json`; an EAGLE 3.1 head with
 `fc_norm` and `norm_output` over Qwen3-0.6B at TP 2. Each is built in a
 process of its own, as `test_run_modules_mtp` builds its models.
 """

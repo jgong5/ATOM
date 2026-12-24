@@ -3,7 +3,7 @@
   "machine": {
     "device": "mi355x",
     "ptl": "disabled",
-    "network": "crs005-013-ionic"
+    "network": "ionic-400g"
   },
   "store": "/shared_nfs/xingjche/compass/store",
   "workload": {

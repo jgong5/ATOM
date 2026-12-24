@@ -469,7 +469,7 @@ def test_the_gates_and_the_hooks_take_a_skip_for_driver_run_by_one_pattern():
 def _pytest(tmp_path, listed, text):
     root = tmp_path / "ATOM"
     (root / "tests/compass/machines").mkdir(parents=True)
-    for rel in ("driver_run_skips.py", "capabilities.py", "machines/mi355x-gpu40.json"):
+    for rel in ("driver_run_skips.py", "capabilities.py", "machines/mi355x-node1.json"):
         shutil.copy(REPO / "tests/compass" / rel, root / "tests/compass" / rel)
     (root / "tests/conftest.py").write_text(
         "from tests.compass.driver_run_skips import (  # noqa: F401\n"

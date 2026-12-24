@@ -59,23 +59,23 @@
   },
   "inputs": {
    "hi_c307": {
-    "path": "/var/tmp/perzhang_cellb2/intaketail/real307.json.gz",
+    "path": "intaketail/real307.json.gz",
     "sha256": "0ce22ca1cd59613176e77ba458ddeb8c99fd18a4ebd5228423059e79c36af0ad"
    },
    "hi_c256": {
-    "path": "/var/tmp/perzhang_cellb2/intaketail/real256.json.gz",
+    "path": "intaketail/real256.json.gz",
     "sha256": "b9c0c4b978a88ef1ad3a1f54b2b4929a8654f96e74d4f485c47d63a32f683950"
    },
    "caladdps_c307": {
-    "path": "/var/tmp/perzhang_cellb2/aiperfstart/acc/real_addps.json.gz",
+    "path": "aiperfstart/acc/real_addps.json.gz",
     "sha256": "00932d24ed77f8afc54f4115fc9770a93c3255c2214bc9cc4e00e3652ddc20e8"
    },
    "cal_c64": {
-    "path": "/var/tmp/perzhang_cellb2/admitorder/real/real_c64.json.gz",
+    "path": "admitorder/real/real_c64.json.gz",
     "sha256": "4a20cd180c87f8bf00507778aec9e6350b0399e391a347c0e85beccee977c488"
    },
    "cal_c32": {
-    "path": "/var/tmp/perzhang_cellb2/admitorder/real/real_c32.json.gz",
+    "path": "admitorder/real/real_c32.json.gz",
     "sha256": "7e2ec965a4b8ba68722f692d4708793d83f676783ebc44666ba218ad5466dcd4"
    }
   }

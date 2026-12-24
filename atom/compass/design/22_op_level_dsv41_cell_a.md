@@ -719,7 +719,7 @@ values from the pair's own nodes and records:
   one pit2 node, where AAC's pair spans two nodes with ionic NICs. `rdma_link.py: nic`
   reads `link_latency_s`, `link_bandwidth_bytes_per_s` and `derate` from its `--network`
   and fits `nic_bandwidth_bytes_per_s` alone; the network files in
-  `compass/cost/networks/` are pit2's, Crusoe's (`crs005-013-ionic.json`) or assumed
+  `compass/cost/networks/` are pit2's, Crusoe's (`ionic-400g.json`) or assumed
   (`nic-400g.json`); `rdma_link.py fit` reads a TransferEngine bench whose `target` and
   `bench` drive all eight cards of each node (`GPUS`), more than the pair's lease holds. Fan-in over pair links: on M3's cell X, pair links read the writes
   20% short at p50, the NIC at its fitted rate within 0.8% (#4467). The hops: 1.5 ms is

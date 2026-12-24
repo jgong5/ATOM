@@ -27,7 +27,7 @@ from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
-MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
+MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
 #: An MoE over a DP group of 2, every expert on each rank, its rows sent fp8.
 GATHERED = Module("experts", "moe", EP_OFF, "fp4", ranks=2, wire=("fp8", "bf16"))
 

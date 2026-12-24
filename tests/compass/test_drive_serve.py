@@ -21,7 +21,7 @@ from pathlib import Path
 
 import psutil
 import pytest
-from test_drive_gpu import FREE, GPU45, LISTING, _kfd, _plant
+from test_drive_gpu import FREE, LISTING, MI355X_HW, _kfd, _plant
 from test_launcher_held_ports import HELD, _squat
 from test_spec_vendor import nvidia
 
@@ -347,9 +347,7 @@ ARCH_SEEN = (
     "machine, stated, arch",
     [
         (
-            json.loads(
-                (TREE / "tests/compass/machines/mi308x-hjbog18.json").read_text()
-            ),
+            json.loads((TREE / "tests/compass/machines/mi308x-node1.json").read_text()),
             {},
             "gfx942",
         ),
@@ -405,7 +403,7 @@ def test_a_server_on_rocm_smi_gpus_0_and_1_runs_on_their_hip_devices(
     planted, monkeypatch
 ):
     monkeypatch.setenv("PLANTED_EXIT", "late:0")
-    (planted / "bin" / "showhw").write_text(GPU45)
+    (planted / "bin" / "showhw").write_text(MI355X_HW)
     serve.serve(ARGS, planted / "out", (0, 1))
     assert _seen(planted)["env"]["HIP_VISIBLE_DEVICES"] == "1,3"
 

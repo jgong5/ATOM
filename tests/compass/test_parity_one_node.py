@@ -15,7 +15,7 @@ from pathlib import Path
 
 import platforms
 import pytest
-from test_drive_gpu import GPU45, SHOWHW
+from test_drive_gpu import MI355X_HW, SHOWHW
 from test_launcher_held_ports import HELD, SQUAT
 
 from compass.cost.artifacts import machine_platform
@@ -25,9 +25,7 @@ from compass.engines.atom.runner.pp_send import carrier_models
 
 ROOT = Path(__file__).resolve().parents[2]
 #: Node 18's MI308X: its readings, PP carriers included, read at PTL enabled.
-NODE18 = json.loads(
-    (Path(__file__).parent / "machines/mi308x-hjbog18.json").read_text()
-)
+NODE18 = json.loads((Path(__file__).parent / "machines/mi308x-node1.json").read_text())
 STUB = """#!/bin/bash
 await() { for _ in {1..600}; do [ -e "$1" ] && return; sleep 0.1; done; exit 1; }
 # The simulated run file names a machine: its servers start under on_arch.
@@ -242,7 +240,7 @@ def test_the_measurement_takes_the_real_runs_gpus(tmp_path):
 
 
 def test_the_measurement_names_the_real_runs_hip_devices_as_rocm_smi_gpus(tmp_path):
-    r, servers, _ = _parity(tmp_path, GPU45, STORE=None, HIP_VISIBLE_DEVICES="0,1")
+    r, servers, _ = _parity(tmp_path, MI355X_HW, STORE=None, HIP_VISIBLE_DEVICES="0,1")
     assert r.returncode == 0, r.stderr
     assert " measure memory --gpu 3,0 " in servers[0]
 

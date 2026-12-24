@@ -38,15 +38,15 @@ EAGER = "eager_threshold_bytes"
 
 @pytest.fixture
 def nodes(node, monkeypatch, tmp_path):  # noqa: F811
-    """Each node's record by host: gpu-40's over three cards as fast as each
-    other, with the carriers; crs005's over three where card 2 is half as fast
-    and no MXFP4 GEMM runs. Each is published under `stack`, gpu-40's by default."""
+    """Each node's record by host: host-a's over three cards as fast as each
+    other, with the carriers; host-b's over three where card 2 is half as fast
+    and no MXFP4 GEMM runs. Each is published under `stack`, host-a's by default."""
     monkeypatch.setattr(device, "roots_for", lambda m: STANZA.source_roots)
 
     def probe(host, gpus, *more, stack=STACK):
         monkeypatch.setattr(measure_device.socket, "gethostname", lambda: host)
         monkeypatch.setattr(measure_device, "_stack", lambda: stack)
-        node["no_fp4"] = {0, 1, 2} if host == "crs005" else set()
+        node["no_fp4"] = {0, 1, 2} if host == "host-b" else set()
         measure(tmp_path, gpus, *more)
         platform = PLATFORM | {"software_stack": _pins(stack)}
         key = Key.of(Kind.PROBE_RECORD, host=host, **platform)
@@ -71,9 +71,9 @@ def fit(tmp_path, *argv) -> dict:
 def test_two_nodes_records_fold_into_one_entry_each_field_banded_over_both(
     nodes, tmp_path
 ):
-    gpu40, at40 = nodes("mi355-gpu-40", "0,1,3", "--pp")
-    crs005, at005 = nodes("crs005", "0,1,2")
-    entry = fit(tmp_path, gpu40, crs005)
+    host_a, at_a = nodes("host-a", "0,1,3", "--pp")
+    host_b, at_b = nodes("host-b", "0,1,2")
+    entry = fit(tmp_path, host_a, host_b)
     key = Key.of(Kind.PLATFORM_READINGS, **PLATFORM)
     assert entry["key"] == key.values and entry["token"] == key.token()
     stored = ArtifactStore(tmp_path / "store").read(key)
@@ -84,21 +84,21 @@ def test_two_nodes_records_fold_into_one_entry_each_field_banded_over_both(
     origins = entry["provenance"]["origins"]
     for path in (BF16, LINK, FLOOR):
         # The median over the nodes, the band from the lowest p10 to the highest p90.
-        assert entry[path] == pytest.approx((at40[path][0] + at005[path][0]) / 2)
+        assert entry[path] == pytest.approx((at_a[path][0] + at_b[path][0]) / 2)
         assert origins[path] == {
             "origin": "probed",
-            "record": f"{gpu40}, {crs005}",
-            "p10": min(at40[path][1], at005[path][1]),
-            "p90": max(at40[path][2], at005[path][2]),
+            "record": f"{host_a}, {host_b}",
+            "p10": min(at_a[path][1], at_b[path][1]),
+            "p90": max(at_a[path][2], at_b[path][2]),
         }
-    # crs005's slow card moves the band, not the value, past gpu-40's.
-    assert origins[BF16]["p10"] == at005[BF16][1] < at40[BF16][1]
+    # host-b's slow card moves the band, not the value, past host-a's.
+    assert origins[BF16]["p10"] == at_b[BF16][1] < at_a[BF16][1]
     # A field only one record states is that record's, and names it alone.
-    assert (entry[FP4], origins[FP4]["record"]) == (at40[FP4][0], gpu40)
+    assert (entry[FP4], origins[FP4]["record"]) == (at_a[FP4][0], host_a)
     assert (entry[RCCL], origins[RCCL]["p10"]) == (CARRIERS["rccl"]["latency_s"],) * 2
     assert entry[CURVE] == [
         [size, pytest.approx((a[1] + b[1]) / 2)]
-        for size, a, b in zip((4096, 8192), at40[CURVE], at005[CURVE])
+        for size, a, b in zip((4096, 8192), at_a[CURVE], at_b[CURVE])
     ]
     # Rates stay rates: no peak and no derate, so no datasheet is named.
     assert not [p for p in entry if "derate" in p or p.endswith("_flops")]
@@ -106,24 +106,24 @@ def test_two_nodes_records_fold_into_one_entry_each_field_banded_over_both(
 
 
 def test_records_of_two_stacks_refuse_naming_each_and_publish_nothing(nodes, tmp_path):
-    gpu40, _ = nodes("mi355-gpu-40", "0,1")
-    crs005, _ = nodes("crs005", "0,1", stack=STACK | {"aiter": "41d4d8d7e"})
+    host_a, _ = nodes("host-a", "0,1")
+    host_b, _ = nodes("host-b", "0,1", stack=STACK | {"aiter": "41d4d8d7e"})
     with pytest.raises(SystemExit) as refused:
-        fit(tmp_path, gpu40, crs005)
+        fit(tmp_path, host_a, host_b)
     assert (
-        f"the records are of 2 software_stack values: {gpu40} 'rocm 7.2.4 / aiter "
-        f"09d256420 / rccl 2.27.7'; {crs005} 'rocm 7.2.4 / aiter 41d4d8d7e / rccl "
+        f"the records are of 2 software_stack values: {host_a} 'rocm 7.2.4 / aiter "
+        f"09d256420 / rccl 2.27.7'; {host_b} 'rocm 7.2.4 / aiter 41d4d8d7e / rccl "
         "2.27.7'"
     ) in str(refused.value)
     assert not (tmp_path / "store" / "platform_readings").exists()
 
 
 def test_a_second_fit_to_a_published_key_refuses_and_the_entry_stands(nodes, tmp_path):
-    gpu40, _ = nodes("mi355-gpu-40", "0,1")
-    first = fit(tmp_path, gpu40)
-    crs005, _ = nodes("crs005", "0,1")
+    host_a, _ = nodes("host-a", "0,1")
+    first = fit(tmp_path, host_a)
+    host_b, _ = nodes("host-b", "0,1")
     with pytest.raises(SystemExit) as refused:
-        fit(tmp_path, gpu40, crs005)
+        fit(tmp_path, host_a, host_b)
     assert "was handed off at" in str(refused.value)
     key = Key.of(Kind.PLATFORM_READINGS, **PLATFORM)
     member = (
@@ -137,22 +137,22 @@ def test_a_second_fit_to_a_published_key_refuses_and_the_entry_stands(nodes, tmp
 def test_two_nodes_out_directories_publish_the_entry_their_tokens_publish(
     nodes, tmp_path
 ):
-    gpu40, _ = nodes("mi355-gpu-40", "0,1,3", "--pp")
-    crs005, _ = nodes("crs005", "0,1,2")
+    host_a, _ = nodes("host-a", "0,1,3", "--pp")
+    host_b, _ = nodes("host-b", "0,1,2")
     shutil.copytree(tmp_path / "store", tmp_path / "by_token")
-    # gpu-40's --out, and the copy in crs005's.
+    # host-a's --out, and the copy in host-b's.
     copy = tmp_path / "out1" / "probe_record.json"
     by_out = fit(tmp_path, str(tmp_path / "out0"), str(copy))
     by_token = tmp_path / "by_token_out"
     argv = ["--store", str(tmp_path / "by_token"), "--out", str(by_token)]
-    cli.main(["fit", "device", gpu40, crs005, *argv])
+    cli.main(["fit", "device", host_a, host_b, *argv])
     assert by_out == json.loads((by_token / "platform_readings.json").read_text())
-    assert by_out["provenance"]["origins"][BF16]["record"] == f"{gpu40}, {crs005}"
+    assert by_out["provenance"]["origins"][BF16]["record"] == f"{host_a}, {host_b}"
 
 
 def test_a_record_naming_no_probe_record_copy_refuses_naming_the_path(nodes, tmp_path):
-    gpu40, _ = nodes("mi355-gpu-40", "0,1")
-    fit(tmp_path, gpu40)
+    host_a, _ = nodes("host-a", "0,1")
+    fit(tmp_path, host_a)
     readings = tmp_path / "fit0" / "platform_readings.json"
     record = tmp_path / "out0" / "record.json"
     kinds = "a copy of a platform_readings entry; RECORD names a probe_record entry"
@@ -169,8 +169,8 @@ def test_a_record_naming_no_probe_record_copy_refuses_naming_the_path(nodes, tmp
 def test_assume_from_states_the_sources_ratios_on_its_datasheet_every_field_assumed(
     nodes, tmp_path
 ):
-    gpu40, _ = nodes("mi355-gpu-40", "0,1", "--pp")
-    source = fit(tmp_path, gpu40)
+    host_a, _ = nodes("host-a", "0,1", "--pp")
+    source = fit(tmp_path, host_a)
     b0 = fit(
         tmp_path,
         "--device",
@@ -223,7 +223,7 @@ def test_a_rate_whose_peak_the_source_datasheet_omits_is_left_out():
 def test_assume_from_with_several_source_entries_refuses_listing_them(nodes, tmp_path):
     other = STACK | {"aiter": "41d4d8d7e"}
     keys = []
-    for host, stack in (("mi355-gpu-40", STACK), ("crs005", other)):
+    for host, stack in (("host-a", STACK), ("host-b", other)):
         token, _ = nodes(host, "0,1", stack=stack)
         keys.append(fit(tmp_path, token)["token"])
     with pytest.raises(SystemExit) as refused:
@@ -276,9 +276,9 @@ def test_fold_takes_each_fields_median_over_the_records_stating_it():
 def test_assume_from_takes_the_source_at_the_ptl_state_named(
     nodes, monkeypatch, tmp_path
 ):
-    gpu40, _ = nodes("mi355-gpu-40", "0,1")
-    source = fit(tmp_path, gpu40)
-    # crs005's entry for the same device and stack, its cards at PTL enabled.
+    host_a, _ = nodes("host-a", "0,1")
+    source = fit(tmp_path, host_a)
+    # host-b's entry for the same device and stack, its cards at PTL enabled.
     monkeypatch.setattr(measure_device, "_ptl", lambda gpus: "enabled")
     stubbed = device_probe.cards
     monkeypatch.setattr(
@@ -286,9 +286,9 @@ def test_assume_from_takes_the_source_at_the_ptl_state_named(
         "cards",
         lambda bdfs: [c | {"ptl": "enabled"} for c in stubbed(bdfs)],
     )
-    monkeypatch.setattr(measure_device.socket, "gethostname", lambda: "crs005")
+    monkeypatch.setattr(measure_device.socket, "gethostname", lambda: "host-b")
     measure(tmp_path, "0,1")
-    enabled = Key.of(Kind.PROBE_RECORD, host="crs005", **PLATFORM | {"ptl": "enabled"})
+    enabled = Key.of(Kind.PROBE_RECORD, host="host-b", **PLATFORM | {"ptl": "enabled"})
     assert fit(tmp_path, enabled.token())["key"]["ptl"] == "enabled"
     b0 = ("--device", "mi455x-b0", "--assume-from", "MI355X", "--ptl", "disabled")
     entry = fit(tmp_path, *b0)
@@ -303,8 +303,7 @@ def test_assume_from_takes_the_source_at_the_stack_named_and_refuses_without_one
     # Two MI355X entries at PTL disabled, one per stack.
     other = STACK | {"aiter": "41d4d8d7e"}
     records = [
-        nodes(h, "0,1", stack=s)[0]
-        for h, s in (("mi355-gpu-40", STACK), ("crs005", other))
+        nodes(h, "0,1", stack=s)[0] for h, s in (("host-a", STACK), ("host-b", other))
     ]
     sources = [fit(tmp_path, token) for token in records]
     b0 = ("--device", "mi455x-b0", "--assume-from", "MI355X", "--ptl", "disabled")

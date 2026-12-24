@@ -5,7 +5,7 @@ and one transfer's price; and the backtest's own start of a shape pair.
 A start's directory is written here as a start leaves it: each rank's size
 record, TP rank 0 of the prefill's planned transfer (`run.publish_transfer`)
 and the run file, its machine spec the MI355X datasheet's over the tree's
-``crs005-013-ionic`` network file."""
+``ionic-400g`` network file."""
 
 import json
 import tempfile
@@ -25,7 +25,7 @@ from compass.engines.atom.advice import check
 from compass.engines.atom.advice.size_inputs import SizeRefusal, inputs, start
 from compass.engines.atom.runner.overrides import SIZE_PROBE
 
-NETWORK = Path(compass.cost.__file__).parent / "networks" / "crs005-013-ionic.json"
+NETWORK = Path(compass.cost.__file__).parent / "networks" / "ionic-400g.json"
 MACHINE = {"device": "mi355x", "ptl": "disabled", "network": str(NETWORK)}
 PREFILL = ["-tp", "2", "--model", "/m", "--state-checkpoint-interval-tokens", "64"]
 DECODE = ["-tp", "2", "--model", "/m", "--method", "mtp"]

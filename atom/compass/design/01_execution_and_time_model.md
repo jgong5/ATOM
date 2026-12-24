@@ -2911,7 +2911,7 @@ two differ the code is right.
 - A link's `latency` and `bandwidth` are as good as its network spec, whose provenance
   says per value whether it came from a datasheet, was assumed or was probed; a link no
   probe fills prices every transfer on assumed or datasheet numbers. #3051 probed the
-  MI355X rails between crs005 and crs013 (`atom/compass/networks/crs005-013-ionic.json`).
+  MI355X rails between crs005 and crs013 (`compass/cost/networks/ionic-400g.json`).
 - Mooncake requires **all** `(pp_rank, tp_rank)` pairs to report before a request
   completes (`mooncake_connector.py::MooncakeConnector._record_write_done`). The
   simulated write is one event per request, priced on the whole block table, so ranks

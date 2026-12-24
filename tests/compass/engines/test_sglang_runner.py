@@ -73,7 +73,7 @@ SGLANG = (
     "sglang.srt.runtime_context",
 )
 MACHINE = json.loads(
-    (Path(__file__).parents[1] / "machines" / "mi355x-gpu40.json").read_text()
+    (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
 
 

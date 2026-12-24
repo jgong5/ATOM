@@ -32,7 +32,7 @@ from compass.pricing.roofline.step_roofline import CONTEXT, Module, StepRoofline
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 HERE = TREE / "tests" / "compass"
-MI355X = HERE / "machines" / "mi355x-gpu40.json"
+MI355X = HERE / "machines" / "mi355x-node1.json"
 #: V4-Pro cut to three layers, with DeepSeek-V4-Pro-DSpark's DSpark fields:
 #: three stages, which a meta build reads off the config, not the
 #: checkpoint's index, each of compression ratio 0, tapping the three layers.

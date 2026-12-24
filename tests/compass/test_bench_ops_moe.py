@@ -435,7 +435,7 @@ def _pointed(stub, shape, op):
 def _published(tmp_path, monkeypatch, record):
     """`record` as `measure ops` publishes it, and the store and `keys` it
     published at, on a MI308X run of one layout."""
-    machine = TREE / "tests/compass/machines/mi308x-hjbog39.json"
+    machine = TREE / "tests/compass/machines/mi308x-node2.json"
     spec = MachineSpec.from_mapping(json.loads(machine.read_text()))
     run = {
         "device": [{"index": 0, "name": spec.value("device.name")}],

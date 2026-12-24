@@ -12,7 +12,7 @@ Qwen3.8-Flash-Next's config is its FP8 checkpoint's
 (`qwen3_8_flash_next_config.json`), cut to its first four layers (three GDN,
 one QSA; the PLE on the second), built at TP 1 with MTP 2, an fp8 KV cache,
 bf16 index keys and 64-token blocks on
-`tests/compass/machines/mi355x-gpu40.json`, in a process of its own as
+`tests/compass/machines/mi355x-node1.json`, in a process of its own as
 `test_run_modules_mtp` builds its models: every module of the target and the
 drafter is classified, and a decode and a prefill price their QSA and stream
 terms as counted by hand from the config. Above TP 1, where ATOM shards a

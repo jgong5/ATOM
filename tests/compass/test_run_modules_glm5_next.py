@@ -14,7 +14,7 @@ alone, its selection shared with the later passes
 GLM-5.3-Flash's config is its checkpoint's (`glm5_3_flash_config.json`), cut
 to two layers (a KDA one with the dense FFN, a DSA one with the MoE; its MTP
 layer then layer 2) and its quantization excludes to theirs. It is built at
-TP 4, fp8 KV, MTP3, on `tests/compass/machines/mi355x-gpu40.json`, in a
+TP 4, fp8 KV, MTP3, on `tests/compass/machines/mi355x-node1.json`, in a
 process of its own, as `test_run_modules_mtp` builds its models.
 """
 

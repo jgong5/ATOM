@@ -572,7 +572,7 @@ def test_the_compass_runner_refuses_a_real_backend_beside_lmcache_mp(monkeypatch
 
 #: The machine the runs are priced on: an MI308X spec, which `on_cards` gives
 #: the platform its memory readings are measured on.
-MACHINE = TREE / "tests/compass/machines/mi308x-hjbog39.json"
+MACHINE = TREE / "tests/compass/machines/mi308x-node2.json"
 PROMPT = " ".join(f"word{k}" for k in range(200))  # a few lmcache chunks
 #: The third client run's request comes this long after its start: the
 #: eviction loop has emptied the server, and the session sweep has run.

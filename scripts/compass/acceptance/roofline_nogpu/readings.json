@@ -18,7 +18,7 @@
   "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json": {
    "activation_bytes": 1610612736,
    "allocator_retained_after_load_bytes": 2270208,
-   "assumed": "compass measure memory --gpu 7 -- --model Qwen3-8B --enforce-eager, AITER_LOG_LEVEL=WARNING, on one MI308X card (hjbog-srdc-18 card 7) at 1f56ea556, 2026-12-19: Qwen3-8B TP1 measured on MI308X, assumed on any other device",
+   "assumed": "compass measure memory --gpu 7 -- --model Qwen3-8B --enforce-eager, AITER_LOG_LEVEL=WARNING, on one MI308X card at 1f56ea556, 2026-12-19: Qwen3-8B TP1 measured on MI308X, assumed on any other device",
    "capacity_bytes": 206141652992,
    "cudagraph_pool_bytes": null,
    "driver_and_collective_reserve_bytes": 981467136,

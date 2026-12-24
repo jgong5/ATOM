@@ -67,7 +67,7 @@ MODULE = "compass.tools.drive.measure_device"
 #: Bytes of the host-link probe's small copy, whose seconds are its latency.
 HOST_SMALL = 4
 #: Seconds a probe's cards may take to read idle once KFD lists its process no
-#: more; on crs005 a card read 1.37 GB used under a second after a probe exited.
+#: more; an MI355X card read 1.37 GB used under a second after a probe exited.
 SETTLE_S = 60
 #: Each scalar reading, to the samples of a card's probe it is read from.
 SAMPLED = {

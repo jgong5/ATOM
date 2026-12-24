@@ -27,7 +27,7 @@ Each model is built in a process of its own, as
 `test_backend_step_roofline_v41` builds V4.1's. Qwen3.5-0.8B's config is its
 Hugging Face checkpoint's (`qwen3_5_0_8b_config.json`), and it is installed
 through `run.runner` as the run's only backend on
-`tests/compass/machines/mi308x-hjbog18.json`; the installed backend and the
+`tests/compass/machines/mi308x-node1.json`; the installed backend and the
 walk's modules come back pickled.
 """
 
@@ -70,9 +70,9 @@ from compass.pricing.roofline.step_roofline import (
 HERE = pathlib.Path(__file__).parent
 TREE = HERE.parents[1]
 CONFIG = HERE / "qwen3_5_0_8b_config.json"
-MI308X = HERE / "machines" / "mi308x-hjbog18.json"
+MI308X = HERE / "machines" / "mi308x-node1.json"
 #: V4-Pro's fp4 experts build on an MI355X's arch.
-MI355X = HERE / "machines" / "mi355x-gpu40.json"
+MI355X = HERE / "machines" / "mi355x-node1.json"
 MACHINE = MachineSpec.from_mapping(json.loads(MI308X.read_text()))
 V4_PRO = HERE / "deepseek_v4_pro_config.json"
 V3 = ["--kv_cache_dtype", "fp8"]

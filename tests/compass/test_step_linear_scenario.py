@@ -63,7 +63,7 @@ from tests.compass.held_ports import held_ports
 LAW = (
     TREE / "scripts/compass/laws/qwen3.8-27b-tp1-mi308x-ptl-disabled-661ef7661.json.xz"
 )
-MACHINE = TREE / "tests/compass/machines/mi308x-hjbog39.json"
+MACHINE = TREE / "tests/compass/machines/mi308x-node2.json"
 #: Qwen3.8-27B's config.json, the one the law's host key names by digest.
 CONFIG = TREE / "tests/compass/qwen3_5_27b_config.json"
 MODEL = os.environ.get("ATOM_COMPASS_CCTRACES_MODEL")

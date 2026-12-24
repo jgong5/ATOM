@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "name": "mi308x-hjbog18",
+  "name": "mi308x-node1",
   "provenance": {
-    "authored_by": "compass agent for jgong5",
+    "authored_by": "compass agent",
     "date": "2026-10-25",
     "origin": "mixed",
     "origins": {

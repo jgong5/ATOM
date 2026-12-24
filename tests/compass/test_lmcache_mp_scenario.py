@@ -100,7 +100,7 @@ DP2 = ["-tp", "2", "--enable-dp-attention", "--enable-expert-parallel"]
 CHUNK = 256  # the server's chunk, which `share_cache` needs ATOM to state too
 #: The machine the recipe's prefill instance runs on, one MI355X node, and the
 #: one the level-0 runs price on.
-CRS005 = TREE / "tests/compass/machines/mi355x-crs005.json"
+CRS005 = TREE / "tests/compass/machines/mi355x-node3.json"
 #: DeepSeek-V4.1-Flash's model directory, a config and a tokenizer, as
 #: `test_spec_scenario` takes it; no weight is read.
 DSV41 = os.environ.get("ATOM_COMPASS_DSPARK_MODEL")

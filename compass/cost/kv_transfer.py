@@ -28,7 +28,7 @@ wrong by roughly an order of magnitude and would look entirely plausible.
 The numbers are as good as the document they came from. A spec's provenance
 says per value whether it came from a datasheet, was assumed or was probed. A
 probed RDMA link is
-`compass/cost/networks/crs005-013-ionic.json`, measured on the rails between
+`compass/cost/networks/ionic-400g.json`, measured on the rails between
 two MI355X nodes; its provenance names the bench and the run.
 
 It charges the same duration to both ends of the same wire. A push and a pull
@@ -179,7 +179,7 @@ class TransferModel:
     #: none: the slot then moves at `bandwidth_bytes_per_s`, as the blocks do.
     #: Mooncake writes a KDA slot as its own phase, after the pages, region by
     #: region (`_execute_block_slot_transfer`), at a rate of its own
-    #: (wuhuikx/LLM-Booster#752 GLM Cell B CAL: 19 GB/s a rank beside the
+    #: (GLM Cell B CAL: 19 GB/s a rank beside the
     #: blocks' 7).
     slot_bandwidth_bytes_per_s: float = 0.0
     #: How a prefill stage serves its writes under load (`ServeModel`), None

@@ -51,7 +51,7 @@ its header.
 | `compare_dashboard.py` | either; with `--one-real-tree`, any container with `atom` | `python3 scripts/compass/compare_dashboard.py [MANIFEST] [--scan ROOT ...] --out DASH.html [--title TITLE] [--window SECONDS] [--one-real-tree $T]`: one HTML page of real against simulated Prometheus series over many cells, switchable by model, deployment, parallel configuration and concurrency, with each simulated run's error against the real run, panel by panel and, from `one_real.py`'s output, request by request. Its cells come from a manifest, from a scan of `ROOT/<model>/<pd|aggregated>/<parallel>/c<C>/`, or both; the script's docstring gives the manifest fields and the scan layout. A directory that is not a complete cell is listed under "Not shown". With `--one-real-tree`, each cell's real run is checked as `$T`'s `one_real.py` checks it, `one_real` file or none, and a cell whose real run that refuses is listed under "Not shown" with the refusal; a cell with no `one_real` file has `$T`'s `one_real.py` run over its runs. The [Compass real-vs-sim dashboard](https://wuhuikx.github.io/LLM-Booster/compass/dashboard.html) is its page. |
 | `ca_grant_cost.py` | any container with `atom`; for the cross-node figure, one on each of two hosts | `python3 scripts/compass/ca_grant_cost.py serve N tcp://0.0.0.0:PORT` on the clock's host, then `python3 scripts/compass/ca_grant_cost.py lps N tcp://HOST:PORT` on the LPs' host: a clock authority over N synthetic LPs, each one channel of `--lookahead` seconds (default 1) from every other, served over the `tcp` carrier, and N LP processes that each ask `TAR` one second past their clock `--rounds` times (default 1000), then `NER(+inf)`. `lps` prints a `TAR`'s round trip, send to grant (p10, p50, p90); `serve` prints the endpoint it bound, then its CPU seconds per request served. At the default lookahead each round is a barrier, every LP granted once the last has asked; at 2 an LP may run one round ahead. `python3 scripts/compass/ca_grant_cost.py direct N` serves the same requests on the authority alone, in one thread with no carrier, and prints its CPU seconds per request and the sha256 of the replies, the same in every process. The clock authority's sizing in `atom/compass/design/01_execution_and_time_model.md` (D3.1) states its figures. |
 | `aiter_c90842add0.sh` | every GPU container on mi355-gpu-40, before its first server | `podman exec CONTAINER bash scripts/compass/aiter_c90842add0.sh`: commit upstream aiter `c90842add0`'s csrc (`aiter_c90842add0.patch`) on the image's aiter `41d4d8d7e` as `09d256420`, the aiter commit gpu-40's laws state, rebuild `module_quant` and `module_moe_sorting_opus` for gfx950, and check that a fresh process loads the files it built, by path and sha256. Without it a MoE pass whose `num_local_tokens` is one short of its rows zeroes the row past its stage-2 activations ([#2538](https://github.com/jgong5/ATOM/issues/2538)), and a run on gpu-40's laws reads a stack other than theirs and refuses. Run again, it rebuilds nothing. |
-| `rdma_link.py` | a GPU container on each of two nodes; `fit` in any container with `atom` | Times Mooncake KV writes between two nodes and fits the inter-node link of crsuse2-m2m-v3-005 and -013 that `compass/cost/networks/crs005-013-ionic.json` holds: `target` on the decode node, `bench` on the prefill node, `fit BENCH [RECORD]` anywhere; its docstring lists the experiments, and [the 1P1D section](#the-inter-node-link--rdma_linkpy) the commands. |
+| `rdma_link.py` | a GPU container on each of two nodes; `fit` in any container with `atom` | Times Mooncake KV writes between two nodes and fits the inter-node link of crsuse2-m2m-v3-005 and -013 that `compass/cost/networks/ionic-400g.json` holds: `target` on the decode node, `bench` on the prefill node, `fit BENCH [RECORD]` anywhere; its docstring lists the experiments, and [the 1P1D section](#the-inter-node-link--rdma_linkpy) the commands. |
 | `move_compass.py` | any container with `git`, ruff 0.16.7 and black 26.5.1 on `PATH`, at the move's base | `python3 scripts/compass/move_compass.py`, from the root of a clean tree that still has the old package: the one move of Compass into the layered top-level `compass/` package. It derives the move table from the tree, moves every file but the design documents with `git mv`, rewrites the moved package's imports and every repository path naming a moved file, writes the table the `atom.compass` alias reads, and prints the tool modules it sent to the ATOM adapter. Rerun on the move's base with those ruff and black versions, it reproduces the move's diff; another version can sort or format differently. |
 | `layer_ignores.py` | any container with import-linter 2.17 (`cpu_gate_aiperf_deps.txt`) | `python3 scripts/compass/layer_ignores.py`, from any directory: writes each `[tool.importlinter]` contract's `ignore_imports` list in the root `pyproject.toml`, the imports that break it in this tree, and prints each list's length. Each contract is checked with no list, then with the first import of every chain it reports ignored, until it is kept. `lint-imports` from the root then passes, as `tests/compass/test_layers.py` runs it. A listed import the tree no longer makes fails `lint-imports`, so a change that removes one deletes its line. |
 | `split_census.py` | any container with `python3` | `python3 scripts/compass/split_census.py [--root TREE] [MODULE ...]`: each top-level definition of the ATOM adapter's tool modules (those under a subpackage of `compass/engines/atom/` that `compass/tools/` also has, such as `drive`), by the part it belongs to: `stay`, ATOM-bound or read only from the ATOM side; `below`, read from the ATOM side or the core, cost or pricing layers, with the home its `BELOW` table names; `tools`, every other one, to the same path under `compass/tools/`. Prints a line per module and per definition, its lines and its home, then the totals. A split leaves every module at `below 0, tools 0`; the rules are in its docstring. |
@@ -892,7 +892,7 @@ exits 98.
 Each scenario case carries a mark, `capability(name, level)`, naming a form of
 `tests/compass/capabilities.py` (`08` D120): level 0 when its run file names the
 step stub, level 1 when it names the step roofline alone, on
-`tests/compass/machines/mi355x-gpu40.json` (`cost_overrides`). A level-1 case
+`tests/compass/machines/mi355x-node1.json` (`cost_overrides`). A level-1 case
 holds its level-0 twin's checks but those on step timing, which its docstring
 names: always the hand-computed timeline, which `check_run` computes only for a
 constant stub, and at DP above 1 which rank serves which request. The table is
@@ -1142,7 +1142,7 @@ a store that holds none, or with no store.
 `scripts/compass/laws/deepseek-v4-pro-dpa8-ep8-mi355x-ptl-disabled-661ef7661-{prefill,decode}.json.xz`
 are the same pair with expert parallelism on (MORI): the `history` form, fitted by
 `compass fit steps` and `compass fit host` on each side's cells, captured on mi355-gpu-40
-at ATOM 78f8c0adf, which shares `mi355x-gpu45.json`'s device, stack and PTL state:
+at ATOM 78f8c0adf, which shares `mi355x-node2.json`'s device, stack and PTL state:
 concurrency 1, 4, 16, 64 and 256 at `cctraces_sim.sh`'s default `SEED`
 ([#1526](https://github.com/jgong5/ATOM/issues/1526)) and 64 and 256 at `SEED=20260708`;
 the prefill side adds 64 three more times at `SEED=20260708` and once at the default,
@@ -1558,7 +1558,7 @@ all-to-all is the default; EPLB, MTP and the decode's low-latency mode stay off.
 A real run is `deploy.sh record ... --store S`, which merges in the
 stack's JIT cache library from `S` and writes it back. A simulated run is
 `deploy.sh run --step-linear P --step-linear D --host-laws P --host-laws D
---device mi355x --ptl disabled --network crs005-013-ionic --store S`, which builds the
+--device mi355x --ptl disabled --network ionic-400g --store S`, which builds the
 cell's run file from these flags and both sides' arguments. `P` and `D` are
 `scripts/compass/laws/deepseek-v4-pro-dpa8-ep8-mi355x-crs005-prefill.json.xz` and
 `-decode.json.xz`, and `S` holds each side's `compass measure memory` readings, taken
@@ -1604,7 +1604,7 @@ as any collective. The EP8 cells' grade is
 
 `rdma_link.py` times Mooncake writes from 005's GPUs into 013's over the
 rails, as the cell's KV moves under matched rails, and `fit` publishes the
-link of the network file `compass/cost/networks/crs005-013-ionic.json`, which
+link of the network file `compass/cost/networks/ionic-400g.json`, which
 holds the pair's: the port rate and latency from the bench, and the derate a recorded deployment's own KV writes
 attained (`compass/engines/atom/parity/writes.py`). Both ends run in a node's GPU
 container, created as above, with both nodes' locks and both page caches
@@ -1672,7 +1672,7 @@ pin processes that run at once to cores with `taskset`.
 - **Price list.** `compass fit ops --store S --out F O...`, `F` the fit's own output
   directory and `O...` every points run's `--out` of both sides.
 - **Runs.** `deploy.sh OUT run --op-graph --host-laws P --host-laws D --device mi355x
-  --ptl disabled --network crs005-013-ionic --store S`, the decode through a local
+  --ptl disabled --network ionic-400g --store S`, the decode through a local
   prefix as above, `P` and `D` the tree's
   `laws/deepseek-v4-pro-dpa8-mi355x-crs005-prefill.json.xz` and `-decode.json.xz`, whose
   host laws the run reads. Each engine traces a shape `S` lacks itself, a model build in a

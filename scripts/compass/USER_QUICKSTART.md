@@ -22,7 +22,7 @@ readings alone.
 | step and host laws | `laws/deepseek-v4-pro-dpa8-mi355x-crs005-{prefill,decode}.json.xz` | each side's forward-step cost and the host CPU time around each step, fitted on real runs of that side ([README](README.md#the-step-linear-law-from-real-cells--step_linear_fit)) |
 | memory readings | the same files, as `memory_readings` | what each side's engine start read off its cards, which sizes its KV pool |
 | platform readings | `laws/platform_readings/` | the cards' measured peaks at the laws' software stack |
-| datasheet and link | `compass/cost/devices/mi355x.json`, `compass/cost/networks/crs005-013-ionic.json` | the card, and the inter-node link the KV moves over |
+| datasheet and link | `compass/cost/devices/mi355x.json`, `compass/cost/networks/ionic-400g.json` | the card, and the inter-node link the KV moves over |
 
 You choose the traces, the concurrency and the duration. The model, ATOM's arguments
 and environment, the device and the tree are fixed: the laws and readings are keyed
@@ -105,7 +105,7 @@ OUT=$DATA/run-c16                        # the run's directory, absent or empty
 LAW=$T/scripts/compass/laws/deepseek-v4-pro-dpa8-mi355x-crs005
 RUN=(--step-linear $LAW-prefill.json.xz --step-linear $LAW-decode.json.xz
   --host-laws $LAW-prefill.json.xz --host-laws $LAW-decode.json.xz
-  --device mi355x --ptl disabled --network crs005-013-ionic --store $DATA/store)
+  --device mi355x --ptl disabled --network ionic-400g --store $DATA/store)
 ARGS=(--model $DATA/DeepSeek-V4-Pro --tensor-parallel-size 8 --kv-cache-dtype fp8
   --enable-prefix-caching --max-num-seqs 512 --trust-remote-code --enable-dp-attention)
 PREFILL=("${ARGS[@]}" --gpu-memory-utilization 0.72 --enable-tbo)

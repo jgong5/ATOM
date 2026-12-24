@@ -77,7 +77,7 @@ def node(monkeypatch, tmp_path):
     monkeypatch.setattr(measure_device, "_ptl", lambda gpus: "disabled")
     monkeypatch.setattr(measure_device, "_stack", lambda: STACK)
     monkeypatch.setattr(measure_device, "roots_for", lambda m: STANZA.source_roots)
-    monkeypatch.setattr(measure_device.socket, "gethostname", lambda: "mi355-gpu-40")
+    monkeypatch.setattr(measure_device.socket, "gethostname", lambda: "host-a")
     showbus = {f"card{g}": {"PCI Bus": bus.upper()} for g, bus in BUS.items()}
     monkeypatch.setattr(measure_device, "smi", lambda *a: json.dumps(showbus))
     monkeypatch.setattr(measure_device, "hip_visible", lambda g: ",".join(map(str, g)))
@@ -145,7 +145,7 @@ def measure(tmp_path, gpus="0,1,2", *more):
 
 
 def published(tmp_path) -> dict:
-    key = Key.of(Kind.PROBE_RECORD, host="mi355-gpu-40", **PLATFORM)
+    key = Key.of(Kind.PROBE_RECORD, host="host-a", **PLATFORM)
     entry = ArtifactStore(tmp_path / "store").read(key)
     rank = Topology().ranks()[0]
     assert set(entry.members) == {member_name("record", rank, "json")}
@@ -160,7 +160,7 @@ def test_one_record_per_node_holds_every_cards_samples_and_their_bands(node, tmp
     # first; the carriers on the first two cards, under torchrun.
     assert node["pairs"] == ["0,1", "1,2", "2,0", "0,1"]
     assert node["argv"][-1][1:3] == ["-m", "torch.distributed.run"]
-    assert record["host"] == "mi355-gpu-40" and record["platform"] == PLATFORM
+    assert record["host"] == "host-a" and record["platform"] == PLATFORM
     assert set(record["cards"]) == {"0", "1", "2"}
     # Every card idle before each probe, the carriers' included, and after the last.
     assert [[c["bdf"] for c in check] for check in record["checks"]] == [
@@ -193,7 +193,7 @@ def test_out_holds_a_copy_stating_the_records_key_and_token_beside_the_record(
     node, tmp_path
 ):
     measure(tmp_path)
-    key = Key.of(Kind.PROBE_RECORD, host="mi355-gpu-40", **PLATFORM)
+    key = Key.of(Kind.PROBE_RECORD, host="host-a", **PLATFORM)
     copy = json.loads((tmp_path / "out0" / "probe_record.json").read_text())
     assert copy == {"key": key.values, "token": key.token()}
     store = ArtifactStore(tmp_path / "store")
@@ -254,7 +254,7 @@ def test_a_probes_memory_still_clearing_once_it_exits_is_waited_for(
     node, monkeypatch, tmp_path
 ):
     # KFD lists no probe process while card 1 still reads 1.37 GB used for
-    # three reads after each probe, as crs005's did under a second after one.
+    # three reads after each probe, as an MI355X's did under a second after one.
     stubbed, reads = device_probe.cards, {}
 
     def cards(bdfs):

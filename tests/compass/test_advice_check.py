@@ -97,7 +97,7 @@ REFUSED = (
     "that start."
 )
 #: The network the 1P1D candidates read.
-NETWORK = "crs005-013-ionic"
+NETWORK = "ionic-400g"
 #: Cell X's sides: prefill TP2 and decode TP4, each with DP attention.
 CELL_X = {
     "prefill": {"args": {"--tensor-parallel-size": 2, "--enable-dp-attention": True}},
