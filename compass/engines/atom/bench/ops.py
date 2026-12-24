@@ -234,9 +234,9 @@ drawn at one (`point_key`): a point of any other leaf answers at
 every layout, and one S holds is not measured again; one another run
 publishes to S while this one measures it is listed as S holds it, and named.
 
-`--in-sequence`, on one GPU at decode widths, also times each width's drafter
-decode pass in graph order, in the process that timed its leaves, each leaf
-timed alone again whether S holds it or not (`_passed`). A unit of the pass
+`--in-sequence`, on one GPU at decode widths, times the leaves of each
+width's drafter decode pass alone, whether S holds them or not, then the pass
+in graph order in the process that timed them (`_passed`). A unit of the pass
 is a leaf's launch outside a `Par`, on the copy its point built for that
 occurrence, or a `Par` whole, its branches on two streams as ATOM's
 dual-stream MoE runs them; a leaf that refused, a collective on one rank, is
@@ -1060,6 +1060,17 @@ def main(argv: list[str]) -> None:
         (s, args.context, leaves_at(store, config, s, drafter=args.drafter))
         for s in shapes
     ]
+    # by shape, the graph of the drafter's decode pass, whose leaves alone it times
+    passes = {
+        str(s): graph(store, config, s, None, True, True)
+        for s in shapes
+        if args.in_sequence
+    }
+    if passes:
+        todo = [
+            (s, c, {k: f[k] for k in leaves(passes[str(s)]["region"])})
+            for s, c, f in todo
+        ]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "engine.json").write_text(json.dumps(keyed(config)))
@@ -1082,8 +1093,7 @@ def main(argv: list[str]) -> None:
                     held.append(_stored(store, at, shape))
         print(f"{len(held)} points already in the store", flush=True)
         todo = [point for point in todo if point[2]]
-        if args.in_sequence:  # its leaves' copies stay in the process that times it
-            passes = {str(s): graph(store, config, s, None, True, True) for s in shapes}
+        if passes:  # its leaves' copies stay in the process that times it
             results = _child(measure, config, todo, args.llc_mib << 20, 0, passes)
         else:
             results = _measured(config, todo, args.llc_mib << 20, len(args.gpu))
