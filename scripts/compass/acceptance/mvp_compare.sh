@@ -10,8 +10,8 @@
 #
 # `pd` compares mvp.sh's prefill and decode servers behind atomesh, at the
 # layout the third argument names, or at the four in turn, each printing its own
-# table and line. It takes mvp.sh's ATOMESH, and the real pair moves its KV by
-# RDMA over the host's NICs.
+# table and line. It takes mvp.sh's ATOMESH, and the real vLLM pair moves its KV by
+# RDMA over the host's NICs, the SGLang pair between its GPUs.
 #
 # MVP_SERVER_ARGS, a word list, is added to the real servers' flags alone: what
 # this host needs to serve, such as a KV pool its NIC can register.
@@ -155,13 +155,14 @@ fi
 # takes top_k and top_p from the model's generation_config.json, and the first to
 # set them loads PyTorch's sort, clamp, min, max, bitwise and scatter kernels:
 # these are the values of Qwen3-8B, the one model served here.
+# SGLang copies a prefill's inputs by another kernel once a chunk passes 8192 tokens.
 # vLLM's attention builds one kernel for prompts of 256 tokens or more, and past 512
 # tokens of context one for each count of segments, 8 to 128, it splits the context
 # into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
 # fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176.
 warm() {
     local prompt prompts=("warm 64" "heat 64" "heat 64")
-    [ "$engine" = sglang ] || prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255})
+    if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
     for prompt in "${prompts[@]}"; do
         curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$3]" -H "Content-Type: application/json" \
             -d "{\"model\": \"$2\", \"prompt\": \"$(printf "${prompt% *} %.0s" $(seq "${prompt#* }"))\", \"max_tokens\": 9, \"top_k\": 20, \"top_p\": 0.95}" || return
@@ -178,7 +179,8 @@ warmed() {
             rank = match($0, / DP[0-9]+/) ? substr($0, RSTART, RLENGTH) : ""
             whole[rank] += /#cached-token: 0,/
             again[rank] += /#new-token: 1,/
-        } END { for (rank in whole) n += whole[rank] >= 2 && again[rank]; exit n < ranks }' "${servers[0]}.log"
+            long[rank] += /#new-token: [0-9][0-9][0-9][0-9][0-9]/
+        } END { for (rank in whole) n += whole[rank] >= 2 && again[rank] && long[rank]; exit n < ranks }' "${servers[0]}.log"
         return
     fi
     for i in "${!servers[@]}"; do

@@ -175,8 +175,9 @@ engine's `compass` branch.
 
 The real pair is warmed through atomesh before aiperf starts, until every DP
 rank of the pair has taken every warm-up prompt, so that no kernel is built in
-a measured request. vLLM's pair takes longer prompts beside the three above,
-one for each kernel its attention builds by context length. No chat prompt
+a measured request. Beside the three above, SGLang's pair takes a prompt
+of over 8192 tokens, which its prefill copies by another kernel, and vLLM's
+takes one for each kernel its attention builds by context length. No chat prompt
 starts with a warm-up prompt, so none is a prefix hit of one.
 
 A server or router that leaves before the pair is up fails the run, which names
@@ -205,6 +206,14 @@ The simulated pair keeps `mvp.sh`'s KV pool and context whatever
 `MVP_SERVER_ARGS` says. That is a fair comparison only while the load fits both
 pools: at the default `SESSIONS` and `DURATION_S` the requests take about 89
 thousand tokens together, and the 16 GiB above hold 116 thousand at TP1.
+
+The real SGLang pair needs neither list. It moves its KV by Mooncake, which
+copies between two GPUs of one host by HIP and sends the small host buffers by
+TCP; each server's log says `HIP transport installed for intra-node GPU P2P`.
+Where Mooncake finds a NIC it takes RDMA for the host buffers, and some NICs'
+drivers refuse its queue pairs: leave such a driver out of `MVP_RUN_ARGS` for
+SGLang, and the log says `Found 0 HCAs`. Should the HIP copies fail,
+`MVP_RUN_ARGS="-e MC_FORCE_TCP=1"` sends everything by TCP.
 
 ## `roofline_nogpu.sh [--device D]`
 
