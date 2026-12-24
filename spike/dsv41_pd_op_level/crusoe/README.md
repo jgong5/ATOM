@@ -48,8 +48,9 @@ release the job. At that size the packs go straight to AAC, not through g27: one
 ## What we do with it (not you)
 
 On AAC, inside a lease on the P store's node, `merge_back.sh STORE UNITS BACK...` reads each job's directory there in
-place. It merges a directory only when its `VERDICT` reads KEEP, and leaves one with no `VERDICT` yet, or DISCARD,
-untouched. It checks each unit's `run.json` platform (MI355X gfx950, PTL disabled, the image's ROCm 7.2.4, aiter
+place. It merges a directory once its control passed: its `VERDICT` reads KEEP or, before `run_job.sh` writes
+`VERDICT` at the job's end, its `control_check.txt` ends PASS. It leaves one with neither, or with DISCARD, untouched,
+and skips a pack still syncing. It checks each unit's `run.json` platform (MI355X gfx950, PTL disabled, the image's ROCm 7.2.4, aiter
 22d5c7a45, RCCL 2.27.7, torch 2.10.0+rocm7.2.4, atom digest 60f13bf5c876). It then copies the unit's points into the
 P store and its `out/` beside AAC's units, for `compass fit ops`, and notes the tar as merged, so it runs again as
 packs arrive. The control's points are not merged; AAC holds its own.
