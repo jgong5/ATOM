@@ -2,7 +2,8 @@
 """The send-floor spike's figures (stdlib only).
 
 result.py RUN [--sockmon FILE]: RUN/result.json from a finished spike/timed.sh run RUNS/TAG:
-    setting     from RUN/env.txt: default, send-floor, pp-quiet or tar-cut (spike/send_floor/queue.sh)
+    setting     from RUN/env.txt's switches but those the cell holds on in every setting (HELD): default, send-floor,
+                pp-quiet or tar-cut (spike/send_floor/queue.sh)
     window_s, warmup_s, start, end   the aiperf window (#4921's spike/window.py line in RUN/timed.log)
     wall_s, startup_s, client_rc, deploy_rc   RUN/timed.json
     outside_cores, rq_share   over the window (RUN/sample.json "window")
@@ -34,6 +35,8 @@ SWITCHES = {
     "COMPASS_PP_QUIET": "pp-quiet",
     "COMPASS_CA_TAR_CUT": "tar-cut",
 }
+# a cell's own switches, on whatever the setting: K2S keeps K2's TAR cut, as its COMPASS_NER_WIDE=1 needs it
+HELD = {"K2S": ("COMPASS_CA_TAR_CUT",)}
 
 
 def sha(path, lines=False):
@@ -78,10 +81,11 @@ def result(run, sockmon=None):
     env = dict(
         x.split("=", 1) for x in (run / "env.txt").read_text().splitlines() if "=" in x
     )
-    on = [SWITCHES[k] for k in SWITCHES if env.get(k) == "1"]
-    setting = "pp-quiet" if "pp-quiet" in on else "+".join(on) or "default"
     log = (run / "timed.log").read_text()
     head = re.search(r": (\S+) (\S+), tree \S+ \((\w+)\), CPUs ([^\s,]+)", log)
+    held = HELD.get(head[1], ())
+    on = [SWITCHES[k] for k in SWITCHES if env.get(k) == "1" and k not in held]
+    setting = "pp-quiet" if "pp-quiet" in on else "+".join(on) or "default"
     w = dict(
         kv.split("=", 1) for kv in re.findall(r"\b(?:window|warmup|start|end)=[^\s;]+", log)
     )
