@@ -679,7 +679,10 @@ def test_a_stop_that_arrives_as_an_instance_leaves_still_ends_the_script(
         prefill = psutil.Process(int((d / "prefill.pid").read_text()))
         os.sched_setaffinity(busy.pid, {cpu})
         os.sched_setaffinity(script.pid, {cpu})
-        os.setpriority(os.PRIO_PROCESS, script.pid, 10)
+        # Ten steps nicer than it runs, 19 at most: an unprivileged process may
+        # never make one less nice, and pytest may run niced already.
+        nice = os.getpriority(os.PRIO_PROCESS, script.pid)
+        os.setpriority(os.PRIO_PROCESS, script.pid, min(nice + 10, 19))
         time.sleep(1)  # the script waits on its processes
 
         prefill.kill()
