@@ -499,6 +499,7 @@ def fit(points) -> dict:
         "tokens": t_at,
         "gatherv_path": True,
         "split_rest": True,
+        "split_rows": True,
         "families": families,
         "left_out": left_out,
     }
@@ -687,7 +688,8 @@ class PriceList(CostSource):
         if "rest" in split and "split_rest" not in self.params:
             why = "the price list keys it by no split of its rows; refit it"
             return self.refuse(f"{kind}: {why}")
-        if "rest" in split and split["rest"] is None:
+        unkeyed = "split_rows" not in self.params
+        if "rest" in split and split["rest"] is None and unkeyed:
             why = (
                 f"its split {list(rows or rank_rows(leaf))} sets no rank apart "
                 "from others within a row of each other"
@@ -706,7 +708,9 @@ class PriceList(CostSource):
             name, at = self._family(shape, sig), {}
         if name is None:
             why = "no point of its signature was measured"
-            if "rest" in split:
+            if "split" in split:
+                why = f"no point of its split {split['split']} was measured"
+            elif "rest" in split:
                 why = f"no point of its split's rest {split['rest']} was measured"
             return self.refuse(f"{kind}: {why}")
         dims, top = self.params["families"][name]["dims"], None

@@ -11,6 +11,8 @@ are measured?
         --real NAME=RECORD... RUN_FLAGS... -- ATOM_ARGS...
     PYTHONPATH=<tree> python3 coll_rest.py situ --window NAME=ATTR_JSON=RECORD...
     PYTHONPATH=<tree> python3 coll_rest.py spread EXPERIMENT_DIR RESTS_DIR
+    PYTHONPATH=<tree> python3 coll_rest.py norest --template FILE --out FILE
+        [--chunks N] --real NAME=RECORD...
 
 The DP group's MoE exchanges (`bench.ops.DP_GROUP`) of a prefill step are read
 at the rows its ranks send (`step_labels.group_rows`, #5528's) as `fit ops`
@@ -42,6 +44,11 @@ exchange at the rows it sends: ``measured``, ``estimated``, or its refusal.
 output on the store graded, and its record), the collective kernels' seconds
 in situ, less the wait for the peers, beside that wait and their price, by the
 step's split: with no rest, or with one.
+
+``norest`` (#5641): every split with no rest the reals' prefill steps send,
+from its largest rank as `measure` times it and the price list keys it
+(`bench.ops.split_rows`), once, with the ops of FILE's templates keyed so; for
+``measure``, whole and in N chunks.
 
 ``spread``: each point ``measure --experiment`` timed, a split with no rest,
 beside the point of the same op ``measure`` timed nearest it in bytes, and
@@ -95,7 +102,7 @@ def held_points(units) -> tuple[dict, dict]:
             held[fam].add(nbytes)
             if p["shape"].startswith("prefill"):
                 base = json.loads(fam)[1]
-                base.pop("rest", None), base.pop("path", None)
+                base.pop("rest", None), base.pop("path", None), base.pop("split", None)
                 leaves[p["op"]][json.dumps(base, sort_keys=True)] += 1
                 leaves[p["op"], json.dumps(base, sort_keys=True)] = p["leaf"]
     template = {
@@ -186,6 +193,43 @@ def rests(argv) -> None:
     out = {"template": template, "measure": measure_, "experiment": experiment}
     Path(args.out).write_text(json.dumps(out, indent=1))
     print(f"{len(measure_)} splits to measure, {len(experiment)} as an experiment")
+
+
+def norest(argv) -> None:
+    from compass.engines.atom.bench.ops import at_rows, exchange, split_rows
+
+    p = argparse.ArgumentParser(prog="coll_rest.py norest")
+    p.add_argument("--out", required=True)
+    p.add_argument("--template", required=True)
+    p.add_argument("--real", action="append", required=True)
+    p.add_argument("--chunks", type=int, default=1)
+    args = p.parse_args(argv)
+    template = json.loads(Path(args.template).read_text())["template"]
+    splits = defaultdict(set)  # its rows from its largest rank -> its ops
+    for named in args.real:
+        name, record = named.split("=", 1)
+        steps, own = 0, set()
+        for rows in sent(Path(record)).values():
+            keyed = [
+                op
+                for op, leaf in template.items()
+                if "split" in json.loads(exchange(at_rows(leaf, rows))[0])[1]
+            ]
+            if keyed:
+                steps += 1
+                own.add(tuple(split_rows(rows)))
+                splits[tuple(split_rows(rows))].update(keyed)
+        print(f"== {name}: {steps} prefill steps with no rest, {len(own)} splits")
+    measure_ = [{"rows": list(r), "ops": sorted(o)} for r, o in sorted(splits.items())]
+    points = sum(len(m["ops"]) for m in measure_)
+    print(f"{len(measure_)} splits to measure, {points} points")
+    out = Path(args.out)
+    out.write_text(json.dumps({"template": template, "measure": measure_}, indent=1))
+    for k in range(args.chunks if args.chunks > 1 else 0):
+        part = measure_[k :: args.chunks]
+        each = {"template": template, "measure": part}
+        out.with_suffix(f".{k}.json").write_text(json.dumps(each, indent=1))
+        print(f"  {out.with_suffix(f'.{k}.json').name}: {len(part)} splits")
 
 
 def measure(argv) -> None:
@@ -352,5 +396,5 @@ def spread(argv) -> None:
 
 if __name__ == "__main__":
     commands = {"rests": rests, "measure": measure, "priced": priced, "situ": situ}
-    commands["spread"] = spread
+    commands |= {"spread": spread, "norest": norest}
     commands[sys.argv[1]](sys.argv[2:])
