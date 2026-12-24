@@ -229,15 +229,18 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "${@%%::*}"))
             scope+=("${desel[@]/#/--deselect=}" "${OTHERS[@]}")
         fi
-        # A caller's --junitxml wins over this one, so its report is copied here.
+        # Last, this path wins over a caller's --junitxml, whose file gets a copy:
+        # an old report there is never read as this process's.
         xml=$(mktemp "$LOGS/XXXXXX.xml")
         env "${envs[@]}" python -m pytest "${scope[@]}" "${MARKS[@]}" -q --no-header \
-            -p no:cacheprovider --junitxml="$xml" "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
+            -p no:cacheprovider "${OWN[@]}" --junitxml="$xml" -rfEs 2>&1 | tee -a "$LOG"
         rc=${PIPESTATUS[0]}
         for a in "${OWN[@]}"; do
             [[ $a != --junitxml=* ]] || own=${a#*=}
         done
-        [ -z "$own" ] || cp -- "$own" "$xml"
+        if [ -n "$own" ] && [ -s "$xml" ]; then
+            mkdir -p -- "$(dirname -- "$own")" && cat "$xml" >"$own" || rc=1
+        fi
         printf '\npytest: rc=%s\n' "$rc"
         if [ "$rc" -eq 5 ]; then
             printf 'pytest: no test collected from %s\n' "$*"
