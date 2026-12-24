@@ -3010,8 +3010,9 @@ def _reply_hooks() -> None:
 def _end_step_at_a_stop() -> None:
     """Leave the step, by `RunEnded`, once a stop's ``+inf`` grant has ended the
     run. The grant that answers a TAR raises by itself (`LPRuntime.unwinds`);
-    one that answers a wait inside the step, a tier lookup's or a DP park's,
-    returns to it, and the rest of the step would run past the run's end."""
+    one that answers a wait inside the step, a tier lookup's, a DP park's or a
+    pipeline head's for a completion, returns to it, and the rest of the step
+    would run past the run's end."""
     rt = clock.installed()
     if rt is not None and rt.stop_ended:
         raise rt.RunEnded(
@@ -3022,8 +3023,21 @@ def _end_step_at_a_stop() -> None:
 
 def _end_steps_at_a_stop(engine_core) -> None:
     """A stop met inside a step of `engine_core` ends it (`_end_step_at_a_stop`)
-    as ``schedule`` returns, before the batch is counted or sent to a stage, and
-    before any forward: a later pipeline stage's batch may come with the stop."""
+    as ``schedule`` returns, before the batch is counted or sent to a stage, as a
+    pipeline head's completion wait returns, before its batch is post-processed,
+    and before any forward: a later stage's batch may come with the stop."""
+
+    def ending(method):
+        def ended(*args, **kwargs):
+            result = method(*args, **kwargs)
+            _end_step_at_a_stop()
+            return result
+
+        return ended
+
+    transport = getattr(engine_core, "pp_transport", None)
+    if transport is not None:
+        transport.recv_completion = ending(transport.recv_completion)
     scheduler = getattr(engine_core, "scheduler", None)
     workers = engine_core.runner_mgr
     call = workers.call_func
@@ -3034,16 +3048,8 @@ def _end_steps_at_a_stop(engine_core) -> None:
         return call(func_name, *args, **kwargs)
 
     workers.call_func = dispatching
-    if scheduler is None or not hasattr(scheduler, "schedule"):
-        return
-    schedule = scheduler.schedule
-
-    def scheduling(*args, **kwargs):
-        result = schedule(*args, **kwargs)
-        _end_step_at_a_stop()
-        return result
-
-    scheduler.schedule = scheduling
+    if scheduler is not None and hasattr(scheduler, "schedule"):
+        scheduler.schedule = ending(scheduler.schedule)
 
 
 def _park_before_dispatch() -> None:
@@ -5247,12 +5253,12 @@ def engine_loop(engine_core):
     would stop the workers inside a clock call, before they say what their
     steps cost. A stop reaches the engine as the ``+inf`` grant instead. One
     that answers a TAR mid-step leaves the step at once (`LPRuntime.unwinds`),
-    and one that answers a wait in it, before its forward (`_end_step_at_a_stop`):
-    the rest of it, its later group rounds and the worker calls after them,
-    falls past the run's end, and a worker the stop's group SIGTERM reached
-    takes no more step calls. The engine then hands in as at the finish, the
-    grant's place under `ENDED_MID_STEP`, when its workers say what their steps
-    cost; else as an exception, as below. The
+    and one that answers a wait in it, before its forward or the completion's
+    post-processing (`_end_step_at_a_stop`): the rest of it, its later group
+    rounds and the worker calls after them, falls past the run's end, and a
+    worker the stop's group SIGTERM reached takes no more step calls. The engine
+    then hands in as at the finish, the grant's place under `ENDED_MID_STEP`,
+    when its workers say what their steps cost; else as an exception, as below. The
     engine has ignored SIGTERM since it said READY (`engine`); the loop
     ignores it first too, before the run file's read, a pipeline stage's sends
     or the bundle's request, and however it leaves puts back the handler set
