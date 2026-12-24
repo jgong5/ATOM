@@ -259,11 +259,12 @@ def module_root(module: str) -> str:
     return here
 
 
-def _stamp(root: str) -> str | None:
-    """The commit a `snapshot.sh` tree names, found by walking up from `root`."""
+def _stamp(root: str, name: str = STAMP) -> str | None:
+    """The first line of the stamp `name` of a `snapshot.sh` tree, by default the
+    commit it names, found by walking up from `root`."""
     here = os.path.abspath(root)
     while True:
-        candidate = os.path.join(here, STAMP)
+        candidate = os.path.join(here, name)
         if os.path.isfile(candidate):
             with open(candidate, encoding="utf-8") as stamped:
                 return stamped.readline().strip() or None

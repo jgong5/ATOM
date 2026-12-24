@@ -3,6 +3,15 @@ use std::process::Command;
 const DEFAULT_VERSION: &str = "0.0.0";
 const DEFAULT_PROJECT_NAME: &str = "atomesh";
 
+const REPO_ROOT: &str = "../..";
+/// ATOM's protos at their repository paths, by which atom_grpc.proto imports
+/// engine_v1.proto. With this directory they are the binary's source, which
+/// `git_source` names and `git_status` reads.
+const PROTOS: [&str; 2] = [
+    "atom/model_engine/zmq_protocol/engine_v1.proto",
+    "atom/entrypoints/grpc/atom_grpc.proto",
+];
+
 /// Set a compile-time environment variable with the ATOM_MESH_ prefix
 macro_rules! set_env {
     ($name:expr, $value:expr) => {
@@ -14,17 +23,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // This crate's .protos are compiled by protox, but the smg-grpc-client
     // dependency's build script still runs protoc, so builds need it.
     {
-        // ATOM's protos at their repository paths, by which atom_grpc.proto imports
-        // engine_v1.proto; its engine_v1 fields take atom_engine::wire::pb's types.
-        const REPO_ROOT: &str = "../..";
-        const ENGINE_PROTO: &str = "atom/model_engine/zmq_protocol/engine_v1.proto";
-        const GRPC_PROTO: &str = "atom/entrypoints/grpc/atom_grpc.proto";
-        let engine_proto = protox::compile([ENGINE_PROTO], [REPO_ROOT])?;
+        // atom_grpc.proto's engine_v1 fields take atom_engine::wire::pb's types.
+        let [engine_proto, grpc_proto] = PROTOS;
+        let engine_proto = protox::compile([engine_proto], [REPO_ROOT])?;
         tonic_prost_build::configure()
             .build_client(false)
             .build_server(false)
             .compile_fds(engine_proto)?;
-        let grpc_proto = protox::compile([GRPC_PROTO], [REPO_ROOT])?;
+        let grpc_proto = protox::compile([grpc_proto], [REPO_ROOT])?;
         tonic_prost_build::configure()
             .extern_path(".atom.engine.v1", "crate::atom_engine::wire::pb")
             .type_attribute(
@@ -32,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "#[derive(serde::Serialize)]",
             )
             .compile_fds(grpc_proto)?;
-        for proto in [ENGINE_PROTO, GRPC_PROTO] {
+        for proto in PROTOS {
             println!("cargo:rerun-if-changed={REPO_ROOT}/{proto}");
         }
     }
@@ -105,6 +111,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         git_status().unwrap_or_else(|| "unknown".into())
     );
     set_env!(
+        "GIT_SOURCE",
+        git_source().unwrap_or_else(|| "unknown".into())
+    );
+    set_env!(
         "RUSTC_VERSION",
         rustc_version().unwrap_or_else(|| "unknown".into())
     );
@@ -144,11 +154,22 @@ fn git_commit() -> Option<String> {
     run_cmd("git", &["rev-parse", "--short", "HEAD"])
 }
 
-/// This directory's status only; `--no-optional-locks` keeps git from
-/// taking the index lock a concurrent git command in the tree needs.
+/// The status of this directory and the protos only; `--no-optional-locks` keeps
+/// git from taking the index lock a concurrent git command in the tree needs.
 fn git_status() -> Option<String> {
-    let args = ["--no-optional-locks", "status", "--porcelain", "--", "."];
+    let protos = PROTOS.map(|proto| format!("{REPO_ROOT}/{proto}"));
+    let mut args = vec!["--no-optional-locks", "status", "--porcelain", "--", "."];
+    args.extend(protos.iter().map(String::as_str));
     run_cmd("git", &args).map(|s| if s.is_empty() { "clean" } else { "dirty" }.into())
+}
+
+/// The git ids, at HEAD, of this directory and of each proto. Equal ids are
+/// equal source, whatever the commit; `snapshot.sh` stamps the same ids.
+fn git_source() -> Option<String> {
+    let protos = PROTOS.map(|proto| format!("HEAD:{proto}"));
+    let mut args = vec!["rev-parse", "HEAD:./"];
+    args.extend(protos.iter().map(String::as_str));
+    run_cmd("git", &args).map(|ids| ids.replace('\n', " "))
 }
 
 fn rustc_version() -> Option<String> {

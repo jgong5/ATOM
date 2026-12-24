@@ -373,10 +373,11 @@ upstream.site_path(); upstream.check(); print(upstream.root())' 2>&1) || {
 COMPASS_DRIVER_RUN_SKIP='^SKIPPED .*(ATOM_COMPASS_(SLICE|IMAGE|MTP|DSPARK|M3|MOE|V4_FLASH|R1|CCTRACES)|COMPASS_(HARNESS|AIPERF)_PYTHON|ATOMESH|needs atomesh|atomesh on PATH)'
 
 # compass_atomesh ROOT: exports ATOMESH, by default ROOT's release build, and
-# puts its directory first on PATH. The router-LP forms refuse a router not
-# built at this tree's commit, so a snapshot needs one built (cargo build
-# --release in atom/mesh) in a git checkout of it. Returns 92 with WHY set to
-# router_binary's refusal when it refuses ATOMESH.
+# puts its directory first on PATH. The router-LP forms refuse a router built
+# from other router source than this tree's, so a snapshot needs one built (cargo
+# build --release in atom/mesh) in a git checkout of its commit, or of another
+# with the same router source. Returns 92 with WHY set to router_binary's
+# refusal when it refuses ATOMESH.
 compass_atomesh() {
     local out
     export ATOMESH=${ATOMESH:-$1/atom/mesh/target/release/atomesh}

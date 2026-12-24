@@ -2281,14 +2281,17 @@ def router_binary(path: str, mesh: str | None = None) -> dict:
     records it: where it is, and the commit and git status it was built at.
 
     Refuses, naming the binary, one built from an uncommitted tree or at no
-    commit, and one whose router source differs from `mesh` (this tree's
-    ``atom/mesh`` by default), the working tree included. A stamped snapshot
-    has no history to diff, so there only its own commit matches."""
+    commit, and one whose router source differs from this tree's, the working
+    tree included: `mesh` (its ``atom/mesh`` by default) and the protos the
+    router's build compiles. A stamped snapshot has no history to diff, so there
+    a binary matches by its commit, or by the git ids of its router source."""
     exe = shutil.which(path) or path
     text = subprocess.run(
         [exe, "--version-verbose"], capture_output=True, text=True, check=True
     ).stdout
-    built = dict(re.findall(r"^\s*Git (Commit|Status): *(\S*)", text, re.MULTILINE))
+    built = dict(
+        re.findall(r"^\s*Git (Commit|Status|Source): *(.*)", text, re.MULTILINE)
+    )
     commit, status = built.get("Commit", ""), built.get("Status", "")
     named = f"router binary {exe} (commit {commit or '?'}, status {status or '?'})"
     if status != "clean":
@@ -2298,14 +2301,25 @@ def router_binary(path: str, mesh: str | None = None) -> dict:
     mesh = mesh or os.path.join(provenance.module_root("atom"), "mesh")
     tree = provenance.git_tree_root("atom", mesh)
     if tree.revision_kind == "commit":
-        if not tree.revision.startswith(commit):
+        stamp = provenance._stamp(mesh, ".compass-router") or ""
+        head, _, source = stamp.partition(" ")
+        if head != tree.revision:  # left by another snapshot's extraction
+            source = ""
+        same_source = source and built.get("Source") == source
+        if not (tree.revision.startswith(commit) or same_source):
             raise ValueError(
-                f"{named} is not this snapshot's commit {tree.revision}; "
-                "a snapshot has no history to compare the router source across"
+                f"{named} is not this snapshot's commit {tree.revision}, and its "
+                f"router source ({built.get('Source') or 'unstated'}) is not the "
+                f"snapshot's ({source or 'unstated'})"
             )
     else:
+        source = [
+            ".",
+            "../model_engine/zmq_protocol/engine_v1.proto",
+            "../entrypoints/grpc/atom_grpc.proto",
+        ]
         diff = subprocess.run(
-            ["git", "-C", mesh, "diff", "--quiet", commit, "--", "."],
+            ["git", "-C", mesh, "diff", "--quiet", commit, "--", *source],
             capture_output=True,
             text=True,
             check=False,

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
 """atomesh's build stamp follows the git state at every incremental build.
 
-`atom/mesh/build.rs` embeds the git commit and status in the binary, and
-`compass/engines/atom/run` refuses a router whose stamp is not clean or not the tree's.
-The test builds a small crate with that build script, at `atom/mesh` in a git
+`atom/mesh/build.rs` embeds the git commit, the status and the ids of its source in
+the binary, and `compass/engines/atom/run` refuses a router whose stamp is not clean
+or not the tree's. The test builds a small crate with that build script and
+`src/version.rs`, which prints the stamp, at `atom/mesh` in a git
 repository of its own that also holds the ATOM protos the script compiles
 (upstream's protox step, at their repository paths), and reads the stamp back
 after each change. Skips where cargo cannot resolve the script's build
@@ -12,6 +13,7 @@ dependencies offline.
 
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -41,8 +43,11 @@ toml = "0.9"
 """
 
 MAIN_RS = """\
+#[allow(dead_code)]
+mod version;
+
 fn main() {
-    println!("{} {}", env!("ATOM_MESH_GIT_COMMIT"), env!("ATOM_MESH_GIT_STATUS"));
+    println!("{}", version::get_verbose_version_string());
 }
 """
 
@@ -64,7 +69,8 @@ def test_an_incremental_build_restamps_after_an_edit_and_after_a_commit(tmp_path
     (crate / "src").mkdir(parents=True)
     (crate / "Cargo.toml").write_text(CARGO_TOML)
     (crate / "src" / "main.rs").write_text(MAIN_RS)
-    shutil.copy(MESH / "build.rs", crate / "build.rs")
+    for name in ("build.rs", "src/version.rs"):
+        shutil.copy(MESH / name, crate / name)
     for proto in PROTOS:
         (repo / proto).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(MESH.parents[1] / proto, repo / proto)
@@ -85,7 +91,8 @@ def test_an_incremental_build_restamps_after_an_edit_and_after_a_commit(tmp_path
     _git(repo, "commit", "-q", "-m", "first")
 
     def stamp():
-        """The built binary's (commit, status), and whether build.rs ran."""
+        """The built binary's (commit, status), and whether build.rs ran; its
+        source ids are HEAD's."""
         run = subprocess.run(
             ["cargo", "run", "--offline", "-v"],
             cwd=crate,
@@ -94,7 +101,13 @@ def test_an_incremental_build_restamps_after_an_edit_and_after_a_commit(tmp_path
             check=True,
             timeout=600,
         )
-        return tuple(run.stdout.split()), "build-script-build`" in run.stderr
+        *built, source = re.findall(
+            r"^\s*Git (?:Commit|Status|Source): (.*)", run.stdout, re.MULTILINE
+        )
+        paths = ("atom/mesh", *PROTOS)
+        ids = _git(repo, "rev-parse", *(f"HEAD:{path}" for path in paths))
+        assert source == ids.replace("\n", " ")
+        return tuple(built), "build-script-build`" in run.stderr
 
     first = _git(repo, "rev-parse", "--short", "HEAD")
     assert stamp() == ((first, "clean"), True)
@@ -116,3 +129,7 @@ def test_an_incremental_build_restamps_after_an_edit_and_after_a_commit(tmp_path
     _git(repo, "status")
     assert index.stat().st_mtime_ns != written, "git status left the index alone"
     assert stamp() == ((second, "clean"), False), "git status reran build.rs"
+
+    with open(repo / PROTOS[1], "a") as proto:
+        proto.write("// edited\n")
+    assert stamp() == ((second, "dirty"), True)
