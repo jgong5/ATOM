@@ -350,6 +350,13 @@ def test_forced_acceptance_overrides_false_synthetic_declaration(flag):
     )
 
 
+def test_forced_acceptance_rates_are_synthetic():
+    from atom.benchmarks.results.metadata import synthetic_settings
+
+    settings = synthetic_settings(["--spec-decode-acceptance-rates", "0.9,0.5"], {})
+    assert settings == {"synthetic": True, "acceptance_rates": [0.9, 0.5]}
+
+
 def test_rebuild_detects_previously_unmarked_forced_acceptance(tmp_path):
     config = read_json(FIXTURES / "random-config.json")
     config["recipe"]["server_argv"].extend(["--spec-decode-acceptance-length", "3.51"])
