@@ -540,6 +540,7 @@ def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(
         if side.rt.now == asked:
             for leg in side.legs:
                 leg.send_metadata(range(PAGES), aux_index=2)
+            side.log.append((side.rt.now, min(leg.poll() for leg in side.legs)))
 
     fail = _until_failed(receive)
 
@@ -557,6 +558,35 @@ def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(
     # Prefill fails it too, and its acknowledgement lets decode free the pages.
     assert [mgr.status[ROOM] for mgr in p.managers] == [Poll.Failed] * tp
     assert d.freed == asked + waited + 2 * HOP
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("timeout_s", [0, -1])
+@pytest.mark.parametrize(
+    "name, waits_in", [("BOOTSTRAP", "Bootstrapping"), ("WAITING", "WaitingForInput")]
+)
+def test_a_step_does_not_save_a_request_whose_timeout_is_0_or_below(
+    sgl, transfer, tp, timeout_s, name, waits_in
+):
+    get = NS(get=lambda: timeout_s)
+    setattr(sgl.kv.envs, f"SGLANG_DISAGGREGATION_{name}_TIMEOUT", get)
+
+    def busy(part):
+        fail = _until_failed(part)
+
+        def step(side):
+            at = fail(side)
+            if side.rt.now == 0:  # the other side comes while this step runs
+                side.rt.advance_to(at := 2 * WRITE_S)
+            return at
+
+        return step
+
+    parts = (busy(_send), _receive) if name == "BOOTSTRAP" else (_send, busy(_receive))
+    side = transfer(*parts, tp=tp)[name == "WAITING"]
+    assert side.log == [(0.0, Poll.Failed)]
+    reason = f"Request {ROOM} timed out after 0.0s in KVPoll.{waits_in}"
+    assert side.failed == (0.0, [reason] * tp)
 
 
 def test_a_request_decode_asks_for_as_it_times_out_is_sent(transfer):

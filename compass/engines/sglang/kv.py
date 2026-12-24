@@ -302,9 +302,7 @@ class Manager(BaseKVManager):
         if self.rt is None:
             return math.inf
         ends = [e for e in self.ends.values() if e > self.rt.now]
-        # A timeout below 0 has passed as its wait starts: it is taken now.
-        first = min([*ends, *self.timeouts().values()], default=math.inf)
-        return max(self.rt.now, first)
+        return min([*ends, *self.timeouts().values()], default=math.inf)
 
     def settle(self) -> None:
         """Take the KV messages rank 0's clock has released, then the timeouts it
@@ -368,6 +366,9 @@ class _Leg:
         rt = self.kv_mgr.rt
         start = math.nan if rt is None else rt.now
         self.kv_mgr.waits[self.bootstrap_room] = self, start
+        # SGLang's poll in this same pass fails it, before the other side can come.
+        if self.kv_mgr.timeout_s <= 0:
+            self.kv_mgr._on_timeout(self.bootstrap_room, 0.0)
 
     def time_out(self, waited: float) -> None:
         self.kv_mgr.fail(
