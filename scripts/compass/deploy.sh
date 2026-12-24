@@ -706,8 +706,7 @@ fi
 # reaches every instance. A signal to the prefix itself would end it apart
 # from its command, with a status of its own, ssh's 255 or a shell's 143, on
 # which a normal stop failed; ended by its command, it ends with its status.
-# Once, though `timeout` signals the script and then its group: a second SIGTERM
-# after `compass record` has stopped its server would end it there.
+# Once: a second SIGTERM after `compass record` has stopped its server would end it there.
 stop_prefills() {
     ((!stopped)) || return 0
     stopped=1
@@ -757,8 +756,8 @@ rc=$((!stopped))
 # the authority; the authority leaves once it has written the summary.
 # The prefill instances stop first. Real, the decode ones stop only once every
 # prefill one has left: a decode stopped sooner can deregister the KV memory a
-# prefill still writes into. One elsewhere has left when its prefix ends with
-# status 0, else once seen to. Simulated, they stop with the prefill ones: a prefill's
+# prefill still writes into. One elsewhere has left when its prefix has, which
+# ends with its command, or, past a failed one, once seen to. Simulated, they stop with the prefill ones: a prefill's
 # stop ends the run, after which a decode's server leaves on its own, and a
 # SIGTERM then could end its command before it writes its run.json.
 # The router stops last: a router LP's run needs it until then.
