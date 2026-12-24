@@ -322,6 +322,30 @@ def test_a_close_leaves_a_message_its_thread_took_to_that_thread(ctx):
     assert not owner.is_alive() and peer0.handled[DOWN[0]] == {0}
 
 
+@pytest.mark.parametrize("released", (True, False))
+def test_a_closed_xsub_hands_out_no_message_it_had_read(ctx, released):
+    """Read into the socket before its close, released by then or not: zmq hands
+    out nothing from a closed socket, and the message counts as handled."""
+    table = _table(down0="thread")  # a release there waits until it is handled
+    _, call, ((peer0, peer0_call), _), xpub, xsubs = _subscribed_in_run(ctx, table)
+    view = zmq_shim._Socket.shadow(xsubs[0])  # holds the same messages read
+    call(xpub.send, b"START_DP_WAVE")
+    assert _read(xsubs[0], 1) == [(DOWN[0], 0, b"START_DP_WAVE")]
+    owner = threading.Thread(target=peer0_call, args=(peer0.next_event, math.inf))
+    if released:
+        owner.start()
+        assert runtime.WrappedPoller(peer0, [xsubs[0]]).poll()  # until it is released
+
+    xsubs[0].close(0)
+    assert xsubs[0].buf == view.buf == []
+    if not released:
+        owner.start()
+    owner.join(5)
+    assert not owner.is_alive() and peer0.handled[DOWN[0]] == {0}
+    with pytest.raises(zmq.ZMQError, match="non-socket"):
+        xsubs[0].recv()
+
+
 def test_an_lp_whose_xsub_closed_in_the_run_cannot_subscribe_again(ctx, table):
     """Its channel stays closed: a message there would count handled unread."""
     _, _, ((peer0, peer0_call), _), _, xsubs = _subscribed_in_run(ctx, table)

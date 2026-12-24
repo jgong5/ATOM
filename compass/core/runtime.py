@@ -1154,7 +1154,8 @@ class WrappedSocket:
         one would stay unhandled on the XPUB's clock. Its channels into its LP
         close with it, as zmq drops what they bring: a message released there
         and not taken counts as handled now, and one the XPUB stamped there
-        before it read the leave once released. Closing again does nothing."""
+        before it read the leave once released; one already read here leaves
+        `buf`. Closing again does nothing."""
         if self.raw.type == zmq.XSUB and self.rt.in_run and not self.raw.closed:
             self.raw.send(pickle.dumps((*self._out([]), None, None)))
             rt = self.rt
@@ -1166,6 +1167,8 @@ class WrappedSocket:
                         if (c, seq) not in taken:
                             rt.unread[c].discard(seq)
                             rt.count_done_locked(c, seq)
+                # In place: a shadow holds the same list.
+                self.buf[:] = [f for f in self.buf if f[0] not in rt.closed]
         getattr(self, "aio", self.raw).close(linger)  # asyncio's, not its shadow
 
     def _out(self, frames: list) -> tuple[str, ...]:
