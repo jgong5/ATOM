@@ -4,11 +4,11 @@
 # mounts, no GPU, reaper.py as PID 1) and pinned to CPUS (16 primary threads) and SIBS (their siblings, left idle);
 # ~/aacspk/sockmon.py logs the rest of the socket's load and the lane's clock beside it. Run the lane from a node-local
 # copy of this tree (setup.sh's), never from a file that may be rewritten while it runs. SMOKE_S passes to queue.sh.
-# Log RUNS/lane_CTR.log.
+# N names the tree setup.sh laid out (default s5463), RUNSD the runs directory (default 5463). Log RUNS/lane_CTR.log.
 set -u
 CTR=$1 CPUS=$2 SIBS=$3 PLAN=$4
-IMG=${IMG:-docker.io/rocm/atom-dev:nightly_202612201550} S=/tmp/xingjche_spk B=/tmp/xingjche_spk/4921 N=s5463
-RUNS=$B/runs_5463 LOG=$B/runs_5463/lane_$CTR.log
+IMG=${IMG:-docker.io/rocm/atom-dev:nightly_202612201550} S=/tmp/xingjche_spk B=/tmp/xingjche_spk/4921 N=${N:-s5463}
+RUNS=$B/runs_${RUNSD:-5463} LOG=$B/runs_${RUNSD:-5463}/lane_$CTR.log
 mkdir -p $S/sockmon $S/locks $RUNS
 log() { echo "$(date -u +%FT%TZ) $*" >> $LOG; }
 IMG=$IMG taskset -c "$CPUS,$SIBS" bash $HOME/aacspk/ctr.sh $CTR 4921 >> $LOG 2>&1 || { log "container failed"; exit 90; }
