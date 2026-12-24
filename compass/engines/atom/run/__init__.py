@@ -2409,14 +2409,19 @@ class _StoppingClock(clock.LPRuntime):
     stop, first ends every LP's run through the authority with a TAR to
     ``+inf``, carrying its send log, so each engine leaves its loop and hands
     in before the server closes the engines. A run a refusal ended, or whose
-    authority died, has nothing left to end."""
+    authority died, has nothing left to end: `frontend_done` raises the error
+    a signal's stop met there."""
 
     def end_run(self) -> None:
         if self.now != math.inf:
-            with contextlib.suppress(ClockAbort, MalformedMessage, OSError):
+            try:
                 self._ca_send(TAR, math.inf, math.inf)
                 while self.conn.recv()[0] != math.inf:  # up to its own +inf grant
                     pass
+            except ClockAbort:
+                pass
+            except (MalformedMessage, OSError) as e:
+                self._lost = e
         super().end_run()
 
 
@@ -5430,8 +5435,9 @@ def frontend_done(llm_engine) -> bool:
     hand in the frontend's refusals, at a stop with the signal that ended it.
     With the authority co-hosted, then write the step table and the run summary;
     at a stop, after the early end's writer, which has written its own if an LP
-    handed in before the stop, so the summary left counts every hand-in. A
-    recorded real run's served lines move into its record first (`_LineFile`)."""
+    handed in before the stop, so the summary left counts every hand-in. A stop
+    whose authority died hands in that error and raises it. A recorded real
+    run's served lines move into its record first (`_LineFile`)."""
     _move_line_files()
     rt = clock.installed()
     stop = None if rt is None else getattr(rt.loop, "stopped", None)
@@ -5439,7 +5445,12 @@ def frontend_done(llm_engine) -> bool:
         return False
     llm_engine.close()
     run = spec()
+    lost = None if stop is None else rt._lost
+    if lost is not None:
+        rt.refusals.append(f"ended:{rt.me.name} raised {lost!r}")
     _frontend_hand_in(run, rt, stopped=stop)
+    if lost is not None:
+        raise lost
     if _authority is not None:
         if stop is not None:
             _early_end.join()
