@@ -1620,6 +1620,8 @@ class Stub:
         # by leaf, its launches in a drafter decode pass timed in sequence
         # (`measure`), and the leaf's call and a copy for each (`_time`)
         self.sequenced, self.kept = Counter(), {}
+        # the pass's capture stream and its side stream (`in_sequence`)
+        self.streams = None
         self.modules = dict(runner.model.named_modules())
         self.contexts = runner.config.compilation_config.static_forward_context
         drafter = getattr(runner, "drafter", None)
@@ -2276,10 +2278,16 @@ class Stub:
         calls `kept` holds, run in their order: the graph of the units up to
         it less the graph of those before it, each replayed as a point is
         (`_replay`) behind one kernel that holds the replay's start, a `Par`'s
-        branches on two streams as ATOM's dual-stream MoE runs them."""
+        branches on two streams as ATOM's dual-stream MoE runs them: torch's
+        pool streams taken one after the other, so on two hardware queues,
+        the same two for every pass. A branch on its capture stream's queue
+        runs after the other: one new side stream a pass shared the queue
+        at every fourth pass, its MoE regions 23 us longer each (#5684)."""
         from atom.utils import forward_context
 
-        side = torch.cuda.Stream()
+        if self.streams is None:
+            self.streams = torch.cuda.Stream(), torch.cuda.Stream()
+        capture, side = self.streams
         anchor = torch.zeros(1, device=self.runner.device)
 
         def run(unit=None):
@@ -2302,7 +2310,8 @@ class Stub:
 
         def total(prefix) -> float:
             calls = [({"unit": u}, snap) for u in [None, *prefix]]
-            return statistics.median(_replay(run, calls, self.flush)) * len(calls)
+            times = _replay(run, calls, self.flush, capture)
+            return statistics.median(times) * len(calls)
 
         try:
             for unit in units:  # once eager: the side stream's scratch, uncaptured
@@ -4155,8 +4164,9 @@ def _timed(fn, calls, flush=None) -> tuple[list[float], dict | None]:
     return times, {name: statistics.median(t) for name, (_, t) in got.items()}
 
 
-def _replay(fn, calls, flush=None) -> list[float]:
-    """Each timed replay of one graph of `calls`, in ns per call, each started
+def _replay(fn, calls, flush=None, stream=None) -> list[float]:
+    """Each timed replay of one graph of `calls`, captured on `stream` when
+    given, else on torch's capture stream, in ns per call, each started
     on every rank together (`_together`) after one read of `flush` when
     given, outside the timed events, the capture refused on every rank
     when any rank's refused, and nothing it left read by a later one
@@ -4177,7 +4187,9 @@ def _replay(fn, calls, flush=None) -> list[float]:
     graph = torch.cuda.CUDAGraph()
     forward_context._forward_context = calls[0][1]
     with refused_together():
-        capture = torch.cuda.graph(graph, capture_error_mode="thread_local")
+        capture = torch.cuda.graph(
+            graph, stream=stream, capture_error_mode="thread_local"
+        )
         stream, current = capture.capture_stream, torch.cuda.current_stream()
         stream.wait_stream(current)
         with torch.cuda.stream(stream):
