@@ -16,9 +16,9 @@ from test_backend_step_linear import view
 from test_backend_step_roofline import ROOFLINE
 
 import atom.config
-from atom.compass.backends.step_roofline import Module, StepRooflineBackend
-from atom.compass.run import modules
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.run import modules
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 #: Two heads of 4, the state in fp32: 2 x 4 x 4 x 4 bytes a row.
 KDA = (2, 4)

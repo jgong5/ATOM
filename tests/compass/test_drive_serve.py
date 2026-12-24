@@ -25,14 +25,14 @@ from test_drive_gpu import FREE, GPU45, LISTING, _kfd, _plant
 from test_launcher_held_ports import HELD, _squat
 from test_spec_vendor import nvidia
 
-from atom.compass.backends.step_labels import CLOCK
-from atom.compass.drive import serve
-from atom.compass.memory.check import recorded
-from atom.compass.run import ENV, SUMMARY_FILE
 from compass.cost import node
+from compass.cost.memory.check import recorded
 from compass.cost.node import GpuRefusal
 from compass.cost.records import LOG_FILE, READY_FILE, RUN_FILE, RUN_JSON, STEPS
 from compass.engines.atom.drive import gpu as drive_gpu
+from compass.engines.atom.drive import serve
+from compass.engines.atom.run import ENV, SUMMARY_FILE
+from compass.pricing.step.step_labels import CLOCK
 
 TREE = Path(__file__).resolve().parents[2]
 PLANTED = """\
@@ -273,7 +273,7 @@ def test_a_server_at_dp_and_tp_above_1_logs_each_line_s_process(
 #: after it, the root ATOM's backends module derives its cache directories from.
 DROP_ALONE = """\
 import sys
-from atom.compass.drive import serve
+from compass.engines.atom.drive import serve
 loaded = set(sys.modules)
 serve.drop_compiled(sys.argv[1])
 assert set(sys.modules) == loaded, sorted(set(sys.modules) - loaded)

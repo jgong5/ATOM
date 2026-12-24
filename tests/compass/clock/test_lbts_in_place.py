@@ -20,7 +20,7 @@ import types
 
 import pytest
 
-from atom.compass.clock import ClockAuthority
+from compass.core.clock import ClockAuthority
 
 from .test_grant_rule import (
     PICKS,

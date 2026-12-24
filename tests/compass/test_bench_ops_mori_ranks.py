@@ -14,11 +14,11 @@ from test_bench_ops import _graph, _t
 from test_bench_ops_mori import HIDDEN, TOP_K, _atom, _Device, _Handle, _Moe, _stub
 from test_bench_ops_ranks import _config, _leaves, _measuring_rank
 
-from atom.compass import ir
-from atom.compass.bench import ops, ranks
-from atom.compass.capture.forward import prefill
-from atom.compass.capture.peers import MORI
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops, ranks
+from compass.engines.atom.capture.forward import prefill
+from compass.pricing.op import ir
+from compass.pricing.op.capture.peers import MORI
 
 #: Rank 0's rows at prefill T=13 on two DP ranks, and the rows the group
 #: gathers where its peer holds one row.

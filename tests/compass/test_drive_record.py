@@ -27,14 +27,14 @@ from test_parity_record import BLOCK, BUDGET, LADDER
 from test_parity_served import recorded
 from test_validate_runs import _aiter
 
-from atom.compass import cli
-from atom.compass.backends.step_labels import CLOCK, TABLE_VERSION, label
-from atom.compass.drive import aiter_jit, identity, record, serve
-from atom.compass.fit.samples import load
-from atom.compass.parity import WRITE_THROUGH
 from compass.cost import node
 from compass.cost.records import PTL_CHANGES, READY_FILE
-from compass.engines.atom.drive import gpu
+from compass.engines.atom.drive import gpu, identity, record, serve
+from compass.engines.atom.parity import WRITE_THROUGH
+from compass.pricing.step.fit.samples import load
+from compass.pricing.step.step_labels import CLOCK, TABLE_VERSION, label
+from compass.tools import cli
+from compass.tools.drive import aiter_jit
 
 PLANTED = """\
 import http.server, os, shutil, sys

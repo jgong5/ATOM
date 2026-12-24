@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass import run as compass_run
 from atom.model_engine.engine_core import DPEngineCoreProc
-from atom.utils import clock
+from compass.core import runtime as clock
+from compass.engines.atom import run as compass_run
 
 
 class _Clock:

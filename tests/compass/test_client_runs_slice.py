@@ -33,7 +33,7 @@ from test_vertical_slice import (
     server_command,
 )
 
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 from tests.compass.held_ports import held_ports
 
 PROMPTS = ("one request through the slice", "a second client with its own prompt")
@@ -109,7 +109,7 @@ def serve(out: Path, prompts) -> list[dict]:
 def _texts(events) -> list:
     """Each stream event's finish reason. A completion's id is drawn at random,
     and the filler token a simulated step reports follows the request's id,
-    which runs on across client runs (`atom.compass.runner.step_output`)."""
+    which runs on across client runs (`compass.engines.atom.runner.step_output`)."""
     return [
         (
             line

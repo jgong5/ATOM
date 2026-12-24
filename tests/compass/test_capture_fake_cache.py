@@ -20,7 +20,7 @@ TREE = pathlib.Path(__file__).resolve().parents[2]
 CALLS = """
 import json, sys
 from unittest.mock import patch
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx942")
 import aiter, torch
 from torch._subclasses.fake_tensor import FakeTensorMode

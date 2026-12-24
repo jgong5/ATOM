@@ -30,12 +30,12 @@ from test_memory_readings import DOCUMENT
 from test_run_lacking import checked, served
 from test_run_step_grid import deployment
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts.store import ENTRY_FILE, recording
-from atom.compass.drive import run as drive_run
-from atom.compass.spec import layers
+from compass.cost.artifacts.store import ENTRY_FILE, recording
 from compass.cost.records import RUN_FILE, RUN_JSON
+from compass.cost.spec import layers
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, runfile, serve
+from compass.engines.atom.drive import run as drive_run
 
 #: A server start, which `served` replaces.
 SERVE = serve.serve

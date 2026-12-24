@@ -17,12 +17,12 @@ from types import SimpleNamespace
 import pytest
 from test_step_labels_launch_stall import _line
 
-from atom.compass import run as compass_run
-from atom.compass.backends import flydsl_signature as fs
-from atom.compass.backends import step_labels
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.cost import flydsl_signature as fs
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.pricing.step import step_labels
 
 STALLS, FLY = step_labels.STALLS, step_labels.FLYDSL_KEY
 SEL = fs.Selector("gfx950", 256, "v0.1.30-101-gc2f06e016", (128, 6144), 4, 128, 8192)

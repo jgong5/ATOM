@@ -39,16 +39,17 @@ from test_vertical_slice import (
     server_command,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.carriers import tracestate_with
-from atom.compass.clock import NER, LpId
-from atom.compass.detect.scenario import check_run
-from atom.compass.runner.overrides import start_on_host
-from atom.utils import CpuGpuBuffer, clock
-from atom.utils.clock import LPRuntime
+from atom.utils import CpuGpuBuffer
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.core.carriers import tracestate_with
+from compass.core.clock import NER, LpId
+from compass.core.runtime import LPRuntime
 from compass.cost import extrapolation
 from compass.cost.records import read
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.runner.overrides import start_on_host
 from tests.compass.held_ports import held_ports
 
 #: One request per entry, by its max_tokens; unequal, so one rank finishes first.

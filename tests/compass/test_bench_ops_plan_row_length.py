@@ -21,7 +21,7 @@ from test_bench_ops_plan import (  # noqa: F401  a fixture
     bench,
 )
 
-from atom.compass.bench import ops
+from compass.engines.atom.bench import ops
 
 #: The row lengths the stand-in attention's first kernel switches at, and the
 #: token count its second switches at, whatever its cached tokens.

@@ -20,14 +20,14 @@ from test_bench_ops_plan import CONFIG, bench  # noqa: F401  a fixture
 from test_op_graph import g
 from test_work import SPEC
 
-from atom.compass import ir
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import LISTED, OpGraphBackend
-from atom.compass.backends.resolver import CostSource
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode
-from atom.compass.fit import ops as fit_ops
 from atom.utils import forward_context as fctx
+from compass.cost.resolver import CostSource
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op import ir
+from compass.pricing.op.fit import ops as fit_ops
+from compass.pricing.op.op_graph import LISTED, OpGraphBackend
 
 FUSED = "aiter.fused_moe_.default"
 #: The real rows of 13 spread over 8 ranks of 4 gathered rows each.
@@ -69,17 +69,21 @@ def test_each_copy_routes_its_real_rows_alone_and_records_their_loads():
 def test_a_shape_states_its_real_rows_and_its_graph_is_its_rung_s(monkeypatch):
     shape = decode(4, 64)._replace(real=13)
     asked = []
-    monkeypatch.setattr("atom.compass.capture.forward.structure", lambda *a, **k: "")
     monkeypatch.setattr(
-        "atom.compass.capture.graph_key", lambda at, text, source: asked.append(text)
+        "compass.engines.atom.capture.forward.structure", lambda *a, **k: ""
+    )
+    monkeypatch.setattr(
+        "compass.pricing.op.capture.graph_key",
+        lambda at, text, source: asked.append(text),
     )
     store = SimpleNamespace(
         directory_for=lambda key: pathlib.Path("/"),
         read=lambda key: SimpleNamespace(read_member=lambda *a: '{"region": {}}'),
     )
-    monkeypatch.setattr("atom.compass.run.graph_readings", lambda model: {})
+    monkeypatch.setattr("compass.engines.atom.run.graph_readings", lambda model: {})
     monkeypatch.setattr(
-        "atom.compass.run.load_graph", lambda store, key, readings: store.read(key)
+        "compass.engines.atom.run.load_graph",
+        lambda store, key, readings: store.read(key),
     )
 
     ops.graph(store, SimpleNamespace(model=None), shape)

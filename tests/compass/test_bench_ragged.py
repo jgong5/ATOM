@@ -8,9 +8,9 @@ import random
 
 import pytest
 
-from atom.compass.backends.shape import RequestShape
-from atom.compass.backends.step_grid import length_statistics
-from atom.compass.bench import ragged
+from compass.cost.shape import RequestShape
+from compass.engines.atom.bench import ragged
+from compass.pricing.step.step_grid import length_statistics
 
 CONTEXTS = list(range(1, 20_000, 3))
 SEED = {"rows": [[1, c, True] for c in (900, 1000, 1100, 1000)] * 2, "rung": 8}

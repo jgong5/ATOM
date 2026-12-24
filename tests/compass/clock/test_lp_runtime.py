@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`atom.utils.clock.LPRuntime`: release order, the clock a handler sees, and the detectors.
+"""`compass.core.runtime.LPRuntime`: release order, the clock a handler sees, and the detectors.
 
 The clock authority is a scripted fake connection that records each request and
 answers with the next scripted grant. Receiving threads are real threads doing
@@ -17,9 +17,9 @@ import time
 
 import pytest
 
-from atom.compass.clock import LpId, Released
-from atom.utils.clock import LPRuntime, Straggler
 from compass.core import runtime, time_shim
+from compass.core.clock import LpId, Released
+from compass.core.runtime import LPRuntime, Straggler
 from compass.engines.atom.topology import single_engine_table
 
 ENGINE, FRONTEND = LpId("engine"), LpId("frontend")
@@ -512,7 +512,7 @@ def test_pending_and_unread_follow_each_request_read_released_and_handled():
 
 
 def _stop() -> Released:
-    """A stop's ``+inf`` grant's releases, as `atom.compass.run`'s authority
+    """A stop's ``+inf`` grant's releases, as `compass.engines.atom.run`'s authority
     marks them (`Released.stopped`)."""
     released = Released()
     released.stopped = True

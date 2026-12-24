@@ -14,9 +14,9 @@ import pytest
 from test_backend_step_roofline_mla import MLA
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import Module
-from atom.compass.backends.work import Work, gemm
+from compass.cost.work import Work, gemm
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import Module
 
 #: The top k each query attends, past which a prefill runs sparse.
 TOP = 6

@@ -19,7 +19,7 @@ import platforms
 import pytest
 from test_memory_readings import DOCUMENT
 
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle
 
 SPACE = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "spaces"

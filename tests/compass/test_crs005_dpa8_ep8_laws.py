@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 from test_crs005_dpa8_laws import decode_step
 
-from atom.compass.backends import Method, StepLinearBackend, StepLinearLaw
-from atom.compass.backends.json_file import read_json
-from atom.compass.backends.step_linear import EXTRAPOLATED
+from compass.cost.json_file import read_json
+from compass.pricing import Method, StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_linear import EXTRAPOLATED
 
 LAWS = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "laws"
 

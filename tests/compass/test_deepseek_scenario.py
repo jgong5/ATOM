@@ -36,7 +36,7 @@ from test_dp_slice import (  # noqa: F401
 )
 from test_moe_scenario import LEVELS, ONE_RANK, _terms, walked
 
-from atom.compass.detect.scenario import check_run
+from compass.engines.atom.detect.scenario import check_run
 
 TP4 = ["-tp", "4", "--kv-cache-dtype", "fp8"]
 #: Each form's server flags.

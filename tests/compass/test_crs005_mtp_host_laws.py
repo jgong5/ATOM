@@ -23,14 +23,14 @@ from test_capture_v4_pro import CONFIG as V4_PRO
 from test_key_index_cache_dtype import TREE, served
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.artifacts import machine_platform
-from atom.compass.backends.json_file import read_json
-from atom.compass.backends.launch_features import stated
-from atom.compass.run import step_grid
-from atom.compass.run.step_grid import BUCKETS
-from atom.compass.runner.overrides import ADMISSION_IN_E, HostDeviceRecurrence
-from atom.compass.spec import MachineSpec
+from compass.cost.artifacts import machine_platform
+from compass.cost.json_file import read_json
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import stated
+from compass.engines.atom.run import step_grid
+from compass.engines.atom.run.step_grid import BUCKETS
+from compass.engines.atom.runner.overrides import ADMISSION_IN_E, HostDeviceRecurrence
 
 LAWS = TREE / "scripts" / "compass" / "laws"
 MACHINE = Path(__file__).resolve().parent / "machines" / "mi355x-crs005.json"

@@ -27,14 +27,14 @@ from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 from test_parity_device_window import _Processor
 from test_parity_record import BLOCK, _config
 
-from atom.compass.bench import measure, replay, window
-from atom.compass.bench.window import BenchWindow
-from atom.compass.fit.samples import load
-from atom.compass.parity import StepRecording
-from atom.compass.runner.step_output import DeferredTokenStream
 from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.engines.atom.bench import measure, replay, window
+from compass.engines.atom.bench.window import BenchWindow
+from compass.engines.atom.parity import StepRecording
+from compass.engines.atom.runner.step_output import DeferredTokenStream
+from compass.pricing.step.fit.samples import load
 
 #: Each drafter: its draft width and whether it is DSpark.
 DRAFTERS = {"dspark5": (5, True), "mtp1": (1, False)}

@@ -23,7 +23,7 @@ from test_artifact_store import (
 from test_bench_ops import _graph, _leaf, _t
 from test_op_graph_arch import ENGINE, run_readings
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     Axis,
@@ -33,10 +33,10 @@ from atom.compass.artifacts import (
     axes_of,
     member_name,
 )
-from atom.compass.bench import ops
-from atom.compass.capture import graph_key
-from atom.compass.capture.forward import decode, structure
-from atom.compass.run import traced_source
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode, structure
+from compass.engines.atom.run import traced_source
+from compass.pricing.op.capture import graph_key
 
 ARCH = "gfx942"
 #: The axes of the op_graph row the bench reads off this process; the engine

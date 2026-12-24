@@ -31,7 +31,7 @@ from capabilities import (
 from test_backend_step_linear import _installed
 from test_vertical_slice import CONSTANT, _run_file
 
-from atom.compass.backends.step_roofline import StepRooflineBackend
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 from tests.compass.driver_run_skips import LISTED
 
 TREE = Path(__file__).resolve().parents[2]

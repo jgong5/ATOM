@@ -3,10 +3,7 @@
 file and its grid's variables, or from its grid's composition; the 1P1D
 command `check.serving` makes of it; and a run's counts over stated inputs."""
 
-import importlib
 import json
-import subprocess
-import sys
 
 from test_advice_replay import _one_chain
 
@@ -265,16 +262,3 @@ def test_a_run_prints_both_counts_each_wrong_point_and_each_refusal(
     held = json.loads((out / "backtest.json").read_text())
     assert [h["tag"] for h in held] == [t for tags in pairs.values() for t in tags]
     assert held[0]["inputs"]["mu"] == {"value": 10.0, "source": "stated"}
-
-
-def test_the_backtest_runs_under_its_old_package_name():
-    import atom.compass  # noqa: F401, the old names' finder
-
-    assert importlib.import_module("atom.compass.advice.size") is size
-    done = subprocess.run(
-        [sys.executable, "-m", "atom.compass.advice.size", "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert done.returncode == 0 and "--backtest" in done.stdout, done.stderr

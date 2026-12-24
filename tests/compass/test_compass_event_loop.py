@@ -29,12 +29,11 @@ import fastapi
 import pytest
 import uvicorn
 
-from atom.compass import carriers, clock_transport
-from atom.compass.clock import NER, ClockAuthority, LpId, Released
 from atom.entrypoints.openai import api_server
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import (
+from compass.core import carriers, clock_transport
+from compass.core import runtime as clock
+from compass.core.clock import NER, ClockAuthority, LpId, Released
+from compass.core.loop import (
     INTAKE_ORDER_ENV,
     LP_PLACE_ENV,
     PLACE_ON_LOOP_ENV,
@@ -47,6 +46,7 @@ from atom.utils.compass_loop import (
     wrap_decode,
     wrap_encode,
 )
+from compass.core.runtime import LPRuntime
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 TABLE = single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002)
@@ -240,7 +240,7 @@ def test_a_request_released_before_it_is_read_is_handed_over_at_its_arrival(run)
             HttpChannel(app, _stamp),
             host="127.0.0.1",
             port=0,
-            loop="atom.utils.compass_loop:CompassEventLoop",
+            loop="compass.core.loop:CompassEventLoop",
             lifespan="off",
             log_level="warning",
         )
@@ -295,7 +295,7 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
             HttpChannel(app, api_server._tracestate_stamp),
             host="127.0.0.1",
             port=0,
-            loop="atom.utils.compass_loop:CompassEventLoop",
+            loop="compass.core.loop:CompassEventLoop",
             lifespan="off",
             log_level="warning",
         )
@@ -353,7 +353,7 @@ def test_the_finish_shuts_uvicorn_down_with_no_error_and_no_join_warning(
             fastapi.FastAPI(),
             host="127.0.0.1",
             port=0,
-            loop="atom.utils.compass_loop:CompassEventLoop",
+            loop="compass.core.loop:CompassEventLoop",
             lifespan="on",
             log_config=None,
         )
@@ -395,7 +395,7 @@ def test_the_api_server_s_lifespan_starts_and_stops_inside_the_run(
             fastapi.FastAPI(lifespan=api_server.lifespan),
             host="127.0.0.1",
             port=0,
-            loop="atom.utils.compass_loop:CompassEventLoop",
+            loop="compass.core.loop:CompassEventLoop",
             lifespan="on",
             log_config=None,
         )
@@ -1300,7 +1300,7 @@ def test_a_released_request_whose_accept_ran_out_of_descriptors_is_still_read(
 def _intake_run_file(monkeypatch, tmp_path, intake) -> None:
     """A run file whose host entry states `intake` as its http_intake, or
     with no host entry for None."""
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     run = {"bound_s": 600.0}
     if intake is not None:
@@ -1580,7 +1580,7 @@ def test_lock_order_is_body_order_while_the_lock_is_free(
 ):
     # COMPASS_HTTP_INTAKE_ORDER=lock with no interpreter lock, or with one no
     # tokenizer job holds: smallest body first, as ``body``.
-    from atom.utils.compass_loop import GIL_ENV
+    from compass.core.loop import GIL_ENV
 
     monkeypatch.setenv(INTAKE_ORDER_ENV, "lock")
     if gil is None:
@@ -1602,7 +1602,7 @@ def test_lock_order_takes_a_burst_as_sent_while_the_lock_is_held(
 ):
     # The lock held at every turn's instant: (arrival, seq) order, as ``send``,
     # each request charged its own body's intake.
-    from atom.utils.compass_loop import GIL_ENV
+    from compass.core.loop import GIL_ENV
 
     monkeypatch.setenv(INTAKE_ORDER_ENV, "lock")
     monkeypatch.setenv(GIL_ENV, "1")
@@ -1819,7 +1819,7 @@ def test_with_no_intake_a_burst_s_tokenizer_jobs_still_run_in_turn_order(
 def test_a_body_outside_the_intake_hull_is_charged_nothing_and_named(
     run, monkeypatch, tmp_path
 ):
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     intake = {"fixed_s": 2e-3, "per_byte_s": 1e-6, "idle_s": 2e-3, "bytes": [500, 2000]}
     path = tmp_path / "run.json"
@@ -1844,7 +1844,7 @@ def test_a_body_outside_the_intake_hull_is_charged_nothing_and_named(
 def test_an_intake_with_a_knot_charges_the_bytes_above_it_at_its_own_rate(
     run, monkeypatch, tmp_path
 ):
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     intake = {
         "fixed_s": 2e-3,
@@ -2212,7 +2212,7 @@ def _uvloop_entered(run, monkeypatch, tmp_path, sizes, value="1", new=False):
     `sizes` bytes enters the app at under COMPASS_HTTP_INTAKE_UVLOOP=`value`
     and the send order, an intake of 2 ms + 1 us a byte, every request on an
     established connection (`new` False) or a new one; and that arrival."""
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, value)
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
@@ -2258,7 +2258,7 @@ def test_under_uvloop_requests_going_on_together_read_their_bodies_in_turn_order
     # every byte buffered, so an app that awaits once more on each receive
     # (Starlette's BaseHTTPMiddleware) has read both in turn order, whatever
     # the wall's split. Replayed as split, the one-message body was read first.
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV
 
     sizes, done = [4000, 1000], []
 
@@ -2292,7 +2292,7 @@ def test_under_uvloop_requests_going_on_together_read_their_bodies_in_turn_order
 
 
 def test_one_message_joins_a_split_body_and_keeps_one_ended_by_a_disconnect():
-    from atom.utils.compass_loop import _one_message
+    from compass.core.loop import _one_message
 
     one = [{"type": "http.request", "body": b"ab", "more_body": False}]
     assert _one_message(one) is one
@@ -2329,7 +2329,7 @@ def test_under_uvloop_the_idle_charge_and_a_request_released_inside_a_poll(
     # no intake under way (idle_s), 1 follows it (fixed_s); both go on at its
     # end. Request 2 arrives a second later on an idle loop (idle_s); request 3
     # arrives inside request 2's read and is read in the next poll (fixed_s).
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
@@ -2394,7 +2394,7 @@ def test_under_uvloop_a_request_released_unread_is_read_in_the_next_poll_however
     # is not idle while it is unread, so the second phase waits for it. Before,
     # the phases went on without it and read it in whichever phase came after
     # its bytes, here after all three.
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
@@ -2563,7 +2563,7 @@ def test_under_uvloop_each_read_takes_the_interpreter_lock(run, monkeypatch, tmp
     # COMPASS_TOKENIZER_GIL=1: a poll phase's reads are the loop's own work and
     # hold the lock, each waiting for it as a turn's intake does; here the lock
     # is taken 1 ms before each section can start.
-    from atom.utils.compass_loop import GIL_ENV
+    from compass.core.loop import GIL_ENV
 
     monkeypatch.setenv(GIL_ENV, "1")
     monkeypatch.setattr(Station, "hold", lambda self, t, d: t + 1e-3 + d)
@@ -2575,7 +2575,7 @@ def test_under_uvloop_each_read_takes_the_interpreter_lock(run, monkeypatch, tmp
 
 
 def test_uv_reads_take_one_read_past_the_h11_mark_and_none_while_paused():
-    from atom.utils.compass_loop import H11_HIGH_WATER, UV_READ_BYTES, uv_reads
+    from compass.core.loop import H11_HIGH_WATER, UV_READ_BYTES, uv_reads
 
     assert UV_READ_BYTES == 256000 and H11_HIGH_WATER == 65536
     assert uv_reads(0) == []
@@ -2589,7 +2589,7 @@ def test_uv_reads_take_one_read_past_the_h11_mark_and_none_while_paused():
 
 @pytest.mark.parametrize("value", ["2", "yes", "on"])
 def test_an_unknown_uvloop_value_is_refused(monkeypatch, value):
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, intake_uvloop
+    from compass.core.loop import INTAKE_UVLOOP_ENV, intake_uvloop
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, value)
     with pytest.raises(ValueError, match=INTAKE_UVLOOP_ENV):
@@ -2601,7 +2601,7 @@ def test_under_uvloop_relays_still_take_decode_s_loop_one_service_at_a_time(
 ):
     # The switch covers HTTP requests only: decode's relayed ones keep their
     # turns, each relay's service charged behind those ahead of it.
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     service = {0: 4e-3, 1: 2e-3, 3: 3e-3}
@@ -2639,7 +2639,7 @@ def test_without_the_router_pool_a_connection_idle_up_to_50_s_is_reused_the_last
     # COMPASS_ROUTER_POOL unset: the uvloop intake keeps the router's pool
     # itself, with atomesh's 50 s idle drop (strictly longer expires) and no
     # server-side close; the connection idled last goes first.
-    from atom.utils.compass_loop import (
+    from compass.core.loop import (
         INTAKE_UVLOOP_ENV,
         ROUTER_POOL_ENV,
         ROUTER_POOL_IDLE_S,
@@ -2664,7 +2664,7 @@ def test_without_the_router_pool_a_connection_idle_up_to_50_s_is_reused_the_last
 
 
 def test_under_the_router_pool_its_mark_is_the_connection(monkeypatch):
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(ROUTER_POOL_ENV, "1")
@@ -2682,7 +2682,7 @@ def test_under_uvloop_and_the_router_pool_a_pooled_burst_is_read_in_one_phase(
 ):
     # The router pool gives every request an established connection (its marks
     # drive the accept model): the burst is read in one poll phase.
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV, RouterPool
+    from compass.core.loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV, RouterPool
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(ROUTER_POOL_ENV, "1")
@@ -2698,7 +2698,7 @@ def test_under_uvloop_and_the_router_pool_a_pooled_burst_is_read_in_one_phase(
 def test_under_uvloop_and_the_router_pool_an_empty_pool_accepts_one_a_phase(
     run, monkeypatch, tmp_path
 ):
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(ROUTER_POOL_ENV, "1")
@@ -2717,7 +2717,7 @@ def test_under_uvloop_steps_the_two_later_steps_take_their_share_on_the_loop(
     # quarter each (0.5 ms), on the loop as they run, behind what is due first:
     # both reads (to 2 ms), both template resumes (to 3 ms), then each tokenizer
     # resume, which hands its request on (3.5 and 4 ms).
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
@@ -2747,7 +2747,7 @@ def test_under_uvloop_steps_the_two_later_steps_take_their_share_on_the_loop(
 
 @pytest.mark.parametrize("value", ["0.5", "0.6,0.6", "a,b", "-0.1,0.2"])
 def test_bad_uvloop_step_shares_are_refused(monkeypatch, value):
-    from atom.utils.compass_loop import INTAKE_UVLOOP_STEPS_ENV, intake_uvloop_steps
+    from compass.core.loop import INTAKE_UVLOOP_STEPS_ENV, intake_uvloop_steps
 
     monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, value)
     with pytest.raises(ValueError, match=INTAKE_UVLOOP_STEPS_ENV):
@@ -2758,7 +2758,7 @@ def test_bad_uvloop_step_shares_are_refused(monkeypatch, value):
 def test_a_stated_uvloop_connection_rule_overrides_the_router_pool(
     monkeypatch, value, want
 ):
-    from atom.utils.compass_loop import (
+    from compass.core.loop import (
         INTAKE_UVLOOP_CONN_ENV,
         INTAKE_UVLOOP_ENV,
         ROUTER_POOL_ENV,
@@ -2774,7 +2774,7 @@ def test_a_stated_uvloop_connection_rule_overrides_the_router_pool(
 
 
 def test_an_unknown_uvloop_connection_rule_is_refused(monkeypatch):
-    from atom.utils.compass_loop import INTAKE_UVLOOP_CONN_ENV, intake_uvloop_conn
+    from compass.core.loop import INTAKE_UVLOOP_CONN_ENV, intake_uvloop_conn
 
     monkeypatch.setenv(INTAKE_UVLOOP_CONN_ENV, "reuse")
     with pytest.raises(ValueError, match=INTAKE_UVLOOP_CONN_ENV):
@@ -2788,7 +2788,7 @@ def test_under_uvloop_steps_a_poll_phase_waits_for_the_ready_phase_s_steps(
     # 1 accepts request 0, phase 2 accepts 1 and reads 0 (1 ms); request 0's
     # template and tokenizer steps (0.5 ms each) run before phase 3 reads
     # request 1, so 0 is handed on at 2 ms and 1 at 4 ms.
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
@@ -2825,7 +2825,7 @@ def test_under_admit_a_request_reaches_the_poll_phases_its_head_lag_late(
     # (2 ms + 1 ms) and goes on at +4 ms; the 3000-byte one, there at +3 ms
     # inside that read, in the next phase (2 ms + 3 ms), at +9 ms. Without the
     # lag both are read in one phase as sent and go on together at +8 ms.
-    from atom.utils.compass_loop import ADMIT_ENV, GIL_ENV
+    from compass.core.loop import ADMIT_ENV, GIL_ENV
 
     params = tmp_path / "admit.json"
     params.write_text(json.dumps({"head_s_per_byte": 1e-6}))
@@ -2842,7 +2842,7 @@ def test_under_admit_a_new_connection_queues_for_its_accept_by_its_head(
     # On new connections each poll phase accepts the first waiting by its head
     # (arrival plus lag), and a later phase reads it: the 1000-byte request is
     # accepted first although sent second.
-    from atom.utils.compass_loop import ADMIT_ENV, GIL_ENV
+    from compass.core.loop import ADMIT_ENV, GIL_ENV
 
     params = tmp_path / "admit.json"
     params.write_text(json.dumps({"head_s_per_byte": 1e-9}))
@@ -2893,7 +2893,7 @@ def test_a_stop_signal_after_the_run_s_end_cancels_what_uvicorn_still_serves(
             HttpChannel(app, _stamp),
             host="127.0.0.1",
             port=0,
-            loop="atom.utils.compass_loop:CompassEventLoop",
+            loop="compass.core.loop:CompassEventLoop",
             lifespan="off",
             log_config=None,
         )

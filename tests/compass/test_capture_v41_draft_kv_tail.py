@@ -28,7 +28,7 @@ from test_capture_packed_window import _geometry, _host_step, _same
 from test_capture_v41_flash import TEXT
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 
 #: A drafted decode of 16 rows writing its stages' FP8 windows.
 ATOM = "--kv_cache_dtype fp8 --index-cache-dtype fp8"
@@ -54,7 +54,7 @@ STAGES = tuple(range(TARGET_LAYERS, TARGET_LAYERS + TEXT["num_nextn_predict_laye
 #: The test again in a process that declares gfx950 before aiter loads, as
 #: Compass's runs declare theirs (`on_arch`): upstream's blockscale
 #: quantization reads aiter's fp8 dtype at import, uint8 with no device.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx950", "-m", "pytest")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch", "gfx950", "-m", "pytest")
 
 
 def _own_process(request):

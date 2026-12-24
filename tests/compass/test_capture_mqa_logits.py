@@ -18,7 +18,7 @@ TREE = pathlib.Path(__file__).resolve().parents[2]
 
 READ = """
 import sys, torch
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], sys.argv[2])
 try:
     found = driverless.mqa_logits_instances(torch.device("cuda", 0))

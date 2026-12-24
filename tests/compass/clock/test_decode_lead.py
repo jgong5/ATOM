@@ -43,7 +43,8 @@ from types import SimpleNamespace
 import pytest
 import zmq
 
-from atom.compass.clock import (
+from compass.core import runtime as clock
+from compass.core.clock import (
     NER,
     PARK,
     PROMISE,
@@ -56,11 +57,10 @@ from atom.compass.clock import (
     LpRegistry,
     Released,
 )
-from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import DecodeLead, kind_of
-from atom.compass.clock_transport import decode, encode
-from atom.utils import clock
-from atom.utils.clock import LPRuntime, RelayQueue, WrappedSocket, socket_channels
+from compass.core.clock.authority import PATH_SLACK_S
+from compass.core.clock.channels import DecodeLead, kind_of
+from compass.core.clock_transport import decode, encode
+from compass.core.runtime import LPRuntime, RelayQueue, WrappedSocket, socket_channels
 from compass.engines.atom import topology
 from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.clock import test_grant_rule as generated

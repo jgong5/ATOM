@@ -20,13 +20,13 @@ from test_backend_step_linear import law
 from test_drive_runfile import LAWS, REPORT, build, install, published, step_linear
 from test_run_step_grid import PLATFORM, deployment, host_laws_key
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform
-from atom.compass.backends import StepLinearBackend
-from atom.compass.drive import run as drive_run
-from atom.compass.run.step_grid import keyed
-from atom.compass.validate import runs
+from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.records import RUN_FILE, RUN_JSON
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import StepLinearBackend
+from compass.tools.validate import runs
 
 #: The `atom` digest of the tree a law's records ran at, before its re-key.
 RECORDS = "829f117e" * 8

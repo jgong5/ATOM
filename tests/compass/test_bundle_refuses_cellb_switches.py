@@ -7,7 +7,7 @@ their values, so a bundle would replay without them. No device."""
 
 import pytest
 
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle
 
 SWITCHES = (

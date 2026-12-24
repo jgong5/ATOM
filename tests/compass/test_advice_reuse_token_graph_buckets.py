@@ -38,9 +38,9 @@ from test_check_token_graph_buckets import OTHERS, V41
 from test_key_token_graph_sizes import BUCKETS, FORMER
 from test_law_token_graph_buckets import RECORDED, environment  # noqa: F401  fixture
 
-from atom.compass.backends.launch_features import GRAPHS
-from atom.compass.drive import lacking
 from atom.utils.selector import Family
+from compass.engines.atom.drive import lacking
+from compass.engines.atom.features import GRAPHS
 
 #: Whether a builder records token graphs, read in a child of its own.
 TOKEN_GRAPHS = lacking._token_graphs.__wrapped__
@@ -238,7 +238,7 @@ def dying(family, arch):
 def compass_failing(family, arch):
     """In the child: Compass's own code failing, on a card reading with no
     ``props``."""
-    from atom.compass.capture import driverless
+    from compass.engines.atom.capture import driverless
 
     with tempfile.TemporaryDirectory() as tmpdir:
         driverless.install(tmpdir, arch, read={"card": 0})

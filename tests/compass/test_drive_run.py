@@ -47,21 +47,22 @@ from test_step_grid_plan import (
 )
 from test_work import SPEC
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Key, Kind
-from atom.compass.backends import op_graph
-from atom.compass.backends.cost import CostTerm
-from atom.compass.backends.op_graph import LISTED, OpGraphBackend
-from atom.compass.backends.provenance import Method, Provenance
-from atom.compass.backends.resolver import CostSource
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.backends.work import Work
-from atom.compass.capture import population_shapes
-from atom.compass.capture.forward import Shape, structure
-from atom.compass.clock import RefusalTally
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import serve, trace_steps
+from compass.core.clock import RefusalTally
+from compass.cost.artifacts import Key, Kind
+from compass.cost.cost import CostTerm
+from compass.cost.provenance import Method, Provenance
 from compass.cost.records import READY_FILE, RUN_FILE, RUN_JSON, STEPS
+from compass.cost.resolver import CostSource
+from compass.cost.work import Work
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.capture.forward import Shape, structure
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import serve
+from compass.pricing.op import op_graph
+from compass.pricing.op.capture import population_shapes
+from compass.pricing.op.op_graph import LISTED, OpGraphBackend
+from compass.pricing.step.step_stub import Coefficients
+from compass.tools.drive import trace_steps
 
 #: `test_drive_trace_steps`'s planted server, which first copies the summary
 #: `PLANTED_SUMMARY` names as client run 0's into the out_dir of the run file it

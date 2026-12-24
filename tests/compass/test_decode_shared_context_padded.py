@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from test_step_linear_padded import PAD, ROWS, STEP, _fit, _price, _steps, _view
 
-from atom.compass.backends import StepLinearBackend, StepLinearLaw
+from compass.pricing import StepLinearBackend, StepLinearLaw
 
 #: Each rung's law: its intercept and pad cost, one context slope, no
 #: graph_padding, as the shared-context solve fits it.

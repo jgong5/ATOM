@@ -31,9 +31,9 @@ from test_law_token_graph_buckets import (  # noqa: F401  fixture
 from test_run_lacking import COVERED, checked, lacked, served
 from test_run_step_grid import PLATFORM, deployment, host_laws_key
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform
-from atom.compass.backends.launch_features import GRAPHS
+from compass.cost.artifacts import Kind, keyed_platform
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import GRAPHS
 
 V41 = "DeepseekV41ForCausalLM"
 #: The former default's buckets, as a key's graph sets state them.

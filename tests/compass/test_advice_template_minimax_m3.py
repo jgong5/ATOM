@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass import cli
-from atom.compass.drive.measure_memory import FRONTEND
-from atom.compass.drive.runfile import pd_side
 from atom.model_engine.arg_utils import EngineArgs, parse_size_list
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.engines.atom.drive.measure_memory import FRONTEND
+from compass.engines.atom.drive.runfile import pd_side
+from compass.tools import cli
 
 ROOT = Path(__file__).resolve().parents[2]
 SPACE = ROOT / "scripts/compass/spaces/minimax-m3-mi355x-crs005.json"

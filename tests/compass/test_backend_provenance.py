@@ -17,7 +17,7 @@ the ordinary shape and dropping half the chain there names the wrong source.
 
 import pytest
 
-from atom.compass.backends import Method, Provenance, Refusal, combine
+from compass.pricing import Method, Provenance, Refusal, combine
 
 
 def test_the_method_vocabulary_is_closed():

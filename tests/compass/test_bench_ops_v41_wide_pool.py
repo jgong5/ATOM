@@ -23,10 +23,10 @@ from test_bench_ops import _graph, _Runner, _t
 from test_bench_ops_plan import _bench, _plan, _records, bench  # noqa: F401
 from test_bench_ops_ranks import _atom_runner, _AtomRunner, _dpa_config
 
-from atom.compass import ir
-from atom.compass.bench import ops, ranks
-from atom.compass.capture.forward import decode
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops, ranks
+from compass.engines.atom.capture.forward import decode
+from compass.pricing.op import ir
 
 DIM = 512
 #: The rows a ratio's pool and the window ring hold here, and those the

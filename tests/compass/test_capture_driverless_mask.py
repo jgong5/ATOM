@@ -14,7 +14,7 @@ TREE = pathlib.Path(__file__).resolve().parents[2]
 
 SETUP = """
 import os, sys
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx942")
 driverless.group(1, 1)
 print(repr(os.environ.get("ROCR_VISIBLE_DEVICES")), os.environ["HIP_VISIBLE_DEVICES"])

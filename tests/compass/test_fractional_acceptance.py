@@ -23,14 +23,17 @@ from test_run_refusal_summary import STAGE1, summary
 from transformers import PretrainedConfig
 
 import atom.config
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import NonAllocatingRunner, install_cost_backend
 from atom.model_engine import llm_engine
 from atom.model_engine.arg_utils import EngineArgs
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
+    NonAllocatingRunner,
+    install_cost_backend,
+)
+from compass.pricing.step.step_stub import StepStubBackend
 
 #: The submission's speculative flags, but the acceptance length.
 EAGLE3 = ["--method", "eagle3", "--draft-model", "draft", "--num-speculative-tokens"]

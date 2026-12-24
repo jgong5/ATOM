@@ -32,16 +32,16 @@ import torch
 from test_backend_step_roofline_v4 import BOUND, _module, view
 from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, later, serial, verify
 
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
-from atom.compass.backends.step_roofline import (
+from compass.cost.resolver import CostRefused
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, elementwise
+from compass.engines.atom.run import NOW_ENV
+from compass.pricing.roofline.step_roofline import (
     UNCLASSIFIED,
     Module,
     StepRooflineBackend,
 )
-from atom.compass.backends.work import Work, elementwise
-from atom.compass.run import NOW_ENV
-from atom.compass.spec import MachineSpec
 
 CONFIG = HERE / "qwen3_8_flash_next_config.json"
 MACHINE = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
@@ -288,7 +288,7 @@ def test_a_step_that_samples_nothing_runs_no_logits_mix(built):
 
 
 def test_qsa_under_a_cache_format_no_class_prices_is_refused_by_name():
-    from atom.compass.run.modules import _qsa
+    from compass.engines.atom.run.modules import _qsa
 
     attention = type("Qwen4ExpAttention", (), {})()
     attention.kv_format, attention.index_format = "fp8", "fp4"
@@ -313,7 +313,7 @@ def test_above_tp_1_a_model_that_shards_its_tokens_is_refused_by_name(
     `ATOM_QWEN4_EXP_SP_MIN_TOKENS` tokens on each rank's share of them, the
     target's and the drafter's, which nothing prices: every step is refused,
     naming it. With the sharding off, or at TP 1, the model prices."""
-    from atom.compass.run import modules
+    from compass.engines.atom.run import modules
 
     monkeypatch.setattr(modules, "_tp_width", lambda: tp)
     monkeypatch.setenv("ATOM_QWEN4_EXP_SP_MIN_TOKENS", least)

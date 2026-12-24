@@ -20,7 +20,7 @@ import pytest
 from test_check_fp8_arch import FP8, TREE, worker
 from test_key_quantization_remap import QWEN35
 
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.run.step_grid import keyed
 
 #: ATOM's arguments past the model: an eager TP4 server of Qwen3.5's FP8
 #: checkpoint, as `measure ops` measures one.
@@ -30,8 +30,8 @@ TP4 = ["-tp", "4", "--enforce-eager"]
 COVERAGE = """\
 import sys
 from types import SimpleNamespace
-from atom.compass.bench import ops
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.bench import ops
+from compass.engines.atom.run.step_grid import keyed
 from atom.model_engine import llm_engine
 
 llm_engine.load_tokenizer = lambda *a: SimpleNamespace(bos_token_id=1, eos_token_id=2)

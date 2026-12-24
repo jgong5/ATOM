@@ -37,7 +37,8 @@ from test_backend_step_roofline_v4 import EP_OFF, machine
 from test_backend_step_roofline_v41 import REPLAYED
 from test_dp_step_max import dp2, prefill, runner  # noqa: F401
 
-from atom.compass.backends import (
+from compass.cost.device_time_factor import DeviceTimeFactorBackend
+from compass.pricing import (
     BatchView,
     Coefficients,
     CostBackend,
@@ -45,13 +46,12 @@ from atom.compass.backends import (
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_roofline import (
+from compass.pricing.roofline.step_roofline import (
     Module,
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.backends.step_stub import StepStubBackend
-from compass.cost.device_time_factor import DeviceTimeFactorBackend
+from compass.pricing.step.step_stub import StepStubBackend
 
 C = Coefficients(prefill_step=0.023, prefill_token=1e-5, decode_request=0.0)
 SEQS, OUT = 0.0022, 0.0036

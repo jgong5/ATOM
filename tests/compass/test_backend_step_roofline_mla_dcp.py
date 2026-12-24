@@ -33,11 +33,11 @@ import test_run_modules_kimi_k3 as k3
 import torch
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import Module, StepRooflineBackend
-from atom.compass.backends.work import Work, all_to_all, allgather, gemm, grouped_gemm
-from atom.compass.run import modules
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, all_to_all, allgather, gemm, grouped_gemm
+from compass.engines.atom.run import modules
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 #: Heads, the decode kernel's padded heads, latent, rope, no-rope and value;
 #: under a DCP group of 2, the 8 heads its decode kernel runs for the group's

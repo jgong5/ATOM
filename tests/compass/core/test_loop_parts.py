@@ -70,7 +70,7 @@ def test_an_engine_process_logs_the_core_through_atom_s_logger():
     and handler."""
     script = (
         "import logging\n"
-        "from atom.compass import run\n"
+        "from compass.engines.atom import run\n"
         "print(logging.getLogger('compass').parent.name)\n"
     )
     out = subprocess.run(

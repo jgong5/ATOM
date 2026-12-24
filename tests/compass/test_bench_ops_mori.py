@@ -15,10 +15,10 @@ import torch
 from test_bench_ops import _Runner
 from test_bench_ops_ranks import _atom_runner, _AtomRunner, _dpa_config
 
-from atom.compass.bench import ops, ranks
-from atom.compass.capture.peers import MORI
-from atom.compass.fit import ops as fit
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops, ranks
+from compass.pricing.op.capture.peers import MORI
+from compass.pricing.op.fit import ops as fit
 
 EXPERTS, TOP_K, HIDDEN, RANKS, ROWS = 16, 2, 8, 8, 4
 #: Each kernel's time on the fake device, in ns: a combine with no rows counted

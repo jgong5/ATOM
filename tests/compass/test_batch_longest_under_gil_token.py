@@ -11,8 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.utils import clock, compass_loop
-from atom.utils.compass_loop import BATCH_LONGEST_ENV, GIL_TOKEN_ENV
+from compass.core import loop as compass_loop
+from compass.core import runtime as clock
+from compass.core.loop import BATCH_LONGEST_ENV, GIL_TOKEN_ENV
 
 ONE = {"fixed_s": 0.001, "tokens_per_s": 1000.0}  # 1 ms + 1 ms a token
 SEVERAL = {"fixed_s": 0.002, "tokens_per_s": 1000.0}

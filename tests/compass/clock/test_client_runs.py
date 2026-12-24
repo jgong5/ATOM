@@ -16,9 +16,9 @@ import math
 
 import pytest
 
-from atom.compass.clock import NER, TAR, ClockAuthority, LpId
-from atom.compass.clock_transport import connect, serve
-from atom.utils.clock import LPRuntime
+from compass.core.clock import NER, TAR, ClockAuthority, LpId
+from compass.core.clock_transport import connect, serve
+from compass.core.runtime import LPRuntime
 from compass.engines.atom import topology
 from compass.engines.atom.topology import single_engine_table
 

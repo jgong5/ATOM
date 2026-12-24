@@ -22,7 +22,7 @@ import math
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     TAR,
     ChannelTable,
@@ -33,14 +33,14 @@ from atom.compass.clock import (
     Released,
     TimelineLog,
 )
-from atom.compass.clock.authority import (
+from compass.core.clock.authority import (
     PATH_SLACK_S,
     downstream_stage,
     ner_wide_lps,
     quiet_stages,
 )
-from atom.compass.clock_transport import wire
-from atom.compass.runner import pp_send
+from compass.core.clock_transport import wire
+from compass.engines.atom.runner import pp_send
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 from .test_grant_rule import AB, BA, B, _ceilinged, _first_grant
@@ -346,7 +346,7 @@ def _grant(g, ceiling, wide, horizon, names=(D01, A21)):
 
 @pytest.mark.parametrize("quiet", [False, True])
 def test_a_quiet_stage_answers_its_daemon_ner_below_the_wide_ceiling_and_the_horizon(quiet):
-    from atom.utils.clock import LPRuntime
+    from compass.core.runtime import LPRuntime
 
     horizon = 10.0 if quiet else None
     rt = LPRuntime(P1, _pipe(), _Conn(_grant(1.0, 1.048, 10.001, horizon), _grant(1.001, 1.049, 10.001, horizon)))
@@ -487,8 +487,8 @@ def test_a_long_idle_tail_reports_in_frames_the_stream_takes():
     while the head and stage 2 wait in TAR(30): under the switch each report
     holds at most `QUIET_STEPS` steps and fits a frame, and stage 1's grants and
     timeline are as without the switch."""
-    from atom.compass.clock_transport.stream import LARGEST_FRAME
-    from atom.utils.clock import LPRuntime
+    from compass.core.clock_transport.stream import LARGEST_FRAME
+    from compass.core.runtime import LPRuntime
 
     class Wired:
         def __init__(self, ca):
@@ -536,8 +536,8 @@ def test_a_long_idle_tail_reports_in_frames_the_stream_takes():
 def test_a_stage_loop_is_made_quiet_only_past_a_pipelines_head(monkeypatch, rank, size, quiet):
     from types import SimpleNamespace
 
-    from atom.compass.clock.authority import PP_QUIET
-    from atom.utils import clock
+    from compass.core import runtime as clock
+    from compass.core.clock.authority import PP_QUIET
 
     monkeypatch.setenv(PP_QUIET, "1")
     monkeypatch.setattr(pp_send, "carrier_models", lambda spec: {})
@@ -608,7 +608,7 @@ def test_a_wide_engines_own_ner_replays_past_the_ceiling_below_the_wide_ceiling(
 
 
 def test_the_lp_takes_the_wider_rule_only_from_a_grant_with_the_horizon():
-    from atom.utils.clock import LPRuntime
+    from compass.core.runtime import LPRuntime
 
     for horizon, calls in ((None, 3), (10.0, 1)):
         grants = [_grant(g, g + 6e-4, 5.0003, horizon, (KV,)) for g in (1.0, 1.001, 1.002)]

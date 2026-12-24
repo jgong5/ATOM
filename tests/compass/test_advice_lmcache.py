@@ -27,18 +27,18 @@ from test_advice_reuse import law, law_file, resolved_here
 from test_lmcache_lp import _config, _run
 from test_run_step_grid import DOCUMENT
 
-from atom.compass import cli
-from atom.compass import run as compass_run
-from atom.compass.advice import space
-from atom.compass.artifacts import Kind
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import LpId
-from atom.compass.drive import measure_memory, runfile
-from atom.compass.kv.lmcache_server import DECLARED_LAWS, parse_server_flags
 from atom.model_engine.arg_utils import kv_offload_connector_config
+from compass.core.clock import LpId
 from compass.core.runfile import ENV
+from compass.cost.artifacts import Kind
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
+from compass.engines.atom.drive import measure_memory, runfile
+from compass.engines.atom.kv.lmcache_server import DECLARED_LAWS, parse_server_flags
 from compass.engines.atom.topology import LOOKUP_THREAD
+from compass.pricing.step.step_stub import Coefficients
+from compass.tools import cli
+from compass.tools.advice import space
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "scripts/compass/spaces/deepseek-v4-pro-mi355x-crs005.json"

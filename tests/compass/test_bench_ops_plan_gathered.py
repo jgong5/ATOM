@@ -16,11 +16,11 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import KEY, _graph, _leaf, _t
 from test_bench_ops_plan import CONFIG, _moving_bench, _plan, bench  # noqa: F401
 
-from atom.compass import ir
-from atom.compass.backends.provenance import Refusal
-from atom.compass.bench import ops
-from atom.compass.capture.forward import prefill
-from atom.compass.fit import ops as fit_ops
+from compass.cost.provenance import Refusal
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import prefill
+from compass.pricing.op import ir
+from compass.pricing.op.fit import ops as fit_ops
 
 #: The rows a prefill step's DP peers add to its own in its MoE's gather.
 PEERS = 7

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`atom.compass.clock_transport`: the serve side, held replies, refusals and the wire.
+"""`compass.core.clock_transport`: the serve side, held replies, refusals and the wire.
 
 Every LP here talks to a real `ClockAuthority` through `connect`, the way
 `LPRuntime` does: ``send((kind, t, log, t_daemon))`` with ``(channel, seq,
@@ -17,7 +17,7 @@ import threading
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     REPORT,
     TAR,
@@ -29,8 +29,8 @@ from atom.compass.clock import (
     LpRegistry,
     Released,
 )
-from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock_transport import (
+from compass.core.clock.authority import PATH_SLACK_S
+from compass.core.clock_transport import (
     MalformedMessage,
     connect,
     decode,

@@ -24,7 +24,10 @@ from conftest import MockConfig
 from test_backend_step_roofline import roofline
 from test_dp_step_max import BLOCK, runner
 
-from atom.compass.backends import (
+from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
+from atom.model_engine.sequence import Sequence
+from atom.sampling_params import SamplingParams
+from compass.pricing import (
     BatchView,
     CostRefused,
     Granularity,
@@ -35,12 +38,9 @@ from atom.compass.backends import (
     StepGrid,
     StepGridBackend,
 )
-from atom.compass.backends.step_grid import equivalent_shape
-from atom.compass.backends.step_grid_residual import RECIPE, Residual
-from atom.compass.backends.step_roofline import StepFallbackBackend
-from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
-from atom.model_engine.sequence import Sequence
-from atom.sampling_params import SamplingParams
+from compass.pricing.roofline.step_roofline import StepFallbackBackend
+from compass.pricing.step.step_grid import equivalent_shape
+from compass.pricing.step.step_grid_residual import RECIPE, Residual
 
 LADDER = [1, 2, 4, 8, 16, 32, 48]
 C_NODES = [512, 1024]

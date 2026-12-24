@@ -3,8 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """`compass.core.hooks.install`: a listed module's clock reads, `zmq` and loop
 factory take the simulated run's, now or right after its import, and nothing
-else changes; the shims live in `compass.core` under their old `atom.utils`
-names too."""
+else changes; the shims live in `compass.core`."""
 
 import importlib
 import os
@@ -164,13 +163,6 @@ def test_sys_modules_time_is_never_replaced(modules, run, lp_clock):
 
     assert (sys.modules["time"], time.monotonic, time.time, time.perf_counter) == held
     assert time.monotonic() != LP_NOW
-
-
-def test_the_old_names_are_the_core_shims():
-    from atom.utils import time_shim as old_time
-    from atom.utils import zmq_shim as old_zmq
-
-    assert (old_time, old_zmq) == (time_shim, zmq_shim)
 
 
 def test_the_hooks_and_shims_load_no_atom_module():

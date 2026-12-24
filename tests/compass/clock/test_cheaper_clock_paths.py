@@ -33,7 +33,7 @@ import socket
 import numpy as np
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     REPORT,
     TAR,
@@ -42,8 +42,8 @@ from atom.compass.clock import (
     Released,
     TimelineLog,
 )
-from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock_transport import (
+from compass.core.clock.authority import PATH_SLACK_S
+from compass.core.clock_transport import (
     MalformedMessage,
     connect,
     decode,
@@ -51,10 +51,10 @@ from atom.compass.clock_transport import (
     serve,
     service,
 )
-from atom.compass.clock_transport.stream import _framed, _receive
-from atom.compass.clock_transport.wire import BIND, GRANT, pack
-from atom.compass.detect.determinism import StepTable
-from atom.utils.clock import LPRuntime, Straggler
+from compass.core.clock_transport.stream import _framed, _receive
+from compass.core.clock_transport.wire import BIND, GRANT, pack
+from compass.core.runtime import LPRuntime, Straggler
+from compass.core.step_table import StepTable
 
 from . import test_grant_rule as generated
 from .test_clock_transport import AB, A, B, _later, _Recorded, _result, _table
@@ -100,7 +100,7 @@ class _Captured(ClockAuthority):
 
 class _StepRows:
     """A timeline that keeps the run's step table, as
-    `atom.compass.run._RecordingAuthority.record` does."""
+    `compass.engines.atom.run._RecordingAuthority.record` does."""
 
     def __init__(self):
         self.steps = StepTable("replay")

@@ -19,7 +19,7 @@ import dataclasses
 import heapq
 import math
 
-from atom.compass.clock import NER, TAR, LpId
+from compass.core.clock import NER, TAR, LpId
 
 # Declared, not measured: the tokenizer station of each frontend, and the
 # simulated KV transfer between the two engines of a prefill-decode deployment.

@@ -22,14 +22,14 @@ from test_bench_replay_drafter import spec
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 from test_parity_record import BLOCK, _config
 
-from atom.compass import ir
-from atom.compass.bench import ops, replay
-from atom.compass.capture.forward import decode
-from atom.compass.runner.step_output import DeferredTokenStream
 from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops, replay
+from compass.engines.atom.capture.forward import decode
+from compass.engines.atom.runner.step_output import DeferredTokenStream
+from compass.pricing.op import ir
 
 pytestmark = pytest.mark.usefixtures("unpriced")
 

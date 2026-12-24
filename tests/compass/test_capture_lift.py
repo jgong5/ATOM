@@ -27,9 +27,9 @@ from test_capture_ir import WIDTHS, _ops, capture
 from test_capture_v4_pro import capture as capture_v4
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
-from atom.compass import ir
-from atom.compass.capture import driverless, forward
-from atom.compass.ir.nodes import Reduced
+from compass.engines.atom.capture import driverless, forward
+from compass.pricing.op import ir
+from compass.pricing.op.ir.nodes import Reduced
 
 _RECORDER: dict = {}
 
