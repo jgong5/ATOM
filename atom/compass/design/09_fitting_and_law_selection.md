@@ -1325,7 +1325,8 @@ at c128's rows and context
 target's `fused_moe_` takes 1.11 to 1.82 times as long on uniform ids as on the capture's
 replayed ids. On ids pooled at each rung's live reach, one pool of the layer's experts, it
 reads within 5% of the replay at rungs 8, 16 and 48, 5.5% over at rung 4, and 5.6% and
-13% under at rungs 24 and 32, nearer the replay than uniform at every rung:
+13% under at rungs 24 and 32, nearer the replay than uniform at every rung but 32, where
+uniform reads 12% over:
 
 | rung | real rows | uniform | pooled | replay | uniform / replay | pooled / replay |
 |---|---|---|---|---|---|---|
@@ -1361,8 +1362,11 @@ in-situ `fused_moe_` time ([#5588](https://github.com/jgong5/ATOM/issues/5588)).
    [Ruling on #5643](https://github.com/jgong5/ATOM/issues/5643#issuecomment-8019130428):
    its `uniform` lists the rungs where uniform reads nearer, and every other rung, one no
    replay read included, draws at the table. No bar past that sends a rung to uniform, so
-   step C's rungs 4, 24 and 32 keep the pooled draw at 1.055, 0.944 and 0.867 of the
-   replay, against uniform's 1.82, 1.28 and 1.12. The mean, not the p50 the Ruling on
+   step C's rungs 4 and 24 keep the pooled draw at 1.055 and 0.944 of the replay, against
+   uniform's 1.82 and 1.28, and its rung 32 draws uniformly, at 1.12 against the pooled
+   draw's 0.867, by the
+   [Ruling on #5431](https://github.com/jgong5/ATOM/issues/5431#issuecomment-8030282918).
+   The mean, not the p50 the Ruling on
    #3945's bar reads: a point's price is per call over one graph cycling its copies
    (`bench/ops.py::_replay`), a mean over its draws. Rejected: a table the bench finds by
    the model's digest, which would price a run on another prompt set's routing without
@@ -1370,8 +1374,8 @@ in-situ `fused_moe_` time ([#5588](https://github.com/jgong5/ATOM/issues/5588)).
    routings form, which re-keys every EP8 point for no new figure; a run refused where the
    table leaves a routing out, which would let a drafter routing that fails its replay
    check block the target's; per that Ruling, a routing reading past 5% at a rung left out
-   of the table, which prices those rungs at uniform's 1.12 to 1.82 times the replay where
-   the pooled draw reads 0.867 to 1.055.
+   of the table, which prices rungs 4 and 24 at uniform's 1.82 and 1.28 times the replay
+   where the pooled draw reads 1.055 and 0.944.
 2. **Decode bins alone.** A routing holds its experts, its top-k, `decode` and, where it
    lists a rung, `uniform` (item 1), nothing else: another key, `prefill` among them,
    refuses the table, naming it; a prefill point draws uniformly. Basis: #4346 and #5075
@@ -1396,8 +1400,8 @@ in-situ `fused_moe_` time ([#5588](https://github.com/jgong5/ATOM/issues/5588)).
    rows, or every row its ids route where it states none; a drafter's is item 8's. Equal
    pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses `uniform_ids`
    over the pooled experts, and routing step C drew it at `W = 1` within 5% of the replay
-   at three of six rungs and nearer than uniform at all six, 0.867 to 1.055 of the replay
-   against uniform's 1.12 to 1.82. Rejected: a popularity-weighted draw (Zipf, or each
+   at three of six rungs and nearer than uniform at five, 0.944 to 1.055 of the replay
+   against uniform's 1.24 to 1.82; at rung 32 uniform's 1.12 reads nearer than its 0.867. Rejected: a popularity-weighted draw (Zipf, or each
    expert's measured frequency) fitted to reach and the busiest expert: a fitted artifact
    per layer for a figure the Ruling does not name, and its reach at #4346's rows
    unmeasured.
@@ -1564,9 +1568,10 @@ takes 23 tokens at p90 against uniform's 5 at 64 EP8 rows, and 51 rows against 8
 c128 rung 8. V4-Pro's three hash layers reach near uniform (31 against the gated layers'
 23 at 64 rows) and are priced at the pooled reach. Step C's pools, at #5075's share for
 each rung rather than item 7's bins, read V4.1's target 5.5% over its replay at c128 rung
-4, 5.6% under at rung 24 and 13% under at rung 32; by the Ruling on #5643 those rungs keep
-the pooled draw, nearer than uniform's, and #5431's named result states each rung's pooled
-/ replay, the error left at each. A drafter's routed leaf is planned and priced at every
+4, 5.6% under at rung 24 and 13% under at rung 32; by the Ruling on #5643 rungs 4 and 24
+keep the pooled draw, nearer than uniform's, and rung 32 draws uniformly, 12% over, by the
+Ruling on #5431; #5431's named result states each rung's pooled and uniform over replay,
+the error left at each. A drafter's routed leaf is planned and priced at every
 row of its pass, pad rows included, where ATOM routes those to no expert (#5660). Until
 the Ruling on #5075's pricer side lands, the fork/join floor's roofline prices uniform
 reach. Prefill routing and another prompt set are unmeasured.

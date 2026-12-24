@@ -6,7 +6,8 @@ keys its points and `fit ops` reads them back: its `signature`, a collective's
 family and message bytes (`exchange`, `exchange_at`), the kernel the DP
 all-gather launches (`gatherv_path`), how the DP group's ranks split an
 exchange's rows (`rank_rows`, `rest`, `at_rows`), the rows a routed leaf moves
-(`routed_rows`), and which leaf kinds depend on context (`_dependent`)."""
+(`routed_rows`), which leaf kinds depend on context (`_dependent`), and the
+digest of a reach table a point's key holds (`table_digest`)."""
 
 import hashlib
 import json
@@ -363,3 +364,9 @@ def point_digest(shape, context, leaf, layout=None, reach=None) -> str:
     point += [] if reach is None else [{"reach": reach}]
     text = json.dumps(point, sort_keys=True).encode()
     return "sha256:" + hashlib.sha256(text).hexdigest()
+
+
+def table_digest(text: str) -> str:
+    """The digest of a reach table's JSON `text`, which a point drawn at it
+    holds in its key (`point_digest`): its text's sha256."""
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
