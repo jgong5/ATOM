@@ -30,10 +30,10 @@ from test_key_index_cache_dtype import QWEN, served
 from test_memory_readings import DOCUMENT
 from test_parity_served import SAMPLING
 
-from atom.compass.backends import step_linear_fit
-from atom.compass.backends.step_labels import digest
-from atom.compass.bench import measure
-from atom.compass.run.step_grid import LEVEL, keyed
+from compass.engines.atom.bench import measure
+from compass.engines.atom.run.step_grid import LEVEL, keyed
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.step_labels import digest
 
 
 def ran_at(directory, *level):

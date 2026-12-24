@@ -19,18 +19,17 @@ import numpy as np
 import pytest
 from test_parity_record import BLOCK, _config, _key, _prompt, _Runner
 
-from atom.compass import run
-from atom.compass.parity import ENV, TRANSFERS
-from atom.compass.parity.served import served
-from atom.compass.validate.runs import _requests
 from atom.entrypoints.openai import api_server
 from atom.entrypoints.openai.protocol import CompletionRequest
 from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.model_engine.scheduler import ScheduledBatch, Scheduler
 from atom.model_engine.sequence import Sequence, SequenceType
 from atom.sampling_params import SamplingParams
-from compass.cost.records import read, transfers
+from compass.cost.records import read, served, transfers
+from compass.engines.atom import run
+from compass.engines.atom.parity import ENV, TRANSFERS
 from compass.tools.parity import compare
+from compass.tools.validate.runs import _requests
 
 SAMPLING = {"temperature": 0.0, "top_p": 1.0}
 
@@ -245,7 +244,7 @@ def test_a_prefill_side_s_export_renamed_to_its_own_ids_is_matched_once(tmp_path
     response ids first (`named_by_prefill`); where the prefill also writes its
     transfers, as a record at the head does, `served` must not map those names
     to the decode's again: the renamed export holds the record's steps."""
-    from atom.compass.validate.runs import named_by_prefill
+    from compass.tools.validate.runs import named_by_prefill
 
     prefill, decode = tmp_path / "prefill", tmp_path / "decode"
     for side, said in ((prefill, "chatcmpl-P1"), (decode, "chatcmpl-D1")):

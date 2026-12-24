@@ -25,9 +25,9 @@ from test_refused_step_continues import (
     run_file,
 )
 
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import HOST_SEGMENTS, HostDeviceRecurrence
+from compass.cost.resolver import CostRefused
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import HOST_SEGMENTS, HostDeviceRecurrence
 
 OUTPUT = {k: dict.fromkeys(HOST_SEGMENTS, (1e-4, 0, 0)) for k in ("decode", "prefill")}
 NO_MIDDLE = "host: no law for middle.E, middle.W_pre, middle.W_launch"

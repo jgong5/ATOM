@@ -22,11 +22,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass import run as compass_run
-from atom.compass.backends import step_labels
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.fit import host as fit_host
-from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.pricing.step import step_labels
+from compass.pricing.step.fit import host as fit_host
 
 MS = 1_000_000
 WAITS = step_labels.WAITS

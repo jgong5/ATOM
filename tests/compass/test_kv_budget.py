@@ -45,19 +45,19 @@ from test_memory_readings import (  # one spec document and one model, not two
 )
 from transformers import PretrainedConfig
 
-import atom.compass.memory as memory_package
-from atom.compass.backends.geometry import KvGeometry, Parallelism
-from atom.compass.backends.provenance import Method
-from atom.compass.memory import MemoryRefusal, SizedKVPool, reserves
-from atom.compass.memory.readings import DeviceReadings
-from atom.compass.runner.overrides import (
+import compass.cost.memory as memory_package
+from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_pool, plan_pools
+from atom.models.utils import get_pp_indices
+from compass.cost.geometry import KvGeometry, Parallelism
+from compass.cost.memory import MemoryRefusal, SizedKVPool, reserves
+from compass.cost.memory.readings import DeviceReadings
+from compass.cost.provenance import Method
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.runner.overrides import (
     NonAllocatingRunner,
     RunnerRefusal,
     install_device_readings,
 )
-from atom.compass.spec import MachineSpec
-from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_pool, plan_pools
-from atom.models.utils import get_pp_indices
 
 # Located through the package as the suite imported it, never by walking up
 # from this file: if `atom` resolves from another root -- an installed copy, a
@@ -607,13 +607,13 @@ def test_importing_the_memory_package_pulls_no_tensor_library_at_all():
     """The whole import closure, not one level of it.
 
     `test_memory_readings.py::test_the_package_imports_no_device` reads each
-    module's own import statements, so a memory module importing an
-    `atom.compass` module that itself imports torch would pass it. This is the
+    module's own import statements, so a memory module importing a
+    `compass` module that itself imports torch would pass it. This is the
     same claim made over whatever actually arrives, and it matters because the
     runner override imports this package at module scope, and a worker that
     dies on an import dies before it can say anything a reader would see.
     """
-    assert not _pulls_a_tensor_library("atom.compass.memory")
+    assert not _pulls_a_tensor_library("compass.cost.memory")
 
 
 def test_the_probe_reports_true_when_a_tensor_library_really_does_arrive():

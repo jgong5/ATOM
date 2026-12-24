@@ -13,15 +13,15 @@ from test_op_work import rows
 from test_op_work_fused_shared import fused, priced
 from test_op_work_v4 import close, experts, moe, triton
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_work import work
-from atom.compass.backends.step_roofline import Module
-from atom.compass.backends.work import (
+from compass.cost.work import (
     Work,
     activated_experts,
     allreduce,
     max_rank_load,
 )
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_work import work
+from compass.pricing.roofline.step_roofline import Module
 
 #: Three decode tokens replayed in a graph of 8 rows, on one rank.
 PADDED = BatchView((RequestShape(1, 9, True),) * 3, graph_rows=8)

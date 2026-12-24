@@ -25,21 +25,22 @@ from test_run_step_grid import deployment
 from test_work import SPEC
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     GateState,
     Topology,
     member_name,
 )
-from atom.compass.backends import CostRefused
-from atom.compass.backends.json_file import read_json
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.bench import ops
-from atom.compass.capture import driverless, graph_key
-from atom.compass.capture.forward import decode, structure
-from atom.compass.run import _op_graphs, traced_source
-from atom.compass.run.step_grid import keyed
+from compass.cost.json_file import read_json
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless
+from compass.engines.atom.capture.forward import decode, structure
+from compass.engines.atom.run import _op_graphs, traced_source
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import CostRefused
+from compass.pricing.op.capture import graph_key
+from compass.pricing.op.op_graph import OpGraphBackend
 
 RANK = Topology().ranks()[0]
 LAW = pathlib.Path(__file__).parents[2] / "scripts/compass/laws"

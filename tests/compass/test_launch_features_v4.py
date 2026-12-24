@@ -20,17 +20,17 @@ from test_parity_device_window import _recorded
 from test_parity_record import _config, _drive
 from torch import nn
 
-from atom.compass.backends.launch_features import GRAPHS, REGISTRY, stated
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_labels import Sample, label
-from atom.compass.backends.step_linear_fit import fit_host
-from atom.compass.parity import ENV
-from atom.compass.runner.overrides import HostDeviceRecurrence
-from atom.compass.runner.projection import forward_mode
 from atom.utils.tbo import ubatch_wrapper
 from atom.utils.tbo.ubatch_splitting import cut_decode_ubatches, cut_prefill_ubatches
 from atom.utils.tbo.ubatching import prefill_tbo_vote
 from compass.cost.records import read
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.features import GRAPHS, REGISTRY, stated
+from compass.engines.atom.parity import ENV
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.runner.projection import forward_mode
+from compass.pricing.step.step_labels import Sample, label
+from compass.pricing.step.step_linear_fit import fit_host
 
 ARCH = "DeepseekV4ForCausalLM"
 V4 = REGISTRY[ARCH]

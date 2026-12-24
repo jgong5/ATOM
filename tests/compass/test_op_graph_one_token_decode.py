@@ -38,7 +38,7 @@ from test_parity_recurrence import MS, line
 from test_step_labels_floor import FLOOR, KERNELS, MARKS, OWN, POINTS, _ranks
 from test_work import SPEC
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     GateState,
@@ -46,17 +46,17 @@ from atom.compass.artifacts import (
     Topology,
     member_name,
 )
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.op_graph import OpGraphBackend, step_shape, verified
-from atom.compass.backends.provenance import Method
-from atom.compass.backends.step_labels import Floor
-from atom.compass.backends.work import gemm, price
-from atom.compass.bench import ops
-from atom.compass.capture import graph_key, population_shapes
-from atom.compass.capture.forward import _batch, decode, structure
-from atom.compass.fit import ops as fit_ops
-from atom.compass.parity import busy
-from atom.compass.run import _op_graphs, traced_source
+from compass.cost.provenance import Method
+from compass.cost.work import gemm, price
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import _batch, decode, structure
+from compass.engines.atom.parity import busy
+from compass.engines.atom.run import _op_graphs, traced_source
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.op.capture import graph_key, population_shapes
+from compass.pricing.op.fit import ops as fit_ops
+from compass.pricing.op.op_graph import OpGraphBackend, step_shape, verified
+from compass.pricing.step.step_labels import Floor
 
 #: Two rows decoding one token each, replayed at rung 2.
 ONE_A_ROW = view((1, 90, True), (1, 9, True), rung=2)

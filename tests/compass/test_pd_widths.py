@@ -27,10 +27,10 @@ from test_pd_dp import FORMS, run_pd_dp
 from test_pd_slice import NEEDS_A_PD_RUN, PD
 from test_vertical_slice import _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.clock import NER, LpId
-from atom.compass.detect.scenario import check_run
-from atom.utils.clock import LPRuntime
+from compass.core.clock import NER, LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
 
 #: (prefill width, decode width)
 SIDES = [(2, 1), (1, 2)]

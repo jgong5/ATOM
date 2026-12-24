@@ -21,12 +21,12 @@ from test_memory_readings import DOCUMENT, META_8B
 from test_run_step_grid import deployment, run_file
 from test_run_step_grid import publish as publish_deployment
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Kind
-from atom.compass.artifacts.store import ENTRY_FILE
-from atom.compass.backends import step_linear_fit
-from atom.compass.backends.step_labels import digest
-from atom.compass.fit import host as fit_host
+from compass.cost.artifacts import ArtifactStore, Kind
+from compass.cost.artifacts.store import ENTRY_FILE
+from compass.engines.atom import run as compass_run
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.fit import host as fit_host
+from compass.pricing.step.step_labels import digest
 
 
 def refits(tmp_path, monkeypatch, directory, changed_first=False) -> list[str]:

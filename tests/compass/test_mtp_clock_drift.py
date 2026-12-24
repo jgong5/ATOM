@@ -8,7 +8,7 @@ a host-paced draft is still found."""
 import pytest
 from test_parity_recurrence import MS, line
 
-from atom.compass.backends.step_labels import ANCHORS, host_paced_drafts, mtp_copy
+from compass.pricing.step.step_labels import ANCHORS, host_paced_drafts, mtp_copy
 
 #: Milliseconds from a target's end to its status wait's return.
 COPY = 0.25

@@ -18,15 +18,15 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_fit_ops import SPEC, _at, _fit, measured  # noqa: F401  fixture
 from test_op_work import leaf, t
 
-from atom.compass import run
-from atom.compass.artifacts import ArtifactStore
-from atom.compass.backends import BatchView, RequestShape, op_graph
-from atom.compass.backends.cost import CostTerm
-from atom.compass.backends.op_graph import LISTED, OpGraphBackend
-from atom.compass.backends.provenance import Method, Provenance
-from atom.compass.backends.resolver import CostSource
+from compass.cost.artifacts import ArtifactStore
 from compass.cost.artifacts.publishing import conditions, op_points
-from compass.pricing.op import exchange
+from compass.cost.cost import CostTerm
+from compass.cost.provenance import Method, Provenance
+from compass.cost.resolver import CostSource
+from compass.engines.atom import run
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op import exchange, op_graph
+from compass.pricing.op.op_graph import LISTED, OpGraphBackend
 
 GEMM = "aiter.gemm_a16w16.default"
 ATTENTION = "aiter.unified_attention_with_output_base.default"
@@ -65,7 +65,7 @@ def test_steps_price_as_new_while_each_leaf_is_signed_and_worked_out_once(
     got = _fit(tmp_path / "fit", tmp_path / "store", d)
     _, config, _ = op_points(ArtifactStore(str(tmp_path / "store")), [d])
     monkeypatch.setattr(
-        "atom.compass.run.step_grid.conditions",
+        "compass.engines.atom.run.step_grid.conditions",
         lambda c, m: conditions(config),
     )
 

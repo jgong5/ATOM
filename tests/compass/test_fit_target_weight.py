@@ -9,8 +9,8 @@ import json
 import numpy as np
 import pytest
 
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.fit.target_weight import (
+from compass.cost.shape import BatchView, RequestShape
+from compass.pricing.step.fit.target_weight import (
     DESCRIPTOR,
     _density_ratio,
     descriptor,

@@ -19,10 +19,10 @@ from test_drive_runfile import build, install, step_linear
 from test_run_step_grid import deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.backends.json_file import read_json
-from atom.compass.capture.forward import structure
-from atom.compass.drive.run import _config
-from atom.compass.run.step_grid import BUCKETS, keyed
+from compass.cost.json_file import read_json
+from compass.engines.atom.capture.forward import structure
+from compass.engines.atom.drive.run import _config
+from compass.engines.atom.run.step_grid import BUCKETS, keyed
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 QWEN = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")

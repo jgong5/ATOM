@@ -22,10 +22,10 @@ from test_dp_step_max import Recording, decode, dp2, runner  # noqa: F401  dp2
 from test_op_graph import g
 from test_work import SPEC
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.step_roofline import Module, routing_rows
-from atom.compass.backends.work import Work, activated_experts, max_rank_load
+from compass.cost.work import Work, activated_experts, max_rank_load
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.pricing.roofline.step_roofline import Module, routing_rows
 
 #: One rank's six one-token decode rows at rung 6, gathered over a group of 8.
 ROWS = (RequestShape(1, 900, True),) * 6

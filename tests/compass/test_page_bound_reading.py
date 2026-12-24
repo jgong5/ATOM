@@ -38,13 +38,13 @@ from test_run_step_grid import deployment
 from test_runner_no_device import _config, started  # noqa: F401  fixture
 from transformers import PretrainedConfig
 
-from atom.compass.artifacts import Kind
-from atom.compass.backends.geometry import dtype_bytes
-from atom.compass.drive import measure_memory
-from atom.compass.memory import MemoryReadings, MemoryRefusal, device_readings
-from atom.compass.memory.readings import PAGE_BOUND
-from atom.compass.runner.overrides import RunnerRefusal, install_device_readings
-from atom.compass.spec import MachineSpec
+from compass.cost.artifacts import Kind
+from compass.cost.geometry import dtype_bytes
+from compass.cost.memory import MemoryReadings, MemoryRefusal, device_readings
+from compass.cost.memory.readings import PAGE_BOUND
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.drive import measure_memory
+from compass.engines.atom.runner.overrides import RunnerRefusal, install_device_readings
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 BACKEND = REPO / "atom/model_ops/attentions/deepseek_v41/backend.py"

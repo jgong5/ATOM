@@ -15,12 +15,13 @@ from test_fit_ops import SPEC, _at
 from test_op_graph_listed_steps import ATTENTION, GEMM, _attention, _gemm
 from test_op_work import I32, leaf, t
 
-from atom.compass.backends import BatchView, RequestShape, op_graph
-from atom.compass.backends.cost import CostTerm
-from atom.compass.backends.op_graph import LISTED, OpGraphBackend
-from atom.compass.backends.provenance import Method, Provenance
-from atom.compass.backends.resolver import CostSource
-from atom.compass.fit import ops
+from compass.cost.cost import CostTerm
+from compass.cost.provenance import Method, Provenance
+from compass.cost.resolver import CostSource
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op import op_graph
+from compass.pricing.op.fit import ops
+from compass.pricing.op.op_graph import LISTED, OpGraphBackend
 
 DP = 8
 MOE = "aiter.fused_moe_.default"

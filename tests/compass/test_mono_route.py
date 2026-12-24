@@ -16,8 +16,8 @@ import json
 
 import pytest
 
-from atom.compass.backends import mono
-from atom.compass.backends.shape import BatchView, RequestShape
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import features as mono
 
 TP8 = {
     "target": {

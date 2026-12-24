@@ -17,9 +17,9 @@ import numpy as np
 import pytest
 from test_parity_record import GRAPHABLE, LADDER, _config, _drive
 
-from atom.compass.backends.step_labels import label
-from atom.compass.parity import ENV, StepRecording
 from compass.cost.records import read
+from compass.engines.atom.parity import ENV, StepRecording
+from compass.pricing.step.step_labels import label
 from compass.tools.parity import TIMESTAMPS, compare
 
 GAP, BUSY = 7_000, 100_000  # ns

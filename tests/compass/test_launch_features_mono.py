@@ -22,19 +22,20 @@ import torch
 from test_mono_route import TP8, decode
 from test_parity_record import GRAPHABLE, LADDER, _config, _drive
 
-from atom.compass.backends import launch_features, mono
-from atom.compass.backends.launch_features import (
+from atom.utils import forward_context
+from compass.cost.records import read
+from compass.engines.atom import features as launch_features
+from compass.engines.atom import features as mono
+from compass.engines.atom.features import (
     GRAPHS,
     DeepseekV41,
     LaunchFeatures,
     Mono,
     ShortLaunch,
 )
-from atom.compass.parity import ENV, StepRecording
-from atom.compass.parity import mono as parity_mono
-from atom.compass.runner import projection
-from atom.utils import forward_context
-from compass.cost.records import read
+from compass.engines.atom.parity import ENV, StepRecording
+from compass.engines.atom.parity import mono as parity_mono
+from compass.engines.atom.runner import projection
 from compass.pricing.step.launch import SHORT, SHORT_ENV
 
 V41 = "DeepseekV41ForCausalLM"

@@ -14,8 +14,8 @@ from test_drive_runfile import build, install, step_linear
 from test_run_step_grid import deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.backends import StepLinearBackend
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import StepLinearBackend
 
 BUCKETS = "ATOM_TOKEN_GRAPH_SIZES"
 #: ATOM's default buckets before they reached 7168, which the DeepSeek-V4.1-Flash

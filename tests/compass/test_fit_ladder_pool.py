@@ -29,10 +29,11 @@ from test_fit_steps import (  # noqa: F401
 from test_memory_readings import DOCUMENT
 from test_run_step_grid import deployment
 
-from atom.compass import run as compass_run
-from atom.compass.backends import StepLinearBackend, step_linear_fit
-from atom.compass.backends.step_labels import digest
-from atom.compass.run.step_grid import BOUNDS
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run.step_grid import BOUNDS
+from compass.pricing import StepLinearBackend
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.step_labels import digest
 
 #: An arm's two points' ladders, the first a prefix of the second.
 SHORT, LONG = [1, 2], [1, 2, 3, 4, 5, 6, 7, 8]

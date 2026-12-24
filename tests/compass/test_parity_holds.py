@@ -2,10 +2,10 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """A recorded real run's offload load-wait holds (ROCm/ATOM #3772,
-`atom.compass.parity.holds`), and the `E` host label they leave.
+`compass.engines.atom.parity.holds`), and the `E` host label they leave.
 
 A hold runs in the next forward's `E`, and a simulated run prices it on its
-own clock (`atom.compass.kv.load_wait`), so the record stamps each hold and
+own clock (`compass.engines.atom.kv.load_wait`), so the record stamps each hold and
 the labels take it out of `E`: ATOM's own step holds over the doubles of
 `tests/test_offload_load_event_wait.py`, on their simulated clock; a recorded
 engine (`test_recording_stamps_held.py`'s) writes its holds when it stops; and
@@ -23,8 +23,13 @@ from test_backend_step_linear_fit import _steps, _timed_record
 from test_pd_dummy_pricing import _line
 from test_recording_stamps_held import STEPS, _recorded_engine
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_labels import (
+from atom.kv_transfer import progress_doorbell
+from atom.kv_transfer.offload import load_wait
+from atom.model_engine.engine_core import EngineCore
+from atom.model_engine.sequence import SequenceStatus, get_exit_sequence
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.parity import holds
+from compass.pricing.step.step_labels import (
     DP_PEER_CUT_ENV,
     _dummy_hosts,
     dp_peer_cuts,
@@ -32,11 +37,6 @@ from atom.compass.backends.step_labels import (
     label,
     label_run,
 )
-from atom.compass.parity import holds
-from atom.kv_transfer import progress_doorbell
-from atom.kv_transfer.offload import load_wait
-from atom.model_engine.engine_core import EngineCore
-from atom.model_engine.sequence import SequenceStatus, get_exit_sequence
 from tests.test_offload_load_event_wait import (  # noqa: F401
     _engine,
     _fire,

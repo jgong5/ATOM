@@ -18,7 +18,7 @@ from on_arch_apart import handed_on
 from test_weights_meta_build import _built
 from torch import nn
 
-from atom.compass.runner.overrides import UnbuiltModel
+from compass.engines.atom.runner.overrides import UnbuiltModel
 
 H, I_LOCAL, ROUTED, SHARED, PAD = 64, 32, 2, 1, 16
 E, HALF = ROUTED + SHARED, I_LOCAL + PAD
@@ -104,7 +104,7 @@ def test_a_shared_expert_staged_on_meta_fuses_in_place(monkeypatch, tmp_path, mo
 def test_a_staging_of_real_bytes_fuses_as_before(moe):
     """On the host the staging holds bytes, and ATOM's fuse runs: with no
     shared tensor loaded it refuses as on a real start."""
-    from atom.compass.runner.overrides import shared_mxfp8_fused_on_meta
+    from compass.engines.atom.runner.overrides import shared_mxfp8_fused_on_meta
 
     staging = importlib.import_module(STAGING).SharedExpertStaging
     experts, fuse = _experts(moe), staging.fuse

@@ -44,8 +44,8 @@ import torch
 from test_artifact_invalidation import STANZA
 from transformers import PretrainedConfig
 
-import atom.compass.memory as memory_package
-from atom.compass.artifacts import (
+import compass.cost.memory as memory_package
+from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
     Key,
@@ -54,9 +54,8 @@ from atom.compass.artifacts import (
     machine_platform,
     member_name,
 )
-from atom.compass.backends.geometry import dtype_bytes as element_bytes
-from atom.compass.backends.provenance import Method, combine
-from atom.compass.memory import (
+from compass.cost.geometry import dtype_bytes as element_bytes
+from compass.cost.memory import (
     MemoryReadings,
     MemoryRefusal,
     ModelTerms,
@@ -69,8 +68,9 @@ from atom.compass.memory import (
     predicts,
     reserves,
 )
-from atom.compass.run import memory as entry
-from atom.compass.spec import MachineSpec
+from compass.cost.provenance import Method, combine
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.run import memory as entry
 
 # The package as the suite actually imported it, never as a walk up from this
 # file: if `atom` ever resolves from another root -- a PYTHONPATH ahead of the
@@ -726,7 +726,7 @@ def test_the_package_imports_no_device(module):
         ("from atom.model_engine.model_runner import ModelRunner", True),
         ("from atom import model_engine", True),
         ("from . import terms", False),
-        ("from atom.compass.spec import MachineSpec", False),
+        ("from compass.cost.spec import MachineSpec", False),
     ],
 )
 def test_the_import_guard_catches_what_it_claims_to(source, caught):
@@ -741,7 +741,7 @@ def test_the_import_guard_catches_what_it_claims_to(source, caught):
         ("from atom import LLMEngine", True),
         ("import atom\natom.LLMEngine", True),
         ("from atom import *", True),
-        ("from atom.compass.runner import overrides", True),
+        ("from compass.engines.atom.runner import overrides", True),
         ("import sys\nsys.stdout.write('x')\nfrom atom import LLMEngine", True),
         (
             "import io, sys\nsys.stdout = io.StringIO()\nfrom atom import LLMEngine",

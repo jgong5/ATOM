@@ -3,7 +3,7 @@
 a constant step stub.
 
 The workload is the parity workload's with one inline image per request
-(`atom.compass.parity.traffic.bodies`), sent at once: the frontend prepares
+(`compass.engines.atom.parity.traffic.bodies`), sent at once: the frontend prepares
 each request's media on its tokenizer station at ``image_preprocess_s`` an
 image, then tokenizes it, and the engine prefills the image's tokens with the
 prompt.
@@ -36,10 +36,10 @@ from test_vertical_slice import (
     _run_file,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.carriers import tracestate_with
-from atom.compass.detect.scenario import check_run
-from atom.compass.parity.traffic import bodies
+from compass.core.carriers import tracestate_with
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.parity.traffic import bodies
 from tests.compass.held_ports import held_ports
 
 MODEL = os.environ.get("ATOM_COMPASS_IMAGE_MODEL")
@@ -134,7 +134,7 @@ def run_images(out: Path, seed: str, machine: Path) -> dict:
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
-    from atom.compass import cli
+    from compass.tools import cli
 
     root = tmp_path_factory.mktemp("images")
     gpu = named_gpus()

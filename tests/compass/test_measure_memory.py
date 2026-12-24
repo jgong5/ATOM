@@ -44,9 +44,8 @@ from test_run_step_grid import deployment
 from test_vertical_slice import _run_file
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import cli
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.cost import node
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     Axis,
@@ -60,14 +59,15 @@ from atom.compass.artifacts import (
     member_name,
     platform_of,
 )
-from atom.compass.memory import ModelTerms, device_readings, reserves
-from atom.compass.memory.check import STORAGE
-from atom.compass.memory.readings import MemoryReadings
-from atom.compass.run import memory
-from atom.compass.spec import MachineSpec, SpecRefusal
-from compass.cost import node
+from compass.cost.memory import ModelTerms, device_readings, reserves
+from compass.cost.memory.check import STORAGE
+from compass.cost.memory.readings import MemoryReadings
 from compass.cost.node import GpuRefusal
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import gpu, measure_memory, serve
+from compass.engines.atom.run import memory
+from compass.tools import cli
 
 MACHINE = MachineSpec.from_mapping(copy.deepcopy(DOCUMENT))
 PLATFORM = machine_platform(MACHINE)
@@ -1069,7 +1069,7 @@ if sys.argv[1] == "first":
 import torch
 from torch._inductor.codecache import FxGraphCachePickler
 from torch._inductor.codecache import extract_tensor_metadata_for_cache_key
-from atom.compass.parity import key_memory_formats_by_name
+from compass.engines.atom.parity import key_memory_formats_by_name
 
 if sys.argv[1] == "first":
     first.torch = torch

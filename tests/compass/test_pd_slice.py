@@ -54,16 +54,16 @@ from test_vertical_slice import (
     publish_entry_on_arch,
 )
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind
-from atom.compass.artifacts.store import ENTRY_FILE
-from atom.compass.clock import NER, ClockAuthority, LpId
-from atom.compass.detect.scenario import check_run
-from atom.compass.run import mono_plan
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import HttpChannel
+from compass.core import clock_transport
+from compass.core import runtime as clock
+from compass.core.clock import NER, ClockAuthority, LpId
+from compass.core.loop import HttpChannel
+from compass.core.runtime import LPRuntime
+from compass.cost.artifacts import Kind
+from compass.cost.artifacts.store import ENTRY_FILE
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.run import mono_plan
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 from tests.compass.held_ports import held_ports
 
@@ -326,7 +326,7 @@ def test_a_frontend_answers_a_request_from_outside_the_run_while_its_grant_is_ou
             HttpChannel(JSONResponse({"status": "ok"}), lambda scope: None),
             host="127.0.0.1",
             port=0,
-            loop="atom.utils.compass_loop:CompassEventLoop",
+            loop="compass.core.loop:CompassEventLoop",
             lifespan="off",
             log_level="warning",
         )

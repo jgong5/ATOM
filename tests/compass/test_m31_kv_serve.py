@@ -41,12 +41,20 @@ from test_kv_remote_prefill import L, Script, runtime
 from test_kv_remote_prefill import connector as built_half
 from test_spec_schema import DOCUMENT
 
-from atom.compass.clock import LpId
-from atom.compass.kv import connector, mooncake_store, stage_stream, transfer
-from atom.compass.kv.connector import TRANSFER_KEY, WRITE_DONE_KEY, WRITE_REQ_KEY
-from atom.compass.kv.helper_host import HELPER_HOST, HelperHost, helper_host_on
-from atom.compass.kv.stage_stream import Copy, StageTimeline, StreamCopies
-from atom.compass.kv.transfer import (
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.cost.kv_transfer import Scope, ServeModel, TransferModel
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.kv import connector, mooncake_store, stage_stream, transfer
+from compass.engines.atom.kv.connector import (
+    TRANSFER_KEY,
+    WRITE_DONE_KEY,
+    WRITE_REQ_KEY,
+)
+from compass.engines.atom.kv.helper_host import HELPER_HOST, HelperHost, helper_host_on
+from compass.engines.atom.kv.stage_stream import Copy, StageTimeline, StreamCopies
+from compass.engines.atom.kv.transfer import (
     CallLaw,
     DeviceQueue,
     NicPS,
@@ -60,10 +68,6 @@ from atom.compass.kv.transfer import (
     settle_ps,
     settle_serial,
 )
-from atom.compass.spec import MachineSpec
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from compass.cost.kv_transfer import Scope, ServeModel, TransferModel
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 INF = math.inf

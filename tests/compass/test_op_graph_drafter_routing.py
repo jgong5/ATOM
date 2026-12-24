@@ -15,11 +15,11 @@ from test_op_graph import by_name, g
 from test_op_work import F32, I32, leaf, t
 from test_op_work_v4 import FP4, SPEC
 
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.cost import fold_seconds
-from atom.compass.backends.op_graph import KV, OpGraphBackend
-from atom.compass.backends.op_work import work
-from atom.compass.backends.work import price
+from compass.cost.cost import fold_seconds
+from compass.cost.work import price
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.op.op_graph import KV, OpGraphBackend
+from compass.pricing.op.op_work import work
 
 U8 = "torch.uint8"
 MOE = "draft op.aiter.fused_moe_.default"

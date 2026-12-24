@@ -13,9 +13,9 @@ from types import SimpleNamespace
 import pytest
 from test_mono_route import DEP8, _recorded
 
-from atom.compass import run as compass_run
-from atom.compass.backends.launch_features import GRAPHS
-from atom.compass.run import mono_plan
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import GRAPHS
+from compass.engines.atom.run import mono_plan
 
 MACHINE = SimpleNamespace(value=lambda name: {"device.arch": "gfx950"}[name])
 

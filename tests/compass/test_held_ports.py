@@ -13,9 +13,9 @@ import pytest
 import zmq
 from torch.distributed import TCPStore
 
-from atom.compass import clock_transport
-from atom.compass.clock import ClockAuthority
-from atom.compass.drive import serve
+from compass.core import clock_transport
+from compass.core.clock import ClockAuthority
+from compass.engines.atom.drive import serve
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.held_ports import held_ports
 

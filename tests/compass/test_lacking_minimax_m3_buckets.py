@@ -20,8 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.drive import lacking
 from atom.utils import envs
+from compass.engines.atom.drive import lacking
 
 ARCH = "gfx950"
 LIMIT = 16384
@@ -51,9 +51,9 @@ def builder_answers(configs) -> tuple[str, list[bool]]:
     """In the child: the builder ATOM picks for MiniMax-M3 on `ARCH`, and its
     own `supports_token_graph` for each config, on a runner holding it whose
     sparse attention the builder's `__init__` found."""
-    from atom.compass.capture import driverless
     from atom.utils import get_hf_text_config
     from atom.utils.selector import attn_family, get_attn_backend
+    from compass.engines.atom.capture import driverless
 
     with tempfile.TemporaryDirectory(prefix="compass-test-") as tmpdir:
         driverless.install(tmpdir, ARCH)

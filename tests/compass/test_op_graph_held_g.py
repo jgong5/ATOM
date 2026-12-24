@@ -23,20 +23,21 @@ from test_capture_v4_pro import DPA_TP8, EP8, MORI, trace
 from test_op_graph import _counts, _run_config, _spawned, in_thread
 from test_op_graph_arch import ENGINE, run_readings
 
-from atom.compass import ir
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
     Kind,
     Topology,
     member_name,
 )
-from atom.compass.artifacts.store import Recorded
-from atom.compass.capture import forward, graph_key, peers
-from atom.compass.capture.graph import Traced, to_json
-from atom.compass.run import _op_graphs, traced_source
-from atom.compass.runner.overrides import PricedSteps
+from compass.cost.artifacts.store import Recorded
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.capture import forward
+from compass.engines.atom.run import _op_graphs, traced_source
+from compass.engines.atom.runner.overrides import PricedSteps
+from compass.pricing.op import ir
+from compass.pricing.op.capture import graph_key, peers
+from compass.pricing.op.capture.graph import Traced, to_json
 
 DP, T = 8, 64
 #: A prefill's gathered rows: off their default below and above it, and at it.
@@ -200,7 +201,7 @@ def lookup(monkeypatch, tmp_path):
     parameters, and its counts."""
     from test_artifact_store import AITER_ROOT, ATOM_ROOT
 
-    from atom.compass import artifacts
+    from compass.cost import artifacts
 
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text("{}")

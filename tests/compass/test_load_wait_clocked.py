@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """ATOM #3772's offload load wait on a simulated run's clock
-(`ClockedLoadWait`, `atom.compass.kv.load_wait._clocked_load_wait`).
+(`ClockedLoadWait`, `compass.engines.atom.kv.load_wait._clocked_load_wait`).
 
 ATOM's engine step (`EngineCore._process_engine_step_inner`) and scheduler run
 over the scheduler and connector doubles of
@@ -27,12 +27,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from atom.compass.kv import load_wait as clocked_mod
-from atom.compass.kv.mooncake_store import DeferredLanes, StoreShell
 from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.offload import load_wait
 from atom.model_engine.sequence import SequenceStatus
-from atom.utils import clock
+from compass.core import runtime as clock
+from compass.engines.atom.kv import load_wait as clocked_mod
+from compass.engines.atom.kv.mooncake_store import DeferredLanes, StoreShell
 from tests.test_offload_load_event_wait import (  # noqa: F401
     STORE,
     _fire,
@@ -363,9 +363,9 @@ def test_an_engine_hands_in_its_load_wait_and_the_summary_counts_a_client_run_s(
     from test_run_refusal_summary import STAGE1
     from test_runner_control_refusals import Worker
 
-    from atom.compass import run as compass_run
-    from atom.compass.backends import StepStubBackend
     from atom.model_engine.engine_stats import EngineStats
+    from compass.engines.atom import run as compass_run
+    from compass.pricing import StepStubBackend
 
     run = {
         "admission_s": 0.54e-3,
@@ -499,7 +499,7 @@ def test_an_answer_asked_at_the_ring_s_instant_but_before_it_is_not_fresh(
 
 def test_the_clocked_hook_is_one_class_defined_at_its_first_use():
     """Importing the module defines no class: ATOM's hook and the run's clock
-    import torch, which no module of `atom.compass.kv` may load
+    import torch, which no module of `compass.engines.atom.kv` may load
     (`test_kv_driverless_import.py`). `_clocked_load_wait` defines one class."""
     assert "ClockedLoadWait" not in vars(clocked_mod)
     assert clocked_mod._clocked_load_wait() is ClockedLoadWait

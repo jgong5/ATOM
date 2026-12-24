@@ -25,7 +25,7 @@ from atom.kv_transfer.offload.mooncake_store import scheduler as scheduler_mod
 from atom.kv_transfer.offload.mooncake_store.scheduler import (
     MooncakeStoreOffloadScheduler,
 )
-from atom.utils import clock
+from compass.core import runtime as clock
 from tests.compass import sync_scan
 
 BLOCK = 4  # tokens per KV block

@@ -37,15 +37,15 @@ from test_lmcache_offload import (
 )
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_linear_fit import fit_offload
-from atom.compass.clock import ClockAuthority
-from atom.compass.clock_transport import connect, serve
-from atom.compass.kv.lmcache_offload import ENTRY, check_entry, tier_config
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.offload.hybrid.m3.connector import M3OffloadScheduler
-from atom.utils import clock
 from atom.utils.distributed import utils as dist_utils
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority
+from compass.core.clock_transport import connect, serve
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv.lmcache_offload import ENTRY, check_entry, tier_config
+from compass.pricing.step.step_linear_fit import fit_offload
 
 PP = 4
 WORLD = PP * TP

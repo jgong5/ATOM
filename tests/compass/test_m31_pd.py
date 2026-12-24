@@ -18,9 +18,9 @@ from test_dp_slice import DP_MACHINE
 from test_kv_remote_prefill import PROMPT, SEND, R, admit, at, geometry, pd, prefilled  # noqa: F401  fixtures
 from test_pd_planned_block import CUT_STAGES, CUT_WRITES, _connector, publish, served  # noqa: F401  a fixture
 
-from atom.compass import run as compass_run
-from atom.compass.kv import connector
-from atom.compass.runner import overrides
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv import connector
+from compass.engines.atom.runner import overrides
 from atom.kv_transfer.disaggregation.pd_admission import PdAdmissionController
 from atom.model_engine.sequence import SequenceStatus
 

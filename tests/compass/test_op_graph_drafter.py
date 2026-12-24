@@ -29,24 +29,24 @@ from test_op_graph import FLAT, GEMM, MIDDLE, _engine, by_name, g
 from test_op_graph_arch import ENGINE, run_readings
 from test_work import SPEC
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
     Kind,
     Topology,
     member_name,
 )
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.cost import fold_seconds
-from atom.compass.backends.op_graph import DRAFT, DRAFT_KV, KV, OpGraphBackend
-from atom.compass.backends.op_work import work
-from atom.compass.backends.work import Work, gemm, price
-from atom.compass.bench.ops import parts
-from atom.compass.capture import graph_key, lookup, population_shapes
-from atom.compass.capture.forward import Shape, structure
-from atom.compass.run import _op_graphs, traced_source
-from atom.compass.runner import projection
-from atom.compass.spec import MachineSpec
+from compass.cost.cost import fold_seconds
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, gemm, price
+from compass.engines.atom.bench.ops import parts
+from compass.engines.atom.capture.forward import Shape, structure
+from compass.engines.atom.run import _op_graphs, traced_source
+from compass.engines.atom.runner import projection
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.op.capture import graph_key, lookup, population_shapes
+from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, KV, OpGraphBackend
+from compass.pricing.op.op_work import work
 
 CONFIG = pathlib.Path(__file__).with_name("qwen3_5_35b_a3b_fp8_config.json")
 CONFIG_ARCHITECTURES = json.loads(CONFIG.read_text())["architectures"]

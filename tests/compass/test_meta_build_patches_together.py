@@ -21,7 +21,7 @@ import pytest
 import torch
 from test_runner_non_allocating import Runner
 
-from atom.compass.runner.overrides import PLE
+from compass.engines.atom.runner.overrides import PLE
 
 QWEN = "atom.models.qwen4_exp"
 MLA = "atom.model_ops.attentions.aiter_mla"

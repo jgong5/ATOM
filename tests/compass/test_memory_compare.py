@@ -37,9 +37,8 @@ import pytest
 import torch
 from transformers import PretrainedConfig
 
-from atom.compass.backends.geometry import dtype_bytes as element_bytes
-from atom.compass.backends.provenance import Method
-from atom.compass.memory import (
+from compass.cost.geometry import dtype_bytes as element_bytes
+from compass.cost.memory import (
     DISCHARGES,
     NON_KV_TERM_GATE,
     Comparison,
@@ -62,7 +61,8 @@ from atom.compass.memory import (
     predicts,
     reserves,
 )
-from atom.compass.spec import MachineSpec
+from compass.cost.provenance import Method
+from compass.cost.spec import MachineSpec
 from tests.compass.test_memory_readings import (
     CAPTURE_SIZES,
     CONFIG_JSON,
@@ -778,7 +778,7 @@ GIB = 1 << 30
 
 
 def _server_log(path, *, peak, non_torch, start="08:31:41"):
-    """The two lines `python -m atom.compass.memory.check` reads off a server."""
+    """The two lines `python -m compass.cost.memory.check` reads off a server."""
     path.write_text(
         f"[atom {start}] Model Runner0/1: warmup_model 40.35 seconds with 1 reqs "
         f"{WARMUP_TOKENS} tokens\n"

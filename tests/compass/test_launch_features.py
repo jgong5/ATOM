@@ -34,33 +34,33 @@ from test_served_tokenizer import (
     rt,  # noqa: F401  the rt fixture
 )
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform
-from atom.compass.backends.launch_features import (
+from compass.cost.artifacts import Kind, keyed_platform
+from compass.cost.records import read
+from compass.cost.resolver import CostRefused
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.features import (
     GRAPHS,
     REGISTRY,
     LaunchFeatures,
     stated,
 )
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
-from atom.compass.backends.step_labels import Sample
-from atom.compass.backends.step_linear_fit import (
+from compass.engines.atom.parity import ENV
+from compass.engines.atom.run.step_grid import keyed
+from compass.engines.atom.runner.overrides import (
+    FORWARD_KINDS,
+    HOST_SEGMENTS,
+    HostDeviceRecurrence,
+)
+from compass.pricing.step.step_labels import Sample
+from compass.pricing.step.step_linear_fit import (
     fit_host,
     host_held_out,
     label_records,
     main,
 )
-from atom.compass.drive import runfile
-from atom.compass.parity import ENV, recurrence
-from atom.compass.run.step_grid import keyed
-from atom.compass.runner.overrides import (
-    FORWARD_KINDS,
-    HOST_SEGMENTS,
-    HostDeviceRecurrence,
-)
-from compass.cost.records import read
-from compass.tools.parity import compare
+from compass.tools.parity import compare, recurrence
 
 ARCH = "PlantedForCausalLM"
 #: A bucket past which a third of `_samples`' prefills launch eagerly: a
@@ -316,7 +316,7 @@ def test_the_server_and_the_run_file_take_the_host_entry_the_runner_takes(
         flags += ["--host-laws", str(tmp_path / f"law{i}.json")]
     # This run's ATOM arguments resolve the second deployment's config.
     monkeypatch.setattr(
-        "atom.compass.drive.run._config", lambda atom_args, arch: r.config
+        "compass.engines.atom.drive.run._config", lambda atom_args, arch: r.config
     )
     run = runfile.build(parsed(tmp_path, *flags), model(tmp_path))
     _run_file(monkeypatch, tmp_path, run | {"out_dir": str(tmp_path)})

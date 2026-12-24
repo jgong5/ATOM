@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """An ``http_intake`` term with ``knot_bytes`` and ``per_byte_hi_s`` prices a
-body's bytes piecewise (`atom.compass.run.per_bytes`) at the extrapolated
+body's bytes piecewise (`compass.engines.atom.run.per_bytes`) at the extrapolated
 intake and on a new connection too. A body past the hull's top that
 ``COMPASS_INTAKE_HULL_EXTRAP`` takes in is charged and noted at that price. A
 new connection's body is in at it, which places its turn among kept-alive
@@ -14,8 +14,8 @@ import json
 import pytest
 from test_compass_event_loop import _burst, run  # noqa: F401
 
-from atom.compass import run as compass_run
 from atom.entrypoints.openai import api_server
+from compass.engines.atom import run as compass_run
 
 FIXED = 2e-3
 

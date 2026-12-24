@@ -28,19 +28,19 @@ from test_capture_v41_flash import (
 )
 from test_op_work import BF16, F32, I32, leaf, rows, t
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.op_work import work
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.work import Work, gemm, price
-from atom.compass.bench.ops import leaves
-from atom.compass.capture.forward import (
+from compass.cost.resolver import CostRefused
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, gemm, price
+from compass.engines.atom.bench.ops import leaves
+from compass.engines.atom.capture.forward import (
     V41_ATTENTION,
     V41_FP8_ATTENTION,
     V41_FUSED_ATTENTION,
     V41_SCORERS,
 )
-from atom.compass.spec import MachineSpec
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.pricing.op.op_work import work
 
 FP8, E8M0, I64 = "torch.float8_e4m3fn", "torch.float8_e8m0fnu", "torch.int64"
 MACHINES = TREE / "tests/compass/machines"

@@ -19,11 +19,11 @@ from test_fit_steps import (  # noqa: F401
 )
 from test_run_hops import lookaheads, model, parsed
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore
-from atom.compass.backends.step_linear_fit import fit_intake
-from atom.compass.drive import runfile
-from atom.compass.parity.client_run import RAW
+from compass.cost.artifacts import ArtifactStore
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import runfile
+from compass.pricing.step.step_linear_fit import fit_intake
+from compass.tools.parity.client_run import RAW
 
 #: Each hop's planted time, ns, on every message alone on it.
 PLANTED = {

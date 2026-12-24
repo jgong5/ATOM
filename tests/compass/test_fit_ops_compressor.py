@@ -12,11 +12,11 @@ from test_bench_ops_plan import CONFIG, _records, bench  # noqa: F401  a fixture
 from test_fit_ops import _priced
 from test_op_work import leaf, t
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import NO_KERNEL, counted_rows
-from atom.compass.bench import ops as bench_ops
-from atom.compass.capture.forward import decode
-from atom.compass.fit import ops
+from compass.engines.atom.bench import ops as bench_ops
+from compass.engines.atom.capture.forward import decode
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.fit import ops
+from compass.pricing.op.op_graph import NO_KERNEL, counted_rows
 
 OP = "aiter.compress"
 RATIO = 4

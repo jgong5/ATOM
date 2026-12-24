@@ -390,7 +390,7 @@ def test_a_stall_on_the_loop_moves_the_fixed_term_and_not_the_per_byte_one(
 
 
 def _host(monkeypatch, tmp_path, intake):
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     path = tmp_path / "run.json"
     path.write_text(json.dumps({"bound_s": 600.0, "host": {"http_intake": intake}}))

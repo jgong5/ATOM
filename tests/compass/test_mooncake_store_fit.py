@@ -18,12 +18,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.backends.step_linear_fit import offload_main
 from atom.kv_transfer.offload.kv_store import worker as kv_store_worker
 from atom.kv_transfer.offload.mooncake_store import scheduler as store_scheduler
 from atom.kv_transfer.offload.mooncake_store.worker import (
     MooncakeStoreOffloadConnector,
 )
+from compass.pricing.step.step_linear_fit import offload_main
 
 #: The store-agnostic worker the Mooncake Store subclasses, which logs its lines.
 WORKER = Path(kv_store_worker.__file__)

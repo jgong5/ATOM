@@ -4,7 +4,7 @@ sharing one server, each run twice under a constant step stub and constant
 station laws.
 
 The workload is the parity workload's with a shared prefix
-(`atom.compass.parity.traffic.bodies`): request 0 stores the prefix, its
+(`compass.engines.atom.parity.traffic.bodies`): request 0 stores the prefix, its
 blocks leave HBM when it ends since prefix caching is off, and a burst of
 three requests per DP rank later loads it back. With
 ``OFFLOAD_ASYNC_LOOKUP_DEPTH=1`` two requests of each burst reach admission
@@ -59,20 +59,6 @@ from test_vertical_slice import (
     publish_entry_on_arch,
 )
 
-from atom.compass import parity
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_jsonl
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.carriers import tracestate_with
-from atom.compass.clock import TAR
-from atom.compass.detect.scenario import check_run, expected_timeline
-from atom.compass.drive.serve import ON_ARCH, SERVER
-from atom.compass.kv.lmcache_server import reply_channel
-from atom.compass.parity import ENV as RECORD
-from atom.compass.parity import StepRecording
-from atom.compass.parity.traffic import bodies
-from atom.compass.run import metrics
-from atom.compass.runner import overrides
 from atom.kv_transfer.offload.metadata import (
     LMCacheOffloadMetadata,
     LMCacheReqMeta,
@@ -82,7 +68,21 @@ from atom.kv_transfer.offload.metadata import (
 from atom.model_engine.dp_routing.share_cache import ShareCacheRouter
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
+from compass.core.carriers import tracestate_with
+from compass.core.clock import TAR
+from compass.cost.json_file import read_jsonl
 from compass.cost.records import read
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run, expected_timeline
+from compass.engines.atom.drive.serve import ON_ARCH, SERVER
+from compass.engines.atom.kv.lmcache_server import reply_channel
+from compass.engines.atom.parity import ENV as RECORD
+from compass.engines.atom.parity import StepRecording
+from compass.engines.atom.parity.traffic import bodies
+from compass.engines.atom.run import metrics
+from compass.engines.atom.runner import overrides
+from compass.pricing.step.step_stub import Coefficients
 from tests.compass.held_ports import held_ports
 
 PREFIX_WORDS = 600  # two whole 256-token chunks

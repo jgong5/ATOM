@@ -18,9 +18,9 @@ from test_op_graph_target_width import ARGMAX, Asked, argmax
 from test_op_work import F32, I32, leaf, t
 from test_work import SPEC
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.provenance import Method
+from compass.cost.provenance import Method
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_graph import OpGraphBackend
 
 I64 = "torch.int64"
 ANCHORS = "atom.spec_decode.dspark_proposer:DSparkProposer._stage_anchors"

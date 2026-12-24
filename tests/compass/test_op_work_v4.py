@@ -31,19 +31,19 @@ from test_capture_v4_pro import (
 from test_op_work import BF16, I32, ONE, _view, leaf, rows, t
 from test_work import machine
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.op_work import work
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.work import (
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.resolver import CostRefused
+from compass.cost.work import (
     Collective,
     Work,
     activated_experts,
     max_rank_load,
     price,
 )
-from atom.compass.bench.ops import leaves
+from compass.engines.atom.bench.ops import leaves
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.pricing.op.op_work import work
 
 F32, FP8, FP4 = "torch.float32", "torch.float8_e4m3fn", "torch.float4_e2m1fn_x2"
 E8M0, U8 = "torch.float8_e8m0fnu", "torch.uint8"

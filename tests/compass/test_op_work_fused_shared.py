@@ -22,10 +22,10 @@ from test_moe_gather_pad_rows import gathered
 from test_op_work import I32, t
 from test_op_work_v4 import F32, close, moe
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.backends.op_work import work
-from atom.compass.backends.work import Work, activated_experts, max_rank_load
-from atom.compass.capture.forward import FUSED_MOES
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.work import Work, activated_experts, max_rank_load
+from compass.engines.atom.capture.forward import FUSED_MOES
+from compass.pricing.op.op_work import work
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("deepseek_v3_config.json")

@@ -21,11 +21,11 @@ from test_measure_device import (  # noqa: F401  the node fixture
     node,
 )
 
-from atom.compass import cli
-from atom.compass.artifacts import ArtifactStore, Key, Kind
-from atom.compass.drive import device_probe, measure_device
-from atom.compass.fit import device
-from atom.compass.spec.layers import datasheet, stack_of
+from compass.cost.artifacts import ArtifactStore, Key, Kind
+from compass.cost.spec import fit_device as device
+from compass.cost.spec.layers import datasheet, stack_of
+from compass.tools import cli
+from compass.tools.drive import device_probe, measure_device
 
 BF16 = "device.compute.attainable_flops.bf16"
 FP4 = "device.compute.attainable_flops.fp4"

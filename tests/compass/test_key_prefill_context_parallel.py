@@ -17,14 +17,14 @@ import pytest
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_key_index_cache_dtype import served
 
-from atom.compass import capture
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore
-from atom.compass.capture.forward import _engine, missed, structure
-from atom.compass.capture.graph import Traced
-from atom.compass.ir import Graph, Op
-from atom.compass.run import traced_source
-from atom.compass.run.step_grid import differ, keyed
+from compass.cost.artifacts import ArtifactStore
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.capture.forward import _engine, missed, structure
+from compass.engines.atom.run import traced_source
+from compass.engines.atom.run.step_grid import differ, keyed
+from compass.pricing.op import capture
+from compass.pricing.op.capture.graph import Traced
+from compass.pricing.op.ir import Graph, Op
 
 V3 = pathlib.Path(__file__).with_name("deepseek_v3_config.json")
 ARCH = "gfx950"
