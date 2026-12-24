@@ -31,7 +31,6 @@ import inspect
 import math
 import threading
 import traceback
-import types
 
 import compass.engines
 from compass.core import hooks, runfile
@@ -147,6 +146,8 @@ def _install() -> None:
         envs.SGLANG_LOAD_SNAPSHOT_USE_ZMQ.set(True)
         replace(LOADS + "ZmqLoadSnapshotWriter.__init__", _load_writer)
         replace(LOADS + "ZmqShmLoadSnapshotReader.__init__", _load_reader)
+        replace(LOADS + "ZmqShmLoadSnapshotReader._poll", _poll_loads)
+        around(MANAGERS + "scheduler.Scheduler.publish_load_snapshot", _publish_load)
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
 
 
@@ -346,13 +347,8 @@ def _controller_wired(manager, rt: clock.LPRuntime) -> None:
         socket.wrap(rt, (clock.channel_of(rt, f"request#dp{r}"),))
     loads = tuple(c for c in _into(rt) if f":{topology.LOAD}" in c)
     if loads:
-        # Every rank's scheduler sends its loads to the one socket it binds, which
-        # SGLang reads with pyzmq's flags, and a channel's `recv` takes none.
-        reader = manager.load_snapshot_reader
-        reader._socket.wrap(rt, loads)
-        reader._socket = types.SimpleNamespace(
-            recv=functools.partial(_recv, reader._socket)
-        )
+        # Every rank's scheduler sends its loads to the one socket it binds.
+        manager.load_snapshot_reader._socket.wrap(rt, loads)
 
 
 def _load_socket(self, kind: int):
@@ -389,6 +385,57 @@ def _load_reader(self, endpoint, shm_path, dp_size) -> None:
     self._endpoint, self._shm_path, self.dp_size = endpoint, shm_path, dp_size
     self._shm_reader = ShmLoadSnapshotReader(shm_path, dp_size)
     self._shm_writers = {}
+
+
+def _publish_load(orig, self, force: bool = False):
+    """`Scheduler.publish_load_snapshot`, raising where SGLang only logs that the
+    rank's writer could not be built or its load not sent: the controller would
+    go on dispatching without it."""
+    from sglang.srt.runtime_context import get_parallel
+
+    load = orig(self, force)
+    writer = self.load_snapshot_writer
+    # A load SGLang holds back to a later step leaves the writer's count above 0.
+    if (
+        load is None
+        and not get_parallel().tp_rank
+        and (writer is None or not writer.publish_counter)
+    ):
+        raise RuntimeError(
+            "this rank's load did not reach the DP controller, which dispatches by "
+            'it: the log\'s "load snapshot" warning names the error'
+        )
+    return load
+
+
+def _poll_loads(self) -> None:
+    """`ZmqShmLoadSnapshotReader._poll`, raising where SGLang only logs a load it
+    could not decode or store: the controller would go on dispatching by the
+    rank's last one."""
+    import zmq
+    from sglang.srt.managers.load_snapshot import (
+        ShmLoadSnapshotWriter,
+        snapshot_decoder,
+    )
+
+    latest = {}
+    while True:
+        try:
+            load = snapshot_decoder.decode(_recv(self._socket, zmq.NOBLOCK))
+        except zmq.Again:
+            break
+        latest[load.dp_rank] = load
+    for r, load in latest.items():
+        if r not in self._shm_writers:
+            self._shm_writers[r] = ShmLoadSnapshotWriter(
+                self._shm_path, self.dp_size, r
+            )
+        self._shm_writers[r].write(load)
+        # SGLang's reader answers None for a slot it cannot open or decode.
+        if self._shm_reader.read(r) != load:
+            raise RuntimeError(
+                f"DP rank {r}'s load does not read back from {self._shm_path}"
+            )
 
 
 def _controller_loop(self) -> None:

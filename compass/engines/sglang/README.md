@@ -61,6 +61,8 @@ most once every 20 ms.
 SGLang's `DPBudget.update_budget` skips a load whose timestamp equals the last
 one it took from that rank. A second load a rank publishes at the same simulated
 time therefore changes nothing if the controller has already taken the first.
+SGLang only logs a load it cannot send or read, and goes on dispatching by the
+loads it has; under a run the server exits with an error.
 
 ## The simulated serve
 

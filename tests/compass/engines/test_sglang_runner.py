@@ -145,6 +145,12 @@ def test_only_a_load_aware_method_moves_the_loads_onto_channels(
         (M + "load_snapshot.ZmqShmLoadSnapshotReader.__init__", "replace"): (
             plugin._load_reader
         ),
+        (M + "load_snapshot.ZmqShmLoadSnapshotReader._poll", "replace"): (
+            plugin._poll_loads
+        ),
+        (M + "scheduler.Scheduler.publish_load_snapshot", "around"): (
+            plugin._publish_load
+        ),
     }
     assert use_zmq == [True]
 

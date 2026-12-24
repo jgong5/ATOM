@@ -192,15 +192,86 @@ def test_a_rank_s_loads_reach_the_controller_on_its_channel(
         for k in range(burst):
             writer._socket.send(b"load %d" % k, zmq.NOBLOCK)
         with pytest.raises(zmq.Again):  # sent, and not yet released
-            reader._socket.recv(zmq.NOBLOCK)
+            plugin._recv(pull, zmq.NOBLOCK)
         controller.next_event(2.0)
-        read = [reader._socket.recv(zmq.NOBLOCK) for _ in range(burst)]
+        read = [plugin._recv(pull, zmq.NOBLOCK) for _ in range(burst)]
         assert read == [b"load %d" % k for k in range(burst)]
         with pytest.raises(zmq.Again):
-            reader._socket.recv(zmq.NOBLOCK)
+            plugin._recv(pull, zmq.NOBLOCK)
     finally:
         writer._socket.close()
         pull.close()
+
+
+@pytest.mark.parametrize(
+    "tp_rank, writer, load, raises",
+    [
+        (0, types.SimpleNamespace(publish_counter=0), "load", False),
+        (0, types.SimpleNamespace(publish_counter=1), None, False),  # held back
+        (0, types.SimpleNamespace(publish_counter=0), None, True),  # not sent
+        (0, None, None, True),  # not built
+        (1, None, None, False),
+    ],
+)
+def test_a_load_a_rank_cannot_send_stops_it(sglang, tp_rank, writer, load, raises):
+    sglang.tp_rank = tp_rank
+    scheduler = types.SimpleNamespace(load_snapshot_writer=writer)
+
+    def publish():
+        return plugin._publish_load(lambda self, force: load, scheduler, force=True)
+
+    if raises:
+        with pytest.raises(RuntimeError, match="load did not reach the DP controller"):
+            publish()
+    else:
+        assert publish() == load
+
+
+@pytest.mark.parametrize("fault", [None, "decode", "write", "read"])
+def test_a_load_the_controller_cannot_take_stops_it(sglang, fault):
+    slots = {}
+
+    def step(name):
+        if fault == name:
+            raise ValueError(name)
+
+    def decode(frame):
+        step("decode")
+        return types.SimpleNamespace(dp_rank=int(frame[:1]), reqs=int(frame[1:]))
+
+    def writer(path, dp_size, dp_rank):
+        def write(load):
+            step("write")
+            slots[dp_rank] = load
+
+        return types.SimpleNamespace(write=write)
+
+    loads = sys.modules["sglang.srt.managers.load_snapshot"]
+    loads.snapshot_decoder = types.SimpleNamespace(decode=decode)
+    loads.ShmLoadSnapshotWriter = writer
+    frames = [b"01", b"12", b"03"]
+
+    def recv(flags):
+        if not frames:
+            raise zmq.Again()
+        return frames.pop(0)
+
+    reader = types.SimpleNamespace(
+        _socket=types.SimpleNamespace(recv=recv),
+        _shm_path="shm",
+        dp_size=2,
+        _shm_writers={},
+        _shm_reader=types.SimpleNamespace(
+            read=lambda r: None if fault == "read" else slots[r]
+        ),
+    )
+    if fault is None:
+        plugin._poll_loads(reader)
+        assert {r: load.reqs for r, load in slots.items()} == {0: 3, 1: 2}
+        return
+    error = "does not read back from shm" if fault == "read" else fault
+    with pytest.raises((RuntimeError, ValueError), match=error):
+        plugin._poll_loads(reader)
 
 
 @pytest.mark.parametrize("load_aware", [True, False])
