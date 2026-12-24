@@ -49,6 +49,11 @@ with the point's instances, its candidate and the router's words:
 
 A missing input raises `SizeRefusal`, naming the side, its arguments and the
 input.
+
+`check_ceilings` refuses a start whose instance on a side cannot hold the
+longest prompt its caller's lanes send: the least ``max_pool_tokens`` its
+engines' block managers state (`overrides.write_ceiling`) below that prompt,
+with the line ATOM's frontend answers such a prompt with.
 """
 
 import argparse
@@ -68,7 +73,11 @@ from compass.engines.atom.drive import runfile
 from compass.engines.atom.kv import lmcache_offload, mooncake_store_server
 from compass.engines.atom.kv.lmcache_server import LMCacheRefusal, parse_server_flags
 from compass.engines.atom.kv.mooncake_store_server import MooncakeStoreRefusal
-from compass.engines.atom.runner.overrides import SIZE_PROBE, SIZE_RECORD
+from compass.engines.atom.runner.overrides import (
+    CEILING_RECORD,
+    SIZE_PROBE,
+    SIZE_RECORD,
+)
 
 #: The verdicts a point starts under on the step roofline alone, no law named.
 ROOFLINE = {"law": {}, records.ROOFLINE: {}}
@@ -137,6 +146,29 @@ def inputs(
     got["admission"] = _admission(point["instances"]["decode"], records, machine)
     got["transfer"] = _transfer(at, prefill)
     return got
+
+
+def check_ceilings(at: Path, point: dict, prompt: int) -> None:
+    """Refuse `point`, started in `at`, where a side's instance cannot hold a
+    `prompt`-token prompt: the least ``max_pool_tokens`` its engines wrote is
+    below it, refused with ATOM's frontend's line
+    (`api_server._validate_pool_capacity`), or its engines wrote none."""
+    from atom.entrypoints.openai.api_server import (
+        ContextLengthError,
+        _validate_pool_capacity,
+    )
+
+    written = [json.loads(p.read_text()) for p in at.glob("*" + CEILING_RECORD)]
+    for side, short in SIDES.items():
+        args = point["instances"][side]["args"]
+        held = [r["max_pool_tokens"] for r in written if r["side"] == short]
+        if not held:
+            why = f"the start wrote none; see {at}.log"
+            raise _refusal(side, args, "prompt ceiling", why)
+        try:
+            _validate_pool_capacity(prompt, min(held))
+        except ContextLengthError as refused:
+            raise _refusal(side, args, "prompt ceiling", str(refused)) from refused
 
 
 def _records(at: Path) -> dict[Path, dict]:
