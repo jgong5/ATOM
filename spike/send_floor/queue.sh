@@ -12,7 +12,7 @@
 #               IN/../tok5758/cc.token_ids, one per node, warmed by the runs before), ATOM_GC_THRESHOLD=10000,10,1000000
 #               and serve's --rare-full-gc (K2_RARE_FULL_GC=1, cells K2P); the store's file count before and after the
 #               run goes to the log: what the run encoded cold (jgong5/ATOM#5758)
-#   timing-cold the same with a store of the run's own, empty at its start (RUNS/TAG.tok)
+#   timing-cold the same with a store of the run's own, emptied at the start of every try (RUNS/TAG.tok)
 # Each run is pinned to CPUS (rootless podman has no cpuset controller here: everything `podman exec` starts inherits
 # the caller's CPU list), its siblings SIBS idle. After each run, spike/send_floor/result.py writes RUNS/TAG/result.json.
 # Environment: CONTAINER, CPUS, SIBS, LOCK, TREE (the measured tree, at its own path in the container), ATOMESH, IN, RUNS;
@@ -38,6 +38,7 @@ while read -r cell point setting tag to; do
     *) log "skip $tag: unknown setting $setting"; continue ;;
   esac
   for try in 1 2 3; do
+    [ "$setting" = timing-cold ] && { rm -rf "$tok"; mkdir -p "$tok"; }
     log "start $cell $point $setting $tag (try $try), load $(cut -d' ' -f1-3 /proc/loadavg)${tok:+, store $tok: $(find "$tok" -type f | wc -l) files}"
     flock "$LOCK" taskset -c "$CPUS" podman exec -w / -e CPUS="$CPUS" -e SIBS="$SIBS" -e ATOMESH="$ATOMESH" -e RUNS="$RUNS" -e IN="$IN" \
       ${SMOKE_S:+-e SMOKE_S="$SMOKE_S"} "${env[@]}" "$CONTAINER" nice -n 0 timeout "${to:-21600}" bash "$TREE/spike/timed.sh" "$cell" "$point" "$tag" \
