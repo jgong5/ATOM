@@ -18,9 +18,10 @@ result.py RUN [--sockmon FILE]: RUN/result.json from a finished spike/timed.sh r
     profiling_s      the graded profiling phase alone, "Phase profiling (profiling) started" to its "complete" (#4921's
                      spike/window.py on the run's aiperf.log)
 result.py --realsim REAL RUN...: each point's real over simulated wall time; REAL holds a line a point, "POINT
-    REAL_MIN OLD_SIM_MIN [REAL_WINDOW_MIN]": #823's real and K2's simulated minutes, both the client's launch to return
-    (warmup in, the deployment's startup out; the reals' driver.log and K2's k2_runs logs), and, when given, the real's
-    #4921 window (warmup start to profiling complete, from its aiperf.log).
+    REAL_MIN OLD_SIM_MIN [REAL_WINDOW_MIN]": #823's real and K2's simulated minutes, both the client's whole run (warmup
+    in, the deployment's startup out; each real's aiperf.log spans 0.4 to 0.7 min less, from client start through the
+    window), and, when given, the real's #4921 window (warmup start to profiling complete, from its aiperf.log), which
+    prints beside the run's own window (RUN/result.json window_s) as a second ratio, the client's start-up out.
 result.py --table RUN...: the PR's table, one row per point and setting; each setting's round k against that point's
     default of round k (tags end in _r<k>; a round's runs share one host and one set of CPUs); then one line a run.
 """
@@ -252,9 +253,9 @@ def realsim(real, runs):
         rows[x["point"]] = x
     print(
         "| point | real, #823 (min) | simulated at the tip, client wall (min) | real / simulated | #824: real / "
-        "simulated, K2 at a9d2c1ab4 (min) | simulated profiling phase (min) | host, CPUs |"
+        "simulated, K2 at a9d2c1ab4 (min) | window, real / simulated (s) | simulated profiling phase (min) | host, CPUs |"
     )
-    print("|" + "---|" * 7)
+    print("|" + "---|" * 8)
     for point in sorted(rows, key=lambda p: int(p.lstrip("c"))):
         x, rl = rows[point], reals.get(point)
         cw = x.get("client_wall_s")
@@ -262,8 +263,13 @@ def realsim(real, runs):
         ratio = f"{rl[0] / (cw / 60):.2f}" if rl and cw else "-"
         old = f"{rl[0] / rl[1]:.2f} ({rl[0]} / {rl[1]})" if rl else "-"
         prof = f"{x['profiling_s'] / 60:.1f}" if x.get("profiling_s") else "-"
+        win = (
+            f"{rl[2] * 60 / x['window_s']:.2f} ({rl[2] * 60:.0f} / {x['window_s']:.0f})"
+            if rl and len(rl) > 2 and x.get("window_s")
+            else "-"
+        )
         print(
-            f"| {point} | {rl[0] if rl else '-'} | {sim} | {ratio} | {old} | {prof} | {x['host']}, {x['cpus']} |"
+            f"| {point} | {rl[0] if rl else '-'} | {sim} | {ratio} | {old} | {win} | {prof} | {x['host']}, {x['cpus']} |"
         )
 
 
