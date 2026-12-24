@@ -4,7 +4,9 @@
 # package (IN/k2pkg/law_store; K2_TOKENS, default its four "P-step D-step P-host D-host") or else IN/k2/store with every
 # --step-linear and --host-laws word of IN/k2/points/*.json. Writes IN/laws/K2.env (OLD=NEW a line, k2cmd.py) and
 # IN/laws/K2.tokens (the new tokens in the old ones' order, the launcher's LAWS). The source is read only (a copy is
-# re-keyed). ENGINE_TERMS, HOST_TERMS and STEP_TERMS pass to rekey.py when a refusal asks for them.
+# re-keyed). From the package, each host entry's flydsl_signature stalls (K2's first compiles, fitted under its aiter)
+# leave the copy before the re-key, by the Ruling (b) on #5671. ENGINE_TERMS, HOST_TERMS and STEP_TERMS pass to
+# rekey.py when a refusal asks for them.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); T=$(cd "$HERE/../.." && pwd); IN=${IN:?}
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$T
@@ -31,6 +33,20 @@ sys.exit(f"k2laws: stacks {s}") if len(s) != 1 else print(s.pop())' "$SRC")
 echo "tree $T ($(git -C "$T" rev-parse HEAD)), ATOM digest $D, store $SRC, stack '$STACK', step ${STEPS//,/ }, host ${HOSTS//,/ }"
 rm -rf "$IN/laws/K2" /tmp/rekey_K2; mkdir -p "$IN/laws"; cp -a "$SRC" /tmp/rekey_K2
 find /tmp/rekey_K2 -xtype l -print -delete | sed 's/^/dropped dangling link: /'
+if [ -d "$IN/k2pkg" ]; then  # the Ruling (b) on #5671: K2's first compiles go unpriced, their host term out of the copy
+  python3 -I - /tmp/rekey_K2 <<'PY'
+import glob, json, sys
+for f in sorted(glob.glob(f"{sys.argv[1]}/host_laws/*/params*.json")):
+    p = json.load(open(f))
+    for k, v in list(p.get("stalls", {}).items()):
+        if v.get("key") == "flydsl_signature":
+            print(f"unpriced first compiles: {f.split('/')[-2][-12:]} stalls.{k} {json.dumps(v)[:300]}")
+            del p["stalls"][k]
+    if p.get("stalls") == {}:
+        del p["stalls"]
+    json.dump(p, open(f, "w"), indent=1)
+PY
+fi
 (cd / && python3 "$T/scripts/compass/pair/rekey.py" /tmp/rekey_K2 "$IN/laws/K2" "$D" "$STACK" ${STEPS//,/ } -- ${HOSTS//,/ }) |
   tee "$IN/laws/K2.rekey.log"
 rm -rf /tmp/rekey_K2
