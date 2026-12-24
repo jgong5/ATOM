@@ -571,6 +571,18 @@
    "mechanism_why": "the engine core's sleep runs on its LP's clock, so the wait ends at the first look past the notice's arrival"
   },
   {
+   "id": "compass/engines/vllm/plugin.py::_answered.answered::asyncio.wait({answer, reader}, return_when=asyncio.FIRST_COMPLETED)::event_wait#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_answered.answered",
+   "call": "asyncio.wait",
+   "expr": "asyncio.wait({answer, reader}, return_when=asyncio.FIRST_COMPLETED)",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "a simulated vLLM API server waits for an engine core's answer to a utility call, or for the task that reads the engine cores' output to end, as it does once one dies",
+   "mechanism": "K9",
+   "mechanism_why": "the server's startup makes these calls, the last of them the one that starts the run: outside the simulated window"
+  },
+  {
    "id": "compass/engines/vllm/plugin.py::_charge.execute_model::before.output.result()::event_wait#0",
    "file": "compass/engines/vllm/plugin.py",
    "symbol": "_charge.execute_model",

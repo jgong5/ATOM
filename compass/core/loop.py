@@ -1318,6 +1318,15 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             return self.rt.read_clock()
         return self.ended[0] + super().time() - self.ended[1]
 
+    def run_forever(self) -> None:
+        try:
+            super().run_forever()
+        except Exception:
+            if self.ended is None and not self.rt.in_run:
+                # A refusal ended the run: what it tears down runs on wall time.
+                self.ended = (self.rt.now, super().time())
+            raise
+
     def finish(self, end: float) -> None:
         """The run ended at LP time `end`: at the ``+inf`` grant, or at a stop."""
         self.ended = (end, super().time())
@@ -1493,7 +1502,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         for sig, handler in self.handlers_before.items():
             if handler is not None:  # None: not installed from Python
                 signal.signal(sig, handler)
-        if self.stopped is None:
+        # An error already on its way out says why the run ended.
+        if self.stopped is None and not isinstance(sys.exc_info()[1], Exception):
             self.rt.close()
 
     def hand_over(self) -> bool:
