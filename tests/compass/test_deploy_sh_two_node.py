@@ -251,11 +251,9 @@ def test_a_deployment_that_fails_stops_the_decode_through_its_prefix(
     assert done.returncode == 1
     assert "deploy: router exited before it answered" in done.stderr
     pid = int((d / "decode.pid").read_text())
-    assert _on(tmp_path)[1:] == [f"node-b kill -TERM {pid}"]
-    for _ in range(100):
-        if (d / "decode" / "run.json").exists():
-            break
-        time.sleep(0.1)
+    _, stop, wait = _on(tmp_path)
+    assert stop == f"node-b kill -TERM {pid}"
+    assert wait.endswith(f" tail --pid={pid} -f /dev/null")
     assert (d / "decode" / "run.json").exists()
 
 
@@ -310,12 +308,11 @@ def test_a_stop_before_the_decode_wrote_its_pid_still_reaches_it_there(
     script.send_signal(signal.SIGTERM)
     script.communicate(timeout=60)
 
-    for _ in range(100):  # the prefix runs the command late
-        if (d / "decode.pid").exists():
-            break
-        time.sleep(0.1)
+    # The prefix ran the command late, and the script waited for it.
     pid = int((d / "decode.pid").read_text())
-    assert _on(tmp_path) == [f"node-b bash {d}/decode.sh", f"node-b kill -TERM {pid}"]
+    *ran, wait = _on(tmp_path)
+    assert ran == [f"node-b bash {d}/decode.sh", f"node-b kill -TERM {pid}"]
+    assert wait.endswith(f" tail --pid={pid} -f /dev/null")
     assert _gone(pid)
 
 
