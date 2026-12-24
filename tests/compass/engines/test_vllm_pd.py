@@ -228,6 +228,32 @@ def test_reads_ordered_after_the_compute_stream_start_at_the_step_befores_end(
     assert d.rt.now == 8 * U
 
 
+@pytest.mark.parametrize("ordered, notice, end", [(False, 9, 10), (True, 10, 11)])
+@pytest.mark.parametrize("inline", [False, True])
+def test_the_reads_of_a_deeper_queue_keep_its_order(side, inline, ordered, notice, end):
+    """Ordered reads wait for each of the two steps ahead, 4 units, and what is
+    dispatched behind them, a step with no tokens too, waits for them."""
+    d = side("engine-D", inline=inline)
+    outputs = [
+        d.step(2),
+        d.step(2),
+        d.step(1, {"a": (0, 2)}, ordered=True),
+        d.step(0, {"gone": (0, 0)}),
+        d.step(1, {"b": (0, 1)}, ordered=ordered),
+    ]
+    for output in outputs:
+        output()
+    sends = [(name, at / U) for name, _, at in d.rt.sends]
+    assert sends == [("a", 7), ("gone", 7), ("b", notice)]
+    assert d.rt.now == end * U
+
+
+def test_a_steps_reads_from_two_prefill_ranks_do_not_share_a_link(side):
+    d = side("engine-dp0-D", dp=2)
+    d.step(1, {"a": (0, 4), "b": (1, 3)})()
+    assert d.rt.now == 6 * U  # the longer read's latency and 4 blocks, the step
+
+
 def test_a_read_of_no_block_releases_as_its_steps_reads_start(side):
     d = side("engine-D")
     d.step(1, {"a": (0, 2)})()
@@ -305,6 +331,22 @@ def test_the_table_holds_both_sides_and_the_router():
     assert kv.ADDRESS not in runfile.configuration(_run(2))
 
 
+def test_the_decode_side_keeps_its_own_hops():
+    own = {"ipc_s": 2.0**-13, "ipc_out_s": 2.0**-12, "stream_s": 2.0**-10}
+    run = _run(ipc_out_s=2.0**-15, stream_s=2.0**-8, decode_hops=own)
+    table, _ = compass.engines.topology(run)
+    channels = {
+        "frontend-P->engine-P:request#dp0": IPC,
+        "engine-P->frontend-P:output#dp0": 2.0**-15,
+        "frontend-D->engine-D:request#dp0": own["ipc_s"],
+        "engine-D->frontend-D:output#dp0": own["ipc_out_s"],
+        "router->traffic:stream": own["stream_s"]
+        + run["router_s"]
+        - run["router_in_s"],
+    }
+    assert {name: table.lookahead(name) for name in channels} == channels
+
+
 def test_each_process_runs_its_sides_lp(monkeypatch):
     run = _run(2, decode_data_parallel_size=1)
     monkeypatch.setenv(kv.SIDE, "P")
@@ -327,8 +369,10 @@ def test_a_table_with_no_such_side_is_refused(run, match):
         compass.engines.topology({"engine": "vllm"} | run)
 
 
-def _args(role="kv_producer", dp=1, connector=kv.CONNECTOR, path=None):
-    config = NS(kv_role=role, kv_connector=connector, kv_connector_module_path=path)
+def _args(role="kv_producer", dp=1, connector=kv.CONNECTOR, path=None, mode="READ"):
+    config = NS(
+        kv_role=role, kv_connector=connector, kv_connector_module_path=path, mode=mode
+    )
     return NS(kv_transfer_config=config, data_parallel_size=dp)
 
 
@@ -350,11 +394,19 @@ def test_a_server_takes_its_side_from_its_role(monkeypatch):
         (_run(), _args(path="mine"), "no kv_connector_module_path"),
         (_run(2), _args(), "states 2: serve at its DP width"),
         ({}, _args(), "no router_s"),
+        (_run(), _args(mode="WRITE"), "WRITE mode"),
     ],
 )
 def test_a_server_of_no_side_is_refused(run, args, match):
     with pytest.raises(ValueError, match=match):
         kv.serve_side(run, args)
+
+
+def test_a_server_with_no_notice_address_is_refused():
+    run = _run()
+    del run[kv.ADDRESS]
+    with pytest.raises(KeyError, match=kv.ADDRESS):
+        kv.serve_side(run, _args())
 
 
 SERVE = {
@@ -369,15 +421,15 @@ SERVE = {
 
 
 @pytest.mark.parametrize("link", [SERVE, {"nic_bandwidth_bytes_per_s": 1e9}])
-def test_a_fitted_link_is_refused(link):
+def test_a_server_on_a_fitted_link_is_refused(link):
     with pytest.raises(ValueError, match="fitted to ATOM's transfers"):
-        kv.link_model(_run(kv_link="inter_node", link=link))
+        kv.serve_side(_run(kv_link="inter_node", link=link), _args())
 
 
-def test_atoms_call_law_is_refused(monkeypatch):
+def test_a_server_under_atoms_call_law_is_refused(monkeypatch):
     monkeypatch.setenv(kv.CALL_LAW, "gap")
     with pytest.raises(ValueError, match=kv.CALL_LAW):
-        kv.link_model(_run())
+        kv.serve_side(_run(), _args())
 
 
 def test_unequal_tp_is_refused(side):
@@ -421,9 +473,10 @@ def vllm(monkeypatch):
     planted = {
         f"{V1}.base": NS(KVConnectorBase_V1=Base, KVConnectorRole=Role),
         f"{V1}.moriio.moriio_connector": NS(
-            MoRIIOConnector=MoRIIOConnector,
-            MoRIIOMode=Mode,
-            get_moriio_mode=lambda config: Mode[config],
+            MoRIIOConnector=MoRIIOConnector, MoRIIOMode=Mode
+        ),
+        f"{V1}.moriio.moriio_common": NS(
+            MoRIIOMode=Mode, get_moriio_mode=lambda config: Mode[config.mode]
         ),
         "vllm.distributed.kv_transfer.kv_connector.factory": factory,
         "vllm.v1.outputs": NS(
@@ -438,11 +491,10 @@ def vllm(monkeypatch):
             module = ModuleType(name)
     monkeypatch.setattr(kv, "standin", kv.standin.__wrapped__)
 
-    def connector(role="SCHEDULER", mode="READ", dp_rank=0):
+    def connector(role="SCHEDULER", dp_rank=0):
         kv.install()
         made = factory.KVConnectorFactory._registry[kv.CONNECTOR]()
         config = NS(
-            kv_transfer_config=mode,
             parallel_config=NS(data_parallel_index=dp_rank, data_parallel_rank=0),
         )
         return made(config, Role[role], None)
@@ -474,11 +526,10 @@ def test_a_read_names_the_prefill_rank_that_holds_its_kv(vllm, finished):
     assert metadata.producers == {"allocated": 1, "aborted": 1}
 
 
-def test_the_worker_half_is_nothing_and_write_mode_is_refused(vllm):
+def test_the_worker_half_is_nothing(vllm):
     worker = vllm("WORKER")
     assert worker.connector_worker is None and worker.connector_scheduler is None
-    with pytest.raises(ValueError, match="WRITE mode"):
-        vllm(mode="WRITE")
+    assert worker.mode.name == "READ"
 
 
 def test_sent_blocks_are_freed_in_the_order_their_requests_finished(vllm):

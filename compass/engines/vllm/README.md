@@ -101,16 +101,18 @@ Beside a one-instance run's keys, the run file states:
 
 vLLM's own MoRI-IO scheduler runs on both sides, and no KV moves (`kv.py`). A decode
 step's reads start together, at the step's dispatch or the last read's end, the
-later, each at the link's latency and bandwidth. The step starts at their last end or
-the end of the step before, the later. At TP1 without DP vLLM runs the worker in the
-engine core, so the reads hold the engine core too. Prefill keeps a request's blocks
-until its `kv_read_done` arrives, and reports it sent with the first step that ends
-at or after that.
+later (where vLLM orders them after its compute stream, no earlier than the end of
+the step before), each at the link's latency and bandwidth. The step starts at their
+last end or the end of the step before, the later. At TP1 without DP vLLM runs the
+worker in the engine core, so the reads hold the engine core too. Prefill keeps a
+request's blocks until its `kv_read_done` arrives, and reports it sent with the first
+step that ends at or after that.
 
 A prefill-decode run refuses WRITE mode, another connector, a side served at a DP width
 other than the run file's, unequal TP widths, `COMPASS_KV_CALL_LAW`, and a link
 that states `serve_*` fields or `nic_bandwidth_bytes_per_s`, which are fitted to
-ATOM's transfers.
+ATOM's transfers. `vllm serve` refuses each of these before it loads the model, except
+unequal TP widths: no server knows the other side's until a decode step reads from it.
 
 ## The topology
 

@@ -51,7 +51,8 @@ def side(run: dict) -> str | None:
 
 def serve_side(run: dict, args) -> None:
     """Set `SIDE` for the server that ``vllm serve`` starts from `args`, refused
-    where they do not serve a side of the run `run`."""
+    where they do not serve a side of the run `run`, or its link is not priced:
+    here a refusal ends the server before it loads the model."""
     config = args.kv_transfer_config
     if "router_s" not in run:
         if config is not None:
@@ -76,6 +77,16 @@ def serve_side(run: dict, args) -> None:
             f"side {own} serves at --data-parallel-size {args.data_parallel_size} "
             f"and the run file states {width(run, own)}: serve at its DP width"
         )
+    from vllm.distributed.kv_transfer.kv_connector.v1.moriio import moriio_common
+
+    mode = moriio_common.get_moriio_mode(config)
+    if mode != moriio_common.MoRIIOMode.READ:
+        raise ValueError(
+            f"MoRI-IO's {mode.name} mode: the vLLM adapter simulates its "
+            'READ mode, kv_connector_extra_config {"read_mode": true}'
+        )
+    link_model(run)
+    pair_address(run, 0)
     os.environ[SIDE] = own
 
 
@@ -100,18 +111,11 @@ def standin() -> type:
         """MoRI-IO's connector with no worker half."""
 
         def __init__(self, vllm_config, role, kv_cache_config) -> None:
-            config = vllm_config.kv_transfer_config
-            mode = moriio_connector.get_moriio_mode(config)
-            if mode != moriio_connector.MoRIIOMode.READ:
-                raise ValueError(
-                    f"MoRI-IO's {mode.name} mode: the vLLM adapter simulates its "
-                    'READ mode, kv_connector_extra_config {"read_mode": true}'
-                )
             if role == KVConnectorRole.SCHEDULER:
                 super().__init__(vllm_config, role, kv_cache_config)
             else:
                 KVConnectorBase_V1.__init__(self, vllm_config, role, kv_cache_config)
-                self.mode = mode
+                self.mode = moriio_connector.MoRIIOMode.READ
                 self.connector_scheduler = self.connector_worker = None
             self.dp_rank = vllm_config.parallel_config.data_parallel_index
 
@@ -161,6 +165,12 @@ def link_model(run: dict) -> TransferModel:
     return model
 
 
+def pair_address(run: dict, pair: int) -> str:
+    """The address rank pair `pair` meets at, pairs in decode rank order."""
+    head, _, port = run[ADDRESS].rpartition(":")
+    return f"{head}:{int(port) + pair}"
+
+
 class Transfers:
     """An engine core's end of its side's ``kv_read_done`` channels, and on the
     decode side the links its reads move on: one per prefill rank, which stands
@@ -180,17 +190,15 @@ class Transfers:
         self.pushes: dict[int, clock.WrappedSocket] = {}
         self.pulls: list[clock.WrappedSocket] = []
         model = link_model(run)
-        head, _, port = run[ADDRESS].rpartition(":")
         decode, prefill = engines(run, "D"), engines(run, "P")
         pairs = itertools.product(range(len(decode)), range(len(prefill)))
         for k, (d, p) in enumerate(pairs):
             if rt.me.name not in (decode[d], prefill[p]):
                 continue
-            address = f"{head}:{int(port) + k}"
             tag = "" if len(decode) == len(prefill) == 1 else f"#dp{d}.dp{p}"
             pull = rt.me.name == prefill[p]
             raw = zmq.Context.instance().socket(zmq.PULL if pull else zmq.PUSH)
-            (raw.bind if pull else raw.connect)(address)
+            (raw.bind if pull else raw.connect)(pair_address(run, k))
             sock = clock.WrappedSocket(
                 rt, raw, clock.channel_of(rt, f"{KV_READ_DONE}{tag}")
             )

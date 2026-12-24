@@ -450,7 +450,6 @@ class _Step:
     start: float  # it starts no earlier: its dispatch, then its reads' last end
     end: float | None = None
     output: Future | None = None
-    reads: object = None  # connector metadata whose reads wait for the step before
 
 
 def _charge(
@@ -468,12 +467,15 @@ def _charge(
     With `transfers`, a prefill-decode run's, a step also starts after the KV
     reads its connector metadata names. They start at its dispatch, or, where
     the metadata orders them after the compute stream, at the end of the step
-    before. The worker waits for them before it runs the step, so an `inline`
-    executor, which runs its worker in the engine core, holds the engine core
-    until the last ends. A step's output carries the KV sends that ended by
-    its end; one with no tokens to run, by its dispatch.
+    before. The worker waits for them before it takes the next step, whose reads
+    start no earlier than theirs end, and an `inline` executor, which runs its
+    worker in the engine core, holds the engine core until then. A step's output
+    carries the KV sends that ended by its end; one with no tokens to run, by its
+    dispatch.
     """
     steps: collections.deque[_Step] = collections.deque()
+    # Each step whose reads have not started, its metadata, and the step they wait for.
+    waiting: collections.deque[tuple[_Step, object, _Step]] = collections.deque()
     finish = -math.inf
     execute, sample = executor.execute_model, executor.sample_tokens
 
@@ -492,8 +494,9 @@ def _charge(
             rt.advance_to(end)
         if transfers is None:
             return output
-        if steps and steps[0].reads is not None:
-            steps[0].start = transfers.read(steps[0].reads, end)
+        while waiting and waiting[0][2].end is not None:
+            step, reads, _ = waiting.popleft()
+            step.start = transfers.read(reads, max(step.start, end))
         return kv.reported(output, transfers.sent())
 
     def whole(out, then):
@@ -505,13 +508,15 @@ def _charge(
         sent = []
         if transfers is not None:
             reads = scheduler_output.kv_connector_metadata
-            if steps and reads.order_reads_after_compute_stream:
-                if inline:
-                    before = steps[-1]
-                    step.start = settle(before, before.output.result().seconds)
-                else:
-                    step.reads = reads
-            if step.reads is None:
+            ordered = steps and reads.order_reads_after_compute_stream
+            if inline and ordered:
+                for before in steps:
+                    end = settle(before, before.output.result().seconds)
+                step.start = max(step.start, end)
+            if not inline and (ordered or waiting):
+                after = steps[-1] if ordered else waiting[-1][2]
+                waiting.append((step, reads, after))
+            else:
                 step.start = transfers.read(reads, step.start)
             if inline and step.start > rt.now:
                 rt.advance_to(step.start)

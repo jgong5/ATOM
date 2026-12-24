@@ -1187,8 +1187,8 @@ handshake are not priced: like the cold first forward, they are one-off costs be
 first transfer.
 
 **vLLM's stand-in**, `compass/engines/vllm/kv.py`. Under a run the general plugin
-rebinds the `MoRIIOConnector` entry of `KVConnectorFactory._registry` to it; it refuses
-WRITE mode. It subclasses `MoRIIOConnector`, keeps `MoRIIOConnectorScheduler` unchanged,
+rebinds the `MoRIIOConnector` entry of `KVConnectorFactory._registry` to it; WRITE mode
+is refused as `vllm serve` dispatches, before the model loads. It subclasses `MoRIIOConnector`, keeps `MoRIIOConnectorScheduler` unchanged,
 and replaces `MoRIIOConnectorWorker`. In READ mode the scheduler half opens no socket,
 and its `request_finished` builds the `kv_transfer_params` that `validate_decode_kv`
 checks, so they stay exact. The worker half does nothing: a worker holds no clock, so
