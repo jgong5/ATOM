@@ -409,6 +409,15 @@ def test_a_server_with_no_notice_address_is_refused():
         kv.serve_side(run, _args())
 
 
+@pytest.mark.parametrize("role", kv.ROLES)
+def test_each_side_refuses_a_notice_address_of_port_0(monkeypatch, role):
+    monkeypatch.setenv(kv.SIDE, "")
+    with pytest.raises(ValueError, match=f"^{kv.ADDRESS} is .*:0', not .* port from 1"):
+        kv.serve_side(_run(**{kv.ADDRESS: "tcp://127.0.0.1:0"}), _args(role))
+    kv.serve_side(_run(**{kv.ADDRESS: "tcp://127.0.0.1:1"}), _args(role))
+    assert kv.side(_run()) == kv.ROLES[role]
+
+
 SERVE = {
     "serve_chunk_bytes": 1024,
     "serve_call_bandwidth_bytes_per_s": 1e9,
