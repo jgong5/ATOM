@@ -217,7 +217,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # run_tests --compile FILE...: one process that collects FILE... alone under
     # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only.
     run_tests() {
-        local rc desel xml a prev= scope=(tests/ "${IGN[@]}") envs=()
+        local rc desel xml a own= scope=(tests/ "${IGN[@]}") envs=()
         if [ "$1" = --alone ]; then
             shift
             scope=("$@")
@@ -235,10 +235,9 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             -p no:cacheprovider --junitxml="$xml" "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
         rc=${PIPESTATUS[0]}
         for a in "${OWN[@]}"; do
-            case $prev in --junitxml | --junit-xml) cp -- "$a" "$xml" ;; esac
-            case $a in --junitxml=* | --junit-xml=*) cp -- "${a#*=}" "$xml" ;; esac
-            prev=$a
+            [[ $a != --junitxml=* ]] || own=${a#*=}
         done
+        [ -z "$own" ] || cp -- "$own" "$xml"
         printf '\npytest: rc=%s\n' "$rc"
         if [ "$rc" -eq 5 ]; then
             printf 'pytest: no test collected from %s\n' "$*"
@@ -246,6 +245,17 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             RC=$rc
         fi
     }
+    # The report path pytest would take from PYTEST_ADDOPTS and the caller's
+    # arguments, expanded as pytest expands it, goes last in ARGS, where it wins.
+    REPORT=$(python -c '
+import argparse, os, shlex, sys
+p = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+p.add_argument("--junitxml", "--junit-xml", default="")
+args = shlex.split(os.environ.get("PYTEST_ADDOPTS", "")) + sys.argv[1:]
+path = p.parse_known_args(args)[0].junitxml
+print(os.path.expanduser(os.path.expandvars(path)))
+' "${ARGS[@]}")
+    [ -z "$REPORT" ] || ARGS+=(--junitxml="$REPORT")
     compass_own "" "$LOGS/t0"
     # The cc-traces smoke replays turns longer than the slice model's context,
     # so in the GPU container it runs alone, as gate_gpu.sh runs it.
@@ -331,7 +341,8 @@ for line in sys.stdin:
     [ -z "$CARGO" ] || finish 96 "$(tr '\n' ' ' <<<"$CARGO")skipped, cargo cannot resolve atomesh's crates here; see scripts/compass/README.md"
     # A selected file none of whose tests ran, one of them for want of a GPU, gets
     # a SKIPPED line of its own: pytest's names the helper that raised the skip.
-    # The junit reports name the file, a module-level skip's under `name`.
+    # The junit reports name the file, a module-level skip's under `name`. A skip's
+    # text is `path:line: reason`, or `(path, line, reason)` at module level.
     python - "$LOGS" "${RUN[@]}" >>"$LOG" <<'PY' || finish 94 "a junit report could not be read; see above"
 import glob, re, sys
 import xml.etree.ElementTree as ET
@@ -346,7 +357,8 @@ for path in run:
         if ((c.get("classname") or c.get("name")) + ".").startswith(module)
     ]
     ran = any(s is None or s.get("type") == "pytest.xfail" for s in skips)
-    if not ran and any(re.search(r"\bGPUs?\b", s.text) for s in skips):
+    reason = r"(:|, )\d+[:,] .*\bGPUs?\b"
+    if not ran and any(re.search(reason, s.text, re.S) for s in skips):
         print(f"SKIPPED {path}: every test skipped, for want of a driver")
 PY
     if [ -n "$NO_DRIVER_RUN" ]; then

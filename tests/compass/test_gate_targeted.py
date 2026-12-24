@@ -408,6 +408,37 @@ def test_a_file_whose_every_test_skipped_for_a_gpu_is_not_run_here(
     assert (f"not run here: {path};" in out.stdout) == (rc == 98), out.stdout
 
 
+@pytest.mark.parametrize("skip", ["test", "module"])
+def test_a_checkout_under_a_directory_named_gpu_gives_no_gpu_skip(tmp_path, skip):
+    tree = _tree(tmp_path / "GPU" / "ATOM")
+    module = "import pytest\n\npytest.skip('needs jq', allow_module_level=True)\n"
+    text = SKIP.format("jq") if skip == "test" else module
+    (tree / "tests" / "test_jq.py").write_text(text)
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_jq.py"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "1 skipped" in out.stdout, out.stdout
+
+
+def test_each_skipped_file_is_named_from_its_own_processs_report(tree):
+    """`test_a.py` and `test_b.py` skip in two processes; `test_a2.py`, whose
+    name starts as `test_a.py`'s does, runs in a third."""
+    files = ["tests/test_a.py", "tests/test_a2.py", "tests/test_b.py"]
+    for name in files:
+        (tree / name).write_text(SKIP.format("a GPU"))
+    (tree / files[1]).write_text(FILES["tests/test_ok.py"])
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, *files))
+    assert out.returncode == 98 and "== process 3 of 3" in out.stdout, out.stdout
+    assert f"not run here: {files[0]} {files[2]};" in out.stdout, out.stdout
+
+
+def test_a_process_that_exits_0_with_no_report_fails_the_gate(tree):
+    (tree / "tests" / "test_exit.py").write_text(
+        "import os\n\n\ndef test_exit():\n    os._exit(0)\n"
+    )
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_exit.py"))
+    assert out.returncode == 94, out.stdout + out.stderr
+
+
 @pytest.mark.parametrize("gpu", [False, True])
 def test_a_selected_files_cargo_skip_refuses_with_96(tree, gpu):
     env = {"ATOM_COMPASS_SLICE_MODEL": "/m"} if gpu else {}
@@ -665,6 +696,29 @@ def test_each_process_writes_its_own_junit_and_basetemp(tree, tmp_path):
     assert len(temps) == 2 and len(set(temps.values())) == 2, temps
 
 
+@pytest.mark.parametrize(
+    "args, addopts",
+    [
+        (["--junitxml=~/own.xml"], ""),
+        (["--junit-xml", "$HOME/own.xml"], ""),
+        (["--junitxml", "own.xml"], ""),
+        ([], "--junitxml=own.xml"),
+        ([], "-q --junit-xml '~/own.xml'"),
+        (["--junitxml=own.xml"], "--junitxml=unused.xml"),
+    ],
+    ids=["tilde", "variable", "space", "addopts", "addopts-tilde", "both"],
+)
+def test_a_callers_report_is_written_where_pytest_would_write_it(tree, args, addopts):
+    lst, _ = _recording(tree)
+    env = {"HOME": str(tree), "PYTEST_ADDOPTS": addopts, "COMPASS_GATE_JOBS": "2"}
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=lst, **env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    files = sorted(tree.rglob("*.xml*"))
+    assert files == [tree / "own.xml", tree / "own.xml.shard2"], files
+    cases = [c.get("name") for f in files for c in ET.parse(f).iter("testcase")]
+    assert sorted(cases) == ["test_a", "test_b", "test_c"], cases
+
+
 @pytest.mark.parametrize("jobs", ["0", "four"])
 def test_a_job_count_that_is_not_a_count_is_refused(tree, jobs):
     lst, ran = _recording(tree)
@@ -743,7 +797,10 @@ def _mesh(tree, *changed, metadata=0, test=0):
         ([ROUTING, LOADS], "--test compass_loads_test --test routing_tests"),
         ([f"{MESH_DIR}/src/lib.rs", LOADS], "--tests"),
         ([f"{MESH_DIR}/tests/routing/cache.rs"], "--tests"),
-        ([f"{MESH_DIR}/tests/gone_test.rs", f"{MESH_DIR}/tests/ext_proc_gone.rs"], None),
+        (
+            [f"{MESH_DIR}/tests/gone_test.rs", f"{MESH_DIR}/tests/ext_proc_gone.rs"],
+            None,
+        ),
         (["atom/x.py"], None),
     ],
     ids=["test", "two-tests", "source-and-test", "test-module", "deleted", "no-mesh"],
