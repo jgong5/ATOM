@@ -11,9 +11,10 @@
 #
 # `pd` serves a prefill and a decode server behind atomesh, both at the width
 # the third argument names, or at DP1 and DP2 for `dp1dp2`; without one, the
-# four in turn, each printing its own line, and exits 0 only when all did. It
+# four in turn, each printing its own line, and exits 0 only when all did. A
+# layout exits 1 when DIGESTS_EQUAL is 0 or UNHOOKED_TIME_READS is not. It
 # takes ATOMESH, an atomesh executable on this host, clean and with this tree's
-# router source.
+# router source, which it compares by git, so the tree must be a git checkout.
 #
 # Runs on the docker host. The container is MVP_CONTAINER (default
 # compass_mvp_<engine>), made by mvp_env.sh when absent; one present must
@@ -60,6 +61,8 @@ mkdir -p "$out"
 name=${MVP_CONTAINER:-compass_mvp_$engine}
 if [ "$config" = pd ]; then
     : "${ATOMESH:?ATOMESH names an atomesh executable on this host}"
+    [ "$(git -C "$root" rev-parse --show-toplevel)" = "$root" ] ||
+        { echo "mvp: pd compares ATOMESH's router source by git, and $root is not a git checkout" >&2; exit 1; }
     if [ -z "$layout" ]; then
         trap - EXIT # each layout prints its own line
         rc=0
@@ -215,6 +218,13 @@ print(json.dumps({c.name: table.lookahead(c.name) for c in table.channels_from(L
 fi
 mvp_aiperf "$work/model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -m aiperf >aiperf.log 2>&1
 rc=$?
+((rc == 0)) || echo "mvp: aiperf exited $rc, see $dir/aiperf.log" >&2
+# The router serves until this script stops it.
+if (($# == 2)) && ! kill -0 "${pid[router]}" >>kill.log 2>&1; then
+    wait "${pid[router]}"
+    echo "mvp: router exited $? under load, see $dir/router.log" >&2
+    rc=$((rc ? rc : 1))
+fi
 mvp_left "$wait_s" "${servers[@]}" authority || rc=$((rc ? rc : $?))
 [ -f step_table.txt ] || { echo "mvp: no step table in $dir" >&2; rc=$((rc ? rc : 1)); }
 exit $rc
@@ -230,3 +240,4 @@ done
 digests=$(cd "$out" && sha256sum run1/step_table.txt run2/step_table.txt)
 echo "$digests"
 [ "$(cut -d' ' -f1 <<<"$digests" | uniq | wc -l)" != 1 ] || equal=1
+[ "$config" != pd ] || { [ "$equal" = 1 ] && [ "$unhooked" = 0 ]; } || exit 1

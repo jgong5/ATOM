@@ -84,12 +84,14 @@ ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/mvp.sh sglang 
 The same check of a prefill and a decode server behind atomesh. The third
 argument is the width of both servers; `dp1dp2` is a DP1 prefill with a DP2
 decode. Without it the four run in turn, each into `OUT/<layout>` and with its
-own `MVP_RC` line, and the script exits 0 only when all four do. vLLM's pair
+own `MVP_RC` line, and the script exits 0 only when all four do. A layout exits
+1 when `DIGESTS_EQUAL` is 0 or `UNHOOKED_TIME_READS` is not 0. vLLM's pair
 moves its KV over MoRI-IO in read mode, the one vLLM flow Compass simulates.
 The router runs as a process of the simulation, and its hop times in the run
 file are stated, not measured. A process that leaves before the pair is up fails
 the run, which names it (`prefill`, `decode`, `router` or `authority`) and its
-exit code. So does a server or authority still up `WAIT_S` after aiperf.
+exit code. So do a failed aiperf, a router that leaves before aiperf does, and a
+server or authority that fails or is still up `WAIT_S` after aiperf.
 
 `ATOMESH` is an atomesh executable on the docker host that links no Python, so
 that it starts in both engines' images. The script copies it into the container,
