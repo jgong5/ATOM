@@ -135,7 +135,7 @@ they ship and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
 sides differ only in the worker, the clock and the real SGLang server's warm-up.
 Before aiperf starts, the script sends that server two short requests per DP rank,
-so the attention kernels SGLang builds at first use (about a minute in a new
+so the attention kernels SGLang builds at first use (about two minutes in a new
 container) are built outside the measured requests. The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a
 failed request on either side, fails the run.
