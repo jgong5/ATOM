@@ -2259,25 +2259,23 @@ impl PDRouter {
         // D's response is built as it starts, so under Compass its stream's
         // events are held as they come, before P's reply as after it.
         let route = context.route;
-        // Under the clock a failure with no stamp ends the run while decode waits.
-        let prefill_failed = |response: Response| async move {
-            ChunkedError::Response(
-                crate::compass_router::chunked_leg_failed(response, "prefill").await,
-            )
+        // Under the clock a failure with no stamp ends the run.
+        let leg_failed = |response: Response, leg: &'static str| async move {
+            ChunkedError::Response(crate::compass_router::chunked_leg_failed(response, leg).await)
         };
         let prefill_leg = async {
             let response = match self.send_prefill(p, &placement, headers).await {
                 Ok(response) => response,
                 Err(e) => {
                     let failure = PrefillError::transport(e).into_response();
-                    return Err(prefill_failed(failure).await);
+                    return Err(leg_failed(failure, "prefill").await);
                 }
             };
             if !response.status().is_success() {
                 if crate::compass_router::active() {
                     let refusal = PrefillError::from_response(response).await.into_response();
                     let refusal = crate::compass_router::chunked_refused(refusal, route).await;
-                    return Err(prefill_failed(refusal).await);
+                    return Err(leg_failed(refusal, "prefill").await);
                 }
                 return Err(ChunkedError::Prefill(response, prefill_guard));
             }
@@ -2288,7 +2286,7 @@ impl PDRouter {
                     Ok(body) => body,
                     Err(e) => {
                         let read = error::bad_gateway("prefill_read_error", e.to_string());
-                        return Err(prefill_failed(read).await);
+                        return Err(leg_failed(read, "prefill").await);
                     }
                 };
                 crate::compass_router::drained(&body).await
@@ -2303,25 +2301,31 @@ impl PDRouter {
             Ok(())
         };
         let decode_leg = async {
-            let response = self
-                .send_worker(d, decode.clone(), headers)
-                .await
-                .map_err(|e| {
-                    ChunkedError::Response(error::bad_gateway("decode_server_error", e.to_string()))
-                })?;
+            let response = match self.send_worker(d, decode.clone(), headers).await {
+                Ok(response) => response,
+                Err(e) => {
+                    let failure = error::bad_gateway("decode_server_error", e.to_string());
+                    return Err(leg_failed(failure, "decode").await);
+                }
+            };
             events::RequestReceivedEvent {}.emit();
             if !response.status().is_success() {
                 let stamp = (response.headers())
                     .get(crate::compass_router::ANSWER_HEADER)
                     .cloned();
-                let mut refusal =
-                    error::create_error(response.status(), "decode_error", "Chunked decode failed");
+                let status = response.status();
+                // With no stamp it ends the run, which names why.
+                let why = if stamp.is_none() && crate::compass_router::active() {
+                    response.text().await.unwrap_or_else(|e| e.to_string())
+                } else {
+                    "Chunked decode failed".to_owned()
+                };
+                let mut refusal = error::create_error(status, "decode_error", why);
                 if let Some(stamp) = stamp {
                     (refusal.headers_mut()).insert(crate::compass_router::ANSWER_HEADER, stamp);
                 }
-                return Err(ChunkedError::Response(
-                    crate::compass_router::chunked_refused(refusal, route).await,
-                ));
+                let refusal = crate::compass_router::chunked_refused(refusal, route).await;
+                return Err(leg_failed(refusal, "decode").await);
             }
             Ok(self
                 .finish_decode_response(response, context, decode, decode_guard)

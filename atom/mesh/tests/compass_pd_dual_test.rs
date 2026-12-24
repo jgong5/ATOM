@@ -10,11 +10,13 @@
 //! answers stay open until every message is handled, so each load is dropped
 //! in a turn. The run is made twice with one seed, each in a process of its own
 //! (the router LP is one per process), and draws the same room ids. A leg that
-//! fails with no stamp, or a prefill's stream that ends with no `[DONE]`, ends
-//! the run, naming the request and the leg.
+//! fails with no stamp, decode's even after its prefill's end, a prefill's
+//! stream that ends with no `[DONE]` or a decode's cut before its own ends the
+//! run, naming the request and the leg; `whole`'s decode is cut after its
+//! `[DONE]`, which ends nothing.
 
 use std::{
-    convert::Infallible,
+    io,
     process::{Command, Output},
     sync::{Arc, Mutex},
     time::Duration,
@@ -55,7 +57,8 @@ use compass_frames::{read_frame, write_frame};
 const TEST: &str = "a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn";
 const LOST_TEST: &str = "a_dual_leg_failed_unstamped_ends_the_run_naming_it";
 /// In a child: `all`, or the prompt of the one request, which fails with no
-/// stamp: the leg that answers it 500, or `cut`, whose prefill's stream is.
+/// stamp: the leg that answers it 500, `late`, decode's 500 after prefill's
+/// `[DONE]`, or the leg whose stream is cut, `cut` or `decode_cut`.
 const RUN_ENV: &str = "COMPASS_DUAL_TEST_RUN";
 const REQUESTS: [&str; 5] = ["early", "cancelled", "p_refused", "d_refused", "whole"];
 /// The prompts of `early`, a batch: drawing a room id for each takes longer
@@ -84,7 +87,12 @@ async fn worker(
         let body = r#"{"error": {"message": "no room"}}"#;
         (StatusCode::BAD_REQUEST, [(ANSWER_HEADER, stamp)], body).into_response()
     };
+    let cut = !prefill && matches!(name(&body), Some("whole" | "decode_cut"));
     let events = match (name(&body), prefill) {
+        (Some("late"), false) => {
+            later.acquire().await.unwrap().forget();
+            return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
+        }
         (Some("prefill"), true) | (Some("decode"), false) => {
             return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
         }
@@ -102,6 +110,8 @@ async fn worker(
             ": compass a=2.0 s=3\ndata: [DONE]\n\n",
         ],
         (Some("cut"), true) => vec![": compass a=1.125 s=-\ndata: p\n\n"],
+        (Some("decode_cut"), false) => vec![": compass a=1.25 s=-\ndata: x\n\n"],
+        (Some("late"), true) => vec![": compass a=1.5 s=0\ndata: [DONE]\n\n"],
         (Some("whole"), true) => vec![": compass a=1.75 s=2\ndata: [DONE]\n\n"],
         (Some("whole"), false) => vec![": compass a=1.4375 s=1\ndata: [DONE]\n\n"],
         _ => vec![],
@@ -111,10 +121,14 @@ async fn worker(
         if open {
             later.acquire().await.unwrap().forget();
         }
-        None
+        if cut {
+            // An error at once would drop the last event unwritten.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        cut.then(|| Err(io::Error::other("cut")))
     });
-    let events = futures_util::stream::iter(events.into_iter().map(Some)).chain(end);
-    let body = events.filter_map(|e| std::future::ready(e.map(Ok::<_, Infallible>)));
+    let events = futures_util::stream::iter(events.into_iter().map(|e| Some(Ok(e)))).chain(end);
+    let body = events.filter_map(std::future::ready);
     let kind = [("content-type", "text/event-stream")];
     (kind, Body::from_stream(body)).into_response()
 }
@@ -227,9 +241,15 @@ async fn run(which: String, clock_loop: &Handle) {
     }
     let released = json!({"traffic->router:http": released});
     let placed = grant(&mut sock, json!(0.9), released).await;
+    if which == "late" {
+        let done = json!({"frontend-P->router:relay": [[0, 1.5]]});
+        grant(&mut sock, json!(1.7), done).await;
+        later.add_permits(1);
+    }
     if which != "all" {
-        // The failed leg ends the process.
-        return tokio::time::sleep(Duration::from_secs(10)).await;
+        // The failed leg ends the process first.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        std::process::exit(0);
     }
     assert_eq!(placed.as_array().unwrap().len(), 10, "{placed}");
     let posted = |n: usize| {
@@ -362,18 +382,26 @@ fn a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn() {
 
 #[test]
 fn a_dual_leg_failed_unstamped_ends_the_run_naming_it() {
-    for (prompt, leg, other, why) in [
-        ("prefill", "prefill", "frontend-D", "boom"),
-        ("decode", "decode", "frontend-P", "boom"),
-        ("cut", "prefill", "frontend-D", "no stamped [DONE]"),
+    let [in_prefill, early, late] = [
+        ("prefill", "frontend-D"),
+        ("decode", "frontend-P"),
+        ("decode", "frontend-D"),
+    ]
+    .map(|(leg, at)| format!(" in its {leg} while at router->{at}:http as seq 0: "));
+    let stream = " in its decode's stream from frontend-D->router:stream: ".to_owned();
+    for (prompt, named, why) in [
+        ("prefill", &in_prefill, "boom"),
+        ("decode", &early, "boom"),
+        ("late", &late, "boom"),
+        ("cut", &in_prefill, "no stamped [DONE]"),
+        ("decode_cut", &stream, "UnexpectedEof"),
     ] {
         let Some(out) = child(LOST_TEST, prompt) else {
             return;
         };
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let named = format!(" in its {leg} while at router->{other}:http as seq 0: ");
         assert!(!out.status.success(), "the run went on: {stderr}");
-        assert!(stderr.contains(&named), "{stderr}");
+        assert!(stderr.contains(named), "{stderr}");
         assert!(stderr.contains(why), "{stderr}");
     }
 }
