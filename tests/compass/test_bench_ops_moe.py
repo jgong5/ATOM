@@ -511,6 +511,8 @@ def test_prefill_points_past_the_bins_mori_and_untabled_keep_uniform_ids_and_key
         for c in range(len(copies))
     ]
     assert ops.at_reach(reach, prefill(16, 2), expert) is None
+    # a prefill a bin holds whose leaf routes rows no bin holds stays uniform
+    assert ops.at_reach(reach, prefill(8, 1), _expert_leaf(2)) is None
     assert ops.at_reach(reach, decode(2), mori) is None
     assert ops.at_reach(reach, decode(2), expert | {"drafted": True}) is None
     assert ops.at_reach(None, decode(2), expert) is None

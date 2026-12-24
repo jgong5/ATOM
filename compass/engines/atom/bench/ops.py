@@ -4493,14 +4493,16 @@ def at_reach(reach, shape, op) -> str | None:
     its layer's expert mask (`EXPERT_MASK`), aiter's fused MoE, which there is
     only under expert parallelism, a decode point's at any rows (where no bin
     holds them the point refuses) and a prefill point's where a bin holds the
-    rows its MoE routes, its G or else its T; else None."""
+    rows its ids route (`routed_rows`), as `Stub._route` draws them, else the
+    step's G or T; else None."""
     if reach is None or op.get("drafted"):
         return None
     if not isinstance(op["args"].get(EXPERT_MASK), dict):
         return None
     if shape.phase == "decode":
         return reach.digest
-    return reach.digest if reach.holds(shape.gathered or shape.tokens) else None
+    rows = routed_rows(op) or shape.gathered or shape.tokens
+    return reach.digest if reach.holds(rows) else None
 
 
 def _reach_table() -> Reach | None:
