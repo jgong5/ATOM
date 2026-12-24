@@ -50,6 +50,8 @@ ADMITS = {"DECODE_KV_EXTRA": json.dumps({"pd_admission": {"enabled": True}})}
 CHUNKS = [(16, 0.1), (4, 0.02)]
 ROWS = [0.01 * b for b in range(1, 5)]
 DEFAULT = "atomesh's default (atom/mesh/src/cliargs.rs::CliArgs)"
+#: Each engine's prompt ceiling `written` writes, past every prompt here.
+CEILING = 10**9
 
 
 def point(prefill_env=None, decode=DECODE + ACCEPTED, decode_env=ADMITS, **more):
@@ -108,22 +110,27 @@ def rank(side, steps=None, stage=0, dp_rank=0, tp_rank=0, dp=1, **more):
 
 def written(at: Path, records, planned) -> Path:
     """A start's directory as its ranks write it: each record beside its
-    engine's clock file, and there its engine's prompt ceiling, its blocks'
-    tokens times its DCP width; each prefill stage's planned block and slot
-    (`planned`, by stage) beside its TP rank 0's, and the run file."""
+    engine's clock file, and there its engine's prompt ceiling, `CEILING`;
+    each prefill stage's planned block and slot (`planned`, by stage) beside
+    its TP rank 0's, and the run file."""
     at.mkdir()
     for r in records:
         clock = f"now-engine-{r['side']}-pp{r['stage']}.dp{r['dp_rank']}"
         (at / f"{clock}.{r['tp_rank']}.size.json").write_text(json.dumps(r))
-        held = r["blocks"] * r["block_size"] * r["dcp"]
-        ceiling = {"side": r["side"], "max_pool_tokens": held}
-        (at / f"{clock}{CEILING_RECORD}").write_text(json.dumps(ceiling))
+        ceiling(at, clock, r["side"], CEILING)
     for stage, (block, slot) in planned.items():
         planned_at = run._block_file(at / f"now-engine-P-pp{stage}.dp0.bin")
         run.publish_transfer(planned_at, block, 1, slot, slot_after_blocks=True)
     ran = {"machine": spec().echo(), "kv_link": "inter_node"}
     (at / RUN_FILE).write_text(json.dumps(ran))
     return at
+
+
+def ceiling(at: Path, clock: str, side: str, tokens: int) -> None:
+    """The prompt ceiling of `side`'s engine whose clock file is `clock`, in
+    the start `at`: `tokens`."""
+    record = {"side": side, "max_pool_tokens": tokens}
+    (at / f"{clock}{CEILING_RECORD}").write_text(json.dumps(record))
 
 
 def started(at: Path, refused=None, dp=1, more=()) -> Path:
@@ -344,31 +351,29 @@ def atom_s_line(prompt: int, ceiling: int) -> str:
 def test_a_side_whose_least_engine_ceiling_is_below_the_prompt_refuses_with_atom_s_line(
     tmp_path,
 ):
-    # A DP-2 decode whose DP rank 1 holds 900 blocks of 16 tokens.
-    records = [
-        rank("P", chunks()),
-        rank("D", rows(), dp=2),
-        rank("D", rows(), dp=2, dp_rank=1, blocks=900),
-    ]
+    # A DP-2 decode whose DP rank 1's engine holds the shorter prompt.
+    records = [rank("P", chunks()), rank("D", rows(), dp=2), rank("D", dp=2, dp_rank=1)]
     at = written(tmp_path / "s", records, {0: (4096, 512)})
+    ceiling(at, "now-engine-D-pp0.dp0", "D", 16000)
+    ceiling(at, "now-engine-D-pp0.dp1", "D", 14400)
     pd = point(decode=DP2 + ACCEPTED)
-    check_ceilings(at, pd, 900 * 16)
+    check_ceilings(at, pd, 14400)
     args = " ".join(pd["instances"]["decode"]["args"])
     said = f"decode side {args}: prompt ceiling: {atom_s_line(14401, 14400)}"
     with pytest.raises(SizeRefusal) as refused:
-        check_ceilings(at, pd, 900 * 16 + 1)
+        check_ceilings(at, pd, 14401)
     assert str(refused.value) == said
     assert "14400" in said and "14401" in said
     (tmp_path / "none").mkdir()
-    with pytest.raises(SizeRefusal, match="^prefill side .*: prompt ceiling: the start"):
+    with pytest.raises(SizeRefusal, match="^prefill side .*: prompt ceiling: the"):
         check_ceilings(tmp_path / "none", pd, 1)
 
 
 def test_sizing_refuses_a_pair_whose_instance_cannot_hold_the_lanes_longest_prompt(
     tmp_path,
 ):
-    # Each side holds 1000 blocks of 16 tokens; a warm-up request sends 16001.
-    sent = [SimpleNamespace(request=SimpleNamespace(isl=n)) for n in (16001, 9)]
+    # A warm-up request is one token past each side's ceiling.
+    sent = [SimpleNamespace(request=SimpleNamespace(isl=n)) for n in (CEILING + 1, 9)]
     pd = point(counts=None, concurrency=8)
     expansion = {
         "candidates": [{"name": "pd"}],
@@ -381,5 +386,6 @@ def test_sizing_refuses_a_pair_whose_instance_cannot_hold_the_lanes_longest_prom
 
     assert advice._searches(expansion, found, {8: SimpleNamespace(events=sent)}) == {}
     args = " ".join(PREFILL)
-    said = f"prefill side {args}: prompt ceiling: {atom_s_line(16001, 16000)}"
-    assert found["pd"] == {"state": "refused", "why": [said], "made_by": [], "points": {}}
+    said = f"prefill side {args}: prompt ceiling: {atom_s_line(CEILING + 1, CEILING)}"
+    refused = {"state": "refused", "why": [said], "made_by": [], "points": {}}
+    assert found["pd"] == refused
