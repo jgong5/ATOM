@@ -24,19 +24,21 @@ mvp_width() {
     esac
 }
 
+# The servers' context: traces outgrow Qwen3-8B's 40960 tokens.
+mvp_context=262144
+
 # mvp_server ENGINE MODEL PORT FLAG...: becomes the engine's server, so run it
 # in the background: $! is then its process group, which its workers stop with.
-# Traces outgrow Qwen3-8B's 40960 tokens of context.
 mvp_server() {
     local engine=$1 model=$2 port=$3
     shift 3
     if [ "$engine" = vllm ]; then
         VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 exec setsid vllm serve "$model" --host 127.0.0.1 --port "$port" \
-            --enforce-eager --max-model-len 262144 "$@"
+            --enforce-eager --max-model-len "$mvp_context" "$@"
     else
         SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 exec setsid \
             python3 -m sglang.launch_server --model-path "$model" --host 127.0.0.1 --port "$port" \
-            --skip-server-warmup --context-length 262144 "$@"
+            --skip-server-warmup --context-length "$mvp_context" "$@"
     fi
 }
 
