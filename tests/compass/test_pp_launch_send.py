@@ -14,10 +14,10 @@ import math
 import sys
 from functools import partial
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 import torch
+from aiter_stub import stubbed_aiter
 from test_dp_step_max import prefill, runner
 
 from compass.core import runtime as clock
@@ -53,12 +53,12 @@ def split_tensor_dict(tensors):
 
 def pp_comm(monkeypatch):
     """ATOM's `pp_comm`, splitting by aiter's rule, imported over a stand-in
-    aiter when no earlier import has bound it."""
-    for name in ("aiter.dist.parallel_state", "aiter.ops.communication"):
-        if "atom.distributed.pp_comm" not in sys.modules and name not in sys.modules:
-            monkeypatch.setitem(sys.modules, name, MagicMock())
-    from atom.distributed import pp_comm
+    aiter when no earlier import has bound it, and kept for the test, whose
+    runner imports it again."""
+    with stubbed_aiter("aiter.ops", "aiter.ops.communication"):
+        from atom.distributed import pp_comm
 
+    monkeypatch.setitem(sys.modules, pp_comm.__name__, pp_comm)
     monkeypatch.setattr(pp_comm, "_split_tensor_dict", split_tensor_dict)
     return pp_comm
 
