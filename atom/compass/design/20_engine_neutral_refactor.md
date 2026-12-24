@@ -1220,7 +1220,7 @@ would make the simulated command line differ from the real one; a connector writ
 from `KVConnectorBase_V1`, which rewrites the scheduler half and its parameters.
 
 **SGLang's stand-in**, `compass/engines/sglang/kv.py`. Under a run `plugin.general`
-registers a `HookRegistry` REPLACE of `sglang.srt.disaggregation.utils.get_kv_class`,
+registers a `HookRegistry` AROUND of `sglang.srt.disaggregation.utils.get_kv_class`,
 the one place SGLang maps a backend to its classes. It returns Compass's Manager, Sender,
 Receiver and bootstrap server for the run's backend; `_propagate_patch` rebinds the
 from-imports in `prefill.py`, `decode.py` and `managers/disagg_service.py`.
