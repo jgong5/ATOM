@@ -28,8 +28,7 @@ mod power_of_two_tests {
         let config = TestRouterConfig::power_of_two(3600);
 
         let ctx =
-            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(19600, 2))
-                .await;
+            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(2)).await;
 
         let app = ctx.create_app().await;
         let num_requests = 20;
@@ -69,18 +68,21 @@ mod power_of_two_tests {
         let mut config = TestRouterConfig::power_of_two(3601);
         // The default preparation pool scales with the host's CPUs (2 threads
         // and 20 queue slots on 4 CPUs), which would turn some of the 30
-        // concurrent requests below into 503s; fix it so they all fit.
+        // concurrent requests below into 503s; fix it so they all fit. They wait on
+        // those 2 threads, so on a busy host the default 250 ms queue wait turns
+        // some into 504s; allow the whole preparation deadline.
         config.prepare_pool = PreparePoolConfig {
             workers: Some(2),
             queue_capacity: Some(64),
+            queue_timeout_ms: PreparePoolConfig::default().prepare_timeout_ms,
             ..PreparePoolConfig::default()
         };
 
         let ctx = AppTestContext::new_with_config(
             config,
             vec![
-                TestWorkerConfig::slow(19602, 200), // Slow worker
-                TestWorkerConfig::healthy(19603),   // Fast worker
+                TestWorkerConfig::slow(0, 200), // Slow worker
+                TestWorkerConfig::healthy(0),   // Fast worker
             ],
         )
         .await;
@@ -166,8 +168,8 @@ mod power_of_two_tests {
         let ctx = AppTestContext::new_with_config(
             config,
             vec![
-                TestWorkerConfig::flaky(19604, 1.0), // Always fails
-                TestWorkerConfig::healthy(19605),    // Always succeeds
+                TestWorkerConfig::flaky(0, 1.0), // Always fails
+                TestWorkerConfig::healthy(0),    // Always succeeds
             ],
         )
         .await;

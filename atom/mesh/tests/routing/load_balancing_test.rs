@@ -22,8 +22,7 @@ mod round_robin_tests {
     async fn test_round_robin_distribution() {
         let config = TestRouterConfig::round_robin(3100);
         let ctx =
-            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(19001, 3))
-                .await;
+            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(3)).await;
 
         let app = ctx.create_app().await;
         let num_requests = 30;
@@ -72,8 +71,8 @@ mod round_robin_tests {
         let ctx = AppTestContext::new_with_config(
             config,
             vec![
-                TestWorkerConfig::flaky(19004, 1.0), // Always fail
-                TestWorkerConfig::healthy(19005),    // Always succeed
+                TestWorkerConfig::flaky(0, 1.0), // Always fail
+                TestWorkerConfig::healthy(0),    // Always succeed
             ],
         )
         .await;
@@ -114,8 +113,7 @@ mod random_tests {
     async fn test_random_distribution() {
         let config = TestRouterConfig::random(3102);
         let ctx =
-            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(19010, 2))
-                .await;
+            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(2)).await;
 
         let app = ctx.create_app().await;
         let num_requests = 20;
@@ -159,8 +157,7 @@ mod cache_aware_tests {
     async fn test_cache_aware_consistent_routing() {
         let config = TestRouterConfig::cache_aware(3103);
         let ctx =
-            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(19020, 2))
-                .await;
+            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(2)).await;
 
         let app = ctx.create_app().await;
 
@@ -203,8 +200,7 @@ mod cache_aware_tests {
     async fn test_cache_aware_different_prompts() {
         let config = TestRouterConfig::cache_aware(3104);
         let ctx =
-            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(19022, 2))
-                .await;
+            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(2)).await;
 
         let app = ctx.create_app().await;
         let prompts = vec![
@@ -266,8 +262,8 @@ mod worker_health_tests {
         let ctx = AppTestContext::new_with_config(
             config,
             vec![
-                TestWorkerConfig::flaky(19030, 1.0), // Always fails
-                TestWorkerConfig::healthy(19031),    // Always succeeds
+                TestWorkerConfig::flaky(0, 1.0), // Always fails
+                TestWorkerConfig::healthy(0),    // Always succeeds
             ],
         )
         .await;
@@ -338,7 +334,7 @@ mod worker_response_delay_tests {
         let config = TestRouterConfig::random(3106);
         let ctx = AppTestContext::new_with_config(
             config,
-            vec![TestWorkerConfig::slow(19040, 100)], // 100ms delay
+            vec![TestWorkerConfig::slow(0, 100)], // 100ms delay
         )
         .await;
 
