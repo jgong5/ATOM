@@ -15,7 +15,7 @@ the scheduler and the controller idle on their LP's clock. A server of a
 prefill-decode run takes the LPs of its side from ``--disaggregation-mode``, and
 its transfer backend's classes are `kv`'s: each scheduler takes the KV messages
 the clock released after each intake, and idles no later than its next write's
-end. `check_server` refuses the settings a run does not simulate, in SGLang's
+end or request's timeout. `check_server` refuses the settings a run does not simulate, in SGLang's
 main process before it starts another. `platform`, a
 ``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang platform
 answering the run's device from its machine spec, so a simulated run needs no
