@@ -125,8 +125,9 @@ def test_the_authority_tool_serves_l0s_recorder_until_the_finish(tmp_path, monke
 def test_serve_returns_once_the_last_replies_are_sent_or_their_time_is_up(
     tmp_path, monkeypatch, select, taken
 ):
-    """The finish's replies held on their way to the sockets: `serve` returns
-    after they are `taken`, and also where one never is."""
+    """The finish's replies held on their way to the sockets: `serve` writes the
+    step table meanwhile, and returns after they are `taken`, and also where one
+    never is."""
     run = _run(tmp_path, client_runs=1, **{runfile.SELECT_SERVE: select})
     table = compass.engines.topology(run)
     ca = recording.RecordingAuthority(run, *table, runfile.configuration(run))
@@ -163,6 +164,10 @@ def test_serve_returns_once_the_last_replies_are_sent_or_their_time_is_up(
                 conn.send((NER, INF, [], INF))
             assert ca.done.wait(10)
             serving.join(1 if taken else 10)
+            deadline = time.monotonic() + 5  # short of LAST_REPLIES_S
+            while not (tmp_path / recording.STEP_TABLE_FILE).exists():
+                assert time.monotonic() < deadline, "no step table before the replies"
+                time.sleep(0.05)
             assert serving.is_alive() == taken and not sent
         finally:
             take.set()
