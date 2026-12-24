@@ -134,6 +134,22 @@ from compass.cost.work import Work, _reads, binding, micro_batches, overlap
 from compass.pricing.op.op_work import ROUTED, _tensors, live_reach, work
 
 SOURCE = "op-graph"
+# port-only guard (#5075 SD9): the listed draft terms `_in_sequence` left at their price because their kind's ratio
+# at the drafter's width is at or below 0, by (kind, width, ratio), one count a priced view; stated on stderr at exit
+IN_SEQUENCE_SKIPPED: Counter = Counter()
+
+
+def _say_in_sequence_skipped() -> None:
+    import sys
+
+    total = sum(IN_SEQUENCE_SKIPPED.values())
+    print(f"in_sequence guard: {total} listed draft terms kept their price (ratio <= 0): {dict(IN_SEQUENCE_SKIPPED)}",
+          file=sys.stderr, flush=True)
+
+
+import atexit as _atexit  # noqa: E402
+
+_atexit.register(_say_in_sequence_skipped)
 LISTED = "price-list"
 #: A decode step's rows' mean context is read in these parts of their max.
 PERMILLE = 1000
@@ -723,6 +739,10 @@ class OpGraphBackend(CostBackend):
         for term in cost.draft_terms:
             kind = term.name.removeprefix(DRAFT).removesuffix(".price_list")
             ratio = ratios.get(kind) if term.name.endswith(".price_list") else None
+            if ratio is not None and ratio <= 0:
+                # port-only guard (#5075 SD9): a ratio at or below 0 is no time in sequence; the term keeps its listed price
+                IN_SEQUENCE_SKIPPED[(kind, width, round(ratio, 4))] += 1
+                ratio = None
             if ratio is not None:
                 detail = f"{term.provenance.detail}, {ratio:.4f} times in sequence"
                 term = replace(
