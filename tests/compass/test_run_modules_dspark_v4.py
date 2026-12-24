@@ -25,10 +25,10 @@ import sys
 import pytest
 from test_backend_step_roofline_v4 import _module
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import CONTEXT, Module, StepRooflineBackend
-from atom.compass.backends.work import Work, elementwise, gemm
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, elementwise, gemm
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import CONTEXT, Module, StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 HERE = TREE / "tests" / "compass"
@@ -49,11 +49,11 @@ V4 = json.loads((HERE / "deepseek_v4_pro_config.json").read_text()) | {
 BUILD = """
 import dataclasses, json, sys
 root, dpa = sys.argv[1], sys.argv[2] == "1"
-from atom.compass.run.modules import _build
+from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--num-speculative-tokens", "5"]
 config, tree = _build(root + "/model", 8, args + ["--enable-dp-attention"] * dpa,
                       "gfx950", root)
-from atom.compass.run import modules as walker
+from compass.engines.atom.run import modules as walker
 walked = walker.walk(tree, walker.drafter(config))
 print(json.dumps([dataclasses.asdict(m) for m in walked]))
 """

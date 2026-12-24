@@ -18,13 +18,13 @@ from test_dp_step_max import prefill, runner
 from test_run_refusal_summary import STAGE1, summary
 from test_runner_control_refusals import Worker
 
-from atom.compass import run as compass_run
-from atom.compass.backends import StepStubBackend
 from atom.config import SpeculativeConfig
 from atom.model_engine.engine_stats import EngineStats
 from atom.model_engine.scheduler import Scheduler
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.pricing import StepStubBackend
 
 RATE = "--spec-decode-acceptance-rate"
 LENGTH = "--spec-decode-acceptance-length"

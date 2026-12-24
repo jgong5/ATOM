@@ -10,8 +10,8 @@ import pytest
 from test_dp_step_max import prefill
 from test_pp_gate_holds import FREE, _step, _times
 
-from atom.compass.runner.overrides import HostDeviceRecurrence
-from atom.compass.runner.pp_send import CarrierModel
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.runner.pp_send import CarrierModel
 
 #: 1 s of prepare, a 3 s launch whose first 2 s run before the receive.
 LAW = {"E": 0, "W_pre": 1, "W_launch": 3, "W_post": 0, "W_recv": 2}

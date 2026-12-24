@@ -20,7 +20,7 @@ from test_pp_launch_send import CARRIER, LAUNCH, POST, PRE, E
 from test_pp_stage_input import ACKED, DATA, MODELS, SIZE, C, T, _decode
 from test_pp_stage_input import _stage as fake_stage
 
-from atom.compass.runner import pp_send
+from compass.engines.atom.runner import pp_send
 
 #: Every part rendezvous, as on a machine whose eager thresholds are 0.
 ALL_RDV = {

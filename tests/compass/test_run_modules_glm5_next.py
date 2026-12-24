@@ -27,11 +27,11 @@ import sys
 import pytest
 from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, verify
 
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_roofline import UNCLASSIFIED, StepRooflineBackend
-from atom.compass.backends.work import Work, price
-from atom.compass.run import NOW_ENV
-from atom.compass.spec import MachineSpec
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, price
+from compass.engines.atom.run import NOW_ENV
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED, StepRooflineBackend
 
 CONFIG = HERE / "glm5_3_flash_config.json"
 MACHINE = MachineSpec.from_mapping(json.loads(MI355X.read_text()))

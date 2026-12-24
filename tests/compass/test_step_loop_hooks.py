@@ -19,12 +19,12 @@ from types import SimpleNamespace
 import pytest
 from aiter_stub import stubbed_aiter
 
-from atom.compass.clock import LpId
 from atom.model_engine.block_table_codec import BlockTableDeltaEncoder
 from atom.model_engine.scheduler import ScheduledBatchOutput
 from atom.model_engine.sequence import SequenceStatus
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.clock.test_lp_runtime import _owner
 
@@ -271,9 +271,9 @@ def test_a_reply_with_out_s_returns_at_the_forwards_end_then_at_the_pull(install
 def test_a_real_recording_stamps_the_first_pull_and_put_after_each_reply(
     tmp_path, monkeypatch
 ):
-    from atom.compass import parity
-    from atom.compass import run as compass_run
     from atom.model_engine.sequence import get_exit_sequence
+    from compass.engines.atom import parity
+    from compass.engines.atom import run as compass_run
 
     monkeypatch.delenv(compass_run.ENV, raising=False)
     monkeypatch.setenv(parity.ENV, str(tmp_path))

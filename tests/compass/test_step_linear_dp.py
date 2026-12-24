@@ -27,18 +27,18 @@ from test_memory_readings import META_8B, publish_readings
 from test_run_step_grid import deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.backends import (
+from compass.cost.json_file import read_json
+from compass.cost.shape import sum_context
+from compass.engines.atom import run as compass_run
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.json_file import read_json
-from atom.compass.backends.shape import sum_context
-from atom.compass.backends.step_linear import UNIFORM_ROUTING
-from atom.compass.backends.step_linear_fit import priced_rank
+from compass.pricing.step.step_linear import UNIFORM_ROUTING
+from compass.pricing.step.step_linear_fit import priced_rank
 
 DP = 4
 PREFILL = {
@@ -166,7 +166,7 @@ def test_the_fit_records_its_passes_and_a_start_at_the_limit_still_competes(
     on, and in 1 from the `context` axis at the same `F`; another feature's
     axis takes 7. A start the limit stops competes on the `F` it reached and
     loses: that axis's below 7 passes, every rank's row's below 4."""
-    from atom.compass.backends import step_linear_fit
+    from compass.pricing.step import step_linear_fit
 
     monkeypatch.setattr(step_linear_fit, "FIT_PASSES", cap)
     law_ = _fit(_records(tmp_path, _groups(0)), dp=DP)
@@ -272,7 +272,7 @@ def test_a_routed_rung_is_fitted_again_under_its_column(
     every rank's row. Once no step moves, it is solved on the rows it
     prices: the per-rank law, at the 11th pass. A limit one pass short ends
     the fit there, its vector within a millionth of that law."""
-    from atom.compass.backends import step_linear_fit
+    from compass.pricing.step import step_linear_fit
 
     monkeypatch.setattr(step_linear_fit, "FIT_PASSES", cap)
     full = _wide_or_tall(2, routed.FULL, (110_000, 130_000))
@@ -385,7 +385,7 @@ def test_a_law_fitted_on_dp_records_joins_at_their_width_and_refuses_at_dp_1(
     tmp_path,
     monkeypatch,
 ):
-    from atom.compass.backends.step_linear_fit import main
+    from compass.pricing.step.step_linear_fit import main
 
     records = _records(tmp_path, _groups(0))
     engine = {"data_parallel_size": DP, "enable_dp_attention": True}
@@ -402,7 +402,7 @@ def test_a_law_fitted_on_dp_records_joins_at_their_width_and_refuses_at_dp_1(
 
 
 def test_records_predating_the_width_fit_at_the_width_an_engine_file_states(tmp_path):
-    from atom.compass.backends.step_linear_fit import main
+    from compass.pricing.step.step_linear_fit import main
 
     records = _records(tmp_path, _groups(0))
     for path in records:
@@ -421,7 +421,7 @@ def test_records_predating_the_width_fit_at_the_width_an_engine_file_states(tmp_
 
 
 def test_a_stated_engine_file_contradicting_the_records_own_refuses(tmp_path):
-    from atom.compass.backends.step_linear_fit import main
+    from compass.pricing.step.step_linear_fit import main
 
     records = _records(tmp_path, _groups(0))
     for path in records:

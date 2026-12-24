@@ -18,13 +18,13 @@ import math
 
 import pytest
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.step_labels import (
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_labels import (
     _segments,
     prefill_wait_ns,
     take_prefill_wait,
 )
-from atom.compass.runner.overrides import HostDeviceRecurrence
 
 MS = 1_000_000
 

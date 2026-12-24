@@ -32,15 +32,15 @@ from test_drive_run import (
 )
 from test_step_grid_plan import SHORT
 
-from atom.compass.backends.cost import CostTerm, StepCost
-from atom.compass.backends.resolver import CostRefused, Refusal
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.drive import run as drive_run
 from atom.metrics.gpu import GPUForwardMetrics
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.cost.cost import CostTerm, StepCost
 from compass.cost.records import STEPS
+from compass.cost.resolver import CostRefused, Refusal
+from compass.engines.atom.drive import run as drive_run
+from compass.pricing.step.step_stub import StepStubBackend
 
 TIMER = "ATOM_ENABLE_METRICS_DEVICE_TIMER"
 #: Prompts longer than the token budget: ATOM prefills the first in two chunks,
@@ -247,7 +247,7 @@ def test_compass_run_starts_its_server_with_the_timer_on_unless_set(
 def test_under_dp_a_host_paced_rank_times_its_wait_for_the_group_s_last_target(
     timer, dp2  # noqa: F811
 ):
-    from atom.compass.runner.overrides import HostDeviceRecurrence
+    from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 
     backends = [Kept(), Kept()]
     ranks = [timed(runner(b, dp_size=2, dp_rank=r)) for r, b in enumerate(backends)]

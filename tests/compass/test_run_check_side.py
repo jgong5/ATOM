@@ -33,12 +33,12 @@ from test_run_lacking import lacked, served
 from test_run_step_grid import deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile
-from atom.compass.run import memory
 from atom.model_engine import llm_engine
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.run import memory
 
 LAWS = Path(__file__).resolve().parents[2] / "scripts/compass/laws"
 #: The crs005 DPA8 pair, prefill then decode.

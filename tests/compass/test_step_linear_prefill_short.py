@@ -13,13 +13,13 @@ import pytest
 from test_backend_step_linear import law
 from test_backend_step_linear_fit import _record, _steps
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     PREFILL_SHORT_ENV,
     _columns,
     _prefill_counts,

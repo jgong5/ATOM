@@ -16,13 +16,13 @@ from test_backend_step_linear_fit import traced
 from test_step_linear_kda import CHUNK_S, PREFILL, STATE, _chunks, _kda_record, _law
 from test_step_linear_kda import _steps as _kda_steps
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear import KDA, KDA_CHUNK
+from compass.pricing.step.step_linear import KDA, KDA_CHUNK
 
 #: Each forward's draft, as a share of its target's work less the state work.
 SHARE = 0.1

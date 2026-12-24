@@ -17,8 +17,11 @@ from test_backend_step_linear import law
 from test_dp_step_max import prefill, runner
 from test_runner_control_refusals import Worker
 
-from atom.compass import run as compass_run
-from atom.compass.backends import (
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.cost.cost import GROUPS
+from compass.engines.atom import run as compass_run
+from compass.pricing import (
     BatchView,
     Coefficients,
     CostTerm,
@@ -31,9 +34,6 @@ from atom.compass.backends import (
     StepLinearLaw,
     StepStubBackend,
 )
-from atom.compass.backends.cost import GROUPS
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
 
 STAGE1 = Coefficients(decode_request=0.0)
 CHAIN = (

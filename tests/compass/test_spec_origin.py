@@ -11,9 +11,9 @@ import json
 import pytest
 from test_spec_schema import DOCUMENT
 
-from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.compass.spec.fields import BY_PATH, SCHEMA
-from atom.compass.spec.rules import Rule
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.cost.spec.fields import BY_PATH, SCHEMA
+from compass.cost.spec.rules import Rule
 
 CARD = {"model": "Qwen/Qwen3.8-27B", "width": 1, "source_root": "commit:983e42973"}
 LATENCY = "interconnect.inter_node.link_latency_s"

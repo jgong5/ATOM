@@ -27,11 +27,11 @@ from test_backend_step_linear_fit import (
 )
 from test_step_linear_draft import _mtp_record
 
-from atom.compass.backends import StepLinearLaw
-from atom.compass.backends.step_labels import digest
-from atom.compass.backends.step_linear_fit import FIGURES, main
-from atom.compass.run import host_key_of
-from atom.compass.validate.cost import cost_accuracy
+from compass.engines.atom.run import host_key_of
+from compass.pricing import StepLinearLaw
+from compass.pricing.step.step_labels import digest
+from compass.pricing.step.step_linear_fit import FIGURES, main
+from compass.tools.validate.cost import cost_accuracy
 
 #: Each run's labels over the law's price: the third runs 4% slow.
 BIAS = {0: 1.0, 1: 1.0, 2: 1.04}

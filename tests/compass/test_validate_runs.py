@@ -24,12 +24,13 @@ import pytest
 from test_client_run_summary import CLIENT_RUNS, _serve
 from test_stop_between_client_runs import CLIENT_RUN as UNREFUSED
 
-from atom.compass import run as compass_run
-from atom.compass.drive import aiter_jit
-from atom.compass.drive import run as drive_run
-from atom.compass.parity import TRANSFERS
-from atom.compass.validate.__main__ import _warmup
-from atom.compass.validate.runs import (
+from compass.cost.records import ARRIVALS, RUN_FILE, SIDES
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.parity import TRANSFERS
+from compass.tools.drive import aiter_jit
+from compass.tools.validate.__main__ import _warmup
+from compass.tools.validate.runs import (
     ASSUMED,
     CLIENT_RUN,
     _requests,
@@ -39,7 +40,6 @@ from atom.compass.validate.runs import (
     named_by_prefill,
     sides,
 )
-from compass.cost.records import ARRIVALS, RUN_FILE, SIDES
 
 EXPORT = {
     "request_count": {"unit": "requests", "avg": 3.0},
@@ -98,7 +98,7 @@ def test_a_deployment_s_sides_are_each_instance_of_each_side_in_index_order(tmp_
     """deploy.sh names each instance by its index above one of a side
     (prefill0/, decode1/, ...), beside its command, log and pid files: every
     one of those directories is a side, and the GPUs are summed over them."""
-    from atom.compass.validate import curves
+    from compass.tools.report import curves
 
     run = tmp_path / "run"
     names = ("prefill2", "prefill0", "prefill1", "decode1", "decode0", "decode10")
@@ -274,7 +274,7 @@ def test_the_command_prints_every_metric_and_needs_two_real_runs(tmp_path, capsy
 
 def test_the_command_refuses_one_real_run_naming_it(tmp_path):
     sim, real = (str(_cell(tmp_path / c, _schedule(), {})) for c in ("sim", "real0"))
-    runs = [sys.executable, "-m", "atom.compass.validate.runs", sim, real]
+    runs = [sys.executable, "-m", "compass.tools.validate.runs", sim, real]
     done = subprocess.run(runs, capture_output=True, text=True, check=False)
 
     refusal = f"{[real]}: a real spread needs two or more real runs\n"
@@ -284,7 +284,7 @@ def test_the_command_refuses_one_real_run_naming_it(tmp_path):
 def test_the_command_refuses_a_malformed_run_json_naming_it(tmp_path):
     cells = [_cell(tmp_path / c, _schedule(), {}) for c in ("sim", "real0", "real1")]
     (cells[2] / "run.json").write_text("{")
-    runs = [sys.executable, "-m", "atom.compass.validate.runs", *map(str, cells)]
+    runs = [sys.executable, "-m", "compass.tools.validate.runs", *map(str, cells)]
     done = subprocess.run(runs, capture_output=True, text=True, check=False)
 
     what = "Expecting property name enclosed in double quotes: line 1 column 2"
@@ -296,7 +296,7 @@ def test_the_command_refuses_a_run_still_recording_naming_it(tmp_path):
     cells = [_cell(tmp_path / c, _schedule(), {}) for c in ("sim", "real0", "real1")]
     for cell in cells[::2]:  # their aiperf exports not yet written
         (cell / "artifacts" / "profile_export_aiperf.json").unlink()
-    runs = [sys.executable, "-m", "atom.compass.validate.runs", *map(str, cells)]
+    runs = [sys.executable, "-m", "compass.tools.validate.runs", *map(str, cells)]
     done = subprocess.run(runs, capture_output=True, text=True, check=False)
 
     export = "artifacts/profile_export_aiperf.json"
@@ -1551,7 +1551,7 @@ def _two_by_two(cell, **run):
     one, `run` holding `run_file`, by its engine id, a real one by the
     handshake port run.json states. The client's export, naming all six, is
     beside them."""
-    from atom.compass.kv.connector import engine_id
+    from compass.engines.atom.kv.connector import engine_id
 
     simulated = "run_file" in run
     export = {}

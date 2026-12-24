@@ -44,9 +44,9 @@ from test_run_modules_mtp import (
     verify,
 )
 
-from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
-from atom.compass.backends.step_roofline import UNCLASSIFIED, StepRooflineBackend
-from atom.compass.backends.work import (
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.cost.spec import MachineSpec
+from compass.cost.work import (
     allgather,
     allreduce,
     attention,
@@ -54,8 +54,8 @@ from atom.compass.backends.work import (
     gemm,
     price,
 )
-from atom.compass.run import NOW_ENV
-from atom.compass.spec import MachineSpec
+from compass.engines.atom.run import NOW_ENV
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED, StepRooflineBackend
 
 MACHINE = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
 #: ATOM builds its own Eagle3 drafter after the install, of the same names.

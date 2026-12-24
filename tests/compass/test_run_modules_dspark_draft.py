@@ -24,13 +24,13 @@ import sys
 import pytest
 from test_backend_step_roofline_v4 import BOUND, _module, view
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import (
+from compass.cost.work import Work, allgather, gemm
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import (
     CONTEXT,
     Module,
     StepRooflineBackend,
 )
-from atom.compass.backends.work import Work, allgather, gemm
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
@@ -183,14 +183,14 @@ DRAFT = {
 BUILD = """
 import json, sys
 root = sys.argv[1]
-from atom.compass.run.modules import _build
+from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--draft-model",
         root + "/draft", "--num-speculative-tokens", "7"]
 config, tree = _build(root + "/model", 4, args, "gfx950", root)
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import StepRooflineBackend
-from atom.compass.run import modules as walker
-from atom.compass.spec import MachineSpec
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.engines.atom.run import modules as walker
+from compass.cost.spec import MachineSpec
 held = set(config.compilation_config.static_forward_context)
 draft = walker.drafter(config)
 kept = set(config.compilation_config.static_forward_context) == held

@@ -11,15 +11,15 @@ import pytest
 from capabilities import ROOFLINE_MACHINE
 from test_pp_stage_input import MS, pp2_record, staged
 
-from atom.compass.drive import pp_probe as probe
-from atom.compass.parity import recurrence
-from atom.compass.runner.pp_send import (
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.engines.atom.runner.pp_send import (
     CarrierModel,
     carrier_models,
     gloo_wake,
     lookaheads,
 )
-from atom.compass.spec import MachineSpec, SpecRefusal
+from compass.tools.drive import pp_probe as probe
+from compass.tools.parity import recurrence
 
 TREE = Path(__file__).resolve().parents[2]
 SPEC = TREE / "tests/compass/machines/mi308x-hjbog39.json"

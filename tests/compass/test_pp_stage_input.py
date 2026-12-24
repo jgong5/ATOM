@@ -14,16 +14,17 @@ import numpy as np
 import pytest
 from test_parity_record import GRAPHABLE, LADDER, _config, _drive
 
-from atom.compass.backends import step_labels
-from atom.compass.clock import LpId
-from atom.compass.parity import ENV, StepRecording, recurrence
-from atom.compass.runner import pp_send
-from atom.compass.runner.overrides import HostDeviceRecurrence
-from atom.compass.runner.pp_send import CarrierModel, StageSends
-from atom.utils.clock import LPRuntime
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
 from compass.cost.records import read
+from compass.engines.atom.parity import ENV, StepRecording
+from compass.engines.atom.runner import pp_send
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.runner.pp_send import CarrierModel, StageSends
 from compass.engines.atom.topology import single_engine_table
+from compass.pricing.step import step_labels
 from compass.pricing.step.step_grid_plan import PP_MAX_INFLIGHT
+from compass.tools.parity import recurrence
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
 
 CARRIER = CarrierModel(1024, 2.0**-10, 2.0**-12, 2.0**-20, 2.0**-8)

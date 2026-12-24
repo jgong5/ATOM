@@ -18,10 +18,10 @@ from test_run_refusal_summary import summary
 from test_runner_control_refusals import Worker
 from test_vertical_slice import _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.backends import StepLinearBackend, StepLinearLaw
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.pricing import StepLinearBackend, StepLinearLaw
 
 
 def dp_summary(monkeypatch, tmp_path, ranks):

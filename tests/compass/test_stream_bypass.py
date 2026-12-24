@@ -43,17 +43,17 @@ from test_router_lp_acceptance import (
 )
 from test_vertical_slice import _run_file
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.carriers import sse_channel, sse_stamp
-from atom.compass.clock import ClockAuthority, LpId
-from atom.compass.detect.scenario import check_run
-from atom.compass.parity import traffic
-from atom.utils import compass_loop
-from atom.utils.clock import LPRuntime
+from compass.core import clock_transport
+from compass.core import loop as compass_loop
+from compass.core.carriers import sse_channel, sse_stamp
+from compass.core.clock import ClockAuthority, LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.parity import traffic
 from compass.engines.atom.topology import prefill_decode_table
+from compass.pricing.step.step_stub import Coefficients
 
 HOPS = {
     "admission_s": 1e-5,

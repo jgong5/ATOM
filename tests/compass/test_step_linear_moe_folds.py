@@ -20,15 +20,15 @@ import numpy as np
 import pytest
 from test_backend_step_linear_fit import _record
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_linear_fit import (
+from compass.cost.work import activated_experts
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.step.step_linear_fit import (
     MOE_FOLDS_ENV,
     env_options,
     fit,
     label_records,
 )
-from atom.compass.backends.work import activated_experts
-from atom.compass.validate.cost import cost_accuracy
+from compass.tools.validate.cost import cost_accuracy
 
 DP, RUNG, ROUTING = 4, 16, (32, 2)
 #: The law, over both MoE columns: their VIF over these steps is past

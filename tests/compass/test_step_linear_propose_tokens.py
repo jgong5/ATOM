@@ -13,13 +13,13 @@ import pytest
 from test_backend_step_linear_fit import _record, _steps, traced
 from test_step_linear_draft import PROPOSE, SHARE
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     PROPOSE_TOKENS_ENV,
     env_options,
     fit,
@@ -154,8 +154,8 @@ def test_under_draft_middle_an_output_prefill_s_draft_is_its_propose_over_its_to
     vector's."""
     from test_step_linear_draft_middle import MARKER, _kv
 
-    from atom.compass.backends.step_labels import label
-    from atom.compass.backends.step_linear_fit import DRAFT_MIDDLE
+    from compass.pricing.step.step_labels import label
+    from compass.pricing.step.step_linear_fit import DRAFT_MIDDLE
 
     base = 2e-3
     plan, k = [], 0
@@ -207,7 +207,7 @@ def test_under_draft_middle_an_output_prefill_s_draft_is_its_propose_over_its_to
 
 
 def test_query_cached_needs_the_tokens_switch_and_is_0_or_1():
-    from atom.compass.backends.step_linear_fit import PROPOSE_QUERY_CACHED_ENV
+    from compass.pricing.step.step_linear_fit import PROPOSE_QUERY_CACHED_ENV
 
     assert env_options({PROPOSE_QUERY_CACHED_ENV: "1"}) == {
         "propose_query_cached": True
@@ -229,8 +229,8 @@ def test_under_draft_middle_the_propose_vector_adds_query_cached_after_tokens(tm
     run prices both."""
     from test_step_linear_draft_middle import MARKER, _kv
 
-    from atom.compass.backends.step_labels import label
-    from atom.compass.backends.step_linear_fit import DRAFT_MIDDLE
+    from compass.pricing.step.step_labels import label
+    from compass.pricing.step.step_linear_fit import DRAFT_MIDDLE
 
     base, per_qc = 2e-3, 2e-12
     plan, k = [], 0

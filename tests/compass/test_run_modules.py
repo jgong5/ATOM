@@ -22,7 +22,7 @@ CONFIG = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
 BUILD = """
 import json, pathlib, sys, torch
 tp, root = int(sys.argv[1]), pathlib.Path(sys.argv[2])
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(str(root), "gfx942")
 driverless.group(tp, 1)
 from atom.config import Config, set_current_atom_config
@@ -30,8 +30,8 @@ config = Config(model=str(root / "model"), tensor_parallel_size=tp, load_dummy="
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
-from atom.compass.runner.overrides import FactoriesOnMeta
-from atom.compass.run.modules import walk
+from compass.engines.atom.runner.overrides import FactoriesOnMeta
+from compass.engines.atom.run.modules import walk
 model = support_model_arch_dict[config.hf_config.architectures[0]]
 torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():

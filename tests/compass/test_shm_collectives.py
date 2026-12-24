@@ -24,12 +24,13 @@ from test_dp_slice import _deployment
 from test_vertical_slice import _run_file
 
 import atom.utils.distributed.utils as dist_utils
-from atom.compass import run as compass_run
-from atom.compass.runner import shm_collectives
-from atom.compass.runner.overrides import start_on_host
 from atom.config import ParallelConfig
 from atom.model_engine.engine_core import DPEngineCoreProc
-from atom.utils import CpuGpuBuffer, clock
+from atom.utils import CpuGpuBuffer
+from compass.core import runtime as clock
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import shm_collectives
+from compass.engines.atom.runner.overrides import start_on_host
 from tests.compass.held_ports import held_ports
 
 #: op, dtype, width, whether NaNs and zeros of either sign come up: ATOM's DP

@@ -23,19 +23,19 @@ from test_validate_main import _as_recorded, _deploy, _graded, _rows
 from test_work import CURVE, FLOOR
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
     Topology,
     member_name,
 )
-from atom.compass.backends.work import gemm, price
-from atom.compass.capture import graph_key
-from atom.compass.capture.forward import decode, prefill, structure
-from atom.compass.drive import run as drive_run
-from atom.compass.run import OP_GRAPH, traced_source
-from atom.compass.run.step_grid import BUCKETS
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.cost.work import gemm, price
+from compass.engines.atom.capture.forward import decode, prefill, structure
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.run import OP_GRAPH, traced_source
+from compass.engines.atom.run.step_grid import BUCKETS
+from compass.pricing.op.capture import graph_key
 
 #: Each side's performance variables, the prefill server's two more than the decode's.
 VARIABLES = {

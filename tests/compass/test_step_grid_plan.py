@@ -26,19 +26,14 @@ from test_memory_readings import DOCUMENT
 from test_parity_record import _drive
 from test_run_step_grid import KEY, deployment, publish
 
-from atom.compass.backends import (
-    BatchView,
-    RequestShape,
-    StepGrid,
-    step_grid_fit,
-    step_grid_plan,
-)
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.step_grid_fit import VALUE
-from atom.compass.run.step_grid import load
-from atom.compass.runner import overrides
-from atom.compass.spec import MachineSpec
 from compass.cost.records import read
+from compass.cost.resolver import CostRefused
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.run.step_grid import load
+from compass.engines.atom.runner import overrides
+from compass.pricing import BatchView, RequestShape, StepGrid
+from compass.pricing.step import step_grid_fit, step_grid_plan
+from compass.pricing.step.step_grid_fit import VALUE
 
 DEFINITION = {
     "prefill": {"B": [1, 2], "T": [8, 16, 32, 64], "c": [0, 32, 64, 128, 192]},

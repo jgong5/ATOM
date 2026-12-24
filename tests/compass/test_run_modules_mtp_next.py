@@ -37,9 +37,9 @@ from test_run_modules_mtp import (
     verify,
 )
 
-from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
-from atom.compass.backends.step_roofline import UNCLASSIFIED, StepRooflineBackend
-from atom.compass.backends.work import (
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.cost.spec import MachineSpec
+from compass.cost.work import (
     Work,
     activated_experts,
     allgather,
@@ -50,8 +50,8 @@ from atom.compass.backends.work import (
     grouped_gemm,
     price,
 )
-from atom.compass.run import NOW_ENV
-from atom.compass.spec import MachineSpec
+from compass.engines.atom.run import NOW_ENV
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED, StepRooflineBackend
 
 QWEN3_NEXT = HERE / "qwen3_next_80b_a3b_config.json"
 MIMO = HERE / "mimo_v2_flash_config.json"

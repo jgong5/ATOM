@@ -15,10 +15,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass import run as compass_run
-from atom.compass.kv import mooncake_store
 from atom.model_engine.engine_core import DPEngineCoreProc
-from atom.utils import clock
+from compass.core import runtime as clock
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv import mooncake_store
 
 
 class _Clock:

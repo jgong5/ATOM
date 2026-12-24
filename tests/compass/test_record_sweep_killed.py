@@ -19,8 +19,8 @@ from test_drive_record import planted_gpu  # noqa: F401
 from test_parity_device_window import _recorded
 from test_parity_record import _config, _drive
 
-from atom.compass import cli
-from atom.compass.parity import WRITE_THROUGH
+from compass.engines.atom.parity import WRITE_THROUGH
+from compass.tools import cli
 
 HERE = Path(__file__).resolve().parent
 KILLED = """\

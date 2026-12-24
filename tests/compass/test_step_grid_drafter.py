@@ -43,7 +43,7 @@ from test_fit_steps import planted_roots  # noqa: F401
 from test_parity_served import SAMPLING
 from test_run_step_grid import deployment, readings
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     PLATFORM,
     ArtifactStore,
     Axis,
@@ -51,20 +51,20 @@ from atom.compass.artifacts import (
     Topology,
     member_name,
 )
-from atom.compass.backends import (
+from compass.engines.atom.bench import replay
+from compass.engines.atom.bench.measure import measurement_key
+from compass.engines.atom.run import step_grid
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepGrid,
     StepGridBackend,
-    step_grid_plan,
 )
-from atom.compass.backends.step_grid import equivalent_shape
-from atom.compass.backends.step_grid_residual import Residual, order
-from atom.compass.bench import replay
-from atom.compass.bench.measure import measurement_key
-from atom.compass.fit.samples import MEMBER
-from atom.compass.run import step_grid
+from compass.pricing.step import step_grid_plan
+from compass.pricing.step.fit.samples import MEMBER
+from compass.pricing.step.step_grid import equivalent_shape
+from compass.pricing.step.step_grid_residual import Residual, order
 
 K = 5  # DSpark5's drafts
 

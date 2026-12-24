@@ -15,9 +15,9 @@ import json
 
 import pytest
 
-from atom.compass.report import extrapolation
 from compass.cost.extrapolation import of_run
 from compass.cost.provenance import EXTRAPOLATED
+from compass.tools.report import extrapolation
 
 #: Each group step of a DP 2 record: each rank's kind, ``t_s``, ``device_s``
 #: and ``draft_s``, and whether its target and its draft were extrapolated.

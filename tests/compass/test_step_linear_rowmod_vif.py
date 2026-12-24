@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 from test_backend_step_linear_fit import ROWMOD, _record, _rowmod_steps, _view
 
-from atom.compass.backends import StepLinearLaw
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing import StepLinearLaw
+from compass.pricing.step.step_linear_fit import (
     ROWMOD_VIF,
     ROWMOD_VIF_ENV,
     env_options,

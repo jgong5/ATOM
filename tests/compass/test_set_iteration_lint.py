@@ -24,13 +24,14 @@ from collections import Counter
 
 import pytest
 
-import atom.compass
-import atom.utils.clock
+import atom
+import compass
+import compass.core.runtime
 from tests.compass.clock_source import CORE_ROOTS
 from tests.compass.set_iteration import CORE_SET_ALLOW_LIST, SetIterationLint
 
 #: The tree the rule applies to.
-SIMULATED_PATH = os.path.dirname(atom.compass.__file__)
+SIMULATED_PATH = os.path.dirname(compass.__file__)
 
 REPO = os.path.dirname(os.path.dirname(atom.__file__))
 CORE = [os.path.join(REPO, root) for root in CORE_ROOTS]
@@ -481,8 +482,8 @@ class TestTheSetIterationLint:
         assert report == f"set-iteration lint: clean over {len(scanned)} module(s)"
 
     def test_the_lp_runtime_is_clean_today(self):
-        """The LP runtime sits outside `compass` and is on the simulated path."""
-        assert SetIterationLint().check(atom.utils.clock.__file__) == (
+        """The LP runtime is on the simulated path."""
+        assert SetIterationLint().check(compass.core.runtime.__file__) == (
             0,
             "set-iteration lint: clean over 1 module(s)",
         )

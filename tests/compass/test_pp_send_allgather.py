@@ -31,11 +31,11 @@ from test_pp_stream_holds import _stage as real_stage
 from test_run_step_grid import deployment, run_file
 from test_vertical_slice import NEEDS_A_RUN
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.detect.scenario import check_run
-from atom.compass.run.step_grid import keyed
-from atom.compass.runner import pp_send
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.run.step_grid import keyed
+from compass.engines.atom.runner import pp_send
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 #: The step stub's seconds per row of a collective: one all-gather of 8 rows.
 G = 2.0**-10

@@ -16,15 +16,6 @@ from test_dp_step_max import BLOCK, decode, prefill, runner
 from test_parity_recurrence import MS, _labelled, _law, line
 
 import atom
-from atom.compass.backends.step_labels import PREFILL_WAIT_ENV
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.parity import recurrence
-from atom.compass.runner.overrides import (
-    HOST_SEGMENTS,
-    MTP_COPY,
-    MTP_SEGMENT,
-    HostDeviceRecurrence,
-)
 from atom.model_engine.scheduler import ScheduledBatch
 from atom.model_engine.sequence import (
     Sequence,
@@ -33,6 +24,15 @@ from atom.model_engine.sequence import (
     new_block_table,
 )
 from atom.sampling_params import SamplingParams
+from compass.engines.atom.runner.overrides import (
+    HOST_SEGMENTS,
+    MTP_COPY,
+    MTP_SEGMENT,
+    HostDeviceRecurrence,
+)
+from compass.pricing.step.step_labels import PREFILL_WAIT_ENV
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
+from compass.tools.parity import recurrence
 
 #: 1 s per host segment, no `W_inputs`, and a 0.5 s status copy.
 SEG = {s: [1, 0, 0] for s in HOST_SEGMENTS} | {

@@ -14,8 +14,8 @@ import json
 import pytest
 from test_backend_step_linear_fit import _steps, _timed_record
 
-from atom.compass.backends.step_labels import PREFILL_LABEL_ENV, context_only, label
-from atom.compass.backends.step_linear_fit import _draft_kv, _draft_samples, fit
+from compass.pricing.step.step_labels import PREFILL_LABEL_ENV, context_only, label
+from compass.pricing.step.step_linear_fit import _draft_kv, _draft_samples, fit
 
 #: A P record's passes, ns: the draft-KV pass a forward runs before its
 #: target's end, and the device's tail past that end (its exit's work).

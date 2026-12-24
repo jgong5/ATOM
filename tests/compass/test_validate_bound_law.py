@@ -20,7 +20,7 @@ from test_backend_step_linear import law
 from test_backend_step_roofline import MACHINE, ROOFLINE, STACK
 from test_validate_bound import LINES, graph, record
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
     Key,
@@ -30,7 +30,12 @@ from atom.compass.artifacts import (
     machine_platform,
     member_name,
 )
-from atom.compass.backends import (
+from compass.cost.features import GRAPHS
+from compass.cost.provenance import Refusal
+from compass.cost.records import source_root
+from compass.cost.shape import DUTY_TAU
+from compass.engines.atom.validate import bound
+from compass.pricing import (
     BatchView,
     Coefficients,
     RequestShape,
@@ -38,13 +43,8 @@ from atom.compass.backends import (
     StepLinearLaw,
     StepStubBackend,
 )
-from atom.compass.backends.provenance import Refusal
-from atom.compass.backends.step_roofline import StepRooflineBackend
-from atom.compass.fit.publish import RANK
-from atom.compass.validate import bound
-from compass.cost.features import GRAPHS
-from compass.cost.records import source_root
-from compass.cost.shape import DUTY_TAU
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.pricing.step.fit.publish import RANK
 from compass.pricing.step.step_labels import label_run
 
 ROOF = StepRooflineBackend(MACHINE, STACK)
@@ -319,9 +319,13 @@ def test_main_reports_a_law_under_the_roofline_and_exits_as_the_gate(
     store = tmp_path / "store"
     publish(store, ENGINE, law(Coefficients.constant(1e-6, 1.0)))
     tree = SimpleNamespace(modules=list)
-    monkeypatch.setattr("atom.compass.run.modules._build", lambda *a: (CONFIG, tree))
-    monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
-    monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.modules._build", lambda *a: (CONFIG, tree)
+    )
+    monkeypatch.setattr(
+        "compass.engines.atom.run.modules.walk", lambda tree, d=None: STACK
+    )
+    monkeypatch.setattr("compass.engines.atom.run._op_graphs", lambda *a, **kw: graph)
     platform = platforms.flags(store, ROOFLINE, tmp_path)
 
     bound.main(["--model", "m", *platform, "--store", str(store), "--law", rec])

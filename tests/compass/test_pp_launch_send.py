@@ -20,14 +20,14 @@ import pytest
 import torch
 from test_dp_step_max import prefill, runner
 
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.clock import LpId
-from atom.compass.runner import pp_send
-from atom.compass.runner.overrides import HostDeviceRecurrence, forward_shape
-from atom.compass.runner.pp_send import CarrierModel, StageSends
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom.runner import pp_send
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence, forward_shape
+from compass.engines.atom.runner.pp_send import CarrierModel, StageSends
 from compass.engines.atom.topology import single_engine_table
+from compass.pricing.step.step_stub import StepStubBackend
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
 
 CARRIER = CarrierModel(1 << 20, 2.0**-10, 2.0**-12, 2.0**-20, 2.0**-8)

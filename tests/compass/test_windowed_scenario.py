@@ -20,7 +20,7 @@ import test_vertical_slice as vertical
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability
 from test_vertical_slice import MAX_TOKENS, NEEDS_A_RUN, publish_entry, run_slice
 
-from atom.compass.detect.scenario import check_run
+from compass.engines.atom.detect.scenario import check_run
 
 #: Narrower than the request's prompt, so its later rows and every decode
 #: attend a window shorter than their context.

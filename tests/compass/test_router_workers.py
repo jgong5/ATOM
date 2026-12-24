@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from atom.compass.drive import router_workers
+from compass.tools.drive import router_workers
 
 #: Four prefill instances at DP 2 and four decode instances at DP 4.
 RUN = {

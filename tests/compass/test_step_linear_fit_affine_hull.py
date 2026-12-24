@@ -11,8 +11,8 @@ import pytest
 from test_backend_step_linear_fit import _price
 from test_eagle3_m3 import K, _eagle_record
 
-from atom.compass.backends.hull import Hull
-from atom.compass.backends.step_linear_fit import (
+from compass.cost.hull import Hull
+from compass.pricing.step.step_linear_fit import (
     _hull,
     fit,
     label_records,
