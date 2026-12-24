@@ -1369,8 +1369,8 @@ routes `mooncake` and `moriio-write` through vLLM's push flows, which Compass do
 simulate.
 
 **The adapters.** `ADAPTER.kv_connector` (D133) is `compass.engines.vllm.kv` and
-`compass.engines.sglang.kv`. No fork edit is planned: the registry entry, `get_kv_class`
-and the worker are all reached from `compass`.
+`compass.engines.sglang.kv`. A simulated run needs no fork edit: the registry entry,
+`get_kv_class` and the worker are all reached from `compass`.
 
 **The cells.** Qwen3-8B, 1P1D, one MI308X node, the sides on separate GPUs, `kv_link`
 `intra_node` as `scripts/compass/parity_pd.sh` composes ATOM's, the MVP's aiperf
