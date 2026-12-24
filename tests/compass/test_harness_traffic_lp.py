@@ -11,7 +11,8 @@ tests replace the authority with a scripted runtime, so a return can be put
 on either side of its final event's release. The stop tests serve a run's
 recording authority over TCP and stop it as a SIGTERM does. The shutdown
 tests run aiperf's own system controller, as plugin discovery resolves it,
-on the router's messages. Skips by name as ``test_harness_pacing.py`` does.
+on the router's messages, which another test sends from a forked process
+on one CPU. Skips by name as ``test_harness_pacing.py`` does.
 """
 
 import asyncio
@@ -20,6 +21,7 @@ import contextlib
 import heapq
 import json
 import math
+import multiprocessing
 import os
 import re
 import shutil
@@ -63,13 +65,20 @@ from aiperf.common.enums import (
     make_result_producer_capability,
 )
 from aiperf.common.hooks import AIPerfHook
-from aiperf.common.messages import Message, RegisterServiceCommand
+from aiperf.common.messages import (
+    BaseServiceErrorMessage,
+    ConnectionProbeMessage,
+    Message,
+    ProfileCancelCommand,
+    RegisterServiceCommand,
+)
 from aiperf.common.mixins import HooksMixin
 from aiperf.controller.result_join_coordinator import ResultJoinCoordinator
 from aiperf.controller.system_controller import SystemController
 from aiperf.credit.sticky_router import StickyCreditRouter
 from aiperf.plugin.enums import PluginType, ServiceType
 from aiperf.transports.aiohttp_transport import AioHttpTransport
+from aiperf.zmq.pub_client import ZMQPubClient
 from compass_harness.aiperf_start import Sent
 from compass_harness.controller import CompassSystemController
 from compass_harness.router import CompassCreditRouter, send_rank
@@ -299,8 +308,7 @@ async def _trace(
     await router.wait_for_workers(5)
     await issue(0)
     try:
-        # Only the router stops the loop when the finish names an open request.
-        await (asyncio.Event().wait() if drop else traffic.done)
+        await traffic.done
     finally:
         frontend.join(10)
     return SimpleNamespace(
@@ -354,7 +362,7 @@ def test_a_dropped_response_is_named_at_the_finish(ca, monkeypatch):
         "the run finished with requests [('profiling', 0, 1)] sent but never given "
         "their final response"
     )
-    with pytest.raises(RuntimeError, match="Event loop stopped before Future"):
+    with pytest.raises(UnansweredRequests, match=named):
         _run(
             _trace(
                 ca.endpoint,
@@ -365,7 +373,7 @@ def test_a_dropped_response_is_named_at_the_finish(ca, monkeypatch):
                 logged=logged,
             )
         )
-    # The router logged it and stopped the loop, which fails the timing manager.
+    # The router logged it too.
     (message,) = logged
     assert re.search(named, message)
 
@@ -2245,24 +2253,22 @@ def test_a_report_the_reader_rejects_fails_the_run(tmp_path):
         _run(main())
 
 
-def test_a_failed_traffic_lp_tells_aiperf_the_run_failed_before_it_stops(
-    tmp_path, monkeypatch
-):
-    """The reader rejects a report, as above, under the router. Before the loop
-    stops, the router publishes an error the controller keeps as an exit error,
-    then the cancel the records manager finishes on, whose log line names the
-    error."""
-    from aiperf.common.messages import ProfileCancelCommand
+def test_a_failed_traffic_lp_tells_aiperf_the_run_failed(tmp_path, monkeypatch):
+    """The reader rejects a report, as above, under the router. The router
+    publishes an error the controller keeps as an exit error, then the cancel
+    the records manager finishes on, whose log line names the error."""
     from aiperf.controller.result_join_coordinator import ResultJoinCoordinator
     from aiperf.controller.system_controller import SystemController
     from aiperf.records.records_manager import RecordsManager
 
-    sent = []
+    sent, cancelled = [], asyncio.Event()
 
     class Bus:
         async def publish(self, message):
             message.to_json_bytes()  # as the pub client sends it
             sent.append(message)
+            if isinstance(message, ProfileCancelCommand):
+                cancelled.set()
 
     def init(self, **kw):
         self.comms = SimpleNamespace(create_pub_client=lambda address: Bus())
@@ -2282,12 +2288,11 @@ def test_a_failed_traffic_lp_tells_aiperf_the_run_failed_before_it_stops(
             await traffic.wait(1.0)
         push.send_pyobj((_key(0), 1, 0.5, False))
         try:
-            await asyncio.Event().wait()  # only the router stops the loop
+            await cancelled.wait()
         finally:
             push.close(linger=0)
 
-    with pytest.raises(RuntimeError, match="Event loop stopped before Future"):
-        _run(main())
+    _run(main())
     error, cancel = sent
     assert isinstance(cancel, ProfileCancelCommand)
     assert cancel.service_id == error.service_id == "timing_manager"
@@ -2321,6 +2326,51 @@ def test_a_failed_traffic_lp_tells_aiperf_the_run_failed_before_it_stops(
         r'"reason_detail":"traffic LP: Straggler\(.* seq 1 arrives at 0.5, now 1.0',
         line,
     )
+
+
+def _failed_timing_manager(bus: str, heard) -> None:
+    """A timing manager's process on one CPU, whose router fails the run once
+    `heard` says that the bus reads what it publishes."""
+    os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
+
+    async def main():
+        client = ZMQPubClient(bus, bind=False)
+        await client.initialize()
+        probe = ConnectionProbeMessage(service_id="tm", target_service_id="tm")
+        while not heard.is_set():
+            await client.publish(probe)
+            await asyncio.sleep(0.01)
+        router = SimpleNamespace(_bus=client, service_id="timing_manager")
+        await CompassCreditRouter._fail(router, RuntimeError("planted"))
+        await asyncio.Event().wait()
+
+    asyncio.run(main())
+
+
+def test_a_failed_traffic_lp_s_messages_leave_a_process_on_one_cpu(tmp_path):
+    """`publish` returns before ZeroMQ's own thread has sent the message, and on
+    one CPU that thread has yet to run when `_fail` returns. Three trials: a
+    process that ends there still gets both messages out now and then."""
+    fork = multiprocessing.get_context("fork")
+    for trial in range(3):
+        bus, heard, got = f"ipc://{tmp_path}/bus{trial}", fork.Event(), []
+        process = fork.Process(
+            target=_failed_timing_manager, args=(bus, heard), daemon=True
+        )
+        with zmq.Context.instance().socket(zmq.SUB) as sub:
+            sub.bind(bus)
+            sub.subscribe(b"")
+            process.start()
+            try:
+                while len(got) < 2 and sub.poll(10_000):
+                    message = Message.from_json(sub.recv_multipart()[1])
+                    heard.set()
+                    if not isinstance(message, ConnectionProbeMessage):
+                        got.append(type(message))
+            finally:
+                process.kill()
+                process.join()
+        assert got == [BaseServiceErrorMessage, ProfileCancelCommand], trial
 
 
 #: The records manager's results, as the controller's handler reads them.
@@ -2509,9 +2559,12 @@ def test_a_failing_traffic_lp_still_fails_aiperf_s_run(tmp_path, monkeypatch):
     manager from the traffic domain, so aiperf stops on the records manager's
     results and exits 1 naming the open request."""
     sent, stops, rt, lp = [], [], ScriptedRuntime([]), str(tmp_path / "lp")
+    cancelled = asyncio.Event()
 
     async def publish(message):
         sent.append(message)
+        if isinstance(message, ProfileCancelCommand):
+            cancelled.set()
 
     async def stop():
         stops.append("stop")
@@ -2523,10 +2576,9 @@ def test_a_failing_traffic_lp_still_fails_aiperf_s_run(tmp_path, monkeypatch):
         traffic = CompassCreditRouter(run=None, service_id="timing_manager").traffic
         traffic.send(_key(0))
         traffic.finish()
-        await asyncio.Event().wait()  # only the router stops the loop
+        await cancelled.wait()
 
-    with pytest.raises(RuntimeError, match="Event loop stopped before Future"):
-        _run(timing_manager())
+    _run(timing_manager())
 
     async def controller():
         ctl = await _controller(monkeypatch, stop)
