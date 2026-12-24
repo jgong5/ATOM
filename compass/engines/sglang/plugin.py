@@ -19,15 +19,16 @@ end or request's timeout. `check_server` refuses the settings a run does not
 simulate, in SGLang's main process before it starts another. `platform`, a
 ``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang platform
 answering the run's device from its machine spec, so a simulated run needs no
-driver. A registered hook SGLang does not apply stops the process that lacks it.
-Without a run file (`compass.core.runfile.ENV`) both return at once and
-SGLang runs as it would.
+driver. An error in `general`, or a registered hook SGLang does not apply, stops
+the process it happens in. Without a run file (`compass.core.runfile.ENV`) both
+return at once and SGLang runs as it would.
 """
 
 import functools
 import inspect
 import math
 import threading
+import traceback
 
 import compass.engines
 from compass.core import hooks, runfile
@@ -60,6 +61,17 @@ SIDES = {"prefill": "P", "decode": "D"}
 
 
 def general() -> None:
+    # SGLang's `load_plugins` logs an `Exception` and serves on without the hooks
+    # not yet registered; a `SystemExit` passes it. Without a run nothing here raises.
+    try:
+        _install()
+    except Exception:
+        raise SystemExit(
+            f"compass: the SGLang plugin failed\n{traceback.format_exc()}"
+        ) from None
+
+
+def _install() -> None:
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
     if run is None:
@@ -136,7 +148,7 @@ def _apply_hooks(registry, targets: set[str]):
     def apply_hooks() -> None:
         orig()
         if dropped := sorted(targets - registry._patched):
-            raise RuntimeError(
+            raise SystemExit(
                 "SGLang did not apply the run's hooks to " + ", ".join(dropped)
             )
 
