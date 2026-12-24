@@ -29,16 +29,20 @@ or below `TREE` itself when there is none.
 
 **Which reads the installer reaches.** A read is hooked when its module is
 listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` or their
-`_ns` forms (the time shim's six) or `datetime.datetime`'s `now`, `utcnow` or
-`today` (the datetime shim's three), it runs only when a def is called, and the
+`_ns` forms (the time shim's six), a calendar read given no time (its five:
+`time.ctime`, `time.localtime`, `time.gmtime`, `time.asctime`, `time.strftime`)
+or `datetime.datetime`'s `now`, `utcnow` or `today` (the datetime shim's three),
+it runs only when a def is called, and the
 chain of names it is called through reaches a listed name before an alias
 bound at import. A listed name counts only where it resolves to the module's
 own global, the one `install` rebinds. A listed module hands out whichever clock is current when
 the attribute is read, so a clock read off it counts only when it is read at
 the call. Anything else is unhooked: the CPU clocks, which the shim keeps real;
-`clock_gettime`, whose clock is its argument; a read that runs at import, before the post-import hook rebinds; an
-alias such as `now = time.monotonic` at module level, which keeps the real
-clock unless `now` itself is listed; a name a def, a lambda, a class body or a
+`clock_gettime`, whose clock is its argument; `datetime.date.today`, as the
+datetime shim's `date` is the standard one; a calendar read bound by `from time
+import ctime`, which the installer has no reader for; a read that runs at
+import, before the post-import hook rebinds; an alias such as
+`now = time.monotonic` at module level, which keeps the real clock unless `now` itself is listed; a name a def, a lambda, a class body or a
 comprehension binds for itself -- an import, a parameter, an assignment, a
 `for`, `with`, `except ... as` or walrus target -- which is local and never
 rebound, even when it shadows a listed name, and any alias taken off it; a
@@ -48,6 +52,11 @@ def ran before the run's clock was installed; and the clock bound as a value
 where the installer cannot reach it -- a parameter default
 (`def step(clock=time.monotonic)`), a class attribute and the callable of a
 `functools.partial`.
+
+A calendar read counts only where it is given no time, the literal `None`
+included: given one, it converts it and reads no clock. One whose time may be
+missing counts too: a starred argument in its place, or the function kept as a
+value.
 
 Reads are found by parsing rather than by matching text, because the forms that
 matter are not all spelled the same. `from time import monotonic` followed by a
@@ -107,8 +116,9 @@ from dataclasses import dataclass
 from compass.core import time_shim
 
 #: The calls that return real seconds: the wall, monotonic and performance
-#: clocks, the process and thread CPU clocks, and `datetime.datetime`'s current
-#: time however it is asked for. CPU seconds are real seconds too: a step
+#: clocks, the process and thread CPU clocks, `datetime.datetime`'s current time
+#: however it is asked for, and the calendar date, by `datetime.date.today` or by
+#: a calendar read given no time. CPU seconds are real seconds too: a step
 #: charged its own CPU time has machine time in it all the same. The `_ns` forms
 #: are the same machine clocks in different units, and a number divided by a
 #: billion after the fact is not distinguishable from one taken in seconds, so
@@ -116,10 +126,7 @@ from compass.core import time_shim
 #:
 #: **What is left out, and why.** An asyncio timer, `loop.time()` included, runs
 #: on the event loop's clock, which a simulated run replaces. `time.sleep` waits
-#: and reads nothing. `time.localtime`, `time.gmtime`, `time.ctime`,
-#: `time.strftime` and `datetime.date.today` read the machine clock and hand
-#: back a calendar date or a string, which no record adds up as seconds without
-#: a conversion call a reviewer sees. `os.times` and `resource.getrusage` read
+#: and reads nothing. `os.times` and `resource.getrusage` read
 #: CPU seconds and have not been tried. A call through a time shim resolves to
 #: the shim and not to `time`, so a module that imports the shim as `time`
 #: reads the simulated clock at every wall, monotonic or performance clock call.
@@ -144,15 +151,26 @@ CLOCK_READS = (
     "time.process_time_ns",
     "time.thread_time",
     "time.thread_time_ns",
+    "time.ctime",
+    "time.localtime",
+    "time.gmtime",
+    "time.asctime",
+    "time.strftime",
     "datetime.datetime.now",
     "datetime.datetime.utcnow",
     "datetime.datetime.today",
+    "datetime.date.today",
 )
+
+#: The calendar reads -> how many arguments come before the time each converts,
+#: and whether that time is a `struct_time`, which None cannot stand for.
+_CALENDAR = {f"time.{name}": form for name, form in time_shim.CALENDAR_READS.items()}
 
 #: The reads `compass.core.time_shim` and `compass.core.datetime_shim` take onto
 #: the run's clock.
 HOOKED_READS = (
     *(f"time.{name}" for name in time_shim.READERS),
+    *_CALENDAR,
     "datetime.datetime.now",
     "datetime.datetime.utcnow",
     "datetime.datetime.today",
@@ -240,11 +258,12 @@ class ClockScan:
 
         spans = scopes(tree)
         found = []
-        for node, called in _clock_values(tree, resolve):
+        for node, args in _clock_values(tree, resolve):
+            called = args is not None
             for call, hooked in resolve(node):
-                if call not in CLOCK_READS or (
-                    call in HOOKED_READS and id(node) in deferred and hooked[called]
-                ):
+                if call not in CLOCK_READS or (called and _given_time(call, args)):
+                    continue
+                if call in HOOKED_READS and id(node) in deferred and hooked[called]:
                     continue
                 scope = scope_at(spans, node.lineno)
                 found.append(ClockRead(path, node.lineno, call, scope))
@@ -372,24 +391,35 @@ def _deferred(tree) -> set[int]:
 def _clock_values(tree, resolve):
     """The expressions that may stand for a clock read: every call's target,
     and the clock bound as a value where it is kept -- a parameter default, a
-    class attribute and the callable of a `functools.partial` -- each beside
-    whether it is called where it stands."""
+    class attribute and the callable of a `functools.partial` -- each beside the
+    arguments it is called with where it stands, None where it is not called."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            yield node.func, True
+            yield node.func, node.args
             partial = any(call == "functools.partial" for call, _ in resolve(node.func))
             if node.args and partial:
-                yield node.args[0], False
+                yield node.args[0], None
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             values = node.args.defaults + node.args.kw_defaults
-            yield from ((value, False) for value in values if value is not None)
+            yield from ((value, None) for value in values if value is not None)
         elif isinstance(node, ast.ClassDef):
             for statement in node.body:
                 if (
                     isinstance(statement, (ast.Assign, ast.AnnAssign))
                     and statement.value
                 ):
-                    yield statement.value, False
+                    yield statement.value, None
+
+
+def _given_time(call: str, args) -> bool:
+    """Is `call` a calendar read whose arguments hold the time it converts?"""
+    if call not in _CALENDAR:
+        return False
+    before, takes_tuple = _CALENDAR[call]
+    if len(args) <= before or isinstance(args[before], ast.Starred):
+        return False
+    time = args[before]
+    return takes_tuple or not (isinstance(time, ast.Constant) and time.value is None)
 
 
 def _dotted(node) -> str | None:

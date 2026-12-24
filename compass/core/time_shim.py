@@ -6,7 +6,9 @@ wall, monotonic and performance clocks: while an LP runtime is installed,
 `time`, `monotonic` and `perf_counter` read its clock (`runtime.served_clock`:
 past the run's end, its last finite clock plus the wall seconds since), their
 `_ns` forms read it in integer nanoseconds, and `clock_gettime` and
-`clock_gettime_ns` read it for a wall or monotonic clock id. The CPU clocks
+`clock_gettime_ns` read it for a wall or monotonic clock id. `ctime`,
+`localtime`, `gmtime`, `asctime` and `strftime` take it as the current time when
+given no time, and convert a time they are given as `time` does. The CPU clocks
 (`process_time`, `thread_time`, their `_ns` forms and the CPU-time clock ids)
 stay real: host CPU time is not modelled. A clock id that is neither raises
 ValueError under a runtime. While none is installed, each name is the standard
@@ -15,7 +17,7 @@ library's function itself.
 Import the module (`from compass.core import time_shim as time`): a name
 imported from it is whichever function was current at import. A module that
 had `from time import monotonic` imports `read_monotonic as monotonic`, which
-picks on each call; `READERS` holds such a reader for each name a
+picks on each call; `READERS` holds such a reader for each clock a
 `from time import` binds that takes the LP clock. Setting or deleting a name
 sets or deletes it on `time`, as it did when the importing module's `time` was
 `time` itself.
@@ -110,6 +112,39 @@ def _simulated(name: str, on_lp) -> property:
 
 for _name, _on_lp in _LP_READS.items():
     setattr(_TimeShim, _name, _simulated(_name, _on_lp))
+
+
+def _calendar(name: str, before: int, takes_tuple: bool):
+    def on_lp(rt):
+        def read(*args):
+            real, given = getattr(_time, name), args[before:]
+            # `asctime` and `strftime` refuse None, which the others take as now.
+            if given and (takes_tuple or given != (None,)):
+                return real(*args)
+            now = clock.served_clock(rt)
+            return real(*args[:before], _time.localtime(now) if takes_tuple else now)
+
+        return read
+
+    return on_lp
+
+
+def _hook_calendar() -> dict[str, tuple[int, bool]]:
+    reads = {
+        **dict.fromkeys(("ctime", "localtime", "gmtime"), (0, False)),
+        "asctime": (0, True),
+        "strftime": (1, True),
+    }
+    for name, form in reads.items():
+        setattr(_TimeShim, name, _simulated(name, _calendar(name, *form)))
+    return reads
+
+
+#: Each calendar read on the LP clock when given no time -> how many arguments
+#: come before its time, and whether that time is a `struct_time`. Apart from
+#: `_LP_READS`, whose source keys every host law: no real run reaches these, and
+#: an entry there would make every law stale.
+CALENDAR_READS = _hook_calendar()
 
 
 def _now_ns(real) -> int:
