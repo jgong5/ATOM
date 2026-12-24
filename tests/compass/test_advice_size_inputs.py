@@ -11,9 +11,9 @@ MI355X datasheet's over the tree's ``crs005-013-ionic`` network file."""
 import json
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+from test_advice_replay import _one_chain
 from test_mooncake_store_pp import _pp_entry
 
 import compass.cost
@@ -36,6 +36,7 @@ from compass.engines.atom.advice.size_inputs import (
 )
 from compass.engines.atom.runner.overrides import CEILING_RECORD, SIZE_PROBE
 from compass.tools.advice import __main__ as advice
+from compass.tools.advice import replay
 
 NETWORK = Path(compass.cost.__file__).parent / "networks" / "crs005-013-ionic.json"
 MACHINE = {"device": "mi355x", "ptl": "disabled", "network": str(NETWORK)}
@@ -372,20 +373,30 @@ def test_a_side_whose_least_engine_ceiling_is_below_the_prompt_refuses_with_atom
 def test_sizing_refuses_a_pair_whose_instance_cannot_hold_the_lanes_longest_prompt(
     tmp_path,
 ):
-    # A warm-up request is one token past each side's ceiling.
-    sent = [SimpleNamespace(request=SimpleNamespace(isl=n)) for n in (CEILING + 1, 9)]
+    traces = tmp_path / "traces.jsonl"
+    traces.write_text(json.dumps(_one_chain(50)) + "\n")
+    lanes = replay.lanes(replay.chains(str(traces)), 8)
+    longest = max(e.request.isl for e in lanes.events)
     pd = point(counts=None, concurrency=8)
     expansion = {
         "candidates": [{"name": "pd"}],
         "points": [pd],
         "machine": MACHINE,
-        "workload": {"traces": "traces.jsonl"},
+        "workload": {"traces": str(traces)},
     }
-    start = {"state": "searchable", "start": str(started(tmp_path / "s"))}
-    found = {"pd": {"state": "searchable", "points": {"pd-c8": start}}}
+    at = started(tmp_path / "s")
+    start = {"state": "searchable", "start": str(at)}
 
-    assert advice._searches(expansion, found, {8: SimpleNamespace(events=sent)}) == {}
+    def searched(held: int) -> tuple[dict, dict]:
+        """`_searches` with the prefill's engine holding `held` tokens."""
+        ceiling(at, "now-engine-P-pp0.dp0", "P", held)
+        found = {"pd": {"state": "searchable", "points": {"pd-c8": start}}}
+        return advice._searches(expansion, found, {8: lanes}), found
+
+    assert list(searched(longest)[0]) == ["pd-c8"]
+    searches, found = searched(longest - 1)
+    assert searches == {}
     args = " ".join(PREFILL)
-    said = f"prefill side {args}: prompt ceiling: {atom_s_line(CEILING + 1, CEILING)}"
+    said = f"prefill side {args}: prompt ceiling: {atom_s_line(longest, longest - 1)}"
     refused = {"state": "refused", "why": [said], "made_by": [], "points": {}}
     assert found["pd"] == refused
