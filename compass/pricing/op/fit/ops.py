@@ -28,7 +28,10 @@ either B: a point its family reads at two places is left out, named in the
 params' ``left_out``, and a run prices such a leaf there where either B gives
 one answer. A prefill leaf's signature is read first by `prefill_leaf`, so a
 leaf whose sizes DeepSeek-V4's sparse prefill derives from T is one family
-over its token counts.
+over its token counts: a size equal to T or one more, and a size a fixed
+multiple of T, two or more, where a quarter or more of the skeleton's points
+hold one there (`_times_at`), as a ``[1, T, n]`` tensor's stride, an index
+buffer of 128 T or a flat buffer of T rows' bytes do.
 
 A family's dimensions are the shape's counts its masked integers follow, a
 decode's B always, at its T where it states one (a drafter's own leaves at the
@@ -125,6 +128,13 @@ PROG = "compass fit ops"
 MASK = "#"
 #: What a prefill leaf's integer equal to its token count, or one more, reads as.
 TOKENS = ("T", "T+1")
+#: The share of a prefill skeleton's points, run at one B with T two or more,
+#: that must hold a multiple of T at a position for it to read as one, and of
+#: its points that may hold a count they state there, B or G, for it not to
+#: (`_times_at`): one instance of a leaf may size a buffer from T beside
+#: another's fixed buffer in one skeleton, and G is a multiple of T wherever
+#: every DP rank runs T tokens.
+TIMES_SHARE = 0.25
 #: The largest held-out error a point may read and its gaps interpolate.
 LIMIT = 0.05
 #: The leaves a `PriceList` keeps the signatures of; past it, it forgets them.
@@ -226,12 +236,14 @@ def _text(x) -> str:
     return json.dumps(x, sort_keys=True, separators=(",", ":"))
 
 
-def prefill_leaf(leaf: dict, tokens: int, at=None) -> tuple[dict, set]:
+def prefill_leaf(leaf: dict, tokens: int, at=None, times=()) -> tuple[dict, set]:
     """A prefill leaf's signature at `tokens` as `measure ops --plan` and `fit
     ops` key its family, and its marks: each metadata size of a kernel's (not an
     aten operator's) masked, as ATOM's runner sizes it from the batch, its value
     a mark; then each integer equal to `tokens` or one more, or with `at` each at
-    a position it holds (`_tokens_at`), read as `TOKENS` says, marked "T"."""
+    a position it holds (`_tokens_at`), read as `TOKENS` says, marked "T"; and
+    each at a position `times` holds (`_times_at`) that is `tokens` times k, k two
+    or more, read as "<k>T", marked "T"."""
     # ponytail: the plan reads every int equal to T or T + 1 so, a stride of 1 at T = 1
     marks, kernel = set(), not leaf.get("op", "").startswith("aten.")
 
@@ -247,6 +259,9 @@ def prefill_leaf(leaf: dict, tokens: int, at=None) -> tuple[dict, set]:
         return x
 
     def read(i, v):
+        if i in times and tokens and v >= 2 * tokens and v % tokens == 0:
+            marks.add("T")
+            return f"{v // tokens}T"
         if v - tokens not in (0, 1) or at is not None and i not in at:
             return v
         marks.add("T")
@@ -255,43 +270,83 @@ def prefill_leaf(leaf: dict, tokens: int, at=None) -> tuple[dict, set]:
     return _walk(sized(leaf), read, [0]), marks
 
 
-def _read(shape: str, leaf: str, at=()) -> tuple[dict, set]:
+def _read(shape: str, leaf: str, at=(), times=()) -> tuple[dict, set]:
     """`leaf`'s signature at `shape` as its family reads it, and its marks."""
     sig = json.loads(leaf)
     if not shape.startswith("prefill"):
         return sig, set()
-    return prefill_leaf(sig, shape_counts(shape)["T"], at)
+    return prefill_leaf(sig, shape_counts(shape)["T"], at, times)
+
+
+def _point_ints(members) -> tuple[list, dict]:
+    """A prefill skeleton's points' integers, each with its T and the counts
+    it may have run its leaf at (`ran_counts`), and by shape the points'
+    integers."""
+    each, held = [], {}
+    for p in members:
+        v = _ints(_read(p["shape"], p["leaf"])[0])
+        ns = ran_counts(p["shape"], json.loads(p["leaf"]))
+        each.append((v, shape_counts(p["shape"])["T"], ns))
+        held.setdefault(p["shape"], []).append(v)
+    return each, held
+
+
+def _moving(held, i) -> bool:
+    """Whether position `i` holds other values at two shapes."""
+    return len({frozenset(v[i] for v in vs) for vs in held.values()}) > 1
 
 
 def _tokens_at(members) -> list[int]:
     """The positions `prefill_leaf` reads as T in a prefill skeleton's points:
     those whose values differ between shapes and are T or one more at a point
     that ran its leaf at one B (`ran_counts`), so not a constant nor a W."""
-    each, held = [], {}
-    for p in members:
-        v = _ints(_read(p["shape"], p["leaf"])[0])
-        one = len(ran_counts(p["shape"], json.loads(p["leaf"]))) == 1
-        each.append((v, shape_counts(p["shape"])["T"], one))
-        held.setdefault(p["shape"], []).append(v)
+    each, held = _point_ints(members)
     return [
         i
         for i in range(len(each[0][0]))
-        if len({frozenset(v[i] for v in vs) for vs in held.values()}) > 1
-        and any(one and v[i] - t in (0, 1) for v, t, one in each)
+        if _moving(held, i)
+        and any(len(ns) == 1 and v[i] - t in (0, 1) for v, t, ns in each)
     ]
 
 
-def skeleton(shape: str, leaf: str, at=()) -> str:
+def _times_at(members, plain) -> list[int]:
+    """The positions `prefill_leaf` reads as a multiple of T in a prefill
+    skeleton's points: those not read as T (`plain`), whose values differ
+    between shapes and are a multiple of T, two or more, at `TIMES_SHARE` or
+    more of its points that ran their leaf at one B with T two or more, and
+    hold a count they state, B or G or one more, at fewer than `TIMES_SHARE`
+    of its points: that count's. Each point reads such a position where it
+    holds a multiple, so an instance whose buffer there is fixed keeps its
+    integer."""
+    each, held = _point_ints(members)
+    out = []
+    for i in range(len(each[0][0])):
+        if i in plain or not _moving(held, i):
+            continue
+        at = [(v[i], t) for v, t, ns in each if len(ns) == 1 and t >= 2]
+        hits = sum(x >= 2 * t and x % t == 0 for x, t in at)
+        counted = sum(
+            any(v[i] - c in (0, 1) for n in ns for k, c in n.items() if k != "T")
+            for v, _, ns in each
+        )
+        if at and hits >= TIMES_SHARE * len(at) and counted < TIMES_SHARE * len(each):
+            out.append(i)
+    return out
+
+
+def skeleton(shape: str, leaf: str, at=(), times=()) -> str:
     """The phase of `shape` and `leaf`'s signature with every integer masked."""
-    sig = _walk(_read(shape, leaf, at)[0], lambda i, v: MASK, [0])
+    sig = _walk(_read(shape, leaf, at, times)[0], lambda i, v: MASK, [0])
     return _text([shape.split()[0], sig])
 
 
-def family(shape: str, leaf: str, free, at=()) -> str:
+def family(shape: str, leaf: str, free, at=(), times=()) -> str:
     """The phase of `shape`, ``G`` after it when `shape` states one, and
     `leaf`'s signature with the positions `free` holds masked: the integers
     that follow the shape."""
-    sig = _walk(_read(shape, leaf, at)[0], lambda i, v: MASK if i in free else v, [0])
+    sig = _walk(
+        _read(shape, leaf, at, times)[0], lambda i, v: MASK if i in free else v, [0]
+    )
     head = shape.split()[0] + (" G" if "G" in shape_counts(shape) else "")
     return _text([head, sig])
 
@@ -353,7 +408,8 @@ def fit(points) -> dict:
     compressor's stating no rows, by its shape, operator and why, and each
     coordinate whose points launched other kernels, by its family, operator
     and why (a family left with no point is dropped, its leaves priced as an
-    unmeasured signature's); and ``tokens`` (`_tokens_at`)."""
+    unmeasured signature's); ``tokens`` (`_tokens_at`); and ``times``
+    (`_times_at`)."""
     from compass.engines.atom.bench.ops import (
         DP_GROUP,
         _dependent,
@@ -392,18 +448,19 @@ def fit(points) -> dict:
         else:
             groups.setdefault(skeleton(p["shape"], p["leaf"]), []).append(p)
     # a prefill skeleton splits by where its positions read as T hold it
-    t_at, refined = {}, {}
+    t_at, m_at, refined = {}, {}, {}
     for skel, members in groups.items():
         if skel.startswith('["prefill"'):
             t_at[skel] = _tokens_at(members)
-        tokens = t_at.get(skel, ())
+            m_at[skel] = _times_at(members, t_at[skel])
+        tokens, times = t_at.get(skel, ()), m_at.get(skel, ())
         for p in members:
-            key = skeleton(p["shape"], p["leaf"], tokens)
-            refined.setdefault(key, (tokens, []))[1].append(p)
-    for skel, (tokens, members) in refined.items():
+            key = skeleton(p["shape"], p["leaf"], tokens, times)
+            refined.setdefault(key, (tokens, times, []))[2].append(p)
+    for skel, (tokens, times, members) in refined.items():
         sigs = [json.loads(p["leaf"]) for p in members]
         ran = [ran_counts(p["shape"], sig) for p, sig in zip(members, sigs)]
-        read = [_read(p["shape"], p["leaf"], tokens) for p in members]
+        read = [_read(p["shape"], p["leaf"], tokens, times) for p in members]
         at: dict[str, list] = {}
         for p, (sig, _), counts in zip(members, read, ran):
             at.setdefault(p["shape"], []).append((_ints(sig), counts))
@@ -430,17 +487,17 @@ def fit(points) -> dict:
             sizes.setdefault(ns[0].get("B"), set()).add(frozenset(marks - {"T"}))
         follows |= {"T"} if any(len(s) > 1 for s in sizes.values()) else set()
         ragged = {
-            family(p["shape"], p["leaf"], free_of[skel], tokens)
+            family(p["shape"], p["leaf"], free_of[skel], tokens, times)
             for p in members
             if _split(p["context"])[1]
         }
         padded = {
-            family(p["shape"], p["leaf"], free_of[skel], tokens)
+            family(p["shape"], p["leaf"], free_of[skel], tokens, times)
             for p in members
             if "R" in shape_counts(p["shape"])
         }
         for p, sig, ns in zip(members, sigs, ran):
-            name = family(p["shape"], p["leaf"], free_of[skel], tokens)
+            name = family(p["shape"], p["leaf"], free_of[skel], tokens, times)
             at_p = ns[0] | {"context": _context(p)}
             if p["shape"].startswith("decode") and "T" in at_p:
                 at_p["B"] = at_p.pop("T")  # a drafter's own rows, padded to B
@@ -510,6 +567,7 @@ def fit(points) -> dict:
     return {
         "free": free_of,
         "tokens": t_at,
+        "times": m_at,
         "gatherv_path": True,
         "split_rest": True,
         "families": families,
@@ -789,10 +847,13 @@ class PriceList(CostSource):
         return got[1:]
 
     def _family(self, shape: str, sig: str) -> str | None:
-        """The family of a leaf of signature `sig` at `shape`, or None."""
-        at = self.params.get("tokens", {}).get(skeleton(shape, sig), ())
-        free = self.params["free"].get(skeleton(shape, sig, at))
-        name = None if free is None else family(shape, sig, free, at)
+        """The family of a leaf of signature `sig` at `shape`, or None; a list
+        fitted before ``times`` reads no multiple of T."""
+        bare = skeleton(shape, sig)
+        at = self.params.get("tokens", {}).get(bare, ())
+        times = self.params.get("times", {}).get(bare, ())
+        free = self.params["free"].get(skeleton(shape, sig, at, times))
+        name = None if free is None else family(shape, sig, free, at, times)
         return name if name in self.params["families"] else None
 
     def _lookup(self, name: str, at: tuple, top) -> tuple[float, bool, bool] | str:
