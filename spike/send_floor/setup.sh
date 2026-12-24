@@ -25,6 +25,9 @@ if [ ! -d $B/in_$N ]; then
   for x in $B/in/*; do [ "$(basename $x)" = laws ] || ln -s $S/4921/in/$(basename $x) $B/in_$N/; done
   cp -a $STAGE/m31pd $B/in_$N/m31pd && log "in_$N linked, m31pd copied"
   [ -z "${K2PKG:-}" ] || { cp -a "$K2PKG" $B/in_$N/k2pkg && log "K2's input package $K2PKG copied"; }
+  # the package's points.tsv has no c8: the copy gets K2's kit c8 (#4640's named result, 1P1D c8:120@151), as lane K64 ran it
+  [ -z "${K2PKG:-}" ] || grep -q '^c8	' $B/in_$N/k2pkg/cmds/points.tsv ||
+    printf 'c8\t8\t120\t151\tstore_entry_cal_sim_ss\tcellb3_c160.json\t1\tnone\t-\t3.6\n' >> $B/in_$N/k2pkg/cmds/points.tsv
 fi
 IMG=$IMG bash $HOME/aacspk/ctr.sh $CTR 4921 >> $B/setup5463.log 2>&1 || { log "container failed"; exit 1; }
 T=$S/4921/tree/$N/ATOM
