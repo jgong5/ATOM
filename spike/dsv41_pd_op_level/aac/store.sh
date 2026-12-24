@@ -18,6 +18,11 @@
 set -u
 : "${PB:?PB, the port base of the record}"
 K=$(cd "$(dirname "$0")" && pwd) C=xingjche_5384_store
+# STORE_CPUS: the OS CPUs (a lease's) this script, its container and its processes are pinned to, in place of a NUMA
+# node's; reset takes STORE_P_CPUS here and hands STORE_D_CPUS to the owner's node
+[ "${1:-}" = reset ] && [ -n "${STORE_P_CPUS:-}" ] && export STORE_CPUS=$STORE_P_CPUS
+[ -z "${STORE_CPUS:-}" ] || taskset -cp "$STORE_CPUS" $$ > /dev/null
+cpus() { echo "${STORE_CPUS:-$(cat /sys/devices/system/node/node${1:-0}/cpulist)}"; }
 IP=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
 M=${MASTER_IP:-$IP}
 export STORE_IP=$M STORE_MASTER_PORT=$((PB + 151)) STORE_METADATA_PORT=$((PB + 180)) STORE_METRICS_PORT=$((PB + 190))
@@ -26,7 +31,7 @@ LOGS=$HOME/agent_team/5384/logs
 mkdir -p "$LOGS"
 BASE="HIP_VISIBLE_DEVICES=-1 CUDA_VISIBLE_DEVICES=-1 MC_NUM_QP_PER_EP=1 MC_GID_INDEX=1"
 say() { echo "$(date -u +%T) store $(hostname -s): $*"; }
-up() { podman container exists $C || bash "$K/ctr.sh" $C "$(cat /sys/devices/system/node/node${1:-0}/cpulist)" > /dev/null; }
+up() { podman container exists $C || bash "$K/ctr.sh" $C "$(cpus "${1:-0}")" > /dev/null; }
 metric() { curl -s --noproxy '*' --max-time 5 "http://$M:$STORE_METRICS_PORT/metrics" | awk -v m="$1" '$1 == m {printf "%.0f", $2}'; }
 case ${1:-} in
 master)
@@ -43,7 +48,7 @@ owner)
   numa=$2 nic=$3 bytes=$4 port=$((PB + 152))
   up "$numa" || exit 1
   before=$(metric master_total_capacity_bytes)
-  podman exec -d $C taskset -c "$(cat /sys/devices/system/node/node$numa/cpulist)" bash -c "exec env $BASE \
+  podman exec -d $C taskset -c "$(cpus "$numa")" bash -c "exec env $BASE \
     GLIBC_TUNABLES=glibc.malloc.hugetlb=1 MC_MAX_MR_SIZE=68719476736 MC_TCP_BIND_ADDRESS=$IP mooncake_client \
     --host=$IP --port=$port --master_server_address=$STORE_MASTER --metadata_server=$STORE_METADATA --protocol=rdma \
     --device_names=$nic --global_segment_size=$bytes --local_buffer_size=0 --threads=4 > $LOGS/store_owner.log 2>&1"
@@ -65,7 +70,7 @@ reset)
   onode=$2 numa=$3 nic=$4 bytes=$5 cap=$(metric master_total_capacity_bytes)
   if [ "$cap" != "$bytes" ]; then
     [ -z "$cap" ] || { say "the Store holds $cap B: remounted at $bytes B"; bash "$0" down; ssh -o BatchMode=yes "mi355-gpu-$onode" PB=$PB bash "$0" down; }
-    bash "$0" master && ssh -o BatchMode=yes "mi355-gpu-$onode" PB=$PB MASTER_IP=$IP bash "$0" owner "$numa" "$nic" "$bytes" || exit 1
+    bash "$0" master && ssh -o BatchMode=yes "mi355-gpu-$onode" PB=$PB MASTER_IP=$IP ${STORE_D_CPUS:+STORE_CPUS=$STORE_D_CPUS} bash "$0" owner "$numa" "$nic" "$bytes" || exit 1
   fi
   up 0 && bash "$0" clear "${CLEAR_NIC:-$nic}" ;;
 down) podman rm -f $C > /dev/null 2>&1; say "removed $C" ;;

@@ -28,13 +28,15 @@ src() { ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src"
 IP=$(ssh $SSHO "mi355-gpu-$PNODE" "$(declare -f src); src") DIP=$(ssh $SSHO "mi355-gpu-$DNODE" "$(declare -f src); src")
 [ -n "$IP" ] && [ -n "$DIP" ] || { echo "rec: no node address (P $IP, D $DIP)"; exit 1; }
 # D_NICE: the nice level of D's processes, run by `podman exec` in its container (trace runs: 10)
-DON="ssh $SSHO mi355-gpu-$DNODE podman exec $DCONT${D_NICE:+ nice -n $D_NICE}"
+# D_CPUS: the OS CPUs D's processes are pinned to (its lease's; trace runs), P_CPUS P's; both also pin the Store
+DON="ssh $SSHO mi355-gpu-$DNODE podman exec $DCONT${D_CPUS:+ taskset -c $D_CPUS}${D_NICE:+ nice -n $D_NICE}"
+SENV="PB=$PB${P_CPUS:+ STORE_P_CPUS=$P_CPUS}${D_CPUS:+ STORE_D_CPUS=$D_CPUS}"
 export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
 export WAIT_S=${WAIT_S:-1800} PYTHONPATH=${SERVE_T:-$T} STORE PREFILL_GPU=$P_GPU DECODE_GPU=$D_GPU RAILS=${RAILS:-14}
 export PREFILL_KV_EXTRA="{\"proxy_ip\": \"$IP\"}" DECODE_KV_EXTRA="{\"proxy_ip\": \"$DIP\"}"
 export "CLOCK_PAIR_PREFIX_${DIP//./_}=ssh $SSHO mi355-gpu-$DNODE"
 UNIT=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"]["store_unit_bytes"])' "$CONFIG")
-export STORE_RESET="ssh $SSHO mi355-gpu-$PNODE PB=$PB bash $K/store.sh reset $DNODE $OWNER_NUMA $OWNER_NIC"
+export STORE_RESET="ssh $SSHO mi355-gpu-$PNODE $SENV bash $K/store.sh reset $DNODE $OWNER_NUMA $OWNER_NIC"
 SM=$((PB + 151)) SD=$((PB + 180))
 X=$(printf '{"mooncake_store.local_hostname":"%s","mooncake_store.protocol":"rdma","mooncake_store.master":"%s:%s","mooncake_store.metadata":"http://%s:%s/metadata","mooncake_store.rdma_devices":"%s"}' \
     "$IP" "$IP" $SM "$IP" $SD "$P_NICS")
@@ -87,7 +89,7 @@ for step in "$@"; do
             --decode "${DA[@]}" > "$OUT/design.log" 2>&1
         rc=$? ;;
     memory)
-        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((64 * UNIT)) >> "$OUT/memory.log" 2>&1
+        ssh $SSHO "mi355-gpu-$PNODE" $SENV bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((64 * UNIT)) >> "$OUT/memory.log" 2>&1
         [ ! -d "$OUT/memory_prefill" ] || compgen -G "$OUT/memory_prefill/readings/*.json" > /dev/null ||
             mv "$OUT/memory_prefill" "$OUT/memory_prefill.failed.$(date +%s)"
         read -ra PA <<< "$PREFILL_ARGS"
@@ -97,7 +99,7 @@ for step in "$@"; do
             --kv-transfer-config '{"kv_role": "kv_producer", "kv_connector": "mooncake"}' > "$OUT/memory_prefill.log" 2>&1
         rc=$? ;;
     smoke)
-        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((8 * UNIT)) >> "$OUT/smoke.store.log" 2>&1
+        ssh $SSHO "mi355-gpu-$PNODE" $SENV bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((8 * UNIT)) >> "$OUT/smoke.store.log" 2>&1
         rm -rf "$OUT/smoke"
         if deploy "$OUT/smoke"; then
             "$ST/scripts/compass/client.sh" "$OUT/smoke" --agentx --concurrency 8 --duration 300 --stop > "$OUT/smoke.client.log" 2>&1
@@ -112,7 +114,7 @@ for step in "$@"; do
         R=$OUT/reals/$name
         [ ! -e "$R" ] || { log "$R exists"; exit 2; }
         mkdir -p "${R%/*}"
-        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
+        ssh $SSHO "mi355-gpu-$PNODE" $SENV bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
         if deploy "$R"; then
             "$ST/scripts/compass/client.sh" "$R" --agentx --concurrency "$c" --duration "$secs" --stop > "$R.client.log" 2>&1
             rc=$?
@@ -134,7 +136,7 @@ for step in "$@"; do
         mkdir -p "${R%/*}"
         site=$(python3 -c 'import site; print(site.getsitepackages()[0])')
         echo 'import os, sys; os.environ.get("REACH5075_PROBE") and (sys.path.append(os.environ["REACH5075_PROBE"]), __import__("reach_probe5075"))' > "$site/reach5075.pth"
-        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
+        ssh $SSHO "mi355-gpu-$PNODE" $SENV bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
         PE0=$PREFILL_ENV
         export PREFILL_ENV="$PREFILL_ENV REACH5075_PROBE=$PROBE"
         if deploy "$R"; then
@@ -161,7 +163,7 @@ for step in "$@"; do
         [ -z "${META:-}" ] || printf '%s\n' "$META" > "$R.meta.txt"
         site=$(python3 -c 'import site; print(site.getsitepackages()[0])')
         echo 'import os, sys; os.environ.get("TRACE5384") and (sys.path.append(os.environ["TRACE5384"]), __import__("trace5384"))' > "$site/trace5384.pth"
-        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
+        ssh $SSHO "mi355-gpu-$PNODE" $SENV bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
         PE0=$PREFILL_ENV
         export PREFILL_ENV="$PREFILL_ENV TRACE5384=$K"
         if deploy "$R"; then

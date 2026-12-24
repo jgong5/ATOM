@@ -41,14 +41,9 @@ rocr() {
         $ON "$1" bash -c 'cat /sys/class/drm/card*/device/unique_id | sort -u | sed "s/^/GPU-/" | paste -sd,'
 }
 release() {
-    for n in ${PNODE:-} ${DNODE:-}; do
-        $ON "$n" bash -c 'for c in $(podman ps -a --format "{{.Names}}" | grep "^xingjche_5384_"); do podman rm -f -t 30 $c > /dev/null; done; podman ps --format "{{.Names}}" | grep xingjche_5384_ || true'
-    done
-    for i in 1 2 3 4 5 6; do
-        $ON agp release "$LEASE" --note "$1" && { log "released $LEASE: $1"; return; }
-        log "release refused ($i): waiting"
-        sleep 30
-    done
+    # the owner's 12-24 rule: none of the lease's containers left on any of its nodes (podman ps -a), then release by id
+    bash /share_nfs/xingjche/agent_team/scratch/5384/finish_lease.sh "$LEASE" "${PNODE:-},${DNODE:-}" '^xingjche_5384_(P|D|store)$' "$1" &&
+        log "released $LEASE: $1" || log "NOT released $LEASE: a container is left"
 }
 [ -n "${PNODE:-}" ] && [ -n "${DNODE:-}" ] || { log "grant unreadable: ${G[*]}"; release "#5384 $NAME: grant unreadable, nothing run"; exit 1; }
 PROCR=$(rocr "$PNODE") DROCR=$(rocr "$DNODE")
