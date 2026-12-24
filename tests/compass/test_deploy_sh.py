@@ -639,6 +639,105 @@ def test_a_record_s_stop_reaches_an_instance_elsewhere_through_its_prefix(
     assert (d / "prefill1" / "run.json").exists()
 
 
+def test_a_stop_that_arrives_as_an_instance_leaves_still_ends_the_script(
+    tmp_path, planted
+):
+    """A stop's trap breaks into bash's `wait -n`, which then loses a child that
+    left at that moment: the script waited for that one for ever. Here it shares
+    its processor with a busy process, so it wakes only once both have come."""
+    env, _ = planted
+    words = argv(tmp_path, ["--gpu", "0,1"])
+    words[3] = "record"
+    d = tmp_path / "d"
+    script = subprocess.Popen(words, env=env, cwd=tmp_path)
+    cpu = min(os.sched_getaffinity(0))
+    busy = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    try:
+        _until(d / "server.json", script)
+        prefill = psutil.Process(int((d / "prefill.pid").read_text()))
+        os.sched_setaffinity(busy.pid, {cpu})
+        os.sched_setaffinity(script.pid, {cpu})
+        os.setpriority(os.PRIO_PROCESS, script.pid, 10)
+        time.sleep(1)  # the script waits on its processes
+
+        prefill.kill()
+        with contextlib.suppress(psutil.NoSuchProcess):
+            while prefill.status() != psutil.STATUS_ZOMBIE:
+                pass
+        script.send_signal(signal.SIGTERM)
+        time.sleep(1)
+        busy.kill()
+
+        assert script.wait(timeout=60) == 1  # the killed prefill's
+    finally:
+        busy.kill()
+        busy.wait()
+        with contextlib.suppress(psutil.NoSuchProcess):
+            for left in psutil.Process(script.pid).children():
+                left.kill()
+        script.wait()
+
+
+#: Sourced by `deploy.sh` (BASH_ENV): as it is about to keep the id of the process
+#: PLANTED_KEEP names, it takes a second more, and a SIGTERM in it.
+STOPPED_FIRST = """\
+[[ $0 != */deploy.sh ]] || {
+    set -T
+    trap '[[ $BASH_COMMAND != "$PLANTED_KEEP" ]] || { echo $! >"$PLANTED_KEPT"; sleep 1; kill -TERM $$; }' DEBUG
+}
+"""
+
+
+@pytest.mark.parametrize("keep", ["authority=$!", "pids[i]=$!", "R=$!"])
+def test_a_stop_before_the_script_keeps_a_process_s_id_still_ends_that_process(
+    tmp_path, planted, keep
+):
+    env, flags = planted
+    (tmp_path / "bash_env").write_text(STOPPED_FIRST)
+    env |= {"BASH_ENV": str(tmp_path / "bash_env"), "PLANTED_KEEP": keep}
+    env["PLANTED_KEPT"] = str(tmp_path / "kept")
+
+    script = subprocess.run(
+        argv(tmp_path, flags), env=env, cwd=tmp_path, check=False, timeout=300
+    )
+
+    assert script.returncode == -signal.SIGTERM
+    pid = int((tmp_path / "kept").read_text())
+    left = psutil.pid_exists(pid)
+    if left:
+        os.kill(pid, signal.SIGKILL)
+    assert not left
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_to_the_process_group_stops_a_ready_deployment_as_one_to_the_script(
+    tmp_path, planted, sig
+):
+    """Ctrl-C, or `timeout`, signals the script's whole process group, so also
+    the `sleep` it waits in, as it serves and, the second time, as it stops."""
+    env, _ = planted
+    slow = INSTANCE.replace("def stop(*_):\n", "def stop(*_):\n    time.sleep(3)\n")
+    (tmp_path / "instance.py").write_text(slow)
+    words = argv(tmp_path, ["--gpu", "0,1"])
+    words[3] = "record"
+    d = tmp_path / "d"
+    # A gate's background shard ignores SIGINT, which bash could then not trap.
+    words = ["env", "--default-signal=INT", *words]
+    script = subprocess.Popen(words, env=env, cwd=tmp_path, start_new_session=True)
+    try:
+        _until(d / "server.json", script)
+        for _ in range(2):
+            time.sleep(1)  # the script is in a sleep
+            os.killpg(script.pid, sig)
+
+        assert script.wait(timeout=60) == 0
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(script.pid, signal.SIGKILL)
+        script.wait()
+    assert (d / "run.json").exists()
+
+
 def test_a_side_s_variable_that_is_no_name_value_word_exits_2(tmp_path, planted):
     env, flags = planted
     env["PREFILL_ENV"] = (
@@ -787,7 +886,7 @@ def test_a_router_lp_that_leaves_as_the_traffic_closes_waits_for_the_client_s_st
         while Path(f"/proc/{router}").exists():
             time.sleep(0.1)
         if ended:
-            time.sleep(1)  # the script has seen the router leave
+            time.sleep(2)  # the script has seen the router leave
             # client.sh --stop: SIGTERM to the parent of the process server.json names.
             ready = json.loads((d / "server.json").read_text())
             os.kill(_parent(ready["pid"]), signal.SIGTERM)

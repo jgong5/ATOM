@@ -15,8 +15,8 @@ import json
 import numpy as np
 import pytest
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_linear_fit import (
+from compass.engines.atom import run as compass_run
+from compass.pricing.step.step_linear_fit import (
     STREAM_WINDOW_S,
     _loop_windows,
     fit_stream,
@@ -138,7 +138,7 @@ def test_an_http_stream_term_the_frontend_would_misread_is_refused(
 def test_compass_fit_host_fits_the_term_for_a_server_that_streamed_only(
     tmp_path, monkeypatch, head
 ):
-    from atom.compass.fit import host as fit_host_cli
+    from compass.pricing.step.fit import host as fit_host_cli
 
     monkeypatch.setattr(
         fit_host_cli, "fit_host", lambda samples: ({}, {"unfitted": {}})

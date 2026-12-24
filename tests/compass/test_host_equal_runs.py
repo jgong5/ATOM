@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from test_backend_step_labels import _pair
 
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     HOST_EQUAL_RUNS_ENV,
     _host_law,
     equal_run_weights,

@@ -13,16 +13,16 @@ from test_memory_readings import (
 )
 from transformers import PretrainedConfig
 
-from atom.compass.backends.provenance import Method
-from atom.compass.memory import (
+from compass.cost.memory import (
     MemoryRefusal,
     Reading,
     Term,
     footprint_terms,
     reserves,
 )
-from atom.compass.memory.check import parts
-from atom.compass.spec import MachineSpec
+from compass.cost.memory.check import parts
+from compass.cost.provenance import Method
+from compass.cost.spec import MachineSpec
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HJBOG39 = ROOT / "tests" / "compass" / "machines" / "mi308x-hjbog39.json"

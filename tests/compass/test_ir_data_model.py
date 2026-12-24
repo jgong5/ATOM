@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""`atom.compass.ir`: the cost graph's data model."""
+"""`compass.pricing.op.ir`: the cost graph's data model."""
 
 import ast
 from pathlib import Path
 
 import pytest
 
-from atom.compass.ir import (
+from compass.pricing.op.ir import (
     Applicability,
     ContextRef,
     Graph,
@@ -21,7 +21,7 @@ from atom.compass.ir import (
     Seq,
     Tensor,
 )
-from atom.compass.ir.shapes import as_dim, as_shape
+from compass.pricing.op.ir.shapes import as_dim, as_shape
 
 IR_PACKAGE = Path(__file__).resolve().parents[2] / "compass" / "pricing" / "op" / "ir"
 ACTIVATION = Tensor((4, 8), "torch.bfloat16", (8, 1), Role.ACTIVATION)

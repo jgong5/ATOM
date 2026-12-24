@@ -15,11 +15,11 @@ import pytest
 from test_capture_ir import WIDTH_2, _ops, capture
 from test_work import SPEC
 
-from atom.compass.backends.op_work import work
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.work import Collective, Work, attention, price
-from atom.compass.bench.ops import leaves
+from compass.cost.resolver import CostRefused
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.work import Collective, Work, attention, price
+from compass.engines.atom.bench.ops import leaves
+from compass.pricing.op.op_work import work
 
 BF16, I32, F32, F16 = "torch.bfloat16", "torch.int32", "torch.float32", "torch.float16"
 

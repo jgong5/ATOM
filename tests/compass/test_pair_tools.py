@@ -436,7 +436,7 @@ def test_pwfit_params_line(tmp_path):
 
 
 def test_digest_is_the_trees_atom_digest():
-    from atom.compass.run import atom_digest
+    from compass.engines.atom.run import atom_digest
 
     got = run(
         sys.executable,
@@ -753,10 +753,10 @@ def old_entry(store: Path, kind: str, name: str, key: dict, params: dict):
 def test_rekey_moves_a_store_to_a_head_digest(tmp_path):
     """rekey.py re-keys a 752/dev law store for a head that keys laws with fit_src (#4291, the integration branch):
     each step and host entry's atom digest and stack move, its key gains fit_src, nothing is refitted. It needs that
-    head's atom.compass; on a tree without fit_src (752/dev, this branch's base) it cannot run, and says why.
+    head's compass; on a tree without fit_src (752/dev, this branch's base) it cannot run, and says why.
     """
     try:
-        from atom.compass.backends.step_linear_fit import fit_src
+        from compass.pricing.step.step_linear_fit import fit_src
     except ImportError:
         p = py(
             "rekey.py",
@@ -857,8 +857,8 @@ def test_rekey_host_terms_give_a_store_dp_member_its_wake(tmp_path):
     """
     from types import SimpleNamespace
 
-    from atom.compass.backends.step_linear_fit import fit_src
-    from atom.compass.run import dp_wake_s
+    from compass.engines.atom.run import dp_wake_s
+    from compass.pricing.step.step_linear_fit import fit_src
 
     host_key = {
         "device": "MI355X gfx950",
@@ -985,8 +985,8 @@ def test_rekey_step_terms_give_the_named_step_law_its_idle_dummy(tmp_path):
     """
     from types import SimpleNamespace
 
-    from atom.compass.backends.step_linear_fit import fit_src
-    from atom.compass.run import idle_group_s
+    from compass.engines.atom.run import idle_group_s
+    from compass.pricing.step.step_linear_fit import fit_src
 
     step_law_entries(tmp_path / "old")
     stack, term = "rocm 7.2.4 / aiter a4be7a9bf / rccl 2.27.7", {"idle_group_s": 0.0045}
@@ -1054,8 +1054,8 @@ def test_rekey_pair_writes_a_checked_store_s_pair_entry(tmp_path):
     each law's re-key and the check; the reuse check finds the laws' pair by it. A check that did not pass, or params
     that are not the pair's three switches, write nothing.
     """
-    from atom.compass.artifacts.store import ArtifactStore
-    from atom.compass.drive.reuse import _pair
+    from compass.cost.artifacts.store import ArtifactStore
+    from compass.engines.atom.drive.reuse import _pair
 
     old, new, runs = tmp_path / "old", tmp_path / "irsw4_r", tmp_path / "runs"
     step_law_entries(old)
@@ -1155,7 +1155,7 @@ def test_the_1p1d_topology_places_dsv41_s_record_layout():
     pit2 node: the prefill's two ranks on GPUs 4 and 5, their Store clients on rdma4 and rdma5, the decode's four ranks
     on GPUs 0 to 3, a write leaving by the decode rank's rail, and the Store's one owner on rdma6, on NUMA 1.
     """
-    from atom.compass.kv import fabric
+    from compass.engines.atom.kv import fabric
 
     switches = {"COMPASS_NIC_MODEL": "1", "COMPASS_STORE_OWNER_MODEL": "1"}
     path = TOOLS / "dsv41_1p1d_topology.json"
@@ -1182,8 +1182,8 @@ def test_rekey_engine_terms_give_the_named_entries_the_head_s_key_field(tmp_path
     prefill laws were fitted; given it, the head picks the re-keyed prefill entry, and the decode's stay as they were.
     A token naming no entry with an engine config, or a field held at another value, refuses.
     """
-    from atom.compass.backends.step_linear_fit import fit_src
-    from atom.compass.run import _fitted_here
+    from compass.engines.atom.run import _fitted_here
+    from compass.pricing.step.step_linear_fit import fit_src
 
     mono = {"mono": {"poll_sleep_units": 16}}
     old = tmp_path / "old"
@@ -1266,9 +1266,9 @@ def test_rekey_states_memory_readings_assumed(tmp_path):
     measured at, after any note the member states already, so each term read off it is declared: readings re-keyed
     without a re-measure serve as declared, never as measured. A platform_readings member is written unchanged.
     """
-    from atom.compass.artifacts.keys import LAYOUT, SWITCHES
-    from atom.compass.backends.provenance import Method
-    from atom.compass.memory.readings import ASSUMED, ENTRY_FIELDS, MemoryReadings
+    from compass.cost.artifacts.keys import LAYOUT, SWITCHES
+    from compass.cost.memory.readings import ASSUMED, ENTRY_FIELDS, MemoryReadings
+    from compass.cost.provenance import Method
 
     old, new = tmp_path / "old", tmp_path / "new"
     member = "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json"

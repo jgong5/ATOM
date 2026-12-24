@@ -14,9 +14,9 @@ from test_fit_host import _stamp, host_laws_key, stamped
 from test_fit_steps import clients, fit, member, planted_roots, record  # noqa: F401
 from test_run_step_grid import deployment, publish
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_linear_fit import _busy, _requests, _stamps, fit_intake
-from atom.compass.parity.client_run import RAW
+from compass.engines.atom import run as compass_run
+from compass.pricing.step.step_linear_fit import _busy, _requests, _stamps, fit_intake
+from compass.tools.parity.client_run import RAW
 
 #: The burst's start, after the lone requests', and its loop thread's CPU clock
 #: then; the threads its templates render on and its pool jobs run on.

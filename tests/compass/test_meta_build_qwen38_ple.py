@@ -20,9 +20,9 @@ import torch
 PLACED = """
 import os
 from types import SimpleNamespace
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
-from atom.compass.runner import overrides
+from compass.engines.atom.runner import overrides
 from atom.config import use_custom_atom_config
 from atom.model_ops.qwen4_exp import ple_layer
 
@@ -43,11 +43,11 @@ print(ple_layer._host_table_available is check)
 
 #: The two tables' hooks: on meta skipped, on the host ATOM's.
 HOOKS = """
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
 import torch
 from torch import nn
-from atom.compass.runner.overrides import process_weights_after_loading
+from compass.engines.atom.runner.overrides import process_weights_after_loading
 from atom.model_ops.qwen4_exp import ple_layer
 
 

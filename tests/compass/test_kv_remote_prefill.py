@@ -37,28 +37,33 @@ from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 from test_spec_schema import DOCUMENT
 from transformers import PretrainedConfig
 
-from atom.compass.backends import KvGeometry
-from atom.compass.clock import LpId
-from atom.compass.kv import connector as connector_module
-from atom.compass.kv.connector import TRANSFER_KEY, WRITE_REQ_KEY, SimulatedKVConnector
-from atom.compass.kv.handoff import (
-    SIMULATED_ENGINE_ID,
-    SIMULATED_HOST,
-    SIMULATED_PORT,
-    transfer_params,
-)
-from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
-from atom.compass.spec import MachineSpec
 from atom.kv_transfer import disaggregation
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata, KVConnectorOutput
 from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
 from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
-from atom.utils import clock, forward_context
-from atom.utils.clock import LPRuntime
+from atom.utils import forward_context
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
 from compass.cost.kv_transfer import Scope, TransferModel
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.kv import connector as connector_module
+from compass.engines.atom.kv.connector import (
+    TRANSFER_KEY,
+    WRITE_REQ_KEY,
+    SimulatedKVConnector,
+)
+from compass.engines.atom.kv.handoff import (
+    SIMULATED_ENGINE_ID,
+    SIMULATED_HOST,
+    SIMULATED_PORT,
+    transfer_params,
+)
+from compass.engines.atom.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from compass.engines.atom.topology import prefill_decode_table
+from compass.pricing import KvGeometry
 
 #: The backend whose blob shape the router and the consumer were built around.
 MOONCAKE_SOURCE = (
@@ -351,7 +356,7 @@ def test_the_engine_tells_the_connector_of_each_priced_forward_it_dispatches(
     priced reply reaches `forward_returned`; any other call's does not."""
     from aiter_stub import stubbed_aiter
 
-    from atom.compass import run
+    from compass.engines.atom import run
 
     replies = {
         "forward": SimpleNamespace(predicted_s=0.1, device_end=2.0),

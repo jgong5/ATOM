@@ -10,8 +10,8 @@ import signal
 import pytest
 from test_parity_response_ids import engine  # noqa: F401  the fixture
 
-from atom.compass import parity
 from atom.model_engine.sequence import Sequence
+from compass.engines.atom import parity
 
 BLOCK = 16
 LINES = [

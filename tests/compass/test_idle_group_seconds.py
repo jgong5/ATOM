@@ -10,8 +10,8 @@ import math
 import pytest
 from test_backend_step_linear import law
 
-from atom.compass.backends import Method, StepLinearLaw
-from atom.compass.backends.cost import IDLE_GROUP, idle_group_dummy
+from compass.cost.cost import IDLE_GROUP, idle_group_dummy
+from compass.pricing import Method, StepLinearLaw
 
 
 class _View:

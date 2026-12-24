@@ -3,7 +3,7 @@
 
 import pytest
 
-from atom.compass.fit.samples import graded_to_step
+from compass.pricing.step.fit.samples import graded_to_step
 
 
 def _record(enter_s_by_rank):

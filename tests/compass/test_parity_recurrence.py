@@ -11,10 +11,10 @@ import json
 
 import pytest
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.step_labels import label
-from atom.compass.backends.step_linear import DECODE, PREFILL
-from atom.compass.parity import recurrence
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_labels import label
+from compass.pricing.step.step_linear import DECODE, PREFILL
+from compass.tools.parity import recurrence
 
 MS = 1_000_000
 

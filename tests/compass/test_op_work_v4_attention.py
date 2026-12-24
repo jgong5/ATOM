@@ -11,9 +11,9 @@ their leaves state gives each row.
 import pytest
 from test_op_work import I32, ONE, leaf, rows, t
 
-from atom.compass.backends.op_work import work
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.work import Work
+from compass.cost.resolver import CostRefused
+from compass.cost.work import Work
+from compass.pricing.op.op_work import work
 
 FP8, F32, U8 = "torch.float8_e4m3fn", "torch.float32", "torch.uint8"
 I64 = "torch.int64"

@@ -16,15 +16,19 @@ from test_backend_step_linear_fit import HOST
 from test_dummy_host import SETS, _dummy_batch, _samples, planted  # noqa: F401
 from test_mtp_prepare_split import INPUTS, _mtp_record
 
-from atom.compass import run as compass_run
-from atom.compass.backends.launch_features import GRAPHS, stated
-from atom.compass.backends.step_linear_fit import (
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import GRAPHS, stated
+from compass.engines.atom.runner.overrides import (
+    MTP_COPY,
+    MTP_SEGMENT,
+    HostDeviceRecurrence,
+)
+from compass.pricing.step.step_linear_fit import (
     DUMMY,
     HOST_FEATURES,
     fit_host,
     label_records,
 )
-from atom.compass.runner.overrides import MTP_COPY, MTP_SEGMENT, HostDeviceRecurrence
 
 
 def _late_record(path):

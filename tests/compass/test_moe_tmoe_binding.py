@@ -28,7 +28,7 @@ from test_runner_non_allocating import REPO
 
 import atom.utils.distributed.utils as dist_utils
 import atom.utils.forward_context as fc
-from atom.compass.runner import projection
+from compass.engines.atom.runner import projection
 from tests.compass.held_ports import held_ports
 
 DP = 2

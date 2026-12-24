@@ -34,13 +34,13 @@ from test_run_lacking import checked, lacked, served
 from test_run_step_grid import NEW_KINDS, deployment
 from test_runner_producer_graphs import DSPARK
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind
-from atom.compass.backends import BatchView, Method, RequestShape
-from atom.compass.backends.cost import IDLE_DP_GROUP, IDLE_GROUP
-from atom.compass.backends.json_file import read_json
-from atom.compass.backends.step_linear import EAGER
-from atom.compass.run.step_grid import keyed
+from compass.cost.artifacts import Kind
+from compass.cost.cost import IDLE_DP_GROUP, IDLE_GROUP
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import BatchView, Method, RequestShape
+from compass.pricing.step.step_linear import EAGER
 
 #: The steps past `DUMMY` that every rank of `_dp2`'s record also runs as a dummy.
 MORE = (DUMMY + 1, DUMMY + 2)

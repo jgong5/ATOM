@@ -12,18 +12,19 @@ import pytest
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_op_work import leaf, t
 
-from atom.compass import cli, run
-from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, GateState, Key, Kind
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import LISTED, OpGraphBackend
-from atom.compass.backends.provenance import Method, Refusal
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.bench import ops as bench
-from atom.compass.capture.forward import prefill
-from atom.compass.capture.peers import MORI
-from atom.compass.fit import ops
-from atom.compass.spec import MachineSpec
+from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, GateState, Key, Kind
 from compass.cost.artifacts.publishing import conditions, op_points
+from compass.cost.provenance import Method, Refusal
+from compass.cost.resolver import CostRefused
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run
+from compass.engines.atom.bench import ops as bench
+from compass.engines.atom.capture.forward import prefill
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.capture.peers import MORI
+from compass.pricing.op.fit import ops
+from compass.pricing.op.op_graph import LISTED, OpGraphBackend
+from compass.tools import cli
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 SPEC = MachineSpec.from_mapping(
@@ -72,8 +73,10 @@ def _run(ptl="disabled", root="a" * 40):
 def measured(tmp_path, monkeypatch):
     """A `measure ops --out` directory of `records`, published to the store;
     with `plan`, a `--plan` one, `records` a list of rounds each in round<n>."""
-    monkeypatch.setattr("atom.compass.run.memory.key_fields", lambda c: LAYOUT)
-    monkeypatch.setattr("atom.compass.run.step_grid.keyed", lambda c: {"level": 0})
+    monkeypatch.setattr("compass.engines.atom.run.memory.key_fields", lambda c: LAYOUT)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.step_grid.keyed", lambda c: {"level": 0}
+    )
 
     def make(name, records, plan=False, **run):
         run, out = _run(**run), tmp_path / name
@@ -331,7 +334,7 @@ def test_tp2_points_publish_a_tp2_price_list_that_a_tp2_run_loads(
     measured, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
-        "atom.compass.run.memory.key_fields", lambda c: LAYOUT | {"tp": 2}
+        "compass.engines.atom.run.memory.key_fields", lambda c: LAYOUT | {"tp": 2}
     )
     d, _ = measured("m", [_point(2, 10.0), _point(8, 16.0)])
 
@@ -340,7 +343,7 @@ def test_tp2_points_publish_a_tp2_price_list_that_a_tp2_run_loads(
     store = ArtifactStore(str(tmp_path / "store"))
     _, config, _ = op_points(store, [d])
     monkeypatch.setattr(
-        "atom.compass.run.step_grid.conditions",
+        "compass.engines.atom.run.step_grid.conditions",
         lambda c, m: conditions(config),
     )
     loaded = run._price_list(

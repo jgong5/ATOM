@@ -3,7 +3,7 @@
 default:
 
 * **STORE_STAGE_STREAM**: each Store copy priced on its own stage's forward
-  stream (`atom.compass.kv.stage_stream`); a later stage's timeline and
+  stream (`compass.engines.atom.kv.stage_stream`); a later stage's timeline and
   hand-offs reach the head as notes on ``kv_status``.
 * **STORE_NOTE_AT_PRICE / STORE_LAUNCHED_QUEUE**: a forward joins its stage's
   timeline at its price, and a copy waits exactly the device work queued at its
@@ -46,15 +46,20 @@ from test_mooncake_store_shell import (  # noqa: F401  (factory is a fixture)
 )
 from test_mooncake_store_shell import _entry as _shell_entry
 
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.compass.kv import connector, stage_stream
-from atom.compass.kv import mooncake_store as ms
-from atom.compass.kv import mooncake_store_server as store
-from atom.compass.kv.lmcache_server import reply_channel
-from atom.compass.kv.mooncake_store import PAST_LEASE_GETS, StoreShell, _Shadow
-from atom.compass.kv.mooncake_store_server import MooncakeStoreRefusal, check_entry
-from atom.compass.kv.stage_stream import (
+from atom.kv_transfer.offload.mooncake_store.keys import chunk_group_ids, chunk_keys
+from compass.core.clock import LpId
+from compass.core.runfile import ENV
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv import connector, stage_stream
+from compass.engines.atom.kv import mooncake_store as ms
+from compass.engines.atom.kv import mooncake_store_server as store
+from compass.engines.atom.kv.lmcache_server import reply_channel
+from compass.engines.atom.kv.mooncake_store import PAST_LEASE_GETS, StoreShell, _Shadow
+from compass.engines.atom.kv.mooncake_store_server import (
+    MooncakeStoreRefusal,
+    check_entry,
+)
+from compass.engines.atom.kv.stage_stream import (
     Copy,
     StageNote,
     StageTimeline,
@@ -62,8 +67,6 @@ from atom.compass.kv.stage_stream import (
     load_steps,
     save_steps,
 )
-from atom.kv_transfer.offload.mooncake_store.keys import chunk_group_ids, chunk_keys
-from compass.core.runfile import ENV
 from compass.engines.atom.topology import add_mooncake_store, single_engine_table
 
 SAVE_LAW = [0.0001, 0.0001, 0.0003, 0.00015]  # fixed, a window's lookup, a pack kernel, a chunk's put
@@ -188,7 +191,7 @@ class _Socket:
 def _stage_engine(monkeypatch, reply, rank=2):
     """A later stage whose engine prices each forward's reply as `call_func` does:
     the reply's hooks, then the clock moved by its predicted_s."""
-    from atom.utils import clock
+    from compass.core import runtime as clock
 
     t = SimpleNamespace(now=7.0)
     monkeypatch.setattr(clock, "installed", lambda: SimpleNamespace(read_clock=lambda: t.now))
@@ -207,7 +210,7 @@ def _stage_engine(monkeypatch, reply, rank=2):
 
 
 def test_a_later_stage_notes_its_forwards_and_its_store_hand_offs(monkeypatch):
-    from atom.utils import clock
+    from compass.core import runtime as clock
 
     monkeypatch.setenv(stage_stream.ENV, "1")
     monkeypatch.setattr(clock, "installed", lambda: SimpleNamespace(read_clock=lambda: 7.0))
@@ -801,7 +804,7 @@ def test_a_load_past_its_lease_is_served_from_what_the_master_holds(tmp_path, mo
 
 
 def test_the_engine_hands_in_its_past_lease_gets_only_when_it_has_any(tmp_path, monkeypatch):
-    from atom.utils import clock
+    from compass.core import runtime as clock
 
     rt = SimpleNamespace(notify=lambda event: None)
     monkeypatch.setattr(clock, "_installed", rt)
@@ -820,7 +823,7 @@ def test_the_draft_keys_switch_is_refused_by_name(monkeypatch):
     """This ATOM keeps no draft window in the Store, so a shell asked to key its
     objects refuses before it builds anything; off, it goes on to its build."""
     name = "COMPASS_STORE_DRAFT_KEYS"
-    monkeypatch.setattr("atom.utils.clock._installed", None)
+    monkeypatch.setattr("compass.core.runtime._installed", None)
     monkeypatch.setenv(name, "1")
     with pytest.raises(ValueError, match=f"{name}=1 is refused: .*draft_chunk_keys"):
         StoreShell(None)
@@ -846,7 +849,7 @@ def test_the_kv_store_scheduler_reads_the_lp_clock_only_under_its_switch(
     scheduler read the LP clock; unset or 0 it leaves the scheduler's clock alone."""
     import time
 
-    import atom.utils.time_shim as shim
+    import compass.core.time_shim as shim
     from atom.kv_transfer.offload.kv_store import scheduler
 
     monkeypatch.setattr(scheduler, "time", time)

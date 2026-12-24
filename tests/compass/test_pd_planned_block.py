@@ -30,13 +30,13 @@ from test_dp_slice import DP_MACHINE
 from test_lmcache_lp import _run
 from test_memory_readings import DOCUMENT
 
-from atom.compass import run as compass_run
-from atom.compass.clock import ClockAuthority
-from atom.compass.clock_transport import serve
-from atom.compass.kv.connector import WRITE_REQ_KEY
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
-from atom.utils import clock
 from atom.utils.distributed import utils as dist_utils
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority
+from compass.core.clock_transport import serve
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv.connector import WRITE_REQ_KEY
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIGS = {
@@ -53,11 +53,11 @@ CELL = ["--kv_cache_dtype", "fp8", "--enable-dp-attention", "--block-size", "16"
 BUILD = """
 import json, pathlib, sys, torch
 root, out, *atom_args = sys.argv[1:]
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 declared = driverless.install(root, "gfx950")
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
-from atom.compass.capture import forward
-from atom.compass.runner.overrides import publish_planned_transfer
+from compass.engines.atom.capture import forward
+from compass.engines.atom.runner.overrides import publish_planned_transfer
 from atom.config import set_current_atom_config
 config = forward._config(root + "/model", 8, atom_args)
 parallel = config.parallel_config

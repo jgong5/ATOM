@@ -40,8 +40,8 @@ from test_dp_slice import (  # noqa: F401
 )
 from test_vertical_slice import CONSTANT, TREE
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.detect.scenario import check_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.pricing import BatchView, RequestShape
 
 MOE = "ATOM_COMPASS_MOE_MODEL"
 SLICE = "ATOM_COMPASS_SLICE_MODEL"
@@ -151,7 +151,7 @@ BUILD = """
 import json, pathlib, sys, torch
 root, machine = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text())
 fields, views = json.loads(sys.argv[3]), json.loads(sys.argv[4])
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(str(root), machine["device"]["arch"])
 driverless.group(fields.get("tensor_parallel_size", 1), 1)
 from atom.config import Config, set_current_atom_config
@@ -159,11 +159,11 @@ config = Config(model=str(root / "model"), load_dummy="empty", enforce_eager=Tru
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.step_roofline import StepRooflineBackend
-from atom.compass.run.modules import drafter, walk
-from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
-from atom.compass.spec import MachineSpec
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.engines.atom.run.modules import drafter, walk
+from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from compass.cost.spec import MachineSpec
 torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():
     model = support_model_arch_dict[config.hf_config.architectures[0]]

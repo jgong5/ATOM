@@ -9,9 +9,9 @@ import pytest
 from test_backend_step_linear_fit import HOST, _steps, _timed_record
 from test_fit_host import BATCH, DECODE, ENCODE, stamped
 
-from atom.compass import run as compass_run
-from atom.compass.backends.accuracy import _leading_slow
-from atom.compass.backends.step_linear_fit import (
+from compass.engines.atom import run as compass_run
+from compass.pricing.step.accuracy import _leading_slow
+from compass.pricing.step.step_linear_fit import (
     _fit_form,
     _host_law,
     _solve,

@@ -125,7 +125,7 @@ TRACE = """
 import json, pathlib, sys
 from types import SimpleNamespace
 root, out, *atom_args = sys.argv[1:]
-from atom.compass.capture import forward
+from compass.engines.atom.capture import forward
 raw = json.loads(pathlib.Path(root, "model", "config.json").read_text())
 tracer = forward.Tracer(root + "/model", 8, root + "/declared", atom_args, "gfx950")
 tracer.config.multimodal_config = SimpleNamespace(
@@ -158,7 +158,7 @@ def test_a_lazy_trace_of_a_kimi_k3_side_runs_on_mooncake_s_connector(
 def test_only_the_simulated_connector_is_made_real():
     """The simulated connector, alone or in a `multi`, becomes Mooncake's at
     its role; any other connector stays as it is."""
-    from atom.compass.drive.run import real_kv
+    from compass.engines.atom.drive.run import real_kv
 
     store = {"kv_connector": "mooncake_store", "kv_role": "kv_consumer"}
     simulated = {"kv_connector": "Compass", "kv_role": "kv_consumer", "x": 1}

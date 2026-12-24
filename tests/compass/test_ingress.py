@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""The encoding ingress's hop: the ``ingress`` term (`atom.compass.ingress`),
+"""The encoding ingress's hop: the ``ingress`` term (`compass.pricing.step.ingress`),
 the queue `Ingress` prices it on, `compass fit ingress` on an ingress's stamps
-(`atom.compass.fit.ingress`), and the run file a host entry stating one builds
-(`atom.compass.drive.runfile`), read back through `run.spec`.
+(`compass.pricing.step.fit.ingress`), and the run file a host entry stating one builds
+(`compass.engines.atom.drive.runfile`), read back through `run.spec`.
 
 The traffic LP's pricing on the clock, and the worker's size report, are
 `test_harness_traffic_lp.py`'s and `test_harness_transport.py`'s.
@@ -17,13 +17,13 @@ import platforms
 import pytest
 from test_memory_readings import DOCUMENT
 
-from atom.compass import cli
-from atom.compass import ingress as compass_ingress
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.drive import runfile
-from atom.compass.fit.ingress import fit_ingress, router_term, samples, stamps
-from atom.compass.ingress import Ingress, check
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import runfile
+from compass.pricing.step import ingress as compass_ingress
+from compass.pricing.step.fit.ingress import fit_ingress, router_term, samples, stamps
+from compass.pricing.step.ingress import Ingress, check
+from compass.pricing.step.step_stub import Coefficients
+from compass.tools import cli
 
 #: An ingress of two threads, its terms dyadic so its sums are exact.
 TERM = {"fixed_s": 0.5, "per_byte_s": 2.0**-10, "workers": 2}
@@ -338,7 +338,7 @@ def test_solo_marks_the_encodes_that_overlap_another_of_their_process():
 
 
 def fit_solo(rows):
-    from atom.compass.fit.ingress import solo
+    from compass.pricing.step.fit.ingress import solo
 
     return solo(rows)
 
@@ -485,7 +485,7 @@ def test_compass_fit_ingress_writes_the_term_a_host_entry_states(tmp_path, capsy
     got = json.loads(out.read_text())
     assert "router_per_byte_s" not in got["ingress"] and got["ingress"]["workers"] == 64
     assert got["report"]["unfitted"] == {"router_per_byte_s": "no --metrics"}
-    from atom.compass.fit.host import stated_ingress
+    from compass.pricing.step.fit.host import stated_ingress
 
     assert stated_ingress(str(out)) == got["ingress"]
     cli.main(["fit", "ingress", prefix, "--form", "solo-quadratic", "--out", str(out)])

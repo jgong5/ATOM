@@ -180,7 +180,8 @@
 # Each instance runs its
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
-# <pid>`, a second command under the first, so srun inside an allocation takes
+# <pid>`, and after a failed start waited for by `PREFIX tail --pid=<pid>`, a
+# second command under the first, so srun inside an allocation takes
 # --overlap. --on on any instance makes the KV link inter_node, and, unless
 # --ids-by-ref, hands prompt ids from prefill to decode inline, not through a
 # file on this host (runfile.prefill_decode). Each node
@@ -511,7 +512,7 @@ instance_pid() { # I: instance I's command's process id, waiting up to PREFIX_S 
     done
     cat "$file"
 }
-stop_instance() { # I: SIGTERM instance I's command, through its prefix
+stop_instance() { # I [SIG]: signal instance I's command, SIGTERM by default, through its prefix
     local -n prefix=on_$1
     local pid
     if ((${#prefix[@]} == 0)); then
@@ -519,7 +520,7 @@ stop_instance() { # I: SIGTERM instance I's command, through its prefix
         return 0
     fi
     pid=$(instance_pid "$1") || return 0
-    timeout "$PREFIX_S" "${prefix[@]}" kill -TERM "$pid" </dev/null 2>/dev/null || true
+    timeout "$PREFIX_S" "${prefix[@]}" kill -"${2:-TERM}" "$pid" </dev/null 2>/dev/null || true
 }
 stop_remote() { # SIGTERM each instance an --on prefix runs elsewhere
     local i
@@ -529,8 +530,32 @@ stop_remote() { # SIGTERM each instance an --on prefix runs elsewhere
         unset -n prefix
     done
 }
-trap 'stop_remote; kill $(jobs -p) 2>/dev/null || true' EXIT
+# On a failure, SIGTERM each process this script started, one whose id it has not
+# kept yet included, and see it leave, with a SIGKILL after WAIT_S, as the stop
+# below does: none outlives the script, and a further signal, to it or to its
+# process group, cuts no wait short.
+stop_started() {
+    trap : TERM INT
+    local i pid deadline=$((SECONDS + WAIT_S)) started=($(jobs -p))
+    stop_remote
+    for pid in "${started[@]}"; do kill -TERM $pid 2>/dev/null || true; done
+    for pid in "${started[@]}"; do
+        while kill -0 $pid 2>/dev/null; do
+            ((SECONDS < deadline)) || { kill -KILL $pid 2>/dev/null || true; echo "deploy: process $pid killed after $WAIT_S s" >&2; }
+            sleep 0.2 || true
+        done
+    done
+    # An instance elsewhere can outlive its prefix, so one more sees it leave.
+    for i in "${!sides[@]}"; do
+        local -n prefix=on_$i
+        ((${#prefix[@]} == 0)) || ! pid=$(instance_pid "$i") ||
+            timeout $((deadline > SECONDS ? deadline - SECONDS : 1)) "${prefix[@]}" tail --pid="$pid" -f /dev/null </dev/null 2>/dev/null ||
+            { stop_instance "$i" KILL; echo "deploy: the ${names[i]} instance, not seen to leave, sent SIGKILL" >&2; }
+        unset -n prefix
+    done
+}
 authority=
+trap stop_started EXIT
 if [[ $cmd == run ]]; then
     CLOCK=tcp://127.0.0.1:$CLOCK_PORT
     python3 -m compass.engines.atom.run --compass-run "$RUN_FILE" --compass-clock-endpoint "$CLOCK" \
@@ -701,11 +726,18 @@ open(out + ".part", "w").write(json.dumps(ready))' \
 mv "$OUT/server.json.part" "$OUT/server.json"
 echo "deploy: ready at http://127.0.0.1:$ROUTER_PORT"
 
-wait -n $authority "${pids[@]}" $R || true
+# Polled, not `wait -n`: a stop's trap breaks into bash's wait, which then loses
+# a child that left at that moment, and a later `wait` for that child lasts until
+# some other child leaves, which the tail above never does. A signal to the
+# process group ends a sleep as well, here and below, which is no failure.
+until ((stopped)); do
+    for pid in $authority "${pids[@]}" $R; do kill -0 $pid 2>/dev/null || break 2; done
+    sleep 1 || true
+done
 # A router LP leaves when the traffic closes its clock connection as aiperf
 # ends, which ends the run: no failure, so serve on until the stop.
 if ((!stopped)) && [[ -n $ROUTER_LP ]] && grep -qs 'ClockAbort: traffic closed its connection' "$OUT/router.log"; then
-    until ((stopped)); do sleep 1; done
+    until ((stopped)); do sleep 1 || true; done
 fi
 rc=$((!stopped))
 ((stopped)) || echo "deploy: a process of the deployment left before a stop" >&2
@@ -732,7 +764,7 @@ for pid in "${pids[@]}" $authority $R; do
     ((pid != R)) || kill -TERM $R 2>/dev/null || true
     while kill -0 $pid 2>/dev/null; do
         ((SECONDS < deadline)) || { kill -KILL $pid; rc=1; echo "deploy: process $pid killed after $WAIT_S s" >&2; }
-        sleep 1
+        sleep 1 || true
     done
     wait $pid || ((pid == R)) || rc=1
 done

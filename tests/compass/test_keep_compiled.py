@@ -6,9 +6,9 @@ import json
 import types
 from pathlib import Path
 
-from atom.compass import run
-from atom.compass.drive import serve
 from compass.cost import node
+from compass.engines.atom import run
+from compass.engines.atom.drive import serve
 from compass.pricing.step.step_labels import builds_since
 
 
@@ -69,7 +69,7 @@ def test_the_stop_keeps_a_kept_directory_under_the_switch_only(monkeypatch, tmp_
 
 
 def test_the_jit_gate_counts_no_write_in_atoms_cache(monkeypatch, tmp_path):
-    from atom.compass.drive import aiter_jit
+    from compass.tools.drive import aiter_jit
 
     home = tmp_path / "home"
     kept = (

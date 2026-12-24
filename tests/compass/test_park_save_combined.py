@@ -15,21 +15,21 @@ from test_admission_e import ADMIT, _first
 from test_admit_park import PARK, _parked_cell
 from test_parity_recurrence import _labelled, record
 
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_labels import (
+from compass.cost.resolver import CostRefused
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
+    HOST_SEGMENTS,
+    OUT_SEGMENT,
+    HostDeviceRecurrence,
+)
+from compass.pricing.step.step_labels import (
     ADMIT_PARK_ENV,
     SAVE_POLL_COLUMN,
     SAVE_POLL_ENV,
     Sample,
 )
-from atom.compass.backends.step_linear_fit import fit_host
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import (
-    HOST_SEGMENTS,
-    OUT_SEGMENT,
-    HostDeviceRecurrence,
-)
+from compass.pricing.step.step_linear_fit import fit_host
 
 #: What the poll after a forward pays per 1e9 tokens^2 of the saves its two previous forwards handed out.
 C = 0.2e-3

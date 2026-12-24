@@ -4,7 +4,7 @@ comes after its launch, as MiniMax-M3.1's DSpark prefill forward stamps it:
 `W_pre` runs to the launch less the staging gate's wait, and `W_inputs` is 0;
 the launch is never counted twice. A wait before the launch keeps its split."""
 
-from atom.compass.backends.step_labels import _segments
+from compass.pricing.step.step_labels import _segments
 
 MS = 1_000_000
 

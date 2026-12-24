@@ -18,13 +18,13 @@ import pytest
 from test_dp_step_max import dp2, prefill, runner  # noqa: F401  the dp2 fixture
 from test_step_labels_launch_stall import _line
 
-from atom.compass import run as compass_run
-from atom.compass.backends import step_labels
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.fit import host as fit_host
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.pricing.step import step_labels
+from compass.pricing.step.fit import host as fit_host
+from compass.pricing.step.step_stub import StepStubBackend
 
 STALLS, KEY = step_labels.STALLS, step_labels.FIRST_LAUNCH_KEY
 

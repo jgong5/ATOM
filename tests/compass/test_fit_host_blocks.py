@@ -35,25 +35,18 @@ from test_fit_steps import (  # noqa: F401
     planted_roots,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform
-from atom.compass.backends.launch_features import (
+from compass.cost.artifacts import Kind, keyed_platform
+from compass.cost.records import SIDES
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import (
     GRAPHS,
     REGISTRY,
     LaunchFeatures,
     stated,
 )
-from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
-from atom.compass.backends.step_labels import HOST_SEGMENTS, Sample
-from atom.compass.backends.step_linear_fit import (
-    fit_host,
-    fit_intake,
-    fit_src,
-    fit_tokenizer,
-    label_records,
-)
-from atom.compass.fit.host import drain_cut
-from atom.compass.fit.host_blocks import (
+from compass.pricing.step.fit.host import drain_cut
+from compass.pricing.step.fit.host_blocks import (
     BLOCKS,
     KIND_BLOCKS_ENV,
     PATH_MIN,
@@ -62,8 +55,15 @@ from atom.compass.fit.host_blocks import (
     refit,
     steady_windows,
 )
-from compass.cost.records import SIDES
 from compass.pricing.step.launch import PATHS, path
+from compass.pricing.step.step_labels import HOST_SEGMENTS, Sample
+from compass.pricing.step.step_linear_fit import (
+    fit_host,
+    fit_intake,
+    fit_src,
+    fit_tokenizer,
+    label_records,
+)
 
 SPLIT = 120
 #: A step of the decode client run's span that decodes where the others

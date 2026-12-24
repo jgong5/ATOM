@@ -31,19 +31,6 @@ from test_dp_member_step_end import collectives  # noqa: F401
 from test_memory_readings import DOCUMENT
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.clock import ClockAuthority, LpId
-from atom.compass.clock_transport import connect, serve
-from atom.compass.kv import lmcache_mp
-from atom.compass.kv import mooncake_store as shell_mod
-from atom.compass.kv import mooncake_store_server as store
-from atom.compass.kv.mooncake_store import (
-    PAST_LEASE,
-    SimulatedStoreWorker,
-    StandInClient,
-    StoreShell,
-)
-from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import (
@@ -64,10 +51,24 @@ from atom.model_engine.early_load import EarlyLoadState
 from atom.model_engine.engine_core import DPEngineCoreProc
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import SequenceStatus
-from atom.utils import clock, forward_context
-from atom.utils.clock import LPRuntime
+from atom.utils import forward_context
 from atom.utils.distributed import utils as dist_utils
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority, LpId
+from compass.core.clock_transport import connect, serve
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.kv import lmcache_mp
+from compass.engines.atom.kv import mooncake_store as shell_mod
+from compass.engines.atom.kv import mooncake_store_server as store
+from compass.engines.atom.kv.mooncake_store import (
+    PAST_LEASE,
+    SimulatedStoreWorker,
+    StandInClient,
+    StoreShell,
+)
+from compass.engines.atom.runner.overrides import NonAllocatingRunner, RunnerRefusal
 
 BLOCK, CHUNK = 4, 8  # tokens per KV block, per Store chunk
 CHUNKS = 4  # whole chunks of a prompt
@@ -166,7 +167,8 @@ def _at_step(t: float) -> float:
 @pytest.fixture(autouse=True)
 def _load_wait_as_it_was(monkeypatch):
     """ATOM's offload load wait hook and doorbell channel, as they were, after
-    each test: the Store's substitution wraps both (`atom.compass.kv.load_wait`)."""
+    each test: the Store's substitution wraps both (`compass.engines.atom.kv.load_wait`).
+    """
     monkeypatch.setattr(load_wait, "load_wait_hook", load_wait.load_wait_hook)
     monkeypatch.setattr(progress_doorbell, "serve", progress_doorbell.serve)
 
@@ -460,7 +462,7 @@ def test_a_landed_load_rings_the_doorbell_at_its_lane_s_priced_end(
     tmp_path, monkeypatch, factory
 ):
     """What ATOM #3772's load wait reads on a simulated run
-    (`atom.compass.kv.load_wait`): `next_load_end` is the priced end of the
+    (`compass.engines.atom.kv.load_wait`): `next_load_end` is the priced end of the
     load a lane holds; idled there, `land_due` runs it and rings the doorbell
     once, as the worker's load pool rings at the job's end; and the polls
     answer one behind, as the engine's pipelined aggregation does: the first
@@ -505,7 +507,7 @@ def test_the_store_shell_loads_early_as_atom_s_store_half_does(monkeypatch):
     Store half: its loads start ahead of `schedule()`, which is what builds
     the engine's offload load wait (`progress_doorbell.enabled`); the
     substitution has that hook clocked and serve no doorbell channel
-    (`atom.compass.kv.load_wait`)."""
+    (`compass.engines.atom.kv.load_wait`)."""
     registry = KVConnectorFactory._registry
     for name in ("mooncake_store", "multi"):
         monkeypatch.setitem(registry, name, registry[name])

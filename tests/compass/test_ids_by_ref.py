@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A prompt's ids handed from a simulated prefill frontend to decode by
-reference (`atom.compass.run.handoff`, the run file's ``ids_by_ref``).
+reference (`compass.engines.atom.run.handoff`, the run file's ``ids_by_ref``).
 
 Prefill's response, rendered as its server renders it, carries a reference
 in place of the ids and leaves them in a file; ATOM's chat endpoint on
@@ -66,11 +66,6 @@ from test_pd_slice import PD
 from test_stream_events import TABLE
 from test_vertical_slice import _run_file
 
-from atom.compass import carriers
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import LpId
-from atom.compass.run import handoff
 from atom.entrypoints.openai import (
     api_server,
     protocol,
@@ -78,11 +73,16 @@ from atom.entrypoints.openai import (
     serving_completion,
 )
 from atom.model_engine.sequence import Sequence, new_token_ids
-from atom.utils import clock, compass_loop
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import HttpChannel
-from compass.core import clock_transport
+from compass.core import carriers, clock_transport
+from compass.core import loop as compass_loop
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.loop import HttpChannel
 from compass.core.recording import RecordingAuthority
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import handoff
+from compass.pricing.step.step_stub import Coefficients
 from tests.compass.test_compass_event_loop import _relayed_to_decode
 
 JSON = {"content-type": "application/json"}
@@ -749,7 +749,7 @@ def test_a_prefill_whose_sequence_goes_unseen_fails_rather_than_lose_its_ids(
 def test_the_prefill_side_wraps_atom_s_api_server_run_as_main_and_imported(
     pristine, monkeypatch, tmp_path  # noqa: F811
 ):
-    """`atom.compass.drive.on_arch` and ``python -m`` run ATOM's API server
+    """`compass.engines.atom.drive.on_arch` and ``python -m`` run ATOM's API server
     as ``__main__``; `atom.entrypoints.openai_server` imports it. Each is
     wrapped, once."""
     monkeypatch.setattr(handoff, "_DIR", None)

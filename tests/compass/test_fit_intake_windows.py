@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 from test_fit_host import stamped
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_linear_fit import fit_intake, fit_tokenizer
+from compass.engines.atom import run as compass_run
+from compass.pricing.step.step_linear_fit import fit_intake, fit_tokenizer
 
 
 def test_the_intake_and_tokenizer_terms_read_only_the_windows_given(tmp_path):

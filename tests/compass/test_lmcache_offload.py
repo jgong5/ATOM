@@ -30,26 +30,6 @@ from test_run_refusal_summary import STAGE1
 from test_runner_control_refusals import Worker
 from transformers import PretrainedConfig
 
-from atom.compass import parity
-from atom.compass import run as compass_run
-from atom.compass.backends import StepStubBackend
-from atom.compass.backends.step_linear_fit import fit_offload
-from atom.compass.clock import ClockAuthority
-from atom.compass.clock_transport import connect, serve
-from atom.compass.drive import runfile
-from atom.compass.kv.connector import SimulatedKVConnector
-from atom.compass.kv.lmcache_offload import (
-    ENTRY,
-    STATE_COUNTS,
-    Lookup,
-    OffloadShell,
-    StateImages,
-    StateLeg,
-    Tier,
-    chunk_keys,
-    tier_config,
-)
-from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import (
     KVConnectorOutput,
@@ -71,10 +51,31 @@ from atom.kv_transfer.offload.metadata import (
     LoadSpec,
 )
 from atom.model_engine.engine_stats import EngineStats
-from atom.utils import clock, forward_context
-from atom.utils.clock import LPRuntime
+from atom.utils import forward_context
 from atom.utils.distributed import utils as dist_utils
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority
+from compass.core.clock_transport import connect, serve
+from compass.core.runtime import LPRuntime
 from compass.cost.records import read
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.kv.connector import SimulatedKVConnector
+from compass.engines.atom.kv.lmcache_offload import (
+    ENTRY,
+    STATE_COUNTS,
+    Lookup,
+    OffloadShell,
+    StateImages,
+    StateLeg,
+    Tier,
+    chunk_keys,
+    tier_config,
+)
+from compass.engines.atom.runner.overrides import NonAllocatingRunner, RunnerRefusal
+from compass.pricing import StepStubBackend
+from compass.pricing.step.step_linear_fit import fit_offload
 
 CHUNK, BLOCK, TP = 8, 4, 2
 STEP = 0.01  # the step loop's clock calls, one per step

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from atom.compass.backends import step_linear_fit as slf
+from compass.pricing.step import step_linear_fit as slf
 
 FIXED, PER_BYTE = 0.005, 12e-9
 

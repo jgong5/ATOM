@@ -24,29 +24,33 @@ from conftest import MockConfig
 from test_dp_step_max import dp2  # noqa: F401  the dp2 fixture
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.parity import (
-    ENV,
-    RUNNER,
-    StepRecord,
-    StepRecording,
-    _record,
-)
-from atom.compass.run.step_grid import keyed_of
-from atom.compass.runner import overrides, projection
-from atom.compass.runner.overrides import NonAllocatingRunner, install_cost_backend
-from atom.compass.runner.step_output import DeferredTokenStream
 from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.model_engine.prefill_delayer import PrefillDelayer
 from atom.model_engine.scheduler import ScheduledBatch, Scheduler
 from atom.model_engine.sequence import Sequence, SequenceType
 from atom.model_engine.state_runtime import StateRuntime, StateTransfer
 from atom.sampling_params import SamplingParams
-from atom.utils import clock, forward_context
+from atom.utils import forward_context
 from atom.utils.tbo import ubatching
+from compass.core import runtime as clock
 from compass.cost.records import read
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import run
+from compass.engines.atom.parity import (
+    ENV,
+    RUNNER,
+    StepRecord,
+    StepRecording,
+    _record,
+)
+from compass.engines.atom.run.step_grid import keyed_of
+from compass.engines.atom.runner import overrides, projection
+from compass.engines.atom.runner.overrides import (
+    NonAllocatingRunner,
+    install_cost_backend,
+)
+from compass.engines.atom.runner.step_output import DeferredTokenStream
+from compass.pricing.step.step_stub import StepStubBackend
 from compass.tools.parity import TIMESTAMPS, compare
 
 PROMPT, BUDGET, BLOCK = 200, 64, 16
@@ -745,9 +749,9 @@ def test_a_real_runner_records_the_batch_it_was_handed_and_times_its_forward(
     assert report["first_divergence"] == {0: None}
 
     # The documented invocation prints the same report.
-    argv = ["python -m atom.compass.parity", str(tmp_path / "real")]
+    argv = ["python -m compass.tools.parity", str(tmp_path / "real")]
     monkeypatch.setattr(sys, "argv", [*argv, str(tmp_path / "simulated")])
-    runpy.run_module("atom.compass.parity", run_name="__main__")
+    runpy.run_module("compass.tools.parity", run_name="__main__")
     assert json.loads(capsys.readouterr().out) == json.loads(json.dumps(report))
 
 

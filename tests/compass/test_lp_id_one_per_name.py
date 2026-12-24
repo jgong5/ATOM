@@ -13,8 +13,8 @@ import sys
 
 import pytest
 
-from atom.compass.clock import LpId, LpRegistry
-from atom.compass.clock_transport import wire
+from compass.core.clock import LpId, LpRegistry
+from compass.core.clock_transport import wire
 
 MADE = {
     "constructed": lambda lp: LpId(lp.name),

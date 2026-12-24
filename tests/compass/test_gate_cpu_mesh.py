@@ -6,19 +6,20 @@ Each case runs the real script over the throwaway tree of
 ``test_gate_cpu_verdict_through_pipe.py`` plus an ``atom/mesh/Cargo.toml``, with
 a stand-in ``cargo`` first on PATH that logs its environment and arguments and
 exits as told. Nothing needs cargo or a network. The shard case's stand-in logs
-when each of its runs starts and ends instead, and the overlap case's waits
-for a pytest test to run. The last case builds a small
+when each of its runs starts and ends instead; its `cargo test`, and the overlap
+case's, wait for a pytest test to run. The last case builds a small
 real crate, so it needs cargo, offline, and skips without it.
 """
 
 import shutil
+from itertools import pairwise
 
 import pytest
 from test_gate_cpu_verdict_through_pipe import BLIND, _run, _tree
 
 CARGO = """#!/bin/sh
 echo "$CARGO_NET_OFFLINE $*" >> "$0.log"
-case "$1" in metadata) exit {metadata};; test) exit {test};; esac
+case "$1" in metadata) exit {metadata};; test) echo "stand-in output"; exit {test};; esac
 """
 # Upstream's unit tests, and every Compass target by its file name alone, less
 # the tests that fail on a loaded host (#515, #514).
@@ -78,16 +79,21 @@ def test_a_failing_cargo_test_fails_the_gate_after_pytest(tmp_path):
     out, verdict, _, _ = _gate(tmp_path, "atom/mesh/src/lib.rs", test=101)
     assert out.returncode == 101, out.stdout + out.stderr
     assert "pytest: rc=0" in out.stdout, out.stdout
+    assert "stand-in output" in out.stdout, out.stdout
     assert "cargo test failed in atom/mesh" in verdict, verdict
 
 
 TIMED = """#!/bin/sh
 echo "$(date +%s%N) start $$ $(pwd -P) $*" >> "$0.log"
-[ "$1" = build ] && sleep 1
+case "$1" in
+build) sleep 1;;
+test) for i in $(seq 300); do [ -e asked ] && break; sleep 0.1; done; sleep 2;;
+esac
 echo "$(date +%s%N) end $$" >> "$0.log"
 """
 BUILD = """import subprocess
 def test_{name}():
+    open({cwd!r} + "/asked", "w").close()
     subprocess.run(["cargo", "build", "{name}"], cwd={cwd!r}, check=True)
 """
 
@@ -95,6 +101,9 @@ def test_{name}():
 def test_two_shards_never_run_cargo_in_atom_mesh_at_once(tmp_path):
     # test_a.py and test_b.py start in two shards at once and build in
     # atom/mesh; test_c.py, after test_a.py in the first shard, builds elsewhere.
+    # The gate's `cargo test` runs on for 2 s after test_a.py or test_b.py asks for
+    # cargo: a slower host can hide a run that skips the lock, never fail one that
+    # takes it.
     root = _tree(tmp_path / "ATOM", stamped=True)
     mesh = root / "atom" / "mesh"
     mesh.mkdir(parents=True)
@@ -113,18 +122,15 @@ def test_two_shards_never_run_cargo_in_atom_mesh_at_once(tmp_path):
     for line in cargo.with_suffix(".log").read_text().splitlines():
         at, event, pid, *rest = line.split()
         if event == "start":
-            starts[pid] = (int(at), rest[0], " ".join(rest[1:]))
+            starts[pid] = (int(at), rest[0], " ".join(rest[1:3]))
         else:
             ends[pid] = int(at)
-    builds = {
-        args: (start, ends[pid], cwd)
-        for pid, (start, cwd, args) in starts.items()
-        if args.startswith("build")
-    }
-    assert sorted(builds) == ["build a", "build b", "build c"], builds
-    assert builds["build c"][2] == str(tmp_path), builds
-    first, second = sorted([builds["build a"], builds["build b"]])
-    assert first[1] <= second[0], f"two shards built in atom/mesh at once: {builds}"
+    runs = {args: (start, ends[pid], cwd) for pid, (start, cwd, args) in starts.items()}
+    builds = ["build a", "build b", "build c"]
+    assert sorted(runs) == [*builds, "metadata --format-version", "test --lib"], runs
+    assert runs.pop("build c")[2] == str(tmp_path), runs
+    for first, second in pairwise(sorted(runs.values())):
+        assert first[1] <= second[0], f"two cargo runs in atom/mesh at once: {runs}"
 
 
 WAITING = """#!/bin/sh
@@ -183,8 +189,9 @@ def test_release():
 
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="needs cargo")
 def test_a_cargo_started_inside_a_locked_one_does_not_wait_for_the_lock(tmp_path):
-    # The gate's own `cargo test --lib` runs the build script before pytest;
-    # `--release` runs it again, inside a cargo the wrapper has locked.
+    # The gate's own `cargo test --lib` runs the build script beside pytest,
+    # through the same wrapper; `--release` runs it again, inside a cargo the
+    # wrapper has locked.
     root = _tree(tmp_path / "ATOM", stamped=True)
     mesh = root / "atom" / "mesh"
     for name, text in CRATE.items():

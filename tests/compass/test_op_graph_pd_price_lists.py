@@ -29,14 +29,14 @@ from test_op_graph import BENT, FLAT, g, listed, pt
 from test_run_step_grid import deployment
 from test_step_grid_plan import ENGINE, LADDER
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind
-from atom.compass.bench import ops
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile
-from atom.compass.run import PRICE_LIST
-from atom.compass.validate.__main__ import _warm_over_cold
+from compass.cost.artifacts import Kind
 from compass.cost.records import RUN_JSON, STEPS
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.bench import ops
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.run import PRICE_LIST
+from compass.tools.validate.__main__ import _warm_over_cold
 
 #: Each side's ATOM arguments past the model, and the layout its price list's
 #: key states past the suite's (`price_list_key`).
@@ -209,7 +209,7 @@ def test_warm_over_cold_rows_each_side_s_list_apart(
     region = _graph(_leaf("aiter.gemm", x), _leaf(FUSED, x, ("group_name", "tp:0")))
     point = {"shape": "decode B=2", "context": 9, "cold_ns": 1.0}
     for n, layout in enumerate((EP_OFF, EP_ON)):
-        at = "atom.compass.run.memory.key_fields"
+        at = "compass.engines.atom.run.memory.key_fields"
         monkeypatch.setattr(at, lambda c, layout=layout: layout)
         records = [
             point | {"op": op["op"], "leaf": sig, "warm_over_cold": 0.5 + n}

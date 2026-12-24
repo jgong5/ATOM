@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """What a KV transfer costs, and when it is therefore released.
 
 One transfer is priced as `latency + bytes / bandwidth`, and the three terms

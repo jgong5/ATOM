@@ -5,7 +5,7 @@ dummies add no token to the group's tokens (#3682), so subtracting `dummies - 1`
 
 import itertools
 
-from atom.compass.backends.step_linear import activated_experts, moe_column
+from compass.pricing.step.step_linear import activated_experts, moe_column
 
 ROUTING = (384, 6)
 

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from test_validate_curves import B, _run
 
-from atom.compass.validate import curves
+from compass.tools.report import curves
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "one_real.py"
 ROOT = SCRIPT.parents[2]

@@ -22,13 +22,13 @@ from types import SimpleNamespace
 
 import zmq
 
-from atom.compass import clock_transport
-from atom.compass.clock import ARRIVAL, NER, TAR, ClockAuthority, LpId
-from atom.compass.kv import mooncake_store as store_shell
-from atom.compass.kv.lmcache_mp import _OwnedDriver
 from atom.model_engine.engine_core import EngineCore
-from atom.utils.clock import LPRuntime, WrappedSocket
+from compass.core import clock_transport
+from compass.core.clock import ARRIVAL, NER, TAR, ClockAuthority, LpId
+from compass.core.runtime import LPRuntime, WrappedSocket
 from compass.engines.atom import topology
+from compass.engines.atom.kv import mooncake_store as store_shell
+from compass.engines.atom.kv.lmcache_mp import _OwnedDriver
 from compass.engines.atom.topology import (
     add_lmcache,
     add_mooncake_store,

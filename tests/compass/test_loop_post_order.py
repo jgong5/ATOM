@@ -22,19 +22,20 @@ import pytest
 import zmq
 from aiter_stub import stubbed_aiter
 
-from atom.compass import clock_transport
-from atom.compass.clock import NER, ClockAuthority, LpId
 from atom.entrypoints.openai import api_server
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.request import RequestOutput
-from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
-from atom.utils.clock import LPRuntime, WrappedSocket
-from atom.utils.compass_loop import (
+from atom.utils import get_open_zmq_ipc_path, make_zmq_socket
+from compass.core import clock_transport, zmq_shim
+from compass.core import runtime as clock
+from compass.core.clock import NER, ClockAuthority, LpId
+from compass.core.loop import (
     LP_PLACE_ENV,
     PLACE_ON_LOOP_ENV,
     CompassEventLoop,
     wrap_decode,
 )
+from compass.core.runtime import LPRuntime, WrappedSocket
 from compass.engines.atom.topology import single_engine_table
 
 with stubbed_aiter():
@@ -54,7 +55,7 @@ DELAYS = [(serve, out) for serve in ("fast", "slow") for out in ("fast", "slow")
 FLIP = pytest.mark.xfail(
     strict=True,
     reason="base: a station result's timer is set in the loop turn the serve "
-    "thread's place() post lands in (`atom.utils.compass_loop`)",
+    "thread's place() post lands in (`compass.core.loop`)",
 )
 
 

@@ -15,13 +15,13 @@ import math
 import numpy as np
 import pytest
 
-from atom.compass.backends import launch_features as lf
-from atom.compass.backends.launch_features import LaunchFeatures, ShortLaunch, stated
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_labels import Sample
-from atom.compass.backends.step_linear_fit import fit_host
-from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import features as lf
+from compass.engines.atom.features import LaunchFeatures, ShortLaunch, stated
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 from compass.pricing.step.launch import SHORT, SHORT_ENV, path, short_value, with_short
+from compass.pricing.step.step_labels import Sample
+from compass.pricing.step.step_linear_fit import fit_host
 
 BASE_S, PER_LOG2_S = 0.066, 0.002
 

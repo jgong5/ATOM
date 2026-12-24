@@ -16,11 +16,11 @@ from test_op_graph import GEMM, g
 from test_op_work import leaf, t
 from test_work import SPEC
 
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.op_graph import DRAFT, NO_KERNEL, OpGraphBackend
-from atom.compass.backends.provenance import Method
-from atom.compass.backends.work import gemm, price
-from atom.compass.runner.overrides import _step_cost
+from compass.cost.provenance import Method
+from compass.cost.work import gemm, price
+from compass.engines.atom.runner.overrides import _step_cost
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.op.op_graph import DRAFT, NO_KERNEL, OpGraphBackend
 
 #: Rank 0's slices of the target's three taps, twice, as the producer's
 #: middle chunk of 512 tokens traces its drafter.

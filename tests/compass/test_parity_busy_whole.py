@@ -18,7 +18,7 @@ import pytest
 from test_drive_serve import ARGS, TREE, _ready, planted  # noqa: F401, a fixture
 from test_parity_busy import DRIVE, SERVER
 
-from atom.compass.parity import busy
+from compass.engines.atom.parity import busy
 
 #: One forward's kernels, (name, start, end, launch), in us after its start,
 #: each queued before the one before it ends: both gaps count whole.

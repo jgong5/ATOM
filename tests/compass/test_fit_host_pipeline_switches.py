@@ -10,9 +10,9 @@ before any law is fitted; unset, the same records fit as before."""
 import pytest
 from test_fit_host import _pipeline, clients, fit
 
-from atom.compass.backends.step_labels import DECODE_QUEUED_ENV, STALL_ENV, WAIT_ENV
-from atom.compass.backends.step_linear_fit import HOST_QUEUE_ENV
-from atom.compass.fit.host_blocks import KIND_BLOCKS_ENV
+from compass.pricing.step.fit.host_blocks import KIND_BLOCKS_ENV
+from compass.pricing.step.step_labels import DECODE_QUEUED_ENV, STALL_ENV, WAIT_ENV
+from compass.pricing.step.step_linear_fit import HOST_QUEUE_ENV
 
 SWITCHES = {
     "kind blocks": (KIND_BLOCKS_ENV, "1"),

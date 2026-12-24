@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A simulated prefill-decode hand-off's prompt token ids, read and written
-with msgspec (`atom.compass.run.handoff`).
+with msgspec (`compass.engines.atom.run.handoff`).
 
 A decode frontend's bootstrap installs the reading, a prefill frontend's the
 writing, each with the run's ids directory under ``ids_by_ref``. Each is held
@@ -34,16 +34,16 @@ from starlette.responses import JSONResponse
 from test_pd_slice import PD
 from test_vertical_slice import _run_file
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.clock import ClockAuthority
-from atom.compass.run import handoff
 from atom.entrypoints.openai import api_server, protocol
 from atom.entrypoints.openai.protocol import (
     ChatCompletionRequest,
     ChatCompletionResponse,
 )
-from atom.utils import clock
+from compass.core import clock_transport
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import handoff
 
 LONG = list(range(100_000, 160_000))
 

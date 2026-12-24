@@ -19,26 +19,26 @@ from conftest import atom_config_double
 from test_spec_schema import DOCUMENT
 from transformers import PretrainedConfig
 
-import atom.compass.kv as compass_kv
-from atom.compass.backends import KvGeometry
-from atom.compass.clock import LpId
-from atom.compass.kv.connector import (
+import compass.engines.atom.kv as compass_kv
+from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+from atom.kv_transfer.disaggregation.types import ConnectorMetadata
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.cost.kv_transfer import Link, Scope, TransferModel
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.engines.atom.kv.connector import (
     TRANSFER_KEY,
     WRITE_REQ_KEY,
     SimulatedKVConnector,
     UnboundSeam,
 )
-from atom.compass.kv.transfer import (
+from compass.engines.atom.kv.transfer import (
     SharedNic,
     shared_completions,
 )
-from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
-from atom.kv_transfer.disaggregation.types import ConnectorMetadata
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from compass.cost.kv_transfer import Link, Scope, TransferModel
 from compass.engines.atom.topology import prefill_decode_table
+from compass.pricing import KvGeometry
 
 CONFIG_JSON = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
 BLOCK_SIZE = 64

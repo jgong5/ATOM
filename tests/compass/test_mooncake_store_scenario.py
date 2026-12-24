@@ -55,11 +55,11 @@ from test_vertical_slice import (
     publish_entry_on_arch,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.carriers import tracestate_with
-from atom.compass.detect.scenario import check_run
-from atom.compass.kv import mooncake_store_server as store
-from atom.compass.parity.traffic import bodies
+from compass.core.carriers import tracestate_with
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.kv import mooncake_store_server as store
+from compass.engines.atom.parity.traffic import bodies
 from tests.compass.held_ports import held_ports
 
 DSV41 = os.environ.get("ATOM_COMPASS_DSPARK_MODEL")
@@ -380,7 +380,7 @@ def test_beside_the_recipe_s_prefill_delayer_the_run_states_its_load_wait_skippe
     members build no offload load wait (#4672) and run as with
     ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``; the run's summary states that for each
     prefill member, and the members' hand-ins do."""
-    from atom.compass.kv.load_wait import DELAYER_NOTE
+    from compass.engines.atom.kv.load_wait import DELAYER_NOTE
 
     for run in store_runs:
         summary = json.loads((run["out"] / compass_run.SUMMARY_FILE).read_text())

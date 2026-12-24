@@ -4,7 +4,7 @@
 import threading
 from types import SimpleNamespace
 
-from atom.compass.parity.traffic import DONE, WORDS, bodies
+from compass.engines.atom.parity.traffic import DONE, WORDS, bodies
 
 STREAM = "router->traffic:out"
 
@@ -35,7 +35,7 @@ def test_no_default_prompt_repeats_a_run_of_eight_words():
 def _traffic_lp(monkeypatch, checked):
     """A traffic LP reading a stream under ``ATOM_COMPASS_STREAM_CLOCK=done``:
     a token event with no seq, then ``[DONE]`` at seq 0."""
-    from atom.compass.parity import traffic
+    from compass.engines.atom.parity import traffic
 
     lines = [": compass a=1.5 s=-", 'data: {"text": "a"}', ""]
     lines += [": compass a=2.0 s=0", traffic.DONE, ""]

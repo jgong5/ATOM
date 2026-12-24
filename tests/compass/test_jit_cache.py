@@ -16,10 +16,10 @@ from test_drive_identity import GIT, _git
 from test_drive_record import BUILDS, SERVING, planted_gpu  # noqa: F401
 from test_validate_runs import _aiter
 
-from atom.compass import cli
-from atom.compass.drive import aiter_jit
 from compass.cost import node
 from compass.pricing.step.step_labels import builds_since
+from compass.tools import cli
+from compass.tools.drive import aiter_jit
 
 JIT = "site/aiter/jit"
 #: The cache roots below the test's directory: the installed aiter's JIT

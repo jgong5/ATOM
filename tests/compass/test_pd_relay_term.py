@@ -18,9 +18,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass import run as compass_run
-from atom.compass.carriers import RELAY_SERVICE, relay_carried
-from atom.utils.compass_loop import RELAY_LATENCY_ENV, _stamping, relay_latency
+from compass.core.carriers import RELAY_SERVICE, relay_carried
+from compass.core.loop import RELAY_LATENCY_ENV, _stamping, relay_latency
+from compass.engines.atom import run as compass_run
 
 TERM = {"fixed_s": 1.5e-3, "per_byte_s": 1e-6, "bytes": [100, 10**7]}
 RELAY = "frontend-P->router:relay"

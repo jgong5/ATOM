@@ -26,7 +26,7 @@ from aiter_stub import stubbed_aiter
 
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import Sequence
-from atom.utils import clock
+from compass.core import runtime as clock
 
 with stubbed_aiter():
     from atom.model_engine import engine_core

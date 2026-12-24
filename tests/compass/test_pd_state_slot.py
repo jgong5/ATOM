@@ -28,8 +28,8 @@ from test_pd_planned_block import (  # noqa: F401
     served,
 )
 
-from atom.compass import run as compass_run
 from compass.cost.kv_transfer import Link, TransferModel
+from compass.engines.atom import run as compass_run
 
 HERE = pathlib.Path(__file__).parent
 CONFIGS = {
@@ -59,7 +59,7 @@ with forward._patches(recorder), fake, torch.inference_mode():
 runner.compass_block_file = pathlib.Path(out)
 publish_planned_transfer(runner)
 import os
-from atom.compass.runner.overrides import _staging_row_bytes
+from compass.engines.atom.runner.overrides import _staging_row_bytes
 os.environ["ATOM_PD_STAGING_POOL"] = "0"
 print(json.dumps({
     "planned": runner.pool_plan.entry_bytes,

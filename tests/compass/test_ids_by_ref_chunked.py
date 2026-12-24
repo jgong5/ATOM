@@ -16,7 +16,7 @@ import pytest
 from test_deploy_sh import _until, argv, planted  # noqa: F401  a fixture
 from test_deploy_sh_side_kv import CHUNKED
 
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 
 
 @pytest.mark.parametrize("flags", [(), ("--ids-by-ref",)], ids=["unset", "asked"])

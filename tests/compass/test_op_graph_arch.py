@@ -13,7 +13,7 @@ import pytest
 import torch
 from test_artifact_store import CONDITIONS, stanza
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     Axis,
     Conditions,
@@ -21,10 +21,11 @@ from atom.compass.artifacts import (
     Topology,
     member_name,
 )
-from atom.compass.bench import ops
-from atom.compass.capture import driverless, graph_key
-from atom.compass.capture.forward import decode, structure
-from atom.compass.run import _op_graphs, graph_readings, traced_source
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless
+from compass.engines.atom.capture.forward import decode, structure
+from compass.engines.atom.run import _op_graphs, graph_readings, traced_source
+from compass.pricing.op.capture import graph_key
 
 ARCHES = ("gfx942", "gfx950")
 RANK = Topology().ranks()[0]

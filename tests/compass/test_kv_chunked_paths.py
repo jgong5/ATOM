@@ -14,13 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.compass.kv.connector import engine_id
-from atom.compass.run import KV_EARLY_HANDOFF, TRAFFIC
 from atom.entrypoints.openai import api_server
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv.connector import engine_id
+from compass.engines.atom.run import KV_EARLY_HANDOFF, TRAFFIC
 from compass.engines.atom.topology import prefill_decode_table
 
 HOPS = {

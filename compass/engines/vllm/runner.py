@@ -19,7 +19,9 @@ before still runs finishes after it, as on the device.
 
 import logging
 import math
+import sys
 from dataclasses import dataclass
+from types import ModuleType
 
 import torch
 from vllm.config import set_current_vllm_config
@@ -39,9 +41,14 @@ from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_read
 from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.vllm import project, walk
+from compass.engines.vllm import kv, project, walk
+from compass.engines.vllm.topology import width
 
 logger = logging.getLogger("compass")
+
+#: The kernel module vLLM's attention backend imports where a KV connector is
+#: configured. Its import reads the device.
+UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
@@ -97,6 +104,10 @@ class Worker(WorkerBase):
         self.lens: dict[str, int] = {}
 
     def load_model(self, *, load_dummy_weights: bool = False) -> None:
+        # The layers hold the kernel and no step runs one, so a name stands for it.
+        kernels = ModuleType(UNIFIED_ATTENTION)
+        kernels.unified_attention = None
+        sys.modules.setdefault(UNIFIED_ATTENTION, kernels)
         with (
             set_current_vllm_config(self.vllm_config),
             set_default_torch_dtype(self.model_config.dtype),
@@ -129,7 +140,7 @@ class Worker(WorkerBase):
     def member(self) -> str:
         """The readings member of this worker's rank."""
         pc = self.parallel_config
-        dp, tp = self.run.get("data_parallel_size", 1), pc.tensor_parallel_size
+        dp, tp = width(self.run, kv.side(self.run)), pc.tensor_parallel_size
         coords = RankCoords(
             Topology(dp=dp, tp=tp), dp=pc.data_parallel_index, tp=self.rank
         )
@@ -164,7 +175,17 @@ class Worker(WorkerBase):
         return requested - readings.peak_torch.total - readings.non_torch.total
 
     def initialize_from_config(self, kv_cache_config) -> None:
-        pass  # no cache is allocated: the scheduler's block table is the KV state
+        # No cache is allocated: the scheduler's block table is the KV state. A
+        # prefill-decode run's server builds its connector's worker half here,
+        # `kv.standin`, which holds nothing either; no step calls it.
+        from vllm.distributed.kv_transfer import kv_transfer_state
+
+        kv_transfer_state.ensure_kv_transfer_initialized(
+            self.vllm_config, kv_cache_config
+        )
+
+    def get_kv_connector_handshake_metadata(self) -> None:
+        return None  # no KV moves, so a peer has nothing to connect to
 
     def compile_or_warm_up_model(self) -> CompilationTimes:
         return CompilationTimes(0.0, 0.0)

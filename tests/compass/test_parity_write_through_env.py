@@ -20,7 +20,7 @@ import platforms
 import pytest
 from test_drive_gpu import SHOWHW
 
-from atom.compass.parity import WRITE_THROUGH
+from compass.engines.atom.parity import WRITE_THROUGH
 
 TREE = Path(__file__).resolve().parents[2]
 #: Node 18's MI308X, whose readings the parity scripts compose a machine from.

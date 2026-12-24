@@ -102,7 +102,7 @@ def test_a_dp_attention_op_graph_names_the_price_list_at_the_layout_its_ranks_ru
 
 
 def test_op_graph_names_the_price_list_at_a_hub_model_s_fetched_config_json(
-    hub, tmp_path
+    hub, tmp_path  # noqa: F811
 ):
     r = deployment(tmp_path)
     key = price_list_key(tmp_path)

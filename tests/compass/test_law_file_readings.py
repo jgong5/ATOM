@@ -27,9 +27,7 @@ from test_run_lacking import checked, lacked, served
 from test_run_step_grid import PLATFORM, deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import cli
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     Kind,
@@ -37,12 +35,14 @@ from atom.compass.artifacts import (
     machine_platform,
     member_name,
 )
-from atom.compass.artifacts.store import ENTRY_FILE
-from atom.compass.backends.json_file import read_json, write_json
-from atom.compass.drive import measure_memory
-from atom.compass.run import memory
-from atom.compass.run.step_grid import keyed
-from atom.compass.spec import MachineSpec
+from compass.cost.artifacts.store import ENTRY_FILE
+from compass.cost.json_file import read_json, write_json
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import measure_memory
+from compass.engines.atom.run import memory
+from compass.engines.atom.run.step_grid import keyed
+from compass.tools import cli
 
 MACHINE = MachineSpec.from_mapping(DOCUMENT)
 ASSUMED = "measured at another ATOM digest, carried by this law"

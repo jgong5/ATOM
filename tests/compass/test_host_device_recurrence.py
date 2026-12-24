@@ -5,7 +5,7 @@ Batches are ATOM's own, from `test_runner_step_semantics`' driven streak: each
 request prefills in three middle chunks and a final chunk, then decodes.
 Each is priced by `StepStubBackend` through the runner's `_group_step_seconds`;
 `clock` stands in for the engine LP, advanced by each charge as
-`atom.utils.clock.charge` advances it.
+`compass.core.runtime.charge` advances it.
 """
 
 import json
@@ -21,13 +21,13 @@ from test_run_step_grid import B37, decode, deployment, publish, run_file
 from test_runner_step_semantics import _drive
 from test_validate_runs import _cell, _schedule
 
-from atom.compass import parity
-from atom.compass import run as compass_run
-from atom.compass.backends.cost import fold_seconds
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.step_stub import SOURCE, StepStubBackend
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import (
+from compass.cost.cost import fold_seconds
+from compass.cost.records import read
+from compass.cost.resolver import CostRefused
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
     FORWARD_KINDS,
     HOST_SEGMENTS,
     MTP_COPY,
@@ -35,8 +35,8 @@ from atom.compass.runner.overrides import (
     OUT_SEGMENT,
     HostDeviceRecurrence,
 )
-from atom.compass.validate import runs
-from compass.cost.records import read
+from compass.pricing.step.step_stub import SOURCE, StepStubBackend
+from compass.tools.validate import runs
 
 BACKEND = StepStubBackend()
 
@@ -316,7 +316,7 @@ def test_with_mtp_an_output_forward_waits_for_the_target_before_its_launch(mtp, 
 
 def replies(batches, laws, start=0.0):
     """Each forward's reply and exit, the clock advanced by its charge and then
-    by its `out_s`, as `atom.utils.clock.charge` advances the engine LP."""
+    by its `out_s`, as `compass.core.runtime.charge` advances the engine LP."""
     r, clock = _Runner(_config()), [start]
     r.compass_host = HostDeviceRecurrence(laws, (), lambda: clock[0])
     out, exits = [], []

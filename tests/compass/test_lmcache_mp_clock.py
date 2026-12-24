@@ -17,7 +17,8 @@ from atom.kv_transfer.offload import chunked_scheduler
 from atom.kv_transfer.offload.mp import lookup as mp_lookup
 from atom.kv_transfer.offload.mp import scheduler as mp_scheduler
 from atom.kv_transfer.offload.mp import transfer
-from atom.utils import clock, envs
+from atom.utils import envs
+from compass.core import runtime as clock
 from tests.compass import sync_scan
 
 
@@ -154,7 +155,7 @@ def test_a_blocking_lookup_times_out_on_the_lp_clock(lp, monkeypatch, submitted)
 
 
 def test_the_owned_lookup_driver_offers_one_pass_the_owner_makes():
-    from atom.compass.kv.lmcache_mp import _OwnedDriver
+    from compass.engines.atom.kv.lmcache_mp import _OwnedDriver
 
     offered, passes = [], []
     rt = SimpleNamespace(offer=offered.append)

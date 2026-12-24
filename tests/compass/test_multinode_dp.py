@@ -7,7 +7,7 @@ server at ``-tp 2 --enable-dp-attention --data-parallel-size 2
 coordinator, global rank 0's, is the one frontend LP. The worker node runs no
 frontend LP, and its engines join the engine LP as members ``dp2`` and ``dp3``
 over TCP. Every process names the authority with ``--compass-clock-endpoint``.
-Each node's server starts under `atom.compass.drive.on_arch`, as
+Each node's server starts under `compass.engines.atom.drive.on_arch`, as
 `test_vertical_slice.server_command` starts one.
 
 The run tests skip as `test_vertical_slice`'s do; the rest run anywhere.
@@ -37,14 +37,14 @@ from test_vertical_slice import (
     server_command,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.compass.detect.scenario import check_run
-from atom.compass.runner import COMPASS_RUNNER_QUALNAME
 from atom.config import ParallelConfig
 from atom.model_engine.engine_core_mgr import CoreManager
-from atom.utils import clock
+from compass.core import runtime as clock
+from compass.core.clock import LpId
 from compass.cost.records import read
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.runner import COMPASS_RUNNER_QUALNAME
 from tests.compass.held_ports import held_ports
 
 DP = 4
@@ -119,7 +119,7 @@ def run_two_trees(out: Path, seed: str, backend=CONSTANT, machine=MACHINE) -> di
 
         compass = ["--compass-run", str(run_file), *clock_flag]
         authority = start(
-            "authority", [sys.executable, "-m", "atom.compass.run", *compass]
+            "authority", [sys.executable, "-m", "compass.engines.atom.run", *compass]
         )
         watchdog = threading.Timer(WALL_S, lambda: [p.kill() for p in procs])
         watchdog.start()

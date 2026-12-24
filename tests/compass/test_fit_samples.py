@@ -17,7 +17,7 @@ from test_memory_readings import STACK
 from test_parity_record import _key, _prompt
 from test_parity_served import SAMPLING, client_run, recorded
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
     Key,
@@ -26,18 +26,17 @@ from atom.compass.artifacts import (
     keyed_platform,
     member_name,
 )
-from atom.compass.backends.step_labels import digest, label
-from atom.compass.fit.publish import platform
-from atom.compass.fit.samples import (
+from compass.cost.records import ARRIVALS, served
+from compass.engines.atom.run.step_grid import keyed_of
+from compass.pricing.step.fit.publish import platform
+from compass.pricing.step.fit.samples import (
     GRADED_ONLY_ENV,
     MEMBER,
     client_spans,
     graded_steps,
     load,
 )
-from atom.compass.parity.served import served
-from atom.compass.run.step_grid import keyed_of
-from compass.cost.records import ARRIVALS
+from compass.pricing.step.step_labels import digest, label
 
 HOST = {"host_cpu": "planted cpu", "atom": "0" * 64, "model": "sha256:" + "1" * 64}
 DEVICE = {"index": 7, "name": "MI355X", "arch": "gfx950"}
@@ -370,7 +369,7 @@ def test_graded_only_drops_a_later_client_run_s_warmup_after_the_window_starts(
 def test_graded_only_cuts_each_rank_s_dummy_forwards_to_the_graded_steps(
     tmp_path, monkeypatch
 ):
-    from atom.compass.fit import samples as fit_samples
+    from compass.pricing.step.fit import samples as fit_samples
 
     a = record(tmp_path, monkeypatch, groups=((0, 1), (2, 3), (4, 5)))
     runs = [client_run([0, 1]), client_run([4, 5])]

@@ -22,21 +22,21 @@ from test_op_graph import _engine, g
 from test_op_work_v41 import MI455
 from test_work import SPEC
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.cost import fold_seconds
-from atom.compass.backends.op_graph import (
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.cost import fold_seconds
+from compass.cost.work import gemm, price
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.capture import forward
+from compass.engines.atom.run.mono_plan import RESOLVED_ARCH
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.op.op_graph import (
     DRAFT,
     DRAFT_KV,
     KV,
     NO_KERNEL,
     OpGraphBackend,
 )
-from atom.compass.backends.op_work import work
-from atom.compass.backends.work import gemm, price
-from atom.compass.capture import forward
-from atom.compass.run.mono_plan import RESOLVED_ARCH
+from compass.pricing.op.op_work import work
 
 DSPARK = ARGS + EP4 + " --method dspark --num-speculative-tokens 5"
 SHAPES = "--width 16 --prefill 512 1"

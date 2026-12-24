@@ -13,12 +13,13 @@ from types import SimpleNamespace
 import pytest
 from test_artifact_invalidation import STANZA
 
-from atom.compass import cli
-from atom.compass.artifacts import ArtifactStore, Key, Kind, Topology, member_name
-from atom.compass.drive import device_probe, measure_device, pp_probe, serve
-from atom.compass.spec import SpecRefusal
-from atom.compass.spec.rules import Rule
 from compass.cost import node as cost_node
+from compass.cost.artifacts import ArtifactStore, Key, Kind, Topology, member_name
+from compass.cost.spec import SpecRefusal
+from compass.cost.spec.rules import Rule
+from compass.engines.atom.drive import serve
+from compass.tools import cli
+from compass.tools.drive import device_probe, measure_device, pp_probe
 
 STACK = {"rocm": "7.2.4", "aiter": "09d256420", "rccl": "2.27.7", "torch": "2.10.0"}
 PLATFORM = {

@@ -36,19 +36,19 @@ from test_deploy_sh import (  # noqa: F401  (planted is a fixture)
 )
 from test_memory_readings import DOCUMENT
 
-from atom.compass import run as compass_run
-from atom.compass.clock import ClockAuthority, LpId
-from atom.compass.clock_transport import connect, serve
-from atom.compass.kv import mooncake_store_server as store
-from atom.compass.kv.lmcache_server import reply_channel
-from atom.compass.kv.mooncake_store_server import (
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority, LpId
+from compass.core.clock_transport import connect, serve
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.engines.atom import topology
+from compass.engines.atom.kv import mooncake_store_server as store
+from compass.engines.atom.kv.lmcache_server import reply_channel
+from compass.engines.atom.kv.mooncake_store_server import (
     Master,
     MooncakeStoreLP,
     MooncakeStoreRefusal,
 )
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from compass.engines.atom import topology
 
 HOP = 2.0**-12  # store_rpc_s
 PER_KEY = 2.0**-14

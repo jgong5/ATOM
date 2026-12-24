@@ -18,13 +18,13 @@ import msgspec
 import pytest
 import zmq
 
-from atom.compass.clock import LpId
-from atom.compass.clock.channels import ReceiveMode
-from atom.compass.kv.lmcache_mp import LMCacheMPShell
-from atom.compass.kv.lmcache_server import StationLP
-from atom.compass.kv.mooncake_store import StoreShell
-from atom.compass.parity import traffic
-from atom.utils.clock import LPRuntime, WrappedSocket
+from compass.core.clock import LpId
+from compass.core.clock.channels import ReceiveMode
+from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom.kv.lmcache_mp import LMCacheMPShell
+from compass.engines.atom.kv.lmcache_server import StationLP
+from compass.engines.atom.kv.mooncake_store import StoreShell
+from compass.engines.atom.parity import traffic
 from compass.engines.atom.topology import (
     add_lmcache,
     add_mooncake_store,

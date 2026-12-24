@@ -28,11 +28,12 @@ from test_fit_steps import (  # noqa: F401
 from test_memory_readings import META_8B
 from test_run_step_grid import B37, decode, deployment, publish, run_file
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Key, Kind, keyed_platform
-from atom.compass.artifacts.store import ENTRY_FILE
-from atom.compass.backends.step_labels import digest
-from atom.compass.backends.step_linear_fit import (
+from compass.cost.artifacts import Key, Kind, keyed_platform
+from compass.cost.artifacts.store import ENTRY_FILE
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import OUT_SEGMENT, forward_shape
+from compass.pricing.step.step_labels import digest
+from compass.pricing.step.step_linear_fit import (
     _intakes,
     fit_host,
     fit_intake,
@@ -41,8 +42,7 @@ from atom.compass.backends.step_linear_fit import (
     fit_tokenizer,
     label_records,
 )
-from atom.compass.drive.aiter_jit import BUILDS
-from atom.compass.runner.overrides import OUT_SEGMENT, forward_shape
+from compass.tools.drive.aiter_jit import BUILDS
 
 
 def host_laws_key(key, tmp_path) -> Key:
@@ -170,7 +170,7 @@ def test_a_stated_ingress_is_written_as_the_entry_s_term_and_named_in_its_report
 def test_a_stated_hop_refuses_a_fitted_hop_a_repeat_or_no_positive_seconds(
     words, refusal
 ):
-    from atom.compass.fit.host import stated_hops
+    from compass.pricing.step.fit.host import stated_hops
 
     with pytest.raises(ValueError, match=refusal):
         stated_hops(words, {"ipc_s": 1e-4})

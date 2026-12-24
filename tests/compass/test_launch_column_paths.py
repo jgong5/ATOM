@@ -14,10 +14,10 @@ a fifth of the launches read about 90% low. Scored per path, it wins.
 import numpy as np
 import pytest
 
-from atom.compass.backends.launch_features import GRAPHS, REGISTRY, LaunchFeatures
-from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
-from atom.compass.backends.step_labels import Sample
-from atom.compass.backends.step_linear_fit import fit_host
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.engines.atom.features import GRAPHS, REGISTRY, LaunchFeatures
+from compass.pricing.step.step_labels import Sample
+from compass.pricing.step.step_linear_fit import fit_host
 
 ARCH = "TailsForCausalLM"
 #: The request counts whose decoder tail ATOM recorded a graph for.

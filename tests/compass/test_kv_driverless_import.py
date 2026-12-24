@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Importing a module of `atom.compass.kv` loads no device runtime, measured by
+"""Importing a module of `compass.engines.atom.kv` loads no device runtime, measured by
 running it.
 
 The package says that its modules, and the engine's connector interface and

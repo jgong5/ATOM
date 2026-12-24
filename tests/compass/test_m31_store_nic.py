@@ -20,10 +20,22 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.kv import connector, mooncake_store, transfer
-from atom.compass.kv.stage_stream import Copy, StageNote, StageTimeline, StreamCopies
-from atom.compass.kv.transfer import GetNicLaw, NicPS, PSLaw, Wire, spans_average, spans_average_local
 from compass.cost.kv_transfer import ServeModel
+from compass.engines.atom.kv import connector, mooncake_store, transfer
+from compass.engines.atom.kv.stage_stream import (
+    Copy,
+    StageNote,
+    StageTimeline,
+    StreamCopies,
+)
+from compass.engines.atom.kv.transfer import (
+    GetNicLaw,
+    NicPS,
+    PSLaw,
+    Wire,
+    spans_average,
+    spans_average_local,
+)
 
 # C 6 B/s, pg 1.5, pp 0.5; chunks of 2 B (stage 0) / 1 B (stage 1)
 PS = PSLaw(call_ps_c0_s=0.1, call_ps_solo_bytes_per_s=4.0, call_ps_nic_bytes_per_s=6.0, call_ps_get_weight=1.5,

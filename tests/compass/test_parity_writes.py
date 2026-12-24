@@ -26,8 +26,8 @@ import msgpack
 import pytest
 from aiter_stub import stubbed_aiter
 
-from atom.compass.parity import ENV, StepRecording
-from atom.compass.parity.writes import REQUEST_STAMPS
+from compass.engines.atom.parity import ENV, StepRecording
+from compass.engines.atom.parity.writes import REQUEST_STAMPS
 
 PRODUCER = {"pp_rank": 0, "dp_rank": 2, "tp_rank": 0}
 CONSUMER = {"pp_rank": 0, "dp_rank": 6, "tp_rank": 0}
@@ -567,7 +567,7 @@ def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
     """D stamps each receive's `_complete_recv` and the `get_finished` that
     first handed it over; the reader splits its write-done to the first
     forward holding it at those stamps, in order."""
-    from atom.compass.report import kv_receive
+    from compass.tools.report import kv_receive
 
     a, b, c = _requests()
     consumer = _reporting(mc, [a, b, c])
@@ -787,8 +787,8 @@ def test_a_chunked_record_replays_on_the_run_s_decisions():
     """`replay_chunked` decides a record's writes with `chunk_writes`, the
     run's function, from its stamps: two transfers to one decode target take
     one link in order; the record's own chunks come back beside them."""
-    from atom.compass.parity.writes import replay_chunked
     from compass.cost.kv_transfer import TransferModel
+    from compass.engines.atom.parity.writes import replay_chunked
 
     s = 10**9
     model = TransferModel(latency_s=0.5, bandwidth_bytes_per_s=1.0, bytes_per_block=1)
