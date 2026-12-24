@@ -5,8 +5,9 @@ Every credit leaves through ``send_credit`` (``CreditIssuer._send_admitted_turn`
 is its one call site), so the traffic LP takes it there, with its rank among
 the requests sent at its instant (`send_rank`) and what it reads of the credit
 (`aiperf_start.sent_of`); every return of a request reaches the strategy only
-through the return callback, so the hold wraps it. aiperf's cancel of the requests
-in flight goes through the traffic LP first. The controller hears when the traffic LP is done, or the error that failed it.
+through the return callback, so the hold wraps it. aiperf's cancel of the
+requests in flight goes through the traffic LP first. The controller hears when
+the traffic LP is done, or the error that failed it.
 
 Under ``COMPASS_HARNESS_AIPERF_START`` the traffic LP's start model reads the
 conversation sizes from aiperf's own memory-map index for this benchmark.

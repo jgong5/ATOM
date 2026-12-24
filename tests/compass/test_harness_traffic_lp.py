@@ -85,7 +85,7 @@ from compass_harness.controller import CompassSystemController
 from compass_harness.router import CompassCreditRouter, send_rank
 from compass_harness.scheduler import ClockPacedLoopScheduler
 from compass_harness.strategy import ClockPhaseRunner
-from compass_harness.timesource import ClockTimer
+from compass_harness.timesource import ClockTimer, sim_ns
 from compass_harness.traffic_lp import (
     CONN_POOL_ENV,
     HTTP,
@@ -1318,6 +1318,21 @@ def test_a_credit_that_sends_no_request_is_refused_by_its_turn(ca, monkeypatch):
     assert not _run(main()) and sent == []
 
 
+def test_the_router_s_clock_reads_simulated_time(ca, monkeypatch):
+    """aiperf hands the router's clock to each phase's lifecycle and issuer."""
+    _router_bus(monkeypatch, _nothing)
+
+    async def main():
+        router = CompassCreditRouter(run=None, service_id="timing_manager")
+        try:
+            return router.clock.now_ns(), sim_ns(router.traffic.now())
+        finally:
+            router.traffic.done.cancel()
+
+    read, simulated = _run(main())
+    assert read == simulated
+
+
 def test_the_timing_manager_builds_the_compass_router():
     from aiperf.timing import manager
 
@@ -2441,7 +2456,9 @@ def _router_bus(monkeypatch, publish) -> None:
         create_pub_client=lambda a: SimpleNamespace(publish=publish)
     )
     monkeypatch.setattr(
-        StickyCreditRouter, "__init__", lambda s, **kw: setattr(s, "comms", comms)
+        StickyCreditRouter,
+        "__init__",
+        lambda s, clock, **kw: s.__dict__.update(comms=comms, _clock=clock),
     )
     monkeypatch.setattr(CompassCreditRouter, "exception", lambda self, msg: None)
 

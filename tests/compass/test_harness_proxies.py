@@ -4,7 +4,8 @@
 """aiperf's proxy threads have ended by the time its proxy manager's stop returns.
 
 A socket closed under the thread still using it can kill the process, so the
-case runs in its own interpreter, on the aiperf compass-harness installs. Skips by name as ``test_harness_traffic_lp.py`` does.
+case runs in its own interpreter, on the aiperf compass-harness installs. Skips
+by name as ``test_harness_traffic_lp.py`` does.
 """
 
 import subprocess
