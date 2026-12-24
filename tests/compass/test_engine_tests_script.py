@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""`scripts/compass/acceptance/engine_tests.sh` exits 0 only when both engines
+ran and every test passed, and removes the containers it started and no other.
+
+The script runs as it is, copied into a planted tree with one test file an
+engine, which pytest really runs. `mvp_env.sh` there and `docker` on PATH are
+stubs: a container is a file under `containers`, named by its id, and `docker
+exec` runs its command on this host.
+"""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ACCEPTANCE = "scripts/compass/acceptance"
+SCRIPT = Path(__file__).resolve().parents[2] / ACCEPTANCE / "engine_tests.sh"
+
+# `rm` first signals the script, as `timeout` does again through its group.
+DOCKER = f"""#!/usr/bin/env bash
+set -e
+cd "$(dirname "$0")/../containers"
+case "$1 $2" in
+"run -d") # --name NAME --cidfile FILE ...
+    touch "id_$4" && echo "id_$4" >"$6" ;;
+"exec -w") # DIR -e VAR=VALUE NAME python3 ...
+    [ -e "id_$6" ] && cd "$3" && export "$5" && shift 7 && exec "{sys.executable}" "$@" ;;
+"rm -f") # ID
+    kill -TERM $PPID && rm "$3" ;;
+esac
+"""
+START = 'docker run -d --name "$MVP_CONTAINER" $MVP_RUN_ARGS\n'
+PASSES = """
+import os
+def test_it():
+    assert os.path.isfile(os.environ["COMPASS_TEST_QWEN3_8B"] + "/tokenizer.json")
+"""
+
+
+def planted(tmp_path, engine="vllm", start=START, tests=PASSES):
+    """A tree whose `engine` starts and tests as told, and the other passes."""
+    for d in (ACCEPTANCE, "tests/compass/engines"):
+        (tmp_path / "tree" / d).mkdir(parents=True)
+    for d in ("bin", "containers", "model"):
+        (tmp_path / d).mkdir()
+    shutil.copy(SCRIPT, tmp_path / "tree" / ACCEPTANCE)
+    mvp_env = f'#!/bin/bash\nif [ "$1" = {engine} ]; then\n{start}else\n{START}fi\n'
+    for path, text in (
+        (tmp_path / "bin/docker", DOCKER),
+        (tmp_path / "tree" / ACCEPTANCE / "mvp_env.sh", mvp_env),
+    ):
+        path.write_text(text)
+        path.chmod(0o755)
+    for name in ("vllm", "sglang"):
+        text = tests if name == engine else PASSES
+        (tmp_path / f"tree/tests/compass/engines/test_{name}_x.py").write_text(text)
+    for name in ("containers/other", "model/config.json", "model/tokenizer.json"):
+        (tmp_path / name).touch()
+
+
+def run(tmp_path, stop=None):
+    """The script's exit code and output, sent `stop` once a test has started."""
+    env = {**os.environ, "MODEL": str(tmp_path / "model")}
+    env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
+    script = tmp_path / "tree" / ACCEPTANCE / "engine_tests.sh"
+    with open(tmp_path / "log", "w") as log:
+        proc = subprocess.Popen(
+            # A shell's background job, as a gate's pytest is, ignores SIGINT.
+            ["env", "--default-signal=INT", "bash", str(script)],
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        deadline = time.monotonic() + 60
+        while stop and not (tmp_path / "started").exists():
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        if stop:
+            proc.send_signal(stop)
+        rc = proc.wait(timeout=60)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    out = (tmp_path / "log").read_text()
+    assert out.splitlines()[-1] == f"ENGINE_TESTS_RC={rc}", out
+    return rc, out
+
+
+def containers(tmp_path):
+    return sorted(path.name for path in (tmp_path / "containers").iterdir())
+
+
+def test_both_engines_passing_is_0(tmp_path):
+    planted(tmp_path)
+    rc, out = run(tmp_path)
+    assert rc == 0, out
+    assert out.count("= 1 passed in ") == 2
+    assert containers(tmp_path) == ["other"]
+    assert not (tmp_path / "tree/.pytest_cache").exists()
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"tests": PASSES + "def test_no():\n    assert 0\n"},
+        {"tests": PASSES + "import pytest\ndef test_no():\n    pytest.skip('no')\n"},
+        {"tests": ""},
+        {"start": "exit 125\n"},
+        {"start": START + "exit 1\n"},
+    ],
+    ids=["failure", "skip", "none_collected", "no_image", "start_fails_late"],
+)
+def test_one_engine_failing_is_not_0_and_the_other_runs(tmp_path, engine, case):
+    planted(tmp_path, engine, **case)
+    rc, out = run(tmp_path)
+    assert rc == 1, out
+    assert f"engine_tests: {engine}: " in out
+    assert out.count("= 1 passed in ") == 1
+    assert containers(tmp_path) == ["other"]
+
+
+def test_a_container_of_the_name_already_there_is_kept(tmp_path):
+    refused = f'touch "{tmp_path}/containers/id_$MVP_CONTAINER"\nexit 1\n'
+    planted(tmp_path, start=refused)
+    rc, out = run(tmp_path)
+    assert rc == 1, out
+    kept, other = containers(tmp_path)
+    assert kept.startswith("id_") and "vllm" in kept and other == "other"
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_a_stopped_run_is_not_0_and_removes_its_container(tmp_path, stop):
+    # Runs until its container is removed, then pytest prints its summary.
+    until_removed = f"""
+import glob, time
+def test_it():
+    open({str(tmp_path / 'started')!r}, 'w')
+    while glob.glob({str(tmp_path / 'containers/id_*')!r}):
+        time.sleep(0.05)
+"""
+    planted(tmp_path, tests=until_removed)
+    rc, out = run(tmp_path, stop)
+    assert rc == 143, out
+    assert "= 1 passed in " in out
+    assert containers(tmp_path) == ["other"]
+
+
+@pytest.mark.parametrize("file", ["config.json", "tokenizer.json"])
+@pytest.mark.parametrize("link", [False, True])
+def test_a_model_without_its_files_is_refused_before_a_start(tmp_path, file, link):
+    planted(tmp_path, start="echo STARTED\n")
+    path = tmp_path / "model" / file
+    path.unlink()
+    if link:
+        path.symlink_to(tmp_path / "containers/other")
+    rc, out = run(tmp_path)
+    assert rc == 2, out
+    assert f"{path} is not a regular file" in out and "STARTED" not in out

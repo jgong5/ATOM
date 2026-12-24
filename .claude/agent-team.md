@@ -189,6 +189,17 @@ own `gh` login. Ownership is the assignee:
   - **The blind-spot call.** A reviewer whose PR changes code that only
     test files outside the CPU gate exercise, and touches no trigger path,
     states in the review record whether its batch needs `gate_gpu.sh`.
+- **The engine tests.** `gate_cpu.sh` has no vLLM or SGLang. On a docker host,
+  `MODEL=<Qwen3-8B dir> timeout 1h scripts/compass/acceptance/engine_tests.sh`
+  runs the adapter tests in both engines' images, with no GPU
+  (`scripts/compass/acceptance/README.md`).
+  - The developer of a PR that edits `compass/engines/vllm/`,
+    `compass/engines/sglang/`, `tests/compass/engines/` or
+    `scripts/compass/acceptance/mvp_env.sh` runs it at the PR's head and gives
+    its last line in `## Testing`.
+  - Whoever runs the daily `gate_gpu.sh` runs it on the integration tip too,
+    which covers the shared code the engines' hooks call. A failure is a
+    finding issue.
 - **Timing noise.** A red `gate_cpu.sh` on a batch, or a red
   `gate_targeted.sh` on a task that edits the file, can be timing:
   `scripts/compass/README.md` ("A red CPU gate that may not be your diff")
