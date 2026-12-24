@@ -10,6 +10,7 @@ import os
 
 import compass.engines
 from compass.core import recording, runfile
+from compass.core.clock_transport import decode
 
 
 def main(argv=None) -> None:
@@ -28,7 +29,9 @@ def main(argv=None) -> None:
     topology = compass.engines.topology(run)
     header = runfile.configuration(run)
     authority = recording.RecordingAuthority(run, *topology, header)
-    recording.serve(authority, args.compass_clock_endpoint)
+    if recording.serve(authority, args.compass_clock_endpoint):
+        _, _, reason, _ = decode(authority.refusal)
+        raise SystemExit(f"the run ended before its finish: {reason}")
 
 
 if __name__ == "__main__":

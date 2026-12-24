@@ -750,9 +750,16 @@ class LPRuntime:
             self.take_grant()
 
     def take_grant(self) -> float:
-        """Wait for the grant of the request `ask_next_event` sent; returns it."""
-        G, released, *ended = self.conn.recv()
-        self.asked = False
+        """Wait for the grant of the request `ask_next_event` sent; returns it.
+        A refusal answers that request too, and ends the run here: an owner that
+        took it as still out would wait for ever."""
+        try:
+            G, released, *ended = self.conn.recv()
+        except Exception:
+            self.end_run()
+            raise
+        finally:
+            self.asked = False
         self._grant(G, released)
         if ended and self.client_run_ended is not None:
             self.client_run_ended(*ended)
