@@ -68,12 +68,12 @@ PLANE_BOUND = {
 }
 #: V4.1's RoPE, over a query's heads or a ratio's index keys, one head.
 ROPE = "aiter.rope_cached_positions_fwd_impl.default"
-#: V4.1's read of its state cursors back to the host, `.cpu()`, a copy into
-#: pageable memory, which no CUDA graph captures: `measure ops` refuses it.
-HOST_COPY = "aten.to.dtype_layout"
+#: A view, which launches nothing.
+VIEW = "aten.slice.Tensor"
 #: What V4.1's step holds on the host and passes a leaf, by operator and slot:
-#: the source of each copy of its staged cursors and slots.
-HOSTED = {("aten.copy_.default", "src")}
+#: the source of each copy of its staged cursors and slots, and the target of
+#: the history its Engram staging reads back.
+HOSTED = {("aten.copy_.default", "src"), ("aten.copy_.default", "self")}
 #: aten's leaves of V4.1 whose table, not an index, is bound by name: the
 #: sampler's search of each request's draft counts, and the gather of a
 #: replay's queries' pointers. A sampled verify's one pick takes those counts
@@ -173,18 +173,41 @@ def rehearsed(request, rehearsals):
     return got, rehearsals[request.param, "truth"]
 
 
-def test_every_leaf_reaches_its_launch_but_a_host_copy(rehearsed):
+def unexplained(refused) -> list:
+    """The records of `refused` a V4.1 point should not refuse: all but
+    Engram's hashing, which `measure ops` declines by name, and a view of a
+    buffer Engram's preparer holds (`engram`), which no live metadata names."""
+    return [
+        r
+        for r in refused
+        if not (
+            r["op"] in ops.DECLINED
+            and r["why"].endswith(ops.DECLINED[r["op"]])
+            or r["op"] == VIEW
+            and "self" in r["engram"]
+            and "live metadata has no room for self" in r["why"]
+        )
+    ]
+
+
+def test_every_leaf_reaches_its_launch_but_engram_s_hashing_and_buffer_views(
+    rehearsed,
+):
     """Each leaf's call, Triton's typing of each argument it launches with
     included, reaches its launch, each row bound in its plane, the indexer's
-    at a prefill past cached tokens too; but the cursors' copy to the host,
-    which `measure ops` refuses by name, at every point."""
+    at a prefill past cached tokens too, Engram's UVA gather at every point;
+    but Engram's hashing, which `measure ops` declines by name
+    (`ops.DECLINED`), and the views of the buffers its preparer holds, which
+    no live metadata names."""
     got, _ = rehearsed
     cached = {r["shape"] for r in got["cached"]}
     assert cached == {"decode B=16", "prefill T=2048 B=1"}
     fresh = [r for r in got["fresh"] if r["shape"] != "prefill T=128 B=1"]
     refused = [r for r in got["cached"] + fresh if r["verdict"] != "reaches launch"]
-    assert refused and {r["op"] for r in refused} == {HOST_COPY}
-    assert all("no CUDA graph captures" in r["why"] for r in refused)
+    assert refused and not unexplained(refused), unexplained(refused)
+    gathers = [r for r in got["cached"] if r["op"] == ops.UVA_IDS[0]]
+    assert {r["shape"] for r in gathers} == cached
+    assert all(r["verdict"] == "reaches launch" for r in gathers)
     past = {r["op"] for r in got["cached"] if r["shape"] == "prefill T=2048 B=1"}
     assert PLANE_BOUND <= past
     triton = [
@@ -289,19 +312,6 @@ def test_each_rope_takes_its_query_s_or_its_ratio_s_key_positions(rehearsed):
         want = {s: truth.get(s, {}).get("positions") for s in taken}
         assert {s: [n] for s, n in taken.items()} == want
         assert len(set(taken.values())) == len(taken) >= 3
-
-
-def test_the_cursor_write_takes_its_staged_cursors_at_its_step_s_slots(rehearsed):
-    """V4.1's cursor write, `cursor[step.slots[:n].long()] = staged[:n]`:
-    its values are the staged cursors ATOM's capture passes it, and its index,
-    a cast no buffer holds, its step's slots widened to int64."""
-    got, truth = rehearsed
-    cursor = "aten.index_put_.default", "attn_metadata_builder.cache.cursor"
-    writes = [r for r in got["cached"] if (r["op"], r["bound"].get("self")) == cursor]
-    assert writes
-    for r in writes:
-        taken = r["identity"]["values"], r["bound"]["indices.0"]
-        assert taken == (*truth[r["leaf"]]["values"], "step.slots.long")
 
 
 @pytest.mark.parametrize("shape", [[4], [2, 4]], ids=["one_row", "two_rows"])

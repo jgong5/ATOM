@@ -4946,6 +4946,18 @@
    "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and its group has no peer to wait for"
   },
   {
+   "id": "compass/engines/atom/capture/driverless.py::group.all_gather::gather(self, input_, use_custom=custom, dim=dim)::collective#0",
+   "file": "compass/engines/atom/capture/driverless.py",
+   "symbol": "group.all_gather",
+   "call": "gather",
+   "expr": "gather(self, input_, use_custom=custom, dim=dim)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "trace ops sends aiter's all-gather on a group with no device communicator to its NCCL path, which the capture's functional all_gather_into_tensor answers under a fake tensor mode, on a fake process group of one process, so the capture records its shapes and nothing is sent",
+   "mechanism": "K9",
+   "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and its group has no peer to wait for"
+  },
+  {
    "id": "compass/engines/atom/capture/driverless.py::card::subprocess.run([sys.executable, \"-c\", _READ], **run)::subprocess_wait#0",
    "file": "compass/engines/atom/capture/driverless.py",
    "symbol": "card",

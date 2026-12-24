@@ -1157,6 +1157,7 @@ EXTRACTORS = {
 #: out, which only lowers M.
 V41 = "atom.model_ops.deepseek_v41."
 V41_INDICES = "atom.model_ops.attentions.deepseek_v41.indices:"
+ENGRAM = "atom.model_ops.engram.device."
 PLANES = "atom.model_ops.attentions.deepseek_v41.planes:"
 MXFP8_4WAVE = "aiter.ops.flydsl.gemm_a8w8_mxfp8_4wave:"
 TOPK = "aiter.ops.flydsl.topk.topk_per_row:"
@@ -1202,9 +1203,15 @@ EXTRACTORS |= {
     f"{V41}mhc:write_stream_state": _only("residual", "pre_mix", "anchors", "fill"),
     f"{V41}mhc:write_peer_stream_state": _peer_stream_state,
     f"{V41}draft_prologue:fused_draft_prologue": _draft_prologue,
-    "atom.model_ops.engram.device.gate:engram_post_wkv": _only(
-        "hidden", "kv", "weight"
-    ),
+    f"{ENGRAM}gate:engram_post_wkv": _only("hidden", "kv", "weight"),
+    # Engram's staging: its hashing, of each token's lookbacks and every
+    # layer's row ids, and its cursor's advance; and its UVA gather, of the
+    # rows those ids name in the tables' page-locked shards, dequantized.
+    # ponytail: the rows the gather reads over the bus are left out, as no
+    # device spec states the host link's bandwidth: the price list prices them.
+    f"{ENGRAM}hashing:engram_snapshot": _only("out", "compress", "rows"),
+    f"{ENGRAM}hashing:engram_cursor_rows": _only("compressed", "out"),
+    f"{ENGRAM}uva:UvaGather.__call__": _only("ids", "out"),
     "aiter.rope_cached_positions_fwd_impl.default": _only(
         "input", "output", "positions"
     ),
