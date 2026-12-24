@@ -2,7 +2,9 @@
 # (wuhuikx/LLM-Booster#823) at this tree, with the words Perry's launcher in K2's input package prints
 # (IN/k2pkg/cmds/run_k2_point.sh, PRINT=1): K2's environment and arguments, its law store re-keyed to the tree
 # (IN/laws/K2 and the new tokens in IN/laws/K2.tokens, spike/send_floor/k2laws.sh), the Store entry without draft keys,
-# ATOM_PD_EARLY_HANDOFF=0, send-order seed 1. With K2_SETTING=1 the run's setting (spike/send_floor/queue.sh) alone sets
+# ATOM_PD_EARLY_HANDOFF=0, send-order seed 1, and K2's first-compile stalls unpriced: COMPASS_FIRST_LAUNCH_KEY and
+# COMPASS_FIRST_COMPILE_SEED are left out, since the tip refuses their host entry, fitted under another aiter, by the
+# Ruling on #5671 (option (b)). With K2_SETTING=1 the run's setting (spike/send_floor/queue.sh) alone sets
 # COMPASS_SEND_FLOOR, COMPASS_CA_TAR_CUT and COMPASS_PP_QUIET; else the launcher's (all three on) stand. The client's
 # wall, launch to return (warmup in, the deployment's startup out), goes to OUT/client_wall.json: the figure K2's sims
 # were timed by (#823's simulated minutes). POINT: a row of IN/k2pkg/cmds/points.tsv.
@@ -10,8 +12,9 @@ PKG=$IN/k2pkg
 K=$(env | grep -E '^COMPASS_(SEND_FLOOR|CA_TAR_CUT|PP_QUIET)=')
 mapfile -t L < <(PRINT=1 PKG=$PKG T=$T MODEL=$IN/models/m31 TRACES=$IN/traces/cc.jsonl STORE=$IN/laws/K2 \
   LAWS="$(cat "$IN/laws/K2.tokens")" bash "$PKG/cmds/run_k2_point.sh" "$POINT" /K2OUT 1)
-pick() {  # KEY: the launcher's words under KEY, NUL-terminated; under K2_SETTING, none of the three switches
+pick() {  # KEY: the launcher's words under KEY, NUL-terminated, but the first-compile pair; under K2_SETTING, none of the three switches
   local l w; for l in "${L[@]}"; do [[ $l == "$1 "* ]] || continue; w=${l#"$1 "}
+    [[ $w =~ ^COMPASS_FIRST_(LAUNCH_KEY|COMPILE_SEED)= ]] && continue
     [ -n "${K2_SETTING:-}" ] && [[ $w =~ ^COMPASS_(SEND_FLOOR|CA_TAR_CUT|PP_QUIET)= ]] && continue; printf '%s\0' "$w"; done
 }
 mapfile -d '' ALL < <(pick ALL); mapfile -d '' PE < <(pick P_ENV); mapfile -d '' DE < <(pick D_ENV)
