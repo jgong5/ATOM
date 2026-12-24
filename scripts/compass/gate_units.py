@@ -20,12 +20,15 @@ one the file defines) whose setup took at least 0.05 s in the run, the least
 the table's one decimal shows, and those whose names start with another's,
 since pytest's --deselect matches node-id prefixes. A group's row lists its
 units after its seconds. price deals a split file whole again once it binds a
-test, by def, class, assignment or from-import, that the table does not name.
+test, by def, class, assignment or from-import, that the table does not name,
+and gives a file the table does not list the mean seconds of the listed files of
+its suite: tests/compass, tests/compile_only or the rest of tests/.
 """
 
 import ast
 import collections
 import re
+import statistics
 import sys
 import time
 
@@ -33,6 +36,7 @@ import pytest
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _PRICED = 0.05
+_SUITES = ("tests/compass/", "tests/compile_only/")
 _SETUPS = []
 _USES = []
 
@@ -54,6 +58,11 @@ def _bound(node):
 def _tests(tree):
     """The names a module binds at its top level that pytest may collect as tests."""
     return {n for n in _bound(tree) if n.startswith(("test", "Test"))}
+
+
+def _suite(path):
+    """path's suite of _SUITES, or None for the rest of tests/."""
+    return next((s for s in _SUITES if path.startswith(s)), None)
 
 
 def _unit(nodeid):
@@ -128,7 +137,7 @@ def _parse(path):
 
 
 def price(table, *files):
-    whole, split = {}, collections.defaultdict(list)
+    listed, split = collections.Counter(), collections.defaultdict(list)
     try:
         with open(table) as f:
             rows = [
@@ -137,10 +146,13 @@ def price(table, *files):
     except OSError:
         rows = []
     for r in rows:
+        path = r[1].split("::")[0]
+        listed[path] += float(r[0])
         if "::" in r[1]:
-            split[r[1].split("::")[0]].append(r)
-        else:
-            whole[r[1]] = r[0]
+            split[path].append(r)
+    suites = collections.defaultdict(list)
+    for path, s in listed.items():
+        suites[_suite(path)].append(s)
     for path in files:
         groups = split.get(path, [])
         tree = _parse(path) if groups else None
@@ -149,8 +161,10 @@ def price(table, *files):
         }:
             for r in groups:
                 print(*r)
+        elif path in listed:
+            print(listed[path], path)
         else:
-            print(whole.get(path, sum(float(r[0]) for r in groups)), path)
+            print(statistics.mean(suites[_suite(path)] or [0]), path)
 
 
 def table(log, shards, compile_shards):
@@ -170,13 +184,13 @@ def table(log, shards, compile_shards):
                 line,
             ):
                 secs[m[2]][m[3]] += float(m[1])
-    procs = {"tests/compass/": int(shards), "tests/compile_only/": int(compile_shards)}
+    procs = dict(zip(_SUITES, (int(shards), int(compile_shards))))
     share = {
         s: sum(sum(c.values()) for p, c in secs.items() if p.startswith(s)) / n
         for s, n in procs.items()
     }
     for path, c in sorted(secs.items()):
-        suite = next((s for s in procs if path.startswith(s)), None)
+        suite = _suite(path)
         tree = _parse(path) if suite and sum(c.values()) > share[suite] else None
         names = _tests(tree) if tree else set()
         groups = []
