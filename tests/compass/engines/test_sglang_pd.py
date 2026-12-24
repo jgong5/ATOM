@@ -18,6 +18,7 @@ import enum
 import importlib
 import json
 import math
+import os
 import sys
 import threading
 import types
@@ -634,6 +635,51 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=f"{name} is set"):
         _publish(registered)
+
+
+@pytest.mark.parametrize("dp", [1, 2])
+def test_stated_addresses_carry_the_kv_messages_between_two_hosts(sgl, transfer, dp):
+    # Two loopback addresses drawn for this test stand for the hosts.
+    net = "tcp://127.{}.{}".format(*os.urandom(2))
+    addresses = {side: f"{net}.{i}:21763" for i, side in enumerate("PD", 1)}
+    sgl.run["prefill_kv_address"] = addresses["P"]
+    sgl.run["decode_kv_address"] = addresses["D"]
+    sgl.run |= dict.fromkeys(topology.DP_WIDTHS.values(), dp)
+    lps = [topology.schedulers(sgl.run, side)[-1] for side in "PD"]
+    p, d = transfer(_send, lambda side: _receive(side, dp - 1), lps=lps)
+    ranks = {s: [f"{a[:-1]}{3 + r}" for r in range(dp)] for s, a in addresses.items()}
+    for side, own, other in ((p, "P", "D"), (d, "D", "P")):
+        (mgr,) = side.managers
+        assert mgr.inbox.raw.last_endpoint.decode() == ranks[own][-1]
+        peers = {r: s.raw.last_endpoint.decode() for r, s in mgr.peers.items()}
+        assert peers == dict(enumerate(ranks[other]))
+    assert d.times(Poll.Success)[0] == pytest.approx(HOP + WRITE_S, rel=1e-12)
+    assert d.row(0, 2) == (11, 12, ROOM)
+
+
+@pytest.mark.parametrize(
+    "prefill, decode, match",
+    [
+        ("tcp://10.0.0.1:6100", "tcp://10.0.0.2:6100", None),
+        ("tcp://10.0.0.1:6100", None, "states prefill_kv_address alone"),
+        (None, "tcp://10.0.0.2:6100", "states decode_kv_address alone"),
+        ("tcp://10.0.0.1", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
+        ("tcp://10.0.0.1:6100", "tcp://10.0.0.2:", "^decode_kv_address is"),
+        ("tcp://10.0.0.1:0", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
+        ("tcp://10.0.0.1:6100", "tcp://decode:6100", "^decode_kv_address is"),
+        ("tcp://0.0.0.0:6100", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
+    ],
+)
+def test_a_server_takes_both_kv_addresses_with_a_port_or_neither(
+    sgl, registered, prefill, decode, match
+):
+    stated = dict(zip(sgl.kv.ADDRESSES.values(), (prefill, decode), strict=True))
+    _serve(sgl, PD | stated, {})
+    if match is None:
+        _publish(registered)
+    else:
+        with pytest.raises(ValueError, match=match):
+            _publish(registered)
 
 
 def test_general_hands_sglang_the_stand_ins(sgl, registered):

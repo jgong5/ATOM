@@ -90,11 +90,19 @@ run file states:
 - `kv_link`: the machine spec's link a KV write is priced on.
 - `prefill_data_parallel_size`, `decode_data_parallel_size`: each server's
   `--dp-size`, `data_parallel_size` where absent.
+- `prefill_kv_address`, `decode_kv_address`: both or neither. Each is the
+  `tcp://host:port` where that server's first DP rank receives KV messages, and
+  each further rank takes the next port. `host` is a numeric IPv4 address of the
+  server's own host that the other server reaches, not `0.0.0.0`; a loopback
+  address serves only two servers on one host. Without them the KV messages
+  use Unix sockets, and both servers must run on one host, in one network
+  namespace.
 
 Both servers read the one run file, and each takes its side from
-`--disaggregation-mode`. They run on one host, in one network namespace, and
-their KV messages do not use the bootstrap port. A prefill server's DP
-controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
+`--disaggregation-mode`. On two hosts, `ATOM_COMPASS_CLOCK_ENDPOINT` names the
+authority's endpoint at an address both servers, the router and the benchmark
+client reach. The KV messages do not use the bootstrap port. A prefill server's
+DP controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
 decode server's by round robin. `/health` and `/server_info`, which `atomesh`
 reads as it registers a server, answer without asking the schedulers, so
 `/server_info`'s `internal_states` is empty.
