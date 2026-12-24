@@ -1,0 +1,4 @@
+# #5758 step 2: K2P at the tip plus #5703's head with the timing settings, the node's token-ids store warmed by the runs
+# before (step 1's c256 first). One lane takes these in order; plan_warmA2.txt is the second lane's share.
+K2P c128 timing K2_c128_warm 43200
+K2P c140 timing K2_c140_warm 43200

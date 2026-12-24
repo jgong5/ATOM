@@ -1,0 +1,2 @@
+# #5758 step 3: K2P c256 at the tip alone (no #5703) with the timing settings, warm, timed.
+K2P c256 timing K2_c256_tip 43200

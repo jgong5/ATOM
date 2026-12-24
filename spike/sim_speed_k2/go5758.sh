@@ -22,7 +22,7 @@ fi
 n = next(x for x in z.namelist() if x.endswith("/scripts/py-spy")); open(sys.argv[2], "wb").write(z.read(n))' \
   $HOME/agent_team/s5758/wheels/py_spy-0.4.1-*.whl $B/tools/py-spy && chmod +x $B/tools/py-spy; }
 P=$R/plan_$LANE.txt; : > $P
-for f in "$@"; do grep -v '^#' $T/spike/sim_speed_k2/$f >> $P; done
+for f in "$@"; do grep -v '^#' $T/spike/sim_speed_k2/$f >> $P || exit 1; done
 cat $P
 cd /tmp
 setsid nohup bash $T/spike/send_floor/lane.sh $CTR $CPUS $SIBS $S/4921/runs_$RUNSD/plan_$LANE.txt > /dev/null 2>&1 < /dev/null &

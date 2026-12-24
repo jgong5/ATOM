@@ -1,0 +1,4 @@
+# #5758 outputs: M31PD c8 at the tip plus #5703's head with the tree's defaults, then with the timing settings, in one
+# staging: their client records and step tables compared byte for byte.
+M31PD c8 default M_c8_default 10800
+M31PD c8 timing M_c8_timing 10800

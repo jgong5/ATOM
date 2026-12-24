@@ -1,0 +1,2 @@
+# #5758 step 2: the second warm lane's share of K2P at the tip plus #5703's head (see plan_warmA.txt).
+K2P c160 timing K2_c160_warm 43200
