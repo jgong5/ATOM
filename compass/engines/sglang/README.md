@@ -32,19 +32,20 @@ Then SGLang serves in the same environment:
 
     python -m sglang.launch_server --model-path Qwen/Qwen3-8B --skip-server-warmup
 
-The server's warmup request is not the run's traffic, so a run refuses to start
-without `--skip-server-warmup`.
+A run refuses a setting it does not simulate, by its name, before the server
+starts its other processes, and the server exits (`plugin.check_server`). The
+server's warmup request is not the run's traffic, so one of them is a start
+without `--skip-server-warmup`. `--dp-size` must be the run file's width.
 
 A DP run dispatches round robin, SGLang's default `--load-balance-method` for
 a run that is not prefill-decode. The `total_requests` and `total_tokens`
 methods pick a rank from loads that the schedulers publish over shared memory,
-and no channel carries them, so the DP controller refuses any other method as
-it starts, naming it, and the server stops.
+and no channel carries them, so a run refuses any other method.
 
 ## The simulated serve
 
-A run serves TP and DP over one pipeline stage with no drafter: the runner
-refuses PP above 1, DP attention and speculative decoding, and runs only with
+A run serves TP and DP over one pipeline stage with no drafter: it refuses
+`--pp-size` above 1, DP attention and speculative decoding, and runs only with
 the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
@@ -100,7 +101,8 @@ aborted request's pages stay held on decode until prefill acknowledges the
 abort, after any write in flight. The metadata row's own bytes are not priced,
 and no bootstrap or waiting timeout fires.
 
-A server refuses `--disaggregation-enable-kv-checksum`, `COMPASS_KV_CALL_LAW`,
+A server refuses a `--disaggregation-transfer-backend` other than `mooncake`,
+SGLang's default, `--disaggregation-enable-kv-checksum`, `COMPASS_KV_CALL_LAW`,
 and a link with `serve_*` fields or `nic_bandwidth_bytes_per_s`. A run stops
 where decode retracts a request and asks prefill to compute it again, which
 SGLang does over an HTTP request no channel carries.

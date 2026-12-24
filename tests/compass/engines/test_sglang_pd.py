@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """SGLang's prefill-decode run: its LPs and channels, the hooks and refusals of
-its plugin, and the KV transfer between a prefill and a decode scheduler, each
+its plugin on a single instance too, and the KV transfer between a prefill and a decode scheduler, each
 an `LPRuntime` on a real clock authority.
 
 SGLang is in no gate image, so the modules `kv` imports are stand-ins; each
@@ -33,12 +33,17 @@ from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.core.clock import NER, ClockAuthority, LpId
 from compass.core.clock_transport import connect, serve
+from compass.core.loop import SEND_FLOOR_ENV
+from compass.cost.artifacts.naming import Topology, member_name
 from compass.cost.kv_transfer import SERVE_FIELDS
+from compass.cost.memory.readings import MemoryRefusal
 from compass.engines.sglang import plugin, topology
 
 ROOT = Path(__file__).resolve().parents[3]
 MACHINE = json.loads((ROOT / "tests/compass/machines/mi355x-gpu40.json").read_text())
-READINGS = ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json"
+READINGS = json.loads(
+    (ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json").read_text()
+)
 INF, ROOM, WAIT_S = math.inf, 7, 30.0
 #: The time a KV message takes, and the LPs' other hops, exact in binary.
 HOP = 2.0**-12
@@ -105,8 +110,23 @@ def sgl(monkeypatch, tmp_path):
     """`kv` loaded over stand-ins for SGLang, with the parallel and the
     disaggregation context its modules read, set per test."""
     ctx = NS(
-        parallel=NS(tp_rank=0, dp_rank=None, dp_size=1, load_balance_method=None),
-        disagg=NS(disaggregation_mode="prefill", disaggregation_enable_kv_checksum=0),
+        parallel=NS(
+            tp_rank=0,
+            tp_size=1,
+            dp_rank=None,
+            dp_size=1,
+            pp_size=1,
+            attn_dp_size=1,
+            attn_dp_enabled=False,
+            load_balance_method=None,
+        ),
+        disagg=NS(
+            disaggregation_mode="prefill",
+            disaggregation_transfer_backend="mooncake",
+            disaggregation_enable_kv_checksum=False,
+        ),
+        serving=NS(skip_server_warmup=True),
+        spec=NS(speculative_algorithm=None),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
     )
     bases = ("Manager", "Sender", "Receiver", "BootstrapServer")
@@ -132,7 +152,6 @@ def sgl(monkeypatch, tmp_path):
         disagg
         + "utils": {
             "KVClassType": enum.Enum("KVClassType", classes),
-            "TransferBackend": enum.Enum("TransferBackend", "MOONCAKE FAKE"),
         },
         srt
         + "environ": {
@@ -145,7 +164,8 @@ def sgl(monkeypatch, tmp_path):
         + "runtime_context": {
             "get_disagg": lambda: ctx.disagg,
             "get_parallel": lambda: ctx.parallel,
-            "get_device": lambda: NS(gpu_id=0),
+            "get_serving": lambda: ctx.serving,
+            "get_spec": lambda: ctx.spec,
         },
         srt + "utils": {"broadcast_pyobj": _broadcast},
     }
@@ -207,19 +227,20 @@ def _mode(name):
 
 @pytest.fixture
 def transfer(sgl, monkeypatch):
-    """Runs a prefill and a decode scheduler to the run's end, every other LP
-    idle. `prefill(side)` and `decode(side)` take each pass's part between the
-    intake and the idle point; decode's returns when it next acts on its own."""
+    """Runs a prefill scheduler and one or more decode schedulers to the run's
+    end, every other LP idle. `prefill(side)` and each `decode(side)` take a
+    pass's part between the intake and the idle point; decode's returns when it
+    next acts on its own."""
     servers = []
 
-    def run(prefill, decode, *, tp=1, lps=("scheduler-P", "scheduler-D")):
+    def run(prefill, *decodes, tp=1, lps=("scheduler-P", "scheduler-D")):
         table = topology.channel_table(sgl.run)
         endpoint = sgl.run["clock_endpoint"]
         servers.append(serve(ClockAuthority(table), endpoint))
         others = [connect(lp, endpoint) for lp in table.registry if lp.name not in lps]
         for conn in others:
             conn.send((NER, INF, [], INF))
-        d = Side(sgl, lps[1], "decode", tp, endpoint)
+        ds = [Side(sgl, lp, "decode", tp, endpoint) for lp in lps[1:]]
         p = Side(sgl, lps[0], "prefill", tp, endpoint)
         # Prefill is this process's scheduler, whose hooks are the plugin's.
         clock.install(p.rt)
@@ -234,30 +255,35 @@ def transfer(sgl, monkeypatch):
                 prefill(p)
                 plugin._on_idle_pd(lambda self: None, None)
 
-        def decode_loop():
+        def decode_loop(d, decode):
             while d.rt.now < INF:
                 for mgr in d.managers:
                     mgr.settle()
                 d.rt.next_event(decode(d))
 
-        def guarded(loop):
+        def guarded(loop, *args):
             try:
-                loop()
+                loop(*args)
             except Exception as e:  # noqa: BLE001 - raised below
                 errors.append(e)
 
         threads = []
-        for side, loop in ((p, prefill_loop), (d, decode_loop)):
-            threads.append(threading.Thread(target=guarded, args=(loop,), daemon=True))
+        loops = [(p, prefill_loop)]
+        loops += [
+            (d, decode_loop, d, step) for d, step in zip(ds, decodes, strict=True)
+        ]
+        for side, *loop in loops:
+            threads.append(threading.Thread(target=guarded, args=loop, daemon=True))
             side.rt.owner = threads[-1]
             side.rt.start_run()
         for thread in threads:
             thread.start()
-        threads[1].join(5.0 if errors else WAIT_S)
+        for thread in threads[1:]:
+            thread.join(5.0 if errors else WAIT_S)
         if errors:
             raise errors[0]
-        assert not threads[1].is_alive(), "the run did not finish"
-        return p, d
+        assert not any(t.is_alive() for t in threads[1:]), "the run did not finish"
+        return p, *ds
 
     yield run
     for server in servers:
@@ -299,13 +325,14 @@ def _receive(side, rank=0):
 
 
 @pytest.mark.parametrize("tp", [1, 2])
-@pytest.mark.parametrize("rank", [None, 1], ids=["dp1", "dp2"])
-def test_decode_succeeds_at_the_priced_end_with_prefill_s_row(sgl, transfer, tp, rank):
-    lps = ("scheduler-P", "scheduler-D")
-    if rank is not None:
-        sgl.run |= {"prefill_data_parallel_size": 2, "decode_data_parallel_size": 2}
-        lps = ("scheduler-dp1-P", "scheduler-dp1-D")
-    p, d = transfer(_send, lambda side: _receive(side, rank or 0), tp=tp, lps=lps)
+@pytest.mark.parametrize("dp", [(1, 1), (2, 2), (2, 1), (1, 2)], ids=str)
+def test_decode_succeeds_at_the_priced_end_with_prefill_s_row(sgl, transfer, tp, dp):
+    sgl.run |= dict(zip(topology.DP_WIDTHS.values(), dp, strict=True))
+    lps = [topology.schedulers(sgl.run, side)[-1] for side in "PD"]
+    p, d = transfer(_send, lambda side: _receive(side, dp[0] - 1), tp=tp, lps=lps)
+    # SGLang's decode picks a request's prefill rank from this width.
+    assert d.managers[0].try_ensure_parallel_info("addr")
+    assert d.managers[0].prefill_info_table["addr"].dp_size == dp[0]
     end = pytest.approx(HOP + WRITE_S, rel=1e-12)
     assert d.times(Poll.Success)[0] == end
     assert set(d.times(Poll.WaitingForInput)) == {0.0}
@@ -376,6 +403,52 @@ def test_an_abort_before_the_write_frees_at_once_and_starts_no_write(transfer):
     assert p.times(Poll.Failed) and not p.managers[0].ends
 
 
+def test_a_request_prefill_sees_after_its_abort_stays_failed(transfer):
+    def prefill(side):
+        if side.rt.now > 2 * HOP:  # past the pages' arrival, at the abort's
+            _send(side)
+
+    p, d = transfer(prefill, _abort_at(4 * HOP))
+    assert p.log[0] == (5 * HOP, Poll.Failed)
+    assert d.freed == 6 * HOP and not p.managers[0].ends
+
+
+def test_a_write_waits_for_its_decode_rank_s_link_alone(sgl, transfer):
+    """Rooms 0 and 1 are decode rank 0's, room 2 decode rank 1's, and prefill
+    sends all three at once."""
+
+    def step(role, rooms):
+        def part(side):
+            if not side.log:
+                side.legs = {
+                    r: getattr(sgl.kv, role)(*side.managers, "", r) for r in rooms
+                }
+                for room, leg in side.legs.items():
+                    leg.init(*((PAGES, room) if role == "Sender" else (0,)))
+                    if role == "Receiver":
+                        leg.send_metadata(range(PAGES), aux_index=room)
+            for room, leg in side.legs.items():
+                side.log.append((side.rt.now, (room, leg.poll())))
+                if role == "Sender" and leg.poll() == Poll.WaitingForInput:
+                    leg.send(range(PAGES))
+            return INF
+
+        return part
+
+    sgl.run["decode_data_parallel_size"] = 2
+    p, d0, d1 = transfer(
+        step("Sender", range(3)),
+        step("Receiver", (0, 1)),
+        step("Receiver", (2,)),
+        lps=("scheduler-P", "scheduler-dp0-D", "scheduler-dp1-D"),
+    )
+    one = HOP + WRITE_S
+    two = one + WRITE_S - LINK["link_latency_s"]
+    for room, side, end in ((0, d0, one), (1, d0, two), (2, d1, one)):
+        for at in (side, p):
+            assert at.times((room, Poll.Success))[0] == pytest.approx(end, rel=1e-12)
+
+
 def _with(**fields):
     """A run whose KV link, between nodes, states `fields`."""
     machine = copy.deepcopy(MACHINE)
@@ -383,43 +456,14 @@ def _with(**fields):
     return {"machine": machine, "kv_link": "inter_node"}
 
 
-@pytest.mark.parametrize(
-    "run, disagg, env, match",
-    [
-        ({}, {"disaggregation_enable_kv_checksum": True}, {}, "enable-kv-checksum"),
-        ({}, {}, {"COMPASS_KV_CALL_LAW": "law.json"}, "COMPASS_KV_CALL_LAW is set"),
-        ({"kv_link": None}, {}, {}, "states no kv_link"),
-        (
-            _with(nic_bandwidth_bytes_per_s=1e10),
-            {},
-            {},
-            "inter_node link states nic_bandwidth_bytes_per_s",
-        ),
-        (
-            _with(**dict.fromkeys(SERVE_FIELDS, 1)),
-            {},
-            {},
-            "inter_node link states serve_",
-        ),
-    ],
-)
-def test_the_manager_refuses_what_it_does_not_price(
-    sgl, monkeypatch, run, disagg, env, match
-):
-    sgl.run = {k: v for k, v in (sgl.run | run).items() if v is not None}
-    sgl.disagg.__dict__.update(disagg)
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match=match):
-        sgl.kv.Manager(NS(kv_item_lens=ITEM_LENS), _mode("decode"), None)
-
-
 def test_a_retraction_that_recomputes_at_prefill_is_refused(sgl):
     with pytest.raises(ValueError, match="asks prefill to compute it again"):
         sgl.kv.Manager.submit_prefill_recompute(None, "request")
 
 
-def test_general_hands_sglang_the_stand_ins_and_its_own_fake_backend(sgl, monkeypatch):
+@pytest.fixture
+def registered(sgl, monkeypatch):
+    """What `plugin.general` registers under `sgl.run`: a target's hook and type."""
     registered = {}
     registry = NS(
         HookRegistry=NS(
@@ -433,25 +477,179 @@ def test_general_hands_sglang_the_stand_ins_and_its_own_fake_backend(sgl, monkey
     monkeypatch.setitem(sys.modules, "sglang.srt.managers", NS(io_struct=NS()))
     monkeypatch.setattr(hooks, "install", lambda modules: None)
     plugin.general()
+    return registered
+
+
+def _publish(registered, role="tokenizer"):
+    hook, kind = registered["sglang.srt.runtime_context.publish"]
+    assert kind == "around"
+    return hook(lambda args, *, role: (args, role), "server_args", role=role)
+
+
+PD = {"on_refusal": "abort", "step_roofline": True, "memory_readings": [READINGS]}
+SINGLE = PD | dict.fromkeys(("router_s", "router_in_s", "kv_write_req_s", "kv_link"))
+DP2 = {
+    "data_parallel_size": 2,
+    "memory_readings": [
+        {
+            "members": {
+                member_name("readings", rank, "json"): member
+                for rank in Topology(dp=2, tp=1).ranks()
+                for member in READINGS["members"].values()
+            }
+        }
+    ],
+}
+
+
+def _serve(sgl, run, server):
+    """Set the run file's keys, one set to None left out, and the server's
+    settings, each in the context that has it."""
+    sgl.run.update(run)
+    for key in [k for k, v in sgl.run.items() if v is None]:
+        del sgl.run[key]
+    for name, value in server.items():
+        (context,) = [
+            c
+            for c in (sgl.parallel, sgl.disagg, sgl.serving, sgl.spec)
+            if hasattr(c, name)
+        ]
+        setattr(context, name, value)
+
+
+@pytest.mark.parametrize(
+    "run, server",
+    [
+        (PD, {}),
+        (PD, {"disaggregation_mode": "decode"}),
+        (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}),
+        (SINGLE, {"disaggregation_mode": "null"}),
+        (
+            SINGLE | DP2,
+            {
+                "disaggregation_mode": "null",
+                "dp_size": 2,
+                "load_balance_method": "round_robin",
+            },
+        ),
+    ],
+)
+def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
+    _serve(sgl, run, server)
+    assert _publish(registered) == ("server_args", "tokenizer")
+
+
+@pytest.mark.parametrize(
+    "run, server, match",
+    [
+        ({}, {"disaggregation_mode": "null"}, "--disaggregation-mode null: .*router_s"),
+        (SINGLE, {}, "--disaggregation-mode prefill: the run file states no router_s"),
+        ({}, {"pp_size": 2}, "--pp-size 2:"),
+        ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
+        ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
+        ({}, {"dp_size": 2}, "--dp-size 2: .* prefill_data_parallel_size is 1"),
+        (
+            {"prefill_data_parallel_size": 2},
+            {"dp_size": 2, "disaggregation_mode": "decode"},
+            "--dp-size 2: .* decode_data_parallel_size is 1",
+        ),
+        (
+            SINGLE | DP2,
+            {"disaggregation_mode": "null"},
+            "--dp-size 1: the run file's data_parallel_size is 2",
+        ),
+        (
+            DP2,
+            {"dp_size": 2, "load_balance_method": "round_robin"},
+            "--load-balance-method round_robin: .*by follow_bootstrap_room",
+        ),
+        (
+            DP2,
+            {
+                "dp_size": 2,
+                "disaggregation_mode": "decode",
+                "load_balance_method": "follow_bootstrap_room",
+            },
+            "--load-balance-method follow_bootstrap_room:",
+        ),
+        *(
+            (
+                SINGLE | DP2,
+                {
+                    "dp_size": 2,
+                    "disaggregation_mode": "null",
+                    "load_balance_method": method,
+                },
+                f"--load-balance-method {method}:",
+            )
+            for method in ("total_requests", "total_tokens")
+        ),
+        ({}, {"skip_server_warmup": False}, "with --skip-server-warmup"),
+        ({"on_refusal": "mark"}, {}, "on_refusal abort"),
+        ({"on_refusal": None}, {}, "on_refusal abort"),
+        ({"step_linear": {}}, {}, "prices them by the step roofline"),
+        ({"memory_readings": None}, {}, "carries 0 memory_readings entries"),
+        ({"memory_readings": [READINGS] * 2}, {}, "carries 2 memory_readings entries"),
+        ({}, {"tp_size": 2}, r"memory_readings\[0\] "),
+        *(
+            (
+                {},
+                {"disaggregation_transfer_backend": name},
+                f"--disaggregation-transfer-backend {name}:",
+            )
+            for name in ("fake", "nixl")
+        ),
+        ({}, {"disaggregation_enable_kv_checksum": True}, "-enable-kv-checksum"),
+        ({"kv_link": None}, {}, "states no kv_link"),
+        (
+            _with(nic_bandwidth_bytes_per_s=1e10),
+            {},
+            "inter_node link states nic_bandwidth_bytes_per_s",
+        ),
+        (
+            _with(**dict.fromkeys(SERVE_FIELDS, 1)),
+            {},
+            "inter_node link states serve_",
+        ),
+    ],
+)
+def test_a_server_a_run_does_not_simulate_is_refused_by_name(
+    sgl, registered, run, server, match
+):
+    _serve(sgl, PD | run, server)
+    with pytest.raises((ValueError, MemoryRefusal), match=match):
+        _publish(registered)
+    # The processes the main one would start next leave the refusal to it.
+    assert _publish(registered, "scheduler") == ("server_args", "scheduler")
+
+
+@pytest.mark.parametrize(
+    "name, value", [("COMPASS_KV_CALL_LAW", "law.json"), (SEND_FLOOR_ENV, "1")]
+)
+def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
+    sgl, registered, monkeypatch, name, value
+):
+    _serve(sgl, PD, {})
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=f"{name} is set"):
+        _publish(registered)
+
+
+def test_general_hands_sglang_the_stand_ins(sgl, registered):
     scheduler = "sglang.srt.managers.scheduler.Scheduler."
     assert registered[scheduler + "on_idle"] == (plugin._on_idle_pd, "around")
     assert registered[scheduler + "ingest_requests"] == (plugin._ingest, "around")
     get_kv_class, kind = registered["sglang.srt.disaggregation.utils.get_kv_class"]
     assert kind == "around"
-    utils = sys.modules["sglang.srt.disaggregation.utils"]
-    Backend, Class = utils.TransferBackend, utils.KVClassType
-    got = {c.name: get_kv_class(lambda *a: a, Backend.MOONCAKE, c) for c in Class}
+    Class = sys.modules["sglang.srt.disaggregation.utils"].KVClassType
+    got = {c.name: get_kv_class(lambda *a: a, "mooncake", c) for c in Class}
     assert got == {
-        "KVARGS": (Backend.MOONCAKE, Class.KVARGS),
+        "KVARGS": ("mooncake", Class.KVARGS),
         "MANAGER": sgl.kv.Manager,
         "SENDER": sgl.kv.Sender,
         "RECEIVER": sgl.kv.Receiver,
         "BOOTSTRAP_SERVER": sgl.kv.BootstrapServer,
     }
-    assert get_kv_class(lambda *a: a, Backend.FAKE, Class.SENDER) == (
-        Backend.FAKE,
-        Class.SENDER,
-    )
     # What the router reads as it registers a server asks no scheduler.
     control = "sglang.srt.managers.tokenizer_control_mixin.TokenizerControlMixin."
     state, kind = registered[control + "get_internal_state"]
@@ -467,38 +665,11 @@ def test_each_server_takes_the_lps_of_its_side(sgl):
     )
     sgl.run["prefill_data_parallel_size"] = 2
     sgl.parallel.dp_size, sgl.parallel.dp_rank = 2, 1
-    sgl.parallel.load_balance_method = "follow_bootstrap_room"
     names = [
         wiring(sgl.run, ports)[0].name
         for wiring in (plugin._scheduler, plugin._detokenizer, plugin._controller)
     ]
     assert names == ["scheduler-dp1-P", "detokenizer-P", "controller-P"]
-    sgl.disagg.disaggregation_mode = "decode"
-    with pytest.raises(ValueError, match="DP 2 and the run file's decode_data_par"):
-        plugin._scheduler(sgl.run, ports)
-    with pytest.raises(ValueError, match="follow_bootstrap_room: under a Compass"):
-        plugin._controller(sgl.run, ports)
-    sgl.disagg.disaggregation_mode = "prefill"
-    sgl.parallel.load_balance_method = "round_robin"
-    with pytest.raises(ValueError, match="round_robin: .*by follow_bootstrap_room"):
-        plugin._controller(sgl.run, ports)
-    sgl.disagg.disaggregation_mode = "null"
-    with pytest.raises(ValueError, match="mode null: the run file states router_s"):
-        plugin._scheduler(sgl.run, ports)
-
-
-def test_a_prefill_server_over_a_single_instance_s_run_file_is_refused(
-    sgl, monkeypatch
-):
-    monkeypatch.setitem(
-        sys.modules, "compass.engines.sglang.runner", NS(Worker=lambda **k: k)
-    )
-    scheduler = NS(server_args=None, nccl_port=1)
-    plugin._init_tp_model_worker(scheduler)
-    assert scheduler.tp_worker["gpu_id"] == 0
-    del sgl.run["router_s"]
-    with pytest.raises(ValueError, match="mode prefill: the run file states no router"):
-        plugin._init_tp_model_worker(scheduler)
 
 
 def test_the_table_has_both_servers_behind_the_router():
@@ -530,6 +701,10 @@ def test_the_table_has_both_servers_behind_the_router():
         "scheduler-dp0-P->scheduler-D:kv_write_done#dp0.dp0",
         "scheduler-dp1-P->scheduler-D:kv_write_done#dp1.dp0",
     }
+    # A token on its way to the client sends no request to prefill.
+    request = "router->frontend-P:http"
+    assert table.reacts("traffic->router:http", request)
+    assert not table.reacts("frontend-D->router:stream", request)
 
 
 @pytest.mark.parametrize(
@@ -553,7 +728,7 @@ def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
     parallel = NS(dp_size=1, dp_rank=None, tp_size=1, tp_rank=0, world_group=single)
     monkeypatch.setattr(runner, "get_parallel", lambda: parallel)
     r = runner.Runner()
-    r.run = {runner.READINGS: [json.loads(READINGS.read_text())]}
+    r.run = {"memory_readings": [READINGS]}
     r.machine = runner.MachineSpec.from_mapping(MACHINE)
     r.model, r.kv_cache_dtype = nn.Linear(8, 8, device="meta"), torch.bfloat16
     r.model_config = NS(

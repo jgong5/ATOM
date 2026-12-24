@@ -11,12 +11,12 @@ data-parallel controller's, and each data-parallel rank's scheduler's, each
 wiring its sockets to its channels. A rank's schedulers past TP rank 0 open no
 socket and step on the input rank 0 broadcasts each pass, so they join its LP
 and hold no clock. The schedulers build the simulated worker (`runner.Worker`);
-the scheduler and the controller idle on their LP's clock. Before the DP
-controller starts, it refuses a dispatch method the run's channels do not
-carry (`topology.check_dispatch`). A server of a prefill-decode run takes the
-LPs of its side from ``--disaggregation-mode``, and its transfer backend's
-classes are `kv`'s: each scheduler takes the KV messages the clock released
-after each intake, and idles no later than its next write's end. `platform`, a
+the scheduler and the controller idle on their LP's clock. A server of a
+prefill-decode run takes the LPs of its side from ``--disaggregation-mode``, and
+its transfer backend's classes are `kv`'s: each scheduler takes the KV messages
+the clock released after each intake, and idles no later than its next write's
+end. `check_server` refuses the settings a run does not simulate, in SGLang's
+main process before it starts another. `platform`, a
 ``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang platform
 answering the run's device from its machine spec, so a simulated run needs no
 driver. Without a run file (`compass.core.runfile.ENV`) both return at once and
@@ -72,6 +72,7 @@ def general() -> None:
 
     around = functools.partial(HookRegistry.register, hook_type=HookType.AROUND)
     replace = functools.partial(HookRegistry.register, hook_type=HookType.REPLACE)
+    around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
     # The server's own GC freeze after warmup is no request of the run's traffic:
     # its send to the scheduler has no trigger to take its time from.
@@ -126,21 +127,100 @@ def _side(run: dict) -> str:
         return ""
     from sglang.srt.runtime_context import get_disagg
 
-    mode = get_disagg().disaggregation_mode
-    if mode not in SIDES:
+    return SIDES[get_disagg().disaggregation_mode]
+
+
+def _publish(run: dict):
+    """SGLang's `publish`, which each process calls once its settings are
+    resolved. The main process, whose role is ``tokenizer``, calls it before it
+    starts any other, so `check_server` refuses there."""
+
+    def publish(orig, *args, role: str, **kwargs):
+        context = orig(*args, role=role, **kwargs)
+        if role == "tokenizer":
+            check_server(run)
+        return context
+
+    return publish
+
+
+def check_server(run: dict) -> None:
+    """Refuse, by its name, a setting of this server or of the run file that the
+    adapter does not simulate.
+
+    Every such refusal that needs no model is here: later, the first LP to
+    connect fails on the clock with an error that names no setting.
+    """
+    from sglang.srt.runtime_context import (
+        get_disagg,
+        get_parallel,
+        get_serving,
+        get_spec,
+    )
+
+    import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
+    from compass.core import loop
+    from compass.cost.registry import priced_key
+    from compass.engines.sglang.memory import rank_readings
+
+    p, mode = get_parallel(), get_disagg().disaggregation_mode
+    if (mode in SIDES) != (ROUTER_S in run):
         raise ValueError(
-            f"--disaggregation-mode {mode}: the run file states {ROUTER_S}, so each "
-            "server is its prefill or its decode"
+            f"--disaggregation-mode {mode}: the run file states "
+            + (
+                f"{ROUTER_S}, so each server is its prefill or its decode"
+                if ROUTER_S in run
+                else f"no {ROUTER_S}, and a prefill-decode run's file states its "
+                "router's hops"
+            )
         )
-    return SIDES[mode]
+    drafter = get_spec().speculative_algorithm
+    for flag, value, on in (
+        ("--pp-size", p.pp_size, p.pp_size != 1),
+        ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
+        ("--speculative-algorithm", drafter, drafter is not None),
+    ):
+        if on:
+            raise ValueError(
+                f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
+                "pipeline stage, with no attention DP and no drafter"
+            )
+    side = _side(run)
+    dp = topology.dp_width(run, side)
+    if p.dp_size != dp:
+        key = topology.DP_WIDTHS[side] if side else "data_parallel_size"
+        raise ValueError(
+            f"--dp-size {p.dp_size}: the run file's {key} is {dp}, and the "
+            "topology is the run file's"
+        )
+    if dp > 1:
+        topology.check_dispatch(p.load_balance_method, side)
+    if not get_serving().skip_server_warmup:
+        raise ValueError(
+            "the server's warmup request is no request of the run's traffic, "
+            "so its send has no trigger to take its time from: start SGLang "
+            "with --skip-server-warmup"
+        )
+    if loop.send_floor_on():
+        _no_send_floor()
+    if run.get("on_refusal", "mark") != "abort":
+        raise ValueError(
+            "the run file marks refused steps; the SGLang runner writes no run "
+            "summary to mark them in, so it runs only with on_refusal abort"
+        )
+    if priced_key(run) is not None:
+        raise ValueError(
+            f"the run file prices its steps from {priced_key(run)}; the "
+            "SGLang runner prices them by the step roofline alone"
+        )
+    for r in range(dp * p.tp_size):
+        rank_readings(
+            run, dp=dp, tp=p.tp_size, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size
+        )
+    if side:
+        from compass.engines.sglang import kv
 
-
-def check_dispatch(side: str = "") -> None:
-    """Refuse the DP controller's ``--load-balance-method`` unless the run's
-    channels carry what it reads."""
-    from sglang.srt.runtime_context import get_parallel
-
-    topology.check_dispatch(get_parallel().load_balance_method, side)
+        kv.check(run)
 
 
 def _runtime(lp: LpId, endpoints: dict[str, str], run: dict) -> clock.LPRuntime:
@@ -184,18 +264,11 @@ def _scheduler(run: dict, port_args):
     holds no clock, so its step is charged once, by rank 0."""
     from sglang.srt.runtime_context import get_parallel
 
-    p, side = get_parallel(), _side(run)
-    dp = topology.dp_width(run, side)
-    if p.dp_size != dp:
-        key = topology.DP_WIDTHS[side] if side else "data_parallel_size"
-        raise ValueError(
-            f"the server serves DP {p.dp_size} and the run file's "
-            f"{key} is {dp}: the topology is the run file's"
-        )
+    p = get_parallel()
     if p.tp_rank:
         return None
     r = p.dp_rank or 0
-    return LpId(topology.schedulers(run, side)[r]), {
+    return LpId(topology.schedulers(run, _side(run))[r]), {
         port_args.scheduler_input_ipc_name: f"request#dp{r}",
         port_args.detokenizer_ipc_name: f"output#dp{r}",
         port_args.tokenizer_ipc_name: f"reply#dp{r}",
@@ -213,10 +286,7 @@ def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
 
 
 def _controller(run: dict, port_args):
-    # Refused here, before `_lp` connects the controller's LP to the clock.
-    side = _side(run)
-    check_dispatch(side)
-    lp = topology.lp(CONTROLLER, side)
+    lp = topology.lp(CONTROLLER, _side(run))
     return LpId(lp), {port_args.scheduler_input_ipc_name: "request"}
 
 
@@ -274,16 +344,10 @@ def _serve(orig, *args, **kwargs) -> None:
 
 
 def _init_tp_model_worker(self) -> None:
-    from sglang.srt.runtime_context import get_device, get_disagg
+    from sglang.srt.runtime_context import get_device
 
     from compass.engines.sglang.runner import Worker
 
-    mode = get_disagg().disaggregation_mode
-    if mode in SIDES and ROUTER_S not in runfile.spec():
-        raise ValueError(
-            f"--disaggregation-mode {mode}: the run file states no {ROUTER_S}, and "
-            "a prefill-decode run's file states its router's hops"
-        )
     self.tp_worker = Worker(
         server_args=self.server_args,
         gpu_id=get_device().gpu_id,
@@ -339,14 +403,7 @@ def _frontend(run: dict):
     def init(orig, self, server_args, port_args, *args, **kwargs):
         from sglang.srt.entrypoints import http_server
         from sglang.srt.environ import envs
-        from sglang.srt.runtime_context import get_serving
 
-        if not get_serving().skip_server_warmup:
-            raise ValueError(
-                "the server's warmup request is no request of the run's traffic, "
-                "so its send has no trigger to take its time from: start SGLang "
-                "with --skip-server-warmup"
-            )
         loop.register(
             fast_paths=lambda: None,
             record_dir=lambda: None,
@@ -389,8 +446,10 @@ def _frontend(run: dict):
 
 
 def _no_send_floor() -> None:
+    from compass.core.loop import SEND_FLOOR_ENV
+
     raise ValueError(
-        "the send floor holds the engine's request sends to their triggers; the "
+        f"{SEND_FLOOR_ENV} is set: the send floor holds the engine's request sends to their triggers; the "
         "SGLang adapter has no such hook, so run without it"
     )
 

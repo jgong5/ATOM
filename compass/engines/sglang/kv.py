@@ -45,7 +45,7 @@ from sglang.srt.disaggregation.common.conn import (
     PrefillServerInfo,
 )
 from sglang.srt.disaggregation.mode import DisaggregationMode
-from sglang.srt.disaggregation.utils import KVClassType, TransferBackend
+from sglang.srt.disaggregation.utils import KVClassType
 from sglang.srt.environ import envs
 from sglang.srt.runtime_context import get_disagg, get_parallel
 from sglang.srt.utils import broadcast_pyobj
@@ -58,16 +58,17 @@ from compass.engines.sglang import topology
 
 #: ATOM's per-call KV law, which this adapter does not price.
 CALL_LAW = "COMPASS_KV_CALL_LAW"
+#: The transfer backend whose messages and aborts the stand-ins keep.
+BACKEND = "mooncake"
 
 #: This process's manager: a scheduler has one.
 manager = None
 
 
 def kv_class(orig, transfer_backend, class_type):
-    """`get_kv_class` under a run: the stand-ins for a transfer backend's
-    classes, and SGLang's own for the fake backend, which moves nothing, and
-    for the argument container every backend shares."""
-    if class_type == KVClassType.KVARGS or transfer_backend == TransferBackend.FAKE:
+    """`get_kv_class` under a run: the stand-ins for the transfer backend's
+    classes, and SGLang's own argument container, which every backend shares."""
+    if class_type == KVClassType.KVARGS:
         return orig(transfer_backend, class_type)
     return {
         KVClassType.MANAGER: Manager,
@@ -81,15 +82,22 @@ def _address(run: dict, lp: str) -> str:
     """The KV socket LP `lp` binds, which its peers derive too.
 
     shortcut: an abstract Unix socket, so both servers run on one host in one
-    network namespace; state an address a side in the run file to split them.
+    network namespace; #5663 states an address a side in the run file.
     """
     key = f"{run['clock_endpoint']} {lp}"
     return f"ipc://@compass-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
 
 
-def _model(run: dict, bytes_per_page: int) -> TransferModel:
-    """What a write of pages of `bytes_per_page` costs over the run's link."""
-    if get_disagg().disaggregation_enable_kv_checksum:
+def check(run: dict) -> None:
+    """Refuse, by its name, a transfer setting this module does not simulate."""
+    disagg = get_disagg()
+    if disagg.disaggregation_transfer_backend != BACKEND:
+        raise ValueError(
+            "--disaggregation-transfer-backend "
+            f"{disagg.disaggregation_transfer_backend}: the SGLang adapter "
+            f"simulates {BACKEND}'s transfer alone"
+        )
+    if disagg.disaggregation_enable_kv_checksum:
         raise ValueError(
             "--disaggregation-enable-kv-checksum digests the KV pages, and a "
             "simulated run holds none"
@@ -99,6 +107,11 @@ def _model(run: dict, bytes_per_page: int) -> TransferModel:
             f"{CALL_LAW} is set: the SGLang adapter prices a KV write whole, not "
             "call by call"
         )
+    _model(run, 1)  # refuses the link, whatever a page holds
+
+
+def _model(run: dict, bytes_per_page: int) -> TransferModel:
+    """What a write of pages of `bytes_per_page` costs over the run's link."""
     if "kv_link" not in run:
         raise ValueError(
             "the run file states no kv_link: a KV write is priced on the machine "
@@ -302,7 +315,7 @@ class _Leg:
     """What a request's sender and receiver share: its status, and its end.
 
     shortcut: no bootstrap or waiting timeout, so a request whose other side
-    never comes waits to the run's end; add them when a run needs one.
+    never comes waits to the run's end; #5664 adds them.
     """
 
     def __init__(self, mgr: Manager, bootstrap_room: int) -> None:
