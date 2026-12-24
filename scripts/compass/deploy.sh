@@ -180,12 +180,11 @@
 # Each instance runs its
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
-# <pid>`, and after a failed start, or once its prefix has ended with an error,
-# waited for by `PREFIX tail --pid=<pid>`, a second command under the first, so
-# srun inside an allocation takes --overlap. Each process of the deployment, a
-# prefix among them, leads a session of its own, so a signal to the script's
-# process group, as `timeout` sends, reaches the script alone, whose stop does
-# the rest. --on on any instance makes the KV link inter_node, and, unless
+# <pid>`, and after a failed start or prefix waited for by `PREFIX tail --pid=<pid>`, a
+# second command under the first, so srun inside an allocation takes
+# --overlap. Each process of the deployment, a prefix too, leads a session of its
+# own: a signal to the script's process group reaches the script alone, which stops them.
+# --on on any instance makes the KV link inter_node, and, unless
 # --ids-by-ref, hands prompt ids from prefill to decode inline, not through a
 # file on this host (runfile.prefill_decode). Each node
 # other than this one that an --on prefix starts an instance on, named by the
@@ -759,8 +758,7 @@ rc=$((!stopped))
 # The prefill instances stop first. Real, the decode ones stop only once every
 # prefill one has left: a decode stopped sooner can deregister the KV memory a
 # prefill still writes into. One elsewhere has left when its prefix ends with
-# status 0; past any other, as a dropped ssh's, the instance itself is waited
-# for. Simulated, they stop with the prefill ones: a prefill's
+# status 0, else once seen to. Simulated, they stop with the prefill ones: a prefill's
 # stop ends the run, after which a decode's server leaves on its own, and a
 # SIGTERM then could end its command before it writes its run.json.
 # The router stops last: a router LP's run needs it until then.
@@ -778,10 +776,7 @@ for pid in "${pids[@]}" $authority $R; do
         ((SECONDS < deadline)) || { kill -KILL $pid; rc=1; echo "deploy: process $pid killed after $WAIT_S s" >&2; }
         sleep 1 || true
     done
-    wait $pid || ((pid == R)) || {
-        rc=1
-        ((at >= ${#pids[@]})) || await_remote $at $deadline
-    }
+    wait $pid || ((pid == R)) || { rc=1; ((at >= ${#pids[@]})) || await_remote $at $deadline; }
     ((++at))
 done
 if [[ -n $watch ]]; then
