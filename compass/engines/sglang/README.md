@@ -37,6 +37,11 @@ starts its other processes, and the server exits (`plugin.check_server`). The
 server's warmup request is not the run's traffic, so one of them is a start
 without `--skip-server-warmup`. `--dp-size` must be the run file's width.
 
+A run also refuses an SGLang that lacks a function or method Compass hooks.
+SGLang itself only logs `Failed to apply hooks to <target>` and serves on
+without the hook; under a run the server exits before it starts its other
+processes, with an error naming every such target.
+
 A DP run dispatches round robin, SGLang's default `--load-balance-method` for
 a run that is not prefill-decode. The `total_requests` and `total_tokens`
 methods pick a rank from loads that the schedulers publish over shared memory,

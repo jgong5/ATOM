@@ -469,7 +469,8 @@ def registered(sgl, monkeypatch):
         HookRegistry=NS(
             register=lambda target, hook, hook_type: registered.setdefault(
                 target, (hook, hook_type)
-            )
+            ),
+            apply_hooks=None,
         ),
         HookType=NS(AROUND="around", REPLACE="replace"),
     )
