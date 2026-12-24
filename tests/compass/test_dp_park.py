@@ -6,7 +6,8 @@ their forwards dispatched, wait on it in the predicted forward's gather. Each
 peer's park stands in its rounds, the member's time moves alone, and the last
 park releases every member at its clock. Between the DP state sync and the
 park a member asks no TAR. A stop that answers the park, or another wait in a
-step, ends the step before its forward, or before a completion is post-processed.
+step, ends the step before its forward, or before a completion is post-processed;
+one that answers a command's pipeline drain ends the run there.
 """
 
 import json
@@ -27,6 +28,7 @@ from test_vertical_slice import _run_file
 from atom.model_engine.async_proc import AsyncIOProcManager
 from atom.model_engine.block_table_codec import BlockTableDeltaEncoder
 from atom.model_engine.engine_core import DPEngineCoreProc, EngineCore
+from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.model_engine.pp_engine_core import PPEngineCoreProc
 from atom.utils.distributed import utils
 from compass.core import clock_transport
@@ -259,25 +261,9 @@ def test_an_idle_step_that_waits_alone_parks_and_releases_its_peer_at_its_now(dp
     ctx.destroy(linger=0)
 
 
-@pytest.mark.parametrize(
-    "wait",
-    [
-        "lookup",
-        "pp head lookup",
-        "pp batch",
-        "dp park",
-        "pp completion",
-        "pp completion, none",
-    ],
-)
-def test_a_stop_that_answers_a_wait_in_a_step_ends_it_before_its_forward(
-    monkeypatch, tmp_path, wait
-):
-    """A tier lookup in ``schedule``, a later pipeline stage's wait for its batch
-    and a DP member's park each return from a stop's ``+inf`` grant: no forward
-    starts after it and no batch is counted or sent on. So does a pipeline head's
-    completion wait, with or without the completion: only the batch completed at
-    a finite time, just before the stop, is post-processed."""
+def _engine(monkeypatch, tmp_path):
+    """An engine's runtime in a run, and the requests it sent: each is granted its
+    time, and one for ``+inf`` a stop's grant. Its workers take no forward."""
     path = _run_file(tmp_path)
     run = json.loads(path.read_text())
     monkeypatch.setenv(compass_run.ENV, str(path))
@@ -298,9 +284,36 @@ def test_a_stop_that_answers_a_wait_in_a_step_ends_it_before_its_forward(
 
     def call_func(self, name, *args, wait_out=False):
         assert name not in compass_run.FORWARD_CALLS, "a forward after the stop"
+        if name == "flush_pp_send":  # the ack of the stage's last send
+            rt.receive(next(iter(rt.released)), 0)
         return said.get(name)
 
     monkeypatch.setattr(AsyncIOProcManager, "call_func", call_func)
+    return rt, asked
+
+
+@pytest.mark.parametrize(
+    "wait",
+    [
+        "lookup",
+        "pp head lookup",
+        "pp head flush",
+        "pp batch",
+        "dp park",
+        "pp completion",
+        "pp completion, none",
+    ],
+)
+def test_a_stop_that_answers_a_wait_in_a_step_ends_it_before_its_forward(
+    monkeypatch, tmp_path, wait
+):
+    """A tier lookup in ``schedule``, a later pipeline stage's wait for its batch
+    and a DP member's park each return from a stop's ``+inf`` grant: no forward
+    starts after it and no batch is counted or sent on. So does a pipeline head's
+    completion wait, with or without the completion: only the batch completed at
+    a finite time, just before the stop, is post-processed. And so does its flush
+    of a send, batches in flight: it polls for none of them."""
+    rt, asked = _engine(monkeypatch, tmp_path)
     core = MagicMock(kv_transfer_enabled=False, step_hooks=[], pp_size=1)
     core.runner_mgr = object.__new__(AsyncIOProcManager)
     core.scheduler.engine_stats = core.scheduler.kv_connector = None
@@ -323,9 +336,12 @@ def test_a_stop_that_answers_a_wait_in_a_step_ends_it_before_its_forward(
             [],
             1,
         )
+    elif wait == "pp head flush":
+        step, core.pp_rank = PPEngineCoreProc._pp_head_step, 0
+        core._in_flight, core.pp_max_inflight = [(batch, {7: None}, True)], 1
     elif wait == "pp batch":
         step = PPEngineCoreProc._downstream_busy_loop
-        core.pp_transport.recv_metadata = waited(batch)
+        core.pp_rank, core.pp_transport.recv_metadata = 1, waited(batch)
         core._idle_deadline.return_value = 0.25
         core.pull_and_process_input_queue.return_value = False
         core._is_engine_held.return_value = False
@@ -362,6 +378,64 @@ def test_a_stop_that_answers_a_wait_in_a_step_ends_it_before_its_forward(
     assert asked[-1][:2] == ("PARK" if wait == "dp park" else "NER", INF)
     core.scheduler.metrics.record_forward.assert_not_called()
     core.pp_transport.send_metadata.assert_not_called()
+    core._collect_pp_completions.assert_not_called()
     assert processed == ([0.25] if wait.startswith("pp completion") else [])
     hand_in = json.loads((tmp_path / compass_run.LP_FILE.format("engine")).read_text())
     assert hand_in["refusals"] == [] and compass_run.ENDED_MID_STEP in hand_in
+
+
+@pytest.mark.parametrize("stop", ["completion", "no completion", "later", "before"])
+@pytest.mark.parametrize(
+    "cmd", ["pause_generation", "clear_kv_cache", "update_weights"]
+)
+def test_a_stop_that_answers_a_commands_drain_ends_the_run_there(
+    monkeypatch, tmp_path, cmd, stop
+):
+    """A pause, a KV clear and a weight update each retire the batches in the
+    pipeline first. A stop's ``+inf`` grant that answers that wait, with or without
+    the completion, ends the run there: the batch stays in flight and no worker runs
+    the command. A drain whose completion comes at 0.25 answers with success, and a
+    stop after it, or one the idle loop met before the command, leaves no step."""
+    rt, _ = _engine(monkeypatch, tmp_path)
+    ran, commands = [], queue.Queue()
+    core = object.__new__(PPEngineCoreProc)
+    core.output_queue = replies = queue.Queue()
+    core.is_head, core.label, core.scheduler = True, "engine", MagicMock()
+    core.scheduler.configure_mock(admission_closed=False, engine_stats=None)
+    core.scheduler.kv_connector = None
+    core.scheduler.owes_output.return_value = False
+    core.has_pending_kv_work = lambda: False
+    core._generation_paused = core._weight_sync_fenced = False
+    core._rl_weights_inconsistent = core._defer_prefix_hash = False
+    core._pending_prefix_hash, core.stream_output_queue = deque(), queue.Queue()
+    core.runner_mgr = object.__new__(AsyncIOProcManager)
+    core.runner_mgr.utility_rpc = lambda method, *a, **k: (
+        ran.append(method) or [SimpleNamespace(ok=True, value=1, tp_rank=0)]
+    )
+    core.utility_handler = EngineUtilityHandler(
+        core.runner_mgr, replies, scheduler=core.scheduler
+    )
+    batch = SimpleNamespace(req_ids=(7,))
+    core._in_flight = deque([] if stop == "before" else [(batch, {7: None}, True)])
+
+    def recv_completion(timeout_ms):
+        at = 0.25 if stop == "later" else INF
+        assert rt.next_event(at) == at
+        return None if stop == "no completion" else ((7,), batch)
+
+    core.pp_transport = SimpleNamespace(recv_completion=recv_completion)
+    commands.put((cmd, {}))
+    core._has_pending_utility = True
+    with compass_run.engine_loop(core):
+        if stop == "before":
+            rt.next_event(INF)
+        core.utility_handler.process_queue(commands, core)
+        if stop == "later":
+            rt.next_event(INF)
+    in_drain = stop in ("completion", "no completion")
+    assert len(core._in_flight) == in_drain
+    assert ran == ([] if in_drain or cmd == "pause_generation" else [cmd])
+    assert ("error" in replies.get_nowait()[1]) == in_drain
+    hand_in = json.loads((tmp_path / compass_run.LP_FILE.format("engine")).read_text())
+    assert hand_in["refusals"] == []
+    assert (compass_run.ENDED_MID_STEP in hand_in) == in_drain

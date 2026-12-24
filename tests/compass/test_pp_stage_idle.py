@@ -16,19 +16,23 @@ and its runner calls through `StageSends`; the authority is the scripted fake
 of the LP runtime tests.
 """
 
+import json
 import math
 import pickle
+import threading
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 import zmq
 from aiter_stub import stubbed_aiter
+from installed_run import _run_file
 from test_pp_send import ACKED, CARRIER, L_DATA, MODELS, C
 
 from atom.distributed.pp_transport import PPStageTransport
 from compass.core import runtime as clock
-from compass.core.clock import LpId
+from compass.core.clock import LpId, Released
 from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.runner import pp_send
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
@@ -109,6 +113,29 @@ def _stage(monkeypatch, batches, replies):
     return rt, on_owner, WrappedSocket(rt, Frames(batches), META)
 
 
+def _loop(sock, workers, passes):
+    """What `PPEngineCoreProc._downstream_busy_loop` reads of a middle stage."""
+    transport = object.__new__(PPStageTransport)
+    transport._meta_recv = sock
+    return SimpleNamespace(
+        kv_transfer_enabled=True,
+        is_last=False,
+        scheduler=SimpleNamespace(kv_connector=None, close_kv_connector=lambda: None),
+        utility_handler=SimpleNamespace(
+            process_queue=lambda q, engine: None,
+            dispatch_command=None,
+            push_metrics=lambda **kw: None,
+        ),
+        utility_queue=None,
+        runner_mgr=workers,
+        pp_transport=transport,
+        _idle_deadline=lambda: INF,
+        _is_engine_held=lambda: False,
+        pull_and_process_input_queue=lambda: next(passes),
+        _poll_and_send_kv_status=lambda: None,
+    )
+
+
 def test_a_stage_runs_the_forward_behind_a_connector_only_batch_before_it_idles(
     monkeypatch,
 ):
@@ -157,24 +184,7 @@ def test_a_stage_runs_the_forward_behind_a_connector_only_batch_before_it_idles(
         has_pending_kv_work=lambda: False,
     )
     pp_send.install(engine, SimpleNamespace(value=_carrier))
-    transport = object.__new__(PPStageTransport)
-    transport._meta_recv = sock
-    passes = iter([False] * 4 + [True])
-    stage = SimpleNamespace(
-        kv_transfer_enabled=True,
-        is_last=False,
-        scheduler=SimpleNamespace(kv_connector=None, close_kv_connector=lambda: None),
-        utility_handler=SimpleNamespace(
-            process_queue=lambda q, engine: None, push_metrics=lambda **kw: None
-        ),
-        utility_queue=None,
-        runner_mgr=engine.runner_mgr,
-        pp_transport=transport,
-        _idle_deadline=lambda: INF,
-        _is_engine_held=lambda: False,
-        pull_and_process_input_queue=lambda: next(passes),
-        _poll_and_send_kv_status=lambda: None,
-    )
+    stage = _loop(sock, engine.runner_mgr, iter([False] * 4 + [True]))
     on_owner(PPEngineCoreProc._downstream_busy_loop, stage)
 
     asked = [(m[0], m[1], [ch for ch, *_ in m[2]]) for m in rt.conn.sent]
@@ -206,3 +216,39 @@ def test_the_idle_point_waits_once_a_pass_took_nothing_or_nothing_waits(monkeypa
     on_owner(rt.receive, DATA, 0)
     # It took both, and nothing waits.
     assert on_owner(idle) == 3
+
+
+def test_a_stop_in_an_idle_flush_ends_a_later_stages_loop_with_no_step_open(
+    monkeypatch, tmp_path
+):
+    """A stop's ``+inf`` grant releases the ack of stage 1's send in its idle flush.
+    The stage has run its batch, so the loop leaves at its next idle point and the
+    hand-in names no step."""
+    monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path)))
+    monkeypatch.setattr(compass_run, "_member", None)
+    a0, stop = 1.0 + IPC, Released({ACK_IN: [(0, 1.5)]})
+    stop.stopped = True
+    released = {DATA: [(0, 1.0 + L_DATA)], META: [(0, a0)]}
+    grants = [(a0, released), (a0 + C, {}), (a0 + C + 0.1, {}), (INF, stop)]
+    rt, _, sock = _stage(monkeypatch, [(a0, Batch([7]))], grants)
+    rt.owner, calls = threading.current_thread(), []
+    said = {"refused_commands": [], "priced_steps": {}, "pp_recv_posted": (a0, -INF)}
+    said["recv_pp_frame"] = {"seq": 0, "t_send": 1.0, "t_ready": 1.0, "parts": ACKED}
+
+    def call(name, *args, wait_out=False):
+        calls.append(name)
+        if name == "forward":
+            rt.advance_to(rt.now + C)
+            return SimpleNamespace(pp_send=(C, 0.0, ACKED))
+        return said.get(name)
+
+    sends = pp_send.StageSends(rt, call, 1, 3, MODELS)
+    stage = _loop(sock, SimpleNamespace(call_func=sends), iter([False] * 9))
+    stage.pp_rank = 1
+    with compass_run.engine_loop(stage):
+        PPEngineCoreProc._downstream_busy_loop(stage)
+    assert calls.count("recv_pp_frame") == calls.count("forward") == 1
+    hand_in = json.loads(
+        (tmp_path / compass_run.LP_FILE.format(rt.me.name)).read_text()
+    )
+    assert hand_in["refusals"] == [] and compass_run.ENDED_MID_STEP not in hand_in
