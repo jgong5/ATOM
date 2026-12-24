@@ -13,7 +13,9 @@ entry ``common.mooncake_store`` names (``capacity_bytes``); chunked transfer,
 ``enable_chunked_transfer`` in ``common.env.PREFILL_KV_EXTRA``, and early
 handoff, ``ATOM_PD_EARLY_HANDOFF`` in ``common.prefill.env``; the prefill's
 ``--max-num-seqs``, in ``common.prefill.args``; the window,
-``workload.duration_s``.
+``workload.duration_s``; and the Store's past-lease switch,
+``COMPASS_STORE_PAST_LEASE_GET`` in ``common.prefill.env``, which the prefill
+engine's Store client reads.
 """
 
 import json
@@ -22,6 +24,7 @@ import pytest
 from test_advice_space_store import entries
 from test_advice_template_budget import SPACES
 
+from compass.engines.atom.kv.mooncake_store_server import PAST_LEASE_GET
 from compass.tools.advice import space
 
 STEP_LINEAR = SPACES / "minimax-m31-case-c64-mi355x-pit2.json"
@@ -57,6 +60,9 @@ def test_each_pair_holds_its_prefill_world_s_store_entry(tmp_path, path):
     assert expansion["slo"] == {"max_ttft_p90_s": 5}
     assert expansion["calibration_config"] == "m31"
     assert {point["concurrency"] for point in points} == {64}
+    # Each point's prefill instance runs under the Store's past-lease switch.
+    prefills = [point["instances"]["prefill"] for point in points]
+    assert {one["env"].get(PAST_LEASE_GET) for one in prefills} == {"1"}
     # The Store's writer ranks of a prefill: 1 under attention DP, else TP,
     # times PP.
     world = {

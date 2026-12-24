@@ -18,6 +18,7 @@ import enum
 import importlib
 import json
 import math
+import os
 import sys
 import threading
 import types
@@ -45,6 +46,8 @@ READINGS = json.loads(
     (ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json").read_text()
 )
 INF, ROOM, WAIT_S = math.inf, 7, 30.0
+#: A server's timeouts, whose defaults are equal.
+BOOTSTRAP_S, WAITING_S = 300, 200
 #: The time a KV message takes, and the LPs' other hops, exact in binary.
 HOP = 2.0**-12
 RUN = {
@@ -157,6 +160,8 @@ def sgl(monkeypatch, tmp_path):
         + "environ": {
             "envs": NS(
                 SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE=release,
+                SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=NS(get=lambda: BOOTSTRAP_S),
+                SGLANG_DISAGGREGATION_WAITING_TIMEOUT=NS(get=lambda: WAITING_S),
                 SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
             )
         },
@@ -449,6 +454,78 @@ def test_a_write_waits_for_its_decode_rank_s_link_alone(sgl, transfer):
             assert at.times((room, Poll.Success))[0] == pytest.approx(end, rel=1e-12)
 
 
+def _until_failed(step):
+    """`step` until the ranks' least poll is ``Failed``: `side.failed` is then
+    when, with each rank's own reason."""
+
+    def part(side):
+        if hasattr(side, "failed"):
+            return INF
+        step(side)
+        if side.log[-1][1] == Poll.Failed:
+            reasons = []
+            for leg in side.legs:
+                with pytest.raises(KVTransferError) as raised:
+                    leg.failure_exception()
+                reasons.append(str(raised.value))
+            side.failed = side.rt.now, reasons
+        return side.managers[0].next_end()
+
+    return part
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_a_request_decode_never_asks_for_fails_at_the_bootstrap_timeout(transfer, tp):
+    p, _ = transfer(_until_failed(_send), lambda side: INF, tp=tp)
+    reason = f"Request {ROOM} timed out after 300.0s in KVPoll.Bootstrapping"
+    assert p.failed == (BOOTSTRAP_S, [reason] * tp)
+    assert not any(mgr.status or mgr.waits for mgr in p.managers)
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(sgl, transfer, tp):
+    asked = 8.0  # the receivers are ready from 0, and ask for the pages now
+
+    def receive(side):
+        if not side.log:
+            side.legs = [sgl.kv.Receiver(m, "addr", ROOM) for m in side.managers]
+            for leg in side.legs:
+                leg.init(0)
+        side.log.append((side.rt.now, min(leg.poll() for leg in side.legs)))
+        if side.rt.now == asked:
+            for leg in side.legs:
+                leg.send_metadata(range(PAGES), aux_index=2)
+
+    fail = _until_failed(receive)
+
+    def decode(side):
+        at = fail(side)
+        if hasattr(side, "failed") and not hasattr(side, "freed"):
+            assert all(leg.abort_notified for leg in side.legs)
+            if all(m.is_abort_release_safe(ROOM, tp) for m in side.managers):
+                side.freed = side.rt.now
+        return at if side.rt.now >= asked else asked
+
+    p, d = transfer(lambda side: None, decode, tp=tp)
+    reason = f"Request {ROOM} timed out after 200.0s in KVPoll.WaitingForInput"
+    assert d.failed == (asked + WAITING_S, [reason] * tp)
+    # Prefill fails it too, and its acknowledgement lets decode free the pages.
+    assert [mgr.status[ROOM] for mgr in p.managers] == [Poll.Failed] * tp
+    assert d.freed == asked + WAITING_S + 2 * HOP
+
+
+def test_a_request_decode_asks_for_as_it_times_out_is_sent(transfer):
+    asks = BOOTSTRAP_S - HOP  # its pages reach prefill at the timeout
+
+    def decode(side):
+        return _receive(side) if side.rt.now >= asks else asks
+
+    p, d = transfer(_send, decode)
+    assert not p.times(Poll.Failed)
+    assert p.times(Poll.WaitingForInput) == [BOOTSTRAP_S]
+    assert d.times(Poll.Success) == [pytest.approx(BOOTSTRAP_S + WRITE_S, rel=1e-12)]
+
+
 def _with(**fields):
     """A run whose KV link, between nodes, states `fields`."""
     machine = copy.deepcopy(MACHINE)
@@ -469,7 +546,8 @@ def registered(sgl, monkeypatch):
         HookRegistry=NS(
             register=lambda target, hook, hook_type: registered.setdefault(
                 target, (hook, hook_type)
-            )
+            ),
+            apply_hooks=None,
         ),
         HookType=NS(AROUND="around", REPLACE="replace"),
     )
@@ -633,6 +711,51 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=f"{name} is set"):
         _publish(registered)
+
+
+@pytest.mark.parametrize("dp", [1, 2])
+def test_stated_addresses_carry_the_kv_messages_between_two_hosts(sgl, transfer, dp):
+    # Two loopback addresses drawn for this test stand for the hosts.
+    net = "tcp://127.{}.{}".format(*os.urandom(2))
+    addresses = {side: f"{net}.{i}:21763" for i, side in enumerate("PD", 1)}
+    sgl.run["prefill_kv_address"] = addresses["P"]
+    sgl.run["decode_kv_address"] = addresses["D"]
+    sgl.run |= dict.fromkeys(topology.DP_WIDTHS.values(), dp)
+    lps = [topology.schedulers(sgl.run, side)[-1] for side in "PD"]
+    p, d = transfer(_send, lambda side: _receive(side, dp - 1), lps=lps)
+    ranks = {s: [f"{a[:-1]}{3 + r}" for r in range(dp)] for s, a in addresses.items()}
+    for side, own, other in ((p, "P", "D"), (d, "D", "P")):
+        (mgr,) = side.managers
+        assert mgr.inbox.raw.last_endpoint.decode() == ranks[own][-1]
+        peers = {r: s.raw.last_endpoint.decode() for r, s in mgr.peers.items()}
+        assert peers == dict(enumerate(ranks[other]))
+    assert d.times(Poll.Success)[0] == pytest.approx(HOP + WRITE_S, rel=1e-12)
+    assert d.row(0, 2) == (11, 12, ROOM)
+
+
+@pytest.mark.parametrize(
+    "prefill, decode, match",
+    [
+        ("tcp://10.0.0.1:6100", "tcp://10.0.0.2:6100", None),
+        ("tcp://10.0.0.1:6100", None, "states prefill_kv_address alone"),
+        (None, "tcp://10.0.0.2:6100", "states decode_kv_address alone"),
+        ("tcp://10.0.0.1", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
+        ("tcp://10.0.0.1:6100", "tcp://10.0.0.2:", "^decode_kv_address is"),
+        ("tcp://10.0.0.1:0", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
+        ("tcp://10.0.0.1:6100", "tcp://decode:6100", "^decode_kv_address is"),
+        ("tcp://0.0.0.0:6100", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
+    ],
+)
+def test_a_server_takes_both_kv_addresses_with_a_port_or_neither(
+    sgl, registered, prefill, decode, match
+):
+    stated = dict(zip(sgl.kv.ADDRESSES.values(), (prefill, decode), strict=True))
+    _serve(sgl, PD | stated, {})
+    if match is None:
+        _publish(registered)
+    else:
+        with pytest.raises(ValueError, match=match):
+            _publish(registered)
 
 
 def test_general_hands_sglang_the_stand_ins(sgl, registered):

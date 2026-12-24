@@ -37,6 +37,11 @@ starts its other processes, and the server exits (`plugin.check_server`). The
 server's warmup request is not the run's traffic, so one of them is a start
 without `--skip-server-warmup`. `--dp-size` must be the run file's width.
 
+A run also refuses an SGLang that lacks a function or method Compass hooks.
+SGLang itself only logs `Failed to apply hooks to <target>` and serves on
+without the hook; under a run the server exits before it starts its other
+processes, with an error naming every such target.
+
 A DP run dispatches round robin, SGLang's default `--load-balance-method` for
 a run that is not prefill-decode. The `total_requests` and `total_tokens`
 methods pick a rank from loads that the schedulers publish over shared memory,
@@ -85,11 +90,19 @@ run file states:
 - `kv_link`: the machine spec's link a KV write is priced on.
 - `prefill_data_parallel_size`, `decode_data_parallel_size`: each server's
   `--dp-size`, `data_parallel_size` where absent.
+- `prefill_kv_address`, `decode_kv_address`: both or neither. Each is the
+  `tcp://host:port` where that server's first DP rank receives KV messages, and
+  each further rank takes the next port. `host` is a numeric IPv4 address of the
+  server's own host that the other server reaches, not `0.0.0.0`; a loopback
+  address serves only two servers on one host. Without them the KV messages
+  use Unix sockets, and both servers must run on one host, in one network
+  namespace.
 
 Both servers read the one run file, and each takes its side from
-`--disaggregation-mode`. They run on one host, in one network namespace, and
-their KV messages do not use the bootstrap port. A prefill server's DP
-controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
+`--disaggregation-mode`. On two hosts, `ATOM_COMPASS_CLOCK_ENDPOINT` names the
+authority's endpoint at an address both servers, the router and the benchmark
+client reach. The KV messages do not use the bootstrap port. A prefill server's
+DP controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
 decode server's by round robin. `/health` and `/server_info`, which `atomesh`
 reads as it registers a server, answer without asking the schedulers, so
 `/server_info`'s `internal_states` is empty.
@@ -98,8 +111,12 @@ reads as it registers a server, answer without asking the schedulers, so
 starts at prefill's last send, takes the time `compass/cost/kv_transfer.py`
 gives its pages, and reaches decode with prefill's metadata row at its end. An
 aborted request's pages stay held on decode until prefill acknowledges the
-abort, after any write in flight. The metadata row's own bytes are not priced,
-and no bootstrap or waiting timeout fires.
+abort, after any write in flight. The metadata row's own bytes are not priced.
+A request whose other side does not come fails at SGLang's own timeout, on the
+simulated clock: after `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` seconds on
+prefill, and `SGLANG_DISAGGREGATION_WAITING_TIMEOUT` seconds after it asked for
+its pages on decode, which then tells prefill as an abort does. Both default to
+300.
 
 A server refuses a `--disaggregation-transfer-backend` other than `mooncake`,
 SGLang's default, `--disaggregation-enable-kv-checksum`, `COMPASS_KV_CALL_LAW`,

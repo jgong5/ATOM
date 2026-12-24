@@ -15,11 +15,12 @@ the scheduler and the controller idle on their LP's clock. A server of a
 prefill-decode run takes the LPs of its side from ``--disaggregation-mode``, and
 its transfer backend's classes are `kv`'s: each scheduler takes the KV messages
 the clock released after each intake, and idles no later than its next write's
-end. `check_server` refuses the settings a run does not simulate, in SGLang's
-main process before it starts another. `platform`, a
+end or request's timeout. `check_server` refuses the settings a run does not
+simulate, in SGLang's main process before it starts another. `platform`, a
 ``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang platform
 answering the run's device from its machine spec, so a simulated run needs no
-driver. Without a run file (`compass.core.runfile.ENV`) both return at once and
+driver. A registered hook SGLang does not apply stops the process that lacks it.
+Without a run file (`compass.core.runfile.ENV`) both return at once and
 SGLang runs as it would.
 """
 
@@ -70,8 +71,15 @@ def general() -> None:
     # a run's sockets carry SGLang's msgpack frames, whatever the environment.
     io_struct._USE_PICKLE_IPC = False
 
-    around = functools.partial(HookRegistry.register, hook_type=HookType.AROUND)
-    replace = functools.partial(HookRegistry.register, hook_type=HookType.REPLACE)
+    targets = set()
+
+    def register(hook_type, target, hook) -> None:
+        targets.add(target)
+        HookRegistry.register(target, hook, hook_type=hook_type)
+
+    HookRegistry.apply_hooks = _apply_hooks(HookRegistry, targets)
+    around = functools.partial(register, HookType.AROUND)
+    replace = functools.partial(register, HookType.REPLACE)
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
     # The server's own GC freeze after warmup is no request of the run's traffic:
@@ -118,6 +126,21 @@ def general() -> None:
         _controller_loop,
     )
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
+
+
+def _apply_hooks(registry, targets: set[str]):
+    """SGLang's `apply_hooks`, which only logs a target it cannot resolve, then
+    the refusal of each of `targets` it did not patch."""
+    orig = registry.apply_hooks
+
+    def apply_hooks() -> None:
+        orig()
+        if dropped := sorted(targets - registry._patched):
+            raise RuntimeError(
+                "SGLang did not apply the run's hooks to " + ", ".join(dropped)
+            )
+
+    return apply_hooks
 
 
 def _side(run: dict) -> str:

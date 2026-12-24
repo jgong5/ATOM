@@ -25,7 +25,7 @@
   "nodes": 2
  },
  "common": {
-  "basis": "the roof4 grid's MiniMax-M3.1-Flash recipe (roof4/bin/env_m31.sh): recipes/mesh/MiniMax-M3.1-PD-PP4-MooncakeStore.md at ROCm/ATOM 0368ec741, P PP4 eager, D TP4 with indexer CP or D DEP4; with rr2's three settings by Ruling (c) on https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794: a Store of 4 x 400 GiB, chunked transfer off with ATOM_PD_EARLY_HANDOFF=0 on the prefill, prefill --max-num-seqs 24",
+  "basis": "the roof4 grid's MiniMax-M3.1-Flash recipe (roof4/bin/env_m31.sh): recipes/mesh/MiniMax-M3.1-PD-PP4-MooncakeStore.md at ROCm/ATOM 0368ec741, P PP4 eager, D TP4 with indexer CP or D DEP4; with rr2's three settings by Ruling (c) on https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794: a Store of 4 x 400 GiB, chunked transfer off with ATOM_PD_EARLY_HANDOFF=0 on the prefill, prefill --max-num-seqs 24; Store loads past their lease served as Mooncake's master serves them (COMPASS_STORE_PAST_LEASE_GET=1 on the prefill) by Ruling (a) on https://github.com/jgong5/ATOM/issues/5287#issuecomment-8018133139",
   "mooncake_store": {
    "1": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world1_cap4x400.json",
    "2": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world2_cap4x400.json",
@@ -69,7 +69,8 @@
     "OFFLOAD_MIN_LOAD_TOKENS": "0",
     "OFFLOAD_PROFILE": "1",
     "MC_MAX_MR_SIZE": "1073741824",
-    "ATOM_PD_EARLY_HANDOFF": "0"
+    "ATOM_PD_EARLY_HANDOFF": "0",
+    "COMPASS_STORE_PAST_LEASE_GET": "1"
    }
   }
  },

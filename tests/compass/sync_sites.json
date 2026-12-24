@@ -414,6 +414,18 @@
    "mechanism_why": "a watcher thread that belongs to no LP: it reads no LP clock and sends on no channel, and its cadence decides only how soon after an early end the summary is written"
   },
   {
+   "id": "compass/core/recording.py::serve::authority.serving.acquire(timeout=LAST_REPLIES_S)::lock_acquire#0",
+   "file": "compass/core/recording.py",
+   "symbol": "serve",
+   "call": "authority.serving.acquire",
+   "expr": "authority.serving.acquire(timeout=LAST_REPLIES_S)",
+   "shape": "lock_acquire",
+   "peer": "thread",
+   "why": "the standalone clock authority waits, 10 wall seconds at most, for the thread that served the finish to send its last replies, so its process does not exit before them",
+   "mechanism": "K9",
+   "mechanism_why": "after the finish, outside the simulated window: the authority's main thread belongs to no LP, reads no LP clock and sends on no channel"
+  },
+  {
    "id": "compass/engines/atom/run/__init__.py::frontend_done::_early_end.join()::join#0",
    "file": "compass/engines/atom/run/__init__.py",
    "symbol": "frontend_done",
@@ -569,6 +581,18 @@
    "why": "a simulated vLLM engine core with no step to run but requests that wait on a kv_read_done notice sleeps a millisecond between its looks for one",
    "mechanism": "K7",
    "mechanism_why": "the engine core's sleep runs on its LP's clock, so the wait ends at the first look past the notice's arrival"
+  },
+  {
+   "id": "compass/engines/vllm/plugin.py::_answered.answered::asyncio.wait({answer, reader}, return_when=asyncio.FIRST_COMPLETED)::event_wait#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_answered.answered",
+   "call": "asyncio.wait",
+   "expr": "asyncio.wait({answer, reader}, return_when=asyncio.FIRST_COMPLETED)",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "a simulated vLLM API server waits for an engine core's answer to a utility call, or for the task that reads the engine cores' output to end, as it does once one dies",
+   "mechanism": "K9",
+   "mechanism_why": "the server's startup makes these calls, the last of them the one that starts the run: outside the simulated window"
   },
   {
    "id": "compass/engines/vllm/plugin.py::_charge.execute_model::before.output.result()::event_wait#0",
@@ -4942,6 +4966,18 @@
    "shape": "collective",
    "peer": "none",
    "why": "trace ops routes ATOM's legacy broadcast to its functional form under a fake tensor mode, on a fake process group of one process, so the capture records its shapes and nothing is sent",
+   "mechanism": "K9",
+   "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and its group has no peer to wait for"
+  },
+  {
+   "id": "compass/engines/atom/capture/driverless.py::group.all_gather::gather(self, input_, use_custom=custom, dim=dim)::collective#0",
+   "file": "compass/engines/atom/capture/driverless.py",
+   "symbol": "group.all_gather",
+   "call": "gather",
+   "expr": "gather(self, input_, use_custom=custom, dim=dim)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "trace ops sends aiter's all-gather on a group with no device communicator to its NCCL path, which the capture's functional all_gather_into_tensor answers under a fake tensor mode, on a fake process group of one process, so the capture records its shapes and nothing is sent",
    "mechanism": "K9",
    "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and its group has no peer to wait for"
   },
@@ -10267,6 +10303,18 @@
    "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
   },
   {
+   "id": "compass/engines/sglang/kv.py::Manager.__init__::envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT.get()::queue_get#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "Manager.__init__",
+   "call": "envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT.get",
+   "expr": "envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads how long prefill waits for decode to ask for a request's pages, from SGLang's environment, as the scheduler starts; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
    "id": "compass/engines/sglang/kv.py::Manager.__init__::envs.SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE.get()::queue_get#0",
    "file": "compass/engines/sglang/kv.py",
    "symbol": "Manager.__init__",
@@ -10275,6 +10323,18 @@
    "shape": "queue_get",
    "peer": "none",
    "why": "reads whether decode holds an aborted request's pages for prefill's acknowledgement, from SGLang's environment, as the scheduler starts; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/kv.py::Manager.__init__::envs.SGLANG_DISAGGREGATION_WAITING_TIMEOUT.get()::queue_get#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "Manager.__init__",
+   "call": "envs.SGLANG_DISAGGREGATION_WAITING_TIMEOUT.get",
+   "expr": "envs.SGLANG_DISAGGREGATION_WAITING_TIMEOUT.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads how long decode waits for the pages it asked for, from SGLang's environment, as the scheduler starts; an environment read, not a queue",
    "mechanism": "K9",
    "mechanism_why": "an environment read cannot park"
   },

@@ -212,7 +212,8 @@ def test_every_rest_file_runs_once_apart_from_every_compass_file(tmp_path, rest_
 def test_processes_are_packed_by_the_duration_table(tmp_path):
     # Round-robin would put c0 beside c2 and c4, and ok beside r2.
     table = "# seconds\n100.0 tests/compass/test_c0.py\n50.0 tests/test_ok.py\n"
-    table += "".join(f"1.0 tests/{name}.py\n" for name in ["compass/test_c1"] + REST)
+    short = [f"compass/{name}" for name in COMPASS[1:]] + REST
+    table += "".join(f"1.0 tests/{name}.py\n" for name in short)
     out, pids = _gate(tmp_path, 2, rest=REST, rest_shards=2, table=table)
     assert out.returncode == 98, out.stdout + out.stderr
     by_pid = {}
@@ -220,6 +221,33 @@ def test_processes_are_packed_by_the_duration_table(tmp_path):
         by_pid.setdefault(pid, set()).add(name)
     groups = sorted(map(sorted, by_pid.values()))
     assert groups == [["c0"], ["c1", "c2", "c3", "c4"], ["ok"], ["r1", "r2", "r3"]]
+
+
+def test_unlisted_files_are_dealt_evenly(tmp_path):
+    # At 0 s each, all three unlisted files would join the one process that
+    # holds neither c0 nor c1.
+    table = "30.0 tests/compass/test_c0.py\n30.0 tests/compass/test_c1.py\n"
+    out, pids = _gate(tmp_path, 3, table=table)
+    assert out.returncode == 98, out.stdout + out.stderr
+    assert sorted(pids) == ["c0", "c1", "c2", "c3", "c4", "ok"], pids
+    assert all(len(p) == 1 for p in pids.values()), pids
+    compass = [p[0] for name, p in pids.items() if name != "ok"]
+    assert sorted(map(compass.count, set(compass))) == [1, 2, 2], pids
+
+
+def test_an_unlisted_file_is_priced_at_the_mean_of_its_suite(tmp_path):
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    (root / "table.txt").write_text(
+        "10.0 tests/compass/test_a.py\n"
+        "20.0 tests/compass/test_b.py::test_1\n30.0 tests/compass/test_b.py::test_2\n"
+        "7.0 tests/compile_only/test_k.py\n1.0 tests/test_r.py\n2.0 tests/sub/test_r.py\n"
+    )
+    new = [f"tests/{d}test_new.py" for d in ("compass/", "compile_only/", "")]
+    price = "python scripts/compass/gate_units.py price table.txt"
+    out = _run(root, f"{price} {' '.join(new)}")
+    assert out.returncode == 0, out.stdout + out.stderr
+    seconds = [line.split() for line in out.stdout.splitlines()]
+    assert seconds == [[s, f] for s, f in zip(("30.0", "7.0", "1.5"), new)]
 
 
 @pytest.mark.parametrize("count", ["0", "four"])
@@ -265,7 +293,7 @@ SPLIT_TABLE = "".join(
 
 
 def _split(root, new=()):
-    """test_s.py, the table that splits it, and two unpriced compass files."""
+    """test_s.py, the table that splits it, and two short compass files."""
     ran = root / "ran"
     ran.mkdir()
     names = [n for group in SPLIT for n in group] + list(new)
@@ -275,7 +303,9 @@ def _split(root, new=()):
             TEST.format(name=n, head="", ok=True, ran=str(ran)) for n in tests
         )
         (root / "tests" / "compass" / f"{path}.py").write_text(text)
-    (root / "scripts" / "compass" / "cpu_gate_durations.txt").write_text(SPLIT_TABLE)
+    (root / "scripts" / "compass" / "cpu_gate_durations.txt").write_text(
+        SPLIT_TABLE + "".join(f"1.0 tests/compass/test_t{k}.py\n" for k in (1, 2))
+    )
     return ran, names
 
 
@@ -431,6 +461,7 @@ def test_a_compile_only_file_the_table_splits_runs_its_tests_apart(tmp_path):
     table = "".join(
         f"900.0 tests/compile_only/test_s.py::test_{n}\n" for n in ("a", "b")
     )
+    table += "1.0 tests/compile_only/test_t.py\n"
     root = _tree(tmp_path / "ATOM", stamped=True)
     ran = root / "ran"
     ran.mkdir()

@@ -11,9 +11,9 @@ runner through `run.runner` from a run file's `step_linear` key.
 import dataclasses
 import json
 
+import installed_run
 import numpy as np
 import pytest
-import test_run_graph_pool
 from test_dp_step_max import prefill, runner
 from test_memory_readings import DOCUMENT, META_8B
 from test_run_graph_pool import _reserved
@@ -115,7 +115,9 @@ def test_a_step_in_its_hull_prices_as_the_stub_with_one_estimated_term_per_featu
 
 def test_a_pipelined_prefill_stage_prices_by_its_own_stage_vector():
     staged = law()
-    stage3 = dict(staged["prefill"], coefficients=dict(staged["prefill"]["coefficients"]))
+    stage3 = dict(
+        staged["prefill"], coefficients=dict(staged["prefill"]["coefficients"])
+    )
     stage3["coefficients"]["step"] = 2 * staged["prefill"]["coefficients"]["step"]
     staged["stage_prefill"] = {"3": stage3}
     read = StepLinearLaw(staged)
@@ -300,7 +302,7 @@ def _without_step_stub(out, **keys):
 
 def _installed(monkeypatch, tmp_path, **keys):
     """The backend `run.runner` installs from a run file with `keys`."""
-    monkeypatch.setattr(test_run_graph_pool, "_run_file", _without_step_stub)
+    monkeypatch.setattr(installed_run, "_run_file", _without_step_stub)
     installed = []
     from compass.engines.atom.runner import overrides
 
@@ -365,7 +367,7 @@ def _installed_at(monkeypatch, tmp_path, tp, fitted_tp):
     law whose engine config is this deployment's at width `fitted_tp`."""
     from compass.engines.atom.run.step_grid import keyed
 
-    published = test_run_graph_pool.with_readings
+    published = installed_run.with_readings
 
     def at_width(r, *args):
         r.config.tensor_parallel_size = tp
@@ -374,8 +376,8 @@ def _installed_at(monkeypatch, tmp_path, tp, fitted_tp):
     def fitted(config):
         return keyed(config) | {"tensor_parallel_size": fitted_tp}
 
-    monkeypatch.setattr(test_run_graph_pool, "with_readings", at_width)
-    monkeypatch.setattr(test_run_graph_pool, "keyed", fitted)
+    monkeypatch.setattr(installed_run, "with_readings", at_width)
+    monkeypatch.setattr(installed_run, "keyed", fitted)
     return _installed(monkeypatch, tmp_path, step_linear=law())
 
 
@@ -459,10 +461,22 @@ def test_a_scaled_stage_is_stage_0s_vector_times_its_long_steps_median_ratio():
     assert StepLinearLaw(dict(law(), stage_prefill={"3": scaled})).at_stage(3).prefill
 
 
-def test_a_law_with_stage_vectors_prices_a_stage_and_one_without_does_not(monkeypatch, tmp_path):
+def test_a_law_with_stage_vectors_prices_a_stage_and_one_without_does_not(
+    monkeypatch, tmp_path
+):
     staged = law()
     staged["stage_prefill"] = {"1": staged["prefill"]}
     for sub in ("a", "b"):
         (tmp_path / sub).mkdir()
-    assert _installed(monkeypatch, tmp_path / "a", step_linear=staged).stage_share == (1.0, 1.0)
-    assert getattr(_installed(monkeypatch, tmp_path / "b", step_linear=law()), "stage_share", None) is None
+    assert _installed(monkeypatch, tmp_path / "a", step_linear=staged).stage_share == (
+        1.0,
+        1.0,
+    )
+    assert (
+        getattr(
+            _installed(monkeypatch, tmp_path / "b", step_linear=law()),
+            "stage_share",
+            None,
+        )
+        is None
+    )

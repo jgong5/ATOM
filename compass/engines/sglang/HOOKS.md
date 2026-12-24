@@ -1,9 +1,9 @@
 # SGLang hook points
 
 Every hook Compass holds in SGLang v1.0.0. The hooks reach SGLang through its
-plugin groups, a module global, or SGLang's hook registry
+plugin groups, a module global, SGLang's hook registry
 (`sglang.srt.plugins.hook_registry.HookRegistry`), which `plugin.general`
-registers with.
+registers with, or that registry's own `apply_hooks`, which it wraps.
 
 | Hook | SGLang site | What it carries |
 |---|---|---|
@@ -13,6 +13,7 @@ registers with.
 | `zmq` global | `srt/managers/tokenizer_manager.py`, `detokenizer_manager.py`, `data_parallel_controller.py`, `scheduler_components/ipc_channels.py`, `scheduler_components/idle_sleeper.py` | the tokenizer's, detokenizer's, DP controller's and schedulers' sockets, and the idle scheduler's poller |
 | `uvloop.Loop` | `srt/entrypoints/http_server.py`: uvicorn's `loop="uvloop"` takes `uvloop.new_event_loop`, which builds a `Loop`; `uvloop.run`, which builds one and checks for one; and the `uvloop.EventLoopPolicy` set at import, whose factory is `new_event_loop`. Each reads `Loop` at the call | the HTTP server's event loop |
 | `sglang.srt.platforms` entry `compass` | `sglang/srt/platforms/__init__.py` `_resolve_platform`, as `current_platform` is first read | `plugin.platform`: under a run, `plugin.Platform`, the device name and memory of the run's machine spec, its tensors on the host |
+| `HookRegistry.apply_hooks` (wrapped on the class) | `srt/plugins/hook_registry.py`, called by `load_plugins` once every plugin has run | `plugin._apply_hooks`: after SGLang's own, which only logs a target it cannot resolve, one error naming each target `plugin.general` registered that is not in `HookRegistry._patched`. `load_plugins` does not catch it, so the process stops |
 | `runtime_context.publish` (`HookRegistry`, around) | `srt/runtime_context.py`, called by each process once its settings are resolved | `plugin.check_server`, in the main process (role `tokenizer`), which publishes before it starts any other: the refusal, by its name, of each setting of the server or the run file that a run does not simulate |
 | `io_struct._USE_PICKLE_IPC` global | `srt/managers/io_struct.py` `sock_send`, `sock_recv` and their async forms | set False: msgpack frames, which go through each channel's stamped send |
 | `io_struct.sock_recv` (`HookRegistry`, replace) | `srt/managers/io_struct.py`, and each module that imports it | a non-blocking read of a channel's socket with no released frame raises `zmq.Again` |

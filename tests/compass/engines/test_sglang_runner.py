@@ -2,9 +2,9 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """SGLang's plugin and simulated worker under a run, without SGLang: the hook
-targets `plugin.general` registers, each with its hook type; the refusals of
-`runner.Runner.initialize`; and the step `runner.Worker` charges on its LP's
-clock.
+targets `plugin.general` registers, each with its hook type, and its refusal of
+one SGLang does not apply; the refusals of `runner.Runner.initialize`; and the
+step `runner.Worker` charges on its LP's clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
@@ -78,17 +78,28 @@ MACHINE = json.loads(
 )
 
 
-def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path):
-    registered = []
+class Registry:
+    """SGLang's `HookRegistry`, whose `apply_hooks` skips a target it cannot
+    resolve."""
+
+    def __init__(self, unresolved):
+        self.registered, self.unresolved = [], set(unresolved)
+        self._patched = set()
+
+    def register(self, target, hook, hook_type):
+        self.registered.append((target, hook, hook_type))
+
+    def apply_hooks(self):
+        self._patched |= {t for t, _, _ in self.registered} - self.unresolved
+
+
+def _general(monkeypatch, tmp_path, unresolved=()):
+    """The registry and `io_struct` after `plugin.general` under a run."""
+    registry, io_struct = Registry(unresolved), NS(_USE_PICKLE_IPC=True)
     hook_registry = NS(
-        HookRegistry=NS(
-            register=lambda target, hook, hook_type: registered.append(
-                (target, hook, hook_type)
-            )
-        ),
+        HookRegistry=registry,
         HookType=NS(BEFORE="before", AROUND="around", REPLACE="replace"),
     )
-    io_struct = NS(_USE_PICKLE_IPC=True)
     monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", hook_registry)
     monkeypatch.setitem(sys.modules, "sglang.srt.managers", NS(io_struct=io_struct))
     monkeypatch.setattr(hooks, "install", lambda modules: None)
@@ -96,12 +107,48 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
     (tmp_path / "run.json").write_text(json.dumps(run))
     monkeypatch.setenv(runfile.ENV, str(tmp_path / "run.json"))
     plugin.general()
+    return registry, io_struct
+
+
+def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path):
+    registry, io_struct = _general(monkeypatch, tmp_path)
+    registered = registry.registered
     assert sorted((t, k) for t, _, k in registered) == sorted(REGISTERED)
     by_key = {(t, k): h for t, h, k in registered}
     assert {key: by_key[key] for key in NAMED} == {
         key: getattr(plugin, name) for key, name in NAMED.items()
     }
     assert io_struct._USE_PICKLE_IPC is False
+
+
+@pytest.mark.parametrize("dropped", [REGISTERED[:1], REGISTERED[:2]])
+def test_a_registered_target_sglang_does_not_apply_is_refused(
+    monkeypatch, tmp_path, dropped
+):
+    targets = [target for target, _ in dropped]
+    registry, _ = _general(monkeypatch, tmp_path, unresolved=targets)
+    with pytest.raises(RuntimeError) as refused:
+        registry.apply_hooks()
+    assert str(refused.value).endswith(" hooks to " + ", ".join(targets))
+    assert registry._patched == {t for t, _ in REGISTERED} - set(targets)
+
+
+def test_a_target_only_another_plugin_registered_is_not_refused(monkeypatch, tmp_path):
+    registry, _ = _general(monkeypatch, tmp_path, unresolved=["other.target"])
+    registry.register("other.target", None, "around")
+    registry.apply_hooks()
+    assert registry._patched == {t for t, _ in REGISTERED}
+
+
+def test_without_a_run_apply_hooks_is_sglangs_own(monkeypatch):
+    registry = Registry([])
+    monkeypatch.setitem(
+        sys.modules, "sglang.srt.plugins.hook_registry", NS(HookRegistry=registry)
+    )
+    monkeypatch.setattr(hooks, "install", lambda modules: None)
+    monkeypatch.delenv(runfile.ENV, raising=False)
+    plugin.general()
+    assert "apply_hooks" not in vars(registry)
 
 
 def _stand_in(name: str) -> types.ModuleType:

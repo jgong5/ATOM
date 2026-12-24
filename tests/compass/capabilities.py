@@ -115,7 +115,7 @@ def cost_overrides(backend, machine) -> dict:
     `machine`: a step stub's coefficients, for a level-0 case, or `ROOFLINE`,
     for a level-1 case, the step roofline alone, which `run.runner` installs
     when the run file names no other backend. Its ``step_stub`` is None, which
-    `test_vertical_slice._run_file` leaves out."""
+    `installed_run._run_file` leaves out."""
     if backend == ROOFLINE:
         return {"step_stub": None, ROOFLINE: True, "machine": machine}
     return {"step_stub": backend, "machine": machine}

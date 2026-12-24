@@ -38,7 +38,9 @@ the designed steps' values at each of its points' concurrency
 (`size.probe`), is written into OUT's `PROBES` and named in its
 ``size_probe``, which `CANDIDATES` holds; the check starts the point 1P1D
 under it. Its inputs are then read from that start's records
-(`size_inputs.inputs`), refusing its candidate where one is missing, and its
+(`size_inputs.inputs`), refusing its candidate where one is missing or where
+a side's instance cannot hold the longest prompt the lanes send
+(`size_inputs.check_ceilings`), and its
 search (`size.Search`) plans the first round from N*, refusing the point
 where no deployment is stable. Each round's deployments join as P/D points
 (`_planned`), judged as their pd point (`check.sized`), simulated, and their
@@ -417,7 +419,9 @@ def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
     its inputs read from its start's records (`size_inputs.inputs`) and the
     replay's `lanes` at its concurrency: its point, its search, which has
     planned no round, and None, by its name. An input's refusal refuses its
-    candidate in `found`, leaving its points out."""
+    candidate in `found`, leaving its points out, as does a side whose
+    instance cannot hold the longest prompt the lanes send at that
+    concurrency (`size_inputs.check_ceilings`)."""
     candidates = {c["name"]: c for c in expansion["candidates"]}
     traces, searches = expansion["workload"]["traces"], {}
     for point in expansion["points"]:
@@ -425,14 +429,11 @@ def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
         state = held["points"].get(name, held)
         if point["counts"] is not None or state["state"] != "searchable":
             continue
-        candidate = candidates[point["candidate"]]
+        candidate, at = candidates[point["candidate"]], Path(state["start"])
+        lanes_at = lanes[point["concurrency"]]
         try:
-            got = size_inputs.inputs(
-                Path(state["start"]),
-                expansion["machine"],
-                candidate,
-                point,
-            )
+            got = size_inputs.inputs(at, expansion["machine"], candidate, point)
+            size_inputs.check_ceilings(at, point, _longest(lanes_at))
         except SizeRefusal as refusal:
             why = {"why": [str(refusal)], "made_by": [], "points": {}}
             found[candidate["name"]] = {"state": "refused"} | why
@@ -442,9 +443,14 @@ def _searches(expansion: dict, found: dict, lanes: dict) -> dict:
                 if v[0]["candidate"] != candidate["name"]
             }
             continue
-        search = size.Search(size.inputs(got, lanes[point["concurrency"]], traces))
+        search = size.Search(size.inputs(got, lanes_at, traces))
         searches[name] = point, search, None
     return searches
+
+
+def _longest(lanes) -> int:
+    """The longest prompt the replay's `lanes` send, warm-up included."""
+    return max(e.request.isl for e in lanes.events)
 
 
 def _roofline(args, expansion: dict) -> dict:
@@ -539,7 +545,8 @@ def _lowered(roof: dict, candidate: dict, n: int, lanes, margins: dict) -> size.
     each step price lowered by the roofline's margin in `margins`
     (`bounds.lowered`).
     Refused with `roof`'s state and line where it holds no start of it, or
-    with the refusal of an input or of the estimate."""
+    with the refusal of an input, of a side's prompt ceiling
+    (`size_inputs.check_ceilings`) or of the estimate."""
     pair, expansion = candidate["name"], roof[CANDIDATES]
     if (held := roof[STATES].get(pair)) is None:
         laid = {(s, o["name"]): o for s, h in roof[LAYOUTS]["sides"].items() for o in h}
@@ -557,6 +564,7 @@ def _lowered(roof: dict, candidate: dict, n: int, lanes, margins: dict) -> size.
     point = next(p for p in expansion["points"] if p["name"] == name)
     at, machine = Path(state["start"]), expansion["machine"]
     got = size_inputs.inputs(at, machine, candidate, point)
+    size_inputs.check_ceilings(at, point, _longest(lanes))
     given = size.inputs(got, lanes, expansion["workload"]["traces"])
     mu, itl = bounds.lowered(given.mu.value, given.itl.value, margins)
     m = f", lowered by the roofline's margin {margins['roofline'].value:g}"

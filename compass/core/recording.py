@@ -33,6 +33,9 @@ from compass.core.switches import switch_on
 STEP_TABLE_FILE = "step_table.txt"
 #: The endpoint a standalone authority serves at, written to its out_dir.
 AUTHORITY_FILE = "authority_endpoint.txt"
+#: The wall seconds `serve` gives the finish's replies to go out. Each fits its
+#: socket's buffer, so only a peer that reads nothing can hold one longer.
+LAST_REPLIES_S = 10.0
 
 
 def write_whole(path: Path, text: str) -> None:
@@ -70,6 +73,8 @@ class RecordingAuthority(ClockAuthority):
         self.starts, self.ends = [], []
         self.stopped = self.stopped_whole = self.client_run_open = False
         self.done = threading.Event()
+        self.serving = None  # its server's lock, held from a request to its replies
+        self.refusal = None  # the frame that refused the run, once one has
         self._clock_before = {}  # LP -> its clock before its latest grant
         # A rerun into the same out_dir starts from none of the last run's table.
         Path(run["out_dir"], STEP_TABLE_FILE).unlink(missing_ok=True)
@@ -206,8 +211,8 @@ class RecordingAuthority(ClockAuthority):
         """Client run `k`, not the last, has ended and its step table is written."""
 
     def ended_early(self) -> bool:
-        """Whether an LP has ended before the finish."""
-        return False
+        """Whether the run was refused, as when an LP ends before the finish."""
+        return self.refusal is not None
 
     def until_end(self) -> bool:
         """Wait for the finish, or for an early end (`ended_early`); True for the
@@ -226,10 +231,18 @@ class RecordingAuthority(ClockAuthority):
         self.write_step_table()
 
 
-def serve(authority: RecordingAuthority, endpoint: str) -> None:
+def serve(authority: RecordingAuthority, endpoint: str) -> bool:
     """Name `endpoint` in the out_dir's `AUTHORITY_FILE`, serve `authority`
-    there until the finish or an early end, then write what it recorded."""
+    there until the finish or an early end, then write what it recorded; returns
+    whether the end was early. After the finish it returns once the last replies
+    are sent, as the process that called it may exit then, or `LAST_REPLIES_S`
+    later if a peer takes none."""
     run = authority.run
     write_whole(Path(run["out_dir"]) / AUTHORITY_FILE, endpoint)
     clock_transport.serve(authority, endpoint, run.get(SELECT_SERVE, False))
-    authority.write_at_end(authority.until_end())
+    ended = authority.until_end()
+    authority.write_at_end(ended)
+    # The request that set `done` holds the lock until its replies are sent.
+    if authority.done.is_set() and authority.serving.acquire(timeout=LAST_REPLIES_S):
+        authority.serving.release()
+    return ended

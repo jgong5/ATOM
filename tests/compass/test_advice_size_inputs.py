@@ -1,20 +1,26 @@
 # SPDX-License-Identifier: MIT
 """Each side's sizing inputs, read from a 1P1D start's directory, the recipe
-and one transfer's price; and the backtest's own start of a shape pair.
+and one transfer's price; each side's prompt ceiling against the lanes'
+longest prompt; and the backtest's own start of a shape pair.
 
 A start's directory is written here as a start leaves it: each rank's size
-record, TP rank 0 of the prefill's planned transfer (`run.publish_transfer`)
-and the run file, its machine spec the MI355X datasheet's over the tree's
-``ionic-400g`` network file."""
+record, each engine's prompt ceiling, TP rank 0 of the prefill's planned
+transfer (`run.publish_transfer`) and the run file, its machine spec the
+MI355X datasheet's over the tree's ``ionic-400g`` network file."""
 
 import json
 import tempfile
 from pathlib import Path
 
 import pytest
+from test_advice_replay import _one_chain
 from test_mooncake_store_pp import _pp_entry
 
 import compass.cost
+from atom.entrypoints.openai.api_server import (
+    ContextLengthError,
+    _validate_pool_capacity,
+)
 from compass.cost import node
 from compass.cost.artifacts import ArtifactStore
 from compass.cost.kv_transfer import Scope, TransferModel
@@ -22,8 +28,15 @@ from compass.cost.records import RUN_FILE
 from compass.cost.spec.fit_device import compose
 from compass.engines.atom import run
 from compass.engines.atom.advice import check
-from compass.engines.atom.advice.size_inputs import SizeRefusal, inputs, start
-from compass.engines.atom.runner.overrides import SIZE_PROBE
+from compass.engines.atom.advice.size_inputs import (
+    SizeRefusal,
+    check_ceilings,
+    inputs,
+    start,
+)
+from compass.engines.atom.runner.overrides import CEILING_RECORD, SIZE_PROBE
+from compass.tools.advice import __main__ as advice
+from compass.tools.advice import replay
 
 NETWORK = Path(compass.cost.__file__).parent / "networks" / "ionic-400g.json"
 MACHINE = {"device": "mi355x", "ptl": "disabled", "network": str(NETWORK)}
@@ -38,6 +51,8 @@ ADMITS = {"DECODE_KV_EXTRA": json.dumps({"pd_admission": {"enabled": True}})}
 CHUNKS = [(16, 0.1), (4, 0.02)]
 ROWS = [0.01 * b for b in range(1, 5)]
 DEFAULT = "atomesh's default (atom/mesh/src/cliargs.rs::CliArgs)"
+#: Each engine's prompt ceiling `written` writes, past every prompt here.
+CEILING = 10**9
 
 
 def point(prefill_env=None, decode=DECODE + ACCEPTED, decode_env=ADMITS, **more):
@@ -96,18 +111,27 @@ def rank(side, steps=None, stage=0, dp_rank=0, tp_rank=0, dp=1, **more):
 
 def written(at: Path, records, planned) -> Path:
     """A start's directory as its ranks write it: each record beside its
-    engine's clock file, each prefill stage's planned block and slot
-    (`planned`, by stage) beside its TP rank 0's, and the run file."""
+    engine's clock file, and there its engine's prompt ceiling, `CEILING`;
+    each prefill stage's planned block and slot (`planned`, by stage) beside
+    its TP rank 0's, and the run file."""
     at.mkdir()
     for r in records:
         clock = f"now-engine-{r['side']}-pp{r['stage']}.dp{r['dp_rank']}"
         (at / f"{clock}.{r['tp_rank']}.size.json").write_text(json.dumps(r))
+        ceiling(at, clock, r["side"], CEILING)
     for stage, (block, slot) in planned.items():
         planned_at = run._block_file(at / f"now-engine-P-pp{stage}.dp0.bin")
         run.publish_transfer(planned_at, block, 1, slot, slot_after_blocks=True)
     ran = {"machine": spec().echo(), "kv_link": "inter_node"}
     (at / RUN_FILE).write_text(json.dumps(ran))
     return at
+
+
+def ceiling(at: Path, clock: str, side: str, tokens: int) -> None:
+    """The prompt ceiling of `side`'s engine whose clock file is `clock`, in
+    the start `at`: `tokens`."""
+    record = {"side": side, "max_pool_tokens": tokens}
+    (at / f"{clock}{CEILING_RECORD}").write_text(json.dumps(record))
 
 
 def started(at: Path, refused=None, dp=1, more=()) -> Path:
@@ -315,3 +339,95 @@ def test_each_missing_input_is_refused_naming_its_side_arguments_and_input(
     args = " ".join(pd["instances"][side]["args"])
     with pytest.raises(SizeRefusal, match=f"^{side} side {args}: {said}"):
         inputs(at, machine, candidate, pd, [])
+
+
+def atom_s_line(prompt: int, ceiling: int) -> str:
+    """What ATOM's frontend answers a `prompt`-token prompt with on a pool
+    holding at most `ceiling` tokens."""
+    with pytest.raises(ContextLengthError) as refused:
+        _validate_pool_capacity(prompt, ceiling)
+    return str(refused.value)
+
+
+def test_a_side_whose_least_engine_ceiling_is_below_the_prompt_refuses_with_atom_s_line(
+    tmp_path,
+):
+    # A DP-2 decode whose DP rank 1's engine holds the shorter prompt.
+    records = [rank("P", chunks()), rank("D", rows(), dp=2), rank("D", dp=2, dp_rank=1)]
+    at = written(tmp_path / "s", records, {0: (4096, 512)})
+    ceiling(at, "now-engine-D-pp0.dp0", "D", 16000)
+    ceiling(at, "now-engine-D-pp0.dp1", "D", 14400)
+    pd = point(decode=DP2 + ACCEPTED)
+    check_ceilings(at, pd, 14400)
+    args = " ".join(pd["instances"]["decode"]["args"])
+    said = f"decode side {args}: prompt ceiling: {atom_s_line(14401, 14400)}"
+    with pytest.raises(SizeRefusal) as refused:
+        check_ceilings(at, pd, 14401)
+    assert str(refused.value) == said
+    assert "14400" in said and "14401" in said
+    (tmp_path / "none").mkdir()
+    with pytest.raises(SizeRefusal, match="^prefill side .*: prompt ceiling: the"):
+        check_ceilings(tmp_path / "none", pd, 1)
+
+
+def one_chain(tmp_path: Path):
+    """A one-chain traces file in `tmp_path` and its replay's lanes at
+    concurrency 8."""
+    traces = tmp_path / "traces.jsonl"
+    traces.write_text(json.dumps(_one_chain(50)) + "\n")
+    return str(traces), replay.lanes(replay.chains(str(traces)), 8)
+
+
+def searched(tmp_path: Path, traces: str, lanes, held: int) -> tuple[dict, dict]:
+    """`_searches` over `lanes` of `traces` on a pd point at concurrency 8,
+    started as `started` leaves it but for its prefill's engine, which holds
+    `held` tokens: its searches and its states."""
+    pd = point(counts=None, concurrency=8)
+    expansion = {
+        "candidates": [{"name": "pd"}],
+        "points": [pd],
+        "machine": MACHINE,
+        "workload": {"traces": traces},
+    }
+    at = tmp_path / "s"
+    if not at.exists():
+        started(at)
+    ceiling(at, "now-engine-P-pp0.dp0", "P", held)
+    start = {"state": "searchable", "start": str(at)}
+    found = {"pd": {"state": "searchable", "points": {"pd-c8": start}}}
+    return advice._searches(expansion, found, {8: lanes}), found
+
+
+def refusal_state(prompt: int, held: int) -> dict:
+    """The pd candidate's state, refused on its prefill side holding `held`
+    tokens against a `prompt`-token prompt."""
+    said = (
+        f"prefill side {' '.join(PREFILL)}: prompt ceiling: {atom_s_line(prompt, held)}"
+    )
+    return {"state": "refused", "why": [said], "made_by": [], "points": {}}
+
+
+def test_sizing_refuses_a_pair_whose_instance_cannot_hold_the_lanes_longest_prompt(
+    tmp_path,
+):
+    traces, lanes = one_chain(tmp_path)
+    longest = max(e.request.isl for e in lanes.events)
+
+    assert list(searched(tmp_path, traces, lanes, longest)[0]) == ["pd-c8"]
+    searches, found = searched(tmp_path, traces, lanes, longest - 1)
+    assert searches == {}
+    assert found["pd"] == refusal_state(longest, longest - 1)
+
+
+def test_a_warm_up_request_counts_toward_the_lanes_longest_prompt(tmp_path):
+    traces, lanes = one_chain(tmp_path)
+    counted = max(e.request.isl for e in lanes.events if e.counted)
+    # A lane's first warm-up request, one token past every counted one.
+    k, warm = next((k, e) for k, e in enumerate(lanes.events) if not e.counted)
+    events = list(lanes.events)
+    events[k] = warm._replace(request=warm.request._replace(isl=counted + 1))
+    lanes = lanes._replace(events=tuple(events))
+
+    searches, found = searched(tmp_path, traces, lanes, counted)
+    assert searches == {}
+    assert found["pd"] == refusal_state(counted + 1, counted)

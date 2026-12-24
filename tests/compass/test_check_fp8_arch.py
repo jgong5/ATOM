@@ -26,7 +26,8 @@ from types import SimpleNamespace
 import platforms
 import pytest
 import torch
-from test_drive_run import recorded, stub
+from test_drive_run import stub
+from test_drive_run_step_grid import recorded
 from test_key_index_cache_dtype import served
 from test_key_quantization_remap import M3_VL, QWEN35
 from test_memory_readings import DOCUMENT, publish_readings

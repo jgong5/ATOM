@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""What vLLM's simulated worker refuses when its device starts, and the TP and
-DP widths it takes, without vLLM: `runner` is loaded over stand-ins for the
-vLLM modules it imports, as a module no other test sees."""
+"""What vLLM's simulated worker refuses when its device starts and when its model
+builds, and the TP and DP widths it takes, without vLLM: `runner` is loaded over
+stand-ins for the vLLM modules it imports, as a module no other test sees."""
 
 import importlib.util
 import json
@@ -32,15 +32,20 @@ VLLM = {
 
 
 @pytest.fixture
-def init_device(monkeypatch):
-    """`Worker.init_device` on a run it simulates, with `run`'s keys and the
-    engine's settings over it; a key `run` sets to None is left out of the run
-    file. Returns the backend its process group starts on."""
+def runner(monkeypatch):
     for name, module in VLLM.items():
         monkeypatch.setitem(sys.modules, name, module)
     spec = importlib.util.find_spec("compass.engines.vllm.runner")
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
+    return runner
+
+
+@pytest.fixture
+def init_device(runner, monkeypatch):
+    """`Worker.init_device` on a run it simulates, with `run`'s keys and the
+    engine's settings over it; a key `run` sets to None is left out of the run
+    file. Returns the backend its process group starts on."""
     started = []
     monkeypatch.setattr(
         runner,
@@ -90,3 +95,32 @@ def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, 
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
 def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     assert init_device(tp=tp, dp=dp) == ["gloo"]
+
+
+@pytest.mark.parametrize(
+    "raised, error, message",
+    [
+        (
+            RuntimeError("No CUDA GPUs are available"),
+            ValueError,
+            (
+                "vLLM cannot build LlamaForCausalLM on the simulated worker "
+                "(No CUDA GPUs are available); the vLLM worker refuses the run"
+            ),
+        ),
+        (TypeError("a defect"), TypeError, "a defect"),
+    ],
+)
+def test_a_model_vllm_cannot_build_is_refused_by_name(
+    runner, monkeypatch, raised, error, message
+):
+    # Held here, so that the worker plants no stand-in past this test.
+    monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
+    monkeypatch.setattr(runner, "initialize_model", MagicMock(side_effect=raised))
+    worker = runner.Worker()
+    worker.vllm_config = NS()
+    worker.model_config = NS(dtype=None, architectures=["LlamaForCausalLM"])
+    with pytest.raises(error) as caught:
+        worker.load_model()
+    assert str(caught.value) == message
+    assert raised in (caught.value, caught.value.__cause__)

@@ -504,7 +504,7 @@ def test_the_caller_is_the_kfd_entry_its_first_open_of_dev_kfd_added(
         pass
 
 
-@pytest.mark.skipif(not os.path.exists("/dev/kfd"), reason="needs /dev/kfd")
+@pytest.mark.skipif(not os.path.exists("/dev/kfd"), reason="needs a driver's /dev/kfd")
 def test_the_test_session_names_its_kfd_entry_by_its_first_open():
     # tests/conftest.py's imports open /dev/kfd (`atom.utils.forward_context`
     # asks torch for a GPU). Opened there first, this process could not name

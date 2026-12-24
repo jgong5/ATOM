@@ -42,7 +42,9 @@ KV and metadata arguments bound, each one's identity (`identity`), and that
 of each its later occurrences take apart (`later`, `ops.QUERIED`); a leaf
 timed as ATOM's calls on bands of its pass's rows (`ops.Stub._bands`), each
 call's rows, verdict, buffers and identities (`bands`), its own those of its
-first call.
+first call; and the paths of its arguments laid out as a device tensor
+DeepSeek-V4.1's Engram preparer holds (`engram`), the capture's stand-in on
+the runner as a card's runner reads one.
 """
 
 import contextlib
@@ -245,6 +247,11 @@ def _pointer(value):
     if torch.is_tensor(value):
         return _Pointer(value.dtype)
     return tuple(map(_pointer, value)) if isinstance(value, tuple) else value
+
+
+def _layout(shape, stride, dtype) -> str:
+    """A tensor's shape, stride and dtype, as one key."""
+    return json.dumps([shape, stride, str(dtype)])
 
 
 def _pageable(value) -> bool:
@@ -464,6 +471,23 @@ def main(out, argv) -> None:
         with unset_fake_temporarily():
             return torch.zeros(minlength, dtype=torch.int64)
 
+    runner_of, engram = ops._runner, set()
+
+    def engram_staged(config, rank):
+        # a card's runner builds its Engram preparer off the checkpoint, which
+        # the empty dummy holds none of: the capture's stand-in instead, and
+        # the layout of each device tensor it holds
+        runner = runner_of(config, rank)
+        builder = runner.attn_metadata_builder
+        forward._engram(builder, recorder)
+        held = ops._bound(
+            "engram", getattr(builder, "engram", None), set(), runner.device
+        )
+        engram.update(
+            _layout(list(t.shape), list(t.stride()), t.dtype) for t in held.values()
+        )
+        return runner
+
     from atom.model_ops.attentions.deepseek_v41.cache import PagedAttentionCache
 
     with contextlib.ExitStack() as stack:
@@ -471,6 +495,7 @@ def main(out, argv) -> None:
         for owner, name, value in (
             (ModelRunner, "_setup_device_and_distributed", on_device),
             (ModelRunner, "_read_device_memory", readings),
+            (ops, "_runner", engram_staged),
             (ops, "_function", launching),
             (triton_jit.JITFunction, "run", typed),
             (ops, "_deep", cloning),
@@ -510,11 +535,18 @@ def main(out, argv) -> None:
             "identity": r.get("identity", {}),
         }
 
+    def engram_held(r):  # its arguments laid out as a tensor Engram holds
+        args = ops._specs(json.loads(r["leaf"])["args"])
+        return [
+            p for p, s in args if _layout(s["shape"], s["stride"], s["dtype"]) in engram
+        ]
+
     records = []
     for r in got:
         records.append(
             {k: r[k] for k in ("shape", "op", "leaf")}
             | told(r)
+            | {"engram": engram_held(r)}
             | {"later": r.get("later_identity", {})}
             | (
                 {"bands": [{"rows": b["rows"]} | told(b) for b in r["bands"]]}

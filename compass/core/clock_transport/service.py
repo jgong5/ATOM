@@ -101,7 +101,7 @@ class _Server:
         # process's own LP's are copied unframed (`_here_grant`)
         self._framing = {}
         # Reentrant: a socket carrier binds and sends the bind's reply under it.
-        self._lock = threading.RLock()
+        self._lock = authority.serving = threading.RLock()
         self._ended = None  # the refusal frame that ended the run, once one has
         self._unasked = set(self._lps)  # LPs yet to send a request
         self._quiet = True  # no stall diagnostic is due
@@ -222,6 +222,8 @@ class _Server:
                 self._slots[i].put(frame)
             for i in resigned:
                 del self._slots[i]
+            if self._ended is not None:  # once every LP has its refusal
+                self._authority.refusal = self._ended
 
     def _watching(self) -> None:
         """Log a stall once no request has been served for `diag_s`."""

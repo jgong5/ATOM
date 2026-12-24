@@ -6,10 +6,10 @@ simulated deployment's run file does.
 
 The planted pieces are `test_deploy_sh`'s, its `compass` instance standing in
 for `compass record`, and a prefix that stands in for `ssh <node>`: it passes
-its words through a shell again, and a signal to it does not reach them. It
-can run its command late, whether or not it is still there
-(`PLANTED_ON_DELAY`), or hang instead of running the start or the stop
-(`PLANTED_ON_HANG`).
+its words through a shell again, in a session of its own as another node's is,
+and a signal to it, or to its process group, does not reach them. It can run
+its command late, whether or not it is still there (`PLANTED_ON_DELAY`), or
+hang instead of running the start or the stop (`PLANTED_ON_HANG`).
 """
 
 import json
@@ -20,8 +20,17 @@ import time
 from pathlib import Path
 
 import platforms
+import psutil
 import pytest
-from test_deploy_sh import INSTANCE, ROUTER_ARGS, _until, argv, planted  # noqa: F401
+from test_deploy_sh import (  # noqa: F401
+    INSTANCE,
+    ROUTER_ARGS,
+    STOPPED_FIRST,
+    _end,
+    _until,
+    argv,
+    planted,
+)
 from test_memory_readings import DOCUMENT
 
 ON = """\
@@ -33,7 +42,7 @@ trap 'exit 143' TERM
 case "$1:${PLANTED_ON_HANG-}" in
 bash:start | kill:kill) sleep 100 & wait $! ;;
 esac
-sh -c "sleep ${PLANTED_ON_DELAY:-0}; $*" &
+setsid sh -c "sleep ${PLANTED_ON_DELAY:-0}; $*" &
 wait $!
 """
 
@@ -316,6 +325,34 @@ def test_a_stop_before_the_decode_wrote_its_pid_still_reaches_it_there(
     assert _gone(pid)
 
 
+def test_a_stop_as_a_prefix_is_launched_waits_for_its_instance_and_ends_it(
+    tmp_path, planted, on  # noqa: F811
+):
+    """The SIGTERM comes before the script keeps the prefix's id, 2 s or so
+    before the command the prefix runs starts and writes its own."""
+    env, _ = planted
+    (tmp_path / "bash_env").write_text(STOPPED_FIRST)
+    env |= {"BASH_ENV": str(tmp_path / "bash_env"), "PLANTED_KEEP": "pids[i]=$!"}
+    env |= {"PLANTED_KEPT": str(tmp_path / "kept"), "PLANTED_ON_DELAY": "3"}
+    words = argv(tmp_path, ["--gpu", "0,1"])
+    words[3] = "record"
+    at = words.index("--prefill") + 1
+    words[at:at] = ["--on", on]
+    d = tmp_path / "d"
+    script = subprocess.Popen(words, env=env, cwd=tmp_path)
+    try:
+        rc = script.wait(timeout=300)
+    finally:
+        # One the script left behind starts late, and is ended here.
+        deadline = time.monotonic() + 60
+        while not (d / "prefill.pid").exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        left = _end(script, d)
+
+    assert rc == -signal.SIGTERM
+    assert (d / "prefill.pid").exists() and left == []
+
+
 def test_a_prefix_that_never_starts_the_decode_fails_in_prefix_s(
     tmp_path, planted, on  # noqa: F811
 ):
@@ -400,8 +437,10 @@ if name == "decode" and "PLANTED_LEAVES" in os.environ:
 
 def _events(tmp_path, env, words, stop="sigterm") -> tuple[int, list[str], str]:
     """Run deploy.sh `words` on the planted instance with EVENTS before it,
-    stop it by SIGTERM, or by its router leaving; its status, events and stderr."""
-    events = tmp_path / "events"
+    stop it by SIGTERM, to it or, twice, to its process group, or by its router
+    leaving, or the prefill's prefix alone, as a dropped ssh does; its status,
+    events and stderr. Fails if it leaves an instance running."""
+    d, events = tmp_path / "d", tmp_path / "events"
     (tmp_path / "instance.py").write_text(EVENTS + INSTANCE)
     env = {**env, "PLANTED_EVENTS": str(events)}
     if stop == "router leaves":
@@ -413,29 +452,49 @@ def _events(tmp_path, env, words, stop="sigterm") -> tuple[int, list[str], str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
-    _until(tmp_path / "d" / "server.json", script)
+    try:
+        _until(d / "server.json", script)
 
-    if stop == "sigterm":
-        script.send_signal(signal.SIGTERM)
-    else:
-        (tmp_path / "leave").write_text("router: gone")
-    _, err = script.communicate(timeout=120)
+        if stop == "sigterm":
+            script.send_signal(signal.SIGTERM)
+        elif stop == "group sigterm":
+            os.killpg(script.pid, signal.SIGTERM)
+            _until(events, script)  # the first instance signalled is stopping
+            os.killpg(script.pid, signal.SIGTERM)
+        elif stop == "prefix drops":
+            prefill = psutil.Process(int((d / "prefill.pid").read_text()))
+            next(p for p in prefill.parents() if p.ppid() == script.pid).terminate()
+        else:
+            (tmp_path / "leave").write_text("router: gone")
+        _, err = script.communicate(timeout=120)
+    finally:
+        left = _end(script, d)
+    assert left == [], (script.returncode, events.read_text(), err)
     return script.returncode, events.read_text().splitlines(), err
 
 
 @pytest.mark.parametrize(
     "elsewhere, stop",
-    [("decode", "sigterm"), ("prefill", "sigterm"), ("decode", "router leaves")],
+    [
+        ("decode", "sigterm"),
+        ("prefill", "sigterm"),
+        ("decode", "group sigterm"),
+        ("prefill", "group sigterm"),
+        ("decode", "router leaves"),
+        ("prefill", "prefix drops"),
+    ],
 )
 def test_a_record_signals_the_decode_only_once_the_prefill_has_left(
     tmp_path, planted, on, elsewhere, stop  # noqa: F811
 ):
     """A real decode stopped while the prefill runs could deregister the KV
-    memory the prefill still writes into. Whether the deployment is stopped or
-    a process of it leaves first, and whichever side runs through the prefix,
-    the decode's SIGTERM comes after the prefill's exit, which its server's
-    stop puts 3 s after its SIGTERM; the prefill is signalled once."""
+    memory the prefill still writes into. Whether the deployment is stopped, by
+    a signal to it or to its process group, or a process of it leaves first,
+    and whichever side runs through the prefix, the decode's SIGTERM comes after
+    the prefill's exit, which its server's stop puts 3 s after its SIGTERM;
+    each instance is signalled once, and has left once the script has."""
     env, _ = planted
     env["PLANTED_STOP_S_prefill"] = "3"
     words = argv(tmp_path, ["--gpu", "0,1"])
@@ -445,7 +504,9 @@ def test_a_record_signals_the_decode_only_once_the_prefill_has_left(
 
     rc, events, err = _events(tmp_path, env, words, stop)
 
-    assert rc == (0 if stop == "sigterm" else 1), err
+    assert rc == (0 if "sigterm" in stop else 1), (events, err)
+    for out in ("", "prefill", "decode"):
+        assert (tmp_path / "d" / out / "run.json").exists()
     assert events == [
         "prefill SIGTERM",
         "prefill exit",

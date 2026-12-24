@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
-from test_drive_runfile import host_laws, step_linear
+from test_drive_runfile_measured import host_laws, step_linear
 from test_fit_steps import planted_roots  # noqa: F401  autouse
 from test_key_index_cache_dtype import QWEN
 from test_key_index_cache_dtype import served as built

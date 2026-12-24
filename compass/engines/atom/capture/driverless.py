@@ -641,6 +641,18 @@ def group(tp: int, dp: int, pp: int = 1, stage: int = 0, pcp: int = 1) -> dict:
     coordinator.fused_allreduce_rmsnorm_quant_per_group = (
         fused_allreduce_rmsnorm_quant_per_group
     )
+    gather = coordinator.all_gather
+
+    def all_gather(self, input_, use_custom=False, dim=-1):
+        # aiter takes its custom all-gather on a group with no communicator to
+        # ask, as a capture's is: the NCCL path instead, which reaches
+        # `all_gather_into_tensor` below, for every caller (DeepSeek-V4.1's
+        # Engram TP gather, its mono decode's row gather), declared as
+        # `custom_to_nccl`.
+        custom = use_custom and self.device_communicator is not None
+        return gather(self, input_, use_custom=custom, dim=dim)
+
+    coordinator.all_gather = all_gather
 
     def all_gather_into_tensor(output, input, group=None, async_op=False):
         with _stand_in():
@@ -671,6 +683,7 @@ def group(tp: int, dp: int, pp: int = 1, stage: int = 0, pcp: int = 1) -> dict:
         "declined": ["device_communicator", "message_queue_broadcaster", "barrier"],
         "functional": ["all_gather_into_tensor", "broadcast", "all_to_all_single"],
         "communicator_checked_only": ["fused_allreduce_rmsnorm_quant_per_group"],
+        "custom_to_nccl": ["all_gather"],
         "own_verdict": ["group_max"],
     }
 

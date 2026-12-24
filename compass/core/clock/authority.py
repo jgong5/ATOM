@@ -822,7 +822,9 @@ class ClockAuthority:
         a ``PROMISE`` makes them alone, with its send log, and gets no reply.
         `floor` is a TAR's or NER's send floor: no message on a covered
         channel out of `lp` departs before it until a trigger is released to
-        `lp`; ``None`` states none. A member states its own, and the LP's is
+        `lp`; ``None`` states none. A trigger sent ahead of `lp` that its
+        steps have not reached is one it has not seen yet: the floor in force
+        is no later than its arrival. A member states its own, and the LP's is
         in force while every member's latest TAR or NER states one.
         Returns the replies made due, as ``(lp, G, released)`` in the order
         issued, where ``released`` maps each channel into that LP to its newly
@@ -911,6 +913,11 @@ class ClockAuthority:
         if kind in (TAR, NER):
             if floor is not None:
                 floor = _seconds(floor, False, "the send floor of {}", lp)
+                # A trigger sent ahead and not yet reached: the LP has not
+                # seen it, and may send from its arrival on.
+                ahead = self._ahead.get(lp, {})
+                for name in self._triggers[lp]:
+                    floor = min([floor, *ahead.get(name, {}).values()])
             if member is not None:
                 # A group's floor is in force while every member's latest TAR
                 # or NER states one: the least of them.

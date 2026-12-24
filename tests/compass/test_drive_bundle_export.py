@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import platforms
 import pytest
-from test_drive_runfile import host_laws, step_linear
+from test_drive_runfile_measured import host_laws, step_linear
 from test_memory_readings import DOCUMENT, publish_readings
 from test_run_lacking import COVERED, checked, served
 from test_run_measured_acceptance import mtp

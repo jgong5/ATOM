@@ -217,10 +217,33 @@ def _frontend(run: dict) -> None:
         return await serve(app, *args, **kwargs)
 
     core_client.get_engine_zmq_bind_addresses = get_engine_zmq_bind_addresses
+    client = core_client.AsyncMPClient
+    client._call_utility_async = _answered(client._call_utility_async)
     entry.serve_http = serve_http
     coordinator.DPCoordinator.__init__ = dp_coordinator_init
     coordinator.DPCoordinatorProc.run_coordinator = staticmethod(_coordinator)
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
+
+
+def _answered(call):
+    """vLLM's utility call `call`, raising once an engine core dies: vLLM leaves
+    it unanswered. The task that reads the engine cores' output ends only then."""
+
+    @functools.wraps(call)
+    async def answered(self, method, *args, engine):
+        self._ensure_output_queue_task()
+        reader = self.resources.output_queue_task
+        answer = asyncio.ensure_future(call(self, method, *args, engine=engine))
+        await asyncio.wait({answer, reader}, return_when=asyncio.FIRST_COMPLETED)
+        if not answer.done():
+            answer.cancel()
+            raise RuntimeError(
+                f"an engine core died before it answered {method}; its own error is "
+                "above"
+            )
+        return await answer
+
+    return answered
 
 
 def _tokenizer_term(run: dict) -> dict | None:
