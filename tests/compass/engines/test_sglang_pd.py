@@ -40,7 +40,7 @@ from compass.cost.memory.readings import MemoryRefusal
 from compass.engines.sglang import plugin, topology
 
 ROOT = Path(__file__).resolve().parents[3]
-MACHINE = json.loads((ROOT / "tests/compass/machines/mi355x-gpu40.json").read_text())
+MACHINE = json.loads((ROOT / "tests/compass/machines/mi355x-node1.json").read_text())
 READINGS = json.loads(
     (ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json").read_text()
 )
