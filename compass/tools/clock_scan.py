@@ -33,10 +33,11 @@ listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` or their
 `time.ctime`, `time.localtime`, `time.gmtime`, `time.asctime`, `time.strftime`)
 or `datetime.datetime`'s `now`, `utcnow` or `today` (the datetime shim's three),
 it runs only when a def is called, and the chain of names it is called through
-reaches a listed name before an alias bound at import. A listed name counts only where it resolves to the module's
-own global, the one `install` rebinds. A listed module hands out whichever clock is current when
-the attribute is read, so a clock read off it counts only when it is read at
-the call. Anything else is unhooked: the CPU clocks, which the shim keeps real;
+reaches a listed name before an alias bound at import. A listed name counts only
+where it resolves to the module's own global, the one `install` rebinds. A listed
+module hands out whichever clock is current when the attribute is read, so a clock
+read off it counts only when it is read at the call. Anything else is unhooked:
+the CPU clocks, which the shim keeps real;
 `clock_gettime`, whose clock is its argument; `datetime.date.today`, as the
 datetime shim's `date` is the standard one; a calendar read bound by `from time
 import ctime`, which the installer has no reader for; a read that runs at
