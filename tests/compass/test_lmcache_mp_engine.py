@@ -21,8 +21,10 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import test_vertical_slice
@@ -54,7 +56,6 @@ from test_vertical_slice import (
 )
 
 from atom.compass import run as compass_run
-from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.clock_transport import connect, serve
 from atom.compass.kv.connector import WRITE_REQ_KEY, SimulatedKVConnector
 from atom.compass.kv.lmcache_mp import LMCacheMPShell
@@ -73,9 +74,11 @@ from atom.kv_transfer.offload.metadata import (
     SaveSpec,
 )
 from atom.kv_transfer.offload.mp import native_state_worker, transfer
+from atom.model_engine.engine_core import EngineCore
 from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
-from atom.utils import clock, forward_context
+from atom.utils import clock, envs, forward_context
 from atom.utils.distributed import utils as dist_utils
+from compass.core.clock import LpId
 from compass.tools.drive.gpu import smi_gpus
 from tests.compass.held_ports import held_ports
 
@@ -108,10 +111,19 @@ class Engine:
     and an authority served here; every other LP idles. With `pd`, the engine
     is the prefill side of a prefill-decode run, its connector a `multi` of
     `compass` and `lmcache_mp`. `blocks` is the block manager the shell binds,
-    and `image` the state image its runner published beside a chunk's block."""
+    and `image` the state image its runner published beside a chunk's block.
+    The first `busy` other LPs, the frontend first, hold the clock instead."""
 
     def __init__(
-        self, tmp_path, monkeypatch, tp=1, pd=False, blocks=None, image=0, **entry
+        self,
+        tmp_path,
+        monkeypatch,
+        tp=1,
+        pd=False,
+        blocks=None,
+        image=0,
+        busy=0,
+        **entry,
     ) -> None:
         monkeypatch.setattr(clock, "_installed", None)
         monkeypatch.setattr(dist_utils, "LP_OF_RANK", None)
@@ -120,9 +132,7 @@ class Engine:
             run |= {"router_s": 2.0**-12, "kv_write_req_s": 2.0**-10}
             run["kv_link"] = "inter_node"
         table = compass_run.channel_table(run)
-        self.served = serve(
-            ClockAuthority(table, bound_s=run["bound_s"]), "tcp://127.0.0.1:0"
-        )
+        self.served = serve(compass_run._RecordingAuthority(run), "tcp://127.0.0.1:0")
         run["clock_endpoint"] = self.served.endpoint
         (tmp_path / "run.json").write_text(json.dumps(run))
         monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
@@ -154,7 +164,7 @@ class Engine:
             for lp in table.registry.ids()
             if lp.name not in (me, "lmcache")
         ]
-        for conn in self.idle:
+        for conn in self.idle[busy:]:
             conn.send(("NER", math.inf, [], math.inf))
         with compass_run.engine(self.config):
             self.shell = KVConnectorFactory.create_connector(self.config, "scheduler")
@@ -197,8 +207,8 @@ class Engine:
     def finish(self) -> list:
         """Idle to the run's end; LP lmcache's refusals."""
         try:
-            while self.rt.next_event(math.inf) != math.inf:
-                pass
+            while self.rt.in_run:
+                self.rt.next_event(math.inf)
             assert self.proc.wait(120) == 0
         finally:
             if self.proc.poll() is None:
@@ -293,6 +303,70 @@ NATIVE_BLOCKS = SimpleNamespace(
         )
     ),
 )
+
+
+@pytest.mark.parametrize("sent_ahead", [False, True])
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_stop_in_a_lookup_ends_the_step_with_the_reply_it_released(
+    tmp_path, monkeypatch, factory, sent_ahead, answered
+):
+    engine = Engine(tmp_path, monkeypatch, busy=1, lookup_s=[0.0, 0.0])
+    tier, rt, frontend = engine.shell._inner._impl, engine.rt, engine.idle[0]
+    copy = LATENCY_S + CHUNKS * engine.chunk_bytes / BANDWIDTH
+    asked = _at_step(IPC + copy + IPC) + 3 * STEP  # past the store of the prefix
+    # The frontend holds the clock from here to the stop. The lookup's last reply
+    # arrives two round trips and the server's time after `asked`: it is on its
+    # way under the later hold, and not yet sent under the other.
+    hold = asked + (2 * IPC + REQUEST_S if answered else 0.0)
+    frontend.send(("TAR", hold, [], math.inf))
+    engine.build(_save("r0"))
+    while rt.now < asked - STEP / 2:
+        engine.step()
+
+    def stop():  # as a stopped frontend ends every LP's run
+        frontend.recv()
+        until = time.monotonic() + 30
+        while answered and ("lmcache->engine:lookup#dp0", 1) not in rt.unreleased:
+            assert time.monotonic() < until, "the server never sent its last reply"
+            time.sleep(0.01)
+        time.sleep(0.5)
+        stopped.append(time.monotonic())
+        frontend.send(("TAR", math.inf, [], math.inf))
+
+    hits, stopped = [], []
+
+    def schedule():
+        seq = SimpleNamespace(
+            id="r1",
+            token_ids=TOKENS,
+            num_prompt_tokens=len(TOKENS),
+            num_cached_tokens=0,
+        )
+        hits.append(tier._fresh_tier_lookup(seq, "r1"))
+        return MagicMock(req_ids=["r1"], connector_meta_output=None), {"r1": seq}
+
+    said = {"refused_commands": [], "priced_steps": {}, "predicted_memory": {}}
+
+    def call_func(name, *args, wait_out=False):
+        assert name != "forward", f"a forward after the stop, on {hits}"
+        return said[name]
+
+    core = MagicMock(kv_transfer_enabled=False, step_hooks=[], pp_size=1)
+    core.runner_mgr = SimpleNamespace(call_func=call_func)
+    core.scheduler = MagicMock(schedule=schedule, engine_stats=None, kv_connector=None)
+    with compass_run.engine_loop(core):
+        if sent_ahead:
+            assert tier._lookup_client.submit(list(TOKENS), "r1")
+        threading.Thread(target=stop, daemon=True).start()
+        EngineCore._process_engine_step_inner(core)
+    # `CoreManager.close` kills an engine that takes longer.
+    assert time.monotonic() - stopped[0] < envs.ATOM_SHUTDOWN_TIMEOUT_S
+    assert [hit or 0 for hit in hits] == [CHUNKS * CHUNK if answered else 0]
+    core.scheduler.metrics.record_forward.assert_not_called()
+    record = Path(engine.run["out_dir"], compass_run.LP_FILE.format("engine"))
+    hand_in = json.loads(record.read_text())
+    assert hand_in["refusals"] == [] and compass_run.ENDED_MID_STEP in hand_in
+    assert engine.finish() == {"refusals": []}
 
 
 def test_a_native_state_rank_saves_on_its_channel_and_loads_with_its_restore(

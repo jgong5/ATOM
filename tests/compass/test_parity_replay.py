@@ -388,7 +388,8 @@ def test_a_worker_that_replays_past_its_record_names_why_in_the_engine_hand_in(
     monkeypatch.setattr(clock, "_installed", engine)
     compass_run.runner(r, META_8B)
 
-    with pytest.raises(SystemExit), compass_run.engine_loop(SimpleNamespace()):
+    core = SimpleNamespace(runner_mgr=SimpleNamespace(call_func=None))
+    with pytest.raises(SystemExit), compass_run.engine_loop(core):
         with pytest.raises(RunnerRefusal):
             for _ in "abc":
                 r.forward(decode(B37))
@@ -416,7 +417,8 @@ def test_an_earlier_runs_raised_file_is_not_read_into_this_runs_end(
         compass_run.ENGINE, compass_run.channel_table(run), None
     )
     monkeypatch.setattr(clock, "_installed", engine)
-    with pytest.raises(SystemExit), compass_run.engine_loop(SimpleNamespace()):
+    core = SimpleNamespace(runner_mgr=SimpleNamespace(call_func=None))
+    with pytest.raises(SystemExit), compass_run.engine_loop(core):
         raise SystemExit()
     hand_in = tmp_path / compass_run.LP_FILE.format(compass_run.ENGINE.name)
     assert json.loads(hand_in.read_text())["refusals"] == [
