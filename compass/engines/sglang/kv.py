@@ -340,9 +340,9 @@ class Manager(BaseKVManager):
         self.update(room, KVPoll.WaitingForInput)
 
     def _on_abort(self, room: int, peer: int, generation: int | None) -> None:
-        # A request prefill has not seen yet fails as it comes, where Mooncake
-        # leaves it to its bootstrap timeout.
-        if self.status.get(room) != KVPoll.Success:
+        # A room that is unknown or done is left alone, as in SGLang: a request
+        # that comes after its abort fails at its bootstrap timeout.
+        if self.status.get(room) not in (None, KVPoll.Success):
             self.fail(room)
         self.tell(
             peer, "abort_ack", room, generation, at=self.ends.get(room, -math.inf)
