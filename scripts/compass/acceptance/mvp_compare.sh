@@ -45,8 +45,8 @@ run_in() { docker exec -w / "$gpu" "$@"; }
 run_in python3 -m pip uninstall -q -y compass-harness compass-sim
 run_in python3 -c 'import importlib.util as u, sys; sys.exit(u.find_spec("compass") is not None or u.find_spec("compass_harness") is not None)' ||
     { echo "mvp_compare: $gpu still imports compass" >&2; exit 92; }
-# Past the positions its rope covers, a real forward reads outside the rotary cache
-# and faults the GPU.
+# Past the positions its rope covers, a real
+# forward reads outside the rotary cache and faults the GPU.
 run_in python3 -c 'import json, sys
 c = json.load(open(sys.argv[1] + "/config.json"))
 r = c.get("rope_scaling") or {}
@@ -79,17 +79,13 @@ port=$(compass_held_port)
 mvp_server "$engine" "$model" "$port" "$@" >server.log 2>&1 &
 server=$!
 trap 'kill -- -$server >>kill.log 2>&1' EXIT
-# warm ADDRESS MODEL RANKS SECONDS: sends the server at ADDRESS the first
-# forwards of its RANKS DP ranks, which take requests in turn. SGLang builds an
-# attention kernel at the first prefill of its kind, and has two kinds: many
-# tokens, and the one token left when the prompt is cached. So each rank gets
-# the prompt twice. No chat prompt starts with it.
+# warm ADDRESS MODEL RANKS SECONDS: sends the server at ADDRESS two requests for
+# each of its RANKS DP ranks, which take them in turn. SGLang builds one attention
+# kernel at the first prefill of many tokens and one at the first of a single
+# token, as a cached prompt leaves. No chat prompt starts with this one.
 warm() {
-    local i
-    for ((i = 0; i < 2 * $3; i++)); do
-        curl -sSf -m "$4" "http://$1/v1/completions" -H "Content-Type: application/json" -d "{\"model\": \"$2\",
-            \"prompt\": \"$(printf 'warm %.0s' {1..64})\", \"max_tokens\": 8, \"ignore_eos\": true}" || return 1
-    done
+    curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$((2 * $3))]" -H "Content-Type: application/json" \
+        -d "{\"model\": \"$2\", \"prompt\": \"$(printf 'warm %.0s' {1..64})\", \"max_tokens\": 8}"
 }
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
 for ((i = 0; i < wait_s; i++)); do
