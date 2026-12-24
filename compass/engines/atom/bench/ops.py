@@ -2315,8 +2315,12 @@ class Stub:
             return statistics.median(times) * len(calls)
 
         try:
-            for unit in units:  # once eager: the side stream's scratch, uncaptured
-                run(unit)
+            # once eager on the capture stream, as `_replay` warms a call: each
+            # stream's scratch, Mega-MHC's among them, grown outside a capture
+            capture.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(capture):
+                for unit in units:
+                    run(unit)
             torch.cuda.synchronize()
             rounds = []
             for _ in range(SEQUENCE_ROUNDS):
