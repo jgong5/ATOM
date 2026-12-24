@@ -78,7 +78,7 @@ def test_a_log_with_no_pool_line_adds_nothing_and_says_so(tmp_path):
 def test_a_callers_own_pool_flag_is_refused_only_under_a_recorded_log(tmp_path):
     log = tmp_path / "router.log"
     log.write_text(POOL)
-    refusal = "compass_sim_router_refusal 0 --policy random --backend atom --prepare-workers 8"
+    refusal = "compass_sim_router_refusal 0 atom --policy random --backend atom --prepare-workers 8"
     assert "the recorded router's prepare pool" in _bash(refusal, log).stdout
     assert _bash(refusal).stdout == ""
 
@@ -103,7 +103,7 @@ def test_both_router_kinds_launch_on_the_bounds_each_flag_once(tmp_path, lp, rec
     log = tmp_path / "router.log"
     log.write_text(POOL)
     log = log if recorded else None
-    assert _bash(f"compass_sim_router_refusal {lp} {RECIPE}", log).stdout == ""
+    assert _bash(f"compass_sim_router_refusal {lp} atom {RECIPE}", log).stdout == ""
     launched = RECIPE.split() + _bounds(log)
     flags = [w for w in launched if w.startswith("--")]
     assert len(flags) == len(set(flags)), launched
@@ -119,9 +119,37 @@ def test_a_callers_own_queue_capacity_is_refused(tmp_path, lp, recorded, words):
     log = tmp_path / "router.log"
     log.write_text(POOL)
     refusal = _bash(
-        f"compass_sim_router_refusal {lp} {RECIPE} {words}", log if recorded else None
+        f"compass_sim_router_refusal {lp} atom {RECIPE} {words}",
+        log if recorded else None,
     )
     assert refusal.stdout == (
         "the router's arguments carry --prepare-queue-capacity, the prepare queue the script sizes"
         " for a simulated router\n"
     )
+
+
+CONNECTOR = "--vllm-kv-connector"
+
+
+@pytest.mark.parametrize(
+    "backend, words, asks",
+    [
+        ("atom", "--backend atom", None),
+        ("atom", "--backend vllm", "--backend atom"),
+        ("sglang", "--backend sglang", None),
+        ("sglang", "--backend atom", "--backend sglang"),
+        ("sglang", "", "--backend sglang"),
+        ("vllm", f"--backend vllm {CONNECTOR} moriio-read", None),
+        ("vllm", f"--backend vllm {CONNECTOR}=moriio-read", None),
+        ("vllm", "--backend vllm", f"{CONNECTOR} moriio-read"),
+        ("vllm", f"--backend vllm {CONNECTOR} mooncake", f"{CONNECTOR} moriio-read"),
+        ("vllm", f"--backend atom {CONNECTOR} moriio-read", "--backend vllm"),
+    ],
+)
+def test_a_simulated_router_takes_only_the_dispatch_of_the_engine_it_serves(
+    backend, words, asks
+):
+    refusal = _bash(
+        f"compass_sim_router_refusal 0 {backend} --policy random {words}"
+    ).stdout
+    assert refusal.endswith(f": give {asks}\n") if asks else refusal == ""

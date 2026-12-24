@@ -661,7 +661,10 @@ def test_each_arm_s_router_takes_compass_s_flags_then_its_arm_s_words(tmp_path):
     }
     # deploy.sh run's router refusals pass each, as LP router, which B's runs.
     for name, end in ends.items():
-        assert _bash(f"compass_sim_router_refusal 1 {shlex.join(end[2:])}").stdout == ""
+        assert (
+            _bash(f"compass_sim_router_refusal 1 atom {shlex.join(end[2:])}").stdout
+            == ""
+        )
         print(name, shlex.join(end))
     # Common giving A's words, arm B sets them apart and is refused by name.
     given["common"]["router"] = ARMS["A"]

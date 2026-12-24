@@ -3,11 +3,17 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 #
-# mvp.sh vllm|sglang tp1|tp2|dp2: the engine serving Qwen3-8B under a
-# simulated run, in its container with no GPU, every step priced by the step
-# roofline: the run's authority and the serve, driven by aiperf under
-# compass-harness, twice; then the step tables compared and the engine's
-# installed source scanned for clock reads the adapter does not hook.
+# mvp.sh vllm|sglang tp1|tp2|dp2|pd [tp1|tp2|dp2|dp1dp2]: the engine serving
+# Qwen3-8B under a simulated run, in its container with no GPU, every step
+# priced by the step roofline: the run's authority and the serve, driven by
+# aiperf under compass-harness, twice; then the step tables compared and the
+# engine's installed source scanned for clock reads the adapter does not hook.
+#
+# `pd` serves a prefill and a decode server behind atomesh, both at the width
+# the third argument names, or at DP1 and DP2 for `dp1dp2`; without one, the
+# four in turn, each printing its own line, and exits 0 only when all did. It
+# takes ATOMESH, an atomesh executable on this host, clean and with this tree's
+# router source.
 #
 # Runs on the docker host. The container is MVP_CONTAINER (default
 # compass_mvp_<engine>), made by mvp_env.sh when absent; one present must
@@ -29,15 +35,41 @@ equal=0 unhooked=?
 trap 'rc=$?; echo "MVP_RC=$rc DIGESTS_EQUAL=$equal UNHOOKED_TIME_READS=$unhooked"; exit $rc' EXIT
 # A stopped check is a failed one.
 trap "exit 143" TERM INT
-engine=${1:-} config=${2:-}
+engine=${1:-} config=${2:-} layout=${3:-}
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 root=$(cd "$here/../../.." && pwd)
 . "$here/mvp_serve.sh"
-mvp_width "$engine" "$config"
+usage_pd='|pd [tp1|tp2|dp2|dp1dp2]'
+# The width of each server: prefill's and decode's under pd.
+sides=("$config")
+if [ "$config" = pd ]; then
+    case $layout in
+    dp1dp2) sides=(tp1 dp2) ;;
+    '') sides=(tp1 tp1) ;;
+    *) sides=("$layout" "$layout") ;;
+    esac
+fi
+dps=()
+for side in "${sides[@]}"; do
+    mvp_width "$engine" "$side"
+    dps+=("$dp")
+done
 : "${MODEL:?MODEL names Qwen3-8B's directory}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
 name=${MVP_CONTAINER:-compass_mvp_$engine}
+if [ "$config" = pd ]; then
+    : "${ATOMESH:?ATOMESH names an atomesh executable on this host}"
+    if [ -z "$layout" ]; then
+        trap - EXIT # each layout prints its own line
+        rc=0
+        for layout in tp1 tp2 dp2 dp1dp2; do
+            echo "mvp: $engine pd $layout"
+            OUT=$out/$layout "$here/mvp.sh" "$engine" pd "$layout" || rc=1
+        done
+        exit $rc
+    fi
+fi
 run_in() { docker exec -w / "$name" "$@"; }
 
 [ -n "$(docker ps -aq --filter "name=^${name}\$")" ] || MVP_CONTAINER=$name "$here/mvp_env.sh" "$engine"
@@ -58,6 +90,19 @@ work=$(run_in mktemp -d /tmp/compass_mvp.XXXXXX)
 # A docker exec stopped leaves its processes running: every one of this check names
 # its directory.
 trap 'rc=$?; run_in pkill -f "$work" || true; run_in rm -rf "$work"; echo "MVP_RC=$rc DIGESTS_EQUAL=$equal UNHOOKED_TIME_READS=$unhooked"; exit $rc' EXIT
+if [ "$config" = pd ]; then
+    docker cp -q -L "$ATOMESH" "$name:$work/atomesh"
+    run_in "$work/atomesh" --version-verbose >"$out/atomesh_version.txt" 2>&1 ||
+        { echo "mvp: $ATOMESH does not run in $name, see $out/atomesh_version.txt" >&2; exit 1; }
+    built=$(sed -n 's/^ *Git Commit: *//p' "$out/atomesh_version.txt")
+    grep -q '^ *Git Status: *clean$' "$out/atomesh_version.txt" && [[ $built =~ ^[0-9a-f]{7,40}$ ]] ||
+        { echo "mvp: $ATOMESH was not built from a clean commit, see $out/atomesh_version.txt" >&2; exit 1; }
+    # The router's source, as `router_binary` in compass/engines/atom/run lists it.
+    git -C "$root/atom/mesh" diff --quiet "$built" -- . ../model_engine/zmq_protocol/engine_v1.proto \
+        ../entrypoints/grpc/atom_grpc.proto ||
+        { echo "mvp: the router source at $built, $ATOMESH's commit, is not this checkout's or not in it" >&2; exit 1; }
+    echo "mvp: atomesh built at $built"
+fi
 run_in mkdir "$work/model" "$work/traces"
 tar -C "$MODEL" --exclude='*.safetensors' --exclude='*.bin' --exclude='*.pt' --exclude='*.pth' -c . |
     docker exec -i "$name" tar -C "$work/model" -x
@@ -65,7 +110,7 @@ head -n "${SESSIONS:-1}" "$TRACES" |
     docker exec -i "$name" awk -v d="$work/traces" '{f = sprintf("%s/%05d.json", d, NR - 1); print > f; close(f)}'
 
 docker exec -i -w / "$name" python3 - "$here/roofline_nogpu/mi308x.json" "$here/roofline_nogpu/readings.json" \
-    "$engine" "$dp" "$tp" "$work/run.json" <<'EOF'
+    "$engine" "$tp" "$work/run.json" "${dps[@]}" <<'EOF'
 import json, sys, tempfile
 
 from compass.cost.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
@@ -73,29 +118,41 @@ from compass.cost.artifacts.naming import Topology, member_name
 from compass.cost.spec.fit_device import assumed_entry
 from compass.cost.spec.layers import composed, datasheet
 
-template, readings, engine, dp, tp, out = sys.argv[1:]
+template, readings, engine, tp, out, *dps = sys.argv[1:]
 spec = json.load(open(template))
 with tempfile.TemporaryDirectory() as empty:  # no store: the committed copy
     key, document, _, where = assumed_entry(ArtifactStore(empty), "MI355X", "disabled")
 machine = composed(datasheet(spec.pop("device")), key, document, source=where)
 held = json.load(open(readings))
 held["key"] |= keyed_platform(Kind.MEMORY_READINGS, machine_platform(machine))
-# The readings are TP1's; each rank of a wider serve takes a copy of them.
+# The readings are TP1's; each rank of a wider serve, or of a pair's servers,
+# takes a copy of them.
 (member,) = held["members"].values()
-ranks = Topology(dp=int(dp), tp=int(tp)).ranks()
+ranks = [r for dp in dps for r in Topology(dp=int(dp), tp=int(tp)).ranks()]
 held["members"] = {member_name("readings", rank, "json"): member for rank in ranks}
 spec |= {
     "engine": engine,
     # Neither adapter writes a run summary to mark a refused step in.
     "on_refusal": "abort",
-    "data_parallel_size": int(dp),
+    "data_parallel_size": int(dps[0]),
     "machine": machine.echo(),
     "memory_readings": [held | {"law": readings}],
 }
+if len(dps) == 2:
+    # The hops are stated, not measured.
+    spec |= {
+        "kv_link": "intra_node",
+        "router_s": 2e-4,
+        "router_in_s": 5e-5,
+        "kv_write_req_s": 5e-5,
+        "prefill_data_parallel_size": int(dps[0]),
+        "decode_data_parallel_size": int(dps[1]),
+    }
 json.dump(spec, open(out, "w"), indent=1)
 EOF
 
-# One run, in the container: ROOT ENGINE DIR WORK WAIT_S DURATION_S WIDTH...
+# One run, in the container: ROOT ENGINE DIR WORK WAIT_S DURATION_S CONFIG, or
+# PREFILL_CONFIG DECODE_CONFIG for a pair behind atomesh.
 serve=$(
     cat <<'EOF'
 set -u
@@ -106,41 +163,67 @@ shift 6
 mkdir "$dir" && cd "$dir"
 clock=$(compass_held_port) port=$(compass_held_port)
 export ATOM_COMPASS_RUN=$dir/run.json ATOM_COMPASS_CLOCK_ENDPOINT=tcp://127.0.0.1:$clock
+servers=(server) ports=("$port") kv=()
+if (($# == 2)); then
+    servers=(prefill decode) ports=("$(compass_held_port)" "$(compass_held_port)")
+    # A read-done port for each pair of a decode and a prefill rank.
+    pairs=1
+    for config; do mvp_width "$engine" "$config" && pairs=$((pairs * dp)); done
+    [ "$engine" != vllm ] || kv=("tcp://127.0.0.1:$(compass_held_port $pairs)")
+fi
 # The run is one client run: its end is the run's finish, where the step table
 # is written and every process leaves.
 python3 -c 'import json, sys
 run = json.load(open(sys.argv[1]))
 run |= {"out_dir": sys.argv[2], "clock_endpoint": sys.argv[3], "client_runs": 1}
-json.dump(run, open(sys.argv[2] + "/run.json", "w"))' "$work/run.json" "$dir" "$ATOM_COMPASS_CLOCK_ENDPOINT"
+run |= zip(["kv_read_done_address"], sys.argv[4:])
+json.dump(run, open(sys.argv[2] + "/run.json", "w"))' "$work/run.json" "$dir" "$ATOM_COMPASS_CLOCK_ENDPOINT" "${kv[@]}"
+declare -A pid
 python3 -m compass.tools.authority --compass-run "$ATOM_COMPASS_RUN" \
-    --compass-clock-endpoint "$ATOM_COMPASS_CLOCK_ENDPOINT" >auth.log 2>&1 &
-auth=$!
-[ "$engine" != vllm ] || set -- --worker-cls compass.engines.vllm.runner.Worker "$@"
-mvp_server "$engine" "$work/model" "$port" "$@" >server.log 2>&1 &
-server=$!
-trap 'kill -- -$server $auth >>kill.log 2>&1' EXIT
-# waited PID S: PID has left within S seconds.
-waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
-for ((i = 0; i < wait_s; i++)); do
-    grep -q "Application startup complete" server.log && break
-    kill -0 $server >>kill.log 2>&1 || break
-    sleep 1
+    --compass-clock-endpoint "$ATOM_COMPASS_CLOCK_ENDPOINT" >authority.log 2>&1 &
+pid[authority]=$!
+trap 'for s in "${servers[@]}"; do kill -- "-${pid[$s]}"; done >>kill.log 2>&1
+    kill ${pid[authority]} ${pid[router]:-} >>kill.log 2>&1' EXIT
+workers=()
+for i in "${!servers[@]}"; do
+    s=${servers[i]} side=()
+    mvp_width "$engine" "${@:i+1:1}"
+    (($# == 1)) || mvp_side "$engine" "$s" "${ports[i]}"
+    [ "$engine" != vllm ] || side+=(--worker-cls compass.engines.vllm.runner.Worker)
+    mvp_server "$engine" "$work/model" "${ports[i]}" "${side[@]}" "${width[@]}" >"$s.log" 2>&1 &
+    pid[$s]=$!
 done
-grep -q "Application startup complete" server.log || { echo "mvp: no server in $dir after $i s" >&2; exit 1; }
+serving() { for s in "${servers[@]}"; do grep -q "Application startup complete" "$s.log" || return 1; done; }
+mvp_up "$wait_s" serving "${servers[@]}" authority || exit 1
+if (($# == 2)); then
+    mvp_router_flags "$engine"
+    why=$(compass_sim_router_refusal 1 "$engine" "${router[@]}")
+    [ -z "$why" ] || { echo "mvp: $why" >&2; exit 2; }
+    # The router is LP `router`, as pd_sim.sh starts it, with one worker a side.
+    lp=$(python3 -c 'import json, sys
+import compass.engines
+from compass.core.clock import LpId
+table, _ = compass.engines.topology(json.load(open(sys.argv[1])))
+print(json.dumps({c.name: table.lookahead(c.name) for c in table.channels_from(LpId("router"))}))' run.json) || exit 1
+    ATOM_COMPASS_SEED=20260707 ATOM_COMPASS_ROUTER_LOOKAHEADS=$lp ATOM_COMPASS_ROUTER_WORKERS={} \
+        ATOM_COMPASS_ROUTER_ORDER="[[\"http://127.0.0.1:${ports[0]}\", 0], [\"http://127.0.0.1:${ports[1]}\", 0]]" \
+        mvp_router "$work/atomesh" "$port" "${COMPASS_SIM_ROUTER_BOUNDS[@]}" \
+        --prometheus-port "$(compass_held_port)" >router.log 2>&1 &
+    pid[router]=$!
+    routing() { curl -sf --max-time 10 "http://127.0.0.1:$port/v1/models" >>kill.log 2>&1; }
+    mvp_up "$wait_s" routing router "${servers[@]}" authority || exit 1
+fi
 mvp_aiperf "$work/model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -m aiperf >aiperf.log 2>&1
 rc=$?
-waited $server "$wait_s" || { echo "mvp: the server in $dir is up $wait_s s after aiperf" >&2; exit 1; }
-wait $server || rc=$((rc ? rc : $?))
-waited $auth "$wait_s" || { echo "mvp: the authority in $dir is up $wait_s s after aiperf" >&2; exit 1; }
-wait $auth || rc=$((rc ? rc : $?))
+mvp_left "$wait_s" "${servers[@]}" authority || rc=$((rc ? rc : $?))
 [ -f step_table.txt ] || { echo "mvp: no step table in $dir" >&2; rc=$((rc ? rc : 1)); }
 exit $rc
 EOF
 )
 for n in 1 2; do
     rc=0
-    run_in bash -c "$serve" serve "$root" "$engine" "$work/run$n" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" \
-        "${width[@]}" || rc=$?
+    run_in bash -c "$serve" mvp "$root" "$engine" "$work/run$n" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" \
+        "${sides[@]}" || rc=$?
     docker cp -q "$name:$work/run$n" "$out/"
     [ $rc = 0 ] || { echo "mvp: run $n exited $rc, see $out/run$n" >&2; exit $rc; }
 done
