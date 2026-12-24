@@ -19,7 +19,8 @@ Every process of the run, the authority and the SGLang server, reads:
 - `ATOM_COMPASS_RUN`: the run file. Its `engine` is `sglang`; its `machine` is
   the machine spec; its `memory_readings` holds one entry, whose member for
   each DP and TP rank sizes that rank's KV pool; its `data_parallel_size` is
-  the server's `--dp-size`. A prefill-decode run states more
+  the server's `--dp-size`; its `load_balance_method` is the server's
+  `--load-balance-method`, `round_robin` where absent. A prefill-decode run states more
   ("A prefill-decode run").
 - `ATOM_COMPASS_CLOCK_ENDPOINT`: the authority's endpoint, `tcp://host:port`.
 
@@ -44,10 +45,24 @@ processes, with an error naming every such target. An error in the adapter's
 `general` entry, such as an invalid run file, ends the server the same way, with
 its traceback; SGLang alone would log it and serve on without the hooks.
 
-A DP run dispatches round robin, SGLang's default `--load-balance-method` for
-a run that is not prefill-decode. The `total_requests` and `total_tokens`
-methods pick a rank from loads that the schedulers publish over shared memory,
-and no channel carries them, so a run refuses any other method.
+A DP run dispatches by the run file's `load_balance_method`: `round_robin`,
+SGLang's default for a run that is not prefill-decode, or `total_requests` or
+`total_tokens`, which pick a rank from the loads the schedulers publish. A server
+started with another `--load-balance-method` is refused, and so is a load-aware
+method at `data_parallel_size` 1 or in a prefill-decode run.
+
+Under a load-aware method each scheduler sends its loads to the DP controller
+over SGLang's ZMQ transport, which a run turns on
+(`SGLANG_LOAD_SNAPSHOT_USE_ZMQ`), in place of its default shared memory. So a
+load reaches the controller `ipc_s` after the scheduler publishes it, where
+shared memory shows it at once. The difference matters only where the controller
+reads within `ipc_s` of the publish, and it refreshes the loads it dispatches by at
+most once every 20 ms.
+SGLang's `DPBudget.update_budget` skips a load whose timestamp equals the last
+one it took from that rank. A second load a rank publishes at the same simulated
+time therefore changes nothing if the controller has already taken the first.
+SGLang only logs a load it cannot send or read, and goes on dispatching by the
+loads it has; under a run the server exits with an error.
 
 ## The simulated serve
 
@@ -77,7 +92,10 @@ on their own, so no LP has members. A scheduler sends its outputs through the
 detokenizer, and sends aborts, control replies and health-check answers to the
 frontend directly. Each hop's lookahead is the run file's `admission_s`,
 `ipc_s`, `ipc_out_s` or `stream_s`. The DP controller hands requests to the
-ranks as it dispatches.
+ranks as it dispatches. Under a load-aware `load_balance_method` each rank's
+scheduler also has a channel `load#dp<r>` to the controller at `ipc_s`. It is
+quiet: the controller reads a load at its next pass, and a load ends its idle
+wait only when no other message would.
 
 ## A prefill-decode run
 

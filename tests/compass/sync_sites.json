@@ -10375,6 +10375,18 @@
    "mechanism_why": "a read of this process's own status table, which cannot park"
   },
   {
+   "id": "compass/engines/sglang/plugin.py::_controller_loop::self.load_snapshot_reader.poll()::poll#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "_controller_loop",
+   "call": "self.load_snapshot_reader.poll",
+   "expr": "self.load_snapshot_reader.poll()",
+   "shape": "poll",
+   "peer": "process",
+   "why": "SGLang's reader takes, without blocking, every load the schedulers' messages released to the controller bring, once a pass of its loop",
+   "mechanism": "K5",
+   "mechanism_why": "the controller end of the load channels, received inline by the clock owner through `_recv`: it reads what has been released and never idles"
+  },
+  {
    "id": "compass/engines/sglang/plugin.py::_controller_loop::threading.Event().wait()::event_wait#0",
    "file": "compass/engines/sglang/plugin.py",
    "symbol": "_controller_loop",
@@ -10411,33 +10423,33 @@
    "mechanism_why": "after the run's end, outside the simulated window"
   },
   {
-   "id": "compass/engines/sglang/plugin.py::_sock_recv::socket.poll(0)::poll#0",
+   "id": "compass/engines/sglang/plugin.py::_recv::socket.poll(0)::poll#0",
    "file": "compass/engines/sglang/plugin.py",
-   "symbol": "_sock_recv",
+   "symbol": "_recv",
    "call": "socket.poll",
    "expr": "socket.poll(0)",
    "shape": "poll",
    "peer": "process",
-   "why": "the scheduler asks, on its event loop, whether a request from the frontend has been released to it; a zero bound never idles the loop",
+   "why": "the scheduler asks, on its event loop, whether a request has been released to it, and the DP controller, on its own, whether a request or a rank's load has; a zero bound never idles the loop",
    "mechanism": "K5",
-   "mechanism_why": "the scheduler end of the request channel, received inline by the clock owner: the poll reports a frame ready once the LP's clock passes its arrival"
+   "mechanism_why": "the receiving end of the request and load channels, received inline by the clock owner: the poll reports a frame ready once the LP's clock passes its arrival"
   },
   {
-   "id": "compass/engines/sglang/plugin.py::_sock_recv::socket.recv()::socket_recv#0",
+   "id": "compass/engines/sglang/plugin.py::_recv::socket.recv()::socket_recv#0",
    "file": "compass/engines/sglang/plugin.py",
-   "symbol": "_sock_recv",
+   "symbol": "_recv",
    "call": "socket.recv",
    "expr": "socket.recv()",
    "shape": "socket_recv",
    "peer": "process",
-   "why": "a channel's read: the scheduler takes a request its poll reported ready, and the detokenizer waits for the scheduler's next output",
+   "why": "a channel's read: the scheduler takes a request its poll reported ready, the DP controller a request or a rank's load, and the detokenizer waits for the scheduler's next output",
    "mechanism": "K5",
-   "mechanism_why": "the receive of the request and output channels, counted at the wait point and delivered once the LP's clock passes the frame's arrival"
+   "mechanism_why": "the receive of the request, load and output channels, counted at the wait point and delivered once the LP's clock passes the frame's arrival"
   },
   {
-   "id": "compass/engines/sglang/plugin.py::_sock_recv::socket.recv(flags=flags)::socket_recv#0",
+   "id": "compass/engines/sglang/plugin.py::_recv::socket.recv(flags=flags)::socket_recv#0",
    "file": "compass/engines/sglang/plugin.py",
-   "symbol": "_sock_recv",
+   "symbol": "_recv",
    "call": "socket.recv",
    "expr": "socket.recv(flags=flags)",
    "shape": "socket_recv",

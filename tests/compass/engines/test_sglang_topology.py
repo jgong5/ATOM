@@ -62,8 +62,14 @@ def test_tp_runs_declare_one_scheduler_lp(tmp_path, tp):
     }
 
 
-def test_dp2_declares_each_rank_and_the_controller(tmp_path):
-    table, members = compass.engines.topology(_run(tmp_path, data_parallel_size=2))
+@pytest.mark.parametrize(
+    "method", [None, "round_robin", "total_requests", "total_tokens"]
+)
+def test_dp2_declares_each_rank_and_the_controller(tmp_path, method):
+    more = {} if method is None else {"load_balance_method": method}
+    table, members = compass.engines.topology(
+        _run(tmp_path, data_parallel_size=2, **more)
+    )
     assert members is None
     assert {lp.name for lp in table.registry.ids()} == {
         "traffic",
@@ -73,7 +79,12 @@ def test_dp2_declares_each_rank_and_the_controller(tmp_path):
         "scheduler-dp1",
         "controller",
     }
-    assert _names(table) == BASE | {
+    loads = {f"scheduler-dp{r}->controller:load#dp{r}" for r in (0, 1)}
+    if method not in ("total_requests", "total_tokens"):
+        loads = set()
+    assert {name for name in _names(table) if table.quiet(name)} == loads
+    assert {table.channel(name).lookahead_s for name in loads} <= {HOPS["ipc_s"]}
+    assert _names(table) == BASE | loads | {
         "frontend->controller:request",
         *(f"controller->scheduler-dp{r}:request#dp{r}" for r in (0, 1)),
         *(f"scheduler-dp{r}->detokenizer:output#dp{r}" for r in (0, 1)),
@@ -81,8 +92,27 @@ def test_dp2_declares_each_rank_and_the_controller(tmp_path):
     }
 
 
-def test_a_dp2_request_runs_to_the_finish_under_the_recorder(tmp_path):
-    run = _run(tmp_path, data_parallel_size=2, client_runs=1)
+@pytest.mark.parametrize(
+    "more, match",
+    [
+        ({"load_balance_method": "shortest"}, "is shortest; .*only by round_robin, "),
+        *(
+            (more | {"load_balance_method": method}, f"is {method}: only a run of one")
+            for method in ("total_requests", "total_tokens")
+            for more in ({"data_parallel_size": 1}, {"router_s": 1e-3})
+        ),
+    ],
+)
+def test_a_dispatch_method_no_channel_serves_is_refused(tmp_path, more, match):
+    with pytest.raises(ValueError, match=match):
+        compass.engines.topology(_run(tmp_path, **{"data_parallel_size": 2} | more))
+
+
+@pytest.mark.parametrize("method", ["round_robin", "total_requests"])
+def test_a_dp2_request_runs_to_the_finish_under_the_recorder(tmp_path, method):
+    run = _run(
+        tmp_path, data_parallel_size=2, client_runs=1, load_balance_method=method
+    )
     ca = recording.RecordingAuthority(
         run, *compass.engines.topology(run), runfile.configuration(run)
     )
@@ -103,9 +133,15 @@ def test_a_dp2_request_runs_to_the_finish_under_the_recorder(tmp_path):
     )
     ca.on_request(scheduler, TAR, t + step, [])
     t += step + ipc
-    ca.on_request(
-        scheduler, NER, INF, [("scheduler-dp1->detokenizer:output#dp1", 0, t)]
-    )
+    sends = [("scheduler-dp1->detokenizer:output#dp1", 0, t)]
+    load, arrival = "scheduler-dp1->controller:load#dp1", t
+    if method == "total_requests":
+        sends.append((load, 0, arrival))
+    replies = ca.on_request(scheduler, NER, INF, sends)
+    if method == "total_requests":
+        granted = {lp: dict(released) for lp, _, released in replies}
+        assert granted[controller][load] == [(0, arrival)]
+        ca.on_request(controller, NER, INF, [])
     t += ipc
     ca.on_request(detokenizer, NER, INF, [("detokenizer->frontend:output", 0, t)])
     t += HOPS["stream_s"]
