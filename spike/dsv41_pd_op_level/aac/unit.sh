@@ -6,7 +6,8 @@
 # Past LIMIT_S seconds it stops at the next round boundary (a round publishes its points only when it
 # ends): once the log names a round begun after the limit, the unit is stopped; with DEADLINE (epoch s,
 # the lease's Slurm limit) it is stopped 4 min before it whatever its round. EXTRA: more ATOM
-# arguments, after the side's (#5075's units took --max-model-len 1048576). Last line of
+# arguments, after the side's (#5075's units took --max-model-len 1048576). REACH: a reach table to draw
+# at, measuring only the points drawn there (COMPASS_OPS_REACH_ONLY). Last line of
 # N/logs/NAME.log: "unit done rc=<rc> <state>", state "complete", "stopped at round <n>" or "failed".
 set -u
 NAME=$1 SIDE=$2 ROCR=$3 CPUS=$4 DIR=$5 LIMIT=$6; shift 6
@@ -33,6 +34,8 @@ echo "GPUs (rocm-smi) $G, log $LOG"
 E=()
 for e in "${ENGINE_ENV[@]}"; do E+=(-e "$e"); done
 [ "$SIDE" != P ] || [ -z "${P_MONO:-}" ] || E+=(-e "ATOM_MONO_ENABLE=$P_MONO")
+# REACH: a reach table (#5384 (b)); the unit draws at it and measures only the points it draws there
+[ -z "${REACH:-}" ] || { PLANS+=(--reach "$REACH"); E+=(-e COMPASS_OPS_REACH_ONLY=1); }
 podman exec -w / -e PYTHONPATH="$T" "${E[@]}" "$NAME" \
     "$T/scripts/compass/compass" measure ops "${PLANS[@]}" --llc-mib 256 --gpu "$G" --store "$S" --out "$N/$DIR" -- \
     --model /models/dsv41 "${ARGS[@]}" \
