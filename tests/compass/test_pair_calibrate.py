@@ -5,7 +5,7 @@ instance's server.json and metrics, and at its SIGTERM each instance's run.json 
 PD_RAIL_READY lines 2 s in and serves until its SIGTERM, logging the lines then, any other leaves 2 in flight for 0.3 s, writes its export and its
 dataset cache entry, and touches a JIT file at the point JIT_POINT names; STORE_RESET logs the capacity it is given;
 `compass` logs its words and publishes an entry a fit; design.py and the params tools log their words and write their
-outputs; the `atom` modules the scripts import stand in for the engine key, the JIT roots and the store. fit.sh,
+outputs; the stub `compass` modules the scripts import stand in for the engine key, the JIT roots and the store. fit.sh,
 write_pair.py, digest.py, derive_common.py, `compass` and `_lib.sh` are the tree's. CPU only, stdlib fixtures.
 """
 
@@ -30,7 +30,7 @@ UNIT = RECORDS["store_unit_bytes"]
 DEPLOY = """#!/usr/bin/env python3
 import json, os, signal, sys, time
 from pathlib import Path
-from atom.compass.artifacts.provenance import git_tree_root, module_root
+from compass.cost.artifacts.provenance import git_tree_root, module_root
 argv, env = sys.argv[1:], os.environ
 out, drift = Path(argv[0]), env.get("DRIFT")
 open(env["LOG"], "a").write("deploy " + " ".join(argv[1:]) + "\\n")
@@ -112,14 +112,14 @@ else:
     out.write_text("{}")
 """
 SWITCHES = tuple(json.loads(CONFIG.read_text())["run_switches"])
-ATOM = {
-    "__init__.py": "",
+STUBS = {
+    "atom/__init__.py": "",
     "compass/__init__.py": "",
-    "compass/cli.py": CLI,
-    "compass/run/__init__.py": f"COMPASS_ONLY = {{}}\nRUN_SWITCHES = {SWITCHES!r}\n",
-    "compass/run/step_grid.py": "def keyed(config):\n    return config\n",
-    "compass/drive/__init__.py": "",
-    "compass/drive/run.py": """import os
+    "compass/tools/cli.py": CLI,
+    "compass/engines/atom/run/__init__.py": f"COMPASS_ONLY = {{}}\nRUN_SWITCHES = {SWITCHES!r}\n",
+    "compass/engines/atom/run/step_grid.py": "def keyed(config):\n    return config\n",
+    "compass/engines/atom/drive/__init__.py": "",
+    "compass/engines/atom/drive/run.py": """import os
 REAL = "mooncake"
 def side_args(side, args, connector):
     return args
@@ -129,18 +129,18 @@ def _config(args, arch):
     keyed = os.environ["KEYED"].split()
     return {"args": args, "env": {k: v for k, v in os.environ.items() if k in keyed}}
 """,
-    "compass/drive/runfile.py": """from types import SimpleNamespace
+    "compass/engines/atom/drive/runfile.py": """from types import SimpleNamespace
 def _engine_args(argv):
     at = argv.index("--spec-decode-acceptance-length") + 1
     return SimpleNamespace(spec_decode_acceptance_length=float(argv[at]))
 """,
-    "compass/artifacts/__init__.py": """import enum
+    "compass/cost/artifacts/__init__.py": """import enum
 from .rules import ArtifactRefusal
 from .store import ArtifactStore
 class Kind(enum.Enum):
     STEP_LINEAR_LAW, HOST_LAWS = "step_linear_law", "host_laws"
 """,
-    "compass/artifacts/store.py": """from pathlib import Path
+    "compass/cost/artifacts/store.py": """from pathlib import Path
 from .rules import ArtifactRefusal, Rule
 class ArtifactStore:
     def __init__(self, root):
@@ -181,23 +181,15 @@ def _setup(tmp_path, **more) -> dict:
         shutil.copy(PAIR / name, tree / "scripts/compass/pair" / name)
     for name in TOOLS.split():
         (tree / "scripts/compass/pair" / f"{name}.py").write_text(TOOL)
-    for name, text in ATOM.items():
-        (tree / "atom" / name).parent.mkdir(parents=True, exist_ok=True)
-        (tree / "atom" / name).write_text(text)
-    for name in ("rules.py", "provenance.py"):
-        shutil.copy(
-            ROOT / "compass/cost/artifacts" / name, tree / "atom/compass/artifacts"
-        )
+    for name, text in STUBS.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text)
     # rules.py's refusal is the cost layer's.
-    (tree / "compass/cost").mkdir(parents=True)
-    shutil.copy(ROOT / "compass/cost/refusal.py", tree / "compass/cost")
+    for name in ("artifacts/rules.py", "artifacts/provenance.py", "refusal.py"):
+        shutil.copy(ROOT / "compass/cost" / name, tree / "compass/cost" / name)
     (tree / "compass/pricing/step").mkdir(parents=True)
     (tree / "compass/pricing/step/step_labels.py").write_text(STEP_LABELS)
     (tree / ".compass-commit").write_text("cafe\n")
-    # The ATOM digest reads Compass's run package by its path.
-    run_init = tree / "compass/engines/atom/run/__init__.py"
-    run_init.parent.mkdir(parents=True)
-    run_init.write_text(ATOM["compass/run/__init__.py"])
     for path, text in (
         (tree / "scripts/compass/deploy.sh", DEPLOY),
         (tree / "scripts/compass/client.sh", CLIENT),

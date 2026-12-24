@@ -70,7 +70,7 @@ fetch() {
         }
     done
     [ ! -f "$dest/model.safetensors.index.json" ] ||
-        py -m atom.compass.drive.shard_headers "$dest" --repo "$repo" --revision "$revision"
+        py -m compass.engines.atom.drive.shard_headers "$dest" --repo "$repo" --revision "$revision"
 }
 
 if [ "$VERB" = build ]; then
@@ -110,7 +110,7 @@ if [ "${#DESTS[@]}" -gt 0 ]; then
     ERR=$(mktemp) || exit 1
     trap 'rm -f "$ERR"' EXIT
     LACK=$(py -c 'import sys
-from atom.compass.drive.shard_headers import missing
+from compass.engines.atom.drive.shard_headers import missing
 for given in sys.argv[1:]:
     var, _, dest = given.partition("=")
     if shards := missing(dest):

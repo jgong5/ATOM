@@ -4,8 +4,8 @@ written as, each count by its name, whatever else the text states."""
 
 import pytest
 
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode, prefill
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode, prefill
 
 
 @pytest.mark.parametrize(

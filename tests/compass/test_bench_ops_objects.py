@@ -17,12 +17,12 @@ import torch
 from test_bench_ops import _graph, _leaf, _Runner, _t
 from test_capture_v4_pro import DPA_TP8, SHAPES, capture
 
-from atom.compass import ir
-from atom.compass.bench import ops
-from atom.compass.capture import driverless
-from atom.compass.capture.forward import decode, prefill
-from atom.compass.ir.nodes import Reduced
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless
+from compass.engines.atom.capture.forward import decode, prefill
+from compass.pricing.op import ir
+from compass.pricing.op.ir.nodes import Reduced
 
 I32 = "torch.int32"
 V4 = "atom.model_ops.v4_kernels."
@@ -33,7 +33,7 @@ FOUND = "COMPASS_TEST_FOUND"
 #: The test again in a process that declares gfx950 before aiter loads, as
 #: Compass's runs declare theirs (`on_arch`): upstream's blockscale
 #: quantization reads aiter's fp8 dtype at import, uint8 with no device.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx950", "-m", "pytest")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch", "gfx950", "-m", "pytest")
 
 
 def test_a_runner_attribute_is_the_runner_s_own_and_an_object_is_rebuilt():
@@ -42,7 +42,7 @@ def test_a_runner_attribute_is_the_runner_s_own_and_an_object_is_rebuilt():
     rows = _t([2, 8], "metadata", dtype=I32)
     held = Reduced(
         "types:SimpleNamespace",
-        (("rows", rows), ("role", Reduced("atom.compass.ir.nodes:Role", "kv"))),
+        (("rows", rows), ("role", Reduced("compass.pricing.op.ir.nodes:Role", "kv"))),
     )
     leaf = _leaf(
         "aten.nowhere.default",

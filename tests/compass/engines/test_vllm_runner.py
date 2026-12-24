@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""What vLLM's simulated worker refuses when its device starts, and the TP and
+DP widths it takes, without vLLM: `runner` is loaded over stand-ins for the
+vLLM modules it imports, as a module no other test sees."""
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock
+
+import pytest
+
+from compass.core import runfile
+
+MACHINE = json.loads(
+    (Path(__file__).parents[1] / "machines" / "mi355x-gpu40.json").read_text()
+)
+#: The vLLM modules `runner` imports; a class it derives from is a plain one.
+VLLM = {
+    "vllm.config": MagicMock(),
+    "vllm.model_executor.model_loader.utils": MagicMock(),
+    "vllm.utils.torch_utils": MagicMock(),
+    "vllm.v1.outputs": NS(EMPTY_MODEL_RUNNER_OUTPUT=None, ModelRunnerOutput=object),
+    "vllm.v1.worker.gpu.attn_utils": MagicMock(),
+    "vllm.v1.worker.gpu_worker": MagicMock(),
+    "vllm.v1.worker.worker_base": NS(CompilationTimes=None, WorkerBase=object),
+}
+
+
+@pytest.fixture
+def init_device(monkeypatch):
+    """`Worker.init_device` on a run it simulates, with `run`'s keys and the
+    engine's settings over it; a key `run` sets to None is left out of the run
+    file. Returns the backend its process group starts on."""
+    for name, module in VLLM.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    spec = importlib.util.find_spec("compass.engines.vllm.runner")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    started = []
+    monkeypatch.setattr(
+        runner,
+        "init_worker_distributed_environment",
+        lambda *args, backend: started.append(backend),
+    )
+
+    def init(*, run=(), no_run=False, tp=1, dp=1, pp=1, eager=True, drafter=None):
+        base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
+        spec = {k: v for k, v in (base | dict(run)).items() if v is not None}
+        monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
+        worker = runner.Worker()
+        worker.vllm_config = NS(
+            parallel_config=NS(
+                tensor_parallel_size=tp,
+                data_parallel_size=dp,
+                pipeline_parallel_size=pp,
+            ),
+            speculative_config=drafter,
+            model_config=NS(enforce_eager=eager),
+        )
+        worker.rank = worker.local_rank = 0
+        worker.distributed_init_method = "tcp://127.0.0.1:0"
+        worker.init_device()
+        return started
+
+    return init
+
+
+@pytest.mark.parametrize(
+    "case, error, match",
+    [
+        ({"pp": 2}, ValueError, "PP 2, enforce_eager True, speculative False"),
+        ({"eager": False}, ValueError, "enforce_eager False"),
+        ({"drafter": NS()}, ValueError, "speculative True"),
+        ({"no_run": True}, RuntimeError, "set ATOM_COMPASS_RUN"),
+        ({"run": {"on_refusal": "mark"}}, ValueError, "only with on_refusal abort"),
+        ({"run": {"on_refusal": None}}, ValueError, "only with on_refusal abort"),
+        ({"run": {"step_linear": {}}}, ValueError, "by the step roofline alone"),
+    ],
+)
+def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, match):
+    with pytest.raises(error, match=match):
+        init_device(**case)
+
+
+@pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
+def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
+    assert init_device(tp=tp, dp=dp) == ["gloo"]

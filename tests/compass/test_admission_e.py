@@ -22,25 +22,25 @@ from test_parity_recurrence import _labelled, _law, line
 from test_run_step_grid import deployment, publish, run_file
 from test_runner_step_semantics import _drive
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_labels import Sample
-from atom.compass.backends.step_linear_fit import fit_host, host_held_out
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.parity import recurrence
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import (
+from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
+from atom.model_engine.sequence import Sequence
+from atom.sampling_params import SamplingParams
+from compass.cost.artifacts import Kind, keyed_platform
+from compass.cost.resolver import CostRefused
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
     ADMISSION_IN_E,
     FORWARD_KINDS,
     HOST_SEGMENTS,
     PP_RECV_SEGMENT,
     HostDeviceRecurrence,
 )
-from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
-from atom.model_engine.sequence import Sequence
-from atom.sampling_params import SamplingParams
+from compass.pricing.step.step_labels import Sample
+from compass.pricing.step.step_linear_fit import fit_host, host_held_out
+from compass.pricing.step.step_stub import StepStubBackend
+from compass.tools.parity import recurrence
 
 MS = 1_000_000
 BACKEND = StepStubBackend()

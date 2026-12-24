@@ -23,28 +23,28 @@ from test_run_step_grid import KEY, deployment, publish, run_file
 from test_vertical_slice import _run_file
 from test_work import SPEC
 
-from atom.compass import run as compass_run
-from atom.compass.backends import (
+from compass.cost.deployment import Deployment
+from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
+from compass.cost.device_time_factor import DeviceTimeFactorBackend
+from compass.engines.atom import run as compass_run
+from compass.engines.atom import topology
+from compass.engines.atom.run import memory
+from compass.pricing import (
     Parallelism,
     StepGridBackend,
     StepLinearBackend,
     StepLinearLaw,
     StepStubBackend,
+    build_backend,
 )
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.step_roofline import (
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.pricing.roofline.step_roofline import (
     DeferredStepRoofline,
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.calib import columns
-from atom.compass.calib.engine import Law
-from atom.compass.run import memory
-from compass.cost.deployment import Deployment
-from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
-from compass.cost.device_time_factor import DeviceTimeFactorBackend
-from compass.engines.atom import topology
-from compass.pricing import build_backend
+from compass.pricing.step.calib import columns
+from compass.pricing.step.calib.engine import Law
 
 ROOFED = Deployment(machine=MACHINE, modules=STACK)
 

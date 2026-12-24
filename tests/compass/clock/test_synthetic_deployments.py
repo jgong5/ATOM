@@ -28,8 +28,8 @@ import math
 
 import pytest
 
-from atom.compass.clock import ClockAbort
-from atom.compass.clock.authority import PATH_SLACK_S
+from compass.core.clock import ClockAbort
+from compass.core.clock.authority import PATH_SLACK_S
 
 from .deployments import DEPLOYMENTS
 from .harness import SteppedOverEvent, SyntheticRun

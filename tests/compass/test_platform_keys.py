@@ -38,8 +38,8 @@ from test_fit_samples import edit
 from test_fit_steps import clients, planted_roots, record  # noqa: F401
 from test_memory_readings import DOCUMENT, META_8B, publish_readings
 
-from atom.compass import cli
-from atom.compass.artifacts import (
+from compass.cost import node
+from compass.cost.artifacts import (
     KEY_FIELDS,
     MATRIX,
     PLATFORM,
@@ -53,12 +53,12 @@ from atom.compass.artifacts import (
     machine_platform,
     rows_for,
 )
-from atom.compass.backends import StepLinearBackend
-from atom.compass.backends.json_file import read_json
-from atom.compass.run import host_key_of
-from atom.compass.spec import MachineSpec
-from compass.cost import node
+from compass.cost.json_file import read_json
 from compass.cost.node import GpuRefusal
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.run import host_key_of
+from compass.pricing import StepLinearBackend
+from compass.tools import cli
 
 ROOT = Path(__file__).resolve().parents[2] / "scripts" / "compass"
 MACHINES = Path(__file__).resolve().parent / "machines"
@@ -301,7 +301,7 @@ def test_a_law_that_states_no_platform_refuses(monkeypatch, tmp_path):
 def test_the_fit_refuses_without_each_kinds_platform_and_writes_no_law(
     tmp_path, capsys, given
 ):
-    from atom.compass.backends.step_linear_fit import main
+    from compass.pricing.step.step_linear_fit import main
 
     record = _timed_record(tmp_path / "dp0.jsonl", _steps(19))[0]
     with pytest.raises(SystemExit):
@@ -316,7 +316,7 @@ def _host_run(tmp_path, monkeypatch, machine: dict, fitted_on: dict):
     `fitted_on`; the runner and its laws."""
     from test_run_step_grid import deployment, run_file
 
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     r = deployment(tmp_path, enable_dp_attention=False, enable_expert_parallel=False)
     publish_readings(tmp_path / "store", r.config, machine)

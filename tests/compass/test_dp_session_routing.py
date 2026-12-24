@@ -25,12 +25,12 @@ from test_client_sh import AGENTX, DYNAMO, REAL, SIM, TREE, _client, _setup
 from test_dp_load_balance import _make_mgr
 from test_parity_record import BLOCK, _drive, _key
 
-from atom.compass import run
-from atom.compass.parity import ENV
 from atom.entrypoints.openai.api_server import _get_dp_session_affinity_ids
 from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.model_engine.sequence import Sequence
 from compass.cost.records import ROUTES
+from compass.engines.atom import run
+from compass.engines.atom.parity import ENV
 from compass.tools.parity import compare
 
 #: aiperf's transport building one request's headers under this environment:
@@ -326,7 +326,13 @@ def test_compare_names_the_first_request_two_runs_routed_apart(tmp_path, monkeyp
     assert first["real"]["tokens"][a] == 0 and first["simulated"]["tokens"][a] == 300
 
     done = subprocess.run(
-        [sys.executable, "-m", "atom.compass.parity", str(real), str(simulated)],
+        [
+            sys.executable,
+            "-m",
+            "compass.tools.parity",
+            str(real),
+            str(simulated),
+        ],
         env=os.environ | {"PYTHONPATH": str(TREE)},
         capture_output=True,
         text=True,

@@ -21,12 +21,14 @@ import pytest
 import zmq
 from aiter_stub import stubbed_aiter
 
-from atom.compass.clock import LpId
 from atom.distributed.pp_transport import PPStageTransport
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import get_exit_sequence
-from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
-from atom.utils.clock import LPRuntime, WrappedPoller, WrappedSocket
+from atom.utils import get_open_zmq_ipc_path, make_zmq_socket
+from compass.core import runtime as clock
+from compass.core import zmq_shim
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime, WrappedPoller, WrappedSocket
 from compass.engines.atom.clock_modules import CLOCK_MODULES
 from compass.engines.atom.topology import single_engine_table
 from tests.compass import sync_scan

@@ -25,14 +25,16 @@ from test_step_linear_moe_column import EXPERTS, FULL, _groups
 from test_step_linear_moe_column import ROUTING as MOE
 from test_step_linear_moe_column import _records as moe_records
 
-from atom.compass.backends import (
+from compass.cost.artifacts import publishing
+from compass.cost.work import activated_experts
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear import (
+from compass.pricing.step.step_linear import (
     gather_column,
     gather_pad_rows,
     gather_rows,
@@ -43,14 +45,12 @@ from atom.compass.backends.step_linear import (
     token_padding,
     uneven_rows,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     SATURATED,
     env_options,
     fit,
     label_records,
 )
-from atom.compass.backends.work import activated_experts
-from compass.cost.artifacts import publishing
 
 DP = 4
 BUCKETS = (256, 512, 1024, 2048, 4096)

@@ -39,7 +39,7 @@ KINDS = ("head", "tail", "gap")
 
 
 def helper_host_on() -> bool:
-    """`HELPER_HOST` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`HELPER_HOST` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(HELPER_HOST)
 
 

@@ -12,7 +12,7 @@ architecture, as ATOM keys its models (``hf_config.architectures[0]``), to its
 provider; any other takes `LaunchFeatures`, which declares none and changes no
 record, key or law. A recording real runner writes a declaring provider's
 `observe` on each line and the graph sets ATOM recorded in its host key's
-engine config under `GRAPHS` (`atom.compass.parity`); `predict` restates
+engine config under `GRAPHS` (`compass.engines.atom.parity`); `predict` restates
 `observe` from a step's view and those sets, for a fit to check and a run to
 price (`HostDeviceRecurrence`). The features read off a view alone, `SHORT`
 and `LONG_CONTEXT`, are the step plugin's (`compass.pricing.step.launch`);

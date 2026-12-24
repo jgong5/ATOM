@@ -20,17 +20,17 @@ from test_run_step_grid import deployment
 from test_vertical_slice import _run_file
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.runner.overrides import RunnerRefusal
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import RunnerRefusal
+from compass.pricing.step.step_stub import StepStubBackend
 
 KIMI_K3 = Path(__file__).with_name("kimi_k3_config.json")
 #: The KDA layers Kimi-K3's model normalises argv's config.json to, as JSON.
 #: The model module imports aiter, which imports on a declared arch.
 NORMALISED = """
 import json, sys
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
 from transformers import PretrainedConfig
 from atom.models.kimi_k3.model import _normalize_kimi_config

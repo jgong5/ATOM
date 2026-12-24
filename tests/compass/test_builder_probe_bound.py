@@ -40,7 +40,7 @@ from test_drive_runfile import step_linear
 from test_law_token_graph_buckets import RECORDED, environment  # noqa: F401  fixture
 from test_run_lacking import checked, lacked, served
 
-from atom.compass.drive import lacking
+from compass.engines.atom.drive import lacking
 
 #: The bound in place of `lacking.PROBE_SECONDS`: well past the time a child
 #: takes to start and import this module, so `outliving` writes its pid first.

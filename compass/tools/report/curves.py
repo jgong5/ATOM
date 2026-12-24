@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Real and simulated curves, drawn and judged point by point as InferenceX's
-agentic results compute them: `python -m atom.compass.validate --curves OUT ARM...`
+agentic results compute them: `python -m compass.tools.validate --curves OUT ARM...`
 
 An ARM directory holds one directory per point. A point holds two or more real
 runs, `real*/`, and one simulated run per backend that priced it,
@@ -447,7 +447,7 @@ def draw(arms: dict, path) -> None:
 def main(argv: list[str]) -> None:
     """`OUT ARM...`: each arm's charts written to OUT, its verdicts printed."""
     if len(argv) < 2:
-        raise ValueError("usage: python -m atom.compass.validate --curves OUT ARM...")
+        raise ValueError("usage: python -m compass.tools.validate --curves OUT ARM...")
     out, *arms = map(Path, argv)
     named = {a.name: points(a) for a in arms}
     if len(named) < len(arms):

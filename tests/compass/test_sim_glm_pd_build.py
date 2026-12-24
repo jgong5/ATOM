@@ -26,10 +26,10 @@ from test_pp_stages import IPC, L_DATA
 from test_run_hops import model, parsed
 from test_runner_non_allocating import Runner, SomeModel
 
-from atom.compass import run as compass_run
-from atom.compass.detect.determinism import StepTable
-from atom.compass.detect.scenario import pipeline_timeline
-from atom.compass.drive import runfile
+from compass.core.step_table import StepTable
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import pipeline_timeline
+from compass.engines.atom.drive import runfile
 
 
 def test_a_deployment_s_run_file_states_its_pipelined_prefill_s_width(tmp_path):
@@ -54,10 +54,10 @@ def test_a_deployment_s_run_file_states_its_pipelined_prefill_s_width(tmp_path):
 #: with a simulated runner and with another runner.
 WARM = """
 from types import SimpleNamespace
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
 import torch
-from atom.compass.runner.overrides import (
+from compass.engines.atom.runner.overrides import (
     NonAllocatingRunner,
     dcp_sparse_prefill_unwarmed,
 )

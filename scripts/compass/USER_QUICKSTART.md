@@ -69,7 +69,7 @@ DATA=<data dir>
 git clone --depth 1 --branch feature/atomcompass_new https://github.com/jgong5/ATOM $DATA/ATOM
 hf download deepseek-ai/DeepSeek-V4-Pro --revision b5968e9190ef611bbf34a7229255be88a0e937c1 \
   --exclude '*.safetensors' --local-dir $DATA/DeepSeek-V4-Pro
-PYTHONPATH=$DATA/ATOM python3 -m atom.compass.drive.shard_headers $DATA/DeepSeek-V4-Pro \
+PYTHONPATH=$DATA/ATOM python3 -m compass.engines.atom.drive.shard_headers $DATA/DeepSeek-V4-Pro \
   --repo deepseek-ai/DeepSeek-V4-Pro --revision b5968e9190ef611bbf34a7229255be88a0e937c1
 hf download semianalysisai/cc-traces-weka-062126-256k traces.jsonl --repo-type dataset \
   --revision 8fecd2fc56694469f758f0afbbb6335ad3043740 --local-dir $DATA/cc-traces

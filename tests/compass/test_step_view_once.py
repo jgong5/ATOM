@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 from test_dp_step_max import Recording, dp2, prefill, runner  # noqa: F401
 
-from atom.compass import parity
-from atom.compass.backends.shape import RequestShape
-from atom.compass.runner import projection
+from compass.cost.shape import RequestShape
+from compass.engines.atom import parity
+from compass.engines.atom.runner import projection
 
 
 def _recorded(backend, dp_rank):

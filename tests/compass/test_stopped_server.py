@@ -41,15 +41,16 @@ import zmq
 from aiter_stub import stubbed_aiter
 from test_vertical_slice import _run_file
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.carriers import tracestate_with
-from atom.compass.clock import NER, PARK, TAR, LpId, Released
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import SequenceStatus
-from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
-from atom.utils.clock import LPRuntime, WrappedSocket
-from atom.utils.compass_loop import CompassEventLoop
+from atom.utils import get_open_zmq_ipc_path, make_zmq_socket
+from compass.core import clock_transport, zmq_shim
+from compass.core import runtime as clock
+from compass.core.carriers import tracestate_with
+from compass.core.clock import NER, PARK, TAR, LpId, Released
+from compass.core.loop import CompassEventLoop
+from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.held_ports import held_ports
 
@@ -68,7 +69,7 @@ BOOTSTRAP = """\
 import math, subprocess, sys
 from types import SimpleNamespace
 import uvicorn
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 from atom.entrypoints.openai import api_server
 
 deployment = SimpleNamespace(
@@ -85,8 +86,8 @@ deployment = SimpleNamespace(
 #: answers behind the server's `HttpChannel`: the run bootstrap, uvicorn on the
 #: loop it names, `frontend_done`. It prints each stamp it reads.
 SERVER = BOOTSTRAP + """\
-from atom.compass.clock_transport import connect
-from atom.utils.compass_loop import HttpChannel
+from compass.core.clock_transport import connect
+from compass.core.loop import HttpChannel
 
 with compass_run.frontend(deployment):
     engine = connect(compass_run.ENGINE, compass_run.spec()["clock_endpoint"])
@@ -114,8 +115,8 @@ print("frontend_done:", compass_run.frontend_done(SimpleNamespace(close=lambda: 
 ENGINE = """\
 import math, signal
 from types import SimpleNamespace
-from atom.compass import run as compass_run
-from atom.utils import clock
+from compass.engines.atom import run as compass_run
+from compass.core import runtime as clock
 
 rank = SimpleNamespace(data_parallel_size=1, data_parallel_rank=0)
 with compass_run.engine(SimpleNamespace(parallel_config=rank, kv_transfer_config={})):
@@ -142,9 +143,9 @@ BUILDING_ENGINE = """\
 import math, signal, time
 from pathlib import Path
 from types import SimpleNamespace
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 from atom.model_engine.engine_core import EngineCore
-from atom.utils import clock
+from compass.core import runtime as clock
 
 stopped = []
 said = {"refused_commands": [], "predicted_memory": {}}

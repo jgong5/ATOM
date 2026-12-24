@@ -34,13 +34,13 @@ from test_page_bound_reading import V41
 from test_run_lacking import checked, lacked, served
 from test_run_step_grid import deployment
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Kind
-from atom.compass.artifacts.store import ENTRY_FILE
-from atom.compass.drive import run as drive_run
-from atom.compass.drive.lacking import MEASURED
-from atom.compass.memory.readings import PAGE_BOUND
+from compass.cost.artifacts import ArtifactStore, Kind
+from compass.cost.artifacts.store import ENTRY_FILE
+from compass.cost.memory.readings import PAGE_BOUND
 from compass.cost.records import STATES
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive.lacking import MEASURED
 
 WHY = ["no PAGE bound", "another ATOM digest"]
 #: The shared store's readings of a candidate's other point: none, or valid ones.

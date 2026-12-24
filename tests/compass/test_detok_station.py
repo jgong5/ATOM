@@ -18,17 +18,18 @@ import pytest
 import zmq
 from aiter_stub import stubbed_aiter
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.clock import NER, ClockAuthority, LpId
 from atom.entrypoints.openai import api_server
 from atom.entrypoints.openai.streaming_dispatch import StreamBatchDispatcher
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.request import RequestOutput
 from atom.sampling_params import SamplingParams
-from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
-from atom.utils.clock import LPRuntime, WrappedSocket
-from atom.utils.compass_loop import CompassEventLoop, wrap_decode
+from atom.utils import get_open_zmq_ipc_path, make_zmq_socket
+from compass.core import clock_transport, zmq_shim
+from compass.core import runtime as clock
+from compass.core.clock import NER, ClockAuthority, LpId
+from compass.core.loop import CompassEventLoop, wrap_decode
+from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.test_tokenizer_station import _entry
 

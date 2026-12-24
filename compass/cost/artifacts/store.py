@@ -69,7 +69,7 @@ from pathlib import Path
 
 from .fingerprints import Conditions, Fingerprint, OnMismatch, fingerprint, verify
 from .gates import GateState
-from .keys import Key, Kind, refuse_not_a_key
+from .keys import Key, Kind, differ, refuse_not_a_key
 from .matrix import Row, rows_for
 from .naming import AXES, RankCoords, Topology, member_name, read_back
 from .provenance import Provenance
@@ -457,21 +457,24 @@ class ArtifactStore:
 
         A miss at `-tp 2 --enable-expert-parallel` beside an entry at `-tp 2`
         then says so, rather than leaving the reader to diff two keys by eye.
-        Fields compare as their JSON text, so `True` and `1` differ.
+        An engine config's entries are named one by one, with the value there.
         """
         best = None
         for path in sorted((self.root / key.kind.value).glob(f"*/{ENTRY_FILE}")):
             try:
-                there = json.loads(path.read_bytes())["key"]
-                differ = [
-                    f"{name} ({there.get(name)!r} there)"
-                    for name, value in key.fields
-                    if json.dumps(there.get(name)) != json.dumps(value)
-                ]
+                there, named = json.loads(path.read_bytes())["key"], []
+                for field in differ(key.values, there):
+                    head, _, name = field.partition(".")
+                    held = (
+                        json.loads(there.get(head) or "{}").get(name)
+                        if name
+                        else there.get(head)
+                    )
+                    named.append(f"{field} ({held!r} there)")
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            if differ and (best is None or len(differ) < len(best)):
-                best = differ
+            if named and (best is None or len(named) < len(best)):
+                best = named
         return f"; the nearest entry differs in {', '.join(best)}" if best else ""
 
     def load(

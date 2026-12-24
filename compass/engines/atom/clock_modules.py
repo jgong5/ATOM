@@ -80,6 +80,10 @@ _PLUGIN = (
     "ATOM's vLLM or SGLang plugin, which runs inside another engine; a "
     "simulated ATOM run never loads it"
 )
+_RUN_ENDED = (
+    "the wall seconds since the grant that ended the run, which a hooked read "
+    "past it adds to the last LP clock"
+)
 _WALL = (
     "each client run's wall seconds, from its client's first request to its end: "
     "the speed result, which no simulated time reads"
@@ -222,7 +226,7 @@ _STATE_TIER = (
 _STEP_HOOK = (
     "the KV offload load wait (#3772) and the forward timing it reads, an engine "
     "step hook installed only when the offload tier loads early; a simulated "
-    "engine's is the Store shell's clocked hook (atom.compass.kv.load_wait), "
+    "engine's is the Store shell's clocked hook (compass.engines.atom.kv.load_wait), "
     "which holds, answers and takes its tick on the LP clock, so only its log "
     "windows read these, and the wall seconds handed to it are ignored"
 )
@@ -591,6 +595,10 @@ _KEPT_REAL = (
      "times a stall's diagnostic in wall seconds; the LP clock stands still", 1),
     ("compass/core/loop.py", "_flush_writes", "time.monotonic", "K9",
      "times the unsent-bytes diagnostic in wall seconds; no LP time passes", 2),
+    *(
+        ("compass/core/runtime.py", scope, "time.monotonic", "K9", _RUN_ENDED, 1)
+        for scope in ("_step_through", "served_clock")
+    ),
     ("compass/core/recording.py", "on_request", "time.monotonic", "K9", _WALL, 3),
     ("compass/core/recording.py", "wall", "time.monotonic", "K9", _WALL, 1),
     ("atom/utils/decorators.py", "start_monitoring_torch_compile", "time.time",

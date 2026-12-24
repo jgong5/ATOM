@@ -1,6 +1,6 @@
 ---
 name: compass
-description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings) and asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
+description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions) and asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
 ---
 
 # compass
@@ -68,9 +68,9 @@ skill.
 | how one configuration serves one workload: a single server, 1P1D or xPyD at a concurrency | 1. one case | laws: [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md); roofline: [ROOFLINE.md](../../../scripts/compass/ROOFLINE.md), steps 0 to 5 |
 | how many prefill and decode instances (a P/D ratio, xPyD), or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
 | fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) |
-| how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
+| how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
-| what one or a few changed settings would do to a deployment (an ATOM argument or variable, a router threshold, the workload), which settings matter for it, or what a change costs in Compass | 6. a what-if | the [`compass-config-whatif`](../compass-config-whatif/SKILL.md) skill, under any backend |
+| what one or a few changed settings would do to a deployment (an ATOM argument or variable, a router threshold, the workload, or one of Compass's own assumptions), which settings matter for it, or what a change costs in Compass | 6. a what-if | the [`compass-whatif`](../compass-whatif/SKILL.md) skill, under any backend |
 
 An ask that fits two rows, such as one case the user then wants searched, takes them in
 turn; ask which comes first.
@@ -106,10 +106,10 @@ under the roofline is an ask for readings.
 - Both commands need a real run of the simulated configuration under the same client
   arguments. Without one, a real run is GPU work: show it with its cards and time.
 - `one_real.py` prints each error against one real run and grades nothing; `python -m
-  atom.compass.validate` grades a cell holding two or more real runs.
+  compass.tools.validate` grades a cell holding two or more real runs.
 - Under the roofline, a result is a bound, not a prediction: no grade applies.
-  `python -m atom.compass.validate.bound` checks that it prices a real record's steps at
-  most at their measured device time ([README.md](../../../scripts/compass/README.md#the-analytical-bound--python--m-atomcompassvalidatebound)).
+  `python -m compass.engines.atom.validate.bound` checks that it prices a real record's steps at
+  most at their measured device time ([README.md](../../../scripts/compass/README.md#the-analytical-bound--python--m-compassenginesatomvalidatebound)).
 
 ### 5. Own tree
 
@@ -120,9 +120,11 @@ roofline did not serve its tree (its *Limits the case met*).
 
 ### 6. A what-if
 
-`compass-config-whatif` tiers each change: free on the baseline's laws, unpriced, new readings, a
-calibration, or refused, proved with `compass run --check` on each side. Many P/D ratios or
-layouts are route 2's search.
+`compass-whatif` tiers each change: free on the baseline's laws, unpriced, new readings, a
+calibration, or refused, proved with `compass run --check` on each side. One of Compass's own
+assumptions (`--host-skip`, `--host-additive`, `--kv-blocks-factor`, `--device-time-factor`) has no
+tier: it runs on the baseline's inputs as a what-if run, which every grader refuses. Many P/D
+ratios or layouts are route 2's search.
 
 ## Out of scope
 

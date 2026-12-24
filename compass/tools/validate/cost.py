@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Cost accuracy: a law, a step grid or an op graph, priced on a real run's own step sequence.
 
-    python -m atom.compass.validate.cost RECORD LAW
+    python -m compass.tools.validate.cost RECORD LAW
 
 RECORD is a real run's step record directory (`ATOM_COMPASS_PARITY_RECORD`,
 `OUT_DIR/steps` of a `REAL=1 cctraces_sim.sh` cell); LAW is a law file as
 `step_linear_fit` writes it. Pricing the real run's own steps separates cost error
 from schedule error: both sides run the same batches. The command prices every
-step with a law; `python -m atom.compass.validate` prices only those of the client
+step with a law; `python -m compass.tools.validate` prices only those of the client
 run it grades, its warmup left out, with the backend the simulated run priced with.
 
 Each step is labelled as the fit labels it, by its device time
@@ -279,7 +279,7 @@ def _text(report: dict) -> str:
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.validate.cost",
+        prog="python -m compass.tools.validate.cost",
         description=__doc__.split("\n\n")[0],
     )
     parser.add_argument("record", help="a real run's step record directory")

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """``scripts/compass/client.sh`` drives one client run against the server a
 ``compass record`` or ``compass run`` ``--out`` names, and writes its export
-with ``atom.compass.parity.client_run``.
+with ``compass.tools.parity.client_run``.
 
 Stand-ins on ``PATH``: a ``curl`` the server's ``/health`` answers, and a
 harness Python whose probes answer as one holding this tree's compass-harness,
@@ -33,10 +33,10 @@ from test_parity_client_run import ARGUMENTS, CONFIG, PARAMETERS, raw, sse
 from test_smoke_cell import _alive
 from test_validate_runs import GRADED, _four, _recorded
 
-from atom.compass.validate.__main__ import WORKLOAD, _odd_workloads
-from atom.compass.validate.runs import CLIENT_RUN, grade
 from compass.core.carriers import EPOCH_NS
 from compass.cost.records import NAME, RAW
+from compass.tools.validate.__main__ import WORKLOAD, _odd_workloads
+from compass.tools.validate.runs import CLIENT_RUN, grade
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/client.sh"

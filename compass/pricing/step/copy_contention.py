@@ -34,7 +34,7 @@ The kinds (`KINDS`):
 - ``write``: a P->D write of this rank's KV. A record states each RDMA chunk
   of ``dp<r>.tp0.writes.jsonl`` (``rdma`` ``[start, end, bytes]``), held from
   the request's ``t_receipt_ns``; a run, the write's bytes over its rank
-  pair's `kv.transfer.Link` from the write's start to its last byte, held
+  pair's `kv_transfer.Link` from the write's start to its last byte, held
   from the write request's arrival. A write moves the producer DP rank's KV,
   which its TP group holds: each GPU of the group is charged an even share
   (exact at TP 1, the layout fitted).

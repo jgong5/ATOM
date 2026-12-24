@@ -2,7 +2,7 @@
 """The runner subclass, and the construction that owns no device memory.
 
 These run without a driver, which is the reason the behaviour lives in
-`atom.compass.runner.overrides` rather than beside the subclass: importing
+`compass.engines.atom.runner.overrides` rather than beside the subclass: importing
 `atom.model_engine.model_runner` runs aiter's architecture probe, which shells
 out to `rocminfo` and raises where there is no GPU. So the bodies are exercised
 directly and the binding to ATOM's class is read from the source instead.
@@ -38,20 +38,20 @@ import torch
 from test_runner_rpc_surface import _methods
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from atom.compass.runner import COMPASS_RUNNER_QUALNAME
-from atom.compass.runner.overrides import (
+from atom.model_ops.attentions.pool_layout.pool_rows import PoolRowsMixin
+from compass.engines.atom.runner import COMPASS_RUNNER_QUALNAME
+from compass.engines.atom.runner.overrides import (
     NonAllocatingRunner,
     RunnerRefusal,
     UnbuiltModel,
 )
-from atom.model_ops.attentions.pool_layout.pool_rows import PoolRowsMixin
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PACKAGE = REPO / "compass" / "engines" / "atom" / "runner"
 ENGINE = REPO / "atom" / "model_engine"
 ATOM_RUNNER = ENGINE / "model_runner.py"
 
-# The `atom` modules outside this package and `atom.compass.memory` that a
+# The `atom` modules outside this package and `compass.cost.memory` that a
 # module of this package imports at module scope, keyed by its path in the
 # package; every other module, none.
 ENGINE_READS = {
@@ -630,12 +630,12 @@ def test_the_walk_returns_every_module_under_the_root(monkeypatch, tmp_path):
 def test_only_the_binding_module_reaches_the_engine(path):
     """Everything else stays runnable where the engine cannot be imported.
 
-    `atom.compass.memory` joins the exemption because `overrides` now imports
+    `compass.cost.memory` joins the exemption because `overrides` now imports
     it at module scope for the readings the KV budget runs against, and
     `test_kv_budget.py` asserts that package's whole import closure -- not one
     level of its import statements -- reaches no tensor library and no engine.
     The exemption is exactly the two packages whose closure something asserts;
-    widening it to `atom.compass` would exempt packages nothing has checked.
+    widening it to `compass` would exempt packages nothing has checked.
 
     The modules that read named modules outside the exemption are listed in
     `ENGINE_READS` by the exact set. `model_runner` binds ATOM's runner.

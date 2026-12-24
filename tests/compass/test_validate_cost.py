@@ -18,7 +18,8 @@ from test_backend_step_linear_fit import _steps as _fit_steps
 from test_op_graph import g
 from test_work import SPEC
 
-from atom.compass.backends import (
+from compass.cost.resolver import CostSource
+from compass.pricing import (
     CostTerm,
     Granularity,
     Method,
@@ -26,13 +27,12 @@ from atom.compass.backends import (
     StepGrid,
     StepGridBackend,
 )
-from atom.compass.backends.op_graph import LISTED, OpGraphBackend
-from atom.compass.backends.resolver import CostSource
-from atom.compass.backends.step_grid_residual import Residual
-from atom.compass.backends.step_roofline import StepFallbackBackend
-from atom.compass.drive.aiter_jit import BUILDS
-from atom.compass.validate.cost import _text, cost_accuracy, declined_text, main
+from compass.pricing.op.op_graph import LISTED, OpGraphBackend
+from compass.pricing.roofline.step_roofline import StepFallbackBackend
+from compass.pricing.step.step_grid_residual import Residual
 from compass.pricing.step.step_labels import digest
+from compass.tools.drive.aiter_jit import BUILDS
+from compass.tools.validate.cost import _text, cost_accuracy, declined_text, main
 
 # Prefill hull: tokens 100-1000, Sum N_Q^2 1e4-1e6, Sum N_Q (N_KV - N_Q) 0-1e7.
 BOX = [[-1, 0, 0, 100], [1, 0, 0, -1000], [0, -1, 0, 1e4], [0, 1, 0, -1e6]]
@@ -854,7 +854,7 @@ def test_the_command_s_text_names_each_fallback_row(tmp_path):
 def _filled_law():
     """`LAW` with rung 2 filled from rung 1, as `compass fit steps` fills a
     captured rung no record reached."""
-    from atom.compass.backends.step_linear_fit import fill_rungs
+    from compass.pricing.step.step_linear_fit import fill_rungs
 
     law = json.loads(json.dumps(LAW))
     fill_rungs(law, [1, 2])

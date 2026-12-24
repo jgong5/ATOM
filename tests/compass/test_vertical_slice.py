@@ -4,12 +4,12 @@
 A run is ATOM's API server started with ``--compass-run``: its engine core and
 TP1 worker processes, the Compass runner priced by `StepStubBackend`, and
 the Clock Authority co-hosted in the API server. The server starts under
-`atom.compass.drive.on_arch` at the arch of its run file's machine, as
-`atom.compass.drive.serve` starts a simulated server, so it and the processes
+`compass.engines.atom.drive.on_arch` at the arch of its run file's machine, as
+`compass.engines.atom.drive.serve` starts a simulated server, so it and the processes
 it spawns start as on that machine's device, on a host with no device too. The
 traffic LP is `Traffic` below, in this process. The run is made twice, in two
 process trees with different `PYTHONHASHSEED`, under a constant stub with the
-step record on, and `atom.compass.detect.scenario.check_run` holds the two to
+step record on, and `compass.engines.atom.detect.scenario.check_run` holds the two to
 the scenario checks.
 
 The run tests skip without `ATOM_COMPASS_SLICE_MODEL`, a model directory
@@ -34,17 +34,17 @@ import pytest
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
 from test_memory_readings import DOCUMENT, META_8B, publish_readings
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.carriers import sse_stamp, tracestate_with
-from atom.compass.clock import LpId
-from atom.compass.clock_transport import connect
-from atom.compass.detect.determinism import CONFIGURATION_PREFIX
-from atom.compass.detect.scenario import check_run
-from atom.compass.drive import run as drive_run
-from atom.compass.drive.serve import ON_ARCH, SERVER
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.carriers import sse_stamp, tracestate_with
+from compass.core.clock import LpId
+from compass.core.clock_transport import connect
+from compass.core.runtime import LPRuntime
+from compass.core.step_table import CONFIGURATION_PREFIX
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive.serve import ON_ARCH, SERVER
+from compass.pricing.step.step_stub import Coefficients
 from tests.compass.held_ports import held_ports
 
 MODEL = os.environ.get("ATOM_COMPASS_SLICE_MODEL")
@@ -246,7 +246,7 @@ def publish_entry_on_arch(store, machine, argv, env) -> None:
     aiter would resolve that dtype to ``uint8`` and the key would miss."""
     code = (
         "import json, sys\n"
-        "from atom.compass.capture.driverless import import_aiter_on\n"
+        "from compass.engines.atom.capture.driverless import import_aiter_on\n"
         "import_aiter_on(sys.argv[1])\n"
         "from test_vertical_slice import publish_entry\n"
         "publish_entry(*map(json.loads, sys.argv[2:]))\n"

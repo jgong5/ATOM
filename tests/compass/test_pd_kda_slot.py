@@ -20,7 +20,7 @@ import shutil
 import pytest
 from test_pd_planned_block import BUILD, _connector, build_each, served  # noqa: F401
 
-from atom.compass.kv.transfer import Link, TransferModel
+from compass.cost.kv_transfer import Link, TransferModel
 
 CONFIG = pathlib.Path(__file__).with_name("kimi_k3_config.json")
 #: Kimi-K3 at TP8 with an fp8 cache in 128-token blocks, as its recipe serves

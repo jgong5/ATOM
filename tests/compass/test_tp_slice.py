@@ -34,9 +34,9 @@ from test_pd_slice import NEEDS_A_PD_RUN, run_pd
 from test_vertical_slice import MAX_TOKENS as ONE_REQUEST
 from test_vertical_slice import NEEDS_A_RUN
 
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.detect.scenario import check_run
-from atom.compass.runner.overrides import start_on_host
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.runner.overrides import start_on_host
+from compass.pricing.step.step_stub import StepStubBackend
 
 
 @pytest.fixture(scope="module")

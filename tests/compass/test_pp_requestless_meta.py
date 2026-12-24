@@ -36,19 +36,19 @@ from test_pp_stages import (
     _two_stage_table,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import LpId
-from atom.compass.detect import scenario
-from atom.compass.detect.determinism import StepTable
-from atom.compass.detect.scenario import pipeline_timeline, stage_timelines
-from atom.compass.runner import pp_send
 from atom.distributed.pp_transport import PPStageTransport
 from atom.model_engine.scheduler import ScheduledBatch
 from atom.model_engine.sequence import Sequence, SequenceType
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.core.step_table import StepTable
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect import scenario
+from compass.engines.atom.detect.scenario import pipeline_timeline, stage_timelines
+from compass.engines.atom.runner import pp_send
 from compass.engines.atom.topology import single_engine_table
+from compass.pricing.step.step_stub import Coefficients
 
 
 def test_the_pipeline_check_skips_the_head_s_sends_that_hold_no_request():

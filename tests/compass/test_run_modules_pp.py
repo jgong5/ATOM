@@ -32,15 +32,15 @@ CONFIG = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
 STAGE = """
 import json, sys
 root, rank, *atom_args = sys.argv[1:]
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(root, "gfx950")
 import torch.distributed as dist
 from aiter.dist import parallel_state as ps
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 from torch.testing._internal.distributed.fake_pg import FakeStore
-from atom.compass.backends.step_roofline import UNCLASSIFIED
-from atom.compass.capture import forward
-from atom.compass.run.modules import walk
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED
+from compass.engines.atom.capture import forward
+from compass.engines.atom.run.modules import walk
 from atom.config import set_current_atom_config
 config = forward._config(root + "/model", 1, atom_args)
 pp, rank = config.pipeline_parallel_size, int(rank)

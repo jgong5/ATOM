@@ -36,16 +36,17 @@ import pytest
 from test_drive_runfile import build
 from test_vertical_slice import _run_file
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import NER, TAR, ClockAuthority, LpId, TimelineLog
-from atom.compass.clock.authority import PATH_SLACK_S
-from atom.utils import clock, compass_loop
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import CompassEventLoop
+from compass.core import clock_transport
+from compass.core import loop as compass_loop
+from compass.core import runtime as clock
+from compass.core.clock import NER, TAR, ClockAuthority, LpId, TimelineLog
+from compass.core.clock.authority import PATH_SLACK_S
+from compass.core.loop import CompassEventLoop
 from compass.core.runfile import WIDE_LOCAL_GRANTS
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import add_lmcache, single_engine_table
+from compass.pricing.step.step_stub import Coefficients
 from tests.compass.clock import test_grant_rule as generated
 
 INF = math.inf

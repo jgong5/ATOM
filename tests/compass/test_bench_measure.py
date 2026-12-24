@@ -39,27 +39,26 @@ from test_parity_record import _config
 from test_parity_served import SAMPLING, client_run
 from test_step_grid_plan import DEFINITION
 
-from atom.compass import cli
-from atom.compass.artifacts import (
+from atom.config import Config
+from compass.cost import node
+from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
     Key,
     Kind,
     Topology,
     member_name,
+    publishing,
 )
-from atom.compass.backends.step_grid_plan import plan
-from atom.compass.bench import measure, replay, window
-from atom.compass.drive import run as drive_run
-from atom.compass.fit import publish
-from atom.compass.fit import steps as fit_steps
-from atom.compass.fit.samples import load
-from atom.compass.parity.served import served
-from atom.config import Config
-from compass.cost import node
-from compass.cost.artifacts import publishing
-from compass.cost.records import read
+from compass.cost.records import read, served
+from compass.engines.atom.bench import measure, replay, window
 from compass.engines.atom.drive import gpu
+from compass.engines.atom.drive import run as drive_run
+from compass.pricing.step.fit import publish
+from compass.pricing.step.fit import steps as fit_steps
+from compass.pricing.step.fit.samples import load
+from compass.pricing.step.step_grid_plan import plan
+from compass.tools import cli
 
 
 class Bench:

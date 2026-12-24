@@ -18,14 +18,14 @@ import fastapi
 import pytest
 from starlette.responses import StreamingResponse
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.carriers import sse_stamp
-from atom.compass.clock import NER, ClockAuthority, LpId
 from atom.entrypoints.openai import api_server
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import CompassEventLoop, HttpChannel, SimExecutor
+from compass.core import clock_transport
+from compass.core import runtime as clock
+from compass.core.carriers import sse_stamp
+from compass.core.clock import NER, ClockAuthority, LpId
+from compass.core.loop import CompassEventLoop, HttpChannel, SimExecutor
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import prefill_decode_table
 
 PER_EVENT = 1e-3

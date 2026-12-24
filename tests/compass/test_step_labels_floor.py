@@ -24,13 +24,13 @@ from test_memory_readings import DOCUMENT, STACK
 from test_parity_recurrence import MS, line
 from test_probe_device import RECORD
 
-from atom.compass import cli
-from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, Rule
-from atom.compass.backends.step_labels import Floor, label_run
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode
-from atom.compass.drive import device_probe
-from atom.compass.parity import MARK, TARGET_DONE, busy
+from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Rule
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode
+from compass.engines.atom.parity import MARK, TARGET_DONE, busy
+from compass.pricing.step.step_labels import Floor, label_run
+from compass.tools import cli
+from compass.tools.drive import device_probe
 
 #: The floor, in seconds: twice it is 8 us.
 FLOOR = 4e-6
@@ -220,8 +220,10 @@ def _ops(tmp_path, monkeypatch, **engine):
     point = {"shape": "decode B=99", "context": 1, "op": "p", "leaf": "p1"}
     point |= {"kernels": ["p1"], "grids": [None], "warm_ns": 3000.0}
     with monkeypatch.context() as m:
-        m.setattr("atom.compass.run.memory.key_fields", lambda config: LAYOUT)
-        m.setattr("atom.compass.run.step_grid.keyed", lambda config: HOST["engine"])
+        m.setattr("compass.engines.atom.run.memory.key_fields", lambda config: LAYOUT)
+        m.setattr(
+            "compass.engines.atom.run.step_grid.keyed", lambda config: HOST["engine"]
+        )
         store = ArtifactStore(str(tmp_path / "store"))
         key = ops.keys(None, run)
         ops.publish(store, key, None, run, "compass measure ops", [point], out)

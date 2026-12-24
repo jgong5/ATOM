@@ -86,13 +86,14 @@ def _unmasked(monkeypatch):
 def _capture(tmp_path, smi, cells, gpus="6", showhw=SHOWHW, **env):
     tree = tmp_path / "ATOM"
     (tree / "scripts" / "compass").mkdir(parents=True)
-    drive = tree / "atom" / "compass" / "drive"
+    drive = tree / "compass" / "engines" / "atom" / "drive"
     drive.mkdir(parents=True)
-    for d in (drive, drive.parent, drive.parent.parent):
+    for d in (drive, drive.parent, drive.parent.parent, drive.parent.parent.parent):
         (d / "__init__.py").write_text("")
     (drive / "identity.py").write_text(IDENTITY)
     # compass_gpus maps the GPUs with the tree's own.
-    (tree / "compass").symlink_to(COMPASS.parents[1] / "compass")
+    for name in ("cost", "tools"):
+        (tree / "compass" / name).symlink_to(COMPASS.parents[1] / "compass" / name)
     for name in ("calib_capture.sh", "_lib.sh"):
         shutil.copy(COMPASS / name, tree / "scripts" / "compass" / name)
     (tree / "scripts" / "compass" / "cctraces_sim.sh").write_text(CELL)

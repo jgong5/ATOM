@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Curves and per-point verdicts: `python -m atom.compass.validate --curves OUT ARM...`
+"""Curves and per-point verdicts: `python -m compass.tools.validate --curves OUT ARM...`
 on runs laid out as `compass record`, `compass run` and `client.sh` write them.
 
 `RECORDS` and `SERVER_METRICS` are one aiperf export: a warmup record, an errored
@@ -20,9 +20,9 @@ from statistics import fmean
 
 import pytest
 
-from atom.compass.carriers import EPOCH_NS
-from atom.compass.validate import curves
-from atom.compass.validate.__main__ import main
+from compass.core.carriers import EPOCH_NS
+from compass.tools.report import curves
+from compass.tools.validate.__main__ import main
 
 B = 1794264000000000000
 RECORDS = [

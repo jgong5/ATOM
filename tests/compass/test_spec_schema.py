@@ -46,10 +46,10 @@ import sys
 
 import pytest
 
-from atom.compass import spec as spec_package
-from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.compass.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Kind
-from atom.compass.spec.rules import DEPLOYMENT_OWNED, Rule
+from compass.cost import spec as spec_package
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.cost.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Kind
+from compass.cost.spec.rules import DEPLOYMENT_OWNED, Rule
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PACKAGE = REPO / "compass" / "cost" / "spec"
@@ -936,6 +936,6 @@ def test_everything_the_package_exports_is_reachable_by_name():
     # An empty list would let the loop pass having checked nothing, with no
     # count moving. The package exists to re-export its modules' names and this
     # file imports them from it, so exporting none is never a legitimate state.
-    assert spec_package.__all__, "atom.compass.spec declares no exports"
+    assert spec_package.__all__, "compass.cost.spec declares no exports"
     for name in spec_package.__all__:
         assert getattr(spec_package, name, None) is not None, name

@@ -24,15 +24,6 @@ import torch
 from conftest import MockConfig
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 
-from atom.compass.backends.shape import NO_ATTENTION, BatchView, RequestShape
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.runner.overrides import (
-    HostEvent,
-    NonAllocatingRunner,
-    RunnerRefusal,
-    install_cost_backend,
-)
-from atom.compass.runner.step_output import DeferredTokenStream
 from atom.model_engine.dynamic_chunking import (
     DYNAMIC_CHUNKING_POLL_STEPS,
     ChunkSizePredictor,
@@ -43,6 +34,15 @@ from atom.model_engine.engine_core import EngineCore
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.cost.shape import NO_ATTENTION, BatchView, RequestShape
+from compass.engines.atom.runner.overrides import (
+    HostEvent,
+    NonAllocatingRunner,
+    RunnerRefusal,
+    install_cost_backend,
+)
+from compass.engines.atom.runner.step_output import DeferredTokenStream
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 BLOCK, BUDGET, MIN_CHUNK, PROMPT, SMOOTH = 16, 2048, 256, 8192, 0.75
 #: The whole model's terms, in ATOM's latency form: the cached query term is

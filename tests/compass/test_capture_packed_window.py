@@ -19,9 +19,9 @@ import pytest
 import torch
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
-from atom.compass import ir
-from atom.compass.capture import driverless, forward
-from atom.compass.ir.nodes import Reduced
+from compass.engines.atom.capture import driverless, forward
+from compass.pricing.op import ir
+from compass.pricing.op.ir.nodes import Reduced
 
 LEAF = "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_planes"
 WINDOW_PARAMS = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"

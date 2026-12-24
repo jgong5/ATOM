@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 from test_run_speculative_summary import _run
 
-from atom.compass import run as compass_run
 from atom.model_engine.engine_stats import EngineStats
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 
 #: The head's Store shell's counters, as `StoreShell.offload_statistics` gives them.
 HEAD = {

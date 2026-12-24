@@ -16,9 +16,9 @@ from test_fit_steps import LINEAR, clients, fit, law_key, member, record
 from test_memory_readings import DOCUMENT
 from test_step_linear_token_padding import BUCKETS
 
-from atom.compass.backends import step_linear_fit
-from atom.compass.backends.launch_features import GRAPHS
-from atom.compass.backends.step_labels import digest
+from compass.engines.atom.features import GRAPHS
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.step_labels import digest
 
 
 def _state(directory, engine=None, key=None) -> None:

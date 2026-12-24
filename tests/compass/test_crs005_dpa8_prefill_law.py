@@ -10,8 +10,8 @@ held-out hull at its data-parallel width. The later chunk adds the vector's
 import pytest
 from test_crs005_dpa8_laws import backend
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_linear import SOURCE
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.step.step_linear import SOURCE
 
 #: The group's MoE rows of a chunk one rank prefills beside seven dummy forwards.
 MOE_ROWS = 16391

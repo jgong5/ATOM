@@ -14,7 +14,7 @@ read by none of them (`compass/engines/atom/drive/reuse.py` reads its `tokens`):
 - `config`: CONFIG; `records`: OUT/<record> for each record a fit or a params fit of CONFIG reads; by absolute path.
 
 Refuses a token that names no entry of its kind keyed by it, a params file OUT lacks where CONFIG has `params`, a run switch that is no switch
-`atom.compass.run` reads (`RUN_SWITCHES`) set to a string or sets one of the params, a record OUT lacks, a client run
+`compass.engines.atom.run` reads (`RUN_SWITCHES`) set to a string or sets one of the params, a record OUT lacks, a client run
 that states no concurrency, and an entry already at that name holding another pair. $T is the tree whose store and
 switches it reads. `pair` and `write` are this writer for `rekey.py --pair` too, whose params are the tree's named ones.
 """
@@ -23,9 +23,9 @@ import json
 import sys
 from pathlib import Path
 
-from atom.compass.artifacts import ArtifactRefusal, Kind
-from atom.compass.artifacts.store import ArtifactStore
-from atom.compass.run import RUN_SWITCHES
+from compass.cost.artifacts import ArtifactRefusal, Kind
+from compass.cost.artifacts.store import ArtifactStore
+from compass.engines.atom.run import RUN_SWITCHES
 
 USAGE = "usage: write_pair.py OUT CONFIG STORE PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST"
 #: Each switch naming a params file in OUT/params/, as the params fits write them.

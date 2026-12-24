@@ -136,7 +136,7 @@ MEMBER = ("measurement", Topology().ranks()[0], "json")
 UNRECORDED = "unrecorded"
 #: The request parameters that place a request on a data-parallel rank and
 #: sample nothing: a calibration design's pinned lane sends each request with
-#: `data_parallel_rank` set (`atom.compass.calib.design`), its other lanes
+#: `data_parallel_rank` set (`compass.pricing.step.calib.design`), its other lanes
 #: without, so a record of the design serves one set of request parameters
 #: less these.
 PLACEMENT = ("data_parallel_rank",)

@@ -44,8 +44,9 @@ from test_vertical_slice import _run_file
 from transformers import PretrainedConfig
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.cost.artifacts import (
     KEY_FIELDS,
     MATRIX,
     ArtifactRefusal,
@@ -62,19 +63,18 @@ from atom.compass.artifacts import (
     member_name,
     rows_for,
 )
-from atom.compass.backends import StepGridBackend
-from atom.compass.backends.provenance import Refusal
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.step_grid_fit import VALUE
-from atom.compass.backends.step_roofline import (
+from compass.cost.provenance import Refusal
+from compass.cost.resolver import CostRefused
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import step_grid
+from compass.pricing import StepGridBackend
+from compass.pricing.roofline.step_roofline import (
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.run import step_grid
-from atom.compass.spec import MachineSpec
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
 from compass.pricing.step import step_grid_load
+from compass.pricing.step.step_grid_fit import VALUE
 
 KEY = {
     "model": "Qwen/Qwen3.5-27B",

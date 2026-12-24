@@ -32,9 +32,9 @@ from test_speculative_step import _serve
 from transformers import PretrainedConfig
 
 import atom.config
-from atom.compass import run as compass_run
-from atom.compass.drive import runfile
 from atom.model_engine.arg_utils import EngineArgs
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import runfile
 
 #: #1499's MTP cells as #4296 registers them: each one's drafter flags and the
 #: rates rounded from its `real1` records.

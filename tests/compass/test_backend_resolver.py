@@ -16,7 +16,7 @@ wrong source to whoever reads the reason counts.
 
 import pytest
 
-from atom.compass.backends import (
+from compass.pricing import (
     CostRefused,
     CostSource,
     CostTerm,

@@ -14,9 +14,9 @@ from test_capture_v4_pro import DP, DPA_TP8, LAYERS, MOE, _pars, _rows, capture
 from test_moe_gather_pad_rows import gathered
 from test_op_work_v4 import close, moe
 
-from atom.compass.backends.op_work import work
-from atom.compass.backends.work import allreduce, reduce_scatter
-from atom.compass.capture.peers import COMM_FUSED
+from compass.cost.work import allreduce, reduce_scatter
+from compass.pricing.op.capture.peers import COMM_FUSED
+from compass.pricing.op.op_work import work
 
 #: The interleaved gate-up layout, the only one ATOM takes aiter's comm-fused
 #: MoE under.

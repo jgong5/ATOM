@@ -25,11 +25,11 @@ import zmq
 from aiter_stub import stubbed_aiter
 from test_pp_send import ACKED, CARRIER, L_DATA, MODELS, C
 
-from atom.compass.clock import LpId
-from atom.compass.runner import pp_send
 from atom.distributed.pp_transport import PPStageTransport
-from atom.utils import clock
-from atom.utils.clock import LPRuntime, WrappedSocket
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom.runner import pp_send
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
 

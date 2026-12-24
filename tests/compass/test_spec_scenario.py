@@ -32,13 +32,13 @@ from test_dp_slice import (  # noqa: F401
 from test_served_tokenizer import _LoadedFrom, _model_dir
 from test_vertical_slice import CONSTANT, _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_jsonl
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.detect.scenario import check_run, expected_timeline
-from atom.compass.runner.overrides import HostDeviceRecurrence
-from atom.compass.spec.rules import FingerprintMismatch
+from compass.cost.json_file import read_jsonl
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec.rules import FingerprintMismatch
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run, expected_timeline
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 DRAFT_S = 2.0**-10
 STUB = CONSTANT | {"draft_step": DRAFT_S}

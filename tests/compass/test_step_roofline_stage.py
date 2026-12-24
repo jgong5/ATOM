@@ -30,16 +30,16 @@ import pytest
 from test_backend_step_linear import law
 from test_dp_step_max import prefill, runner
 
-from atom.compass.backends import StepLinearBackend, StepLinearLaw
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_roofline import (
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec import MachineSpec
+from compass.cost.work import attention, elementwise, gemm, price
+from compass.engines.atom.runner.overrides import RunnerRefusal
+from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.roofline.step_roofline import (
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.backends.work import attention, elementwise, gemm, price
-from atom.compass.runner.overrides import RunnerRefusal
-from atom.compass.spec import MachineSpec
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
@@ -60,7 +60,7 @@ import json, os, pathlib, pickle, sys
 root, machine = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text())
 sys.path.insert(0, sys.argv[3])
 pp, tp, stage = map(int, sys.argv[4:7])
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(str(root), machine["device"]["arch"])
 import torch
 import torch.distributed as dist
@@ -84,14 +84,14 @@ config.parallel_config.pipeline_parallel_rank = stage
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
-from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
 torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():
     tree = resolve_obj_by_qualname(support_model_arch_dict[config.hf_config.architectures[0]])(config)
     process_weights_after_loading(tree)
 from test_memory_readings import publish_readings
-from atom.compass import run as compass_run
-from atom.compass.runner.overrides import _installed_backend
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import _installed_backend
 publish_readings(root / "store", config, document=machine)
 run = {"bound_s": 600.0, "step_roofline": True, "machine": machine, "store": str(root / "store")}
 (root / "run.json").write_text(json.dumps(run))

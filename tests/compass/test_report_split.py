@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Each request's split, `python -m atom.compass.report.split OUT`, on run
+"""Each request's split, `python -m compass.engines.atom.report.split OUT`, on run
 directories laid out as `compass run`, `compass record`, `deploy.sh` and
 `client.sh` write them; and the split `client.sh --stop` and `deploy.sh` write
 as a run ends.
@@ -25,13 +25,13 @@ from test_parity_client_run import raw, sse
 from test_parity_record import _config, _Runner
 from test_runner_step_semantics import _drive
 
-from atom.compass import parity
-from atom.compass.carriers import EPOCH_NS
-from atom.compass.report import split
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.core.carriers import EPOCH_NS
 from compass.cost.records import NAME
+from compass.engines.atom import parity
 from compass.engines.atom.drive.clock_pair import FILE
+from compass.engines.atom.report import split
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 
 DECODE_S = 1000.0
 #: How far a second node's clock runs ahead of the client's node's.

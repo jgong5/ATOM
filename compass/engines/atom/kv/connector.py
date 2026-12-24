@@ -38,7 +38,7 @@ state slot and then its staging row, priced by the `TransferModel` bound at
 ``kv_transfer_config[TRANSFER_KEY]``, or returned, as the connector is built, by
 a callable bound there. A block is one entry of decode's block table,
 ``block_size x dcp`` tokens under DCP. A TP1 producer's is priced at what it
-sends for it to every decode rank (`atom.compass.run._planned_transfer`): to a
+sends for it to every decode rank (`compass.engines.atom.run._planned_transfer`): to a
 TP4 DCP4 decode four of its pages, one a rank, and to a TP4 MLA decode without
 DCP four copies of one. A producer above TP1 writes only a decode at its own
 TP, one decode rank's block a rank.
@@ -76,7 +76,7 @@ the same NIC cost. Both ends pay the link's setup on a rank pair's first
 write, as on its `Link`. One prefill stage only.
 
 Under a run file whose ``fabric`` entry turns the NIC model on
-(`atom.compass.kv.fabric`, ``COMPASS_NIC_MODEL=1``), decode posts each write
+(`compass.engines.atom.kv.fabric`, ``COMPASS_NIC_MODEL=1``), decode posts each write
 to LP ``fabric`` as it sends the write request, at the same arrival, and is
 ready when LP fabric's answer arrives: the write's last byte, moved among
 every write of the run on the NICs, engines and queue pairs it shares, plus
@@ -137,7 +137,7 @@ write-request channel), whose blocks are freed then, as Mooncake's head frees
 the shared page table on the consumer's release. On a `Link`; a shared NIC is
 refused.
 
-Under a link that states a stage's serving (opt-in, `transfer.ServeModel`,
+Under a link that states a stage's serving (opt-in, `kv_transfer.ServeModel`,
 the run file's ``kv_serve``), a pipelined prefill's writes are timed where
 they are served, as Mooncake's stage workers serve theirs: decode posts its
 write request to every stage, each stage times its own layers' writes on its
@@ -184,6 +184,7 @@ from atom.kv_transfer.disaggregation.base import (
 )
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata
 from compass.core.switches import switch_on
+from compass.cost.kv_transfer import Link, TransferModel
 from compass.cost.records import engine_id
 from compass.engines.atom.kv.handoff import transfer_params, whole_number
 from compass.engines.atom.kv.transfer import (
@@ -194,14 +195,12 @@ from compass.engines.atom.kv.transfer import (
     CallLaw,
     ChunkedSend,
     DeviceQueue,
-    Link,
     NicPS,
     PSLaw,
     SendWorkers,
     SerialServe,
     SharedNic,
     StageServe,
-    TransferModel,
     Wire,
     call_gap_on,
     call_nic_ps_on,
@@ -214,7 +213,7 @@ from compass.engines.atom.kv.transfer import (
     settle_serial,
 )
 
-logger = logging.getLogger("atom.compass.kv.connector")
+logger = logging.getLogger(__name__)
 
 #: Where the harness binds the priced transfer model, or a callable that
 #: returns it once the engine's runner has planned its pool.
@@ -257,7 +256,7 @@ _SERVING: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
 
 
 #: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; the one switch of the host entry's
-#: `atom.compass.runner.overrides.LAUNCH_POOL` term too): the serving
+#: `compass.engines.atom.runner.overrides.LAUNCH_POOL` term too): the serving
 #: stages keep the spans of their transfers decided and not yet ended, and the
 #: engine hands each forward the P->D write tasks in service (`pd_tasks`), whose
 #: launch the host entry's ``launch_pool`` prices up to the send pool
@@ -266,7 +265,7 @@ HOST_LAUNCH_POOL = "COMPASS_HOST_LAUNCH_POOL"
 
 
 def launch_pool_on() -> bool:
-    """`HOST_LAUNCH_POOL` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`HOST_LAUNCH_POOL` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(HOST_LAUNCH_POOL)
 
 
@@ -283,7 +282,7 @@ SEND_POOL = "COMPASS_KV_SEND_POOL"
 
 
 def send_pool_on() -> bool:
-    """`SEND_POOL` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`SEND_POOL` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(SEND_POOL)
 
 
@@ -302,7 +301,7 @@ TAKE_ARRIVAL = "COMPASS_KV_TAKE_ARRIVAL"
 
 
 def take_arrival_on() -> bool:
-    """`TAKE_ARRIVAL` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`TAKE_ARRIVAL` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(TAKE_ARRIVAL)
 
 
@@ -378,7 +377,7 @@ SERIAL_WORKERS = frozenset({0, 6, 10, 14})
 
 
 def serial_slots_on() -> bool:
-    """`SERIAL_SLOTS` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`SERIAL_SLOTS` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(SERIAL_SLOTS)
 
 
@@ -431,7 +430,7 @@ CALL_NIC_STORE = "COMPASS_KV_CALL_NIC_STORE"
 
 
 def call_nic_store_on() -> bool:
-    """`CALL_NIC_STORE` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`CALL_NIC_STORE` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(CALL_NIC_STORE)
 
 
@@ -512,7 +511,7 @@ NOTICE_AT_DONE = "COMPASS_KV_NOTICE_AT_DONE"
 
 
 def notice_at_done_on() -> bool:
-    """`NOTICE_AT_DONE` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`NOTICE_AT_DONE` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(NOTICE_AT_DONE)
 
 
@@ -615,7 +614,7 @@ def send_workers(kv_config: dict) -> int:
 
 def refuse_unserved_switches() -> None:
     """Refuse, on a producer whose link states no serving (no ``serve_*`` field,
-    `transfer.ServeModel.from_spec`), every switch that prices a serving
+    `kv_transfer.ServeModel.from_spec`), every switch that prices a serving
     stage's writes, which takes no effect there: the send pool (`SEND_POOL`),
     its arrival order (`TAKE_ARRIVAL`), its workers (`SERIAL_SLOTS`), the call
     law (`transfer.CALL_GAP`), the NIC's fluid (`transfer.CALL_NIC_PS`) and
@@ -667,7 +666,7 @@ PD_CALLS_AHEAD_S = 2.0
 
 #: Anything else built in this process told of every forward's launch and
 #: device run (``device_forward(window)``): the Mooncake Store's stage streams
-#: under ``COMPASS_STORE_STAGE_STREAM=1`` (`atom.compass.kv.stage_stream`).
+#: under ``COMPASS_STORE_STAGE_STREAM=1`` (`compass.engines.atom.kv.stage_stream`).
 DEVICE_WATCHERS: weakref.WeakSet = weakref.WeakSet()
 
 
@@ -679,7 +678,7 @@ def forward_returned(reply, batch=None) -> None:
     producer which prompts the forward's `batch` computed, by then; and each
     serving stage the forward's launch and device run, the reply's
     ``device_window``.
-    `atom.compass.run.engine` has the engine's `call_func` call this."""
+    `compass.engines.atom.run.engine` has the engine's `call_func` call this."""
     end = getattr(reply, "device_end", None)
     for consumer in list(_CONSUMERS):
         consumer.device_done(end)
@@ -788,7 +787,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     def __init__(self, config) -> None:
         import zmq
 
-        from atom.utils import clock
+        from compass.core import runtime as clock
 
         kv_config = _kv_config(config)
         self.is_producer = _is_producer(kv_config)
@@ -1075,7 +1074,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         `early_answer.EarlyAnswerSender`'s; else None."""
         import zmq
 
-        from atom.utils import clock
+        from compass.core import runtime as clock
         from compass.core.clock.channels import EARLY_ANSWER
         from compass.engines.atom import run as compass_run
 
@@ -1104,7 +1103,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         ``kv_write_done`` channels: prefill sends, decode receives."""
         import zmq
 
-        from atom.utils import clock
+        from compass.core import runtime as clock
 
         pairs = sorted(
             c.name
@@ -2088,6 +2087,25 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # at the KV poll this asks for, and one for a retired chunked
             # transfer fails decode's receive on its arrival (`_retire`).
             or (self.is_producer and any(s.poll(0) for s in self._socks.values()))
+        )
+
+    def owes_own_event(self) -> bool:
+        """Decode: whether it holds work its own clock settles, with no message
+        to wait for first: a write request queued, a receive due, done or
+        failed and not yet reported, a write it times on a NIC or awaits
+        from LP fabric, or a write-done notice released and not yet read. A
+        receive still listening for its notice (`_listening`) waits on a
+        message and owes none; its notice's release voids a floor."""
+        return bool(
+            self._queued
+            or self._due
+            or self._snapshot
+            or any(self._held)
+            or self._failed
+            or self._failed_snapshot
+            or self._awaiting
+            or any(nic.busy() for nic in self._nics.values())
+            or any(s.poll(0) for s in self._done_socks.values())
         )
 
     # -- a stage's serving of its own writes (the link's `ServeModel`) --------

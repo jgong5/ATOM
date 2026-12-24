@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Gate the host/device recurrence on a real record's measurements.
 
-    python -m atom.compass.parity.recurrence RECORD_DIR
+    python -m compass.tools.parity.recurrence RECORD_DIR
 
 `HostDeviceRecurrence` charges each forward with `d_busy_ns` as its device
 time, plus `d_gap_ns` on a decode, and its line's host segments: `E` from the previous exit to the entry,
@@ -27,7 +27,7 @@ A pipeline record is gated step by step, each stage charged with the predicted
 times of the others (`pipeline`), its sends priced on a machine spec's PP
 carriers when one is given:
 
-    python -m atom.compass.parity.recurrence RECORD_DIR MACHINE_JSON ROW_BYTES
+    python -m compass.tools.parity.recurrence RECORD_DIR MACHINE_JSON ROW_BYTES
 
 `ROW_BYTES` is one token's `hidden_states` in bytes, the hidden size times
 the model's dtype size. The carriers price whole tensors with no all-gather,
@@ -39,7 +39,7 @@ same way, the steps the law names warm on this record left out, and those
 its host fit names as paying a first-use JIT compile, each with the forward
 after it, reported apart:
 
-    python -m atom.compass.parity.recurrence RECORD_DIR --law LAW
+    python -m compass.tools.parity.recurrence RECORD_DIR --law LAW
 
 Per kind (decode, output prefill, middle chunk, and idle: after an idle engine,
 `step_labels.busy_gaps`), p10 and p90 of charge over measured exit-to-exit

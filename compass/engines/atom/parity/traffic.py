@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The parity workload: distinct completions sent on a schedule, to a real or a simulated run.
 
-    python -m atom.compass.parity.traffic PORT MODEL RECORD [REQUESTS [GAP_S [PREFIX_WORDS [IMAGES [ALONE [LONG [FAMILIES]]]]]]]
+    python -m compass.engines.atom.parity.traffic PORT MODEL RECORD [REQUESTS [GAP_S [PREFIX_WORDS [IMAGES [ALONE [LONG [FAMILIES]]]]]]]
 
 Request k's prompt starts with PREFIX_WORDS words every request shares (none
 by default), then k; with FAMILIES above 1 it shares them only with family
@@ -31,7 +31,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from atom.utils.clock import LPRuntime
 from compass import engines
 from compass.core.carriers import (
     STREAM_CLOCK_ENV,
@@ -40,6 +39,7 @@ from compass.core.carriers import (
     tracestate_with,
 )
 from compass.core.clock_transport import connect
+from compass.core.runtime import LPRuntime
 from compass.cost.records import ARRIVALS
 from compass.engines.atom import run as compass_run
 

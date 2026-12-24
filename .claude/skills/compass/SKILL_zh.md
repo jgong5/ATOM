@@ -51,9 +51,9 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 | 一个配置在一个负载下的表现：单个服务、1P1D 或 xPyD，在某个并发下 | 1. 单个 case | law：[USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md)；roofline：[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md) 第 0 到 5 步 |
 | 起几个 prefill、几个 decode 实例（P/D 配比，xPyD），或某一侧的 TP、DP 或 EP，比如 decode 侧用 DEP8 还是 TP8 | 2. 寻优 | [`compass-advice`](../compass-advice/SKILL_zh.md) skill，哪种后端都可以 |
 | 给一个配置拟合 law，或者部署变了要调整校准 | 3. 校准，只用 law | [`compass-calibration`](../compass-calibration/SKILL.md) skill；一对 P/D 两侧看 [PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-用-irsw4-校准每一对-pd-两侧) |
-| 仿真和真跑差多少 | 4. 仿真对实测 | 一次真跑：`scripts/compass/one_real.py` 的 docstring 和 [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md)；两次以上：[README.md 的 `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) 和 [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) 第 6 步 |
+| 仿真和真跑差多少 | 4. 仿真对实测 | 一次真跑：`scripts/compass/one_real.py` 的 docstring 和 [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md)；两次以上：[README.md 的 `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) 和 [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) 第 6 步 |
 | 用户自己的 ATOM 树，它的 ATOM digest 和 head 的不同 | 5. 自己的树，只用 law | [PD_CONFIG_SEARCH_zh.md 的在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真) |
-| 改一个或几个设置（ATOM 参数或环境变量、router 阈值、负载）会对部署有什么影响，哪些设置对它重要，或者某个改动在 Compass 里要花什么代价 | 6. what-if | [`compass-config-whatif`](../compass-config-whatif/SKILL_zh.md) skill，哪种后端都可以 |
+| 改一个或几个设置（ATOM 参数或环境变量、router 阈值、负载，或者 Compass 自己的某个假设）会对部署有什么影响，哪些设置对它重要，或者某个改动在 Compass 里要花什么代价 | 6. what-if | [`compass-whatif`](../compass-whatif/SKILL_zh.md) skill，哪种后端都可以 |
 
 一个需求对上两行时，比如先仿真一个 case、再想寻优，就依次走；问用户先走哪个。
 
@@ -82,10 +82,10 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 ### 4. 仿真对实测
 
 - 两条命令都需要被仿真配置的一次真跑，客户端参数相同。没有真跑时，真跑就是 GPU 工作：给出它的卡和时间。
-- `one_real.py` 打印和一次真跑相比的每项误差，不打分；`python -m atom.compass.validate` 给有两次以上真跑的 cell
+- `one_real.py` 打印和一次真跑相比的每项误差，不打分；`python -m compass.tools.validate` 给有两次以上真跑的 cell
   打分。
-- 用 roofline 时，结果是下界，不是预测：不打分。`python -m atom.compass.validate.bound` 检查它给真实录制里每一步
-  的计价不超过实测设备时间（[README.md](../../../scripts/compass/README.md#the-analytical-bound--python--m-atomcompassvalidatebound)）。
+- 用 roofline 时，结果是下界，不是预测：不打分。`python -m compass.engines.atom.validate.bound` 检查它给真实录制里每一步
+  的计价不超过实测设备时间（[README.md](../../../scripts/compass/README.md#the-analytical-bound--python--m-compassenginesatomvalidatebound)）。
 
 ### 5. 自己的树
 
@@ -94,8 +94,9 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 
 ### 6. what-if
 
-`compass-config-whatif` 给每个改动定档：在基线的 law 上直接可算（free）、不计价（unpriced）、要新读数（readings）、
-要校准（calibration）或被拒绝（refused），并在每一侧用 `compass run --check` 证明。比较很多 P/D 配比或布局是路线 2 的寻优。
+`compass-whatif` 给每个改动定档：在基线的 law 上直接可算（free）、不计价（unpriced）、要新读数（readings）、
+要校准（calibration）或被拒绝（refused），并在每一侧用 `compass run --check` 证明。Compass 自己的假设（`--host-skip`、`--host-additive`、
+`--kv-blocks-factor`、`--device-time-factor`）没有档位：它用基线的输入跑成一次 what-if 运行，所有评分器都会拒绝它。比较很多 P/D 配比或布局是路线 2 的寻优。
 
 ## 不在范围内
 

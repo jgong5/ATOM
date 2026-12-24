@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 from test_backend_step_linear_fit import PREFILL, _fit, _price, _record, _steps, _view
 
-from atom.compass.backends import StepLinearBackend, StepLinearLaw
-from atom.compass.backends.step_linear_fit import held_out, label_records
+from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_linear_fit import held_out, label_records
 
 #: Seconds a prefill row with cached context costs past the base form's price.
 CACHED = 0.008

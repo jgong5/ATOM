@@ -1,10 +1,10 @@
 """COMPASS_ROUTER_POOL=1 (#3720 item 52): atomesh's router -> instance connection pool on the LP clock
-(`atom.utils.compass_loop.RouterPool`, `HttpChannel`), new vs established connections; a diagnostic that charges nothing.
+(`compass.core.loop.RouterPool`, `HttpChannel`), new vs established connections; a diagnostic that charges nothing.
 """
 
 import sys
 
-from atom.utils.compass_loop import (
+from compass.core.loop import (
     ROUTER_POOL_ENV,
     ROUTER_POOL_IDLE_S,
     ROUTER_POOL_MAX_IDLE,
@@ -133,14 +133,14 @@ def test_a_channel_keeps_the_pool_with_the_smaller_of_the_idle_drop_and_keep_ali
 
 
 def test_stamping_a_mark_without_sim_stamps_writes_nothing():
-    from atom.compass import run
+    from compass.engines.atom import run
 
     assert run._sim_intake is None
     run.stamp_router_conn(1.5, True, 3)  # no file: nothing happens
 
 
 def test_a_stamped_mark_is_one_conn_line(tmp_path, monkeypatch):
-    from atom.compass import run
+    from compass.engines.atom import run
 
     lines = []
 
@@ -177,7 +177,7 @@ def _channel_with(pool, takes, gives=()):
 
 
 def test_the_channel_marks_released_requests_in_arrival_order_and_skips_cancels():
-    from atom.compass import carriers
+    from compass.core import carriers
 
     pool = RouterPool()
     ch, fake, loop = _channel_with(

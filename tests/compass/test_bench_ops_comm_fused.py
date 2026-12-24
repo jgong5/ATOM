@@ -13,11 +13,11 @@ import torch
 from test_bench_ops import _Runner
 from test_bench_ops_ranks import _atom_runner, _AtomRunner, _dpa_config
 
-from atom.compass.bench import ops, ranks
-from atom.compass.capture.peers import COMM_FUSED
-from atom.compass.fit import ops as fit
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops, ranks
 from compass.pricing.op import exchange
+from compass.pricing.op.capture.peers import COMM_FUSED
+from compass.pricing.op.fit import ops as fit
 
 #: The leaf's device time on the fake device, in ns, and the rows its stage 2
 #: gives back: this rank's of a reduce-scatter.

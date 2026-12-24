@@ -20,12 +20,12 @@ from types import SimpleNamespace
 from conftest import MockConfig
 from test_dp_step_max import BLOCK, runner
 
-from atom.compass import parity
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.runner.overrides import COST_TABLE_VERSION
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.engines.atom import parity
+from compass.engines.atom.runner.overrides import COST_TABLE_VERSION
+from compass.pricing.step.step_stub import StepStubBackend
 
 STEPS = 1000
 

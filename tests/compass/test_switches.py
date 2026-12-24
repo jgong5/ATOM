@@ -2,14 +2,14 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """How compass reads an opt-in switch: on at 1, off unset, empty or 0, any
-other value refused by name (`atom.compass.switches`)."""
+other value refused by name (`compass.core.switches`)."""
 
 import re
 
 import pytest
 
-from atom.compass.kv import fabric
-from atom.compass.switches import switch_on
+from compass.core.switches import switch_on
+from compass.engines.atom.kv import fabric
 
 
 @pytest.mark.parametrize(

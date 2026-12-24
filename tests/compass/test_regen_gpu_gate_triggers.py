@@ -4,7 +4,7 @@
 """`regen_gpu_gate_triggers.sh` reads the imports a test's string literals hold,
 most of them `python -c` scripts the test runs, and skips one that names no
 path in the tree, as a script a test writes into a scratch tree may (#4524):
-test_calibrate_bundle.py's imports atom.compass.stub_cli, which only its
+test_calibrate_bundle.py's imports compass.tools.stub_cli, which only its
 scratch tree holds. A reference code makes that names no path still refuses.
 Each test runs the script on a scratch tree of two test files, one excluded."""
 

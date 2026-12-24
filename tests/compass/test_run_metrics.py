@@ -27,15 +27,15 @@ from prometheus_client.multiprocess import MultiProcessCollector
 from prometheus_client.openmetrics import parser as openmetrics
 from prometheus_client.parser import text_string_to_metric_families
 
-from atom.compass import run as compass_run
-from atom.compass.run import metrics
 from atom.metrics.exporter import AtomMetricsExporter
 from atom.metrics.gpu import GPUForwardMetrics
 from atom.metrics.request import RequestMetrics, StreamMetrics
 from atom.metrics.scheduler import SchedulerMetrics
 from atom.model_engine.engine_utility import EngineUtilityHandler
-from atom.utils import clock
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import metrics
 
 INF = math.inf
 #: Process ids above any the kernel hands out: the engine's worker's, and

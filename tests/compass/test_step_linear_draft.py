@@ -20,7 +20,7 @@ from test_speculative_step import _speculative
 from test_validate_cost import LAW, _two_ranks
 from test_validate_cost import _record as _rank_record
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     CostRefused,
     CostTerm,
@@ -31,15 +31,15 @@ from atom.compass.backends import (
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_labels import digest, label
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_labels import digest, label
+from compass.pricing.step.step_linear_fit import (
     fit,
     fit_host,
     label_records,
     mark_held_out,
 )
-from atom.compass.parity import recurrence
-from atom.compass.validate.cost import _text, cost_accuracy
+from compass.tools.parity import recurrence
+from compass.tools.validate.cost import _text, cost_accuracy
 
 #: Each forward's draft, as a share of its target.
 SHARE = 0.1

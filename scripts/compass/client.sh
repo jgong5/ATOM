@@ -146,7 +146,7 @@
 # (server_metrics_export.json) where it ran, and the client run's export,
 # client_run.json (compass/tools/parity/client_run.py), and its workload,
 # workload.json, as cctraces_sim.sh writes it into run.json, so
-# `python -m atom.compass.validate` grades the two in one cell. Against a
+# `python -m compass.tools.validate` grades the two in one cell. Against a
 # simulated server the export also states the clock aiperf's records and the
 # run's Prometheus series share: records_epoch_ns, the ns stamp the records
 # give that clock's 0 (compass/core/carriers.py, EPOCH_NS), and
@@ -276,7 +276,7 @@ stop_server() {
     # kept, a 120 s V4.1-Flash TP4 trace run's command left about 11 min after
     # SIGTERM: 178 s to export, 445 s to reduce (#3106).
     if [[ -d $OUT/trace ]]; then
-        more=$(cd / && python3 -c 'from atom.compass.drive.serve import TRACE_STOP_S as s; print(s)') ||
+        more=$(cd / && python3 -c 'from compass.engines.atom.drive.serve import TRACE_STOP_S as s; print(s)') ||
             fail "stop: cannot read serve's TRACE_STOP_S"
         allow=$((allow + more))
     fi
@@ -293,11 +293,11 @@ stop_server() {
 
 if ((sweep)); then
     traces=$(realpath "$TRACES")
-    (cd / && python3 -m atom.compass.drive.sweep send "$OUT" "$traces" "$first" "$last") ||
-        fail "sweep: atom.compass.drive.sweep send exited $?"
+    (cd / && python3 -m compass.engines.atom.drive.sweep send "$OUT" "$traces" "$first" "$last") ||
+        fail "sweep: compass.engines.atom.drive.sweep send exited $?"
     stop_server
-    (cd / && python3 -m atom.compass.drive.sweep cover "$OUT") ||
-        fail "sweep: atom.compass.drive.sweep cover exited $?"
+    (cd / && python3 -m compass.engines.atom.drive.sweep cover "$OUT") ||
+        fail "sweep: compass.engines.atom.drive.sweep cover exited $?"
     exit 0
 fi
 # The MLPerf client is the run's traffic LP itself (compass/engines/atom/mlperf):
@@ -361,8 +361,8 @@ from pathlib import Path
 path = Path(sys.argv[1])
 path.write_text(json.dumps(json.loads(path.read_text()) | {"server_stopped": True}, sort_keys=True))
 EOF
-        (cd / && python3 -m atom.compass.report.prometheus "$OUT") ||
-            echo "client: prometheus: atom.compass.report.prometheus exited $?" >&2
+        (cd / && python3 -m compass.tools.report.prometheus "$OUT") ||
+            echo "client: prometheus: compass.tools.report.prometheus exited $?" >&2
         echo "client: no request split or report.html for an MLPerf run: they read aiperf's raw records"
     fi
     for dir in "${dirs[@]}"; do
@@ -477,8 +477,8 @@ warn() { echo "client: $1" >&2; }
 # The export, stating a simulated server's clock axes and naming each earlier
 # client run --after gave by its path from OUT; a failure goes to $1.
 write_export() {
-    (cd / && python3 -m atom.compass.parity.client_run "$OUT/artifacts") ||
-        { "$1" "export: atom.compass.parity.client_run exited $? on $OUT/artifacts"; return 1; }
+    (cd / && python3 -m compass.tools.parity.client_run "$OUT/artifacts") ||
+        { "$1" "export: compass.tools.parity.client_run exited $? on $OUT/artifacts"; return 1; }
     # compass-harness stamps the records (compass_harness/timesource.py), and
     # each LP its series at its own clock's seconds (compass/engines/atom/run/
     # metrics.py).
@@ -571,9 +571,9 @@ export = json.loads(path.read_text()) | {"server_stopped": True}
 path.write_text(json.dumps(export, sort_keys=True))
 EOF
 [[ -d $OUT/prefill ]] && exit 0
-(cd / && python3 -m atom.compass.report.split "$OUT") ||
-    fail "split: atom.compass.report.split exited $?"
-(cd / && python3 -m atom.compass.report.prometheus "$OUT") ||
-    echo "client: prometheus: atom.compass.report.prometheus exited $?" >&2
-(cd / && python3 -m atom.compass.report.html "$OUT") ||
-    fail "report: atom.compass.report.html exited $?"
+(cd / && python3 -m compass.engines.atom.report.split "$OUT") ||
+    fail "split: compass.engines.atom.report.split exited $?"
+(cd / && python3 -m compass.tools.report.prometheus "$OUT") ||
+    echo "client: prometheus: compass.tools.report.prometheus exited $?" >&2
+(cd / && python3 -m compass.tools.report.html "$OUT") ||
+    fail "report: compass.tools.report.html exited $?"

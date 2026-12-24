@@ -31,14 +31,14 @@ import pytest
 from test_dp_slice import _deployment
 from test_report_extrapolation import DP2, plant
 
-from atom.compass import run as compass_run
-from atom.compass.clock import ClientRun
-from atom.compass.clock_transport import connect
 from atom.model_engine.engine_stats import EngineStats
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.core.clock import ClientRun
+from compass.core.clock_transport import connect
+from compass.core.runtime import LPRuntime
 from compass.cost import extrapolation
+from compass.engines.atom import run as compass_run
 
 INF = math.inf
 HTTP, STREAM = "traffic->frontend:http", "frontend->traffic:stream"

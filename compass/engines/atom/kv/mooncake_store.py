@@ -8,7 +8,7 @@ scheduler half `StoreShell` and a worker half that moves nothing,
 `SimulatedStoreWorker`, whose HBM reserve is the real worker's
 (`MooncakeStoreOffloadConnector.kv_budget_reserve_bytes`), so a runner sizes
 its KV pool as a real one does whenever it substitutes. A `multi` that lists
-it builds `MultiShell` (`atom.compass.kv.lmcache_mp`) as its scheduler half.
+it builds `MultiShell` (`compass.engines.atom.kv.lmcache_mp`) as its scheduler half.
 
 `StoreShell` wraps ATOM's `MooncakeStoreOffloadScheduler`, built under
 `runner.overrides.simulated_arch`, so the Store's namespace names the run's
@@ -47,7 +47,7 @@ reply's lease is refused by name (`PAST_LEASE`) and counted, and stops only a
 run whose ``on_refusal`` is ``abort``.
 
 Under a run file whose ``fabric`` entry runs the Store owner model and whose
-topology lets it move a window (`atom.compass.kv.fabric`,
+topology lets it move a window (`compass.engines.atom.kv.fabric`,
 ``COMPASS_STORE_OWNER_MODEL=1``), each load's lane holds it past its priced
 end by what LP fabric answers for its window (`DeferredLanes`): the window is
 posted on ``get#dp<N>`` as its lane starts the load, with its chunks on each
@@ -78,12 +78,12 @@ leased cannot be evicted, so the reply is what its get would find.
 the TP group, gave at the previous call, as the engine's aggregation answers
 one poll behind. Each load a rank runs rings the KV progress doorbell, as the
 worker's load pool rings at each job's end; the engine's offload load wait
-(ATOM #3772, `atom.compass.kv.load_wait`) reads the rings, holds a step on
+(ATOM #3772, `compass.engines.atom.kv.load_wait`) reads the rings, holds a step on
 the run's clock until the next load a lane holds (`next_load_end`) and lands
 it there (`land_due`).
 
 ``COMPASS_STORE_STAGE_STREAM=1`` prices each copy on its own stage's forward
-stream (`atom.compass.kv.stage_stream`): a copy's windows on the
+stream (`compass.engines.atom.kv.stage_stream`): a copy's windows on the
 entry's ``stage_stream`` floors, each kernel after the forwards its stage's
 host queued ahead of the running one, a save's first pack after its producer,
 every kernel after the copies queued before it on the rank's stream; a load
@@ -145,7 +145,7 @@ from compass.core.switches import switch_on
 from compass.engines.atom.kv import stage_stream
 from compass.engines.atom.kv.connector import SimulatedKVConnector
 
-logger = logging.getLogger("atom.compass.kv.mooncake_store")
+logger = logging.getLogger(__name__)
 
 #: ``COMPASS_STORE_DRAFT_KEYS=1`` is refused by name: it keys the Store objects of a
 #: draft window kept in the Store, which ATOM's Store here does not keep. Unset or 0,
@@ -234,7 +234,7 @@ def put_owner_law(world: int):
 
 
 def save_presence_on() -> bool:
-    """`SAVE_PRESENCE` set to 1 (`atom.compass.switches.switch_on`)."""
+    """`SAVE_PRESENCE` set to 1 (`compass.core.switches.switch_on`)."""
     return switch_on(SAVE_PRESENCE)
 
 
@@ -369,7 +369,7 @@ COUNTS = (
 #: The refusal a load whose lane starts past its lease hands in.
 PAST_LEASE = "mooncake_store:a load starts past its lease"
 #: Under COMPASS_STORE_PAST_LEASE_GET=1, the runtime attribute and hand-in
-#: section (`atom.compass.run.PAST_LEASE_GETS`) that note each load whose copy
+#: section (`compass.engines.atom.run.PAST_LEASE_GETS`) that note each load whose copy
 #: started past its lease and asked the master: its request, rank, start, lease
 #: deadline, lateness, when it asked, the keys it asked and missed, and whether
 #: it was served.
@@ -394,7 +394,7 @@ LP_CLOCK = "COMPASS_STORE_LP_CLOCK"
 def substitute() -> None:
     """Build this module's halves for every `mooncake_store` connector from now
     on, and `MultiShell` for a `multi`; an engine's offload load wait on the
-    run's clock (`atom.compass.kv.load_wait`)."""
+    run's clock (`compass.engines.atom.kv.load_wait`)."""
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
     from compass.engines.atom.kv import load_wait
 
@@ -410,7 +410,7 @@ def substitute() -> None:
         "scheduler_class": StoreShell.__name__,
     }
     registry["multi"] = registry["multi"] | {
-        "scheduler_module": "atom.compass.kv.lmcache_mp",
+        "scheduler_module": "compass.engines.atom.kv.lmcache_mp",
         "scheduler_class": "MultiShell",
     }
     # ATOM picks the Store's halves per config ahead of the registry
@@ -693,7 +693,7 @@ class StoreShell:
 
     # As ATOM's Store half: its loads start ahead of `schedule()`
     # (`Scheduler._early_load_tier_prefixes`), and the engine's offload load
-    # wait holds for them on the run's clock (`atom.compass.kv.load_wait`).
+    # wait holds for them on the run's clock (`compass.engines.atom.kv.load_wait`).
     # `KVConnectorFactory.loads_early` reads this off the class.
     supports_early_load = True
     # Why the engine's offload load wait does not hold, for the run's record
@@ -712,7 +712,7 @@ class StoreShell:
         from atom.kv_transfer.offload.mooncake_store.worker import (
             MooncakeStoreOffloadConnector,
         )
-        from atom.utils import clock
+        from compass.core import runtime as clock
         from compass.engines.atom import run as compass_run
         from compass.engines.atom.kv import mooncake_store_server as store
         from compass.engines.atom.kv.lmcache_offload import Lanes
@@ -840,7 +840,6 @@ class StoreShell:
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
-        self._read: dict = {}  # reply seq -> (arrival, payload), untaken
         self._calls: dict = {}  # call id -> (kind, fn, args, future, keys)
         self._ids = itertools.count()
         # Per lookup id, its last reply's lease deadline and present keys.
@@ -1046,6 +1045,8 @@ class StoreShell:
         the LP names its endpoint."""
         import zmq
 
+        from compass.core.runtime import WrappedSocket
+
         if ch not in self._socks:
             # Named before the LP's first clock call, so before any grant lets
             # a request reach this engine: the wait reads no clock, and its
@@ -1061,51 +1062,27 @@ class StoreShell:
                 threading.Event().wait(ENDPOINT_LOOK_S)
             sock = zmq.Context.instance().socket(zmq.DEALER)
             sock.connect(self._endpoint.read_text().strip())
-            self._socks[ch] = sock
+            back = (self._back,) if ch == self._look else ()
+            self._socks[ch] = WrappedSocket(self._rt, sock, ch, *back)
         return self._socks[ch]
 
     def _send(self, ch: str, payload) -> float:
         """Send `payload` on `ch` now; return its arrival."""
-        rt = self._rt
-        stamp = rt.stamp_send(ch)
-        header = pickle.dumps((ch, *stamp))
-        self._socket(ch).send_multipart([header, pickle.dumps(payload)])
-        return stamp[0]
+        return self._socket(ch).send_on(ch, [pickle.dumps(payload)])[0]
 
     def _take(self) -> None:
         """On the step loop in a run: flush the queued offers, then take every
         lookup reply released so far, in arrival order, first waiting for any
         released one still on the wire."""
-        import zmq
-
         rt = self._rt
         if not rt.in_run or threading.current_thread() is not rt.owner:
             return
         self._flush()
-        sock, back = self._socks.get(self._look), self._back
+        sock = self._socks.get(self._look)
         if sock is None:
             return
-        while True:
-            while True:
-                try:
-                    header, payload = sock.recv_multipart(zmq.NOBLOCK)
-                except zmq.Again:
-                    break
-                ch, arrival, seq = pickle.loads(header)
-                rt.check_arrival(ch, arrival, seq)
-                self._read[seq] = (arrival, payload)
-            with rt.lock:
-                if not rt.unread[back]:
-                    break
-            sock.poll()
-        with rt.lock:
-            due = sorted(
-                (a, s) for s, (a, _) in self._read.items() if s in rt.released[back]
-            )
-            for _, seq in due:
-                rt.count_done_locked(back, seq)
-        for arrival, seq in due:
-            reply = pickle.loads(self._read.pop(seq)[1])
+        for _, arrival, [payload] in sock.take_released():
+            reply = pickle.loads(payload)
             if _ANSWERED_AT is not None:
                 self._note_answer(reply, arrival)
             self._answer(reply)
@@ -1824,7 +1801,7 @@ class StoreShell:
     def next_load_end(self) -> float:
         """The priced end of the next load a rank's lane holds, ``inf`` with
         none: when the next doorbell rings, unless an answer queues another
-        (`atom.compass.kv.load_wait`). Under the Store owner model
+        (`compass.engines.atom.kv.load_wait`). Under the Store owner model
         (`DeferredLanes`) a load LP fabric has not answered counts at its
         priced end, a lower bound the clock may have passed: its answer,
         quiet, is read at a later look (`land_due`)."""

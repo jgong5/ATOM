@@ -104,7 +104,7 @@ for c in ${CELLS:-1 4 16 64 256}; do
     echo "CELL_RC=$?" >>"$log"
     # The identity `compass record` writes, so `compass fit` reads the cell.
     (cd / && PYTHONPATH=$ROOT python3 -c 'import json, sys; from pathlib import Path
-from atom.compass.drive.identity import identity
+from compass.engines.atom.drive.identity import identity
 o, model, gpus, *argv = sys.argv[1:]; run = Path(o, "run.json")
 ids = identity(Path(o, "steps/dp0.engine.json"), model, argv, tuple(map(int, gpus.split(","))))
 run.write_text(json.dumps(json.loads(run.read_text()) | ids))' "$o" "${MODEL-}" "$SMI_GPUS" \

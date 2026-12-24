@@ -7,9 +7,9 @@ import pathlib
 
 import pytest
 
-from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.compass.spec.layers import DATASHEET, NETWORK, datasheet, network
-from atom.compass.spec.rules import Rule
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.cost.spec.layers import DATASHEET, NETWORK, datasheet, network
+from compass.cost.spec.rules import Rule
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MACHINES = ROOT / "tests" / "compass" / "machines"

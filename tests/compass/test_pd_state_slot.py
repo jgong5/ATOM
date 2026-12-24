@@ -29,7 +29,7 @@ from test_pd_planned_block import (  # noqa: F401
 )
 
 from atom.compass import run as compass_run
-from atom.compass.kv.transfer import Link, TransferModel
+from compass.cost.kv_transfer import Link, TransferModel
 
 HERE = pathlib.Path(__file__).parent
 CONFIGS = {

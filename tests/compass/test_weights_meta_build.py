@@ -18,10 +18,10 @@ from test_memory_readings import CONFIG_JSON, MAX_NUM_BATCHED_TOKENS, with_readi
 from test_vertical_slice import _run_file
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.backends.provenance import Method
-from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.model_ops.base_config import QuantizeMethodBase
+from compass.cost.provenance import Method
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import NonAllocatingRunner, RunnerRefusal
 
 VOCAB, HIDDEN = 64, 16
 EXPERTS, ROWS, COLS = 4, 8, 32

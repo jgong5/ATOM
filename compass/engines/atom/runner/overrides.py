@@ -124,7 +124,7 @@ from compass.engines.atom.runner.step_output import (
     filler_token_ids,
 )
 
-logger = logging.getLogger("atom.compass.runner.overrides")
+logger = logging.getLogger(__name__)
 
 # Every name broadcast to a worker whose runner is a `ModelRunner`, and whether
 # the caller blocks on the reply. True means a None return, or a missing method,
@@ -195,7 +195,7 @@ RPC_SURFACE: dict[str, bool] = {
 
 
 def switch_on(name: str) -> bool:
-    """`atom.compass.switches.switch_on`, imported at the call, as this package
+    """`compass.core.switches.switch_on`, imported at the call, as this package
     imports the compass modules outside it: importing a runner module reads no
     more of `atom` than `test_runner_non_allocating` allows."""
     from compass.core.switches import switch_on as read
@@ -261,7 +261,7 @@ def install_device_readings(runner: Any, readings: DeviceReadings) -> None:
         raise RunnerRefusal(
             "the KV budget is sized from the five substituted readings, and "
             f"{type(readings).__name__} is not them; install what "
-            "`atom.compass.memory.device_readings` returned for this width"
+            "`compass.cost.memory.device_readings` returned for this width"
         )
     runner.compass_readings = readings
 
@@ -274,7 +274,7 @@ def _installed_readings(runner: Any) -> DeviceReadings:
             "no device readings are installed on this runner, so there is "
             "nothing for ATOM's KV budget arithmetic to run against; call "
             "`install_device_readings` with what "
-            "`atom.compass.memory.device_readings` produced from a machine "
+            "`compass.cost.memory.device_readings` produced from a machine "
             "spec before the engine asks this worker for a block count."
         )
     return readings
@@ -358,7 +358,7 @@ RETIRED_HOST_TERMS = ("launch_pd", "launch_pa")
 #: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; unset or 0, every launch as the laws
 #: price it): a forward's `W_launch` is the host entry's `LAUNCH_POOL` field's,
 #: which only a fit under ``COMPASS_FIT_HOST_LAUNCH_POOL`` writes
-#: (`atom.compass.fit.launch_pool`): its
+#: (`compass.pricing.step.fit.launch_pool`): its
 #: kind's constant plus ``c1_s x w + c2_s x w^2``, ``w`` the P->D write tasks in
 #: service in its stage's process at its launch's start (a later stage's: once
 #: the stage before's metadata is in), at most the producer's send pool. In
@@ -375,10 +375,10 @@ RETIRED_HOST_TERMS = ("launch_pd", "launch_pa")
 #: launch; leave one segment out (mean-centred) the term's RMSE was 31.5 ms
 #: against 36.8 and 37.5 for terms on the share of the launch P->D calls cover
 #: and on their count. A batch's ``compass_pd_tasks`` are ``(start, end,
-#: tasks)`` spans its serving connector states (`atom.compass.kv.connector.
+#: tasks)`` spans its serving connector states (`compass.engines.atom.kv.connector.
 #: pd_tasks`); the cap is the run's own pool (`connector.send_workers`), never
 #: the field's.
-#: The host entry's field that switch (`atom.compass.kv.connector.HOST_LAUNCH_POOL`)
+#: The host entry's field that switch (`compass.engines.atom.kv.connector.HOST_LAUNCH_POOL`)
 #: prices launches by.
 LAUNCH_POOL = "launch_pool"
 
@@ -388,7 +388,7 @@ def launch_pool_entry(entry: Any, cap: Any = None) -> dict:
     in seconds by kind), ``c1_s`` (seconds a task in service) and ``c2_s``
     (seconds a task squared), none negative; with `cap`, the send pool's size,
     a positive whole number a run reads from its own deployment
-    (`atom.compass.kv.connector.send_workers`), not from the field. Its
+    (`compass.engines.atom.kv.connector.send_workers`), not from the field. Its
     ``centring`` and anything else it states are the fit's record, not read."""
     if not isinstance(entry, dict):
         raise ValueError(f"the host laws' {LAUNCH_POOL} is {entry!r}, not a mapping")
@@ -3098,7 +3098,7 @@ class NonAllocatingRunner(
         deferred stream holds some back), else the cost backend's least
         output step (`CostBackend.least_output_step_s`). A prefill engine
         under a decode lead promises its finishing outputs from it
-        (`atom.utils.clock.LPRuntime.advance_group`).
+        (`compass.core.runtime.LPRuntime.advance_group`).
 
         The reply's `predicted_s` is the step's duration: this rank's batch
         priced by the installed cost backend, then its DP group target, on TP
@@ -3107,7 +3107,7 @@ class NonAllocatingRunner(
         `_group_out`, which `clock.charge` advances after the return, and its
         `device_end` that one's `_device_end`, when the device work the step
         launched ends, which a P/D decode's write request waits for
-        (`atom.compass.kv.connector.forward_returned`).
+        (`compass.engines.atom.kv.connector.forward_returned`).
         A runner with no backend refuses the step rather than report one that
         took no time. ATOM's `dummy_execution` answers with this reply too, so
         an idle DP rank's dummy batch is priced and joins the group's targets.
@@ -3131,7 +3131,7 @@ class NonAllocatingRunner(
         # module stays importable where there is no driver (by the time a step
         # is reported the worker has imported the engine anyway), and the
         # parity package because, at module scope, this module may import no
-        # `atom` package besides `atom.compass.runner` and `atom.compass.memory`
+        # `atom` package besides `compass.engines.atom.runner` and `compass.cost.memory`
         # (`test_only_the_binding_module_reaches_the_engine`).
         from atom.model_engine.scheduler import ScheduledBatchOutput
         from compass.engines.atom.parity import record_step
@@ -3202,6 +3202,9 @@ class NonAllocatingRunner(
         if not soon and getattr(self, "_least_output_s", None) is None:
             self._least_output_s = backend.least_output_step_s()
         out.compass_finish_after_s = 0.0 if soon else self._least_output_s
+        # Every rank of its DP group idles, and this one holds back no rows: a
+        # decode member's idle floor (`LPRuntime.advance_group`).
+        out.compass_all_idle = getattr(self, "_all_idle", False) and not soon
         out.out_s = getattr(self, "_out_s", None)
         out.group_out = getattr(self, "_group_out", None)
         out.device_end = getattr(self, "_device_end", None)
@@ -3289,7 +3292,7 @@ KV_BLOCKS = "COMPASS_KV_BLOCKS"
 
 
 #: A file of a real record's stalled forwards and whole-group pauses a simulated
-#: run replays (`replayed_stall`), as `python -m atom.compass.validate.stalls RUN OUT` writes it.
+#: run replays (`replayed_stall`), as `python -m compass.tools.validate.stalls RUN OUT` writes it.
 REPLAY_STALLS = "COMPASS_REPLAY_STALLS"
 
 
@@ -3744,12 +3747,14 @@ def _group_step_seconds(
             "sweep of dummy prefills, which run no attention, and "
             f"{type(backend).__name__} prices no forward without attention"
         )
-    from compass.cost.cost import IDLE_DP_GROUP, ProvenanceMix, fold_seconds
+    from compass.cost.cost import IDLE_DP_GROUP, ProvenanceMix, fold_seconds, idle_group
     from compass.cost.resolver import CostRefused
     from compass.cost.shape import PrefillDuty
 
     if mode is None:
         mode = forward_mode(batch, runner)
+    # Whether every rank of its DP group runs this step as a dummy (`idle_group`).
+    vars(runner)["_all_idle"] = False
     # Built on a runner's first step only, as `setdefault` would build one each step.
     mix = vars(runner).get("_priced") or vars(runner).setdefault(
         "_priced", ProvenanceMix()
@@ -3794,6 +3799,9 @@ def _group_step_seconds(
             stated["skips_attention"] = True
         if stated:
             view = dataclasses.replace(view, **stated)
+        if mode.sync is not None:
+            width = len(mode.sync.scheduled_tokens_per_dp_rank)
+            vars(runner)["_all_idle"] = idle_group(view, width)
         if isinstance(host, HostDeviceRecurrence):
             batch.compass_launch = host.predicted(view)
             if queue is not None:

@@ -16,10 +16,10 @@ from types import SimpleNamespace
 import pytest
 from test_capture_mi455_cells import A0, CELL, TREE, _trace
 
-from atom.compass.bench import ops
-from atom.compass.capture import driverless
-from atom.compass.capture.forward import decode
 from compass.engines.atom import capture
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless
+from compass.engines.atom.capture.forward import decode
 
 
 @pytest.fixture
@@ -27,7 +27,9 @@ def started(monkeypatch):
     """Each `trace ops` argv the plan's capture starts, its child stood in."""
     argvs = []
     monkeypatch.setattr(ops, "_child", lambda fn, argv: argvs.append(argv))
-    monkeypatch.setattr("atom.compass.capture.forward.device_arch", lambda: "gfx1250")
+    monkeypatch.setattr(
+        "compass.engines.atom.capture.forward.device_arch", lambda: "gfx1250"
+    )
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2,3")
     return argvs
 
@@ -55,7 +57,7 @@ def test_an_arch_beside_a_card_is_the_card_s(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="card 0 reads as gfx1250, not gfx950"):
         capture.main([*argv, "--store", str(tmp_path)])
 
-    read = "from atom.compass.capture import driverless\n"
+    read = "from compass.engines.atom.capture import driverless\n"
     read += f"driverless.card = {{0: {A0!r}}}.get\n"
     where = ["--arch", "gfx1250", "--gpu", "0"]
     traced = _trace(tmp_path / "t", "--width 4" + CELL, where, read)
@@ -70,9 +72,9 @@ def test_an_arch_beside_a_card_is_the_card_s(tmp_path, monkeypatch):
 STATE = """
 import contextlib, sys
 from dataclasses import replace
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx1250")
-from atom.compass.bench import ops
+from compass.engines.atom.bench import ops
 from atom.model_ops.attentions.deepseek_v41.cache import PagedAttentionCache
 from atom.models.deepseek_v41.config import DeepseekV41TextConfig
 from tests.attentions.deepseek_v41.helpers import PagedRequest, begin_step, geometry
@@ -126,10 +128,10 @@ RUNGS = [2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 40, 48, 56, 64]
 VERIFY = """
 import sys
 from dataclasses import replace
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx1250")
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode
 from atom.model_ops.attentions.deepseek_v41.cache import PagedAttentionCache
 from atom.models.deepseek_v41.config import DeepseekV41TextConfig
 from tests.attentions.deepseek_v41.helpers import PagedRequest, begin_step, geometry

@@ -13,9 +13,9 @@ from types import SimpleNamespace
 
 from test_calib_v1 import _record_dir
 
-from atom.compass.backends.step_linear import GDN_STATE_MODELS, kda_layers
-from atom.compass.calib import deploy
-from atom.compass.drive.runfile import _engine_args
+from compass.engines.atom.drive.runfile import _engine_args
+from compass.pricing.step.calib import deploy
+from compass.pricing.step.step_linear import GDN_STATE_MODELS, kda_layers
 
 LAYERS = ["linear_attention"] * 3 + ["full_attention"]
 FLASH_NEXT = SimpleNamespace(model_type="qwen4_exp_text", layer_types=LAYERS * 12)

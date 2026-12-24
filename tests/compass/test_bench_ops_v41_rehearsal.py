@@ -30,8 +30,8 @@ from v41_ops_rehearsal import ATEN_INDEX
 from test_capture_v41_flash import ARGS, EP4
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.bench import ops
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
 
 HARNESS = pathlib.Path(__file__).with_name("v41_ops_rehearsal.py")
 #: The cells' drafter.
@@ -46,7 +46,7 @@ CELL = f"{ARGS}{DRAFTER}" + (
     " --cudagraph-capture-sizes [1,2,3,4,5,6,7,8,12,16,24,32,40,48,56,64]"
 )
 SHAPES = "--width 16 --prefill 2048 1"
-READ = "from atom.compass.capture import driverless\n"
+READ = "from compass.engines.atom.capture import driverless\n"
 READ += f"driverless.card = {{0: {A0!r}}}.get\n"
 TRUTH = pathlib.Path(__file__).with_name("v41_capture_truth.py")
 #: A prefill whose forward runs the rows of its decoder's tail: its tail
@@ -222,7 +222,7 @@ def test_an_argument_atom_holds_on_the_host_is_built_there_bound_to_no_buffer(
     """The capture states on the host what ATOM holds there, and nothing else;
     each such argument is built on the host, pinned: no buffer of ATOM's binds
     it, and its leaf reaches its launch."""
-    from atom.compass.bench import ops
+    from compass.engines.atom.bench import ops
 
     got, _ = rehearsed
     hosted = [

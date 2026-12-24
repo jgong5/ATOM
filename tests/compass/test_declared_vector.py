@@ -8,7 +8,7 @@ decode by the crs005 decode law's rung-2 vector so, where it refused the rung.
 from test_backend_step_linear import law, view
 from test_crs005_dpa8_laws import backend, decode_step
 
-from atom.compass.backends import Method, StepLinearBackend, StepLinearLaw
+from compass.pricing import Method, StepLinearBackend, StepLinearLaw
 
 ORIGIN = "fitted under another engine config"
 

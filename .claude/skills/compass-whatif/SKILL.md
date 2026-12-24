@@ -1,14 +1,14 @@
 ---
-name: compass-config-whatif
-description: Plan, run and read a Compass configuration what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload. Knows which ATOM parameters move performance, by what mechanism and in which direction, and what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it. Use when asked what-if, what if, which settings matter, change a setting, tier, unpriced, re-key, recalibrate, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 参数调优仿真, 路由策略对比, or a P/D ratio question that changes a few named settings.
+name: compass-whatif
+description: Plan, run and read a Compass what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or one of Compass's own assumptions: no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, how and in which direction, what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it or each assumption switch. Use when asked what-if, what if, which settings matter, tier, unpriced, re-key, recalibrate, --host-skip, --host-additive, --kv-blocks-factor, --device-time-factor, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 路由策略对比, prefill 快 20% 会怎样, KV 无限大, or a P/D ratio question on a few named settings.
 ---
 
-# compass-config-whatif
+# compass-whatif
 
-This skill takes an agent from "what if we changed X" to a simulated answer it can defend. It owns what
-the other Compass skills do not: which ATOM settings move performance and how (the catalog in
-`reference/`), what each change costs in Compass and whether Compass prices it at all
-(`reference/coverage.md`), and how to read a what-if delta. Commands stay with the guides:
+This skill takes an agent from "what if we changed X" to a simulated answer it can defend, X an ATOM setting
+or one of Compass's own assumptions. It owns what the other Compass skills do not: which ATOM settings move
+performance and how (the catalog in `reference/`), what each change costs in Compass and whether Compass prices
+it at all (`reference/coverage.md`), and how to read a what-if delta. Commands stay with the guides:
 [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md) for one server,
 [PD_CONFIG_SEARCH.md](../../../scripts/compass/PD_CONFIG_SEARCH.md) for P/D by hand,
 [ADVICE.md](../../../scripts/compass/ADVICE.md) with the [`compass-advice`](../compass-advice/SKILL.md) skill
@@ -46,13 +46,34 @@ the user.
 - **A result may claim** means, medians and throughput; p90/p99 only as multi-seed means inside the real run's
   own interval; at saturation throughput but not scheduling detail; under the roofline an order, never levels.
 
+## Compass's own assumptions
+
+A what-if may also change an assumption Compass prices by, rather than a setting ATOM has. Each is one
+`compass run` flag, which `deploy.sh run <run flags>` passes on; no space file or variable sets one:
+
+| Switch | What it changes |
+|---|---|
+| `--host-skip SEG[,SEG...]` | the named host segments cost 0 s on every instance, both P/D sides |
+| `--host-additive` | each forward charges its host segments plus its device time |
+| `--kv-blocks-factor F`, or `prefill=F,decode=G` | each engine's KV pool, or each P/D side's, times its factor |
+| `--device-time-factor prefill=F,decode=G`, either key alone | each forward's device seconds times its kind's factor, or its P/D side's |
+
+- A switch has no tier: it needs nothing beyond its baseline's inputs. A run it cannot apply to refuses it, naming
+  why.
+- A run under one is a **what-if run**: run.json and the run summary state its `what_if` keys, its report titles end
+  `what-if: <keys>`, and every grader refuses it, naming each key. Only its difference from its baseline is a result.
+- A copy of a stated input (the KV link, the Store entry, acceptance, the router's CPU queue, the card's datasheet)
+  is a configuration, not a switch.
+
+`reference/coverage.md` section 10 holds each switch's code, refusals and claims, and how to read an unbounded pool.
+
 ## Rules
 
 The entry skill's rules hold: ask, never pick; no GPU work without the user's yes (on pit2 under a gpool
 lease); say how long a simulation takes before starting it; a refusal is a result; report as printed. Also:
 
 1. **Tier every change before promising anything**, and prove the tier with `compass run --check`: it names
-   each lacking input and each key field that moved.
+   each lacking input and each key field that moved. A switch has no tier: check its baseline.
 2. **Say "unpriced" out loud.** A run that starts is not a run that answers. Never report a no-change result on
    an unpriced setting as "it does not matter".
 3. **One change at a time** against the baseline, with the same laws, tree, workload and seeds, each run on a
@@ -78,7 +99,8 @@ On the head of `origin/feature/atomcompass_new`, before showing the user anythin
 
 The references were checked at 65eb826a54. If the head has moved, read
 `git diff 65eb826a54 -- compass/engines/atom/run/step_grid.py compass/engines/atom/run/mono_plan.py atom/models/deepseek_v41/mono/config.py atom/models/deepseek_v41/mono/hi_gate.py atom/mono/runtime/deployment.py compass/engines/atom/run/memory.py compass/pricing/step/step_grid_plan.py atom/benchmarks/results/metadata.py scripts/compass/deploy.sh`
-before quoting a tier.
+before quoting a tier. `reference/coverage.md` section 10 states no commit: check it against the head through the
+symbols it cites.
 
 ## Step 1. State the what-if
 
@@ -86,7 +108,7 @@ Write down with the user, as values they gave:
 - the baseline: model; deployment (one server, 1P1D, xPyD); each side's ATOM arguments and variables (a
   recipe's or a real run's); the backend and its laws or store; the platform;
 - the workload, concurrency and duration;
-- each change, as `setting: from → to`;
+- each change, as `setting: from → to`, or a switch as its flag;
 - the metrics that answer the question (throughput per GPU, TTFT p50/p90, TPOT or ITL p50/p90, interactivity,
   hit rate) and the SLO, if any.
 
@@ -117,7 +139,8 @@ and the line it must print for the tier. Show the user:
 - **unpriced**: why, and what would price it, usually a calibration recorded under the new value and kept
   apart, since no key tells the two apart; or that nothing can;
 - **readings** or **calibration**: each GPU command in its guide's form, with the cards it takes and its time;
-- **refused**: the refusal, verbatim.
+- **refused**: the refusal, verbatim;
+- **a switch**: nothing to run on GPUs; its flag on the baseline's command.
 
 ## Step 4. Design the runs
 
@@ -129,12 +152,12 @@ and the line it must print for the tier. Show the user:
 - **Seeds.** For tails, and for any routing what-if, run paired seeds (four or five) and compare their means.
   Call a change only when every pair agrees, |Δ| > ~2% and it exceeds the validated error.
 - **Coverage.** A concurrency, context length or hit rate far from the records is extrapolated, never refused:
-  read the extrapolated share (`python -m atom.compass.report.extrapolation OUT/runs/<point>`) and say it.
+  read the extrapolated share (`python -m compass.tools.report.extrapolation OUT/runs/<point>`) and say it.
 - **Express the change** as `reference/coverage.md` section 5 says: ATOM arguments after `--`; a side's
   variables in `PREFILL_ENV` / `DECODE_ENV` or an instance's `--env`; `pd_admission` and chunked transfer in
   `PREFILL_KV_EXTRA` / `DECODE_KV_EXTRA`; router arguments after `--router --`; the KV link in `--network`;
   Store capacity in a copy of its entry; acceptance with `--spec-decode-acceptance-*` or
-  `--acceptance-record`.
+  `--acceptance-record`; a switch as its run flag, before `--`.
 - **Say the wall time** before starting: a guide case's, or "unknown, a point can take hours".
 
 Simulations run on CPU. On pit2, pure-CPU work runs only on the functional-test nodes that the `node groups`
@@ -144,7 +167,7 @@ line of `gpool status` names (gpu-pool rule 15).
 
 1. Tabulate each metric: baseline, variant, Δ, with the backend and what it may claim.
 2. Compare each Δ with the expected direction from Step 2.
-3. Attribute it: `python -m atom.compass.report.split OUT` (queue, prefill, kv_transfer and decode per request)
+3. Attribute it: `python -m compass.engines.atom.report.split OUT` (queue, prefill, kv_transfer and decode per request)
    on both runs; for a routing change, `reference/router.md` "How to attribute a routing change" (total hit,
    HBM vs Store split, queues, per-rank balance).
 4. Read each run's trust table (`summary.json`, `report.html`): coverage report, seconds by method, refusals,
@@ -157,7 +180,7 @@ line of `gpool status` names (gpu-pool rule 15).
 Report as printed, each number beside its backend and tier:
 - baseline and variant per metric, the Δ and the seeds;
 - the mechanism the split shows, and whether it matched the expected direction;
-- every unpriced or unverified setting in play, and every extrapolation;
+- every unpriced or unverified setting in play, every switch and what it assumes, and every extrapolation;
 - what would make it stronger: a real A/B, a calibration under the new value, more seeds.
 
 ## FAQ
@@ -172,23 +195,44 @@ Report as printed, each number beside its backend and tier:
 | A tail (p90/p99) moves in one seed | Not a result. Run paired seeds, compare means, and quote the real run's own interval |
 | The variant is faster, but the split puts the gain in a stage the change cannot touch | Check that the two runs differ only in the change: fresh servers, same seeds, same workload slice. Prefix-cache state and warmup differ otherwise |
 | Several changes at once | One at a time first, then together; the interaction is its own run |
+| "What if prefill were 20% faster, host time were 0, or the KV cache were unbounded?" | A switch (Compass's own assumptions): `--device-time-factor prefill=0.8`, `--host-skip` with the segments, `--kv-blocks-factor F` raised until the pool never fills (`reference/coverage.md` section 10) |
+| `one_real.py` or `validate` refuses the variant: "it is a what-if run, which no real run can match" | Expected: the variant sets a switch. Grade the baseline against its real run; report the variant only as its difference from the baseline |
 | The question is the P/D ratio | x and y are free. Read `reference/pd_store.md` "Choosing the P/D ratio"; for many ratios use `compass-advice` |
 
-## Example: a routing and scheduler what-if (LLM-Booster #945)
+## Example: LLM-Booster #945's routing arms as advice points (S1)
 
-- **Baseline**: DeepSeek-V4.1-Flash 2P1D (P 2× DEP2 with EPLB, D DEP8), Mooncake Store, gRPC Session, AgentX
-  c512; arm A is the recipe's router, cache_aware 1.0/0/1.0, with the engines picking DP ranks.
-- **Question**: does routing by prefix affinity, with a cap on long prefills, lower TTFT tails?
-- **Tier**: every change is a router argument or `--long-prefill-token-threshold` on P, so free on the same laws
-  and readings. The gRPC path ran on a local branch, which this head does not simulate: unverified here.
-- **Expected** (`reference/router.md`, `reference/engine.md`): `--dp-aware` with an affinity triple moves hits
-  from the Store to HBM at equal total hit; a router-picked decode rank raises ITL through D rank imbalance; a
-  long-prefill cap lets short requests behind a long one start sooner.
-- **Simulated** (4-5 paired seeds, as #945 reports them): the hit split HBM/Store moved 56.8/39.2 → 75.7/20.3 at
-  equal total hit and throughput, within 1-1.9 points of hardware; arm B (`--dp-aware` 0.8/2/2.0) raised ITL
-  +3.4/+4.3% (hardware +3.4/+3.1%); BE, the same with the decode rank left to the engine, removed it; BE plus P
-  `--long-prefill-token-threshold 4096` cut 3600 s TTFT p90 by 25.9%, in all five seeds, with throughput and
-  total hit unchanged, while on A the same threshold made p90 +5.7%.
-- **Read**: the tails moved through queue redistribution in bursts, not through Store waits; that explanation
-  was retracted after counting `[LOAD-WAIT]` lines. The hardware A/B is pending, so the p90 gain stays a
-  simulated claim.
+- **Baseline**: DeepSeek-V4.1-Flash 2P1D (P 2× DEP2 with EPLB, D DEP8), Mooncake Store, AgentX c512, 3600 s, over
+  the HTTP router; arm A is #945's real arm A (brecAx2): the recipe's router, cache_aware 1.0/0/1.0, with the
+  engines picking DP ranks. Laws: IRSW4's side pair, recorded at 557e58f305 on the owner's yes.
+- **Question**: what each of #945's simulatable routing arms does to throughput, the hit split, ITL and the P side.
+- **Tier**: every change is a router argument or a P `--dp-load-balance` or `--long-prefill-token-threshold`, so
+  free on the same laws and readings. One `compass advice` space ran them all, each arm a point through its
+  `router` and `prefill` blocks, under `seeds` 0 to 3 (topic 23, D171).
+- **Departures** from the real arms, stated in the space and the #945 report: the HTTP router and frontends for
+  gRPC Sessions; AAC for pit2; aiperf 1.0.9 for 0.12.0; P's mid-forward Store loads off, which a simulated Store
+  refuses; a KV pool P -5.5 % and D -1.1 % of the real run's.
+- **Baseline check** (`one_real.py`, arm A seed 0 against brecAx2, seeds 1 to 3 alike): throughput (-3.0 %) and
+  total prefix hit (96.6 against 96.7 %) hold. A departs on TPOT p90 (-6.8 %, the real run's own interval -1.8 to
+  +3.0 %), E2E p50 (+37.9 %, real ±1 %), TTFT (p90 4.9 s against 1.5 s: the HTTP transport and a residual it does
+  not explain, [jgong5/ATOM#5622](https://github.com/jgong5/ATOM/issues/5622)) and the HBM share (53.7 against
+  56.6 %). So A is not validated: ITL, E2E and TTFT are unvalidated, no p90 is a claim, and every delta below is
+  against the simulated A.
+- **Expected** (`reference/router.md`): affinity moves hits from the Store to HBM at equal total hit; a
+  router-picked decode rank (`--dp-aware`) raises ITL through D rank imbalance.
+- **Simulated** (4 paired seeds; a change counts when all four agree in sign and its mean passes 2 %, or 1 pp for
+  a hit share):
+  - throughput within 1 % of A for every arm but DS (B with prefill `dp_sticky`), -5.7 %; total hit unchanged;
+  - hits Store → HBM: DS +39.3 pp, B4096 +19.2, B +18.9, BRR +18.6, I88a +17.4, Aps +15.6, B1125 +9.5; C, Alr and
+    Alt none;
+  - ITL p50: BRR +3.5 %, B +3.0 %, B4096 +3.0 %, DS +2.5 %; the arms without `--dp-aware` within 0.1 %;
+  - P side (queue + prefill, mean): I88a -14.3 %, Aps -11.2 %, B1125 -7.0 %, Alr -2.5 %; DS +215 %, B4096
+    +10.3 %, B +6.0 %, BRR +4.6 %, C +4.2 %.
+- **Read**: the claims are deltas from the simulated A in the hit split, ITL p50 and the P side, each conditional
+  on the departures: ITL stays unvalidated while A's TPOT departs, and the P side ran without mid-forward Store
+  loads. Only B has a real run: its +18.9 pp hit shift departs from the real B's +16.2 to +16.6 pp at 3600 s by
+  more than #945's 1.9 pp hit-split error, and its ITL p50 is +3.0 % against the real +3.4 %. The other arms'
+  deltas are the model's.
+- **Runs**: AAC `/shared/amdgpu/home/xingjche_qle/agent_team/5333/search_admit/points/<arm>-s<seed>/`; the table
+  and the paired deltas in [jgong5/ATOM#5421](https://github.com/jgong5/ATOM/pull/5421)'s
+  `spike/s1_routing/results/`; the report on
+  [LLM-Booster #945](https://github.com/wuhuikx/LLM-Booster/issues/945#issuecomment-8005679140).

@@ -32,7 +32,7 @@ from test_memory_readings import DOCUMENT
 from test_run_check_side import PAIR, SHARED_ENV, SIDES
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.backends.json_file import read_json
+from compass.cost.json_file import read_json
 from compass.engines.atom import topology
 
 #: The variables the prefill entry is keyed to, as NAME=VALUE words.

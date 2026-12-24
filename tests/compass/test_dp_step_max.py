@@ -26,15 +26,6 @@ from conftest import MockConfig
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 
 import atom.utils.distributed.utils as dist_utils
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.runner import projection
-from atom.compass.runner.overrides import (
-    NonAllocatingRunner,
-    RunnerRefusal,
-    install_cost_backend,
-)
-from atom.compass.runner.step_output import DeferredTokenStream
 from atom.model_engine.scheduler import ScheduledBatch, Scheduler
 from atom.model_engine.sequence import (
     Sequence,
@@ -43,6 +34,15 @@ from atom.model_engine.sequence import (
     new_block_table,
 )
 from atom.sampling_params import SamplingParams
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.runner import projection
+from compass.engines.atom.runner.overrides import (
+    NonAllocatingRunner,
+    RunnerRefusal,
+    install_cost_backend,
+)
+from compass.engines.atom.runner.step_output import DeferredTokenStream
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 from tests.compass.held_ports import held_ports
 
 BLOCK = 16

@@ -224,7 +224,7 @@ How many points run at once: **The ranks** in ADVICE.md's
 
 - **Each side's extrapolated share.** A row's `extrapolated share of steps`
   counts every rank's steps a law priced past its support;
-  `PYTHONPATH=$T python3 -m atom.compass.report.extrapolation OUT/runs/<point>`
+  `PYTHONPATH=$T python3 -m compass.tools.report.extrapolation OUT/runs/<point>`
   splits it by instance and gives each group step's critical rank. A row's
   `share per instance, beside its covered load` and its `verdict on a side
   pair's laws, figures past 5%` read as **The results** in ADVICE.md's
@@ -439,7 +439,7 @@ where:
   `7c940caa2`, which the head lacks, so a tree with the same features needs their like.
   A wait the user's engine takes on the wall clock, which the gate's clock lint
   (`tests/compass/test_clock_source_lint.py`) names, costs no simulated time: moving
-  it onto `atom.utils.clock` moves the digest, so record and simulate at that commit
+  it onto `compass.core.runtime` moves the digest, so record and simulate at that commit
   (`3ba91c202`).
 
 ALIGNMENT.md sections 2, 4 and 5 hold each of the case's calls. The alignment takes

@@ -162,7 +162,7 @@ the config field to set by hand when no record states it.
    ```
    $T/scripts/compass/compass run --step-linear LAW --host-laws HOST --device D --ptl P --store $S --out SIM -- SERVE_ARGS &
    HARNESS_PYTHON=... $T/scripts/compass/client.sh SIM --agentx --concurrency C --duration D --stop
-   PYTHONPATH=$T python -m atom.compass.validate CELL...
+   PYTHONPATH=$T python -m compass.tools.validate CELL...
    ```
 
 ## 4. Each dry-run failure and what answers it

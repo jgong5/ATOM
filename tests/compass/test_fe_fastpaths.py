@@ -26,8 +26,8 @@ from starlette.routing import Route
 from uvicorn.protocols.http import h11_impl
 from uvicorn.server import ServerState
 
-from atom.compass.run import fe_fastpaths
-from atom.utils.compass_loop import CompassEventLoop
+from compass.core.loop import CompassEventLoop
+from compass.engines.atom.run import fe_fastpaths
 from tests.compass.test_compass_event_loop import _idle_traffic, run  # noqa: F401
 
 CONNS, EVENTS, LOST = 6, 5, 2  # connection LOST is lost after its 3rd write

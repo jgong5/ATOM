@@ -11,8 +11,8 @@ written from there: no other thread stands in between.
 import math
 import threading
 
-from atom.compass.clock import NER, TAR, ClockAuthority
-from atom.compass.clock_transport import connect, serve
+from compass.core.clock import NER, TAR, ClockAuthority
+from compass.core.clock_transport import connect, serve
 
 from .test_clock_transport import AB, A, B, _later, _result, _table
 
@@ -76,7 +76,7 @@ def test_each_tcp_connection_is_served_on_its_own_reader_and_needs_no_other_thre
 def test_an_lp_in_the_serving_process_reaches_a_tcp_clock_with_no_socket_and_can_poll():
     import select
 
-    from atom.compass.clock_transport import connect_here
+    from compass.core.clock_transport import connect_here
 
     ca = _Threads(_table())
     server = serve(ca, LOCAL)

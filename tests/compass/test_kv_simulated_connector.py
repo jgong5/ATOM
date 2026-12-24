@@ -29,10 +29,7 @@ from atom.compass.kv.connector import (
     UnboundSeam,
 )
 from atom.compass.kv.transfer import (
-    Link,
-    Scope,
     SharedNic,
-    TransferModel,
     shared_completions,
 )
 from atom.compass.spec import MachineSpec, SpecRefusal
@@ -40,6 +37,7 @@ from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.cost.kv_transfer import Link, Scope, TransferModel
 from compass.engines.atom.topology import prefill_decode_table
 
 CONFIG_JSON = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")

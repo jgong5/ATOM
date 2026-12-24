@@ -31,16 +31,16 @@ from test_backend_step_roofline_v4 import BOUND, EP2, EP_OFF, _module, machine, 
 from test_dp_step_max import runner
 from test_moe_gather_rows import decode
 
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.step_roofline import (
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, allgather, elementwise, gemm
+from compass.engines.atom.runner import projection
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.roofline.step_roofline import (
     CONTEXT,
     Module,
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.backends.work import Work, allgather, elementwise, gemm
-from atom.compass.runner import projection
-from atom.compass.spec import MachineSpec
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
@@ -269,7 +269,7 @@ def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment(
     # drafter, which never proposes there, and its KV pass, which a dummy
     # skips, unpriced; one rank's dummy beside a busy peer, a prefill dummy, and
     # any step off a producer, not marked, a drafter's terms all priced.
-    from atom.compass.backends.cost import IDLE_DP_GROUP
+    from compass.cost.cost import IDLE_DP_GROUP
 
     modules = [TARGET, *DRAFTER] if drafted else [TARGET]
     one = (RequestShape(1, 1, True),)
@@ -364,16 +364,16 @@ def test_a_block_drafters_batch_view_states_the_groups_running_batch():
 BUILD = """
 import json, sys
 ep, root = sys.argv[1] == "1", sys.argv[2]
-from atom.compass.run.modules import _build
+from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8", "--method",
         "dspark", "--num-speculative-tokens", "5"]
 args += ["--enable-expert-parallel"] * ep
 config, tree = _build(root + "/model", 4, args, "gfx1250", root)
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import StepRooflineBackend
-from atom.compass.run.modules import drafter, walk
-from atom.compass.runner.overrides import FactoriesOnMeta
-from atom.compass.spec import MachineSpec
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.engines.atom.run.modules import drafter, walk
+from compass.engines.atom.runner.overrides import FactoriesOnMeta
+from compass.cost.spec import MachineSpec
 held = set(config.compilation_config.static_forward_context)
 draft = drafter(config)
 kept = set(config.compilation_config.static_forward_context) == held
@@ -546,11 +546,11 @@ MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
 DEP4 = """
 import json, sys
 root = sys.argv[1]
-from atom.compass.run.modules import _build
+from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8",
         "--enable-dp-attention", "--enable-expert-parallel"]
 config, tree = _build(root + "/model", 4, args, "gfx950", root)
-from atom.compass.run.modules import walk
+from compass.engines.atom.run.modules import walk
 heads = [[m.name, m.dims, m.fmt, m.ranks] for m in walk(tree) if m.kind == "lm_head"]
 print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads}))
 """

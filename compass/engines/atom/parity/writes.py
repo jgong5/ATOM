@@ -71,7 +71,7 @@ A consumer rank also writes a line per receive it completed to
 that published the receive, and ``t_report_ns``, when the `get_finished` call
 that first handed it to the engine returned, None where none had by the
 record's end. A report racing the call's exit may precede its exit stamp.
-`atom.compass.report.kv_receive` splits each receive's way from its write-done
+`compass.tools.report.kv_receive` splits each receive's way from its write-done
 to the first forward holding it at these stamps.
 """
 
@@ -441,7 +441,8 @@ def replay_chunked(lines, model, *, hop_s: float = 0.0) -> dict:
     blocks)`` -- and the record's: each chunk's first write call's start to
     its last's end with its blocks, and the write-done's ``t_notify_ns`` exit;
     in seconds on the record's clock."""
-    from compass.engines.atom.kv.transfer import ChunkedSend, Link, chunk_writes
+    from compass.cost.kv_transfer import Link
+    from compass.engines.atom.kv.transfer import ChunkedSend, chunk_writes
 
     ns = 1e-9
     served = [x for x in lines if x.get("chunked") and x.get("success")]

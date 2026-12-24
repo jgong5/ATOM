@@ -28,13 +28,13 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
-from atom.compass import parity
-from atom.compass import run as compass_run
 from atom.entrypoints.openai import api_server, chat_encoders
 from atom.model_engine import segment_tokenizer
 from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.model_engine.llm_engine import InputOutputProcessor
 from atom.sampling_params import SamplingParams
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 _loaded = importlib.util.spec_from_file_location(
@@ -505,7 +505,7 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from transformers import AutoTokenizer
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 from atom.entrypoints.openai import api_server  # the server a record wraps
 
 model, ready = sys.argv[1], pathlib.Path(sys.argv[2])

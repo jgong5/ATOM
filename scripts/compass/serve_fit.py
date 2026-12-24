@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Fit a pipelined prefill stage's serving of its KV writes (the link's
-``serve_*`` fields, `compass/engines/atom/kv/transfer.py` `ServeModel`) on a recorded
+``serve_*`` fields, `compass/cost/kv_transfer.py` `ServeModel`) on a recorded
 Mooncake P/D run, and replay the record's transfers on it.
 
     serve_fit.py RECORD_DIR --network NETWORK [--points c24:600,...] [--out NETWORK_OUT]
@@ -93,7 +93,7 @@ def queues(files):
     MiniMax-M3.1's CAL its writes moved at the link's pace however far its
     host had run ahead (49 GB in 0.67 s at c120 while the middle stages' took
     9.3 s)."""
-    from atom.compass.kv.transfer import DeviceQueue
+    from compass.engines.atom.kv.transfer import DeviceQueue
 
     out = []
     for i, (steps, _) in enumerate(files):
@@ -194,7 +194,7 @@ def fit_gather(idle):
 def replay(found, qs, window, serve, lone):
     """Each transfer of `window` (first receipt inside it): (bytes, real s,
     served s, lone-law s)."""
-    from atom.compass.kv.transfer import StageServe
+    from compass.engines.atom.kv.transfer import StageServe
 
     out = []
     lo, hi = window
@@ -228,7 +228,7 @@ def sim_queues(dep: Path):
     before the last launches over the W_launch before its exit (t_s +
     charge_s) less W_post, and its device runs device_s + draft_s (the
     queue chains them, `DeviceQueue.add`); the last stage's queue is empty."""
-    from atom.compass.kv.transfer import DeviceQueue
+    from compass.engines.atom.kv.transfer import DeviceQueue
 
     stages = len(list(dep.glob("now-engine-P-pp*.kv_block")))
     out = []
@@ -283,7 +283,7 @@ def sim_transfers(sim: Path, point):
 
 def sim_replay(sim, qs, serve):
     """Each simulated transfer: (bytes, served s) on the sim's own queues."""
-    from atom.compass.kv.transfer import StageServe
+    from compass.engines.atom.kv.transfer import StageServe
 
     return [
         (
@@ -328,8 +328,8 @@ def score(rows):
 
 
 def main(argv=None) -> int:
-    from atom.compass.kv.transfer import ServeModel
-    from atom.compass.spec.layers import network
+    from compass.cost.kv_transfer import ServeModel
+    from compass.cost.spec.layers import network
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("record")

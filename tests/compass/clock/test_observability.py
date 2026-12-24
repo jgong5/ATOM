@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`atom.compass.clock.observability` over the Clock Authority's real replies.
+"""`compass.core.clock.observability` over the Clock Authority's real replies.
 
 * **The timeline**: off by default, the same replies on and off, no log call
   when off, one record per reply in issue order, the recovery marker on
@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     SPEED_TARGET_RATIO,
     TAR,
@@ -36,9 +36,9 @@ from atom.compass.clock import (
     TimelineLog,
     lp_table_dump,
 )
-from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock_transport import connect, service
-from atom.utils.compass_loop import Station
+from compass.core.clock.authority import PATH_SLACK_S
+from compass.core.clock_transport import connect, service
+from compass.core.loop import Station
 from compass.engines.atom.topology import single_engine_table
 from tests.compass.clock.test_grant_rule import (
     PICKS,
@@ -347,7 +347,7 @@ def test_a_runtime_counts_its_unhandled_release_diagnostic():
 
 def test_a_station_wait_counts_its_diagnostic_in_the_installed_runtime(monkeypatch):
     rt = SimpleNamespace(diagnostics=0)
-    monkeypatch.setattr("atom.utils.clock._installed", rt)
+    monkeypatch.setattr("compass.core.runtime._installed", rt)
     st = Station(1, diag_s=DIAG_S)
     first, second = st.enqueue(0.0), st.enqueue(0.0)
     st.finish(second)

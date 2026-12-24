@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`atom.compass.clock.channels`: the channel table and the distances it gives.
+"""`compass.core.clock.channels`: the channel table and the distances it gives.
 
 A grant bounds each waiting process by ``min over j of (N[j] + D(j->i))``, so a
 distance that is too large hands out time a message may still need. The
@@ -14,9 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.clock import ChannelTable, LpId, LpRegistry
-from atom.compass.clock.channels import ReceiveMode
-from atom.utils.clock import LPRuntime, channel_of
+from compass.core.clock import ChannelTable, LpId, LpRegistry
+from compass.core.clock.channels import ReceiveMode
+from compass.core.runtime import LPRuntime, channel_of
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 T, FP, EP, FD, ED = (
@@ -389,7 +389,7 @@ def _us_a_stream_lookup(others: int) -> float:
 
 def test_an_lps_lookup_costs_the_same_whatever_else_the_table_holds():
     """A frontend looks its stream channel up for every response it streams
-    (`atom.utils.compass_loop.HttpChannel`), so a lookup must not cost more as
+    (`compass.core.loop.HttpChannel`), so a lookup must not cost more as
     the run's table grows."""
     alone, among = _us_a_stream_lookup(0), _us_a_stream_lookup(2000)
     assert among < 5 * alone + 5, (
@@ -518,7 +518,7 @@ def test_an_engine_output_to_its_frontend_takes_ipc_out_s_and_other_zmq_ipc_s(fo
 
 
 def test_a_run_files_ipc_out_s_reaches_the_output_channel():
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
     from compass.engines.atom import topology
 
     run = {"ipc_s": IPC, "stream_s": STREAM}

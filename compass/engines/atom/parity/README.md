@@ -30,7 +30,7 @@ A 1P1D decode instance also writes `transfers.jsonl` (`transfers` in
 received, a write-done's line saying when its write request was sent, and a
 line per write request none answered (`writes.py` says what each line holds),
 and a consumer's worker `dp<r>.tp<t>.receives.jsonl`, a line per receive it
-completed. `python -m atom.compass.report.kv_receive OUT` splits each receive
+completed. `python -m compass.tools.report.kv_receive OUT` splits each receive
 of a deployment's decode side from its write-done to the first forward holding
 it (`kv_receive.py` says how).
 
@@ -44,14 +44,14 @@ times). A trace run takes no host labels, so it needs no tool.
 Compare two records with
 
 ```
-python -m atom.compass.parity REAL_DIR SIMULATED_DIR
+python -m compass.tools.parity REAL_DIR SIMULATED_DIR
 ```
 
 It prints `compare`'s report as JSON: per DP rank, the first step whose
 decision differs (null where none does), the steps compared and how many are
 identical, and each request's DP rank in both.
 
-`python -m atom.compass.parity.recurrence REAL_DIR` gates the host/device
+`python -m compass.tools.parity.recurrence REAL_DIR` gates the host/device
 recurrence on a real record with device windows (`recurrence.py` says how).
 
 `scripts/compass/parity_one_node.sh` runs the whole test on one node: a real

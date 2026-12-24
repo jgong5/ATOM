@@ -17,13 +17,14 @@ from test_backend_step_roofline import STACK
 from test_key_index_cache_dtype import QWEN
 from test_validate_bound import LINES, _main, drafted, graph, record
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.backends.step_roofline import StepRooflineBackend
-from atom.compass.capture.forward import _config
-from atom.compass.run import modules as run_modules
-from atom.compass.run.step_grid import LEVEL, keyed
-from atom.compass.spec import MachineSpec
-from atom.compass.validate import bound, project
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.capture.forward import _config
+from compass.engines.atom.run import modules as run_modules
+from compass.engines.atom.run.step_grid import LEVEL, keyed
+from compass.engines.atom.validate import bound
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.tools.validate import project
 
 MACHINES = Path(__file__).resolve().parent / "machines"
 #: MI455's B0 spec is MI355X's probed ratios on MI455X's datasheet, for a
@@ -101,12 +102,16 @@ def _priced_here(monkeypatch, drafter=None):
         parallel_config=SimpleNamespace(data_parallel_size=1),
     )
     tree = SimpleNamespace(modules=list)
-    monkeypatch.setattr("atom.compass.run.modules._build", lambda *a: (config, tree))
-    monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
-    monkeypatch.setattr("atom.compass.run.modules.drafter", lambda config: None)
-    monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.modules._build", lambda *a: (config, tree)
+    )
+    monkeypatch.setattr(
+        "compass.engines.atom.run.modules.walk", lambda tree, d=None: STACK
+    )
+    monkeypatch.setattr("compass.engines.atom.run.modules.drafter", lambda config: None)
+    monkeypatch.setattr("compass.engines.atom.run._op_graphs", lambda *a, **kw: graph)
     monkeypatch.setattr("compass.cost.records._file_digest", lambda *a: "sha256:m")
-    monkeypatch.setattr("atom.compass.run.step_grid.keyed", lambda *a, **k: {})
+    monkeypatch.setattr("compass.engines.atom.run.step_grid.keyed", lambda *a, **k: {})
     monkeypatch.setattr(project, "_each", lambda jobs: [project.cell(*j) for j in jobs])
     monkeypatch.setattr(project, "roots_for", lambda modules: (ATOM_ROOT, AITER_ROOT))
 
@@ -161,7 +166,7 @@ def test_a_cell_under_a_drafter_states_the_drafters_seconds_apart(
 ):
     mtp1 = SimpleNamespace(num_speculative_tokens=1, use_dspark=lambda: False)
     _priced_here(monkeypatch, mtp1)
-    monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: drafted)
+    monkeypatch.setattr("compass.engines.atom.run._op_graphs", lambda *a, **kw: drafted)
     line = {"rows": [[2, 900, True]] * 2, "rung": 2, "d_target_ns": 10**9}
     decode = ran(tmp_path / "mtp", [line])
 
@@ -178,11 +183,11 @@ def test_a_cell_at_atoms_default_level_names_no_level_in_its_engine(
     """A cell is built eager at level 0, as its op graphs are traced, and they
     serve a run at any level: its engine is the one they are keyed by."""
     _priced_here(monkeypatch)
-    monkeypatch.setattr("atom.compass.run.step_grid.keyed", keyed)
+    monkeypatch.setattr("compass.engines.atom.run.step_grid.keyed", keyed)
     monkeypatch.setattr("aiter.jit.utils.chip_info.get_gfx", lambda: "gfx950")
     tree = SimpleNamespace(modules=list)
     monkeypatch.setattr(
-        "atom.compass.run.modules._build",
+        "compass.engines.atom.run.modules._build",
         lambda m, tp, a, *_: (_config(m, tp, a), tree),
     )
     model = tmp_path / "qwen3"
@@ -203,7 +208,8 @@ def test_main_reads_a_records_atom_arguments_from_its_run_json(monkeypatch, tmp_
     _priced_here(monkeypatch)
     build, built = run_modules._build, []
     monkeypatch.setattr(
-        "atom.compass.run.modules._build", lambda *a: built.append(a[2]) or build(*a)
+        "compass.engines.atom.run.modules._build",
+        lambda *a: built.append(a[2]) or build(*a),
     )
     served, bare = (ran(tmp_path / n, LINES[i : i + 1]) for i, n in enumerate("ab"))
     line = ["compass", "record", "--out", str(served), "--", "--model", "/there"]

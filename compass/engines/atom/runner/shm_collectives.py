@@ -40,7 +40,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
-logger = logging.getLogger("atom.compass.runner.shm_collectives")
+logger = logging.getLogger(__name__)
 
 #: Bytes a rank's row holds; a call moving more stays on gloo.
 ROW = 4096

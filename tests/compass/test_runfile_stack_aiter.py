@@ -45,16 +45,16 @@ from test_run_check_side import (  # noqa: F401  the environment fixture
 from test_run_lacking import lacked
 from test_run_step_grid import NEW_KINDS, PLATFORM, deployment, host_laws_key
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform, machine_platform
-from atom.compass.backends.json_file import read_json
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile
-from atom.compass.run import memory, step_grid
-from atom.compass.run.step_grid import keyed
-from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import BY_PATH
-from atom.compass.spec.layers import DATASHEET, stack_of
+from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+from compass.cost.json_file import read_json
+from compass.cost.spec import MachineSpec
+from compass.cost.spec.fields import BY_PATH
+from compass.cost.spec.layers import DATASHEET, stack_of
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.run import memory, step_grid
+from compass.engines.atom.run.step_grid import keyed
 
 #: Each side's aiter build: the prefill side's the pair's own.
 AITERS = {"prefill": MACHINE["device"]["software_pinned_to"]["aiter"]}

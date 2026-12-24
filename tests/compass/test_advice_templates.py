@@ -8,11 +8,11 @@ from pathlib import Path
 import pytest
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import cli
-from atom.compass.backends.json_file import read_json
-from atom.compass.run.step_grid import READ_OFF_DEFAULT, keyed_env
 from atom.model_engine.arg_utils import EngineArgs, parse_size_list
 from atom.utils.arg_parser import FlexibleArgumentParser
+from compass.cost.json_file import read_json
+from compass.engines.atom.run.step_grid import READ_OFF_DEFAULT, keyed_env
+from compass.tools import cli
 
 ROOT = Path(__file__).resolve().parents[2]
 SPACE = ROOT / "scripts/compass/spaces/deepseek-v4-pro-mi355x-crs005.json"

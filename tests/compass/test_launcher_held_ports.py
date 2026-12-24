@@ -251,7 +251,7 @@ def test_parity_pd_holds_each_server_s_ports_and_the_ones_pd_sim_derives(tmp_pat
         'case "$1 $2" in "-m atom.entrypoints.openai_server")\n'
         f'    shift 2; exec {sys.executable} {tmp_path}/server.py "$@";;\n'
         "esac\n"
-        'case "$2" in *atom.compass.parity.traffic*)\n'
+        'case "$2" in *compass.engines.atom.parity.traffic*)\n'
         '    mkdir -p "$5" && echo {} >"$5/arrivals.json"; exit 0;;\n'
         "esac\n"
         f'exec {sys.executable} "$@"\n'

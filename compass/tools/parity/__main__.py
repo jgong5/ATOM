@@ -7,7 +7,7 @@ import json
 from compass.tools.parity import compare
 
 parser = argparse.ArgumentParser(
-    prog="python -m atom.compass.parity", description=__doc__
+    prog="python -m compass.tools.parity", description=__doc__
 )
 parser.add_argument("real", help="the real run's record directory")
 parser.add_argument("simulated", help="the simulated run's record directory")

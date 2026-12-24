@@ -25,15 +25,15 @@ from test_run_step_grid import deployment
 from test_served_tokenizer import REPO, _run_file
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile
-from atom.compass.run.step_grid import keyed
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing.step.step_stub import Coefficients
 
 LAWS = REPO / "scripts/compass/laws"
 #: The node-18 TP1 law file, which a TP1 1P1D cell runs.
@@ -186,7 +186,8 @@ def test_each_side_of_a_prefill_decode_run_takes_the_hops_fitted_under_its_confi
         for s, name, r in (("P", "prefill", p), ("D", "decode", d))
     }
     monkeypatch.setattr(
-        "atom.compass.drive.run._config", lambda a, arch: configs[tuple(a), arch]
+        "compass.engines.atom.drive.run._config",
+        lambda a, arch: configs[tuple(a), arch],
     )
 
     for order in (laws, laws[::-1]):

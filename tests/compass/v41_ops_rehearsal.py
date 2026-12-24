@@ -103,8 +103,8 @@ def named(runner) -> list:
     scorer's workspace among them, but its forward's tables (`PER_FORWARD`)."""
     import torch
 
-    from atom.compass.bench import ops
     from atom.utils.forward_context import get_forward_context
+    from compass.engines.atom.bench import ops
 
     fc, device = get_forward_context(), runner.device
     out = [(f"fv.{k}", getattr(v, "gpu", v)) for k, v in runner.forward_vars.items()]
@@ -130,7 +130,7 @@ def _region(t):
     """`t`'s storage and the bytes it spans there."""
     from torch.multiprocessing.reductions import StorageWeakRef
 
-    from atom.compass.bench import ops
+    from compass.engines.atom.bench import ops
 
     start = t.storage_offset() * t.element_size()
     end = start + ops._span(t.shape, t.stride()) * t.element_size()
@@ -192,7 +192,7 @@ def out_of_range(op, held, known) -> str | None:
     block table against the blocks `known` states, a position against the
     model's length, a row bound against its logits' width, a count against
     the rows the leaf runs, and a pointer table never falling."""
-    from atom.compass.bench import ops
+    from compass.engines.atom.bench import ops
 
     args, specs = op["args"], dict(ops._specs(op["args"]))
     first = next((s for s in specs.values() if s["role"] == "activation"), None)
@@ -301,7 +301,7 @@ def main(out, argv) -> None:
     sys.path[:0] = [str(here), str(here.parent)]  # its flat imports
     from test_capture_mi455_cells import A0
 
-    from atom.compass.capture import driverless, forward
+    from compass.engines.atom.capture import driverless, forward
 
     if "--arch" in argv:
         at = argv.index("--arch")
@@ -315,13 +315,13 @@ def main(out, argv) -> None:
     from torch.fx.experimental.symbolic_shapes import ShapeEnv
     from triton.runtime import jit as triton_jit
 
-    from atom.compass.artifacts import ArtifactStore
-    from atom.compass.bench import ops, ranks
-    from atom.compass.bench.measure import atom_config
-    from atom.compass.capture.forward import decode, prefill
     from atom.config import set_current_atom_config
     from atom.model_engine.model_runner import DeviceMemoryReadings, ModelRunner
     from atom.utils import h2d, packed_h2d
+    from compass.cost.artifacts import ArtifactStore
+    from compass.engines.atom.bench import ops, ranks
+    from compass.engines.atom.bench.measure import atom_config
+    from compass.engines.atom.capture.forward import decode, prefill
 
     kinds, drafter, only = "--kinds" in argv, "--drafter" in argv, None
     argv = [a for a in argv if a not in ("--kinds", "--drafter")]

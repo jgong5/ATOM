@@ -56,8 +56,7 @@ from test_memory_readings import CONFIG_JSON, READINGS, publish_readings
 from test_pair_calibrate import _logged, _setup
 from test_run_step_grid import DOCUMENT, PLATFORM
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     Axis,
     GateState,
@@ -66,12 +65,13 @@ from atom.compass.artifacts import (
     keyed_platform,
     member_name,
 )
-from atom.compass.backends import step_linear_fit
-from atom.compass.drive import lacking, reuse
-from atom.compass.run import memory
-from atom.compass.run.step_grid import keyed
 from compass.cost.records import source_root
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
+from compass.engines.atom.drive import lacking, reuse
+from compass.engines.atom.run import memory
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing.step import step_linear_fit
 
 #: A candidate with no readings at its key in the store, and one with them,
 #: whose argument the stubbed resolution reads none of; the first's

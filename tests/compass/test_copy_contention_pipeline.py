@@ -9,7 +9,7 @@ records are `test_fit_steps`' pipeline's; no device."""
 import pytest
 from test_fit_steps import LINEAR, clients, fit, pipeline
 
-from atom.compass.backends import copy_contention
+from compass.pricing.step import copy_contention
 
 
 def test_copy_contention_refuses_a_pipeline_s_records(tmp_path, monkeypatch):

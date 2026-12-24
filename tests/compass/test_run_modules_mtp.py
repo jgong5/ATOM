@@ -45,17 +45,12 @@ import pytest
 from test_dp_step_max import prefill, runner
 from test_op_graph_drafter_width import settled
 
-from atom.compass.backends.base import CostBackend, Granularity
-from atom.compass.backends.provenance import Refusal
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
-from atom.compass.backends.step_roofline import (
-    UNCLASSIFIED,
-    Module,
-    StepFallbackBackend,
-    StepRooflineBackend,
-)
-from atom.compass.backends.work import (
+from compass.cost.base import CostBackend, Granularity
+from compass.cost.provenance import Refusal
+from compass.cost.resolver import CostRefused
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+from compass.cost.spec import MachineSpec
+from compass.cost.work import (
     Work,
     allgather,
     attention,
@@ -64,8 +59,13 @@ from atom.compass.backends.work import (
     gemm,
     price,
 )
-from atom.compass.run.modules import _dp_argmax, _dp_head
-from atom.compass.spec import MachineSpec
+from compass.engines.atom.run.modules import _dp_argmax, _dp_head
+from compass.pricing.roofline.step_roofline import (
+    UNCLASSIFIED,
+    Module,
+    StepFallbackBackend,
+    StepRooflineBackend,
+)
 
 HERE = pathlib.Path(__file__).parent
 TREE = HERE.parents[1]
@@ -111,17 +111,17 @@ from types import SimpleNamespace
 root, machine = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text())
 sys.path.insert(0, sys.argv[3])
 tp, *atom_args = sys.argv[4:]
-from atom.compass.run.modules import _build
+from compass.engines.atom.run.modules import _build
 arch = machine["device"]["arch"]
 config, tree = _build(str(root / "model"), int(tp), atom_args, arch, str(root))
-from atom.compass.run.modules import drafter, walk
-from atom.compass.runner.overrides import FactoriesOnMeta, _installed_backend
+from compass.engines.atom.run.modules import drafter, walk
+from compass.engines.atom.runner.overrides import FactoriesOnMeta, _installed_backend
 held = set(config.compilation_config.static_forward_context)
 draft = drafter(config)
 kept = set(config.compilation_config.static_forward_context) == held
 modules = walk(tree, draft)
 from test_memory_readings import publish_readings
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 publish_readings(root / "store", config, document=machine)
 run = {"bound_s": 600.0, "step_roofline": True, "machine": machine, "store": str(root / "store")}
 (root / "run.json").write_text(json.dumps(run))

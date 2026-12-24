@@ -18,9 +18,9 @@ from test_memory_readings import READINGS, STACK, publish_readings
 from test_rapidserve_runner_config import _config
 from test_run_step_grid import deployment
 
-from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.drive import measure_memory
-from atom.compass.run import memory
+from compass.cost.artifacts import ArtifactRefusal
+from compass.engines.atom.drive import measure_memory
+from compass.engines.atom.run import memory
 
 DRIVE = Path(measure_memory.__file__).parent
 

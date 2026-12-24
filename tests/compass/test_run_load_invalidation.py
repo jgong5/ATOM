@@ -23,8 +23,7 @@ from test_drive_runfile import LAWS, build, host_laws, install
 from test_op_graph_arch import ENGINE, run_readings
 from test_run_step_grid import NEW_KINDS, deployment, readings
 
-from atom.compass import capture
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     Axis,
@@ -36,12 +35,13 @@ from atom.compass.artifacts import (
     axes_of,
     member_name,
 )
-from atom.compass.backends import StepLinearBackend
-from atom.compass.capture import graph_key
-from atom.compass.capture.forward import prefill, structure, symbolic_shape
-from atom.compass.fit.publish import RANK
-from atom.compass.run import _op_graphs, traced_source
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.capture.forward import prefill, structure, symbolic_shape
+from compass.engines.atom.run import _op_graphs, traced_source
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import StepLinearBackend
+from compass.pricing.op import capture
+from compass.pricing.op.capture import graph_key
+from compass.pricing.step.fit.publish import RANK
 
 ARCH = "gfx942"
 REGION = {"op": "aiter.leaf"}
