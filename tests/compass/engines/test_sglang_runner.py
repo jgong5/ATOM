@@ -250,7 +250,7 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
 
     def all_reduce(free, op, group):
         assert op == torch.distributed.ReduceOp.MIN and group is world.cpu_group
-        free.sub_(runner.GIB)  # the other rank has 1 GiB less free
+        free.sub_(1 << 30)  # the other rank has 1 GiB less free
 
     monkeypatch.setattr(torch.distributed, "all_reduce", all_reduce)
     received = []
@@ -276,9 +276,9 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
     r.alloc_memory_pool()
 
-    least = [free / runner.GIB - (tp - 1) for free in free_bytes(readings)]
-    # Float32, in which the ranks reduce, is off by less than 1e-7 of a value.
-    assert received == pytest.approx(least, rel=1e-7)
+    least = [free / (1 << 30) - (tp - 1) for free in free_bytes(readings)]
+    # Only ranks that reduce do it in float32, off by less than 1e-7 of a value.
+    assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
 
 
 @pytest.mark.parametrize("on_lp", [True, False])
