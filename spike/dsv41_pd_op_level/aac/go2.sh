@@ -1,7 +1,8 @@
 #!/bin/bash
 # go2.sh NAME TIME PNODE DNODE AVOID_JOBS STEP...: go.sh's two-node pair (#5384 (a), the reals' layout: P DEPA2 on 2 cards
 # of PNODE, D DPA4 and the Store on 4 of DNODE) in ONE agp request, `-g 2,4 --node PNODE,DNODE --strict`; each container
-# pinned to its own node's Slurm job's OS CPUs (slurm_cpus.sh), refused where they meet any job's of AVOID_JOBS (comma-
+# pinned to its own node's Slurm job's OS CPUs (slurm_cpus.sh) less the cores others' processes are pinned to
+# (free_cpus.sh), refused where they meet any job's of AVOID_JOBS (comma-
 # separated: leases beside it); rec.sh STEP... in the P container at nice 10, D's processes at nice 10 (D_NICE); META (if
 # set) written beside a trace. At its end, or a failure, every container of this task on both nodes removed and the
 # lease released by id, the Store's container (store.sh) on both nodes as well. GRANT_FILE: a lease already granted (its acquire's output). Log: LOGS/go2_NAME.log.
@@ -47,6 +48,9 @@ PROCR=$(rocr "$PNODE") DROCR=$(rocr "$DNODE")
     { release "#5384 $NAME: card UUIDs unreadable ($PROCR / $DROCR), nothing run"; exit 1; }
 PC=$(bash "$S5/slurm_cpus.sh" "$PJOB") && DC=$(bash "$S5/slurm_cpus.sh" "$DJOB") ||
     { release "#5384 $NAME: no CPU_IDs, nothing run"; exit 1; }
+# off every core another user's process is pinned to (free_cpus.sh: the owner's 12-24 ~21:50Z rule)
+PC=$(bash "$S5/free_cpus.sh" "$PNODE" "$PC") && DC=$(bash "$S5/free_cpus.sh" "$DNODE" "$DC") ||
+    { release "#5384 $NAME: no lease CPU free of others' pinned cores, nothing run"; exit 1; }
 THEIRS=""
 for j in ${AVOID//,/ }; do THEIRS="$THEIRS,$(bash "$S5/slurm_cpus.sh" "$j")"; done
 THEIRS=${THEIRS#,}
