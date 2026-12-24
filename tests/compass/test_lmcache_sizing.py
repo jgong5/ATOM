@@ -21,10 +21,10 @@ from test_lmcache_lp import CHUNK, OFFLOAD, _config, _run
 from test_pd_planned_block import publish
 from test_run_step_grid import deployment
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.runner.overrides import _saved_image_bytes
 from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import _saved_image_bytes
+from compass.pricing.step.step_stub import Coefficients
 
 BLOCK, IMAGE = 2**20, 2**18
 #: A prefill-decode run whose prefill side runs two DP ranks.

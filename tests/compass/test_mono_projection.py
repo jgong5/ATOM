@@ -17,10 +17,10 @@ import test_parity_record
 from test_mono_route import DEP8, TP8
 from test_runner_projection import _drive, runner, view
 
-from atom.compass import run as compass_run
-from atom.compass.backends import mono
-from atom.compass.run import mono_plan
 from compass.cost.records import read
+from compass.engines.atom import features as mono
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import mono_plan
 
 
 def test_a_runner_with_a_plan_builds_the_plain_view_its_provider_routes():

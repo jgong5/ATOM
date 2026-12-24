@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.drive import lacking
+from compass.engines.atom.drive import lacking
 
 #: A step linear law with no decode vector at all.
 NO_DECODE = {"prefill": {"1": [0.0]}}

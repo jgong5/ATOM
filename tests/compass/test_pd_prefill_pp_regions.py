@@ -48,14 +48,14 @@ STAGE = """
 import json, pathlib, sys, torch
 from types import SimpleNamespace
 root, out, *atom_args = sys.argv[1:]
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(root, "gfx950")
 import torch.distributed as dist
 from aiter.dist import parallel_state as ps
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 from torch.testing._internal.distributed.fake_pg import FakeStore
-from atom.compass.capture import forward
-from atom.compass.runner.overrides import RunnerRefusal, publish_planned_transfer
+from compass.engines.atom.capture import forward
+from compass.engines.atom.runner.overrides import RunnerRefusal, publish_planned_transfer
 from atom.config import set_current_atom_config
 config = forward._config(root + "/model", 1, atom_args)
 raw = json.loads(pathlib.Path(root, "model", "config.json").read_text())

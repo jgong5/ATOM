@@ -29,7 +29,7 @@ CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
 BUILD = """
 import json, sys
 import torch
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 
 install = driverless.install
 
@@ -48,14 +48,14 @@ def on_a_host(*args, **kwargs):
 
 
 driverless.install = on_a_host
-from atom.compass.run.modules import _build
+from compass.engines.atom.run.modules import _build
 
 args = ["--enable-dp-attention", "--kv_cache_dtype", "fp8", "--index-cache-dtype",
         "fp4", "--method", "dspark", "--num-speculative-tokens", "5"]
 config, tree = _build(sys.argv[1] + "/model", 2, args, "gfx950", sys.argv[1])
-from atom.compass.backends.provenance import Method
-from atom.compass.memory.readings import ModelTerms
-from atom.compass.memory.terms import Term
+from compass.cost.provenance import Method
+from compass.cost.memory.readings import ModelTerms
+from compass.cost.memory.terms import Term
 from atom.model_ops.deepseek_v41 import mhc_pre_delayed
 from atom.models.deepseek_v41 import model
 

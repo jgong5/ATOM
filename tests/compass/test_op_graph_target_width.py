@@ -21,20 +21,20 @@ from test_op_graph_drafter_width import DECODE, settled
 from test_op_work import leaf, t
 from test_work import SPEC
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.cost import CostTerm
-from atom.compass.backends.op_graph import LISTED, OpGraphBackend
-from atom.compass.backends.provenance import Method, Provenance, Refusal
-from atom.compass.backends.resolver import CostSource
-from atom.compass.backends.work import gemm, price
-from atom.compass.capture import population_shapes
-from atom.compass.capture.forward import Shape
-from atom.compass.drive import run as drive_run
-from atom.compass.parity import StepRecord
-from atom.compass.runner import projection
-from atom.compass.validate import bound
-from atom.compass.validate.cost import cost_accuracy
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.cost import CostTerm
+from compass.cost.provenance import Method, Provenance, Refusal
+from compass.cost.resolver import CostSource
+from compass.cost.work import gemm, price
+from compass.engines.atom.capture.forward import Shape
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.parity import StepRecord
+from compass.engines.atom.runner import projection
+from compass.engines.atom.validate import bound
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.capture import population_shapes
+from compass.pricing.op.op_graph import LISTED, OpGraphBackend
+from compass.tools.validate.cost import cost_accuracy
 
 #: A rank's lookup in the whole table it holds, a draft's -1 sentinel masked.
 EMBED = "aiter.replicated_embedding.default"

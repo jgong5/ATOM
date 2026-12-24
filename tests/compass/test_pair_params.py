@@ -11,11 +11,11 @@ from pathlib import Path
 import pytest
 from test_pair_tools import HEAD, R3KPSC_INTAKE, entry, loop_record, pair_config, py
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Key, Kind
-from atom.compass.artifacts.keys import KEY_FIELDS, LAYOUT, SWITCHES
-from atom.compass.drive import reuse
-from atom.utils import compass_loop
+from compass.core import loop as compass_loop
+from compass.cost.artifacts import ArtifactStore, Key, Kind
+from compass.cost.artifacts.keys import KEY_FIELDS, LAYOUT, SWITCHES
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import reuse
 
 PAIR = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "pair"
 CONFIG = json.loads((PAIR / "dsv41.json").read_text())
@@ -214,7 +214,7 @@ def test_fit_loop_reads_its_intake_term_from_the_host_laws(tmp_path):
 
 def test_dsv41_s_params_name_its_records_points():
     """Every point dsv41.json's params read is one of its records' points, and its run switches are each a name
-    `atom.compass.run` knows."""
+    `compass.engines.atom.run` knows."""
     points = {
         r: {p["point"] for p in ps} for r, ps in CONFIG["records"]["points"].items()
     }

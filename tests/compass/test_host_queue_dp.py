@@ -10,8 +10,8 @@ import types
 import pytest
 from test_backend_step_labels import _pair
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.step_labels import (
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_labels import (
     DP_PEER_CUT_ENV,
     QueueDepth,
     dp_peer_cut_on,
@@ -20,7 +20,7 @@ from atom.compass.backends.step_labels import (
     queue_columns,
     queue_depths,
 )
-from atom.compass.backends.step_linear_fit import HOST_QUEUE_ENV, host_queue_spec
+from compass.pricing.step.step_linear_fit import HOST_QUEUE_ENV, host_queue_spec
 
 
 def _line(step, enter, gate, launch, mtp=None, dummy=False):
@@ -207,7 +207,7 @@ def test_the_switch_names_a_saturation_per_segment_group(monkeypatch):
 
 
 def test_a_run_stamps_each_batch_with_the_arrivals_before_it_was_scheduled():
-    from atom.compass.run import _stamp_arrivals
+    from compass.engines.atom.run import _stamp_arrivals
 
     class Scheduler:
         def __init__(self):
@@ -236,7 +236,7 @@ def test_a_run_stamps_each_batch_with_the_arrivals_before_it_was_scheduled():
 
 
 def _host(columns, features=()):
-    from atom.compass.runner.overrides import HostDeviceRecurrence
+    from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 
     laws = {
         "prefill": {
@@ -280,7 +280,7 @@ def test_a_law_prices_its_queue_column_and_predicts_launch_features_only_for_a_l
 
 
 def test_one_rank_s_engine_queue_is_its_own_part_and_an_unstamped_batch_has_none():
-    from atom.compass.runner.overrides import _engine_queue
+    from compass.engines.atom.runner.overrides import _engine_queue
 
     host = _host({"prefill": {"E": {"queue_sat16": 0.002}}})
     mode = types.SimpleNamespace(sync=None)
@@ -312,7 +312,7 @@ def test_one_rank_s_engine_queue_is_its_own_part_and_an_unstamped_batch_has_none
 def test_fit_host_gives_each_listed_segment_its_queue_column_and_none_other(
     tmp_path, monkeypatch
 ):
-    from atom.compass.backends.step_linear_fit import fit_host, label_records
+    from compass.pricing.step.step_linear_fit import fit_host, label_records
 
     records = _pair(tmp_path, ((3,), (2,)))[0]
     samples = label_records(records, 2)[0]

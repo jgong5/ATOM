@@ -43,11 +43,11 @@ from test_memory_readings import (
 )
 from transformers import PretrainedConfig
 
-from atom.compass.backends.geometry import KvGeometry, Parallelism
-from atom.compass.backends.provenance import Method
-from atom.compass.memory import Reading, Term
-from atom.compass.spec import MachineSpec
 from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_pool
+from compass.cost.geometry import KvGeometry, Parallelism
+from compass.cost.memory import Reading, Term
+from compass.cost.provenance import Method
+from compass.cost.spec import MachineSpec
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(),
@@ -126,8 +126,8 @@ def _builder(entry_bytes):
 
 def _runner(spec, qwen, tp_width, *, utilisation=GPU_MEMORY_UTILIZATION, free=None):
     """A `CompassModelRunner` with the attributes the budget method reads."""
-    from atom.compass.runner.model_runner import CompassModelRunner
-    from atom.compass.runner.overrides import install_device_readings
+    from compass.engines.atom.runner.model_runner import CompassModelRunner
+    from compass.engines.atom.runner.overrides import install_device_readings
 
     readings = readings_at(spec, qwen, tp_width)
     if free is not None:
@@ -263,7 +263,7 @@ def test_the_probe_sees_the_clamp_when_it_does_bind(spec, qwen):
 def test_the_composed_class_refuses_the_disagg_decode_process(spec, qwen):
     """The refusal is reachable through the real class and its real MRO, not
     only through the mixin's function."""
-    from atom.compass.runner.overrides import RunnerRefusal
+    from compass.engines.atom.runner.overrides import RunnerRefusal
 
     runner = _runner(spec, qwen, 1)
     runner.config.disagg_is_decode = True
@@ -274,8 +274,8 @@ def test_the_composed_class_refuses_the_disagg_decode_process(spec, qwen):
 def test_rapidserve_prefill_holds_back_what_atoms_rapidserve_runner_does(spec, qwen):
     """Prefill's pool is ATOM's RapidServe runner's on the same readings, and
     smaller than a dedicated card's."""
-    from atom.compass.runner.model_runner import CompassRapidServeModelRunner
     from atom.model_engine.model_runner import RapidServeModelRunner
+    from compass.engines.atom.runner.model_runner import CompassRapidServeModelRunner
 
     plain = _runner(spec, qwen, 1)
     rapid = object.__new__(CompassRapidServeModelRunner)

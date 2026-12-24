@@ -2,7 +2,7 @@
 """A simulated engine's hand-in, its memory held against a real server's log per term.
 
 `run.runner` records the readings it installs on the worker, `engine_done`
-hands them in to the run's out_dir, and `python -m atom.compass.memory.check`
+hands them in to the run's out_dir, and `python -m compass.cost.memory.check`
 compares them with the lines a real ATOM server logs, through `compare` and
 `compare_graph_pool`. Each case installs through `run.runner` on a Qwen3.5-27B
 config at TP1 on the suite's machine document, as `test_run_graph_pool.py`
@@ -20,13 +20,13 @@ from test_memory_readings import DOCUMENT, MAX_NUM_BATCHED_TOKENS, READINGS
 from test_run_graph_pool import _installed
 from test_vertical_slice import _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.memory import MemoryRefusal, check
-from atom.compass.memory.check import main
-from atom.compass.runner.overrides import NonAllocatingRunner
-from atom.compass.validate import __main__ as validate
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.cost.memory import MemoryRefusal, check
+from compass.cost.memory.check import main
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import NonAllocatingRunner
+from compass.tools.validate import __main__ as validate
 
 GIB = 1 << 30
 #: The suite's machine document as probed, so its spec terms are measured.

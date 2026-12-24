@@ -5,7 +5,7 @@
 intakes merged with them.
 
 - ``COMPASS_HTTP_INTAKE_READ=ps`` reads a burst's bodies by the term's bytes
-  part (`atom.compass.run.per_bytes`), its knot included.
+  part (`compass.engines.atom.run.per_bytes`), its knot included.
 - ``COMPASS_HTTP_INTAKE_UVLOOP=1`` charges each read ``per_byte_s`` a byte,
   so a knotted ``http_intake`` term is refused.
 - Under the uvloop intake a ``;n:1`` mark (``COMPASS_HARNESS_CONN_POOL``)
@@ -28,11 +28,9 @@ from test_ids_by_ref import by_ref  # noqa: F401  the fixture
 from test_intake_knot_extrap_accept import _run_file
 from test_pd_relay_term import TERM, stamped, write
 
-from atom.compass import run as compass_run
-from atom.compass.carriers import relay_carried
-from atom.compass.run import handoff
 from atom.entrypoints.openai import api_server
-from atom.utils.compass_loop import (
+from compass.core.carriers import relay_carried
+from compass.core.loop import (
     INTAKE_ORDER_ENV,
     INTAKE_READ_ENV,
     INTAKE_UVLOOP_ENV,
@@ -40,6 +38,8 @@ from atom.utils.compass_loop import (
     HttpChannel,
     _prompt_token_count,
 )
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import handoff
 
 FIXED = 1e-4
 #: An intake whose bytes above 1000 cost a thousandth of those below it.

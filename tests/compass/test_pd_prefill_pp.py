@@ -53,18 +53,18 @@ from test_vertical_slice import (
     publish_entry_on_arch,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.backends import KvGeometry
-from atom.compass.clock import LpId
-from atom.compass.detect.determinism import StepTable
-from atom.compass.detect.scenario import check_run, pipeline_timeline
-from atom.compass.runner.pp_send import StageSends
-from atom.compass.spec import MachineSpec
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.models.utils import get_pp_indices
-from atom.utils.clock import LPRuntime
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.core.step_table import StepTable
 from compass.cost.kv_transfer import Scope, TransferModel
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run, pipeline_timeline
+from compass.engines.atom.runner.pp_send import StageSends
 from compass.engines.atom.topology import prefill_decode_table
+from compass.pricing import KvGeometry
 from tests.compass.held_ports import held_ports
 
 KV = "engine-D->engine-P-pp0:kv_write_req"

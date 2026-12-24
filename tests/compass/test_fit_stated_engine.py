@@ -26,11 +26,11 @@ from test_memory_readings import DOCUMENT
 from test_prefill_buckets_stated import _state
 from test_step_linear_token_padding import BUCKETS
 
-from atom.compass.backends import step_linear_fit
-from atom.compass.backends.launch_features import GRAPHS
-from atom.compass.backends.step_labels import digest
-from atom.compass.fit.samples import GRADED_ONLY_ENV, load
-from atom.compass.run.step_grid import BOUNDS
+from compass.engines.atom.features import GRAPHS
+from compass.engines.atom.run.step_grid import BOUNDS
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.fit.samples import GRADED_ONLY_ENV, load
+from compass.pricing.step.step_labels import digest
 
 #: The engine config the records' server logs state, a field their engine
 #: files and host keys predate among it.

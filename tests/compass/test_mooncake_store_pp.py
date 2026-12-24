@@ -18,10 +18,10 @@ from test_mooncake_store_lp import (
     started,  # noqa: F401  a fixture
 )
 
-from atom.compass import run as compass_run
-from atom.compass.kv import mooncake_store_server as store
-from atom.compass.kv.lmcache_offload import Lanes
-from atom.compass.kv.mooncake_store_server import (
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv import mooncake_store_server as store
+from compass.engines.atom.kv.lmcache_offload import Lanes
+from compass.engines.atom.kv.mooncake_store_server import (
     Master,
     MooncakeStoreRefusal,
     check_entry,
@@ -153,7 +153,7 @@ def test_a_pp4_prefill_s_store_logs_give_its_per_rank_fields_and_laws(
     from test_mooncake_store_fit import CAPACITY, FLAGS, START, copy, lookups
     from test_mooncake_store_fit import started as started_line
 
-    from atom.compass.backends.step_linear_fit import offload_main
+    from compass.pricing.step.step_linear_fit import offload_main
 
     chunk = [3 << 20, 3 << 20, 3 << 20, 5 << 20]
     slots = [26, 26, 26, 15]
@@ -206,6 +206,6 @@ def test_the_fitter_states_the_per_rank_fields_the_server_takes():
     package imports nothing outside it, so the fitter's list is the server's,
     less ``capacity_bytes``: per-NIC pools' sizes are stated, never fitted (the
     fit takes one ``--capacity-bytes``)."""
-    from atom.compass.backends.step_linear_fit import STORE_PER_RANK
+    from compass.pricing.step.step_linear_fit import STORE_PER_RANK
 
     assert STORE_PER_RANK + ("capacity_bytes",) == store.PER_RANK

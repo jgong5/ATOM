@@ -14,12 +14,12 @@ from test_op_graph import _run_config
 from test_op_graph_gathered import DP, RANK, _record
 from test_op_work_v4 import SPEC
 
-from atom.compass.artifacts import ArtifactStore, Kind
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.bench import ops
-from atom.compass.capture.forward import Shape
-from atom.compass.run import _op_graphs
+from compass.cost.artifacts import ArtifactStore, Kind
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import Shape
+from compass.engines.atom.run import _op_graphs
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_graph import OpGraphBackend
 
 
 def _split(peers: int) -> BatchView:

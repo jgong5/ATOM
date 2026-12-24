@@ -11,7 +11,7 @@ No device: `keyed_env` reads only this process's environment.
 import pytest
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.run.step_grid import (
+from compass.engines.atom.run.step_grid import (
     KERNEL_SWITCHES,
     READ_OFF_DEFAULT,
     TABLES,

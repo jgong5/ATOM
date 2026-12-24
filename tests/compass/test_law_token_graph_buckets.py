@@ -27,10 +27,10 @@ from test_run_step_grid import deployment
 from test_step_linear_token_padding import PADDED
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.backends import CostRefused, StepLinearBackend
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.run.step_grid import keyed
 from atom.utils.graph_holders import release_registered_graphs
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import CostRefused, StepLinearBackend
 
 #: The buckets ATOM's default records up to the deployment's batch budget, 8192.
 RECORDED = [256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 7168]

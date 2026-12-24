@@ -60,13 +60,13 @@ from test_vertical_slice import (
     publish_entry,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.compass.detect.scenario import check_run
-from atom.compass.kv import mooncake_store_server as store
-from atom.compass.parity.traffic import bodies
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
-from atom.utils.clock import LPRuntime
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.kv import mooncake_store_server as store
+from compass.engines.atom.parity.traffic import bodies
 from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.held_ports import held_ports
 
@@ -160,7 +160,7 @@ def test_a_replay_reads_the_record_of_its_own_deployment(
     def host(directory, dp_rank, stage):
         raise Read(directory, dp_rank)
 
-    monkeypatch.setattr("atom.compass.parity.replay.ReplayHost", host)
+    monkeypatch.setattr("compass.engines.atom.parity.replay.ReplayHost", host)
     kv = {"kv_connector": "compass", "kv_role": role}
     if index is not None:
         kv["compass_instance"] = index
@@ -305,7 +305,7 @@ def run_scripted_xpyd(binary: Path, out: Path, hash_seed: str, delay) -> list:
                 authority := _launch(
                     out,
                     "authority",
-                    [sys.executable, "-m", "atom.compass.run", "--compass-run"]
+                    [sys.executable, "-m", "compass.engines.atom.run", "--compass-run"]
                     + [str(run_file), "--compass-clock-endpoint", endpoint],
                     PYTHONHASHSEED=hash_seed,
                     PYTHONPATH=str(TREE),

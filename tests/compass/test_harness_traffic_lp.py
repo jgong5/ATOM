@@ -94,14 +94,14 @@ from compass_harness.traffic_lp import (
 )
 from compass_harness.transport import CompassTransport, addresses, credit_key
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.clock import NER, ClockAbort, ClockAuthority, LpId
-from atom.compass.ingress import Ingress
-from atom.compass.run import ENV as RUN_ENV
-from atom.utils.clock import LPRuntime, Straggler
+from compass.core import clock_transport
 from compass.core import loop as compass_loop
+from compass.core.clock import NER, ClockAbort, ClockAuthority, LpId
+from compass.core.runtime import LPRuntime, Straggler
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import ENV as RUN_ENV
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
+from compass.pricing.step.ingress import Ingress
 from compass_harness import ADDRESS_ENV, fingerprint, traffic_lp
 
 #: The run file's table keys, as the deployment writes them.

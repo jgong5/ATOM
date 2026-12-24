@@ -38,11 +38,11 @@ from test_memory_readings import DOCUMENT, publish_readings
 from test_run_modules_minimax_m3 import M3, MXFP4
 from tokenizers import Tokenizer, models
 
-from atom.compass.bench.ops import _child
-from atom.compass.drive.run import _config
-from atom.compass.run import memory
-from atom.compass.run.step_grid import keyed, quantization
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.bench.ops import _child
+from compass.engines.atom.drive.run import _config
+from compass.engines.atom.run import memory
+from compass.engines.atom.run.step_grid import keyed, quantization
 
 QWEN35 = pathlib.Path(__file__).with_name("qwen3_5_35b_a3b_fp8_config.json")
 #: Kimi-K2.5-MXFP4's config.json, its excludes cut to the text model's first
@@ -89,7 +89,7 @@ class MiniMaxM3VLConfig(PretrainedConfig):
 def as_its_runner(quant, hf_config):
     """`quant` with its layer names remapped as `ModelRunner.__init__` remaps
     them before it builds the model class `hf_config` names."""
-    from atom.compass.capture import driverless
+    from compass.engines.atom.capture import driverless
 
     with tempfile.TemporaryDirectory() as tmpdir:
         driverless.install(tmpdir, "gfx950")
@@ -161,8 +161,8 @@ def keyed_across_its_tokenizer(model: str) -> tuple:
     """`keyed` of the config `compass run --check` builds for a TP4 server of
     `model`, before and after the check loads its tokenizer, and whether that
     load gave the config's class a new object in its module."""
-    from atom.compass.drive.run import _config
     from atom.model_engine.llm_engine import load_tokenizer
+    from compass.engines.atom.drive.run import _config
 
     config = _config(["--model", model, "--trust-remote-code", "-tp", "4"], "gfx950")
     before = keyed(config)
@@ -221,8 +221,8 @@ def drafted_on_its_walk(atom_args) -> tuple:
     built as `--check` walks it (`run.modules._build`), then once
     `run.modules.drafter` built its drafter on it, as ATOM builds it from the
     target's config; and the excludes the drafter added to the quant config."""
-    from atom.compass.drive import runfile
-    from atom.compass.run.modules import _build, drafter
+    from compass.engines.atom.drive import runfile
+    from compass.engines.atom.run.modules import _build, drafter
 
     engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -283,7 +283,7 @@ def built_by(runner: str) -> tuple:
     """The quantization a config keys unbuilt, once `runner` built it over
     `Drafting` in place of ATOM's runner, and the hash its quant config holds
     then."""
-    from atom.compass.runner import overrides
+    from compass.engines.atom.runner import overrides
 
     overrides.drafts_on_meta = lambda: None  # the stand-in drafts itself
     spec = SimpleNamespace(synthetic_acceptance_rates=[1.0])
@@ -294,12 +294,12 @@ def built_by(runner: str) -> tuple:
     atom.DeviceMemoryReadings = tuple
     sys.modules[atom.__name__] = atom
     if runner == "capture":
-        from atom.compass.capture import forward
+        from compass.engines.atom.capture import forward
 
         forward._build_runner(config, contextlib.nullcontext())
     else:
-        from atom.compass.drive import memory_runner
-        from atom.compass.parity import runner as recording
+        from compass.engines.atom.drive import memory_runner
+        from compass.engines.atom.parity import runner as recording
 
         memory_runner._allocated = lambda which: 0  # no device
         cls = {

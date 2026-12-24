@@ -22,11 +22,12 @@ from test_parity_record import _config, _drive
 from test_parity_recurrence import MS, _labelled, _law, line
 from test_run_step_grid import B37, decode, deployment, publish, run_file
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_labels import HOST_SEGMENTS, label
-from atom.compass.parity import ENV, recurrence
-from atom.compass.runner.overrides import HostDeviceRecurrence
 from compass.cost.records import read
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.parity import ENV
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.pricing.step.step_labels import HOST_SEGMENTS, label
+from compass.tools.parity import recurrence
 
 OUTPUT = SimpleNamespace(
     total_seqs_num_prefill=0,

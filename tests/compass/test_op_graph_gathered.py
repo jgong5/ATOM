@@ -23,21 +23,21 @@ from test_op_work import ONE, leaf, t
 from test_op_work_v4 import close, experts, moe
 from test_work import SPEC
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     GateState,
     Topology,
     member_name,
 )
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.op_work import work
-from atom.compass.backends.work import activated_experts, gemm, price
-from atom.compass.capture import graph_key, population_shapes
-from atom.compass.capture.forward import Shape, structure
-from atom.compass.capture.forward import prefill as prefill_shape
-from atom.compass.run import _op_graphs, traced_source
-from atom.compass.runner import projection
+from compass.cost.work import activated_experts, gemm, price
+from compass.engines.atom.capture.forward import Shape, structure
+from compass.engines.atom.capture.forward import prefill as prefill_shape
+from compass.engines.atom.run import _op_graphs, traced_source
+from compass.engines.atom.runner import projection
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.op.capture import graph_key, population_shapes
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.pricing.op.op_work import work
 
 DP = 8
 RANK = Topology().ranks()[0]

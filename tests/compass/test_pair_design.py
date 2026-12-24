@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass.advice.space import expand
+from compass.tools.advice.space import expand
 
 ROOT = Path(__file__).resolve().parents[2]
 PAIR = ROOT / "scripts" / "compass" / "pair"

@@ -19,21 +19,22 @@ import pytest
 from test_backend_step_linear_fit import _record
 from test_mono_route import DEP8
 
-from atom.compass.backends import launch_features, mono
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
-from atom.compass.backends.step_linear_fit import (
+from compass.cost.features import FeatureProvider
+from compass.cost.resolver import CostRefused
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom import features as launch_features
+from compass.engines.atom import features as mono
+from compass.engines.atom.drive import lacking
+from compass.engines.atom.run import idle_group_s
+from compass.pricing.step.calib.engine import proxied
+from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_linear_fit import (
     fill_rungs,
     filled_rungs,
     fit,
     label_records,
     mark_held_out,
 )
-from atom.compass.calib.engine import proxied
-from atom.compass.drive import lacking
-from atom.compass.run import idle_group_s
-from compass.cost.features import FeatureProvider
 
 #: DEP8's plan as a recording runner states it (`parity.mono.recorded_plan`).
 RECORDED = {

@@ -24,18 +24,19 @@ from test_parity_device_window import _recorded
 from test_parity_record import _config, _drive
 from test_parity_recurrence import _labelled, _law, record
 
-from atom.compass.backends.launch_features import GRAPHS, REGISTRY, stated
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_labels import Sample, label
-from atom.compass.backends.step_linear_fit import fit_host
-from atom.compass.parity import ENV, recorded_graphs, recurrence
-from atom.compass.runner.overrides import HostDeviceRecurrence
-from atom.compass.runner.projection import batch_view, forward_mode
 from atom.models.deepseek_v41 import decoder_graph
 from atom.models.deepseek_v41.decoder_graph import DecoderGraph
 from atom.utils.forward_context import ForwardMode
 from atom.utils.region_graph import ReqGraph, TokenGraph
 from compass.cost.records import read
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.features import GRAPHS, REGISTRY, stated
+from compass.engines.atom.parity import ENV, recorded_graphs
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.runner.projection import batch_view, forward_mode
+from compass.pricing.step.step_labels import Sample, label
+from compass.pricing.step.step_linear_fit import fit_host
+from compass.tools.parity import recurrence
 
 ARCH = "DeepseekV41ForCausalLM"
 V41 = REGISTRY[ARCH]

@@ -40,28 +40,22 @@ from test_op_work import I32, leaf, t
 from test_op_work_v4_attention import FP8, POOL, decode
 from test_work import SPEC
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.backends import (
-    BatchView,
-    CostRefused,
-    Method,
-    RequestShape,
-    op_graph,
-    op_work,
-)
-from atom.compass.backends.cost import fold_seconds
-from atom.compass.backends.op_graph import NONE, OpGraphBackend
-from atom.compass.backends.op_work import work
-from atom.compass.backends.provenance import Refusal
-from atom.compass.backends.step_roofline import micro_batches, overlap
-from atom.compass.backends.work import Work, attention, gemm, price
-from atom.compass.bench.ops import leaves, signature
-from atom.compass.capture.peers import MORI
-from atom.compass.fit import ops as fit_ops
-from atom.compass.run import _op_graphs
-from atom.compass.runner.overrides import PricedSteps
-from atom.compass.spec import MachineSpec
+from compass.cost.artifacts import ArtifactRefusal
+from compass.cost.cost import fold_seconds
+from compass.cost.provenance import Refusal
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, attention, gemm, price
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.bench.ops import leaves, signature
+from compass.engines.atom.run import _op_graphs
+from compass.engines.atom.runner.overrides import PricedSteps
+from compass.pricing import BatchView, CostRefused, Method, RequestShape
+from compass.pricing.op import op_graph, op_work
+from compass.pricing.op.capture.peers import MORI
+from compass.pricing.op.fit import ops as fit_ops
+from compass.pricing.op.op_graph import NONE, OpGraphBackend
+from compass.pricing.op.op_work import work
+from compass.pricing.roofline.step_roofline import micro_batches, overlap
 
 GEMM = "aiter.gemm_a16w16.default"
 ATTENTION = "aiter.unified_attention_with_output_base.default"
@@ -1434,10 +1428,10 @@ def _published(tmp_path, root=None):
     """The fields of a `price_list` key holding `FLAT`, published under the
     readings a run on the suite's machine document takes from this ATOM
     source, or from the ATOM source `root`."""
-    from atom.compass.artifacts import Key, Kind, keyed_platform, machine_platform
-    from atom.compass.run import _machine, atom_source
-    from atom.compass.run.step_grid import readings
+    from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
     from compass.cost.artifacts.publishing import publish
+    from compass.engines.atom.run import _machine, atom_source
+    from compass.engines.atom.run.step_grid import readings
 
     source = atom_source(root)
     machine = _machine({"machine": DOCUMENT})
@@ -1606,7 +1600,7 @@ def test_a_lazy_trace_reads_atom_s_arguments_in_either_spelling_as_its_server_do
 def _run_config(structure: str, model) -> SimpleNamespace:
     """An eager run's config of the model directory `model` that
     `forward.structure` keys as `structure` keys it."""
-    from atom.compass.capture.forward import _engine
+    from compass.engines.atom.capture.forward import _engine
 
     head, engine, _ = _engine(structure)
     fixed = ("quantization", "tensor_parallel_size", "data_parallel_size", "env")
@@ -1644,8 +1638,8 @@ def test_a_run_s_lazy_traces_share_one_process_and_trace_as_a_process_each(
 ):
     from test_capture_v4_pro import DPA_TP8
 
-    from atom.compass.artifacts import ArtifactStore, Kind, Topology
-    from atom.compass.capture.forward import Shape
+    from compass.cost.artifacts import ArtifactStore, Kind, Topology
+    from compass.engines.atom.capture.forward import Shape
 
     # Each shape alone in a `trace ops` of its own, a prefill as one forward.
     alone, rank = {}, Topology().ranks()[0]
@@ -1686,8 +1680,8 @@ def _held(atom_args) -> list[tuple[int, int, int]]:
     mode's cached outputs."""
     from torch._subclasses.fake_tensor import FakeTensorMode
 
-    from atom.compass.capture.forward import decode
-    from atom.compass.drive.runfile import _engine_args, engine_only
+    from compass.engines.atom.capture.forward import decode
+    from compass.engines.atom.drive.runfile import _engine_args, engine_only
 
     model, kept = _engine_args(atom_args).model, tuple(engine_only(atom_args))
     _, tracer = compass_run._tracer(model, 1, kept, "gfx942")
@@ -1732,8 +1726,8 @@ def test_a_run_s_trace_process_ends_with_the_process_that_spawned_it(tmp_path):
     # spawner is killed outright: it runs no exit of its own. Its output goes
     # to a file, which a process that outlives it cannot hold open.
     spawner = (
-        "import os, signal, sys; from atom.compass import run; "
-        "from atom.compass.capture.forward import decode; "
+        "import os, signal, sys; from compass.engines.atom import run; "
+        "from compass.engines.atom.capture.forward import decode; "
         "tracing = run._trace_process(); "
         "args = sys.argv[2], ['--model', sys.argv[3]], 'gfx942', decode(2); "
         "tracing.submit(run._trace, *args).result(); "
@@ -1791,10 +1785,10 @@ def test_a_dirty_tree_s_lazy_trace_answers_its_run_and_publishes_nothing(
 ):
     from test_artifact_store import AITER_ROOT, ATOM_ROOT
 
-    from atom.compass import artifacts
-    from atom.compass.capture import forward
-    from atom.compass.capture.graph import Traced, to_json
-    from atom.compass.ir import Graph, Op
+    from compass.cost import artifacts
+    from compass.engines.atom.capture import forward
+    from compass.pricing.op.capture.graph import Traced, to_json
+    from compass.pricing.op.ir import Graph, Op
 
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text("{}")

@@ -8,7 +8,7 @@ import json
 import pytest
 from test_parity_busy import _trace
 
-from atom.compass.parity import busy
+from compass.engines.atom.parity import busy
 
 #: One forward's kernels, (name, start, end, launch), in us, each launch call 1
 #: us long. K2 to K4 abut the kernel before, queued: gaps of 1 ns. K5 and K6 are

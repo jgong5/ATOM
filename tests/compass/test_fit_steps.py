@@ -36,8 +36,7 @@ from test_step_linear_moe_column import (
     _records,
 )
 
-from atom.compass import cli
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     Axis,
     Key,
@@ -46,17 +45,19 @@ from atom.compass.artifacts import (
     Row,
     keyed_platform,
     machine_platform,
+    publishing,
 )
-from atom.compass.artifacts.store import ENTRY_FILE
-from atom.compass.backends import StepLinearLaw, step_linear_fit
-from atom.compass.backends.cost import IDLE_GROUP
-from atom.compass.backends.step_labels import digest
-from atom.compass.drive.aiter_jit import BUILDS
-from atom.compass.fit import publish
-from atom.compass.parity import TRANSFERS
-from atom.compass.run.step_grid import BOUNDS
-from atom.compass.spec import MachineSpec
-from compass.cost.artifacts import publishing
+from compass.cost.artifacts.store import ENTRY_FILE
+from compass.cost.cost import IDLE_GROUP
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.parity import TRANSFERS
+from compass.engines.atom.run.step_grid import BOUNDS
+from compass.pricing import StepLinearLaw
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.fit import publish
+from compass.pricing.step.step_labels import digest
+from compass.tools import cli
+from compass.tools.drive.aiter_jit import BUILDS
 
 ENGINE = {
     "ladder": [],

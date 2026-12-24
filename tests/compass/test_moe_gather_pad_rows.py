@@ -15,10 +15,10 @@ import pytest
 from test_backend_step_roofline_v4 import BOUND, EP2, EP_OFF, LINK, _module, _price
 from test_op_work_v4 import close, experts, moe, triton
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_work import work
-from atom.compass.backends.step_roofline import Module
-from atom.compass.backends.work import Work, activated_experts, max_rank_load
+from compass.cost.work import Work, activated_experts, max_rank_load
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_work import work
+from compass.pricing.roofline.step_roofline import Module
 
 
 def gathered(rows, real, dummies=0):

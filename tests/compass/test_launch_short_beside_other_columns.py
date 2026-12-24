@@ -16,12 +16,10 @@ import math
 import numpy as np
 import pytest
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.launch_features import stated
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_labels import QUEUE_COLUMN, Sample
-from atom.compass.backends.step_linear_fit import HOST_QUEUE_ENV, fit_host
-from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.features import stated
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.pricing.step import step_labels
 from compass.pricing.step.launch import (
     LONG_CONTEXT,
     LONG_ENV,
@@ -31,6 +29,8 @@ from compass.pricing.step.launch import (
     path,
     short_value,
 )
+from compass.pricing.step.step_labels import QUEUE_COLUMN, Sample
+from compass.pricing.step.step_linear_fit import HOST_QUEUE_ENV, fit_host
 
 BASE_S, PER_LOG2_S = 0.066, 0.002
 PRE_S, LONG_S = 0.002, 0.05

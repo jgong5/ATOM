@@ -28,9 +28,8 @@ from test_fit_steps import (  # noqa: F401
 from test_memory_readings import DOCUMENT, STACK
 from test_run_step_grid import deployment
 
-from atom.compass import cli
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.cost import node
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     GateState,
@@ -38,10 +37,11 @@ from atom.compass.artifacts import (
     Kind,
     machine_platform,
 )
-from atom.compass.drive import identity as drive
-from atom.compass.run import step_grid
-from atom.compass.spec import MachineSpec
-from compass.cost import node
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import identity as drive
+from compass.engines.atom.run import step_grid
+from compass.tools import cli
 
 MACHINES = Path(__file__).parents[2] / "tests/compass/machines"
 #: rocm-smi's listing of GPU 0 in compass-next:nightly-20261013 on hjbog-srdc-18.

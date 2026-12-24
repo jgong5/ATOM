@@ -228,7 +228,7 @@ def test_check_refuses_an_input_naming_what_is_wrong(tmp_path, hub, spoil):
 def test_atoms_config_resolves_a_built_input_with_no_driver_from_its_headers(
     tmp_path, hub
 ):
-    from atom.compass.drive.run import _config
+    from compass.engines.atom.drive.run import _config
 
     _build(_tree(tmp_path), tmp_path / "inputs", hub)
     config = _config(["--model", str(tmp_path / "inputs/org/tiny")], "gfx950")

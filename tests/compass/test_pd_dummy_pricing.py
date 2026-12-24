@@ -25,8 +25,7 @@ from test_producer_output_prefill_draft import _producer_law
 from test_speculative_step import _speculative
 from test_step_linear_draft import _output
 
-from atom.compass.backends import StepLinearBackend, StepLinearLaw, step_labels
-from atom.compass.backends.cost import (
+from compass.cost.cost import (
     DP_DUMMY_NO_DRAFT,
     DP_DUMMY_NO_DRAFT_ENV,
     IDLE_DP_GROUP,
@@ -34,14 +33,16 @@ from atom.compass.backends.cost import (
     StepCost,
     dp_dummy_no_draft,
 )
-from atom.compass.backends.provenance import Method, Provenance
-from atom.compass.backends.step_linear_fit import DUMMY, HOST_QUEUE_ENV, fit_host
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.runner.overrides import (
+from compass.cost.provenance import Method, Provenance
+from compass.engines.atom.runner.overrides import (
     HOST_SEGMENTS,
     OUT_SEGMENT,
     HostDeviceRecurrence,
 )
+from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_linear_fit import DUMMY, HOST_QUEUE_ENV, fit_host
+from compass.pricing.step.step_stub import StepStubBackend
 
 DEVICE, PERIOD = 0.0045, 0.00542
 #: A producer's host entry: output prefills and middle chunks, no decode law (cell B's P).
@@ -88,7 +89,7 @@ def test_without_an_out_segment_the_loop_runs_before_the_exit():
 
 
 def test_unset_the_idle_step_is_refused_as_before_and_a_short_period_raises():
-    from atom.compass.backends.resolver import CostRefused
+    from compass.cost.resolver import CostRefused
 
     host = HostDeviceRecurrence(PRODUCER, (), lambda: 0.0, defer=False)
     with pytest.raises(CostRefused, match="no law for decode.E"):
@@ -146,7 +147,7 @@ def _roofline_idle_step(dp2, drafted, idle_group):  # noqa: F811
     from test_backend_step_roofline_v4 import machine
     from test_backend_step_roofline_v41 import DRAFTER, TARGET
 
-    from atom.compass.backends.step_roofline import StepRooflineBackend
+    from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
     modules = [TARGET, *DRAFTER] if drafted else [TARGET]
     backend = StepRooflineBackend(machine(1e18), modules, idle_group=idle_group)

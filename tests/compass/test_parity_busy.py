@@ -16,8 +16,8 @@ from test_drive_serve import ARGS, TREE, _ready, planted  # noqa: F401, a fixtur
 from test_parity_device_window import _recorded
 from test_parity_record import _config, _drive
 
-from atom.compass.drive import serve
-from atom.compass.parity import ENV, MARK, TARGET_DONE, busy
+from compass.engines.atom.drive import serve
+from compass.engines.atom.parity import ENV, MARK, TARGET_DONE, busy
 
 #: One MTP output prefill, in us. The target: K1, K2 queued 2 after K1 and
 #: counted whole, the collective K3, queued on rank 0 before K2 ends but
@@ -259,7 +259,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 """
 DRIVE = """\
 import sys
-from atom.compass.drive import serve
+from compass.engines.atom.drive import serve
 serve.SERVER = (sys.executable, sys.argv[1])
 serve.identity = lambda *args: {"identity": "planted"}
 serve.KFD = serve.Path(sys.argv[2], "kfd")

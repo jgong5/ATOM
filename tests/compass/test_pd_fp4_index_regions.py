@@ -37,7 +37,7 @@ REFUSED = {"fp4": ["compass", "mooncake"], "fp8": []}
 
 #: After `BUILD`, what refuses the transfer and why.
 REGIONS = BUILD + """
-from atom.compass.runner.overrides import RunnerRefusal
+from compass.engines.atom.runner.overrides import RunnerRefusal
 refused = {}
 runner.compass_block_file = pathlib.Path(out)
 try:

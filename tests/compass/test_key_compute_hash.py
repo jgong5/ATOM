@@ -29,11 +29,11 @@ from test_key_index_cache_dtype import QWEN, V41, V41_SERVER, served
 from test_run_step_grid import LADDER, deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.capture.forward import structure
-from atom.compass.run.step_grid import LEVEL, keyed
 from atom.model_engine.arg_utils import EngineArgs
 from atom.quant_spec import LayerQuantConfig
 from atom.utils import envs
+from compass.engines.atom.capture.forward import structure
+from compass.engines.atom.run.step_grid import LEVEL, keyed
 
 BOUND = (
     "a bound, checked as one: a grid refuses a value above the one it was planned "

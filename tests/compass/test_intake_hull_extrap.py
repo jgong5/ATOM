@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 from test_compass_event_loop import _burst, run  # noqa: F401
 
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 
 INTAKE = {"fixed_s": 2e-3, "per_byte_s": 1e-6, "idle_s": 2e-3, "bytes": [500, 2000]}
 REFUSED = (

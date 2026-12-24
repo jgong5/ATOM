@@ -21,15 +21,15 @@ from test_op_graph import g, in_thread
 from test_op_graph_drafter import _lookup
 from test_work import SPEC
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.work import gemm, price
-from atom.compass.capture import population_shapes
-from atom.compass.capture.forward import Shape
-from atom.compass.runner import projection
 from atom.utils.forward_context import ForwardMode
 from atom.utils.tbo import ubatching
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.resolver import CostRefused
+from compass.cost.work import gemm, price
+from compass.engines.atom.capture.forward import Shape
+from compass.engines.atom.runner import projection
+from compass.pricing.op.capture import population_shapes
+from compass.pricing.op.op_graph import OpGraphBackend
 
 LADDER = [1, 2, 4, 8]
 #: Three rows, each verifying two drafts and its bonus token.
@@ -197,7 +197,7 @@ def test_the_run_s_lookup_reads_a_prefill_s_drafter_at_its_width(monkeypatch, tm
 def test_a_run_traces_a_prefill_s_drafter_no_graph_holds_at_its_width(
     monkeypatch, tmp_path
 ):
-    from atom.compass import run
+    from compass.engines.atom import run
 
     traced, lazy = [], {"lazy_traces": 0, "lazy_trace_wall_seconds": 0}
     in_thread(monkeypatch)

@@ -29,17 +29,17 @@ from test_record_host_stamps import _post, _server, patched, tok  # noqa: F401
 from test_run_step_grid import B37, decode, deployment
 from test_vertical_slice import _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.compass.parity import ENV, traffic
-from atom.compass.parity.replay import EXPORT, ReplayHost, request_intakes
-from atom.compass.runner.overrides import RunnerRefusal, _says_why
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
-from atom.utils import clock
-from atom.utils.clock import LPRuntime, charge
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime, charge
 from compass.cost.records import ARRIVALS, INTAKE_RECORD, LOCAL, read
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.parity import ENV, traffic
+from compass.engines.atom.parity.replay import EXPORT, ReplayHost, request_intakes
+from compass.engines.atom.runner.overrides import RunnerRefusal, _says_why
 from compass.engines.atom.topology import single_engine_table
 from compass.tools.parity import compare
 
@@ -92,7 +92,7 @@ def _run(directory, monkeypatch, late=(None, 0), replay=None, at=None):
             single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002),
             _Arrival(at, lambda: scheduler.add(sequences[late[0]])),
         )
-        monkeypatch.setattr("atom.utils.clock._installed", lp)
+        monkeypatch.setattr("compass.core.runtime._installed", lp)
     clock, members = [], []
     index = {s.id: i for i, s in enumerate(sequences)}
     while scheduler.has_unfinished_requests():
@@ -582,6 +582,6 @@ def test_a_later_pipeline_stage_replays_and_compares_its_own_record(
     (sim / "pp1.dp0.jsonl").write_text("".join(stage.splitlines(True)[:-1]))
     n = len(read(directory)[0])
     assert compare(directory, sim)["steps"] == {0: {"compared": n, "identical": n}}
-    argv = ["-m", "atom.compass.parity", str(directory), str(sim), "--stage", "1"]
+    argv = ["-m", "compass.tools.parity", str(directory), str(sim), "--stage", "1"]
     out = subprocess.run([sys.executable, *argv], capture_output=True, check=True)
     assert json.loads(out.stdout)["steps"] == {"0": {"compared": n, "identical": n - 1}}

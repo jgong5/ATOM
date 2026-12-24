@@ -26,15 +26,15 @@ from lmcache.v1.multiprocess.transport.zmq_impl.wire import encode_operation
 from test_memory_readings import CONFIG_JSON, DOCUMENT
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.clock import ClockAuthority, LpId
-from atom.compass.clock.channels import ReceiveMode
-from atom.compass.clock_transport import connect, serve
-from atom.compass.kv.lmcache_server import LMCacheLP
-from atom.compass.spec.rules import SpecRefusal
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority, LpId
+from compass.core.clock.channels import ReceiveMode
+from compass.core.clock_transport import connect, serve
+from compass.core.runtime import LPRuntime
+from compass.cost.spec.rules import SpecRefusal
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.kv.lmcache_server import LMCacheLP
 from tests.compass.held_ports import held_ports
 
 IPC = 2.0**-10

@@ -68,7 +68,7 @@ from compass_harness.transport import (
     credit_key,
 )
 
-from atom.compass.carriers import (
+from compass.core.carriers import (
     answer_header,
     cancel_body,
     stamp_split_events,
@@ -76,9 +76,9 @@ from atom.compass.carriers import (
     tracestate_jitter,
     tracestate_stamp,
 )
-from atom.compass.clock import LpId
-from atom.compass.ingress import RUN_ENV
+from compass.core.clock import LpId
 from compass.engines.atom.topology import single_engine_table
+from compass.pricing.step.ingress import RUN_ENV
 from compass_harness import fingerprint
 
 # Per request: its send stamp, then the arrival of each token event; [DONE]

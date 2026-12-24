@@ -14,8 +14,8 @@ from test_drive_runfile import build, step_linear
 from test_run_step_grid import deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.run.step_grid import BUCKETS, PP_LAYERS, keyed
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run.step_grid import BUCKETS, PP_LAYERS, keyed
 
 #: ATOM's override of the pipeline's layer split (`get_pp_indices`).
 PARTITION = "VLLM_PP_LAYER_PARTITION"

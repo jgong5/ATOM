@@ -17,11 +17,11 @@ import pytest
 import torch
 from test_runner_non_allocating import ATOM_RUNNER, _classes
 
-from atom.compass.backends.provenance import Method
-from atom.compass.memory.terms import Term
-from atom.compass.run import _graph_pool
 from atom.config import CUDAGraphMode
 from atom.utils import envs
+from compass.cost.memory.terms import Term
+from compass.cost.provenance import Method
+from compass.engines.atom.run import _graph_pool
 
 #: The `ModelRunner` methods `_estimate_cudagraph_overhead` runs.
 REAL = {

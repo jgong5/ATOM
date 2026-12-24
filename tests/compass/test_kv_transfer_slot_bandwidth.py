@@ -5,8 +5,8 @@ import math
 
 import pytest
 
-from atom.compass.kv.transfer import SharedNic
 from compass.cost.kv_transfer import Link, TransferModel
+from compass.engines.atom.kv.transfer import SharedNic
 
 BLOCK, SLOT = 470016, 47071236
 
@@ -58,8 +58,8 @@ def test_refusals():
 
 
 def test_schema_takes_the_field():
-    from atom.compass.spec.fields import BY_PATH
-    from atom.compass.spec.layers import NETWORK
+    from compass.cost.spec.fields import BY_PATH
+    from compass.cost.spec.layers import NETWORK
 
     assert "interconnect.inter_node.slot_bandwidth_bytes_per_s" in BY_PATH
     assert "interconnect.intra_node.slot_bandwidth_bytes_per_s" in BY_PATH

@@ -51,13 +51,13 @@ from compass_harness.strategy import ClockPhaseRunner
 from compass_harness.traffic_lp import PROMISE_MARGIN_S, TrafficLP
 from compass_harness.transport import addresses
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.carriers import cancel_body
-from atom.compass.clock import ClockAuthority
-from atom.compass.run import ENV as RUN_ENV
+from compass.core import clock_transport
+from compass.core.carriers import cancel_body
+from compass.core.clock import ClockAuthority
 from compass.core.runfile import WIDE_LOCAL_GRANTS
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.run import ENV as RUN_ENV
 from compass_harness import ADDRESS_ENV, traffic_lp
 
 CANCEL = "traffic->router:cancel"

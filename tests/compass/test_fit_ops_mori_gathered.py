@@ -14,12 +14,12 @@ from test_op_graph import by_name
 from test_op_work import leaf, t
 from test_work import SPEC
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.bench import ops as bench
-from atom.compass.capture.peers import MORI
-from atom.compass.drive import run as drive_run
-from atom.compass.fit import ops as fit
+from compass.engines.atom.bench import ops as bench
+from compass.engines.atom.drive import run as drive_run
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.capture.peers import MORI
+from compass.pricing.op.fit import ops as fit
+from compass.pricing.op.op_graph import OpGraphBackend
 
 DP = EP = 8
 HIDDEN, TOP_K = 7168, 6

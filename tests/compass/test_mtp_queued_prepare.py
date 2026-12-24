@@ -7,7 +7,7 @@ end, which covers the idle time the gap also holds."""
 import pytest
 from test_parity_recurrence import MS, line
 
-from atom.compass.parity import recurrence
+from compass.tools.parity import recurrence
 
 #: Milliseconds of device work each decode's prepare queues ahead of its launch.
 QUEUED = 0.25

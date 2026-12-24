@@ -27,7 +27,7 @@ from test_backend_step_grid_fit import record as grid_record
 from test_fit_ops import _fit, _point, measured  # noqa: F401  fixture
 from test_fit_steps import planted_roots  # noqa: F401  autouse
 
-from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, Kind
+from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Kind
 from compass.cost.artifacts.publishing import op_points
 
 

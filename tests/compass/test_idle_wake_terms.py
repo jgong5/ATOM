@@ -35,8 +35,8 @@ from test_memory_readings import META_8B
 from test_run_lacking import checked, lacked, served
 from test_run_step_grid import deployment, publish, run_file
 
-from atom.compass import run as compass_run
-from atom.compass.backends.cost import IDLE_GROUP_PERIOD
+from compass.cost.cost import IDLE_GROUP_PERIOD
+from compass.engines.atom import run as compass_run
 
 #: A step past the record's first sample that every rank of it runs as a dummy.
 DUMMY = 100

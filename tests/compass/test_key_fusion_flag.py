@@ -12,8 +12,8 @@ import pytest
 from test_op_graph_arch import ENGINE
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.capture.forward import structure
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.capture.forward import structure
+from compass.engines.atom.run.step_grid import keyed
 
 FLAG = "ATOM_ENABLE_ALLREDUCE_RMSNORM_FUSION"
 

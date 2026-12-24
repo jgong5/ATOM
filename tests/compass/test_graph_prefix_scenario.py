@@ -44,11 +44,11 @@ from test_vertical_slice import (
     server_command,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.carriers import tracestate_with
-from atom.compass.detect.scenario import check_run
-from atom.compass.parity.traffic import DONE, bodies
+from compass.core.carriers import tracestate_with
 from compass.cost.records import read
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.parity.traffic import DONE, bodies
 from tests.compass.held_ports import held_ports
 
 #: The graph run's requests, by their max_tokens, all sent at 0.

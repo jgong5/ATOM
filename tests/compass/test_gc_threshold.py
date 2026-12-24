@@ -3,7 +3,7 @@
 CPython's generation-2 collection threshold, generations 0 and 1 as before;
 without it nothing changes.
 
-A process the run spawns takes it as it imports `atom.compass.run`, or aiperf's
+A process the run spawns takes it as it imports `compass.engines.atom.run`, or aiperf's
 as plugin discovery imports ``compass_harness``: each such case imports in a
 fresh interpreter. The API server and the standalone authority import that
 module before their command line names the run file, and take it as they start.
@@ -23,10 +23,10 @@ from test_dp_slice import _deployment
 from test_drive_runfile import build
 from test_vertical_slice import _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
 from compass.core import clock_transport
 from compass.core.recording import RecordingAuthority
+from compass.engines.atom import run as compass_run
+from compass.pricing.step.step_stub import Coefficients
 
 ROOT = Path(__file__).resolve().parents[2]
 PROBE = """
@@ -77,13 +77,13 @@ def raised(default) -> tuple[int, ...]:
     return (*default[:2], compass_run.RARE_FULL_GC_GEN2)
 
 
-@pytest.mark.parametrize("module", ["atom.compass.run", "compass_harness"])
+@pytest.mark.parametrize("module", ["compass.engines.atom.run", "compass_harness"])
 def test_a_process_the_run_spawns_raises_generation_2_alone(tmp_path, module, default):
     run_file = _run_file(tmp_path, rare_full_gc=True)
     assert imported(module, run_file) == raised(default)
 
 
-@pytest.mark.parametrize("module", ["atom.compass.run", "compass_harness"])
+@pytest.mark.parametrize("module", ["compass.engines.atom.run", "compass_harness"])
 @pytest.mark.parametrize("keys", [None, {}, {"rare_full_gc": False}])
 def test_without_the_option_a_process_keeps_its_thresholds(
     tmp_path, module, keys, default

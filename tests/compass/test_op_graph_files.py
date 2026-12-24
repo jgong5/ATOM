@@ -33,21 +33,21 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_capture_ir import CONFIG, MAIN, TREE
 from test_op_graph_traced_under import config  # noqa: F401  a fixture
 
-from atom.compass import capture
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     Kind,
     Reading,
     Topology,
 )
-from atom.compass.bench import ops
-from atom.compass.capture import forward
-from atom.compass.capture.forward import decode, structure
-from atom.compass.capture.graph import Traced
-from atom.compass.ir import Graph, Op
-from atom.compass.run import traced_source
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import forward
+from compass.engines.atom.capture.forward import decode, structure
+from compass.engines.atom.run import traced_source
+from compass.pricing.op import capture
+from compass.pricing.op.capture.graph import Traced
+from compass.pricing.op.ir import Graph, Op
 
 ARCH = "gfx942"
 RANK = next(iter(Topology().ranks()))

@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 from test_mono_route import DEP8, TP8
 
-from atom.compass.run import mono_plan
+from compass.engines.atom.run import mono_plan
 
 #: DeepSeek-V4.1-Flash's config.json (`reference_manifest.json` beside it).
 CONFIG = (
@@ -34,11 +34,11 @@ CONFIG = (
 
 PLANS = """
 import json, sys, tempfile
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(tempfile.mkdtemp(), "gfx950")
-from atom.compass.bench.measure import atom_config
-from atom.compass.run import COMPASS_RUNNER_QUALNAME, mono_plan
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.bench.measure import atom_config
+from compass.engines.atom.run import COMPASS_RUNNER_QUALNAME, mono_plan
+from compass.engines.atom.run.step_grid import keyed
 out = {}
 for name, args in json.loads(sys.argv[1]).items():
     c = atom_config(args, server=True)
@@ -58,9 +58,9 @@ print("PLANS " + json.dumps(out))
 #: `compass run --coverage` key theirs, then one resolved here.
 RESOLVED = """
 import json, sys
-from atom.compass.bench.measure import atom_config
-from atom.compass.drive.run import _config
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.bench.measure import atom_config
+from compass.engines.atom.drive.run import _config
+from compass.engines.atom.run.step_grid import keyed
 args = json.loads(sys.argv[1])
 out = {}
 for arch in ("gfx950", "gfx1250"):

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.kv.lmcache_offload import (
+from compass.engines.atom.kv.lmcache_offload import (
     ENTRY,
     STATE_COPY_TERMS,
     STATE_LANES,
@@ -197,7 +197,6 @@ def test_atom_s_k3_worker_holds_a_joint_load_until_its_state_leg_lands():
     shell's state leg touches, arms the joint park, and hands the load and
     the store to the tier; the KV leg landing alone reports nothing, and the
     state leg's landing reports the pair and its verdicts."""
-    from atom.compass.kv.lmcache_offload import OffloadShell
     from atom.kv_transfer.disaggregation.types import (
         LoadOperationId,
         StateStoreOperationId,
@@ -211,6 +210,7 @@ def test_atom_s_k3_worker_holds_a_joint_load_until_its_state_leg_lands():
         LMCacheReqMeta,
         LoadSpec,
     )
+    from compass.engines.atom.kv.lmcache_offload import OffloadShell
 
     config = SimpleNamespace(
         kv_transfer_config={"kv_connector": "lmcache_offload", "kv_role": "offload"},
@@ -391,7 +391,7 @@ def _kimi_log(path, state_prof: bool, state_ranks=(0, 1), image=3 * 2**19):
 
 
 def test_the_state_fields_are_fitted_on_the_state_copies_the_logs_time(tmp_path):
-    from atom.compass.backends.step_linear_fit import fit_offload
+    from compass.pricing.step.step_linear_fit import fit_offload
 
     entry, report = fit_offload([_kimi_log(tmp_path / "server.log", True)])
 
@@ -406,7 +406,7 @@ def test_the_state_fields_are_fitted_on_the_state_copies_the_logs_time(tmp_path)
 
 
 def test_untimed_state_copies_are_priced_on_the_kv_laws_at_the_image(tmp_path):
-    from atom.compass.backends.step_linear_fit import fit_offload
+    from compass.pricing.step.step_linear_fit import fit_offload
 
     entry, report = fit_offload([_kimi_log(tmp_path / "server.log", False)])
 
@@ -418,7 +418,7 @@ def test_untimed_state_copies_are_priced_on_the_kv_laws_at_the_image(tmp_path):
 
 
 def test_logs_that_differ_on_the_state_tier_are_refused(tmp_path):
-    from atom.compass.backends.step_linear_fit import fit_offload
+    from compass.pricing.step.step_linear_fit import fit_offload
 
     kimi = _kimi_log(tmp_path / "kimi.log", True)
     dense = tmp_path / "dense.log"
@@ -445,9 +445,9 @@ def test_a_simulated_state_tier_reads_the_lp_clock_with_the_engine_s_bytes_uncha
     # so the engine's source, and ATOM's digest, are the recorded tree's.
     import importlib
 
-    from atom.compass.run.state_clock import STATE_CLOCK_READS, install
-    from atom.utils import time_shim
+    from compass.core import time_shim
     from compass.core.runfile import ENV
+    from compass.engines.atom.run.state_clock import STATE_CLOCK_READS, install
 
     monkeypatch.setenv(ENV, "run.json")
     install()

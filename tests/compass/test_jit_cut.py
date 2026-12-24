@@ -27,19 +27,19 @@ from test_fit_steps import (  # noqa: F401  planted_roots: autouse
 from test_validate_cost import LAW, _record, _steps
 from test_validate_runs import GRADED, _four, _recorded
 
-from atom.compass.backends import step_labels, step_linear_fit
-from atom.compass.backends.step_labels import (
+from compass.cost import node
+from compass.pricing.step import step_labels, step_linear_fit
+from compass.pricing.step.step_labels import (
     ACCEPT_BUILDS_ENV,
     BUILDS,
     CLOCK,
     COMPILES,
     JIT,
     JIT_SLACK_NS,
+    builds_since,
 )
-from atom.compass.validate.cost import cost_accuracy
-from atom.compass.validate.runs import grade
-from compass.cost import node
-from compass.pricing.step.step_labels import builds_since
+from compass.tools.validate.cost import cost_accuracy
+from compass.tools.validate.runs import grade
 
 #: The wall clock when the step record's monotonic clock read 0.
 WALL = 1_795_000_000_000_000_000

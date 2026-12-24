@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from atom.compass.kv.connector import SimulatedKVConnectorScheduler
+from compass.engines.atom.kv.connector import SimulatedKVConnectorScheduler
 
 CONNECTOR = "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
 

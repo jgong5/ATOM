@@ -17,7 +17,7 @@ def test_a_simulated_lmcache_tier_loads_nothing_early(monkeypatch, name):
     monkeypatch.setattr(
         KVConnectorFactory, "_registry", dict(KVConnectorFactory._registry)
     )
-    importlib.import_module(f"atom.compass.kv.{name}").substitute()
+    importlib.import_module(f"compass.engines.atom.kv.{name}").substitute()
     config = SimpleNamespace(kv_transfer_config={"kv_connector": name})
 
     assert KVConnectorFactory._registry[name]["scheduler_module"].startswith(

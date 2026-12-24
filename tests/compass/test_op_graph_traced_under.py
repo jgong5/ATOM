@@ -18,14 +18,14 @@ import pytest
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_op_graph_arch import ENGINE
 
-from atom.compass import capture
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, Reading
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode, structure
-from atom.compass.capture.graph import Traced
-from atom.compass.ir import Graph, Op
-from atom.compass.run import traced_source
+from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Reading
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode, structure
+from compass.engines.atom.run import traced_source
+from compass.pricing.op import capture
+from compass.pricing.op.capture.graph import Traced
+from compass.pricing.op.ir import Graph, Op
 
 ARCH = "gfx942"
 #: Each field a graph's key holds beside its structure and shape, with the

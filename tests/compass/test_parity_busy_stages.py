@@ -17,8 +17,8 @@ from test_step_labels_floor import FLOOR, KERNELS, MARKS, OWN, POINTS
 from test_step_labels_floor import _run as _floor_run
 from test_step_labels_floor import _trace as _floor_trace
 
-from atom.compass.backends.step_labels import Floor
-from atom.compass.parity import (
+from compass.cost.records import read
+from compass.engines.atom.parity import (
     ENV,
     MARK,
     PP_RECV,
@@ -27,7 +27,7 @@ from atom.compass.parity import (
     StepRecording,
     busy,
 )
-from compass.cost.records import read
+from compass.pricing.step.step_labels import Floor
 
 #: The stream the planted passes run on, and RCCL's, which runs the handoff's.
 STREAM, RCCL = 3, 4

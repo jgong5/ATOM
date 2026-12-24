@@ -10,9 +10,9 @@ declines and is still halved."""
 import pytest
 from test_op_work import leaf, t
 
-from atom.compass.backends.provenance import Refusal
-from atom.compass.bench import ops as bench
-from atom.compass.fit import ops as fit_ops
+from compass.cost.provenance import Refusal
+from compass.engines.atom.bench import ops as bench
+from compass.pricing.op.fit import ops as fit_ops
 
 SCORER = "aiter.scorer"
 #: The prefill's tokens.

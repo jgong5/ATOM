@@ -23,18 +23,18 @@ from test_backend_step_linear import backend
 from test_backend_step_roofline import fallback, roofline
 from test_dp_step_max import BLOCK, runner
 
-from atom.compass import run as compass_run
-from atom.compass.backends import BatchView, RequestShape, StepStubBackend
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.runner import projection
 from atom.entrypoints.openai import api_server
 from atom.entrypoints.openai.protocol import ChatMessage
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.multimodal.media import MediaLoader
 from atom.sampling_params import SamplingParams
-from atom.utils import clock
-from atom.utils.compass_loop import Refused
+from compass.core import runtime as clock
+from compass.core.loop import Refused
+from compass.cost.resolver import CostRefused
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import projection
+from compass.pricing import BatchView, RequestShape, StepStubBackend
 
 loop = station.loop
 IMAGE_ID = 9

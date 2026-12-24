@@ -38,11 +38,11 @@ from test_run_step_grid import (
     run_file,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform
-from atom.compass.backends import StepGridBackend, StepLinearBackend
-from atom.compass.run.step_grid import keyed
-from atom.compass.validate import __main__ as validate
+from compass.cost.artifacts import Kind, keyed_platform
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import StepGridBackend, StepLinearBackend
+from compass.tools.validate import __main__ as validate
 
 #: A decode vector at each rung of `LADDER` clipped at 8, and no eager one.
 RUNGS = {str(rung): TRIANGLE for rung in (1, 2, 4, 8)}

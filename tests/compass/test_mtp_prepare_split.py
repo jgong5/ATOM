@@ -13,17 +13,17 @@ from test_backend_step_linear_fit import HOST, _steps, _timed_record
 from test_host_device_recurrence import cost_lines, streak  # noqa: F401
 from test_parity_recurrence import MS, line
 
-from atom.compass import run as compass_run
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.step_linear_fit import fit_host, label_records
-from atom.compass.parity import recurrence
-from atom.compass.runner.overrides import (
+from compass.cost.resolver import CostRefused
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import (
     FORWARD_KINDS,
     HOST_SEGMENTS,
     MTP_COPY,
     MTP_SEGMENT,
     HostDeviceRecurrence,
 )
+from compass.pricing.step.step_linear_fit import fit_host, label_records
+from compass.tools.parity import recurrence
 
 #: Seconds on (1, tokens, seqs) of prepare after the status wait, per output kind.
 INPUTS = {"decode": [1e-4, 2e-6, 0.0], "prefill": [2e-4, 3e-8, 3e-5]}

@@ -16,11 +16,11 @@ import torch
 
 INSTALL = """
 from types import SimpleNamespace
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
 import torch
 from torch import nn
-from atom.compass.runner.overrides import stacked_experts_unloaded_on_meta
+from compass.engines.atom.runner.overrides import stacked_experts_unloaded_on_meta
 from atom.models import qwen4_exp
 
 

@@ -20,9 +20,9 @@ import threading
 
 import pytest
 
-from atom.compass.clock import NER, ChannelTable, ClockAuthority, LpId, LpRegistry
-from atom.compass.clock_transport import connect, decode, encode, serve
-from atom.compass.clock_transport.stream import _framed, _receive
+from compass.core.clock import NER, ChannelTable, ClockAuthority, LpId, LpRegistry
+from compass.core.clock_transport import connect, decode, encode, serve
+from compass.core.clock_transport.stream import _framed, _receive
 
 MESH = pathlib.Path(__file__).resolve().parents[2] / "atom" / "mesh"
 INF = math.inf

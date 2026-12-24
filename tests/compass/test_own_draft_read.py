@@ -17,9 +17,10 @@ from test_parity_device_window import _Processor, _atom_processor_calls, _record
 from test_parity_record import _config, _drive
 from test_parity_recurrence import MS, _labelled, _law, line
 
-from atom.compass.backends.step_labels import HOST_SEGMENTS, label
-from atom.compass.parity import ENV, StepRecording, recurrence
-from atom.compass.runner.overrides import MTP_SEGMENT, HostDeviceRecurrence
+from compass.pricing.step.step_labels import HOST_SEGMENTS, label
+from compass.engines.atom.parity import ENV, StepRecording
+from compass.tools.parity import recurrence
+from compass.engines.atom.runner.overrides import MTP_SEGMENT, HostDeviceRecurrence
 from compass.cost.records import read
 
 OUTPUT = SimpleNamespace(

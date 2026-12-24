@@ -20,12 +20,12 @@ from test_dp_slice import _deployment
 from test_step_loop_hooks import STEPS, Engine
 from test_vertical_slice import _run_file
 
-from atom.compass import parity
-from atom.compass import run as compass_run
 from atom.model_engine.engine_core import EngineCore
 from atom.model_engine.sequence import SequenceStatus, get_exit_sequence
-from atom.utils import clock
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
 
 _spec = importlib.util.spec_from_file_location(
     "handoff", Path(__file__).resolve().parents[2] / "scripts/compass/handoff.py"

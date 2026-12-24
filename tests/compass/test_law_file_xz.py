@@ -21,8 +21,8 @@ from test_drive_runfile_law_file import law_file
 from test_run_step_grid import deployment
 from test_step_linear_figures import _fits, _plain
 
-from atom.compass.backends.json_file import read_json, write_json
-from atom.compass.backends.step_linear_fit import main
+from compass.cost.json_file import read_json, write_json
+from compass.pricing.step.step_linear_fit import main
 
 #: The directory of the checked-in law files.
 LAWS = Path(__file__).resolve().parents[2] / "scripts/compass/laws"

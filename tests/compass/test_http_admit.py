@@ -13,8 +13,8 @@ import random
 
 import pytest
 
-from atom.utils import compass_loop
-from atom.utils.compass_loop import (
+from compass.core import loop as compass_loop
+from compass.core.loop import (
     ADMIT_ENV,
     GIL_ENV,
     GIL_SPREAD_ENV,
@@ -276,7 +276,7 @@ def test_bad_loop_terms_are_refused(monkeypatch, tmp_path, loop):
 
 
 def test_a_response_s_prompt_token_ids_are_counted_where_the_api_server_puts_them():
-    from atom.utils.compass_loop import _prompt_token_count
+    from compass.core.loop import _prompt_token_count
 
     assert (
         _prompt_token_count(json.dumps({"prompt_token_ids": [1, 2, 3]}).encode()) == 3
@@ -305,7 +305,7 @@ def _relayed(monkeypatch, response_loop, relay=True):
     import asyncio
     from types import SimpleNamespace
 
-    from atom.utils.compass_loop import _stamping
+    from compass.core.loop import _stamping
 
     charged, sent, stamped, events = [], [], [], []
 
@@ -384,7 +384,7 @@ def test_a_relayed_response_is_sent_whole_before_its_build_is_charged(monkeypatc
     import threading
     from types import SimpleNamespace
 
-    from atom.utils.compass_loop import _stamping
+    from compass.core.loop import _stamping
 
     a, b = socket.socketpair()
     a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
@@ -655,7 +655,7 @@ def test_frames_timers_are_set_in_one_order_whatever_the_wall_under_lp_place():
     import threading
     from types import SimpleNamespace
 
-    from atom.utils.compass_loop import CompassEventLoop
+    from compass.core.loop import CompassEventLoop
 
     def run(order):
         fake = SimpleNamespace(

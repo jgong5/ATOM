@@ -81,7 +81,7 @@ def test_a_row_parallel_weight_quantizes_online_on_meta(monkeypatch, tmp_path):
 def test_a_gather_of_real_bytes_still_runs_the_collective(monkeypatch):
     from aiter.dist.parallel_state import GroupCoordinator
 
-    from atom.compass.runner.overrides import gathers_by_shape
+    from compass.engines.atom.runner.overrides import gathers_by_shape
 
     group, ran = _group(monkeypatch)
     real = GroupCoordinator.all_gather

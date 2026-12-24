@@ -14,17 +14,17 @@ from test_backend_step_linear_fit import _fit, _record, _steps, _view, traced
 from test_parity_recurrence import MS, line
 from test_step_linear_draft import SHARE, _mtp_record, _output
 
-from atom.compass import run as compass_run
-from atom.compass.backends import StepLinearBackend, StepLinearLaw
-from atom.compass.backends.step_labels import label, mtp_copy
-from atom.compass.backends.step_linear_fit import fit_host, label_records
-from atom.compass.parity import recurrence
-from atom.compass.runner.overrides import (
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import (
     HOST_SEGMENTS,
     MTP_COPY,
     MTP_SEGMENT,
     HostDeviceRecurrence,
 )
+from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_labels import label, mtp_copy
+from compass.pricing.step.step_linear_fit import fit_host, label_records
+from compass.tools.parity import recurrence
 
 #: Milliseconds of a decode's draft-KV pass, and of the status copy after it.
 KV, COPY = 0.25, 0.25

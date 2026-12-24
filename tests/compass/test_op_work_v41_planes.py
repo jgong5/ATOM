@@ -22,14 +22,14 @@ from test_op_graph import _engine
 from test_op_work import I32, ONE, leaf, rows, t
 from test_op_work_v41 import E8M0, FP8, I64, MI355X
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.op_work import work
-from atom.compass.backends.work import Work, price
-from atom.compass.bench.ops import leaves, signature
-from atom.compass.capture import forward
-from atom.compass.run.mono_plan import RESOLVED_ARCH
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.work import Work, price
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.bench.ops import leaves, signature
+from compass.engines.atom.capture import forward
+from compass.engines.atom.run.mono_plan import RESOLVED_ARCH
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_work import work
 
 PLANES = "atom.model_ops.attentions.deepseek_v41.planes:"
 U8 = "torch.uint8"

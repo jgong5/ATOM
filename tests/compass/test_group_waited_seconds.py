@@ -17,10 +17,10 @@ from types import SimpleNamespace
 import torch
 from test_dp_step_max import Recording, dp2, prefill, runner  # noqa: F401
 
-from atom.compass import run as compass_run
-from atom.compass.backends import op_graph
-from atom.compass.clock import ClientRun
-from atom.compass.runner.overrides import PricedSteps
+from compass.core.clock import ClientRun
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import PricedSteps
+from compass.pricing.op import op_graph
 
 
 class Sleeping(Recording):

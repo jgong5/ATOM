@@ -19,11 +19,11 @@ from test_compass_event_loop import (
     run,  # noqa: F401  the run fixture
 )
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import CompassEventLoop, HttpChannel
+from compass.core import clock_transport
+from compass.core.loop import CompassEventLoop, HttpChannel
+from compass.core.runtime import LPRuntime
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
 
 LAW = Path(__file__).resolve().parents[2] / "scripts/compass/laws"
 GPU40 = LAW / "deepseek-v4-pro-dpa8-ep8-mi355x-ptl-disabled-661ef7661-decode.json.xz"
