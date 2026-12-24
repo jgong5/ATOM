@@ -222,7 +222,7 @@ rc=$?
 # The router serves until this script stops it.
 if (($# == 2)) && ! kill -0 "${pid[router]}" >>kill.log 2>&1; then
     wait "${pid[router]}"
-    echo "mvp: router exited $? under load, see $dir/router.log" >&2
+    echo "mvp: router exited $?, see $dir/router.log" >&2
     rc=$((rc ? rc : 1))
 fi
 mvp_left "$wait_s" "${servers[@]}" authority || rc=$((rc ? rc : $?))
