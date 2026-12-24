@@ -388,6 +388,7 @@ def test_a_request_aborted_mid_write_frees_its_pages_at_the_priced_end(transfer,
     assert d.freed == pytest.approx(HOP + WRITE_S, rel=1e-12)
     assert not d.times(Poll.Success)
     assert [d.row(r, 2) for r in range(tp)] == [(0, 0, 0)] * tp
+    assert p.times(Poll.Failed)[0] == pytest.approx(2 * HOP + WRITE_S / 2, rel=1e-12)
     with pytest.raises(KVTransferError, match="other side's abort") as raised:
         p.legs[0].failure_exception()
     assert raised.value.is_from_another_rank
@@ -408,7 +409,7 @@ def test_an_abort_before_the_write_frees_at_once_and_starts_no_write(transfer):
     assert p.times(Poll.Failed) and not p.managers[0].ends
 
 
-def test_a_request_prefill_sees_after_its_abort_stays_failed(transfer):
+def test_a_request_prefill_sees_after_its_pages_and_their_abort_stays_failed(transfer):
     def prefill(side):
         if side.rt.now > 2 * HOP:  # past the pages' arrival, at the abort's
             _send(side)
@@ -482,27 +483,38 @@ def test_a_request_decode_never_asks_for_fails_at_the_bootstrap_timeout(transfer
     assert not any(mgr.status or mgr.waits for mgr in p.managers)
 
 
+def _abort_unasked(side):
+    """Decode's part where the request is aborted before it asks for its pages."""
+    if not side.log:
+        side.legs = [
+            sys.modules["compass.engines.sglang.kv"].Receiver(m, "addr", ROOM)
+            for m in side.managers
+        ]
+        for leg in side.legs:
+            leg.init(0)
+            leg.ensure_abort_notified(force_arm=True)
+    safe = all(m.is_abort_release_safe(ROOM, len(side.legs)) for m in side.managers)
+    side.log.append((side.rt.now, safe))
+    return INF
+
+
 @pytest.mark.parametrize("tp", [1, 2])
-def test_an_abort_before_its_request_leaves_it_to_the_bootstrap_timeout(
-    sgl, transfer, tp
-):
+def test_an_abort_before_its_pages_fails_the_request_prefill_has(transfer, tp):
+    p, d = transfer(_until_failed(_send), _abort_unasked, tp=tp)
+    assert p.log == [(0.0, Poll.Bootstrapping), (HOP, Poll.Failed)]
+    assert p.failed == (HOP, ["Failed by the other side's abort"] * tp)
+    assert d.times(True)[0] == 2 * HOP
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_an_abort_before_its_request_leaves_it_to_the_bootstrap_timeout(transfer, tp):
     fail = _until_failed(_send)
 
     def prefill(side):
         if side.rt.now >= HOP:  # the abort's arrival, taken before the request
             fail(side)
 
-    def decode(side):
-        if not side.log:
-            side.legs = [sgl.kv.Receiver(m, "addr", ROOM) for m in side.managers]
-            for leg in side.legs:
-                leg.init(0)  # and it never asks for the pages
-                leg.ensure_abort_notified(force_arm=True)
-        safe = all(m.is_abort_release_safe(ROOM, tp) for m in side.managers)
-        side.log.append((side.rt.now, safe))
-        return INF
-
-    p, d = transfer(prefill, decode, tp=tp)
+    p, d = transfer(prefill, _abort_unasked, tp=tp)
     assert p.log == [(HOP, Poll.Bootstrapping), (HOP + BOOTSTRAP_S, Poll.Failed)]
     reason = f"Request {ROOM} timed out after 300.0s in KVPoll.Bootstrapping"
     assert p.failed == (HOP + BOOTSTRAP_S, [reason] * tp)
@@ -511,7 +523,12 @@ def test_an_abort_before_its_request_leaves_it_to_the_bootstrap_timeout(
 
 
 @pytest.mark.parametrize("tp", [1, 2])
-def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(sgl, transfer, tp):
+@pytest.mark.parametrize("timeout_s", [WAITING_S, -1])
+def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(
+    sgl, transfer, tp, timeout_s
+):
+    sgl.kv.envs.SGLANG_DISAGGREGATION_WAITING_TIMEOUT = NS(get=lambda: timeout_s)
+    waited = max(timeout_s, 0)  # one below 0 has passed as the wait starts
     asked = 8.0  # the receivers are ready from 0, and ask for the pages now
 
     def receive(side):
@@ -535,11 +552,11 @@ def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(sgl, transfer
         return at if side.rt.now >= asked else asked
 
     p, d = transfer(lambda side: None, decode, tp=tp)
-    reason = f"Request {ROOM} timed out after 200.0s in KVPoll.WaitingForInput"
-    assert d.failed == (asked + WAITING_S, [reason] * tp)
+    reason = f"Request {ROOM} timed out after {waited:.1f}s in KVPoll.WaitingForInput"
+    assert d.failed == (asked + waited, [reason] * tp)
     # Prefill fails it too, and its acknowledgement lets decode free the pages.
     assert [mgr.status[ROOM] for mgr in p.managers] == [Poll.Failed] * tp
-    assert d.freed == asked + WAITING_S + 2 * HOP
+    assert d.freed == asked + waited + 2 * HOP
 
 
 def test_a_request_decode_asks_for_as_it_times_out_is_sent(transfer):
