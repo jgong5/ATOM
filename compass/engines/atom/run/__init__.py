@@ -427,7 +427,7 @@ from compass.core.clock import (
     RunSummary,
 )
 from compass.core.clock.channels import EARLY_ANSWER, FRONTEND, TRAFFIC
-from compass.core.clock_transport import connect, connect_here, serve
+from compass.core.clock_transport import MalformedMessage, connect, connect_here, serve
 from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported)
     AUTHORITY_FILE,
     STEP_TABLE_FILE,
@@ -2407,12 +2407,12 @@ class _StoppingClock(clock.LPRuntime):
     """An LP runtime that, when its run ends before its ``+inf`` grant, at a
     stop, first ends every LP's run through the authority with a TAR to
     ``+inf``, carrying its send log, so each engine leaves its loop and hands
-    in before the server closes the engines. A run a refusal ended has nothing
-    left to end."""
+    in before the server closes the engines. A run a refusal ended, or whose
+    authority died, has nothing left to end."""
 
     def end_run(self) -> None:
         if self.now != math.inf:
-            with contextlib.suppress(ClockAbort):
+            with contextlib.suppress(ClockAbort, MalformedMessage, OSError):
                 self._ca_send(TAR, math.inf, math.inf)
                 while self.conn.recv()[0] != math.inf:  # up to its own +inf grant
                     pass

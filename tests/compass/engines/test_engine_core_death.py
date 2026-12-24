@@ -8,9 +8,12 @@ on and the standalone authority."""
 
 import asyncio
 import json
+import socket
+import sys
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -18,6 +21,7 @@ import compass.engines
 from compass.core import clock_transport, loop, recording, runfile
 from compass.core import runtime as clock
 from compass.core.clock import ClockAbort, LpId
+from compass.core.clock_transport import stream
 from compass.engines.vllm import plugin
 from compass.tools import authority
 from tests.compass.held_ports import held_ports
@@ -49,6 +53,40 @@ def test_a_server_whose_engine_core_dies_before_its_answer_leaves():
         asyncio.run(serve(dies=True))
 
 
+def test_the_api_servers_client_raises_once_an_engine_core_dies(monkeypatch):
+    async def unanswered(self, method, *args, engine):
+        await asyncio.Event().wait()
+
+    class Coordinator:
+        pass
+
+    core_client = MagicMock()
+    core_client.AsyncMPClient = SimpleNamespace(_call_utility_async=unanswered)
+    coordinator = MagicMock(DPCoordinator=Coordinator)
+    modules = {
+        "vllm": MagicMock(),
+        "vllm.entrypoints.launchers": MagicMock(),
+        "vllm.entrypoints.launchers.api_server": MagicMock(),
+        "vllm.renderers": MagicMock(),
+        "vllm.v1.engine": MagicMock(coordinator=coordinator, core_client=core_client),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(loop, "_parts", {})
+    monkeypatch.setattr(plugin, "_runtime", MagicMock())
+    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")  # put back after
+    plugin._frontend({"engine": "vllm"})
+
+    async def ask():
+        client = MagicMock()
+        client.resources.output_queue_task = asyncio.create_task(asyncio.sleep(0))
+        call = core_client.AsyncMPClient._call_utility_async
+        await asyncio.wait_for(call(client, "get_stats", engine=b"\0\0"), 10)
+
+    with pytest.raises(RuntimeError, match="engine core died before .*get_stats"):
+        asyncio.run(ask())
+
+
 def _leaving(target, *args) -> tuple[threading.Thread, list]:
     """`target` on a thread of its own, and the error it leaves with."""
     left = []
@@ -77,6 +115,7 @@ def test_an_engine_core_that_dies_in_the_run_ends_the_server_and_the_authority(
     monkeypatch.setenv(runfile.ENV, str(tmp_path / "run.json"))
     table, _ = compass.engines.topology(run)
     torn_down, runtimes = [], []
+    threads = set(threading.enumerate())
 
     def connected(lp):
         deadline = time.monotonic() + 10
@@ -122,6 +161,12 @@ def test_an_engine_core_that_dies_in_the_run_ends_the_server_and_the_authority(
                 assert "engine closed its connection" in str(left[0])
         finally:
             clock.install(None)
+            if endpoint in stream._SERVED:
+                stream._SERVED[endpoint].close()
+        for thread in set(threading.enumerate()) - threads:
+            thread.join(10)
+            assert not thread.is_alive(), f"{thread.name} outlives its authority"
+        socket.create_server(("127.0.0.1", port)).close()
     assert isinstance(serving[1][0], ClockAbort) and torn_down
     assert isinstance(clocks[1][0], SystemExit)  # a string: exit status 1
     assert (tmp_path / recording.STEP_TABLE_FILE).exists()

@@ -494,6 +494,32 @@ def test_an_engine_stopped_holding_a_read_request_hands_in_no_straggler(
     ctx.destroy(linger=0)
 
 
+@pytest.mark.parametrize("dies", ["in the wait", "before the request"])
+def test_a_frontend_whose_authority_dies_leaves_with_the_first_error(tmp_path, dies):
+    """The authority's connection closes while the frontend waits for a grant,
+    or before it asks for one: the stop its runtime then makes gets no reply, or
+    cannot be sent, and raises nothing over the error the wait ended with."""
+    ca = compass_run._RecordingAuthority(json.loads(_run_file(tmp_path).read_text()))
+    server = clock_transport.serve(ca, "tcp://127.0.0.1:0")
+    conn = clock_transport.connect(compass_run.FRONTEND, server.endpoint)
+    conn._server._sock.settimeout(10)
+    frontend = compass_run._StoppingClock(compass_run.FRONTEND, TABLE, conn)
+    frontend.start_run()
+    if dies == "before the request":
+        server.close()
+    frontend.ask_next_event(math.inf)
+    if dies == "in the wait":
+        deadline = time.monotonic() + 10
+        while {r.lp: r.state for r in ca.lp_table()}[compass_run.FRONTEND] != NER:
+            assert time.monotonic() < deadline, "the authority never read the request"
+            time.sleep(0.01)
+        server.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as left:
+        frontend.take_grant()
+    assert left.value.__context__ is None
+    assert not frontend.in_run
+
+
 @pytest.mark.parametrize("held_by", ["a call naming a later round", "a park"])
 def test_a_stop_hands_a_dp_member_what_was_held_for_it(tmp_path, held_by):
     """Request 0 reaches dp0 at 0.25 and a round grants it while dp0 waits, in a
