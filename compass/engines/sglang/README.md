@@ -139,10 +139,12 @@ its pages on decode, which then tells prefill as an abort does. Both default to
 300.
 
 A server refuses a `--disaggregation-transfer-backend` other than `mooncake`,
-SGLang's default, `--disaggregation-enable-kv-checksum`, `COMPASS_KV_CALL_LAW`,
-and a link with `serve_*` fields or `nic_bandwidth_bytes_per_s`. A run stops
-where decode retracts a request and asks prefill to compute it again, which
-SGLang does over an HTTP request no channel carries.
+SGLang's default, `--disaggregation-enable-kv-checksum`,
+`--disaggregation-decode-allocation-policy prefill_complete`,
+`COMPASS_KV_CALL_LAW`, and a link with `serve_*` fields or
+`nic_bandwidth_bytes_per_s`. A run stops where decode retracts a request and
+asks prefill to compute it again, which SGLang does over an HTTP request no
+channel carries.
 
 ## Checking the clock hooks
 

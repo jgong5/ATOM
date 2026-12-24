@@ -127,6 +127,7 @@ def sgl(monkeypatch, tmp_path):
             disaggregation_mode="prefill",
             disaggregation_transfer_backend="mooncake",
             disaggregation_enable_kv_checksum=False,
+            disaggregation_decode_allocation_policy="early",
         ),
         serving=NS(skip_server_warmup=True),
         spec=NS(speculative_algorithm=None),
@@ -837,6 +838,17 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
             for name in ("fake", "nixl")
         ),
         ({}, {"disaggregation_enable_kv_checksum": True}, "-enable-kv-checksum"),
+        *(
+            (
+                {},
+                {
+                    "disaggregation_mode": mode,
+                    "disaggregation_decode_allocation_policy": "prefill_complete",
+                },
+                "--disaggregation-decode-allocation-policy prefill_complete:",
+            )
+            for mode in ("prefill", "decode")
+        ),
         ({"kv_link": None}, {}, "states no kv_link"),
         (
             _with(nic_bandwidth_bytes_per_s=1e10),
