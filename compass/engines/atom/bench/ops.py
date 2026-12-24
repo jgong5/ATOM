@@ -4628,7 +4628,8 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
 
 
 #: A ladder keeps a value only this many times the last it kept, and the largest.
-LADDER_STEP = 1.25
+#: COMPASS_OPS_LADDER_STEP (#5384 (b')'s spike): another step, for a denser ladder.
+LADDER_STEP = float(os.environ.get("COMPASS_OPS_LADDER_STEP", "1.25"))
 #: A ragged decode point's rows' mean is a whole number of these parts of their
 #: max. At 16, MI308X decode attention at 6 rows and 212k tokens read 5.5% off
 #: its neighbours at a mean of 438 permille, past `fit ops`'s 5%.
