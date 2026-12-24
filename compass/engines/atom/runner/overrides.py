@@ -2220,13 +2220,14 @@ CEILING_RECORD = ".ceiling.json"
 
 def write_ceiling(block_manager: Any, side: str) -> None:
     """Write this engine's prompt ceiling (`CEILING_RECORD`) on a simulated
-    engine, one whose clock file `run.NOW_ENV` names: its P/D `side` and its
+    engine, one whose clock file `run.NOW_ENV` names, started under
+    `SIZE_PROBE`, as every start sizing reads is: its P/D `side` and its
     scheduler's `block_manager`'s ``max_pool_tokens``, the longest prompt
     ATOM's frontend takes from it, which its READY reports."""
     from compass.core.recording import write_whole
     from compass.engines.atom import run
 
-    if run.NOW_ENV not in os.environ:
+    if run.NOW_ENV not in os.environ or not os.environ.get(SIZE_PROBE):
         return
     record = {"side": side, "max_pool_tokens": block_manager.max_pool_tokens}
     now = Path(os.environ[run.NOW_ENV])

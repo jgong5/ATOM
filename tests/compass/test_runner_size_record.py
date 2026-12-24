@@ -256,16 +256,22 @@ def test_an_engine_s_prompt_ceiling_is_its_block_manager_s_max_pool_tokens(
     tmp_path, monkeypatch, dcp
 ):
     monkeypatch.setenv(run.NOW_ENV, str(tmp_path / "now-engine-D.dp0.bin"))
+    monkeypatch.delenv(SIZE_PROBE, raising=False)
     config = MockConfig(
         num_kvcache_blocks=10, kv_cache_block_size=16, decode_context_parallel_size=dcp
     )
     manager = BlockManager(config)
     scheduler = object.__new__(SimulatedKVConnectorScheduler)
     scheduler.is_producer, scheduler._answers = False, None
+    at = tmp_path / f"now-engine-D.dp0{CEILING_RECORD}"
 
+    # A run sizing reads none of, under no probe, writes none.
+    scheduler.bind_block_manager(manager)
+    assert not at.exists()
+    monkeypatch.setenv(SIZE_PROBE, str(tmp_path / "probe.json"))
     scheduler.bind_block_manager(manager)
 
-    written = json.loads((tmp_path / f"now-engine-D.dp0{CEILING_RECORD}").read_text())
+    written = json.loads(at.read_text())
     assert written == {"side": "D", "max_pool_tokens": manager.max_pool_tokens}
     # Token by token over the DCP ranks, each holds a share of a prompt.
     assert written["max_pool_tokens"] == manager.kv.num_usable_blocks * 16 * dcp
