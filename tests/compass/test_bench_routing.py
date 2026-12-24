@@ -330,3 +330,22 @@ def test_a_draw_with_expert_parallelism_off_holds_one_pool_of_the_layer_s_expert
     assert len(ids.unique()) <= 46 and int(ids.max()) < 128
     with pytest.raises(ValueError, match=r"holds 700 rows, in its routing \(128, 3\)"):
         reach.draw(700, 700, 0, "cpu", (128, 3))
+
+
+def test_v41_dpa4_s_table_reads_both_routings_and_draws_target_rung_32_uniformly():
+    """DeepSeek-V4.1-Flash DPA4's table, as `measure ops --reach` reads it:
+    EP off, five drafts, the target's 384 experts at top-6 and the drafter's
+    128 at top-3, each from one request's rows in its pass, and the target's
+    rung 32 drawn uniformly."""
+    text = (TABLE.parent / "deepseek-v4.1-flash-dpa4.json").read_text()
+    reach = routing.Reach(text)
+    stated = {n: json.loads(text)[n] for n in routing.STATED}
+
+    reach.check([(384, 6)], [(128, 3)], **stated)
+    assert (stated["ep"], stated["drafts"]) == (1, 5)
+    assert [reach.routings[r][0][0][0] for r in ((384, 6), (128, 3))] == [6, 5]
+    assert reach.routing_of(6) == (384, 6) and reach.routing_of(3) == (128, 3)
+    assert not reach.draws((384, 6), 32) and reach.draws((384, 6), 24)
+    assert all(reach.draws((128, 3), rung) for rung in (1, 2, 4, 8, 16, 24, 32, 48))
+    ids, how = reach.draw(192, 126, 0, "cpu", (384, 6))
+    assert how["bin"][0] <= 126 <= how["bin"][1] and len(ids.unique()) <= how["pool"]
