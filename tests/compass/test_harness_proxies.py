@@ -26,9 +26,9 @@ STOP = """
 import asyncio, os, tempfile, types
 import compass_harness, zmq
 ended, proxy = [], zmq.proxy_steerable
-def recorded(*sockets):
+def recorded(*sockets, **named):
     try:
-        ended.append(proxy(*sockets))
+        ended.append(proxy(*sockets, **named))
     except BaseException as error:
         ended.append(repr(error))
 zmq.proxy_steerable = recorded
