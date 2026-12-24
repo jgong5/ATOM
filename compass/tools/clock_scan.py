@@ -32,9 +32,8 @@ listed, it reads `time.time`, `time.monotonic` or `time.perf_counter` or their
 `_ns` forms (the time shim's six), a calendar read given no time (its five:
 `time.ctime`, `time.localtime`, `time.gmtime`, `time.asctime`, `time.strftime`)
 or `datetime.datetime`'s `now`, `utcnow` or `today` (the datetime shim's three),
-it runs only when a def is called, and the
-chain of names it is called through reaches a listed name before an alias
-bound at import. A listed name counts only where it resolves to the module's
+it runs only when a def is called, and the chain of names it is called through
+reaches a listed name before an alias bound at import. A listed name counts only where it resolves to the module's
 own global, the one `install` rebinds. A listed module hands out whichever clock is current when
 the attribute is read, so a clock read off it counts only when it is read at
 the call. Anything else is unhooked: the CPU clocks, which the shim keeps real;
@@ -42,8 +41,9 @@ the call. Anything else is unhooked: the CPU clocks, which the shim keeps real;
 datetime shim's `date` is the standard one; a calendar read bound by `from time
 import ctime`, which the installer has no reader for; a read that runs at
 import, before the post-import hook rebinds; an alias such as
-`now = time.monotonic` at module level, which keeps the real clock unless `now` itself is listed; a name a def, a lambda, a class body or a
-comprehension binds for itself -- an import, a parameter, an assignment, a
+`now = time.monotonic` at module level, which keeps the real clock unless `now`
+itself is listed; a name a def, a lambda, a class body or a comprehension binds
+for itself -- an import, a parameter, an assignment, a
 `for`, `with`, `except ... as` or walrus target -- which is local and never
 rebound, even when it shadows a listed name, and any alias taken off it; a
 clock read off a listed module into an alias inside a def
