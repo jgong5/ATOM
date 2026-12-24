@@ -42,7 +42,9 @@
 # skip fails the run with 92, unless gpu_gate_skip.txt says the target's nodes
 # hold no driver-run inputs. A selected file that collects no test passes. A
 # selected file that skipped because cargo cannot resolve atomesh's crates
-# refuses the run with 96, as gate_cpu.sh refuses an atom/mesh diff.
+# refuses the run with 96, as gate_cpu.sh refuses an atom/mesh diff. In the
+# CPU container a selected file that ran no test and skipped one for want of a
+# GPU exits 98, by name.
 #
 # A change on a GPU-trigger path is the batch gate's to send to gate_gpu.sh,
 # not this one's.
@@ -182,7 +184,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # run_tests --compile FILE...: one process that collects FILE... alone under
     # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only.
     run_tests() {
-        local rc desel scope=(tests/ "${IGN[@]}") envs=()
+        local rc desel xml a prev= scope=(tests/ "${IGN[@]}") envs=()
         if [ "$1" = --alone ]; then
             shift
             scope=("$@")
@@ -194,9 +196,16 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "${@%%::*}"))
             scope+=("${desel[@]/#/--deselect=}" "${OTHERS[@]}")
         fi
+        # A caller's --junitxml wins over this one, so its report is copied here.
+        xml=$(mktemp "$LOGS/XXXXXX.xml")
         env "${envs[@]}" python -m pytest "${scope[@]}" "${MARKS[@]}" -q --no-header \
-            -p no:cacheprovider "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
+            -p no:cacheprovider --junitxml="$xml" "${OWN[@]}" -rfEs 2>&1 | tee -a "$LOG"
         rc=${PIPESTATUS[0]}
+        for a in "${OWN[@]}"; do
+            case $prev in --junitxml | --junit-xml) cp -- "$a" "$xml" ;; esac
+            case $a in --junitxml=* | --junit-xml=*) cp -- "${a#*=}" "$xml" ;; esac
+            prev=$a
+        done
         printf '\npytest: rc=%s\n' "$rc"
         if [ "$rc" -eq 5 ]; then
             printf 'pytest: no test collected from %s\n' "$*"
@@ -287,6 +296,26 @@ for line in sys.stdin:
     [ "$RC" -eq 0 ] || finish "$RC" "pytest failed; the FAILED and ERROR lines above name the tests"
     CARGO=$(grep -E "$COMPASS_CARGO_SKIP" "$LOG" | skipped)
     [ -z "$CARGO" ] || finish 96 "$(tr '\n' ' ' <<<"$CARGO")skipped, cargo cannot resolve atomesh's crates here; see scripts/compass/README.md"
+    # A selected file none of whose tests ran, one of them for want of a GPU, gets
+    # a SKIPPED line of its own: pytest's names the helper that raised the skip.
+    # The junit reports name the file, a module-level skip's under `name`.
+    python - "$LOGS" "${RUN[@]}" >>"$LOG" <<'PY' || finish 94 "a junit report could not be read; see above"
+import glob, re, sys
+import xml.etree.ElementTree as ET
+
+logs, *run = sys.argv[1:]
+cases = [c for x in glob.glob(logs + "/*.xml") for c in ET.parse(x).iter("testcase")]
+for path in run:
+    module = path[: -len(".py")].replace("/", ".") + "."
+    skips = [
+        c.find("skipped")
+        for c in cases
+        if ((c.get("classname") or c.get("name")) + ".").startswith(module)
+    ]
+    ran = any(s is None or s.get("type") == "pytest.xfail" for s in skips)
+    if not ran and any(re.search(r"\bGPUs?\b", s.text) for s in skips):
+        print(f"SKIPPED {path}: every test skipped, for want of a driver")
+PY
     if [ -n "$NO_DRIVER_RUN" ]; then
         printf 'driver-run: skips accepted on %s, whose nodes hold no inputs\n' "$ARCH"
     else
