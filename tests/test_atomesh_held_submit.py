@@ -73,7 +73,9 @@ case "$1" in
     echo "worker ${FAKE_HOST} rank=${SPUR_TASK_OFFSET} peers=${SPUR_PEER_NODES} nodes=${SPUR_NODELIST} cell=${ATOMESH_CELL_ID} extra=${CELL_EXTRA} pid=$$ secret=${HF_TOKEN:-unset} token=${ATOMESH_RUN_TOKEN:+set}"
     [[ "${FAIL_RANK:-}" == "${SPUR_TASK_OFFSET}" ]] && exit 7
     if [[ -n "${WORKER_UNTIL_STOPPED:-}" ]]; then
-      until grep -qs " pkill " "${NODE_CALLS}"; do sleep 0.05; done
+      until [[ ! -e "${NODE_CALLS}" ]] || grep -qs " pkill " "${NODE_CALLS}"; do
+        sleep 0.05
+      done
     fi
     exit 0 ;;
 esac
@@ -328,6 +330,18 @@ class HeldSubmitTest(unittest.TestCase):
         wait_until(lambda: "withdrawn" in self.gpool_calls(), "the withdrawal")
         self.assertEqual(self.gpool_calls(), ["status", "acquire", "withdrawn"])
         self.assertEqual(self.stop_calls(), [])
+
+    def test_a_worker_whose_log_is_gone_ends(self):
+        # A cancelled cell's workers outlive the test: its directory can go
+        # before their next poll.
+        self.node_calls.unlink()
+        names = (
+            "LOG_ROOT SPUR_JOB_ID SPUR_TASK_OFFSET SPUR_PEER_NODES SPUR_NODELIST "
+            "FAKE_HOST ATOMESH_CELL_ID CELL_EXTRA"
+        )
+        env = self.env(WORKER_UNTIL_STOPPED="1", **dict.fromkeys(names.split(), "x"))
+        command = ["bash", str(self.job), "--spur-worker"]
+        subprocess.run(command, check=True, env=env, timeout=WAIT_S)
 
     def test_busy_gpus_stop_the_cell_before_any_worker(self):
         result = self.run_held(BUSY="pit2-p03-g02")
