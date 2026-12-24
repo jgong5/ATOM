@@ -118,6 +118,9 @@ def test_a_snapshot_matches_its_own_commit_only(repo, tmp_path):
 def snapshot(repo, tmp_path) -> Path:
     """`snapshot.sh`'s archive of `repo`'s HEAD, extracted."""
     env = dict(os.environ, COMPASS_INTEGRATION_REF="HEAD")
+    # A gate sets these for its own tree, and `snapshot.sh` refuses them for `repo`.
+    for name in ("COMPASS_GPU_GATE_DONE", "COMPASS_GATE_SELECT"):
+        env.pop(name, None)
     script = repo / "scripts/compass/snapshot.sh"
     subprocess.run(["bash", script, tmp_path], cwd=repo, env=env, check=True)
     [tar] = tmp_path.glob("compass-*.tar")
@@ -183,11 +186,14 @@ def test_a_snapshot_refuses_a_dirty_binary_missing_ids_and_a_stamp_of_another_he
             router_binary(binary(tmp_path, at, source=ids), mesh)
 
 
-def test_a_checkout_refuses_a_binary_built_before_a_proto_changed(built, tmp_path):
+@pytest.mark.parametrize("proto", SOURCE[1:])
+def test_a_checkout_refuses_a_binary_built_before_a_proto_changed(
+    built, tmp_path, proto
+):
     repo, at, _ = built
     exe = binary(tmp_path, at)
     assert router_binary(exe, str(repo / "atom/mesh"))["commit"] == at
-    commit(repo, PROTO, "// edited\n")
+    commit(repo, proto, "// edited\n")
     with pytest.raises(ValueError, match="differs"):
         router_binary(exe, str(repo / "atom/mesh"))
 
