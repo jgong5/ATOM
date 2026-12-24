@@ -5258,7 +5258,10 @@ def exchange_at(op: dict, ex: list, gathered, largest=None) -> list:
 
     rows, ep, most = _mori_counts(op)
     if largest is None:  # the peers split the rest evenly
-        largest = max(split(gathered, rows, gathered * ep // most))
+        # a DP group of one, or a capture whose every EP rank sends rank 0's
+        # rows (`_mori_rows`): this rank's rows are the most any rank sends
+        dp = gathered * ep // most
+        largest = max(split(gathered, rows, dp)) if dp > 1 else rows
     fam, nbytes = json.loads(ex[0])[1], ex[1] // most * ep * max(largest, rows)
     return [json.dumps(["exchange G", fam], sort_keys=True), nbytes]
 
