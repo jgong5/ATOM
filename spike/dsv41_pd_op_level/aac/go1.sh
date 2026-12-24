@@ -1,9 +1,9 @@
 #!/bin/bash
-# go1.sh NAME TIME NODE AVOID_JOB STEP...: go.sh's pair on ONE node (#5384 (a): P and D both on NODE, a topology
+# go1.sh NAME TIME NODE AVOID_JOBS STEP...: go.sh's pair on ONE node (#5384 (a): P and D both on NODE, a topology
 # departure from the graded reals, which ran P on 55 and D on 40): `agp acquire -g 6 --node NODE --strict`, P DEPA2
 # on two of the granted cards on NUMA node 0, D DPA4 on the other four; each container pinned to the lease's own OS
-# CPUs (slurm_cpus.sh), P's on NUMA 0, D's the rest, refused where they meet Slurm job AVOID_JOB's (a lease beside
-# it); rec.sh STEP... in the P container at nice 10, D's processes at nice 10 (D_NICE); META (if set) written beside a
+# CPUs (slurm_cpus.sh), P's on NUMA 0, D's the rest, refused where they meet any Slurm job's of AVOID_JOBS (comma-
+# separated: leases beside it); rec.sh STEP... in the P container at nice 10, D's processes at nice 10 (D_NICE); META (if set) written beside a
 # trace. At its end, or a failure, every container of this task on NODE removed and the lease released by id.
 # GRANT_FILE: a lease already granted (its acquire's output). Log: LOGS/go1_NAME.log.
 set -u
@@ -48,7 +48,9 @@ P0=$(printf '%s\n' "${CARDS[@]}" | awk '$2 == 0 {print $1}' | head -2 | paste -s
 D0=$(printf '%s\n' "${CARDS[@]}" | awk '{print $1}' | grep -vxF -f <(tr ',' '\n' <<< "$P0") | paste -sd,)
 # the lease's OS CPUs, split by NUMA node (0-63,128-191 is node 0 on these nodes), and the neighbour's
 MINE=$(bash "$S5/slurm_cpus.sh" "$G") || { release "#5384 $NAME: no CPU_IDs, nothing run"; exit 1; }
-THEIRS=$(bash "$S5/slurm_cpus.sh" "$AVOID") || THEIRS=""
+THEIRS=""
+for j in ${AVOID//,/ }; do THEIRS="$THEIRS,$(bash "$S5/slurm_cpus.sh" "$j")"; done
+THEIRS=${THEIRS#,}
 expand() { python3 -c 'import sys; print(" ".join(str(x) for p in sys.argv[1].split(",") if p for a, _, b in [p.partition("-")] for x in range(int(a), int(b or a) + 1)))' "$1"; }
 fold() { python3 -c 'import sys
 xs = sorted(map(int, sys.argv[1:]))
@@ -59,11 +61,11 @@ for p, c in zip(xs, xs[1:] + [None]):
         s = c
 print(",".join(out))' $1; }
 both=$(comm -12 <(expand "$MINE" | tr ' ' '\n' | sort) <(expand "$THEIRS" | tr ' ' '\n' | sort))
-[ -z "$both" ] || { release "#5384 $NAME: the lease's CPUs meet job $AVOID's ($both), nothing run"; exit 1; }
+[ -z "$both" ] || { release "#5384 $NAME: the lease's CPUs meet jobs $AVOID's ($both), nothing run"; exit 1; }
 PC=$(fold "$(for x in $(expand "$MINE"); do if ((x < 64 || (x >= 128 && x < 192))); then echo $x; fi; done)")
 DC=$(fold "$(for x in $(expand "$MINE"); do if ! ((x < 64 || (x >= 128 && x < 192))); then echo $x; fi; done)")
 [ -n "$PC" ] && [ -n "$DC" ] || { release "#5384 $NAME: the lease's CPUs do not span both NUMA nodes ($MINE), nothing run"; exit 1; }
-log "GRANTED $LEASE on $NODE: P $P0 cpus $PC; D $D0 cpus $DC; job $AVOID holds ${THEIRS:-none}"
+log "GRANTED $LEASE on $NODE: P $P0 cpus $PC; D $D0 cpus $DC; jobs $AVOID hold ${THEIRS:-none}"
 W=$($ON "$NODE" bash -c 'for w in /media/NVME/var/tmp/$USER/5075/models/DeepSeek-V4.1-Flash /media/NVME/var/tmp/$USER/5333/models/DeepSeek-V4.1-Flash; do [ -f $w/config.json ] && { echo $w; exit; }; done')
 [ -n "$W" ] || { release "#5384 $NAME: no weights on NVMe, nothing run"; exit 1; }
 $ON "$NODE" env WEIGHTS="$W" bash "$K/ctr.sh" xingjche_5384_P "$PC" "$P0" &&
