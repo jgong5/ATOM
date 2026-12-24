@@ -222,6 +222,8 @@ class _Server:
                 self._slots[i].put(frame)
             for i in resigned:
                 del self._slots[i]
+            if self._ended is not None:  # once every LP has its refusal
+                self._authority.refusal = self._ended
 
     def _watching(self) -> None:
         """Log a stall once no request has been served for `diag_s`."""
