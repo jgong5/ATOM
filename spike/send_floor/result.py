@@ -2,7 +2,8 @@
 """The send-floor spike's figures (stdlib only).
 
 result.py RUN [--sockmon FILE]: RUN/result.json from a finished spike/timed.sh run RUNS/TAG:
-    setting     from RUN/env.txt: default, send-floor, pp-quiet or tar-cut (spike/send_floor/queue.sh)
+    setting     from RUN/env.txt's switches but those the cell holds on in every setting (HELD): default, send-floor,
+                pp-quiet or tar-cut (spike/send_floor/queue.sh), else every switch on, joined by "+"
     window_s, warmup_s, start, end   the aiperf window (#4921's spike/window.py line in RUN/timed.log)
     wall_s, startup_s, client_rc, deploy_rc   RUN/timed.json
     outside_cores, rq_share   over the window (RUN/sample.json "window")
@@ -15,10 +16,11 @@ result.py RUN [--sockmon FILE]: RUN/result.json from a finished spike/timed.sh r
     summary          sha256 of aiperf's profile_export_aiperf.csv (the client summary)
     errors           clock errors and tracebacks in the logs; aborts: each line naming a send below a send floor
     profiling_s      the graded profiling phase alone, "Phase profiling (profiling) started" to its "complete" (#4921's
-                     spike/window.py on the run's aiperf.log): the window wuhuikx/LLM-Booster#823 times reals over
+                     spike/window.py on the run's aiperf.log)
 result.py --realsim REAL RUN...: each point's real over simulated wall time; REAL holds a line a point, "POINT
-    REAL_MIN OLD_SIM_MIN [REAL_WINDOW_MIN]": #823's real and old simulated minutes over the profiling phase and, once
-    the real's aiperf log gives it, the real's #4921 window (warmup start to profiling complete).
+    REAL_MIN OLD_SIM_MIN [REAL_WINDOW_MIN]": #823's real and K2's simulated minutes, both the client's launch to return
+    (warmup in, the deployment's startup out; the reals' driver.log and K2's k2_runs logs), and, when given, the real's
+    #4921 window (warmup start to profiling complete, from its aiperf.log).
 result.py --table RUN...: the PR's table, one row per point and setting; each setting's round k against that point's
     default of round k (tags end in _r<k>; a round's runs share one host and one set of CPUs); then one line a run.
 """
@@ -31,7 +33,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}|xfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+ID = re.compile(
+    rb"(?:chatcmpl|early)-[0-9a-f]{32}|xfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+)
 ERROR = re.compile(r"BackdatedEvent|Straggler|ClockAbort|ServeError|Traceback")
 ABORT = re.compile(r"below \S+ send floor")
 SWITCHES = {
@@ -39,6 +43,8 @@ SWITCHES = {
     "COMPASS_PP_QUIET": "pp-quiet",
     "COMPASS_CA_TAR_CUT": "tar-cut",
 }
+# a cell's own switches, on whatever the setting: K2S keeps K2's TAR cut, as its COMPASS_NER_WIDE=1 needs it
+HELD = {"K2S": ("COMPASS_CA_TAR_CUT",)}
 
 
 def sha(path, lines=False):
@@ -94,12 +100,19 @@ def result(run, sockmon=None):
     env = dict(
         x.split("=", 1) for x in (run / "env.txt").read_text().splitlines() if "=" in x
     )
-    on = [SWITCHES[k] for k in SWITCHES if env.get(k) == "1"]
-    setting = "pp-quiet" if "pp-quiet" in on else "+".join(on) or "default"
     log = (run / "timed.log").read_text()
     head = re.search(r": (\S+) (\S+), tree \S+ \((\w+)\), CPUs ([^\s,]+)", log)
+    held = HELD.get(head[1], ())
+    on = [SWITCHES[k] for k in SWITCHES if env.get(k) == "1" and k not in held]
+    # queue.sh's pp-quiet brings the TAR cut it requires; a run with the floor on too names all three
+    setting = (
+        "pp-quiet"
+        if on in (["pp-quiet"], ["pp-quiet", "tar-cut"])
+        else "+".join(on) or "default"
+    )
     w = dict(
-        kv.split("=", 1) for kv in re.findall(r"\b(?:window|warmup|start|end)=[^\s;]+", log)
+        kv.split("=", 1)
+        for kv in re.findall(r"\b(?:window|warmup|start|end)=[^\s;]+", log)
     )
     win = json.loads((run / "sample.json").read_text()).get("window", {})
     last = max(
@@ -225,9 +238,14 @@ def table(runs):
 def realsim(real, runs):
     """Real over simulated wall time per point. The simulated figure is the client's wall, launch to return, warmup in
     and the deployment's startup out (K2P's client_wall.json), as K2's sims were timed for #823's simulated minutes, so
-    real over simulated compares like for like with #824's ratio; the profiling phase alone is listed beside it."""
+    real over simulated compares like for like with #824's ratio; the profiling phase alone is listed beside it.
+    """
     with open(real) as f:
-        reals = {x[0]: [float(v) for v in x[1:]] for x in map(str.split, f) if x and x[0][0] != "#"}
+        reals = {
+            x[0]: [float(v) for v in x[1:]]
+            for x in map(str.split, f)
+            if x and x[0][0] != "#"
+        }
     rows = {}
     for r in runs:
         x = json.loads((Path(r) / "result.json").read_text())
@@ -244,7 +262,9 @@ def realsim(real, runs):
         ratio = f"{rl[0] / (cw / 60):.2f}" if rl and cw else "-"
         old = f"{rl[0] / rl[1]:.2f} ({rl[0]} / {rl[1]})" if rl else "-"
         prof = f"{x['profiling_s'] / 60:.1f}" if x.get("profiling_s") else "-"
-        print(f"| {point} | {rl[0] if rl else '-'} | {sim} | {ratio} | {old} | {prof} | {x['host']}, {x['cpus']} |")
+        print(
+            f"| {point} | {rl[0] if rl else '-'} | {sim} | {ratio} | {old} | {prof} | {x['host']}, {x['cpus']} |"
+        )
 
 
 if __name__ == "__main__":

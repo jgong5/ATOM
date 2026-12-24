@@ -1,6 +1,7 @@
 # POINT REAL_MIN OLD_SIM_MIN: wuhuikx/LLM-Booster#823's MiniMax-M3.1 Cell B K2 table (K2 at a9d2c1ab4, 2026-12-09),
-# each graded point's real minutes and K2's simulated minutes, the latter the client's whole run, warmup in, the
-# deployment's startup out (K2's input package, README); the real side's span awaits the reals' aiperf logs
+# each graded point's real minutes and K2's simulated minutes, both the client's launch to return, warmup in, the
+# deployment's startup out: each real's driver.log (client_seq start to drained, on pit2-p03-g08 under
+# /var/tmp/perzhang_m31agx/, c128 the mean of cellb2's and rr2's) and K2's k2_runs logs give them to 0.1 min
 c1 17.3 12.1
 c16 18.6 17.8
 c64 19.2 46.8
