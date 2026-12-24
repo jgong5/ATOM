@@ -65,7 +65,7 @@ def general() -> None:
     # not yet registered; a `SystemExit` passes it. Without a run nothing here raises.
     try:
         _install()
-    except Exception:
+    except Exception:  # noqa: BLE001 - any error here ends the run, named
         raise SystemExit(
             f"compass: the SGLang plugin failed\n{traceback.format_exc()}"
         ) from None

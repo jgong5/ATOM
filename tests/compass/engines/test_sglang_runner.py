@@ -3,8 +3,9 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """SGLang's plugin and simulated worker under a run, without SGLang: the hook
 targets `plugin.general` registers, each with its hook type, its refusal of one
-SGLang does not apply, and the exit an error in it becomes; the refusals of `runner.Runner.initialize`; and the
-step `runner.Worker` charges on its LP's clock.
+SGLang does not apply, and the exit an error in it becomes; the refusals of
+`runner.Runner.initialize`; and the step `runner.Worker` charges on its LP's
+clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
