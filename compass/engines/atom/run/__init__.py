@@ -509,8 +509,9 @@ INSTANCE_KEY = "compass_instance"
 RARE_FULL_GC_GEN2 = 1_000_000
 #: The interpreter's switch interval in an API server that hosts the clock
 #: authority: a thread serving the other LPs' requests waits for the lock at most
-#: this long, not CPython's 5 ms (jgong5/ATOM#5262).
-AUTHORITY_SWITCH_INTERVAL_S = 0.001
+#: this long, not CPython's 5 ms (jgong5/ATOM#5262); 0.5 ms takes DPA4 c128
+#: 2.4 s below 1 ms, and 0.25 ms no further (jgong5/ATOM#5151).
+AUTHORITY_SWITCH_INTERVAL_S = 0.0005
 #: The tmpfs root of a run's `ids_dir`.
 IDS_ROOT = "/dev/shm"
 #: The run-file key that charges each forward its host segments plus its device time.
@@ -2408,14 +2409,19 @@ class _StoppingClock(clock.LPRuntime):
     stop, first ends every LP's run through the authority with a TAR to
     ``+inf``, carrying its send log, so each engine leaves its loop and hands
     in before the server closes the engines. A run a refusal ended, or whose
-    authority died, has nothing left to end."""
+    authority died, has nothing left to end: `frontend_done` raises the error
+    a signal's stop met there."""
 
     def end_run(self) -> None:
         if self.now != math.inf:
-            with contextlib.suppress(ClockAbort, MalformedMessage, OSError):
+            try:
                 self._ca_send(TAR, math.inf, math.inf)
                 while self.conn.recv()[0] != math.inf:  # up to its own +inf grant
                     pass
+            except ClockAbort:
+                pass
+            except (MalformedMessage, OSError) as e:
+                self._lost = e
         super().end_run()
 
 
@@ -5429,8 +5435,9 @@ def frontend_done(llm_engine) -> bool:
     hand in the frontend's refusals, at a stop with the signal that ended it.
     With the authority co-hosted, then write the step table and the run summary;
     at a stop, after the early end's writer, which has written its own if an LP
-    handed in before the stop, so the summary left counts every hand-in. A
-    recorded real run's served lines move into its record first (`_LineFile`)."""
+    handed in before the stop, so the summary left counts every hand-in. A stop
+    whose authority died hands in that error and raises it. A recorded real
+    run's served lines move into its record first (`_LineFile`)."""
     _move_line_files()
     rt = clock.installed()
     stop = None if rt is None else getattr(rt.loop, "stopped", None)
@@ -5438,7 +5445,12 @@ def frontend_done(llm_engine) -> bool:
         return False
     llm_engine.close()
     run = spec()
+    lost = None if stop is None else rt._lost
+    if lost is not None:
+        rt.refusals.append(f"ended:{rt.me.name} raised {lost!r}")
     _frontend_hand_in(run, rt, stopped=stop)
+    if lost is not None:
+        raise lost
     if _authority is not None:
         if stop is not None:
             _early_end.join()

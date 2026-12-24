@@ -24,6 +24,8 @@ runner's ``asyncio`` becomes ``ClockAsyncio``, so its cancel drain times out on
 that clock too. Where aiperf mints a session's id, ``uuid`` becomes
 ``session_ids``, so the id is drawn from the session's trace and branch, as a
 real run's client draws it.
+The system controller's ``ProxyManager`` becomes ``CompassProxyManager``, which
+ends each proxy's thread before aiperf closes the sockets it uses.
 aiperf's CLI start-method setting becomes ``start_by_fork``, so every service
 is the CLI process's child whatever the interpreter's default start method
 (forkserver from Python 3.14), as aiperf's parent-death check requires.
@@ -65,6 +67,9 @@ REBIND = {
             "ReplayBarrierCoordinator",
             "compass_harness.scheduler:ClockReplayBarrierCoordinator",
         ),
+    ),
+    "aiperf.controller.system_controller": (
+        ("ProxyManager", "compass_harness.proxies:CompassProxyManager"),
     ),
     "aiperf.timing.manager": (
         ("StickyCreditRouter", "compass_harness.router:CompassCreditRouter"),

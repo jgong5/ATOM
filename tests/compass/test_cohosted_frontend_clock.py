@@ -68,11 +68,11 @@ def test_a_frontend_cohosting_a_tcp_authority_holds_no_socket_to_it(tcp_run):
     assert stat.S_ISFIFO(os.fstat(rt.conn.fileno()).st_mode)
 
 
-def test_a_frontend_cohosting_the_authority_hands_the_lock_on_every_millisecond(
+def test_a_frontend_cohosting_the_authority_hands_the_lock_every_half_millisecond(
     tcp_run,
 ):
     """The threads serving the other LPs wait for the interpreter lock at most
-    1 ms, not CPython's 5 ms (jgong5/ATOM#5262)."""
+    0.5 ms, not CPython's 5 ms (jgong5/ATOM#5262, jgong5/ATOM#5151)."""
     with compass_run.frontend(_deployment()):
         pass
     assert sys.getswitchinterval() == pytest.approx(

@@ -130,8 +130,8 @@ same arguments; its `run1` is the simulated side. Then it serves Qwen3-8B for
 real on the GPUs `GPUS` names (`HIP_VISIBLE_DEVICES`, as many as the width)
 in `MVP_GPU_CONTAINER` (default `<MVP_CONTAINER>_gpu`), which `mvp_env.sh`
 makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
-`compass_harness` are uninstalled from it, so the engine and aiperf run as
-they ship and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
+`compass_harness` are uninstalled from it, so neither the engine nor aiperf
+loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
 sides differ only in the worker and the clock. The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a

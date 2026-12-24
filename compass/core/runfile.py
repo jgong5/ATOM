@@ -12,6 +12,7 @@ an engine's adapter checks its own.
 import json
 import math
 import os
+import re
 from pathlib import Path
 
 ENV = "ATOM_COMPASS_RUN"
@@ -89,6 +90,19 @@ def spec() -> dict | None:
         )
     run["clock_endpoint"] = os.environ.get(CLOCK_ENV, run.get("clock_endpoint"))
     return run
+
+
+def address(run: dict, key: str, offset: int = 0) -> str:
+    """The `tcp://host:port` the run file states under `key`, its port `offset` higher."""
+    # A wildcard, a name or port 0 can bind and never be reached: the run hangs.
+    host = r"(?!0\.0\.0\.0:)[0-9]+(?:\.[0-9]+){3}"
+    stated = re.fullmatch(rf"(tcp://{host}):([1-9][0-9]*)", str(run[key]))
+    if not stated:
+        raise ValueError(
+            f"{key} is {run[key]!r}, not tcp://host:port with a numeric IPv4 "
+            "host the other server reaches and a port from 1"
+        )
+    return f"{stated[1]}:{int(stated[2]) + offset}"
 
 
 def configuration(run: dict) -> dict:

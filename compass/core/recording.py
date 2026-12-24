@@ -66,6 +66,9 @@ class RecordingAuthority(ClockAuthority):
     Built from the run file, its channel table and members, and the
     configuration that heads the step table."""
 
+    #: Its rows hold no sends: the authority keeps none for it (`ClockAuthority`).
+    reads_sent = False
+
     def __init__(self, run: dict, table, members, configuration: dict) -> None:
         self.steps = StepTable(json.dumps(configuration, sort_keys=True))
         self.run = run
@@ -110,11 +113,13 @@ class RecordingAuthority(ClockAuthority):
 
     def record(self, lp, time_from, time_to, kind, recovered, released=(), *_):
         self._clock_before[lp] = time_from
-        record = self.steps.record  # positional: a row per step of every LP
-        record(lp, time_from, time_to, kind, "", "", "recovered" * recovered)
+        # `StepTable.record`'s rows, appended here: a row per step of every LP,
+        # a few a request (jgong5/ATOM#5151).
+        row = self.steps.rows.append
+        row((lp, time_from, time_to, kind, "", "", "recovered" * recovered))
         for ch, seq, arrival in released:
             # From the receiver's clock as the grant found it.
-            record(lp, time_from, arrival, "release", ch, seq)
+            row((lp, time_from, arrival, "release", ch, seq, ""))
 
     def on_bind(self, lp):
         self.client_run_open |= lp == TRAFFIC

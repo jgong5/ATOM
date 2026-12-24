@@ -370,6 +370,43 @@ def test_only_a_selected_files_driver_run_skip_counts(tree, selected, gpu):
     assert out.stdout.splitlines()[-1] == "GATE_TARGETED_RC=0 PASSED"
 
 
+# A helper's skip line names the helper, which files the change did not select
+# call at module level too. What decides is whether a test of the file ran.
+@pytest.mark.parametrize(
+    "name, rc, args",
+    [
+        ("fixture", 98, []),
+        ("fixture", 98, ["--junitxml=own.xml"]),
+        ("module", 98, []),
+        ("one_ran", 0, []),
+        ("xfail", 0, []),
+        ("package", 0, []),
+        ("ok", 0, []),
+    ],
+)
+def test_a_file_whose_every_test_skipped_for_a_gpu_is_not_run_here(
+    tree, name, rc, args
+):
+    helper = "import pytest\n\n\ndef need(what):\n    pytest.skip(what, allow_module_level=True)\n"
+    (tree / "tests" / "helper.py").write_text(helper)
+    head = "import pytest\nfrom helper import need\n\n\n"
+    asks = "@pytest.fixture\ndef stack():\n    need('needs a {}')\n\n\n"
+    test = "def test_stack(stack):\n    pass\n"
+    xfail = "@pytest.mark.xfail\ndef test_x():\n    assert False\n"
+    for stem, text in {
+        "fixture": head + asks.format("GPU: aiter probes one") + test,
+        "module": head + "need('needs a GPU: aiter probes one')\n",
+        "one_ran": head + asks.format("GPU") + test + FILES["tests/test_ok.py"],
+        "xfail": head + asks.format("GPU") + test + xfail,
+        "package": head + asks.format("package") + test,
+    }.items():
+        (tree / "tests" / f"test_{stem}.py").write_text(text)
+    path = f"tests/test_{name}.py"
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=_changed(tree, path))
+    assert out.returncode == rc, out.stdout + out.stderr
+    assert (f"not run here: {path};" in out.stdout) == (rc == 98), out.stdout
+
+
 @pytest.mark.parametrize("gpu", [False, True])
 def test_a_selected_files_cargo_skip_refuses_with_96(tree, gpu):
     env = {"ATOM_COMPASS_SLICE_MODEL": "/m"} if gpu else {}

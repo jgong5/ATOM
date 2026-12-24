@@ -308,6 +308,8 @@ class LPRuntime:
         # Whether the ``+inf`` grant was a stop's (`Released.stopped`): the run
         # ended where a signal found it, not at the finish, where every LP waits.
         self.stop_ended = False
+        # The error that ended the run, raised again at each later clock call.
+        self._lost: Exception | None = None
         # Stamped frames a stop's ``+inf`` grant left unreleased, read before
         # or after it, as ``(channel, seq, arrival)``: each sender logged its
         # send with a request that reached the authority after the stop had
@@ -360,6 +362,8 @@ class LPRuntime:
 
     @idle_calls.setter
     def idle_calls(self, value: int) -> None:
+        if self._lost is not None:  # `idle` asks nothing once the run ended
+            raise self._lost
         # A prefill engine's idle point after a pass that made clock calls, its
         # last step promising past its pull: the next finishing output comes
         # from a step scheduled from here on, charged at least the least
@@ -756,8 +760,9 @@ class LPRuntime:
         took it as still out would wait for ever."""
         try:
             G, released, *ended = self.conn.recv()
-        except Exception:
+        except Exception as e:
             self.end_run()
+            self._lost = e
             raise
         finally:
             self.asked = False
@@ -791,6 +796,8 @@ class LPRuntime:
 
     def _require_open(self, what: str) -> None:
         self._require_owner(what)
+        if self._lost is not None:  # a caller may have swallowed it
+            raise self._lost
         if self.now == float("inf"):
             ended = self.RunEnded if self.stop_ended else RuntimeError
             raise ended(f"{what} from {self.me} after the +inf grant")
@@ -801,8 +808,13 @@ class LPRuntime:
                 f"{kind}({t}) between the DP state sync and the forward dispatch; "
                 "a member's park is its last clock call there"
             )
-        self._ca_send(kind, t, t_daemon, rounds=rounds)
-        return self.conn.recv()
+        try:
+            self._ca_send(kind, t, t_daemon, rounds=rounds)
+            return self.conn.recv()
+        except Exception as e:  # ends the run, as in `take_grant`
+            self.end_run()
+            self._lost = e
+            raise
 
     def _ca_send(
         self, kind: str, t: float, t_daemon: float, ahead: bool = False, rounds=()
