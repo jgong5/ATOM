@@ -750,17 +750,21 @@ if [[ -n ${COMPASS_SIM_ROUTER_LOG:-} ]]; then
     unset _compass_pool
 fi
 
-# compass_sim_router_refusal LP WORD...: why a simulated router refuses its
-# `atomesh launch` arguments WORD..., or nothing. LP is 1 where the router runs
-# as LP `router`, whose retry resends a request under its first seq. Its
-# backend (`--backend`, alias `--runtime`) must be `atom`: atomesh defaults to
-# `sglang`, and Compass simulates ATOM's PD dispatches alone.
+# compass_sim_router_refusal LP BACKEND WORD...: why a simulated router refuses
+# its `atomesh launch` arguments WORD..., or nothing. LP is 1 where the router
+# runs as LP `router`, whose retry resends a request under its first seq. Its
+# backend (`--backend`, alias `--runtime`) must be BACKEND, the engine the run
+# simulates: atomesh defaults to `sglang`. `vllm` also takes the KV connector
+# `moriio-read`: any other, atomesh's default `mooncake` among them, goes
+# through vLLM's push flows, which Compass does not simulate.
 compass_sim_router_refusal() {
-    local lp=$1 word prev= why backends=()
-    shift
+    local lp=$1 backend=$2 word prev= why backends=() connector=
+    shift 2
     for word; do
         [[ $prev != --backend && $prev != --runtime ]] || backends+=("$prev $word")
         [[ $word != --backend=* && $word != --runtime=* ]] || backends+=("${word%%=*} ${word#*=}")
+        [[ $prev != --vllm-kv-connector ]] || connector=$word
+        [[ $word != --vllm-kv-connector=* ]] || connector=${word#*=}
         prev=$word
         case ${word%%=*} in
         --prefill | --decode)
@@ -783,19 +787,25 @@ compass_sim_router_refusal() {
         esac
     done
     if ((${#backends[@]} == 0)); then
-        echo "the router's arguments carry no --backend, so atomesh runs SGLang's PD dispatch, which Compass does not simulate: give --backend atom"
+        echo "the router's arguments carry no --backend, so atomesh runs SGLang's PD dispatch, whatever engine serves: give --backend $backend"
         return
     fi
     for word in "${backends[@]}"; do
         if [[ -z ${word#* } ]]; then
-            echo "the router's arguments carry ${word% } with no value, which names no PD dispatch: give --backend atom"
+            echo "the router's arguments carry ${word% } with no value, which names no PD dispatch: give --backend $backend"
             return
         fi
-        if [[ ${word#* } != atom ]]; then
-            echo "the router's arguments carry $word, a PD dispatch Compass does not simulate: give --backend atom"
+        if [[ ${word#* } != "$backend" ]]; then
+            echo "the router's arguments carry $word, another engine's PD dispatch: give --backend $backend"
             return
         fi
     done
+    if [[ $backend == vllm && $connector != moriio-read ]]; then
+        why="carry --vllm-kv-connector $connector"
+        [[ -n $connector ]] || why="name no --vllm-kv-connector, so atomesh takes mooncake"
+        echo "the router's arguments $why, a push flow Compass does not simulate: give --vllm-kv-connector moriio-read"
+        return
+    fi
     if ((lp)) && [[ " $* " != *" --disable-retries "* ]]; then
         why="carry --dp-aware"
         [[ " $* " == *" --dp-aware "* ]] || why="choose among a side's instances as LP router"

@@ -74,6 +74,47 @@ container. `TRACES` is cc-traces-256k's `traces.jsonl`. `SESSIONS` (default
 `clock_scan.txt` and each run's directory, `run1` and `run2`, with its run
 file, logs, aiperf's artifacts and step table.
 
+### `mvp.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
+
+```
+ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/mvp.sh vllm pd
+ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/mvp.sh sglang pd dp1dp2
+```
+
+The same check of a prefill and a decode server behind atomesh. The third
+argument is the width of both servers; `dp1dp2` is a DP1 prefill with a DP2
+decode. Without it the four run in turn, each into `OUT/<layout>` and with its
+own `MVP_RC` line, and the script exits 0 only when all four do. A layout exits
+1 when `DIGESTS_EQUAL` is 0 or `UNHOOKED_TIME_READS` is not 0. vLLM's pair
+moves its KV over MoRI-IO in read mode, the one vLLM flow Compass simulates.
+The router runs as a process of the simulation, and its hop times in the run
+file are stated, not measured. A process that leaves before the pair is up fails
+the run, which names it (`prefill`, `decode`, `router` or `authority`) and its
+exit code. So do a failed aiperf, a router that leaves before aiperf does, and a
+server or authority that fails or is still up `WAIT_S` after aiperf.
+
+`ATOMESH` is an atomesh executable on the docker host that links no Python, so
+that it starts in both engines' images. The script copies it into the container,
+and refuses one that does not start there, was not built from a clean commit
+(`atomesh --version-verbose`, kept as `atomesh_version.txt`), or whose router
+source is not this tree's. That last check diffs the tree against the commit, so
+`pd` needs the tree to be a git checkout that holds it.
+
+To make one, build the atomesh wheel and take the executable out of it, with
+the `BUILD_IMAGE`, `RUST_VERSION`, `MATURIN_VERSION` and `MANYLINUX` that
+`.github/workflows/atomesh-release.yaml` sets:
+
+```
+export ATOMESH_VERSION=0.0.1.dev0 ATOMESH_COMMIT=$(git rev-parse HEAD)
+docker run --rm --ulimit nofile=65536:65536 -e ATOMESH_VERSION -e ATOMESH_COMMIT \
+  -e BUILD_IMAGE -e RUST_VERSION -e MATURIN_VERSION -e MANYLINUX \
+  -v "$PWD:/src:ro" -v "$PWD/.github/scripts/atomesh_release:/scripts:ro" -v <dir>:/out \
+  "$BUILD_IMAGE" bash /scripts/build_wheel.sh
+unzip <dir>/*.whl -d <dir>/whl && chmod +x <dir>/whl/atomesh-*.data/scripts/atomesh
+```
+
+`mvp_compare.sh` does not take `pd`.
+
 ## `mvp_compare.sh vllm|sglang tp1|tp2|dp2`
 
 ```

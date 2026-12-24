@@ -156,7 +156,7 @@ if [[ -n ${ROUTER_ARGS:-} ]]; then
     read -ra router <<<"$ROUTER_ARGS"
     dp_aware=()
     [[ " ${router[*]} " != *" --dp-aware "* ]] || dp_aware=(--dp-aware)
-    why=$(compass_sim_router_refusal $((${#dp_aware[@]} || PREFILLS > 1 || DECODES > 1)) "${router[@]}")
+    why=$(compass_sim_router_refusal $((${#dp_aware[@]} || PREFILLS > 1 || DECODES > 1)) atom "${router[@]}")
     [[ -z $why ]] || { echo "pd_sim: $why" >&2; exit 2; }
 fi
 # Each server's role, port, kv_role, DP port, index and count, and, above one
