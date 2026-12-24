@@ -1,8 +1,9 @@
 #!/bin/bash
 # pyspy.sh CTR RUN PROCMON PYSPY [TOP] [SECS]: on the node, while run RUN (a queue.sh run directory, RUN/sim/client/
 # aiperf.log its client's log) goes, py-spy record (PYSPY, a binary the container sees) of the TOP (default 3) processes
-# with the most CPU over the last 60 s of PROCMON (procmon.py's rows): once 300 s into warmup and once 600 s into the
-# profiling phase, SECS (default 240) seconds each, 20 Hz, nonblocking, all threads, collapsed stacks to
+# with the most CPU over the last 60 s of PROCMON (procmon.py's rows): once AT_WARMUP s (default 300) into warmup and
+# once AT_PROFILING s (default 180) into the profiling phase, SECS (default 240) seconds each, 20 Hz, nonblocking, all
+# threads, collapsed stacks to
 # RUN/pyspy/<phase>_<host pid>.txt. py-spy runs in CTR under `podman exec --privileged` (ptrace in the container's user
 # namespace). For jgong5/ATOM#5758 (spike-only).
 set -u
@@ -13,7 +14,7 @@ until [ -s "$L" ]; do [ -e "$RUN/result.json" ] && exit 0; sleep 5; done
 mkdir -p "$O"
 for ph in warmup profiling; do
   until grep -q "Phase $ph ($ph) started" "$L"; do [ -e "$RUN/result.json" ] && exit 0; sleep 5; done
-  [ $ph = warmup ] && sleep 300 || sleep 600
+  [ $ph = warmup ] && sleep ${AT_WARMUP:-300} || sleep ${AT_PROFILING:-180}
   top=$(python3 -I - "$PM" "$TOP" <<'PY'
 import json, sys
 rows, info = [], {}

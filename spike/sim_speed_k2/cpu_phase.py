@@ -11,7 +11,8 @@ import json
 import re
 import sys
 
-PHASE = re.compile(r"^(\d\d:\d\d:\d\d\.\d+) NOTICE +Phase (warmup|profiling) \(\w+\) (started|complete)\b.*?(?:elapsed=([\d.]+)s)?")
+PHASE = re.compile(r"^(\d\d:\d\d:\d\d\.\d+) NOTICE +Phase (warmup|profiling) \(\w+\) (started|complete)\b")
+ELAPSED = re.compile(r"elapsed=([\d.]+)s")
 
 
 def phases(run: str) -> dict:
@@ -29,8 +30,42 @@ def phases(run: str) -> dict:
         last = t
         ph = out.setdefault(m.group(2), {})
         ph[m.group(3)] = t
-        if m.group(4):
-            ph["sim_s"] = float(m.group(4))
+        e = ELAPSED.search(line)
+        if m.group(3) == "complete" and e:
+            ph["sim_s"] = float(e.group(1))
+    return out
+
+
+def roles(info: dict) -> dict:
+    """pid -> role: under the API server whose command has --pipeline-parallel-size, P, else D: ``<side> frontend``
+    for the server, ``<side> engine <k>`` for its k-th child by start (P's engine 0 is the PP head) and
+    ``<side> worker <k>.<j>`` below that, counting only multiprocessing's spawned children; the rest by command (the clock authority's run process, the Store, the
+    router, the client, the spike's own)."""
+    kids: dict = {}
+    for p, r in sorted(info.items(), key=lambda x: x[1]["t"]):
+        kids.setdefault(str(r["ppid"]), []).append(p)
+    out = {}
+    for p, r in info.items():
+        cmd = r["cmd"]
+        if "api_server" in cmd and "-m atom.entrypoints" in cmd:
+            side = "P" if "--pipeline-parallel-size" in cmd else "D"
+            out[p] = f"{side} frontend"
+            spawned = [c for c in kids.get(p, []) if "spawn_main" in info[c]["cmd"]]
+            for k, c in enumerate(spawned):
+                out[c] = f"{side} engine {k}"
+                for j, w in enumerate(kids.get(c, [])):
+                    out[w] = f"{side} worker {k}.{j}"
+    for p, r in info.items():
+        if p in out:
+            continue
+        cmd = r["cmd"]
+        for key, name in (("compass.engines.atom.run --compass-run", "authority (run process)"), ("mooncake_store", "Store"),
+                          ("atomesh", "router"), ("aiperf", "client"), ("py-spy", "spike: py-spy"), ("sample.py", "spike: sampler")):
+            if key in cmd:
+                out[p] = name
+                break
+        else:
+            out[p] = "other"
     return out
 
 
@@ -59,11 +94,12 @@ def main() -> None:
         return ca + (cb - ca) * (t - a["t"]) / (b["t"] - a["t"])
 
     ph = phases(run)
+    role = roles(info)
     pids = sorted({p for r in rows for p in r["cpu"]}, key=int)
     table = []
     for p in pids:
         row = {"pid": int(p), "nspid": info.get(p, {}).get("nspid"), "ppid": info.get(p, {}).get("ppid"),
-               "cmd": info.get(p, {}).get("cmd", "?")}
+               "role": role.get(p, "other"), "cmd": info.get(p, {}).get("cmd", "?")}
         for name, b in ph.items():
             row[name] = round(at(b["complete"], p) - at(b["started"], p), 2)
         table.append(row)
@@ -71,12 +107,25 @@ def main() -> None:
     json.dump({"phases": ph, "procs": table}, open(f"{run}/cpu_phase.json", "w"), indent=1)
     print(" ".join(f"{n}: wall {b['complete'] - b['started']:.1f} s, sim {b.get('sim_s', 0):.1f} s" for n, b in ph.items()))
     w, p = ph.get("warmup", {}), ph.get("profiling", {})
-    print(f"{'pid':>8} {'warmup CPU s':>12} {'/sim s':>7} {'window CPU s':>12} {'/sim s':>7} {'share':>6}  cmd")
     tot = {n: sum(r.get(n, 0) for r in table) for n in ph}
+
+    def line(name, wu, pr):
+        return (f"{name:>24} {wu:>12.1f} {wu / max(w.get('sim_s', 1), 1e-9):>7.3f} {pr:>12.1f} "
+                f"{pr / max(p.get('sim_s', 1), 1e-9):>7.3f} {pr / max(tot.get('profiling', 1), 1e-9):>6.1%}")
+
+    head = f"{'':>24} {'warmup CPU s':>12} {'/sim s':>7} {'window CPU s':>12} {'/sim s':>7} {'share':>6}"
+    print(head + "  pid")
     for r in table[:top]:
-        print(f"{r['pid']:>8} {r.get('warmup', 0):>12.1f} {r.get('warmup', 0) / max(w.get('sim_s', 1), 1e-9):>7.3f} "
-              f"{r.get('profiling', 0):>12.1f} {r.get('profiling', 0) / max(p.get('sim_s', 1), 1e-9):>7.3f} "
-              f"{r.get('profiling', 0) / max(tot.get('profiling', 1), 1e-9):>6.1%}  {r['cmd'][:150]}")
+        print(line(r["role"], r.get("warmup", 0), r.get("profiling", 0)) + f"  {r['pid']}")
+    print(head + "  (by role, a worker's under its engine)")
+    groups: dict = {}
+    for r in table:
+        g = r["role"].rsplit(".", 1)[0].replace("worker", "workers of engine") if "worker" in r["role"] else r["role"]
+        a = groups.setdefault(g, [0.0, 0.0])
+        a[0] += r.get("warmup", 0)
+        a[1] += r.get("profiling", 0)
+    for g, (wu, pr) in sorted(groups.items(), key=lambda x: -x[1][1]):
+        print(line(g, wu, pr))
     for n, b in ph.items():
         wall = b["complete"] - b["started"]
         print(f"total {n}: CPU {tot[n]:.1f} s, {tot[n] / b.get('sim_s', 1):.3f} CPU s a sim s, "

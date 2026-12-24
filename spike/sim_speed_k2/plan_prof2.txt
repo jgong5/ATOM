@@ -1,0 +1,3 @@
+# #5758 step 1, second profile: K2P c256 at the tip plus #5703's head with the timing settings over the node's warm
+# token-ids store, profiled (procmon, py-spy 180 s into its profiling phase), untimed.
+K2P c256 timing K2_c256_prof2 43200
