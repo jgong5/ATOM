@@ -521,8 +521,8 @@ def test_a_table_of_another_model_ep_width_or_drafts_refuses_the_run(
 
 # DeepSeek-V4.1's DPA4 with expert parallelism off, as a reach table in the
 # routings form states it: the target's MoE, top-6 of 384, drawn uniformly at
-# rung 2, and its DSpark drafter's, top-3 of 128, each live share as D61.1's
-# rung-8 scenario reads it (pools of 180 and 46).
+# rung 2, and its DSpark drafter's, top-3 of 128, each at c128 rung 8's live
+# share of uniform's reach (pools of 180 and 46).
 ROUTINGS = {
     "ep": 1,
     "drafts": 5,
