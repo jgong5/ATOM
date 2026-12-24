@@ -34,7 +34,8 @@ VLLM = {
 @pytest.fixture
 def init_device(monkeypatch):
     """`Worker.init_device` on a run it simulates, with `run`'s keys and the
-    engine's settings over it; returns the backend its process group starts on."""
+    engine's settings over it; a key `run` sets to None is left out of the run
+    file. Returns the backend its process group starts on."""
     for name, module in VLLM.items():
         monkeypatch.setitem(sys.modules, name, module)
     spec = importlib.util.find_spec("compass.engines.vllm.runner")
@@ -49,9 +50,8 @@ def init_device(monkeypatch):
 
     def init(*, run=(), no_run=False, tp=1, dp=1, pp=1, eager=True, drafter=None):
         base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
-        monkeypatch.setattr(
-            runfile, "spec", lambda: None if no_run else base | dict(run)
-        )
+        spec = {k: v for k, v in (base | dict(run)).items() if v is not None}
+        monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
         worker = runner.Worker()
         worker.vllm_config = NS(
             parallel_config=NS(
@@ -78,6 +78,7 @@ def init_device(monkeypatch):
         ({"drafter": NS()}, ValueError, "speculative True"),
         ({"no_run": True}, RuntimeError, "set ATOM_COMPASS_RUN"),
         ({"run": {"on_refusal": "mark"}}, ValueError, "only with on_refusal abort"),
+        ({"run": {"on_refusal": None}}, ValueError, "only with on_refusal abort"),
         ({"run": {"step_linear": {}}}, ValueError, "by the step roofline alone"),
     ],
 )
