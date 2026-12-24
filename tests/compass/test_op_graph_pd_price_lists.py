@@ -35,7 +35,8 @@ from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile
 from atom.compass.run import PRICE_LIST
 from atom.compass.validate.__main__ import _warm_over_cold
-from compass.cost.records import RUN_JSON, STEPS
+
+RUN_JSON, STEPS = "run.json", "steps"  # the pin names them no constants
 
 #: Each side's ATOM arguments past the model, and the layout its price list's
 #: key states past the suite's (`price_list_key`).
