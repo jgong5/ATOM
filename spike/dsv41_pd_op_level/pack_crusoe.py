@@ -8,6 +8,7 @@ OUT/manifest.json lists each unit's steps, shapes, graph entries and bytes. Refu
 """
 
 import json
+import os
 import shutil
 import sys
 import tarfile
@@ -45,16 +46,21 @@ def main(store, out, *records):
         }
         if missed := sorted(s for s in shapes if s not in by):
             sys.exit(f"{rec}: no P graph at {missed[:5]} ({len(missed)} shapes)")
-        stage = out / "stage" / name
-        shutil.rmtree(stage, ignore_errors=True)
-        shutil.copytree(rec, stage / "plan")
-        (stage / "store" / "op_measurement").mkdir(parents=True)
         entries = [e for s in sorted(shapes) for e in by[s]]
-        for e in entries:
-            shutil.copytree(e, stage / "store" / "op_graph" / e.name)
-        with tarfile.open(out / f"{name}.tar", "w") as tar:
-            tar.add(stage, arcname=name)
-        shutil.rmtree(stage)
+        if not (
+            out / f"{name}.tar"
+        ).exists():  # a rerun keeps the tars an earlier run wrote whole
+            # staged on node-local disk (STAGE): NFS leaves .nfs files behind in a directory removed after a tar
+            stage = Path(os.environ.get("STAGE", out / "stage")) / name
+            shutil.rmtree(stage, ignore_errors=True)
+            shutil.copytree(rec, stage / "plan")
+            (stage / "store" / "op_measurement").mkdir(parents=True)
+            for e in entries:
+                shutil.copytree(e, stage / "store" / "op_graph" / e.name)
+            with tarfile.open(out / f"{name}.part", "w") as tar:
+                tar.add(stage, arcname=name)
+            (out / f"{name}.part").rename(out / f"{name}.tar")
+            shutil.rmtree(stage, ignore_errors=True)
         steps = len(
             {
                 json.loads(t)["step"]
