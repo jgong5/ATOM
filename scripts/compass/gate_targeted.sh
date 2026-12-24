@@ -28,11 +28,12 @@
 # container leaves out the multi_gpu(n) tests, as gate_gpu.sh does.
 #
 # In the CPU container a selected file runs unless it is under tests/plugin/, in
-# cpu_gate_exclude.txt, or has a test that skipped for want of gate_gpu.sh's
-# driver-run inputs; any of those makes the run exit 98, naming the file. A
-# tree with the scenario tests refuses to run there without COMPASS_GATE_INPUTS
-# and ATOMESH, as gate_cpu.sh does, and a skip whose reason names only inputs
-# the run set fails it with 92: that test had them and still did not run. In the
+# cpu_gate_exclude.txt, or has a test that skipped for want of a driver or of
+# gate_gpu.sh's driver-run inputs; any of those makes the run exit 98, naming
+# the file. A tree with the scenario tests refuses to run there without
+# COMPASS_GATE_INPUTS and ATOMESH, as gate_cpu.sh does, and a skip whose reason
+# names only inputs the run set fails it with 92: that test had them and still
+# did not run. In the
 # GPU container every selected file runs but those under tests/plugin/, those
 # gpu_gate_skip.txt leaves out on the target, and, where it says the target's
 # nodes hold no driver-run inputs, those with a capability-marked case, which
@@ -291,15 +292,17 @@ for line in sys.stdin:
     else
         # CUT matches each input this run set: in the CPU container, a skip
         # whose reason names none but those had its inputs and fails the run.
-        CUT=
+        # One whose reason, past the path, names a driver did not have it there.
+        CUT= MISS=$COMPASS_DRIVER_RUN_SKIP
+        [ -n "$GPU" ] || MISS+='|^SKIPPED \S+ \S+ .*\bdriver\b'
         if [ -z "$GPU" ] && [ "${#GATE_INPUTS[@]}" -gt 0 ]; then
             CUT="$(IFS='|'; printf '%s' "${GATE_INPUTS[*]}")|needs atomesh|atomesh on PATH"
         fi
         while IFS= read -r f; do
-            NEED+=("$f: a test skipped for want of gate_gpu.sh's driver-run inputs")
-        done < <(sed -E "${CUT:+s/$CUT/<set>/g}" "$LOG" | grep -E "$COMPASS_DRIVER_RUN_SKIP" | skipped)
+            NEED+=("$f: a test skipped for want of a driver or of gate_gpu.sh's driver-run inputs")
+        done < <(sed -E "${CUT:+s/$CUT/<set>/g}" "$LOG" | grep -E "$MISS" | skipped)
         HAD=$(sed -E "${CUT:+s/$CUT/<set>/g}" "$LOG" | grep -E '^SKIPPED .*<set>' |
-            grep -vE "$COMPASS_DRIVER_RUN_SKIP" | skipped)
+            grep -vE "$MISS" | skipped)
         [ -z "$HAD" ] || finish 92 "$(tr '\n' ' ' <<<"$HAD")skipped with the inputs COMPASS_GATE_INPUTS sets; see the SKIPPED lines above"
     fi
 fi
