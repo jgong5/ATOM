@@ -25,9 +25,11 @@ import pytest
 import compass.engines
 from compass.core import clock_transport, recording, runfile
 from compass.core.clock import NER, TAR, LpId
+from compass.core.clock_transport.stream import _SocketSlot
 from compass.core.step_table import CONFIGURATION_PREFIX
 from compass.engines.atom import run as compass_run
 from compass.tools import authority as authority_tool
+from tests.compass.held_ports import held_ports
 
 HERE = Path(__file__).resolve().parent
 INF = math.inf
@@ -116,3 +118,58 @@ def test_the_authority_tool_serves_l0s_recorder_until_the_finish(tmp_path, monke
     assert rows[0] == CONFIGURATION_PREFIX + header
     assert sorted(r.split()[0] for r in rows[1:]) == ["engine", "frontend", "traffic"]
     assert not (tmp_path / compass_run.SUMMARY_FILE).exists()
+
+
+@pytest.mark.parametrize("select", [False, True])
+@pytest.mark.parametrize("taken", [True, False])
+def test_serve_returns_once_the_last_replies_are_sent_or_their_time_is_up(
+    tmp_path, monkeypatch, select, taken
+):
+    """The finish's replies held on their way to the sockets: `serve` returns
+    after they are `taken`, and also where one never is."""
+    run = _run(tmp_path, client_runs=1, **{runfile.SELECT_SERVE: select})
+    table = compass.engines.topology(run)
+    ca = recording.RecordingAuthority(run, *table, runfile.configuration(run))
+    put, take, sent = _SocketSlot.put, threading.Event(), []
+
+    def held(slot, frame):
+        last = ca.done.is_set() and frame is not None
+        if last:
+            assert take.wait(30)
+        put(slot, frame)
+        if last:
+            sent.append(slot)
+
+    monkeypatch.setattr(_SocketSlot, "put", held)
+    if not taken:
+        monkeypatch.setattr(recording, "LAST_REPLIES_S", 0.2)
+    with held_ports(1) as [port]:
+        endpoint = f"tcp://127.0.0.1:{port}"
+        serving = threading.Thread(
+            target=recording.serve, args=(ca, endpoint), daemon=True
+        )
+        serving.start()
+        deadline, conns = time.monotonic() + 10, []
+        for lp in (TRAFFIC, FRONTEND, ENGINE):
+            while True:
+                try:
+                    conns.append(clock_transport.connect(lp, endpoint))
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, "no authority in 10 seconds"
+                    time.sleep(0.05)
+        try:
+            for conn in conns:
+                conn.send((NER, INF, [], INF))
+            assert ca.done.wait(10)
+            serving.join(1 if taken else 10)
+            assert serving.is_alive() == taken and not sent
+        finally:
+            take.set()
+        serving.join(10)
+        assert not serving.is_alive()
+        if taken:
+            assert len(sent) == 3, "serve returned before the last reply was sent"
+        assert [conn.recv()[0] for conn in conns] == [INF] * 3
+        for conn in conns:
+            conn.close()

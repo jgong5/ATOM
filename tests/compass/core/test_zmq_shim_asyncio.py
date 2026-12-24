@@ -8,6 +8,7 @@ poller wait on the LP clock, as vLLM's API server reads its engines' output."""
 import asyncio
 import math
 import os
+import signal
 import threading
 import time
 import uuid
@@ -25,6 +26,23 @@ from tests.compass.clock.test_lp_runtime import FakeConn
 
 FRONTEND, ENGINE = LpId("frontend"), LpId("engine")
 REQ, OUT = "frontend->engine:request#dp0", "engine->frontend:output#dp0"
+
+
+@pytest.fixture(autouse=True)
+def _bound():
+    """Fails a test still running after 60 s, from outside its event loop, and
+    again every 10 s: on its way out of the first failure `asyncio.run` waits
+    for a read that swallows its cancel, then `ctx.term` for that read's open
+    socket, and only another failure ends each wait."""
+
+    def hung(*_):
+        pytest.fail("still running after its 60 s bound")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.setitimer(signal.ITIMER_REAL, 60, 10)
+    yield
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    signal.signal(signal.SIGALRM, previous)
 
 
 def test_without_a_runtime_the_asyncio_names_are_pyzmqs():
@@ -178,10 +196,7 @@ def _closing(monkeypatch, conn, case):
         try:
             pull.connect(out_addr)
             assert isinstance(pull, clock.AsyncWrappedSocket) and pull in rt.wakes
-            async with asyncio.timeout(30) as bound:
-                result = await case(pull, rt)
-            assert not bound.expired()  # a case may catch the bound's own cancel
-            return result
+            return await case(pull, rt)
         finally:
             pull.close(linger=0)  # `ctx.term` blocks while it is open
 
