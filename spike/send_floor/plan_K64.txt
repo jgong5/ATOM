@@ -1,7 +1,7 @@
-# K: MiniMax-M3.1-Flash 1P1D (PP4 prefill) c64 on K2's recipe (cell M31K2). Round 2 runs its settings in the reverse order.
-M31K2 c64 default K_c64_default_r1 21600
-M31K2 c64 send-floor K_c64_send-floor_r1 21600
-M31K2 c64 pp-quiet K_c64_pp-quiet_r1 21600
-M31K2 c64 pp-quiet K_c64_pp-quiet_r2 21600
-M31K2 c64 send-floor K_c64_send-floor_r2 21600
-M31K2 c64 default K_c64_default_r2 21600
+# K: MiniMax-M3.1-Flash 1P1D (PP4 prefill) c64 on K2's recipe (cell K2S). Round 2 runs its settings in the reverse order.
+K2S c64 default K_c64_default_r1 21600
+K2S c64 send-floor K_c64_send-floor_r1 21600
+K2S c64 pp-quiet K_c64_pp-quiet_r1 21600
+K2S c64 pp-quiet K_c64_pp-quiet_r2 21600
+K2S c64 send-floor K_c64_send-floor_r2 21600
+K2S c64 default K_c64_default_r2 21600

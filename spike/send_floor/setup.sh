@@ -2,7 +2,7 @@
 # setup.sh STAGE: on an AAC node under our lease, pinned to its CPUs, what lane.sh runs, under #4921's layout on the
 # node's NVMe (B=/tmp/xingjche_spk/4921, a link to it): stage.sh's STAGE/tree.tar as B/tree/N (N default s5463: the
 # measured commit with #4921's spike/ and this spike's laid over it, untracked); B/in_N, links to #4921's B/in but laws/,
-# plus STAGE/m31pd and STAGE/k2 (K2's inputs, when staged); in the untimed container xingjche_5463_setup, the law sets
+# plus STAGE/m31pd, STAGE/k2 (K2's inputs, when staged) and K2PKG (K2's input package, when given) as k2pkg; in the untimed container xingjche_5463_setup, the law sets
 # re-keyed by LAWS (default spike/send_floor/laws.sh; spike/send_floor/k2laws.sh for K2's store) and the router built
 # from the tree as B/build/atomesh_N. Each step skips what exists. Log B/setup5463.log.
 set -u
@@ -25,6 +25,7 @@ if [ ! -d $B/in_$N ]; then
   for x in $B/in/*; do [ "$(basename $x)" = laws ] || ln -s $S/4921/in/$(basename $x) $B/in_$N/; done
   cp -a $STAGE/m31pd $B/in_$N/m31pd && log "in_$N linked, m31pd copied"
   [ ! -d $STAGE/k2 ] || { cp -a $STAGE/k2 $B/in_$N/k2 && log "k2 copied"; }
+  [ -z "${K2PKG:-}" ] || { cp -a "$K2PKG" $B/in_$N/k2pkg && log "K2's input package $K2PKG copied"; }
 fi
 IMG=$IMG bash $HOME/aacspk/ctr.sh $CTR 4921 >> $B/setup5463.log 2>&1 || { log "container failed"; exit 1; }
 T=$S/4921/tree/$N/ATOM
