@@ -68,14 +68,49 @@ its container's `/dev/shm` holds more than docker's 64 MiB default
 (`mvp_env.sh` starts it with 4 GiB).
 
 The worker serves an eager engine over one pipeline stage with no drafter,
-priced by the step roofline alone, and refuses any other: PP above 1, CUDA
-graphs, speculative decoding, a run file whose backend is priced from a profile,
-a run file that marks refused steps (`on_refusal` other than `abort`), and a
-model with a layer the step roofline does not match, named by its class. The
+priced by the step roofline alone, one instance or a prefill and a decode one, and
+refuses any other: PP above 1, CUDA graphs, speculative decoding, a run file whose
+backend is priced from a profile, a run file that marks refused steps
+(`on_refusal` other than `abort`), and a model with a layer the step roofline does not match, named by its class. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), the send floor, and a
 `host` entry the renderer's jobs would not charge: a list of them, a key other
 than `key` and `tokenizer`, or an `encode_batch` or `segment` term.
+
+## Prefill-decode
+
+A run whose file states `router_s` serves one prefill and one decode instance behind
+atomesh, over MoRI-IO's READ mode. Each `vllm serve` takes the real run's connector
+arguments, `kv_role` `kv_producer` on prefill and `kv_consumer` on decode:
+
+    vllm serve Qwen/Qwen3-8B --worker-cls compass.engines.vllm.runner.Worker \
+        --enforce-eager --kv-transfer-config '{"kv_connector": "MoRIIOConnector",
+        "kv_role": "kv_producer", "kv_connector_extra_config": {"read_mode": true}}'
+
+and atomesh `--pd-disaggregation --backend vllm --vllm-kv-connector moriio-read`.
+Beside a one-instance run's keys, the run file states:
+
+| Key | Value |
+|---|---|
+| `router_s`, `router_in_s` | the router's hops; with `router_in_s`, atomesh is LP `router` |
+| `kv_link` | the machine spec's link the reads move on, `intra_node` or `inter_node` |
+| `kv_write_req_s` | the hop of a decode rank's `kv_read_done` notice |
+| `kv_read_done_address` | `tcp://host:port`; decode rank d and prefill rank p meet at `port` + d x (prefill DP width) + p |
+| `prefill_data_parallel_size`, `decode_data_parallel_size` | each side's DP width; one not stated is `data_parallel_size`, else 1 |
+| `decode_hops` | the decode side's `ipc_s`, `ipc_out_s` and `stream_s` |
+
+vLLM's own MoRI-IO scheduler runs on both sides, and no KV moves (`kv.py`). A decode
+step's reads start together, at the step's dispatch or the last read's end, the
+later, each at the link's latency and bandwidth. The step starts at their last end or
+the end of the step before, the later. At TP1 without DP vLLM runs the worker in the
+engine core, so the reads hold the engine core too. Prefill keeps a request's blocks
+until its `kv_read_done` arrives, and reports it sent with the first step that ends
+at or after that.
+
+A prefill-decode run refuses WRITE mode, another connector, a side served at a DP width
+other than the run file's, unequal TP widths, `COMPASS_KV_CALL_LAW`, and a link
+that states `serve_*` fields or `nic_bandwidth_bytes_per_s`, which are fitted to
+ATOM's transfers.
 
 ## The topology
 
@@ -84,6 +119,9 @@ server) and `engine`, or `engine-dp<r>` per rank and `coordinator` at
 `data_parallel_size` 2 and above. TP workers belong to their engine core's LP. A
 dense model's DP ranks step on their own, so no LP has members. Each hop's
 lookahead is the run file's `admission_s`, `ipc_s`, `ipc_out_s` or `stream_s`.
+On a prefill-decode run each deployment's LPs end in its side, `frontend-P` or
+`engine-dp0-D`, traffic reaches them through the router's channels, and each decode
+rank has a `kv_read_done` channel to each prefill rank.
 
 ## Checking the clock hooks
 
