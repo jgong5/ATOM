@@ -1089,9 +1089,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         return clock.WrappedSocket(rt, raw, ours[0].name)
 
     def bind_block_manager(self, block_manager) -> None:
-        """Prefill under early handoff: Mooncake's rule is bounded by what the
-        allocator can hand out, its usable pages and its live state slots, as
-        Mooncake's producer bounds it (`bind_block_manager`)."""
+        """This engine's prompt ceiling written for sizing
+        (`overrides.write_ceiling`). Prefill under early handoff: Mooncake's
+        rule is bounded by what the allocator can hand out, its usable pages
+        and its live state slots, as Mooncake's producer bounds it
+        (`bind_block_manager`)."""
+        from compass.engines.atom.runner.overrides import write_ceiling
+
+        write_ceiling(block_manager, "P" if self.is_producer else "D")
         if self._answers is None:
             return
         self._pool_pages = int(block_manager.kv.num_usable_blocks)

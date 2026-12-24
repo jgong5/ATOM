@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """A start's size record: each rank's KV pool, and under a sizing probe its
-side's designed steps priced by the backend its run installed.
+side's designed steps priced by the backend its run installed; and each
+engine's prompt ceiling, written when ATOM's scheduler binds its block manager
+to the simulated connector.
 
 The runner is `NonAllocatingRunner` over a stand-in for ATOM's
 `get_num_blocks`, which keeps its plan and replies, with the step-stub
@@ -19,12 +21,15 @@ from test_dp_step_max import Recording, dp2  # noqa: F401 - dp2 is a fixture
 from test_memory_readings import CONFIG_JSON, DOCUMENT, readings_at
 from transformers import PretrainedConfig
 
+from atom.model_engine.block_manager import BlockManager
 from atom.model_ops.attentions.pool_layout.sub_pool_spec import PoolPlan
 from compass.cost.resolver import CostRefused, Refusal
 from compass.cost.shape import RequestShape
 from compass.cost.spec import MachineSpec
 from compass.engines.atom import run
+from compass.engines.atom.kv.connector import SimulatedKVConnectorScheduler
 from compass.engines.atom.runner.overrides import (
+    CEILING_RECORD,
     SIZE_PROBE,
     NonAllocatingRunner,
     designed_prices,
@@ -244,3 +249,23 @@ def test_a_refused_view_names_its_step_in_the_record(tmp_path, monkeypatch, read
         "context": 50,
         "refused": "cost:narrow: over two rows",
     }
+
+
+@pytest.mark.parametrize("dcp", [1, 2])
+def test_an_engine_s_prompt_ceiling_is_its_block_manager_s_max_pool_tokens(
+    tmp_path, monkeypatch, dcp
+):
+    monkeypatch.setenv(run.NOW_ENV, str(tmp_path / "now-engine-D.dp0.bin"))
+    config = MockConfig(
+        num_kvcache_blocks=10, kv_cache_block_size=16, decode_context_parallel_size=dcp
+    )
+    manager = BlockManager(config)
+    scheduler = object.__new__(SimulatedKVConnectorScheduler)
+    scheduler.is_producer, scheduler._answers = False, None
+
+    scheduler.bind_block_manager(manager)
+
+    written = json.loads((tmp_path / f"now-engine-D.dp0{CEILING_RECORD}").read_text())
+    assert written == {"side": "D", "max_pool_tokens": manager.max_pool_tokens}
+    # Token by token over the DCP ranks, each holds a share of a prompt.
+    assert written["max_pool_tokens"] == manager.kv.num_usable_blocks * 16 * dcp

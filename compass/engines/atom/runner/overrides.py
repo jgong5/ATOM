@@ -2213,6 +2213,26 @@ def write_size_record(runner: Any, reply: dict) -> None:
     write_whole(path, json.dumps(record))
 
 
+#: An engine's prompt ceiling, its clock file (`run.NOW_ENV`) in the start's
+#: directory with this suffix.
+CEILING_RECORD = ".ceiling.json"
+
+
+def write_ceiling(block_manager: Any, side: str) -> None:
+    """Write this engine's prompt ceiling (`CEILING_RECORD`) on a simulated
+    engine, one whose clock file `run.NOW_ENV` names: its P/D `side` and its
+    scheduler's `block_manager`'s ``max_pool_tokens``, the longest prompt
+    ATOM's frontend takes from it, which its READY reports."""
+    from compass.core.recording import write_whole
+    from compass.engines.atom import run
+
+    if run.NOW_ENV not in os.environ:
+        return
+    record = {"side": side, "max_pool_tokens": block_manager.max_pool_tokens}
+    now = Path(os.environ[run.NOW_ENV])
+    write_whole(now.with_suffix(CEILING_RECORD), json.dumps(record))
+
+
 def designed_prices(
     runner: Any, backend: CostBackend, side: str | None, workload: dict
 ) -> dict[str, list[dict]]:

@@ -1,20 +1,26 @@
 # SPDX-License-Identifier: MIT
 """Each side's sizing inputs, read from a 1P1D start's directory, the recipe
-and one transfer's price; and the backtest's own start of a shape pair.
+and one transfer's price; each side's prompt ceiling against the lanes'
+longest prompt; and the backtest's own start of a shape pair.
 
 A start's directory is written here as a start leaves it: each rank's size
-record, TP rank 0 of the prefill's planned transfer (`run.publish_transfer`)
-and the run file, its machine spec the MI355X datasheet's over the tree's
-``crs005-013-ionic`` network file."""
+record, each engine's prompt ceiling, TP rank 0 of the prefill's planned
+transfer (`run.publish_transfer`) and the run file, its machine spec the
+MI355X datasheet's over the tree's ``crs005-013-ionic`` network file."""
 
 import json
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_mooncake_store_pp import _pp_entry
 
 import compass.cost
+from atom.entrypoints.openai.api_server import (
+    ContextLengthError,
+    _validate_pool_capacity,
+)
 from compass.cost import node
 from compass.cost.artifacts import ArtifactStore
 from compass.cost.kv_transfer import Scope, TransferModel
@@ -22,8 +28,14 @@ from compass.cost.records import RUN_FILE
 from compass.cost.spec.fit_device import compose
 from compass.engines.atom import run
 from compass.engines.atom.advice import check
-from compass.engines.atom.advice.size_inputs import SizeRefusal, inputs, start
-from compass.engines.atom.runner.overrides import SIZE_PROBE
+from compass.engines.atom.advice.size_inputs import (
+    SizeRefusal,
+    check_ceilings,
+    inputs,
+    start,
+)
+from compass.engines.atom.runner.overrides import CEILING_RECORD, SIZE_PROBE
+from compass.tools.advice import __main__ as advice
 
 NETWORK = Path(compass.cost.__file__).parent / "networks" / "crs005-013-ionic.json"
 MACHINE = {"device": "mi355x", "ptl": "disabled", "network": str(NETWORK)}
@@ -96,12 +108,16 @@ def rank(side, steps=None, stage=0, dp_rank=0, tp_rank=0, dp=1, **more):
 
 def written(at: Path, records, planned) -> Path:
     """A start's directory as its ranks write it: each record beside its
-    engine's clock file, each prefill stage's planned block and slot
+    engine's clock file, and there its engine's prompt ceiling, its blocks'
+    tokens times its DCP width; each prefill stage's planned block and slot
     (`planned`, by stage) beside its TP rank 0's, and the run file."""
     at.mkdir()
     for r in records:
         clock = f"now-engine-{r['side']}-pp{r['stage']}.dp{r['dp_rank']}"
         (at / f"{clock}.{r['tp_rank']}.size.json").write_text(json.dumps(r))
+        held = r["blocks"] * r["block_size"] * r["dcp"]
+        ceiling = {"side": r["side"], "max_pool_tokens": held}
+        (at / f"{clock}{CEILING_RECORD}").write_text(json.dumps(ceiling))
     for stage, (block, slot) in planned.items():
         planned_at = run._block_file(at / f"now-engine-P-pp{stage}.dp0.bin")
         run.publish_transfer(planned_at, block, 1, slot, slot_after_blocks=True)
@@ -315,3 +331,55 @@ def test_each_missing_input_is_refused_naming_its_side_arguments_and_input(
     args = " ".join(pd["instances"][side]["args"])
     with pytest.raises(SizeRefusal, match=f"^{side} side {args}: {said}"):
         inputs(at, machine, candidate, pd, [])
+
+
+def atom_s_line(prompt: int, ceiling: int) -> str:
+    """What ATOM's frontend answers a `prompt`-token prompt with on a pool
+    holding at most `ceiling` tokens."""
+    with pytest.raises(ContextLengthError) as refused:
+        _validate_pool_capacity(prompt, ceiling)
+    return str(refused.value)
+
+
+def test_a_side_whose_least_engine_ceiling_is_below_the_prompt_refuses_with_atom_s_line(
+    tmp_path,
+):
+    # A DP-2 decode whose DP rank 1 holds 900 blocks of 16 tokens.
+    records = [
+        rank("P", chunks()),
+        rank("D", rows(), dp=2),
+        rank("D", rows(), dp=2, dp_rank=1, blocks=900),
+    ]
+    at = written(tmp_path / "s", records, {0: (4096, 512)})
+    pd = point(decode=DP2 + ACCEPTED)
+    check_ceilings(at, pd, 900 * 16)
+    args = " ".join(pd["instances"]["decode"]["args"])
+    said = f"decode side {args}: prompt ceiling: {atom_s_line(14401, 14400)}"
+    with pytest.raises(SizeRefusal) as refused:
+        check_ceilings(at, pd, 900 * 16 + 1)
+    assert str(refused.value) == said
+    assert "14400" in said and "14401" in said
+    (tmp_path / "none").mkdir()
+    with pytest.raises(SizeRefusal, match="^prefill side .*: prompt ceiling: the start"):
+        check_ceilings(tmp_path / "none", pd, 1)
+
+
+def test_sizing_refuses_a_pair_whose_instance_cannot_hold_the_lanes_longest_prompt(
+    tmp_path,
+):
+    # Each side holds 1000 blocks of 16 tokens; a warm-up request sends 16001.
+    sent = [SimpleNamespace(request=SimpleNamespace(isl=n)) for n in (16001, 9)]
+    pd = point(counts=None, concurrency=8)
+    expansion = {
+        "candidates": [{"name": "pd"}],
+        "points": [pd],
+        "machine": MACHINE,
+        "workload": {"traces": "traces.jsonl"},
+    }
+    start = {"state": "searchable", "start": str(started(tmp_path / "s"))}
+    found = {"pd": {"state": "searchable", "points": {"pd-c8": start}}}
+
+    assert advice._searches(expansion, found, {8: SimpleNamespace(events=sent)}) == {}
+    args = " ".join(PREFILL)
+    said = f"prefill side {args}: prompt ceiling: {atom_s_line(16001, 16000)}"
+    assert found["pd"] == {"state": "refused", "why": [said], "made_by": [], "points": {}}
