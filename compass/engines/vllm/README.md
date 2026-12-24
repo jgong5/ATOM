@@ -111,10 +111,11 @@ request's blocks until its `kv_read_done` arrives, and reports it sent with the 
 step that ends at or after that.
 
 A prefill-decode run refuses WRITE mode, another connector, a side served at a DP width
-other than the run file's, unequal TP widths, `COMPASS_KV_CALL_LAW`, and a link
-that states `serve_*` fields or `nic_bandwidth_bytes_per_s`, which are fitted to
-ATOM's transfers. `vllm serve` refuses each of these before it loads the model, except
-unequal TP widths: no server knows the other side's until a decode step reads from it.
+other than the run file's, unequal TP widths, `COMPASS_KV_CALL_LAW`, a
+`kv_read_done_address` of port 0, and a link that states `serve_*` fields or
+`nic_bandwidth_bytes_per_s`, which are fitted to ATOM's transfers. `vllm serve`
+refuses each of these before it loads the model, except unequal TP widths: no server
+knows the other side's until a decode step reads from it.
 
 ## The topology
 

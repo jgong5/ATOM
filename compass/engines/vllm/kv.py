@@ -168,6 +168,11 @@ def link_model(run: dict) -> TransferModel:
 def pair_address(run: dict, pair: int) -> str:
     """The address rank pair `pair` meets at, pairs in decode rank order."""
     head, _, port = run[ADDRESS].rpartition(":")
+    # Port 0 binds a port the other side does not know: no notice arrives.
+    if int(port) < 1:
+        raise ValueError(
+            f"{ADDRESS} is {run[ADDRESS]!r}, not tcp://host:port with a port from 1"
+        )
     return f"{head}:{int(port) + pair}"
 
 
