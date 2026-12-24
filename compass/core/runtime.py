@@ -308,6 +308,8 @@ class LPRuntime:
         # Whether the ``+inf`` grant was a stop's (`Released.stopped`): the run
         # ended where a signal found it, not at the finish, where every LP waits.
         self.stop_ended = False
+        # The error that ended the run at a TAR (`_ca_call`) or that a stop met.
+        self._lost: Exception | None = None
         # Stamped frames a stop's ``+inf`` grant left unreleased, read before
         # or after it, as ``(channel, seq, arrival)``: each sender logged its
         # send with a request that reached the authority after the stop had
@@ -801,8 +803,13 @@ class LPRuntime:
                 f"{kind}({t}) between the DP state sync and the forward dispatch; "
                 "a member's park is its last clock call there"
             )
-        self._ca_send(kind, t, t_daemon, rounds=rounds)
-        return self.conn.recv()
+        try:
+            self._ca_send(kind, t, t_daemon, rounds=rounds)
+            return self.conn.recv()
+        except Exception as e:  # ends the run, as in `take_grant`
+            self.end_run()
+            self._lost = e
+            raise
 
     def _ca_send(
         self, kind: str, t: float, t_daemon: float, ahead: bool = False, rounds=()
