@@ -6,7 +6,8 @@
 # entry STORE_ENTRY when set, P then on the Store (ATOM_KV_OFFLOAD=mooncake_store); then client.sh's
 # agentx client at concurrency C for D seconds through the router, stopped by the client, the tree's
 # compass-harness installed into the client's Python. Logs OUT.run.log, OUT.client.log. From #5075's
-# aac/sim.sh and DSV41_MI355.md's Cell B simulation. Exit: the client's status, else the run's.
+# aac/sim.sh and DSV41_MI355.md's Cell B simulation. P_MONO, PARAMS and SEED (deploy.sh's router seed) as below.
+# Exit: the client's status, else the run's.
 set -u
 B=$(cd "$(dirname "$0")/.." && pwd)
 . "$B/args.sh"
@@ -15,16 +16,25 @@ OUT=$1 C=$2 D=$3
 : "${T:?T, the tree}" "${S:?S, the store}"
 export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
 export "${ENGINE_ENV[@]}" ATOM_ENABLE_METRICS_DEVICE_TIMER=0 PYTHONPATH=$T
+# the pair's run switches (pd.json) and the params its fits made (PARAMS, write_pair.py's switches), as the pair's
+# calibration states them for every simulated run of it
+PARAMS=${PARAMS:-$H/agent_team/5384/pair/fits/pair/params}
+while read -r kv; do export "$kv"; done < <(python3 -c 'import json, sys
+for k, v in json.load(open(sys.argv[1]))["run_switches"].items(): print(f"{k}={v}")' "$B/pd.json")
+export COMPASS_HTTP_ADMIT=$PARAMS/admit.json COMPASS_HARNESS_AIPERF_START=$PARAMS/aiperf_start.json \
+    COMPASS_P_WAKE=$PARAMS/p_wake.json
 FLAGS=(--op-graph --device mi355x --ptl disabled --store "$S" --on-refusal "${ON_REFUSAL:-abort}" --kv-over-network
     --network "${NETWORK:-nic-400g}")
 [ -z "${HOST_P:-}" ] || FLAGS+=(--host-laws "$HOST_P")
 [ -z "${HOST_D:-}" ] || FLAGS+=(--host-laws "$HOST_D")
 POWN=()
+# P_MONO: P's ATOM_MONO_ENABLE (the reals' P ran 0), D keeps ENGINE_ENV's
+[ -z "${P_MONO:-}" ] || POWN+=(--env "ATOM_MONO_ENABLE=$P_MONO")
 if [ -n "${STORE_ENTRY:-}" ]; then
     FLAGS+=(--mooncake-store "$STORE_ENTRY")
     # LP mooncake_store plays the master: the addresses are the config's, and nothing listens there
     X='{"mooncake_store.protocol":"rdma","mooncake_store.master":"127.0.0.1:25551","mooncake_store.metadata":"http://127.0.0.1:25580/metadata"}'
-    POWN=(--env ATOM_KV_OFFLOAD=mooncake_store --env "ATOM_KV_OFFLOAD_EXTRA_CONFIG=$X")
+    POWN+=(--env ATOM_KV_OFFLOAD=mooncake_store --env "ATOM_KV_OFFLOAD_EXTRA_CONFIG=$X")
 fi
 cd /
 mkdir -p "${OUT%/*}"
