@@ -9,7 +9,7 @@ producer under DP attention, it marks an idle group's dummy step
 or off P/D, it does not.
 
 The run file is installed by `run.runner`: on Qwen3-0.6B's meta build at TP1
-(`qwen3_0_6b_config.json`) under `tests/compass/machines/mi308x-hjbog18.json`,
+(`qwen3_0_6b_config.json`) under `tests/compass/machines/mi308x-node1.json`,
 built in a process of its own because the driverless declarations are
 process-global, as `test_backend_step_roofline_mla` builds its models; and on
 the suite's 8B worker (`test_backend_step_linear._installed`) for the keys.
@@ -41,7 +41,7 @@ from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
-MI308X = TREE / "tests" / "compass" / "machines" / "mi308x-hjbog18.json"
+MI308X = TREE / "tests" / "compass" / "machines" / "mi308x-node1.json"
 #: The five run-file keys a run prices its steps from, as the refusal names them.
 FIVE = ("step_stub", "step_linear", "step_grid", "op_graph", "step_roofline")
 

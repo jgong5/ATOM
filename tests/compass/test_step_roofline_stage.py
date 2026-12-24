@@ -13,7 +13,7 @@ naming that backend.
 Each stage is built on the meta device in a process of its own, on a fake
 pipeline group standing at the stage's TP rank 0, as `test_run_modules_pp`
 builds one, and installed as `test_run_step_roofline_alone` installs the whole
-model, on `tests/compass/machines/mi308x-hjbog18.json`; the installed backend
+model, on `tests/compass/machines/mi308x-node1.json`; the installed backend
 comes back pickled. A stage's forward runs on a runner seated as the last
 stage, which sends on nothing, as `test_stage_price` seats one.
 """
@@ -43,7 +43,7 @@ from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
-MI308X = TREE / "tests" / "compass" / "machines" / "mi308x-hjbog18.json"
+MI308X = TREE / "tests" / "compass" / "machines" / "mi308x-node1.json"
 #: (pipeline width, TP width, stage) of each build: the whole model, then
 #: both stages at TP 1 and at TP 2.
 STAGES = [(1, 1, 0), (2, 1, 0), (2, 1, 1), (2, 2, 0), (2, 2, 1)]

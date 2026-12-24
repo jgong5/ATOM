@@ -14,7 +14,7 @@ from triton.backends import backends
 from compass.core import runfile
 from compass.engines.vllm import plugin
 
-MACHINE = Path(__file__).parents[1] / "machines" / "mi355x-gpu40.json"
+MACHINE = Path(__file__).parents[1] / "machines" / "mi355x-node1.json"
 
 
 def test_tritons_amd_driver_is_active_as_vllm_imports_its_platform(

@@ -135,7 +135,7 @@ KEY_OF: dict[Row, Key] = {
     ),
     Row.PROBE_RECORD: Key.of(
         Kind.PROBE_RECORD,
-        host="hjbog-srdc-18",
+        host="host-a",
         **keyed_platform(Kind.PROBE_RECORD, STATED),
     ),
     Row.STEP_GRID_BUNDLE: Key.of(

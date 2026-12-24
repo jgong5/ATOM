@@ -33,7 +33,7 @@ from compass.pricing.roofline.step_roofline import (
 )
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
-MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
+MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
 #: MiniMax-M3's published text config at its widths, cut to two layers that
 #: attend densely, each with a dense MLP. Its text config names no type and
 #: loads as Mixtral's.

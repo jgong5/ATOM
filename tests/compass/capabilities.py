@@ -26,7 +26,7 @@ ROOFLINE = "step_roofline"
 #: The machine a level-1 case is priced on: a pit2 MI355X's checked-in spec
 #: document, which states every field the roofline reads.
 ROOFLINE_MACHINE = json.loads(
-    (Path(__file__).parent / "machines" / "mi355x-gpu40.json").read_text()
+    (Path(__file__).parent / "machines" / "mi355x-node1.json").read_text()
 )
 
 

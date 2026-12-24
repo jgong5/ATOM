@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_drive_gpu import GPU45, SHOWHW
+from test_drive_gpu import MI355X_HW, SHOWHW
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/cctraces_sim.sh"
@@ -45,7 +45,7 @@ def test_a_process_on_a_middle_named_gpu_contaminates_the_cell(tmp_path):
 def test_hip_devices_4_and_5_are_read_as_the_rocm_smi_gpus_they_are(tmp_path):
     # On gpu-45 they are rocm-smi GPUs 7 and 4, so the process on GPU 5 is not
     # on the cell's GPUs.
-    fields = _cell(tmp_path, "4,5", GPU45)
+    fields = _cell(tmp_path, "4,5", MI355X_HW)
     assert fields["contaminated"] == "False", fields
     assert fields["gpu_before"] == fields["gpu_after"] == "", fields
 

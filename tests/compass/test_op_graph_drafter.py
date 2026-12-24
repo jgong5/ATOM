@@ -50,7 +50,7 @@ from compass.pricing.op.op_work import work
 
 CONFIG = pathlib.Path(__file__).with_name("qwen3_5_35b_a3b_fp8_config.json")
 CONFIG_ARCHITECTURES = json.loads(CONFIG.read_text())["architectures"]
-MACHINE = TREE / "tests" / "compass" / "machines" / "mi308x-hjbog39.json"
+MACHINE = TREE / "tests" / "compass" / "machines" / "mi308x-node2.json"
 ATTENTION = "aiter.unified_attention_with_output_base.default"
 #: The target's verify of its rows' drafts, from its verify head's ids.
 VERIFIER = "atom.model_ops.verify_ids:IdVerifier.launch"

@@ -538,7 +538,7 @@ def test_the_v41_flash_tp4_dspark_steps_price_target_and_draft_apart(built):
         assert 0 < seconds <= target[name] + draft[name]
 
 
-MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
+MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
 #: V4.1-Flash as its recipe serves it at DP4 on MI355X (`--enable-dp-attention
 #: -tp 4 --enable-expert-parallel`: four ranks, each at TP 1, EP4), built on
 #: gfx950's meta device, its walk's LM heads as JSON, under ATOM's default

@@ -60,8 +60,8 @@ BLOCK_SIZE = 64
 MAX_NUM_SEQS = 256
 MAX_MODEL_LEN = 32768
 
-#: The block counts this file produced on node 18, container
-#: `xiaobizh_n18`, 2026-09-22, pinned so that a term moving anywhere
+#: The block counts this file produced on an MI308X node,
+#: 2026-09-22, pinned so that a term moving anywhere
 #: upstream of it is a failure here rather than a different number nobody
 #: compared. The arithmetic behind them is ATOM's: this file adds none.
 EXPECTED_BLOCKS = {1: 46641, 2: 102152}

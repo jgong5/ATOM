@@ -67,7 +67,7 @@ def test_bound_at_another_devices_ratios_names_the_copy_it_read(monkeypatch, tmp
     monkeypatch.setattr(
         bound, "backends", lambda *a: machines.append(a[3]) or priced(*a)
     )
-    mi308x = json.loads((MACHINES / "mi308x-hjbog39.json").read_text())
+    mi308x = json.loads((MACHINES / "mi308x-node2.json").read_text())
 
     more = ["--ratios-from", "MI355X"]
     _main(monkeypatch, tmp_path, [rec], more=more, document=mi308x)

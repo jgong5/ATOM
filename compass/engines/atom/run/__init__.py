@@ -3159,7 +3159,7 @@ def _wake_before_pull(seconds: float) -> None:
     peer sits in that all_reduce with its pull already taken when another rank
     receives the request that wakes the group, and a request reaching it
     after that pull waits a whole step, while the 1.34 ms runs from the
-    waking rank's receive to the step's entry. wuhuikx/LLM-Booster#734 Cell B: the calibration
+    waking rank's receive to the step's entry. Cell B: the calibration
     records' short-burst onsets (cal b40, b48, pb64) all start with one rank's
     lone request beside its peer's DP dummy (34 ms), whose early return pulls
     the next batch; with the symmetric wait both ranks catch their first
@@ -3207,7 +3207,7 @@ P_WAKE_KEYS = ("probe_s", "phase2_s", "phase2_per_token_s")
 #: ``probe_s``: the prefillable probe's offset past the wake (a member back
 #: from its idle point, where a real one pulls the request);
 #: ``phase2_s`` + ``phase2_per_token_s`` x the prompt's tokens: Phase 2's lookup
-#: check's. ``dsv41_cal1``: wuhuikx/LLM-Booster#752 Cell B P (DP2, Mooncake Store), fitted on the
+#: check's. ``dsv41_cal1``: Cell B P (DP2, Mooncake Store), fitted on the
 #: CAL records' sleeping-group wakes of fresh requests holding a lookup (cal's
 #: c8-c64:600, sp, ldl2 and addp's pbadd; pbaddpf tools/pwfit.py), with the
 #: run's CAL lookup law (``lookup_s``: 0.372 ms + 2.25 us a 256-token key):
@@ -3278,7 +3278,7 @@ def _p_wake_tick(params: dict) -> None:
     `lookup_pending`). The lookup answers between the probe and Phase 2: the
     probe reports no prefill work, the rank no chunk cost, the delayer fires
     vacuously and sets no cost target, and Phase 2 admits the request whole
-    (wuhuikx/LLM-Booster#752 Cell B CAL: 116 of 121 such wakes, an odd prompt's first chunk never
+    (Cell B CAL: 116 of 121 such wakes, an odd prompt's first chunk never
     cut by the cost's integer truncation; `PrefillDelayer` reduces the costs
     as int64). A simulated tick runs at one instant, after the DP wake's
     wait, when the reply has long arrived, so every scan would see it answered.
@@ -4757,7 +4757,7 @@ def per_bytes(term: dict | None):
     """The bytes part of an ``http_intake`` or ``relay`` `term`, a function of
     n bytes: ``per_byte_s x n``, or with `KNOT_KEYS` ``per_byte_s x min(n,
     knot_bytes) + per_byte_hi_s x max(0, n - knot_bytes)``
-    (wuhuikx/LLM-Booster#752, GLM Cell B: decode's intake costs less a byte
+    (GLM Cell B: decode's intake costs less a byte
     above ~2 MB); None for no term."""
     if term is None:
         return None

@@ -25,7 +25,7 @@ from compass.cost.provenance import Method
 from compass.cost.spec import MachineSpec
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-HJBOG39 = ROOT / "tests" / "compass" / "machines" / "mi308x-hjbog39.json"
+MI308X = ROOT / "tests" / "compass" / "machines" / "mi308x-node2.json"
 SPEC_TERMS = ("capacity",)
 #: The terms the run's `memory_readings` entry gives, measured on any spec.
 ENTRY_TERMS = ("driver and collective reserve", "load residue", "persistent")
@@ -66,7 +66,7 @@ def test_a_spec_field_used_as_the_term_takes_its_method_from_its_origin(
 
 
 def test_per_field_origins_of_a_real_machine_file_decide_each_term(qwen):
-    spec = MachineSpec.from_mapping(json.loads(HJBOG39.read_text()))
+    spec = MachineSpec.from_mapping(json.loads(MI308X.read_text()))
     terms = _spec_terms(readings_at(spec, qwen, 1))
     assert {t.method for t in terms.values()} == {Method.MEASURED}
 

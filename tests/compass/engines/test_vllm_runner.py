@@ -17,7 +17,7 @@ import pytest
 from compass.core import runfile
 
 MACHINE = json.loads(
-    (Path(__file__).parents[1] / "machines" / "mi355x-gpu40.json").read_text()
+    (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
 #: The vLLM modules `runner` imports; a class it derives from is a plain one.
 VLLM = {

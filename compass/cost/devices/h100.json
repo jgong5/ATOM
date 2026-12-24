@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "h100",
   "provenance": {
-    "authored_by": "compass agent for jgong5",
+    "authored_by": "compass agent",
     "date": "2026-12-20",
     "origin": "datasheet",
     "origins": {

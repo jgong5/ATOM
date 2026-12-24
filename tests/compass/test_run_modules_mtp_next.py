@@ -13,7 +13,7 @@ Qwen3-Next-80B-A3B's config is its Hugging Face checkpoint's
 (`qwen3_next_80b_a3b_config.json`), MiMo-V2-Flash's too
 (`mimo_v2_flash_config.json`), its target cut to its first layer, full
 attention and a dense MLP, which the roofline prices. Each is
-built at TP 4 on `tests/compass/machines/mi355x-gpu40.json`, in a process of
+built at TP 4 on `tests/compass/machines/mi355x-node1.json`, in a process of
 its own, as `test_run_modules_mtp` builds its models.
 """
 

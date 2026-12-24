@@ -21,7 +21,7 @@ from compass.engines.sglang.memory import free_bytes
 ROOT = Path(__file__).resolve().parents[3]
 READINGS = ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json"
 MEMBER = "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json"
-MACHINE = ROOT / "tests/compass/machines/mi355x-gpu40.json"
+MACHINE = ROOT / "tests/compass/machines/mi355x-node1.json"
 
 
 def _readings():

@@ -468,7 +468,7 @@ def test_a_new_kind_loads_under_the_runs_readings_and_refuses_on_its_rows_cells(
             store.load(key, conditions=there, gates=GateState.of())
 
 
-@pytest.mark.parametrize("name", ["mi308x-hjbog18", "mi308x-hjbog39"])
+@pytest.mark.parametrize("name", ["mi308x-node1", "mi308x-node2"])
 def test_each_mi308x_spec_states_its_torch_and_the_runs_readings_take_it(
     tmp_path, name
 ):

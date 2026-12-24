@@ -1019,7 +1019,7 @@ def test_the_run_takes_its_readings_off_the_entry(tmp_path, monkeypatch):
 
 # --- the named result: an entry gives what the spec gave ---------------------
 
-#: Qwen3.8-27B at TP1 on node 18's MI308X, as one start read it, as a rank's member.
+#: Qwen3.8-27B at TP1 on an MI308X, as one start read it, as a rank's member.
 MI308X_READINGS = {
     "capacity_bytes": 206_141_652_992,
     "driver_and_collective_reserve_bytes": 1_249_902_592,
@@ -1030,7 +1030,7 @@ MI308X_READINGS = {
     "cudagraph_pool_bytes": None,
     "record": "sha256:f4951d84d5fd2b76c50c18c8234a1586fbeb5f0ee89897dc54f0c44f6bb1eb87",
 }
-#: The five readings the base read off `mi308x-hjbog18.json` for the same
+#: The five readings the base read off `mi308x-node1.json` for the same
 #: model and width, the meta build holding the start's parameter bytes.
 FROM_THE_SPEC = {
     "total": 206_141_652_992,
@@ -1042,7 +1042,7 @@ FROM_THE_SPEC = {
 
 
 def test_the_mi308x_entry_gives_the_readings_its_spec_gave():
-    path = CONFIG_JSON.parents[2] / "tests/compass/machines/mi308x-hjbog18.json"
+    path = CONFIG_JSON.parents[2] / "tests/compass/machines/mi308x-node1.json"
     spec = MachineSpec.from_mapping(json.loads(path.read_text()))
     entry = MemoryReadings.from_member(MI308X_READINGS, "memory_readings mi308x")
     model = ModelTerms.from_tree(

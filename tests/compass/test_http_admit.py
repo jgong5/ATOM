@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""``COMPASS_HTTP_ADMIT`` (wuhuikx/LLM-Booster#752): the prefill frontend's admit order.
+"""``COMPASS_HTTP_ADMIT``: the prefill frontend's admit order.
 
 The station's interpreter lock shared among the sections open at once
 (`SharedLock`: work-conserving fluid processor sharing), the open jobs' result
@@ -372,7 +372,7 @@ def test_without_loop_terms_a_relayed_response_charges_nothing(monkeypatch):
 
 
 def test_a_relayed_response_is_sent_whole_before_its_build_is_charged(monkeypatch):
-    # wuhuikx/LLM-Booster#752 IRS3 on loaded hosts: a response the socket did not take whole stays
+    # IRS3 on loaded hosts: a response the socket did not take whole stays
     # in the transport's buffer, and a charge that waits for a grant blocks the
     # loop thread, whose next poll phase alone would send the rest; the router
     # LP, which gives that grant only once it has the response, waits on it
@@ -481,7 +481,7 @@ def test_a_json_response_that_is_not_relayed_charges_nothing(monkeypatch):
     assert charged == [] and len(sent) == 2 and _relayed.stamped == []
 
 
-# ---- COMPASS_LP_PLACE (wuhuikx/LLM-Booster#752 IRSW3): placements and frame timers only at deterministic loop points ----
+# ---- COMPASS_LP_PLACE (IRSW3): placements and frame timers only at deterministic loop points ----
 
 
 @pytest.mark.parametrize(
@@ -591,7 +591,7 @@ def _race(monkeypatch, lp, job1_before_the_loop):
 
 
 def test_job_results_are_set_in_one_order_whatever_the_wall_under_lp_place(monkeypatch):
-    # wuhuikx/LLM-Booster#752 IRS hi c307 (g08 vs mi308-23, or one host at two loads): a job's
+    # IRS hi c307 (two hosts, or one at two loads): a job's
     # placement ran in whichever loop iteration took its thread's post, so its
     # result timer went before or after the same instant's other timers. Under
     # COMPASS_LP_PLACE the jobs are placed at the idle point only: one order.
@@ -703,7 +703,7 @@ def test_frames_timers_are_set_in_one_order_whatever_the_wall_under_lp_place():
 
 
 def test_a_trace_line_past_the_inf_grant_writes_inf(monkeypatch, tmp_path):
-    # wuhuikx/LLM-Booster#752 IRSW3 w1c16 (g08, mi308-18): past the run's +inf grant a frontend's
+    # IRSW3 w1c16 on two hosts: past the run's +inf grant a frontend's
     # teardown reached the idle point with COMPASS_STATION_TRACE=1; the trace
     # line's LP time is not finite (it raised OverflowError there, so that
     # frontend wrote no hand-in). Written as "inf"; a finite time as LP ns.

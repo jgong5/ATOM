@@ -92,7 +92,7 @@ def test_a_law_fitted_from_identity_s_record_loads_under_the_spec_it_ran_on(
     a = record(tmp_path / "a", 19, key=compass_run.host_key(r.config))
     run = drive.identity(a / "steps/dp0.engine.json", r.config.model, ["c"], (0,))
     (a / "run.json").write_text(json.dumps(run))
-    path, n39 = spec("mi308x-hjbog39")
+    path, n39 = spec("mi308x-node2")
     store, out = tmp_path / "store", tmp_path / "out"
     flags = [a, *clients(a), "--store", store, "--out", out]
     cli.main(["fit", "steps", "--backend", "step-linear", *map(str, flags)])

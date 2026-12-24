@@ -22,7 +22,7 @@ compass_enclosing_tree() {
 # answer is no whenever the script is invoked by path from inside a different
 # checkout.
 #
-# EXECUTED 2026-09-20: from /workspace/llm_infer_deploy_study/perf_modeling/ATOM
+# EXECUTED 2026-09-20: from another checkout
 # (HEAD 83daf636d, feature/atomcompass_new), running the p0 worktree's copy
 # `bash .../compass-worktrees/p0/scripts/compass/snapshot.sh <outdir>` wrote
 # compass-d78f3bbd3.tar stamped `commit: d78f3bbd3...`, exit 0, no warning. The

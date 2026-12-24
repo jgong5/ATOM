@@ -261,9 +261,7 @@ def test_parity_pd_holds_each_server_s_ports_and_the_ones_pd_sim_derives(tmp_pat
         f.chmod(0o755)
     import platforms
 
-    node18 = json.loads(
-        (TREE / "tests/compass/machines/mi308x-hjbog18.json").read_text()
-    )
+    node18 = json.loads((TREE / "tests/compass/machines/mi308x-node1.json").read_text())
     _, device, _, ptl = platforms.flags(tmp_path / "readings", node18, tmp_path)
     done = subprocess.run(
         ["bash", SCRIPTS / "parity_pd.sh", tmp_path / "out"],

@@ -183,8 +183,8 @@ def test_the_named_cards_ptl_state_is_recorded(planted, tmp_path):
     assert drive.identity(*served, ARGV, (7, 6))["ptl"] == "enabled"
 
 
-#: rocm-smi's listing of GPU 0 in compass-next:nightly-20261013 on mi355-gpu-45.
-GPU45_CARD = {
+#: rocm-smi's listing of GPU 0 in compass-next:nightly-20261013 on an MI355X node.
+MI355X_CARD = {
     "Card Series": "AMD Radeon Graphics",
     "Card Model": "0x75a3",
     "Card Vendor": "Advanced Micro Devices, Inc. [AMD/ATI]",
@@ -199,7 +199,7 @@ GPU45_CARD = {
 
 @pytest.mark.parametrize(
     "card, machine",
-    [(CARD, "mi308x-hjbog18"), (CARD, "mi308x-hjbog39"), (GPU45_CARD, "mi355x-gpu45")],
+    [(CARD, "mi308x-node1"), (CARD, "mi308x-node2"), (MI355X_CARD, "mi355x-node2")],
 )
 def test_each_machine_s_listing_names_the_device_its_spec_states(
     monkeypatch, card, machine
@@ -233,7 +233,7 @@ def test_each_gpu_names_its_card_s_bus_which_no_key_or_fit_reads(planted, tmp_pa
 def test_a_card_neither_its_series_nor_its_model_names_refuses_naming_both(
     monkeypatch,
 ):
-    card = {**GPU45_CARD, "Card Model": "0x75a0"}
+    card = {**MI355X_CARD, "Card Model": "0x75a0"}
     monkeypatch.setattr(node, "smi", lambda *args: json.dumps({"card3": card}))
     with pytest.raises(GpuRefusal) as refused:
         node._device((3,))

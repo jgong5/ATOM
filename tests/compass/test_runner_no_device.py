@@ -231,12 +231,12 @@ def test_a_host_start_refuses_what_it_holds_only_on_the_fp4_index_plane(
 
 #: A machine spec of each arch, as a run file states its machine.
 MACHINES = {
-    "gfx942": "mi308x-hjbog18.json",
-    "gfx950": "mi355x-crs005.json",
+    "gfx942": "mi308x-node1.json",
+    "gfx950": "mi355x-node3.json",
     "gfx1250": "mi455-a0.json",
 }
 #: What aiter's `mqa_logits_mxfp4_config` answered DeepSeek-V4's attention
-#: builder on one MI355X (pit2-p03-g08, nightly_202611151511's aiter, whose
+#: builder on one MI355X (nightly_202611151511's aiter, whose
 #: `_TILE` is 64), by `max_model_len` and `max_num_seqs`: its block table
 #: width. gfx1250's registry, in the same aiter's source, tiles each instance
 #: at 64 keys too, so it answers the same.

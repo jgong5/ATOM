@@ -29,7 +29,7 @@ from compass.tools.validate import project
 MACHINES = Path(__file__).resolve().parent / "machines"
 #: MI455's B0 spec is MI355X's probed ratios on MI455X's datasheet, for a
 #: device no engine has run on.
-MI355X, MI455 = (MACHINES / f"{name}.json" for name in ("mi355x-gpu45", "mi455-b0"))
+MI355X, MI455 = (MACHINES / f"{name}.json" for name in ("mi355x-node2", "mi455-b0"))
 #: What a spec at another device's ratios takes from that device's spec as it
 #: stands, no datasheet stating it.
 CARRIED = (
@@ -62,7 +62,7 @@ def test_bound_ratios_from_prices_records_at_the_other_devices_ratios(
     rec = ran(tmp_path / "rec", LINES[:3])
     reports = []
     monkeypatch.setattr(bound, "text", lambda r: reports.append(r) or "")
-    mi308x = MACHINES / "mi308x-hjbog39.json"
+    mi308x = MACHINES / "mi308x-node2.json"
     platforms.flags(tmp_path / "store", json.loads(mi308x.read_text()), tmp_path)
     mi355x = json.loads(MI355X.read_text())
     for more in ([], ["--ratios-from", "MI308X"]):

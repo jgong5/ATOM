@@ -15,11 +15,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 MACHINES = ROOT / "tests" / "compass" / "machines"
 #: Each committed spec, by file stem: the datasheet and the network it states.
 LAYERS = {
-    "mi308x-hjbog18": ("mi308x", "nic-400g"),
-    "mi308x-hjbog39": ("mi308x", "nic-400g"),
-    "mi355x-crs005": ("mi355x", "crs005-013-ionic"),
-    "mi355x-gpu40": ("mi355x", "nic-400g"),
-    "mi355x-gpu45": ("mi355x", "nic-400g"),
+    "mi308x-node1": ("mi308x", "nic-400g"),
+    "mi308x-node2": ("mi308x", "nic-400g"),
+    "mi355x-node3": ("mi355x", "ionic-400g"),
+    "mi355x-node1": ("mi355x", "nic-400g"),
+    "mi355x-node2": ("mi355x", "nic-400g"),
     "mi455-a0": ("mi455x-a0", "mi455x-scale-out"),
     "mi455-b0": ("mi455x-b0", "mi455x-scale-out"),
 }

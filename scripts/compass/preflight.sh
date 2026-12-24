@@ -22,7 +22,7 @@
 # when aiter is imported, and so does importing any ATOM module that imports
 # aiter at load time (atom.model_engine.model_runner, atom.model_ops.linear) -- so on
 # a wedged node a "CPU-only, no hardware" task that reaches the model layer hangs
-# too, and looks like a bug in the task. MEASURED 2026-09-23 on node 18: a bare
+# too, and looks like a bug in the task. MEASURED 2026-09-23 on an MI308X node: a bare
 # `import atom`, atom.config, compass, atom.model_engine.llm_engine and
 # atom.entrypoints.openai_server run no rocminfo.
 set -uo pipefail
@@ -31,9 +31,9 @@ RC=0
 
 # --- 0. D-state census -------------------------------------------------------
 # What this counts is whatever this PID namespace can see, which in a container
-# is not the node. MEASURED 2026-09-20T08:45Z on hjbog-srdc-39, the same second
+# is not the node. MEASURED 2026-09-20T08:45Z on an MI308X node, the same second
 # from both sides: the host had 10840 processes of which 2236 were in D state;
-# the jgong5_vllm container on it saw 3171 and 103. `docker inspect
+# a container on it saw 3171 and 103. `docker inspect
 # -f '{{.HostConfig.PidMode}}'` is empty, so the namespace is private and there
 # is no /host/proc bind-mount to look through. The container census sees 4.6% of
 # the D-state processes that are actually there.

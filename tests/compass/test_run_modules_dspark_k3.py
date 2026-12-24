@@ -30,7 +30,7 @@ from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import CONTEXT, Module, StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
-MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
+MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
 #: Kimi-K3-DSpark's published config (Inferact/Kimi-K3-DSpark), cut to two
 #: layers tapping the cut target's two.
 DRAFT = {

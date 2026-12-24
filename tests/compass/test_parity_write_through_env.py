@@ -24,9 +24,7 @@ from compass.engines.atom.parity import WRITE_THROUGH
 
 TREE = Path(__file__).resolve().parents[2]
 #: Node 18's MI308X, whose readings the parity scripts compose a machine from.
-NODE18 = json.loads(
-    (Path(__file__).parent / "machines/mi308x-hjbog18.json").read_text()
-)
+NODE18 = json.loads((Path(__file__).parent / "machines/mi308x-node1.json").read_text())
 
 
 @pytest.fixture(autouse=True)

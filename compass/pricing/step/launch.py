@@ -16,10 +16,10 @@ declares `SHORT`: log2 of `SHORT_REF` over an output prefill's tokens
 offers it to no held-out choice: the laws `SHORT_LAWS` name take it as a
 column, and no other law, nor `dummy`'s, does. Qwen3.8-Flash-Next's launch
 (TP1, eager prefill) runs longer the fewer tokens a prefill forward computes:
-on its step B calibration record (g40, 11-26) an output prefill's `W_launch`
+on its step B calibration record (11-26) an output prefill's `W_launch`
 label is 84.6 ms (p50) at 64 tokens or fewer on one row, 76-77 ms from 257 to
-2,048 tokens and 68 ms at 8k-16k, alike on its G0 smoke (g52), its JIT sweep
-(g53) and its c=1 and c=8 targets (g27). The law on ``(1, tokens, seqs)`` came
+2,048 tokens and 68 ms at 8k-16k, alike on its G0 smoke, its JIT sweep
+and its c=1 and c=8 targets. The law on ``(1, tokens, seqs)`` came
 out 69.6 ms flat, fitted by the 1,330 8k+ output prefills, and
 `step_linear_fit._jit` cut 26 of the 30 one-row ones of 64 tokens or fewer,
 and 41 of the 383 of 512 or fewer, as first-use JIT compiles. On the targets

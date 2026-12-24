@@ -33,7 +33,7 @@ from compass.engines.atom.run.step_grid import BUCKETS
 from compass.engines.atom.runner.overrides import ADMISSION_IN_E, HostDeviceRecurrence
 
 LAWS = TREE / "scripts" / "compass" / "laws"
-MACHINE = Path(__file__).resolve().parent / "machines" / "mi355x-crs005.json"
+MACHINE = Path(__file__).resolve().parent / "machines" / "mi355x-node3.json"
 MTP = {
     "tp8-mtp3": "deepseek-v4-pro-tp8-mtp3-mi355x-crs005-{}.json.xz",
     "dpa8-mtp1": "deepseek-v4-pro-dpa8-mtp1-mi355x-crs005-{}.json.xz",

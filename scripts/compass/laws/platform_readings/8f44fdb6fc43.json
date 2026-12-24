@@ -144,7 +144,7 @@
     "p90": 4.8811719701413954e-05
    }
   },
-  "notes": "folded from the probe records of crsuse2-m2m-v3-005 as fc8520e4b8e5, mi355-gpu-40 as aa205c8060b2"
+  "notes": "folded from the probe records of two nodes, fc8520e4b8e5 and aa205c8060b2"
  },
  "device.compute.attainable_flops.bf16": 1599694369898335.0,
  "device.compute.attainable_flops.fp4": 5532301448702806.0,

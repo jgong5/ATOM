@@ -63,8 +63,8 @@ from compass.tools import cli
 ROOT = Path(__file__).resolve().parents[2] / "scripts" / "compass"
 MACHINES = Path(__file__).resolve().parent / "machines"
 LAW = read_json(ROOT / "laws" / "qwen3.8-27b-tp1-mi308x-ptl-disabled-661ef7661.json.xz")
-N18 = json.loads((MACHINES / "mi308x-hjbog18.json").read_text())
-N39 = json.loads((MACHINES / "mi308x-hjbog39.json").read_text())
+N18 = json.loads((MACHINES / "mi308x-node1.json").read_text())
+N39 = json.loads((MACHINES / "mi308x-node2.json").read_text())
 #: The law at the test deployment's engine config, which `_installed` states.
 HERE = {k: v for k, v in LAW.items() if k != "engine_config"}
 
@@ -119,24 +119,24 @@ def test_the_hjbog39_law_loads_under_its_own_spec_and_refuses_under_node_18s(
 
 #: The spec each checked-in law was fitted under; a law missing here fails below.
 LAW_SPECS = {
-    "qwen3.8-27b-tp1-mi308x-ptl-disabled-661ef7661.json.xz": "mi308x-hjbog39.json",
-    "deepseek-v4-pro-dpa8-mi355x-gpu45-prefill.json.xz": "mi355x-gpu45.json",
-    "deepseek-v4-pro-dpa8-mi355x-gpu45-decode.json.xz": "mi355x-gpu45.json",
-    "deepseek-v4-pro-dpa8-mi355x-crs005-prefill.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-dpa8-mi355x-crs005-decode.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-dpa8-ep8-mi355x-ptl-disabled-661ef7661-prefill.json.xz": "mi355x-gpu45.json",
-    "deepseek-v4-pro-dpa8-ep8-mi355x-ptl-disabled-661ef7661-decode.json.xz": "mi355x-gpu45.json",
-    "deepseek-v4-pro-dpa8-ep8-mi355x-crs005-prefill.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-dpa8-ep8-mi355x-crs005-decode.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-tp8-mi355x-crs005-prefill-host.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-tp8-mi355x-crs005-decode-host.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-tp8-mtp3-mi355x-crs005-prefill.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-tp8-mtp3-mi355x-crs005-decode.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-dpa8-mtp1-mi355x-crs005-prefill.json.xz": "mi355x-crs005.json",
-    "deepseek-v4-pro-dpa8-mtp1-mi355x-crs005-decode.json.xz": "mi355x-crs005.json",
+    "qwen3.8-27b-tp1-mi308x-ptl-disabled-661ef7661.json.xz": "mi308x-node2.json",
+    "deepseek-v4-pro-dpa8-mi355x-gpu45-prefill.json.xz": "mi355x-node2.json",
+    "deepseek-v4-pro-dpa8-mi355x-gpu45-decode.json.xz": "mi355x-node2.json",
+    "deepseek-v4-pro-dpa8-mi355x-crs005-prefill.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-dpa8-mi355x-crs005-decode.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-dpa8-ep8-mi355x-ptl-disabled-661ef7661-prefill.json.xz": "mi355x-node2.json",
+    "deepseek-v4-pro-dpa8-ep8-mi355x-ptl-disabled-661ef7661-decode.json.xz": "mi355x-node2.json",
+    "deepseek-v4-pro-dpa8-ep8-mi355x-crs005-prefill.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-dpa8-ep8-mi355x-crs005-decode.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-tp8-mi355x-crs005-prefill-host.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-tp8-mi355x-crs005-decode-host.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-tp8-mtp3-mi355x-crs005-prefill.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-tp8-mtp3-mi355x-crs005-decode.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-dpa8-mtp1-mi355x-crs005-prefill.json.xz": "mi355x-node3.json",
+    "deepseek-v4-pro-dpa8-mtp1-mi355x-crs005-decode.json.xz": "mi355x-node3.json",
     "deepseek-v4.1-flash-tp4-dspark5-mi455-a0.json.xz": "mi455-a0.json",
     "deepseek-v4.1-flash-tp4-ep4-dspark5-mi455-a0.json.xz": "mi455-a0.json",
-    "deepseek-v4.1-flash-tp4-ep4-dspark5-mi355x-gpu40.json.xz": "mi355x-gpu40.json",
+    "deepseek-v4.1-flash-tp4-ep4-dspark5-mi355x-gpu40.json.xz": "mi355x-node1.json",
 }
 
 
@@ -151,11 +151,11 @@ def test_every_checked_in_law_states_the_platform_of_its_spec(name):
     assert host == keyed_platform(Kind.HOST_LAWS, spec)
 
 
-@pytest.mark.parametrize("node", ["gpu45", "gpu40"])
+@pytest.mark.parametrize("node", ["node2", "node1"])
 def test_another_nodes_laws_refuse_a_crs005_run_naming_its_aiter(
     monkeypatch, tmp_path, node
 ):
-    crs005 = json.loads((MACHINES / "mi355x-crs005.json").read_text())
+    crs005 = json.loads((MACHINES / "mi355x-node3.json").read_text())
     name = next(n for n, s in LAW_SPECS.items() if s == f"mi355x-{node}.json")
     law = read_json(ROOT / "laws" / name)
     here = {k: v for k, v in law.items() if k != "engine_config"}

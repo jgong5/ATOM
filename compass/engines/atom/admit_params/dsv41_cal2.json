@@ -69,23 +69,23 @@
   },
   "inputs": {
    "hi_c307": {
-    "path": "/var/tmp/perzhang_cellb2/intaketail/real307.json.gz",
+    "path": "intaketail/real307.json.gz",
     "sha256": "0ce22ca1cd59613176e77ba458ddeb8c99fd18a4ebd5228423059e79c36af0ad"
    },
    "hi_c256": {
-    "path": "/var/tmp/perzhang_cellb2/intaketail/real256.json.gz",
+    "path": "intaketail/real256.json.gz",
     "sha256": "b9c0c4b978a88ef1ad3a1f54b2b4929a8654f96e74d4f485c47d63a32f683950"
    },
    "caladdps_c307": {
-    "path": "/var/tmp/perzhang_cellb2/aiperfstart/acc/real_addps.json.gz",
+    "path": "aiperfstart/acc/real_addps.json.gz",
     "sha256": "00932d24ed77f8afc54f4115fc9770a93c3255c2214bc9cc4e00e3652ddc20e8"
    },
    "cal_c64": {
-    "path": "/var/tmp/perzhang_cellb2/admitorder/real/real_c64.json.gz",
+    "path": "admitorder/real/real_c64.json.gz",
     "sha256": "4a20cd180c87f8bf00507778aec9e6350b0399e391a347c0e85beccee977c488"
    },
    "cal_c32": {
-    "path": "/var/tmp/perzhang_cellb2/admitorder/real/real_c32.json.gz",
+    "path": "admitorder/real/real_c32.json.gz",
     "sha256": "7e2ec965a4b8ba68722f692d4708793d83f676783ebc44666ba218ad5466dcd4"
    }
   }
@@ -166,20 +166,20 @@
   "law": "v2gA_h0bsq_r3kpsC prefill http_intake fixed/idle/per_byte (F10), held fixed",
   "inputs": {
    "cal": {
-    "/var/tmp/perzhang_cellb2/runs/cal/real/prefill/steps": "9793685cb1966bdf961bf940afa21fade29082529366bf585f2c5d911f7a838c",
-    "/var/tmp/perzhang_cellb2/admitorder/real/coh_real_c64.json.gz": "245503059c6fe38ffab3a1db8ce9f230670e5feda68e2008139e6b985e15c11d"
+    "runs/cal/real/prefill/steps": "9793685cb1966bdf961bf940afa21fade29082529366bf585f2c5d911f7a838c",
+    "admitorder/real/coh_real_c64.json.gz": "245503059c6fe38ffab3a1db8ce9f230670e5feda68e2008139e6b985e15c11d"
    },
    "hi": {
-    "/var/tmp/perzhang_cellb2/runs/hi/real/prefill/steps": "07f348a7f0864412ef805e37b15705d3b8457fec128cf3ab780bd2695db2d9b1",
-    "/var/tmp/perzhang_cellb2/admitorder/real/coh_real_hi.json.gz": "34960b05ee6c09f0de8fbe7dbe51ff79462f54e0dd55bd99b578a008718bce2e"
+    "runs/hi/real/prefill/steps": "07f348a7f0864412ef805e37b15705d3b8457fec128cf3ab780bd2695db2d9b1",
+    "admitorder/real/coh_real_hi.json.gz": "34960b05ee6c09f0de8fbe7dbe51ff79462f54e0dd55bd99b578a008718bce2e"
    },
    "caladdps": {
-    "/var/tmp/perzhang_cellb2/runs/caladdps/real/prefill/steps": "a8fd49bc77b34f2771de97531e3d03afa3c18d71b1d57bf074ba922e5c981712",
-    "/var/tmp/perzhang_cellb2/aiperfstart/acc/coh_real_addps.json.gz": "f4f8049f077b325edbfa62a77630e356f4e036ad0bcd4bdf4f1ef33b2d286b05"
+    "runs/caladdps/real/prefill/steps": "a8fd49bc77b34f2771de97531e3d03afa3c18d71b1d57bf074ba922e5c981712",
+    "aiperfstart/acc/coh_real_addps.json.gz": "f4f8049f077b325edbfa62a77630e356f4e036ad0bcd4bdf4f1ef33b2d286b05"
    },
    "addp": {
-    "/var/tmp/perzhang_cellb2/runs/addp/real/prefill/steps": "e848283132959456275e944dc7241a44dcddf04446dec0148a195252e049cd95",
-    "/var/tmp/perzhang_cellb2/aiperfstart/acc/coh_real_pbadd.json.gz": "4081cf65613ef79b0a0a0283b9768f6eb97fb98cc1e95ce79464af625e16be7e"
+    "runs/addp/real/prefill/steps": "e848283132959456275e944dc7241a44dcddf04446dec0148a195252e049cd95",
+    "aiperfstart/acc/coh_real_pbadd.json.gz": "4081cf65613ef79b0a0a0283b9768f6eb97fb98cc1e95ce79464af625e16be7e"
    }
   }
  }

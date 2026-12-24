@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_drive_gpu import GPU45, SHOWHW
+from test_drive_gpu import MI355X_HW, SHOWHW
 
 COMPASS = Path(__file__).resolve().parents[2] / "scripts" / "compass"
 BASH = shutil.which("bash")
@@ -224,7 +224,7 @@ def test_the_guard_reads_hip_devices_0_and_1_as_rocm_smi_gpus_3_and_0(
     tmp_path, gpu, rc
 ):
     smi = f"PID 1 is using 1 DRM device(s):\n{gpu}\n"
-    r, cap = _capture(tmp_path, smi, "1", "0,1", GPU45)
+    r, cap = _capture(tmp_path, smi, "1", "0,1", MI355X_HW)
     assert r.returncode == rc, r.stderr
     log = (cap / "c1.log").read_text()
     assert log.startswith("cafe\nCONCURRENCY=1 GPU=0,1 ROCM_SMI_GPU=3,0 ")
@@ -233,7 +233,7 @@ def test_the_guard_reads_hip_devices_0_and_1_as_rocm_smi_gpus_3_and_0(
 
 @pytest.mark.skipif(BASH is None, reason="no bash on PATH")
 def test_a_stopped_cell_ends_with_aiperf_s_exit_and_a_record_s_identity(tmp_path):
-    r, cap = _capture(tmp_path, FREE, "1", "0,1", GPU45, MODEL="/models/m")
+    r, cap = _capture(tmp_path, FREE, "1", "0,1", MI355X_HW, MODEL="/models/m")
     assert r.returncode == 0, r.stderr
     log = (cap / "c1.log").read_text()
     assert "stopped aiperf" in log and "CELL_RC=0" in log, log

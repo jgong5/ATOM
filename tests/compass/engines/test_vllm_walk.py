@@ -29,7 +29,7 @@ L = "vllm.model_executor.layers."
 HIDDEN, HEADS, KV_HEADS, HEAD_DIM, INTER, VOCAB = 4096, 32, 8, 128, 12288, 151936
 MACHINE = MachineSpec.from_mapping(
     json.loads(
-        (Path(__file__).parents[1] / "machines" / "mi355x-gpu40.json").read_text()
+        (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
     )
 )
 

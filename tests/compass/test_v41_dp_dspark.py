@@ -426,7 +426,7 @@ def test_fit_steps_takes_the_drafter_s_routing_from_the_served_model(fitted, tmp
     (tmp_path / "config.json").write_bytes(CONFIG.read_bytes())
     digest = "sha256:" + hashlib.sha256(CONFIG.read_bytes()).hexdigest()
     document = json.loads(
-        (TREE / "tests/compass/machines/mi308x-hjbog39.json").read_text()
+        (TREE / "tests/compass/machines/mi308x-node2.json").read_text()
     )
     config = {
         "engine_config": {"data_parallel_size": DP},

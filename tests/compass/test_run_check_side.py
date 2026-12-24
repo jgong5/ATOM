@@ -5,7 +5,7 @@ them.
 
 DeepSeek-V4-Pro's DPA8 sides resolve the fp8 index cache under the
 `--kv-transfer-config` the script adds, and fp4 without one at gfx950. The
-shipped crs005 DPA8 pair is keyed to fp8, so each side's check finds its own
+shipped DPA8 pair at aiter 41d4d8d7e is keyed to fp8, so each side's check finds its own
 law and host laws there and lacks, the decode side, the decode rungs its
 capture ladder schedules that its own law has no vector for, and the prefill
 side, a producer, none (`lacking.uncovered_rungs`); with the pair less the
@@ -41,9 +41,15 @@ from compass.engines.atom.drive import runfile
 from compass.engines.atom.run import memory
 
 LAWS = Path(__file__).resolve().parents[2] / "scripts/compass/laws"
-#: The crs005 DPA8 pair, prefill then decode.
+#: The aiter `MACHINE` states, at which the laws of the pair were fitted.
+AITER = "41d4d8d7e"
+#: The DPA8 pair fitted at `AITER`, prefill then decode.
 PAIR = {
-    side: LAWS / f"deepseek-v4-pro-dpa8-mi355x-crs005-{side}.json.xz"
+    side: next(
+        path
+        for path in LAWS.glob(f"deepseek-v4-pro-dpa8-mi355x-*-{side}.json.xz")
+        if AITER in read_json(path)["host"]["key"]["software_stack"]
+    )
     for side in ("prefill", "decode")
 }
 #: The machine of the pair's records: an MI355X at the stack their laws
@@ -54,7 +60,7 @@ MACHINE = {
         **DOCUMENT["device"],
         "software_pinned_to": {
             "rocm": "7.2.4",
-            "aiter": "41d4d8d7e",
+            "aiter": AITER,
             "rccl": "2.27.7",
             "torch": "2.10.0+rocm7.2.4.git3d3aa833",
         },
@@ -94,7 +100,7 @@ def platform(tmp_path) -> list[str]:
 
 
 def pair(tmp_path, readings=True) -> list[str]:
-    """`deploy.sh run`'s flags for the crs005 pair, or without `readings` for
+    """`deploy.sh run`'s flags for `PAIR`, or without `readings` for
     the pair less the memory readings it carries."""
     files = PAIR if readings else {s: _bare(tmp_path, p) for s, p in PAIR.items()}
     laws = [
@@ -140,7 +146,7 @@ def checked(flags, side, atom_args) -> int:
 
 
 @pytest.mark.parametrize("side", ["prefill", "decode"])
-def test_each_side_holds_the_fp8_index_cache_its_crs005_laws_state(
+def test_each_side_holds_the_fp8_index_cache_its_laws_state(
     tmp_path, monkeypatch, capsys, side
 ):
     atom_args = side_args(tmp_path, monkeypatch, side)

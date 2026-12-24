@@ -6,7 +6,7 @@ pool means executing `ModelRunner.get_num_blocks`, which means importing
 `atom.model_engine.model_runner`, which runs aiter's architecture probe and
 raises where there is no GPU. That import is not stubbed around. The tree
 already carries an aiter stub for this exact problem (`tests/aiter_stub.py`),
-and it covers three module names -- measured 2026-09-22 in `xiaobizh_n18_cpu`,
+and it covers three module names -- measured 2026-09-22 in a CPU container,
 `atom/model_engine/model_runner.py` imports a fourth at module scope,
 `aiter.dist.parallel_state`, and the import fails there. Widening that stub is
 the thing `tests/conftest.py`'s own header records as having silently stopped
