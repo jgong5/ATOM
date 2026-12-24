@@ -72,6 +72,12 @@ from atom.models.deepseek_v41.mono.kernels.peer_layout import (
     peer_bytes,
     plain_layout,
 )
+from atom.models.deepseek_v41.mono.launch import (
+    addresses,
+    launch_k1,
+    launch_k2,
+    launch_layer,
+)
 from atom.models.deepseek_v41.mono.step_meta import KMETA, write_step_meta
 from atom.models.deepseek_v41.mono.weight_refresh import draft_of
 from atom.models.deepseek_v41.mono.weights import bind_model, refuse_unsorted_experts
@@ -120,10 +126,13 @@ def _rows(x, dim, s):
     return x.narrow(dim, 0, s)
 
 
-def optional_launcher(launchers: StepLaunchers, key):
-    """The launcher of ``key`` among a step's ``launchers``; None where the
-    plan has no such build for the step (``key`` None: the original path)."""
-    return None if key is None else launchers[key]
+def held_key(launchers: StepLaunchers, key):
+    """``key``, a build the step's ``launchers`` hold (one the step was not
+    prepared with raises ``KeyError``); None where the plan has no such build
+    for the step (``key`` None: the original path)."""
+    if key is not None and key not in launchers:
+        raise KeyError(key)
+    return key
 
 
 def _filled_apart(vals, device: int):
@@ -621,9 +630,9 @@ class V41MonoDecodeRunner:
         are its own row count's: a replayed step ran no ``forward``."""
         rows = positions.numel()
         launchers = self.kernels[rows]
-        launcher = optional_launcher(launchers, self.plan.draft_ctx_key(rows))
-        if launcher is not None and self.draft_ctx.launch(
-            launcher, taps, positions, cache, step, self.peers.kernel_args()
+        key = held_key(launchers, self.plan.draft_ctx_key(rows))
+        if key is not None and self.draft_ctx.launch(
+            key, taps, positions, cache, step, self.peers.kernel_args()
         ):
             return True
         if self.plan.pushes_taps(rows):
@@ -989,9 +998,9 @@ class V41MonoDecodeRunner:
         if self.compressor is None:
             return False
         key = self.plan.compress_key(rows, self.compressor.ratio_of(spec.layer_id))
-        launcher = optional_launcher(launchers, key)
-        return launcher is not None and self.compressor.launch(
-            launcher, rows, spec, cache, step, rope, self.normed
+        key = held_key(launchers, key)
+        return key is not None and self.compressor.launch(
+            key, rows, spec, cache, step, rope, self.normed
         )
 
     def _engram_host_args(self, layer_id, build) -> dict:
@@ -1022,9 +1031,9 @@ class V41MonoDecodeRunner:
         (gathered first where sharded)."""
         hosted = spec.layer_id in self._engram_hosted
         key = (self.plan.engram_gate_key if hosted else self.plan.engram_key)(rows)
-        launcher = optional_launcher(launchers, key)
-        if launcher is not None and self.engram.launch(
-            launcher, spec.layer_id, state, metadata,
+        key = held_key(launchers, key)
+        if key is not None and self.engram.launch(
+            key, spec.layer_id, state, metadata,
             self.peers.kernel_args(), t0=self._own_rows(rows)[0], hosted=hosted,
         ):  # fmt: skip
             return SinglePassHCState(self.engram.gated(rows), state.pre_mix)
@@ -1120,13 +1129,11 @@ class V41MonoDecodeRunner:
         bound = (
             self._selection_bound(spec, step) if key.feeds_index else self.no_selection
         )
-        args["ibound"] = bound.data_ptr()
+        args["ibound"] = bound
         args.update(self._tail_args())
         args["layer"] = layer_id
         args["tl"] = self._timeline_ptr("k1", layer_id)
-        # the caller's stream: a FlyDSL launcher left to its default submits on the
-        # NULL stream, outside a graph capture
-        _run_compiled(launchers[key], *k1.ABI.pack(args), torch.cuda.current_stream())
+        launch_k1(held_key(launchers, key), **args)
         return res_out, gates
 
     def _layer(
@@ -1147,11 +1154,7 @@ class V41MonoDecodeRunner:
         if got is None:
             return False
         build, args = got
-        _run_compiled(
-            launchers[build],
-            *kl.ABI.pack(args),
-            torch.cuda.current_stream(),
-        )
+        launch_layer(held_key(launchers, build), **args)
         if k2_key.experts_mega:
             self._mega_ffn(block, k2_key)
         return True
@@ -1213,12 +1216,11 @@ class V41MonoDecodeRunner:
             )
             if k < len(run) - 1:
                 args.update(
-                    res_out=p(self.res_pair), pre_out=p(pre), post_out=p(post),
-                    comb_out=p(comb),
-                )  # fmt: skip
+                    res_out=self.res_pair, pre_out=pre, post_out=post, comb_out=comb
+                )
                 st = SinglePassHCState(self.res_pair, pre, self.ffn_out, post, comb)
-            rows_args.append(args)
-        tail = self._tail_args()
+            rows_args.append(addresses(args))
+        tail = addresses(self._tail_args())
         _run_compiled(
             launchers[self.plan.run_build(build)],
             *lr.ABI.pack(
@@ -1300,7 +1302,7 @@ class V41MonoDecodeRunner:
             del args[name]
         args.update(self._moe_args(weights))
         args.update(self._tail_args())
-        args["kvrow"] = self.kvrow.data_ptr()
+        args["kvrow"] = self.kvrow
         args.update(cargs)
         args["layer"] = layer_id
         args["queue_words"] = self._queue_words(layer_id)
@@ -1317,32 +1319,28 @@ class V41MonoDecodeRunner:
         else:
             res_out = self.res_attn if key.fold else state.residual
         pre, post, comb = self.gates_attn
-        aux = self.aux.buffers[self.aux.layer_ids.index(layer_id)] if key.aux else None
-        p = torch.Tensor.data_ptr
+        aux = self.aux.buffers[self.aux.layer_ids.index(layer_id)] if key.aux else 0
         fold = key.fold
         args = {
-            "res_in": p(state.residual), "pend": p(state.pending) if fold else 0,
-            "post_in": p(state.post_mix) if fold else 0,
-            "comb_in": p(state.combination) if fold else 0, "pre_in": p(state.pre_mix),
-            "hc_fn": p(weights["hc_attn_fn"]), "hc_scale": p(weights["hc_attn_scale"]),
-            "hc_base": p(weights["hc_attn_base"]),
-            "attn_w": p(weights["attn_norm.weight"]),
-            "wqkv": p(weights["attn.wqkv_a.weight"]),
-            "wqkv_s": p(weights["attn.wqkv_a.weight_scale"]),
-            "qn_w": p(weights["attn.q_norm.weight"]),
-            "kvn_w": p(weights["attn.kv_norm.weight"]),
-            "wqb": p(weights["attn.wq_b.weight"]),
-            "wqb_s": p(weights["attn.wq_b.weight_scale"]),
-            "cos": p(rope.cos_cache), "sin": p(rope.sin_cache),
-            "pos": p(self._rope_positions(cache, step)),
-            "ring": p(cache.ring_view(layer_id)[0]) if cache.kv_fp8 else p(cache.pool),
-            "ring_scale": p(cache.ring_view(layer_id)[1]) if cache.kv_fp8 else 0,
-            "ring_rows": p(self.ring_rel),
+            "res_in": state.residual, "pend": state.pending if fold else 0,
+            "post_in": state.post_mix if fold else 0,
+            "comb_in": state.combination if fold else 0, "pre_in": state.pre_mix,
+            "hc_fn": weights["hc_attn_fn"], "hc_scale": weights["hc_attn_scale"],
+            "hc_base": weights["hc_attn_base"], "attn_w": weights["attn_norm.weight"],
+            "wqkv": weights["attn.wqkv_a.weight"],
+            "wqkv_s": weights["attn.wqkv_a.weight_scale"],
+            "qn_w": weights["attn.q_norm.weight"],
+            "kvn_w": weights["attn.kv_norm.weight"], "wqb": weights["attn.wq_b.weight"],
+            "wqb_s": weights["attn.wq_b.weight_scale"],
+            "cos": rope.cos_cache, "sin": rope.sin_cache,
+            "pos": self._rope_positions(cache, step),
+            "ring": cache.ring_view(layer_id)[0] if cache.kv_fp8 else cache.pool,
+            "ring_scale": cache.ring_view(layer_id)[1] if cache.kv_fp8 else 0,
+            "ring_rows": self.ring_rel,
             "ring_off": cache.geometry.window(layer_id, cache.num_pages).ring_start,
-            "res_out": p(res_out), "post_out": p(post), "comb_out": p(comb),
-            "pre_out": p(pre), "q_out": p(self.q), "normed": p(self.normed),
-            "qr_out": p(self.qr), "qrs_out": p(self.qr_scale),
-            "aux": 0 if aux is None else p(aux),
+            "res_out": res_out, "post_out": post, "comb_out": comb, "pre_out": pre,
+            "q_out": self.q, "normed": self.normed, "qr_out": self.qr,
+            "qrs_out": self.qr_scale, "aux": aux,
         }  # fmt: skip
         args.update(self._index_projection_args(key, weights))
         return args, res_out, (pre, post, comb)
@@ -1352,13 +1350,11 @@ class V41MonoDecodeRunner:
         names = ("iq_w", "iq_ws", "iw_w", "iq_out", "iqs_out", "iw_out")
         if not key.feeds_index:
             return dict.fromkeys(names, 0)
-        p = torch.Tensor.data_ptr
         return {
-            "iq_w": p(weights["attn.indexer.wq_b.weight"]),
-            "iq_ws": p(weights["attn.indexer.wq_b.weight_scale"]),
-            "iw_w": p(weights["attn.indexer.weights_proj.weight"]),
-            "iq_out": p(self.iq), "iqs_out": p(self.iq_scale),
-            "iw_out": p(self.iw),
+            "iq_w": weights["attn.indexer.wq_b.weight"],
+            "iq_ws": weights["attn.indexer.wq_b.weight_scale"],
+            "iw_w": weights["attn.indexer.weights_proj.weight"],
+            "iq_out": self.iq, "iqs_out": self.iq_scale, "iw_out": self.iw,
         }  # fmt: skip
 
     def _layer_post(
@@ -1371,7 +1367,7 @@ class V41MonoDecodeRunner:
             k2_key.halves()[0], spec, block, weights, residual, gates, step,
             cache, rope,
         )  # fmt: skip
-        args = k2.ABI.pack(
+        args = (
             attn_args
             | self._moe_args(weights)
             | self._tail_args()
@@ -1381,7 +1377,7 @@ class V41MonoDecodeRunner:
                 "tl": self._timeline_ptr("k2", layer_id),
             }
         )
-        _run_compiled(launchers[k2_key], *args, torch.cuda.current_stream())
+        launch_k2(held_key(launchers, k2_key), **args)
         if k2_key.experts_mega:
             self._mega_ffn(block, k2_key)
 
@@ -1409,13 +1405,15 @@ class V41MonoDecodeRunner:
             key_a, spec, block, weights, residual, gates, step, cache, rope
         )
         args = k2a.ABI.pack(
-            attn_args
-            | self._tail_args()
-            | {
-                # its own tags: K1's regions of this layer share the scratch
-                "layer": POST_TAG0 + layer_id,
-                "tl": self._timeline_ptr("k2a", layer_id),
-            }
+            addresses(
+                attn_args
+                | self._tail_args()
+                | {
+                    # its own tags: K1's regions of this layer share the scratch
+                    "layer": POST_TAG0 + layer_id,
+                    "tl": self._timeline_ptr("k2a", layer_id),
+                }
+            )
         )
         _run_compiled(launchers[key_a], *args, torch.cuda.current_stream())
 
@@ -1423,9 +1421,8 @@ class V41MonoDecodeRunner:
         """The layer launches' shared tail: the step scratch, its dual area's
         calibration word (``numa_word``: this rank's, measured at run time,
         so no build depends on it), the peer buffer."""
-        p = torch.Tensor.data_ptr
         return {
-            "scratch": p(self.scratch),
+            "scratch": self.scratch,
             "numa_word": self.numa_word,
         } | self.peers.kernel_args()
 
@@ -1439,7 +1436,6 @@ class V41MonoDecodeRunner:
         """K2a's own arguments for its build ``key_a``: those the build never
         reads a 0 (``k2a.unread_args``), the values it fixes them to."""
         layer_id = spec.layer_id
-        p = torch.Tensor.data_ptr
         pre, post, comb = gates
         pre_out, post_out, comb_out = self.gates_ffn
         attn = block.attn
@@ -1448,37 +1444,35 @@ class V41MonoDecodeRunner:
         index = self._selection_args(spec, attn, cache, step)
         owner = spec.topk_owner if spec.ratio else None
         args = index | {
-            "q": p(self.q),
-            "pool": p(cache.main_view(spec.kv_owner)[0]) if cache.kv_fp8 else p(cache.pool),
-            "pool_scale": p(cache.main_view(spec.kv_owner)[1]) if cache.kv_fp8 else 0,
-            "window": p(cache.ring_view(layer_id)[0]) if cache.kv_fp8 else 0,
-            "window_scale": p(cache.ring_view(layer_id)[1]) if cache.kv_fp8 else 0,
+            "q": self.q,
+            "pool": cache.main_view(spec.kv_owner)[0] if cache.kv_fp8 else cache.pool,
+            "pool_scale": cache.main_view(spec.kv_owner)[1] if cache.kv_fp8 else 0,
+            "window": cache.ring_view(layer_id)[0] if cache.kv_fp8 else 0,
+            "window_scale": cache.ring_view(layer_id)[1] if cache.kv_fp8 else 0,
             # a layer without a selection reads a dummy one it never uses: its
             # bound 0 masks every selection slot
-            "sel": p(self.no_selection if owner is None else self.irow[owner]),
-            "sbound": p(self.no_selection if owner is None else self.bounds[owner]),
+            "sel": self.no_selection if owner is None else self.irow[owner],
+            "sbound": self.no_selection if owner is None else self.bounds[owner],
             # a window layer's keys are all ring rows: it reads no block table
-            "kmeta": p(meta),
-            "table": p(step.block_tables) if spec.ratio else p(meta),
+            "kmeta": meta,
+            "table": step.block_tables if spec.ratio else meta,
             "rows_per_page": geometry.rows_per_page(spec.ratio or 1),
             "page_rows": geometry.rows_per_page(spec.ratio or 1) if cache.kv_fp8 else geometry.page_bytes // geometry.row_bytes,
             "main_off": geometry.main_offset(spec.kv_owner) if spec.ratio else 0,
             "ring_off": cache.main_view(spec.kv_owner)[0].shape[0] if cache.kv_fp8 else geometry.window(layer_id, cache.num_pages).ring_start,
-            "sink": p(attn.attn_sink),
-            "pos": p(self._rope_positions(cache, step)),
-            "cos": p(rope.cos_cache), "sin": p(rope.sin_cache),
-            "woa": p(weights["attn.wo_a.weight"]),
-            "woa_s": p(weights["attn.wo_a.weight_scale"]),
-            "wob": p(weights["attn.wo_b.weight"]),
-            "wob_s": p(weights["attn.wo_b.weight_scale"]),
-            "res_in": p(residual), "post_in": p(post), "comb_in": p(comb),
-            "pre_in": p(pre), "hc_fn": p(weights["hc_ffn_fn"]),
-            "hc_scale": p(weights["hc_ffn_scale"]), "hc_base": p(weights["hc_ffn_base"]),
-            "ffn_w": p(weights["ffn_norm.weight"]), "res_out": p(self.res_ffn),
-            "post_out": p(post_out), "comb_out": p(comb_out), "pre_out": p(pre_out),
-            "normed": p(self.ffn_normed),
+            "sink": attn.attn_sink, "pos": self._rope_positions(cache, step),
+            "cos": rope.cos_cache, "sin": rope.sin_cache,
+            "woa": weights["attn.wo_a.weight"],
+            "woa_s": weights["attn.wo_a.weight_scale"],
+            "wob": weights["attn.wo_b.weight"],
+            "wob_s": weights["attn.wo_b.weight_scale"],
+            "res_in": residual, "post_in": post, "comb_in": comb, "pre_in": pre,
+            "hc_fn": weights["hc_ffn_fn"], "hc_scale": weights["hc_ffn_scale"],
+            "hc_base": weights["hc_ffn_base"], "ffn_w": weights["ffn_norm.weight"],
+            "res_out": self.res_ffn, "post_out": post_out, "comb_out": comb_out,
+            "pre_out": pre_out, "normed": self.ffn_normed,
         }  # fmt: skip
-        k2a.check_kv_planes(args, owner is not None, cache.kv_fp8)
+        k2a.check_kv_planes(addresses(args), owner is not None, cache.kv_fp8)
         return args | k2a.unread_args(key_a)
 
     def _moe(self, launchers, rows, layer_id, weights) -> None:
@@ -1488,34 +1482,36 @@ class V41MonoDecodeRunner:
         _, key_b = post.halves()
         layout = k2.scratch_layout(post)
         args = k2b.ABI.pack(
-            {"x": self.ffn_normed.data_ptr()}
-            | self._moe_args(weights)
-            | self._tail_args()
-            | {
-                "layer": MOE_TAG0 + layer_id,
-                "queue_words": self._queue_words(layer_id),
-                "tl": self._timeline_ptr("k2b", layer_id),
-                # where the merged launch's layout puts K2b's regions: past XRDY
-                "scratch": self.scratch.data_ptr() + sum(layout["xrdy"]),
-            }
+            addresses(
+                {"x": self.ffn_normed}
+                | self._moe_args(weights)
+                | self._tail_args()
+                | {
+                    "layer": MOE_TAG0 + layer_id,
+                    "queue_words": self._queue_words(layer_id),
+                    "tl": self._timeline_ptr("k2b", layer_id),
+                    # where the merged launch's layout puts K2b's regions: past
+                    # XRDY
+                    "scratch": self.scratch.data_ptr() + sum(layout["xrdy"]),
+                }
+            )
         )
         _run_compiled(launchers[key_b], *args, torch.cuda.current_stream())
 
     def _moe_args(self, weights) -> dict:
         """K2b's own arguments but its input."""
-        p = torch.Tensor.data_ptr
         return {
-            "gate_w": p(weights["ffn.gate.weight"]),
-            "bias": p(weights["ffn.gate.e_score_correction_bias"]),
-            "w13": p(weights["ffn.experts.w13_weight"]),
-            "w13_s": p(weights["ffn.experts.w13_weight_scale"]),
-            "w2": p(weights["ffn.experts.w2_weight"]),
-            "w2_s": p(weights["ffn.experts.w2_weight_scale"]),
-            "sgu": p(weights["ffn.shared_experts.gate_up_proj.weight"]),
-            "sgu_s": p(weights["ffn.shared_experts.gate_up_proj.weight_scale"]),
-            "sw2": p(weights["ffn.shared_experts.w2.weight"]),
-            "sw2_s": p(weights["ffn.shared_experts.w2.weight_scale"]),
-            "out": p(self.ffn_out),
+            "gate_w": weights["ffn.gate.weight"],
+            "bias": weights["ffn.gate.e_score_correction_bias"],
+            "w13": weights["ffn.experts.w13_weight"],
+            "w13_s": weights["ffn.experts.w13_weight_scale"],
+            "w2": weights["ffn.experts.w2_weight"],
+            "w2_s": weights["ffn.experts.w2_weight_scale"],
+            "sgu": weights["ffn.shared_experts.gate_up_proj.weight"],
+            "sgu_s": weights["ffn.shared_experts.gate_up_proj.weight_scale"],
+            "sw2": weights["ffn.shared_experts.w2.weight"],
+            "sw2_s": weights["ffn.shared_experts.w2.weight_scale"],
+            "out": self.ffn_out,
         }  # fmt: skip
 
     def _raise_on_given_up_waits(self, rows: int) -> None:
@@ -1551,14 +1547,13 @@ class V41MonoDecodeRunner:
         """K2a's indexer arguments: a selecting layer's scorer inputs, its bound
         (the one ``dsa_indexer.plan`` derives every cell from, recorded for the
         layers that reuse its selection) and outputs; dummies elsewhere."""
-        p = torch.Tensor.data_ptr
-        dummy = p(self.no_selection)
+        dummy = self.no_selection
         args = {
             "iact": 0, "iq": dummy, "iw": dummy, "plane": dummy, "iqs": dummy,
             "pscale": dummy, "iplan": dummy, "itab": dummy,
             "itab_stride": 0, "itab_len": 1, "ibatch": dummy, "ishift": 0,
-            "ibound": dummy, "ilog": p(self.ilog), "isel": dummy, "icand": dummy,
-            "ilift": 0, "iprod": 0, "ibmax": p(self.ibmax), "irow": dummy,
+            "ibound": dummy, "ilog": self.ilog, "isel": dummy, "icand": dummy,
+            "ilift": 0, "iprod": 0, "ibmax": self.ibmax, "irow": dummy,
             "ixsel": dummy,
         }  # fmt: skip
         if attn.indexer is None:
@@ -1584,19 +1579,17 @@ class V41MonoDecodeRunner:
         if self.index_fp4 and units.layout != self.index_layout:
             raise ValueError("V4.1 Mono index build and cache layouts differ")
         args.update({
-            "iact": 1, "iq": p(self.iq), "iw": p(self.iw),
-            "plane": p(units.values), "itab": p(table),
-            "itab_stride": table.stride(0), "itab_len": table.shape[1],
-            "ibatch": p(batch_ids), "ishift": shift,
-            "ibound": p(bound), "isel": p(self.isel[spec.layer_id]),
-            "icand": p(self.icand), "ilift": int(reindex),
-            "iprod": int(spec.produces_candidates),
-            "irow": p(self.irow[spec.layer_id]), "ixsel": p(self.ixsel),
+            "iact": 1, "iq": self.iq, "iw": self.iw, "plane": units.values,
+            "itab": table, "itab_stride": table.stride(0),
+            "itab_len": table.shape[1], "ibatch": batch_ids, "ishift": shift,
+            "ibound": bound, "isel": self.isel[spec.layer_id], "icand": self.icand,
+            "ilift": int(reindex), "iprod": int(spec.produces_candidates),
+            "irow": self.irow[spec.layer_id], "ixsel": self.ixsel,
         })  # fmt: skip
         if self.index_fp4:
             args.update({
-                "iqs": p(self.iq_scale), "pscale": p(units.scales),
-                "iplan": dummy if reindex else p(self.walk_plans[spec.ratio]),
+                "iqs": self.iq_scale, "pscale": units.scales,
+                "iplan": dummy if reindex else self.walk_plans[spec.ratio],
             })  # fmt: skip
         return args
 
