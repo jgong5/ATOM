@@ -21,9 +21,9 @@ A request whose other side does not come in time fails, after
 TP rank 0 of each scheduler holds the channels. SGLang takes the least of the
 ranks' polls, and each rank reads its own metadata buffers and counts its own
 acknowledgements, so after each intake `Manager.settle` broadcasts what rank 0
-took, and the requests its clock times out, and every rank applies it. A write's end is on rank 0's clock alone: its
-sender answers ``Success`` from then on, and the others' as soon as they have
-sent.
+took, and the requests its clock times out, and every rank applies it. A write's
+end is on rank 0's clock alone: its sender answers ``Success`` from then on, and
+the others' as soon as they have sent.
 """
 
 import ctypes
