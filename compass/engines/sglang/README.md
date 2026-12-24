@@ -111,8 +111,12 @@ reads as it registers a server, answer without asking the schedulers, so
 starts at prefill's last send, takes the time `compass/cost/kv_transfer.py`
 gives its pages, and reaches decode with prefill's metadata row at its end. An
 aborted request's pages stay held on decode until prefill acknowledges the
-abort, after any write in flight. The metadata row's own bytes are not priced,
-and no bootstrap or waiting timeout fires.
+abort, after any write in flight. The metadata row's own bytes are not priced.
+A request whose other side does not come fails at SGLang's own timeout, on the
+simulated clock: after `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` seconds on
+prefill, and `SGLANG_DISAGGREGATION_WAITING_TIMEOUT` seconds after it asked for
+its pages on decode, which then tells prefill as an abort does. Both default to
+300.
 
 A server refuses a `--disaggregation-transfer-backend` other than `mooncake`,
 SGLang's default, `--disaggregation-enable-kv-checksum`, `COMPASS_KV_CALL_LAW`,
