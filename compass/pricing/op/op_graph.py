@@ -826,7 +826,7 @@ class OpGraphBackend(CostBackend):
         wide, both = (phase, ran, width, *bound[3:]), bound
         if block:
             tokens = width * self.drafts
-            counts, wides = set(), {width, tokens, self.dp * tokens}
+            counts, wides = set(), {width, tokens, self.dp * width, self.dp * tokens}
         elif draft:
             padded = self.dp * width
             later = view.draft_rows or padded
