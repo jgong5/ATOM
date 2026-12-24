@@ -110,12 +110,6 @@ def test_a_scheduler_past_tp_rank_0_joins_its_rank_0(sglang, runtimes):
     assert runtimes == []
 
 
-def test_a_server_dp_width_other_than_the_run_file_refuses(sglang, runtimes):
-    sglang.dp_size = 2
-    with pytest.raises(ValueError, match="data_parallel_size is 1"):
-        _construct(plugin._lp(_run(1), plugin._scheduler), object())
-
-
 def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
     controller = types.SimpleNamespace(workers=[Socket(), Socket()])
     _construct(

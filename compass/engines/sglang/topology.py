@@ -16,6 +16,12 @@ input its first rank broadcasts, so they belong to that rank's LP and the
 table is the same at any TP width. A dense model's DP ranks step on their own,
 so each is its own LP and no LP has members.
 
+A run file that states ``router_s`` is a prefill-decode run: a prefill and a
+decode server behind the router, LP ``router``. Each server has the LPs above,
+named ``-P`` or ``-D``, at its own DP width
+(`compass.core.clock.pd.DP_WIDTHS`), and each scheduler of one side has a KV
+channel to each of the other. The router sends a request to both servers.
+
 `check_dispatch` refuses a DP controller dispatch method whose inputs no
 channel of the table carries.
 """
@@ -23,6 +29,7 @@ channel of the table carries.
 from compass.core.clock.channels import FRONTEND, TRAFFIC, ChannelTable, check_hops
 from compass.core.clock.channels import hop as core_hop
 from compass.core.clock.identity import LpId
+from compass.core.clock.pd import DP_WIDTHS, ROUTER_REACTIONS, prefill_decode_rows
 from compass.core.clock.registry import LpRegistry
 
 DETOKENIZER = "detokenizer"
@@ -32,6 +39,15 @@ CONTROLLER = "controller"
 #: ``total_tokens`` pick a rank from the loads each scheduler publishes over
 #: shared memory, which no channel carries.
 DISPATCH_METHODS = ("round_robin",)
+#: The one value a prefill server's controller takes: a request goes to rank
+#: ``bootstrap_room % width``, which is where decode asks for its pages.
+FOLLOW_ROOM = "follow_bootstrap_room"
+ROUTER = "router"
+#: The run-file key that makes a run prefill-decode.
+ROUTER_S = "router_s"
+#: The KV channels' kinds: decode's pages or its abort to prefill, and
+#: prefill's answer, the end of the write or of the abort.
+KV_REQ, KV_DONE = "kv_write_req", "kv_write_done"
 
 
 def hop(run: dict, name: str) -> float:
@@ -42,54 +58,123 @@ def hop(run: dict, name: str) -> float:
     return core_hop(run, name)
 
 
-def _rows(run: dict) -> tuple[list[str], list]:
-    dp = run.get("data_parallel_size", 1)
+def dp_width(run: dict, side: str = "") -> int:
+    """The DP width of `side`'s server, ``P`` or ``D``, else the run's one."""
+    width = run.get("data_parallel_size", 1)
+    return run.get(DP_WIDTHS[side], width) if side else width
+
+
+def lp(name: str, side: str = "") -> str:
+    """The LP `name` of `side`'s server, or of the run's one server."""
+    return f"{name}-{side}" if side else name
+
+
+def schedulers(run: dict, side: str = "") -> list[str]:
+    """`side`'s scheduler LPs, in DP rank order."""
+    dp = dp_width(run, side)
+    names = ["scheduler"] if dp == 1 else [f"scheduler-dp{r}" for r in range(dp)]
+    return [lp(name, side) for name in names]
+
+
+def _server(run: dict, side: str = "") -> tuple[list[str], list]:
+    """The LPs of one server and the channels between them."""
     ipc_s, out_s = hop(run, "ipc_s"), hop(run, "ipc_out_s")
-    frontend = FRONTEND.name
+    frontend, detokenizer = lp(FRONTEND.name, side), lp(DETOKENIZER, side)
+    ranks, lps = schedulers(run, side), [frontend, detokenizer]
     # Every process reads its sockets on its own loop.
-    rows = [
-        (TRAFFIC.name, frontend, "http", hop(run, "admission_s"), "inline"),
-        (frontend, TRAFFIC.name, "stream", hop(run, "stream_s"), "inline"),
-        (DETOKENIZER, frontend, "output", out_s, "inline"),
-    ]
-    if dp == 1:
-        schedulers, intake = ["scheduler"], frontend
-    else:
-        schedulers, intake = [f"scheduler-dp{r}" for r in range(dp)], CONTROLLER
-        rows.append((frontend, CONTROLLER, "request", ipc_s, "inline"))
-    for r, scheduler in enumerate(schedulers):
+    rows = [(detokenizer, frontend, "output", out_s, "inline")]
+    intake = frontend
+    if len(ranks) > 1:
+        intake = lp(CONTROLLER, side)
+        lps.append(intake)
+        rows.append((frontend, intake, "request", ipc_s, "inline"))
+    for r, scheduler in enumerate(ranks):
         rows.append((intake, scheduler, f"request#dp{r}", ipc_s, "inline"))
-        rows.append((scheduler, DETOKENIZER, f"output#dp{r}", out_s, "inline"))
+        rows.append((scheduler, detokenizer, f"output#dp{r}", out_s, "inline"))
         # Aborts, control replies and health-check answers skip the detokenizer.
         rows.append((scheduler, frontend, f"reply#dp{r}", out_s, "inline"))
-    lps = [TRAFFIC.name, frontend, DETOKENIZER, *schedulers]
-    return lps + ([CONTROLLER] if dp > 1 else []), rows
+    return lps + ranks, rows
+
+
+def _prefill_decode(run: dict) -> tuple[list[str], list]:
+    """The LPs and channels of a prefill-decode run, traffic's among them."""
+    if run.get("router_in_s") is None:
+        raise ValueError(
+            "the run file states router_s and no router_in_s: SGLang's router "
+            "sends each request to prefill and to decode and drains prefill's "
+            "reply, so it runs as LP router, which router_in_s puts on the clock"
+        )
+    prefill, decode = schedulers(run, "P"), schedulers(run, "D")
+    router, kv = prefill_decode_rows(
+        dual=True,
+        kv=[(KV_REQ, decode, prefill), (KV_DONE, prefill, decode)],
+        **{
+            name: hop(run, name)
+            for name in (
+                "admission_s",
+                "stream_s",
+                "router_s",
+                "router_in_s",
+                "kv_write_req_s",
+            )
+        },
+    )
+    lps, rows = [ROUTER], router + kv
+    for side in DP_WIDTHS:
+        names, own = _server(run, side)
+        lps += names
+        rows += own
+    return lps, rows
 
 
 def channel_table(run: dict) -> ChannelTable:
     """The channel table of every LP of the run `run` describes."""
-    if run.get("pipeline_parallel_size", 1) != 1 or "router_s" in run:
+    for key in ("pipeline_parallel_size", "prefill_pipeline_parallel_size"):
+        if run.get(key, 1) != 1:
+            raise ValueError(
+                f"the run file's {key} is {run[key]}; the SGLang adapter declares "
+                "one pipeline stage a server"
+            )
+    pd = ROUTER_S in run
+    if not pd and (stated := [k for k in DP_WIDTHS.values() if k in run]):
         raise ValueError(
-            "the run file states a pipeline or a prefill-decode run; the SGLang "
-            "adapter declares one stage of one deployment"
+            f"the run file states {', '.join(stated)} and no router_s: only a "
+            "prefill-decode run has a prefill and a decode side"
         )
-    lps, rows = _rows(run)
+    if pd:
+        lps, rows = _prefill_decode(run)
+    else:
+        lps, rows = _server(run)
+        frontend = FRONTEND.name
+        rows += [
+            (TRAFFIC.name, frontend, "http", hop(run, "admission_s"), "inline"),
+            (frontend, TRAFFIC.name, "stream", hop(run, "stream_s"), "inline"),
+        ]
     registry = LpRegistry()
-    for lp in lps:
-        registry.register(LpId(lp))
+    for name in (TRAFFIC.name, *lps):
+        registry.register(LpId(name))
     table = ChannelTable(registry)
     for src, dst, kind, lookahead_s, receive in rows:
         table.declare(
             f"{src}->{dst}:{kind}", LpId(src), LpId(dst), lookahead_s, receive
         )
+    if pd:
+        table.mark_reactions(LpId(ROUTER), ROUTER_REACTIONS)
     check_hops(table)
     return table
 
 
-def check_dispatch(method: str) -> None:
-    """Refuse the DP controller's dispatch method `method` unless it is one of
-    `DISPATCH_METHODS`."""
-    if method not in DISPATCH_METHODS:
+def check_dispatch(method: str, side: str = "") -> None:
+    """Refuse the dispatch method `method` of `side`'s DP controller unless it
+    is one of `DISPATCH_METHODS`, or on a prefill server `FOLLOW_ROOM`."""
+    if side == "P":
+        if method != FOLLOW_ROOM:
+            raise ValueError(
+                f"--load-balance-method {method}: under a Compass run a prefill "
+                f"server's DP controller dispatches by {FOLLOW_ROOM}, the rank "
+                "decode asks for a request's pages"
+            )
+    elif method not in DISPATCH_METHODS:
         raise ValueError(
             f"--load-balance-method {method}: under a Compass run the DP "
             f"controller dispatches only by {', '.join(DISPATCH_METHODS)}; the "

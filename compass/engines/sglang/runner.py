@@ -40,20 +40,17 @@ from sglang.srt.runtime_context import get_parallel
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
 from compass.core import runtime as clock
-from compass.cost.artifacts.naming import RankCoords, Topology, member_name
 from compass.cost.deployment import Deployment
 from compass.cost.memory import graph_pool
-from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
-from compass.cost.registry import build_backend, priced_key
+from compass.cost.memory.readings import ModelTerms, device_readings
+from compass.cost.registry import build_backend
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
 from compass.engines.sglang import project, walk
-from compass.engines.sglang.memory import free_bytes
+from compass.engines.sglang.memory import free_bytes, rank_readings
 
 logger = logging.getLogger("compass")
 
-#: The run file's carried memory readings, as ATOM's run reads them.
-READINGS = "memory_readings"
 GIB = 1 << 30
 
 
@@ -96,12 +93,15 @@ class Worker(tp_worker.TpModelWorker):
 class _NoKV(KVCache):
     """The KV cache the allocator is built over: its size, and no buffer."""
 
-    def __init__(self, size: int, dtype: torch.dtype, layers: int) -> None:
+    def __init__(
+        self, size: int, dtype: torch.dtype, layers: int, heads: int, head_dim: int
+    ) -> None:
         # KVCache.__init__ is not called: it sets up device memory pools.
         self.size, self.page_size = size, 1
         self.dtype = self.store_dtype = dtype
         self.device = "cpu"
         self.layer_num, self.start_layer, self.end_layer = layers, 0, layers
+        self.head_num, self.head_dim = heads, head_dim
         self.mem_usage = 0
         self.cpu_offloading_chunk_size = 8192
         self.layer_transfer_counter = None
@@ -114,6 +114,13 @@ class _NoKV(KVCache):
 
     def get_kv_size_bytes(self):
         return 0, 0
+
+    def get_contiguous_buf_infos(self):
+        """SGLang's K, then V, buffer of each layer, at no address: its size, and
+        its bytes a page, which a prefill-decode transfer is priced on."""
+        page = self.page_size * self.head_num * self.head_dim * self.dtype.itemsize
+        pages, buffers = self.size // self.page_size + 1, 2 * self.layer_num
+        return [0] * buffers, [pages * page] * buffers, [page] * buffers
 
 
 class Runner(model_runner.ModelRunner):
@@ -134,22 +141,6 @@ class Runner(model_runner.ModelRunner):
             raise RuntimeError(
                 f"{__name__}.Runner simulates a run: set {runfile.ENV} and start "
                 "the server with compass's general plugin installed"
-            )
-        if p.pp_size != 1 or p.attn_dp_enabled or not self.spec_algorithm.is_none():
-            raise ValueError(
-                f"PP {p.pp_size}, DP attention {p.attn_dp_enabled}, speculative "
-                f"{self.spec_algorithm}: the SGLang runner simulates TP and DP "
-                "over one pipeline stage, with no drafter"
-            )
-        if self.run.get("on_refusal", "mark") != "abort":
-            raise ValueError(
-                "the run file marks refused steps; the SGLang runner writes no run "
-                "summary to mark them in, so it runs only with on_refusal abort"
-            )
-        if priced_key(self.run) is not None:
-            raise ValueError(
-                f"the run file prices its steps from {priced_key(self.run)}; the "
-                "SGLang runner prices them by the step roofline alone"
             )
         self.machine = MachineSpec.from_mapping(self.run["machine"])
         self.init_memory_saver_adapter()
@@ -198,18 +189,14 @@ class Runner(model_runner.ModelRunner):
         load is this rank's readings' total less ``non_torch``, and after it
         less the meta build's weights and buffers and the load residue too; as
         SGLang's, each is the least over the scheduler's ranks."""
-        entries = self.run.get(READINGS) or []
-        if len(entries) != 1:
-            raise ValueError(
-                f"the run file carries {len(entries)} {READINGS} entries; the "
-                "SGLang runner sizes its KV pool from exactly one"
-            )
         p = get_parallel()
-        topology = Topology(dp=p.dp_size, pp=1, pcp=1, tp=p.tp_size)
-        rank = RankCoords(topology, dp=p.dp_rank or 0, tp=p.tp_rank)
-        name = member_name("readings", rank, "json")
-        source = f"{READINGS}[0] {name}"
-        memory = MemoryReadings.from_member(entries[0]["members"].get(name), source)
+        memory = rank_readings(
+            self.run,
+            dp=p.dp_size,
+            tp=p.tp_size,
+            dp_rank=p.dp_rank or 0,
+            tp_rank=p.tp_rank,
+        )
         model = ModelTerms.from_tree(self.model, activations=memory.activations())
         readings = device_readings(
             self.machine,
@@ -245,7 +232,11 @@ class Runner(model_runner.ModelRunner):
             enable_memory_saver=False,
         )
         self.token_to_kv_pool = _NoKV(
-            self.max_total_num_tokens, self.kv_cache_dtype, self.layer_info.end_layer
+            self.max_total_num_tokens,
+            self.kv_cache_dtype,
+            self.layer_info.end_layer,
+            self.model_config.get_num_kv_heads(p.tp_size),
+            self.model_config.head_dim,
         )
         self.token_to_kv_pool_allocator = TokenToKVPoolAllocator(
             size=self.max_total_num_tokens,

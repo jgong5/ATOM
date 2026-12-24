@@ -10267,6 +10267,66 @@
    "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
   },
   {
+   "id": "compass/engines/sglang/kv.py::Manager.__init__::envs.SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE.get()::queue_get#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "Manager.__init__",
+   "call": "envs.SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE.get",
+   "expr": "envs.SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads whether decode holds an aborted request's pages for prefill's acknowledgement, from SGLang's environment, as the scheduler starts; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/kv.py::Manager.settle::self.inbox.poll(0)::poll#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "Manager.settle",
+   "call": "self.inbox.poll",
+   "expr": "self.inbox.poll(0)",
+   "shape": "poll",
+   "peer": "deployment",
+   "why": "the scheduler asks, after each intake, whether a message of the other server's schedulers has been released to it; a zero bound never idles the loop",
+   "mechanism": "K5",
+   "mechanism_why": "the receiving end of the kv_write_req and kv_write_done channels, received inline by the clock owner: the poll reports a frame ready once the LP's clock passes its arrival"
+  },
+  {
+   "id": "compass/engines/sglang/kv.py::Manager.settle::self.inbox.recv()::socket_recv#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "Manager.settle",
+   "call": "self.inbox.recv",
+   "expr": "self.inbox.recv()",
+   "shape": "socket_recv",
+   "peer": "deployment",
+   "why": "the scheduler takes a KV message its poll reported ready",
+   "mechanism": "K5",
+   "mechanism_why": "the receive of the kv_write_req and kv_write_done channels, delivered once the LP's clock passes the frame's arrival"
+  },
+  {
+   "id": "compass/engines/sglang/kv.py::Manager.tell::out.send(pickle.dumps(message), at=max(at, soonest))::p2p#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "Manager.tell",
+   "call": "out.send",
+   "expr": "out.send(pickle.dumps(message), at=max(at, soonest))",
+   "shape": "p2p",
+   "peer": "deployment",
+   "why": "one scheduler's message to a scheduler of the other server: decode's pages to fill or its abort, and prefill's write-done notice or its acknowledgement of an abort",
+   "mechanism": "K4",
+   "mechanism_why": "the send of the kv_write_req and kv_write_done channels: the wrapped socket stamps it with the arrival it is given, never before the LP's time plus the lookahead, and the scheduler loop that makes it is the clock owner"
+  },
+  {
+   "id": "compass/engines/sglang/kv.py::Sender.poll::super().poll()::poll#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "Sender.poll",
+   "call": "super().poll",
+   "expr": "super().poll()",
+   "shape": "poll",
+   "peer": "none",
+   "why": "reads the request's transfer status, which the scheduler's loop asks for each pass",
+   "mechanism": "K9",
+   "mechanism_why": "a read of this process's own status table, which cannot park"
+  },
+  {
    "id": "compass/engines/sglang/plugin.py::_controller_loop::threading.Event().wait()::event_wait#0",
    "file": "compass/engines/sglang/plugin.py",
    "symbol": "_controller_loop",

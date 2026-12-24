@@ -36,6 +36,7 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup", "replace"),
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
+    ("sglang.srt.runtime_context.publish", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
     (M + "scheduler.Scheduler.on_idle", "around"),
@@ -137,24 +138,14 @@ def runner(monkeypatch):
 Mystery = type("Mystery", (nn.Module,), {"__module__": "fixture.layers"})
 
 
-def _initialize(
-    runner, monkeypatch, *, run=None, rt=True, tp_rank=0, drafter=False, **parallel
-):
-    """`Runner.initialize` on a run that passes every refusal but the layer
-    match, with `run`'s keys and the server's `parallel` coordinates over it; a
-    key `run` sets to None is left out of the run file."""
-    base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
-    spec = (
-        None
-        if run is None
-        else {k: v for k, v in (base | run).items() if v is not None}
-    )
+def _initialize(runner, monkeypatch, *, run=True, rt=True, tp_rank=0):
+    """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
+    on a model whose one layer matches none."""
+    spec = {"step_roofline": True, "machine": MACHINE} if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
-    p = NS(**({"tp_rank": tp_rank, "pp_size": 1, "attn_dp_enabled": False} | parallel))
-    monkeypatch.setattr(runner, "get_parallel", lambda: p)
+    monkeypatch.setattr(runner, "get_parallel", lambda: NS(tp_rank=tp_rank))
     r = runner.Runner()
-    r.spec_algorithm = NS(is_none=lambda: not drafter)
     r.init_memory_saver_adapter = lambda: None
     r.load_model = lambda: setattr(r, "model", nn.Sequential(Mystery()))
     r.model_config = NS(num_hidden_layers=1, num_attention_layers=1)
@@ -165,16 +156,10 @@ def _initialize(
 @pytest.mark.parametrize(
     "case, error, match",
     [
-        ({}, RuntimeError, "set ATOM_COMPASS_RUN"),
-        ({"run": {}, "rt": False}, RuntimeError, "general plugin installed"),
-        ({"run": {}, "tp_rank": 1}, RuntimeError, "general plugin installed"),
-        ({"run": {}, "pp_size": 2}, ValueError, "PP 2,"),
-        ({"run": {}, "attn_dp_enabled": True}, ValueError, "DP attention True"),
-        ({"run": {}, "drafter": True}, ValueError, "no drafter"),
-        ({"run": {"on_refusal": "mark"}}, ValueError, "on_refusal abort"),
-        ({"run": {"on_refusal": None}}, ValueError, "on_refusal abort"),
-        ({"run": {"step_linear": {}}}, ValueError, "prices them by the step roofline"),
-        ({"run": {}}, ValueError, "matches no layer of class Mystery at 0"),
+        ({"run": False}, RuntimeError, "set ATOM_COMPASS_RUN"),
+        ({"rt": False}, RuntimeError, "general plugin installed"),
+        ({"tp_rank": 1}, RuntimeError, "general plugin installed"),
+        ({}, ValueError, "matches no layer of class Mystery at 0"),
     ],
 )
 def test_the_runner_refuses_what_it_does_not_simulate(
@@ -186,7 +171,7 @@ def test_the_runner_refuses_what_it_does_not_simulate(
 
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
     with pytest.raises(ValueError, match="matches no layer"):
-        _initialize(runner, monkeypatch, run={}, rt=False, tp_rank=1)
+        _initialize(runner, monkeypatch, rt=False, tp_rank=1)
 
 
 @pytest.mark.parametrize("on_lp", [True, False])

@@ -19,7 +19,8 @@ Every process of the run, the authority and the SGLang server, reads:
 - `ATOM_COMPASS_RUN`: the run file. Its `engine` is `sglang`; its `machine` is
   the machine spec; its `memory_readings` holds one entry, whose member for
   each DP and TP rank sizes that rank's KV pool; its `data_parallel_size` is
-  the server's `--dp-size`.
+  the server's `--dp-size`. A prefill-decode run states more
+  ("A prefill-decode run").
 - `ATOM_COMPASS_CLOCK_ENDPOINT`: the authority's endpoint, `tcp://host:port`.
 
 The authority starts first, over this adapter's topology:
@@ -31,19 +32,20 @@ Then SGLang serves in the same environment:
 
     python -m sglang.launch_server --model-path Qwen/Qwen3-8B --skip-server-warmup
 
-The server's warmup request is not the run's traffic, so a run refuses to start
-without `--skip-server-warmup`.
+A run refuses a setting it does not simulate, by its name, before the server
+starts its other processes, and the server exits (`plugin.check_server`). The
+server's warmup request is not the run's traffic, so one of them is a start
+without `--skip-server-warmup`. `--dp-size` must be the run file's width.
 
 A DP run dispatches round robin, SGLang's default `--load-balance-method` for
 a run that is not prefill-decode. The `total_requests` and `total_tokens`
 methods pick a rank from loads that the schedulers publish over shared memory,
-and no channel carries them, so the DP controller refuses any other method as
-it starts, naming it, and the server stops.
+and no channel carries them, so a run refuses any other method.
 
 ## The simulated serve
 
-A run serves TP and DP over one pipeline stage with no drafter: the runner
-refuses PP above 1, DP attention and speculative decoding, and runs only with
+A run serves TP and DP over one pipeline stage with no drafter: it refuses
+`--pp-size` above 1, DP attention and speculative decoding, and runs only with
 the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
@@ -68,7 +70,42 @@ on their own, so no LP has members. A scheduler sends its outputs through the
 detokenizer, and sends aborts, control replies and health-check answers to the
 frontend directly. Each hop's lookahead is the run file's `admission_s`,
 `ipc_s`, `ipc_out_s` or `stream_s`. The DP controller hands requests to the
-ranks round robin.
+ranks as it dispatches.
+
+## A prefill-decode run
+
+A run file that states `router_s` describes one prefill server and one decode
+server behind `atomesh`, which sends each request to both and runs as LP
+`router`. Each server has the LPs above with `-P` or `-D` after the name, and
+each scheduler has a KV channel to every scheduler of the other side. Such a
+run file states:
+
+- `router_s` and `router_in_s`: the router's hops.
+- `kv_write_req_s`: the hop decode's page request takes to prefill.
+- `kv_link`: the machine spec's link a KV write is priced on.
+- `prefill_data_parallel_size`, `decode_data_parallel_size`: each server's
+  `--dp-size`, `data_parallel_size` where absent.
+
+Both servers read the one run file, and each takes its side from
+`--disaggregation-mode`. They run on one host, in one network namespace, and
+their KV messages do not use the bootstrap port. A prefill server's DP
+controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
+decode server's by round robin. `/health` and `/server_info`, which `atomesh`
+reads as it registers a server, answer without asking the schedulers, so
+`/server_info`'s `internal_states` is empty.
+
+`kv.py` stands in for the transfer backend. No KV moves: a request's write
+starts at prefill's last send, takes the time `compass/cost/kv_transfer.py`
+gives its pages, and reaches decode with prefill's metadata row at its end. An
+aborted request's pages stay held on decode until prefill acknowledges the
+abort, after any write in flight. The metadata row's own bytes are not priced,
+and no bootstrap or waiting timeout fires.
+
+A server refuses a `--disaggregation-transfer-backend` other than `mooncake`,
+SGLang's default, `--disaggregation-enable-kv-checksum`, `COMPASS_KV_CALL_LAW`,
+and a link with `serve_*` fields or `nic_bandwidth_bytes_per_s`. A run stops
+where decode retracts a request and asks prefill to compute it again, which
+SGLang does over an HTTP request no channel carries.
 
 ## Checking the clock hooks
 
