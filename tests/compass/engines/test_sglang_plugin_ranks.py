@@ -18,6 +18,7 @@ import pytest
 import zmq
 
 import compass.engines
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.core.runtime import LPRuntime
@@ -64,21 +65,18 @@ def sglang(monkeypatch):
 def runtimes(monkeypatch):
     """Each runtime a hook installs: its LP, socket kinds, and run start."""
     made = []
-
-    def runtime(lp, endpoints, run):
-        table, _ = compass.engines.topology(run)
-        rt = types.SimpleNamespace(me=lp, table=table, endpoints=dict(endpoints))
-        rt.started = False
-        rt.start_run = lambda: setattr(rt, "started", True)
-        made.append(rt)
-        return rt
-
-    monkeypatch.setattr(plugin, "_runtime", runtime)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
+    monkeypatch.setattr(clock, "install", made.append)
+    monkeypatch.setattr(LPRuntime, "start_run", lambda rt: setattr(rt, "started", True))
     return made
 
 
 def _run(dp: int, **more) -> dict:
-    return {"engine": "sglang", "data_parallel_size": dp} | more
+    return {
+        "engine": "sglang",
+        "data_parallel_size": dp,
+        "clock_endpoint": "tcp://127.0.0.1:1",
+    } | more
 
 
 def _construct(hook, manager):

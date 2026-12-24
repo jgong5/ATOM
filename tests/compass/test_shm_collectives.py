@@ -27,6 +27,7 @@ import atom.utils.distributed.utils as dist_utils
 from atom.config import ParallelConfig
 from atom.model_engine.engine_core import DPEngineCoreProc
 from atom.utils import CpuGpuBuffer
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.runner import shm_collectives
@@ -230,7 +231,7 @@ def test_a_simulated_dp_engine_core_syncs_its_state_over_shared_memory(
     monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path, data_parallel_size=2)))
     monkeypatch.setattr(clock, "_installed", None)
     monkeypatch.setattr(compass_run, "_member", None)
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     build = ParallelConfig.stateless_init_dp_group
 
     def rank(r, port):
