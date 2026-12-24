@@ -209,7 +209,10 @@ class LMCacheMPShell:
         """Take the replies released so far; report what the ranks gave at the
         previous call, then let ATOM's scheduler half read it."""
         self._take()
-        held = self._tp.aggregate([rank.get_finished() for rank in self._ranks])
+        outs = [rank.get_finished() for rank in self._ranks]
+        # With no rank reporting, no pending key reaches every rank: aggregating
+        # would rescan them all for nothing.
+        held = self._tp.aggregate(outs) if any(not o.is_empty() for o in outs) else None
         held, self._held = self._held, held
         if held is not None and not held.is_empty():
             from atom.kv_transfer.offload.mp.native_state_worker import (

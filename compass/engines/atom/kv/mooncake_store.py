@@ -1978,7 +1978,8 @@ class StoreShell:
         pipe = getattr(self, "_pp_polls", 1) > 1  # COMPASS_STORE_PP_REPORT_PIPE=1
         if pipe:
             outs = self._pp_head_lag(outs)
-        held = self._tp.aggregate(outs)
+        # With no rank reporting, no pending key reaches every rank: aggregating would rescan them all for nothing.
+        held = self._tp.aggregate(outs) if any(not out.is_empty() for out in outs) else None
         loads = None
         if pipe and held is not None:
             # every rank's lag is already in: the loads this call completes go now
