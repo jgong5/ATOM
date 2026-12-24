@@ -50,7 +50,7 @@ for b in "$@"; do
             continue
         fi
         d=$(mktemp -d -p "$(dirname "$S")")
-        if ! tar -C "$d" -xf "$t" 2> /dev/null; then
+        if ! tar --no-same-owner -C "$d" -xf "$t" 2> /dev/null; then
             echo "$name: tar unreadable (still syncing?); not merged"
             rm -rf "$d"
             continue
