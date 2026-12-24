@@ -75,7 +75,8 @@ GATHER = "runner.attn_metadata_builder.engram.host.lookup.overlap.gather"
 def test_engram_s_uva_gather_reads_each_copy_s_own_rows_of_the_runner_s_shards():
     """The gather the leaf calls is the runner's own, over the shards it holds;
     its row ids, metadata no buffer of the step holds, are drawn within each
-    layer's shard, a copy's own draw at every call."""
+    layer's shard, a copy's own draw at every call, and the rows it writes,
+    a view of its staging's own buffer, are built at their own layout."""
     runner = _Runner()
     # layer 0's shard holds rows [10, 20), layer 1's [100, 105)
     gather = SimpleNamespace(_shards=[(None, None, 10, 20), (None, None, 100, 105)])
@@ -87,7 +88,7 @@ def test_engram_s_uva_gather_reads_each_copy_s_own_rows_of_the_runner_s_shards()
         UVA,
         ("self", ir.ModuleRef(GATHER)),
         ("ids", _t([2, 3, 4], "metadata", stride=[64, 4, 1], dtype="torch.int64")),
-        ("out", _t([2, 3, 1, 8], "activation", dtype="torch.bfloat16")),
+        ("out", _t([2, 3, 1, 8], "metadata", dtype="torch.bfloat16")),
         ("head_start", 0),
         ("local_heads", 1),
         ("total_heads", 4),
@@ -105,6 +106,12 @@ def test_engram_s_uva_gather_reads_each_copy_s_own_rows_of_the_runner_s_shards()
     assert 10 <= ids[0].min() and ids[0].max() < 20
     assert 100 <= ids[1].min() and ids[1].max() < 105
     assert torch.equal(again["ids"], ids) and not torch.equal(other["ids"], ids)
+    out = first["out"]
+    assert (out.shape, out.stride(), out.dtype) == (
+        (2, 3, 1, 8),
+        (24, 8, 8, 1),
+        torch.bfloat16,
+    )
 
 
 class _Kernel:

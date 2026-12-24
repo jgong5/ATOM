@@ -102,7 +102,8 @@ slot; an integer the capture
 found affine in a decode step's context is taken at the point's, and the
 batch-id build's length is the point's KV tokens (`_summed`); DeepSeek-V4.1's
 Engram UVA gather's row ids are drawn within each layer's shard of the
-gather it calls, the runner's own (`UVA_IDS`); a module or
+gather it calls, the runner's own (`UVA_IDS`), and the rows it writes are
+its own (`UVA_OUT`); a module or
 context key is the one each instance names, its module's meta parameters, or
 the meta tensors an object that is no module holds itself, moved to the
 device and filled as `--load_dummy xavier` fills them (`_fill`), and a runner
@@ -452,6 +453,9 @@ GATHERED = {
 #: page-locked shards ATOM read from the checkpoint: each copy's ids are drawn
 #: within each layer's shard (`_uva_rows`), as its hashing spreads them.
 UVA_IDS = "atom.model_ops.engram.device.uva:UvaGather.__call__", "ids"
+#: And the slot of the rows it writes, a view of its staging's own buffer,
+#: which no live metadata names either: built fresh at each copy.
+UVA_OUT = UVA_IDS[0], "out"
 #: Leaves the bench declines by operator, and why: DeepSeek-V4.1's Engram
 #: hashing, whose tables, cursor and staging its preparer holds apart from any
 #: buffer `_meta` binds; their roofline prices them.
@@ -1696,7 +1700,7 @@ class Stub:
                 index = None if index == "tiles" and not self.paged else index
                 if spec.get("device") == "cpu":  # `_copy` builds it on the host
                     continue
-                if (op["op"], path) == UVA_IDS:  # `_copy` draws them
+                if (op["op"], path) in (UVA_IDS, UVA_OUT):  # `_copy` builds them
                     continue
                 act = self.specs and spec["role"] == "activation"
                 listed = LISTS.get((op["op"], path)) if act else None
@@ -2565,7 +2569,7 @@ class Stub:
                 )
             if isinstance(value, dict) and value.get("device") == "cpu":
                 return _host(value, self.runner.device.type != "cpu")
-            if (op["op"], path) == UVA_IDS:  # drawn below, in `self`'s shards
+            if (op["op"], path) in (UVA_IDS, UVA_OUT):  # ids drawn below
                 return _random(value, self.runner.device)
             if path == ids:  # copy c's own rows of the one table
                 out = self._tensor(value, meta.get((sig, path)), True)
