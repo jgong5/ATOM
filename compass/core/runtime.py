@@ -210,6 +210,7 @@ class LPRuntime:
         self.lock = threading.Lock()
         self.cv = threading.Condition(self.lock)
         self.in_run = False
+        self.started = False  # whether `start_run` was ever called
         self.now, seqs = getattr(conn, "joined", None) or (0.0, {})
         self.send_log: list[tuple[str, int, float]] = []
         self.next_seq = {c.name: seqs.get(c.name, 0) for c in table.channels_from(me)}
@@ -429,7 +430,7 @@ class LPRuntime:
             fn(self)
 
     def start_run(self) -> None:
-        self.in_run = True
+        self.in_run = self.started = True
         self.notify(START)
 
     def end_run(self) -> None:
@@ -1443,7 +1444,8 @@ class AsyncWrappedSocket(WrappedSocket):
     and returns a done future; a read returns a future of the next released
     frame, the loop idling on the LP clock until then. A blocking read while
     another is pending, one cancelled but not yet ended included, is refused;
-    pyzmq would queue it.
+    pyzmq would queue it. A send before the run waits for a peer to connect; from
+    the run's start on, after its end too, one with no peer raises `zmq.Again`.
     """
 
     def __init__(self, rt: LPRuntime, aio, ch: str, *more: str) -> None:
@@ -1469,6 +1471,8 @@ class AsyncWrappedSocket(WrappedSocket):
         return self._done(sent) if flags & zmq.SNDMORE else sent
 
     def send_multipart(self, frames: list, *, at: float | None = None, **kw):
+        if self.rt.started:  # the peer died: waiting would block the event loop
+            kw["flags"] = kw.get("flags", 0) | zmq.NOBLOCK
         return self._done(WrappedSocket.send_multipart(self, frames, at=at, **kw))
 
     @staticmethod

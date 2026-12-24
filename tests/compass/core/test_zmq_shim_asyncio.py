@@ -10,6 +10,7 @@ import math
 import os
 import signal
 import threading
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -261,3 +262,67 @@ def test_a_blocking_read_is_refused_only_while_another_is_pending(monkeypatch):
             push.close(linger=0)
 
     assert _closing(monkeypatch, FakeConn(), case) == [b"0", b"1"]
+
+
+def _pushing(case):
+    """Runs `case(push, rt, peer, addr)` on an asyncio loop: `push` the asyncio
+    PUSH of `REQ`, bound at `addr` as SGLang's tokenizer manager binds its own,
+    `peer` a PULL not yet connected to it. A send that waits for room gives up
+    after 5 s, with `zmq.Again`."""
+    registry = LpRegistry()
+    for lp in (FRONTEND, ENGINE):
+        registry.register(lp)
+    table = ChannelTable(registry)
+    table.declare(REQ, FRONTEND, ENGINE, 0.001, "inline")
+    rt = clock.LPRuntime(FRONTEND, table, FakeConn())
+    ctx, addr = zmq.Context(), f"inproc://in-{uuid.uuid4().hex}"
+
+    async def run():
+        aio = zmq.asyncio.Context(ctx).socket(zmq.PUSH)
+        push = clock.AsyncWrappedSocket(rt, aio, REQ)
+        peer = ctx.socket(zmq.PULL)
+        push.raw.sndtimeo = peer.rcvtimeo = 5000
+        push.raw.bind(addr)
+        try:
+            await case(push, rt, peer, addr)
+        finally:
+            push.close(linger=0)
+            peer.close(linger=0)
+
+    try:
+        asyncio.run(run())
+    finally:
+        ctx.term()
+
+
+def test_a_send_before_the_run_waits_for_its_peer_to_connect():
+    async def case(push, rt, peer, addr):
+        connects = threading.Timer(0.2, peer.connect, (addr,))
+        connects.start()
+        try:
+            await push.send(b"early")
+        finally:
+            connects.join()
+        assert peer.recv_multipart()[1] == b"early"
+
+    _pushing(case)
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["in_run", "after_its_end"])
+def test_a_send_whose_only_peer_closed_raises_at_once(ended):
+    async def case(push, rt, peer, addr):
+        peer.connect(addr)
+        rt.start_run()
+        await push.send(b"live")
+        assert peer.recv_multipart()[1] == b"live"
+        peer.close(linger=0)
+        while push.raw.poll(10, zmq.POLLOUT):
+            pass  # zmq drops a closed peer from another thread
+        if ended:
+            rt.end_run()
+        start = time.monotonic()
+        with pytest.raises(zmq.Again):
+            push.send(b"late")
+        assert time.monotonic() - start < 4
+
+    _pushing(case)
