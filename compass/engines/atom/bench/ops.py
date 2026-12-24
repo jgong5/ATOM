@@ -4663,8 +4663,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     contexts = [
         c for s, line in steps if s.phase == "decode" for c in _rows(line, s.seqs)
     ]
-    if not contexts:
-        raise ValueError("the --plan records hold no decode step to read contexts of")
+    # a producer's records (a P/D prefill instance's) hold no decode step: they
+    # plan their prefill points alone, and refuse below if a decode shape is due
     ragged = any(
         _mean(line, s.seqs) < PERMILLE for s, line in steps if s.phase == "decode"
     )
@@ -4774,6 +4774,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         *rungs,
         *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
     ]
+    if decodes and not contexts:
+        raise ValueError("the --plan records hold no decode step to read contexts of")
     measure_round(
         {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
     )

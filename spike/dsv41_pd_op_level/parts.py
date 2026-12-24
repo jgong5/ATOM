@@ -126,7 +126,9 @@ def split(part: Path, k: int, out: Path) -> None:
                 rows = line["rows"]
                 most[line["step"]] = max(most[line["step"]], max(r[1] for r in rows))
                 if not all(r[2] for r in rows):
-                    tokens[line["step"]] = max(tokens[line["step"]], sum(r[0] for r in rows))
+                    tokens[line["step"]] = max(
+                        tokens[line["step"]], sum(r[0] for r in rows)
+                    )
     # a prefill part is cut by its steps' tokens, each run holding one decode
     # step, the one of fewest rows at the least context, which `measure ops
     # --plan` reads contexts off: the decode parts measure the decode points
@@ -137,7 +139,11 @@ def split(part: Path, k: int, out: Path) -> None:
             if not line["is_dummy_run"] and "rows" in line:
                 rows[line["step"]] += len(line["rows"])
     decodes = set(most) - set(tokens)
-    keep = {min(decodes, key=lambda s: (rows[s], most[s], s))} if tokens else set()
+    keep = (
+        {min(decodes, key=lambda s: (rows[s], most[s], s))}
+        if tokens and decodes
+        else set()
+    )
     order = sorted(by, key=lambda step: (by[step], step))
     for i in range(k):
         steps = set(order[i * len(order) // k : (i + 1) * len(order) // k])
@@ -145,7 +151,9 @@ def split(part: Path, k: int, out: Path) -> None:
         n = write(part, into, lines, steps | keep)
         held = [by[s] for s in steps]
         what = "tokens" if tokens else "context"
-        print(f"{into}: {len(steps)} steps (+{len(keep)}), {n} rank lines, {what} {min(held)} to {max(held)}")
+        print(
+            f"{into}: {len(steps)} steps (+{len(keep)}), {n} rank lines, {what} {min(held)} to {max(held)}"
+        )
 
 
 def trace(out: Path, k: int, records: list[Path]) -> None:
