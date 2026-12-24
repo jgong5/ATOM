@@ -2,7 +2,7 @@
 """`compass run --check`: every input a run lacks, listed before any server.
 
 The run is `test_drive_run`'s: its store and deployment, a law and host laws
-published as `test_drive_runfile` publishes them, a bundle as `bundle` does,
+published as `test_drive_runfile_measured` publishes them, a bundle as `bundle` does,
 and an op graph run as `op_graph_run` sets one up. ATOM's server loads a fast
 tokenizer with no tokenizer.json.
 """
@@ -15,8 +15,11 @@ from types import SimpleNamespace
 import platforms
 import pytest
 from test_artifact_invalidation import moved
-from test_drive_run import bundle, op_graph_run, recorded, stub, unstarted
-from test_drive_runfile import LAWS, host_laws, install, published, step_linear
+from test_drive_run import stub, unstarted
+from test_drive_run_op_graph import op_graph_run
+from test_drive_run_step_grid import bundle, recorded
+from test_drive_runfile import install
+from test_drive_runfile_measured import LAWS, host_laws, published, step_linear
 from test_memory_readings import CONFIG_JSON, DOCUMENT
 from test_run_load_invalidation import fitted
 from test_run_step_grid import PLATFORM, deployment, host_laws_key, readings

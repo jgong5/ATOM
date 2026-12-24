@@ -6,7 +6,7 @@ default recurrence overlaps them. A pipeline stage refuses the key, and the
 graders refuse a run made under it.
 
 The installed runner is `test_run_step_grid`'s deployment, each decode priced
-from that file's step grid, with host laws published as `test_drive_runfile`
+from that file's step grid, with host laws published as `test_drive_runfile_measured`
 publishes them, or a step stub on a pipeline stage; its run file is built
 from the command's flags.
 """
@@ -21,7 +21,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_backend_step_grid import B37, decode
-from test_drive_runfile import build, published
+from test_drive_runfile import build
+from test_drive_runfile_measured import published
 from test_memory_readings import META_8B
 from test_run_step_grid import PLATFORM, deployment, host_laws_key, publish
 

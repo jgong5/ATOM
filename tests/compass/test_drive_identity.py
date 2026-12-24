@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 """run.json's identity. The source digest and aiter's commit are read off
-planted git checkouts, the host key off the engine file a parity record wrote,
-and the device off a planted `rocm-smi`."""
+planted git checkouts, the host key off the engine file of a step record, and
+the device off a planted `rocm-smi`.
+"""
 
+import hashlib
 import json
 import os
 import re
@@ -13,13 +15,12 @@ from pathlib import Path
 
 import pytest
 import torch
-from test_parity_record import _drive
 
 from compass.cost import node
+from compass.cost.artifacts.publishing import run_fields
 from compass.cost.node import GpuRefusal, stack_key
 from compass.engines.atom.drive import identity as drive
-from compass.engines.atom.run import host_key
-from compass.pricing.step.fit.samples import run_fields
+from compass.engines.atom.run import atom_digest, host_cpu
 
 GIT = shutil.which("git")
 CARD = {
@@ -31,6 +32,13 @@ CARD = {
     "PCI Bus": "0000:0A:00.0",
 }
 ARGV = ["compass", "record", "--gpu", "7", "--out", "d", "--", "--model", "m"]
+#: An engine file's fields that a host key states, and three that it does not.
+KEYED = {"tensor_parallel_size": 1, "kv_cache_dtype": "bf16", "ladder": [1, 2, 4, 8]}
+UNKEYED = {
+    "max_num_seqs": 8,
+    "num_kvcache_blocks": 4096,
+    "enable_prefix_caching": False,
+}
 MACHINES = Path(__file__).parents[2] / "tests/compass/machines"
 
 pytestmark = pytest.mark.skipif(GIT is None, reason="needs git")
@@ -76,33 +84,26 @@ def planted(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text('{"hidden_size": 8}')
-    config = _drive(tmp_path / "steps", monkeypatch, {0: [0]})[0][2].config
-    config.model = str(tmp_path / "model")
-    return trees, config, (tmp_path / "steps" / "dp0.engine.json", config.model)
+    engine_file = tmp_path / "steps" / "dp0.engine.json"
+    engine_file.parent.mkdir()
+    engine_file.write_text(json.dumps(KEYED | UNKEYED))
+    return trees, (engine_file, str(tmp_path / "model"))
 
 
-def test_the_host_key_is_the_one_the_config_that_wrote_the_engine_file_gives(
-    planted,
-):
-    _, config, served = planted
-    key = drive.identity(*served, ARGV)["host_key"]
-    assert key == host_key(config)
-    assert key["model"].startswith("sha256:") and key["engine"]["ladder"] == [
-        1,
-        2,
-        4,
-        8,
-    ]
-
-
-def test_the_identity_holds_its_entries_and_no_workload(planted):
-    trees, config, served = planted
+def test_the_identity_holds_its_entries_and_no_workload(planted, tmp_path):
+    trees, served = planted
+    config = (tmp_path / "model" / "config.json").read_bytes()
     run = drive.identity(*served, ARGV)
     assert run == {
         "format_version": drive.FORMAT_VERSION,
         "argv": ARGV,
         "source": run["source"],
-        "host_key": host_key(config),
+        "host_key": {
+            "host_cpu": host_cpu(),
+            "atom": atom_digest(),
+            "model": f"sha256:{hashlib.sha256(config).hexdigest()}",
+            "engine": KEYED,
+        },
         "device": [],
         "ptl": "disabled",
         "stack": {
@@ -117,7 +118,7 @@ def test_the_identity_holds_its_entries_and_no_workload(planted):
 
 
 def test_the_source_digest_is_the_tree_git_archive_ships(planted):
-    trees, _, served = planted
+    trees, served = planted
     source = drive.identity(*served, ARGV)["source"]
     assert source["revision"] == _git(trees["atom"], "rev-parse", "HEAD^{tree}")
     assert (source["revision_kind"], source["dirty"]) == ("tree", 0)
@@ -137,7 +138,7 @@ def test_the_source_digest_is_the_tree_git_archive_ships(planted):
 
 
 def test_aiter_s_commit_is_read_at_the_length_every_machine_spec_pins(planted):
-    trees, _, served = planted
+    trees, served = planted
     pins = {
         json.loads(spec.read_text())["device"]["software_pinned_to"]["aiter"]
         for spec in MACHINES.glob("*.json")
@@ -153,7 +154,7 @@ def test_aiter_s_commit_is_read_at_the_length_every_machine_spec_pins(planted):
 def test_an_aiter_root_git_cannot_name_refuses_naming_it(
     planted, tmp_path, monkeypatch
 ):
-    trees, _, served = planted
+    trees, served = planted
     roots = {**trees, "aiter": tmp_path / "plain"}
     roots["aiter"].mkdir()
     monkeypatch.setattr(node, "module_root", lambda module: str(roots[module]))

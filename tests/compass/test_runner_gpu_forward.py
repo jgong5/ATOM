@@ -26,18 +26,16 @@ from test_drive_run import (
     deployed,
     flags,
     plant,
-    recorded,
     refused_summary,
+    steps,
     stub,
 )
-from test_step_grid_plan import SHORT
 
 from atom.metrics.gpu import GPUForwardMetrics
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from compass.cost.cost import CostTerm, StepCost
-from compass.cost.records import STEPS
 from compass.cost.resolver import CostRefused, Refusal
 from compass.engines.atom.drive import run as drive_run
 from compass.pricing.step.step_stub import StepStubBackend
@@ -230,8 +228,7 @@ def test_compass_run_starts_its_server_with_the_timer_on_unless_set(
         argv += ["--out", str(tmp_path / "prefill"), "--", "--model", str(tmp_path)]
         argv += ["--kv-transfer-config", kv]
     else:
-        steps = recorded(tmp_path, monkeypatch, SHORT) / STEPS
-        plant(tmp_path, monkeypatch, steps, summary)
+        plant(tmp_path, monkeypatch, steps(tmp_path), summary)
         argv = flags(tmp_path, "--step-stub", stub(tmp_path))
     (tmp_path / "planted.py").write_text(TIMED)
     monkeypatch.setenv("PLANTED_TIMER", str(tmp_path / "timer.json"))

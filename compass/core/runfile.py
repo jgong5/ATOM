@@ -42,6 +42,8 @@ DECODE_IDLE_FLOOR = "decode_idle_floor"
 PER_RUN = (
     "clock_endpoint",
     "kv_read_done_address",
+    "prefill_kv_address",
+    "decode_kv_address",
     "out_dir",
     "client_runs",
     "router",

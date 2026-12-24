@@ -6,7 +6,7 @@ config the file states, its host laws at the host key the file states.
 A law re-keyed to this tree's `atom` digest runs here, where the `host_laws`
 entry its records' fit published, keyed by their digest, refuses at engine
 start. The run file is read back through `run.spec` and installed by
-`run.runner`, as `test_drive_runfile` installs a store entry's. A law file
+`run.runner`, as `test_drive_runfile_measured` installs a store entry's. A law file
 names no fit inputs, so grading checks none and takes its run; a store entry's
 report names them, and grading refuses its run where one served a trace.
 """
@@ -17,7 +17,8 @@ import re
 
 import pytest
 from test_backend_step_linear import law
-from test_drive_runfile import LAWS, REPORT, build, install, published, step_linear
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import LAWS, REPORT, published, step_linear
 from test_run_step_grid import PLATFORM, deployment, host_laws_key
 
 from compass.cost.artifacts import Kind, keyed_platform
@@ -110,7 +111,8 @@ def test_two_law_files_install_each_at_its_own_engine_config(monkeypatch, tmp_pa
         assert r.compass_host.laws == LAWS
 
 
-#: The traces the report of each store entry `test_drive_runfile` publishes names.
+#: The traces the report of each store entry `test_drive_runfile_measured`
+#: publishes names.
 FITTED = [t for i in REPORT["provenance"] for t in i["traces"]]
 
 

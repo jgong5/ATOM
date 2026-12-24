@@ -26,6 +26,7 @@ import platforms
 import pytest
 import torch
 from test_artifact_store import AITER_ROOT, ATOM_ROOT
+from test_drive_run import IDENTITY, RECORDING, plant_module
 from test_drive_runfile import build
 from test_memory_readings import DOCUMENT
 from test_parity_record import LADDER, _drive
@@ -50,38 +51,8 @@ from compass.pricing.step.step_stub import Coefficients
 from compass.tools.drive import trace_steps
 
 TREE = Path(__file__).resolve().parents[2]
-#: run.json's identity, as `serve` writes it once its server stops.
-IDENTITY = {
-    "host_key": {"model": "sha256:c0f1", "host_cpu": "a host CPU", "atom": "5ca1"},
-    "source": {"revision_kind": "tree", "revision": "5ca1ab1e"},
-}
 #: The default step stub and a constant one, each its own backend.
 STUBS = (Coefficients(), Coefficients.constant(2.0**-9, 2.0**-11))
-#: A planted server: it writes the record `PLANTED_RECORD` names where the
-#: driver's step record goes, answers ``/health`` once and exits.
-PLANTED = """\
-import http.server, os, shutil, sys
-shutil.copytree(os.environ["PLANTED_RECORD"], os.environ["ATOM_COMPASS_PARITY_RECORD"])
-
-class Health(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-
-port = int(sys.argv[sys.argv.index("--server-port") + 1])
-http.server.HTTPServer(("127.0.0.1", port), Health).handle_request()
-"""
-
-
-def plant_module(tmp_path, monkeypatch, source: str) -> None:
-    """`serve`'s server, the module ``planted`` holding `source`: run as
-    ATOM's server is, ``python -m``, from a path the server inherits."""
-    (tmp_path / "planted.py").write_text(source)
-    monkeypatch.setattr(serve, "SERVER", (sys.executable, "-m", "planted"))
-    path = [str(tmp_path), os.environ.get("PYTHONPATH")]
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, path)))
-    # A test may plant another source in its place before the server starts.
-    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
 
 
 @pytest.fixture(autouse=True)
@@ -304,7 +275,7 @@ def test_trace_steps_serves_simulated_and_publishes_what_its_server_recorded(
 ):
     record = tmp_path / "record"
     _drive(record, monkeypatch, {0: [0, 1]})
-    plant_module(tmp_path, monkeypatch, PLANTED)
+    plant_module(tmp_path, monkeypatch, RECORDING)
     monkeypatch.setattr(serve, "identity", lambda *args: IDENTITY)
     monkeypatch.setenv("PLANTED_RECORD", str(record))
     flags = ["--step-stub", str(stub(tmp_path, 1)), "--out", str(tmp_path / "out")]

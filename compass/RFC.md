@@ -298,10 +298,6 @@ GPU visible. A helper borrowed from a later test file was not yet in a shared fi
 it stood in a small file under the later file's name. Every case that stays passes, with these
 exceptions:
 
-- These files are to be rewritten, and the rewrites are not made yet: `test_artifact_store.py`
-  in pull request 3; `test_memory_check.py` and `test_registry.py` in 4;
-  `test_drive_identity.py`, `test_drive_run.py`, `test_drive_runfile.py` and `test_tp_slice.py`
-  in 5.
 - `test_kv_budget_engine.py`, `test_cctraces_sim_smoke.py` and one case of `test_drive_gpu.py`
   skip where no GPU driver is found, so they did not run.
 - Two cases of `test_loop_post_order.py` are marked as expected to fail, and they do.
@@ -556,8 +552,9 @@ clock/test_path_rounding.py clock/test_wrappers.py clock_source.py core/test_loo
 core/test_loop_split.py core/test_zmq_shim_asyncio.py core/test_zmq_shim_multipart.py
 core/test_zmq_shim_sndmore.py core/topology_base.json.xz deepseek_v3_config.json
 deepseek_v4_pro_config.json glm5_3_flash_config.json gpt_oss_120b_config.json
-kimi_k3_config.json mimo_v2_flash_config.json process_env_writes.py qwen3_0_6b_config.json
-qwen3_5_0_8b_config.json qwen3_8_flash_next_config.json qwen3_next_80b_a3b_config.json
+installed_run.py kimi_k3_config.json mimo_v2_flash_config.json process_env_writes.py
+qwen3_0_6b_config.json qwen3_5_0_8b_config.json qwen3_8_flash_next_config.json
+qwen3_next_80b_a3b_config.json
 runner/test_one_blas_thread.py set_iteration.py test_admission_e.py test_atom_clock_modules.py
 test_backend_step_roofline.py test_backend_step_roofline_dpa_prefill.py
 test_backend_step_roofline_dsa.py test_backend_step_roofline_kda.py

@@ -18,14 +18,13 @@ from unittest import mock
 
 import platforms
 import pytest
-import test_drive_trace_steps
 from test_drive_bundle_export import (  # noqa: F401  the fixtures
     exported,
     source,
     stack_and_no_switch,
 )
-from test_drive_runfile import host_laws, step_linear
-from test_drive_trace_steps import IDENTITY, plant_module
+from test_drive_run import IDENTITY, RECORDING, plant_module
+from test_drive_runfile_measured import host_laws, step_linear
 from test_memory_readings import DOCUMENT
 from test_run_lacking import checked, served
 from test_run_step_grid import deployment
@@ -43,7 +42,7 @@ SERVE = serve.serve
 SEEING = (
     "import json, os\n"
     'json.dump(dict(os.environ), open(os.environ["PLANTED_ENV"], "w"))\n'
-) + test_drive_trace_steps.PLANTED
+) + RECORDING
 #: The datasheet field a tree's copy changes.
 FLOPS = "device.compute.bf16_flops"
 
@@ -312,7 +311,7 @@ def test_a_datasheet_this_tree_holds_apart_from_the_export_s_moves_machine(
 ARGUING = (
     "import json, os, sys\n"
     'json.dump(sys.argv, open(os.environ["PLANTED_ENV"], "w"))\n'
-) + test_drive_trace_steps.PLANTED
+) + RECORDING
 #: A free-tier change: ATOM's scheduler reads it, and no key of the bundle's.
 FREE = ["--long-prefill-token-threshold", "4096"]
 #: Each change a replay takes, by what-if key: its run flags, the ATOM

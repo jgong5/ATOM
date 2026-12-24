@@ -23,7 +23,7 @@ import platforms
 import pytest
 from test_artifact_invalidation import STANZA, moved
 from test_capture_v4_pro import CONFIG as V4_PRO
-from test_drive_runfile import LAWS as HOST_LAWS
+from test_drive_runfile_measured import LAWS as HOST_LAWS
 from test_law_file_readings import law_member
 from test_law_token_graph_buckets import RECORDED
 from test_memory_readings import READINGS, publish_readings
