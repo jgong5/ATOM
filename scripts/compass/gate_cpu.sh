@@ -175,20 +175,13 @@ if [ -r "$MESH/Cargo.toml" ]; then
         command -v flock >/dev/null ||
             finish 96 "flock not found, so cargo in atom/mesh cannot run one process at a time; nothing was run"
     fi
-    export CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true}
-    compass_cargo_lock "$MESH"
-    if WHY=$(cd "$MESH" && cargo metadata --format-version 1 2>&1 >/dev/null); then
+    if compass_cargo_probe "$MESH"; then
         TARGETS=(--lib)
         for f in "$MESH"/tests/compass_*.rs; do
             [ -e "$f" ] && f=${f##*/} && TARGETS+=(--test "${f%.rs}")
         done
-        # Tests that fail on a loaded host: a wall-clock throughput floor
-        # (#515) and a thread race that records a placeholder tenant (#514).
-        SKIP=(--skip core::worker::tests::test_load_counter_performance
-              --skip policies::tree::tests::test_tree_structure_integrity_after_stress)
-        MESH_TEST=(cargo test "${TARGETS[@]}" -- --exact "${SKIP[@]}")
+        MESH_TEST=(cargo test "${TARGETS[@]}" -- "${MESH_SKIP[@]}")
     else
-        WHY=${WHY%%$'\n'*}
         grep -q '^atom/mesh/' <<<"$CHANGED" &&
             finish 96 "this diff touches atom/mesh and its cargo tests would skip ($WHY); see scripts/compass/README.md; nothing was run"
         printf 'mesh:   cargo tests skipped, atom/mesh unchanged (%s)\n' "$WHY"

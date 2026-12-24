@@ -3,8 +3,9 @@
 #
 # The task gate: the test files under tests/ this tree's change adds or edits,
 # and tests/compass/test_layers.py for a change under compass/ or to the root
-# pyproject.toml, run as gate_cpu.sh runs them. gate_cpu.sh, the whole CPU
-# suite, is the batch gate.
+# pyproject.toml, run as gate_cpu.sh runs them. Before them, for a change under
+# atom/mesh, atomesh's cargo tests. gate_cpu.sh, the whole CPU suite, is the
+# batch gate.
 #
 # What it keys on:
 #   the change         gate_cpu.sh's sources (_lib.sh, compass_changed):
@@ -21,6 +22,13 @@
 #   the processes      COMPASS_GATE_JOBS, the pytest processes the selection
 #                      runs in, in the CPU container (default as many as
 #                      gate_cpu.sh runs)
+#
+# A changed atom/mesh/tests/<name>.rs runs as `cargo test --test <name>`, any
+# other path under atom/mesh as `cargo test --tests`, offline, in either
+# container, less gate_cpu.sh's load-sensitive tests. A failing one ends the run
+# with cargo's status before pytest; cargo missing, or unable to resolve
+# atomesh's crates, is 96 with nothing run. The ext-proc code and tests, behind a
+# feature cargo leaves off, exit 98 by name after everything else ran.
 #
 # A selected file under tests/compile_only/ runs in the CPU container, in a
 # process of its own under _lib.sh's COMPASS_COMPILE_ENV; one under tests/gpu/
@@ -94,6 +102,32 @@ fi
 compass_changed "$ROOT" "${COMPASS_INTEGRATION_REF:-feature/atomcompass_new}" || finish $? "$WHY; nothing was run"
 [ -z "$CHANGED_UNKNOWN" ] || finish 98 "unknown which files this change touches: $CHANGED_UNKNOWN; nothing was run"
 
+# NEED holds `<file>: <why>` for each changed file this run does not test.
+NEED=()
+MESH=$ROOT/atom/mesh
+MESH_TESTS=() MESH_ALL=()
+while IFS= read -r f; do
+    name=
+    [[ $f =~ ^tests/([^/]+)\.rs$ ]] && name=${BASH_REMATCH[1]}
+    if [ -n "$name" ] && [ ! -e "$MESH/$f" ]; then
+        continue # deleted: no target is left
+    elif [[ $name == ext_proc_* || $f == src/ext_proc/* ]]; then
+        NEED+=("atom/mesh/$f: built only with atomesh's ext-proc feature, which no gate turns on")
+    elif [ -n "$name" ]; then
+        MESH_TESTS+=(--test "$name")
+    else
+        MESH_ALL=(--tests)
+    fi
+done < <(sort -u <<<"$CHANGED" | sed -n 's|^atom/mesh/||p')
+[ "${#MESH_ALL[@]}" -eq 0 ] || MESH_TESTS=("${MESH_ALL[@]}")
+if [ "${#MESH_TESTS[@]}" -gt 0 ]; then
+    compass_cargo_probe "$MESH" ||
+        finish 96 "this change needs atomesh's cargo tests and they cannot run here ($WHY); see scripts/compass/README.md; nothing was run"
+    printf 'mesh:   cargo test %s\n' "${MESH_TESTS[*]}"
+    (cd "$MESH" && cargo test "${MESH_TESTS[@]}" -- "${MESH_SKIP[@]}") 2>&1 ||
+        finish $? "cargo test failed in atom/mesh; no test file under tests/ was run"
+fi
+
 # The test files pytest collects (test_*.py, *_test.py) that the change adds or
 # edits, each once; one it deletes has nothing left to run.
 SEL=()
@@ -106,10 +140,10 @@ LAYERS=tests/compass/test_layers.py
 if grep -qE '^(compass/|pyproject\.toml$)' <<<"$CHANGED" && ! grep -qxF "$LAYERS" <<<"$CHANGED"; then
     SEL+=("$LAYERS")
 fi
-[ "${#SEL[@]}" -gt 0 ] || { printf 'select: none (%s)\n' "$CHANGED_SRC"; finish 0; }
+[ "${#SEL[@]}" -gt 0 ] || [ "${#NEED[@]}" -gt 0 ] || { printf 'select: none (%s)\n' "$CHANGED_SRC"; finish 0; }
 # The MLPerf Endpoints client's tests run, or the gate refuses (_lib.sh, compass_mlperf).
 if printf '%s\n' "${SEL[@]}" | grep -qx tests/compass/test_mlperf_endpoints.py; then
-    compass_mlperf "$ROOT" || finish $? "$WHY; nothing was run"
+    compass_mlperf "$ROOT" || finish $? "$WHY; no test file under tests/ was run"
 fi
 
 NO_DRIVER_RUN=
@@ -133,12 +167,11 @@ if [ -n "$GPU" ]; then
     JOBS=1
     MARKS=("${COMPASS_GPU_MARKS[@]}")
 else
-    compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
-    compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"
+    compass_cpu_ignores "$ROOT" || finish $? "$WHY; no test file under tests/ was run"
+    compass_cpu_alone "$ROOT" || finish $? "$WHY; no test file under tests/ was run"
     LEFT="cpu_gate_exclude.txt leaves it out, it needs a driver"
 fi
-# NEED holds `<file>: <why>` for each selected file this container does not run.
-RUN=() NEED=() COMPILE_RUN=()
+RUN=() COMPILE_RUN=()
 for f in "${SEL[@]}"; do
     why=
     for i in "${IGN[@]#--ignore=}"; do
@@ -167,10 +200,10 @@ printf 'select: %s file(s) (%s), %s run here\n' "${#SEL[@]}" "$CHANGED_SRC" "${#
 
 RC=0
 if [ "${#RUN[@]}" -gt 0 ]; then
-    compass_harness "$ROOT" || finish $? "$WHY; nothing was run"
+    compass_harness "$ROOT" || finish $? "$WHY; no test file under tests/ was run"
     export CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true}
     [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] || compass_cargo_lock "$ROOT/atom/mesh"
-    LOGS=$(mktemp -d) || finish 96 "mktemp failed; nothing was run"
+    LOGS=$(mktemp -d) || finish 96 "mktemp failed; no test file under tests/ was run"
     LOG=$LOGS/log
     trap 'rm -rf "${HARNESS:-}" "$LOGS"' EXIT
     mapfile -t ALL < <(find tests \( -name 'test_*.py' -o -name '*_test.py' \) | sort)
@@ -342,6 +375,6 @@ if [ "${#NEED[@]}" -gt 0 ]; then
     if [ -n "$GPU" ] && printf '%s\n' "${NEED[@]}" | grep -q "driver-run inputs$"; then
         finish 92 "a driver-run test skipped in the GPU container: ${NEED[*]%%: *}; set every driver-run input gate_gpu.sh names"
     fi
-    finish 98 "${#NEED[@]} selected file(s) not run here: ${NEED[*]%%: *}; see 'not run here' above"
+    finish 98 "${#NEED[@]} file(s) not run here: ${NEED[*]%%: *}; see 'not run here' above"
 fi
 finish 0
