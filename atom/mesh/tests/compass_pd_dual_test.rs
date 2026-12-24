@@ -10,7 +10,8 @@
 //! answers stay open until every message is handled, so each load is dropped
 //! in a turn. The run is made twice with one seed, each in a process of its own
 //! (the router LP is one per process), and draws the same room ids. A leg that
-//! fails with no stamp ends the run, naming the request and the leg.
+//! fails with no stamp, or a prefill's stream that ends with no `[DONE]`, ends
+//! the run, naming the request and the leg.
 
 use std::{
     convert::Infallible,
@@ -33,14 +34,17 @@ use mesh::{
     app_context::AppContext,
     compass_clock::ENDPOINT_ENV,
     compass_router::{self, ANSWER_HEADER, LOOKAHEADS_ENV, SEED_ENV},
-    config::{types::BackendType, RouterConfig, RoutingMode},
+    config::{types::BackendType, PolicyConfig, RouterConfig, RoutingMode},
     core::{BasicWorkerBuilder, Worker, WorkerType},
+    determinism,
     routers::RouterFactory,
     server::{build_app, AppState},
 };
+use rand::RngCore;
 use serde_json::{json, Value};
 use tokio::{
     net::{TcpListener, TcpStream},
+    runtime::{Handle, Runtime},
     sync::Semaphore,
 };
 use tower::ServiceExt;
@@ -50,12 +54,22 @@ use compass_frames::{read_frame, write_frame};
 
 const TEST: &str = "a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn";
 const LOST_TEST: &str = "a_dual_leg_failed_unstamped_ends_the_run_naming_it";
-/// In a child: `all`, or the leg that fails the one request with no stamp.
+/// In a child: `all`, or the prompt of the one request, which fails with no
+/// stamp: the leg that answers it 500, or `cut`, whose prefill's stream is.
 const RUN_ENV: &str = "COMPASS_DUAL_TEST_RUN";
 const REQUESTS: [&str; 5] = ["early", "cancelled", "p_refused", "d_refused", "whole"];
+/// The prompts of `early`, a batch: drawing a room id for each takes longer
+/// than the next request takes to its own draw, once the turn is passed on.
+const BATCH: usize = 1 << 14;
 
 /// What each worker was sent: (prefill, tracestate, body).
 type Seen = Arc<Mutex<Vec<(bool, String, Value)>>>;
+
+/// The prompt that names a request, the first of a batch.
+fn name(body: &Value) -> Option<&str> {
+    let prompt = &body["prompt"];
+    prompt.as_str().or_else(|| prompt[0].as_str())
+}
 
 /// A worker: it answers a cancel 204, and a request by its prompt.
 async fn worker(
@@ -70,7 +84,7 @@ async fn worker(
         let body = r#"{"error": {"message": "no room"}}"#;
         (StatusCode::BAD_REQUEST, [(ANSWER_HEADER, stamp)], body).into_response()
     };
-    let events = match (body["prompt"].as_str(), prefill) {
+    let events = match (name(&body), prefill) {
         (Some("prefill"), true) | (Some("decode"), false) => {
             return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
         }
@@ -87,6 +101,7 @@ async fn worker(
             ": compass a=1.3 s=-\ndata: y\n\n",
             ": compass a=2.0 s=3\ndata: [DONE]\n\n",
         ],
+        (Some("cut"), true) => vec![": compass a=1.125 s=-\ndata: p\n\n"],
         (Some("whole"), true) => vec![": compass a=1.75 s=2\ndata: [DONE]\n\n"],
         (Some("whole"), false) => vec![": compass a=1.4375 s=1\ndata: [DONE]\n\n"],
         _ => vec![],
@@ -120,7 +135,7 @@ async fn grant(sock: &mut TcpStream, until: Value, released: Value) -> Value {
     handled.expect("every released message is handled")["log"].take()
 }
 
-async fn run(which: String) {
+async fn run(which: String, clock_loop: &Handle) {
     let requests = match which.as_str() {
         "all" => REQUESTS.to_vec(),
         leg => vec![leg],
@@ -134,7 +149,10 @@ async fn run(which: String) {
         r#"{"router->traffic:stream": 0.25, "router->traffic:answer": 0.25,
             "router->frontend-P:http": 0.125, "router->frontend-D:http": 0.0625}"#,
     );
-    compass_router::start();
+    {
+        let _in = clock_loop.enter();
+        compass_router::start();
+    }
     let (mut sock, _) = clock.accept().await.unwrap();
     read_frame(&mut sock).await;
     write_frame(&mut sock, json!({"kind": "JOINED", "now": 0.0, "seqs": {}})).await;
@@ -142,6 +160,8 @@ async fn run(which: String) {
 
     let config = RouterConfig {
         backend: BackendType::Sglang,
+        // With one worker a side it draws no number: only room ids are drawn.
+        policy: PolicyConfig::RoundRobin,
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
             decode_urls: vec![],
@@ -187,11 +207,16 @@ async fn run(which: String) {
 
     let (mut clients, mut released) = (Vec::new(), Vec::new());
     for (seq, prompt) in requests.iter().enumerate() {
-        let body = json!({"model": "m", "prompt": prompt, "stream": true}).to_string();
+        let mut body = json!({"model": "m", "prompt": prompt, "stream": true});
+        if *prompt == "early" {
+            let mut prompts = vec![""; BATCH];
+            prompts[0] = prompt;
+            body["prompt"] = json!(prompts);
+        }
         let at = 0.5 + 0.0625 * seq as f64;
         released.push((seq, at));
         let stamp = format!("a:{at:?};s:{seq}");
-        let response = app.clone().oneshot(request(&stamp, body));
+        let response = app.clone().oneshot(request(&stamp, body.to_string()));
         clients.push(tokio::spawn(async move {
             let response = response.await.unwrap();
             let refused = response.headers().get(ANSWER_HEADER).cloned();
@@ -289,19 +314,30 @@ async fn run(which: String) {
         ]
     );
     let room = |prefill: bool, prompt: &str| {
-        let sent = |(p, _, b): &&(bool, String, Value)| *p == prefill && b["prompt"] == prompt;
-        seen.iter().find(sent).unwrap().2["bootstrap_room"].as_u64()
+        let sent = |(p, _, b): &&(bool, String, Value)| *p == prefill && name(b) == Some(prompt);
+        seen.iter().find(sent).unwrap().2["bootstrap_room"].clone()
     };
-    let rooms = REQUESTS.map(|prompt| room(true, prompt).expect("a room id"));
-    assert_eq!(rooms.map(Some), REQUESTS.map(|prompt| room(false, prompt)));
-    println!("rooms: {rooms:?}");
+    let rooms = REQUESTS.map(|prompt| room(true, prompt));
+    assert!(rooms == REQUESTS.map(|prompt| room(false, prompt)));
+    // A request draws an id for its pair, then one for each prompt of a batch.
+    determinism::enable(7);
+    let draw = |_| json!(determinism::rng().next_u64() & i64::MAX as u64);
+    let drawn = REQUESTS.map(|prompt| match (prompt, draw(0)) {
+        ("early", _) => (0..BATCH).map(draw).collect(),
+        (_, id) => id,
+    });
+    assert!(rooms == drawn, "each request draws its ids in its own turn");
+    println!("rooms: {:?}", &rooms[1..]);
 }
 
 /// The run `which` of `test`, in a process of its own; in that process, the
 /// run itself, and None.
 fn child(test: &str, which: &str) -> Option<Output> {
     if let Ok(which) = std::env::var(RUN_ENV) {
-        tokio::runtime::Runtime::new().unwrap().block_on(run(which));
+        // The clock's loop has threads of its own: on the requests', the turn a
+        // request passes on would wait for that request's task to yield.
+        let [requests, clock] = [(); 2].map(|_| Runtime::new().unwrap());
+        requests.block_on(run(which, clock.handle()));
         return None;
     }
     let mut child = Command::new(std::env::current_exe().unwrap());
@@ -326,14 +362,18 @@ fn a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn() {
 
 #[test]
 fn a_dual_leg_failed_unstamped_ends_the_run_naming_it() {
-    for (leg, other) in [("prefill", "frontend-D"), ("decode", "frontend-P")] {
-        let Some(out) = child(LOST_TEST, leg) else {
+    for (prompt, leg, other, why) in [
+        ("prefill", "prefill", "frontend-D", "boom"),
+        ("decode", "decode", "frontend-P", "boom"),
+        ("cut", "prefill", "frontend-D", "no stamped [DONE]"),
+    ] {
+        let Some(out) = child(LOST_TEST, prompt) else {
             return;
         };
         let stderr = String::from_utf8_lossy(&out.stderr);
         let named = format!(" in its {leg} while at router->{other}:http as seq 0: ");
         assert!(!out.status.success(), "the run went on: {stderr}");
         assert!(stderr.contains(&named), "{stderr}");
-        assert!(stderr.contains("boom"), "{stderr}");
+        assert!(stderr.contains(why), "{stderr}");
     }
 }

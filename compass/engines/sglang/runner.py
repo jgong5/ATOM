@@ -96,12 +96,15 @@ class Worker(tp_worker.TpModelWorker):
 class _NoKV(KVCache):
     """The KV cache the allocator is built over: its size, and no buffer."""
 
-    def __init__(self, size: int, dtype: torch.dtype, layers: int) -> None:
+    def __init__(
+        self, size: int, dtype: torch.dtype, layers: int, heads: int, head_dim: int
+    ) -> None:
         # KVCache.__init__ is not called: it sets up device memory pools.
         self.size, self.page_size = size, 1
         self.dtype = self.store_dtype = dtype
         self.device = "cpu"
         self.layer_num, self.start_layer, self.end_layer = layers, 0, layers
+        self.head_num, self.head_dim = heads, head_dim
         self.mem_usage = 0
         self.cpu_offloading_chunk_size = 8192
         self.layer_transfer_counter = None
@@ -114,6 +117,13 @@ class _NoKV(KVCache):
 
     def get_kv_size_bytes(self):
         return 0, 0
+
+    def get_contiguous_buf_infos(self):
+        """SGLang's K, then V, buffer of each layer, at no address: its size, and
+        its bytes a page, which a prefill-decode transfer is priced on."""
+        page = self.page_size * self.head_num * self.head_dim * self.dtype.itemsize
+        pages, buffers = self.size // self.page_size + 1, 2 * self.layer_num
+        return [0] * buffers, [pages * page] * buffers, [page] * buffers
 
 
 class Runner(model_runner.ModelRunner):
@@ -245,7 +255,11 @@ class Runner(model_runner.ModelRunner):
             enable_memory_saver=False,
         )
         self.token_to_kv_pool = _NoKV(
-            self.max_total_num_tokens, self.kv_cache_dtype, self.layer_info.end_layer
+            self.max_total_num_tokens,
+            self.kv_cache_dtype,
+            self.layer_info.end_layer,
+            self.model_config.get_num_kv_heads(p.tp_size),
+            self.model_config.head_dim,
         )
         self.token_to_kv_pool_allocator = TokenToKVPoolAllocator(
             size=self.max_total_num_tokens,

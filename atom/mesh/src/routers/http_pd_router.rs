@@ -2578,7 +2578,8 @@ impl PDRouter {
                     return Err(DispatchError::Prefill(res, prefill_guard));
                 }
                 Ok(res) if clocked && context.is_stream && res.status().is_success() => {
-                    // shortcut: prefill logprobs are dropped, until a simulated reply has any.
+                    // Nothing to merge: a streamed prefill reply has no logprobs here, nor
+                    // without the clock.
                     let status = res.status();
                     let events = res.bytes_stream();
                     return match crate::compass_router::drained_stream(events, prefill_guard).await

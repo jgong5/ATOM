@@ -31,6 +31,7 @@ from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
+from compass.engines.sglang.topology import channel_table as sglang_table
 
 STREAM = "frontend->traffic:stream"
 STREAM_S = 0.002
@@ -308,6 +309,29 @@ class TestTheStreamWriter:
         stamps = [sse_stamp(e.split("\n", 1)[0]) for e in text.split("\n\n")[:-1]]
         assert rt.send_log == [
             ("frontend-D->router:stream", s, 2.001) for s in range(len(stamps))
+        ]
+        assert stamps == [(a, s) for _, s, a in rt.send_log]
+
+    def test_an_sglang_prefill_server_stamps_its_stream_on_its_relay(self, installed):
+        """The router drains it; SGLang's prefill replies with a whole stream."""
+        table = sglang_table(
+            {
+                "admission_s": 0.54e-3,
+                "ipc_s": 0.001,
+                "stream_s": STREAM_S,
+                "router_s": 0.004,
+                "router_in_s": 0.001,
+                "kv_write_req_s": 0.001,
+            }
+        )
+        rt = LPRuntime(LpId("frontend-P"), table, conn=None)
+        rt.now = 2.0
+        rt.start_run()
+        installed(rt)
+        text = "".join(_client_text(_replay(FRAMES)))
+        stamps = [sse_stamp(e.split("\n", 1)[0]) for e in text.split("\n\n")[:-1]]
+        assert rt.send_log == [
+            ("frontend-P->router:relay", s, 2.001) for s in range(len(stamps))
         ]
         assert stamps == [(a, s) for _, s, a in rt.send_log]
 

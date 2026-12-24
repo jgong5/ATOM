@@ -13,11 +13,14 @@ socket and step on the input rank 0 broadcasts each pass, so they join its LP
 and hold no clock. The schedulers build the simulated worker (`runner.Worker`);
 the scheduler and the controller idle on their LP's clock. Before the DP
 controller starts, it refuses a dispatch method the run's channels do not
-carry (`topology.check_dispatch`). `platform`, a ``sglang.srt.platforms``
-entry, names `Platform`, an out-of-tree SGLang platform answering the run's
-device from its machine spec, so a simulated run needs no driver. Without a
-run file (`compass.core.runfile.ENV`) both return at once and SGLang runs as
-it would.
+carry (`topology.check_dispatch`). A server of a prefill-decode run takes the
+LPs of its side from ``--disaggregation-mode``, and its transfer backend's
+classes are `kv`'s: each scheduler takes the KV messages the clock released
+after each intake, and idles no later than its next write's end. `platform`, a
+``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang platform
+answering the run's device from its machine spec, so a simulated run needs no
+driver. Without a run file (`compass.core.runfile.ENV`) both return at once and
+SGLang runs as it would.
 """
 
 import functools
@@ -31,7 +34,7 @@ from compass.core import runtime as clock
 from compass.core.clock.identity import LpId
 from compass.engines.sglang import topology
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
-from compass.engines.sglang.topology import CONTROLLER, DETOKENIZER
+from compass.engines.sglang.topology import CONTROLLER, DETOKENIZER, ROUTER_S
 
 MANAGERS = "sglang.srt.managers."
 OPENAI = "sglang.srt.entrypoints.openai."
@@ -51,6 +54,8 @@ DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 CONTROLLER_INIT = (
     "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
 )
+#: ``--disaggregation-mode`` to the suffix of a prefill-decode run's LPs.
+SIDES = {"prefill": "P", "decode": "D"}
 
 
 def general() -> None:
@@ -85,7 +90,12 @@ def general() -> None:
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
-    around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle)
+    if ROUTER_S in run:
+        around("sglang.srt.disaggregation.utils.get_kv_class", _kv_class)
+        around(MANAGERS + "scheduler.Scheduler.ingest_requests", _ingest)
+        around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle_pd)
+    else:
+        around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle)
     around(
         MANAGERS + "detokenizer_manager.DetokenizerManager.__init__",
         _lp(run, _detokenizer, _detokenizer_wired),
@@ -98,12 +108,28 @@ def general() -> None:
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
 
 
-def check_dispatch() -> None:
+def _side(run: dict) -> str:
+    """The suffix of this server's LPs: its side of a prefill-decode run, else
+    none."""
+    if ROUTER_S not in run:
+        return ""
+    from sglang.srt.runtime_context import get_disagg
+
+    mode = get_disagg().disaggregation_mode
+    if mode not in SIDES:
+        raise ValueError(
+            f"--disaggregation-mode {mode}: the run file states {ROUTER_S}, so each "
+            "server is its prefill or its decode"
+        )
+    return SIDES[mode]
+
+
+def check_dispatch(side: str = "") -> None:
     """Refuse the DP controller's ``--load-balance-method`` unless the run's
     channels carry what it reads."""
     from sglang.srt.runtime_context import get_parallel
 
-    topology.check_dispatch(get_parallel().load_balance_method)
+    topology.check_dispatch(get_parallel().load_balance_method, side)
 
 
 def _runtime(lp: LpId, endpoints: dict[str, str], run: dict) -> clock.LPRuntime:
@@ -147,16 +173,18 @@ def _scheduler(run: dict, port_args):
     holds no clock, so its step is charged once, by rank 0."""
     from sglang.srt.runtime_context import get_parallel
 
-    p, dp = get_parallel(), run.get("data_parallel_size", 1)
+    p, side = get_parallel(), _side(run)
+    dp = topology.dp_width(run, side)
     if p.dp_size != dp:
+        key = topology.DP_WIDTHS[side] if side else "data_parallel_size"
         raise ValueError(
             f"the server serves DP {p.dp_size} and the run file's "
-            f"data_parallel_size is {dp}: the topology is the run file's"
+            f"{key} is {dp}: the topology is the run file's"
         )
     if p.tp_rank:
         return None
     r = p.dp_rank or 0
-    return LpId("scheduler" if dp == 1 else f"scheduler-dp{r}"), {
+    return LpId(topology.schedulers(run, side)[r]), {
         port_args.scheduler_input_ipc_name: f"request#dp{r}",
         port_args.detokenizer_ipc_name: f"output#dp{r}",
         port_args.tokenizer_ipc_name: f"reply#dp{r}",
@@ -164,7 +192,8 @@ def _scheduler(run: dict, port_args):
 
 
 def _detokenizer(run: dict, port_args):
-    return LpId(DETOKENIZER), {port_args.tokenizer_ipc_name: "output"}
+    lp = topology.lp(DETOKENIZER, _side(run))
+    return LpId(lp), {port_args.tokenizer_ipc_name: "output"}
 
 
 def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
@@ -174,8 +203,10 @@ def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
 
 def _controller(run: dict, port_args):
     # Refused here, before `_lp` connects the controller's LP to the clock.
-    check_dispatch()
-    return LpId(CONTROLLER), {port_args.scheduler_input_ipc_name: "request"}
+    side = _side(run)
+    check_dispatch(side)
+    lp = topology.lp(CONTROLLER, side)
+    return LpId(lp), {port_args.scheduler_input_ipc_name: "request"}
 
 
 def _controller_wired(manager, rt: clock.LPRuntime) -> None:
@@ -232,10 +263,16 @@ def _serve(orig, *args, **kwargs) -> None:
 
 
 def _init_tp_model_worker(self) -> None:
-    from sglang.srt.runtime_context import get_device
+    from sglang.srt.runtime_context import get_device, get_disagg
 
     from compass.engines.sglang.runner import Worker
 
+    mode = get_disagg().disaggregation_mode
+    if mode in SIDES and ROUTER_S not in runfile.spec():
+        raise ValueError(
+            f"--disaggregation-mode {mode}: the run file states no {ROUTER_S}, and "
+            "a prefill-decode run's file states its router's hops"
+        )
     self.tp_worker = Worker(
         server_args=self.server_args,
         gpu_id=get_device().gpu_id,
@@ -243,12 +280,34 @@ def _init_tp_model_worker(self) -> None:
     )
 
 
-def _on_idle(orig, self) -> None:
+def _on_idle(orig, self, deadline=lambda: math.inf) -> None:
     orig(self)
     # The scheduler's loop never blocks: an idle pass waits on its LP's clock,
     # and after the run it waits for the harness to stop it.
-    if clock.idle(lambda: math.inf):
+    if clock.idle(deadline):
         threading.Event().wait()
+
+
+# `kv` imports SGLang's transfer modules, which import the hooked ones: each
+# hook imports it as it is first called.
+def _on_idle_pd(orig, self) -> None:
+    from compass.engines.sglang import kv
+
+    _on_idle(orig, self, kv.manager.next_end)
+
+
+def _ingest(orig, self, *args, **kwargs):
+    from compass.engines.sglang import kv
+
+    requests = orig(self, *args, **kwargs)
+    kv.manager.settle()
+    return requests
+
+
+def _kv_class(orig, transfer_backend, class_type):
+    from compass.engines.sglang import kv
+
+    return kv.kv_class(orig, transfer_backend, class_type)
 
 
 def _frontend(run: dict):
@@ -300,9 +359,10 @@ def _frontend(run: dict):
             early_handoff_header=None,
         )
         # Under DP the tokenizer sends to the controller, else to the scheduler.
-        dp = run.get("data_parallel_size", 1)
-        request = "request#dp0" if dp == 1 else "request"
-        rt = _runtime(FRONTEND, {port_args.scheduler_input_ipc_name: request}, run)
+        side = _side(run)
+        request = "request#dp0" if topology.dp_width(run, side) == 1 else "request"
+        lp = LpId(topology.lp(FRONTEND.name, side))
+        rt = _runtime(lp, {port_args.scheduler_input_ipc_name: request}, run)
         orig(self, server_args, port_args, *args, **kwargs)
         # The detokenizer's outputs and every DP rank's replies reach one socket.
         http = clock.channel_of(rt, "http")

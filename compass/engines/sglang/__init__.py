@@ -28,5 +28,6 @@ def __getattr__(name: str):
         project=project.batch_view,
         walk=walk.walk,
         features={},
+        kv_connector="compass.engines.sglang.kv",
     )
     return ADAPTER

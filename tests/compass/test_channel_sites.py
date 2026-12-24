@@ -136,8 +136,10 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     # MLPerf client's sample issuer hands each query to its traffic LP, which
     # stamps the request on the HTTP channel it reads from the table, as the
     # parity traffic LP does; no address names it. SGLang's plugin receives on
-    # the sockets its runtimes name from SGLang's own port arguments.
+    # the sockets its runtimes name from SGLang's own port arguments, and its KV
+    # manager names its channels from the table.
     own_files = (
+        "compass/engines/sglang/kv.py",
         "compass/engines/sglang/plugin.py",
         "compass/engines/atom/mlperf/traffic.py",
         "compass/engines/atom/kv/connector.py",
