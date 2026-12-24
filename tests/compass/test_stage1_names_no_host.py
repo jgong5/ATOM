@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """No file that stage 1 of `compass/RFC.md` takes upstream names an internal
 host, path, account or repository, in its text or in its own name."""
 
