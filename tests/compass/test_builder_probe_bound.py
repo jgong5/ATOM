@@ -36,7 +36,7 @@ from test_advice_reuse_token_graph_buckets import (  # noqa: F401  fixture
     unimportable,
     v41,
 )
-from test_drive_runfile import step_linear
+from test_drive_runfile_measured import step_linear
 from test_law_token_graph_buckets import RECORDED, environment  # noqa: F401  fixture
 from test_run_lacking import checked, lacked, served
 

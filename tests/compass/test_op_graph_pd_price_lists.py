@@ -21,8 +21,9 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import _graph, _leaf, _t
 from test_bench_ops_layout_keys import EP_OFF, EP_ON, FUSED
 from test_bench_ops_plan import bench  # noqa: F401  a fixture
-from test_drive_runfile import price_list_key, published
-from test_drive_trace_steps import IDENTITY
+from test_drive_run import IDENTITY
+from test_drive_runfile_measured import published
+from test_drive_runfile_op_graph import price_list_key
 from test_memory_readings import DOCUMENT
 from test_op_graph import BENT, FLAT, g, listed, pt
 from test_run_step_grid import deployment

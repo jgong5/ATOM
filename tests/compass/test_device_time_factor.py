@@ -26,13 +26,8 @@ import pytest
 from test_backend_step_grid import decode, scheduler_of
 from test_backend_step_linear import law
 from test_decode_lead_run import STEP, _run
-from test_drive_runfile import (
-    PLATFORM_AND_STORE,
-    build,
-    install,
-    published,
-    step_linear,
-)
+from test_drive_runfile import PLATFORM_AND_STORE, build, install
+from test_drive_runfile_measured import published, step_linear
 from test_run_step_grid import PLATFORM, deployment, host_laws_key
 
 from compass.cost.artifacts import Kind, keyed_platform

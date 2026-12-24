@@ -20,7 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 from test_drive_run import stub
-from test_drive_runfile import LAWS, build, install, published, step_linear
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import LAWS, published, step_linear
 from test_key_token_graph_sizes import BUCKETS, FORMER
 from test_law_token_graph_buckets import (  # noqa: F401  fixture
     RECORDED,

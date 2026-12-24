@@ -103,7 +103,6 @@ def clean_checkout(monkeypatch):
     for target, resolve in (
         ("cost.artifacts.provenance.git_tree_root", tree),
         ("cost.artifacts.provenance.git_described_root", described),
-        ("engines.atom.drive.identity.git_tree_root", tree),
     ):
         monkeypatch.setattr(
             f"compass.{target}",

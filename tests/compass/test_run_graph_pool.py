@@ -10,83 +10,21 @@ through that method.
 """
 
 import json
-from types import SimpleNamespace
 
 import pytest
-import torch
+from installed_run import _installed
 from test_memory_readings import (
     ASSUMED,
-    CAPTURE_SIZES,
     CONFIG_JSON,
-    DOCUMENT,
-    GPU_MEMORY_UTILIZATION,
     GRAPH_POOL_BY_DTYPE,
     MAX_NUM_BATCHED_TOKENS,
-    META_8B,
     READINGS,
     WARMUP_TOKENS,
-    with_readings,
 )
-from test_vertical_slice import _run_file
 from transformers import PretrainedConfig
 
 from compass.cost.artifacts import ArtifactRefusal
-from compass.engines.atom import run as compass_run
-from compass.engines.atom.run.step_grid import keyed
 from compass.engines.atom.runner.overrides import NonAllocatingRunner
-
-
-def _installed(
-    monkeypatch,
-    tmp_path,
-    *,
-    eager,
-    piecewise=False,
-    dp=1,
-    dpa=False,
-    ep=False,
-    sizes=None,
-    readings=READINGS[1],
-    **run,
-):
-    """A worker's runner after `run.runner` installed its readings, the entry
-    holding `readings`."""
-    path = _run_file(tmp_path, **run)
-    monkeypatch.setenv(compass_run.ENV, str(path))
-    (tmp_path / "config.json").write_text(CONFIG_JSON.read_text())
-    hf = PretrainedConfig.from_dict(json.loads(CONFIG_JSON.read_text())["text_config"])
-    runner = SimpleNamespace(
-        config=SimpleNamespace(
-            model=str(tmp_path),
-            hf_config=hf,
-            tensor_parallel_size=1,
-            enable_dp_attention=dpa,
-            enable_expert_parallel=ep,
-            parallel_config=SimpleNamespace(
-                data_parallel_size=dp, data_parallel_rank=0
-            ),
-            max_num_batched_tokens=MAX_NUM_BATCHED_TOKENS,
-            max_num_seqs=256,
-            gpu_memory_utilization=GPU_MEMORY_UTILIZATION,
-            torch_dtype=torch.bfloat16,
-            enforce_eager=eager,
-            compilation_config=SimpleNamespace(
-                cudagraph_capture_sizes=list(sizes or CAPTURE_SIZES)
-            ),
-            capture_sizes=list(sizes or CAPTURE_SIZES),
-            kv_transfer_config={},
-        ),
-        _tr_hybrid_active=lambda: piecewise,
-    )
-    machine = run.get("machine", DOCUMENT)
-    with_readings(runner, tmp_path / "store", readings, machine)
-    # A law that states no engine config was fitted under this deployment's.
-    written = json.loads(path.read_text())
-    for law in compass_run.entries(written, compass_run.STEP_LINEAR):
-        law.setdefault("engine_config", keyed(runner.config))
-    path.write_text(json.dumps(written))
-    compass_run.runner(runner, META_8B)
-    return runner
 
 
 def _reserved(monkeypatch, tmp_path, **kwargs):

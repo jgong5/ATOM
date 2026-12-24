@@ -19,7 +19,8 @@ import pytest
 import torch
 from test_artifact_store import stanza
 from test_backend_step_linear import view
-from test_drive_runfile import build, install, step_linear
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import step_linear
 from test_op_graph_arch import ENGINE, run_readings
 from test_run_step_grid import deployment
 from test_work import SPEC

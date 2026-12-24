@@ -19,7 +19,8 @@ from unittest.mock import patch
 import pytest
 from test_artifact_invalidation import STANZA, moved
 from test_backend_step_linear import law
-from test_drive_runfile import LAWS, build, host_laws, install
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import LAWS, host_laws
 from test_op_graph_arch import ENGINE, run_readings
 from test_run_step_grid import NEW_KINDS, deployment, readings
 

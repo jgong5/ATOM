@@ -21,7 +21,8 @@ from types import SimpleNamespace
 
 import pytest
 from test_backend_step_linear import law
-from test_drive_runfile import build, install, step_linear
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import step_linear
 from test_key_token_graph_sizes import BUCKETS, FORMER
 from test_run_step_grid import deployment
 from test_step_linear_token_padding import PADDED

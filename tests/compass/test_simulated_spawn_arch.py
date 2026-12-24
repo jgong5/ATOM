@@ -29,9 +29,9 @@ import textwrap
 
 import pytest
 from test_check_fp8_arch import FP8, QWEN, machine
+from test_drive_run import plant_module
 from test_drive_runfile import build
 from test_drive_serve import PLANTED, _ready, planted  # noqa: F401  a fixture
-from test_drive_trace_steps import plant_module
 from test_filler_tokens import model_dir  # noqa: F401  a fixture
 from test_memory_readings import publish_readings
 

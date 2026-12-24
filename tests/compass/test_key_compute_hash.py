@@ -24,7 +24,8 @@ from types import SimpleNamespace
 
 import pytest
 from on_arch_apart import handed_on
-from test_drive_runfile import build, install, step_linear
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import step_linear
 from test_key_index_cache_dtype import QWEN, V41, V41_SERVER, served
 from test_run_step_grid import LADDER, deployment
 

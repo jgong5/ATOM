@@ -25,13 +25,13 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
+from installed_run import _run_file
 from test_memory_readings import DOCUMENT, META_8B, publish_readings
 
 from compass.core import runtime as clock
@@ -205,27 +205,6 @@ class Traffic:
                 self.open.discard(0)
             with self.rt.lock:
                 self.rt.count_done_locked(self.stream, seq)
-
-
-def _run_file(out: Path, **overrides) -> Path:
-    """`out`'s run file with `overrides`. Its default clock endpoint is
-    in-process and takes no port; a run whose authority another process serves
-    names one on a held port."""
-    run = {
-        "clock_endpoint": f"inproc:{uuid.uuid4().hex}",
-        "bound_s": 600.0,
-        "admission_s": 0.54e-3,
-        "ipc_s": 2.0**-14,
-        "stream_s": 2.0**-12,
-        "step_stub": dataclasses.asdict(Coefficients()),
-        "machine": DOCUMENT,
-        "store": str(out / "store"),
-        "out_dir": str(out),
-    } | overrides
-    if run["step_stub"] is None:  # the step roofline alone (`cost_overrides`)
-        del run["step_stub"]
-    (out / "run.json").write_text(json.dumps(run))
-    return out / "run.json"
 
 
 def publish_entry(store, machine, argv, env) -> None:

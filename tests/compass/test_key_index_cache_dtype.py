@@ -15,7 +15,8 @@ import pathlib
 import pytest
 from test_capture_v4_pro import CONFIG as V4_PRO
 from test_capture_v4_pro import PRODUCER
-from test_drive_runfile import build, install, step_linear
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import step_linear
 from test_run_step_grid import deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS

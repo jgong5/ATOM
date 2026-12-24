@@ -19,7 +19,8 @@ from types import SimpleNamespace
 
 import pytest
 from test_backend_step_linear import TRIANGLE, law
-from test_drive_runfile import build, install, published
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import published
 from test_fit_steps import (  # noqa: F401  its autouse source roots
     clients,
     fit,

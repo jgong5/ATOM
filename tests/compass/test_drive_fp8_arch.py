@@ -21,10 +21,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 from test_check_fp8_arch import FP8, machine, worker
-from test_drive_run import stub
+from test_drive_run import plant_module, stub
 from test_drive_runfile import build
 from test_drive_serve import PLANTED, planted  # noqa: F401  a fixture
-from test_drive_trace_steps import plant_module
 from test_key_quantization_remap import QWEN35
 from test_run_hops import entry
 

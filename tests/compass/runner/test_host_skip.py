@@ -10,8 +10,8 @@ naming the flag, beside no ``--host-laws`` and for a segment outside
 and a bundle's run flags give every segment back to its replay.
 
 The installed runner is `test_host_additive`'s, priced by a step stub, with
-host laws published as `test_drive_runfile` publishes them; the deployment is
-`test_drive_runfile.planted_pair`'s, its run file built from `deploy.sh run`'s
+host laws published as `test_drive_runfile_measured` publishes them; the deployment is
+`test_drive_runfile_measured.planted_pair`'s, its run file built from `deploy.sh run`'s
 parser by `runfile.deployment`, as the script builds it.
 """
 
@@ -25,7 +25,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import platforms
 from test_backend_step_grid import B37, decode, scheduler_of
-from test_drive_runfile import build, planted_pair, published
+from test_drive_runfile import build
+from test_drive_runfile_measured import planted_pair, published
 from test_host_additive import _install, _stub
 from test_memory_readings import DOCUMENT
 from test_run_step_grid import PLATFORM, deployment, host_laws_key

@@ -26,7 +26,8 @@ from test_advice_reuse import (  # noqa: F401  fixtures
 from test_advice_reuse import law as reuse_law
 from test_backend_step_grid import LADDER
 from test_backend_step_linear import TRIANGLE, law
-from test_drive_runfile import LAWS, build, install, published
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import LAWS, published
 from test_memory_readings import META_8B, publish_readings
 from test_run_lacking import checked, lacked, served
 from test_run_step_grid import (

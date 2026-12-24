@@ -27,7 +27,8 @@ from types import SimpleNamespace
 import pytest
 from test_compare_dashboard import WINDOW, _cell, _main, _page, dash
 from test_deploy_sh import _until, argv, planted  # noqa: F401  the planted fixture
-from test_drive_run import flags, plant, recorded, stub, unstarted
+from test_drive_run import flags, plant, stub, unstarted
+from test_drive_run_step_grid import recorded
 from test_one_real import _one_real
 from test_report_prometheus import _out, _series, served  # noqa: F401  its fixture
 from test_report_split import _deployment

@@ -40,7 +40,7 @@ from test_advice_reuse import (  # noqa: F401  the fixtures
     v4_pro,
     verdicts,
 )
-from test_drive_runfile import LAWS as HOST_LAWS
+from test_drive_runfile_measured import LAWS as HOST_LAWS
 from test_memory_readings import publish_readings
 from test_run_check_side import (  # noqa: F401  the environment fixture
     DECODE_SIZES,

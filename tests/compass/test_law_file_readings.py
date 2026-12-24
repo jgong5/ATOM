@@ -16,8 +16,9 @@ import shutil
 import pytest
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_drive_run import stub
-from test_drive_runfile import LAWS, build, install
+from test_drive_runfile import build, install
 from test_drive_runfile_law_file import law_file
+from test_drive_runfile_measured import LAWS
 from test_measure_memory import started
 from test_memory_readings import DOCUMENT, READINGS
 from test_run_check_side import COVERAGE, pair, side_args
