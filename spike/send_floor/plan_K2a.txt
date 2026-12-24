@@ -1,0 +1,2 @@
+# K2's graded points at the tip, one run a point, the launcher's switches (lane K2a)
+K2P c256 default K2_c256_r1 43200

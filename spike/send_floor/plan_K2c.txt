@@ -1,0 +1,5 @@
+# K2's graded points at the tip, one run a point, the launcher's switches (lane K2c)
+K2P c120 default K2_c120_r1 43200
+K2P c128 default K2_c128_r1 43200
+K2P c1 default K2_c1_r1 43200
+K2P c16 default K2_c16_r1 43200

@@ -1,0 +1,5 @@
+# Q: Qwen3.8-Flash-Next TP1 MTP 2 c64 (#4921's cell Qwen3.8_TP1). Round 2 runs its two settings in the other order.
+Qwen3.8_TP1 c64 default Q_c64_default_r1 10800
+Qwen3.8_TP1 c64 send-floor Q_c64_send-floor_r1 10800
+Qwen3.8_TP1 c64 send-floor Q_c64_send-floor_r2 10800
+Qwen3.8_TP1 c64 default Q_c64_default_r2 10800
