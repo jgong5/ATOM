@@ -151,7 +151,7 @@ def test_every_checked_in_law_states_the_platform_of_its_spec(name):
     assert host == keyed_platform(Kind.HOST_LAWS, spec)
 
 
-@pytest.mark.parametrize("node", ["gpu45", "gpu40"])
+@pytest.mark.parametrize("node", ["node2", "node1"])
 def test_another_nodes_laws_refuse_a_crs005_run_naming_its_aiter(
     monkeypatch, tmp_path, node
 ):
