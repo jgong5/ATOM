@@ -163,3 +163,37 @@ def test_a_padded_decode_prices_its_block_drafter_at_the_points_plan_measured():
         f"draft op.{ARGMAX}.price_list": pytest.approx(4e-9),
         f"draft op.{COMMIT}.price_list": pytest.approx(2e-9),
     }
+
+
+MARKOV = "atom.model_ops.dspark_markov_argmax:_launch"
+
+
+def markov(rows):
+    """One block position's Markov pick over `rows` rows of logits on a
+    vocabulary shard of 64, as DeepSeek-V4.1's DSpark drafter launches it."""
+    return leaf(
+        MARKOV,
+        base_logits=t([rows, 64]),
+        embed_out=t([rows, 16]),
+        markov_w1=t([256, 16], role="weight"),
+        markov_w2=t([256, 16], role="weight"),
+        out=t([rows], I32, stride=[DRAFTS]),
+        packed=t([rows, 2], F32),
+        prev_ids=t([rows], I32),
+        vocab_offset=0,
+    )
+
+
+def test_a_dp_block_drafter_prices_its_markov_pick_at_the_rung_s_point():
+    # At DP4 the drafter's LM head gathers every rank's block, so a block
+    # position's Markov pick runs 4 ranks' 16 rows at rung 16 however few
+    # rows the step holds, and the plan measures it at the rung.
+    dp, rung = 4, 16
+    points = [pt(markov(dp * rung), f"decode B={rung}", 7, c) for c in (100, 1000)]
+    graphs = {True: {"seq": [markov(dp * rung)]}}
+    view = step(9, rung, moe_routed_rows=dp * rung * (DRAFTS + 1))
+
+    cost = priced(graphs, listed(*points), dp).price(view)
+
+    assert [term.provenance.method for term in cost.draft_terms] == [Method.MEASURED]
+    assert by_name(cost) == {f"draft op.{MARKOV}.price_list": pytest.approx(7e-9)}
