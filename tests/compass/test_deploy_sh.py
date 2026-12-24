@@ -121,6 +121,8 @@ def stop(*_):
     os._exit(0)
 
 signal.signal(signal.SIGTERM, stop)
+# atomesh stops in order on SIGINT too.
+signal.signal(signal.SIGINT, stop)
 
 def leave(path):
     # Once PLANTED_LEAVE exists: its words to the log, then exit 1, as fail() does.
@@ -677,7 +679,10 @@ def test_a_stop_that_arrives_as_an_instance_leaves_still_ends_the_script(
         prefill = psutil.Process(int((d / "prefill.pid").read_text()))
         os.sched_setaffinity(busy.pid, {cpu})
         os.sched_setaffinity(script.pid, {cpu})
-        os.setpriority(os.PRIO_PROCESS, script.pid, 10)
+        # Ten steps nicer than it runs, 19 at most: an unprivileged process may
+        # never make one less nice, and pytest may run niced already.
+        nice = os.getpriority(os.PRIO_PROCESS, script.pid)
+        os.setpriority(os.PRIO_PROCESS, script.pid, min(nice + 10, 19))
         time.sleep(1)  # the script waits on its processes
 
         prefill.kill()
@@ -729,17 +734,18 @@ def test_a_stop_before_the_script_keeps_a_process_s_id_still_ends_that_process(
     assert not left
 
 
+@pytest.mark.parametrize("cmd", ["record", "run"])
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_a_signal_to_the_process_group_stops_a_ready_deployment_as_one_to_the_script(
-    tmp_path, planted, sig
+    tmp_path, planted, sig, cmd
 ):
     """Ctrl-C, or `timeout`, signals the script's whole process group, so also
     the `sleep` it waits in, as it serves and, the second time, as it stops."""
-    env, _ = planted
+    env, flags = planted
     slow = INSTANCE.replace("def stop(*_):\n", "def stop(*_):\n    time.sleep(3)\n")
     (tmp_path / "instance.py").write_text(slow)
-    words = argv(tmp_path, ["--gpu", "0,1"])
-    words[3] = "record"
+    words = argv(tmp_path, flags if cmd == "run" else ["--gpu", "0,1"])
+    words[3] = cmd
     d = tmp_path / "d"
     # A gate's background shard ignores SIGINT, which bash could then not trap.
     words = ["env", "--default-signal=INT", *words]
@@ -754,6 +760,9 @@ def test_a_signal_to_the_process_group_stops_a_ready_deployment_as_one_to_the_sc
     finally:
         _end(script, d)
     assert (d / "run.json").exists()
+    # A run's router stops last, once the authority has written its summary.
+    stop = json.loads((tmp_path / "router.json.stop").read_text())
+    assert stop is (cmd == "run")
 
 
 def test_a_side_s_variable_that_is_no_name_value_word_exits_2(tmp_path, planted):

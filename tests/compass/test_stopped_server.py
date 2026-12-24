@@ -48,7 +48,7 @@ from compass.core import clock_transport, zmq_shim
 from compass.core import runtime as clock
 from compass.core.carriers import tracestate_with
 from compass.core.clock import NER, PARK, TAR, LpId, Released
-from compass.core.loop import CompassEventLoop
+from compass.core.loop import CompassEventLoop, charge
 from compass.core.runtime import LPRuntime, WrappedSocket
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import single_engine_table
@@ -492,6 +492,122 @@ def test_an_engine_stopped_holding_a_read_request_hands_in_no_straggler(
         t.join(10)
     server.close()
     ctx.destroy(linger=0)
+
+
+@pytest.mark.parametrize("dies", ["in the wait", "before the request"])
+def test_a_frontend_whose_authority_dies_leaves_with_the_first_error(tmp_path, dies):
+    """The authority's connection closes while the frontend waits for a grant,
+    or before it asks for one: the stop its runtime then makes gets no reply, or
+    cannot be sent, and raises nothing over the error the wait ended with."""
+    ca = compass_run._RecordingAuthority(json.loads(_run_file(tmp_path).read_text()))
+    server = clock_transport.serve(ca, "tcp://127.0.0.1:0")
+    conn = clock_transport.connect(compass_run.FRONTEND, server.endpoint)
+    conn._server._sock.settimeout(10)
+    frontend = compass_run._StoppingClock(compass_run.FRONTEND, TABLE, conn)
+    frontend.start_run()
+    if dies == "before the request":
+        server.close()
+    frontend.ask_next_event(math.inf)
+    if dies == "in the wait":
+        deadline = time.monotonic() + 10
+        while {r.lp: r.state for r in ca.lp_table()}[compass_run.FRONTEND] != NER:
+            assert time.monotonic() < deadline, "the authority never read the request"
+            time.sleep(0.01)
+        server.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as left:
+        frontend.take_grant()
+    assert left.value.__context__ is None
+    assert not frontend.in_run
+
+
+def _over_an_authority(
+    monkeypatch, tmp_path, lp=compass_run.FRONTEND, cls=compass_run._StoppingClock
+):
+    """`lp` in its run, installed, and the authority it asks, with its server."""
+    run = _run_file(tmp_path)
+    monkeypatch.setenv(compass_run.ENV, str(run))
+    ca = compass_run._RecordingAuthority(json.loads(run.read_text()))
+    server = clock_transport.serve(ca, "tcp://127.0.0.1:0")
+    conn = clock_transport.connect(lp, server.endpoint)
+    conn._server._sock.settimeout(10)
+    rt = cls(lp, TABLE, conn)
+    monkeypatch.setattr(clock, "_installed", rt)
+    rt.start_run()
+    return rt, ca, server
+
+
+@pytest.mark.parametrize("dies", ["before the stop", "before its answer"])
+def test_a_stop_whose_authority_dies_hands_in_the_error_and_raises_it(
+    monkeypatch, tmp_path, dies
+):
+    _, ca, server = _over_an_authority(monkeypatch, tmp_path)
+    if dies == "before the stop":
+        server.close()
+    else:
+        asked = threading.Event()
+        monkeypatch.setattr(ca, "on_request", lambda *_, **__: asked.set() or [])
+        threading.Thread(target=lambda: asked.wait(10) and server.close()).start()
+    loop = CompassEventLoop()
+    loop.stop_run(signal.SIGTERM)
+    loop.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as left:
+        compass_run.frontend_done(SimpleNamespace(close=lambda: None))
+    hand_in = tmp_path / compass_run.LP_FILE.format("frontend")
+    assert json.loads(hand_in.read_text()) == {
+        "refusals": [f"ended:frontend raised {left.value!r}"],
+        "stopped": "SIGTERM",
+    }
+
+
+def test_an_advance_whose_authority_died_ends_the_run_with_the_first_error(
+    monkeypatch, tmp_path
+):
+    frontend, _, server = _over_an_authority(monkeypatch, tmp_path)
+    server.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as left:
+        frontend.advance_to(0.5)
+    assert left.value.__context__ is None
+    assert not frontend.in_run
+
+
+@pytest.mark.parametrize("then", ["charges", "idles"])
+@pytest.mark.parametrize("call", ["advance_to", "next_event"])
+def test_an_engine_that_swallowed_its_clock_error_leaves_with_that_error(
+    monkeypatch, tmp_path, call, then
+):
+    """ATOM's offload schedulers log what their tier lookup raised and go on: the
+    engine's next charge or idle point raises that same error, not a later one,
+    and an engine with nothing to charge does not go round its loop for ever."""
+    engine = compass_run.ENGINE
+    rt, _, server = _over_an_authority(monkeypatch, tmp_path, engine, LPRuntime)
+    server.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as first:
+        getattr(rt, call)(0.5)
+    with pytest.raises(clock_transport.MalformedMessage) as left:
+        if then == "charges":
+            clock.charge(SimpleNamespace(predicted_s=0.5))
+        for _ in range(3):  # passes of a loop that charges nothing
+            clock.idle(lambda: math.inf)
+    assert left.value is first.value
+
+
+def test_a_loop_whose_callback_met_a_dead_authority_leaves_with_its_error(
+    monkeypatch, tmp_path
+):
+    """asyncio reports the error the callback's charge raised and goes on: the
+    loop, whose run that ended, still raises it, not waits on wall time."""
+    _, _, server = _over_an_authority(monkeypatch, tmp_path)
+    loop = CompassEventLoop()
+    server.close()
+    loop.call_soon(charge, 0.5)
+    late = threading.Timer(10, loop.call_soon_threadsafe, [loop.stop])
+    late.start()
+    died = pytest.raises(clock_transport.MalformedMessage, match="no reply")
+    with died, contextlib.closing(loop):
+        try:
+            loop.run_until_complete(asyncio.sleep(1))
+        finally:
+            late.cancel()
 
 
 @pytest.mark.parametrize("held_by", ["a call naming a later round", "a park"])

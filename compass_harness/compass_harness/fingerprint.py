@@ -51,11 +51,14 @@ PINNED = {
     # exit error, and the records manager finishes on its cancel.
     "aiperf.controller.system_controller:SystemController._process_service_error_message": "a335d7bf50eceae7491304e6446a1005ea705f5e9bd5c5e987f9a9d463dbc2f8",
     "aiperf.records.records_manager:RecordsManager._on_profile_cancel_command": "35a893e20a65736d7eba322512eac6fb0ed6c547d5cf261714d18e11c99b7ff7",
-    # CompassSystemController: the registrations it reads, the configure step it
-    # extends, the shutdown barrier it joins, and the bus that routes TrafficDone.
+    # CompassSystemController: the registrations it reads, the configure and start
+    # steps it extends, what the start step raises on, the shutdown barrier it
+    # joins, and the bus that routes TrafficDone.
     "aiperf.controller.system_controller:SystemController._handle_register_service_command": "0edc5a6a8e649410ba574ac704a717c1207c23eefb39431f78aea362006e82f3",
     "aiperf.controller.system_controller:SystemController._start_services": "6e84837b1501ac352b247ef461108ed4b58ab248ab1b730e0d1a028271c8e5e3",
     "aiperf.controller.system_controller:SystemController._profile_configure_all_services": "9e78f32092ccae6cfcfbef42ed982ee467606e06f58c906fc0554624b231d0e0",
+    "aiperf.controller.system_controller:SystemController._start_profiling_all_services": "b263ff71a47e2fda37ea210f1811e7d42ac6cc054e2ee8e5324ca92716b8db6e",
+    "aiperf.controller.system_controller:SystemController._parse_responses_for_errors": "9568a175e3b46c9fb657361e7f017cbb3292a00c95f4a7d9480cba58658d5b01",
     "aiperf.controller.system_controller:SystemController._check_and_trigger_shutdown": "7bc0ea5878358a526714c99e3df5268ef28034e403ef540278073545b96e31a9",
     "aiperf.controller.result_join_coordinator:ResultJoinCoordinator": "f180e123c7a6fc4f04effc0ffc9c4170152decfdc8185493c5cc5544c54954a1",
     "aiperf.zmq.pub_client:ZMQPubClient._determine_topic": "6e4985da168ac2055429f2b650d36409a2af5e7cf8ca02cc8c2ebd0d9bd05b94",
@@ -119,6 +122,18 @@ PINNED = {
     "aiperf.workers.worker:Worker._handle_terminal_disposition": "4a208ec5ac8d9729833b7d68b562ea1230191d9f3da1933a3b1c563b06ddf754",
     # i3xCA-IR: the phase start's dispatch CompassAgenticReplay.execute_phase wraps as one trigger.
     "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy.execute_phase": "94804858fdfcc6dbf364ebe43871d182eeb5be5057ebd2ec25ffddf02c598ddc",
+    # CompassProxyManager: the three proxies and the stop that closes their
+    # sockets, each proxy's control socket, thread and close, and the hook order
+    # that runs a subclass's stop hook before its base's.
+    "aiperf.controller.proxy_manager:ProxyManager._initialize_proxies": "e7b503fb1ae861f72f58a0ced6c1e7339bd2528e6cf0502114aefa79b1b61fee",
+    "aiperf.controller.proxy_manager:ProxyManager._stop_proxies": "e893abd2913b08798a0bb418ba32a30ec6cda78b638be0f114c68d73603e4501",
+    "aiperf.zmq.zmq_proxy_base:BaseZMQProxy.__init__": "01ccf05c14342f21353b2f02da60c8f78abc9ba0fe1dae693b7088342dd8bba6",
+    "aiperf.zmq.zmq_proxy_base:BaseZMQProxy._start_proxy": "67c1161633ba83fbc25b8d4009bbb2296c5b16990aa241a963ad7321c0349ea2",
+    "aiperf.zmq.zmq_proxy_base:BaseZMQProxy._stop_proxy": "3de5b320fdd397d6dfb1163f67d1aeb3935e5f429d01ed49174af0bfd11e74f6",
+    "aiperf.common.mixins.aiperf_lifecycle_mixin:AIPerfLifecycleMixin.stop": "745d26df12e04dcc59ee66576ed9b6db994d06dd155303d68a0d3307c6e2bcb5",
+    "aiperf.common.mixins.hooks_mixin:HooksMixin.__init__": "3cb16c4e358f3b7e33815fb481c663099f7d15a89f23da6e2bc99e8e8f9d0937",
+    "aiperf.common.mixins.hooks_mixin:HooksMixin.get_hooks": "e1c98020d69ce5d1fe615178af198d187b11bca524b8a89cda72bebf3f8d9d87",
+    "aiperf.config.comm.ipc:ZMQIPCProxyConfig.control_address": "cdab42693a4b2bb7148ec3e7d3ff99077c9f5d5b7851b7a0ddbccc4734b963eb",
 }
 
 #: Call sites the router relies on being the only ones: every credit leaves

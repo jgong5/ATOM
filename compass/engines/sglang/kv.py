@@ -31,7 +31,6 @@ import hashlib
 import math
 import os
 import pickle
-import re
 
 import zmq
 from sglang.srt.disaggregation.base.conn import (
@@ -90,8 +89,8 @@ def _address(run: dict, lp: str) -> str:
     in the run file, else an abstract Unix socket of one network namespace."""
     side = lp[-1]
     if ADDRESSES[side] in run:
-        host, _, port = run[ADDRESSES[side]].rpartition(":")
-        return f"{host}:{int(port) + topology.schedulers(run, side).index(lp)}"
+        rank = topology.schedulers(run, side).index(lp)
+        return runfile.address(run, ADDRESSES[side], rank)
     key = f"{run['clock_endpoint']} {lp}"
     return f"ipc://@compass-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
 
@@ -110,6 +109,12 @@ def check(run: dict) -> None:
             "--disaggregation-enable-kv-checksum digests the KV pages, and a "
             "simulated run holds none"
         )
+    policy = disagg.disaggregation_decode_allocation_policy
+    if policy != "early":
+        raise ValueError(
+            f"--disaggregation-decode-allocation-policy {policy}: the SGLang "
+            "adapter times a transfer whose decode pages are allocated early"
+        )
     if os.environ.get(CALL_LAW):
         raise ValueError(
             f"{CALL_LAW} is set: the SGLang adapter prices a KV write whole, not "
@@ -122,13 +127,7 @@ def check(run: dict) -> None:
             f"{' and '.join(ADDRESSES.values())}, or neither"
         )
     for key in stated:
-        # A wildcard, a name or port 0 can bind and never be reached: the run hangs.
-        host = r"(?!0\.0\.0\.0:)[0-9]+(\.[0-9]+){3}"
-        if not re.fullmatch(rf"tcp://{host}:[1-9][0-9]*", str(run[key])):
-            raise ValueError(
-                f"{key} is {run[key]!r}, not tcp://host:port with a numeric IPv4 "
-                "host the other server reaches and a port from 1"
-            )
+        runfile.address(run, key)
     _model(run, 1)  # refuses the link, whatever a page holds
 
 
@@ -309,7 +308,9 @@ class Manager(BaseKVManager):
         if self.rt is None:
             return math.inf
         ends = [e for e in self.ends.values() if e > self.rt.now]
-        return min([*ends, *self.timeouts().values()], default=math.inf)
+        # A timeout below 0 has passed as its wait starts: it is taken now.
+        first = min([*ends, *self.timeouts().values()], default=math.inf)
+        return max(self.rt.now, first)
 
     def settle(self) -> None:
         """Take the KV messages rank 0's clock has released, then the timeouts it
@@ -383,6 +384,9 @@ class _Leg:
 
     def poll(self) -> int:
         if self.conclude_state is None:
+            # SGLang's first poll of a waiting request already finds it late.
+            if self.kv_mgr.timeout_s <= 0:
+                self.kv_mgr._on_timeout(self.bootstrap_room, 0.0)
             status = self.kv_mgr.status[self.bootstrap_room]
             if status not in (KVPoll.Success, KVPoll.Failed):
                 return status

@@ -127,6 +127,7 @@ def sgl(monkeypatch, tmp_path):
             disaggregation_mode="prefill",
             disaggregation_transfer_backend="mooncake",
             disaggregation_enable_kv_checksum=False,
+            disaggregation_decode_allocation_policy="early",
         ),
         serving=NS(skip_server_warmup=True),
         spec=NS(speculative_algorithm=None),
@@ -138,6 +139,7 @@ def sgl(monkeypatch, tmp_path):
     classes = "KVARGS MANAGER SENDER RECEIVER BOOTSTRAP_SERVER"
     release, health = NS(get=lambda: True), []
     ctx.health = health  # the values the health endpoint's flag is set to
+    ctx.use_zmq = []  # the values the load transport's flag is set to
     modules = {
         disagg + "base.conn": {f"BaseKV{b}": type(b, (), {}) for b in bases}
         | {
@@ -163,6 +165,7 @@ def sgl(monkeypatch, tmp_path):
                 SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=NS(get=lambda: BOOTSTRAP_S),
                 SGLANG_DISAGGREGATION_WAITING_TIMEOUT=NS(get=lambda: WAITING_S),
                 SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
+                SGLANG_LOAD_SNAPSHOT_USE_ZMQ=NS(set=ctx.use_zmq.append),
             )
         },
         srt
@@ -233,12 +236,18 @@ def _mode(name):
 @pytest.fixture
 def transfer(sgl, monkeypatch):
     """Runs a prefill scheduler and one or more decode schedulers to the run's
-    end, every other LP idle. `prefill(side)` and each `decode(side)` take a
-    pass's part between the intake and the idle point; decode's returns when it
-    next acts on its own."""
+    end, every other LP idle. `intake(side)` is prefill's intake. `prefill(side)`
+    and each `decode(side)` take a pass's part between the intake and the idle
+    point; decode's returns when it next acts on its own."""
     servers = []
 
-    def run(prefill, *decodes, tp=1, lps=("scheduler-P", "scheduler-D")):
+    def run(
+        prefill,
+        *decodes,
+        tp=1,
+        lps=("scheduler-P", "scheduler-D"),
+        intake=lambda side: None,
+    ):
         table = topology.channel_table(sgl.run)
         endpoint = sgl.run["clock_endpoint"]
         servers.append(serve(ClockAuthority(table), endpoint))
@@ -252,9 +261,13 @@ def transfer(sgl, monkeypatch):
         sgl.kv.manager = p.managers[0]
         errors = []
 
+        def ingest(_):
+            intake(p)
+            return ["requests"]
+
         def prefill_loop():
             while True:
-                assert plugin._ingest(lambda self: ["requests"], None) == ["requests"]
+                assert plugin._ingest(ingest, None) == ["requests"]
                 for mgr in p.managers[1:]:
                     mgr.settle()
                 prefill(p)
@@ -295,10 +308,10 @@ def transfer(sgl, monkeypatch):
         server.close()
 
 
-def _send(side, pages=PAGES):
-    """Prefill's part: a sender a rank, the metadata row at slot 1, and the
-    pages in two chunks once decode's pages are in."""
-    if not side.log:
+def _admit(side, pages=PAGES):
+    """Prefill's intake of the request: a sender a rank, and the metadata row at
+    slot 1."""
+    if not hasattr(side, "legs"):
         side.legs = [
             sys.modules["compass.engines.sglang.kv"].Sender(m, "addr", ROOM)
             for m in side.managers
@@ -306,6 +319,12 @@ def _send(side, pages=PAGES):
         for (tokens, rooms), leg in zip(side.rows, side.legs):
             tokens[2], tokens[3], rooms[1] = 11, 12, ROOM
             leg.init(pages, 1)
+
+
+def _send(side, pages=PAGES):
+    """Prefill's part: its request, unless the intake took it, and the pages in
+    two chunks once decode's pages are in."""
+    _admit(side, pages)
     polled = min(leg.poll() for leg in side.legs)
     side.log.append((side.rt.now, polled))
     if polled == Poll.WaitingForInput:
@@ -388,6 +407,7 @@ def test_a_request_aborted_mid_write_frees_its_pages_at_the_priced_end(transfer,
     assert d.freed == pytest.approx(HOP + WRITE_S, rel=1e-12)
     assert not d.times(Poll.Success)
     assert [d.row(r, 2) for r in range(tp)] == [(0, 0, 0)] * tp
+    assert p.times(Poll.Failed)[0] == pytest.approx(2 * HOP + WRITE_S / 2, rel=1e-12)
     with pytest.raises(KVTransferError, match="other side's abort") as raised:
         p.legs[0].failure_exception()
     assert raised.value.is_from_another_rank
@@ -408,7 +428,7 @@ def test_an_abort_before_the_write_frees_at_once_and_starts_no_write(transfer):
     assert p.times(Poll.Failed) and not p.managers[0].ends
 
 
-def test_a_request_prefill_sees_after_its_abort_stays_failed(transfer):
+def test_a_request_prefill_sees_after_its_pages_and_their_abort_stays_failed(transfer):
     def prefill(side):
         if side.rt.now > 2 * HOP:  # past the pages' arrival, at the abort's
             _send(side)
@@ -482,27 +502,38 @@ def test_a_request_decode_never_asks_for_fails_at_the_bootstrap_timeout(transfer
     assert not any(mgr.status or mgr.waits for mgr in p.managers)
 
 
+def _abort_unasked(side):
+    """Decode's part where the request is aborted before it asks for its pages."""
+    if not side.log:
+        side.legs = [
+            sys.modules["compass.engines.sglang.kv"].Receiver(m, "addr", ROOM)
+            for m in side.managers
+        ]
+        for leg in side.legs:
+            leg.init(0)
+            leg.ensure_abort_notified(force_arm=True)
+    safe = all(m.is_abort_release_safe(ROOM, len(side.legs)) for m in side.managers)
+    side.log.append((side.rt.now, safe))
+    return INF
+
+
 @pytest.mark.parametrize("tp", [1, 2])
-def test_an_abort_before_its_request_leaves_it_to_the_bootstrap_timeout(
-    sgl, transfer, tp
-):
+def test_an_abort_before_its_pages_fails_the_request_prefill_has(transfer, tp):
+    p, d = transfer(_until_failed(_send), _abort_unasked, tp=tp)
+    assert p.log == [(0.0, Poll.Bootstrapping), (HOP, Poll.Failed)]
+    assert p.failed == (HOP, ["Failed by the other side's abort"] * tp)
+    assert d.times(True)[0] == 2 * HOP
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_an_abort_before_its_request_leaves_it_to_the_bootstrap_timeout(transfer, tp):
     fail = _until_failed(_send)
 
     def prefill(side):
         if side.rt.now >= HOP:  # the abort's arrival, taken before the request
             fail(side)
 
-    def decode(side):
-        if not side.log:
-            side.legs = [sgl.kv.Receiver(m, "addr", ROOM) for m in side.managers]
-            for leg in side.legs:
-                leg.init(0)  # and it never asks for the pages
-                leg.ensure_abort_notified(force_arm=True)
-        safe = all(m.is_abort_release_safe(ROOM, tp) for m in side.managers)
-        side.log.append((side.rt.now, safe))
-        return INF
-
-    p, d = transfer(prefill, decode, tp=tp)
+    p, d = transfer(prefill, _abort_unasked, tp=tp)
     assert p.log == [(HOP, Poll.Bootstrapping), (HOP + BOOTSTRAP_S, Poll.Failed)]
     reason = f"Request {ROOM} timed out after 300.0s in KVPoll.Bootstrapping"
     assert p.failed == (HOP + BOOTSTRAP_S, [reason] * tp)
@@ -511,7 +542,12 @@ def test_an_abort_before_its_request_leaves_it_to_the_bootstrap_timeout(
 
 
 @pytest.mark.parametrize("tp", [1, 2])
-def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(sgl, transfer, tp):
+@pytest.mark.parametrize("timeout_s", [WAITING_S, -1])
+def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(
+    sgl, transfer, tp, timeout_s
+):
+    sgl.kv.envs.SGLANG_DISAGGREGATION_WAITING_TIMEOUT = NS(get=lambda: timeout_s)
+    waited = max(timeout_s, 0)  # one below 0 has passed as the wait starts
     asked = 8.0  # the receivers are ready from 0, and ask for the pages now
 
     def receive(side):
@@ -523,6 +559,7 @@ def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(sgl, transfer
         if side.rt.now == asked:
             for leg in side.legs:
                 leg.send_metadata(range(PAGES), aux_index=2)
+            side.log.append((side.rt.now, min(leg.poll() for leg in side.legs)))
 
     fail = _until_failed(receive)
 
@@ -535,11 +572,91 @@ def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(sgl, transfer
         return at if side.rt.now >= asked else asked
 
     p, d = transfer(lambda side: None, decode, tp=tp)
-    reason = f"Request {ROOM} timed out after 200.0s in KVPoll.WaitingForInput"
-    assert d.failed == (asked + WAITING_S, [reason] * tp)
+    reason = f"Request {ROOM} timed out after {waited:.1f}s in KVPoll.WaitingForInput"
+    assert d.failed == (asked + waited, [reason] * tp)
     # Prefill fails it too, and its acknowledgement lets decode free the pages.
     assert [mgr.status[ROOM] for mgr in p.managers] == [Poll.Failed] * tp
-    assert d.freed == asked + WAITING_S + 2 * HOP
+    assert d.freed == asked + waited + 2 * HOP
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("timeout_s", [0, -1])
+@pytest.mark.parametrize(
+    "name, waits_in", [("BOOTSTRAP", "Bootstrapping"), ("WAITING", "WaitingForInput")]
+)
+def test_a_step_does_not_save_a_request_whose_timeout_is_0_or_below(
+    sgl, transfer, tp, timeout_s, name, waits_in
+):
+    get = NS(get=lambda: timeout_s)
+    setattr(sgl.kv.envs, f"SGLANG_DISAGGREGATION_{name}_TIMEOUT", get)
+
+    def busy(part):
+        fail = _until_failed(part)
+
+        def step(side):
+            at = fail(side)
+            if side.rt.now == 0:  # the other side comes while this step runs
+                side.rt.advance_to(at := 2 * WRITE_S)
+            return at
+
+        return step
+
+    parts = (busy(_send), _receive) if name == "BOOTSTRAP" else (_send, busy(_receive))
+    side = transfer(*parts, tp=tp, intake=_admit)[name == "WAITING"]
+    assert side.log == [(0.0, Poll.Failed)]
+    reason = f"Request {ROOM} timed out after 0.0s in KVPoll.{waits_in}"
+    assert side.failed == (0.0, [reason] * tp)
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("timeout_s", [0, -1])
+def test_a_bootstrap_timeout_of_0_or_below_sends_pages_asked_for_before_the_intake(
+    sgl, transfer, tp, timeout_s
+):
+    sgl.kv.envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT = NS(get=lambda: timeout_s)
+    step = 2 * HOP  # the pages reach prefill halfway through it
+
+    def intake(side):
+        if side.rt.now >= step:
+            _admit(side)
+
+    def prefill(side):
+        if side.rt.now == 0:
+            side.rt.advance_to(step)
+        else:
+            _send(side)
+
+    p, d = transfer(prefill, _receive, tp=tp, intake=intake)
+    assert p.log[0] == (step, Poll.WaitingForInput)
+    assert d.times(Poll.Success)[0] == pytest.approx(step + WRITE_S, rel=1e-12)
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("timeout_s", [0, -1])
+@pytest.mark.parametrize(
+    "step, ends",
+    [(0.0, Poll.Failed), (2 * WRITE_S, Poll.Success)],
+    ids=["idle", "busy"],
+)
+def test_a_decode_that_polls_before_it_asks_takes_a_write_its_step_covers(
+    sgl, transfer, tp, timeout_s, step, ends
+):
+    """SGLang's order with its deferred preallocation on."""
+    sgl.kv.envs.SGLANG_DISAGGREGATION_WAITING_TIMEOUT = NS(get=lambda: timeout_s)
+
+    def receive(side):
+        if not side.log:
+            side.legs = [sgl.kv.Receiver(m, "addr", ROOM) for m in side.managers]
+            for leg in side.legs:
+                leg.init(0)
+        side.log.append((side.rt.now, min(leg.poll() for leg in side.legs)))
+        if len(side.log) == 1:
+            for leg in side.legs:
+                leg.send_metadata(range(PAGES), aux_index=2, decode_prefix_len=3)
+            side.rt.advance_to(step)
+
+    _, d = transfer(_send, _until_failed(receive), tp=tp)
+    assert d.log[:2] == [(0.0, Poll.WaitingForInput), (step, ends)]
 
 
 def test_a_request_decode_asks_for_as_it_times_out_is_sent(transfer):
@@ -623,13 +740,30 @@ def _serve(sgl, run, server):
         setattr(context, name, value)
 
 
+LOADS = DP2 | {"load_balance_method": "total_requests"}
+
+
 @pytest.mark.parametrize(
-    "run, server",
+    "run, server, use_zmq",
     [
-        (PD, {}),
-        (PD, {"disaggregation_mode": "decode"}),
-        (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}),
-        (SINGLE, {"disaggregation_mode": "null"}),
+        (PD, {}, []),
+        (PD, {"disaggregation_mode": "decode"}, []),
+        (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}, []),
+        (
+            PD | LOADS,
+            {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"},
+            [False],
+        ),
+        (
+            PD | LOADS,
+            {
+                "disaggregation_mode": "decode",
+                "dp_size": 2,
+                "load_balance_method": "total_requests",
+            },
+            [True],
+        ),
+        (SINGLE, {"disaggregation_mode": "null"}, []),
         (
             SINGLE | DP2,
             {
@@ -637,12 +771,26 @@ def _serve(sgl, run, server):
                 "dp_size": 2,
                 "load_balance_method": "round_robin",
             },
+            [],
+        ),
+        (
+            SINGLE | DP2 | {"load_balance_method": "total_tokens"},
+            {
+                "disaggregation_mode": "null",
+                "dp_size": 2,
+                "load_balance_method": "total_tokens",
+            },
+            [True],
         ),
     ],
 )
-def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
+def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zmq):
     _serve(sgl, run, server)
+    assert sgl.use_zmq == []
     assert _publish(registered) == ("server_args", "tokenizer")
+    # The main process alone sets it: every other inherits its environment.
+    assert _publish(registered, "scheduler") == ("server_args", "scheduler")
+    assert sgl.use_zmq == use_zmq
 
 
 @pytest.mark.parametrize(
@@ -680,6 +828,27 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
         ),
         *(
             (
+                DP2 | {"load_balance_method": stated},
+                {
+                    "dp_size": 2,
+                    "disaggregation_mode": "decode",
+                    "load_balance_method": method,
+                },
+                f"--load-balance-method {method}: .* is {stated},",
+            )
+            for stated, method in (
+                ("round_robin", "total_requests"),
+                ("total_requests", "round_robin"),
+                ("total_requests", "total_tokens"),
+            )
+        ),
+        (
+            LOADS,
+            {"dp_size": 2, "load_balance_method": "total_requests"},
+            "--load-balance-method total_requests: .*by follow_bootstrap_room",
+        ),
+        *(
+            (
                 SINGLE | DP2,
                 {
                     "dp_size": 2,
@@ -689,6 +858,15 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
                 f"--load-balance-method {method}:",
             )
             for method in ("total_requests", "total_tokens")
+        ),
+        (
+            SINGLE | DP2 | {"load_balance_method": "total_tokens"},
+            {
+                "dp_size": 2,
+                "disaggregation_mode": "null",
+                "load_balance_method": "round_robin",
+            },
+            "--load-balance-method round_robin: .* is total_tokens",
         ),
         ({}, {"skip_server_warmup": False}, "with --skip-server-warmup"),
         ({"on_refusal": "mark"}, {}, "on_refusal abort"),
@@ -706,6 +884,17 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
             for name in ("fake", "nixl")
         ),
         ({}, {"disaggregation_enable_kv_checksum": True}, "-enable-kv-checksum"),
+        *(
+            (
+                {},
+                {
+                    "disaggregation_mode": mode,
+                    "disaggregation_decode_allocation_policy": "prefill_complete",
+                },
+                "--disaggregation-decode-allocation-policy prefill_complete:",
+            )
+            for mode in ("prefill", "decode")
+        ),
         ({"kv_link": None}, {}, "states no kv_link"),
         (
             _with(nic_bandwidth_bytes_per_s=1e10),
@@ -823,6 +1012,24 @@ def test_each_server_takes_the_lps_of_its_side(sgl):
     assert names == ["scheduler-dp1-P", "detokenizer-P", "controller-P"]
 
 
+@pytest.mark.parametrize(
+    "mode, loads", [("prefill", {}), ("decode", {"ipc://load": "load#dp1"})]
+)
+def test_only_a_decode_rank_names_its_load_channel(sgl, monkeypatch, mode, loads):
+    snapshot = NS(_zmq_addr_for=lambda port_args: "ipc://load")
+    monkeypatch.setitem(sys.modules, "sglang.srt.managers.load_snapshot", snapshot)
+    _serve(sgl, LOADS, {"disaggregation_mode": mode, "dp_size": 2})
+    sgl.parallel.dp_rank = 1
+    ports = NS(
+        scheduler_input_ipc_name="request",
+        detokenizer_ipc_name="output",
+        tokenizer_ipc_name="reply",
+    )
+    _, endpoints = plugin._scheduler(sgl.run, ports)
+    kinds = {name: f"{name}#dp1" for name in ("request", "output", "reply")}
+    assert endpoints == kinds | loads
+
+
 def test_the_table_has_both_servers_behind_the_router():
     table = topology.channel_table(RUN | {"prefill_data_parallel_size": 2})
     names = {c.name for lp in table.registry for c in table.channels_from(lp)}
@@ -856,6 +1063,20 @@ def test_the_table_has_both_servers_behind_the_router():
     request = "router->frontend-P:http"
     assert table.reacts("traffic->router:http", request)
     assert not table.reacts("frontend-D->router:stream", request)
+
+
+@pytest.mark.parametrize("method", ["total_requests", "total_tokens"])
+def test_only_the_decode_ranks_have_load_channels(method):
+    widths = dict.fromkeys(topology.DP_WIDTHS.values(), 2)
+    base = topology.channel_table(RUN | widths)
+    table = topology.channel_table(RUN | widths | {"load_balance_method": method})
+    names, others = (
+        {c.name for lp in t.registry for c in t.channels_from(lp)}
+        for t in (table, base)
+    )
+    loads = {f"scheduler-dp{r}-D->controller-D:load#dp{r}" for r in (0, 1)}
+    assert names == others | loads
+    assert {name for name in names if table.quiet(name)} == loads
 
 
 @pytest.mark.parametrize(

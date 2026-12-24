@@ -10,6 +10,7 @@ the `TrafficDone` the router publishes once the traffic LP is done. A failing
 traffic LP's service error unregisters it, as it does any service's.
 """
 
+from aiperf.common.exceptions import LifecycleOperationError
 from aiperf.common.hooks import on_message
 from aiperf.common.messages import BaseServiceMessage
 from aiperf.common.types import MessageTypeT
@@ -32,6 +33,18 @@ class CompassSystemController(SystemController):
         for info in self.service_manager.service_map[ServiceType.TIMING_MANAGER]:
             self._result_join_coordinator.register(TRAFFIC, info.service_id)
         await super()._profile_configure_all_services()
+
+    async def _start_profiling_all_services(self) -> None:
+        try:
+            await super()._start_profiling_all_services()
+        except LifecycleOperationError:
+            # aiperf raises here on any recorded service error, then stops on that.
+            # A raise while the shutdown is under way cancels it before the process
+            # exits. Results arriving after a raise would stop aiperf a second
+            # time, and it kills itself on that.
+            if not self._shutdown_triggered:
+                self._shutdown_triggered = True
+                raise
 
     @on_message(TRAFFIC_DONE)
     async def _on_traffic_done(self, message: TrafficDone) -> None:

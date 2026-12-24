@@ -210,6 +210,7 @@ class LPRuntime:
         self.lock = threading.Lock()
         self.cv = threading.Condition(self.lock)
         self.in_run = False
+        self.started = False  # whether `start_run` was ever called
         self.now, seqs = getattr(conn, "joined", None) or (0.0, {})
         self.send_log: list[tuple[str, int, float]] = []
         self.next_seq = {c.name: seqs.get(c.name, 0) for c in table.channels_from(me)}
@@ -307,6 +308,8 @@ class LPRuntime:
         # Whether the ``+inf`` grant was a stop's (`Released.stopped`): the run
         # ended where a signal found it, not at the finish, where every LP waits.
         self.stop_ended = False
+        # The error that ended the run, raised again at each later clock call.
+        self._lost: Exception | None = None
         # Stamped frames a stop's ``+inf`` grant left unreleased, read before
         # or after it, as ``(channel, seq, arrival)``: each sender logged its
         # send with a request that reached the authority after the stop had
@@ -359,6 +362,8 @@ class LPRuntime:
 
     @idle_calls.setter
     def idle_calls(self, value: int) -> None:
+        if self._lost is not None:  # `idle` asks nothing once the run ended
+            raise self._lost
         # A prefill engine's idle point after a pass that made clock calls, its
         # last step promising past its pull: the next finishing output comes
         # from a step scheduled from here on, charged at least the least
@@ -429,7 +434,7 @@ class LPRuntime:
             fn(self)
 
     def start_run(self) -> None:
-        self.in_run = True
+        self.in_run = self.started = True
         self.notify(START)
 
     def end_run(self) -> None:
@@ -755,8 +760,9 @@ class LPRuntime:
         took it as still out would wait for ever."""
         try:
             G, released, *ended = self.conn.recv()
-        except Exception:
+        except Exception as e:
             self.end_run()
+            self._lost = e
             raise
         finally:
             self.asked = False
@@ -790,6 +796,8 @@ class LPRuntime:
 
     def _require_open(self, what: str) -> None:
         self._require_owner(what)
+        if self._lost is not None:  # a caller may have swallowed it
+            raise self._lost
         if self.now == float("inf"):
             ended = self.RunEnded if self.stop_ended else RuntimeError
             raise ended(f"{what} from {self.me} after the +inf grant")
@@ -800,8 +808,13 @@ class LPRuntime:
                 f"{kind}({t}) between the DP state sync and the forward dispatch; "
                 "a member's park is its last clock call there"
             )
-        self._ca_send(kind, t, t_daemon, rounds=rounds)
-        return self.conn.recv()
+        try:
+            self._ca_send(kind, t, t_daemon, rounds=rounds)
+            return self.conn.recv()
+        except Exception as e:  # ends the run, as in `take_grant`
+            self.end_run()
+            self._lost = e
+            raise
 
     def _ca_send(
         self, kind: str, t: float, t_daemon: float, ahead: bool = False, rounds=()
@@ -1443,7 +1456,8 @@ class AsyncWrappedSocket(WrappedSocket):
     and returns a done future; a read returns a future of the next released
     frame, the loop idling on the LP clock until then. A blocking read while
     another is pending, one cancelled but not yet ended included, is refused;
-    pyzmq would queue it.
+    pyzmq would queue it. A send before the run waits for a peer to connect; from
+    the run's start on, after its end too, one with no peer raises `zmq.Again`.
     """
 
     def __init__(self, rt: LPRuntime, aio, ch: str, *more: str) -> None:
@@ -1457,18 +1471,28 @@ class AsyncWrappedSocket(WrappedSocket):
     def close(self, linger: int | None = None) -> None:
         """`WrappedSocket.close`, and its wakeup's eventfd closed: taken out of
         `rt.wakes` first, under the lock a release sets them under, so no
-        release writes to a closed fd. Closing again does nothing."""
+        release writes to a closed fd. In a running loop the eventfd closes in
+        the next iteration, after pyzmq has unwatched its number for a pending
+        read: closed sooner, a new descriptor could take the number and lose
+        its own watch. Closing again does nothing."""
+        import asyncio  # here, not at the top: an import there would move `atom_digest`
+
         with self.rt.lock:
             mine = self.rt.wakes.pop(self, None) is not None
         super().close(linger)
         if mine:
-            os.close(self.wake.fd)
+            try:
+                asyncio.get_running_loop().call_soon(os.close, self.wake.fd)
+            except RuntimeError:  # no running loop
+                os.close(self.wake.fd)
 
     def send(self, data, flags: int = 0, *, at: float | None = None, **kw):
         sent = WrappedSocket.send(self, data, flags, at=at, **kw)
         return self._done(sent) if flags & zmq.SNDMORE else sent
 
     def send_multipart(self, frames: list, *, at: float | None = None, **kw):
+        if self.rt.started:  # the peer died: waiting would block the event loop
+            kw["flags"] = kw.get("flags", 0) | zmq.NOBLOCK
         return self._done(WrappedSocket.send_multipart(self, frames, at=at, **kw))
 
     @staticmethod

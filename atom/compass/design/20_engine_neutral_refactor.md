@@ -1145,10 +1145,12 @@ a worker.
 **DP2 a side.** A side's DP ranks are one instance's, behind its one frontend: atomesh
 sees one worker a side, and MoRI-IO already refuses `dp_aware` routing
 (`atom/mesh/src/config/validation.rs`). vLLM's producer `request_finished` states a
-`remote_dp_rank` and `remote_dp_size` with `remote_dp_rank_override`, and the decode rank
-frontend-D chose reads from that rank. v0.35.0 starts each DP rank of a dense model as
-rank 0 of 1, so both of Qwen3-8B's prefill ranks state 0 of 1, and the same ports
-([#5614](https://github.com/jgong5/ATOM/issues/5614)); Compass's stand-in adds the
+`remote_dp_rank` and `remote_dp_size` with `remote_dp_rank_override`, and its handshake
+and notify ports; the decode rank frontend-D chose reads from the rank they name. For a
+MoE model, `remote_dp_rank` names the prefill rank. For a dense model, the ports name it:
+v0.35.0 starts each of its DP ranks as rank 0 of 1, so both of Qwen3-8B's prefill ranks
+state 0 of 1, and the fork `jgong5/vllm` gives each rank its own ports
+([#5614](https://github.com/jgong5/ATOM/issues/5614)). Compass's stand-in adds the
 producer's own rank to the parameters and reads that one. atomesh's
 `atom/mesh/src/core/placement/backend/vllm_moriio.rs` `validate_decode_kv` accepts a DP
 size of one only; it is changed to accept a `remote_dp_rank` below `remote_dp_size`, with
@@ -1367,8 +1369,8 @@ routes `mooncake` and `moriio-write` through vLLM's push flows, which Compass do
 simulate.
 
 **The adapters.** `ADAPTER.kv_connector` (D133) is `compass.engines.vllm.kv` and
-`compass.engines.sglang.kv`. No fork edit is planned: the registry entry, `get_kv_class`
-and the worker are all reached from `compass`.
+`compass.engines.sglang.kv`. A simulated run needs no fork edit: the registry entry,
+`get_kv_class` and the worker are all reached from `compass`.
 
 **The cells.** Qwen3-8B, 1P1D, one MI308X node, the sides on separate GPUs, `kv_link`
 `intra_node` as `scripts/compass/parity_pd.sh` composes ATOM's, the MVP's aiperf

@@ -6,10 +6,12 @@ asyncio socket on a recorded address carries its channel, and its reads and
 poller wait on the LP clock, as vLLM's API server reads its engines' output."""
 
 import asyncio
+import fcntl
 import math
 import os
 import signal
 import threading
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -211,6 +213,7 @@ def test_a_closed_asyncio_socket_leaves_no_wakeup_for_a_release(monkeypatch):
         pull.close(linger=0)
         pull.close(linger=0)
         assert pull not in rt.wakes
+        await asyncio.sleep(0)  # the loop closes the eventfd
         with pytest.raises(OSError):
             os.fstat(fd)
         rt.next_event(math.inf)  # releases the frame on OUT
@@ -231,10 +234,45 @@ def test_closing_under_a_pending_read_ends_it_cancelled(monkeypatch):
         read.cancel()
         with pytest.raises(asyncio.CancelledError):
             await read
-        await asyncio.sleep(0)  # pyzmq unwatches the closed fd
+        await asyncio.sleep(0)  # pyzmq unwatches the eventfd, then it closes
         return errors, pull in rt.wakes
 
     assert _closing(monkeypatch, FakeConn(), case) == ([], False)
+
+
+def test_a_descriptor_opened_after_a_close_under_a_pending_read_is_watched(
+    monkeypatch,
+):
+    async def case(pull, rt):
+        loop, old = asyncio.get_running_loop(), pull.wake.fd
+        spare = os.eventfd(0, os.EFD_NONBLOCK)
+
+        async def fires():
+            """The number of a new eventfd, the lowest free one from `old` up,
+            once the loop has seen a write to it."""
+            fd, seen = fcntl.fcntl(spare, fcntl.F_DUPFD, old), asyncio.Event()
+            loop.add_reader(fd, lambda: (os.eventfd_read(fd), seen.set()))
+            try:
+                os.eventfd_write(fd, 1)
+                await asyncio.wait_for(seen.wait(), 5)
+            finally:
+                loop.remove_reader(fd)
+                os.close(fd)
+            return fd
+
+        try:
+            read = pull.recv()
+            for _ in range(3):  # the read waits in pyzmq's poller
+                await asyncio.sleep(0)
+            assert not read.done()
+            pull.close(linger=0)
+            at_once, later = await fires(), await fires()
+            assert at_once > old == later
+            assert read.cancelled()
+        finally:
+            os.close(spare)
+
+    _closing(monkeypatch, FakeConn(), case)
 
 
 def test_a_blocking_read_is_refused_only_while_another_is_pending(monkeypatch):
@@ -261,3 +299,67 @@ def test_a_blocking_read_is_refused_only_while_another_is_pending(monkeypatch):
             push.close(linger=0)
 
     assert _closing(monkeypatch, FakeConn(), case) == [b"0", b"1"]
+
+
+def _pushing(case):
+    """Runs `case(push, rt, peer, addr)` on an asyncio loop: `push` the asyncio
+    PUSH of `REQ`, bound at `addr` as SGLang's tokenizer manager binds its own,
+    `peer` a PULL not yet connected to it. A send that waits for room gives up
+    after 5 s, with `zmq.Again`."""
+    registry = LpRegistry()
+    for lp in (FRONTEND, ENGINE):
+        registry.register(lp)
+    table = ChannelTable(registry)
+    table.declare(REQ, FRONTEND, ENGINE, 0.001, "inline")
+    rt = clock.LPRuntime(FRONTEND, table, FakeConn())
+    ctx, addr = zmq.Context(), f"inproc://in-{uuid.uuid4().hex}"
+
+    async def run():
+        aio = zmq.asyncio.Context(ctx).socket(zmq.PUSH)
+        push = clock.AsyncWrappedSocket(rt, aio, REQ)
+        peer = ctx.socket(zmq.PULL)
+        push.raw.sndtimeo = peer.rcvtimeo = 5000
+        push.raw.bind(addr)
+        try:
+            await case(push, rt, peer, addr)
+        finally:
+            push.close(linger=0)
+            peer.close(linger=0)
+
+    try:
+        asyncio.run(run())
+    finally:
+        ctx.term()
+
+
+def test_a_send_before_the_run_waits_for_its_peer_to_connect():
+    async def case(push, rt, peer, addr):
+        connects = threading.Timer(0.2, peer.connect, (addr,))
+        connects.start()
+        try:
+            await push.send(b"early")
+        finally:
+            connects.join()
+        assert peer.recv_multipart()[1] == b"early"
+
+    _pushing(case)
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["in_run", "after_its_end"])
+def test_a_send_whose_only_peer_closed_raises_at_once(ended):
+    async def case(push, rt, peer, addr):
+        peer.connect(addr)
+        rt.start_run()
+        await push.send(b"live")
+        assert peer.recv_multipart()[1] == b"live"
+        peer.close(linger=0)
+        while push.raw.poll(10, zmq.POLLOUT):
+            pass  # zmq drops a closed peer from another thread
+        if ended:
+            rt.end_run()
+        start = time.monotonic()
+        with pytest.raises(zmq.Again):
+            push.send(b"late")
+        assert time.monotonic() - start < 4
+
+    _pushing(case)
