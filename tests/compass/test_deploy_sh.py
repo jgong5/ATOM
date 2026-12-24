@@ -1017,8 +1017,10 @@ NO_BACKEND += ["--disable-circuit-breaker", "--disable-retries"]
         ([*ROUTER_ARGS, "--backend", "sglang"], "carry --backend sglang,"),
         ([*ROUTER_ARGS, "--backend=vllm"], "carry --backend vllm,"),
         ([*NO_BACKEND, "--runtime", "vllm"], "carry --runtime vllm,"),
+        ([*ROUTER_ARGS, "--backend="], "carry --backend with no value,"),
+        ([*NO_BACKEND, "--runtime="], "carry --runtime with no value,"),
     ],
-    ids=["none", "sglang", "=vllm", "runtime"],
+    ids=["none", "sglang", "=vllm", "runtime", "backend=", "runtime="],
 )
 def test_a_simulated_router_refuses_a_backend_other_than_atom_before_anything_starts(
     tmp_path, planted, router, refusal

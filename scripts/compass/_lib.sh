@@ -787,6 +787,10 @@ compass_sim_router_refusal() {
         return
     fi
     for word in "${backends[@]}"; do
+        if [[ -z ${word#* } ]]; then
+            echo "the router's arguments carry ${word% } with no value, which names no PD dispatch: give --backend atom"
+            return
+        fi
         if [[ ${word#* } != atom ]]; then
             echo "the router's arguments carry $word, a PD dispatch Compass does not simulate: give --backend atom"
             return
