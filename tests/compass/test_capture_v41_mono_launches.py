@@ -636,14 +636,13 @@ WIDTHS = (1, 2, 4, 8, 16, 24, 32, 40, 48)
 GATED = re.compile(r"V4\.1 mono: build gate: .*: step (\d+) takes the original path")
 
 
-@pytest.fixture(scope="module")
-def traced(tmp_path_factory):
-    """P's DEPA2 decode traced at every width with mono on: each published
-    graph's mono leaves by (its shape, its part: the target's, the draft's,
-    the draft's KV), and the run."""
+def _traced(tmp_path_factory, widths):
+    """P's DEPA2 decode traced at every one of `widths` with mono on: `widths`,
+    each published graph's mono leaves by (its shape, its part: the target's,
+    the draft's, the draft's KV), and the run."""
     root = tmp_path_factory.mktemp("depa2")
-    widths = " ".join(f"--width {w}" for w in WIDTHS)
-    done = _trace(root, 2, f"{widths} -- {P_ARGS}")
+    flags = " ".join(f"--width {w}" for w in widths)
+    done = _trace(root, 2, f"{flags} -- {P_ARGS}")
     tokens = re.findall(r"^published .* as (\w+)$", done.stdout, re.MULTILINE)
     store, rank = ArtifactStore(str(root / "store")), Topology().ranks()[0]
     leaves = {}
@@ -653,19 +652,31 @@ def traced(tmp_path_factory):
         part = graph["structure"].rsplit(" decode eager", 1)[1].strip()
         ops = (op["op"] for op in _ops(graph["region"]))
         leaves[graph["shape"], part] = {op for op in ops if op.startswith(MONO)}
-    return leaves, done
+    return widths, leaves, done
 
 
-def test_p_s_depa2_mono_decode_publishes_at_every_width_its_plan_serves(traced):
+# Each half of WIDTHS has its own fixture and test: the CPU gate keeps the tests
+# of one fixture in one process, and all the widths take as long as a whole one.
+@pytest.fixture(scope="module")
+def narrow_traced(tmp_path_factory):
+    return _traced(tmp_path_factory, WIDTHS[:5])
+
+
+@pytest.fixture(scope="module")
+def wide_traced(tmp_path_factory):
+    return _traced(tmp_path_factory, WIDTHS[5:])
+
+
+def _publishes_at_every_width_its_plan_serves(traced):
     """Before the launchers, the first width stopped at
     `V41MonoDecodeRunner._layer`, which no contract holds: it takes the step,
     the cache and the RoPE."""
-    leaves, done = traced
+    widths, leaves, done = traced
     log = done.stdout + done.stderr
 
     assert "V4.1 mono decode on" in log, log[-4000:]
     assert done.returncode == 0, done.stderr[-4000:]
-    shapes = {f"decode B={w} V=0" for w in WIDTHS}
+    shapes = {f"decode B={w} V=0" for w in widths}
     assert {shape for shape, _ in leaves} == shapes, sorted(leaves)
     gated = {f"decode B={w} V=0" for w in GATED.findall(log)}
     served = shapes - gated
@@ -678,3 +689,11 @@ def test_p_s_depa2_mono_decode_publishes_at_every_width_its_plan_serves(traced):
             launched = mono == {f"{LAUNCH}:launch_draft_ctx"}
             assert launched == (shape in served), (shape, mono)
     assert served, gated
+
+
+def test_p_s_depa2_mono_decode_publishes_at_every_narrow_width(narrow_traced):
+    _publishes_at_every_width_its_plan_serves(narrow_traced)
+
+
+def test_p_s_depa2_mono_decode_publishes_at_every_wide_width(wide_traced):
+    _publishes_at_every_width_its_plan_serves(wide_traced)
