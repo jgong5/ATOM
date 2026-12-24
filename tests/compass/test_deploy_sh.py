@@ -240,6 +240,26 @@ def _until(path: Path, script) -> None:
         time.sleep(0.1)
 
 
+def _end(script, d: Path) -> list[str]:
+    """Kill deploy.sh `script`, every process under it and each instance whose
+    id its OUT `d` keeps; the names of the instances that still ran."""
+    under, left = [], []
+    if script.poll() is None:
+        under = psutil.Process(script.pid).children(recursive=True)
+    for path in d.glob("*.pid"):
+        with contextlib.suppress(psutil.NoSuchProcess):
+            proc = psutil.Process(int(path.read_text()))
+            if str(d) in " ".join(proc.cmdline()):
+                under.append(proc)
+                left.append(path.stem)
+    script.kill()
+    for proc in under:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            proc.kill()
+    script.wait()
+    return left
+
+
 def _parent(pid: int) -> int:
     return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
 
@@ -732,9 +752,7 @@ def test_a_signal_to_the_process_group_stops_a_ready_deployment_as_one_to_the_sc
 
         assert script.wait(timeout=60) == 0
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(script.pid, signal.SIGKILL)
-        script.wait()
+        _end(script, d)
     assert (d / "run.json").exists()
 
 
