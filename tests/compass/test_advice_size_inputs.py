@@ -370,33 +370,64 @@ def test_a_side_whose_least_engine_ceiling_is_below_the_prompt_refuses_with_atom
         check_ceilings(tmp_path / "none", pd, 1)
 
 
-def test_sizing_refuses_a_pair_whose_instance_cannot_hold_the_lanes_longest_prompt(
-    tmp_path,
-):
+def one_chain(tmp_path: Path):
+    """A one-chain traces file in `tmp_path` and its replay's lanes at
+    concurrency 8."""
     traces = tmp_path / "traces.jsonl"
     traces.write_text(json.dumps(_one_chain(50)) + "\n")
-    lanes = replay.lanes(replay.chains(str(traces)), 8)
-    longest = max(e.request.isl for e in lanes.events)
+    return str(traces), replay.lanes(replay.chains(str(traces)), 8)
+
+
+def searched(tmp_path: Path, traces: str, lanes, held: int) -> tuple[dict, dict]:
+    """`_searches` over `lanes` of `traces` on a pd point at concurrency 8,
+    started as `started` leaves it but for its prefill's engine, which holds
+    `held` tokens: its searches and its states."""
     pd = point(counts=None, concurrency=8)
     expansion = {
         "candidates": [{"name": "pd"}],
         "points": [pd],
         "machine": MACHINE,
-        "workload": {"traces": str(traces)},
+        "workload": {"traces": traces},
     }
-    at = started(tmp_path / "s")
+    at = tmp_path / "s"
+    if not at.exists():
+        started(at)
+    ceiling(at, "now-engine-P-pp0.dp0", "P", held)
     start = {"state": "searchable", "start": str(at)}
+    found = {"pd": {"state": "searchable", "points": {"pd-c8": start}}}
+    return advice._searches(expansion, found, {8: lanes}), found
 
-    def searched(held: int) -> tuple[dict, dict]:
-        """`_searches` with the prefill's engine holding `held` tokens."""
-        ceiling(at, "now-engine-P-pp0.dp0", "P", held)
-        found = {"pd": {"state": "searchable", "points": {"pd-c8": start}}}
-        return advice._searches(expansion, found, {8: lanes}), found
 
-    assert list(searched(longest)[0]) == ["pd-c8"]
-    searches, found = searched(longest - 1)
+def refusal_state(prompt: int, held: int) -> dict:
+    """The pd candidate's state, refused on its prefill side holding `held`
+    tokens against a `prompt`-token prompt."""
+    said = (
+        f"prefill side {' '.join(PREFILL)}: prompt ceiling: {atom_s_line(prompt, held)}"
+    )
+    return {"state": "refused", "why": [said], "made_by": [], "points": {}}
+
+
+def test_sizing_refuses_a_pair_whose_instance_cannot_hold_the_lanes_longest_prompt(
+    tmp_path,
+):
+    traces, lanes = one_chain(tmp_path)
+    longest = max(e.request.isl for e in lanes.events)
+
+    assert list(searched(tmp_path, traces, lanes, longest)[0]) == ["pd-c8"]
+    searches, found = searched(tmp_path, traces, lanes, longest - 1)
     assert searches == {}
-    args = " ".join(PREFILL)
-    said = f"prefill side {args}: prompt ceiling: {atom_s_line(longest, longest - 1)}"
-    refused = {"state": "refused", "why": [said], "made_by": [], "points": {}}
-    assert found["pd"] == refused
+    assert found["pd"] == refusal_state(longest, longest - 1)
+
+
+def test_a_warm_up_request_counts_toward_the_lanes_longest_prompt(tmp_path):
+    traces, lanes = one_chain(tmp_path)
+    counted = max(e.request.isl for e in lanes.events if e.counted)
+    # A lane's first warm-up request, one token past every counted one.
+    k, warm = next((k, e) for k, e in enumerate(lanes.events) if not e.counted)
+    events = list(lanes.events)
+    events[k] = warm._replace(request=warm.request._replace(isl=counted + 1))
+    lanes = lanes._replace(events=tuple(events))
+
+    searches, found = searched(tmp_path, traces, lanes, counted)
+    assert searches == {}
+    assert found["pd"] == refusal_state(counted + 1, counted)
