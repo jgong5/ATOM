@@ -91,9 +91,20 @@ def general() -> None:
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
     if ROUTER_S in run:
+        from sglang.srt.environ import envs
+
         around("sglang.srt.disaggregation.utils.get_kv_class", _kv_class)
         around(MANAGERS + "scheduler.Scheduler.ingest_requests", _ingest)
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle_pd)
+        # The router asks each server's health and shape as it registers it,
+        # before the run's first event: no time can be given to a request to
+        # the scheduler, so neither answer takes one.
+        envs.SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION.set(False)
+        replace(
+            MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin"
+            ".get_internal_state",
+            _no_internal_state,
+        )
     else:
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle)
     around(
@@ -302,6 +313,10 @@ def _ingest(orig, self, *args, **kwargs):
     requests = orig(self, *args, **kwargs)
     kv.manager.settle()
     return requests
+
+
+async def _no_internal_state(self) -> list:
+    return []
 
 
 def _kv_class(orig, transfer_backend, class_type):

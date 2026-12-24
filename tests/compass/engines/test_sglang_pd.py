@@ -11,6 +11,7 @@ does: the intake, the polls, then the idle point. The bookkeeping of
 acknowledged aborts is copied from SGLang's `CommonKVManager`.
 """
 
+import asyncio
 import copy
 import ctypes
 import enum
@@ -112,7 +113,8 @@ def sgl(monkeypatch, tmp_path):
     srt, disagg = "sglang.srt.", "sglang.srt.disaggregation."
     modes = {"PREFILL": "prefill", "DECODE": "decode"}
     classes = "KVARGS MANAGER SENDER RECEIVER BOOTSTRAP_SERVER"
-    release = NS(get=lambda: True)
+    release, health = NS(get=lambda: True), []
+    ctx.health = health  # the values the health endpoint's flag is set to
     modules = {
         disagg + "base.conn": {f"BaseKV{b}": type(b, (), {}) for b in bases}
         | {
@@ -134,7 +136,10 @@ def sgl(monkeypatch, tmp_path):
         },
         srt
         + "environ": {
-            "envs": NS(SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE=release)
+            "envs": NS(
+                SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE=release,
+                SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
+            )
         },
         srt
         + "runtime_context": {
@@ -447,6 +452,11 @@ def test_general_hands_sglang_the_stand_ins_and_its_own_fake_backend(sgl, monkey
         Backend.FAKE,
         Class.SENDER,
     )
+    # What the router reads as it registers a server asks no scheduler.
+    control = "sglang.srt.managers.tokenizer_control_mixin.TokenizerControlMixin."
+    state, kind = registered[control + "get_internal_state"]
+    assert kind == "replace" and asyncio.run(state(None)) == []
+    assert sgl.health == [False]
 
 
 def test_each_server_takes_the_lps_of_its_side(sgl):

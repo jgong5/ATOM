@@ -89,7 +89,9 @@ Both servers read the one run file, and each takes its side from
 `--disaggregation-mode`. They run on one host, in one network namespace, and
 their KV messages do not use the bootstrap port. A prefill server's DP
 controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
-decode server's by round robin.
+decode server's by round robin. `/health` and `/server_info`, which `atomesh`
+reads as it registers a server, answer without asking the schedulers, so
+`/server_info`'s `internal_states` is empty.
 
 `kv.py` stands in for the transfer backend. No KV moves: a request's write
 starts at prefill's last send, takes the time `compass/cost/kv_transfer.py`
