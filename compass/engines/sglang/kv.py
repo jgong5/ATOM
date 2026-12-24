@@ -119,8 +119,13 @@ def check(run: dict) -> None:
             f"{' and '.join(ADDRESSES.values())}, or neither"
         )
     for key in stated:
-        if not re.fullmatch(r"tcp://[^\s:/]+:[0-9]+", str(run[key])):
-            raise ValueError(f"{key} is {run[key]!r}, not tcp://host:port")
+        # A wildcard, a name or port 0 can bind and never be reached: the run hangs.
+        host = r"(?!0\.0\.0\.0:)[0-9]+(\.[0-9]+){3}"
+        if not re.fullmatch(rf"tcp://{host}:[1-9][0-9]*", str(run[key])):
+            raise ValueError(
+                f"{key} is {run[key]!r}, not tcp://host:port with a numeric IPv4 "
+                "host the other server reaches and a port from 1"
+            )
     _model(run, 1)  # refuses the link, whatever a page holds
 
 

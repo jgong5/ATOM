@@ -641,7 +641,8 @@ def test_stated_addresses_carry_the_kv_messages_between_two_hosts(sgl, transfer,
     # Two loopback addresses drawn for this test stand for the hosts.
     net = "tcp://127.{}.{}".format(*os.urandom(2))
     addresses = {side: f"{net}.{i}:21763" for i, side in enumerate("PD", 1)}
-    sgl.run |= {sgl.kv.ADDRESSES[side]: a for side, a in addresses.items()}
+    sgl.run["prefill_kv_address"] = addresses["P"]
+    sgl.run["decode_kv_address"] = addresses["D"]
     sgl.run |= dict.fromkeys(topology.DP_WIDTHS.values(), dp)
     lps = [topology.schedulers(sgl.run, side)[-1] for side in "PD"]
     p, d = transfer(_send, lambda side: _receive(side, dp - 1), lps=lps)
@@ -663,6 +664,9 @@ def test_stated_addresses_carry_the_kv_messages_between_two_hosts(sgl, transfer,
         (None, "tcp://10.0.0.2:6100", "states decode_kv_address alone"),
         ("tcp://10.0.0.1", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
         ("tcp://10.0.0.1:6100", "tcp://10.0.0.2:", "^decode_kv_address is"),
+        ("tcp://10.0.0.1:0", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
+        ("tcp://10.0.0.1:6100", "tcp://decode:6100", "^decode_kv_address is"),
+        ("tcp://0.0.0.0:6100", "tcp://10.0.0.2:6100", "^prefill_kv_address is"),
     ],
 )
 def test_a_server_takes_both_kv_addresses_with_a_port_or_neither(
