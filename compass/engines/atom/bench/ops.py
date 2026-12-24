@@ -931,6 +931,10 @@ RAGGED = "COMPASS_OPS_RAGGED"
 #: The variable naming the reach table `--reach` gives, empty without one: the
 #: run's keys and its measuring processes read it (`_reach_table`).
 REACH = "COMPASS_OPS_REACH"
+#: Set, a `--plan` run measures only the points it draws at the reach table:
+#: #5384's spike units at P's live prefill reach, on a store holding none of
+#: the records' other points.
+REACH_ONLY = "COMPASS_OPS_REACH_ONLY"
 #: The variable `--plan` sets for its measuring processes: the most KV blocks a
 #: rank of its records ran on (`_ran_on`), the pool the runner allocates in
 #: place of the one ATOM sizes on this device (`_runner`). A kernel may pick its
@@ -4754,6 +4758,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                 ):
                     continue
                 drawn = at_reach(reach, shape, op)
+                if drawn is None and os.environ.get(REACH_ONLY):
+                    continue
                 at = key(shape, context, sig, exchange(op) is not None, drawn)
                 if store.directory_for(at).exists():
                     done[str(shape), context, sig] = _stored(store, at, shape)
