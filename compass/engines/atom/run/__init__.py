@@ -3010,8 +3010,9 @@ def _reply_hooks() -> None:
 def _end_step_at_a_stop() -> None:
     """Leave the step, by `RunEnded`, once a stop's ``+inf`` grant has ended the
     run. The grant that answers a TAR raises by itself (`LPRuntime.unwinds`);
-    one that answers a wait inside the step, a tier lookup's or a DP park's,
-    returns to it, and the rest of the step would run past the run's end."""
+    one that answers a wait inside the step, a tier lookup's, a DP park's or a
+    pipeline head's for a completion, returns to it, and the rest of the step
+    would run past the run's end."""
     rt = clock.installed()
     if rt is not None and rt.stop_ended:
         raise rt.RunEnded(
@@ -3026,9 +3027,9 @@ def _end_steps_at_a_stop(engine_core) -> None:
     pipeline head's completion wait returns, before its batch is post-processed,
     and before any forward: a later stage's batch may come with the stop."""
 
-    def ending(wait):
+    def ending(method):
         def ended(*args, **kwargs):
-            result = wait(*args, **kwargs)
+            result = method(*args, **kwargs)
             _end_step_at_a_stop()
             return result
 
