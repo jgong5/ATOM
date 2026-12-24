@@ -10,7 +10,8 @@ layout's world, at worlds 1, 2 and 4, and none at a world it names none at.
 
 The recipe's settings, alike in both files: the Store's capacity, in each
 entry ``common.mooncake_store`` names (``capacity_bytes``); chunked transfer,
-``enable_chunked_transfer`` in ``common.env.PREFILL_KV_EXTRA``; the prefill's
+``enable_chunked_transfer`` in ``common.env.PREFILL_KV_EXTRA``, and early
+handoff, ``ATOM_PD_EARLY_HANDOFF`` in ``common.prefill.env``; the prefill's
 ``--max-num-seqs``, in ``common.prefill.args``; the window,
 ``workload.duration_s``.
 """

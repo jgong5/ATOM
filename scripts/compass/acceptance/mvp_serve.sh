@@ -1,0 +1,57 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+#
+# The serve and the aiperf load mvp.sh's simulated run and mvp_compare.sh's
+# real one share. Sourced by both, on the docker host for mvp_width and in the
+# engine's container for the rest.
+
+# mvp_width ENGINE CONFIG: sets width, the engine's flags for CONFIG, and dp
+# and tp; exits 2 with the caller's usage for a pair it does not name.
+# shellcheck disable=SC2034 # read by the caller
+mvp_width() {
+    case $1:$2 in
+    vllm:tp1 | sglang:tp1) width=() dp=1 tp=1 ;;
+    vllm:tp2) width=(--tensor-parallel-size 2) dp=1 tp=2 ;;
+    vllm:dp2) width=(--data-parallel-size 2 --api-server-count 1) dp=2 tp=1 ;;
+    sglang:tp2) width=(--tp-size 2) dp=1 tp=2 ;;
+    sglang:dp2) width=(--dp-size 2) dp=2 tp=1 ;;
+    *)
+        echo "usage: $0 vllm|sglang tp1|tp2|dp2" >&2
+        exit 2
+        ;;
+    esac
+}
+
+# mvp_server ENGINE MODEL PORT FLAG...: becomes the engine's server, so run it
+# in the background: $! is then its process group, which its workers stop with.
+# Traces outgrow Qwen3-8B's 40960 tokens of context.
+mvp_server() {
+    local engine=$1 model=$2 port=$3
+    shift 3
+    if [ "$engine" = vllm ]; then
+        VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 exec setsid vllm serve "$model" --host 127.0.0.1 --port "$port" \
+            --enforce-eager --max-model-len 262144 "$@"
+    else
+        SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 exec setsid \
+            python3 -m sglang.launch_server --model-path "$model" --host 127.0.0.1 --port "$port" \
+            --skip-server-warmup --context-length 262144 "$@"
+    fi
+}
+
+# mvp_aiperf MODEL PORT TRACES DIR WAIT_S DURATION_S START...: aiperf, started
+# by the command START, drives the server on PORT into DIR/artifacts.
+mvp_aiperf() {
+    local model=$1 port=$2 traces=$3 dir=$4 wait_s=$5 duration=$6
+    shift 6
+    # aiperf reads the tokenizer from the model directory, which it refuses offline.
+    (unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
+        AIPERF_DATASET_MMAP_BASE_PATH=$dir AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec timeout "$((wait_s + duration))" \
+            "$@" profile --url "127.0.0.1:$port" --model "$model" --tokenizer "$model" \
+            --input-file "$traces" --artifact-dir "$dir/artifacts" --export-level raw \
+            --endpoint-type chat --custom-dataset-type weka_trace --concurrency 1 --benchmark-duration "$duration" \
+            --random-seed 20260707 --scenario inferencex-agentx-mvp --unsafe-override --streaming \
+            --use-server-token-count --extra-inputs ignore_eos:true --no-server-metrics --no-gpu-telemetry \
+            --ui none --trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0)
+}

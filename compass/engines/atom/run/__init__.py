@@ -152,6 +152,11 @@ the decode lead and a ``mooncake_store`` entry: LP mooncake_store answers calls
 in pairs, `channels.ChannelTable.mark_paired`, so LBTS holds an LP on the Store
 only while a call of its own engine is on its way or unanswered; the schedule
 and the sends are the same),
+``decode_idle_floor`` (optional, ``false``, the default, or ``true``: a decode
+DP group, at a step every rank of it idles, states a send floor at the least
+of its members' next metrics pushes, so LBTS holds another LP on it only to
+that floor or to a message on its way to it, `idle_floor_owed`; the schedule
+and the sends are the same),
 ``ids_by_ref`` (optional, ``false``, the default, or ``true`` in a
 prefill-decode run not under a chunked transfer, ``kv_chunked``, whose router
 drains prefill's reply: its prefill frontends hand a prompt's ids to its
@@ -432,6 +437,7 @@ from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported
 from compass.core.recording import serve as serve_recording
 from compass.core.runfile import (
     CLOCK_ENV,
+    DECODE_IDLE_FLOOR,
     ENV,
     IDS_BY_REF,
     RARE_FULL_GC,
@@ -501,6 +507,10 @@ INSTANCE_KEY = "compass_instance"
 #: The generation-2 threshold `RARE_FULL_GC` sets: CPython counts one per
 #: generation-1 collection, and a full one waits for this many.
 RARE_FULL_GC_GEN2 = 1_000_000
+#: The interpreter's switch interval in an API server that hosts the clock
+#: authority: a thread serving the other LPs' requests waits for the lock at most
+#: this long, not CPython's 5 ms (jgong5/ATOM#5262).
+AUTHORITY_SWITCH_INTERVAL_S = 0.001
 #: The tmpfs root of a run's `ids_dir`.
 IDS_ROOT = "/dev/shm"
 #: The run-file key that charges each forward its host segments plus its device time.
@@ -1091,6 +1101,10 @@ def spec() -> dict | None:
         raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
     if type(add := run.get(HOST_ADDITIVE, False)) is not bool:
         raise ValueError(f"{path}: {HOST_ADDITIVE} is {add!r}; it is true or false")
+    if type(floor := run.get(DECODE_IDLE_FLOOR, False)) is not bool:
+        raise ValueError(
+            f"{path}: {DECODE_IDLE_FLOOR} is {floor!r}; it is true or false"
+        )
     if "lmcache" in run:
         from atom.utils import envs
 
@@ -1465,9 +1479,9 @@ def _machine(run: dict):
 
 def kv_serves(run: dict) -> bool:
     """Whether a prefill-decode run's KV link states a stage's serving
-    (`kv.transfer.ServeModel`), which `KV_SERVE` then turns on; refused on a
+    (`kv_transfer.ServeModel`), which `KV_SERVE` then turns on; refused on a
     prefill side of one stage, whose head serves every layer's writes."""
-    from compass.engines.atom.kv.transfer import Scope, ServeModel
+    from compass.cost.kv_transfer import Scope, ServeModel
 
     if "router_s" not in run or "kv_link" not in run:
         return False
@@ -1713,7 +1727,7 @@ def _planned_transfer(config) -> tuple:
     from atom.kv_transfer.disaggregation.staging_config import (
         minimax_landing_admitted,
     )
-    from compass.engines.atom.kv.transfer import Scope, TransferModel
+    from compass.cost.kv_transfer import Scope, TransferModel
 
     run = spec()
     if not _block_file(Path(os.environ[NOW_ENV])).exists():
@@ -1958,8 +1972,8 @@ def lmcache(block_tokens: int) -> None:
     engine's model with them."""
     import zmq
 
+    from compass.cost.kv_transfer import TransferModel
     from compass.engines.atom.kv.lmcache_server import LMCacheLP, LMCacheServer
-    from compass.engines.atom.kv.transfer import TransferModel
 
     _outlive_the_group_stop()
     run = spec()
@@ -2521,6 +2535,7 @@ def frontend(config):
     authority = None
     if not standalone:
         _authority = authority = _RecordingAuthority(run)
+        sys.setswitchinterval(AUTHORITY_SWITCH_INTERVAL_S)
         serve(_authority, run["clock_endpoint"], run.get(SELECT_SERVE, False))
         # Not a daemon: the API server's main thread may die of the early end
         # before this thread has written the summary.
@@ -5176,6 +5191,33 @@ def _stamp_arrivals(engine_core) -> None:
     )
 
 
+def idle_floor_owed(engine_core):
+    """A decode DP member's `LPRuntime.idle_floor_owed` under the run file's
+    `DECODE_IDLE_FLOOR`: whether it owes a send its own clock settles, so
+    states no floor. That is a transfer reported since this pass's
+    `schedule()`, leaving a parked request ready for the next (as
+    `EngineCore._idle_deadline` reads it), or its KV connector's own work
+    (`SimulatedKVConnectorScheduler.owes_own_event`). None for an engine
+    whose connector is not a simulated decode side's, and for one that
+    reports its prefill backlog (``--dp-load-balance share_cache``): that
+    report is a send of its own, made on a changed backlog in a later pass
+    than the change."""
+    if getattr(engine_core, "_report_backlog", False):
+        return None
+    scheduler = getattr(engine_core, "scheduler", None)
+    kv = getattr(scheduler, "kv_connector", None)
+    owes = getattr(kv, "owes_own_event", None)
+    if owes is None or kv.is_producer:
+        return None
+
+    def owed() -> bool:
+        ready = scheduler.finished_recving_kv_req_ids
+        failed = getattr(scheduler, "failed_recving_kv_req_ids", ())
+        return bool(ready or failed or owes())
+
+    return owed
+
+
 @contextlib.contextmanager
 def engine_loop(engine_core):
     """Around the engine's loop: `engine_done` once it leaves, which raises if
@@ -5242,6 +5284,11 @@ def engine_loop(engine_core):
                 run, engine_core, sections, k
             )
             clock.installed().unwinds = True
+            if (
+                run.get(DECODE_IDLE_FLOOR) is True
+                and clock.installed().member is not None
+            ):
+                clock.installed().idle_floor_owed = idle_floor_owed(engine_core)
         elif os.environ.get(parity.ENV):
             clock.stamp_input(engine_core)
             stop = functools.partial(

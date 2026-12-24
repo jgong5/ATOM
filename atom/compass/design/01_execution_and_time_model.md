@@ -1871,6 +1871,7 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
 9. **The declarations**, computed in `compass/engines/atom/topology.py::prefill_decode_table` under the key from
    the laws its caller reads in the run file, alike in every process (D3.6 decision 4),
    never from the environment (the first Ruling's item 4). Decode engines declare nothing,
+   an all-idle one stating a send floor instead (decision 13),
    and `mooncake_store` nothing but decision 12's pairs. The least intake is the lesser of
    the decode host entry's `http_intake` `fixed_s` and `idle_s`
    (`atom.compass.run.http_intake`).
@@ -1918,6 +1919,39 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
     simulated second 7.6% lower on 8P16D C1228 and 7.3% lower on DeepSeek-V4.1 k768 3P2D
     (#4748). Rejected: pairing every LP that serves calls, as LP `lmcache`'s station
     allows a job with no reply.
+13. **An all-idle decode group states a send floor** ([#5381](https://github.com/jgong5/ATOM/issues/5381),
+    its Rulings [(a)](https://github.com/jgong5/ATOM/issues/5381#issuecomment-7975414495) and
+    [(a')](https://github.com/jgong5/ATOM/issues/5381#issuecomment-7981530846)),
+    under the key `decode_idle_floor`. Under early handoff a decode instance holds requests
+    whose KV has not landed, and every rank of its DP group steps a dummy (`cost.idle_group`),
+    each a TAR one step on; as it declares nothing, every other LP waited on that target.
+    At such a step a member that owes no send of its own states a send floor with its TAR:
+    its step loop's next metrics push, the daemon deadline `idle` was handed, its earliest
+    own send (`LPRuntime.advance_group`, which reads `idle`'s deadline and `charge`'s reply
+    from their frames, both being in `atom_digest`, until #4339 passes them). It owes one while a write request is queued, a
+    deferred row is held, or a transfer is reported or due on its own clock
+    (`run.idle_floor_owed`). The authority takes the group's floor, the least of its
+    members', once every member's latest TAR or NER states one. As a quiet pipeline stage's
+    floor, it covers every channel out of the group, and every channel in is a trigger:
+    another LP's term for the group is then the later of `N` and the earlier of the floor
+    and its earliest unreleased message, plus the distance (`ClockAuthority._raised`). A
+    message released to the group voids it and each member's statement of one, in force or
+    not, so a statement made before the release never completes a later floor; a send
+    logged under it aborts the run.
+    ATOM and the runner still run every step, so the schedule and the sends are those of a
+    run without the key, which is per-run and on unless `--no-decode-idle-floor`. Basis:
+    code, a decode engine's loop makes two sends of its own while every rank idles: the
+    metrics push (`EngineUtilityHandler.push_metrics`), which the floor waits for, and,
+    under `--dp-load-balance share_cache`, the prefill backlog report
+    (`DPEngineCoreProc._report_prefill_backlog`), sent a pass after its change, under which
+    a member states no floor; measured, 8P16D C1228 with early
+    handoff on, its window 4429.7 s to 3698.8 s on AAC, the warmup, which holds nearly all
+    the idle steps, 1594.2 s to 959.3 s, client records and step tables identical with the
+    key off. The profiling phase's busy decode steps keep the rest
+    ([#5496](https://github.com/jgong5/ATOM/issues/5496)). Rejected: a run of idle steps
+    granted as one (#5264), whose skipped iterations' state, the engine's step count, the
+    runner's host-device recurrence and its records, would be carried over by hand; members
+    answering their own idle TARs, which reach the warmup's idle steps alone (#5381's split).
 
 The soundness argument is D3.6's, with two more bounds on a link. A message not yet
 registered into `i` ends a chain of sends that starts at an LP's own event or a registered
@@ -3296,7 +3330,7 @@ per step per member.
 **Service time.** Two stations in the server LP: the request loop, one server, FIFO,
 pricing a LOOKUP by a declared law in prompt chunks and the bookkeeping requests at a
 declared constant; and the copy engine, a stated width, pricing a STORE or RETRIEVE as a
-`TransferModel` (`kv/transfer.py`) over the machine spec's host link, `bytes` the
+`TransferModel` (`compass/cost/kv_transfer.py`) over the machine spec's host link, `bytes` the
 chunks moved times a chunk's bytes (*Sizing*, below). The copy engine applies no
 derate, unlike `TransferModel.from_spec` on a fabric link: the spec states the host link
 as a copy reaches it, not as a peak (`spec/fields.py`, `interconnect.host_link`;

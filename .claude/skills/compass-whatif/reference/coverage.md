@@ -1,4 +1,4 @@
-# What a configuration change costs in Compass, and how to set it
+# What a what-if change costs in Compass, and how to set it
 
 Checked at `feature/atomcompass_new` @65eb826a54 (2026-12-20), which holds ROCm/ATOM `main` through cb55b491b
 (#5048). Paths are this repository's; a name marked as an open PR or a branch build is not at the head. If the
@@ -7,8 +7,8 @@ head has moved, diff `compass/engines/atom/run/step_grid.py` (`keyed`, `keyed_en
 (`atom/models/deepseek_v41/mono/config.py`, `atom/models/deepseek_v41/mono/hi_gate.py`,
 `atom/mono/runtime/deployment.py`), `compass/engines/atom/run/memory.py` (`key_fields`),
 `compass/pricing/step/step_grid_plan.py` (`UNKEYED`) and `atom/benchmarks/results/metadata.py`
-(`PERFORMANCE_KEYS`) against 65eb826a54 before you quote a tier from this file. Where this file and the code
-disagree, the code wins.
+(`PERFORMANCE_KEYS`) against 65eb826a54 before you quote a tier from this file. Section 10 states no commit: check
+it against the head through the symbols it cites. Where this file and the code disagree, the code wins.
 
 ## 1. What a run reads, and what keys each
 
@@ -248,6 +248,7 @@ client.sh OUT --traces A-B | --agentx | --recipe  --concurrency C [--duration S]
 
 - Engine changes are ATOM's own arguments after `--`, verbatim; keyed variables are the process's
   environment. Compass has no flags of its own for them.
+- Compass's own assumptions are run flags before `--`, on `compass run` and `deploy.sh run` alike (section 10).
 - `--check` lists every lacking input with the command that makes it; `stale (<field>)` names the field that
   moved, e.g. `env.GPU_MAX_HW_QUEUES`. Run it first: it is the tier check.
 - Acceptance: ATOM's `--spec-decode-acceptance-length/-rate/-rates`, or `--acceptance-record REC` (a real
@@ -370,3 +371,62 @@ DEP8's mono entry included, so each row's tier stands at 65eb826a54.
 | capture sizes cut to ≤ 64 at `--max-num-seqs 128` | calibration here (coverage) | step law `stale (coverage)`: no decode vector for rung `eager`; readings missing |
 | `--kv_cache_dtype bf16`; `AITER_LOG_LEVEL=INFO`; `GPU_MAX_HW_QUEUES=5`; `--max-num-seqs 256` with capture sizes grown to 168 | calibration | step law and host laws stale; readings missing |
 | `--num-speculative-tokens 3` | refused on V4.1 | refused: "DeepSeek-V4.1 requires native DSpark with five draft tokens" |
+
+## 10. Compass's own assumptions: the what-if switches
+
+Sections 1 to 9 change a configuration, which a real run of it can grade. A switch here changes an assumption
+Compass prices by, so no real run can match a run under it: that run is a what-if
+([topic 23](../../../../atom/compass/design/23_what_if_runs.md), D161). Each switch is a `compass run` flag, which
+`deploy.sh run <run flags>` passes on (`compass/engines/atom/drive/runfile.py` `add_arguments`), and sets one key
+of the run file's what-if registry (`compass/engines/atom/run/__init__.py` `WHAT_IF`). No space file or variable
+sets one, so `compass advice` runs none. A switch has no tier: it needs nothing beyond its baseline's inputs.
+
+| Flag | What-if key | What it changes | Refused |
+|---|---|---|---|
+| `--host-skip SEG[,SEG...]`, repeated to extend | `host.skip` (`run.HOST_SKIP`): each host entry's `skip` | each named host segment costs 0 s in every host entry, and in a pipeline stage's part that holds a `skip` of its own, so on every instance and stage, both P/D sides alike; it takes no side | a segment outside `SEGMENTS` (`compass/engines/atom/runner/overrides.py`), when the flag is parsed (`runfile._segments`); a run without `--host-laws`, where it would take no effect (`runfile._built`) |
+| `--host-additive` | `host_additive` (`run.HOST_ADDITIVE`) | each forward's device starts no earlier than its launch's end and its exit waits for its device end, so it charges its host segments plus its device time (`overrides.py` `HostDeviceRecurrence`, `additive`) | on a pipeline stage (`HostDeviceRecurrence`); beside a run file's `replay` (`run.runner`) |
+| `--kv-blocks-factor F`, or `prefill=F,decode=G`, either key alone | `kv_blocks_factor` (`run.KV_BLOCKS_FACTOR`) | each engine's KV pool, the block count ATOM's budget arithmetic gives over the substituted readings, or the `COMPASS_KV_BLOCKS` pin's, times its factor, a P/D side not named keeping its own; a request's state slots keep their count (`overrides.py` `NonAllocatingRunner.get_num_blocks`, `run.kv_pool_factor`) | a factor that is not a number above 0, or is 1 (`compass/cost/device_time_factor.py` `checked_factor`); a mapping that names no side, or a key other than `prefill` and `decode` (`device_time_factor.checked`); a side's factor on a single server (`run.kv_blocks_factor`, through `runfile.build`); a factor that leaves no block (`NonAllocatingRunner.get_num_blocks`) |
+| `--device-time-factor prefill=F,decode=G`, either key alone | `device_time_factor` (`compass/cost/device_time_factor.py` `KEY`) | each forward's device seconds, its drafter's too, times its P/D side's factor, or on one server its kind's: a forward with a prefill row, a middle chunk among them, takes `prefill`, a DP rank's dummy takes `prefill` at a step its group prefills, and every other forward `decode`; a kind not named keeps its time. Each scaled term is `declared`, its note naming the factor. Host segments, hops, the KV link, the Store and a pipeline stage's all-gather keep their prices. It wraps any backend, the step roofline included (`DeviceTimeFactorBackend`, built by `compass/cost/registry.py` `build_backend`), and the decode lead's least output step takes the prefill factor (`compass/engines/atom/topology.py` `least_output_step`) | no key, or a key other than `prefill` and `decode` (`device_time_factor.checked`); a factor not above 0, or of 1 (`checked_factor`); beside a `replay` (`run.runner`) |
+
+A bundle's replay takes each switch's flag beside `--bundle` (`compass/engines/atom/drive/bundle.py` `WHAT_IFS`, in
+`USERS`), its configuration digests leaving the what-if keys out (`configuration_digests`, through `run.less_what_if`);
+`scripts/compass/USER_QUICKSTART.md` gives the command. A copy of a stated input, the KV link (`--network`), the
+Store entry, acceptance, the router's CPU queue (`COMPASS_ROUTER_QUEUE`) or the card's datasheet (`--device PATH`), is
+a configuration, not a switch (topic 23, D168): its run is graded as any other.
+
+**The graders refuse it.** A run under a switch states each key it sets, with its value, as `what_if` in its
+run.json (`compass/engines/atom/drive/run.py` `write_grading`, and `deploy.sh`'s `OUT/run.json`) and its run summary
+(`run.what_if`); a prediction's is empty. Its `report.html` and `prometheus.html` titles end `what-if: <keys>`.
+Every reader that compares a simulated run with real ones refuses it through one check (`run.what_if_refusal`),
+naming each key and value ("it is a what-if run, which no real run can match: ..."): `python -m
+compass.tools.validate` (`compass/tools/validate/runs.py` `_run_file_not_graded`), its `--curves`
+(`compass/tools/report/curves.py` `point`) and `scripts/compass/one_real.py` (`what_if_run`, exit 1);
+`scripts/compass/compare_dashboard.py` lists it under "Not shown" from `prometheus.json`'s `meta.what_if` (`build`).
+`compass trace steps` refuses one too (`compass/tools/drive/trace_steps.py` `main`). A run without host laws, and one
+with the step roofline on but no step grid, stay refused as before, outside the registry (`_run_file_not_graded`).
+
+**What a run under one may claim.** Only its difference from its baseline, run with the same laws, tree, workload,
+seeds and configuration, each on a fresh server, the baseline first checked against its real run (section 6). The
+difference makes section 6's claims, conditional on the assumption:
+- `--host-skip`: what the named segments cost as the host laws price them, with ATOM's scheduler answering the time
+  freed; not what removing their code would save;
+- `--host-additive`: what the overlap of host and device time is worth, as the host laws and the backend price it;
+- `--kv-blocks-factor`: what a pool that size changes in KV waits, preemptions and prefix-cache hits, decided by
+  ATOM's own block manager. The pool need not fit the card, and the larger batches it admits are priced past the
+  laws' records: read the extrapolated share (section 4, kind 3);
+- `--device-time-factor`: what device work that much faster or slower moves; the trust table counts the scaled
+  seconds as declared.
+
+**An unbounded pool.** A factor is unbounded for a run when no engine's pool fills: `atom:scheduler_kv_cache_blocks`
+(`atom/metrics/exporter.py`; used + evictable + vacant = total, per `dp_rank` and `engine_role`) never reads
+`state="vacant"` at 0. Each frontend samples it at ATOM's metrics timer into OUT's `metrics-frontend*.om.gz`, adding
+the P/D side's `role` (`compass/engines/atom/run/metrics.py` `FAMILIES`, `Sampler`). The least value over every rank
+and side:
+
+```
+zcat OUT/metrics-frontend*.om.gz | grep '^atom:scheduler_kv_cache_blocks{.*state="vacant"' | sort -g -k2 | head -1
+```
+
+Above 0, no sample saw a pool full; at 0, raise the factor and run again. A fill shorter than the timer's interval
+goes unseen, and `prometheus.html`'s KV block utilization panel sums a side's ranks, so one rank can fill while the
+panel's vacant share stays above 0.

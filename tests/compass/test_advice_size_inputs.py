@@ -17,12 +17,12 @@ from test_mooncake_store_pp import _pp_entry
 import compass.cost
 from compass.cost import node
 from compass.cost.artifacts import ArtifactStore
+from compass.cost.kv_transfer import Scope, TransferModel
 from compass.cost.records import RUN_FILE
 from compass.cost.spec.fit_device import compose
 from compass.engines.atom import run
 from compass.engines.atom.advice import check
 from compass.engines.atom.advice.size_inputs import SizeRefusal, inputs, start
-from compass.engines.atom.kv.transfer import Scope, TransferModel
 from compass.engines.atom.runner.overrides import SIZE_PROBE
 
 NETWORK = Path(compass.cost.__file__).parent / "networks" / "crs005-013-ionic.json"

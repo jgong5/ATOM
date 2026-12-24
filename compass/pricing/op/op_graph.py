@@ -28,7 +28,8 @@ missing: a P/D producer's DSpark drafter, which writes its context KV and
 proposes nothing (ATOM's `Drafter.context_kv_only`), on a middle chunk, whose
 draft-KV pass writes no draft context. Sampling is the target's. A decode's
 drafter is read at its rows run at the step's width: its first pass runs the
-rows' tokens unpadded.
+rows' tokens unpadded. A DP prefill's block drafter pads its pass to the
+batch its group runs at (`draft_group_bs`), and is read at that width.
 A target that replays no graph yet pads past its rows (`target_bs`) is read
 at that width, `W=`: an eager decode's model, a sampling prefill's LM head.
 A block drafter (`block`) runs its draft-KV pass between its target's forward
@@ -767,12 +768,13 @@ class OpGraphBackend(CostBackend):
         rows, G `draft_rows`, a capture's MoE gathering this rank's rows at
         every peer. A leaf with both counts is asked at its rows'
         T and B and the smaller G: on a drafter its rows carry the first
-        pass's G, above a later pass's. A block drafter's pass on a decode
-        that replayed a rung runs its block at the rung: the width's counts
-        are its block's, the rung's rows and their `drafts` tokens each, on
-        this rank and gathered over the DP group, and none is its rows', so
-        a leaf that leads with its rows alone or beside the target's tokens,
-        as its anchors do, is asked at its rows. Last, a decode's target
+        pass's G, above a later pass's. A block drafter's pass runs its block
+        at a decode's rung, or at a DP prefill's `draft_group_bs`: the
+        width's counts are its block's, those rows and their `drafts` tokens
+        each, on this rank and gathered over the DP group, and none is its
+        rows', so a leaf that leads with its rows alone or beside the
+        target's tokens, as its anchors do, is asked at its rows. Last, a
+        decode's target
         states the real rows its MoE runs (`real_rows`), and any other None;
         a target at a step stating G then the most tokens a rank of its DP
         group scheduled (`group_max_tokens`), where its view states them,
@@ -787,9 +789,10 @@ class OpGraphBackend(CostBackend):
         phase, t, b = step_shape(rows, rung, self.drafts)
         drafts = verified(rows, self.drafts) if phase == "decode" else self.drafts
         width = self.padded and (view.draft_bs if draft else view.target_bs)
-        block = draft and self.block and phase == "decode"
+        block = draft and self.block
         if block:
-            width = self.padded and view.graph_rows
+            group = view.graph_rows if phase == "decode" else view.draft_group_bs
+            width = self.padded and group
         if draft and self.drafts > 1 and view.draft_rows:
             width = b
         ran = phase == "decode" and width or t
@@ -841,7 +844,8 @@ class OpGraphBackend(CostBackend):
     ) -> tuple[str, dict]:
         """The graph the step reads, by its shape and output, and its region;
         with `draft`, its drafter's, a decode's at its rows, at its G
-        (`drafter_g`), its later passes at `draft_bs`; else a target that
+        (`drafter_g`), its later passes at `draft_bs`, a block drafter's on a
+        DP prefill at its group's `draft_group_bs`; else a target that
         pads past its rows without a replay at `target_bs`, as a block
         drafter's draft-KV pass in
         its step is read (`draft` is `KV`). With `micro_batch`, a
@@ -859,6 +863,8 @@ class OpGraphBackend(CostBackend):
                 output = any(d for _, d in rows) or view.produces_output
                 own = draft is True  # the drafter's passes, not its draft-KV pass
                 width = self.padded and (view.draft_bs if own else view.target_bs)
+                if own and self.block and shape[0] == "prefill":
+                    width = self.padded and view.draft_group_bs
                 if own and shape[0] == "decode":
                     shape = ("decode", len(rows), width or shape[2])
                     width = None

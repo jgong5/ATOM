@@ -1,3 +1,4 @@
+use rand::RngCore;
 use serde_json::Value;
 
 use super::super::types::AdapterError;
@@ -19,7 +20,7 @@ fn downcast(ctx: &PairCtx) -> Result<&SglangPairCtx, AdapterError> {
 }
 
 fn generate_room_id() -> u64 {
-    rand::random::<u64>() & (i64::MAX as u64)
+    crate::determinism::rng().next_u64() & (i64::MAX as u64)
 }
 
 fn port_to_value(port: Option<u16>) -> Value {

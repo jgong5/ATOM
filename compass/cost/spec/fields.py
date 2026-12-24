@@ -189,7 +189,7 @@ FIELDS = (
         required=False,
     ),
     # What a transfer's state slot write attains on its own (attained, not a peak):
-    # stated, the slot moves at it (kv/transfer.py `TransferModel`); absent, at the
+    # stated, the slot moves at it (kv_transfer.py `TransferModel`); absent, at the
     # link's rate as the blocks do.
     Field(
         "interconnect.intra_node.slot_bandwidth_bytes_per_s",
@@ -225,7 +225,7 @@ FIELDS = (
         required=False,
     ),
     # What a transfer's state slot write attains on its own (attained, not a peak):
-    # stated, the slot moves at it (kv/transfer.py `TransferModel`); absent, at the
+    # stated, the slot moves at it (kv_transfer.py `TransferModel`); absent, at the
     # link's rate as the blocks do.
     Field(
         "interconnect.inter_node.slot_bandwidth_bytes_per_s",
@@ -233,7 +233,7 @@ FIELDS = (
         required=False,
     ),
     # How a pipelined prefill stage serves its KV writes under load (attained,
-    # fitted on a record's writes; kv/transfer.py `ServeModel`): stated, all of
+    # fitted on a record's writes; kv_transfer.py `ServeModel`): stated, all of
     # them, each stage times its own writes on its device's queue; absent, the
     # writes ride the link's lone-write law.
     Field("interconnect.inter_node.serve_chunk_bytes", Kind.COUNT, required=False),

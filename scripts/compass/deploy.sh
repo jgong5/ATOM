@@ -464,7 +464,7 @@ try:
     # deployment's topology and the bench parameters (kv/fabric.py).
     if (fab := compass_fabric.build_entry()) is not None:
         run[compass_fabric.ENTRY] = fab
-    # A KV link that states a stage's serving (kv/transfer.py ServeModel): each
+    # A KV link that states a stage's serving (compass/cost/kv_transfer.py ServeModel): each
     # prefill stage serves its own writes, a write-request and a write-done
     # channel each (`kv_serve`).
     serving = compass_run.kv_serves(run)
