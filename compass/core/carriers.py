@@ -207,12 +207,14 @@ def stamp_split_events(
 
 
 def stream_channels(rt) -> tuple[str, str | None]:
-    """The stream channel of `rt`'s LP, and the channel a stream bypass takes
-    its streams' last events on through the router, ``final``; None without
-    one."""
+    """The stream channel of `rt`'s LP, or of a prefill frontend that streams
+    its reply to the router its ``relay`` channel; and the channel a stream
+    bypass takes its streams' last events on through the router, ``final``;
+    None without one."""
     out = rt.table.channels_from(rt.me)
     (final,) = [c.name for c in out if c.name.endswith(":final")] or [None]
-    return runtime.channel_of(rt, "stream"), final
+    streams = any(c.name.endswith(":stream") for c in out)
+    return runtime.channel_of(rt, "stream" if streams else "relay"), final
 
 
 def answer_channel(rt) -> str | None:
