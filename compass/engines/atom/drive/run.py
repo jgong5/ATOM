@@ -110,6 +110,7 @@ from compass.cost.records import (
     RUN_FILE,
     RUN_JSON,
     STEPS,
+    group_draft_widths,
     group_peaks,
     group_rows,
     stated_buckets,
@@ -460,9 +461,9 @@ def op_coverage(backend, steps) -> dict:
     its `group_max_tokens`, the most tokens a rank of the group ran, and its
     `group_rows`, the rows each rank's MoE gather sent, are the step's, as a
     run's projection states them.
-    Its `target_bs`, `draft_bs`, `draft_moe_rows` and `draft_rows` read its
-    target and its drafter at the widths and rows they ran at, as a simulated
-    run reads them."""
+    Its `target_bs`, `draft_bs`, `draft_moe_rows`, `draft_rows` and
+    `draft_group_bs` read its target and its drafter at the widths and rows
+    they ran at, as a simulated run reads them."""
     by_phase, out = defaultdict(Counter), defaultdict(Counter)
     for _, line in steps:
         split = line.get("tbo_tokens")
@@ -471,6 +472,7 @@ def op_coverage(backend, steps) -> dict:
             graph_rows=line["rung"],
             moe_routed_rows=line.get("moe_rows"),
             draft_moe_routed_rows=line.get("draft_moe_rows"),
+            draft_group_bs=line.get("draft_group_bs"),
             draft_bs=line.get("draft_bs"),
             draft_rows=line.get("draft_rows"),
             target_bs=line.get("target_bs"),
@@ -518,7 +520,9 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     that step (`records.group_peaks`), and its `group_rows`, the rows each
     rank's MoE gather sends there under the prefill token-graph buckets its
     rank 0 states (`records.group_rows`, `records.stated_buckets`; a store
-    entry's engine member's), else None."""
+    entry's engine member's), else None; and its `draft_group_bs`, the batch
+    its group's DSpark drafter ran at under rank 0's engine
+    (`records.group_draft_widths`), else None."""
     path = Path(name)
     if (path / RUN_JSON).is_file():
         records = {
@@ -561,12 +565,15 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
         buckets = json.loads(records[min(records)][1]).get(PREFILL_BUCKETS)
     if len(records) > 1:
         sent = group_rows([list(r.values()) for r in at.values()], buckets, tbo)
+    engine = json.loads(records[min(records)][1]) if records else {}
+    widths = group_draft_widths([list(r.values()) for r in at.values()], engine)
     return [
         (
             f"{name} dp{rank} step {n}",
             line
             | {"tbo_tokens": splits.get(n), "group_max_tokens": peaks.get(n)}
-            | {"group_rows": sent.get(n) if len(at) > 1 else None},
+            | {"group_rows": sent.get(n) if len(at) > 1 else None}
+            | {"draft_group_bs": widths.get(n)},
         )
         for rank, steps in at.items()
         for n, line in steps.items()

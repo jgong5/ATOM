@@ -1305,11 +1305,7 @@ impl PDRouter {
             .plan(&descriptor)
             .await
             .map_err(|error| placement_err_to_response(error, context.model_id))?;
-        let pair = self.reserve_pair(plan, context.headers.as_deref());
-        if let Ok(pair) = &pair {
-            crate::compass_router::placed(pair.prefill.base_url(), pair.decode.base_url());
-        }
-        pair
+        self.reserve_pair(plan, context.headers.as_deref())
     }
 
     async fn execute_reserved(
@@ -1354,6 +1350,8 @@ impl PDRouter {
                 if let Err(error) = injected {
                     return Self::adapter_error_response(error);
                 }
+                // Only now: the adapter draws the room ids in the request's turn.
+                crate::compass_router::placed(prefill.base_url(), decode.base_url());
                 self.execute_dual_dispatch_internal(
                     headers,
                     body,
@@ -1371,6 +1369,7 @@ impl PDRouter {
                 if let Err(error) = self.adapter.inject_decode_fields(&mut decode_body, &ctx) {
                     return Self::adapter_error_response(error);
                 }
+                crate::compass_router::placed(prefill.base_url(), decode.base_url());
                 let correlation = self.adapter.correlation_id(&ctx);
                 if flow == PdFlow::Push {
                     self.dispatch_vllm_push_internal(
@@ -2262,7 +2261,9 @@ impl PDRouter {
         let route = context.route;
         // Under the clock a failure with no stamp ends the run while decode waits.
         let prefill_failed = |response: Response| async move {
-            ChunkedError::Response(crate::compass_router::chunked_prefill_failed(response).await)
+            ChunkedError::Response(
+                crate::compass_router::chunked_leg_failed(response, "prefill").await,
+            )
         };
         let prefill_leg = async {
             let response = match self.send_prefill(p, &placement, headers).await {
@@ -2501,9 +2502,12 @@ impl PDRouter {
         let prefill = placement.prefill.clone();
         let decode = placement.decode.clone();
         let [prefill_guard, decode_guard] = match placement.take_load() {
-            Ok(guards) => guards,
+            Ok(guards) => crate::compass_router::cancellable(guards),
             Err(response) => return response,
         };
+        if context.is_stream {
+            crate::compass_router::join_prefill();
+        }
 
         let prefill_request = match self
             .build_worker_post_with_headers(
@@ -2543,53 +2547,116 @@ impl PDRouter {
         .emit();
 
         enum DispatchError {
-            Prefill(WorkerResponse, WorkerLoadGuard),
-            Decode(WorkerResponse, WorkerLoadGuard),
+            Prefill(WorkerResponse, crate::compass_router::Load),
+            Decode(WorkerResponse, crate::compass_router::Load),
             Response(Response),
         }
+        enum Decoded {
+            Worker(WorkerResponse, crate::compass_router::Load),
+            /// Built as it starts, so its events are held as they come.
+            Response(Response),
+        }
+        let clocked = crate::compass_router::active();
+        let route = context.route;
+        // Under the clock a leg's refusal is held as the leg reads it, and a
+        // failure with no stamp ends the run while the other leg waits.
+        let leg_failed = |response: Response, leg: &'static str| async move {
+            let response = crate::compass_router::chunked_refused(response, route).await;
+            let response = crate::compass_router::chunked_leg_failed(response, leg).await;
+            DispatchError::Response(response)
+        };
 
         // Drain successful P responses independently of D's headers. Return
         // HTTP errors on headers so try_join! drops the peer and its reservation
         // before we await a potentially stalled error body below.
-        let results = tokio::try_join!(
-            async {
-                let result = self
-                    .send_worker(prefill_request, prefill.clone(), headers)
-                    .await;
-                let result = match result {
-                    Ok(res) if !res.status().is_success() => {
-                        return Err(DispatchError::Prefill(res, prefill_guard));
-                    }
-                    result => result,
-                };
-                let result = self
-                    .process_prefill_response(result, prefill.url(), context.return_logprob)
-                    .await
-                    .map_err(DispatchError::Response);
-                drop(prefill_guard);
-                result
-            },
-            async {
-                let res = self
-                    .send_worker(decode_request, decode.clone(), headers)
-                    .await
-                    .map_err(|e| {
-                        error!(decode_url = %decode.url(), error = %e, "Decode request failed");
-                        DispatchError::Response(error::bad_gateway(
-                            "decode_server_error",
-                            format!("Decode server error: {}", e),
-                        ))
-                    })?;
-                if !res.status().is_success() {
-                    return Err(DispatchError::Decode(res, decode_guard));
+        let prefill_leg = async {
+            let result = self
+                .send_worker(prefill_request, prefill.clone(), headers)
+                .await;
+            let result = match result {
+                Ok(res) if !clocked && !res.status().is_success() => {
+                    return Err(DispatchError::Prefill(res, prefill_guard));
                 }
-                Ok((res, decode_guard))
+                Ok(res) if clocked && context.is_stream && res.status().is_success() => {
+                    // shortcut: prefill logprobs are dropped, until a simulated reply has any.
+                    let status = res.status();
+                    let events = res.bytes_stream();
+                    return match crate::compass_router::drained_stream(events, prefill_guard).await
+                    {
+                        Ok(()) => Ok((status, None)),
+                        Err(why) => {
+                            let read = error::bad_gateway("prefill_read_error", why);
+                            Err(leg_failed(read, "prefill").await)
+                        }
+                    };
+                }
+                result => result,
+            };
+            let result = match self
+                .process_prefill_response(result, prefill.url(), context.return_logprob)
+                .await
+            {
+                Ok(drained) => Ok(drained),
+                Err(response) => Err(leg_failed(response, "prefill").await),
+            };
+            drop(prefill_guard);
+            result
+        };
+        let decode_leg = async {
+            let res = match self
+                .send_worker(decode_request, decode.clone(), headers)
+                .await
+            {
+                Ok(res) => res,
+                Err(e) => {
+                    error!(decode_url = %decode.url(), error = %e, "Decode request failed");
+                    let failure = error::bad_gateway(
+                        "decode_server_error",
+                        format!("Decode server error: {}", e),
+                    );
+                    return Err(leg_failed(failure, "decode").await);
+                }
+            };
+            let ok = res.status().is_success();
+            if clocked && (context.is_stream || !ok) {
+                let response = self
+                    .finish_decode_response(res, context.clone(), decode.clone(), decode_guard)
+                    .await;
+                return if ok {
+                    Ok(Decoded::Response(response))
+                } else {
+                    Err(leg_failed(response, "decode").await)
+                };
             }
-        );
+            if !ok {
+                return Err(DispatchError::Decode(res, decode_guard));
+            }
+            Ok(Decoded::Worker(res, decode_guard))
+        };
+        let results = if clocked {
+            // Neither leg is dropped, so each holds what it was sent; the client
+            // gets the refusal the router LP took first, the one still stamped.
+            match tokio::join!(prefill_leg, decode_leg) {
+                (Ok(prefill), Ok(decoded)) => Ok((prefill, decoded)),
+                (Err(e), Ok(_)) | (Ok(_), Err(e)) => Err(e),
+                (Err(p), Err(d)) => Err(match &d {
+                    DispatchError::Response(r)
+                        if r.headers()
+                            .contains_key(crate::compass_router::ANSWER_HEADER) =>
+                    {
+                        d
+                    }
+                    _ => p,
+                }),
+            }
+        } else {
+            tokio::try_join!(prefill_leg, decode_leg)
+        };
 
         events::RequestReceivedEvent {}.emit();
         let ((_, prefill_body), (res, decode_guard)) = match results {
-            Ok(results) => results,
+            Ok((prefill, Decoded::Worker(res, guard))) => (prefill, (res, guard)),
+            Ok((_, Decoded::Response(response))) => return response,
             Err(DispatchError::Response(response)) => return response,
             Err(DispatchError::Prefill(res, _prefill_guard)) => {
                 // Keep only the failing worker reserved while reading its body.

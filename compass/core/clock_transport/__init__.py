@@ -9,7 +9,9 @@ beside ``joined``, what the LP starts from, and ``member``, the member it is
 bound as or None. The endpoint is the only place a location appears, and its scheme
 picks the carrier: ``inproc:<name>`` serves in this process (`service`),
 ``tcp://<host>:<port>`` over a socket (`stream`). Both move the same encoded
-frames into one serve side.
+frames into one serve side, but for the serving process's own LP
+(`connect_here`), whose requests and grants cross as the messages those frames
+decode to.
 
 This sits beside `compass.core.clock` rather than inside it because it starts a
 thread and queues frames, and that package reaches nothing.

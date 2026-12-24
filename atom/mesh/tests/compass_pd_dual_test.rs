@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2026 ATOM Project Contributors
+
+//! The router LP on SGLang's dual dispatch, against a scripted clock authority
+//! and one worker a side. Five streamed requests are at both workers at once:
+//! `early`'s first decode event is released before its prefill's `[DONE]`,
+//! `whole`'s whole decode stream is, `cancelled` is cancelled, and `p_refused`
+//! and `d_refused` are refused by prefill and by decode. The last three's other
+//! answers stay open until every message is handled, so each load is dropped
+//! in a turn. The run is made twice with one seed, each in a process of its own
+//! (the router LP is one per process), and draws the same room ids. A leg that
+//! fails with no stamp ends the run, naming the request and the leg.
+
+use std::{
+    convert::Infallible,
+    process::{Command, Output},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    body::{Body, Bytes},
+    extract::State,
+    http::{HeaderMap, Request, StatusCode},
+    response::IntoResponse,
+    routing::post,
+    Router,
+};
+use futures_util::StreamExt;
+use http_body_util::BodyExt;
+use mesh::{
+    app_context::AppContext,
+    compass_clock::ENDPOINT_ENV,
+    compass_router::{self, ANSWER_HEADER, LOOKAHEADS_ENV, SEED_ENV},
+    config::{types::BackendType, RouterConfig, RoutingMode},
+    core::{BasicWorkerBuilder, Worker, WorkerType},
+    routers::RouterFactory,
+    server::{build_app, AppState},
+};
+use serde_json::{json, Value};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+};
+use tower::ServiceExt;
+
+mod compass_frames;
+use compass_frames::{read_frame, write_frame};
+
+const TEST: &str = "a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn";
+const LOST_TEST: &str = "a_dual_leg_failed_unstamped_ends_the_run_naming_it";
+/// In a child: `all`, or the leg that fails the one request with no stamp.
+const RUN_ENV: &str = "COMPASS_DUAL_TEST_RUN";
+const REQUESTS: [&str; 5] = ["early", "cancelled", "p_refused", "d_refused", "whole"];
+
+/// What each worker was sent: (prefill, tracestate, body).
+type Seen = Arc<Mutex<Vec<(bool, String, Value)>>>;
+
+/// A worker: it answers a cancel 204, and a request by its prompt.
+async fn worker(
+    State((seen, prefill, later)): State<(Seen, bool, Arc<Semaphore>)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> axum::response::Response {
+    let state = headers["tracestate"].to_str().unwrap().to_owned();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    seen.lock().unwrap().push((prefill, state, body.clone()));
+    let refusal = |stamp: &str| {
+        let body = r#"{"error": {"message": "no room"}}"#;
+        (StatusCode::BAD_REQUEST, [(ANSWER_HEADER, stamp)], body).into_response()
+    };
+    let events = match (body["prompt"].as_str(), prefill) {
+        (Some("prefill"), true) | (Some("decode"), false) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
+        }
+        (None, _) => return StatusCode::NO_CONTENT.into_response(),
+        (Some("p_refused"), true) => return refusal("a=1.5625;s=0;c=frontend-P->router:answer"),
+        (Some("d_refused"), false) => return refusal("a=1.625;s=2;c=frontend-D->router:stream"),
+        (Some("early"), true) => vec![
+            ": compass a=1.125 s=-\ndata: p\n\n",
+            ": compass a=1.375 s=0\ndata: p\n\n",
+            ": compass a=1.5 s=1\ndata: [DONE]\n\n",
+        ],
+        (Some("early"), false) => vec![
+            ": compass a=1.25 s=0\ndata: x\n\n",
+            ": compass a=1.3 s=-\ndata: y\n\n",
+            ": compass a=2.0 s=3\ndata: [DONE]\n\n",
+        ],
+        (Some("whole"), true) => vec![": compass a=1.75 s=2\ndata: [DONE]\n\n"],
+        (Some("whole"), false) => vec![": compass a=1.4375 s=1\ndata: [DONE]\n\n"],
+        _ => vec![],
+    };
+    let open = events.is_empty();
+    let end = futures_util::stream::once(async move {
+        if open {
+            later.acquire().await.unwrap().forget();
+        }
+        None
+    });
+    let events = futures_util::stream::iter(events.into_iter().map(Some)).chain(end);
+    let body = events.filter_map(|e| std::future::ready(e.map(Ok::<_, Infallible>)));
+    let kind = [("content-type", "text/event-stream")];
+    (kind, Body::from_stream(body)).into_response()
+}
+
+fn request(stamp: &str, body: String) -> Request<Body> {
+    Request::post("/v1/completions")
+        .header("content-type", "application/json")
+        .header("tracestate", format!("compass={stamp}"))
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// Release `released` with the grant `until`; the log of handling it.
+async fn grant(sock: &mut TcpStream, until: Value, released: Value) -> Value {
+    let grant = json!({"kind": "GRANT", "G": until, "released": released});
+    write_frame(sock, grant).await;
+    let handled = tokio::time::timeout(Duration::from_secs(10), read_frame(sock)).await;
+    handled.expect("every released message is handled")["log"].take()
+}
+
+async fn run(which: String) {
+    let requests = match which.as_str() {
+        "all" => REQUESTS.to_vec(),
+        leg => vec![leg],
+    };
+    let clock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("tcp://{}", clock.local_addr().unwrap());
+    std::env::set_var(ENDPOINT_ENV, &endpoint);
+    std::env::set_var(SEED_ENV, "7");
+    std::env::set_var(
+        LOOKAHEADS_ENV,
+        r#"{"router->traffic:stream": 0.25, "router->traffic:answer": 0.25,
+            "router->frontend-P:http": 0.125, "router->frontend-D:http": 0.0625}"#,
+    );
+    compass_router::start();
+    let (mut sock, _) = clock.accept().await.unwrap();
+    read_frame(&mut sock).await;
+    write_frame(&mut sock, json!({"kind": "JOINED", "now": 0.0, "seqs": {}})).await;
+    read_frame(&mut sock).await;
+
+    let config = RouterConfig {
+        backend: BackendType::Sglang,
+        mode: RoutingMode::PrefillDecode {
+            prefill_urls: vec![],
+            decode_urls: vec![],
+            prefill_policy: None,
+            decode_policy: None,
+            encode: Default::default(),
+        },
+        ..Default::default()
+    };
+    let prepare_runtime =
+        mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
+            .unwrap();
+    let context = AppContext::from_config(config, 5, prepare_runtime.handle()).await;
+    let context = Arc::new(context.unwrap());
+    let (seen, later) = (Seen::default(), Arc::new(Semaphore::new(0)));
+    let mut workers = Vec::new();
+    for prefill in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/v1/completions", post(worker))
+            .with_state((seen.clone(), prefill, later.clone()));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bootstrap_port = Some(8998);
+        let kind = match prefill {
+            true => WorkerType::Prefill { bootstrap_port },
+            false => WorkerType::Decode,
+        };
+        let worker = BasicWorkerBuilder::new(format!("http://{address}"));
+        let worker = worker.model_id("m").worker_type(kind).build();
+        let worker: Arc<dyn Worker> = Arc::new(worker);
+        context.worker_registry.register(worker.clone());
+        workers.push(worker);
+    }
+    let loads = || workers.iter().map(|w| w.load()).collect::<Vec<_>>();
+    let router = RouterFactory::create_router(&context).await.unwrap();
+    let state = Arc::new(AppState {
+        router: Arc::from(router),
+        context: context.clone(),
+        router_manager: None,
+    });
+    let app = build_app(state, 1 << 20, vec![]);
+
+    let (mut clients, mut released) = (Vec::new(), Vec::new());
+    for (seq, prompt) in requests.iter().enumerate() {
+        let body = json!({"model": "m", "prompt": prompt, "stream": true}).to_string();
+        let at = 0.5 + 0.0625 * seq as f64;
+        released.push((seq, at));
+        let stamp = format!("a:{at:?};s:{seq}");
+        let response = app.clone().oneshot(request(&stamp, body));
+        clients.push(tokio::spawn(async move {
+            let response = response.await.unwrap();
+            let refused = response.headers().get(ANSWER_HEADER).cloned();
+            let refused = refused.map(|stamp| stamp.to_str().unwrap().to_owned());
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            refused.unwrap_or_else(|| String::from_utf8(body.to_vec()).unwrap())
+        }));
+    }
+    let released = json!({"traffic->router:http": released});
+    let placed = grant(&mut sock, json!(0.9), released).await;
+    if which != "all" {
+        // The failed leg ends the process.
+        return tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    assert_eq!(placed.as_array().unwrap().len(), 10, "{placed}");
+    let posted = |n: usize| {
+        let seen = seen.clone();
+        let all = async move {
+            while seen.lock().unwrap().len() < n {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), all)
+    };
+    posted(10).await.expect("every request is posted to both");
+    assert_eq!(loads(), [5, 5]);
+
+    let cancel = request("a:1.0;s:5", r#"{"compass_cancel": 1}"#.to_owned());
+    let cancel = tokio::spawn(app.clone().oneshot(cancel));
+    let first = json!({
+        "traffic->router:http": [[5, 1.0]],
+        "frontend-P->router:relay": [[0, 1.375], [1, 1.5]],
+        "frontend-P->router:answer": [[0, 1.5625]],
+        "frontend-D->router:stream": [[0, 1.25], [1, 1.4375], [2, 1.625]],
+    });
+    // Prefill's events, and decode's before their prefill's end, send nothing on.
+    assert_eq!(
+        grant(&mut sock, json!(1.7), first).await,
+        json!([
+            ["router->frontend-P:http", 5, 1.125],
+            ["router->frontend-D:http", 5, 1.0625],
+            ["router->traffic:stream", 0, 1.75],
+            ["router->traffic:answer", 0, 1.8125],
+            ["router->frontend-D:http", 6, 1.625],
+            ["router->traffic:stream", 1, 1.875],
+            ["router->frontend-P:http", 6, 1.75],
+        ])
+    );
+    // `whole`'s decode stream has ended by now; its load waits for the turn.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(loads(), [1, 2], "`whole` is at both and `early` at decode");
+    let rest = json!({
+        "frontend-P->router:relay": [[2, 1.75]],
+        "frontend-D->router:stream": [[3, 2.0]],
+    });
+    assert_eq!(
+        grant(&mut sock, json!(3.0), rest).await,
+        json!([
+            ["router->traffic:stream", 2, 2.0],
+            ["router->traffic:stream", 3, 2.25],
+        ])
+    );
+    assert_eq!(loads(), [0, 0], "each load is dropped in a turn");
+    let end = json!({"kind": "GRANT", "G": "+inf", "released": {}});
+    write_frame(&mut sock, end).await;
+
+    later.add_permits(4);
+    let cancelled = cancel.await.unwrap().unwrap();
+    assert_eq!(cancelled.status(), StatusCode::NO_CONTENT);
+    let answers = [
+        ": compass a=1.75 s=0\ndata: x\n\n: compass a=1.75 s=-\ndata: y\n\n\
+         : compass a=2.25 s=3\ndata: [DONE]\n\n",
+        "",
+        "a=1.8125;s=0;c=router->traffic:answer",
+        "a=1.875;s=1;c=router->traffic:stream",
+        ": compass a=2.0 s=2\ndata: [DONE]\n\n",
+    ];
+    for ((client, answer), prompt) in clients.into_iter().zip(answers).zip(REQUESTS) {
+        assert_eq!(client.await.unwrap(), answer, "{prompt}");
+    }
+    posted(14).await.expect("each cancel is posted on");
+    let seen = seen.lock().unwrap().clone();
+    let mut cancels: Vec<_> = seen
+        .iter()
+        .filter_map(|(p, state, body)| Some((*p, &state[..], body["compass_cancel"].as_u64()?)))
+        .collect();
+    cancels.sort();
+    assert_eq!(
+        cancels,
+        [
+            (false, "compass=a:1.0625;s:5", 1),
+            (false, "compass=a:1.625;s:6", 2),
+            (true, "compass=a:1.125;s:5", 1),
+            (true, "compass=a:1.75;s:6", 3),
+        ]
+    );
+    let room = |prefill: bool, prompt: &str| {
+        let sent = |(p, _, b): &&(bool, String, Value)| *p == prefill && b["prompt"] == prompt;
+        seen.iter().find(sent).unwrap().2["bootstrap_room"].as_u64()
+    };
+    let rooms = REQUESTS.map(|prompt| room(true, prompt).expect("a room id"));
+    assert_eq!(rooms.map(Some), REQUESTS.map(|prompt| room(false, prompt)));
+    println!("rooms: {rooms:?}");
+}
+
+/// The run `which` of `test`, in a process of its own; in that process, the
+/// run itself, and None.
+fn child(test: &str, which: &str) -> Option<Output> {
+    if let Ok(which) = std::env::var(RUN_ENV) {
+        tokio::runtime::Runtime::new().unwrap().block_on(run(which));
+        return None;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    let child = child.args([test, "--exact", "--nocapture"]);
+    Some(child.env(RUN_ENV, which).output().unwrap())
+}
+
+#[test]
+fn a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn() {
+    let rooms = || {
+        let out = child(TEST, "all")?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "the run failed:\n{stdout}\n{stderr}");
+        let line = stdout.lines().find_map(|l| l.strip_prefix("rooms: "));
+        Some(line.expect("the run prints its room ids").to_owned())
+    };
+    if let Some(first) = rooms() {
+        assert_eq!(rooms(), Some(first), "one seed draws the same room ids");
+    }
+}
+
+#[test]
+fn a_dual_leg_failed_unstamped_ends_the_run_naming_it() {
+    for (leg, other) in [("prefill", "frontend-D"), ("decode", "frontend-P")] {
+        let Some(out) = child(LOST_TEST, leg) else {
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let named = format!(" in its {leg} while at router->{other}:http as seq 0: ");
+        assert!(!out.status.success(), "the run went on: {stderr}");
+        assert!(stderr.contains(&named), "{stderr}");
+        assert!(stderr.contains("boom"), "{stderr}");
+    }
+}

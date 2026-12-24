@@ -14,8 +14,9 @@ rows, and under DP the rows the step's MoE gathered over the group, its line's
 `moe_rows`; under a drafter a decode's drafter also at its rows padded to the
 batch its later passes ran at, `draft_bs`, else to that rung, and the rows its
 first pass gathered, `draft_moe_rows`, and a sampling prefill's or DP middle
-chunk's drafter at its `draft_bs`, else at its rows, where that differs from
-its target's shape; a step that
+chunk's drafter at its `draft_bs`, a DSpark drafter's at the batch its DP
+group ran it at (`records.group_draft_widths`), else at its rows, where that
+differs from its target's shape; a step that
 replays no graph yet pads past its rows, `target_bs`, at that width. A DP
 rank's dummy forward at a step its group prefills is a prefill of one token
 over one row at the group's `moe_rows`, unpadded, as the op-level backend
@@ -200,7 +201,8 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     `drafters`, a drafter's shape follows it where they differ: a decode's
     at its rows padded to `draft_bs`, else to its rung; a sampling prefill's
     or a DP middle chunk's, where its line states `draft_bs` or the run has a
-    drafter, with `draft_bs` as its `width`, else at its rows, at its G
+    drafter, with `draft_bs` as its `width`, a DSpark drafter's group batch
+    (`group_draft_widths`) in a DP group, else at its rows, at its G
     (`op_graph.drafter_g`). A target that
     replays no graph yet pads past its rows takes `target_bs` as its `width`.
     Under a drafter of `run_drafts` tokens, which ATOM runs past both
@@ -214,10 +216,12 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     (`step_linear.dummy_view`); any other dummy forward is no step."""
     from compass.cost.features import provider
     from compass.cost.records import (
+        group_draft_widths,
         group_dummies,
         group_peaks,
         group_rows,
         stated_buckets,
+        stated_engine,
     )
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
@@ -236,6 +240,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
         peaks = group_peaks([s for s in lines if "rows" in s] for lines in ranks)
         buckets = stated_buckets(paths[0], "atom") if dp > 1 else None
         sent = group_rows(ranks, buckets, tbo) if dp > 1 else {}
+        widths = group_draft_widths(ranks, stated_engine(paths[0])) if dp > 1 else {}
         if tbo and ranks:
             at = [{s["step"]: s for s in lines} for lines in ranks]
             for step in set.intersection(*map(set, at)):
@@ -280,7 +285,8 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                 target = prefill(tokens, seqs, gathered, padded).at(dp)
                 yield target, line
                 gathered = drafter_g(phase, gathered, line.get("draft_moe_rows"), width)
-                draft = prefill(tokens, seqs, gathered, width).at(dp)
+                group = widths.get(line["step"])
+                draft = prefill(tokens, seqs, gathered, width or group).at(dp)
                 ran = (width or run_drafts) and (line.get("produces_output") or dp > 1)
                 if drafters and ran and draft != target:
                     yield draft, line

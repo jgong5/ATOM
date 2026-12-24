@@ -47,7 +47,6 @@ from atom.compass.kv.handoff import (
     SIMULATED_PORT,
     transfer_params,
 )
-from atom.compass.kv.transfer import Scope, TransferModel
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.compass.spec import MachineSpec
 from atom.kv_transfer import disaggregation
@@ -58,6 +57,7 @@ from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from atom.utils import clock, forward_context
 from atom.utils.clock import LPRuntime
+from compass.cost.kv_transfer import Scope, TransferModel
 from compass.engines.atom.topology import prefill_decode_table
 
 #: The backend whose blob shape the router and the consumer were built around.

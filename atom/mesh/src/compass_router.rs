@@ -65,7 +65,14 @@
 //! one sends nothing on. A request answered with any other failure once its relay has
 //! gone to decode ends the run, naming the failure: decode would wait on the
 //! clock for it. So does a chunked prefill leg's failure with no stamp while
-//! its request is at its decode too ([`chunked_prefill_failed`]).
+//! its request is at its decode too ([`chunked_leg_failed`]).
+//!
+//! A dual dispatch sends both legs in the placing turn too, and a failure of
+//! either with no stamp ends the run. Its streamed prefill reply is held event
+//! by event on `relay` and sends nothing on ([`drained_stream`]). The decode
+//! events released before that reply's `[DONE]` are handled in their own turns
+//! but go on to traffic in the `[DONE]`'s: the router's join gives its client
+//! nothing earlier ([`join_prefill`]).
 
 use std::{
     cell::RefCell,
@@ -88,7 +95,7 @@ use bytes::Bytes;
 use futures_util::{stream::BoxStream, Stream, StreamExt};
 use memchr::memmem;
 use serde_json::Value;
-use tokio::sync::{oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tracing::{error, warn};
 
 use crate::{
@@ -284,9 +291,10 @@ struct Lp {
 
 /// Where a request is: the outbound channel it last went on, the worker's
 /// base URL and its seq there, its decode's base URL until it goes there, and
-/// the loads it holds ([`cancellable`]), those its refusal ends kept held
-/// ([`refused`]). Under a chunked transfer it is at its decode too until its
-/// prefill reply is drained: `also`, that channel, base URL and seq.
+/// the loads it holds ([`cancellable`]), those kept held until a later turn
+/// ends them ([`refused`], [`Join`]). Under a chunked transfer it is at its
+/// decode too until its prefill reply is drained: `also`, that channel, base
+/// URL and seq.
 #[derive(Default)]
 struct Placed {
     channel: String,
@@ -296,12 +304,32 @@ struct Placed {
     also: Option<(String, String, u64)>,
     loads: Vec<Weak<parking_lot::Mutex<Option<WorkerLoadGuard>>>>,
     refused: Vec<Load>,
+    join: Option<Join>,
+}
+
+/// A dual dispatch's join of its two streams ([`join_prefill`]).
+enum Join {
+    /// Prefill's stream has not ended: the decode events kept until it does,
+    /// and where they go then.
+    Waiting {
+        early: Vec<Vec<u8>>,
+        to: Option<mpsc::UnboundedSender<Result<Bytes, reqwest::Error>>>,
+    },
+    /// The arrival of prefill's `[DONE]`.
+    Ended(f64),
 }
 
 impl Placed {
     /// Each place the request is, (outbound channel, base URL, seq there).
     fn at(self) -> impl Iterator<Item = (String, String, u64)> {
         std::iter::once((self.channel, self.url, self.seq)).chain(self.also)
+    }
+
+    /// Its prefill has ended: from now it is at its decode alone.
+    fn leave_prefill(&mut self) {
+        if let Some((channel, url, seq)) = self.also.take() {
+            (self.channel, self.url, self.seq) = (channel, url, seq);
+        }
     }
 
     /// Drop the loads the request still holds.
@@ -692,23 +720,35 @@ pub async fn chunked_refused(response: Response, path: &str) -> Response {
     }
 }
 
-/// Under a chunked transfer: the prefill leg's failure `response`. One with no
-/// stamp, of a request still at its decode too ([`Placed::also`]), ends the
-/// run, naming it: decode waits on the clock for KV that prefill never
-/// writes. `response` as it is without the clock, when stamped, or once its
-/// request has ended or its prefill reply was drained.
-pub async fn chunked_prefill_failed(response: Response) -> Response {
+/// Under a chunked transfer: the failure `response` of `leg`, `prefill` or
+/// `decode`. One with no stamp, of a request still at both ([`Placed::also`]),
+/// ends the run, naming it: the other leg waits on the clock for KV that is
+/// never written or read. `response` as it is without the clock, when stamped,
+/// or once its request has ended or its prefill reply was drained.
+pub async fn chunked_leg_failed(response: Response, leg: &str) -> Response {
     let (Some(lp), Ok(seq)) = (LP.get(), REQUEST.try_with(|h| h.borrow().seq)) else {
         return response;
     };
-    let decode = (lp.requests.lock().get(&seq)).and_then(|at| at.also.clone());
-    let Some((channel, _, at)) = decode.filter(|_| stamped(&response).is_none()) else {
+    if stamped(&response).is_some() {
+        return response;
+    }
+    // Where its other leg still is.
+    let other = (lp.requests.lock().get_mut(&seq)).and_then(|at| {
+        let (channel, _, seq) = at.also.as_ref()?;
+        // It holds a sender of the decode answer's body, read to its end below.
+        at.join = None;
+        Some(match leg {
+            "prefill" => (channel.clone(), *seq),
+            _ => (at.channel.clone(), at.seq),
+        })
+    });
+    let Some((channel, at)) = other else {
         return response;
     };
     let status = response.status();
     let body = axum::body::to_bytes(response.into_body(), 1 << 16).await;
     fail(format!(
-        "request {seq} failed {status} in its prefill while at {channel} as seq {at}: {}",
+        "request {seq} failed {status} in its {leg} while at {channel} as seq {at}: {}",
         String::from_utf8_lossy(&body.unwrap_or_default())
     ))
 }
@@ -990,9 +1030,7 @@ pub async fn drained(body: &[u8]) -> Option<Turn> {
     let turn = lp.hold(&format!("{p}->router:relay"), seq).await;
     let mut requests = lp.requests.lock();
     if let Some(at) = request.and_then(|r| requests.get_mut(&r)) {
-        if let Some((channel, url, seq)) = at.also.take() {
-            (at.channel, at.url, at.seq) = (channel, url, seq);
-        }
+        at.leave_prefill();
     }
     Some(turn)
 }
@@ -1027,6 +1065,99 @@ impl PrefillEndAt {
     }
 }
 
+/// The request being handled is a streamed dual dispatch: its client gets
+/// nothing before its prefill's stream has ended ([`drained_stream`]).
+pub fn join_prefill() {
+    let (Some(lp), Ok(seq)) = (LP.get(), REQUEST.try_with(|h| h.borrow().seq)) else {
+        return;
+    };
+    if let Some(at) = lp.requests.lock().get_mut(&seq) {
+        let early = Vec::new();
+        at.join = Some(Join::Waiting { early, to: None });
+    }
+}
+
+/// Hold a dual dispatch's streamed prefill reply `upstream`, each event as it
+/// arrives, on its relay hop until it is released; it sends nothing on. The
+/// turn of its `[DONE]` drops `load`, the prefill's, and leaves the request at
+/// its decode alone ([`Lp::prefill_ended`]). An event stamped `s=-` is no clock
+/// message, and passes. Why it failed, where it was cut or held no `[DONE]`
+/// before its request ended: a cancel or a refusal ends its stream anyhow.
+pub async fn drained_stream<S, G>(upstream: S, load: G) -> Result<(), String>
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+{
+    let (Some(lp), Some(PrefillEndAt(from))) = (LP.get(), prefill_end_at()) else {
+        fail("a prefill stream is held under the clock");
+    };
+    let request = REQUEST.try_with(|h| h.borrow().seq).ok();
+    let (mut upstream, mut buf, mut load) = (upstream.boxed(), Vec::new(), Some(load));
+    let mut why = "prefill's stream ended with no stamped [DONE]".to_owned();
+    while let Some(event) = next_event(&mut upstream, &mut buf).await {
+        let event = match event {
+            Ok(event) => event,
+            Err(error) => {
+                why = error.to_string();
+                break;
+            }
+        };
+        let Some((_, text)) = event_stamp(&event, &from) else {
+            continue;
+        };
+        if unsent(&text).is_some() {
+            continue;
+        }
+        let mut turn = lp.hold(&from, stamp(&text).1).await;
+        if terminal(&event) {
+            lp.prefill_ended(request, &mut turn);
+            load.take();
+        }
+    }
+    let placed = request.is_some_and(|r| lp.requests.lock().contains_key(&r));
+    if load.is_some() && placed {
+        return Err(why);
+    }
+    Ok(())
+}
+
+/// The next event of `upstream`, its blank line included, `buf` holding what
+/// was read past it; at the end what is left with no blank line, then None.
+async fn next_event(
+    upstream: &mut BoxStream<'static, Result<Bytes, reqwest::Error>>,
+    buf: &mut Vec<u8>,
+) -> Option<Result<Vec<u8>, reqwest::Error>> {
+    loop {
+        if let Some(end) = memmem::find(buf, b"\n\n") {
+            return Some(Ok(buf.drain(..end + 2).collect()));
+        }
+        match upstream.next().await {
+            Some(Ok(chunk)) => buf.extend_from_slice(&chunk),
+            Some(Err(error)) => return Some(Err(error)),
+            None if buf.is_empty() => return None,
+            None => return Some(Ok(std::mem::take(buf))),
+        }
+    }
+}
+
+/// Whether an SSE event is its stream's last.
+fn terminal(event: &[u8]) -> bool {
+    memmem::find(event, b"data: [DONE]").is_some()
+}
+
+/// The length of the comment line that stamps an SSE event of the stream from
+/// `from`, and its stamp; None without one. A `[DONE]` that is no clock message
+/// ends the run: nothing would end its request.
+fn event_stamp(event: &[u8], from: &str) -> Option<(usize, String)> {
+    let line = event.split(|b| *b == b'\n').next().unwrap_or_default();
+    let text = String::from_utf8_lossy(line.strip_prefix(b": compass ")?).into_owned();
+    if terminal(event) && unsent(&text).is_some() {
+        fail(format!(
+            "a stream's [DONE] event from {from} is no clock message"
+        ));
+    }
+    Some((line.len(), text))
+}
+
 /// The decode stream, each event held until it is released and restamped for
 /// traffic. The terminal event drops `guard`, the decode load, before it
 /// counts as handled. A task of its own reads it to its end, so a client
@@ -1047,39 +1178,32 @@ where
         (REQUEST.try_with(|h| (Some(h.borrow().seq), h.borrow().pair.clone()))).unwrap_or_default();
     let decode = pair.map_or_else(|| lp.frontend(None, "frontend-D"), |(_, d)| d);
     let from = format!("{decode}->router:{}", lp.held_stream_kind());
-    let events = futures_util::stream::unfold(
-        (upstream.boxed(), Vec::new(), Some(guard)),
-        move |(mut upstream, mut buf, mut guard)| {
-            let from = from.clone();
-            async move {
-                loop {
-                    if let Some(end) = memmem::find(&buf, b"\n\n") {
-                        let event: Vec<u8> = buf.drain(..end + 2).collect();
-                        let event = lp.restamp(event, &mut guard, &from, request).await;
-                        return Some((Ok(Bytes::from(event)), (upstream, buf, guard)));
-                    }
-                    match upstream.next().await {
-                        Some(Ok(chunk)) => buf.extend_from_slice(&chunk),
-                        Some(Err(error)) => {
-                            // The client sees only a cut body; this names the cause.
-                            error!("router LP: request {request:?}'s stream from {from} failed: {error:?}");
-                            return Some((Err(error), (upstream, buf, guard)));
-                        }
-                        None if buf.is_empty() => return None,
-                        None => {
-                            let rest = Bytes::from(std::mem::take(&mut buf));
-                            return Some((Ok(rest), (upstream, buf, guard)));
-                        }
+    let (forward, forwarded) = mpsc::unbounded_channel();
+    let mut requests = lp.requests.lock();
+    if let Some(at) = request.and_then(|r| requests.get_mut(&r)) {
+        if let Some(Join::Waiting { to, .. }) = &mut at.join {
+            *to = Some(forward.clone());
+        }
+    }
+    drop(requests);
+    tokio::spawn(async move {
+        let (mut upstream, mut buf, mut guard) = (upstream.boxed(), Vec::new(), Some(guard));
+        while let Some(event) = next_event(&mut upstream, &mut buf).await {
+            let event = match event {
+                Ok(event) if event.ends_with(b"\n\n") => {
+                    match lp.restamp(event, &mut guard, &from, request).await {
+                        Some(event) => Ok(event),
+                        None => continue,
                     }
                 }
-            }
-        },
-    );
-    let (forward, forwarded) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut events = events.boxed();
-        while let Some(event) = events.next().await {
-            let _ = forward.send(event);
+                Err(error) => {
+                    // The client sees only a cut body; this names the cause.
+                    error!("router LP: request {request:?}'s stream from {from} failed: {error:?}");
+                    Err(error)
+                }
+                rest => rest,
+            };
+            let _ = forward.send(event.map(Bytes::from));
         }
     });
     let forwarded = tokio_stream::wrappers::UnboundedReceiverStream::new(forwarded);
@@ -1100,47 +1224,101 @@ impl Lp {
     /// Hold one event of the stream from `from` until it is released, and
     /// send it on to traffic; the terminal event ends `request`. An event
     /// whose stamp names its channel went straight to traffic, and passes.
+    /// None for one its request keeps until its prefill ends ([`Join`]).
     async fn restamp<G>(
         &self,
         event: Vec<u8>,
         guard: &mut Option<G>,
         from: &str,
         request: Option<u64>,
-    ) -> Vec<u8> {
-        let line = event.split(|b| *b == b'\n').next().unwrap_or_default();
-        let Some(text) = line.strip_prefix(b": compass ") else {
-            return event;
+    ) -> Option<Vec<u8>> {
+        let Some((_, text)) = event_stamp(&event, from) else {
+            return Some(event);
         };
-        if memmem::find(text, b" c=").is_some() {
-            return event;
+        if text.contains(" c=") {
+            return Some(event);
         }
-        let text = String::from_utf8_lossy(text);
-        if let Some(arrival) = unsent(&text) {
-            // No clock message: restamped at the arrival plus the lookahead, as
-            // a held one is, and not held.
-            if memmem::find(&event, b"data: [DONE]").is_some() {
-                fail(format!("a stream's [DONE] event from {from} is no clock message"));
+        // An event that is no clock message is not held.
+        let mut turn = match unsent(&text) {
+            Some(_) => None,
+            None => Some(self.hold(from, stamp(&text).1).await),
+        };
+        let mut since = f64::NEG_INFINITY;
+        let mut requests = self.requests.lock();
+        if let Some(at) = request.and_then(|r| requests.get_mut(&r)) {
+            match &mut at.join {
+                Some(Join::Waiting { early, .. }) => {
+                    if terminal(&event) {
+                        // This stream's end does not drop them: prefill's does.
+                        at.refused = at.loads.iter().filter_map(Weak::upgrade).collect();
+                    }
+                    early.push(event);
+                    return None;
+                }
+                Some(Join::Ended(arrival)) => since = *arrival,
+                None => {}
             }
-            let Some(lookahead) = self.lookaheads.get("router->traffic:stream") else {
-                fail("no outbound channel router->traffic:stream");
-            };
-            let mut out = format!(": compass a={:?} s=-", arrival + lookahead).into_bytes();
-            out.extend_from_slice(&event[line.len()..]);
-            return out;
         }
-        let seq = stamp(&text).1;
-        let mut turn = self.hold(from, seq).await;
-        let (arrival, seq) =
-            turn.send_after(&format!("router->traffic:{}", kind(from)), Some(Job::Event));
-        let mut out = format!(": compass a={arrival:?} s={seq}").into_bytes();
-        out.extend_from_slice(&event[line.len()..]);
-        if memmem::find(&out, b"data: [DONE]").is_some() {
+        drop(requests);
+        let out = self.send_event(&event, turn.as_mut(), since);
+        if terminal(&event) {
             guard.take();
             if let Some(request) = request {
                 self.requests.lock().remove(&request);
             }
         }
+        Some(out)
+    }
+
+    /// The stamped decode stream `event`, restamped as it goes on to traffic:
+    /// sent in `turn`, or for one that is no clock message at its arrival, no
+    /// sooner than `since`, plus the lookahead.
+    fn send_event(&self, event: &[u8], turn: Option<&mut Turn>, since: f64) -> Vec<u8> {
+        let to = format!("router->traffic:{}", self.held_stream_kind());
+        let (line, text) = event_stamp(event, &to).expect("a stamped event");
+        let mut out = match (unsent(&text), turn) {
+            (Some(arrival), _) => {
+                let Some(lookahead) = self.lookaheads.get("router->traffic:stream") else {
+                    fail("no outbound channel router->traffic:stream");
+                };
+                format!(": compass a={:?} s=-", arrival.max(since) + lookahead)
+            }
+            (None, Some(turn)) => {
+                let (arrival, seq) = turn.send_after(&to, Some(Job::Event));
+                format!(": compass a={arrival:?} s={seq}")
+            }
+            (None, None) => fail(format!("a stream event is sent on {to} outside its turn")),
+        }
+        .into_bytes();
+        out.extend_from_slice(&event[line..]);
         out
+    }
+
+    /// `request`'s prefill stream ended in `turn`: it is at its decode alone,
+    /// and the decode events it kept until then ([`Join`]) go on to traffic in
+    /// this turn. If they end its stream, it ends, dropping the loads it holds.
+    fn prefill_ended(&self, request: Option<u64>, turn: &mut Turn) {
+        let mut requests = self.requests.lock();
+        let Some((request, at)) = request.and_then(|r| Some((r, requests.get_mut(&r)?))) else {
+            return;
+        };
+        at.leave_prefill();
+        let since = turn.arrival;
+        let Some(Join::Waiting { early, to }) = at.join.replace(Join::Ended(since)) else {
+            return;
+        };
+        let Some(to) = to else {
+            return;
+        };
+        let ended = early.iter().any(|event| terminal(event));
+        for event in &early {
+            let _ = to.send(Ok(self.send_event(event, Some(&mut *turn), since).into()));
+        }
+        if ended {
+            let at = requests.remove(&request);
+            drop(requests);
+            at.expect("the request is here").drop_loads();
+        }
     }
 }
 

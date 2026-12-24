@@ -35,7 +35,8 @@ ATOM's, an empty dummy counting none, or where it states none the group's
 scheduled tokens, a dummy rank's one; a stated count below those tokens
 leaves the dummies' rows out, so its dummies are empty (`empty_dummies`), as
 a simulated run's view states. Its `group_prefills`, `group_tail`,
-`group_dummies` and `group_max_tokens` are read off its ranks' lines there,
+`group_dummies`, `group_max_tokens` and, under a DSpark drafter,
+`draft_group_bs` are read off its ranks' lines there,
 and its `prefill_duty` off its rank's lines before it
 (`step_labels.prefill_duties`), None where one lacks its entry or exit stamp.
 A step on one rank states none of them; every step states its line's
@@ -96,7 +97,12 @@ import numpy as np
 
 from compass.cost.cost import fold_parts
 from compass.cost.provenance import Refusal
-from compass.cost.records import group_dummies, group_peaks
+from compass.cost.records import (
+    group_draft_widths,
+    group_dummies,
+    group_peaks,
+    stated_engine,
+)
 from compass.cost.shape import sum_tokens
 from compass.cost.work import COMM, KERNEL
 from compass.engines.atom.features import tbo_split
@@ -137,6 +143,7 @@ def steps(record, tbo=False, mtp=False):
     mtp = mtp or any("d_target_ns" in s for r in ranks for s in r.values())
     prefills, tails = group_prefills(read), group_tails(read)
     dummies, peaks = group_dummies(read), group_peaks(read)
+    widths = group_draft_widths(read, stated_engine(paths[0])) if paths else {}
     duties = [
         {s["step"]: d for s, d in zip(lines, prefill_duties(lines, prefills))}
         for lines in read
@@ -166,6 +173,7 @@ def steps(record, tbo=False, mtp=False):
                 graph_rows=s["rung"],
                 moe_routed_rows=s.get("moe_rows"),
                 draft_moe_routed_rows=s.get("draft_moe_rows"),
+                draft_group_bs=widths.get(step) if dp else None,
                 draft_bs=s.get("draft_bs"),
                 draft_rows=s.get("draft_rows"),
                 target_bs=s.get("target_bs"),

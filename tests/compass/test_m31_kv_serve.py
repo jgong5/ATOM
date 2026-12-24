@@ -51,12 +51,9 @@ from atom.compass.kv.transfer import (
     DeviceQueue,
     NicPS,
     PSLaw,
-    Scope,
     SendWorkers,
     SerialServe,
-    ServeModel,
     StageServe,
-    TransferModel,
     Wire,
     first_done,
     pool_starts,
@@ -66,6 +63,7 @@ from atom.compass.kv.transfer import (
 from atom.compass.spec import MachineSpec
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.cost.kv_transfer import Scope, ServeModel, TransferModel
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 INF = math.inf
