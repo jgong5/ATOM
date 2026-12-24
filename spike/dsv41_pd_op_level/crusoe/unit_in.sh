@@ -6,14 +6,38 @@
 # UNIT.points.tar beside UNIT (out/, store/op_measurement/, unit.log). Exit 0 only with round 1 published.
 set -u
 U=${1%/} T=/work/tree/ATOM
-: "${ROCR_VISIBLE_DEVICES:?ROCR_VISIBLE_DEVICES: GPU-<16 hex> of this unit's card}"
-G=$(rocm-smi --showuniqueid | python3 -c '
+: "${ROCR_VISIBLE_DEVICES:?ROCR_VISIBLE_DEVICES: GPU-<16 hex> of the unit card}"
+# rocm-smi from eight containers at once (--ipc host) segfaults (-11, its /rocm_smi_renderD* mutex): every call here and
+# in compass goes through a wrapper that serializes them over the node (WORK's lock) and retries a crash up to 5 times
+REAL=$(command -v rocm-smi)
+mkdir -p /work/bin
+cat > "/work/bin/rocm-smi.$$" << EOF
+#!/bin/bash
+for i in 1 2 3 4 5; do
+    flock /work/rocm-smi.lock "$REAL" "\$@" > /tmp/rsmi.\$\$.out 2> /tmp/rsmi.\$\$.err
+    rc=\$?
+    ((rc < 128)) && break
+    sleep 2
+done
+cat /tmp/rsmi.\$\$.out
+cat /tmp/rsmi.\$\$.err >&2
+rm -f /tmp/rsmi.\$\$.out /tmp/rsmi.\$\$.err
+exit \$rc
+EOF
+chmod +x "/work/bin/rocm-smi.$$" && mv -f "/work/bin/rocm-smi.$$" /work/bin/rocm-smi
+export PATH=/work/bin:$PATH
+G=""
+for i in 1 2 3 4 5; do
+    G=$(rocm-smi --showuniqueid | python3 -c '
 import re, sys
 u = sys.argv[1].removeprefix("GPU-").lower().lstrip("0")
 for m in re.finditer(r"GPU\[(\d+)\].*?Unique ID: (?:0x)?([0-9a-fA-F]+)", sys.stdin.read()):
     if m[2].lower().lstrip("0") == u:
         print(m[1])
         break' "$ROCR_VISIBLE_DEVICES")
+    [ -n "$G" ] && break
+    sleep 5
+done
 [ -n "$G" ] || { echo "no rocm-smi GPU holds unique id $ROCR_VISIBLE_DEVICES"; exit 3; }
 . "$T/spike/dsv41_pd_op_level/args.sh"
 side_args P
