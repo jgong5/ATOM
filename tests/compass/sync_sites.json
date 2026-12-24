@@ -523,6 +523,66 @@
    "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, and the sending task's own wait for the engine is listed at its site"
   },
   {
+   "id": "compass/engines/vllm/kv.py::Transfers._notify::sock.send(transfer.encode(), at=at + lookahead_s)::p2p#0",
+   "file": "compass/engines/vllm/kv.py",
+   "symbol": "Transfers._notify",
+   "call": "sock.send",
+   "expr": "sock.send(transfer.encode(), at=at + lookahead_s)",
+   "shape": "p2p",
+   "peer": "deployment",
+   "why": "the decode engine core's kv_read_done notice to the prefill engine core of another server, sent on its step loop as it dispatches the reads' step, arriving at the last read's end plus the channel's lookahead",
+   "mechanism": "K4",
+   "mechanism_why": "the decode end of a kv_read_done channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
+  },
+  {
+   "id": "compass/engines/vllm/kv.py::Transfers.sent::sock.poll(0)::poll#0",
+   "file": "compass/engines/vllm/kv.py",
+   "symbol": "Transfers.sent",
+   "call": "sock.poll",
+   "expr": "sock.poll(0)",
+   "shape": "poll",
+   "peer": "deployment",
+   "why": "the prefill engine core asks, on its step loop, whether a decode server's kv_read_done notice has arrived; a zero bound never idles the loop",
+   "mechanism": "K5",
+   "mechanism_why": "the prefill end of a kv_read_done channel, received inline by the clock owner: the poll reports a notice ready once the LP's clock passes its arrival"
+  },
+  {
+   "id": "compass/engines/vllm/kv.py::Transfers.sent::sock.recv()::socket_recv#0",
+   "file": "compass/engines/vllm/kv.py",
+   "symbol": "Transfers.sent",
+   "call": "sock.recv",
+   "expr": "sock.recv()",
+   "shape": "socket_recv",
+   "peer": "deployment",
+   "why": "takes a kv_read_done notice the poll on the line before reported ready",
+   "mechanism": "K5",
+   "mechanism_why": "the receive of a kv_read_done channel, delivered once the LP's clock passes the notice's arrival; after a ready poll it cannot park"
+  },
+  {
+   "id": "compass/engines/vllm/plugin.py::_CoreTime.sleep::clock.sleep(seconds, self.shim.sleep)::sleep#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_CoreTime.sleep",
+   "call": "clock.sleep",
+   "expr": "clock.sleep(seconds, self.shim.sleep)",
+   "shape": "sleep",
+   "peer": "deployment",
+   "why": "a simulated vLLM engine core with no step to run but requests that wait on a kv_read_done notice sleeps a millisecond between its looks for one",
+   "mechanism": "K7",
+   "mechanism_why": "the engine core's sleep runs on its LP's clock, so the wait ends at the first look past the notice's arrival"
+  },
+  {
+   "id": "compass/engines/vllm/plugin.py::_charge.execute_model::before.output.result()::event_wait#0",
+   "file": "compass/engines/vllm/plugin.py",
+   "symbol": "_charge.execute_model",
+   "call": "before.output.result",
+   "expr": "before.output.result()",
+   "shape": "event_wait",
+   "peer": "none",
+   "why": "reads the price of the step before, whose worker runs in the engine core, so its output is set before this step is dispatched",
+   "mechanism": "K9",
+   "mechanism_why": "a done future returns at once"
+  },
+  {
    "id": "compass/engines/vllm/plugin.py::_engine.process_output_sockets::relayed.wait()::event_wait#0",
    "file": "compass/engines/vllm/plugin.py",
    "symbol": "_engine.process_output_sockets",
