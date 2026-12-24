@@ -16,18 +16,18 @@ from test_pp_carriers import SPEC
 from test_pp_launch_send import LAWS, _runner
 from test_pp_send import ACK, DATA, L_DATA, C, _sent, _stage
 
-from atom.compass import run as compass_run
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.step_linear_fit import fit_host, label_records
-from atom.compass.runner import pp_send
-from atom.compass.runner.overrides import (
+from compass.core import runtime as clock
+from compass.cost.resolver import CostRefused
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import pp_send
+from compass.engines.atom.runner.overrides import (
     HOST_SEGMENTS,
     PP_RECV_SEGMENT,
     HostDeviceRecurrence,
     forward_shape,
 )
-from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.utils import clock
+from compass.pricing.step.step_linear_fit import fit_host, label_records
 
 #: Seconds on (1, tokens, seqs) from the launch to the receive, per output kind.
 RECV = {"decode": [6e-5, 1e-7, 0.0], "prefill": [9e-5, 2e-9, 2e-5]}

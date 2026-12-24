@@ -19,11 +19,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.clock import RefusalTally
-from atom.compass.runner.overrides import NonAllocatingRunner
 from atom.model_engine.collective_rpc import DISCARD_WEIGHT_SYNC_CMD, RpcResult
 from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.model_engine.sequence import SequenceStatus
+from compass.core.clock import RefusalTally
+from compass.engines.atom.runner.overrides import NonAllocatingRunner
 
 # The calls a handler sends a worker method through, and where the name is:
 # `call_func` takes it first; the all-rank helpers take the command, then it.

@@ -20,7 +20,7 @@ import torch
 @pytest.mark.skipif(torch.cuda.is_available(), reason="a driver answers its own arch")
 def test_a_declared_process_asks_aiters_mla_planner_as_its_arch_and_lives():
     code = (
-        "from atom.compass.drive.on_arch import declare\n"
+        "from compass.engines.atom.drive.on_arch import declare\n"
         "declare('gfx950')\n"
         "from aiter.ops import attention\n"
         "from atom.distributed.dcp_utils import dcp_persistent_supported\n"
@@ -43,10 +43,10 @@ def test_a_declared_process_asks_aiters_mla_planner_as_its_arch_and_lives():
 #: Run where aiter imports as a simulated server's does (`drive.on_arch`), which
 #: `atom.models.deepseek_v2` needs.
 WHOLE = """
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
 import torch
-from atom.compass.runner.overrides import process_weights_after_loading
+from compass.engines.atom.runner.overrides import process_weights_after_loading
 from atom.models.deepseek_v2 import FusedIndexerProjection, MergedReplicatedLinear
 
 MergedReplicatedLinear.process_weights_after_loading = lambda self: print("parent")

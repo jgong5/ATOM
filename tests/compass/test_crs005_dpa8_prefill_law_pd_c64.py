@@ -8,8 +8,8 @@ gather carries six full chunks and two dummy rows.
 
 from test_crs005_dpa8_laws import backend
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_linear import SOURCE
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.step.step_linear import SOURCE
 
 #: The group's MoE rows: six ranks' 16384-token chunks and two dummy rows.
 MOE_ROWS = 6 * 16384 + 2

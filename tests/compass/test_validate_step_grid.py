@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Grading a step-grid cell: `python -m atom.compass.validate` on a cell whose
+"""Grading a step-grid cell: `python -m compass.tools.validate` on a cell whose
 simulated run is `step_grid/`, as `compass run --step-grid` writes it, or as
 `cctraces_sim.sh` does.
 
@@ -30,28 +30,28 @@ from test_run_step_grid import BOUNDS, deployment, publish, readings
 from test_validate_cost import LAW, _price, _record, _steps
 from test_validate_main import _as_recorded, _graded, _rows
 
-from atom.compass.artifacts import ArtifactRefusal, Axis
-from atom.compass.backends import (
+from compass.cost.artifacts import ArtifactRefusal, Axis
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.drive import run as drive_run
+from compass.pricing import (
     StepGrid,
     StepGridBackend,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_grid import coordinates
-from atom.compass.backends.step_grid_fit import VALUE
-from atom.compass.backends.step_grid_residual import Residual
-from atom.compass.backends.step_roofline import (
+from compass.pricing.roofline.step_roofline import (
     Module,
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.drive import run as drive_run
-from atom.compass.spec import MachineSpec
-from atom.compass.validate import __main__ as validate_main
-from atom.compass.validate.__main__ import main
-from atom.compass.validate.cost import cost_accuracy, declined_text
 from compass.pricing.step import step_grid_load
+from compass.pricing.step.step_grid import coordinates
+from compass.pricing.step.step_grid_fit import VALUE
+from compass.pricing.step.step_grid_residual import Residual
+from compass.tools.validate import __main__ as validate_main
+from compass.tools.validate.__main__ import main
+from compass.tools.validate.cost import cost_accuracy, declined_text
 
 ATOM_ARGS = ["--model", "planted", "--max-model-len", "2048"]
 # The grid's reason for a decode step at context c + 1 whose node holds no point.

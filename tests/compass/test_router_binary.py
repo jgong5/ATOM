@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass.run import router_binary
+from compass.engines.atom.run import router_binary
 from tests.compass.held_ports import held_ports
 
 TREE = Path(__file__).resolve().parents[2]

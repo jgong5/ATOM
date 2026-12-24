@@ -34,11 +34,11 @@ import test_run_modules_dspark_k3 as dspark_k3
 import test_run_modules_kimi_k3 as k3
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import Module, StepRooflineBackend
-from atom.compass.backends.work import Work, all_to_all, allgather, grouped_gemm
-from atom.compass.run import modules
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, all_to_all, allgather, grouped_gemm
+from compass.engines.atom.run import modules
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 #: The top k each query attends.
 TOP = 4
@@ -346,7 +346,7 @@ GLM53 = {
 BUILD = """
 import dataclasses, json, sys, torch
 root, rank, *atom_args = sys.argv[1:]
-from atom.compass.capture import driverless, forward
+from compass.engines.atom.capture import driverless, forward
 driverless.install(root, "gfx950")
 driverless._mla_arch_as("gfx950")
 config = forward._config(root + "/model", 1, atom_args)
@@ -356,8 +356,8 @@ from atom.config import set_current_atom_config
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
-from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
-from atom.compass.run.modules import drafter, walk
+from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from compass.engines.atom.run.modules import drafter, walk
 model = resolve_obj_by_qualname(support_model_arch_dict[config.hf_config.architectures[0]])
 torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():

@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.runner import overrides
-from atom.compass.validate import stalls
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.runner import overrides
+from compass.tools.validate import stalls
 
 MS = 1_000_000
 

@@ -5320,42 +5320,6 @@
    "mechanism_why": "the op bench times leaves on a real device for the measure ops command, and no simulated run starts one"
   },
   {
-   "id": "compass/engines/atom/kv/lmcache_server.py::StationLP._pull::self.sock.recv_multipart(self.zmq.NOBLOCK)::socket_recv#0",
-   "file": "compass/engines/atom/kv/lmcache_server.py",
-   "symbol": "StationLP._pull",
-   "call": "self.sock.recv_multipart",
-   "expr": "self.sock.recv_multipart(self.zmq.NOBLOCK)",
-   "shape": "socket_recv",
-   "peer": "process",
-   "why": "the loop of a shared server's LP (lmcache's stand-in, the Mooncake Store's master) reads every request frame already at its ROUTER without blocking; it holds a stamped one until released and hands an unstamped one to its server to answer at once",
-   "mechanism": "K5",
-   "mechanism_why": "the server end of its lookup and transfer channels, received inline by the LP's clock owner, which serves each request in (arrival, channel, seq) order once its grant releases it"
-  },
-  {
-   "id": "compass/engines/atom/kv/lmcache_server.py::StationLP._send::self.sock.send_multipart([identity, pickle.dumps((ch, *stamp)), *rest])::p2p#0",
-   "file": "compass/engines/atom/kv/lmcache_server.py",
-   "symbol": "StationLP._send",
-   "call": "self.sock.send_multipart",
-   "expr": "self.sock.send_multipart([identity, pickle.dumps((ch, *stamp)), *rest])",
-   "shape": "p2p",
-   "peer": "process",
-   "why": "the loop of a shared server's LP sends each reply to the engine that asked, at the end of the request's job",
-   "mechanism": "K4",
-   "mechanism_why": "the server end of its reply channels: the clock owner stamps each reply at its job's end; lmcache's reply to a frame sent outside the run goes unstamped"
-  },
-  {
-   "id": "compass/engines/atom/kv/lmcache_server.py::StationLP._settle::self.sock.poll()::poll#0",
-   "file": "compass/engines/atom/kv/lmcache_server.py",
-   "symbol": "StationLP._settle",
-   "call": "self.sock.poll",
-   "expr": "self.sock.poll()",
-   "shape": "poll",
-   "peer": "process",
-   "why": "after a grant the loop of a shared server's LP waits until every request frame the grant released has physically arrived; the engine sent each before the clock call that logged it",
-   "mechanism": "K5",
-   "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames the authority has already released, so it never waits past the LP's clock"
-  },
-  {
    "id": "compass/engines/atom/kv/lmcache_server.py::StationLP.serve::poller.poll()::poll#0",
    "file": "compass/engines/atom/kv/lmcache_server.py",
    "symbol": "StationLP.serve",
@@ -5553,42 +5517,6 @@
    "mechanism_why": "in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so its cadence no simulated clock reads"
   },
   {
-   "id": "compass/engines/atom/kv/lmcache_mp.py::LMCacheMPShell._send::sock.send_multipart([pickle.dumps((ch, *rt.stamp_send(ch))), *frames])::p2p#0",
-   "file": "compass/engines/atom/kv/lmcache_mp.py",
-   "symbol": "LMCacheMPShell._send",
-   "call": "sock.send_multipart",
-   "expr": "sock.send_multipart([pickle.dumps((ch, *rt.stamp_send(ch))), *frames])",
-   "shape": "p2p",
-   "peer": "process",
-   "why": "the lmcache_mp shell sends a TP rank's STORE or RETRIEVE to LP lmcache from the step loop, in build_connector_meta",
-   "mechanism": "K4",
-   "mechanism_why": "the engine end of transfer#dpN: the step loop stamps the request as it sends it"
-  },
-  {
-   "id": "compass/engines/atom/kv/lmcache_mp.py::LMCacheMPShell._take::sock.poll()::poll#0",
-   "file": "compass/engines/atom/kv/lmcache_mp.py",
-   "symbol": "LMCacheMPShell._take",
-   "call": "sock.poll",
-   "expr": "sock.poll()",
-   "shape": "poll",
-   "peer": "process",
-   "why": "before taking transfer replies the step loop waits until every one the authority released has physically arrived; LP lmcache sent each before the clock call that logged it",
-   "mechanism": "K5",
-   "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames already released, so never past the LP's clock"
-  },
-  {
-   "id": "compass/engines/atom/kv/lmcache_mp.py::LMCacheMPShell._take::sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
-   "file": "compass/engines/atom/kv/lmcache_mp.py",
-   "symbol": "LMCacheMPShell._take",
-   "call": "sock.recv_multipart",
-   "expr": "sock.recv_multipart(zmq.NOBLOCK)",
-   "shape": "socket_recv",
-   "peer": "process",
-   "why": "the lmcache_mp shell reads every transfer reply already at its DP rank's DEALER without blocking, and holds each until released",
-   "mechanism": "K5",
-   "mechanism_why": "the engine end of lmcache->engine:transfer#dpN, received inline by the step loop in process_completions"
-  },
-  {
    "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Future.wait::self.query()::event_poll#0",
    "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.Future.wait",
@@ -5613,18 +5541,6 @@
    "mechanism_why": "outside the run: lmcache's startup and teardown requests travel unstamped before the run starts or after it ends, and no clock times them"
   },
   {
-   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Socket.pull::super().recv_multipart(zmq.NOBLOCK)::socket_recv#0",
-   "file": "compass/engines/atom/kv/lmcache_mp.py",
-   "symbol": "clocked_adapter.Socket.pull",
-   "call": "super().recv_multipart",
-   "expr": "super().recv_multipart(zmq.NOBLOCK)",
-   "shape": "socket_recv",
-   "peer": "process",
-   "why": "lmcache's polling thread reads every lookup reply already at the client's DEALER without blocking and holds a stamped one until released",
-   "mechanism": "K5",
-   "mechanism_why": "the engine end of lmcache->engine:lookup#dpN, a thread channel: the polling thread hands each reply to lmcache at its release, and the step loop waits until it has"
-  },
-  {
    "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Socket.recv_multipart::super().recv_multipart(*args, **kw)::socket_recv#0",
    "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.Socket.recv_multipart",
@@ -5637,11 +5553,11 @@
    "mechanism_why": "outside the run: lmcache's startup and teardown requests travel unstamped before the run starts or after it ends, and no clock times them"
   },
   {
-   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Socket.send_multipart::super().send_multipart([pickle.dumps((ch, *stamp)), *frames], *args, **kw)::p2p#0",
+   "id": "compass/engines/atom/kv/lmcache_mp.py::clocked_adapter.Socket.send_multipart::self.wrapped.send_multipart(frames, **kw)::p2p#0",
    "file": "compass/engines/atom/kv/lmcache_mp.py",
    "symbol": "clocked_adapter.Socket.send_multipart",
-   "call": "super().send_multipart",
-   "expr": "super().send_multipart([pickle.dumps((ch, *stamp)), *frames], *args, **kw)",
+   "call": "self.wrapped.send_multipart",
+   "expr": "self.wrapped.send_multipart(frames, **kw)",
    "shape": "p2p",
    "peer": "process",
    "why": "lmcache's polling thread sends a lookup request the step loop put on the client's queue",
@@ -5685,18 +5601,6 @@
    "mechanism_why": "the engine end of lookup#dpN: the clock owner stamps each offered query as it sends it, at its clock then; #3767's LPRuntime.offer takes this over where the runtime has it"
   },
   {
-   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._send::self._socket(ch).send_multipart([header, pickle.dumps(payload)])::p2p#0",
-   "file": "compass/engines/atom/kv/mooncake_store.py",
-   "symbol": "StoreShell._send",
-   "call": "self._socket(ch).send_multipart",
-   "expr": "self._socket(ch).send_multipart([header, pickle.dumps(payload)])",
-   "shape": "p2p",
-   "peer": "process",
-   "why": "the Store shell sends a query, a renewal or a rank's put to LP mooncake_store from the step loop",
-   "mechanism": "K4",
-   "mechanism_why": "the engine end of lookup#dpN and transfer#dpN: the step loop, the clock owner, stamps each as it sends it; an offer a handler queued is stamped by the owner at its next clock call"
-  },
-  {
    "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._socket::threading.Event().wait(ENDPOINT_LOOK_S)::event_wait#0",
    "file": "compass/engines/atom/kv/mooncake_store.py",
    "symbol": "StoreShell._socket",
@@ -5707,30 +5611,6 @@
    "why": "before the shell's first send it looks, every ENDPOINT_LOOK_S up to a bound, for LP mooncake_store to name the endpoint it serves at",
    "mechanism": "K9",
    "mechanism_why": "the LP names its endpoint before its first clock call, so before any grant lets a request reach the engine: the wait ends before it is read in a run, reads no clock and moves none; the bound only turns a missing LP into an error naming the file"
-  },
-  {
-   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._take::sock.poll()::poll#0",
-   "file": "compass/engines/atom/kv/mooncake_store.py",
-   "symbol": "StoreShell._take",
-   "call": "sock.poll",
-   "expr": "sock.poll()",
-   "shape": "poll",
-   "peer": "process",
-   "why": "before taking lookup replies the step loop waits until every one the authority released has physically arrived; LP mooncake_store sent each before the clock call that logged it",
-   "mechanism": "K5",
-   "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames already released, so never past the LP's clock"
-  },
-  {
-   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._take::sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
-   "file": "compass/engines/atom/kv/mooncake_store.py",
-   "symbol": "StoreShell._take",
-   "call": "sock.recv_multipart",
-   "expr": "sock.recv_multipart(zmq.NOBLOCK)",
-   "shape": "socket_recv",
-   "peer": "process",
-   "why": "the Store shell reads every lookup reply already at its DEALER without blocking, and holds each until released",
-   "mechanism": "K5",
-   "mechanism_why": "the engine end of mooncake_store->engine:lookup#dpN, received inline by the step loop at its next poll of the lookup client or in a renewal's wait"
   },
   {
    "id": "compass/engines/atom/kv/mooncake_store.py::_Reply.result::super().result(timeout)::event_wait#0",
@@ -5805,30 +5685,6 @@
    "mechanism_why": "a loop over host arithmetic, which cannot park"
   },
   {
-   "id": "compass/engines/atom/kv/fabric.py::FabricLP.make._LP._send_answers::self.sock.send_multipart( [identity, pickle.dumps((back, *stamp)), pickle.dumps(payload)] )::p2p#0",
-   "file": "compass/engines/atom/kv/fabric.py",
-   "symbol": "FabricLP.make._LP._send_answers",
-   "call": "self.sock.send_multipart",
-   "expr": "self.sock.send_multipart( [identity, pickle.dumps((back, *stamp)), pickle.dumps(payload)] )",
-   "shape": "p2p",
-   "peer": "process",
-   "why": "LP fabric sends each answer it finds (a write done, a Store window's end) to the engine rank that posted it, at its done time plus the reply channel's lookahead",
-   "mechanism": "K4",
-   "mechanism_why": "the fabric end of fabric->engine:kv#dpN: LP fabric, its own clock owner, stamps each answer as it sends it"
-  },
-  {
-   "id": "compass/engines/atom/kv/fabric.py::FabricLP.make._LP._pull::self.sock.recv_multipart( self.zmq.NOBLOCK )::socket_recv#0",
-   "file": "compass/engines/atom/kv/fabric.py",
-   "symbol": "FabricLP.make._LP._pull",
-   "call": "self.sock.recv_multipart",
-   "expr": "self.sock.recv_multipart( self.zmq.NOBLOCK )",
-   "shape": "socket_recv",
-   "peer": "process",
-   "why": "LP fabric reads every post already at its ROUTER without blocking, and holds each until the authority releases it",
-   "mechanism": "K5",
-   "mechanism_why": "the fabric end of engine->fabric:kv#dpN, received inline by LP fabric's own loop and taken at its arrival"
-  },
-  {
    "id": "compass/engines/atom/kv/fabric.py::FabricClient._socket::threading.Event().wait(ENDPOINT_LOOK_S)::event_wait#0",
    "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "FabricClient._socket",
@@ -5839,42 +5695,6 @@
    "why": "before an engine rank's first post it looks, every ENDPOINT_LOOK_S up to a bound, for LP fabric to name the endpoint it serves at",
    "mechanism": "K9",
    "mechanism_why": "the LP names its endpoint before its first clock call, so before any grant lets a request reach the engine: the wait ends before it is read in a run, reads no clock and moves none; the bound only turns a missing LP into an error naming the file"
-  },
-  {
-   "id": "compass/engines/atom/kv/fabric.py::FabricClient.send::self._socket().send_multipart([header, pickle.dumps(payload)])::p2p#0",
-   "file": "compass/engines/atom/kv/fabric.py",
-   "symbol": "FabricClient.send",
-   "call": "self._socket().send_multipart",
-   "expr": "self._socket().send_multipart([header, pickle.dumps(payload)])",
-   "shape": "p2p",
-   "peer": "process",
-   "why": "an engine rank's post to LP fabric (a write, its egress or a Store get) from the step loop",
-   "mechanism": "K4",
-   "mechanism_why": "the engine end of engine->fabric:kv#dpN and engine->fabric:get#dpN: the step loop, the clock owner, stamps it as it sends it"
-  },
-  {
-   "id": "compass/engines/atom/kv/fabric.py::FabricClient.take::self._sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
-   "file": "compass/engines/atom/kv/fabric.py",
-   "symbol": "FabricClient.take",
-   "call": "self._sock.recv_multipart",
-   "expr": "self._sock.recv_multipart(zmq.NOBLOCK)",
-   "shape": "socket_recv",
-   "peer": "process",
-   "why": "an engine rank reads every LP fabric answer already at its DEALER without blocking, and holds each until released",
-   "mechanism": "K5",
-   "mechanism_why": "the engine end of fabric->engine:kv#dpN and fabric->engine:get#dpN, quiet channels: received inline by the step loop where it polls the completions it would have priced itself"
-  },
-  {
-   "id": "compass/engines/atom/kv/fabric.py::FabricClient.take::self._sock.poll()::poll#0",
-   "file": "compass/engines/atom/kv/fabric.py",
-   "symbol": "FabricClient.take",
-   "call": "self._sock.poll",
-   "expr": "self._sock.poll()",
-   "shape": "poll",
-   "peer": "process",
-   "why": "before taking LP fabric's answers the step loop waits until every one the authority released has physically arrived; LP fabric sent each before the clock call that logged it",
-   "mechanism": "K5",
-   "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames already released, so never past the LP's clock"
   },
   {
    "id": "compass/engines/atom/kv/stage_stream.py::StreamCopies._start::while queue and not all(busy)::spin_loop#0",
@@ -6881,7 +6701,7 @@
    "peer": "process",
    "why": "the native-state worker connector submits a STORE or RETRIEVE to the lmcache server",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
+   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (LMCacheMPShell._send in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
   },
   {
    "id": "atom/kv_transfer/offload/mp/transfer_thread.py::_TransferThread.__init__::threading.Thread(target=self._run, name=name, daemon=True)::thread_start#0",
@@ -6946,7 +6766,7 @@
    "peer": "process",
    "why": "the worker connector submits a STORE or RETRIEVE to the lmcache server",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
+   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (LMCacheMPShell._send in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
   },
   {
    "id": "atom/kv_transfer/offload/mp/worker.py::LMCacheMPConnector._submit_save::submit( request_id, op, event, **self._submit_kwargs(), )::executor_handoff#0",
@@ -6958,7 +6778,7 @@
    "peer": "process",
    "why": "the worker connector submits a STORE to the lmcache server",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (the K4 row in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
+   "mechanism_why": "in a simulated run the lmcache_mp shell's rank adapter takes the call on the step loop and sends the request inline (LMCacheMPShell._send in compass/engines/atom/kv/lmcache_mp.py); nothing parks"
   },
   {
    "id": "atom/model_engine/llm_engine.py::LLMEngine.prepare_structured_request::preflight.submit(*key).result()::event_wait#0",
@@ -9703,7 +9523,7 @@
    "peer": "process",
    "why": "after a doorbell ring the offload load wait waits, up to one tick, for a completion answer requested after it, so this schedule sees the landed load",
    "mechanism": "K9",
-   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs compass.engines.atom.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
   },
   {
    "id": "atom/kv_transfer/offload/load_wait.py::OffloadLoadWait._wait_for_loads::event.wait(deadline - now)::event_wait#0",
@@ -9715,7 +9535,7 @@
    "peer": "process",
    "why": "the offload load wait holds the step, up to a budget of one tick, for the tier loads it started, woken by the KV progress doorbell or a completion answer",
    "mechanism": "K9",
-   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs compass.engines.atom.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
   },
   {
    "id": "atom/kv_transfer/offload/load_wait.py::OffloadLoadWait._wait_for_loads::event.wait(max(0.0, deadline - time.monotonic()))::event_wait#0",
@@ -9727,7 +9547,7 @@
    "peer": "process",
    "why": "the offload load wait, holding the step, waits for the completion answer it requested after a doorbell ring",
    "mechanism": "K9",
-   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs compass.engines.atom.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/async_lookup.py::_RenewalExpiryAlarm.arm::threading.Thread( target=self._run, name=\"store-renew-alarm\", daemon=True )::thread_start#0",
@@ -10384,7 +10204,7 @@
    "peer": "process",
    "why": "a recorded engine's offload load-wait hold (ATOM's OffloadLoadWait._wait_for_loads), stamped at its start and end",
    "mechanism": "K9",
-   "mechanism_why": "installed only on a real recording (compass run.engine's real branch); a simulated engine on the Store runs atom.compass.kv.load_wait.ClockedLoadWait, whose hold is an idle point on the LP clock"
+   "mechanism_why": "installed only on a real recording (compass run.engine's real branch); a simulated engine on the Store runs compass.engines.atom.kv.load_wait.ClockedLoadWait, whose hold is an idle point on the LP clock"
   },
   {
    "id": "atom/kv_transfer/offload/umbp_store/worker.py::UMBPStoreOffloadConnector._probe_store::pool.acquire(\"load\", 1)::lock_acquire#0",

@@ -41,24 +41,24 @@ from test_run_modules_minimax_m3 import M3
 from test_speculative_step import _speculative
 from test_vertical_slice import CONSTANT, MAX_TOKENS, publish_entry_on_arch
 
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import (
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
     NonAllocatingRunner,
     RunnerRefusal,
     _group_step_seconds,
     _installed_backend,
 )
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 TREE = Path(__file__).resolve().parents[2]
 #: 10 s of prefill for the whole stack and a 4 s draft.
 STUB = dataclasses.replace(Coefficients.constant(10.0, 1.0), draft_step=4.0)
 #: ATOM's decoder-layer lookup on an unbuilt model whose tree wraps its stack.
 RESOLVE = """
-from atom.compass.capture.driverless import import_aiter_on
+from compass.engines.atom.capture.driverless import import_aiter_on
 import_aiter_on("gfx950")
 from torch import nn
-from atom.compass.runner.overrides import UnbuiltModel
+from compass.engines.atom.runner.overrides import UnbuiltModel
 from atom.spec_decode.drafter import _resolve_decoder_layers
 held = UnbuiltModel(nn.Module)
 held.tree = nn.Module()
@@ -69,10 +69,10 @@ assert _resolve_decoder_layers(held) is held.tree.model.layers
 #: The same lookup on a multimodal tree, which holds its stack under its
 #: language model, as Kimi-K3's does.
 RESOLVE_MULTIMODAL = """
-from atom.compass.capture.driverless import import_aiter_on
+from compass.engines.atom.capture.driverless import import_aiter_on
 import_aiter_on("gfx950")
 from torch import nn
-from atom.compass.runner.overrides import UnbuiltModel
+from compass.engines.atom.runner.overrides import UnbuiltModel
 from atom.spec_decode.drafter import _resolve_decoder_layers
 held = UnbuiltModel(nn.Module)
 held.tree = nn.Module()

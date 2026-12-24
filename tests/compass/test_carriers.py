@@ -14,8 +14,12 @@ import re
 import pytest
 from starlette.responses import StreamingResponse
 
-from atom.compass import run as compass_run
-from atom.compass.carriers import (
+from atom.entrypoints.openai import api_server
+from atom.entrypoints.openai.serving_chat import stream_chat_response
+from atom.entrypoints.openai.streaming_dispatch import StreamOutputCollector
+from compass.core import loop as compass_loop
+from compass.core import runtime as clock
+from compass.core.carriers import (
     answer_header,
     answer_stamp,
     sse_stamp,
@@ -23,13 +27,10 @@ from atom.compass.carriers import (
     tracestate_stamp,
     tracestate_with,
 )
-from atom.compass.clock import LpId
-from atom.entrypoints.openai import api_server
-from atom.entrypoints.openai.serving_chat import stream_chat_response
-from atom.entrypoints.openai.streaming_dispatch import StreamOutputCollector
-from atom.utils import clock, compass_loop
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import HttpChannel
+from compass.core.clock import LpId
+from compass.core.loop import HttpChannel
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
 
 STREAM = "frontend->traffic:stream"
@@ -208,7 +209,7 @@ class TestTheStreamWriter:
         assert _client_text(_replay(FRAMES)) == FRAMES
 
     def test_with_only_the_done_event_on_the_clock_the_rest_carry_their_time_and_no_seq(self, installed, monkeypatch):
-        from atom.compass import carriers
+        from compass.core import carriers
 
         monkeypatch.setenv(carriers.STREAM_CLOCK_ENV, "done")  # opt-in, as the M3.1 kit runs; unset: "all"
         rt = installed(_runtime(2.0))
@@ -414,7 +415,7 @@ def test_a_new_connection_mark_rides_last_in_the_compass_entry():
     """A request sent on a new connection ends its compass entry in ``;n:1``,
     after any jitter; the stamp and the jitter read as before, and a request
     with no mark, or no entry, is on a kept-alive connection."""
-    from atom.compass.carriers import (
+    from compass.core.carriers import (
         tracestate_jitter,
         tracestate_new_conn,
         tracestate_stamp,
@@ -444,7 +445,7 @@ def test_a_new_connection_mark_rides_last_in_the_compass_entry():
 def test_the_stream_clock_reads_done_or_all_and_refuses_any_other_value(
     monkeypatch, value, done
 ):
-    from atom.compass import carriers
+    from compass.core import carriers
 
     if value is None:
         monkeypatch.delenv(carriers.STREAM_CLOCK_ENV, raising=False)

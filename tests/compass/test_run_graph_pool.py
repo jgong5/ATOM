@@ -30,10 +30,10 @@ from test_memory_readings import (
 from test_vertical_slice import _run_file
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.run.step_grid import keyed
-from atom.compass.runner.overrides import NonAllocatingRunner
+from compass.cost.artifacts import ArtifactRefusal
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run.step_grid import keyed
+from compass.engines.atom.runner.overrides import NonAllocatingRunner
 
 
 def _installed(

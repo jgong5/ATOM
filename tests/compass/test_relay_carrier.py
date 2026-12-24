@@ -16,16 +16,16 @@ import msgspec
 import pytest
 from starlette.responses import JSONResponse
 
-from atom.compass.carriers import (
+from compass.core import runtime as clock
+from compass.core.carriers import (
     RELAY_SERVICE,
     decode_relayed,
     relay_carried,
     with_relay_stamp,
 )
-from atom.compass.clock import LpId
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import HttpChannel
+from compass.core.clock import LpId
+from compass.core.loop import HttpChannel
+from compass.core.runtime import LPRuntime
 from compass.engines.atom.topology import prefill_decode_table
 
 RELAY = "frontend-P->router:relay"

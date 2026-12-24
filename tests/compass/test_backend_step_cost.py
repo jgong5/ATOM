@@ -21,7 +21,7 @@ import math
 
 import pytest
 
-from atom.compass.backends import (
+from compass.pricing import (
     CostTerm,
     Method,
     Provenance,

@@ -13,8 +13,8 @@ from test_launch_wait import _line as launch_line
 from test_mtp_status_copy import LAUNCHES, _late_prefills
 from test_parity_recurrence import MS
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.step_labels import _segments, label
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_labels import _segments, label
 
 
 def test_a_late_status_wait_leaves_the_output_prefill_s_launch_label(tmp_path):

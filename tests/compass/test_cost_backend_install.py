@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.runner.overrides import (
+from compass.engines.atom.runner.overrides import (
     RunnerRefusal,
     _installed_backend,
     install_cost_backend,
 )
+from compass.pricing.step.step_stub import StepStubBackend
 
 
 def test_an_installed_backend_is_the_one_read_back():

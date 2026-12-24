@@ -23,17 +23,17 @@ from test_dp_step_max import BLOCK, dp2, runner  # noqa: F401  the dp2 fixture
 from test_run_graph_pool import _reserved
 from test_runner_control_refusals import Worker
 
-from atom.compass import parity
-from atom.compass import run as compass_run
-from atom.compass.backends import StepLinearBackend, StepLinearLaw
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.runner import overrides
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
 from compass.cost.records import read
+from compass.cost.resolver import CostRefused
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import overrides
+from compass.pricing import StepLinearBackend, StepLinearLaw
 
 MAX_TOKENS = 4
 REFUSED = "cost:step-linear: no decode vector for rung eager"

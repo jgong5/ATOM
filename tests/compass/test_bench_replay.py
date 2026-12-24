@@ -13,11 +13,14 @@ import pytest
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 from test_parity_record import BLOCK, PROMPT, _config, _drive, _prompt, _Runner
 
-from atom.compass.bench import replay
-from atom.compass.parity import ENV
-from atom.compass.runner.step_output import DeferredTokenStream, filler_token_ids
 from atom.model_engine.llm_engine import load_tokenizer
 from compass.cost.records import read
+from compass.engines.atom.bench import replay
+from compass.engines.atom.parity import ENV
+from compass.engines.atom.runner.step_output import (
+    DeferredTokenStream,
+    filler_token_ids,
+)
 
 pytestmark = pytest.mark.usefixtures("unpriced")
 

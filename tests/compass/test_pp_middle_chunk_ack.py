@@ -15,10 +15,10 @@ import pytest
 from test_backend_step_labels import HOST_ADMIT, LAWS, pp2
 from test_pp_stages import ACK, DATA, IPC6, META1, ROUND, TOKENS, WAKE, D, L, T, _woken
 
-from atom.compass.backends.step_labels import host_kind, label_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.detect.determinism import StepTable
-from atom.compass.detect.scenario import stage_timelines
+from compass.core.step_table import StepTable
+from compass.engines.atom.detect.scenario import stage_timelines
+from compass.pricing.step.step_labels import host_kind, label_run
+from compass.pricing.step.step_stub import Coefficients
 
 
 def test_the_heads_e_after_a_middle_chunk_runs_from_the_last_stages_exit_of_it(

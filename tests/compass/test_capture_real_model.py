@@ -850,7 +850,7 @@ def _sync_on_the_host():
     reads its packed rows back with `.numpy()`, which a fake tensor refuses.
     Its rows are the step's own counts, host arithmetic and not the step's
     device work, so it runs outside every mode, the recorder's included, as
-    `atom.compass.capture.forward` runs it.
+    `compass.engines.atom.capture.forward` runs it.
 
     On the step-symbol pass a numpy row would make the width a constant before
     the step begins, so a group of one answers with its own row, the width

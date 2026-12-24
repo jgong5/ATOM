@@ -31,7 +31,7 @@ LOCAL = EXPERTS // 8
 
 #: Run where aiter imports as a simulated server's does (`drive.on_arch`).
 ROUTE = f"""
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
 from aiter.jit.utils.chip_info import get_gfx_runtime
 from aiter.ops.flydsl.kernels.mega_moe.mega_moe_config import fused_layout_supported

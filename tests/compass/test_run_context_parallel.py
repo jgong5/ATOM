@@ -23,14 +23,14 @@ from test_memory_readings import META_8B
 from test_run_step_grid import deployment, publish, run_file
 from test_vertical_slice import _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.backends import CostRefused
-from atom.compass.backends.step_roofline import StepRooflineBackend
-from atom.compass.run import memory
-from atom.compass.run.modules import walk
-from atom.compass.run.step_grid import keyed
 from atom.distributed import pcp_utils
+from compass.cost.artifacts import ArtifactRefusal
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import memory
+from compass.engines.atom.run.modules import walk
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import CostRefused
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 PCP2 = {"prefill_context_parallel_size": 2}
 #: ATOM's switch that splits a MoE's experts over the PCP group too, on by default.

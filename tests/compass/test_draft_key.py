@@ -24,8 +24,8 @@ from test_run_lacking import COVERED, checked, lacked, served
 from test_run_step_grid import deployment, publish
 from test_step_labels_floor import _fit_traced, _ops
 
-from atom.compass.run.step_grid import keyed
 from compass.cost import node
+from compass.engines.atom.run.step_grid import keyed
 
 #: The engine-config field naming a draft by its config.json, as refusals state it.
 DRAFT = "draft_model"
@@ -141,7 +141,7 @@ def test_a_step_grid_bundle_taken_with_one_draft_refuses_the_other(
     tmp_path, monkeypatch, capsys, drafts
 ):
     monkeypatch.setattr(
-        "atom.compass.run.modules.walked", lambda atom_args, arch, stage=0: []
+        "compass.engines.atom.run.modules.walked", lambda atom_args, arch, stage=0: []
     )
     monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
     taken = deployment(tmp_path, speculative_config=drafter(drafts["eagle3"]))

@@ -17,6 +17,7 @@ import math
 import pickle
 import signal
 import subprocess
+import threading
 import time
 from collections import Counter, defaultdict
 from types import SimpleNamespace
@@ -222,21 +223,41 @@ def test_per_nic_pools_hold_each_rank_s_keys_on_its_own_master_which_fills_and_e
 
 
 class _Clock:
-    """LP mooncake_store's runtime as its loop reads it, the test its authority."""
+    """LP mooncake_store's runtime as its loop and socket read it, the test its
+    authority."""
+
+    me = LpId("mooncake_store")
 
     def __init__(self):
-        self.now = 0.0
-        self.released = self.arrived = defaultdict(set)
+        engines = ["engine-P0", "engine-P1"]
+        self.table = topology._table(tuple(engines), [])
+        topology.add_mooncake_store(self.table, engines, HOP)
+        self.now, self.lock = 0.0, threading.Lock()
+        self.released, self.unread = defaultdict(set), {}
         self.seqs = Counter()
 
-    def stamp_send(self, ch):
+    def is_released(self, ch, seq):
+        return seq in self.released[ch]
+
+    def count_done_locked(self, ch, seq):
+        self.released[ch].remove(seq)
+
+    def stamp_send(self, ch, at=None):
         self.seqs[ch] += 1
         return self.now + HOP, self.seqs[ch] - 1
 
 
 class _Sock:
+    """The master's ROUTER, with nothing on the wire: `_serve` buffers each
+    request itself."""
+
+    type = zmq.ROUTER
+
     def __init__(self):
         self.sent = []
+
+    def get(self, option):
+        return 0
 
     def send_multipart(self, frames):
         self.sent.append(frames)
@@ -268,12 +289,13 @@ def _serve(lp, rt, frames, until=math.inf, asked=None):
         rt.now = at
         while pending and pending[0][0] == rt.now:
             _, ch, payload = pending.pop(0)
-            lp.inbox[ch, seqs[ch]] = (rt.now, [ch.encode(), pickle.dumps(payload)])
+            request = [zmq.Frame(ch.encode()), zmq.Frame(pickle.dumps(payload))]
+            lp.sock.buf.append((ch, rt.now, seqs[ch], request))
             rt.released[ch].add(seqs[ch])
             seqs[ch] += 1
         lp._at(rt.now)
     replies = []
-    for identity, header, payload in lp.sock.sent:
+    for identity, header, payload in lp.sock.raw.sent:
         ch, arrival, _ = pickle.loads(header)
         assert identity.decode() == reply_channel(ch)
         replies.append((ch, arrival, pickle.loads(payload)))

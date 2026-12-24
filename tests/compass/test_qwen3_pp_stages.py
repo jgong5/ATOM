@@ -29,13 +29,13 @@ CONFIG = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
 STAGE = """
 import json, sys
 root, rank, *atom_args = sys.argv[1:]
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(root, "gfx950")
 import torch.distributed as dist
 from aiter.dist import parallel_state as ps
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 from torch.testing._internal.distributed.fake_pg import FakeStore
-from atom.compass.capture import forward
+from compass.engines.atom.capture import forward
 from atom.config import set_current_atom_config
 from atom.model_ops.attentions.pool_layout.sub_pool_spec import plan_pools
 from atom.models.qwen3 import Qwen3DecoderLayer

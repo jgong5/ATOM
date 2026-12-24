@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Quiet channels (wuhuikx/LLM-Booster#752): a message its receiver reads at its own next look.
 
-LP fabric's answers are quiet (`atom.compass.kv.fabric.add_fabric`): an engine
+LP fabric's answers are quiet (`compass.engines.atom.kv.fabric.add_fabric`): an engine
 reads them where it polls the completions it would have priced itself, so an
 engine idling in NER is not granted a quiet arrival; the grant that reaches
 past it releases it. An LP with nothing else to wait for is still woken by
@@ -11,8 +11,8 @@ import math
 
 import pytest
 
-from atom.compass.clock import NER, ClockAuthority, LpId
-from atom.utils.clock import LPRuntime
+from compass.core.clock import NER, ClockAuthority, LpId
+from compass.core.runtime import LPRuntime
 from compass.engines.atom.topology import add_lmcache, single_engine_table
 
 INF = math.inf

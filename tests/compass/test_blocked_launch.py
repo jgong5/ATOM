@@ -21,10 +21,10 @@ from test_backend_step_linear_fit import HOST, _steps, _timed_record
 from test_parity_device_window import BUSY, _Processor, _recorded
 from test_parity_record import _config, _drive
 
-from atom.compass.backends.step_labels import host_kind, label
-from atom.compass.backends.step_linear_fit import fit_host, label_records
-from atom.compass.parity import ENV, blocked
 from compass.cost.records import read
+from compass.engines.atom.parity import ENV, blocked
+from compass.pricing.step.step_labels import host_kind, label
+from compass.pricing.step.step_linear_fit import fit_host, label_records
 from compass.tools.parity import compare
 from compass.tools.parity.blocked import build
 
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 #: by the tool's sums.
 CHILD = """
 import ctypes, json, threading
-from atom.compass.parity import blocked
+from compass.engines.atom.parity import blocked
 
 hip = ctypes.CDLL("libamdhip64.so")
 hip.hipGetDeviceCount(ctypes.byref(ctypes.c_int()))
@@ -96,11 +96,13 @@ def test_a_process_without_the_tool_reads_none_and_one_hip_never_hooked_refuses(
     tmp_path,
 ):
     library = build(tmp_path)
-    run = _child("from atom.compass.parity import blocked; print(blocked.loaded())")
+    run = _child(
+        "from compass.engines.atom.parity import blocked; print(blocked.loaded())"
+    )
     assert (run.returncode, run.stdout.strip()) == (0, "None")
     run = _child(
         f"import ctypes; ctypes.CDLL({str(library)!r})\n"
-        "from atom.compass.parity import blocked; blocked.loaded()"
+        "from compass.engines.atom.parity import blocked; blocked.loaded()"
     )
     assert run.returncode == 1
     assert "HIP handed it no dispatch table to hook" in run.stderr

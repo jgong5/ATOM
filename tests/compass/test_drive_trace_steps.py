@@ -30,7 +30,8 @@ from test_drive_runfile import build
 from test_memory_readings import DOCUMENT
 from test_parity_record import LADDER, _drive
 
-from atom.compass.artifacts import (
+from compass.cost import records
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     Axis,
@@ -41,13 +42,12 @@ from atom.compass.artifacts import (
     Reading,
     Topology,
 )
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.bench import measure
-from atom.compass.drive import serve, trace_steps
-from atom.compass.parity.served import served
-from atom.compass.run.step_grid import keyed_of
-from compass.cost import records
-from compass.cost.records import READY_FILE, RUN_FILE, RUN_JSON, STEPS
+from compass.cost.records import READY_FILE, RUN_FILE, RUN_JSON, STEPS, served
+from compass.engines.atom.bench import measure
+from compass.engines.atom.drive import serve
+from compass.engines.atom.run.step_grid import keyed_of
+from compass.pricing.step.step_stub import Coefficients
+from compass.tools.drive import trace_steps
 
 TREE = Path(__file__).resolve().parents[2]
 #: run.json's identity, as `serve` writes it once its server stops.
@@ -344,7 +344,7 @@ def test_a_simulated_server_serves_a_client_and_publishes_its_steps(tmp_path):
     argv += ["--out", str(out), "--", "--model", MODEL, "--enforce-eager"]
     publish_entry(store, machine, ["--model", MODEL, "--enforce-eager"], os.environ)
     driver = subprocess.Popen(
-        [sys.executable, "-c", "from atom.compass.cli import main; main()", *argv],
+        [sys.executable, "-c", "from compass.tools.cli import main; main()", *argv],
         env=dict(os.environ, PYTHONPATH=str(TREE)),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

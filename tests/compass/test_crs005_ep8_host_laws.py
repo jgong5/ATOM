@@ -31,11 +31,11 @@ from test_crs005_mtp_host_laws import (
 from test_key_index_cache_dtype import served
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.backends.launch_features import stated
-from atom.compass.run import step_grid
-from atom.compass.run.step_grid import BUCKETS
-from atom.compass.runner.overrides import ADMISSION_IN_E, HostDeviceRecurrence
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import stated
+from compass.engines.atom.run import step_grid
+from compass.engines.atom.run.step_grid import BUCKETS
+from compass.engines.atom.runner.overrides import ADMISSION_IN_E, HostDeviceRecurrence
 
 EP8 = "deepseek-v4-pro-dpa8-ep8-mi355x-crs005-{}.json.xz"
 #: Both sides' layout, as the cells ran it: DP attention, expert parallelism on

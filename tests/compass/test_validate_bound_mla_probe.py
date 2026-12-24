@@ -27,8 +27,8 @@ from test_run_modules_kimi_k3 import CONFIG
 WALK = """
 import dataclasses, json, pathlib, sys
 from types import SimpleNamespace
-from atom.compass.capture import forward
-from atom.compass.run import modules
+from compass.engines.atom.capture import forward
+from compass.engines.atom.run import modules
 
 read = forward._config
 

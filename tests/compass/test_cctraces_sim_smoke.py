@@ -40,9 +40,9 @@ from test_memory_readings import DOCUMENT
 from test_pd_slice import publish_pd_entries
 from test_vertical_slice import publish_entry
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.detect.determinism import CONFIGURATION_PREFIX
+from compass.core.step_table import CONFIGURATION_PREFIX
+from compass.engines.atom import run as compass_run
+from compass.pricing.step.step_stub import Coefficients
 from compass.tools.drive.gpu import smi_gpus
 
 MODEL = os.environ.get("ATOM_COMPASS_SLICE_MODEL")

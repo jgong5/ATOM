@@ -3,8 +3,8 @@
 come and go, so a call costs the same however many messages the run brought.
 
 `LPRuntime.holds_unstamped`; the waits of lmcache's and the Mooncake Store's
-loops and shells for a released reply still on the wire (`StationLP._settle`,
-`LMCacheMPShell._take`, `StoreShell._take`); the parity traffic LP's take
+loops and shells for a released reply still on the wire (`StationLP`'s socket's
+`settle`, `LMCacheMPShell._take`, `StoreShell._take`); the parity traffic LP's take
 (`Traffic._take`). Each runs on a real `LPRuntime` under a scripted authority.
 """
 
@@ -24,7 +24,7 @@ from atom.compass.kv.lmcache_mp import LMCacheMPShell
 from atom.compass.kv.lmcache_server import StationLP
 from atom.compass.kv.mooncake_store import StoreShell
 from atom.compass.parity import traffic
-from atom.utils.clock import LPRuntime
+from atom.utils.clock import LPRuntime, WrappedSocket
 from compass.engines.atom.topology import (
     add_lmcache,
     add_mooncake_store,
@@ -59,13 +59,16 @@ class _Wire:
     """A socket whose frames can be read only once it has been polled: a
     released reply still on the wire until its reader waits for it."""
 
+    type = zmq.DEALER
+
     def __init__(self, *frames):
         self.frames, self.readable, self.polled = list(frames), [], False
 
-    def recv_multipart(self, flags=0):
-        if not self.readable:
-            raise zmq.Again
-        return self.readable.pop(0)
+    def get(self, option):
+        return zmq.POLLIN if self.readable else 0
+
+    def recv_multipart(self, flags=0, copy=True):
+        return [zmq.Frame(f) for f in self.readable.pop(0)]
 
     def poll(self, *args):
         assert self.frames, "polled with nothing on the wire"
@@ -109,21 +112,23 @@ def _holds(rt, wire):
 
 
 def _settle(rt, wire):
-    return StationLP(rt, wire, {})._settle
+    wire.type = zmq.ROUTER
+    return StationLP(rt, wire, {}).sock.settle
 
 
 def _copies(rt, wire):
     shell = LMCacheMPShell.__new__(LMCacheMPShell)
-    shell._rt, shell._socks, shell._read = rt, {COPY: wire}, {}
+    shell._rt, shell._socks = rt, {COPY: WrappedSocket(rt, wire, TO_LMCACHE, COPY)}
     shell._futures = {(COPY, 0): (Future(), "store", "r0")}
     return shell._take
 
 
 def _lookups(rt, wire):
     shell = StoreShell.__new__(StoreShell)
-    shell._rt, shell._offered, shell._read = rt, [], {}
+    shell._rt, shell._offered = rt, []
     shell._answer = lambda reply: None
-    shell._socks, shell._look, shell._back = {STORE_LOOK: wire}, STORE_LOOK, STORE_BACK
+    shell._look, shell._back = STORE_LOOK, STORE_BACK
+    shell._socks = {STORE_LOOK: WrappedSocket(rt, wire, STORE_LOOK, STORE_BACK)}
     return shell._take
 
 
@@ -138,7 +143,7 @@ def _traffic(rt, wire, stream=STREAM, *bypass):
 # name: (its LP, the channel it reads, its call on a runtime and a socket)
 READERS = {
     "LPRuntime.holds_unstamped": (ENGINE, REQ, _holds),
-    "StationLP._settle": (LMCACHE, TO_LMCACHE, _settle),
+    "StationLP.sock.settle": (LMCACHE, TO_LMCACHE, _settle),
     "LMCacheMPShell._take": (ENGINE, COPY, _copies),
     "StoreShell._take": (ENGINE, STORE_BACK, _lookups),
     "Traffic._take": (TRAFFIC, STREAM, _traffic),
@@ -167,7 +172,7 @@ def test_a_reader_costs_the_same_however_many_messages_came_before(reader):
 
 # reader: the frames before and after the header its socket reads
 WAITERS = {
-    "StationLP._settle": ([b"engine"], [b"request"]),
+    "StationLP.sock.settle": ([b"engine"], [b"request"]),
     "LMCacheMPShell._take": (
         [],
         [msgspec.msgpack.encode(0), b"", msgspec.msgpack.encode([b"", True])],
@@ -185,7 +190,7 @@ def test_a_reader_waits_for_a_released_reply_still_on_the_wire(reader):
     wire = _Wire([*before, pickle.dumps((ch, 0.5, 0)), *after])
     call(rt, wire)()
     assert wire.polled and rt.arrived[ch] == {0}
-    if reader != "StationLP._settle":  # a shell takes it: handled
+    if reader != "StationLP.sock.settle":  # a shell takes it: handled
         assert rt.handled[ch] == {0}
 
 

@@ -18,11 +18,11 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from atom.compass import run as compass_run
-from atom.compass.clock import NER, TAR
-from atom.compass.run import ENGINE, FRONTEND, TRAFFIC
-from atom.utils import clock
 from compass.core import recording
+from compass.core import runtime as clock
+from compass.core.clock import NER, TAR
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import ENGINE, FRONTEND, TRAFFIC
 
 INF = math.inf
 HTTP, STREAM = "traffic->frontend:http", "frontend->traffic:stream"

@@ -20,22 +20,22 @@ import pytest
 from test_admission_e import ADMIT, _cell, _first
 from test_parity_recurrence import _labelled, record
 
-from atom.compass import run as compass_run
-from atom.compass.backends.resolver import CostRefused
-from atom.compass.backends.step_labels import (
+from compass.cost.resolver import CostRefused
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import ADMIT_PARK_WIDTH, HostDeviceRecurrence
+from compass.pricing.step.step_labels import (
     ADMIT_PARK_ENV,
     admit_park_on,
     group_parked,
     parked_tokens,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     ADMIT_FEATURES,
     ADMIT_PARK_FEATURES,
     fit_host,
     host_held_out,
 )
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import ADMIT_PARK_WIDTH, HostDeviceRecurrence
 
 #: What a forward that admits pays per token its group parked for a Store load.
 PARK = 17e-9

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Run a test again in a process of its own that declares a device's arch
-before aiter loads (`atom.compass.drive.on_arch`), as Compass's runs do.
+before aiter loads (`compass.engines.atom.drive.on_arch`), as Compass's runs do.
 
 Upstream's blockscale quantization reads aiter's fp8 dtype at import (#4598),
 and aiter resolves that dtype once, when it loads: `uint8` where no device is
@@ -23,7 +23,14 @@ def handed_on(request, arch: str) -> bool:
     if DECLARED in os.environ:
         return False
     done = subprocess.run(
-        [sys.executable, "-m", "atom.compass.drive.on_arch", arch, "-m", "pytest"]
+        [
+            sys.executable,
+            "-m",
+            "compass.engines.atom.drive.on_arch",
+            arch,
+            "-m",
+            "pytest",
+        ]
         + ["-q", "-p", "no:cacheprovider", f"{request.path}::{request.node.name}"],
         env={**os.environ, DECLARED: "1"},
         capture_output=True,

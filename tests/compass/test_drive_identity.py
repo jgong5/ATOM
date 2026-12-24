@@ -15,11 +15,11 @@ import pytest
 import torch
 from test_parity_record import _drive
 
-from atom.compass.drive import identity as drive
-from atom.compass.fit.samples import run_fields
-from atom.compass.run import host_key
 from compass.cost import node
 from compass.cost.node import GpuRefusal, stack_key
+from compass.engines.atom.drive import identity as drive
+from compass.engines.atom.run import host_key
+from compass.pricing.step.fit.samples import run_fields
 
 GIT = shutil.which("git")
 CARD = {

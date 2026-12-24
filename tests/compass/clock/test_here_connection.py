@@ -10,9 +10,9 @@ import math
 
 import pytest
 
-from atom.compass.clock import NER, TAR, ClockAbort, ClockAuthority, Released
-from atom.compass.clock_transport import connect, connect_here, decode, serve, service
-from atom.compass.clock_transport.wire import GRANT, MalformedMessage, pack
+from compass.core.clock import NER, TAR, ClockAbort, ClockAuthority, Released
+from compass.core.clock_transport import connect, connect_here, decode, serve, service
+from compass.core.clock_transport.wire import GRANT, MalformedMessage, pack
 
 from .test_clock_transport import AB, A, B, _later, _result, _table
 

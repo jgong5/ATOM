@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from atom.utils import compass_loop
+from compass.core import loop as compass_loop
 from compass.engines.atom import loop as atom_loop
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -55,7 +55,7 @@ def test_the_loop_runs_on_registered_parts_with_atom_s_engine_out_of_reach():
                     raise ImportError(name)
 
         sys.meta_path.insert(0, OutOfReach())
-        from atom.utils import clock, compass_loop
+        from compass.core import runtime as clock, loop as compass_loop
         from compass.core.clock import ChannelTable, LpId, LpRegistry
 
         called = []

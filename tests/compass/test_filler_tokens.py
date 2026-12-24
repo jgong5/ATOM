@@ -18,19 +18,22 @@ import pytest
 from conftest import MockConfig
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import (
-    NonAllocatingRunner,
-    RunnerRefusal,
-    install_cost_backend,
-)
-from atom.compass.runner.step_output import DeferredTokenStream, filler_token_ids
 from atom.entrypoints.openai.streaming_dispatch import IncrementalStreamDetokenizer
 from atom.model_engine.llm_engine import load_tokenizer
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
+    NonAllocatingRunner,
+    RunnerRefusal,
+    install_cost_backend,
+)
+from compass.engines.atom.runner.step_output import (
+    DeferredTokenStream,
+    filler_token_ids,
+)
+from compass.pricing.step.step_stub import StepStubBackend
 
 EOS, STOP = "<|endoftext|>", "<|im_end|>"
 BLOCK = 16

@@ -19,7 +19,10 @@ import torch
 from test_backend_step_linear import IN_HULL, _installed, backend, graphed, law, view
 from test_memory_readings import DOCUMENT
 
-from atom.compass.backends import (
+from compass.cost.spec import MachineSpec
+from compass.cost.work import attention, bounds, elementwise, gemm
+from compass.engines.atom.run.modules import walk
+from compass.pricing import (
     BatchView,
     CostRefused,
     CostTerm,
@@ -32,14 +35,11 @@ from atom.compass.backends import (
     StepCost,
     StepLinearBackend,
 )
-from atom.compass.backends.step_roofline import (
+from compass.pricing.roofline.step_roofline import (
     Module,
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.backends.work import attention, bounds, elementwise, gemm
-from atom.compass.run.modules import walk
-from atom.compass.spec import MachineSpec
 
 ROOFLINE = copy.deepcopy(DOCUMENT)
 ROOFLINE["device"]["kernel_floor_s"] = 2e-6

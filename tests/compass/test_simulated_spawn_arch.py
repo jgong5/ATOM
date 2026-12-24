@@ -35,9 +35,9 @@ from test_drive_trace_steps import plant_module
 from test_filler_tokens import model_dir  # noqa: F401  a fixture
 from test_memory_readings import publish_readings
 
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import serve
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import serve
+from compass.pricing.step.step_stub import Coefficients
 
 #: Each level imports ATOM's model ops' fp8 helper, which probes the arch, and
 #: records the arch; the first two spawn the next, as ATOM's server does.
@@ -76,7 +76,7 @@ runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)
 DRIVE = """\
 import json, sys
 from pathlib import Path
-from atom.compass.drive import serve
+from compass.engines.atom.drive import serve
 serve.serve(sys.argv[3:], sys.argv[1], run=json.loads(Path(sys.argv[2]).read_text()))
 """
 

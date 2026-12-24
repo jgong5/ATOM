@@ -2,7 +2,7 @@
 """A what-if run, one whose run file sets a key `run.WHAT_IF` lists: no real
 run can match it. `compass run` and `deploy.sh run` state each key it sets,
 with its value, as run.json's `what_if`, and so does the run summary;
-`validate.runs`, which `python -m atom.compass.validate` grades through,
+`validate.runs`, which `python -m compass.tools.validate` grades through,
 `validate --curves`, `one_real.py` and `compare_dashboard.py` refuse it
 naming each key; its
 `report.html` and `prometheus.html` title it a what-if; and `compass trace
@@ -36,16 +36,17 @@ from test_step_grid_plan import MIXED
 from test_validate_curves import _point
 from test_validate_runs import GRADED, _four, _recorded
 
-from atom.compass import run as compass_run
-from atom.compass.clock import RefusalTally
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import serve, trace_steps
-from atom.compass.report import html, prometheus
-from atom.compass.validate.__main__ import main as validate
-from atom.compass.validate.runs import grade
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.clock import RefusalTally
+from compass.core.runtime import LPRuntime
 from compass.cost.records import RUN_JSON, STEPS
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import serve
+from compass.tools.drive import trace_steps
+from compass.tools.report import html, prometheus
+from compass.tools.validate.__main__ import main as validate
+from compass.tools.validate.runs import grade
 
 #: The host entry of a law file a hand edit made skip segment E.
 SKIPS_E = {"key": {}, "laws": {}, "skip": ["E"]}

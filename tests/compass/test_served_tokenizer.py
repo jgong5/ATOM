@@ -18,13 +18,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.compass.clock import LpId
-from atom.compass.run import step_grid
-from atom.compass.spec.rules import FingerprintMismatch
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.cost.json_file import read_json
+from compass.cost.spec.rules import FingerprintMismatch
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.run import step_grid
 from compass.engines.atom.topology import single_engine_table
 
 REPO = pathlib.Path(__file__).resolve().parents[2]

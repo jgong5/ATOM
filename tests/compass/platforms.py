@@ -11,7 +11,7 @@ from pathlib import Path
 
 from test_artifact_invalidation import STANZA
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     ArtifactStore,
     Conditions,
     GateState,
@@ -21,10 +21,10 @@ from atom.compass.artifacts import (
     machine_platform,
     member_name,
 )
-from atom.compass.fit.device import RANK
-from atom.compass.spec import MachineSpec
-from atom.compass.spec.fields import BAND
-from atom.compass.spec.layers import BANDWIDTH, CURVE, DATASHEET, NETWORK, RATES
+from compass.cost.spec import MachineSpec
+from compass.cost.spec.fields import BAND
+from compass.cost.spec.fit_device import RANK
+from compass.cost.spec.layers import BANDWIDTH, CURVE, DATASHEET, NETWORK, RATES
 
 #: What a spec states that no readings entry holds: the document's header, the
 #: stack and PTL state its key states and the derates the composition makes.

@@ -26,7 +26,7 @@ from test_capture_ir import _ops
 from test_capture_v41_flash import TEXT, traced
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
 
 #: Cell A v2's engine arguments past the model and TP, as its reals ran: all
 #: but the server's tool-call parser, which `trace ops` refuses.

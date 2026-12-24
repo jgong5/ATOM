@@ -28,16 +28,16 @@ from test_backend_step_linear import _installed
 from test_drive_runfile import PLATFORM_AND_STORE, build, install
 from test_run_step_grid import deployment
 
-from atom.compass import run as compass_run
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.cost import IDLE_DP_GROUP
-from atom.compass.backends.step_roofline import (
+from compass.cost.cost import IDLE_DP_GROUP
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import (
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.backends.step_stub import Coefficients, StepStubBackend
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile
+from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
@@ -53,7 +53,7 @@ RUN = """
 import json, pathlib, sys
 root, machine = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text())
 sys.path.insert(0, sys.argv[3])
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(str(root), machine["device"]["arch"])
 driverless.group(1, 1)
 import os, torch
@@ -64,15 +64,15 @@ config = Config(model=str(root / "model"), tensor_parallel_size=1, load_dummy="e
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
-from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
 torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():
     tree = resolve_obj_by_qualname(support_model_arch_dict[config.hf_config.architectures[0]])(config)
     process_weights_after_loading(tree)
 from test_memory_readings import publish_readings
-from atom.compass import run as compass_run
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.runner.overrides import _installed_backend
+from compass.engines.atom import run as compass_run
+from compass.pricing import BatchView, RequestShape
+from compass.engines.atom.runner.overrides import _installed_backend
 publish_readings(root / "store", config, document=machine)
 run = {"bound_s": 600.0, "step_roofline": True, "machine": machine, "store": str(root / "store")}
 (root / "run.json").write_text(json.dumps(run))
@@ -155,7 +155,7 @@ def test_alone_on_a_producer_under_dp_attention_it_marks_an_idle_group_s_dummy(
 ):
     from test_backend_step_roofline_v41 import TARGET
 
-    from atom.compass.run import modules
+    from compass.engines.atom.run import modules
 
     monkeypatch.setattr(compass_run, "_pd_side", lambda config: side)
     # One module the roofline prices, in place of the 8B's bare meta build, on

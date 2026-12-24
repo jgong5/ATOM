@@ -16,11 +16,11 @@ import pytest
 from held_ports import held_ports
 from test_dp_slice import _deployment
 
-from atom.compass import run as compass_run
-from atom.compass.clock_transport import stream
 from atom.model_engine.engine_core_mgr import CoreManager
-from atom.utils import clock
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.core.clock_transport import stream
+from compass.engines.atom import run as compass_run
 
 
 @pytest.fixture

@@ -36,11 +36,11 @@ from test_run_lacking_rungs import DEFAULT_SIZES, DPA8, mtp
 from test_run_step_grid import deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.compass.drive import lacking
-from atom.compass.drive import run as drive_run
-from atom.compass.runner.overrides import schedulable_ladder
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import lacking
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.runner.overrides import schedulable_ladder
 
 FIRST_TURN = "--trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0"
 TRACES = ["trace 16", "trace 4"]

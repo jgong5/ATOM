@@ -577,7 +577,7 @@ def port_range(tmp_path, planted):  # noqa: F811
     whatever the host's listeners hold."""
     bindir, path = tmp_path / "bin", tmp_path / "ip_local_port_range"
     (bindir / "python3").rename(bindir / "python3-planted")
-    code = "import os, socket, sys; from atom.compass.drive import serve; "
+    code = "import os, socket, sys; from compass.engines.atom.drive import serve; "
     code += '"PLANTED_PORTS_FREE" not in os.environ or '
     code += 'setattr(socket.socket, "bind", lambda *_: None); '
     code += "serve.PORT_RANGE = serve.Path(sys.argv.pop(1)); exec(sys.stdin.read())"

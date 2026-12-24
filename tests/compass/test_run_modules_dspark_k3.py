@@ -24,10 +24,10 @@ import pytest
 from test_backend_step_roofline_v4 import _module
 from test_run_modules_kimi_k3 import CONFIG
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import CONTEXT, Module, StepRooflineBackend
-from atom.compass.backends.work import Work, elementwise, gemm
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, elementwise, gemm
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import CONTEXT, Module, StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
@@ -81,10 +81,10 @@ BUILD = """
 import dataclasses, json, pathlib, sys
 from types import SimpleNamespace
 root = pathlib.Path(sys.argv[1])
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(str(root), "gfx950")
 driverless.answer_as("gfx950")
-from atom.compass.capture.forward import _config
+from compass.engines.atom.capture.forward import _config
 args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--draft-model",
         str(root / "draft"), "--num-speculative-tokens", "7"]
 config = _config(str(root / "model"), 8, args)
@@ -96,7 +96,7 @@ driverless.group(config.tensor_parallel_size, config.parallel_config.data_parall
 from atom.config import set_current_atom_config
 set_current_atom_config(config)
 import torch
-from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
 torch.set_default_dtype(config.torch_dtype)
@@ -104,7 +104,7 @@ with FactoriesOnMeta():
     model = support_model_arch_dict[config.hf_config.architectures[0]]
     tree = resolve_obj_by_qualname(model)(config)
     process_weights_after_loading(tree)
-from atom.compass.run import modules as walker
+from compass.engines.atom.run import modules as walker
 walked = walker.walk(tree, walker.drafter(config))
 print(json.dumps([dataclasses.asdict(m) for m in walked]))
 """

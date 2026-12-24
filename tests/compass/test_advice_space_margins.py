@@ -25,7 +25,7 @@ from test_advice_check_layouts import budget_space, resolving  # noqa: F401
 from test_advice_roofline import walked  # noqa: F401
 from test_advice_sizing import C, sizing  # noqa: F401
 
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 from compass.tools.advice import bounds, results, space
 
 #: The margins the refusals are judged against.

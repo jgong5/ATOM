@@ -24,7 +24,7 @@ import math
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     TAR,
     BackdatedEvent,
@@ -33,7 +33,7 @@ from atom.compass.clock import (
     LpId,
     LpRegistry,
 )
-from atom.compass.clock.authority import PATH_SLACK_S
+from compass.core.clock.authority import PATH_SLACK_S
 from compass.engines.atom.topology import add_mooncake_store
 from tests.compass.clock import test_decode_lead as dl
 from tests.compass.clock import test_grant_rule as generated

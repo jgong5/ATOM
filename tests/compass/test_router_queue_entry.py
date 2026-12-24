@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""COMPASS_ROUTER_QUEUE's run-file entry (`atom.compass.drive.router_queue`,
+"""COMPASS_ROUTER_QUEUE's run-file entry (`compass.tools.drive.router_queue`,
 wuhuikx/LLM-Booster#752): frozen from the switch with bench 3's servers and CPU terms, refused
 where there is no router LP to queue in, and under a chunked transfer. The queue
 itself is the router LP's (`atom/mesh/src/compass_router.rs`, its `queue_tests`)."""
 
 import pytest
 
-from atom.compass.drive import router_queue
+from compass.tools.drive import router_queue
 
 
 def test_the_router_queue_entry_is_frozen_from_the_switch():
@@ -27,7 +27,7 @@ def test_the_router_queue_entry_is_frozen_from_the_switch():
 def test_the_router_queue_refuses_a_chunked_transfer():
     """Under a chunked transfer the router sends decode its copy itself, with
     no relay, so the queue would hold none of the relay's CPU: refused by name."""
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     run = {"router_s": 0.0015, "router_in_s": 9e-6, compass_run.KV_CHUNKED: True}
     assert router_queue.build_entry(run, {}) is None

@@ -25,10 +25,10 @@ from test_bench_ops_plan import (  # noqa: F401  a fixture
     bench,
 )
 
-from atom.compass.backends.provenance import Refusal
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode, prefill
-from atom.compass.fit import ops as fit_ops
+from compass.cost.provenance import Refusal
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode, prefill
+from compass.pricing.op.fit import ops as fit_ops
 
 SPARSE = "aiter.sparse_prefill"
 I32 = "torch.int32"

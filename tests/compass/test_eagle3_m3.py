@@ -27,17 +27,17 @@ from test_backend_step_linear_fit import _price, _record, _steps, traced
 from test_parity_device_window import KV, PROPOSE, _recorded
 from test_parity_record import _config, _drive
 
-from atom.compass.backends import (
+from compass.cost.records import read
+from compass.engines.atom.parity import ENV
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_labels import DRAFT_PASSES, label
-from atom.compass.backends.step_linear import serial_passes
-from atom.compass.backends.step_linear_fit import fit, label_records, mark_held_out
-from atom.compass.parity import ENV
-from compass.cost.records import read
+from compass.pricing.step.step_labels import DRAFT_PASSES, label
+from compass.pricing.step.step_linear import serial_passes
+from compass.pricing.step.step_linear_fit import fit, label_records, mark_held_out
 
 #: The draft forwards each step's propose runs, `--num-speculative-tokens`.
 K = 3
@@ -288,7 +288,7 @@ def runs(tmp_path_factory):
 def test_m3_with_its_eagle3_drafter_meets_every_scenario_check(runs):
     from test_dp_slice import MAX_TOKENS
 
-    from atom.compass.detect.scenario import check_run
+    from compass.engines.atom.detect.scenario import check_run
 
     print(f"\n{runs[0]['table']}")
     failed = check_run(

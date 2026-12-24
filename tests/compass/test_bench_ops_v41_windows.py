@@ -17,9 +17,9 @@ from test_bench_ops import _graph, _leaf, _Runner, _t
 from test_capture_v41_draft_kv_tail import DECODE, traced  # noqa: F401  the fixture
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.bench import ops
-from atom.compass.capture import driverless
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless
 
 #: The window read.
 READ = "atom.model_ops.attentions.deepseek_v41.planes:gather_windows"
@@ -54,7 +54,7 @@ def _read(runner, source):
 #: The test again in a process that declares gfx1250 before aiter loads, as
 #: Compass's runs declare theirs (`on_arch`): upstream's blockscale
 #: quantization reads aiter's fp8 dtype at import, uint8 with no device.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx1250", "-m", "pytest")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch", "gfx1250", "-m", "pytest")
 
 
 def test_the_drafter_s_window_read_takes_its_stage_layers_rows_at_the_step_s_slots(

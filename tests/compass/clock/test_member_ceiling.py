@@ -7,7 +7,7 @@ them.)"""
 
 import pytest
 
-from atom.compass.clock import REPORT, TAR, ClockAbort, ClockAuthority, TimelineLog
+from compass.core.clock import REPORT, TAR, ClockAbort, ClockAuthority, TimelineLog
 
 from .test_member_join import ENGINE, FRONTEND, RANKS, REQ0, REQ1, _dp_table, _own
 

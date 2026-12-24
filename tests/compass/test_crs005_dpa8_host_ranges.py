@@ -17,12 +17,12 @@ import pytest
 from test_compass_event_loop import run  # noqa: F401
 from test_intake_hull_extrap import _served
 
-from atom.compass import run as compass_run
-from atom.compass.backends.json_file import read_json
-from atom.compass.clock import LpId
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import wrap_decode
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.loop import wrap_decode
+from compass.core.runtime import LPRuntime
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import single_engine_table
 
 LAWS = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "laws"

@@ -33,23 +33,23 @@ import pytest
 from test_decode_lead_backends import OUT, SEQS, _output_law
 from test_drive_runfile import build
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.carriers import (
+from compass.core import clock_transport
+from compass.core import runtime as clock
+from compass.core.carriers import (
     cancel_body,
     tracestate_jitter,
     tracestate_stamp,
     tracestate_with,
 )
-from atom.compass.clock import NER, ClockAuthority, LpId
-from atom.compass.clock.channels import DecodeLead
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import CompassEventLoop, HttpChannel
+from compass.core.clock import NER, ClockAuthority, LpId
+from compass.core.clock.channels import DecodeLead
+from compass.core.loop import CompassEventLoop, HttpChannel
 from compass.core.runfile import LOCAL_GRANTS, WIDE_LOCAL_GRANTS
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
 from compass.engines.atom.topology import prefill_decode_table
+from compass.pricing.step.step_stub import Coefficients
 
 STEP = 0.023 + SEQS + OUT
 INTAKE_P = {"fixed_s": 0.00234, "per_byte_s": 6e-9, "idle_s": 0.00234}

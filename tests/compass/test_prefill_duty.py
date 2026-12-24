@@ -17,21 +17,21 @@ import pytest
 from test_backend_step_linear_fit import _engine_file, traced
 from test_dp_step_max import Recording, prefill, runner
 
-from atom.compass.backends import (
+from compass.cost.shape import DUTY_TAU, PrefillDuty
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.shape import DUTY_TAU, PrefillDuty
-from atom.compass.backends.step_labels import (
+from compass.pricing.step.step_labels import (
     group_prefills,
     label_run,
     prefill_duties,
 )
-from atom.compass.backends.step_linear import cold_peer_rows, dummy_view
-from atom.compass.backends.step_linear_fit import fit, label_records
+from compass.pricing.step.step_linear import cold_peer_rows, dummy_view
+from compass.pricing.step.step_linear_fit import fit, label_records
 
 TAU = DUTY_TAU
 

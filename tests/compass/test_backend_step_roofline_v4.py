@@ -28,14 +28,8 @@ from test_backend_step_roofline import ROOFLINE
 from test_dp_step_max import prefill, runner
 from test_moe_gather_rows import decode
 
-from atom.compass.backends import BatchView, CostRefused, RequestShape
-from atom.compass.backends.step_roofline import (
-    Module,
-    StepRooflineBackend,
-    micro_batches,
-    overlap,
-)
-from atom.compass.backends.work import (
+from compass.cost.spec import MachineSpec
+from compass.cost.work import (
     Work,
     activated_experts,
     allgather,
@@ -45,9 +39,15 @@ from atom.compass.backends.work import (
     gemm,
     max_rank_load,
 )
-from atom.compass.run.modules import walk
-from atom.compass.runner import projection
-from atom.compass.spec import MachineSpec
+from compass.engines.atom.run.modules import walk
+from compass.engines.atom.runner import projection
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.roofline.step_roofline import (
+    Module,
+    StepRooflineBackend,
+    micro_batches,
+    overlap,
+)
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("deepseek_v4_pro_config.json")
@@ -412,11 +412,11 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
 WALK = """
 import json, os, sys, torch
 from types import SimpleNamespace
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx950")
 driverless.group(1, 1)
 from atom.model_ops.fused_moe.routed_rows import resolve_routed_rows_wire
-from atom.compass.run.modules import walk
+from compass.engines.atom.run.modules import walk
 
 class Mxfp4MoEMethod:
     act_quant = SimpleNamespace(value="bf16")
@@ -507,7 +507,7 @@ def test_an_ep_moe_off_moris_exchange_is_unclassified(case):
 BUILD = """
 import json, pathlib, sys, torch
 ep, root = sys.argv[1] == "1", pathlib.Path(sys.argv[2])
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(str(root), "gfx950")
 driverless.group(1, 1)
 from atom.config import Config, set_current_atom_config
@@ -517,8 +517,8 @@ config = Config(model=str(root / "model"), tensor_parallel_size=1, load_dummy="e
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
-from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
-from atom.compass.run.modules import walk
+from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from compass.engines.atom.run.modules import walk
 model = support_model_arch_dict[config.hf_config.architectures[0]]
 torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():

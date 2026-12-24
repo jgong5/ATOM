@@ -40,10 +40,10 @@ import pytest
 from conftest import atom_config_double
 from transformers import PretrainedConfig
 
-from atom.compass.backends import KvGeometry, Parallelism
 from atom.model_engine.block_manager import BlockManager
 from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_pool, plan_pools
 from atom.models.utils import get_pp_indices
+from compass.pricing import KvGeometry, Parallelism
 
 CONFIG_JSON = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
 BLOCK_SIZE = 64

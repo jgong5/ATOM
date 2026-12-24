@@ -17,7 +17,8 @@ from test_dp_step_max import decode, dp2, prefill, runner  # noqa: F401  the dp2
 from test_run_treatments import dp_summary
 from test_speculative_step import _speculative
 
-from atom.compass.backends import (
+from compass.cost.cost import EAGER_DP_DUMMY, IDLE_DP_GROUP, IDLE_GROUP
+from compass.pricing import (
     BatchView,
     CostRefused,
     Method,
@@ -25,7 +26,6 @@ from atom.compass.backends import (
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.cost import EAGER_DP_DUMMY, IDLE_DP_GROUP, IDLE_GROUP
 
 #: The seconds an idle DP group's dummy step takes, as a law states them.
 IDLE_S = 0.0075
@@ -178,7 +178,7 @@ def test_an_eager_dummy_beside_a_busy_peer_is_still_0_s_beside_the_term():
 
 
 def test_only_a_decode_phase_dummy_of_a_whole_idle_group_takes_the_treatment():
-    from atom.compass.backends.cost import idle_group_dummy
+    from compass.cost.cost import idle_group_dummy
 
     assert idle_group_dummy(idle(), 2, IDLE_S, "law", "s") is not None
     assert idle_group_dummy(idle(prefilling=True), 2, IDLE_S, "law", "s") is None

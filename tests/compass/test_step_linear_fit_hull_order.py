@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 from scipy.spatial import ConvexHull, QhullError
 
-from atom.compass.backends.hull import Hull
-from atom.compass.backends.step_linear_fit import _hull
+from compass.cost.hull import Hull
+from compass.pricing.step.step_linear_fit import _hull
 
 NAMES = (
     "tokens",
@@ -107,7 +107,7 @@ def test_a_set_past_the_exact_features_is_hulled_by_pairs(monkeypatch):
     every point is inside, and a point past every point is not."""
     import scipy.spatial
 
-    from atom.compass.backends import step_linear_fit
+    from compass.pricing.step import step_linear_fit
 
     real, dims = scipy.spatial.ConvexHull, []
 

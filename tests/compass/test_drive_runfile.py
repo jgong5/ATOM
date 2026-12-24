@@ -35,8 +35,10 @@ from test_run_step_grid import (
 )
 from test_vertical_slice import _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import (
+from compass.core.clock import NER, LpId
+from compass.core.runfile import LOCAL_GRANTS
+from compass.core.step_table import CONFIGURATION_PREFIX
+from compass.cost.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
     GateState,
@@ -44,26 +46,24 @@ from atom.compass.artifacts import (
     Kind,
     keyed_platform,
     member_name,
+    publishing,
 )
-from atom.compass.backends import StepGridBackend, StepLinearBackend, StepStubBackend
-from atom.compass.backends.cost import IDLE_GROUP
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.step_linear import UNIFORM_ROUTING
-from atom.compass.backends.step_roofline import StepFallbackBackend
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import NER, LpId
-from atom.compass.detect import scenario
-from atom.compass.detect.determinism import CONFIGURATION_PREFIX
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile
-from atom.compass.run.step_grid import keyed
-from atom.compass.spec import SpecRefusal
-from atom.compass.validate import runs
-from compass.core.runfile import LOCAL_GRANTS
-from compass.cost.artifacts import publishing
 from compass.cost.artifacts.publishing import ranks
+from compass.cost.cost import IDLE_GROUP
 from compass.cost.records import RUN_FILE, RUN_JSON, source_root
+from compass.cost.spec import SpecRefusal
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.detect import scenario
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing import StepGridBackend, StepLinearBackend, StepStubBackend
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.pricing.roofline.step_roofline import StepFallbackBackend
+from compass.pricing.step.step_linear import UNIFORM_ROUTING
+from compass.pricing.step.step_stub import Coefficients
+from compass.tools.validate import runs
 
 LAWS = {"decode": {"W_pre": [1e-4, 1e-8, 1e-7]}, "prefill": {"E": [2e-4, 0, 0]}}
 REPORT = {"provenance": [{"source": "record", "run": "r1", "traces": ["trace-a"]}]}

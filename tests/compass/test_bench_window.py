@@ -21,9 +21,9 @@ from types import SimpleNamespace
 import pytest
 
 import atom.utils.distributed.utils as dist_utils
-from atom.compass.bench import window
-from atom.compass.bench.window import BenchWindow
-from atom.compass.parity import StepRecording
+from compass.engines.atom.bench import window
+from compass.engines.atom.bench.window import BenchWindow
+from compass.engines.atom.parity import StepRecording
 from tests.compass.held_ports import held_ports
 
 MS = 1_000_000

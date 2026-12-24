@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from atom.compass.backends import step_labels
-from atom.compass.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.pricing.step import step_labels
 
 
 def _line(step, rows, gap, rung, target=True, dummy=False):
@@ -78,7 +78,7 @@ def test_recurrence_holds_rung_map_and_queued_work_delays_target():
 
 
 def test_check_host_takes_and_refuses_decode_queued():
-    from atom.compass.run import _check_host
+    from compass.engines.atom.run import _check_host
 
     _check_host(
         "x", {"laws": {}, step_labels.DECODE_QUEUED: {"1": 1.3e-4, "64": 3.1e-4}}

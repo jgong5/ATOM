@@ -25,10 +25,10 @@ import time
 
 import pytest
 
-from atom.compass.clock import NER, TAR, ClockAuthority, LpId
-from atom.compass.clock_transport import MalformedMessage, connect, serve, service
-from atom.compass.clock_transport.stream import _framed, _receive, _SelectServer
-from atom.compass.clock_transport.wire import (
+from compass.core.clock import NER, TAR, ClockAuthority, LpId
+from compass.core.clock_transport import MalformedMessage, connect, serve, service
+from compass.core.clock_transport.stream import _framed, _receive, _SelectServer
+from compass.core.clock_transport.wire import (
     BIND,
     GRANT,
     JOINED,

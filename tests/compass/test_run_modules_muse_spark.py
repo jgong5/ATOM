@@ -26,10 +26,10 @@ import pytest
 from test_backend_step_roofline_mla import MI355X
 from test_backend_step_roofline_v4 import _module
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import Module, StepRooflineBackend
-from atom.compass.backends.work import Work, allreduce, elementwise
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, allreduce, elementwise
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = json.loads(
@@ -37,7 +37,7 @@ CONFIG = json.loads(
 )
 BUILD = """
 import json, sys
-from atom.compass.run.modules import walked
+from compass.engines.atom.run.modules import walked
 found = walked(json.loads(sys.argv[1]), "gfx950")
 print(json.dumps([[m.name, m.kind, m.dims, m.fmt, m.act, m.ranks, m.layer]
                   for m in found]))

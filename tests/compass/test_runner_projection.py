@@ -22,17 +22,17 @@ import numpy as np
 import pytest
 from conftest import MockConfig
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.shape import (
+from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
+from atom.model_engine.sequence import Sequence
+from atom.sampling_params import SamplingParams
+from compass.cost.shape import (
     sum_context,
     sum_query_context,
     sum_query_square,
 )
-from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
-from atom.compass.runner.projection import batch_view, forward_mode
-from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
-from atom.model_engine.sequence import Sequence
-from atom.sampling_params import SamplingParams
+from compass.engines.atom.runner.overrides import NonAllocatingRunner, RunnerRefusal
+from compass.engines.atom.runner.projection import batch_view, forward_mode
+from compass.pricing import BatchView, RequestShape
 
 # The two switches that make the scheduler publish its attention aggregates.
 # Both are plain attributes -- the public `profile_active`, and an env flag read

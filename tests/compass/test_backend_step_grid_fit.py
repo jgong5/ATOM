@@ -35,7 +35,7 @@ from test_memory_readings import DOCUMENT, STACK
 from test_parity_served import SAMPLING
 from test_run_step_grid import deployment, readings
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     PLATFORM,
     ArtifactStore,
     Axis,
@@ -43,27 +43,21 @@ from atom.compass.artifacts import (
     Topology,
     member_name,
 )
-from atom.compass.backends import (
-    BatchView,
-    CostRefused,
-    RequestShape,
-    step_grid_fit,
-    step_grid_plan,
-    step_linear_fit,
-)
-from atom.compass.backends.step_grid import (
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.bench import window
+from compass.engines.atom.bench.measure import measurement_key, view_of
+from compass.engines.atom.run import step_grid
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.step import step_grid_fit, step_grid_plan, step_linear_fit
+from compass.pricing.step.fit import publish
+from compass.pricing.step.fit.samples import MEMBER
+from compass.pricing.step.step_grid import (
     StepGridBackend,
     equivalent_shape,
     length_statistics,
 )
-from atom.compass.backends.step_grid_residual import Residual, order, raggedness
-from atom.compass.backends.step_labels import digest
-from atom.compass.bench import window
-from atom.compass.bench.measure import measurement_key, view_of
-from atom.compass.fit import publish
-from atom.compass.fit.samples import MEMBER
-from atom.compass.run import step_grid
-from atom.compass.spec import MachineSpec
+from compass.pricing.step.step_grid_residual import Residual, order, raggedness
+from compass.pricing.step.step_labels import digest
 
 BOUNDS = {"max_num_seqs": 8, "max_num_batched_tokens": 256, "max_model_len": 1024}
 DEFINITION = {

@@ -20,13 +20,14 @@ import pytest
 from test_backend_step_linear_fit import _record
 from test_step_linear_moe_column import BASE, DP
 
-from atom.compass.backends import (
+from compass.cost.work import activated_experts
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     MOE_BOTH,
     MOE_BOTH_ENV,
     MOE_BOTH_VIF,
@@ -34,7 +35,6 @@ from atom.compass.backends.step_linear_fit import (
     fit,
     label_records,
 )
-from atom.compass.backends.work import activated_experts
 
 #: Rung 16 over 4 ranks: 19 to 64 group tokens, past the knee where 32
 #: experts top-2 are nearly all reached (21.5 of them at 19 tokens, 31.4 at 64).

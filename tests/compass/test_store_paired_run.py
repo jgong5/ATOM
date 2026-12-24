@@ -24,12 +24,12 @@ import test_mooncake_store_lp as store_lp
 from test_decode_lead_run import _run
 from test_drive_runfile import build
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import ClockAuthority, LpId
-from atom.compass.kv import mooncake_store_server as store
+from compass.core.clock import ClockAuthority, LpId
 from compass.core.runfile import STORE_PAIRED
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
+from compass.engines.atom.kv import mooncake_store_server as store
+from compass.pricing.step.step_stub import Coefficients
 
 STORE = LpId("mooncake_store")
 

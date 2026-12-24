@@ -18,18 +18,18 @@ import torch
 from test_memory_readings import CONFIG_JSON, DOCUMENT, EXPECTED, readings_at
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.runner.overrides import (
+from atom.config import Config
+from atom.utils import CpuGpuBuffer
+from atom.utils.h2d import PublicationOwner
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import (
     HostEvent,
     HostStream,
     RunnerRefusal,
     install_device_readings,
     start_on_host,
 )
-from atom.compass.spec import MachineSpec
-from atom.config import Config
-from atom.utils import CpuGpuBuffer
-from atom.utils.h2d import PublicationOwner
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 #: DeepSeek-V4 as ATOM reads it: `_CONFIG_REGISTRY` maps its model type onto

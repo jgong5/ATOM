@@ -15,9 +15,9 @@ import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_v4 import _module, view
 
-from atom.compass.backends.step_roofline import StepRooflineBackend
-from atom.compass.backends.work import Work, attention
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, attention
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 CONFIG = json.loads(
     pathlib.Path(__file__).with_name("gpt_oss_120b_config.json").read_text()

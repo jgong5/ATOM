@@ -20,9 +20,9 @@ from types import SimpleNamespace
 import pytest
 from test_client_run_summary import _read, _serve
 
-from atom.compass import run as compass_run
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
 
 INF = math.inf
 EARLY = [["ended:frontend stopped by SIGTERM", 1]]

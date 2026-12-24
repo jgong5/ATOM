@@ -22,10 +22,10 @@ import torch
 from test_drive_identity import GIT
 from test_drive_record import planted_gpu  # noqa: F401
 
-from atom.compass import cli
 from compass.engines.atom.bench.ops import _child
 from compass.engines.atom.parity import torch_cap
 from compass.engines.atom.run.step_grid import keyed_env
+from compass.tools import cli
 
 GIB = 1 << 30
 TOTAL, IN_USE, RESERVED, PEAK, LIVE = (

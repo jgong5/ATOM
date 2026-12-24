@@ -45,10 +45,10 @@ from test_pd_xpyd import DP2_OFFSETS
 from test_spec_scenario import STUB
 from test_vertical_slice import TREE, WALL_S, _run_file, publish_entry_on_arch
 
-from atom.compass import run as compass_run
-from atom.compass.detect.scenario import check_run
-from atom.compass.kv import mooncake_store_server as store
-from atom.compass.parity.traffic import bodies
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run
+from compass.engines.atom.kv import mooncake_store_server as store
+from compass.engines.atom.parity.traffic import bodies
 from tests.compass.held_ports import held_ports
 
 DSV41 = os.environ.get("ATOM_COMPASS_DSPARK_MODEL")

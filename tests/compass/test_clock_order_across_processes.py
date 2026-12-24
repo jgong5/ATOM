@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The order the registry serves participants in is the same in every process.
 
-This is the one claim in `atom.compass.clock` that cannot be tested in the
+This is the one claim in `compass.core.clock` that cannot be tested in the
 process running the test. Python randomises string hashing per process, so two
 registries built inside one interpreter share one seed: a registry that iterated
 a `set` of names would produce the same order twice and a same-process test
@@ -54,7 +54,7 @@ SEEDS = ("1", "2", "3")
 CHILD = """
 import os, sys
 import atom
-from atom.compass.clock import LpId, LpRegistry
+from compass.core.clock import LpId, LpRegistry
 
 names = sys.argv[1].split(",")
 

@@ -25,7 +25,7 @@ from test_bench_replay_drafter import spec
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 from test_parity_record import _config
 
-from atom.compass.bench import replay
+from compass.engines.atom.bench import replay
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 PROBE = pathlib.Path(__file__).with_name("v41_state_probe.py")

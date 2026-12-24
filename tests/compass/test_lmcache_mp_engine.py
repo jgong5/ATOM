@@ -412,29 +412,31 @@ def test_a_multi_beside_the_prefill_connector_reports_its_writes_and_saves(
 def test_a_released_reply_still_on_the_wire_is_waited_for(
     tmp_path, monkeypatch, factory
 ):
-    import zmq
-
     engine = Engine(tmp_path, monkeypatch)
     rt = engine.rt
     copy = LATENCY_S + CHUNKS * engine.chunk_bytes / BANDWIDTH
     engine.build(_save("r0"))
     [(back, sock)] = engine.lm._socks.items()
+    raw = sock.raw
 
     class OnTheWire:
         """The writer's socket, its released reply unread until it is polled."""
 
-        polled = False
+        polled, type = False, raw.type
 
-        def recv_multipart(self, flags=0):
+        def get(self, option):
             if not self.polled and rt.released[back] - rt.arrived[back]:
-                raise zmq.Again
-            return sock.recv_multipart(flags)
+                return 0
+            return raw.get(option)
+
+        def recv_multipart(self, flags=0, copy=True):
+            return raw.recv_multipart(flags, copy)
 
         def poll(self, *args):
             self.polled = True
-            return sock.poll(*args)
+            return raw.poll(*args)
 
-    engine.lm._socks[back] = OnTheWire()
+    sock.raw = OnTheWire()
     stored = IPC + copy + IPC
     while rt.now < stored + 3 * STEP:
         engine.step()

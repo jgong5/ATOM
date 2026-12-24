@@ -2,7 +2,7 @@
 """The prefill delayer's cost gate times steps and arrivals on the run's clock.
 
 `EngineCore` builds the delayer with no clock of its own, so the gate reads
-`time.perf_counter` through `atom.utils.time_shim` at each decision: the LP
+`time.perf_counter` through `compass.core.time_shim` at each decision: the LP
 clock while a runtime is installed, the machine's otherwise. What a rank puts
 into the group's reduce is what every rank's gate decides on.
 """
@@ -15,7 +15,7 @@ import pytest
 
 from atom.model_engine.engine_core import EngineCore
 from atom.model_engine.prefill_delayer import _Gate
-from atom.utils import clock
+from compass.core import runtime as clock
 
 BUDGET = 16384
 #: A decode step, a prefill step and the cost of the chunk it runs: binary

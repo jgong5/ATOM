@@ -30,7 +30,7 @@ import json
 
 import pytest
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     MATRIX,
     PLATFORM,
     ArtifactRefusal,

@@ -40,10 +40,11 @@ from test_backend_step_grid import (
 )
 from test_dp_step_max import runner
 
-from atom.compass.backends import CostRefused, Method, RequestShape, step_linear_fit
-from atom.compass.backends.shape import sum_context
-from atom.compass.backends.step_grid import coordinates, equivalent_shape
-from atom.compass.backends.step_grid_residual import (
+from compass.cost.shape import sum_context
+from compass.pricing import CostRefused, Method, RequestShape
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.step_grid import coordinates, equivalent_shape
+from compass.pricing.step.step_grid_residual import (
     HELD_OUT,
     RECIPE,
     Recipe,

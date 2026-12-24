@@ -27,14 +27,14 @@ from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT
 from test_validate_curves import INFERENCEX, _deployment, _run
 
-from atom.compass import cli
-from atom.compass.advice import results, simulate
-from atom.compass.advice.space import expand
-from atom.compass.backends.cost import GROUPS
-from atom.compass.drive import lacking
-from atom.compass.validate import curves
+from compass.cost.cost import GROUPS
 from compass.cost.records import SIDE_LAW
 from compass.engines.atom.advice import check
+from compass.engines.atom.drive import lacking
+from compass.tools import cli
+from compass.tools.advice import results, simulate
+from compass.tools.advice.space import expand
+from compass.tools.report import curves
 
 TOKENS, CACHED = 127300 + 693, 1000
 I, TTFT = INFERENCEX["p90 interactivity"], INFERENCEX["p90 TTFT"]
