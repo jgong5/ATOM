@@ -410,12 +410,32 @@ def test_a_server_with_no_notice_address_is_refused():
 
 
 @pytest.mark.parametrize("role", kv.ROLES)
-def test_each_side_refuses_a_notice_address_of_port_0(monkeypatch, role):
+@pytest.mark.parametrize(
+    "address, served",
+    [
+        ("tcp://127.0.0.1:1", True),
+        ("tcp://10.0.0.1:6100", True),
+        ("tcp://0.0.0.0:6100", False),
+        ("tcp://*:6100", False),
+        ("tcp://lo:6100", False),
+        ("tcp://decode:6100", False),
+        ("tcp://[::1]:6100", False),
+        ("tcp://10.0.0.1", False),
+        ("tcp://10.0.0.1:", False),
+        ("tcp://10.0.0.1:0", False),
+    ],
+)
+def test_each_side_serves_a_notice_address_the_other_reaches(
+    monkeypatch, role, address, served
+):
     monkeypatch.setenv(kv.SIDE, "")
-    with pytest.raises(ValueError, match=f"^{kv.ADDRESS} is .*:0', not .* port from 1"):
-        kv.serve_side(_run(**{kv.ADDRESS: "tcp://127.0.0.1:0"}), _args(role))
-    kv.serve_side(_run(**{kv.ADDRESS: "tcp://127.0.0.1:1"}), _args(role))
-    assert kv.side(_run()) == kv.ROLES[role]
+    run = _run(**{kv.ADDRESS: address})
+    if served:
+        kv.serve_side(run, _args(role))
+        assert kv.side(run) == kv.ROLES[role]
+    else:
+        with pytest.raises(ValueError, match=f"^{kv.ADDRESS} is"):
+            kv.serve_side(run, _args(role))
 
 
 SERVE = {

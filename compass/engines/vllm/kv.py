@@ -25,6 +25,7 @@ import os
 
 import zmq
 
+from compass.core import runfile
 from compass.core import runtime as clock
 from compass.cost.kv_transfer import Link, Scope, TransferModel
 from compass.cost.spec.machine import MachineSpec
@@ -86,7 +87,7 @@ def serve_side(run: dict, args) -> None:
             'READ mode, kv_connector_extra_config {"read_mode": true}'
         )
     link_model(run)
-    pair_address(run, 0)
+    runfile.address(run, ADDRESS)
     os.environ[SIDE] = own
 
 
@@ -165,17 +166,6 @@ def link_model(run: dict) -> TransferModel:
     return model
 
 
-def pair_address(run: dict, pair: int) -> str:
-    """The address rank pair `pair` meets at, pairs in decode rank order."""
-    head, _, port = run[ADDRESS].rpartition(":")
-    # Port 0 binds a port the other side does not know: no notice arrives.
-    if int(port) < 1:
-        raise ValueError(
-            f"{ADDRESS} is {run[ADDRESS]!r}, not tcp://host:port with a port from 1"
-        )
-    return f"{head}:{int(port) + pair}"
-
-
 class Transfers:
     """An engine core's end of its side's ``kv_read_done`` channels, and on the
     decode side the links its reads move on: one per prefill rank, which stands
@@ -203,7 +193,7 @@ class Transfers:
             tag = "" if len(decode) == len(prefill) == 1 else f"#dp{d}.dp{p}"
             pull = rt.me.name == prefill[p]
             raw = zmq.Context.instance().socket(zmq.PULL if pull else zmq.PUSH)
-            (raw.bind if pull else raw.connect)(pair_address(run, k))
+            (raw.bind if pull else raw.connect)(runfile.address(run, ADDRESS, k))
             sock = clock.WrappedSocket(
                 rt, raw, clock.channel_of(rt, f"{KV_READ_DONE}{tag}")
             )
