@@ -5685,18 +5685,6 @@
    "mechanism_why": "the engine end of engine->fabric:get#dpN: the step loop, the clock owner, stamps it as it sends it, at the load's start"
   },
   {
-   "id": "compass/engines/atom/kv/mooncake_store.py::StoreShell._past_lease_get::lease[\"get\"].result()::event_wait#0",
-   "file": "compass/engines/atom/kv/mooncake_store.py",
-   "symbol": "StoreShell._past_lease_get",
-   "call": "lease[\"get\"].result",
-   "expr": "lease[\"get\"].result()",
-   "shape": "event_wait",
-   "peer": "process",
-   "why": "under COMPASS_STORE_PAST_LEASE_GET a Store load whose copy starts past its lookup reply's lease waits on the step loop for LP mooncake_store's answer to the get it asked of the master",
-   "mechanism": "K3",
-   "mechanism_why": "a _Reply future: on the step loop in a run the wait is an idle point, NER until the reply is taken; with nothing to get or no run the future is answered at once"
-  },
-  {
    "id": "compass/engines/atom/kv/fabric.py::Fluid.advance::while True::spin_loop#0",
    "file": "compass/engines/atom/kv/fabric.py",
    "symbol": "Fluid.advance",
