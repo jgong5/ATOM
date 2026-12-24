@@ -43,7 +43,7 @@ _spec.loader.exec_module(table)
 #: Each slice file and the forms it holds a level-1 case of.
 SLICES = {
     "test_vertical_slice.py": {"tp1"},
-    "test_tp_slice.py": {"tp_above_1", "pcp", "dcp"},
+    "test_tp_scenario.py": {"tp_above_1", "pcp", "dcp"},
     "test_dp_slice.py": {"dp_attention"},
     "test_pd_slice.py": {"pd_1p1d"},
     "test_pd_dp.py": {"pd_dp"},

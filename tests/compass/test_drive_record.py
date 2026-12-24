@@ -19,11 +19,18 @@ import sys
 
 import pytest
 from test_drive_gpu import FREE, SHOWHW
-from test_drive_identity import CARD, GIT, _checkout, _git, read_marked
+from test_drive_identity import (
+    CARD,
+    GIT,
+    _checkout,
+    _git,
+    planted,  # noqa: F401  fixture
+    read_marked,
+)
 from test_fit_samples import HOST, RUNS, edit
 from test_fit_samples import record as planted_out
 from test_fit_steps import fit
-from test_parity_record import BLOCK, BUDGET, LADDER
+from test_parity_record import BLOCK, BUDGET, LADDER, _drive
 from test_parity_served import recorded
 from test_validate_runs import _aiter
 
@@ -31,6 +38,7 @@ from compass.cost import node
 from compass.cost.records import PTL_CHANGES, READY_FILE
 from compass.engines.atom.drive import gpu, identity, record, serve
 from compass.engines.atom.parity import WRITE_THROUGH
+from compass.engines.atom.run import host_key
 from compass.pricing.step.fit.samples import load
 from compass.pricing.step.step_labels import CLOCK, TABLE_VERSION, label
 from compass.tools import cli
@@ -586,3 +594,19 @@ def test_a_record_whose_card_flips_ptl_while_it_serves_is_refused_by_both_fits(
             f"compass {command}: {out} is not fitted: its cards' PTL state changed "
             f"while it served, enabled to disabled at {change['at']}"
         )
+
+
+def test_the_host_key_is_the_one_the_config_that_wrote_the_engine_file_gives(
+    planted, tmp_path, monkeypatch  # noqa: F811
+):
+    _, served = planted
+    config = _drive(tmp_path / "steps", monkeypatch, {0: [0]})[0][2].config
+    config.model = served[1]
+    key = identity.identity(*served, ["compass"])["host_key"]
+    assert key == host_key(config)
+    assert key["model"].startswith("sha256:") and key["engine"]["ladder"] == [
+        1,
+        2,
+        4,
+        8,
+    ]

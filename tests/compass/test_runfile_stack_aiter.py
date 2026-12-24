@@ -17,7 +17,7 @@ and its links: a readings entry's FP4 GEMM rate can be aiter's.
 The pair is `test_run_check_side`'s crs005 DPA8 pair less the readings it
 carries, its decode side re-keyed to another aiter build. The store holds the
 platform readings at the prefill side's stack, and each side's memory readings
-at its own alone. A second pair, `test_drive_runfile`'s, publishes each side's
+at its own alone. A second pair, `test_drive_runfile_measured`'s, publishes each side's
 laws as store entries at its own aiter build, which the run names by token.
 """
 
@@ -29,8 +29,9 @@ from unittest import mock
 import pytest
 from test_backend_step_linear import _installed, law, view
 from test_drive_run import stub
-from test_drive_runfile import LAWS, PD_BOUNDS, as_side, build, install, published
-from test_drive_runfile import SIDES as ENGINES
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import LAWS, PD_BOUNDS, as_side, published
+from test_drive_runfile_measured import SIDES as ENGINES
 from test_memory_readings import DOCUMENT, publish_readings
 from test_run_check_side import (  # noqa: F401  the environment fixture
     COVERED,
@@ -170,14 +171,14 @@ def test_without_stack_apart_beyond_aiter_or_unpriced_by_a_step_law_it_refuses(
         built(tmp_path, "prefill", atom_args, *flags, *stack)
 
 
-#: `test_drive_runfile`'s pair's aiter builds: the prefill side's the suite
+#: `test_drive_runfile_measured`'s pair's aiter builds: the prefill side's the suite
 #: machine's.
 ENTRY_AITERS = {"P": DOCUMENT["device"]["software_pinned_to"]["aiter"]}
 ENTRY_AITERS["D"] = AITERS["decode"]
 
 
 def store_pair(tmp_path, monkeypatch) -> dict:
-    """`test_drive_runfile.planted_pair` with each side's step linear law, host
+    """`test_drive_runfile_measured.planted_pair` with each side's step linear law, host
     laws and memory readings published at its own aiter build: per side, its
     runner and its law's and host laws' tokens."""
     pair = {}

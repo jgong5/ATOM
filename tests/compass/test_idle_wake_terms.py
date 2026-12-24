@@ -20,7 +20,7 @@ from test_backend_step_labels import pulled
 from test_dp_member_step_end import collectives  # noqa: F401  dp2's
 from test_dp_park import LMCACHE_MP, _enter, dp2  # noqa: F401
 from test_drive_run import stub
-from test_drive_runfile import host_laws
+from test_drive_runfile_measured import host_laws
 from test_fit_host import host_laws_key
 from test_fit_steps import (  # noqa: F401  its autouse source roots
     ENGINE,

@@ -10,7 +10,8 @@ No device.
 """
 
 import pytest
-from test_drive_runfile import build, install, step_linear
+from test_drive_runfile import build, install
+from test_drive_runfile_measured import step_linear
 from test_run_step_grid import deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS

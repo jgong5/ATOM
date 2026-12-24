@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from test_artifact_store import clean_checkout  # noqa: F401  autouse
+from test_artifact_store import _clean, clean_checkout  # noqa: F401  autouse
 from test_fit_samples import edit
 from test_fit_steps import (  # noqa: F401
     clients,
@@ -86,6 +86,8 @@ def test_a_law_fitted_from_identity_s_record_loads_under_the_spec_it_ran_on(
     tmp_path, monkeypatch
 ):
     compass_next(tmp_path, monkeypatch)
+    tree = drive.git_tree_root
+    monkeypatch.setattr(drive, "git_tree_root", lambda *a: _clean(tree(*a)))
     r = deployment(tmp_path)
     a = record(tmp_path / "a", 19, key=compass_run.host_key(r.config))
     run = drive.identity(a / "steps/dp0.engine.json", r.config.model, ["c"], (0,))
