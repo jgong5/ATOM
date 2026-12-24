@@ -127,32 +127,53 @@ ROWS = 8
 GROUP = 9
 
 #: #5641's what-if, never landed: the candidate laws over a DP exchange's
-#: per-rank rows (`split_features`), by name, and their features.
+#: per-rank rows, by name: a form, linear in `split_features`' or a power of
+#: them, and the features beside its constant.
 SPLIT_LAWS = {
-    "bytes": ("B",),
-    "max": ("M",),
-    "sumsq": ("Q",),
-    "bytes+max": ("B", "M"),
-    "max+spread": ("M", "S"),
-    "bytes+sumsq": ("B", "Q"),
+    "bytes": ("linear", ("B",)),
+    "max": ("linear", ("M",)),
+    "sumsq": ("linear", ("Q",)),
+    "bytes+max": ("linear", ("B", "M")),
+    "max+spread": ("linear", ("M", "S")),
+    "bytes+sumsq": ("linear", ("B", "Q")),
+    "power bytes": ("power", ("B",)),
+    "power bytes, max share": ("power", ("B", "m")),
+    "power bytes, sumsq share": ("power", ("B", "q")),
 }
 
 
 def split_features(rows, nbytes) -> dict:
     """A DP exchange's law features, in bytes, where its ranks send `rows`
     and it moves `nbytes`: those (B), its largest rank's (M), the root of its
-    ranks' squares (Q), and its largest rank's less its smallest's (S)."""
+    ranks' squares (Q), and its largest rank's less its smallest's (S); and
+    the shares of B that M and Q are (m, q)."""
     import math
 
     w = nbytes / sum(rows)
-    root = math.sqrt(sum(r * r for r in rows))
+    big, root = max(rows) * w, math.sqrt(sum(r * r for r in rows)) * w
     spread = (max(rows) - min(rows)) * w
-    return {"1": 1.0, "B": nbytes, "M": max(rows) * w, "Q": root * w, "S": spread}
+    return {"1": 1.0, "B": nbytes, "M": big, "Q": root, "S": spread} | {
+        "m": big / nbytes,
+        "q": root / nbytes,
+    }
+
+
+def split_ns(law: dict, rows, nbytes) -> float:
+    """The ns `law` (`split_law`'s, an op's) prices a DP exchange at, where
+    its ranks send `rows` and it moves `nbytes`."""
+    import math
+
+    x, coef = split_features(rows, nbytes), law["coef"]
+    if law["form"] == "power":
+        return math.exp(
+            sum(c * (1 if f == "1" else math.log(x[f])) for f, c in coef.items())
+        )
+    return sum(c * x[f] for f, c in coef.items())
 
 
 @functools.cache
 def split_law() -> dict:
-    """{op: {"law": name, "coef": {feature: ns a unit}}} from the file
+    """{op: {"law": name, "form": form, "coef": {feature: its coefficient}}} from the file
     COMPASS_SPLIT_LAW names, the what-if pricing RCCL's DP exchanges at a
     split with no rest; {} unset, the refusal design 09 rules."""
     import os
@@ -722,9 +743,8 @@ class PriceList(CostSource):
             why = "the price list keys it by no split of its rows; refit it"
             return self.refuse(f"{kind}: {why}")
         if "rest" in split and split["rest"] is None and kind in split_law():
-            law = split_law()[kind]["coef"]
-            x = split_features(list(rows or rank_rows(leaf)), ex[1])
-            return self._term(kind, sum(c * x[f] for f, c in law.items()), False, False)
+            ns = split_ns(split_law()[kind], list(rows or rank_rows(leaf)), ex[1])
+            return self._term(kind, ns, False, False)
         if "rest" in split and split["rest"] is None:
             why = (
                 f"its split {list(rows or rank_rows(leaf))} sets no rank apart "
