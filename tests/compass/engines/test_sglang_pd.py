@@ -483,6 +483,34 @@ def test_a_request_decode_never_asks_for_fails_at_the_bootstrap_timeout(transfer
 
 
 @pytest.mark.parametrize("tp", [1, 2])
+def test_an_abort_before_its_request_leaves_it_to_the_bootstrap_timeout(
+    sgl, transfer, tp
+):
+    fail = _until_failed(_send)
+
+    def prefill(side):
+        if side.rt.now >= HOP:  # the abort's arrival, taken before the request
+            fail(side)
+
+    def decode(side):
+        if not side.log:
+            side.legs = [sgl.kv.Receiver(m, "addr", ROOM) for m in side.managers]
+            for leg in side.legs:
+                leg.init(0)  # and it never asks for the pages
+                leg.ensure_abort_notified(force_arm=True)
+        safe = all(m.is_abort_release_safe(ROOM, tp) for m in side.managers)
+        side.log.append((side.rt.now, safe))
+        return INF
+
+    p, d = transfer(prefill, decode, tp=tp)
+    assert p.log == [(HOP, Poll.Bootstrapping), (HOP + BOOTSTRAP_S, Poll.Failed)]
+    reason = f"Request {ROOM} timed out after 300.0s in KVPoll.Bootstrapping"
+    assert p.failed == (HOP + BOOTSTRAP_S, [reason] * tp)
+    assert not any(mgr.status or mgr.waits for mgr in p.managers)
+    assert d.times(True)[0] == 2 * HOP  # acknowledged as it came
+
+
+@pytest.mark.parametrize("tp", [1, 2])
 def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(sgl, transfer, tp):
     asked = 8.0  # the receivers are ready from 0, and ask for the pages now
 
