@@ -1223,7 +1223,8 @@ from `KVConnectorBase_V1`, which rewrites the scheduler half and its parameters.
 registers a `HookRegistry` AROUND of `sglang.srt.disaggregation.utils.get_kv_class`,
 the one place SGLang maps a backend to its classes. It returns Compass's Manager, Sender,
 Receiver and bootstrap server for `mooncake`; a server started with another backend is
-refused by name before it does any work. `_propagate_patch` rebinds the from-imports in `prefill.py`, `decode.py` and `managers/disagg_service.py`.
+refused by name before it does any work. `_propagate_patch` rebinds the from-imports in
+`prefill.py`, `decode.py` and `managers/disagg_service.py`.
 
 *What stands in for bootstrap.* Prefill's `start_disagg_service` builds the backend's
 bootstrap server from `get_kv_class`; Compass's takes the host and port and binds and
