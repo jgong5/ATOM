@@ -1600,6 +1600,31 @@ the traced store of its own. `fit ops` prices both leaves over their message byt
 as any collective. The EP8 cells' grade is
 [#3409](https://github.com/jgong5/ATOM/issues/3409)'s.
 
+### DeepSeek-V4.1-Flash DPA4's routed experts at their live reach
+
+DeepSeek-V4.1-Flash's Cell A v2 D configuration (DPA4, DSpark at 5 drafts) runs its MoE
+over TP 4 with EP off, so aiter's fused MoE takes no expert mask, and its target's and its
+drafter's MoE layers route apart: 384 experts at top-6, 128 at top-3. Its decode points of
+that leaf draw at V4.1 DPA4's reach table:
+
+```
+compass measure ops --plan RECORD... --reach scripts/compass/reach/deepseek-v4.1-flash-dpa4.json \
+  --llc-mib 256 --gpu G --store S --out O -- <Cell A v2's D arguments> --enforce-eager --level 0
+```
+
+The table states both routings' decode bins of real routed rows, read from two ungraded
+captures at the graded cells' arguments, prompt set and client, c8's and c128's, each
+with #5075's routing probe; its `measured` names each capture's tree, run and prompt set
+and each script's sha256 ([#5431](https://github.com/jgong5/ATOM/issues/5431)). A
+target's decode point of the fused MoE draws its ids within one pool of the layer's
+experts sized to its bin, keyed apart from a uniform point; a drafter's draws so only at a
+point stating its real rows (`decode B=<rung> R=<rows>`), its pass's rows past its real
+requests' routed to no expert. A routing's `uniform` lists the rungs where uniform ids read
+nearer the captures' replayed ids than the pooled draw: those rungs, prefill points, the
+other leaves and a run given no table draw uniformly at today's keys
+(`compass/engines/atom/bench/routing.py::Reach`). A table of another model, EP width or
+drafts, or stating a routing the run's MoE layers do not take, refuses the run.
+
 ### The inter-node link — `rdma_link.py`
 
 `rdma_link.py` times Mooncake writes from 005's GPUs into 013's over the

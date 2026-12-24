@@ -1520,6 +1520,8 @@ class Stub:
         self.shared = self.topk.get("topk_ids")
         # a point's real MoE rows, its ranks and the rows its MoE runs (`point`)
         self.loads, self.real = [], None
+        # a drafter's real requests and the sequences its pass runs (`_pads`)
+        self.requests = None
         # the reach table `REACH` names, the point's leaves drawn at it and
         # what the leaf timed last drew there (`_route`)
         self.reach_table, self.pooled, self.drawn = (
@@ -1996,9 +1998,8 @@ class Stub:
         if shape.real is not None:  # its MoE rows past the real ones are pad rows
             dp = self.alone or self.runner.config.parallel_config.data_parallel_size
             moe = shape.gathered or dp * shape.tokens * (drafts + 1)
-            # and a drafter's pass rows past its real requests' (`_pads`)
-            requests = -(-shape.real // (drafts + 1))
-            self.real = shape.real, dp, moe, requests, dp * shape.seqs
+            self.real = shape.real, dp, moe
+            self.requests = -(-shape.real // (drafts + 1)), dp * shape.seqs
             if dp == 1:  # one rank's batch holds its real rows, padded to the
                 # rung: as few rows as hold them, each verifying its drafts
                 batch = shape._replace(tokens=-(-shape.real // (drafts + 1)))
@@ -2758,8 +2759,9 @@ class Stub:
         as many each as its pass runs a request, spread so."""
         if not self.real:
             return None
-        real, dp, moe, requests, seqs = self.real
+        real, dp, moe = self.real
         if drafted:
+            requests, seqs = self.requests
             per, left = divmod(rows, seqs)
             if left:
                 raise ValueError(
