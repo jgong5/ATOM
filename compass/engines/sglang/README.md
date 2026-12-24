@@ -96,9 +96,8 @@ run file states:
 Both servers read the one run file, and each takes its side from
 `--disaggregation-mode`. On two hosts, `ATOM_COMPASS_CLOCK_ENDPOINT` names the
 authority's endpoint at an address both servers, the router and the benchmark
-client reach. The KV messages do not use the bootstrap port. A prefill
-server's DP
-controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
+client reach. The KV messages do not use the bootstrap port. A prefill server's
+DP controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
 decode server's by round robin. `/health` and `/server_info`, which `atomesh`
 reads as it registers a server, answer without asking the schedulers, so
 `/server_info`'s `internal_states` is empty.
