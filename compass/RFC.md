@@ -292,21 +292,26 @@ with the adapter or with serving, even where its subject is the clock or the roo
 is why the first two have few tests for their size.
 
 **How the cut was checked.** We made the cut with a script and built five trees: ATOM's main
-at `cb55b491b` with the first pull request, then with the first two, and so on. In each
-tree we ran the test files that its last pull request brings, each in a process of its own,
-with no GPU visible. Every file that the
-[appendix](#appendix-the-test-files-of-each-pull-request) leaves unmarked passes there as it
-stands, with two exceptions that hold on the commit above too:
+at `cb55b491b` with the first pull request, then with the first two, and so on. In each tree
+we ran the test files that its last pull request brings, each in a process of its own, with no
+GPU visible. A helper borrowed from a later test file was not yet in a shared fixture module:
+it stood in a small file under the later file's name. Every case that stays passes, with these
+exceptions:
 
-- `test_kv_budget_engine.py` skips where no GPU driver is found, so it did not run.
-- `test_pp_send_parts.py` leaves a stand-in module behind, and the suite's own check reports it
-  when the file runs alone. So do four marked files, which the appendix names. The development
-  branch fixes them before the cut.
+- These files are to be rewritten, and the rewrites are not made yet: `test_artifact_store.py`
+  in pull request 3; `test_memory_check.py` and `test_registry.py` in 4;
+  `test_drive_identity.py`, `test_drive_run.py`, `test_drive_runfile.py` and `test_tp_slice.py`
+  in 5.
+- `test_kv_budget_engine.py`, `test_cctraces_sim_smoke.py` and one case of `test_drive_gpu.py`
+  skip where no GPU driver is found, so they did not run.
+- Two cases of `test_loop_post_order.py` are marked as expected to fail, and they do.
+- `test_pp_launch_send.py`, `test_pp_recv_wake.py`, `test_pp_send_allgather.py`,
+  `test_pp_send_parts.py` and `test_pp_stream_holds.py` each leave a stand-in module behind.
+  Their cases pass, and the suite's own check reports the module when the file runs alone. The
+  development branch fixes them before the cut.
 
-The mark on any other file says what changes in it. Seven files are to be rewritten, and those
-rewrites are not made yet. In the rest of the marked files, every case that stays passes. ATOM's
-own tests that name an edited ATOM module pass in the fourth tree as they do in the third, with
-the updates listed below.
+ATOM's own tests that name an edited ATOM module pass in the fourth tree as they do in the
+third, with the updates listed below.
 
 **How the lines were counted.** The numbers are the lines that each of those trees adds to
 the one before, rounded to the hundred. Comments, data files and fixtures are included. A
@@ -329,8 +334,12 @@ The cut is an edit, not a copy. These are the edits the assignment assumes:
 - **Tests on later stages' data.** Some test files have a stage-1 subject but use a fitted
   law, an operator graph or another later module as sample data. They are rewritten on the
   data of the pull requests so far.
-- **Shared test helpers.** Helpers that one test file borrows from a later one move to shared
-  fixture modules.
+- **Other test files.** A test file comes as it stands on the development branch, except for
+  three edits and the import that pull request 3 names below. A case that needs something its
+  tree lacks is left out, and comes back with it: a later pull request or stage, a device that
+  stage 1 does not bring, or the vLLM and SGLang adapters. A helper that a test borrows from a
+  later test file moves to a shared fixture module, and both files import it from there. A
+  table or a sample covers only what the tree holds.
 - **Shared files.** Two of ATOM's files are edited by several pull requests, each bringing its part:
 
   | Part | Pull request |
@@ -447,9 +456,9 @@ Thirteen of ATOM's own tests are updated for these edits, all under `tests/`:
 `test_pp_kv_status.py`, `test_prefix_block_hashes.py`, `test_process_env_rule.py`,
 `test_scheduler_metrics.py` and `test_segment_tokenizer.py`.
 
-Our branch edits more files under `atom/` that stage 1 runs without: the KV transfer code of
-stage 2, the capture hook of stage 4, and engine, model and kernel changes that are not part
-of Compass.
+Our branch edits more files under `atom/` that stage 1 runs without: the KV transfer code and
+the router in `atom/mesh/`, both of stage 2; `atom/benchmarks/results/metadata.py`, of stage 3;
+the capture hook of stage 4; and engine, model and kernel changes that are not part of Compass.
 
 This is the only pull request that edits ATOM's own source, and so the one that most needs
 ATOM's maintainers. Without a run file the hooks install nothing, and a real server keeps
@@ -501,39 +510,20 @@ requires a probe.
 
 ## Appendix: the test files of each pull request
 
-
-The paths are under `tests/compass/`. A file with no mark comes unedited. One that takes its
-cases from the files present may run fewer of them than on the development branch. A mark says
-what changes in the file:
-
-- `*`: no case goes. A helper that the file borrows from a later one moves to a shared fixture
-  module, or a table or helper in it covers only what the pull requests so far bring.
-- `+`: rewritten on the data and modules of the pull requests so far.
-- `-` with a suffix: the cases that need something later are left out, and come back with it.
-  Its borrowed helpers move as for `*`. The suffix names what those cases need:
-  - `2`, `3` or `4`: that stage
-  - `p`: a later pull request of stage 1. This is the fourth for the `--pp` cases of
-    `test_measure_device.py` and `test_fit_device.py`, and the fifth for the one case of
-    `test_meta_build_device.py`, which starts a server. `test_fit_device.py` also takes the
-    MI308X file as its sample where it took one that stage 1 does not bring
-  - `d`: a device whose files stage 1 does not bring
-  - `v`: the vLLM and SGLang adapters
-
-`test_pp_send_parts.py`, `test_pp_launch_send.py`, `test_pp_recv_wake.py`,
-`test_pp_send_allgather.py` and `test_pp_stream_holds.py` are the five that leave a stand-in
-module behind when they run alone.
+The paths are under `tests/compass/`. The edits listed under
+[Stage 1 as pull requests](#stage-1-as-pull-requests) apply to them.
 
 Pull request 1:
 
 ```text
-clock/__init__.py clock/deployments.py* clock/test_ca_select.py-2
-clock/test_clock_transport_socket.py-2 clock/test_clock_transport_threads.py
-clock/test_grant_scan.py-2 clock/test_lbts_in_place.py clock/test_member_ceiling.py
-clock/test_pdes_protocol.py core/test_channels_hops.py-2v core/test_datetime_shim.py
-core/test_hooks.py core/test_observers.py core/test_shared_sockets.py* core/test_time_shim.py
-test_batch_longest_under_gil_token.py test_ca_calls_hold_no_lock.py test_carriers.py-2
+clock/__init__.py clock/deployments.py clock/test_ca_select.py
+clock/test_clock_transport_socket.py clock/test_clock_transport_threads.py
+clock/test_grant_scan.py clock/test_lbts_in_place.py clock/test_member_ceiling.py
+clock/test_pdes_protocol.py core/test_channels_hops.py core/test_datetime_shim.py
+core/test_hooks.py core/test_observers.py core/test_shared_sockets.py core/test_time_shim.py
+test_batch_longest_under_gil_token.py test_ca_calls_hold_no_lock.py test_carriers.py
 test_clock_lp_identity.py test_clock_order_across_processes.py test_layers.py
-test_lp_id_one_per_name.py test_relay_carrier.py-2 test_switches.py-2
+test_lp_id_one_per_name.py test_relay_carrier.py test_switches.py
 test_tokenizer_batch_longest.py test_tokenizer_gil.py test_tokenizer_gil_token.py
 ```
 
@@ -541,92 +531,92 @@ Pull request 2:
 
 ```text
 qwen3_5_27b_config.json test_backend_interface.py test_backend_kv_geometry.py
-test_backend_provenance.py-4 test_backend_resolver.py test_backend_step_cost.py-4
-test_backend_step_roofline_glm5_next.py* test_backend_step_stub.py test_cost_work_moves.py-4
-test_moe_gather_pad_rows.py-4 test_pipeline_minimum.py test_pp_kv_shard_key.py
-test_spec_bands.py test_spec_layers.py-2d test_spec_origin.py* test_spec_ranks.py
-test_spec_roofline_fields.py* test_spec_scale_up.py* test_work.py*
+test_backend_provenance.py test_backend_resolver.py test_backend_step_cost.py
+test_backend_step_roofline_glm5_next.py test_backend_step_stub.py test_cost_work_moves.py
+test_moe_gather_pad_rows.py test_pipeline_minimum.py test_pp_kv_shard_key.py
+test_spec_bands.py test_spec_layers.py test_spec_origin.py test_spec_ranks.py
+test_spec_roofline_fields.py test_spec_scale_up.py test_work.py
 ```
 
 Pull request 3:
 
 ```text
-platforms.py test_artifact_invalidation.py test_artifact_store.py+ test_carried_match.py
-test_fit_device.py-p test_measure_device.py-p test_memory_compare.py* test_memory_method.py*
+platforms.py test_artifact_invalidation.py test_artifact_store.py test_carried_match.py
+test_fit_device.py test_measure_device.py test_memory_compare.py test_memory_method.py
 test_probe_device.py test_records.py test_refusal.py test_spec_schema.py
 ```
 
 Pull request 4:
 
 ```text
-clock/test_channels.py-2 clock/test_cheaper_clock_paths.py clock/test_client_runs.py-2
+clock/test_channels.py clock/test_cheaper_clock_paths.py clock/test_client_runs.py
 clock/test_clock_transport.py clock/test_grant_rule.py clock/test_lp_runtime.py
-clock/test_m31_clock.py-2 clock/test_member_join.py clock/test_observability.py
-clock/test_path_rounding.py-2 clock/test_wrappers.py-2 clock_source.py core/test_loop_parts.py
+clock/test_m31_clock.py clock/test_member_join.py clock/test_observability.py
+clock/test_path_rounding.py clock/test_wrappers.py clock_source.py core/test_loop_parts.py
 core/test_loop_split.py core/test_zmq_shim_asyncio.py core/test_zmq_shim_multipart.py
 core/test_zmq_shim_sndmore.py core/topology_base.json.xz deepseek_v3_config.json
 deepseek_v4_pro_config.json glm5_3_flash_config.json gpt_oss_120b_config.json
-kimi_k3_config.json mimo_v2_flash_config.json process_env_writes.py* qwen3_0_6b_config.json
+kimi_k3_config.json mimo_v2_flash_config.json process_env_writes.py qwen3_0_6b_config.json
 qwen3_5_0_8b_config.json qwen3_8_flash_next_config.json qwen3_next_80b_a3b_config.json
-runner/test_one_blas_thread.py set_iteration.py test_admission_e.py-3 test_atom_clock_modules.py
-test_backend_step_roofline.py-3 test_backend_step_roofline_dpa_prefill.py
-test_backend_step_roofline_dsa.py-4 test_backend_step_roofline_kda.py*
-test_backend_step_roofline_mla.py test_backend_step_roofline_mla_dcp.py-4
-test_backend_step_roofline_pcp.py-3 test_backend_step_roofline_qwen38.py
-test_backend_step_roofline_v4.py-4 test_backend_step_roofline_v41.py-3d test_channel_sites.py-v
-test_client_run_summary.py* test_clock_scan.py test_clock_source_lint.py
-test_compass_event_loop.py-23 test_cost_backend_install.py test_detok_station.py
-test_doorbell.py test_dp_park.py-2 test_dp_slice.py-3 test_draft_after_exit.py-3
-test_engine_adapter.py-2 test_engine_clock_refusals.py test_fe_fastpaths.py
-test_feature_providers.py-3 test_filler_tokens.py test_group_waited_seconds.py-4
-test_host_device_recurrence.py-3 test_http_admit.py test_idle_engine_waits_for_input.py
-test_key_kernel_switches.py test_kv_budget.py-3 test_kv_budget_engine.py test_launch_short.py-3
-test_loop_post_order.py test_m31_pp.py-23 test_memory_check.py+ test_memory_readings.py
-test_meta_build_device.py-p test_meta_build_patches_together.py test_meta_build_tp_gather.py
-test_mono_projection.py-3 test_mono_route.py test_mono_run_plan.py test_mtp_prepare_split.py-3
-test_pp_carriers.py-3 test_pp_drafter.py-2 test_pp_frames_retire.py* test_pp_launch_once.py-3
-test_pp_launch_send.py* test_pp_recv_wake.py-3 test_pp_send.py test_pp_send_allgather.py-3
-test_pp_stage_idle.py test_pp_stages.py-3 test_pp_store_hand_in.py test_pp_stream_holds.py*
+runner/test_one_blas_thread.py set_iteration.py test_admission_e.py test_atom_clock_modules.py
+test_backend_step_roofline.py test_backend_step_roofline_dpa_prefill.py
+test_backend_step_roofline_dsa.py test_backend_step_roofline_kda.py
+test_backend_step_roofline_mla.py test_backend_step_roofline_mla_dcp.py
+test_backend_step_roofline_pcp.py test_backend_step_roofline_qwen38.py
+test_backend_step_roofline_v4.py test_backend_step_roofline_v41.py test_channel_sites.py
+test_client_run_summary.py test_clock_scan.py test_clock_source_lint.py
+test_compass_event_loop.py test_cost_backend_install.py test_detok_station.py
+test_doorbell.py test_dp_park.py test_dp_slice.py test_draft_after_exit.py
+test_engine_adapter.py test_engine_clock_refusals.py test_fe_fastpaths.py
+test_feature_providers.py test_filler_tokens.py test_group_waited_seconds.py
+test_host_device_recurrence.py test_http_admit.py test_idle_engine_waits_for_input.py
+test_key_kernel_switches.py test_kv_budget.py test_kv_budget_engine.py test_launch_short.py
+test_loop_post_order.py test_m31_pp.py test_memory_check.py test_memory_readings.py
+test_meta_build_device.py test_meta_build_patches_together.py test_meta_build_tp_gather.py
+test_mono_projection.py test_mono_route.py test_mono_run_plan.py test_mtp_prepare_split.py
+test_pp_carriers.py test_pp_drafter.py test_pp_frames_retire.py test_pp_launch_once.py
+test_pp_launch_send.py test_pp_recv_wake.py test_pp_send.py test_pp_send_allgather.py
+test_pp_stage_idle.py test_pp_stages.py test_pp_store_hand_in.py test_pp_stream_holds.py
 test_prefill_delayer_clock.py test_prompt_ids_reach_the_sequence_as_an_array.py
-test_refused_bootstraps.py test_refused_serving_forms.py-2 test_registry.py+
-test_run_modules_dspark_draft.py test_run_modules_dspark_v4.py test_run_modules_eagle3.py*
+test_refused_bootstraps.py test_refused_serving_forms.py test_registry.py
+test_run_modules_dspark_draft.py test_run_modules_dspark_v4.py test_run_modules_eagle3.py
 test_run_modules_fp4.py test_run_modules_glm5_next.py test_run_modules_gpt_oss.py
-test_run_modules_kimi_k3.py test_run_modules_mega.py test_run_modules_mtp.py*
-test_run_modules_mtp_next.py* test_run_refusal_summary.py-34 test_run_speculative_summary.py*
+test_run_modules_kimi_k3.py test_run_modules_mega.py test_run_modules_mtp.py
+test_run_modules_mtp_next.py test_run_refusal_summary.py test_run_speculative_summary.py
 test_run_summary_identity.py test_run_summary_wall.py test_runner_control_refusals.py
-test_runner_dynamic_chunking.py test_runner_eplb_unbuilt.py test_runner_no_device.py-d
-test_runner_non_allocating.py* test_runner_projection.py test_send_floor_settle.py
-test_served_tokenizer.py-3 test_serving_clock_reads.py test_set_iteration_lint.py-2
-test_spec_vendor.py-d test_status_deferred.py-3 test_step_loop_hooks.py-3
-test_stop_between_client_runs.py test_summary_on_early_end.py test_token_ids.py*
-test_tokenizer_station.py test_weights_meta_build.py*
+test_runner_dynamic_chunking.py test_runner_eplb_unbuilt.py test_runner_no_device.py
+test_runner_non_allocating.py test_runner_projection.py test_send_floor_settle.py
+test_served_tokenizer.py test_serving_clock_reads.py test_set_iteration_lint.py
+test_spec_vendor.py test_status_deferred.py test_step_loop_hooks.py
+test_stop_between_client_runs.py test_summary_on_early_end.py test_token_ids.py
+test_tokenizer_station.py test_weights_meta_build.py
 ```
 
 Pull request 5:
 
 ```text
 core/recording_step_table_client_run_0.txt core/recording_step_table_end.txt
-core/test_recording.py core/test_topology.py-2 held_ports.py muse_spark_open_config.json
-on_arch_apart.py test_aiperf_offline_switches.py-3 test_cctraces_sim_compass_run.py*
-test_cctraces_sim_compiled_cache.py test_cctraces_sim_no_export.py test_cctraces_sim_smoke.py*
-test_cctraces_sim_triton_cache.py test_cctraces_sim_wait.py test_check_fp8_arch.py-3
-test_client_runs_slice.py test_cohosted_frontend_clock.py test_compass_cli.py-3
-test_declared_arch_prebuilt.py-d test_dp_member_step_end.py-3 test_dp_step_max.py
-test_drive_gpu.py-3 test_drive_grpc_port.py-3 test_drive_identity.py+ test_drive_run.py+
-test_drive_runfile.py+ test_drive_serve.py-34 test_eager_decode_beside_prefill.py-3
+core/test_recording.py core/test_topology.py held_ports.py muse_spark_open_config.json
+on_arch_apart.py test_aiperf_offline_switches.py test_cctraces_sim_compass_run.py
+test_cctraces_sim_compiled_cache.py test_cctraces_sim_no_export.py test_cctraces_sim_smoke.py
+test_cctraces_sim_triton_cache.py test_cctraces_sim_wait.py test_check_fp8_arch.py
+test_client_runs_slice.py test_cohosted_frontend_clock.py test_compass_cli.py
+test_declared_arch_prebuilt.py test_dp_member_step_end.py test_dp_step_max.py
+test_drive_gpu.py test_drive_grpc_port.py test_drive_identity.py test_drive_run.py
+test_drive_runfile.py test_drive_serve.py test_eager_decode_beside_prefill.py
 test_fractional_acceptance.py test_gc_threshold.py test_harness_aiperf_start.py
 test_harness_pacing.py test_harness_start_method.py test_harness_timesource.py
-test_harness_traffic_lp.py-2 test_harness_transport.py test_held_ports.py
-test_key_index_cache_dtype.py-34 test_measure_memory.py-3 test_meta_build_qwen38_ep.py
-test_meta_build_qwen38_ple.py test_meta_build_shared_mxfp8.py test_moe_empty_dummies.py-4
-test_moe_gather_rows.py test_moe_tmoe_binding.py test_page_bound_reading.py-3
-test_parity_client_run.py-3 test_pp_send_parts.py test_preflight_gfx1250.py
-test_process_group_lp.py test_refused_step_continues.py-3 test_run_check_side.py-3
-test_run_modules_muse_spark.py test_runner_gpu_forward.py-3 test_runner_prefill_buckets.py
-test_runner_rpc_surface.py-3 test_runner_step_semantics.py test_shard_headers.py-2
+test_harness_traffic_lp.py test_harness_transport.py test_held_ports.py
+test_key_index_cache_dtype.py test_measure_memory.py test_meta_build_qwen38_ep.py
+test_meta_build_qwen38_ple.py test_meta_build_shared_mxfp8.py test_moe_empty_dummies.py
+test_moe_gather_rows.py test_moe_tmoe_binding.py test_page_bound_reading.py
+test_parity_client_run.py test_pp_send_parts.py test_preflight_gfx1250.py
+test_process_group_lp.py test_refused_step_continues.py test_run_check_side.py
+test_run_modules_muse_spark.py test_runner_gpu_forward.py test_runner_prefill_buckets.py
+test_runner_rpc_surface.py test_runner_step_semantics.py test_shard_headers.py
 test_shm_collectives.py test_sim_glm_build.py test_sim_kimi_dcp_build.py
-test_simulated_spawn_arch.py* test_speculative_step.py-3 test_stage_price.py*
-test_standalone_sh.py test_start_model_beside_send_order.py test_stopped_server.py-3
-test_tbo_forward_mode.py test_tp_slice.py+ test_traffic_credit.py test_vertical_slice.py-3
-test_wide_local_grants.py-2
+test_simulated_spawn_arch.py test_speculative_step.py test_stage_price.py
+test_standalone_sh.py test_start_model_beside_send_order.py test_stopped_server.py
+test_tbo_forward_mode.py test_tp_slice.py test_traffic_credit.py test_vertical_slice.py
+test_wide_local_grants.py
 ```
