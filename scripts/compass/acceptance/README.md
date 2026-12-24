@@ -113,8 +113,6 @@ docker run --rm --ulimit nofile=65536:65536 -e ATOMESH_VERSION -e ATOMESH_COMMIT
 unzip <dir>/*.whl -d <dir>/whl && chmod +x <dir>/whl/atomesh-*.data/scripts/atomesh
 ```
 
-`mvp_compare.sh` does not take `pd`.
-
 ## `mvp_compare.sh vllm|sglang tp1|tp2|dp2`
 
 ```
@@ -150,6 +148,63 @@ vLLM forward past 40960 positions faults the GPU. `TRACES`, `SESSIONS`,
 `DURATION_S` and `WAIT_S` are `mvp.sh`'s. `OUT` (default a new temporary
 directory) gets `sim`, `mvp.sh`'s output, and `real`, the real run's directory
 with its logs and aiperf's artifacts.
+
+### `mvp_compare.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
+
+```
+GPUS=0,1,2,3 ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/mvp_compare.sh vllm pd
+GPUS=0,1,2 ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/mvp_compare.sh sglang pd dp1dp2
+```
+
+The same comparison of `mvp.sh`'s prefill and decode servers behind atomesh.
+Without the third argument the four layouts run in turn, each into
+`OUT/<layout>` and with its own table and `MVP_COMPARE_RC` line, and the script
+exits 0 only when all four do. The real servers take `mvp.sh`'s flags for the
+layout without the simulated worker, and the real vLLM pair moves its KV by
+MoRI-IO's RDMA read.
+
+`GPUS` names prefill's GPUs, then decode's: two for `tp1`, three for `dp1dp2`,
+four for `tp2`, `dp2` or all four layouts. The two servers share none, and GPUs
+past a layout's count stay idle. `ATOMESH` is `mvp.sh`'s.
+
+The real pair's container is `<MVP_CONTAINER>_pd_gpu`, apart from the one of
+the other configs since it also takes the host's network and IPC,
+`/dev/infiniband`, `IPC_LOCK` and unlimited locked memory. One already present
+is reused as it is: remove it after a change to `MVP_RUN_ARGS` or to the
+engine's `compass` branch.
+
+The real pair is warmed through atomesh before aiperf starts, until every DP
+rank of the pair has taken every warm-up prompt, so that no kernel is built in
+a measured request. vLLM's pair takes longer prompts beside the three above,
+one for each kernel its attention builds by context length. No chat prompt
+starts with a warm-up prompt, so none is a prefix hit of one.
+
+A server or router that leaves before the pair is up fails the run, which names
+it and its exit code. One that hangs, as vLLM does on a port already taken,
+fails it after `WAIT_S`, named too.
+
+**What a host needs to serve** goes in two word lists, which every config takes:
+
+- `MVP_RUN_ARGS`, added to `docker run` when a container is made, such as
+  the mount of a NIC's user-space driver or an environment variable;
+- `MVP_SERVER_ARGS`, added to the real servers' flags alone, after the script's
+  own.
+
+For example, some NICs register no memory region that spans two of the GPU's
+allocation blocks, and split a transfer only when told to. There a vLLM pair
+needs a KV pool that fits one block, and MoRI-IO's chunking:
+
+```
+export MVP_RUN_ARGS="-v <driver file>:<driver file>:ro -v <driver library>:<its path in the image>:ro \
+  -e MORI_IO_ENABLE_CHUNKING=1 -e MORI_IO_CHUNK_BYTES=8192 -e MORI_IO_MAX_CHUNKS=4096 \
+  -e PYTORCH_ALLOC_CONF=roundup_power2_divisions:2"
+export MVP_SERVER_ARGS="--kv-cache-memory-bytes 17179869184 --max-model-len 114688"
+```
+
+The simulated pair keeps `mvp.sh`'s KV pool and context whatever
+`MVP_SERVER_ARGS` says. That is a fair comparison only while the load fits both
+pools: at the default `SESSIONS` and `DURATION_S` the requests take about 89
+thousand tokens together, and the 16 GiB above hold 116 thousand at TP1.
 
 ## `roofline_nogpu.sh [--device D]`
 
