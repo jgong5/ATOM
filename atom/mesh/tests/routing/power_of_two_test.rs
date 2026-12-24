@@ -68,13 +68,10 @@ mod power_of_two_tests {
         let mut config = TestRouterConfig::power_of_two(3601);
         // The default preparation pool scales with the host's CPUs (2 threads
         // and 20 queue slots on 4 CPUs), which would turn some of the 30
-        // concurrent requests below into 503s; fix it so they all fit. They wait on
-        // those 2 threads, so on a busy host the default 250 ms queue wait turns
-        // some into 504s; allow the whole preparation deadline.
+        // concurrent requests below into 503s; fix it so they all fit.
         config.prepare_pool = PreparePoolConfig {
             workers: Some(2),
             queue_capacity: Some(64),
-            queue_timeout_ms: PreparePoolConfig::default().prepare_timeout_ms,
             ..PreparePoolConfig::default()
         };
 
