@@ -89,7 +89,7 @@ def law(tmp_path, name: str, at: dict, host=False) -> str:
 def test_a_folded_entry_composes_each_rate_over_its_datasheet_peak(
     nodes, tmp_path  # noqa: F811
 ):
-    token, _ = nodes("crs005", "0,1")  # no MXFP4 GEMM runs there
+    token, _ = nodes("host-b", "0,1")  # no MXFP4 GEMM runs there
     entry = fit(tmp_path, token)
 
     machine = compose("mi355x", ArtifactStore(tmp_path / "store"), "disabled")
@@ -115,7 +115,7 @@ def test_a_folded_entry_composes_each_rate_over_its_datasheet_peak(
 def test_an_assumed_entry_composes_its_ratios_on_its_own_datasheet(
     nodes, tmp_path  # noqa: F811
 ):
-    token, _ = nodes("mi355-gpu-40", "0,1")
+    token, _ = nodes("host-a", "0,1")
     source = fit(tmp_path, token)
     fit(
         tmp_path,
