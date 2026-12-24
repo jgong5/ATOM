@@ -21,6 +21,10 @@
 # The fourth, .compass-select, lets gate_cpu.sh select with the map
 # COMPASS_GATE_SELECT names: the map's commit, HEAD, whether the first is an
 # ancestor of the second, and the diff between them; or empty.
+# The fifth, .compass-router, lets router_binary accept an atomesh built at
+# another commit from the same router source: HEAD, then the git ids of
+# atom/mesh and the protos its build.rs compiles, in the order build.rs embeds
+# them; HEAD alone where the tree lacks one of them.
 #
 # Usage: snapshot.sh [<output-dir>]   (default: the current directory)
 #
@@ -97,11 +101,16 @@ if [ -n "${COMPASS_GATE_SELECT:-}" ]; then
         exit 93
     }
 fi
+ROUTER=$(git -C "$ROOT" rev-parse HEAD HEAD:atom/mesh \
+    HEAD:atom/model_engine/zmq_protocol/engine_v1.proto \
+    HEAD:atom/entrypoints/grpc/atom_grpc.proto 2>/dev/null) || ROUTER=$SHA
+printf '%s\n' "${ROUTER//$'\n'/ }" >"$STAGE/ATOM/.compass-router"
 
 git -C "$ROOT" archive --format=tar --prefix=ATOM/ HEAD >"$TAR"
 tar -rf "$TAR" -C "$STAGE" ATOM/.compass-commit ATOM/.compass-changed
 tar -rf "$TAR" -C "$STAGE" ATOM/.compass-gpu-carry
 tar -rf "$TAR" -C "$STAGE" ATOM/.compass-select
+tar -rf "$TAR" -C "$STAGE" ATOM/.compass-router
 
 printf 'wrote %s\n' "$TAR"
 printf '  commit:  %s\n' "$SHA"

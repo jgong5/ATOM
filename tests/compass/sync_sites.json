@@ -6961,14 +6961,14 @@
    "mechanism_why": "called before any LP starts, by a launcher writing a run file with a router LP or by the GPU gate checking the router binary its tests start; neither is an LP, so no simulated time passes in it"
   },
   {
-   "id": "compass/engines/atom/run/__init__.py::router_binary::subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", \".\"], capture_output=True, text=True, check=False, )::subprocess_wait#0",
+   "id": "compass/engines/atom/run/__init__.py::router_binary::subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", *source], capture_output=True, text=True, check=False, )::subprocess_wait#0",
    "file": "compass/engines/atom/run/__init__.py",
    "symbol": "router_binary",
    "call": "subprocess.run",
-   "expr": "subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", \".\"], capture_output=True, text=True, check=False, )",
+   "expr": "subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", *source], capture_output=True, text=True, check=False, )",
    "shape": "subprocess_wait",
    "peer": "process",
-   "why": "runs `git diff --quiet`, with no bound, between the router binary's commit and the tree's atom/mesh, so a binary built from other router source is refused; a stamped snapshot compares commits instead",
+   "why": "runs `git diff --quiet`, with no bound, between the router binary's commit and the tree's atom/mesh and the protos its build compiles, so a binary built from other router source is refused; a stamped snapshot compares commits, or the git ids of that source, instead",
    "mechanism": "K9",
    "mechanism_why": "called before any LP starts, by a launcher writing a run file with a router LP or by the GPU gate checking the router binary its tests start; neither is an LP, so no simulated time passes in it"
   },

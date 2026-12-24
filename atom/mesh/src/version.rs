@@ -14,6 +14,7 @@ pub const BUILD_TIME: &str = build_env!(BUILD_TIME);
 pub const GIT_BRANCH: &str = build_env!(GIT_BRANCH);
 pub const GIT_COMMIT: &str = build_env!(GIT_COMMIT);
 pub const GIT_STATUS: &str = build_env!(GIT_STATUS);
+pub const GIT_SOURCE: &str = build_env!(GIT_SOURCE);
 pub const RUSTC_VERSION: &str = build_env!(RUSTC_VERSION);
 pub const CARGO_VERSION: &str = build_env!(CARGO_VERSION);
 pub const TARGET_TRIPLE: &str = build_env!(TARGET_TRIPLE);
@@ -45,7 +46,8 @@ Build Information:\n\
 Version Control:\n\
   Git Branch: {}\n\
   Git Commit: {}\n\
-  Git Status: {}\n\n\
+  Git Status: {}\n\
+  Git Source: {}\n\n\
 Compiler:\n\
   {}\n\
   {}",
@@ -56,6 +58,7 @@ Compiler:\n\
         GIT_BRANCH,
         GIT_COMMIT,
         GIT_STATUS,
+        GIT_SOURCE,
         RUSTC_VERSION,
         CARGO_VERSION
     )
