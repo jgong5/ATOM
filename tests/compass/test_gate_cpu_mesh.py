@@ -87,13 +87,13 @@ TIMED = """#!/bin/sh
 echo "$(date +%s%N) start $$ $(pwd -P) $*" >> "$0.log"
 case "$1" in
 build) sleep 1;;
-test) for i in $(seq 300); do [ -e "$0.asked" ] && break; sleep 0.1; done; sleep 2;;
+test) for i in $(seq 300); do [ -e asked ] && break; sleep 0.1; done; sleep 2;;
 esac
 echo "$(date +%s%N) end $$" >> "$0.log"
 """
 BUILD = """import subprocess
 def test_{name}():
-    open({asked!r}, "w").close()
+    open({cwd!r} + "/asked", "w").close()
     subprocess.run(["cargo", "build", "{name}"], cwd={cwd!r}, check=True)
 """
 
@@ -101,17 +101,16 @@ def test_{name}():
 def test_two_shards_never_run_cargo_in_atom_mesh_at_once(tmp_path):
     # test_a.py and test_b.py start in two shards at once and build in
     # atom/mesh; test_c.py, after test_a.py in the first shard, builds elsewhere.
-    # The gate's `cargo test` runs on for 2 s after one of them asks for cargo: a
-    # slower host can hide a run that skips the lock, never fail one that takes it.
+    # The gate's `cargo test` runs on for 2 s after test_a.py or test_b.py asks for
+    # cargo: a slower host can hide a run that skips the lock, never fail one that
+    # takes it.
     root = _tree(tmp_path / "ATOM", stamped=True)
     mesh = root / "atom" / "mesh"
     mesh.mkdir(parents=True)
     (mesh / "Cargo.toml").write_text("")
     (root / "tests" / "compass").mkdir()
     for name, cwd in (("a", mesh), ("b", mesh), ("c", tmp_path)):
-        test = BUILD.format(
-            name=name, cwd=str(cwd), asked=f"{tmp_path}/bin/cargo.asked"
-        )
+        test = BUILD.format(name=name, cwd=str(cwd))
         (root / "tests" / "compass" / f"test_{name}.py").write_text(test)
     cargo = tmp_path / "bin" / "cargo"
     cargo.parent.mkdir()
