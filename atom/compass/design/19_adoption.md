@@ -3233,7 +3233,13 @@ throughput per GPU) and the cap of 12 points; this decision fixes how Compass bu
   `states.json` and `layouts.json`, never `refused`, since a port another process holds
   proves nothing of the pair ([#5174](https://github.com/jgong5/ATOM/issues/5174)). A
   start failing otherwise, the first or the second, refuses the pair with its line. SIGINT or
-  SIGTERM stops every running start, and `compass advice` exits naming the signal.
+  SIGTERM stops every running start, and `compass advice` exits naming the signal. Sizing
+  then refuses, before the walk, a pair whose instance on a side cannot hold the longest
+  prompt the replay's lanes send at the cell's concurrency, warm-up included: the least
+  `max_pool_tokens` its engines' block managers state at that start, a ceiling ATOM's
+  frontend enforces only while serving, refused with the frontend's line
+  (`compass/engines/atom/advice/size_inputs.py::check_ceilings`;
+  [Ruling (auto) on #5287](https://github.com/jgong5/ATOM/issues/5287#issuecomment-8028141054)).
 - **The cell**, one concurrency within the budget. The estimate (D139) judges each
   deployment of each pair, x prefill and y decode instances, that the budget's nodes
   place: N nodes of `device.count_per_node` GPUs, each instance within one node and G GPUs
