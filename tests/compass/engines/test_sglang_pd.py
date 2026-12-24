@@ -233,12 +233,18 @@ def _mode(name):
 @pytest.fixture
 def transfer(sgl, monkeypatch):
     """Runs a prefill scheduler and one or more decode schedulers to the run's
-    end, every other LP idle. `prefill(side)` and each `decode(side)` take a
-    pass's part between the intake and the idle point; decode's returns when it
-    next acts on its own."""
+    end, every other LP idle. `intake(side)` is prefill's intake. `prefill(side)`
+    and each `decode(side)` take a pass's part between the intake and the idle
+    point; decode's returns when it next acts on its own."""
     servers = []
 
-    def run(prefill, *decodes, tp=1, lps=("scheduler-P", "scheduler-D")):
+    def run(
+        prefill,
+        *decodes,
+        tp=1,
+        lps=("scheduler-P", "scheduler-D"),
+        intake=lambda side: None,
+    ):
         table = topology.channel_table(sgl.run)
         endpoint = sgl.run["clock_endpoint"]
         servers.append(serve(ClockAuthority(table), endpoint))
@@ -252,9 +258,13 @@ def transfer(sgl, monkeypatch):
         sgl.kv.manager = p.managers[0]
         errors = []
 
+        def ingest(_):
+            intake(p)
+            return ["requests"]
+
         def prefill_loop():
             while True:
-                assert plugin._ingest(lambda self: ["requests"], None) == ["requests"]
+                assert plugin._ingest(ingest, None) == ["requests"]
                 for mgr in p.managers[1:]:
                     mgr.settle()
                 prefill(p)
@@ -295,10 +305,10 @@ def transfer(sgl, monkeypatch):
         server.close()
 
 
-def _send(side, pages=PAGES):
-    """Prefill's part: a sender a rank, the metadata row at slot 1, and the
-    pages in two chunks once decode's pages are in."""
-    if not side.log:
+def _admit(side, pages=PAGES):
+    """Prefill's intake of the request: a sender a rank, and the metadata row at
+    slot 1."""
+    if not hasattr(side, "legs"):
         side.legs = [
             sys.modules["compass.engines.sglang.kv"].Sender(m, "addr", ROOM)
             for m in side.managers
@@ -306,6 +316,12 @@ def _send(side, pages=PAGES):
         for (tokens, rooms), leg in zip(side.rows, side.legs):
             tokens[2], tokens[3], rooms[1] = 11, 12, ROOM
             leg.init(pages, 1)
+
+
+def _send(side, pages=PAGES):
+    """Prefill's part: its request, unless the intake took it, and the pages in
+    two chunks once decode's pages are in."""
+    _admit(side, pages)
     polled = min(leg.poll() for leg in side.legs)
     side.log.append((side.rt.now, polled))
     if polled == Poll.WaitingForInput:
@@ -540,6 +556,7 @@ def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(
         if side.rt.now == asked:
             for leg in side.legs:
                 leg.send_metadata(range(PAGES), aux_index=2)
+            side.log.append((side.rt.now, min(leg.poll() for leg in side.legs)))
 
     fail = _until_failed(receive)
 
@@ -557,6 +574,86 @@ def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(
     # Prefill fails it too, and its acknowledgement lets decode free the pages.
     assert [mgr.status[ROOM] for mgr in p.managers] == [Poll.Failed] * tp
     assert d.freed == asked + waited + 2 * HOP
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("timeout_s", [0, -1])
+@pytest.mark.parametrize(
+    "name, waits_in", [("BOOTSTRAP", "Bootstrapping"), ("WAITING", "WaitingForInput")]
+)
+def test_a_step_does_not_save_a_request_whose_timeout_is_0_or_below(
+    sgl, transfer, tp, timeout_s, name, waits_in
+):
+    get = NS(get=lambda: timeout_s)
+    setattr(sgl.kv.envs, f"SGLANG_DISAGGREGATION_{name}_TIMEOUT", get)
+
+    def busy(part):
+        fail = _until_failed(part)
+
+        def step(side):
+            at = fail(side)
+            if side.rt.now == 0:  # the other side comes while this step runs
+                side.rt.advance_to(at := 2 * WRITE_S)
+            return at
+
+        return step
+
+    parts = (busy(_send), _receive) if name == "BOOTSTRAP" else (_send, busy(_receive))
+    side = transfer(*parts, tp=tp, intake=_admit)[name == "WAITING"]
+    assert side.log == [(0.0, Poll.Failed)]
+    reason = f"Request {ROOM} timed out after 0.0s in KVPoll.{waits_in}"
+    assert side.failed == (0.0, [reason] * tp)
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("timeout_s", [0, -1])
+def test_a_bootstrap_timeout_of_0_or_below_sends_pages_asked_for_before_the_intake(
+    sgl, transfer, tp, timeout_s
+):
+    sgl.kv.envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT = NS(get=lambda: timeout_s)
+    step = 2 * HOP  # the pages reach prefill halfway through it
+
+    def intake(side):
+        if side.rt.now >= step:
+            _admit(side)
+
+    def prefill(side):
+        if side.rt.now == 0:
+            side.rt.advance_to(step)
+        else:
+            _send(side)
+
+    p, d = transfer(prefill, _receive, tp=tp, intake=intake)
+    assert p.log[0] == (step, Poll.WaitingForInput)
+    assert d.times(Poll.Success)[0] == pytest.approx(step + WRITE_S, rel=1e-12)
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("timeout_s", [0, -1])
+@pytest.mark.parametrize(
+    "step, ends",
+    [(0.0, Poll.Failed), (2 * WRITE_S, Poll.Success)],
+    ids=["idle", "busy"],
+)
+def test_a_decode_that_polls_before_it_asks_takes_a_write_its_step_covers(
+    sgl, transfer, tp, timeout_s, step, ends
+):
+    """SGLang's order with its deferred preallocation on."""
+    sgl.kv.envs.SGLANG_DISAGGREGATION_WAITING_TIMEOUT = NS(get=lambda: timeout_s)
+
+    def receive(side):
+        if not side.log:
+            side.legs = [sgl.kv.Receiver(m, "addr", ROOM) for m in side.managers]
+            for leg in side.legs:
+                leg.init(0)
+        side.log.append((side.rt.now, min(leg.poll() for leg in side.legs)))
+        if len(side.log) == 1:
+            for leg in side.legs:
+                leg.send_metadata(range(PAGES), aux_index=2, decode_prefix_len=3)
+            side.rt.advance_to(step)
+
+    _, d = transfer(_send, _until_failed(receive), tp=tp)
+    assert d.log[:2] == [(0.0, Poll.WaitingForInput), (step, ends)]
 
 
 def test_a_request_decode_asks_for_as_it_times_out_is_sent(transfer):

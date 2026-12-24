@@ -378,6 +378,9 @@ class _Leg:
 
     def poll(self) -> int:
         if self.conclude_state is None:
+            # SGLang's first poll of a waiting request already finds it late.
+            if self.kv_mgr.timeout_s <= 0:
+                self.kv_mgr._on_timeout(self.bootstrap_room, 0.0)
             status = self.kv_mgr.status[self.bootstrap_room]
             if status not in (KVPoll.Success, KVPoll.Failed):
                 return status
