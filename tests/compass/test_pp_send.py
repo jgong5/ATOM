@@ -7,16 +7,20 @@ fake connection of the LP runtime tests; the runner calls are a stand-in that
 charges each forward `C` seconds, as the engine's `call_func` does.
 """
 
+import json
 import math
+import threading
 from functools import partial
 from types import SimpleNamespace
 
 import pytest
 import zmq
+from installed_run import _run_file
 
 from compass.core import runtime as clock
-from compass.core.clock import LpId
+from compass.core.clock import LpId, Released
 from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.runner import pp_send
 from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 from compass.engines.atom.runner.pp_send import CarrierModel, StageSends
@@ -32,6 +36,8 @@ EAGER = [("gloo", 8)]
 #: Both parts rendezvous: the sender's host waits for the ack of the size.
 ACKED = [("gloo", 2048), ("rccl", 2048)]
 C = 2.0**-6
+#: What the workers answer, where a bare True will not do.
+SAID = {"pp_recv_posted": (0.5, 0.5), "refused_commands": [], "priced_steps": {}}
 DATA, ACK = "engine-pp0->engine-pp1:pp_data#dp0", "engine-pp1->engine-pp0:pp_ack#dp0"
 
 
@@ -103,7 +109,7 @@ def _stage(rank, *grants, frames=(), parts=ACKED):
         if name == "forward":
             rt.advance_to(rt.now + C)
             return SimpleNamespace(pp_send=(C, 0.0, parts))
-        return frames.pop(0) if name == "recv_pp_frame" else True
+        return frames.pop(0) if name == "recv_pp_frame" else SAID.get(name, True)
 
     sends = StageSends(rt, call, rank, 2, MODELS)
     return rt, partial(on_owner, sends), sends, calls
@@ -137,6 +143,48 @@ def test_an_ack_released_during_the_compute_sends_at_its_end_and_a_later_one_at_
     ]
     assert rt.send_log == [(DATA, 2, 4.0 + L_DATA)]
     assert calls.count("recv_pp_frame") == 2
+
+
+@pytest.mark.parametrize("at", [0.5, math.inf])
+@pytest.mark.parametrize("ipc", [0, 1])
+@pytest.mark.parametrize("rank", [0, 1])
+def test_a_stop_that_answers_a_wait_for_a_frame_ends_the_step_there(
+    monkeypatch, tmp_path, rank, ipc, at
+):
+    """The last stage waits for its tensors before its forward, the first for
+    the ack of an earlier send before its own. A stop's ``+inf`` grant that
+    releases the frame is the step's last act: no runner call follows. Released
+    at 0.5, the frame is read and the step runs to its end."""
+    monkeypatch.setenv(pp_send.PP_IPC, str(ipc))
+    monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path)))
+    monkeypatch.setattr(compass_run, "_member", None)
+    released, stop = Released({DATA if rank else ACK: [(0, 0.5)]}), Released()
+    released.stopped, stop.stopped = at == math.inf, True
+    steps = 1 if rank else 4 if ipc else 2  # the first stage's step that waits
+    before = [] if rank else [((k + 1) * C, {}) for k in range(steps)]
+    after = [(0.5 + C, {})] if rank else []
+    frame = {"seq": 0, "t_send": 0.4, "t_ready": 0.4, "parts": ACKED, "ipc": (0.5, 0.5)}
+    frame |= {"tensors_done": 0.5, "gloo_done": 0.5, "freed": 0.5}
+    grants = [*before, (at, released), *after, (math.inf, stop)]
+    rt, _, sends, calls = _stage(rank, *grants, frames=[frame])
+    rt.owner = threading.current_thread()
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = SimpleNamespace(runner_mgr=SimpleNamespace(call_func=sends))
+    batch = SimpleNamespace(total_seqs_num_prefill=0, produces_output=lambda: True)
+    batch.total_tokens_num = batch.total_seqs_num = 1
+    with compass_run.engine_loop(core):
+        for _ in range(steps):
+            core.runner_mgr.call_func("forward", batch)
+        rt.next_event(math.inf)
+    ran = [] if rank else (["forward", "send_pp_frame"] * steps)[:-1]
+    own = ["forward", "send_pp_frame"] if ipc else ["send_pp_frame", "forward"]
+    rest = ["pp_recv_posted", *own] if rank else ["send_pp_frame"]
+    ran += ["recv_pp_frame", *rest] if at < math.inf else []
+    assert calls[:-3] == ran  # the last three: what the workers say at the hand-in
+    hand_in = tmp_path / compass_run.LP_FILE.format(rt.me.name)
+    hand_in = json.loads(hand_in.read_text())
+    assert hand_in["refusals"] == []
+    assert (compass_run.ENDED_MID_STEP in hand_in) == (at == math.inf)
 
 
 def test_an_idle_flush_ends_at_the_ack_or_the_local_completion_or_where_it_was():
