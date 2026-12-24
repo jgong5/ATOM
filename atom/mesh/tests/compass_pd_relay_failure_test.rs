@@ -346,7 +346,7 @@ async fn request_whose_leg_fails(case: &str) {
     });
     let app = build_app(state, 1 << 20, vec![]);
 
-    let request = json!({"model": "m", "prompt": "hi", "stream": true}).to_string();
+    let request = json!({"model": "m", "prompt": "hi", "stream": leg == "decode"}).to_string();
     let answer = tokio::spawn(app.clone().oneshot(stamped("a:0.5;s:0", request)));
     if when == "cancelled" {
         let cancel = stamped("a:2.0;s:1", r#"{"compass_cancel": 0}"#);
