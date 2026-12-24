@@ -13,8 +13,10 @@ client run's end and at the end, before the recorder moved to L0.
 topology and writes the step table at the finish.
 """
 
+import contextlib
 import json
 import math
+import socket
 import threading
 import time
 import uuid
@@ -25,7 +27,7 @@ import pytest
 import compass.engines
 from compass.core import clock_transport, recording, runfile
 from compass.core.clock import NER, TAR, LpId
-from compass.core.clock_transport.stream import _SocketSlot
+from compass.core.clock_transport.stream import _SERVED, _SocketSlot
 from compass.core.step_table import CONFIGURATION_PREFIX
 from compass.engines.atom import run as compass_run
 from compass.tools import authority as authority_tool
@@ -144,8 +146,11 @@ def test_serve_returns_once_the_last_replies_are_sent_or_their_time_is_up(
     monkeypatch.setattr(_SocketSlot, "put", held)
     if not taken:
         monkeypatch.setattr(recording, "LAST_REPLIES_S", 0.2)
-    with held_ports(1) as [port]:
+    with held_ports(1) as [port], contextlib.ExitStack() as after:
         endpoint = f"tcp://127.0.0.1:{port}"
+        # Last first, pass or fail: end its server, then listen on its port again.
+        after.callback(lambda: socket.create_server(("127.0.0.1", port)).close())
+        after.callback(lambda: endpoint in _SERVED and _SERVED[endpoint].close())
         serving = threading.Thread(
             target=recording.serve, args=(ca, endpoint), daemon=True
         )

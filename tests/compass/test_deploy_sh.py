@@ -121,7 +121,7 @@ def stop(*_):
     os._exit(0)
 
 signal.signal(signal.SIGTERM, stop)
-# atomesh handles SIGINT too, even started with it ignored, as bash's `&` does.
+# atomesh stops in order on SIGINT too.
 signal.signal(signal.SIGINT, stop)
 
 def leave(path):
