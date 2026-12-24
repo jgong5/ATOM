@@ -172,14 +172,11 @@ class HeldSubmitTest(unittest.TestCase):
                 wait_until(when, "the cell to reach the point it is cancelled at")
             finally:
                 proc.send_signal(signal.SIGTERM)
-                # The cleanup the cancel detaches opens its log in the run
-                # directory after the submitter is gone; a file created there
-                # while the test's directory is removed fails the removal.
-                if proc.wait(timeout=WAIT_S) == 143:
-                    wait_until(
-                        lambda: any((self.tmp / "logs").rglob("held-cleanup.log")),
-                        "the detached cleanup's log",
-                    )
+                proc.wait(timeout=WAIT_S)
+                # The cleanup the cancel detaches outlives the submitter. A test
+                # that removes its directory before the cleanup is done with it
+                # leaves the workers without their stop.
+                wait_until(lambda: not self.processes(), "the cell's processes to end")
         return proc.returncode, (self.tmp / "driver.log").read_text()
 
     def workers_started(self):
@@ -188,7 +185,9 @@ class HeldSubmitTest(unittest.TestCase):
     def processes(self):
         """The running processes whose command line names the test's directory."""
         command = ["pgrep", "-af", str(self.tmp)]
-        found = subprocess.run(command, check=False, text=True, capture_output=True)
+        found = subprocess.run(
+            command, check=False, text=True, capture_output=True, timeout=WAIT_S
+        )
         # 1 is no match; anything above it is a failed search.
         self.assertIn(found.returncode, (0, 1), found.stderr)
         return found.stdout.splitlines()
@@ -355,7 +354,7 @@ class HeldSubmitTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "before the cancel"):
             self.cancel_held(fail, WORKER_UNTIL_STOPPED="1")
         self.assertTrue(running)
-        wait_until(lambda: not self.processes(), "the cell's processes to end")
+        self.assertEqual(self.processes(), [])
 
     def test_a_killed_test_leaves_no_process(self):
         # The killed process is a second test of this class, its directory
@@ -385,7 +384,7 @@ test.cancel_held(kill, WORKER_UNTIL_STOPPED="1")
         wait_until(lambda: not self.processes(), "the cell's processes to end")
 
     def test_a_worker_whose_log_is_gone_ends(self):
-        # A cancelled cell's workers outlive the test: its directory can go
+        # A test that gives up on its cell's processes removes the directory
         # before their next poll.
         self.node_calls.unlink()
         names = (
