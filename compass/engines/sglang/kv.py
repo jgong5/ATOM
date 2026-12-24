@@ -109,6 +109,12 @@ def check(run: dict) -> None:
             "--disaggregation-enable-kv-checksum digests the KV pages, and a "
             "simulated run holds none"
         )
+    policy = disagg.disaggregation_decode_allocation_policy
+    if policy != "early":
+        raise ValueError(
+            f"--disaggregation-decode-allocation-policy {policy}: the SGLang "
+            "adapter times a transfer whose decode pages are allocated early"
+        )
     if os.environ.get(CALL_LAW):
         raise ValueError(
             f"{CALL_LAW} is set: the SGLang adapter prices a KV write whole, not "
@@ -378,6 +384,9 @@ class _Leg:
 
     def poll(self) -> int:
         if self.conclude_state is None:
+            # SGLang's first poll of a waiting request already finds it late.
+            if self.kv_mgr.timeout_s <= 0:
+                self.kv_mgr._on_timeout(self.bootstrap_room, 0.0)
             status = self.kv_mgr.status[self.bootstrap_room]
             if status not in (KVPoll.Success, KVPoll.Failed):
                 return status

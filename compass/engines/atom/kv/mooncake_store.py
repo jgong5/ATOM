@@ -63,12 +63,16 @@ opt-in) asks the master instead, as Mooncake's ``batch_get_into`` does with its
 own ``BatchQuery`` (the master's read path checks no lease; only eviction
 removes an object, and never one whose lease runs): a load whose copy starts
 past its reply's lease sends a ``get`` of its rank's keys on the lookup channel
-as its worker takes it (`StreamCopies.on_start`, under
-``COMPASS_STORE_STAGE_STREAM=1``; at its priced end on the lanes), waits for the
-reply at its end if it has not come, and runs ATOM's ``_do_load_req`` over that
-reply: what the master still holds is served, a key it evicted fails the
-all-or-nothing get (OBJECT_NOT_FOUND) and ATOM prefills the request from its HBM
-hit. No refusal: each such load is counted (``past_lease_loads``,
+as its worker takes it, as ATOM's load pool (``LoadExecutor``) runs the get: at
+its lane's start, stamped there when the lane takes it later
+(`StoreShell._lane_started`), or as `StreamCopies.on_start` starts it under
+``COMPASS_STORE_STAGE_STREAM=1``. Its reply is taken at a step-loop poll, as a
+lookup's is; the load is held until its end has passed and its reply is taken,
+and lands then. The step loop never waits for the reply: a DP peer may sit in
+the DP state sync, which asks the clock for nothing. ATOM's ``_do_load_req``
+runs over that reply: what the master still holds is served, a key it evicted
+fails the all-or-nothing get (OBJECT_NOT_FOUND) and ATOM prefills the request
+from its HBM hit. No refusal: each such load is counted (``past_lease_loads``,
 ``past_lease_gets``, ``past_lease_gets_failed``, the last two only once one is
 asked) and noted on the runtime (`PAST_LEASE_GETS`), which every hand-in of the
 engine carries. A load inside its lease reads its reply as before: an object
@@ -831,6 +835,7 @@ class StoreShell:
             )
         # COMPASS_STORE_PAST_LEASE_GET=1: a load past its lease asks the master.
         self._past_get = store.past_lease_get()
+        self._unreplied: list = []  # loads ended whose get has no reply taken yet
         if self._past_get and self._stage is not None:
             self._stage.on_start = self._stage_started
         # COMPASS_STORE_SAVE_PRESENCE=1 (+ COMPASS_STORE_SAVE_PERKERNEL): each save window decided at its start.
@@ -1066,9 +1071,9 @@ class StoreShell:
             self._socks[ch] = WrappedSocket(self._rt, sock, ch, *back)
         return self._socks[ch]
 
-    def _send(self, ch: str, payload) -> float:
-        """Send `payload` on `ch` now; return its arrival."""
-        return self._socket(ch).send_on(ch, [pickle.dumps(payload)])[0]
+    def _send(self, ch: str, payload, at: float | None = None) -> float:
+        """Send `payload` on `ch` now, arriving `at` or a hop on; return its arrival."""
+        return self._socket(ch).send_on(ch, [pickle.dumps(payload)], at)[0]
 
     def _take(self) -> None:
         """On the step loop in a run: flush the queued offers, then take every
@@ -1101,7 +1106,8 @@ class StoreShell:
     def _answer(self, reply) -> None:
         """Run the call a reply answers over it: `_StoreLookup.lookup`, its
         ``asked_at`` the reply's start less a hop, or ATOM's ``_renew``; keep
-        the reply's lease for the request's load."""
+        the reply's lease for the request's load. A load's get keeps what the
+        master holds on that load's lease, as ``got``."""
         rid, start, deadline, present = reply
         with self._lock:
             kind, fn, args, future, keys = self._calls.pop(rid)
@@ -1109,7 +1115,7 @@ class StoreShell:
         if shadow is not None:  # SAVE_PRESENCE: the master's exists at the call's end, checked once it has run
             self._shadow_checks.append((deadline - self._ttl, shadow.replied(keys, deadline), present))
         if kind == "get":  # COMPASS_STORE_PAST_LEASE_GET=1: a load's get
-            req, k = args
+            req, k, lease = args
             logger.info(
                 "compass: mooncake_store get of %s for rank %d at %r: %d of %d "
                 "keys present",
@@ -1119,7 +1125,7 @@ class StoreShell:
                 len(present),
                 len(keys),
             )
-            future.set_result(present)
+            lease["got"] = present
             return
         seq = args[0]
         sid = args[1] if kind == "query" else str(seq.id)
@@ -1575,13 +1581,17 @@ class StoreShell:
             for gets, puts in self._win:
                 gets.forget_before(now - 60.0)
                 puts.forget_before(now - 60.0)
-        for copy in self._stage.done():
+        done = self._stage.done()
+        if self.__dict__.get("_past_get"):
+            done = self._replied(done, lambda copy: copy.extra)
+        for copy in done:
             self._stage_finish(copy)
 
     def _stage_finish(self, copy) -> None:
         """Run `copy` as its rank's worker runs it at its end: a save's put
         goes to LP mooncake_store now, with its start and end; a load reads
-        its reply's answer, refused by name when it started past its lease."""
+        its reply's answer, or one started past its lease the master's answer
+        to its get, refused by name without it."""
         from atom.kv_transfer.offload.mooncake_store.keys import (
             chunk_group_ids,
             chunk_keys,
@@ -1744,10 +1754,12 @@ class StoreShell:
                         if job is not None:
                             self._copying[job] = ("load", start, stop, nbytes, k)
                 self._post_gets(started)
+                self._lane_started(k, req, lease)
                 return
         start, stop = self._lanes.queue(k, kind, req, end - first, lease)
         if lease is not None:
             lease["start"] = start
+            self._lane_started(k, req, lease)
         if kind == "load" and self._board is not None:
             nbytes = (end - first) * self._ranks[k]._chunk_bytes
             self._board.add("load", start, stop, nbytes, rank=k)
@@ -1761,7 +1773,9 @@ class StoreShell:
     def _run_due(self) -> None:
         """Run each copy whose priced end the clock has reached, as its rank's
         worker runs it, in end order: a load over its last reply's answer,
-        then the KV progress doorbell rung for it."""
+        then the KV progress doorbell rung for it. A load whose get of the
+        master has no reply taken yet is held, and runs at a later call once
+        it has (`_replied`)."""
         from atom.kv_transfer import progress_doorbell
         from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
 
@@ -1769,7 +1783,10 @@ class StoreShell:
             self._stage_run_due()
             return
         self._take_fabric()
-        for k, kind, req, lease in self._lanes.due():
+        due = self._lanes.due()
+        if self.__dict__.get("_past_get"):
+            due = self._replied(due, lambda copy: copy[3])
+        for k, kind, req, lease in due:
             rank = self._ranks[k]
             if kind == "save":
                 rank._guard(kind, rank._do_save_req, req)
@@ -1804,7 +1821,9 @@ class StoreShell:
         (`compass.engines.atom.kv.load_wait`). Under the Store owner model
         (`DeferredLanes`) a load LP fabric has not answered counts at its
         priced end, a lower bound the clock may have passed: its answer,
-        quiet, is read at a later look (`land_due`)."""
+        quiet, is read at a later look (`land_due`). A load held for its get's
+        reply (`_replied`) lands once the reply is taken: the reply's arrival
+        ends an idle point, so it names no time here."""
         return self._lanes.next_end("load")
 
     def land_due(self) -> None:
@@ -1854,21 +1873,35 @@ class StoreShell:
             return []
         return rank._window_keys(req, range(first, end))
 
-    def _ask_get(self, k: int, req, lease: dict) -> None:
-        """Send rank `k`'s get of `req` to the master now (the shell's clock),
-        its future and keys kept on the copy's `lease`."""
-        keys = self._load_keys(k, req)
-        future, rt = _Reply(self), self._rt
-        lease["get"], lease["get_keys"], lease["asked_at"] = future, keys, rt.read_clock()
+    def _ask_get(self, k: int, req, lease: dict, start: float | None = None) -> None:
+        """Send rank `k`'s get of `req` to the master at `start`, by default
+        now (the shell's clock), its keys kept on the copy's `lease`, and the
+        master's answer there as ``got`` once its reply is taken (`_answer`).
+        A `start` past now, a lane taken later, stamps the get's arrival a hop
+        after it."""
+        keys, rt = self._load_keys(k, req), self._rt
+        now = rt.read_clock()
+        asked = now if start is None else max(start, now)
+        lease["get_keys"], lease["asked_at"] = keys, asked
         if not keys or not rt.in_run:
             # Nothing to get (ATOM's load returns before any get) or no clock
             # to ask on: an empty answer.
-            future.set_result({})
+            lease["got"] = {}
             return
         with self._lock:
             rid = next(self._ids)
-            self._calls[rid] = ("get", None, (req, k), future, keys)
-        self._send_lookup(("get", rid, keys))
+            self._calls[rid] = ("get", None, (req, k, lease), None, keys)
+        if asked > now:
+            self._send(self._look, ("get", rid, keys), asked + self._hop)
+        else:
+            self._send_lookup(("get", rid, keys))
+
+    def _lane_started(self, k: int, req, lease: dict) -> None:
+        """A load its lane starts past its reply's lease (``lease["start"]``)
+        asks the master at that start, as ATOM's load pool runs its get when
+        a worker takes the job."""
+        if self.__dict__.get("_past_get") and lease["start"] > lease["deadline"]:
+            self._ask_get(k, req, lease, lease["start"])
 
     def _stage_started(self, copy) -> None:
         """`StreamCopies.on_start`: a load a worker takes past its reply's
@@ -1878,14 +1911,29 @@ class StoreShell:
         if copy.kind == "load" and lease is not None and copy.start > lease["deadline"]:
             self._ask_get(copy.rank, copy.req, lease)
 
+    def _replied(self, ended, lease_of) -> list:
+        """The copies held before and those `ended` hands back, less each load
+        whose get of the master has no reply taken yet, held again: never
+        waited for on the step loop, where a DP peer may sit in the state
+        sync, which asks the clock for nothing. `lease_of` reads a copy's
+        lease. The replies released so far are taken first."""
+        copies = [*self._unreplied, *ended]
+
+        def waits(copy) -> bool:
+            lease = lease_of(copy)
+            return isinstance(lease, dict) and "get_keys" in lease and "got" not in lease
+
+        if any(map(waits, copies)):
+            self._take()
+        self._unreplied = [copy for copy in copies if waits(copy)]
+        return [copy for copy in copies if not waits(copy)]
+
     def _past_lease_get(self, req, k: int, start: float, lease: dict) -> dict:
-        """The master's answer to rank `k`'s get of `req`, its copy started at
-        `start` past its reply's lease: asked now if its start did not ask it,
-        waited for if it has not come (an idle point, as a renewal's). Counted
-        and noted on the runtime (`PAST_LEASE_GETS`), not refused."""
-        if "get" not in lease:
-            self._ask_get(k, req, lease)
-        present = lease["get"].result()
+        """The master's answer to rank `k`'s get of `req`, asked as its copy
+        started at `start` past its reply's lease and taken since
+        (`_replied`). Counted and noted on the runtime (`PAST_LEASE_GETS`),
+        not refused."""
+        present = lease["got"]
         keys = lease["get_keys"]
         missing = sum(1 for key in keys if key not in present)
         self.counts["past_lease_loads"] += 1
@@ -2001,6 +2049,7 @@ class StoreShell:
         self._take_fabric()
         held = self._held is not None and not self._held.is_empty()
         pending = bool(self._lanes) or held or bool(self._offered)
+        pending = pending or bool(self.__dict__.get("_unreplied"))
         if self._stage is not None:
             pending = pending or bool(self._stage) or bool(self._stage_pending)
         if getattr(self, "_pp_path", None) is not None:

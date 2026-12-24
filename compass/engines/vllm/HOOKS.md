@@ -2,8 +2,9 @@
 
 Every hook Compass holds in vLLM v0.35.0. Each reaches vLLM through vLLM's own
 plugin groups, its arguments and environment, a module global or a class
-attribute; none edits vLLM's source, and the fork
-`jgong5/vllm` branch `compass` holds no change for them.
+attribute; none edits vLLM's source. The last row is the one change on the fork
+`jgong5/vllm` branch `compass`: it is for a run on real devices, and no hook
+needs it.
 
 | Hook | vLLM site | What it carries |
 |---|---|---|
@@ -36,3 +37,4 @@ attribute; none edits vLLM's source, and the fork
 | `serve.run_multi_api_server` | `vllm/entrypoints/cli/serve.py`, a module global `ServeSubcommand.cmd` calls at `--api-server-count` above 1 | refused: the topology declares one API server |
 | `DPCoordinator.__init__` | `vllm/v1/engine/coordinator.py`, built by the API server at `data_parallel_size` 2 and above | a MoE model's wave coordination refused, and the coordinator's publish endpoint named as the `stats` and `subscribe` channels |
 | `DPCoordinatorProc.run_coordinator` | `vllm/v1/engine/coordinator.py`, the static method the coordinator process runs | `plugin._coordinator`: the clock hooks and the `coordinator` LP runtime, its endpoints named, then vLLM's coordinator |
+| `MoRIIOConnector._offset_dense_dp_ports`, on the fork | `vllm/distributed/kv_transfer/kv_connector/v1/moriio/moriio_connector.py`, called as a connector is built | each DP rank of a dense model gets its own handshake and notify ports, so a server at `data_parallel_size` 2 starts and its `kv_transfer_params` name the rank that holds the blocks; a simulated run binds neither port |

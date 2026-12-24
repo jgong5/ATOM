@@ -96,8 +96,9 @@ class Registry:
         self._patched |= {t for t, _, _ in self.registered} - self.unresolved
 
 
-def _general(monkeypatch, tmp_path, unresolved=(), bound_s=600.0):
-    """The registry and `io_struct` after `plugin.general` under a run."""
+def _general(monkeypatch, tmp_path, unresolved=(), **more):
+    """The registry and `io_struct` after `plugin.general` under a run whose
+    file has the keys `more`."""
     registry, io_struct = Registry(unresolved), NS(_USE_PICKLE_IPC=True)
     hook_registry = NS(
         HookRegistry=registry,
@@ -106,7 +107,7 @@ def _general(monkeypatch, tmp_path, unresolved=(), bound_s=600.0):
     monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", hook_registry)
     monkeypatch.setitem(sys.modules, "sglang.srt.managers", NS(io_struct=io_struct))
     monkeypatch.setattr(hooks, "install", lambda modules: None)
-    run = {"engine": "sglang", "bound_s": bound_s}
+    run = {"engine": "sglang", "bound_s": 600.0} | more
     (tmp_path / "run.json").write_text(json.dumps(run))
     monkeypatch.setenv(runfile.ENV, str(tmp_path / "run.json"))
     plugin.general()
@@ -122,6 +123,38 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
         key: getattr(plugin, name) for key, name in NAMED.items()
     }
     assert io_struct._USE_PICKLE_IPC is False
+
+
+@pytest.mark.parametrize("method", ["round_robin", "total_requests", "total_tokens"])
+def test_only_a_load_aware_method_moves_the_loads_onto_channels(
+    monkeypatch, tmp_path, method
+):
+    use_zmq = []
+    envs = NS(SGLANG_LOAD_SNAPSHOT_USE_ZMQ=NS(set=use_zmq.append))
+    monkeypatch.setitem(sys.modules, "sglang.srt.environ", NS(envs=envs))
+    registry, _ = _general(
+        monkeypatch, tmp_path, data_parallel_size=2, load_balance_method=method
+    )
+    hooked = {(t, k): h for t, h, k in registry.registered}
+    loads = {key: hooked[key] for key in hooked.keys() - set(REGISTERED)}
+    if method == "round_robin":
+        assert loads == {} and use_zmq == []
+        return
+    assert loads == {
+        (M + "load_snapshot.ZmqLoadSnapshotWriter.__init__", "replace"): (
+            plugin._load_writer
+        ),
+        (M + "load_snapshot.ZmqShmLoadSnapshotReader.__init__", "replace"): (
+            plugin._load_reader
+        ),
+        (M + "load_snapshot.ZmqShmLoadSnapshotReader._poll", "replace"): (
+            plugin._poll_loads
+        ),
+        (M + "scheduler.Scheduler.publish_load_snapshot", "around"): (
+            plugin._publish_load
+        ),
+    }
+    assert use_zmq == [True]
 
 
 @pytest.mark.parametrize("dropped", [REGISTERED[:1], REGISTERED[:2]])
