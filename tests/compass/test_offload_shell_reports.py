@@ -48,25 +48,50 @@ class _Rank:
 
     def get_finished(self) -> KVConnectorOutput:
         self.calls += 1
-        return self._kind(**{name: set(ids) for name, ids in next(self._reports).items()})
+        return self._kind(
+            **{name: set(ids) for name, ids in next(self._reports).items()}
+        )
 
 
 def _shell(cls, ranks: list, clock: SimpleNamespace, pp: str | None = None):
     """`cls` over `ranks` with its copies, replies and ATOM's half stood in;
     with `pp` (``report`` or ``pipe``) the Store's PP report on two stages."""
     shell = object.__new__(cls)
-    inner = SimpleNamespace(process_completions=lambda out: out, has_pending_work=lambda: False)
-    vars(shell).update(_inner=inner, _ranks=ranks, _tp=_Counted(len(ranks)), _held=None, _lanes=[], _futures={},
-                       _offered=[], _stage=None, _pp_path=None, _rt=SimpleNamespace(now=0.0))
+    inner = SimpleNamespace(
+        process_completions=lambda out: out, has_pending_work=lambda: False
+    )
+    vars(shell).update(
+        _inner=inner,
+        _ranks=ranks,
+        _tp=_Counted(len(ranks)),
+        _held=None,
+        _lanes=[],
+        _futures={},
+        _offered=[],
+        _stage=None,
+        _pp_path=None,
+        _rt=SimpleNamespace(now=0.0),
+    )
     for step in ("_flush", "_run_due", "_take", "_take_fabric"):
         setattr(shell, step, lambda: None)
     if pp is not None:
         path = stage_stream.ReportPath(2, 0.1)
         path.sent(0.9, True, None)
         path.forward(1, 0.95, 1.0)  # stage 1 polls at 1.0, then every 0.1 s idle
-        vars(shell).update(_pp_path=path, _per_stage=1, _pp_end={("held", 1): 1.25}, _pp_hold=[], _pp_lag0={},
-                           _pp_polls=2 if pp == "pipe" else 1, _rt=SimpleNamespace(read_clock=lambda: clock.t),
-                           counts={"pp_report_held": 0, "pp_report_forced": 0, "pp_pipe_head_lagged": 0})
+        vars(shell).update(
+            _pp_path=path,
+            _per_stage=1,
+            _pp_end={("held", 1): 1.25},
+            _pp_hold=[],
+            _pp_lag0={},
+            _pp_polls=2 if pp == "pipe" else 1,
+            _rt=SimpleNamespace(read_clock=lambda: clock.t),
+            counts={
+                "pp_report_held": 0,
+                "pp_report_forced": 0,
+                "pp_pipe_head_lagged": 0,
+            },
+        )
     return shell
 
 
@@ -112,7 +137,9 @@ def test_a_shell_aggregates_only_the_calls_that_bring_a_report_and_answers_as_on
     clock = SimpleNamespace(t=0.0)
     shells = []
     for kind in (KVConnectorOutput, _NeverEmpty):
-        ranks = [_Rank([reports[k] for _, reports, _ in script], kind) for k in range(2)]
+        ranks = [
+            _Rank([reports[k] for _, reports, _ in script], kind) for k in range(2)
+        ]
         shells.append(_shell(cls, ranks, clock, pp))
     shell, reference = shells
     aggregated = []
