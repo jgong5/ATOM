@@ -428,6 +428,8 @@ def _inputs(tree):
         "    assert shutil.which('atomesh') == os.environ['ATOMESH']\n",
         "tests/test_image.py": SKIP.format("ATOM_COMPASS_IMAGE_MODEL"),
         "tests/test_mesh.py": SKIP.format("atomesh on PATH"),
+        "tests/test_driver.py": SKIP.format("ATOM_COMPASS_SLICE_MODEL"),
+        "tests/test_vram.py": SKIP.format("a driver"),
     }
     for name, text in files.items():
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
@@ -440,15 +442,18 @@ def _inputs(tree):
     return str(tree.parent / "inputs")
 
 
-# In the CPU container, a skip naming only inputs the run set fails it; one
-# naming an input it did not set leaves its file not run here.
+# In the CPU container, a skip naming only inputs the run set fails it, whatever
+# its file is called; one naming a driver or an input the run did not set leaves
+# its file not run here.
 @pytest.mark.parametrize(
     "name, rc, verdict",
     [
         ("tests/test_inputs.py", 0, "PASSED"),
-        ("tests/test_slice.py", 92, "tests/test_slice.py skipped with the inputs"),
+        ("tests/test_driver.py", 92, "tests/test_driver.py skipped with the inputs"),
         ("tests/test_mesh.py", 92, "tests/test_mesh.py skipped with the inputs"),
         ("tests/test_image.py", 98, "not run here: tests/test_image.py"),
+        ("tests/test_slice.py", 98, "not run here: tests/test_slice.py"),
+        ("tests/test_vram.py", 98, "not run here: tests/test_vram.py"),
     ],
 )
 def test_the_cpu_container_exports_the_inputs_and_fails_a_skip_for_them(
