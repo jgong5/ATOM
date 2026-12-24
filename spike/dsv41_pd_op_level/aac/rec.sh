@@ -9,6 +9,8 @@
 #   <record>  pair/record.sh OUT pd.json <record> across the two nodes (pd.json's cal and hi); warm
 #             pd_warm.json's warm record, short windows, to fill the kept compile caches
 #   probe:NAME:C:SECS  an ungraded real into OUT/probes/NAME with #5075's routing probe on P (PROBE)
+#   trace:NAME:C:SECS:WAIT:WINDOW  an ungraded real into OUT/traces/NAME, P under ATOM's torch profiler for WINDOW s
+#             from WAIT s after its client starts (trace5384.py); META, if set, written beside it
 #   writes:R  on the P node, the KV link of record R from its solo writes (tools/writes_clean.py,
 #             tools/writes_fit.py, #5333's) into OUT/fits/R/link.json
 # Stops at the first step that fails. From go.sh: PNODE DNODE DCONT PB P_GPU D_GPU P_NICS OWNER_NUMA
@@ -25,7 +27,8 @@ SSHO="-i /root/.ssh/id_ecdsa -o BatchMode=yes -o StrictHostKeyChecking=accept-ne
 src() { ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}'; }
 IP=$(ssh $SSHO "mi355-gpu-$PNODE" "$(declare -f src); src") DIP=$(ssh $SSHO "mi355-gpu-$DNODE" "$(declare -f src); src")
 [ -n "$IP" ] && [ -n "$DIP" ] || { echo "rec: no node address (P $IP, D $DIP)"; exit 1; }
-DON="ssh $SSHO mi355-gpu-$DNODE podman exec $DCONT"
+# D_NICE: the nice level of D's processes, run by `podman exec` in its container (trace runs: 10)
+DON="ssh $SSHO mi355-gpu-$DNODE podman exec $DCONT${D_NICE:+ nice -n $D_NICE}"
 export MODEL=/models/dsv41 TRACES=$H/agent_team/5075/in/traces.jsonl HARNESS_PYTHON=/opt/agentx-venv/bin/python
 export WAIT_S=${WAIT_S:-1800} PYTHONPATH=${SERVE_T:-$T} STORE PREFILL_GPU=$P_GPU DECODE_GPU=$D_GPU RAILS=${RAILS:-14}
 export PREFILL_KV_EXTRA="{\"proxy_ip\": \"$IP\"}" DECODE_KV_EXTRA="{\"proxy_ip\": \"$DIP\"}"
@@ -145,6 +148,40 @@ for step in "$@"; do
         export PREFILL_ENV=$PE0
         rm -f "$site/reach5075.pth"
         log "$step: probe files in P's steps: $(ls "$R/prefill/steps" 2> /dev/null | grep -c -E 'ids|slots')" ;;
+    trace:*)
+        # trace:NAME:C:SECS:WAIT:WINDOW, #5384 (a): an ungraded real as real:* runs it, P's `compass record` under
+        # ATOM's torch profiler (trace5384.py beside this script, loaded by a .pth line in this container's Python
+        # where TRACE5384 is set, on P's side alone): WAIT s after the client starts, /start_profile to P's server,
+        # WINDOW s later /stop_profile, every P rank's trace written under P's record. Attribution only, never
+        # graded nor fitted. NOTE (META, written beside it) states how the run departs from the graded reals.
+        IFS=: read -r _ name c secs wait window <<< "$step"
+        R=$OUT/traces/$name
+        [ ! -e "$R" ] || { log "$R exists"; exit 2; }
+        mkdir -p "${R%/*}"
+        [ -z "${META:-}" ] || printf '%s\n' "$META" > "$R.meta.txt"
+        site=$(python3 -c 'import site; print(site.getsitepackages()[0])')
+        echo 'import os, sys; os.environ.get("TRACE5384") and (sys.path.append(os.environ["TRACE5384"]), __import__("trace5384"))' > "$site/trace5384.pth"
+        ssh $SSHO "mi355-gpu-$PNODE" PB=$PB bash "$K/store.sh" reset "$DNODE" "$OWNER_NUMA" "$OWNER_NIC" $((c * UNIT)) >> "$R.store.log" 2>&1
+        PE0=$PREFILL_ENV
+        export PREFILL_ENV="$PREFILL_ENV TRACE5384=$K"
+        if deploy "$R"; then
+            "$ST/scripts/compass/client.sh" "$R" --agentx --concurrency "$c" --duration "$secs" --stop > "$R.client.log" 2>&1 &
+            client=$!
+            url=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["url"])' "$R/prefill/server.json")
+            sleep "$wait"
+            log "$step: start_profile at $url: $(curl -s -m 120 -X POST "$url/start_profile" -o /dev/null -w '%{http_code}')"
+            sleep "$window"
+            log "$step: stop_profile: $(curl -s -m 900 -X POST "$url/stop_profile" -o /dev/null -w '%{http_code}')"
+            wait $client
+            rc=$?
+            ((rc == 0)) || kill -TERM $DEPLOY 2> /dev/null
+            wait $DEPLOY || ((rc)) || rc=$?
+        else
+            rc=1
+        fi
+        export PREFILL_ENV=$PE0
+        rm -f "$site/trace5384.pth"
+        log "$step: trace files under P's record: $(find "$R/prefill" -name '*.json*' -path '*trace*' 2> /dev/null | wc -l)" ;;
     writes:*)
         r=${step#writes:} F=$OUT/fits/${step#writes:}
         mkdir -p "$F"
