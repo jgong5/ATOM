@@ -113,7 +113,14 @@ class Worker(WorkerBase):
             set_default_torch_dtype(self.model_config.dtype),
             torch.device("meta"),
         ):
-            self.model = initialize_model(vllm_config=self.vllm_config)
+            try:
+                self.model = initialize_model(vllm_config=self.vllm_config)
+            except RuntimeError as err:
+                raise ValueError(
+                    "vLLM cannot build "
+                    + ", ".join(self.model_config.architectures)
+                    + f" on the simulated worker ({err}); the vLLM worker refuses the run"
+                ) from err
         modules = walk.walk(self.model)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
