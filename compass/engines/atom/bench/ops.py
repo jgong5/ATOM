@@ -361,6 +361,7 @@ from compass.pricing.op.exchange import (
     exchange_at,
     point_key,
     routed_rows,
+    routed_top_k,
     signature,
 )
 from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, KV, PERMILLE
@@ -4484,7 +4485,7 @@ def at_reach(reach, shape, op) -> str | None:
     expert ids at it at `shape`: a decode point of an expert leaf, one that
     takes its layer's expert mask (`EXPERT_MASK`) or one of aiter's fused-MoE
     leaves (`FUSED_MOES`), which with expert parallelism off take none, at a
-    routing the table states, told by the leaf's top-k (`_top_k`), at a rung
+    routing the table states, told by the leaf's top-k (`routed_top_k`), at a rung
     that routing draws at (`Reach.draws`); a drafter's leaf only at a point
     stating its real rows. Else None."""
     from compass.engines.atom.capture.forward import FUSED_MOES
@@ -4495,25 +4496,8 @@ def at_reach(reach, shape, op) -> str | None:
         return None
     if not isinstance(op["args"].get(EXPERT_MASK), dict) and op["op"] not in FUSED_MOES:
         return None
-    routing = reach.routing_of(_top_k(op))
+    routing = reach.routing_of(routed_top_k(op))
     return reach.digest if routing and reach.draws(routing, shape.seqs) else None
-
-
-def _top_k(op) -> int | None:
-    """The top-k the expert leaf `op` routes: what it states, where aiter's
-    table widens its ids with fused shared experts, else its ids' width (its
-    first two-dimensional integer activation or metadata argument's)."""
-    if (k := op.get("stated", {}).get("top_k")) is not None:
-        return k
-    for _, spec in _specs(op["args"]):
-        ids = spec["dtype"] in ("torch.int32", "torch.int64")
-        if (
-            ids
-            and spec["role"] in ("activation", "metadata")
-            and len(spec["shape"]) == 2
-        ):
-            return spec["shape"][1]
-    return None
 
 
 def _reach_table() -> Reach | None:

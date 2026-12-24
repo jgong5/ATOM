@@ -6,7 +6,7 @@ keys its points and `fit ops` reads them back: its `signature`, a collective's
 family and message bytes (`exchange`, `exchange_at`), the kernel the DP
 all-gather launches (`gatherv_path`), how the DP group's ranks split an
 exchange's rows (`rank_rows`, `rest`, `at_rows`), the rows a routed leaf moves
-(`routed_rows`), which leaf kinds depend on context (`_dependent`), and the
+and the top-k it routes (`routed_rows`, `routed_top_k`), which leaf kinds depend on context (`_dependent`), and the
 digest of a reach table a point's key holds (`table_digest`)."""
 
 import hashlib
@@ -109,9 +109,26 @@ def _unplaced(value):
 
 
 def routed_rows(leaf: dict) -> int | None:
-    """The rows of the expert ids a routed leaf reads or writes (`Stub._route`):
-    its first two-dimensional int32 or int64 activation or metadata argument's;
-    None where it has none."""
+    """The rows of the expert ids a routed leaf reads or writes (`Stub._route`,
+    `_routed_ids`); None where it has none."""
+    ids = _routed_ids(leaf)
+    return None if ids is None else ids["shape"][0]
+
+
+def routed_top_k(leaf: dict) -> int | None:
+    """The top-k a routed leaf routes: what it states, where aiter's table
+    widens its expert ids with fused shared experts, else its ids' width
+    (`_routed_ids`); None where it has none."""
+    if (k := leaf.get("stated", {}).get("top_k")) is not None:
+        return k
+    ids = _routed_ids(leaf)
+    return None if ids is None else ids["shape"][1]
+
+
+def _routed_ids(leaf: dict) -> dict | None:
+    """The spec of the expert ids a routed leaf reads or writes: its first
+    two-dimensional int32 or int64 activation or metadata argument; None
+    where it has none."""
     for _, spec in _specs(leaf["args"]):
         ids = spec["dtype"] in ("torch.int32", "torch.int64")
         if (
@@ -119,7 +136,7 @@ def routed_rows(leaf: dict) -> int | None:
             and spec["role"] in ("activation", "metadata")
             and len(spec["shape"]) == 2
         ):
-            return spec["shape"][0]
+            return spec
     return None
 
 
