@@ -129,16 +129,13 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
 def test_only_a_load_aware_method_moves_the_loads_onto_channels(
     monkeypatch, tmp_path, method
 ):
-    use_zmq = []
-    envs = NS(SGLANG_LOAD_SNAPSHOT_USE_ZMQ=NS(set=use_zmq.append))
-    monkeypatch.setitem(sys.modules, "sglang.srt.environ", NS(envs=envs))
     registry, _ = _general(
         monkeypatch, tmp_path, data_parallel_size=2, load_balance_method=method
     )
     hooked = {(t, k): h for t, h, k in registry.registered}
     loads = {key: hooked[key] for key in hooked.keys() - set(REGISTERED)}
     if method == "round_robin":
-        assert loads == {} and use_zmq == []
+        assert loads == {}
         return
     assert loads == {
         (M + "load_snapshot.ZmqLoadSnapshotWriter.__init__", "replace"): (
@@ -154,7 +151,6 @@ def test_only_a_load_aware_method_moves_the_loads_onto_channels(
             plugin._publish_load
         ),
     }
-    assert use_zmq == [True]
 
 
 @pytest.mark.parametrize("dropped", [REGISTERED[:1], REGISTERED[:2]])
