@@ -180,9 +180,12 @@
 # Each instance runs its
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
-# <pid>`, and after a failed start waited for by `PREFIX tail --pid=<pid>`, a
-# second command under the first, so srun inside an allocation takes
-# --overlap. --on on any instance makes the KV link inter_node, and, unless
+# <pid>`, and after a failed start, or once its prefix has ended with an error,
+# waited for by `PREFIX tail --pid=<pid>`, a second command under the first, so
+# srun inside an allocation takes --overlap. Each process of the deployment, a
+# prefix among them, leads a session of its own, so a signal to the script's
+# process group, as `timeout` sends, reaches the script alone, whose stop does
+# the rest. --on on any instance makes the KV link inter_node, and, unless
 # --ids-by-ref, hands prompt ids from prefill to decode inline, not through a
 # file on this host (runfile.prefill_decode). Each node
 # other than this one that an --on prefix starts an instance on, named by the
@@ -505,9 +508,11 @@ KV_PORTS=("${drawn[@]:4:$((NP + ND))}") DONE_PORTS=("${drawn[@]:$((4 + NP + ND))
 
 pids=()
 instance_pid() { # I: instance I's command's process id, waiting up to PREFIX_S while its prefix runs
-    local deadline=$((SECONDS + PREFIX_S)) file=$OUT/${names[$1]}.pid
+    local deadline=$((SECONDS + PREFIX_S)) file=$OUT/${names[$1]}.pid pid=${pids[$1]-}
+    # Launched, its id not kept yet: the last process started, no earlier one.
+    [[ -n $pid || ! -e $OUT/${names[$1]}.sh || " $authority ${pids[*]} " == *" ${!-} "* ]] || pid=$!
     until [[ -s $file ]]; do
-        [[ -n ${pids[$1]-} ]] && kill -0 "${pids[$1]}" 2>/dev/null && ((SECONDS < deadline)) || return 1
+        [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null && ((SECONDS < deadline)) || return 1
         sleep 0.2
     done
     cat "$file"
@@ -522,6 +527,15 @@ stop_instance() { # I [SIG]: signal instance I's command, SIGTERM by default, th
     pid=$(instance_pid "$1") || return 0
     timeout "$PREFIX_S" "${prefix[@]}" kill -"${2:-TERM}" "$pid" </dev/null 2>/dev/null || true
 }
+# I DEADLINE: see instance I leave if an --on prefix runs it, since it can outlive
+# that prefix, as past a dropped ssh; at DEADLINE it gets SIGKILL.
+await_remote() {
+    local -n prefix=on_$1
+    local pid
+    ((${#prefix[@]} == 0)) || ! pid=$(instance_pid "$1") ||
+        timeout $(($2 > SECONDS ? $2 - SECONDS : 1)) "${prefix[@]}" tail --pid="$pid" -f /dev/null </dev/null >/dev/null 2>&1 ||
+        { stop_instance "$1" KILL; echo "deploy: the ${names[$1]} instance, not seen to leave, sent SIGKILL" >&2; }
+}
 stop_remote() { # SIGTERM each instance an --on prefix runs elsewhere
     local i
     for i in "${!sides[@]}"; do
@@ -535,7 +549,7 @@ stop_remote() { # SIGTERM each instance an --on prefix runs elsewhere
 # below does: none outlives the script, and a further signal, to it or to its
 # process group, cuts no wait short.
 stop_started() {
-    trap : TERM INT
+    trap '' TERM INT
     local i pid deadline=$((SECONDS + WAIT_S)) started=($(jobs -p))
     stop_remote
     for pid in "${started[@]}"; do kill -TERM $pid 2>/dev/null || true; done
@@ -545,20 +559,13 @@ stop_started() {
             sleep 0.2 || true
         done
     done
-    # An instance elsewhere can outlive its prefix, so one more sees it leave.
-    for i in "${!sides[@]}"; do
-        local -n prefix=on_$i
-        ((${#prefix[@]} == 0)) || ! pid=$(instance_pid "$i") ||
-            timeout $((deadline > SECONDS ? deadline - SECONDS : 1)) "${prefix[@]}" tail --pid="$pid" -f /dev/null </dev/null 2>/dev/null ||
-            { stop_instance "$i" KILL; echo "deploy: the ${names[i]} instance, not seen to leave, sent SIGKILL" >&2; }
-        unset -n prefix
-    done
+    for i in "${!sides[@]}"; do await_remote "$i" $deadline; done
 }
 authority=
 trap stop_started EXIT
 if [[ $cmd == run ]]; then
     CLOCK=tcp://127.0.0.1:$CLOCK_PORT
-    python3 -m compass.engines.atom.run --compass-run "$RUN_FILE" --compass-clock-endpoint "$CLOCK" \
+    setsid python3 -m compass.engines.atom.run --compass-run "$RUN_FILE" --compass-clock-endpoint "$CLOCK" \
         >"$OUT/authority.log" 2>&1 &
     authority=$!
     until (exec 3<>"/dev/tcp/127.0.0.1/$CLOCK_PORT") 2>/dev/null; do
@@ -599,7 +606,7 @@ print(json.dumps({**extra, **kv}))' "$kv" "${!side_extra}" "$SIM_KV_KEYS" "$cmd"
     # Its variables, after compass_env so they win, quoted so a JSON value arrives whole.
     ((${#vars[@]} == 0)) || printf ' %q' env "${vars[@]}" >>"$OUT/$name.sh"
     printf ' %q' python3 -c 'from compass.tools.cli import main; main()' "${command[@]}" >>"$OUT/$name.sh"
-    "${prefix[@]}" bash "$OUT/$name.sh" >"$OUT/$name.log" 2>&1 &
+    setsid "${prefix[@]}" bash "$OUT/$name.sh" >"$OUT/$name.log" 2>&1 &
     pids[i]=$!
 }
 # I: instance I's URL, once its server.json names it, while every instance runs
@@ -685,7 +692,7 @@ fi
 # out, answered 502 for the prefill instances it could not reach, and a request
 # the router LP was released never reached it, so the run hung (#3720). It starts
 # at the hard limit, as a `compass run` server raises its own (#3819).
-(ulimit -n "$(ulimit -Hn)" 2>/dev/null || true; exec env "${router_env[@]}" "${ROUTER[@]}") >"$OUT/router.log" 2>&1 &
+(ulimit -n "$(ulimit -Hn)" 2>/dev/null || true; exec setsid env "${router_env[@]}" "${ROUTER[@]}") >"$OUT/router.log" 2>&1 &
 R=$!
 compass_wait_up router $R "http://127.0.0.1:$ROUTER_PORT/v1/models"
 # Simulated, a --dp-aware router serves only once it has counted every worker
@@ -700,12 +707,17 @@ fi
 # reaches every instance. A signal to the prefix itself would end it apart
 # from its command, with a status of its own, ssh's 255 or a shell's 143, on
 # which a normal stop failed; ended by its command, it ends with its status.
+# Once, though `timeout` signals the script and then its group: a second SIGTERM
+# after `compass record` has stopped its server would end it there.
 stop_prefills() {
+    ((!stopped)) || return 0
+    stopped=1
+    trap '' TERM INT # by this script's commands too, so a further signal cuts no stop short
     local i
     for ((i = 0; i < NP; i++)); do stop_instance "$i"; done
 }
 stopped=0
-trap 'stopped=1; stop_prefills' TERM INT
+trap stop_prefills TERM INT
 # Each other node's clock paired as the deployment starts and every
 # CLOCK_PAIR_S after, apart, so a prefix slow to pair delays no start.
 if ((${#clocked[@]})); then
@@ -723,7 +735,8 @@ if run_file:
     ready |= {"clock_endpoint": clock, "run_file": run_file}
 open(out + ".part", "w").write(json.dumps(ready))' \
     "http://127.0.0.1:$ROUTER_PORT" $! "$RUN_FILE" "$CLOCK" "$OUT/server.json"
-mv "$OUT/server.json.part" "$OUT/server.json"
+# Apart from the script's process group, which server.json's reader may signal.
+setsid mv "$OUT/server.json.part" "$OUT/server.json"
 echo "deploy: ready at http://127.0.0.1:$ROUTER_PORT"
 
 # Polled, not `wait -n`: a stop's trap breaks into bash's wait, which then loses
@@ -745,17 +758,16 @@ rc=$((!stopped))
 # the authority; the authority leaves once it has written the summary.
 # The prefill instances stop first. Real, the decode ones stop only once every
 # prefill one has left: a decode stopped sooner can deregister the KV memory a
-# prefill still writes into. One elsewhere has left when its prefix has, which
-# ends with its command. Simulated, they stop with the prefill ones: a prefill's
+# prefill still writes into. One elsewhere has left when its prefix ends with
+# status 0; past any other, as a dropped ssh's, the instance itself is waited
+# for. Simulated, they stop with the prefill ones: a prefill's
 # stop ends the run, after which a decode's server leaves on its own, and a
 # SIGTERM then could end its command before it writes its run.json.
 # The router stops last: a router LP's run needs it until then.
-# A prefill instance the stop's trap reached is not stopped again: a second
-# SIGTERM after `compass record` has stopped its server would end it there.
-((stopped)) || stop_prefills
+stop_prefills
 decodes_at=${pids[NP]}
 [[ $cmd == record ]] || decodes_at=${pids[0]}
-deadline=$((SECONDS + WAIT_S))
+deadline=$((SECONDS + WAIT_S)) at=0
 for pid in "${pids[@]}" $authority $R; do
     if ((pid == decodes_at)); then
         for ((i = NP; i < ${#sides[@]}; i++)); do stop_instance "$i"; done
@@ -766,7 +778,11 @@ for pid in "${pids[@]}" $authority $R; do
         ((SECONDS < deadline)) || { kill -KILL $pid; rc=1; echo "deploy: process $pid killed after $WAIT_S s" >&2; }
         sleep 1 || true
     done
-    wait $pid || ((pid == R)) || rc=1
+    wait $pid || ((pid == R)) || {
+        rc=1
+        ((at >= ${#pids[@]})) || await_remote $at $deadline
+    }
+    ((++at))
 done
 if [[ -n $watch ]]; then
     kill -TERM "$watch" 2>/dev/null || true
