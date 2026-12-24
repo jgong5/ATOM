@@ -530,12 +530,13 @@ stop_remote() { # SIGTERM each instance an --on prefix runs elsewhere
         unset -n prefix
     done
 }
-# On a failure, SIGTERM each process this script started and see it leave, with a
-# SIGKILL after WAIT_S, as the stop below does: none outlives the script, and a
-# further signal, to it or to its process group, cuts no wait short.
+# On a failure, SIGTERM each process this script started, one whose id it has not
+# kept yet included, and see it leave, with a SIGKILL after WAIT_S, as the stop
+# below does: none outlives the script, and a further signal, to it or to its
+# process group, cuts no wait short.
 stop_started() {
     trap : TERM INT
-    local i pid deadline=$((SECONDS + WAIT_S)) started=("${pids[@]}" $authority $R $watch $tail)
+    local i pid deadline=$((SECONDS + WAIT_S)) started=($(jobs -p))
     stop_remote
     for pid in "${started[@]}"; do kill -TERM $pid 2>/dev/null || true; done
     for pid in "${started[@]}"; do
@@ -553,7 +554,7 @@ stop_started() {
         unset -n prefix
     done
 }
-authority= R= watch= tail=
+authority=
 trap stop_started EXIT
 if [[ $cmd == run ]]; then
     CLOCK=tcp://127.0.0.1:$CLOCK_PORT
@@ -629,7 +630,7 @@ urls=()
 for i in "${!sides[@]}"; do urls+=("$(url "$i")"); done
 # Real, each --on instance's URL and prefix, whose node's clock is paired with
 # this one's; the pairing leaves out an instance on this node.
-clocked=()
+clocked=() watch=
 if [[ $cmd == record ]]; then
     for i in "${!sides[@]}"; do
         declare -n on=on_$i
@@ -715,14 +716,13 @@ fi
 # client's stop, sent to its parent, reaches the script whatever else has left.
 # It holds none of the script's output, which its caller may read to the end.
 tail --pid=$$ -f /dev/null >/dev/null 2>&1 &
-tail=$!
 python3 -c 'import json, sys
 url, pid, run_file, clock, out = sys.argv[1:]
 ready = {"url": url, "pid": int(pid)}
 if run_file:
     ready |= {"clock_endpoint": clock, "run_file": run_file}
 open(out + ".part", "w").write(json.dumps(ready))' \
-    "http://127.0.0.1:$ROUTER_PORT" $tail "$RUN_FILE" "$CLOCK" "$OUT/server.json"
+    "http://127.0.0.1:$ROUTER_PORT" $! "$RUN_FILE" "$CLOCK" "$OUT/server.json"
 mv "$OUT/server.json.part" "$OUT/server.json"
 echo "deploy: ready at http://127.0.0.1:$ROUTER_PORT"
 

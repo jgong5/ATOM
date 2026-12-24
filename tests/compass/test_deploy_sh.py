@@ -678,6 +678,37 @@ def test_a_stop_that_arrives_as_an_instance_leaves_still_ends_the_script(
         script.wait()
 
 
+#: Sourced by `deploy.sh` (BASH_ENV): as it is about to keep the id of the process
+#: PLANTED_KEEP names, it takes a second more, and a SIGTERM in it.
+STOPPED_FIRST = """\
+[[ $0 != */deploy.sh ]] || {
+    set -T
+    trap '[[ $BASH_COMMAND != "$PLANTED_KEEP" ]] || { echo $! >"$PLANTED_KEPT"; sleep 1; kill -TERM $$; }' DEBUG
+}
+"""
+
+
+@pytest.mark.parametrize("keep", ["authority=$!", "pids[i]=$!", "R=$!"])
+def test_a_stop_before_the_script_keeps_a_process_s_id_still_ends_that_process(
+    tmp_path, planted, keep
+):
+    env, flags = planted
+    (tmp_path / "bash_env").write_text(STOPPED_FIRST)
+    env |= {"BASH_ENV": str(tmp_path / "bash_env"), "PLANTED_KEEP": keep}
+    env["PLANTED_KEPT"] = str(tmp_path / "kept")
+
+    script = subprocess.run(
+        argv(tmp_path, flags), env=env, cwd=tmp_path, check=False, timeout=300
+    )
+
+    assert script.returncode == -signal.SIGTERM
+    pid = int((tmp_path / "kept").read_text())
+    left = psutil.pid_exists(pid)
+    if left:
+        os.kill(pid, signal.SIGKILL)
+    assert not left
+
+
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_a_signal_to_the_process_group_stops_a_ready_deployment_as_one_to_the_script(
     tmp_path, planted, sig
