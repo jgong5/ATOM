@@ -4,8 +4,8 @@
 """SGLang's plugin and simulated worker under a run, without SGLang: the hook
 targets `plugin.general` registers, each with its hook type, its refusal of one
 SGLang does not apply, and the exit an error in it becomes; the refusals of
-`runner.Runner.initialize`; and the step `runner.Worker` charges on its LP's
-clock.
+`runner.Runner.initialize`; the free memory `Runner.alloc_memory_pool` sizes the
+KV pool from; and the step `runner.Worker` charges on its LP's clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
@@ -21,11 +21,13 @@ from types import SimpleNamespace as NS
 
 import pytest
 import torch
+from test_sglang_memory import MEMBER, _readings
 from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.engines.sglang import plugin, project
+from compass.engines.sglang.memory import free_bytes
 
 M = "sglang.srt.managers."
 CONTROLLER = M + "data_parallel_controller.DataParallelController."
@@ -234,6 +236,49 @@ def test_the_runner_refuses_what_it_does_not_simulate(
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
     with pytest.raises(ValueError, match="matches no layer"):
         _initialize(runner, monkeypatch, rt=False, tp_rank=1)
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
+    runner, monkeypatch, tp
+):
+    member, _, readings = _readings()
+    assert member["allocator_retained_after_load_bytes"] > 0
+    world = NS(world_size=tp, cpu_group=object())
+    parallel = NS(dp_size=1, dp_rank=None, tp_size=tp, tp_rank=0, world_group=world)
+    monkeypatch.setattr(runner, "get_parallel", lambda: parallel)
+
+    def all_reduce(free, op, group):
+        assert op == torch.distributed.ReduceOp.MIN and group is world.cpu_group
+        free.sub_(1 << 30)  # the other rank has 1 GiB less free
+
+    monkeypatch.setattr(torch.distributed, "all_reduce", all_reduce)
+    received = []
+
+    def resolve(before):
+        # As SGLang's `_profile_available_bytes` reads the memory free now.
+        after = runner.kv_cache_configurator.get_available_gpu_memory(
+            "cuda", 0, distributed=tp > 1, cpu_group=world.cpu_group
+        )
+        received.extend([before, after])
+        return NS(max_total_num_tokens=100, max_running_requests=4)
+
+    name = MEMBER.replace("tp0of1", f"tp0of{tp}")
+    r = runner.Runner()
+    r.run = {"memory_readings": [{"members": {name: member}}]}
+    r.machine = runner.MachineSpec.from_mapping(MACHINE)
+    # The tree `_readings` takes its weights and buffers from.
+    r.model = nn.Linear(4096, 4096, device="meta")
+    r.model.register_buffer("table", torch.empty(1024, device="meta"))
+    r.kv_cache_dtype, r.layer_info = torch.bfloat16, NS(end_layer=1)
+    r.model_config = NS(context_len=64, head_dim=8, get_num_kv_heads=lambda tp: 1)
+    r.kv_cache_configurator = NS(_resolve_memory_pool_config=resolve)
+    r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
+    r.alloc_memory_pool()
+
+    least = [free / (1 << 30) - (tp - 1) for free in free_bytes(readings)]
+    # Only ranks that reduce do it in float32, off by less than 1e-7 of a value.
+    assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
 
 
 @pytest.mark.parametrize("on_lp", [True, False])
