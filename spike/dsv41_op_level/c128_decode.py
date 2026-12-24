@@ -12,7 +12,7 @@ how many points each kind's correction closes on the graded reals.
 ``price`` is `c8_decode.py`'s at `RUNGS`. ``table`` (stdlib): per rung, the
 window's steps every NAME priced, by kind (`KINDS`; collectives with their
 waits for the peers, which are also stated apart; other, every remaining op
-kind, unmapped kernels included, its largest listed): in-situ seconds shared
+kind, unmapped kernels included but those `UNMAPPED` names, its largest listed): in-situ seconds shared
 out (each stretch split evenly among the kernels running, so they sum to the
 busy time), each NAME's priced seconds and in situ over priced; with the gaps
 (the real less the gated rank's busy time) and the target's draft-KV terms
@@ -60,12 +60,20 @@ KINDS = {
 ORDER = (*KINDS, "collectives", "other")
 GAPS = "gaps"
 DRAFT_KV = "draft-KV terms"
+#: Kernels MAP does not hold, by a name every one of a kind's kernels carries:
+#: c128's rungs 16 and 32 run a `fused_norm_rope_attn_rope_cast_fwd_kernel`
+#: template no trace MAP was built from ran.
+UNMAPPED = {"fused_norm_rope_attn_rope_cast": "attention"}
 
 
 def kind_group(op_kind: str) -> str:
     for name, kinds in KINDS.items():
         if op_kind in kinds:
             return name
+    if op_kind.startswith("unmapped: "):
+        for part, name in UNMAPPED.items():
+            if part in op_kind:
+                return name
     if op_kind == C8.WAIT or C8.row_of(op_kind) == "collectives":
         return "collectives"
     return "other"
