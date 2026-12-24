@@ -4796,6 +4796,11 @@ GRID = 32
 #: across rows, over the largest, past which its kind depends on them; a
 #: repeat's spread stays within 4%.
 CONTEXT_MOVES = 0.10
+#: WHAT-IF (#5384, not the law): the share of a kind's compared groups that
+#: must move (`CONTEXT_MOVES`, or other kernels) before the kind depends on
+#: context, or a prefill kind on its rows. SPa's 65 units: blockscale 20 of
+#: 35,553 groups moved, MoE 3 of 6,310, the indexer's logits 6,131 of 6,227.
+DEPENDENT_SHARE = 0.05
 #: How far the line through a decode point's two neighbours may price it off its
 #: measured cold time, over that time as `fit ops` reads a held-out error, when
 #: the three launched one kernel, before the plan halves the gaps either side;
@@ -5527,7 +5532,8 @@ def _cut(fam: str):
 def _dependent(records) -> dict:
     """Whether each leaf kind timed at two contexts of one shape depends on
     context: its kernels differ there, or its cold times by more than
-    `CONTEXT_MOVES` of the largest and `CONTEXT_FLOOR_NS`. A decode kind, read
+    `CONTEXT_MOVES` of the largest and `CONTEXT_FLOOR_NS`, at `DEPENDENT_SHARE`
+    or more of the shapes it was so timed at (a what-if). A decode kind, read
     at two row contexts, is keyed by its name; a prefill kind, read fresh and
     over cached tokens, by ``("prefill", name)``. Keyed ``("rows", name)``,
     whether a prefill kind timed at two row counts of one token count and
@@ -5548,15 +5554,16 @@ def _dependent(records) -> dict:
             at = _shape(r["shape"]).tokens, r["context"]
             leaf = prefill_leaf(json.loads(r["leaf"]), at[0])[0]
             by[("rows", r["op"]), at, json.dumps(leaf, sort_keys=True)].append(r)
-    kinds = {}
+    seen, moves = defaultdict(int), defaultdict(int)
     for (kind, *_), points in by.items():
         if len(points) > 1:
             cold = [p["cold_ns"] for p in points]
             kernels = {tuple(_launched(p)) for p in points}
             spread = max(cold) - min(cold)
             moved = spread > max(CONTEXT_MOVES * max(cold), CONTEXT_FLOOR_NS)
-            kinds[kind] = kinds.get(kind, False) or moved or len(kernels) > 1
-    return kinds
+            seen[kind] += 1
+            moves[kind] += moved or len(kernels) > 1
+    return {kind: moves[kind] >= DEPENDENT_SHARE * n for kind, n in seen.items()}
 
 
 def _launched(point) -> list:

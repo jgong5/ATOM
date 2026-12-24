@@ -4407,6 +4407,24 @@ def test_a_copy_the_profiler_misses_at_one_context_does_not_change_the_kind(
     assert ops._dependent(records) == {"aiter.attn": False}
 
 
+def test_a_kind_depends_on_context_only_where_a_share_of_its_shapes_moved():
+    # WHAT-IF (#5384): one shape in 40 whose cached-context point reads 30%
+    # slower moves no GEMM; attention, slower at every shape, moves; a kind
+    # timed at one shape moves on it alone
+    def at(op, b, context, ns):
+        point = {"shape": f"decode B={b}", "context": context, "op": op}
+        return point | {"leaf": "l", "kernels": ["k"], "cold_ns": ns}
+
+    records = []
+    for b in range(1, 41):
+        slow = 1.3e5 if b == 1 else 1e5
+        records += [at("gemm", b, 1024, 1e5), at("gemm", b, 4096, slow)]
+        records += [at("attn", b, 1024, 1e5), at("attn", b, 4096, 3e5)]
+    records += [at("lone", 2, 1024, 1e5), at("lone", 2, 4096, 1.3e5)]
+
+    assert ops._dependent(records) == {"gemm": False, "attn": True, "lone": True}
+
+
 def test_the_barriers_all_reduce_ends_before_a_calls_kernels_are_profiled(
     monkeypatch,
 ):
