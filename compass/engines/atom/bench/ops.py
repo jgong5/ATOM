@@ -931,7 +931,8 @@ RAGGED = "COMPASS_OPS_RAGGED"
 #: The variable naming the reach table `--reach` gives, empty without one: the
 #: run's keys and its measuring processes read it (`_reach_table`).
 REACH = "COMPASS_OPS_REACH"
-#: Set, a `--plan` run measures only the points it draws at the reach table:
+#: Set, a run measures only the points it draws at the reach table, `--plan`'s
+#: or the shapes it names:
 #: #5384's spike units at P's live prefill reach, on a store holding none of
 #: the records' other points.
 REACH_ONLY = "COMPASS_OPS_REACH_ONLY"
@@ -1007,6 +1008,9 @@ def main(argv: list[str]) -> None:
         for shape, context, found in todo:
             for sig, (op, _) in list(found.items()):
                 drawn = at_reach(reach, shape, op)
+                if drawn is None and os.environ.get(REACH_ONLY):
+                    del found[sig]
+                    continue
                 at = key(shape, context, sig, exchange(op) is not None, drawn)
                 if store.directory_for(at).exists():
                     del found[sig]
