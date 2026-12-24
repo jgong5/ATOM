@@ -309,7 +309,9 @@ class Manager(BaseKVManager):
         if self.rt is None:
             return math.inf
         ends = [e for e in self.ends.values() if e > self.rt.now]
-        return min([*ends, *self.timeouts().values()], default=math.inf)
+        # A timeout below 0 has passed as its wait starts: it is taken now.
+        first = min([*ends, *self.timeouts().values()], default=math.inf)
+        return max(self.rt.now, first)
 
     def settle(self) -> None:
         """Take the KV messages rank 0's clock has released, then the timeouts it
