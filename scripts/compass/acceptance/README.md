@@ -134,8 +134,10 @@ makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
 they ship and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
 sides differ only in the worker, the clock and a warm-up: before aiperf starts, the
-real SGLang server gets two short requests per DP rank, which build its attention
-kernels (about two minutes in a new container). The metrics are the ones
+real SGLang server gets three short requests per DP rank, which build its attention
+kernels (about two minutes in a new container) and the Triton kernels that copy
+KV slot indices, and load the PyTorch kernels that sample with `top_k` and `top_p`:
+sort, clamp, min, max, bitwise and scatter. The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a
 failed request on either side, fails the run.
 

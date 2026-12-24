@@ -45,7 +45,7 @@ run_in() { docker exec -w / "$gpu" "$@"; }
 run_in python3 -m pip uninstall -q -y compass-harness compass-sim
 run_in python3 -c 'import importlib.util as u, sys; sys.exit(u.find_spec("compass") is not None or u.find_spec("compass_harness") is not None)' ||
     { echo "mvp_compare: $gpu still imports compass" >&2; exit 92; }
-# Past the positions its rope covers, a real
+# Both servers take mvp_context tokens; past the positions its rope covers, a real
 # forward reads outside the rotary cache and faults the GPU.
 run_in python3 -c 'import json, sys
 c = json.load(open(sys.argv[1] + "/config.json"))
@@ -79,13 +79,22 @@ port=$(compass_held_port)
 mvp_server "$engine" "$model" "$port" "$@" >server.log 2>&1 &
 server=$!
 trap 'kill -- -$server >>kill.log 2>&1' EXIT
-# warm ADDRESS MODEL RANKS SECONDS: sends the server at ADDRESS two requests for
+# warm ADDRESS MODEL RANKS SECONDS: sends the server at ADDRESS three requests for
 # each of its RANKS DP ranks, which take them in turn. SGLang builds one attention
 # kernel at the first prefill of many tokens and one at the first of a single
-# token, as a cached prompt leaves. No chat prompt starts with this one.
+# token, as the repeated prompt leaves. The Triton kernels that copy the indices of
+# a prefill's KV slots build once for slots at an even place in the free list and
+# once at an odd one, where 65 prompt tokens and 9 new ones, the last without a
+# slot, put the second prompt. No chat prompt starts with these. A chat request
+# takes top_k and top_p from the model's generation_config.json, and the first to
+# set them loads PyTorch's sort, clamp, min, max, bitwise and scatter kernels:
+# these are the values of Qwen3-8B, the one model served here.
 warm() {
-    curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$((2 * $3))]" -H "Content-Type: application/json" \
-        -d "{\"model\": \"$2\", \"prompt\": \"$(printf 'warm %.0s' {1..64})\", \"max_tokens\": 8}"
+    local word
+    for word in warm heat heat; do
+        curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$3]" -H "Content-Type: application/json" \
+            -d "{\"model\": \"$2\", \"prompt\": \"$(printf "$word %.0s" {1..64})\", \"max_tokens\": 9, \"top_k\": 20, \"top_p\": 0.95}" || return
+    done
 }
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
 for ((i = 0; i < wait_s; i++)); do
