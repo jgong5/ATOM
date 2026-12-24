@@ -509,8 +509,9 @@ INSTANCE_KEY = "compass_instance"
 RARE_FULL_GC_GEN2 = 1_000_000
 #: The interpreter's switch interval in an API server that hosts the clock
 #: authority: a thread serving the other LPs' requests waits for the lock at most
-#: this long, not CPython's 5 ms (jgong5/ATOM#5262).
-AUTHORITY_SWITCH_INTERVAL_S = 0.001
+#: this long, not CPython's 5 ms (jgong5/ATOM#5262); 0.5 ms takes DPA4 c128
+#: 2.4 s below 1 ms, and 0.25 ms no further (jgong5/ATOM#5151).
+AUTHORITY_SWITCH_INTERVAL_S = 0.0005
 #: The tmpfs root of a run's `ids_dir`.
 IDS_ROOT = "/dev/shm"
 #: The run-file key that charges each forward its host segments plus its device time.
