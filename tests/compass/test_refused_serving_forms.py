@@ -14,14 +14,14 @@ from types import SimpleNamespace
 import pytest
 from test_dp_slice import _deployment
 
-from atom.compass import run as compass_run
-from atom.compass.clock import ClockAuthority, LpId
-from atom.compass.clock_transport import connect, serve, service
 from atom.entrypoints.openai import api_server
 from atom.model_engine import llm_engine
 from atom.model_engine.engine_core_mgr import CoreManager
-from atom.utils import clock
 from atom.utils.distributed import utils
+from compass.core import runtime as clock
+from compass.core.clock import ClockAuthority, LpId
+from compass.core.clock_transport import connect, serve, service
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import prefill_decode_table
 
 

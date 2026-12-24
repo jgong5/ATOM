@@ -13,9 +13,9 @@ from unittest.mock import patch
 import torch
 from test_bench_ops import _graph, _leaf, _Runner, _t
 
-from atom.compass.bench import ops
-from atom.compass.ir.nodes import Reduced
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
+from compass.pricing.op.ir.nodes import Reduced
 
 LEAF = "aiter.ops.flydsl.batched_gemm_a8w8_gfx950:_launch"
 STREAM = "flydsl.expr.typing:Stream"

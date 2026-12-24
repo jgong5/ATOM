@@ -27,15 +27,15 @@ from math import comb
 import pytest
 from test_backend_step_roofline_v4 import BOUND
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import Module, StepRooflineBackend
-from atom.compass.backends.work import (
+from compass.cost.work import (
     Work,
     activated_experts,
     all_to_all,
     max_rank_load,
     price,
 )
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
@@ -53,9 +53,9 @@ BUILD = """
 import dataclasses, json, sys
 mode, root = sys.argv[1], sys.argv[2]
 tp, args = json.loads(sys.argv[3])
-from atom.compass.run.modules import _build
+from compass.engines.atom.run.modules import _build
 config, tree = _build(root + "/model", tp, args, "gfx950", root)
-from atom.compass.run.modules import walk
+from compass.engines.atom.run.modules import walk
 
 def walked():
     return [[m.name, m.kind, m.dims, m.fmt, m.act, m.ranks, m.fused, m.wire]

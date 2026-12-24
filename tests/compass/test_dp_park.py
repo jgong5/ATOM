@@ -23,9 +23,14 @@ from test_dp_member_step_end import collectives  # noqa: F401
 from test_dp_slice import _deployment
 from test_vertical_slice import _run_file
 
-from atom.compass import clock_transport
-from atom.compass import run as compass_run
-from atom.compass.clock import (
+from atom.model_engine.async_proc import AsyncIOProcManager
+from atom.model_engine.block_table_codec import BlockTableDeltaEncoder
+from atom.model_engine.engine_core import DPEngineCoreProc, EngineCore
+from atom.model_engine.pp_engine_core import PPEngineCoreProc
+from atom.utils.distributed import utils
+from compass.core import clock_transport
+from compass.core import runtime as clock
+from compass.core.clock import (
     NER,
     PARK,
     TAR,
@@ -34,13 +39,8 @@ from atom.compass.clock import (
     LpId,
     Released,
 )
-from atom.model_engine.async_proc import AsyncIOProcManager
-from atom.model_engine.block_table_codec import BlockTableDeltaEncoder
-from atom.model_engine.engine_core import DPEngineCoreProc, EngineCore
-from atom.model_engine.pp_engine_core import PPEngineCoreProc
-from atom.utils import clock
-from atom.utils.clock import LPRuntime, WrappedSocket
-from atom.utils.distributed import utils
+from compass.core.runtime import LPRuntime, WrappedSocket
+from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
 
 INF = math.inf

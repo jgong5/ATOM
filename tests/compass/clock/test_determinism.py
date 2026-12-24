@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass.detect.determinism import StepTable, compare_step_tables
+from compass.core.step_table import StepTable, compare_step_tables
 
 from .deployments import DEPLOYMENTS
 from .repeat import RecordedRun

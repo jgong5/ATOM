@@ -8,14 +8,14 @@ on, off by default, and a draft law takes none. No device."""
 
 import pytest
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_linear import PREFILL_EXTRA, hull_axes
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear import PREFILL_EXTRA, hull_axes
+from compass.pricing.step.step_linear_fit import (
     _columns,
     _prefill_counts,
     env_options,

@@ -11,10 +11,10 @@ from test_dp_step_max import prefill, runner
 from test_speculative_step import _speculative
 from test_step_linear_draft import _fit, _mtp_record, _output
 
-from atom.compass.backends import StepLinearBackend, StepLinearLaw
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.validate.cost import cost_accuracy
 from compass.cost.fallback import StepFallbackBackend
+from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_stub import StepStubBackend
+from compass.tools.validate.cost import cost_accuracy
 
 
 def _producer_law(tmp_path):

@@ -42,15 +42,15 @@ from test_run_lacking import served
 from test_run_step_grid import DOCUMENT, deployment
 from test_sim_router_pool import _bash
 
-from atom.compass import cli
-from atom.compass import run as compass_run
-from atom.compass.advice import space
-from atom.compass.artifacts import Kind
-from atom.compass.drive import reuse
-from atom.compass.drive import run as drive_run
-from atom.compass.spec.layers import stack_of
 from compass.cost import node
+from compass.cost.artifacts import Kind
+from compass.cost.spec.layers import stack_of
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
+from compass.engines.atom.drive import reuse
+from compass.engines.atom.drive import run as drive_run
+from compass.tools import cli
+from compass.tools.advice import space
 
 #: The ATOM arguments the stubbed resolution reads, by the config field each sets.
 CHANGED = {
@@ -72,7 +72,7 @@ at.mkdir(parents=True)
 if "--fake-eplb" in argv:
     refuse = (
         "from types import SimpleNamespace; "
-        "from atom.compass.runner.overrides import start_on_host; "
+        "from compass.engines.atom.runner.overrides import start_on_host; "
         "start_on_host(None, 0, SimpleNamespace("
         "parallel_config=None, tp_world_size=1, tensor_parallel_size=8))"
     )

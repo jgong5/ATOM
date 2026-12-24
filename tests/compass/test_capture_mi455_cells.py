@@ -18,10 +18,10 @@ from test_capture_ir import MAIN, _ops
 from test_capture_v41_flash import ARGS, CONFIG, EP4, TP, TREE
 from test_op_work_v41 import MI455
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.capture import driverless, forward
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.capture import driverless, forward
+from compass.pricing import BatchView, RequestShape
 
 CELL = ARGS + " --method dspark --num-speculative-tokens 5"
 CELL += " --spec-decode-acceptance-length 3"
@@ -111,7 +111,7 @@ def test_a_cell_s_forced_acceptance_traces_and_prices(
 
 
 def test_a_card_is_declared_as_it_reads_at_its_arch_s_key(tmp_path):
-    read = "from atom.compass.capture import driverless\n"
+    read = "from compass.engines.atom.capture import driverless\n"
     read += f"driverless.card = {{0: {A0!r}}}.get\n"
     on_card = _trace(tmp_path / "card", "--width 4" + CELL, ["--gpu", "0"], read)
     declared = _trace(tmp_path / "arch", "--width 4" + CELL)
@@ -149,7 +149,7 @@ def test_a_card_s_stepping_is_its_own_gpu_agent_s(monkeypatch):
 #: stream, under the stream a capture has made current.
 RAW = """
 import sys, torch
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx1250")
 side = driverless.Stream()
 with torch.cuda.stream(side):
@@ -175,7 +175,7 @@ def test_a_capture_answers_the_raw_device_queries_on_the_declared_device(tmp_pat
 #: What a capture that installed `A0` answers aiter, torch and Triton.
 DECLARED = """
 import json, os, subprocess, sys, torch, triton
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx1250", json.loads(sys.argv[2]))
 props = torch.cuda.get_device_properties(0)
 print(subprocess.run(["rocminfo"], capture_output=True, text=True).stdout)
@@ -215,7 +215,7 @@ def test_a_capture_declares_a_card_s_reading_to_aiter_torch_and_triton(tmp_path)
 #: declared (as `measure ops --coverage` does) and where a capture installs it.
 ARCH = """
 import json, sys, torch, triton
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driver = triton.runtime.driver
 driverless._declare_arch(sys.argv[1], "gfx1250")
 warps = [driver.active.get_current_target().warp_size]

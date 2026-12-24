@@ -367,9 +367,15 @@ class _Authority:
     """An LP runtime whose authority grants each NER at its earlier deadline,
     up to `until`, then ``+inf``; its grant is always already here."""
 
+    me = LpId("lmcache")
+
     def __init__(self, until):
         self.now, self.until, self.asked = 0.0, until, []
-        self.unread = {}
+        self.unread, self.lock = {}, threading.Lock()
+        self.table = topology.single_engine_table(
+            admission_s=IPC, ipc_s=IPC, stream_s=IPC
+        )
+        topology.add_lmcache(self.table, "engine", IPC)
         self.conn, self.peer = socket.socketpair()
         self.peer.send(b"!")
 

@@ -20,7 +20,7 @@ import collections
 import math
 from dataclasses import dataclass
 
-from atom.compass.clock import ClockAuthority
+from compass.core.clock import ClockAuthority
 
 from .deployments import DEPLOYMENTS, build
 from .participants import Engine

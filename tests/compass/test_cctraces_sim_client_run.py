@@ -20,11 +20,11 @@ from test_drive_gpu import SHOWHW
 from test_parity_client_run import ARGUMENTS, CONFIG, PARAMETERS, raw, sse
 from test_validate_cost import LAW, _record, _steps
 
-from atom.compass.backends import step_labels
-from atom.compass.backends.step_labels import ACCEPT_BUILDS_ENV, CLOCK, JIT
-from atom.compass.drive.aiter_jit import BUILDS
-from atom.compass.validate.cost import cost_accuracy
 from compass.cost.records import NAME, RAW
+from compass.pricing.step import step_labels
+from compass.pricing.step.step_labels import ACCEPT_BUILDS_ENV, CLOCK, JIT
+from compass.tools.drive.aiter_jit import BUILDS
+from compass.tools.validate.cost import cost_accuracy
 
 TREE = Path(__file__).resolve().parents[2]
 SCRIPT = TREE / "scripts/compass/cctraces_sim.sh"

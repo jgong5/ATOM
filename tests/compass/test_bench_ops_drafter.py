@@ -37,12 +37,12 @@ from test_capture_ir import MAIN
 from test_capture_v41_flash import CONFIG as V41
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, Kind, Rule, Topology
-from atom.compass.backends.op_graph import KV
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode, prefill
-from atom.compass.fit import ops as fit_ops
 from atom.utils import forward_context as fctx
+from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Kind, Rule, Topology
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode, prefill
+from compass.pricing.op.fit import ops as fit_ops
+from compass.pricing.op.op_graph import KV
 
 #: A block drafter of one draft: a decode row verifies two tokens.
 DRAFTING = SimpleNamespace(**vars(CONFIG))
@@ -514,7 +514,7 @@ def test_the_peer_embedding_binds_over_rows_filled_on_the_device(monkeypatch):
     its two refused as "the measuring process died", before the fill). The
     modules that reach a GPU driver as they import stand in here."""
     from atom import model_loader, model_ops
-    from atom.compass.capture import forward
+    from compass.engines.atom.capture import forward
 
     capture = sys.modules[forward.__package__]  # driverless sits beside forward
 

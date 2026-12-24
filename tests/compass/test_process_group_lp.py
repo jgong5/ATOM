@@ -13,7 +13,7 @@ from datetime import timedelta
 import pytest
 
 import atom.utils.distributed.utils as dist_utils
-from atom.compass.clock import LpId
+from compass.core.clock import LpId
 from tests.compass.held_ports import held_ports
 
 

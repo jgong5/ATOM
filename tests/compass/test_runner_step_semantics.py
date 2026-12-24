@@ -33,17 +33,17 @@ import pytest
 from conftest import MockConfig
 from test_runner_rpc_surface import SITES
 
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.runner import overrides
-from atom.compass.runner.overrides import (
+from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
+from atom.model_engine.sequence import Sequence
+from atom.sampling_params import SamplingParams
+from compass.engines.atom.runner import overrides
+from compass.engines.atom.runner.overrides import (
     NonAllocatingRunner,
     RunnerRefusal,
     install_cost_backend,
 )
-from atom.compass.runner.step_output import DeferredTokenStream
-from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
-from atom.model_engine.sequence import Sequence
-from atom.sampling_params import SamplingParams
+from compass.engines.atom.runner.step_output import DeferredTokenStream
+from compass.pricing.step.step_stub import StepStubBackend
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ATOM_RUNNER = REPO / "atom" / "model_engine" / "model_runner.py"

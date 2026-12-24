@@ -30,7 +30,7 @@ from atom.metrics.exporter import AtomMetricsExporter
 from atom.metrics.scheduler import SchedulerMetrics
 from atom.model_engine.engine_stats import EngineStats
 from atom.model_engine.scheduler import PrefillScheduler, Scheduler
-from atom.utils import clock
+from compass.core import runtime as clock
 from tests.compass.clock_source import (
     ALLOW_SITES,
     CORE_ROOTS,

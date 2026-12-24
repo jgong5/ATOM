@@ -34,9 +34,9 @@ from test_run_lacking import lacked
 from test_run_step_grid import KEY, publish
 from test_step_grid_plan import LADDER, MIXED, located, measured, plan
 
-from atom.compass.artifacts import Key, Kind
-from atom.compass.drive import run as drive_run
+from compass.cost.artifacts import Key, Kind
 from compass.cost.records import STEPS
+from compass.engines.atom.drive import run as drive_run
 
 #: MiniMax-M3's online FP8 quantization, as its MI355X submission serves it.
 PTPC_FP8 = (
@@ -153,7 +153,7 @@ def test_a_check_reads_the_config_of_a_model_with_remote_code(tmp_path):
     flags += ["--store", str(tmp_path / "store"), "--check"]
     atom = ["--model", str(model), "--trust-remote-code"]
     # A command of its own, as the check runs: no remote code is loaded in it.
-    cli = [sys.executable, "-c", "from atom.compass.cli import main; main()", "run"]
+    cli = [sys.executable, "-c", "from compass.tools.cli import main; main()", "run"]
     env = dict(os.environ, PYTHONPATH=str(TREE))
     env["HF_MODULES_CACHE"] = str(tmp_path / "modules")
 

@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import torch
 from test_bench_ops import KEY, _graph, _leaf, _Runner, _t
 
-from atom.compass import ir
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode
-from atom.compass.ir.nodes import Reduced
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode
+from compass.pricing.op import ir
+from compass.pricing.op.ir.nodes import Reduced
 
 I32 = "torch.int32"
 UNIT_TABLE = "atom.model_ops.deepseek_v41.unit_table:unit_table"

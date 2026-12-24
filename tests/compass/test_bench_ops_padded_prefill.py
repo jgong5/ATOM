@@ -14,10 +14,10 @@ import numpy as np
 import torch
 from test_bench_ops import _graph, _leaf, _Runner, _t
 
-from atom.compass.bench import ops
-from atom.compass.capture.forward import prefill
 from atom.utils import forward_context as fctx
 from atom.utils.forward_context import ForwardMode
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import prefill
 
 SWA = "atom.model_ops.v4_kernels.state_writes:swa_write"
 I32 = "torch.int32"

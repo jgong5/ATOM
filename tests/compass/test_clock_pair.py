@@ -18,8 +18,8 @@ import time
 
 import pytest
 
-from atom.compass.drive import clock_pair
 from compass.engines.atom.drive import clock_pair as read_back
+from compass.tools.drive import clock_pair
 
 #: A prefix as `ssh <node>`: its first word the node, the rest run in a shell.
 ON = '#!/bin/sh\nshift\necho "$*" >>"$0.log"\nexec sh -c "$*"\n'
@@ -119,7 +119,7 @@ def _main(tmp_path, *words, env=None):
     """The command's run on `words` after its file, under `env` or this
     process's environment, and the pairs it wrote."""
     out = tmp_path / read_back.FILE
-    command = [sys.executable, "-m", "atom.compass.drive.clock_pair", str(out)]
+    command = [sys.executable, "-m", "compass.tools.drive.clock_pair", str(out)]
     done = subprocess.run(
         [*command, *words],
         capture_output=True,
@@ -201,7 +201,7 @@ def test_every_s_seconds_from_its_start_it_pairs_each_node_until_a_sigterm(
     tmp_path, on
 ):
     out = tmp_path / read_back.FILE
-    command = [sys.executable, "-m", "atom.compass.drive.clock_pair", str(out)]
+    command = [sys.executable, "-m", "compass.tools.drive.clock_pair", str(out)]
     command += ["--every", "3", "--", "http://10.0.0.2:8000", "2", str(on), "b"]
     started = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
     watch = subprocess.Popen(command)

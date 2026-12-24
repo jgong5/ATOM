@@ -38,10 +38,11 @@ def main(out, model, tp, argv) -> None:
     from test_capture_mi455_cells import A0
     from v41_ops_rehearsal import INTEGERS, identity, named
 
-    from atom.compass import ir
-    from atom.compass.bench import ops
-    from atom.compass.capture import forward, graph
-    from atom.compass.capture.forward import decode, prefill
+    from compass.engines.atom.bench import ops
+    from compass.engines.atom.capture import forward
+    from compass.engines.atom.capture.forward import decode, prefill
+    from compass.pricing.op import ir
+    from compass.pricing.op.capture import graph
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--width", type=int, action="append", default=[])

@@ -38,12 +38,12 @@ from test_advice_results import (
 from test_advice_simulate import simulating, stubbed  # noqa: F401  the fixtures
 from test_run_step_grid import DOCUMENT
 
-from atom.compass import cli
-from atom.compass.advice import dashboard, results, simulate
-from atom.compass.advice.space import expand
-from atom.compass.validate.runs import sides
 from compass.cost.records import RUN_JSON
 from compass.engines.atom.advice import check
+from compass.tools import cli
+from compass.tools.advice import dashboard, results, simulate
+from compass.tools.advice.space import expand
+from compass.tools.validate.runs import sides
 
 #: A drawn point: its link, place, hover text and mark.
 POINT = re.compile(

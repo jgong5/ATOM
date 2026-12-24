@@ -15,9 +15,9 @@ import shutil
 import pytest
 from test_vertical_slice import CONSTANT, _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.clock import NER, TAR, LpId
-from atom.compass.detect.scenario import check_run, expected_timeline, main
+from compass.core.clock import NER, TAR, LpId
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run, expected_timeline, main
 
 P, D = CONSTANT["prefill_step"], CONSTANT["decode_step"]
 HTTP, REQUEST = "traffic->frontend:http", "frontend->engine:request#dp0"
@@ -269,8 +269,8 @@ def test_a_dummy_of_an_engine_that_reads_its_ids_at_once_while_its_group_idles_r
 
 
 def test_an_engine_file_states_whether_its_engine_deferred(tmp_path):
-    from atom.compass.backends.step_grid_plan import DEFERS_OUTPUT, keyed_of
-    from atom.compass.detect.scenario import _defers_output
+    from compass.engines.atom.detect.scenario import _defers_output
+    from compass.pricing.step.step_grid_plan import DEFERS_OUTPUT, keyed_of
 
     (tmp_path / "dp0.engine.json").write_text(json.dumps({"ladder": []}))
     assert _defers_output(tmp_path)  # written before engines stated it

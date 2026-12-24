@@ -20,15 +20,15 @@ import time
 
 import zmq
 
-from atom.compass.clock import (
+from compass.core.clock import (
     ChannelTable,
     ClockAuthority,
     LpId,
     LpRegistry,
     TimelineLog,
 )
-from atom.compass.clock_transport import connect, serve
-from atom.utils.clock import LPRuntime, WrappedSocket
+from compass.core.clock_transport import connect, serve
+from compass.core.runtime import LPRuntime, WrappedSocket
 
 from .test_clock_transport import WAIT_S, _later, _result
 

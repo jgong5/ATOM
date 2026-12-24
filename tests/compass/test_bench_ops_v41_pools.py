@@ -15,9 +15,9 @@ from test_bench_ops import _graph, _leaf, _Runner, _t
 from test_capture_ir import _decoder
 from test_capture_v41_flash import LAYERS, capture, geometry
 
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture.forward import decode
 
 #: The FP8 pool's sparse attention.
 FP8 = "aiter.mla_sparse_prefill_v41.default"

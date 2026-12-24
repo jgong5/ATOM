@@ -37,9 +37,9 @@ import pathlib
 
 from transformers import PretrainedConfig
 
-from atom.compass.backends import KvGeometry, Parallelism
 from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_pool, plan_pools
 from atom.models.utils import get_pp_indices
+from compass.pricing import KvGeometry, Parallelism
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 RUNNER = REPO / "atom/model_engine/model_runner.py"

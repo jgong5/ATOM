@@ -3,7 +3,7 @@
 event, done once.
 
 - A relayed hand-off behind `HttpChannel` on frontend-D, with the decode
-  side's reading installed (`atom.compass.run.handoff`), is decoded once in
+  side's reading installed (`compass.engines.atom.run.handoff`), is decoded once in
   all: `HttpChannel` reads its stamp from that decoding and ATOM's chat
   endpoint takes it, answering every hand-off as it does without
   `HttpChannel`, inside the run and outside it.
@@ -29,13 +29,14 @@ from test_handoff_codec import (
 )
 from test_stream_events import TABLE
 
-from atom.compass import carriers
-from atom.compass.clock import LpId
-from atom.compass.run import handoff
 from atom.entrypoints.openai.streaming_dispatch import IncrementalStreamDetokenizer
-from atom.utils import clock, compass_loop
-from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import HttpChannel, wrap_decode
+from compass.core import carriers
+from compass.core import loop as compass_loop
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.loop import HttpChannel, wrap_decode
+from compass.core.runtime import LPRuntime
+from compass.engines.atom.run import handoff
 from tests.compass.test_compass_event_loop import _relayed_to_decode
 
 RELAY = "router->frontend-D:relay"

@@ -19,13 +19,14 @@ from test_op_graph import DECODE, FLAT, GEMM, SECOND, SPLIT, backend, g, layers
 from test_op_work import leaf, t
 from test_validate_bound import BACKENDS, LINES, record
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.cost import CostTerm, StepCost, fold_seconds
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.provenance import Method, Provenance
-from atom.compass.backends.step_roofline import Module, StepRooflineBackend
-from atom.compass.backends.work import attention, bounds, gemm
-from atom.compass.validate import bound, project
+from compass.cost.cost import CostTerm, StepCost, fold_seconds
+from compass.cost.provenance import Method, Provenance
+from compass.cost.work import attention, bounds, gemm
+from compass.engines.atom.validate import bound
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
+from compass.tools.validate import project
 
 REDUCE = "aiter.all_reduce_.default"
 HOP = "interconnect.intra_node.link_latency_s"

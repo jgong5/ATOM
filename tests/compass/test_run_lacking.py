@@ -23,17 +23,17 @@ from test_run_step_grid import PLATFORM, deployment, host_laws_key, readings
 from test_step_grid_plan import MIXED, SHORT, located, measured, plan
 from transformers import PretrainedConfig
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Axis, Kind, keyed_platform
-from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
-from atom.compass.drive import run as drive_run
-from atom.compass.drive import runfile, serve
-from atom.compass.fit import device
-from atom.compass.kv.lmcache_offload import OffloadShell, tier_config
 from atom.model_engine import llm_engine
-from atom.utils import clock
+from compass.core import runtime as clock
 from compass.cost import node
+from compass.cost.artifacts import Axis, Kind, keyed_platform
 from compass.cost.records import STEPS
+from compass.cost.spec import fit_device as device
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.drive import runfile, serve
+from compass.engines.atom.kv.lmcache_offload import OffloadShell, tier_config
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED, Module
 
 #: Capture sizes whose rungs `step_linear`'s law has decode vectors for: rung 2,
 #: and the eager rung past it.
@@ -398,7 +398,8 @@ def test_modules_the_step_roofline_leaves_unclassified_print_apart(
     served(monkeypatch, deployment(tmp_path).config)
     walked = [Module("gemm at a", "gemm"), Module("Mystery at b", UNCLASSIFIED)]
     monkeypatch.setattr(
-        "atom.compass.run.modules.walked", lambda atom_args, arch, stage=0: walked
+        "compass.engines.atom.run.modules.walked",
+        lambda atom_args, arch, stage=0: walked,
     )
     monkeypatch.setattr(node, "_child", lambda fn, *args: fn(*args))
 

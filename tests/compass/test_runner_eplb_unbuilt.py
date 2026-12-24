@@ -33,13 +33,13 @@ DEP2_EPLB = """
 import json, sys
 from types import SimpleNamespace
 root = sys.argv[1]
-from atom.compass.run.modules import _build
+from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "fp8", "--index-cache-dtype", "fp4",
         "--enable-dp-attention", "--enable-expert-parallel", "--enable-eplb",
         "--eplb-config", '{"num_redundant_experts": 32}']
 config, tree = _build(root + "/model", 2, args, "gfx950", root)
 import atom.model_engine.model_runner as model_runner
-from atom.compass.runner.overrides import NonAllocatingRunner
+from compass.engines.atom.runner.overrides import NonAllocatingRunner
 from atom.model_ops import eplb
 
 runner = NonAllocatingRunner.__new__(NonAllocatingRunner)

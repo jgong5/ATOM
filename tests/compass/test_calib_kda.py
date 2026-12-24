@@ -18,10 +18,10 @@ import pytest
 from test_calib_v1 import _record_dir
 from test_calib_v1_tools import HOST, _config, _law, _vector
 
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_linear import KDA, KDA_CHUNK
-from atom.compass.calib import columns, deploy, design, engine, ident
-from atom.compass.drive.runfile import _engine_args
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.drive.runfile import _engine_args
+from compass.pricing.step.calib import columns, deploy, design, engine, ident
+from compass.pricing.step.step_linear import KDA, KDA_CHUNK
 
 KDA_DEPLOYMENT = {"kda_state": True, "prefix_unit": 512}
 

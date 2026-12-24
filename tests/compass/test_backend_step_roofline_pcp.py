@@ -28,8 +28,8 @@ from test_backend_step_roofline_v4 import BOUND, CONFIG, _module, _price, view
 from test_validate_bound import LINES, _main, record
 
 import atom.config
-from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
-from atom.compass.backends.work import (
+from atom.distributed import pcp_utils
+from compass.cost.work import (
     Work,
     activated_experts,
     allgather,
@@ -37,9 +37,9 @@ from atom.compass.backends.work import (
     gemm,
     reduce_scatter,
 )
-from atom.compass.bench import ops
-from atom.compass.run.modules import walk, walked
-from atom.distributed import pcp_utils
+from compass.engines.atom.bench import ops
+from compass.engines.atom.run.modules import walk, walked
+from compass.pricing.roofline.step_roofline import UNCLASSIFIED, Module
 
 #: Two requests of 9 new tokens, padded to 10 and split round robin over two
 #: ranks: 5 rows a rank.

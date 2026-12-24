@@ -27,17 +27,18 @@ from test_op_work_v4_attention import decode as v4_decode
 from test_work import SPEC
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass.backends import BatchView, RequestShape, op_work
-from atom.compass.backends.cost import CostTerm, StepCost
-from atom.compass.backends.op_graph import DRAFT_KV, OpGraphBackend
-from atom.compass.backends.provenance import Method, Provenance, Refusal
-from atom.compass.backends.step_roofline import CONTEXT, Module, StepRooflineBackend
-from atom.compass.backends.work import Work, allgather, gemm, price
-from atom.compass.bench import ops
-from atom.compass.bench.ops import signature
-from atom.compass.run import modules as run_modules
-from atom.compass.run.step_grid import BUCKETS
-from atom.compass.validate import bound
+from compass.cost.cost import CostTerm, StepCost
+from compass.cost.provenance import Method, Provenance, Refusal
+from compass.cost.work import Work, allgather, gemm, price
+from compass.engines.atom.bench import ops
+from compass.engines.atom.bench.ops import signature
+from compass.engines.atom.run import modules as run_modules
+from compass.engines.atom.run.step_grid import BUCKETS
+from compass.engines.atom.validate import bound
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.op import op_work
+from compass.pricing.op.op_graph import DRAFT_KV, OpGraphBackend
+from compass.pricing.roofline.step_roofline import CONTEXT, Module, StepRooflineBackend
 
 SILU = "aiter.silu_and_mul.default"
 # A decode step at rung 2, a prefill, a mixed step, a DP dummy run, and a
@@ -255,9 +256,13 @@ def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE
     )
     moe = SimpleNamespace(moe_parallel_config=SimpleNamespace(ep_size=ep))
     tree = SimpleNamespace(modules=lambda: [SimpleNamespace(), moe])
-    monkeypatch.setattr("atom.compass.run.modules._build", lambda *a: (config, tree))
-    monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
-    monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.modules._build", lambda *a: (config, tree)
+    )
+    monkeypatch.setattr(
+        "compass.engines.atom.run.modules.walk", lambda tree, d=None: STACK
+    )
+    monkeypatch.setattr("compass.engines.atom.run._op_graphs", lambda *a, **kw: graph)
     store = tmp_path / "store"
     platform = platforms.flags(store, document, tmp_path)
     argv = ["--model", "m", *platform, "--store", str(store), *more]
@@ -518,13 +523,15 @@ def _backends(monkeypatch, tmp_path, config, modules=STACK, lookup=graph, ep=1):
     moe = SimpleNamespace(moe_parallel_config=SimpleNamespace(ep_size=ep))
     tree = SimpleNamespace(modules=lambda: [moe])
     spec = config.speculative_config
-    monkeypatch.setattr("atom.compass.run.modules._build", lambda *a: (config, tree))
-    monkeypatch.setattr("atom.compass.run.modules.drafter", lambda c: spec)
     monkeypatch.setattr(
-        "atom.compass.run.modules.walk",
+        "compass.engines.atom.run.modules._build", lambda *a: (config, tree)
+    )
+    monkeypatch.setattr("compass.engines.atom.run.modules.drafter", lambda c: spec)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.modules.walk",
         lambda t, d=None: modules + DRAFTER * bool(d and d.use_dspark()),
     )
-    monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: lookup)
+    monkeypatch.setattr("compass.engines.atom.run._op_graphs", lambda *a, **kw: lookup)
     return bound.backends("m", 1, [], MACHINE, str(tmp_path), [])[2]
 
 
@@ -595,13 +602,14 @@ def test_a_draft_kv_pass_is_measured_with_its_target_on_a_step_that_samples(tmp_
 def test_walked_walks_a_block_drafter_with_its_target(monkeypatch, block):
     config = _config(5, block=block)
     monkeypatch.setattr(
-        "atom.compass.run.modules._build", lambda *a: (config, SimpleNamespace())
+        "compass.engines.atom.run.modules._build",
+        lambda *a: (config, SimpleNamespace()),
     )
     monkeypatch.setattr(
-        "atom.compass.run.modules.drafter", lambda c: c.speculative_config
+        "compass.engines.atom.run.modules.drafter", lambda c: c.speculative_config
     )
     monkeypatch.setattr(
-        "atom.compass.run.modules.walk",
+        "compass.engines.atom.run.modules.walk",
         lambda t, d=None: STACK + DRAFTER * bool(d and d.use_dspark()),
     )
 
@@ -657,7 +665,7 @@ V4_PRO = pathlib.Path(__file__).with_name("deepseek_v4_pro_config.json")
 GROUPS = """
 import json, sys
 from types import SimpleNamespace
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx950")
 driverless.group(*json.loads(sys.argv[2]))
 from aiter.dist import parallel_state

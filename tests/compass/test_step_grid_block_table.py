@@ -16,10 +16,10 @@ from test_bench_replay_drafter import config
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 from test_step_grid_drafter import DEFINITION, SPECULATIVE, recorded
 
-from atom.compass.backends import step_grid_plan
-from atom.compass.bench import replay
 from atom.utils import CpuGpuBuffer
 from atom.utils.block_tables import block_table_state
+from compass.engines.atom.bench import replay
+from compass.pricing.step import step_grid_plan
 
 COLUMNS = 2048 // 16
 

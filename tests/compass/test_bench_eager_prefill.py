@@ -27,14 +27,14 @@ from test_bench_measure import (
 from test_bench_window import BUSY, MS, Planted, batch
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.backends import step_linear_fit
-from atom.compass.backends.step_linear import token_padding
-from atom.compass.bench import window
-from atom.compass.bench.window import BenchWindow
-from atom.compass.fit.samples import load
-from atom.compass.parity import StepRecording
 from atom.utils import forward_context
 from atom.utils.forward_context import ForwardContext, ForwardMode
+from compass.engines.atom.bench import window
+from compass.engines.atom.bench.window import BenchWindow
+from compass.engines.atom.parity import StepRecording
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.fit.samples import load
+from compass.pricing.step.step_linear import token_padding
 
 #: One prefill token-graph bucket past every prefill here, so a prefill that
 #: replayed its graph would pad to it.

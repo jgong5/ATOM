@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""A run's report, `python -m atom.compass.report.html OUT`, rendered from run
+"""A run's report, `python -m compass.tools.report.html OUT`, rendered from run
 directories laid out as `compass run`, `compass record`, `deploy.sh` and
 `client.sh` write them, as the split's and the curves' tests build them, with
 a run summary the run's own writer wrote; and the report `client.sh --stop`
@@ -20,9 +20,9 @@ from test_report_split import NODE_S, _deployment, _pairs, _two_nodes
 from test_run_refusal_summary import STAGE1, AnalyticalBelow, summary
 from test_validate_curves import _counted, _run
 
-from atom.compass.report import html, split
-from atom.compass.run import SUMMARY_FILE
-from atom.compass.validate import curves
+from compass.engines.atom.report import split
+from compass.engines.atom.run import SUMMARY_FILE
+from compass.tools.report import curves, html
 
 SOURCE = {
     "name": "atom",

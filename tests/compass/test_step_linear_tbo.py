@@ -16,13 +16,13 @@ import pytest
 from test_backend_step_linear_fit import _record
 from test_fit_samples import RUNS, idle_rank, record
 
-from atom.compass.backends import RequestShape, StepLinearBackend, StepLinearLaw
-from atom.compass.backends.shape import BatchView
-from atom.compass.backends.step_labels import label, label_run
-from atom.compass.backends.step_linear_fit import fit, label_records
-from atom.compass.fit.samples import load
-from atom.compass.validate.cost import cost_accuracy
+from compass.cost.shape import BatchView
 from compass.engines.atom.features import tbo_split as _split
+from compass.pricing import RequestShape, StepLinearBackend, StepLinearLaw
+from compass.pricing.step.fit.samples import load
+from compass.pricing.step.step_labels import label, label_run
+from compass.pricing.step.step_linear_fit import fit, label_records
+from compass.tools.validate.cost import cost_accuracy
 
 LAW = {
     "step": 0.03,

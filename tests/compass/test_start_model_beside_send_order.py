@@ -36,9 +36,9 @@ from compass_harness.traffic_lp import (
 from compass_harness.transport import credit_key
 from test_harness_aiperf_start import GrantingClock
 
-from atom.compass import clock_transport
-from atom.compass.clock import ClockAuthority
-from atom.compass.run import ENV as RUN_ENV
+from compass.core import clock_transport
+from compass.core.clock import ClockAuthority
+from compass.engines.atom.run import ENV as RUN_ENV
 from compass.engines.atom.topology import single_engine_table
 from compass_harness import ADDRESS_ENV, router
 

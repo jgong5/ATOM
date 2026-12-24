@@ -25,7 +25,7 @@ import pytest
 from child_stderr import last_line
 from test_capture_ir import MAIN, _decoder, _ops
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 # `deepseek-ai/DeepSeek-V4-Pro` at revision
@@ -424,8 +424,8 @@ def test_the_attention_body_runs_as_a_real_step_then_the_batch_is_dummy_again(
 ):
     import torch
 
-    from atom.compass.capture.forward import _v4_attention
     from atom.utils.forward_context import Context, get_forward_context
+    from compass.engines.atom.capture.forward import _v4_attention
 
     # The model imports aiter, which needs a device arch: it is stood in for,
     # and so is the op it registers.

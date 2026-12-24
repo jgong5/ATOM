@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from atom.utils import compass_loop
-from atom.utils.compass_loop import (
+from compass.core import loop as compass_loop
+from compass.core.loop import (
     ROUTER_POOL_SEED_ENV,
     ROUTER_POOL_SEED_POINT_ENV,
     ROUTER_POOL_SEED_RECORD_ENV,
@@ -77,7 +77,7 @@ def test_the_seed_replays_reuse_last_first_and_the_idle_cap(tmp_path):
 
 
 def test_a_seeded_pool_gives_the_seeded_connections_first(tmp_path, monkeypatch):
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
+    from compass.core.loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
 
     _segment(tmp_path, "a", [10.0] * 3)
     _segment(tmp_path, "b", [40.0] * 5)

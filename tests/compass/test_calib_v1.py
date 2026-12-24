@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The unified calibration procedure v1.1's design tooling
-(wuhuikx/LLM-Booster#739): `atom.compass.calib`'s config and the deployment it
+(wuhuikx/LLM-Booster#739): `compass.pricing.step.calib`'s config and the deployment it
 reads from a record (`deploy`), each step's column counts (`columns`), and the
 segments generated from the deployment (`design`), on synthetic configs,
 records and laws."""
@@ -16,17 +16,17 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass.backends.shape import DUTY_TAU, BatchView, RequestShape
-from atom.compass.backends.step_grid_plan import TARGET
-from atom.compass.backends.step_linear import (
+from compass.cost.shape import DUTY_TAU, BatchView, RequestShape
+from compass.engines.atom.drive.runfile import _engine_args
+from compass.pricing.step.calib import columns, deploy, design
+from compass.pricing.step.step_grid_plan import TARGET
+from compass.pricing.step.step_linear import (
     StepLinearBackend,
     StepLinearLaw,
     dummy_view,
     gather_rows,
     hull_axes,
 )
-from atom.compass.calib import columns, deploy, design
-from atom.compass.drive.runfile import _engine_args
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -941,7 +941,7 @@ def test_the_same_config_writes_byte_identical_traces_whatever_the_hash_seed(
     (tmp_path / "cfg.json").write_text(json.dumps(_design_config()))
     script = (
         "import sys; from pathlib import Path; "
-        "from atom.compass.calib import deploy, design; "
+        "from compass.pricing.step.calib import deploy, design; "
         "cfg = deploy.load(sys.argv[1]); "
         "design.write(design.generate(cfg), cfg, Path(sys.argv[2]))"
     )

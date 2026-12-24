@@ -19,10 +19,10 @@ import torch
 #: `atom.models.glm5_next` needs.
 WHOLE = """
 from types import SimpleNamespace
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
 import torch
-from atom.compass.runner.overrides import process_weights_after_loading
+from compass.engines.atom.runner.overrides import process_weights_after_loading
 from atom.config import use_custom_atom_config
 from atom.models.glm5_next import Glm5NextKDAAttention
 from atom.models.kimi_k3 import KimiKDAAttention

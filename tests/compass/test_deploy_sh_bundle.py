@@ -36,9 +36,9 @@ from test_run_check_side import MACHINE, PAIR, SHARED_ENV, SIDES
 from tokenizers import Tokenizer, models
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from atom.compass import run as compass_run
-from atom.compass.drive import run as drive_run
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle
+from compass.engines.atom.drive import run as drive_run
 
 #: The prefill side's variables, as NAME=VALUE words.
 OWN = [f"{k}={v}" for k, v in SIDES["prefill"][1].items()]

@@ -21,9 +21,9 @@ import sys
 import pytest
 from test_backend_step_roofline_v4 import BOUND, EP_OFF, LINK, view
 
-from atom.compass.backends import BatchView, RequestShape
-from atom.compass.backends.step_roofline import Module, StepRooflineBackend
-from atom.compass.spec import MachineSpec
+from compass.cost.spec import MachineSpec
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
@@ -84,7 +84,7 @@ args = ["--kv_cache_dtype", "fp8", "--index-cache-dtype", "fp8",
         "--enable-dp-attention", "--moe-backend", "standard",
         "--method", "dspark", "--num-speculative-tokens", "5"]
 config, tree = _build(root + "/model", 4, args, "gfx950", root)
-from atom.compass.run.modules import drafter, walk
+from compass.engines.atom.run.modules import drafter, walk
 modules = walk(tree, drafter(config))
 print(json.dumps([dataclasses.asdict(m) for m in modules]))
 """

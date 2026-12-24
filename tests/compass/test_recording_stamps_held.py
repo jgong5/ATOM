@@ -18,11 +18,11 @@ from types import SimpleNamespace
 import pytest
 from test_step_loop_hooks import STEPS, Engine
 
-from atom.compass import parity
-from atom.compass import run as compass_run
 from atom.model_engine.engine_core import EngineCore
 from atom.model_engine.sequence import SequenceStatus, get_exit_sequence
-from atom.utils import clock
+from compass.core import runtime as clock
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
 
 CONFIG = SimpleNamespace(
     pipeline_parallel_size=1, parallel_config=SimpleNamespace(data_parallel_rank=0)

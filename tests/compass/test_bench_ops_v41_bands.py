@@ -31,8 +31,8 @@ from test_capture_v41_flash import traced
 from test_capture_v41_long_prefill import CELL_A
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.bench import ops
 from atom.model_ops.sparse_indexer_chunk import LogitsWorkspace
+from compass.engines.atom.bench import ops
 
 SCORER = "aiter.ops.triton.attention.pa_mqa_logits:deepgemm_fp8_paged_mqa_logits"
 TOP_K = "aiter_routed.top_k_per_row_decode.default"

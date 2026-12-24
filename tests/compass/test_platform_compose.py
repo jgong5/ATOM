@@ -29,15 +29,15 @@ from test_measure_device import (  # noqa: F401  the node fixture
 )
 from test_memory_readings import DOCUMENT
 
-from atom.compass.artifacts import ArtifactStore
-from atom.compass.artifacts.keys import NO_PTL
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.drive import runfile
-from atom.compass.fit import publish
-from atom.compass.fit.device import compose
-from atom.compass.fit.samples import load
-from atom.compass.spec import MachineSpec, SpecRefusal
-from atom.compass.spec.layers import datasheet
+from compass.cost.artifacts import ArtifactStore
+from compass.cost.artifacts.keys import NO_PTL
+from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.cost.spec.fit_device import compose
+from compass.cost.spec.layers import datasheet
+from compass.engines.atom.drive import runfile
+from compass.pricing.step.fit import publish
+from compass.pricing.step.fit.samples import load
+from compass.pricing.step.step_stub import Coefficients
 
 MACHINES = Path(__file__).resolve().parent / "machines"
 #: Each committed spec of one node's readings.

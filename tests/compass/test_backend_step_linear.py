@@ -19,8 +19,9 @@ from test_memory_readings import DOCUMENT, META_8B
 from test_run_graph_pool import _reserved
 from test_vertical_slice import _run_file
 
-from atom.compass.artifacts import Kind, keyed_platform, machine_platform
-from atom.compass.backends import (
+from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+from compass.cost.spec import MachineSpec
+from compass.pricing import (
     BatchView,
     Coefficients,
     CostRefused,
@@ -31,7 +32,6 @@ from atom.compass.backends import (
     StepLinearLaw,
     StepStubBackend,
 )
-from atom.compass.spec import MachineSpec
 
 STAGE1 = Coefficients(decode_request=0.0)
 
@@ -302,7 +302,7 @@ def _installed(monkeypatch, tmp_path, **keys):
     """The backend `run.runner` installs from a run file with `keys`."""
     monkeypatch.setattr(test_run_graph_pool, "_run_file", _without_step_stub)
     installed = []
-    from atom.compass.runner import overrides
+    from compass.engines.atom.runner import overrides
 
     real = overrides.install_cost_backend
 
@@ -363,7 +363,7 @@ def test_a_run_file_with_a_renamed_key_is_refused_naming_its_name_now(
 def _installed_at(monkeypatch, tmp_path, tp, fitted_tp):
     """The backend `run.runner` installs at tensor-parallel width `tp` from a
     law whose engine config is this deployment's at width `fitted_tp`."""
-    from atom.compass.run.step_grid import keyed
+    from compass.engines.atom.run.step_grid import keyed
 
     published = test_run_graph_pool.with_readings
 
@@ -406,7 +406,7 @@ def test_a_run_file_step_linear_stating_no_engine_config_is_refused_at_tp_four(
 ):
     from types import SimpleNamespace
 
-    from atom.compass import run
+    from compass.engines.atom import run
 
     monkeypatch.setattr(run, "spec", lambda: {"step_linear": law()})
     tp4 = SimpleNamespace(
@@ -423,7 +423,7 @@ def test_a_run_file_step_linear_stating_no_engine_config_is_refused_at_tp_four(
 def test_a_run_file_step_linear_stating_no_engine_config_is_refused(monkeypatch):
     from types import SimpleNamespace
 
-    from atom.compass import run
+    from compass.engines.atom import run
 
     monkeypatch.setattr(run, "spec", lambda: {"step_linear": law()})
     tp1 = SimpleNamespace(
@@ -440,7 +440,7 @@ def test_a_run_file_step_linear_stating_no_engine_config_is_refused(monkeypatch)
 def test_a_scaled_stage_is_stage_0s_vector_times_its_long_steps_median_ratio():
     from types import SimpleNamespace
 
-    from atom.compass.fit.steps import _scaled_stage
+    from compass.pricing.step.fit.steps import _scaled_stage
 
     def sample(step, seconds):
         rows = (RequestShape(64, 64, False),)

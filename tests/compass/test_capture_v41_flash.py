@@ -25,8 +25,8 @@ import pytest
 from child_stderr import last_line
 from test_capture_ir import MAIN, _decoder, _ops
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.capture.forward import V41_ATTENTION, V41_OPENED, V41_SCORERS
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.engines.atom.capture.forward import V41_ATTENTION, V41_OPENED, V41_SCORERS
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 # `deepseek-ai/DeepSeek-V4.1-Flash` at the revision its `reference_manifest.json`

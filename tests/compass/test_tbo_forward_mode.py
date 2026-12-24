@@ -23,11 +23,11 @@ from conftest import MockConfig
 from test_dp_step_max import dp2, prefill  # noqa: F401 -- dp2 is a fixture
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 
-from atom.compass.runner import projection
-from atom.compass.runner.overrides import NonAllocatingRunner
 from atom.model_engine.scheduler import ScheduledBatch
 from atom.utils.forward_context import ForwardMode, request_bucket
 from atom.utils.tbo.ubatching import prefill_tbo_vote
+from compass.engines.atom.runner import projection
+from compass.engines.atom.runner.overrides import NonAllocatingRunner
 
 #: The `ModelRunner` methods `prepare_model` runs up to and including `decide`.
 REAL = {

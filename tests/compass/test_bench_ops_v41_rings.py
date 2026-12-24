@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import pytest
 from test_bench_ops import _graph, _leaf, _Runner
 
-from atom.compass.bench import ops
-from atom.compass.ir.nodes import Reduced
 from atom.model_ops.attentions.pool_layout.v4_pool_geometry import WindowParams
 from atom.model_ops.attentions.pool_layout.v41_pool_geometry import V41PoolGeometry
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
+from compass.pricing.op.ir.nodes import Reduced
 
 #: A window write, which takes its layer's ring.
 WRITE = "atom.model_ops.attentions.deepseek_v41.packed_rows:_launch_write_window"

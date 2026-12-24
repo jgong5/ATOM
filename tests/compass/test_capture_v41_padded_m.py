@@ -21,7 +21,7 @@ import sys
 import pytest
 from test_capture_ir import MAIN, _ops
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
@@ -41,7 +41,7 @@ BMM = "aiter.ops.flydsl.batched_gemm_a8w8_gfx950:_launch"
 
 LOOKUPS = f"""
 import ctypes, json, pathlib, sys
-from atom.compass.capture import driverless
+from compass.engines.atom.capture import driverless
 driverless.install(sys.argv[1], "gfx950")
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 from aiter.jit.core import get_user_jit_dir

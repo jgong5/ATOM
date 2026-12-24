@@ -24,13 +24,16 @@ from conftest import MockConfig
 from test_dp_step_max import Recording, dp2  # noqa: F401 -- dp2 is a fixture
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 
-from atom.compass import parity
-from atom.compass import run as compass_run
-from atom.compass.backends.step_linear import EAGER
-from atom.compass.runner.overrides import NonAllocatingRunner, install_cost_backend
-from atom.compass.runner.step_output import DeferredTokenStream
 from atom.model_engine.scheduler import ScheduledBatch
 from atom.utils.forward_context import request_bucket
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.runner.overrides import (
+    NonAllocatingRunner,
+    install_cost_backend,
+)
+from compass.engines.atom.runner.step_output import DeferredTokenStream
+from compass.pricing.step.step_linear import EAGER
 
 #: x8_c1228_r8's prefill ladder.
 LADDER = [1, 2, 4, 8, 16, 24, 32, 40, 48, 64]

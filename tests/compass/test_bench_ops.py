@@ -27,17 +27,18 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_replay import _line, rule  # noqa: F401  the rule fixture
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass import cli, ir
-from atom.compass.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
-from atom.compass.bench import measure, ops
-from atom.compass.capture import driverless
-from atom.compass.capture.forward import decode, prefill
-from atom.compass.capture.graph import Traced, build, to_json
-from atom.compass.ir.nodes import Reduced
-from atom.compass.spec import MachineSpec
 from atom.config import Config
 from atom.utils import block_convert
 from atom.utils import forward_context as fctx
+from compass.cost.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
+from compass.cost.spec import MachineSpec
+from compass.engines.atom.bench import measure, ops
+from compass.engines.atom.capture import driverless
+from compass.engines.atom.capture.forward import decode, prefill
+from compass.pricing.op import ir
+from compass.pricing.op.capture.graph import Traced, build, to_json
+from compass.pricing.op.ir.nodes import Reduced
+from compass.tools import cli
 
 pytestmark = pytest.mark.usefixtures("unpriced")
 
@@ -456,7 +457,9 @@ def _measuring(monkeypatch):
 
     placed = SimpleNamespace(block_size=16, batch=batch)
     monkeypatch.setattr(ops, "_runner", lambda config, rank: runner)
-    monkeypatch.setattr("atom.compass.bench.replay.ReplayRule", lambda c: placed)
+    monkeypatch.setattr(
+        "compass.engines.atom.bench.replay.ReplayRule", lambda c: placed
+    )
     x = ("self", _t([2, 3], "activation"))
     found = ops.leaves(
         _graph(_leaf("aten.neg.default", x), _leaf("aten.abs.default", x))["region"]
@@ -497,7 +500,9 @@ def test_measure_times_a_point_atom_prepared_and_runs_no_forward(monkeypatch):
         block_size=16, batch=lambda view, block, slot: (block, slot)
     )
     monkeypatch.setattr(ops, "_runner", lambda config, rank: runner)
-    monkeypatch.setattr("atom.compass.bench.replay.ReplayRule", lambda c: placed)
+    monkeypatch.setattr(
+        "compass.engines.atom.bench.replay.ReplayRule", lambda c: placed
+    )
     monkeypatch.setattr(ops, "_kernels", lambda fn, kwargs: (["k"], [None], 1.0))
     timed = []
     monkeypatch.setattr(
@@ -1187,7 +1192,9 @@ def test_v41_fp4_pick_s_block_maxima_and_top_k_count_and_rank_their_packed_rows(
 def _on_arch(monkeypatch, arch):
     """This device's arch `arch`, as Compass and aiter's decode top-k rule read
     it, the rule's card an MI355X of 256 CUs, with aiter's FlyDSL switch unset."""
-    monkeypatch.setattr("atom.compass.capture.forward.device_arch", lambda: arch)
+    monkeypatch.setattr(
+        "compass.engines.atom.capture.forward.device_arch", lambda: arch
+    )
     monkeypatch.setattr("aiter.ops.topk_decode_gate.get_gfx_runtime", lambda: arch)
     monkeypatch.setattr("aiter.ops.topk_decode_gate.get_cu_num_device", lambda i: 256)
     monkeypatch.delenv("AITER_DISABLE_FLYDSL_TOPK_DECODE", raising=False)
@@ -1327,7 +1334,7 @@ def test_a_widened_gfx950_top_k_aiter_s_rule_runs_adaptively_stays_on_flydsl_s_e
 def test_a_v41_prefill_pick_s_points_either_side_of_its_k_fit_one_family_by_context(
     monkeypatch,
 ):
-    from atom.compass.fit import ops as fit_ops
+    from compass.pricing.op.fit import ops as fit_ops
 
     pick, records = _pick(monkeypatch, "gfx1250", 128)
     # 64 and 96 index blocks on HIP's kernel, flat there; 160 and 288 on
@@ -4747,8 +4754,10 @@ def test_a_measured_point_is_keyed_by_the_spec_of_the_platform_it_ran_on(
     }
     layout = {"dp": 1, "pp": 1, "pcp": 1, "tp": 1, "decode_context_parallel_size": 1}
     layout |= {"enable_expert_parallel": False, "enable_dp_attention": False}
-    monkeypatch.setattr("atom.compass.run.memory.key_fields", lambda c: layout)
-    monkeypatch.setattr("atom.compass.run.step_grid.keyed", lambda c: {"level": 0})
+    monkeypatch.setattr("compass.engines.atom.run.memory.key_fields", lambda c: layout)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.step_grid.keyed", lambda c: {"level": 0}
+    )
     store = ArtifactStore(str(tmp_path / "store"))
     key = ops.keys(None, run)
     measured = {"shape": "decode B=2", "context": 9, "leaf": "a", "cold_ns": 1.0}
@@ -4777,7 +4786,9 @@ def test_the_capture_child_starts_with_every_gpu_hidden_below_hip(monkeypatch):
     # keeps it off every GPU.
     started = {}
     monkeypatch.setattr(ops, "_child", lambda fn, argv: started.update(os.environ))
-    monkeypatch.setattr("atom.compass.capture.forward.device_arch", lambda: "gfx942")
+    monkeypatch.setattr(
+        "compass.engines.atom.capture.forward.device_arch", lambda: "gfx942"
+    )
     config = SimpleNamespace(model="m", tensor_parallel_size=1)
 
     ops._capture(config, [decode(4)], "store")
@@ -4796,7 +4807,9 @@ def test_atom_s_arguments_read_alike_in_either_spelling(
     monkeypatch.setattr("atom.config.Config", Read)
     started = []
     monkeypatch.setattr(ops, "_child", lambda fn, argv: started.append(argv))
-    monkeypatch.setattr("atom.compass.capture.forward.device_arch", lambda: "gfx942")
+    monkeypatch.setattr(
+        "compass.engines.atom.capture.forward.device_arch", lambda: "gfx942"
+    )
     configs = []
     shape = ["--width", "4", "--context", "9", "--gpu", "0", "--llc-mib", "256"]
     shape += ["--store", str(tmp_path), "--out", str(tmp_path / "o")]

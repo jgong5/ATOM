@@ -41,13 +41,13 @@ from test_advice_reuse import law, law_file, stored
 from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT, host_laws_key
 
-from atom.compass import cli
-from atom.compass.advice import simulate
-from atom.compass.artifacts import Key, Kind
-from atom.compass.artifacts.provenance import SourceRoot
-from atom.compass.drive import reuse, serve
-from atom.compass.kv import fabric
+from compass.cost.artifacts import Key, Kind
+from compass.cost.artifacts.provenance import SourceRoot
 from compass.engines.atom.advice import check
+from compass.engines.atom.drive import reuse, serve
+from compass.engines.atom.kv import fabric
+from compass.tools import cli
+from compass.tools.advice import simulate
 from compass.tools.advice.check import CLIENT_SWITCHES
 from compass.tools.drive.router_seed import (
     FROM_ORDER_ENV,

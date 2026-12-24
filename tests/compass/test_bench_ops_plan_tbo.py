@@ -18,9 +18,10 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import _measuring
 from test_bench_ops_plan import CONFIG, _bench, _plan, bench  # noqa: F401  a fixture
 
-from atom.compass.artifacts import ArtifactRefusal, Rule
-from atom.compass.bench import ops
-from atom.compass.capture import forward, population_shapes
+from compass.cost.artifacts import ArtifactRefusal, Rule
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import forward
+from compass.pricing.op.capture import population_shapes
 
 #: Rank 0 prefills 9000 tokens, past the 8192-token bar, and rank 1 100: each
 #: cuts its own at the midpoint, each micro-batch gathering both ranks' rows of

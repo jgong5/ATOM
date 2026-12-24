@@ -147,7 +147,6 @@ class LMCacheMPShell:
         self._ranks: list = []
         self._socks: dict = {}  # reply channel -> its DEALER
         self._futures: dict = {}  # (reply channel, request id) -> its future
-        self._read: dict = {}  # (reply channel, seq) -> (arrival, frames), untaken
         self._ids = itertools.count()
         self._held = None  # what the ranks reported at the previous call
         # Each request's prefix, rebuilt from the tokens the scheduler ships,
@@ -263,18 +262,21 @@ class LMCacheMPShell:
         from lmcache.v1.multiprocess.rpc import get_rpc_spec
         from lmcache.v1.multiprocess.transport.zmq_impl import mq, wire
 
+        from compass.core.runtime import WrappedSocket
+
         rt, me = self._rt, self._rt.me.name
         ch, back = f"{me}->lmcache:{kind}", f"lmcache->{me}:{kind}"
         if back not in self._socks:
-            self._socks[back] = zmq.Context.instance().socket(zmq.DEALER)
-            self._socks[back].connect(self._url)
+            dealer = zmq.Context.instance().socket(zmq.DEALER)
+            dealer.connect(self._url)
+            self._socks[back] = WrappedSocket(rt, dealer, ch, back)
         uid, sock = next(self._ids), self._socks[back]
         types = get_rpc_spec(op).payload_types
         frames = [mq.encode_request_uid(uid), wire.encode_operation(op)]
         frames += [
             mq.msgspec_encode(p, t) for p, t in zip(payloads, types, strict=True)
         ]
-        sock.send_multipart([pickle.dumps((ch, *rt.stamp_send(ch))), *frames])
+        sock.send_on(ch, frames)
         future = MessagingFuture()
         self._futures[back, uid] = (future, op, payloads[0].request_id)
         return future
@@ -283,33 +285,11 @@ class LMCacheMPShell:
         """Take every transfer reply released so far, in arrival order, first
         waiting for any released one still on the wire."""
         import msgspec
-        import zmq
 
         rt = self._rt
-        for back, sock in self._socks.items():
-            while True:
-                while True:
-                    try:
-                        hdr, *frames = sock.recv_multipart(zmq.NOBLOCK)
-                    except zmq.Again:
-                        break
-                    ch, arrival, seq = pickle.loads(hdr)
-                    rt.check_arrival(ch, arrival, seq)
-                    self._read[ch, seq] = (arrival, frames)
-                with rt.lock:
-                    if not rt.unread[back]:
-                        break
-                sock.poll()
-        with rt.lock:
-            due = sorted(
-                (a, ch, seq)
-                for (ch, seq), (a, _) in self._read.items()
-                if seq in rt.released[ch]
-            )
-            for _, ch, seq in due:
-                rt.count_done_locked(ch, seq)
-        for _, ch, seq in due:
-            arrival, (uid, _, response) = self._read.pop((ch, seq))
+        due = [m for sock in self._socks.values() for m in sock.take_released()]
+        due.sort(key=lambda m: (m[1], m[0]))  # stable: each channel's in seq order
+        for ch, arrival, [uid, _, response] in due:
             future, op, request = self._futures.pop((ch, msgspec.msgpack.decode(uid)))
             # A STORE or RETRIEVE answers (device event, succeeded).
             ok = msgspec.msgpack.decode(response)[1]
@@ -400,21 +380,26 @@ def clocked_adapter(cls, config, **kwargs):
     from lmcache.v1.multiprocess.futures import MessagingFuture
 
     from atom.utils import clock
+    from compass.engines.atom.kv.lmcache_server import reply_channel
 
     rt = clock.installed()
     dp = config.parallel_config.data_parallel_rank
     ch = f"{rt.me.name}->lmcache:lookup#dp{dp}"
+    back = reply_channel(ch)
 
     class Socket(zmq.Socket):
-        """lmcache's client socket: a request carries the stamp its put took,
-        and a reply is handed to lmcache once released."""
+        """lmcache's client socket. A `WrappedSocket` over its shadow stamps
+        each request with the stamp its put took, and hands lmcache each reply
+        once released (`inbound`)."""
 
-        relay = staged = None
-        held = ()  # (arrival, channel, seq, frames) read, not handed over
+        wrapped = staged = None
 
-        def send_multipart(self, frames, *args, **kw):
-            stamp = self.relay.take_stamp() if rt.in_run else (None, None)
-            super().send_multipart([pickle.dumps((ch, *stamp)), *frames], *args, **kw)
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            self.wrapped = clock.WrappedSocket(rt, zmq.Socket.shadow(self), ch, back)
+
+        def send_multipart(self, frames, **kw):
+            self.wrapped.send_multipart(frames, **kw)
 
         def recv_multipart(self, *args, **kw):
             if self.staged is not None:
@@ -424,19 +409,6 @@ def clocked_adapter(cls, config, **kwargs):
             if pickle.loads(hdr)[1] is not None:
                 raise RuntimeError(f"{ch}: a stamped reply read past the clock")
             return frames
-
-        def pull(self) -> None:
-            while True:
-                try:
-                    hdr, *frames = super().recv_multipart(zmq.NOBLOCK)
-                except zmq.Again:
-                    return
-                back, arrival, seq = pickle.loads(hdr)
-                if arrival is not None:
-                    rt.check_arrival(back, arrival, seq)
-                self.held = [*self.held, (arrival, back, seq, frames)]
-
-    Socket.ch = ch  # the channel `clock.RelayQueue` stamps on
 
     class Context(zmq.Context):
         _socket_class = Socket
@@ -456,28 +428,20 @@ def clocked_adapter(cls, config, **kwargs):
     adapter.compass_replied = []  # called as a stamped reply is taken
     client = adapter._client._message_queue_client
     sock, receive, submit = client.socket, client.process_inbound, client.submit_request
-    client.input_queue = clock.RelayQueue(rt, sock)
+    client.input_queue = clock.RelayQueue(rt, sock.wrapped)
     wake = clock._Wakeup()
+
+    def deliver(_, arrival, frames) -> None:
+        sock.staged = frames
+        receive()
+        if arrival is not None:
+            for replied in adapter.compass_replied:
+                replied()
 
     def inbound() -> None:
         """Hand lmcache each reply read and released, in arrival order."""
         wake.clear()
-        sock.pull()
-        # Membership only: the step loop adds to `released` and nothing removes.
-        ready = [f for f in sock.held if f[0] is None or f[2] in rt.released[f[1]]]
-        sock.held = [f for f in sock.held if f not in ready]
-        for arrival, back, seq, frames in ready:
-            sock.staged = frames
-            if arrival is None:
-                receive()
-                continue
-            rt.handed_over(back, seq)
-            try:
-                receive()
-                for replied in adapter.compass_replied:
-                    replied()
-            finally:
-                rt.back_at_wait_point()
+        sock.wrapped.hand_over(deliver)
 
     def submit_request(operation, payloads):
         future = submit(operation, payloads)

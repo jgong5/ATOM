@@ -28,8 +28,8 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass.capture import driverless
-from atom.compass.drive.on_arch import TREE
+from compass.engines.atom.capture import driverless
+from compass.engines.atom.drive.on_arch import TREE
 
 MLA = "module_mla_metadata"
 
@@ -183,7 +183,7 @@ def _probe(root: Path, arch: str, *argv: str) -> tuple[dict, str]:
     root.mkdir(parents=True, exist_ok=True)
     (root / "mla_probe.py").write_text(PROBE)
     done = subprocess.run(
-        [sys.executable, "-m", "atom.compass.drive.on_arch", arch, "-m"]
+        [sys.executable, "-m", "compass.engines.atom.drive.on_arch", arch, "-m"]
         + ["mla_probe", *argv],
         capture_output=True,
         check=False,
@@ -238,7 +238,7 @@ def test_a_declared_gfx1250_reads_what_the_gfx950_build_answers_the_same_call(
 WITH_DRIVER = """
 import torch
 torch.cuda.is_available = lambda: True
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx1250")
 from aiter.jit import core
 print(getattr(core._needs_arch_rebuild, "keeps_prebuilt", False))

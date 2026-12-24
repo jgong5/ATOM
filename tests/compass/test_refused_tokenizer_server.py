@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 from test_served_tokenizer import TERM
 
-from atom.compass import run as compass_run
+from compass.engines.atom import run as compass_run
 from tests.compass.held_ports import held_ports
 
 TREE = Path(__file__).resolve().parents[2]
@@ -38,8 +38,8 @@ SERVER = """\
 import math, multiprocessing
 from types import SimpleNamespace
 
-from atom.compass import run as compass_run
-from atom.utils import clock
+from compass.engines.atom import run as compass_run
+from compass.core import runtime as clock
 
 
 def engine(ready):

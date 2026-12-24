@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Grading a cell: `python -m atom.compass.validate` on runs laid out as `cctraces_sim.sh` writes them,
+"""Grading a cell: `python -m compass.tools.validate` on runs laid out as `cctraces_sim.sh` writes them,
 and as `record` and `run` do (`_as_recorded`).
 
 Every run's step record is `test_validate_cost`'s, periods at its planted law's
@@ -28,17 +28,18 @@ from test_validate_cost import LAW, _record, _steps
 from test_validate_runs import ARGUMENTS, EXPORT, _named_as_deployed
 from test_work import SPEC
 
-from atom.compass import run as compass_run
-from atom.compass.backends import json_file, step_labels
-from atom.compass.backends.cost import GROUPS
-from atom.compass.backends.op_graph import OpGraphBackend
-from atom.compass.backends.work import gemm, price
-from atom.compass.drive import run as drive_run
-from atom.compass.memory.check import parts
-from atom.compass.run import LP_FILE, OP_GRAPH, PRICE_LIST
-from atom.compass.validate.__main__ import main
-from atom.compass.validate.runs import CLIENT_RUN
+from compass.cost import json_file
+from compass.cost.cost import GROUPS
+from compass.cost.memory.check import parts
 from compass.cost.records import SIDES, read
+from compass.cost.work import gemm, price
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.run import LP_FILE, OP_GRAPH, PRICE_LIST
+from compass.pricing.op.op_graph import OpGraphBackend
+from compass.pricing.step import step_labels
+from compass.tools.validate.__main__ import main
+from compass.tools.validate.runs import CLIENT_RUN
 
 TERM = {"method": "measured", "source": "planted"}
 SHARE = {"steps": 3, "fraction_of_predicted_seconds": 0.4}
@@ -300,7 +301,7 @@ def test_a_cell_of_one_real_run_refuses_naming_it_and_the_count(tmp_path):
     _run(cell / "real0", [(100, 1000, 100)], refusals=None)
     _run(cell / "step_linear", [(100, 1000, 120.0)])
 
-    validate = [sys.executable, "-m", "atom.compass.validate", str(cell)]
+    validate = [sys.executable, "-m", "compass.tools.validate", str(cell)]
     done = subprocess.run(validate, capture_output=True, text=True, check=False)
 
     refusal = f"{cell} holds 1 of real*/; a cell holds two or more real runs\n"
@@ -316,7 +317,7 @@ def test_a_run_without_run_json_refuses_naming_it(tmp_path, bare):
     # A run `record` or `run` writes holds none until it stops.
     (cell / bare / "run.json").unlink()
 
-    validate = [sys.executable, "-m", "atom.compass.validate", str(cell)]
+    validate = [sys.executable, "-m", "compass.tools.validate", str(cell)]
     done = subprocess.run(validate, capture_output=True, text=True, check=False)
 
     refusal = f"{cell}'s ['{bare}'] hold no run.json; every run of a cell holds one\n"
@@ -351,7 +352,7 @@ def test_a_run_still_recording_refuses_naming_it(tmp_path, missing, refusal):
     cell = _cell(tmp_path / "c4")
     (cell / missing).unlink()
 
-    validate = [sys.executable, "-m", "atom.compass.validate", str(cell)]
+    validate = [sys.executable, "-m", "compass.tools.validate", str(cell)]
     done = subprocess.run(validate, capture_output=True, text=True, check=False)
 
     assert (done.returncode, done.stderr) == (1, f"{cell}'s {refusal}\n")
@@ -361,7 +362,7 @@ def test_a_malformed_run_json_refuses_naming_it(tmp_path):
     cell = _cell(tmp_path / "c4")
     (cell / "real1/run.json").write_text("{")
 
-    validate = [sys.executable, "-m", "atom.compass.validate", str(cell)]
+    validate = [sys.executable, "-m", "compass.tools.validate", str(cell)]
     done = subprocess.run(validate, capture_output=True, text=True, check=False)
 
     what = "Expecting property name enclosed in double quotes: line 1 column 2"
@@ -372,10 +373,10 @@ def test_a_malformed_run_json_refuses_naming_it(tmp_path):
 @pytest.mark.parametrize(
     "command, runs, name",
     [
-        ("atom.compass.validate", ["c4"], "real1/run.json"),
-        ("atom.compass.validate", ["c4"], "real1/steps/dp0.jsonl"),
+        ("compass.tools.validate", ["c4"], "real1/run.json"),
+        ("compass.tools.validate", ["c4"], "real1/steps/dp0.jsonl"),
         (
-            "atom.compass.validate.runs",
+            "compass.tools.validate.runs",
             ["c4/step_linear", "c4/real0", "c4/real1"],
             "real1/run.json",
         ),
@@ -445,8 +446,8 @@ def test_a_jsonl_line_led_by_a_nul_byte_refuses_naming_its_path(tmp_path, line):
 @pytest.mark.parametrize(
     "command, runs",
     [
-        ("atom.compass.validate.__main__", ["c4"]),
-        ("atom.compass.validate.runs", ["c4/step_linear", "c4/real0", "c4/real1"]),
+        ("compass.tools.validate.__main__", ["c4"]),
+        ("compass.tools.validate.runs", ["c4/step_linear", "c4/real0", "c4/real1"]),
     ],
 )
 def test_a_json_error_no_reader_names_keeps_its_traceback(
@@ -610,7 +611,7 @@ def test_a_cctraces_sim_run_still_finishing_refuses_naming_it(
     assert _graded(capsys, cell)["cell", "verdict"] == ["3 real runs", "graded"]
     (cell / finishing / CLIENT_RUN).unlink()
 
-    validate = [sys.executable, "-m", "atom.compass.validate", str(cell)]
+    validate = [sys.executable, "-m", "compass.tools.validate", str(cell)]
     done = subprocess.run(validate, capture_output=True, text=True, check=False)
 
     held = sorted(str(d) for d in _run_dirs(cell) if d.name != finishing)

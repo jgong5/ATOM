@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`atom.compass.clock.authority`: the grant rule and the Clock Authority's states.
+"""`compass.core.clock.authority`: the grant rule and the Clock Authority's states.
 
 What the groups below defend:
 
@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass.clock import (
+from compass.core.clock import (
     NER,
     REPORT,
     TAR,
@@ -41,9 +41,9 @@ from atom.compass.clock import (
     LpRegistry,
     TimelineLog,
 )
-from atom.compass.clock import authority as authority_module
-from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import kind_of
+from compass.core.clock import authority as authority_module
+from compass.core.clock.authority import PATH_SLACK_S
+from compass.core.clock.channels import kind_of
 from compass.engines.atom.topology import single_engine_table
 
 A, B = LpId("a"), LpId("b")
@@ -719,7 +719,7 @@ def _drive_below_ceilings(
     seed, pick, ceilings, shuffle=0, table=None, wide=False, provokes=None
 ):
     """`_drive`'s LPs, on `table` when given, each answering its own requests
-    below its last grant's ceiling as `atom.utils.clock.LPRuntime` does, and
+    below its last grant's ceiling as `compass.core.runtime.LPRuntime` does, and
     asking for messages ahead; the ceilings are wide when `wide`, and each
     send is filtered by `provokes` (`_request`), a step's cause being the
     kinds it released, or None for its own event. Returns each LP's grants
@@ -862,7 +862,7 @@ def _drive_group(seed, pick, batched, shuffle=0, ahead=False, counts=None, far=F
     rest: each run of rounds in one call when `batched`, else one round a call.
     With `ahead`, the authority gives ceilings, and a member steps through the
     rounds it owes below the ceiling of the grant it returned at, as
-    `atom.utils.clock.LPRuntime.settle` does: it reports them with its call for
+    `compass.core.runtime.LPRuntime.settle` does: it reports them with its call for
     the rest, or with none left in a ``REPORT``, and goes on. `counts` adds up
     the calls that wait for a reply, the rounds stepped, the reports and the
     messages a reply sent ahead.

@@ -10,14 +10,14 @@ import pytest
 from test_backend_step_linear_fit import _fit, _record, _steps, traced
 from test_step_linear_draft import PROPOSE, SHARE
 
-from atom.compass import run as compass_run
-from atom.compass.backends import (
+from compass.cost.json_file import read_json
+from compass.engines.atom import run as compass_run
+from compass.pricing import (
     BatchView,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.json_file import read_json
 
 #: What a longer `propose` pass adds, in seconds.
 EXTRA = 1e-3

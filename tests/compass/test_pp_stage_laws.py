@@ -34,14 +34,13 @@ from test_run_step_grid import deployment
 from test_speculative_step import _speculative
 from test_vertical_slice import MAX_TOKENS, TREE, _run_file, publish_entry_on_arch
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import Kind, keyed_platform, machine_platform
-from atom.compass.backends.launch_features import GRAPHS
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
-from atom.compass.backends.step_stub import Coefficients
-from atom.compass.run.step_grid import keyed
-from atom.compass.runner.overrides import (
+from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.features import GRAPHS
+from compass.engines.atom.run.step_grid import keyed
+from compass.engines.atom.runner.overrides import (
     FORWARD_KINDS,
     HOST_SEGMENTS,
     MTP_SEGMENT,
@@ -50,7 +49,8 @@ from atom.compass.runner.overrides import (
     _group_step_seconds,
     _installed_backend,
 )
-from atom.compass.spec import MachineSpec
+from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_stub import Coefficients
 
 #: A small target's config, its stages' layers few.
 QWEN = json.loads(Path(__file__).with_name("qwen3_0_6b_config.json").read_text())
@@ -271,10 +271,10 @@ def test_a_stage_holds_its_own_part_to_the_buckets_its_runner_records(entry, ref
 HOST_KEY = """
 import json, os, sys
 from unittest import mock
-from atom.compass.capture.driverless import import_aiter_on
+from compass.engines.atom.capture.driverless import import_aiter_on
 import_aiter_on(sys.argv[1])
-from atom.compass import run
-from atom.compass.drive import run as drive_run
+from compass.engines.atom import run
+from compass.engines.atom.drive import run as drive_run
 argv, env = map(json.loads, sys.argv[2:])
 with mock.patch.dict(os.environ, env, clear=True):
     print(json.dumps(run.host_key(drive_run._config(argv))))

@@ -9,8 +9,8 @@ Off, a station places its jobs as it always has. No device, no run.
 
 import pytest
 
-from atom.utils import compass_loop
-from atom.utils.compass_loop import GIL_ENV, SimExecutor, Station
+from compass.core import loop as compass_loop
+from compass.core.loop import GIL_ENV, SimExecutor, Station
 
 
 def _place(station, jobs):

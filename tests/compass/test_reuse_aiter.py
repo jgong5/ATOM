@@ -54,16 +54,16 @@ from test_run_check_side import (  # noqa: F401  the environment fixture
 from test_run_step_grid import DOCUMENT, host_laws_key
 from test_runfile_stack_aiter import AITERS, STACK, at_aiter
 
-from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
-from atom.compass.backends import step_linear_fit
-from atom.compass.backends.json_file import read_json
-from atom.compass.drive import reuse, runfile
-from atom.compass.run import step_grid
-from atom.compass.run.step_grid import keyed
-from atom.compass.spec import MachineSpec
+from compass.cost.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
+from compass.cost.json_file import read_json
 from compass.cost.records import source_root
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
+from compass.engines.atom.drive import reuse, runfile
+from compass.engines.atom.run import step_grid
+from compass.engines.atom.run.step_grid import keyed
+from compass.pricing.step import step_linear_fit
 
 #: The pair's aiter part, and the other build a side is re-keyed to.
 OWN, OTHER = (f"aiter {AITERS[side]}" for side in ("prefill", "decode"))

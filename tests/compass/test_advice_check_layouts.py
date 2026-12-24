@@ -22,12 +22,12 @@ from test_advice_roofline import walked  # noqa: F401  (a fixture)
 from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT
 
-from atom.compass import cli
-from atom.compass import run as compass_run
 from compass.cost import node
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import lacking, reuse, runfile
 from compass.engines.atom.drive import run as drive_run
+from compass.tools import cli
 from compass.tools.advice import layouts, simulate, space
 
 #: Why the stand-in refuses a layout, as ATOM's config would.
@@ -210,7 +210,7 @@ def test_a_layout_the_roofline_leaves_unclassified_is_refused_with_its_line(
 ):
     from test_advice_roofline import LEFT
 
-    from atom.compass.backends.step_roofline import UNCLASSIFIED, Module
+    from compass.pricing.roofline.step_roofline import UNCLASSIFIED, Module
 
     budget_space(tmp_path)
     publish_readings(tmp_path / "store", tp_alone(stubbed.config, ["-tp", "1"]))

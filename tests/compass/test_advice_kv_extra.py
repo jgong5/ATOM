@@ -18,9 +18,9 @@ from test_advice_check import CELL_X
 from test_deploy_sh import _tree_commit, _until, planted, router_hop  # noqa: F401
 from test_memory_readings import DOCUMENT
 
-from atom.compass import run as compass_run
-from atom.compass.advice import space
+from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
+from compass.tools.advice import space
 
 SPACES = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "spaces"
 #: MiniMax-M3.1's 1P1D space on pit2.

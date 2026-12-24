@@ -16,8 +16,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.calib import check, columns, deploy, design, engine, ident, report
+from compass.cost.shape import BatchView, RequestShape
+from compass.pricing.step.calib import (
+    check,
+    columns,
+    deploy,
+    design,
+    engine,
+    ident,
+    report,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts" / "compass"

@@ -10,8 +10,8 @@ import pytest
 import torch
 from test_bench_ops import _graph, _leaf, _Runner, _t
 
-from atom.compass.bench import ops
 from atom.utils import forward_context as fctx
+from compass.engines.atom.bench import ops
 
 ROPE = "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window"
 INVERSE = "aiter._inverse_rope_group_quant_kernel.default"

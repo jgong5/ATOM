@@ -26,15 +26,15 @@ from test_drive_record import planted_gpu  # noqa: F401
 from test_parity_record import _config, _Runner
 from test_tbo_forward_mode import ModelRunner
 
-from atom.compass import cli
-from atom.compass.drive import sweep, sweep_plan
-from atom.compass.drive.sweep import cover, send
-from atom.compass.drive.sweep_plan import Point
-from atom.compass.parity import ENV
 from atom.model_engine.prefill_delayer import PrefillDelayer
 from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from compass.engines.atom.drive import sweep, sweep_plan
+from compass.engines.atom.drive.sweep import cover, send
+from compass.engines.atom.drive.sweep_plan import Point
+from compass.engines.atom.parity import ENV
+from compass.tools import cli
 
 pytestmark = pytest.mark.usefixtures("unpriced")
 

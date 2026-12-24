@@ -28,10 +28,10 @@ from test_drive_trace_steps import plant_module
 from test_key_quantization_remap import QWEN35
 from test_run_hops import entry
 
-from atom.compass import run as compass_run
-from atom.compass.drive import serve
-from atom.compass.run.step_grid import keyed
-from atom.compass.validate import __main__ as validate
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import serve
+from compass.engines.atom.run.step_grid import keyed
+from compass.tools.validate import __main__ as validate
 
 #: ATOM's arguments past the model: a TP4 server of Qwen3.5's FP8 checkpoint.
 TP4 = ["-tp", "4"]
@@ -40,8 +40,8 @@ TP4 = ["-tp", "4"]
 #: Under the main guard: the quantization's hash runs in a spawned child.
 PARSED = """\
 import json, os, sys, torch
-from atom.compass.bench.measure import atom_config
-from atom.compass.run.step_grid import keyed
+from compass.engines.atom.bench.measure import atom_config
+from compass.engines.atom.run.step_grid import keyed
 
 if __name__ == "__main__":
     config = atom_config(sys.argv[1:], server=True)

@@ -8,15 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from atom.compass.backends import (
+from compass.cost.json_file import read_json
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.json_file import read_json
-from atom.compass.backends.step_linear import EXTRAPOLATED
+from compass.pricing.step.step_linear import EXTRAPOLATED
 
 LAWS = Path(__file__).resolve().parents[2] / "scripts/compass/laws"
 

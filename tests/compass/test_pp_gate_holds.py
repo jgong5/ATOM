@@ -9,8 +9,8 @@ import pytest
 from test_pp_carriers import MODELS, _late, _shift
 from test_pp_stage_input import MS, _line, pp2_record
 
-from atom.compass.parity import recurrence
-from atom.compass.runner.pp_send import CarrierModel
+from compass.engines.atom.runner.pp_send import CarrierModel
+from compass.tools.parity import recurrence
 
 FREE = CarrierModel(10**9, 0.0, 0.0, 0.0, 0.0)
 #: A frame's two 500-byte tensors: rendezvous, 0.5 ms each in turn.

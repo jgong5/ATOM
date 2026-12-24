@@ -13,8 +13,8 @@ import pytest
 import torch
 from test_pp_launch_send import _runner, pp_comm
 
-from atom.compass.runner.overrides import UnbuiltModel
 from atom.models.utils import get_pp_indices, make_empty_intermediate_tensors_factory
+from compass.engines.atom.runner.overrides import UnbuiltModel
 
 N, TOPK = 8, 4
 #: A small Kimi-K3's stack, its AttnRes banking a snapshot every third layer.
@@ -26,7 +26,7 @@ LAYERS, BLOCK = 10, 3
 #: which imports on a declared arch.
 BANK = """
 import json, sys, torch
-from atom.compass.drive.on_arch import declare
+from compass.engines.atom.drive.on_arch import declare
 declare("gfx950")
 from atom.model_ops.attention_residual import AttnRes
 block, layers = map(int, sys.argv[1:])

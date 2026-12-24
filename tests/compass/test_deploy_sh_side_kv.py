@@ -13,7 +13,7 @@ import subprocess
 import pytest
 from test_deploy_sh import _until, argv, planted  # noqa: F401  a fixture
 
-from atom.compass.drive import runfile
+from compass.engines.atom.drive import runfile
 
 ADMISSION = {
     "pd_admission": {

@@ -25,17 +25,22 @@ from test_backend_step_linear_fit import _engine_file, traced
 from test_copy_contention import _profile
 from test_dp_step_max import decode, dp_group, prefill, runner
 
-from atom.compass.backends import (
+from compass.cost.cost import StepCost, fold_seconds
+from compass.cost.fallback import StepFallbackBackend
+from compass.cost.provenance import Refusal
+from compass.engines.atom.runner import overrides
+from compass.pricing import (
     BatchView,
     CostRefused,
     RequestShape,
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends import copy_contention as cc
-from atom.compass.backends.accuracy import run_accuracy
-from atom.compass.backends.cost import StepCost, fold_seconds
-from atom.compass.backends.step_linear import (
+from compass.pricing.step import copy_contention as cc
+from compass.pricing.step.accuracy import run_accuracy
+from compass.pricing.step.calib import check, engine
+from compass.pricing.step.fit.steps import _scaled_stage
+from compass.pricing.step.step_linear import (
     EAGER_KEY,
     EAGER_KIND,
     EAGER_PHASES,
@@ -43,7 +48,7 @@ from atom.compass.backends.step_linear import (
     dummy_view,
     eager_waits,
 )
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_linear_fit import (
     PREFILL_EAGER_ENV,
     _fit_form,
     _runs,
@@ -55,12 +60,7 @@ from atom.compass.backends.step_linear_fit import (
     main,
     mark_held_out,
 )
-from atom.compass.backends.step_stub import StepStubBackend
-from atom.compass.calib import check, engine
-from atom.compass.fit.steps import _scaled_stage
-from atom.compass.runner import overrides
-from compass.cost.fallback import StepFallbackBackend
-from compass.cost.provenance import Refusal
+from compass.pricing.step.step_stub import StepStubBackend
 
 DP = 2
 BUCKETS = [1024, 4096]

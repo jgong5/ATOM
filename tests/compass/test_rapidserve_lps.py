@@ -20,19 +20,19 @@ from test_dp_slice import MAX_TOKENS, run_dp_slice
 from test_vertical_slice import NEEDS_A_RUN, _run_file
 
 from atom import config as config_module
-from atom.compass import parity
-from atom.compass import run as compass_run
-from atom.compass.clock import LpId
-from atom.compass.detect.scenario import check_run, expected_timeline
-from atom.compass.runner import COMPASS_RAPIDSERVE_QUALNAME
-from atom.compass.runner.overrides import (
+from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import parity
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.detect.scenario import check_run, expected_timeline
+from compass.engines.atom.runner import COMPASS_RAPIDSERVE_QUALNAME
+from compass.engines.atom.runner.overrides import (
     HostDeviceRecurrence,
     RapidServeRpcs,
     SampledIds,
 )
-from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
 from compass.engines.atom.topology import single_engine_table
 
 IPC = 2.0**-14

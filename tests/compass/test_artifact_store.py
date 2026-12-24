@@ -23,7 +23,7 @@ import sys
 import pytest
 from test_carried_match import key as readings_key
 
-from atom.compass.artifacts import (
+from compass.cost.artifacts import (
     KEY_FIELDS,
     ArtifactRefusal,
     ArtifactStore,
@@ -101,12 +101,12 @@ def clean_checkout(monkeypatch):
     every module's binding of it reads the wrapped pair."""
     tree, described = provenance.git_tree_root, provenance.git_described_root
     for target, resolve in (
-        ("artifacts.provenance.git_tree_root", tree),
-        ("artifacts.provenance.git_described_root", described),
-        ("drive.identity.git_tree_root", tree),
+        ("cost.artifacts.provenance.git_tree_root", tree),
+        ("cost.artifacts.provenance.git_described_root", described),
+        ("engines.atom.drive.identity.git_tree_root", tree),
     ):
         monkeypatch.setattr(
-            f"atom.compass.{target}",
+            f"compass.{target}",
             lambda *a, _resolve=resolve, **k: _clean(_resolve(*a, **k)),
         )
 
@@ -900,21 +900,21 @@ def test_roots_for_gives_every_module_that_can_answer_its_own_row():
     roots = roots_for(
         {
             "atom": "atom",
-            "atom.compass.regions": "atom.compass.regions",
+            "compass.regions": "compass.regions",
             "aiter": "aiter",
         },
         run,
         locate={
             "atom": "/workspace/ATOM/atom",
-            "atom.compass.regions": "/stale/compass",
+            "compass.regions": "/stale/compass",
             "aiter": "/app/aiter-test/aiter",
         }.__getitem__,
     )
     by_name = {root.name: root for root in roots}
-    assert set(by_name) == {"atom", "atom.compass.regions", "aiter"}
+    assert set(by_name) == {"atom", "compass.regions", "aiter"}
     assert by_name["atom"].revision_kind == "tree"
     assert by_name["aiter"].revision_kind == "describe"
-    assert by_name["atom.compass.regions"].revision != by_name["atom"].revision
+    assert by_name["compass.regions"].revision != by_name["atom"].revision
     assert ["describe" in argv for argv in seen].count(True) == 1
     Provenance("phase 1b", "2026-09-22T11:00:00+00:00", roots)
 

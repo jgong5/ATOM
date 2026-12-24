@@ -23,9 +23,9 @@ import torch
 from test_capture_packed_window import _same
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
-from atom.compass import ir
-from atom.compass.capture import driverless, forward
-from atom.compass.ir.nodes import Reduced
+from compass.engines.atom.capture import driverless, forward
+from compass.pricing.op import ir
+from compass.pricing.op.ir.nodes import Reduced
 
 INDICES = "atom.model_ops.attentions.deepseek_v41.indices"
 ROPE_WINDOW = "atom.model_ops.deepseek_v41.rope_window"

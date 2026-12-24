@@ -24,26 +24,21 @@ import numpy as np
 import pytest
 from test_backend_step_linear_fit import _engine_file, _record, traced
 
-from atom.compass.artifacts import machine_platform
-from atom.compass.backends import (
-    BatchView,
-    RequestShape,
-    StepLinearBackend,
-    StepLinearLaw,
-    json_file,
-    step_linear_fit,
-)
-from atom.compass.backends.step_linear_fit import (
+from compass.cost import json_file
+from compass.cost.artifacts import machine_platform
+from compass.cost.spec import MachineSpec
+from compass.cost.work import activated_experts
+from compass.engines.atom.fit import model_config
+from compass.pricing import BatchView, RequestShape, StepLinearBackend, StepLinearLaw
+from compass.pricing.step import step_linear_fit
+from compass.pricing.step.fit import steps
+from compass.pricing.step.step_linear_fit import (
     fit,
     label_records,
     main,
     mark_held_out,
 )
-from atom.compass.backends.work import activated_experts
-from atom.compass.fit import steps
-from atom.compass.spec import MachineSpec
-from atom.compass.validate.cost import cost_accuracy
-from compass.engines.atom.fit import model_config
+from compass.tools.validate.cost import cost_accuracy
 
 TREE = Path(__file__).resolve().parents[2]
 #: `deepseek-ai/DeepSeek-V4.1-Flash`'s config.json: the target routes each row

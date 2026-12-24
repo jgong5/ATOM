@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A simulated prefill frontend reads its request bodies with msgspec
-(`atom.compass.run.handoff`). ATOM's request models behind a FastAPI app, as
+(`compass.engines.atom.run.handoff`). ATOM's request models behind a FastAPI app, as
 prefill's server reads a request, take the same request object from every
 body, defaults, ignored and kept extra fields and pydantic's coercions
 included, or answer the same error, and a conversation reaches no
@@ -14,8 +14,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_handoff_codec import pristine  # noqa: F401  the fixture
 
-from atom.compass.run import handoff
 from atom.entrypoints.openai.protocol import ChatCompletionRequest, CompletionRequest
+from compass.engines.atom.run import handoff
 
 CHAT, TEXT = "/v1/chat/completions", "/v1/completions"
 HEADERS = {"content-type": "application/json"}

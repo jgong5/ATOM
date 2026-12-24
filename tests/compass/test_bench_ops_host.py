@@ -21,8 +21,9 @@ from test_bench_ops import _graph, _leaf, _Runner, _t
 from test_capture_lift import recorder  # noqa: F401  the recorder fixture
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
-from atom.compass.bench import ops
-from atom.compass.capture import driverless, forward, graph
+from compass.engines.atom.bench import ops
+from compass.engines.atom.capture import driverless, forward
+from compass.pricing.op.capture import graph
 
 I32 = "torch.int32"
 QWEN3 = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
@@ -32,7 +33,7 @@ COPY = "aten.copy_.default"
 #: The test again in a process that declares gfx942 before aiter loads, as
 #: Compass's runs declare theirs (`on_arch`): upstream's blockscale
 #: quantization reads aiter's fp8 dtype at import, uint8 with no device.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx942", "-m", "pytest")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch", "gfx942", "-m", "pytest")
 
 
 def test_a_copy_s_host_source_states_its_device_and_its_destination_none(recorder):

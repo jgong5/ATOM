@@ -21,7 +21,7 @@ import dataclasses
 import sys
 
 import atom
-from atom.compass.detect.determinism import StepTable
+from compass.core.step_table import StepTable
 
 from .deployments import DEPLOYMENTS
 from .harness import SyntheticRun
