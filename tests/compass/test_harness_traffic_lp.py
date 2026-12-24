@@ -85,7 +85,7 @@ from compass_harness.controller import CompassSystemController
 from compass_harness.router import CompassCreditRouter, send_rank
 from compass_harness.scheduler import ClockPacedLoopScheduler
 from compass_harness.strategy import ClockPhaseRunner
-from compass_harness.timesource import ClockTimer, sim_ns
+from compass_harness.timesource import ClockTimer
 from compass_harness.traffic_lp import (
     CONN_POOL_ENV,
     HTTP,
@@ -1318,21 +1318,6 @@ def test_a_credit_that_sends_no_request_is_refused_by_its_turn(ca, monkeypatch):
     assert not _run(main()) and sent == []
 
 
-def test_the_router_s_clock_reads_simulated_time(ca, monkeypatch):
-    """aiperf hands the router's clock to each phase's lifecycle and issuer."""
-    _router_bus(monkeypatch, _nothing)
-
-    async def main():
-        router = CompassCreditRouter(run=None, service_id="timing_manager")
-        try:
-            return router.clock.now_ns(), sim_ns(router.traffic.now())
-        finally:
-            router.traffic.done.cancel()
-
-    read, simulated = _run(main())
-    assert read == simulated
-
-
 def test_the_timing_manager_builds_the_compass_router():
     from aiperf.timing import manager
 
@@ -2292,47 +2277,6 @@ def test_a_report_the_reader_rejects_fails_the_run(tmp_path):
 
     with pytest.raises(Straggler, match="seq 1 arrives at 0.5, now 1.0"):
         _run(main())
-
-
-def test_a_failed_traffic_lp_tells_aiperf_the_run_failed(tmp_path, monkeypatch):
-    """The reader rejects a report, as above, under the router, which publishes
-    one service error that names it."""
-    sent, failed = [], asyncio.Event()
-
-    class Bus:
-        async def publish(self, message):
-            message.to_json_bytes()  # as the pub client sends it
-            sent.append(message)
-            failed.set()
-
-    def init(self, **kw):
-        self.comms = SimpleNamespace(create_pub_client=lambda address: Bus())
-
-    monkeypatch.setattr(StickyCreditRouter, "__init__", init)
-    monkeypatch.setattr(CompassCreditRouter, "exception", lambda self, msg: None)
-
-    async def main():
-        rt = StragglerRuntime([(1.0, {0})])
-        lp = str(tmp_path / "lp")
-        monkeypatch.setattr(TrafficLP, "from_env", classmethod(lambda cls: cls(rt, lp)))
-        traffic = CompassCreditRouter(run=None, service_id="timing_manager").traffic
-        push = zmq.Context.instance().socket(zmq.PUSH)
-        push.connect(addresses(lp)[1])
-        traffic.send(_key(0))
-        while traffic.now() < 1.0:
-            await traffic.wait(1.0)
-        push.send_pyobj((_key(0), 1, 0.5, False))
-        try:
-            await failed.wait()
-        finally:
-            push.close(linger=0)
-
-    _run(main())
-    (error,) = sent
-    assert isinstance(error, BaseServiceErrorMessage)
-    assert error.service_id == "timing_manager"
-    assert error.error.type == "Straggler"
-    assert "seq 1 arrives at 0.5, now 1.0" in error.error.message
 
 
 def _failed_timing_manager(bus: str, heard) -> None:

@@ -3,9 +3,9 @@
 
 The package's import hook rebinds ``time`` in the phase lifecycle and the
 agentic replay strategy to ``SimTime``, and ``uuid4`` in the CLI runner to
-``fixed_uuid4``. ``SimTime`` is also the router's ``MonotonicClock``. Nothing
-here imports aiperf: the hook loads this module while
-``aiperf.timing.phase.runner`` is still importing.
+``fixed_uuid4``. ``SimTime`` is also the ``MonotonicClock`` of the router and
+of the worker's content stamps. Nothing here imports aiperf: the hook loads
+this module while ``aiperf.timing.phase.runner`` is still importing.
 """
 
 import asyncio

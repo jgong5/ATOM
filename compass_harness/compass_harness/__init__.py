@@ -19,11 +19,12 @@ to the traffic LP and hands it to its phases. The orchestrator's
 ``PhaseRunner`` becomes ``ClockPhaseRunner``, whose phase deadlines wait on that
 clock. ``time`` in the phase lifecycle and the strategy reads the clock too, so
 phase stamps and windows, ``issued_at_ns`` and the system idle cap are
-simulated; the CLI's ``uuid4`` is fixed, so prompt token counts repeat from
-run to run. The runner's ``asyncio`` becomes ``ClockAsyncio``, so its cancel
-drain times out on that clock too. Where aiperf mints a session's id, ``uuid`` becomes
-``session_ids``, so the id is drawn from the session's trace and branch, as a
-real run's client draws it.
+simulated; the worker's ``process_clock`` leaves a content stamp, a simulated
+time already, as it is. The CLI's ``uuid4`` is fixed, so prompt token counts
+repeat from run to run. The runner's ``asyncio`` becomes ``ClockAsyncio``, so its
+cancel drain times out on that clock too. Where aiperf mints a session's id,
+``uuid`` becomes ``session_ids``, so the id is drawn from the session's trace and
+branch, as a real run's client draws it.
 aiperf's CLI start-method setting becomes ``start_by_fork``, so every service
 is the CLI process's child whatever the interpreter's default start method
 (forkserver from Python 3.14), as aiperf's parent-death check requires.
@@ -74,6 +75,7 @@ REBIND = {
     ),
     "aiperf.timing.phase.lifecycle": SIM_TIME,
     "aiperf.timing.strategies.agentic_replay": SIM_TIME,
+    "aiperf.workers.worker": (("process_clock", "compass_harness.timesource:SimTime"),),
     "aiperf.cli_runner": (("uuid4", "compass_harness.timesource:fixed_uuid4"),),
     "aiperf.cli_runner._process_setup": (
         ("_configure_multiprocessing_start_method", "compass_harness:start_by_fork"),

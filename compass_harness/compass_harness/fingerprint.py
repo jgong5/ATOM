@@ -70,9 +70,11 @@ PINNED = {
     "aiperf.controller.result_join_coordinator:ResultJoinCoordinator": "cd2f8addd6db0783468fdcda1c7968e0f4d3dc15530ce25b5e07b1dbf5f4ffab",
     "aiperf.zmq.pub_client:ZMQPubClient._determine_topic": "6e4985da168ac2055429f2b650d36409a2af5e7cf8ca02cc8c2ebd0d9bd05b94",
     "aiperf.zmq.sub_client:ZMQSubClient._handle_message": "4208e80ca2f197d079e9bc301014d04f83be3d0842f060e0b45d12d0306f4f5f",
-    # The time source: what reads the rebound ``time`` and ``uuid4``, the idle
-    # watchdog the strategy moves onto the clock, the deadline wait
-    # ClockPhaseRunner overrides, and the orchestrator that builds the runner.
+    # The time source: what reads the rebound ``time``, ``uuid4`` and
+    # ``process_clock``, the idle watchdog the strategy moves onto the clock,
+    # the deadline wait ClockPhaseRunner overrides, and the orchestrator that
+    # builds the runner.
+    "aiperf.workers.worker:Worker._make_content_callback": "6a7fadeea80532c498783a71b8afcafc97937f6473ce95dcb18533d52707b325",
     "aiperf.timing.phase.lifecycle:PhaseLifecycle.now_ns": "4c94cdd511f8581b12bca80b0341b96b72e078ee21b8041abe64ea9be3b07b95",
     "aiperf.timing.phase.lifecycle:PhaseLifecycle.start": "dd03ad4a512ad95034b42316b6dc8821d6276b3221ac8919a79188779e551038",
     "aiperf.timing.phase.lifecycle:PhaseLifecycle.mark_sending_complete": "c20cd3999f24ed0d9c0d2ebf4b510cc8d7ca6f7913a593d4c4407236fd9d24c8",
