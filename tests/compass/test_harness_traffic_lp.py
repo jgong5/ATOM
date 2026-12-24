@@ -64,6 +64,7 @@ from aiperf.common.enums import (
     LifecycleState,
     make_result_producer_capability,
 )
+from aiperf.common.exceptions import LifecycleOperationError
 from aiperf.common.hooks import AIPerfHook
 from aiperf.common.messages import (
     BaseServiceErrorMessage,
@@ -73,6 +74,7 @@ from aiperf.common.messages import (
     RegisterServiceCommand,
 )
 from aiperf.common.mixins import HooksMixin
+from aiperf.common.models import ErrorDetails
 from aiperf.controller.result_join_coordinator import ResultJoinCoordinator
 from aiperf.controller.system_controller import SystemController
 from aiperf.credit.sticky_router import StickyCreditRouter
@@ -2593,6 +2595,44 @@ def test_a_failing_traffic_lp_still_fails_aiperf_s_run(tmp_path, monkeypatch):
     (error,) = ctl._exit_errors
     assert error.error_details.type == "UnansweredRequests"
     assert str(_key(0)) in error.error_details.message
+
+
+@pytest.mark.parametrize("shutdown", [True, False])
+def test_an_error_before_every_start_answer_stops_aiperf_once(monkeypatch, shutdown):
+    """The traffic LP fails at its first request, before aiperf's Start
+    Profiling answers are in. With the shutdown under way the start step
+    returns, as raising would cancel it. With none under way it raises, aiperf
+    stops on that, and the results that arrive next do not stop it again."""
+    stops = []
+
+    async def stop():
+        stops.append("stop")
+
+    async def main():
+        ctl = await _controller(monkeypatch, stop)
+        ctl.id = "system_controller"
+
+        async def answers(*args, **kwargs):
+            error = ErrorDetails.from_exception(RuntimeError("first request"))
+            await _deliver(
+                ctl, BaseServiceErrorMessage(service_id="timing_manager", error=error)
+            )
+            if shutdown:
+                await ctl._on_process_records_result_message(RESULTS)
+            return []
+
+        ctl.send_command_and_wait_until_first_error = answers
+        raised = pytest.raises(LifecycleOperationError)
+        with contextlib.nullcontext() if shutdown else raised:
+            await ctl._start_profiling_all_services()
+        if not shutdown:
+            await ctl._on_process_records_result_message(RESULTS)
+        return ctl
+
+    ctl = asyncio.run(main())
+    assert stops == ["stop"] * shutdown
+    (error,) = ctl._exit_errors
+    assert error.error_details.message == "RuntimeError('first request')"
 
 
 def test_a_conn_pool_hands_out_its_oldest_kept_alive_connection_per_worker():
