@@ -3064,7 +3064,7 @@ def _end_steps_at_a_stop(engine_core) -> None:
         dispatch = handler.dispatch_command
 
         def commanding(*args, **kwargs):
-            ended = rt.stop_ended  # in a held engine's poll, before the command
+            ended = rt.stop_ended  # at the idle point a DP group's held command follows
             dispatch(*args, **kwargs)
             if not ended:
                 _end_step_at_a_stop()

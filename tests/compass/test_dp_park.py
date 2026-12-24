@@ -395,7 +395,7 @@ def test_a_stop_that_answers_a_commands_drain_ends_the_run_there(
     pipeline first. A stop's ``+inf`` grant that answers that wait, with or without
     the completion, ends the run there: the batch stays in flight and no worker runs
     the command. A drain whose completion comes at 0.25 answers with success, and a
-    stop after it, or one a held engine took before the command, leaves no step."""
+    stop after it, or one the idle loop met before the command, leaves no step."""
     rt, _ = _engine(monkeypatch, tmp_path)
     ran, commands = [], queue.Queue()
     core = object.__new__(PPEngineCoreProc)
