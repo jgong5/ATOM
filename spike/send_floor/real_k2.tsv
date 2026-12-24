@@ -1,6 +1,7 @@
 # POINT REAL_MIN OLD_SIM_MIN REAL_WINDOW_MIN: wuhuikx/LLM-Booster#823's MiniMax-M3.1 Cell B K2 table (K2 at a9d2c1ab4,
 # 2026-12-09), each graded point's real minutes and K2's simulated minutes, both the client's whole run, warmup in, the
-# deployment's startup out; then the real's #4921 window, warmup start to profiling complete (#4921's spike/window.py).
+# deployment's startup out (K2's k2_runs logs bound the latter from above: deployment up to EXIT runs 0.5 to 0.8 min
+# more); then the real's #4921 window, warmup start to profiling complete (#4921's spike/window.py).
 # The reals' aiperf logs: Perry's delivery for #5463 (2026-12-24, 9 folders, MANIFEST.sha256), at
 # /share_nfs/xingjche/rl791_in/k2_real_aiperf/. Each log spans 0.4 to 0.7 min less than its real minutes, from client
 # start through the window. c128 has two reals, cellb2 and rr2: its window is their mean.
