@@ -1,30 +1,32 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 // Copyright (c) 2026 ATOM Project Contributors
-//! The router LP ends the run when the ATOM PD router fails a request after
-//! its relay went to decode, against a scripted clock authority and two
-//! scripted workers. The router reads its prefill's TP size at its start; the
-//! prefill the request is placed on registers after it, as a `--dp-aware`
-//! rank can, so the router fails the request once the prefill has answered and
-//! its relay is stamped. Decode would wait on the clock for that request, so
-//! the router exits 1, naming it. Under a chunked transfer, a prefill leg that
-//! fails with no stamp while decode holds the request ends the run too, once
-//! for each way frontend-P fails it. `fail` ends the process, so each request
-//! runs in a child process of this test.
+//! The router LP ends the run when a request on the ATOM PD router fails with
+//! no stamp while a frontend waits on the clock for it, against a scripted
+//! clock authority and two scripted workers. The router reads its prefill's TP
+//! size at its start; the prefill the first request is placed on registers
+//! after it, as a `--dp-aware` rank can, so the router fails the request once
+//! the prefill has answered and its relay is stamped. Decode would wait on the
+//! clock for that request, so the router exits 1, naming it. A chunked leg that
+//! fails ends the run too: a prefill while decode holds the request, a decode
+//! before or after its prefill's reply; and so does a relayed decode's reply
+//! cut off. A decode's cut after its request's cancel ends no run. `fail` ends
+//! the process, so each request runs in a child process of this test.
 
 use std::{
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use axum::{
     body::Body,
-    http::Request,
+    http::{Request, StatusCode},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
+use http_body_util::BodyExt;
 use mesh::{
     app_context::AppContext,
     compass_clock::ENDPOINT_ENV,
@@ -34,10 +36,11 @@ use mesh::{
     routers::RouterFactory,
     server::{build_app, AppState},
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::Semaphore,
 };
 use tower::ServiceExt;
 
@@ -179,22 +182,42 @@ fn a_request_failed_after_its_relay_ends_the_run_naming_it() {
     assert!(line.ends_with("; ending the run"), "{line}");
 }
 
-const CHUNKED_TEST: &str = "a_chunked_prefill_failed_unstamped_ends_the_run_naming_it";
-/// In the child: how frontend-P fails the prefill, `closed`, `cut` or `error`.
-const FAILURE: &str = "COMPASS_CHUNKED_PREFILL_FAILURE";
+/// In a child: the leg that fails, when and how. `early` is while the other leg
+/// runs, `late` once prefill's reply is drained, `cancelled` once its cancel is
+/// handled too, each under a chunked transfer; `relayed` is on the relay. For
+/// how, see [`failure`].
+const FAILURE: &str = "COMPASS_LEG_FAILURE";
 
-/// Frontend-P on a raw listener: it fails the prefill POST as `failure` says,
-/// closing its connection unanswered (`closed`), cutting a 200 reply off
-/// mid-body (`cut`) or answering 500 with no stamp (`error`). It answers
-/// `GET /kv_transfer_info` with `info` and `Connection: close`, so the POST
-/// opens a connection of its own, and anything else 404.
-async fn failing_prefill(failure: String, info: String) -> String {
+/// The bytes a frontend fails its request with before it closes the
+/// connection: none (`closed`), a 200 reply cut off mid-body (`cut`) or a 500
+/// with no stamp (`error`).
+fn failure(how: &str) -> String {
+    match how {
+        "closed" => "",
+        "cut" => "HTTP/1.1 200 OK\r\ncontent-length: 64\r\n\r\n{\"kv_",
+        "error" => "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 4\r\n\r\nboom",
+        how => panic!("no failure {how}"),
+    }
+    .to_owned()
+}
+
+fn ok(body: Value) -> String {
+    let body = body.to_string();
+    let length = body.len();
+    format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+}
+
+/// A frontend on a raw listener: it answers a request with the bytes `answer`
+/// once `open` has a permit, `GET /kv_transfer_info` with `info`, a cancel 204
+/// and anything else 404, and closes the connection after each.
+async fn frontend(info: &Value, answer: String, open: Arc<Semaphore>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let info = ok(info.clone());
     tokio::spawn(async move {
         loop {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let (failure, info) = (failure.clone(), info.clone());
+            let (info, answer, open) = (info.clone(), answer.clone(), open.clone());
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 while !head.ends_with(b"\r\n\r\n") {
@@ -203,52 +226,83 @@ async fn failing_prefill(failure: String, info: String) -> String {
                         Err(_) => return,
                     }
                 }
-                let reply = if head.starts_with(b"GET /kv_transfer_info ") {
-                    let length = info.len();
-                    format!("200 OK\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{info}")
-                } else if !head.starts_with(b"POST /v1/completions ") {
-                    "404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned()
-                } else if failure == "cut" {
-                    "200 OK\r\ncontent-type: application/json\r\ncontent-length: 64\r\n\r\n{\"kv_"
+                let head = String::from_utf8(head).unwrap();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "));
+                let mut body = vec![0; length.map_or(0, |n| n.parse().unwrap())];
+                sock.read_exact(&mut body).await.unwrap();
+                let reply = if head.starts_with("GET /kv_transfer_info ") {
+                    info
+                } else if !head.starts_with("POST /v1/completions ") {
+                    "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                         .to_owned()
-                } else if failure == "error" {
-                    "500 Internal Server Error\r\ncontent-length: 4\r\nconnection: close\r\n\r\nboom".to_owned()
+                } else if body.starts_with(br#"{"compass_cancel""#) {
+                    "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
                 } else {
-                    return;
+                    let _ = open.acquire().await.unwrap();
+                    answer
                 };
-                let _ = sock.write_all(format!("HTTP/1.1 {reply}").as_bytes()).await;
+                let _ = sock.write_all(reply.as_bytes()).await;
             });
         }
     });
     format!("http://{address}")
 }
 
-/// The request, in the child, under a chunked transfer: frontend-D holds its
-/// decode request and frontend-P fails as `failure` says. It returns only if
-/// the router answers it.
-async fn chunked_request_whose_prefill_fails(failure: String) {
+fn stamped(stamp: &str, body: impl Into<Body>) -> Request<Body> {
+    Request::post("/v1/completions")
+        .header("content-type", "application/json")
+        .header("tracestate", format!("compass={stamp}"))
+        .body(body.into())
+        .unwrap()
+}
+
+/// The request, in the child, a leg of which fails as `case` says
+/// ([`FAILURE`]). It returns only if the router answers it.
+async fn request_whose_leg_fails(case: &str) {
+    let [leg, when, how] = case.split(' ').collect::<Vec<_>>()[..] else {
+        panic!("no case {case}");
+    };
+    let mut released = json!({"traffic->router:http": [[0, 0.5]]});
+    if when != "early" {
+        released["frontend-P->router:relay"] = json!([[0, 1.5]]);
+    }
+    if when == "cancelled" {
+        released["traffic->router:http"] = json!([[0, 0.5], [1, 2.0]]);
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+    let [open, handled, never] = [1, 0, 0].map(|n| Arc::new(Semaphore::new(n)));
+    let fails = handled.clone();
     tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
-        let grant = json!({"kind": "GRANT", "G": 3.0, "released": {
-            "traffic->router:http": [[0, 0.5]],
-        }});
+        let grant = json!({"kind": "GRANT", "G": 3.0, "released": released});
         for reply in [json!({"kind": "JOINED", "now": 0.0, "seqs": {}}), grant] {
             read_frame(&mut sock).await;
             write_frame(&mut sock, reply).await;
         }
-        // Nothing more is released: the router's next ask waits here.
+        // The router asks again once all that is released is handled. Nothing
+        // more is: the ask waits, and the leg fails.
         read_frame(&mut sock).await;
+        handled.add_permits(1);
         std::future::pending::<()>().await
     });
+    let mut lookaheads = json!({"router->traffic:stream": 0.25, "router->traffic:answer": 0.25,
+        "router->frontend-P:http": 0.125});
+    let mut info = json!({"tp_size": 1, "kv_role": "kv_producer"});
+    if when == "relayed" {
+        lookaheads["router->frontend-D:relay"] = json!(0.5);
+    } else {
+        lookaheads["router->frontend-D:http"] = json!(0.0625);
+        info["chunked_transfer"] = json!({
+            "remote_host": "compass-simulated.invalid", "remote_handshake_port": 6301,
+            "remote_pp_size": 1, "block_size": 16, "dcp_size": 1,
+        });
+    }
     std::env::set_var(ENDPOINT_ENV, &endpoint);
     std::env::set_var(SEED_ENV, "7");
-    std::env::set_var(
-        LOOKAHEADS_ENV,
-        r#"{"router->traffic:stream": 0.25, "router->traffic:answer": 0.25,
-            "router->frontend-P:http": 0.125, "router->frontend-D:http": 0.0625}"#,
-    );
+    std::env::set_var(LOOKAHEADS_ENV, lookaheads.to_string());
     compass_router::start();
 
     let config = RouterConfig {
@@ -266,27 +320,23 @@ async fn chunked_request_whose_prefill_fails(failure: String) {
     let prepare_runtime =
         mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
             .unwrap();
-    // Past the parent's bound, so decode's held request does not time out first.
+    // Past the parent's bound, so a leg's held request does not time out first.
     let context = Arc::new(
         AppContext::from_config(config, 120, prepare_runtime.handle())
             .await
             .unwrap(),
     );
-    let info = json!({"tp_size": 1, "kv_role": "kv_producer", "chunked_transfer": {
-        "remote_host": "compass-simulated.invalid", "remote_handshake_port": 6301,
-        "remote_pp_size": 1, "block_size": 16, "dcp_size": 1,
-    }});
-    let prefill = failing_prefill(failure, info.to_string()).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let decode = format!("http://{}", listener.local_addr().unwrap());
-    let app = Router::new()
-        .route("/v1/completions", post(std::future::pending::<()>))
-        .route("/kv_transfer_info", get(move || async move { Json(info) }));
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let relay = json!({"kv_transfer_params": {"compass": "a:1.5;s:0", "dp_rank": 0}});
+    let (p, d) = match (leg, when) {
+        ("prefill", _) => ((failure(how), fails), (String::new(), never)),
+        (_, "early") => ((String::new(), never), (failure(how), fails)),
+        _ => ((ok(relay), open), (failure(how), fails)),
+    };
     let kind = WorkerType::Prefill {
         bootstrap_port: None,
     };
-    registered(&context, &prefill, kind);
+    registered(&context, &frontend(&info, p.0, p.1).await, kind);
+    let decode = frontend(&info, d.0, d.1).await;
     registered(&context, &decode, WorkerType::Decode);
     let router = RouterFactory::create_router(&context).await.unwrap();
     let state = Arc::new(AppState {
@@ -296,68 +346,119 @@ async fn chunked_request_whose_prefill_fails(failure: String) {
     });
     let app = build_app(state, 1 << 20, vec![]);
 
-    let request = Request::post("/v1/completions")
-        .header("content-type", "application/json")
-        .header("tracestate", "compass=a:0.5;s:0")
-        .body(Body::from(
-            json!({"model": "m", "prompt": "hi", "stream": false}).to_string(),
-        ))
-        .unwrap();
-    let response = app.oneshot(request).await.unwrap();
-    eprintln!("answered {}", response.status());
+    let request = json!({"model": "m", "prompt": "hi", "stream": true}).to_string();
+    let answer = tokio::spawn(app.clone().oneshot(stamped("a:0.5;s:0", request)));
+    if when == "cancelled" {
+        let cancel = stamped("a:2.0;s:1", r#"{"compass_cancel": 0}"#);
+        let cancelled = app.oneshot(cancel).await.unwrap();
+        assert_eq!(cancelled.status(), StatusCode::NO_CONTENT);
+    }
+    let answer = answer.await.unwrap().unwrap();
+    let status = answer.status();
+    let whole = answer.into_body().collect().await.is_ok();
+    eprintln!("answered {status}, whole: {whole}");
 }
 
-#[test]
-fn a_chunked_prefill_failed_unstamped_ends_the_run_naming_it() {
-    if let Ok(failure) = std::env::var(FAILURE) {
+/// Each of `cases` in a process of its own that runs `test`, and that process's
+/// output; in such a process, its case, and None.
+fn ended<const N: usize>(test: &str, cases: [&str; N]) -> Option<[Output; N]> {
+    if let Ok(case) = std::env::var(FAILURE) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        return runtime.block_on(chunked_request_whose_prefill_fails(failure));
+        runtime.block_on(request_whose_leg_fails(&case));
+        return None;
     }
-    let failures = [
-        ("closed", "prefill_server_error"),
-        ("cut", "prefill_read_error"),
-        (
-            "error",
-            "Prefill server error (500 Internal Server Error): boom",
-        ),
-    ];
-    let children = failures.map(|(failure, named)| {
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args([CHUNKED_TEST, "--exact", "--nocapture", "--test-threads=1"])
-            .env(FAILURE, failure)
+    let children = cases.map(|case| {
+        Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture", "--test-threads=1"])
+            .env(FAILURE, case)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap();
-        (failure, named, child)
+            .unwrap()
     });
     let deadline = Instant::now() + Duration::from_secs(60);
-    let ended = children.map(|(failure, named, mut child)| {
+    let mut running = Vec::new();
+    let mut cases = cases.into_iter();
+    let ended = children.map(|mut child| {
         while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let running = child.try_wait().unwrap().is_none();
-        if running {
+        let case = cases.next();
+        if child.try_wait().unwrap().is_none() {
             child.kill().unwrap();
+            running.extend(case);
         }
-        (failure, named, running, child.wait_with_output().unwrap())
+        child.wait_with_output().unwrap()
     });
-    let running: Vec<_> = (ended.iter()).filter(|e| e.2).map(|e| e.0).collect();
     assert!(
         running.is_empty(),
         "children still running at 60 s: {running:?}"
     );
-    for (failure, named, _, child) in ended {
+    Some(ended)
+}
+
+/// `test`'s cases, each the case, where the router says its request failed,
+/// and why: each ends the run.
+fn each_ends_the_run<const N: usize>(test: &str, cases: [(&str, &str, &str); N]) {
+    let Some(ended) = ended(test, cases.map(|(case, ..)| case)) else {
+        return;
+    };
+    for ((case, at, why), child) in cases.into_iter().zip(ended) {
         let said = String::from_utf8_lossy(&child.stderr);
-        assert_eq!(child.status.code(), Some(1), "{failure}: {said}");
+        assert_eq!(child.status.code(), Some(1), "{case}: {said}");
         let line = said
             .lines()
             .find(|l| l.starts_with("router LP: request 0 failed "));
-        let line =
-            line.unwrap_or_else(|| panic!("{failure}: no line naming the failure in {said}"));
-        let at = " in its prefill while at router->frontend-D:http as seq 0: ";
-        assert!(line.contains(at), "{failure}: {line}");
-        assert!(line.contains(named), "{failure}: {line}");
-        assert!(line.ends_with("; ending the run"), "{failure}: {line}");
+        let line = line.unwrap_or_else(|| panic!("{case}: no line naming the failure in {said}"));
+        assert!(line.contains(at), "{case}: {line}");
+        assert!(line.contains(why), "{case}: {line}");
+        assert!(line.ends_with("; ending the run"), "{case}: {line}");
+    }
+}
+
+#[test]
+fn a_chunked_prefill_failed_unstamped_ends_the_run_naming_it() {
+    let at = " in its prefill while at router->frontend-D:http as seq 0: ";
+    each_ends_the_run(
+        "a_chunked_prefill_failed_unstamped_ends_the_run_naming_it",
+        [
+            ("prefill early closed", at, "prefill_server_error"),
+            ("prefill early cut", at, "prefill_read_error"),
+            (
+                "prefill early error",
+                at,
+                "Prefill server error (500 Internal Server Error): boom",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_decode_failed_unstamped_ends_the_run_naming_it() {
+    let early = " in its decode while at router->frontend-P:http as seq 0: ";
+    let late = " in its decode while at router->frontend-D:http as seq 0: ";
+    let stream = " in its decode's stream from frontend-D->router:stream: ";
+    let cut = "IncompleteBody";
+    each_ends_the_run(
+        "a_decode_failed_unstamped_ends_the_run_naming_it",
+        [
+            ("decode early closed", early, "decode_server_error"),
+            ("decode early cut", stream, cut),
+            ("decode early error", early, "boom"),
+            ("decode late closed", late, "decode_server_error"),
+            ("decode late cut", stream, cut),
+            ("decode late error", late, "boom"),
+            ("decode relayed cut", stream, cut),
+        ],
+    );
+}
+
+#[test]
+fn a_decode_cut_after_its_cancel_ends_no_run() {
+    let test = "a_decode_cut_after_its_cancel_ends_no_run";
+    if let Some([child]) = ended(test, ["decode cancelled cut"]) {
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("answered 200 OK, whole: false"), "{said}");
     }
 }
