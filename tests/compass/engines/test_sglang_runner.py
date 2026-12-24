@@ -2,9 +2,10 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """SGLang's plugin and simulated worker under a run, without SGLang: the hook
-targets `plugin.general` registers, each with its hook type, and its refusal of
-one SGLang does not apply; the refusals of `runner.Runner.initialize`; and the
-step `runner.Worker` charges on its LP's clock.
+targets `plugin.general` registers, each with its hook type, its refusal of one
+SGLang does not apply, and the exit an error in it becomes; the refusals of
+`runner.Runner.initialize`; and the step `runner.Worker` charges on its LP's
+clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
@@ -93,7 +94,7 @@ class Registry:
         self._patched |= {t for t, _, _ in self.registered} - self.unresolved
 
 
-def _general(monkeypatch, tmp_path, unresolved=()):
+def _general(monkeypatch, tmp_path, unresolved=(), bound_s=600.0):
     """The registry and `io_struct` after `plugin.general` under a run."""
     registry, io_struct = Registry(unresolved), NS(_USE_PICKLE_IPC=True)
     hook_registry = NS(
@@ -103,7 +104,7 @@ def _general(monkeypatch, tmp_path, unresolved=()):
     monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", hook_registry)
     monkeypatch.setitem(sys.modules, "sglang.srt.managers", NS(io_struct=io_struct))
     monkeypatch.setattr(hooks, "install", lambda modules: None)
-    run = {"engine": "sglang", "bound_s": 600.0}
+    run = {"engine": "sglang", "bound_s": bound_s}
     (tmp_path / "run.json").write_text(json.dumps(run))
     monkeypatch.setenv(runfile.ENV, str(tmp_path / "run.json"))
     plugin.general()
@@ -127,10 +128,24 @@ def test_a_registered_target_sglang_does_not_apply_is_refused(
 ):
     targets = [target for target, _ in dropped]
     registry, _ = _general(monkeypatch, tmp_path, unresolved=targets)
-    with pytest.raises(RuntimeError) as refused:
+    with pytest.raises(SystemExit) as refused:
         registry.apply_hooks()
     assert str(refused.value).endswith(" hooks to " + ", ".join(targets))
     assert registry._patched == {t for t, _ in REGISTERED} - set(targets)
+
+
+def test_an_invalid_run_file_stops_the_process(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="ValueError: .*: bound_s is 'x'"):
+        _general(monkeypatch, tmp_path, bound_s="x")
+
+
+def test_an_error_at_the_last_registration_stops_the_process(monkeypatch, tmp_path):
+    def renamed(run):
+        raise ImportError("a renamed name")
+
+    monkeypatch.setattr(plugin, "_frontend", renamed)
+    with pytest.raises(SystemExit, match="ImportError: a renamed name"):
+        _general(monkeypatch, tmp_path)
 
 
 def test_a_target_only_another_plugin_registered_is_not_refused(monkeypatch, tmp_path):
