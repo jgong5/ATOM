@@ -11,8 +11,8 @@ are measured?
         --real NAME=RECORD... RUN_FLAGS... -- ATOM_ARGS...
     PYTHONPATH=<tree> python3 coll_rest.py situ --window NAME=ATTR_JSON=RECORD...
     PYTHONPATH=<tree> python3 coll_rest.py spread EXPERIMENT_DIR RESTS_DIR
-    PYTHONPATH=<tree> python3 coll_rest.py norest --template FILE --out FILE
-        [--chunks N] --real NAME=RECORD...
+    PYTHONPATH=<tree> python3 coll_rest.py norest --out FILE [--per-t N] [--most M]
+        (--template FILE --real NAME=RECORD... | --splits FILE)
 
 The DP group's MoE exchanges (`bench.ops.DP_GROUP`) of a prefill step are read
 at the rows its ranks send (`step_labels.group_rows`, #5528's) as `fit ops`
@@ -48,7 +48,8 @@ step's split: with no rest, or with one.
 ``norest`` (#5641): every split with no rest the reals' prefill steps send,
 from its largest rank as `measure` times it and the price list keys it
 (`bench.ops.split_rows`), once, with the ops of FILE's templates keyed so; for
-``measure``, whole and in N chunks.
+``measure``, whole and in files of at most M splits, N (`PER_T`) of one
+largest rank's rows, each its own ``measure``.
 
 ``spread``: each point ``measure --experiment`` timed, a split with no rest,
 beside the point of the same op ``measure`` timed nearest it in bytes, and
@@ -65,6 +66,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 LADDER = 8
+#: The most splits of one largest rank's rows one `measure` takes: it tells
+#: them apart by B, and a prefill shape at B = --max-num-seqs (64) faults the
+#: GPU (#5641's first unit, every chunk at "prefill T=32768 B=64").
+PER_T = 48
 MIN_STEPS = 4
 #: trace_attr.py's wait, and its kinds that are collectives' kernels.
 WAIT = "(collective wait for the peers)"
@@ -196,14 +201,50 @@ def rests(argv) -> None:
 
 
 def norest(argv) -> None:
-    from compass.engines.atom.bench.ops import at_rows, exchange, split_rows
-
     p = argparse.ArgumentParser(prog="coll_rest.py norest")
     p.add_argument("--out", required=True)
-    p.add_argument("--template", required=True)
-    p.add_argument("--real", action="append", required=True)
-    p.add_argument("--chunks", type=int, default=1)
+    p.add_argument("--template", help="a rests FILE: the templates (with --real)")
+    p.add_argument("--real", action="append", default=[])
+    p.add_argument("--splits", help="an earlier norest --out FILE, in place of --real")
+    p.add_argument("--per-t", type=int, default=PER_T)
+    p.add_argument("--most", type=int, default=400)
     args = p.parse_args(argv)
+    if args.splits:
+        given = json.loads(Path(args.splits).read_text())
+        template, measure_ = given["template"], given["measure"]
+    else:
+        template, measure_ = _norest(args)
+    points = sum(len(m["ops"]) for m in measure_)
+    print(f"{len(measure_)} splits to measure, {points} points")
+    out = Path(args.out)
+    out.write_text(json.dumps({"template": template, "measure": measure_}, indent=1))
+    # as few files as hold every split at most `per_t` of one largest rank's
+    # rows (B past them reaches --max-num-seqs) and `most` in all, even in size
+    by_t = Counter(max(m["rows"]) for m in measure_)
+    n = max(-(-max(by_t.values()) // args.per_t), -(-len(measure_) // args.most))
+    files, held = [[] for _ in range(n)], [Counter() for _ in range(n)]
+    for m in measure_:
+        t = max(m["rows"])
+        k = min(
+            (i for i in range(n) if held[i][t] < args.per_t),
+            key=lambda i: len(files[i]),
+        )
+        files[k].append(m)
+        held[k][t] += 1
+    for k, part in enumerate(files):
+        each = {"template": template, "measure": part}
+        out.with_suffix(f".{k}.json").write_text(json.dumps(each, indent=1))
+        most = max(held[k].values())
+        print(
+            f"  {out.with_suffix(f'.{k}.json').name}: {len(part)} splits, B at most {most}"
+        )
+
+
+def _norest(args) -> tuple[dict, list]:
+    """The templates of `args.template` and every split with no rest the
+    `args.real` records' prefill steps send, from its largest rank, once."""
+    from compass.engines.atom.bench.ops import at_rows, exchange, split_rows
+
     template = json.loads(Path(args.template).read_text())["template"]
     splits = defaultdict(set)  # its rows from its largest rank -> its ops
     for named in args.real:
@@ -220,16 +261,9 @@ def norest(argv) -> None:
                 own.add(tuple(split_rows(rows)))
                 splits[tuple(split_rows(rows))].update(keyed)
         print(f"== {name}: {steps} prefill steps with no rest, {len(own)} splits")
-    measure_ = [{"rows": list(r), "ops": sorted(o)} for r, o in sorted(splits.items())]
-    points = sum(len(m["ops"]) for m in measure_)
-    print(f"{len(measure_)} splits to measure, {points} points")
-    out = Path(args.out)
-    out.write_text(json.dumps({"template": template, "measure": measure_}, indent=1))
-    for k in range(args.chunks if args.chunks > 1 else 0):
-        part = measure_[k :: args.chunks]
-        each = {"template": template, "measure": part}
-        out.with_suffix(f".{k}.json").write_text(json.dumps(each, indent=1))
-        print(f"  {out.with_suffix(f'.{k}.json').name}: {len(part)} splits")
+    return template, [
+        {"rows": list(r), "ops": sorted(o)} for r, o in sorted(splits.items())
+    ]
 
 
 def measure(argv) -> None:
@@ -246,6 +280,10 @@ def measure(argv) -> None:
         rows = each["rows"]  # from its largest rank: one row names no drafter pass
         rows = rows[rows.index(max(rows)) :] + rows[: rows.index(max(rows))]
         b = 1 + sum(t == rows[0] for t, _ in by_shape)
+        if b > PER_T:
+            sys.exit(
+                f"over {PER_T} splits of T={rows[0]}: split the list (norest --per-t)"
+            )
         found = {}
         for op in each["ops"]:
             at = ops.at_rows(given["template"][op], rows)
