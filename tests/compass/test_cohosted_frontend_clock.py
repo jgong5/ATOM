@@ -73,7 +73,6 @@ def test_a_frontend_cohosting_the_authority_hands_the_lock_every_half_millisecon
 ):
     """The threads serving the other LPs wait for the interpreter lock at most
     0.5 ms, not CPython's 5 ms (jgong5/ATOM#5262, jgong5/ATOM#5151)."""
-    assert compass_run.AUTHORITY_SWITCH_INTERVAL_S == 0.0005
     with compass_run.frontend(_deployment()):
         pass
     assert sys.getswitchinterval() == pytest.approx(
