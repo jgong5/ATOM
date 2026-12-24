@@ -1083,10 +1083,7 @@ def main(argv: list[str]) -> None:
         print(f"{len(held)} points already in the store", flush=True)
         todo = [point for point in todo if point[2]]
         if args.in_sequence:  # its leaves' copies stay in the process that times it
-            passes = {
-                str(s): _sequence(graph(store, config, s, None, True, True)["region"])
-                for s in shapes
-            }
+            passes = {str(s): graph(store, config, s, None, True, True) for s in shapes}
             results = _child(measure, config, todo, args.llc_mib << 20, 0, passes)
         else:
             results = _measured(config, todo, args.llc_mib << 20, len(args.gpu))
@@ -1319,9 +1316,9 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
     """Each point's record, shape by shape: its timing, or why it refused; at
     `rank` of `config`'s layout, over every rank's points (`ranks.union`);
     each also appended to the `JOURNAL` file as it is finished, when one is
-    named, suffixed `.<rank>` over several ranks. With `passes`, by shape, a
-    drafter decode pass's units (`_sequence`): after each shape's points, its
-    pass's in-sequence point (`_passed`)."""
+    named, suffixed `.<rank>` over several ranks. With `passes`, by shape, the
+    graph of a drafter's decode pass: after each shape's points, its pass's
+    in-sequence point (`_passed`)."""
     from compass.engines.atom.bench import ranks
     from compass.engines.atom.bench.replay import ReplayRule
 
@@ -1334,8 +1331,10 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
         todo = ranks.union(todo, group)
         with torch.inference_mode():
             for shape, context, found in todo:
-                units = passes and passes[str(shape)]
-                stub.sequenced = Counter(s for s, _ in _launches(units or []))
+                stub.sequenced = Counter()  # each leaf's launches in the pass
+                units = passes and _sequence(
+                    passes[str(shape)]["region"], stub.sequenced
+                )
                 points = stub.point(rule, shape, context, found)
                 got += points
                 if units:
@@ -1349,8 +1348,9 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
 def _sequence(region, seen=None, flat=False) -> list:
     """`region`'s units in run order: a leaf's launch ``(signature, j)``, its
     `j`-th in the region, or a `Par` as its branches, each its launches in
-    turn (`flat`: a `Par` inside one, as its branches' launches in turn)."""
-    seen = defaultdict(int) if seen is None else seen
+    turn (`flat`: a `Par` inside one, as its branches' launches in turn);
+    `seen` counts each leaf's launches."""
+    seen = Counter() if seen is None else seen
     if "op" in region:
         sig = signature(region)
         seen[sig] += 1
@@ -1362,13 +1362,6 @@ def _sequence(region, seen=None, flat=False) -> list:
         return [u for item in region["seq"] for u in _sequence(item, seen, flat)]
     branches = [_sequence(b, seen, True) for b in region["par"]]
     return [u for b in branches for u in b] if flat else [branches]
-
-
-def _launches(units) -> list[tuple[str, int]]:
-    """Each leaf launch of `units` (`_sequence`), a `Par`'s in its branches' turn."""
-    return [
-        x for u in units for x in ([u] if isinstance(u, tuple) else itertools.chain(*u))
-    ]
 
 
 def _passed(stub, shape, context, units, points) -> dict:
