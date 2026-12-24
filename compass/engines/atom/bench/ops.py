@@ -5402,6 +5402,14 @@ def rest(split) -> int | None:
     return None
 
 
+def split_rows(split) -> list:
+    """`split`, every rank's rows of one DP exchange in rank order, from its
+    largest rank on: the family of a split that states no rest (`rest`), as
+    `measure ops` times it from that rank, whatever rank the step started at."""
+    first = list(split).index(max(split))
+    return list(split[first:]) + list(split[:first])
+
+
 def at_rows(op: dict, rows) -> dict:
     """The DP group's exchange `op` (`DP_GROUP`) where its ranks send `rows`,
     each rank's in rank order, as a step's gather sends them: its `sizes`
@@ -5438,7 +5446,9 @@ def exchange(op: dict) -> list | None:
     neither tensors nor numbers; the bytes the largest of its tensors and its
     outputs, at its first tensor's dtype, but a MORI combine's its input's,
     the rows it moves, since it returns MORI's whole buffer, as many rows at
-    every width. None for any other leaf."""
+    every width. The DP group's exchange on RCCL is keyed by its split's
+    `rest` too, and a split that states none by its rows (`split_rows`).
+    None for any other leaf."""
     import math
 
     if not op["op"].startswith(COLLECTIVES):
@@ -5461,7 +5471,10 @@ def exchange(op: dict) -> list | None:
     if op["op"] == GATHERV:
         fam["path"] = gatherv_path(op)
     if op["op"] in DP_GROUP and fam.get("path") != "aiter":
-        fam["rest"] = rest(rank_rows(op))
+        sizes = rank_rows(op)
+        fam["rest"] = rest(sizes)
+        if fam["rest"] is None:  # its split, from its largest rank (`split_rows`)
+            fam["split"] = split_rows(sizes)
     return [json.dumps(["exchange", fam], sort_keys=True), nbytes]
 
 
