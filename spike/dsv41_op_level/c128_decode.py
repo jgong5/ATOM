@@ -6,8 +6,10 @@ how many points each kind's correction closes on the graded reals.
     PYTHONPATH=<tree> python3 -P c128_decode.py price --record REC --kernels MAP \
         --out FILE.jsonl RUN_FLAGS... -- ATOM_ARGS...
     python3 c128_decode.py table NAME=FILE.jsonl [NAME=FILE.jsonl ...] --record REC [--out FIX.json]
-    PYTHONPATH=<tree> python3 -P c128_decode.py reprice [--fix FIX.json --kinds KIND,...] REPRICE_ARGS...
+    PYTHONPATH=<tree> python3 -P c128_decode.py reprice [--fix FIX.json --kinds KIND,... [--gaps SECONDS]] \
+        REPRICE_ARGS...
     python3 c128_decode.py summary NAME=DIR [NAME=DIR ...]
+    python3 c128_decode.py c8table NAME=FILE.jsonl [NAME=FILE.jsonl ...] [--record REC]
 
 ``price`` is `c8_decode.py`'s at `RUNGS`. ``table`` (stdlib): per rung, the
 window's steps every NAME priced, by kind (`KINDS`; collectives with their
@@ -26,9 +28,13 @@ added a step.
 ``reprice`` is `reprice.py` with each decode step at a traced rung priced with
 FIX's corrections for KINDS (``all``: every kind and the gaps), and each decode
 rung's per-step errors kept in ``dp_ranks_by_rung``; untraced rungs keep their
-price. Without --fix it is `reprice.py`'s re-pricing, uncorrected. ``summary``
-(stdlib): per real, each re-pricing's decode target total and p50, what it
-closes against the first NAME, and p10, p50 and p90 at each traced rung.
+price. Without --fix it is `reprice.py`'s re-pricing, uncorrected. --gaps
+puts the gaps' term at SECONDS a step at every traced rung in place of FIX's
+(#5587's profiler-free sizes). ``summary`` (stdlib): per real, each
+re-pricing's decode target total and p50, what it closes against the first
+NAME, and p10, p50 and p90 at each traced rung. ``c8table`` is
+`c8_decode.py`'s ``table`` at `RUNGS`: the gaps by the op kinds either side,
+and each op kind's seconds alone and beside another kernel.
 """
 
 from __future__ import annotations
@@ -228,11 +234,13 @@ def reprice(argv: list[str]) -> None:
     from compass.cost.cost import StepCost
     from compass.engines.atom import run as compass_run
 
-    fix, kinds, rest, i = None, set(), [], 0
+    fix, kinds, gaps, rest, i = None, set(), None, [], 0
     while i < len(argv):
-        if argv[i] in ("--fix", "--kinds") and "--" not in argv[:i]:
+        if argv[i] in ("--fix", "--kinds", "--gaps") and "--" not in argv[:i]:
             if argv[i] == "--fix":
                 fix = json.loads(Path(argv[i + 1]).read_text())
+            elif argv[i] == "--gaps":
+                gaps = float(argv[i + 1])
             else:
                 kinds = set(argv[i + 1].split(","))
             i += 2
@@ -243,6 +251,10 @@ def reprice(argv: list[str]) -> None:
         kinds = {*ORDER, GAPS}
     if kinds - {*ORDER, GAPS} or bool(kinds) != bool(fix):
         raise SystemExit(f"--kinds takes some of {ORDER + (GAPS, 'all')}, with --fix")
+    if gaps is not None:
+        if GAPS not in kinds:
+            raise SystemExit("--gaps takes --kinds with gaps or all")
+        fix["gaps"] = {rung: gaps for rung in fix["gaps"]}
     built = compass_run.op_graph
 
     def op_graph(*a, **k):
@@ -294,7 +306,11 @@ def reprice(argv: list[str]) -> None:
         return {**pct(errors), "errors": np.asarray(errors, dtype=float).tolist()}
 
     R.pct = with_errors
-    print(f"at decode rungs {RUNGS}: corrected {sorted(kinds) or 'none'}", flush=True)
+    print(
+        f"at decode rungs {RUNGS}: corrected {sorted(kinds) or 'none'}"
+        + ("" if gaps is None else f", the gaps at {gaps} s a step"),
+        flush=True,
+    )
     R.main(rest)
 
 
@@ -335,6 +351,10 @@ def summary(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    {"price": C8.price, "table": table, "reprice": reprice, "summary": summary}[
-        sys.argv[1]
-    ](sys.argv[2:])
+    {
+        "price": C8.price,
+        "table": table,
+        "reprice": reprice,
+        "summary": summary,
+        "c8table": C8.table,
+    }[sys.argv[1]](sys.argv[2:])
