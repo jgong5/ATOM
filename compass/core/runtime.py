@@ -1129,9 +1129,23 @@ class WrappedSocket:
             stamps = [(getattr(self.relay, "taken_ch", self.ch), *stamp)]
         else:
             stamps = [(c, *self.rt.stamp_send(c, at)) for c in chs]
-        hdr = pickle.dumps(stamps[0] if len(stamps) == 1 else tuple(stamps))
+        return self._put(stamps[0] if len(stamps) == 1 else tuple(stamps), frames, **kw)
+
+    def _put(self, hdr: tuple, frames: list, **kw):
         k = self._header_at()
-        return self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
+        return self.raw.send_multipart(
+            [*frames[:k], pickle.dumps(hdr), *frames[k:]], **kw
+        )
+
+    def send_on(
+        self, ch: str, frames: list, at: float | None = None, *, stamped: bool = True
+    ) -> tuple:
+        """Send `frames` as one message on channel `ch`, arriving at `at`, by
+        default after the channel's lookahead, or unstamped; returns its
+        ``(arrival, seq)``."""
+        stamp = self.rt.stamp_send(ch, at) if stamped else (None, None)
+        self._put((ch, *stamp), frames)
+        return stamp
 
     def close(self, linger: int | None = None) -> None:
         """pyzmq's `close`. An XSUB in the run first sends its header alone: zmq
@@ -1261,6 +1275,48 @@ class WrappedSocket:
                 if not any(self.rt.unread.get(c) for c in self.into):
                     return
             self.raw.poll()
+
+    def _pop_released(self) -> list[tuple]:
+        """The messages of `buf` released, and each sent outside the run, taken
+        off it. Caller holds `rt.lock`."""
+        out, kept = [], []
+        for f in self.buf:
+            free = f[1] is None or self.rt.is_released(f[0], f[2])
+            (out if free else kept).append(f)
+        self.buf[:] = kept
+        return out
+
+    def take_released(self) -> list[tuple]:
+        """The clock owner's take on inline channels: every message released so
+        far, first waiting for any still on the wire, each as ``(channel,
+        arrival, frames)``. One sent outside the run comes first, its arrival
+        None; the others in ``(arrival, channel, seq)`` order, handled now."""
+        self.settle()
+        with self.rt.lock:
+            due = self._pop_released()
+            for ch, arrival, seq, _ in due:
+                if arrival is not None:
+                    self.rt.count_done_locked(ch, seq)
+        due.sort(key=lambda f: () if f[1] is None else (f[1], f[0], f[2]))
+        return [(ch, a, [f.bytes for f in frames]) for ch, a, _, frames in due]
+
+    def hand_over(self, fn) -> None:
+        """A receiving thread's take, for a poll loop that is not
+        `WrappedPoller`: ``fn(channel, arrival, frames)`` for each message here
+        and released, in ``(arrival, seq)`` order. The owner waits at the
+        arrival until `fn` returns. One sent outside the run goes straight
+        through, its arrival None."""
+        self.pull()
+        with self.rt.lock:
+            due = self._pop_released()
+        for ch, arrival, seq, frames in due:
+            if arrival is not None:
+                self.rt.handed_over(ch, seq)
+            try:
+                fn(ch, arrival, [f.bytes for f in frames])
+            finally:
+                if arrival is not None:
+                    self.rt.back_at_wait_point()
 
     def _recv_inline(self, copy: bool):
         while not self.poll():

@@ -840,7 +840,6 @@ class StoreShell:
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
-        self._read: dict = {}  # reply seq -> (arrival, payload), untaken
         self._calls: dict = {}  # call id -> (kind, fn, args, future, keys)
         self._ids = itertools.count()
         # Per lookup id, its last reply's lease deadline and present keys.
@@ -1046,6 +1045,8 @@ class StoreShell:
         the LP names its endpoint."""
         import zmq
 
+        from compass.core.runtime import WrappedSocket
+
         if ch not in self._socks:
             # Named before the LP's first clock call, so before any grant lets
             # a request reach this engine: the wait reads no clock, and its
@@ -1061,51 +1062,27 @@ class StoreShell:
                 threading.Event().wait(ENDPOINT_LOOK_S)
             sock = zmq.Context.instance().socket(zmq.DEALER)
             sock.connect(self._endpoint.read_text().strip())
-            self._socks[ch] = sock
+            back = (self._back,) if ch == self._look else ()
+            self._socks[ch] = WrappedSocket(self._rt, sock, ch, *back)
         return self._socks[ch]
 
     def _send(self, ch: str, payload) -> float:
         """Send `payload` on `ch` now; return its arrival."""
-        rt = self._rt
-        stamp = rt.stamp_send(ch)
-        header = pickle.dumps((ch, *stamp))
-        self._socket(ch).send_multipart([header, pickle.dumps(payload)])
-        return stamp[0]
+        return self._socket(ch).send_on(ch, [pickle.dumps(payload)])[0]
 
     def _take(self) -> None:
         """On the step loop in a run: flush the queued offers, then take every
         lookup reply released so far, in arrival order, first waiting for any
         released one still on the wire."""
-        import zmq
-
         rt = self._rt
         if not rt.in_run or threading.current_thread() is not rt.owner:
             return
         self._flush()
-        sock, back = self._socks.get(self._look), self._back
+        sock = self._socks.get(self._look)
         if sock is None:
             return
-        while True:
-            while True:
-                try:
-                    header, payload = sock.recv_multipart(zmq.NOBLOCK)
-                except zmq.Again:
-                    break
-                ch, arrival, seq = pickle.loads(header)
-                rt.check_arrival(ch, arrival, seq)
-                self._read[seq] = (arrival, payload)
-            with rt.lock:
-                if not rt.unread[back]:
-                    break
-            sock.poll()
-        with rt.lock:
-            due = sorted(
-                (a, s) for s, (a, _) in self._read.items() if s in rt.released[back]
-            )
-            for _, seq in due:
-                rt.count_done_locked(back, seq)
-        for arrival, seq in due:
-            reply = pickle.loads(self._read.pop(seq)[1])
+        for _, arrival, [payload] in sock.take_released():
+            reply = pickle.loads(payload)
             if _ANSWERED_AT is not None:
                 self._note_answer(reply, arrival)
             self._answer(reply)
