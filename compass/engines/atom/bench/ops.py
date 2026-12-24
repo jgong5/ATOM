@@ -68,10 +68,11 @@ experts' ids ATOM fuses into them, at a point that states its real MoE
 rows (``R=``) each row past them routed to no expert as ATOM routes a pad
 row, one rank's batch holding its real rows alone (`_route`); under a reach
 table `--reach` names, which must state the run's model, routing, EP width
-and drafts or the run refuses (`Reach`), a decode point of a leaf of
-the target's that takes its layer's expert mask (`at_reach`) draws them
-within each rank's pool sized to its bin of real rows, refused at rows no
-bin holds; the count
+and drafts or the run refuses (`Reach`), a point of a leaf of the
+target's that takes its layer's expert mask (`at_reach`) draws them within
+each rank's pool sized to its bin of real rows: a decode point refused at
+rows no bin holds, a prefill point only where a bin holds its G (else its T)
+and drawn uniformly elsewhere; the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
 `NM_OUTPUT` slot at
@@ -4484,12 +4485,18 @@ def on_group(leaf: str, collective=False) -> bool:
 
 def at_reach(reach, shape, op) -> str | None:
     """The digest of the reach table `reach` where the leaf `op` draws its
-    expert ids at it at `shape`: a decode point of a leaf of the target's that
-    takes its layer's expert mask (`EXPERT_MASK`), aiter's fused MoE, which
-    there is only under expert parallelism; else None."""
-    if reach is None or shape.phase != "decode" or op.get("drafted"):
+    expert ids at it at `shape`: a point of a leaf of the target's that takes
+    its layer's expert mask (`EXPERT_MASK`), aiter's fused MoE, which there is
+    only under expert parallelism, a decode point's at any rows (where no bin
+    holds them the point refuses) and a prefill point's where a bin holds the
+    rows its MoE routes, its G or else its T; else None."""
+    if reach is None or op.get("drafted"):
         return None
-    return reach.digest if isinstance(op["args"].get(EXPERT_MASK), dict) else None
+    if not isinstance(op["args"].get(EXPERT_MASK), dict):
+        return None
+    if shape.phase == "decode":
+        return reach.digest
+    return reach.digest if reach.holds(shape.gathered or shape.tokens) else None
 
 
 def _reach_table() -> Reach | None:

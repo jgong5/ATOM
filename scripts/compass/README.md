@@ -1582,8 +1582,9 @@ compass measure ops --width 1 --width 8 --width 32 --context 8192 --llc-mib 256 
 [#4428](https://github.com/jgong5/ATOM/issues/4428)'s live decode cells: per bin of group
 rows, the experts live rows reach on a rank against uniform routing's. A decode point of
 aiter's fused MoE draws its expert ids within each rank's pool sized to its bin, keyed
-apart from a uniform point; rows no bin holds refuse the point, and prefill points and
-MORI's leaves draw uniformly (`compass/engines/atom/bench/routing.py::Reach`). A table of another
+apart from a uniform point; rows no bin holds refuse the point. A prefill point's expert
+leaf draws so only where a bin holds its G (else its T), and uniformly elsewhere; MORI's
+leaves draw uniformly (`compass/engines/atom/bench/routing.py::Reach`). A table of another
 model, EP width or drafts refuses the run.
 
 `measure ops` skips a point its store holds, so each repeat measures into a copy of

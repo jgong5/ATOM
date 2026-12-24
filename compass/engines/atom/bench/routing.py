@@ -6,7 +6,8 @@ under expert parallelism.
 distinct, from a layer's routed experts, seeded: the same ids for the same
 arguments on one kind of device. The op bench draws a router's ids with it
 (`ops.Stub._route`), but under a reach table (`Reach`): there a decode point's
-expert leaf draws them the same way within a pool of each rank's experts
+expert leaf, and a prefill point's at rows a bin holds, draws them the same way
+within a pool of each rank's experts
 (`pooled_ids`), sized so its rows reach, per rank, the share of uniform's
 experts live rows reach at as many rows.
 
@@ -79,7 +80,7 @@ def reach(pool: int, routes: float) -> float:
 
 class Reach:
     """A reach table, JSON `text`: for each bin of rows the EP group's MoE
-    routes in a decode step (``bins``, each ``rows`` its least and most), live
+    routes in a step (``bins``, each ``rows`` its least and most), live
     routing's mean experts reached per rank (``live``) and uniform routing's
     at the same rows (``uniform``), and the bin's steps; what `STATED` names,
     and how it was measured (``measured``: its command, the source's commit
@@ -95,6 +96,10 @@ class Reach:
         for (_, most, _), (least, *_) in zip(self.bins, self.bins[1:]):
             if least <= most:
                 raise ValueError(f"the reach table's bins overlap at {least} rows")
+
+    def holds(self, rows: int) -> bool:
+        """Whether a bin holds `rows`."""
+        return any(lo <= rows <= hi for lo, hi, _ in self.bins)
 
     def check(self, **run) -> None:
         """Refused, naming each, where the run's `STATED` are not the table's."""

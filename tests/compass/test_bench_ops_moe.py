@@ -479,21 +479,38 @@ def test_an_ep_decode_point_s_expert_leaf_draws_within_each_rank_s_pool(
     assert not store.directory_for(key(*point)).exists()
 
 
-def test_prefill_mori_and_untabled_points_keep_their_uniform_ids_and_keys(
+def test_an_ep_prefill_point_s_expert_leaf_draws_at_its_bin_of_rows(
+    monkeypatch, tmp_path
+):
+    # a prefill whose MoE routes 8 rows, a count the table's bin holds, draws
+    # as a decode point does and is keyed at the table
+    stub, reach = _reaching(monkeypatch, tmp_path)
+    leaf = _expert_leaf(8)
+
+    record, copies = _pointed(stub, prefill(8, 1), leaf)
+
+    assert record["reach"] == reach.digest == ops.at_reach(reach, prefill(8, 1), leaf)
+    assert record["routing"]["reach"]["bin"] == [4, 8]
+    for copy in copies:
+        ids = copy["topk_ids"]
+        assert all(len(ids[ids // 4 == r].unique()) <= 1 for r in range(4))
+
+
+def test_prefill_points_past_the_bins_mori_and_untabled_keep_uniform_ids_and_keys(
     monkeypatch, tmp_path
 ):
     stub, reach = _reaching(monkeypatch, tmp_path)
-    expert = _expert_leaf(8)
+    expert = _expert_leaf(16)
     mori = {"op": "mori.ops.dispatch_combine:dispatch", "args": MOE["args"]}
 
-    record, copies = _pointed(stub, prefill(8, 2), expert)
+    record, copies = _pointed(stub, prefill(16, 2), expert)
 
     assert "reach" not in record and "reach" not in record["routing"]
     assert [c["topk_ids"].tolist() for c in copies] == [
-        ops.uniform_ids(8, 16, 2, ops.SEED * ops.CALLS + c, "cpu").tolist()
+        ops.uniform_ids(16, 16, 2, ops.SEED * ops.CALLS + c, "cpu").tolist()
         for c in range(len(copies))
     ]
-    assert ops.at_reach(reach, prefill(8, 2), expert) is None
+    assert ops.at_reach(reach, prefill(16, 2), expert) is None
     assert ops.at_reach(reach, decode(2), mori) is None
     assert ops.at_reach(reach, decode(2), expert | {"drafted": True}) is None
     assert ops.at_reach(None, decode(2), expert) is None
