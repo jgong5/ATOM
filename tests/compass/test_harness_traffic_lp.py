@@ -49,7 +49,7 @@ def _missing() -> str | None:
 
 if _why := _missing():
     pytest.skip(
-        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        f"needs agentx-harness 7e1332c4 and compass-harness: {_why}",
         allow_module_level=True,
     )
 
@@ -59,22 +59,21 @@ from aiperf.plugin import plugins  # plugin discovery, as in aiperf
 import aiperf
 import zmq
 import zmq.asyncio
+from aiperf.common.control_structs import Registration
 from aiperf.common.enums import (
+    CommandType,
     CreditPhase,
     LifecycleState,
+    SystemState,
     make_result_producer_capability,
 )
-from aiperf.common.exceptions import LifecycleOperationError
 from aiperf.common.hooks import AIPerfHook
 from aiperf.common.messages import (
     BaseServiceErrorMessage,
     ConnectionProbeMessage,
     Message,
-    ProfileCancelCommand,
-    RegisterServiceCommand,
 )
 from aiperf.common.mixins import HooksMixin
-from aiperf.common.models import ErrorDetails
 from aiperf.controller.result_join_coordinator import ResultJoinCoordinator
 from aiperf.controller.system_controller import SystemController
 from aiperf.credit.sticky_router import StickyCreditRouter
@@ -137,6 +136,7 @@ def _credit(num: int, conversation: str | None = None, turn: int = 0):
         conversation_id=f"trace-{num}" if conversation is None else conversation,
         turn_index=turn,
         cache_bust_marker=None,
+        no_request=False,
     )
 
 
@@ -154,6 +154,7 @@ def _turn(num: int, session: str, final: bool = True, turn: int = 0):
         agent_depth=0,
         is_final_turn=final,
         has_forks=False,
+        branch_mode="fork",
     )
 
 
@@ -166,7 +167,7 @@ def _sent(session: str, final: bool = True) -> Sent:
 class _Refusing(AioHttpTransport):
     """aiperf's send of a request the frontend refuses: its error record."""
 
-    async def send_request(self, request_info, payload, *, first_token_callback=None):
+    async def send_request(self, request_info, payload, **callbacks):
         return self.refusal
 
 
@@ -1294,6 +1295,29 @@ def test_a_second_send_credit_call_site_refuses_the_package(tmp_path):
         fingerprint.check(tmp_path)
 
 
+def test_a_credit_that_sends_no_request_is_refused_by_its_turn(ca, monkeypatch):
+    """aiperf answers such a credit itself, in wall time, and no worker sends
+    anything the traffic LP could stamp."""
+    sent = []
+    _router_bus(monkeypatch, _nothing)
+    monkeypatch.setattr(
+        StickyCreditRouter, "send_credit", lambda self, credit: _record(sent, credit)
+    )
+
+    async def main():
+        router = CompassCreditRouter(run=None, service_id="timing_manager")
+        credit = _credit(0)
+        credit.no_request = True
+        try:
+            with pytest.raises(ValueError, match="no request: turn 0 of trace-0"):
+                await router.send_credit(credit)
+        finally:
+            router.traffic.done.cancel()
+        return router.traffic._sent
+
+    assert not _run(main()) and sent == []
+
+
 def test_the_timing_manager_builds_the_compass_router():
     from aiperf.timing import manager
 
@@ -2256,21 +2280,15 @@ def test_a_report_the_reader_rejects_fails_the_run(tmp_path):
 
 
 def test_a_failed_traffic_lp_tells_aiperf_the_run_failed(tmp_path, monkeypatch):
-    """The reader rejects a report, as above, under the router. The router
-    publishes an error the controller keeps as an exit error, then the cancel
-    the records manager finishes on, whose log line names the error."""
-    from aiperf.controller.result_join_coordinator import ResultJoinCoordinator
-    from aiperf.controller.system_controller import SystemController
-    from aiperf.records.records_manager import RecordsManager
-
-    sent, cancelled = [], asyncio.Event()
+    """The reader rejects a report, as above, under the router, which publishes
+    one service error that names it."""
+    sent, failed = [], asyncio.Event()
 
     class Bus:
         async def publish(self, message):
             message.to_json_bytes()  # as the pub client sends it
             sent.append(message)
-            if isinstance(message, ProfileCancelCommand):
-                cancelled.set()
+            failed.set()
 
     def init(self, **kw):
         self.comms = SimpleNamespace(create_pub_client=lambda address: Bus())
@@ -2290,44 +2308,16 @@ def test_a_failed_traffic_lp_tells_aiperf_the_run_failed(tmp_path, monkeypatch):
             await traffic.wait(1.0)
         push.send_pyobj((_key(0), 1, 0.5, False))
         try:
-            await cancelled.wait()
+            await failed.wait()
         finally:
             push.close(linger=0)
 
     _run(main())
-    error, cancel = sent
-    assert isinstance(cancel, ProfileCancelCommand)
-    assert cancel.service_id == error.service_id == "timing_manager"
-
-    async def shutdown_check():
-        pass
-
-    controller = SimpleNamespace(
-        _exit_errors=[],
-        _result_join_coordinator=ResultJoinCoordinator(),
-        error=lambda msg: None,
-        _check_and_trigger_shutdown=shutdown_check,
-    )
-    asyncio.run(SystemController._process_service_error_message(controller, error))
-    (exit_error,) = controller._exit_errors
-    assert exit_error.error_details.type == "Straggler"
-    assert "seq 1 arrives at 0.5, now 1.0" in exit_error.error_details.message
-
-    async def process_results(phase, cancelled):
-        pass
-
-    warned = []
-    records = SimpleNamespace(
-        warning=warned.append,
-        _records_tracker=SimpleNamespace(mark_phase_cancelled=lambda phase: None),
-        _process_results=process_results,
-    )
-    asyncio.run(RecordsManager._on_profile_cancel_command(records, cancel))
-    (line,) = warned
-    assert re.search(
-        r'"reason_detail":"traffic LP: Straggler\(.* seq 1 arrives at 0.5, now 1.0',
-        line,
-    )
+    (error,) = sent
+    assert isinstance(error, BaseServiceErrorMessage)
+    assert error.service_id == "timing_manager"
+    assert error.error.type == "Straggler"
+    assert "seq 1 arrives at 0.5, now 1.0" in error.error.message
 
 
 def _failed_timing_manager(bus: str, heard) -> None:
@@ -2349,10 +2339,10 @@ def _failed_timing_manager(bus: str, heard) -> None:
     asyncio.run(main())
 
 
-def test_a_failed_traffic_lp_s_messages_leave_a_process_on_one_cpu(tmp_path):
+def test_a_failed_traffic_lp_s_message_leaves_a_process_on_one_cpu(tmp_path):
     """`publish` returns before ZeroMQ's own thread has sent the message, and on
     one CPU that thread has yet to run when `_fail` returns. Three trials: a
-    process that ends there still gets both messages out now and then."""
+    process that ends there still gets the message out now and then."""
     fork = multiprocessing.get_context("fork")
     for trial in range(3):
         bus, heard, got = f"ipc://{tmp_path}/bus{trial}", fork.Event(), []
@@ -2364,7 +2354,7 @@ def test_a_failed_traffic_lp_s_messages_leave_a_process_on_one_cpu(tmp_path):
             sub.subscribe(b"")
             process.start()
             try:
-                while len(got) < 2 and sub.poll(10_000):
+                while not got and sub.poll(10_000):
                     message = Message.from_json(sub.recv_multipart()[1])
                     heard.set()
                     if not isinstance(message, ConnectionProbeMessage):
@@ -2372,7 +2362,7 @@ def test_a_failed_traffic_lp_s_messages_leave_a_process_on_one_cpu(tmp_path):
             finally:
                 process.kill()
                 process.join()
-        assert got == [BaseServiceErrorMessage, ProfileCancelCommand], trial
+        assert got == [BaseServiceErrorMessage], trial
 
 
 #: The records manager's results, as the controller's handler reads them.
@@ -2392,28 +2382,56 @@ async def _nothing(*args) -> None:
 
 async def _controller(monkeypatch, stop):
     """aiperf's system controller as plugin discovery resolves it, past each
-    service's registration and the configure step; the records manager
-    advertises ``profile``. Its own handlers and shutdown barrier run, and it
-    stops by `stop`."""
+    service's registration, the configure step and its start; the records
+    manager advertises ``profile``. Its own handlers and shutdown barrier run,
+    it keeps the services it tells to cancel as ``cancelled``, and it stops by
+    `stop`."""
     cls = plugins.get_class(PluginType.SERVICE, ServiceType.SYSTEM_CONTROLLER)
     ctl = cls.__new__(cls)
     HooksMixin.__init__(ctl)  # its hooks and logger, as BaseService builds them
     ctl.service_id, ctl.stop, ctl._exit_errors = "system_controller", stop, []
-    ctl._processed_command_ids, ctl.publish = set(), _nothing
-    ctl.service_manager = SimpleNamespace(service_id_map={}, service_map={})
+    ctl.publish, ctl._stop_requested_event = _nothing, asyncio.Event()
+    ctl.service_manager = SimpleNamespace(
+        service_id_map={}, service_map={}, spawned_worker_ids=set
+    )
+    ctl.required_services = {ServiceType.TIMING_MANAGER: 1}
     ctl._result_join_coordinator = ResultJoinCoordinator()
     ctl._shutdown_lock, ctl._shutdown_triggered = asyncio.Lock(), False
+    ctl._system_state = SystemState.INITIALIZING
+    ctl._service_startup_task = ctl._startup_owner_task = None
+    ctl._startup_cancel_requested, ctl._pod_failure_watcher_task = False, None
+    ctl._raw_artifacts_finalized = ctl._raw_artifacts_finalize_succeeded = True
+    ctl._service_instance_ids, ctl._server_metrics_results = {}, None
+    ctl._registered_worker_ids, ctl._reaped_service_ids = set(), set()
+    ctl._retired_result_producer_ids, ctl.cancelled = set(), []
+
+    async def tell(command, service_ids, **kwargs):
+        assert command == CommandType.PROFILE_CANCEL
+        ctl.cancelled += service_ids
+        return []
+
+    ctl._broadcast_control_command = ctl._send_control_command_to_all = tell
     for name, produces in (("records_manager", ("profile",)), ("timing_manager", ())):
-        await ctl._handle_register_service_command(
-            RegisterServiceCommand(
-                service_id=name,
-                service_type=ServiceType(name),
+        ctl._on_registration(
+            Registration(
+                sid=name,
+                rid=name,
+                stype=name,
                 state=LifecycleState.RUNNING,
                 capabilities=tuple(map(make_result_producer_capability, produces)),
             )
         )
-    monkeypatch.setattr(SystemController, "_profile_configure_all_services", _nothing)
-    await ctl._profile_configure_all_services()
+
+    async def configured(self):
+        return set(self.service_manager.service_id_map)
+
+    monkeypatch.setattr(SystemController, "_profile_configure_all_services", configured)
+    # aiperf configures whatever registered since from what this returns.
+    assert await ctl._profile_configure_all_services() == {
+        "records_manager",
+        "timing_manager",
+    }
+    ctl._system_state = SystemState.PROFILING
     return ctl
 
 
@@ -2557,16 +2575,15 @@ def test_aiperf_s_shutdown_waits_for_the_traffic_lp_s_inf_grant(tmp_path, monkey
 
 def test_a_failing_traffic_lp_still_fails_aiperf_s_run(tmp_path, monkeypatch):
     """Request 0 is open at the ``+inf`` grant, so the traffic LP fails its
-    final-response check. The router's service error unregisters the timing
-    manager from the traffic domain, so aiperf stops on the records manager's
-    results and exits 1 naming the open request."""
+    final-response check. aiperf's controller requires the timing manager, so
+    on the router's service error it cancels every service, stops once, whatever
+    result comes after, and exits 1 naming the open request."""
     sent, stops, rt, lp = [], [], ScriptedRuntime([]), str(tmp_path / "lp")
-    cancelled = asyncio.Event()
+    failed = asyncio.Event()
 
     async def publish(message):
         sent.append(message)
-        if isinstance(message, ProfileCancelCommand):
-            cancelled.set()
+        failed.set()
 
     async def stop():
         stops.append("stop")
@@ -2578,15 +2595,15 @@ def test_a_failing_traffic_lp_still_fails_aiperf_s_run(tmp_path, monkeypatch):
         traffic = CompassCreditRouter(run=None, service_id="timing_manager").traffic
         traffic.send(_key(0))
         traffic.finish()
-        await cancelled.wait()
+        await failed.wait()
 
     _run(timing_manager())
 
     async def controller():
         ctl = await _controller(monkeypatch, stop)
-        for message in sent:  # the service error, then the cancel
+        for message in sent:
             await _deliver(ctl, message)
-        assert stops == []  # the records manager's results are not in yet
+        assert ctl.cancelled == ["timing_manager", "records_manager"]
         await ctl._on_process_records_result_message(RESULTS)
         return ctl
 
@@ -2595,44 +2612,6 @@ def test_a_failing_traffic_lp_still_fails_aiperf_s_run(tmp_path, monkeypatch):
     (error,) = ctl._exit_errors
     assert error.error_details.type == "UnansweredRequests"
     assert str(_key(0)) in error.error_details.message
-
-
-@pytest.mark.parametrize("shutdown", [True, False])
-def test_an_error_before_every_start_answer_stops_aiperf_once(monkeypatch, shutdown):
-    """The traffic LP fails at its first request, before aiperf's Start
-    Profiling answers are in. With the shutdown under way the start step
-    returns, as raising would cancel it. With none under way it raises, aiperf
-    stops on that, and the results that arrive next do not stop it again."""
-    stops = []
-
-    async def stop():
-        stops.append("stop")
-
-    async def main():
-        ctl = await _controller(monkeypatch, stop)
-        ctl.id = "system_controller"
-
-        async def answers(*args, **kwargs):
-            error = ErrorDetails.from_exception(RuntimeError("first request"))
-            await _deliver(
-                ctl, BaseServiceErrorMessage(service_id="timing_manager", error=error)
-            )
-            if shutdown:
-                await ctl._on_process_records_result_message(RESULTS)
-            return []
-
-        ctl.send_command_and_wait_until_first_error = answers
-        raised = pytest.raises(LifecycleOperationError)
-        with contextlib.nullcontext() if shutdown else raised:
-            await ctl._start_profiling_all_services()
-        if not shutdown:
-            await ctl._on_process_records_result_message(RESULTS)
-        return ctl
-
-    ctl = asyncio.run(main())
-    assert stops == ["stop"] * shutdown
-    (error,) = ctl._exit_errors
-    assert error.error_details.message == "RuntimeError('first request')"
 
 
 def test_a_conn_pool_hands_out_its_oldest_kept_alive_connection_per_worker():
@@ -2748,9 +2727,7 @@ def test_the_router_hands_the_pool_each_credit_and_each_child_entry(ca, monkeypa
     monkeypatch.setattr(
         StickyCreditRouter, "__init__", lambda s, **kw: setattr(s, "comms", comms)
     )
-    monkeypatch.setattr(
-        StickyCreditRouter, "register_child_routing", lambda self, parent: None
-    )
+    monkeypatch.setattr(StickyCreditRouter, "register_child_routing", lambda *a: None)
     upstream = []
 
     async def send(self, credit):
@@ -2766,7 +2743,8 @@ def test_the_router_hands_the_pool_each_credit_and_each_child_entry(ca, monkeypa
         await router.send_credit(_turn(0, "a", final=False))
         await router.send_credit(_turn(1, "b"))
         pool.router.sticky["a"] = [0, 1, False]
-        router.register_child_routing("a")
+        router.register_child_routing("a", "a::fa:000")
+        assert pool.router.sticky["a::fa:000"] is pool.router.sticky["a"]
         router.traffic.done.cancel()
         return dict(router.traffic._sent), pool.router.sticky["a"]
 

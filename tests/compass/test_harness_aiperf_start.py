@@ -6,11 +6,14 @@ stamps that follow, and nothing of it with the variable unset. Skips by name as
 ``test_harness_traffic_lp.py`` does."""
 
 import asyncio
+import dataclasses
 import json
 import math
+import random
 import uuid
 from importlib import metadata
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -28,7 +31,7 @@ def _missing() -> str | None:
 
 if _why := _missing():
     pytest.skip(
-        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        f"needs agentx-harness 7e1332c4 and compass-harness: {_why}",
         allow_module_level=True,
     )
 
@@ -37,7 +40,10 @@ from aiperf.plugin import plugins  # noqa: F401  plugin discovery, as in aiperf
 # isort: split
 import zmq
 import zmq.asyncio
-from aiperf.common.enums import CreditPhase
+from aiperf.common.enums import ConversationBranchMode, CreditPhase
+from aiperf.common.mixins import CommunicationMixin, HooksMixin
+from aiperf.credit.sticky_router import StickyCreditRouter
+from aiperf.credit.structs import Credit
 from compass_harness.aiperf_start import (
     ENV,
     ORIGIN,
@@ -168,6 +174,76 @@ def test_a_worker_joining_late_starts_at_the_average_sent_and_the_latest_send():
     assert m.sent == [3, 2, 2]
 
 
+def test_the_mirror_picks_the_worker_aiperf_s_router_picks(monkeypatch):
+    """Session trees under both, in a seeded order: turns of roots, of forked
+    children (registered on their parent's entry, as are their own children)
+    and of spawned ones (each on an entry of its own), and their returns."""
+    monkeypatch.setattr(
+        CommunicationMixin, "__init__", lambda self, **kw: HooksMixin.__init__(self)
+    )
+    monkeypatch.setattr(StickyCreditRouter, "_init_credit_channels", lambda *a: None)
+    router, mirror = StickyCreditRouter(MagicMock(), "r"), StickyMirror()
+    picked, rng = [], random.Random(5759)
+
+    async def send_to(worker, credit):
+        picked.append(int(worker))
+
+    router._router_client = SimpleNamespace(send_to=send_to)
+    for w in range(3):
+        router._register_worker(str(w))
+    sessions, open_credits, own_entries = [], [], 0
+
+    async def main():
+        nonlocal own_entries
+        for n in range(3000):
+            parent = rng.choice(sessions) if sessions and rng.random() < 0.7 else None
+            mode = rng.choice(list(ConversationBranchMode))
+            if rng.random() < 0.3:
+                new = SimpleNamespace(id=f"s{n}", parent=parent, mode=mode, turn=0)
+                new.turns = rng.randint(1, 4)
+                sessions.append(new)
+                if parent and mode is ConversationBranchMode.FORK:
+                    for r in (router.register_child_routing, mirror.register_child):
+                        r(parent.id, new.id)
+            elif open_credits and rng.random() < 0.5:
+                worker, credit = open_credits.pop(rng.randrange(len(open_credits)))
+                router._track_credit_returned(str(worker), credit, False, False)
+                mirror.returned(worker)
+            elif sessions:
+                s = rng.choice(sessions)
+                credit = Credit(
+                    id=n,
+                    phase=CreditPhase.PROFILING,
+                    conversation_id=s.id,
+                    x_correlation_id=s.id,
+                    turn_index=s.turn,
+                    num_turns=s.turns,
+                    issued_at_ns=0,
+                    parent_correlation_id=s.parent and s.parent.id,
+                    branch_mode=s.mode,
+                    has_forks=rng.random() < 0.2,
+                )
+                await router.send_credit(credit)
+                assert mirror.route(sent_of(credit, 3)) == picked[-1], n
+                open_credits.append((picked[-1], credit))
+                own_entries += s.parent is not None and s.id in mirror.sticky
+                s.turn += 1
+                if s.turn < s.turns:
+                    continue
+                sessions.remove(s)
+                for r in (router.evict_unclaimed_sticky, mirror.evict_unclaimed):
+                    r(s.id)
+                if s.parent and s.mode is ConversationBranchMode.FORK:
+                    for r in (router.release_child_routing, mirror.release_child):
+                        r(s.parent.id)
+            assert mirror.sticky.keys() == router._sticky_sessions.keys(), n
+            loads = [router._workers[str(w)].active_sessions for w in range(3)]
+            assert mirror.sessions in ([], loads), n
+
+    asyncio.run(main())
+    assert len(picked) > 500 and own_entries > 50
+
+
 # ---- each worker's serial service ----
 
 
@@ -267,8 +343,12 @@ def test_a_credit_is_read_as_aiperf_s_router_sees_it():
         agent_depth=1,
         is_final_turn=True,
         has_forks=False,
+        branch_mode=ConversationBranchMode.SPAWN,
     )
-    assert sent_of(credit, 32) == Sent("c", "p", "t::fa:001", 1, True, False, 32)
+    sent = Sent("c", "p", "t::fa:001", 1, True, False, 32, spawn=True)
+    assert sent_of(credit, 32) == sent
+    credit.branch_mode = ConversationBranchMode.FORK
+    assert sent_of(credit, 32) == dataclasses.replace(sent, spawn=False)
 
 
 # ---- the scheduler's issue order ----

@@ -3,9 +3,8 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """aiperf's proxy threads have ended by the time its proxy manager's stop returns.
 
-aiperf's own manager closes each proxy's sockets under the thread still using
-them, which can kill the process, so the case runs in its own interpreter.
-Skips by name as ``test_harness_traffic_lp.py`` does.
+A socket closed under the thread still using it can kill the process, so the
+case runs in its own interpreter, on the aiperf compass-harness installs. Skips by name as ``test_harness_traffic_lp.py`` does.
 """
 
 import subprocess
@@ -16,12 +15,10 @@ from test_harness_traffic_lp import _missing
 
 if _why := _missing():
     pytest.skip(
-        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        f"needs agentx-harness 7e1332c4 and compass-harness: {_why}",
         allow_module_level=True,
     )
 
-# compass_harness comes before the system controller, as plugin discovery loads
-# it in a run: a module already loaded is not rebound.
 STOP = """
 import asyncio, os, tempfile, types
 import compass_harness, zmq

@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: MIT
 """aiperf's credit router with the traffic LP on both directions.
 
-Every credit leaves through ``send_credit`` (``CreditIssuer._issue_credit_internal``
+Every credit leaves through ``send_credit`` (``CreditIssuer._send_admitted_turn``
 is its one call site), so the traffic LP takes it there, with its rank among
 the requests sent at its instant (`send_rank`) and what it reads of the credit
-(`aiperf_start.sent_of`); every return
-reaches the strategy only through the return callback, so the hold wraps it. aiperf's
-cancel of the requests in flight goes through the traffic LP first. The
-controller hears when the traffic LP is done, or the error that failed it.
+(`aiperf_start.sent_of`); every return of a request reaches the strategy only
+through the return callback, so the hold wraps it. aiperf's cancel of the requests
+in flight goes through the traffic LP first. The controller hears when the traffic LP is done, or the error that failed it.
 
 Under ``COMPASS_HARNESS_AIPERF_START`` the traffic LP's start model reads the
 conversation sizes from aiperf's own memory-map index for this benchmark.
@@ -20,13 +19,14 @@ branch orchestrator moves.
 import asyncio
 
 from aiperf.common.enums import CommAddress
-from aiperf.common.messages import BaseServiceErrorMessage, ProfileCancelCommand
+from aiperf.common.messages import BaseServiceErrorMessage
 from aiperf.common.models.error_models import ErrorDetails
 from aiperf.credit.sticky_router import StickyCreditRouter
 
 from compass_harness import aiperf_start
 from compass_harness.controller import TrafficDone
 from compass_harness.scheduler import FIRE_ORDER, ClockPacedLoopScheduler
+from compass_harness.timesource import SimTime
 from compass_harness.traffic_lp import (
     CONN_POOL_ENV,
     ConnPool,
@@ -59,7 +59,7 @@ def send_rank(credit) -> tuple:
 
 class CompassCreditRouter(StickyCreditRouter):
     def __init__(self, *args, service_id: str, **kwargs) -> None:
-        super().__init__(*args, service_id=service_id, **kwargs)
+        super().__init__(*args, service_id=service_id, clock=SimTime, **kwargs)
         self.service_id = service_id
         # Tells the controller when the traffic LP is done or fails.
         self._bus = self.comms.create_pub_client(CommAddress.EVENT_BUS_PROXY_FRONTEND)
@@ -84,6 +84,12 @@ class CompassCreditRouter(StickyCreditRouter):
         self.traffic.done.add_done_callback(self._on_finish)
 
     async def send_credit(self, credit) -> None:
+        if credit.no_request:
+            # aiperf answers it itself, in wall time, and no worker sends anything.
+            raise ValueError(
+                f"Compass does not pace a turn that sends no request: turn "
+                f"{credit.turn_index} of {credit.conversation_id}"
+            )
         key = credit_key(credit.phase, credit.phase_index, credit.id)
         sent = None  # read only for a copy of this router's choice of worker
         if self._mirror is not None:
@@ -101,10 +107,12 @@ class CompassCreditRouter(StickyCreditRouter):
             return pool.router
         return None
 
-    def register_child_routing(self, parent_correlation_id: str) -> None:
-        super().register_child_routing(parent_correlation_id)
+    def register_child_routing(
+        self, parent_correlation_id: str, child_correlation_id: str | None = None
+    ) -> None:
+        super().register_child_routing(parent_correlation_id, child_correlation_id)
         if (mirror := self._mirror) is not None:
-            mirror.register_child(parent_correlation_id)
+            mirror.register_child(parent_correlation_id, child_correlation_id)
 
     def release_child_routing(self, parent_correlation_id: str) -> None:
         super().release_child_routing(parent_correlation_id)
@@ -152,17 +160,11 @@ class CompassCreditRouter(StickyCreditRouter):
     async def _fail(self, error: BaseException) -> None:
         """Fail the run in aiperf, and leave this service up.
 
-        The controller records the error and exits non-zero once the records
-        manager has finished on the cancel; nothing else would tell it, since
-        it never watches a service process after registration. Its shutdown ends
-        this process: ending it here would drop what ZeroMQ has not sent yet."""
+        The controller records the error, cancels the run, as this service is
+        one it requires, and exits non-zero; its shutdown ends this process.
+        Ending it here would drop what ZeroMQ has not sent yet."""
         await self._bus.publish(
             BaseServiceErrorMessage(
                 service_id=self.service_id, error=ErrorDetails.from_exception(error)
-            )
-        )
-        await self._bus.publish(
-            ProfileCancelCommand(
-                service_id=self.service_id, reason_detail=f"traffic LP: {error!r}"
             )
         )

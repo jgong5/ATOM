@@ -15,17 +15,15 @@ strategy is the registered ``agentic_replay``. The runner's
 ``ReplayBarrierCoordinator`` becomes ``ClockReplayBarrierCoordinator``, whose
 per-trace idle cap times out on that clock. The timing manager's
 ``StickyCreditRouter`` becomes ``CompassCreditRouter``, which binds that clock
-to the traffic LP. The orchestrator's ``PhaseRunner`` becomes
-``ClockPhaseRunner``, whose phase deadlines wait on that clock. ``time`` in the
-phase lifecycle, the credit issuer and the strategy reads the clock, so phase
-stamps and windows, ``issued_at_ns`` and the system idle cap are simulated; the
-CLI's ``uuid4`` is fixed, so prompt token counts repeat from run to run. The
-runner's ``asyncio`` becomes ``ClockAsyncio``, so its cancel drain times out on
-that clock too. Where aiperf mints a session's id, ``uuid`` becomes
+to the traffic LP and hands it to its phases. The orchestrator's
+``PhaseRunner`` becomes ``ClockPhaseRunner``, whose phase deadlines wait on that
+clock. ``time`` in the phase lifecycle and the strategy reads the clock too, so
+phase stamps and windows, ``issued_at_ns`` and the system idle cap are
+simulated; the CLI's ``uuid4`` is fixed, so prompt token counts repeat from
+run to run. The runner's ``asyncio`` becomes ``ClockAsyncio``, so its cancel
+drain times out on that clock too. Where aiperf mints a session's id, ``uuid`` becomes
 ``session_ids``, so the id is drawn from the session's trace and branch, as a
 real run's client draws it.
-The system controller's ``ProxyManager`` becomes ``CompassProxyManager``, which
-ends each proxy's thread before aiperf closes the sockets it uses.
 aiperf's CLI start-method setting becomes ``start_by_fork``, so every service
 is the CLI process's child whatever the interpreter's default start method
 (forkserver from Python 3.14), as aiperf's parent-death check requires.
@@ -68,9 +66,6 @@ REBIND = {
             "compass_harness.scheduler:ClockReplayBarrierCoordinator",
         ),
     ),
-    "aiperf.controller.system_controller": (
-        ("ProxyManager", "compass_harness.proxies:CompassProxyManager"),
-    ),
     "aiperf.timing.manager": (
         ("StickyCreditRouter", "compass_harness.router:CompassCreditRouter"),
     ),
@@ -78,7 +73,6 @@ REBIND = {
         ("PhaseRunner", "compass_harness.strategy:ClockPhaseRunner"),
     ),
     "aiperf.timing.phase.lifecycle": SIM_TIME,
-    "aiperf.credit.issuer": SIM_TIME,
     "aiperf.timing.strategies.agentic_replay": SIM_TIME,
     "aiperf.cli_runner": (("uuid4", "compass_harness.timesource:fixed_uuid4"),),
     "aiperf.cli_runner._process_setup": (

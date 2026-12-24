@@ -342,7 +342,7 @@ compass_harness() {
     export PYTHONPATH=$PYTHONPATH:$HARNESS/site
     WHY=$(cd / && python -c 'from importlib import metadata; metadata.version("compass-harness")
 import compass_harness, aiperf; print(aiperf.__file__, compass_harness.__file__)' 2>&1) || {
-        WHY="the compass_harness tests would skip (${WHY##*$'\n'}); set COMPASS_AGENTX_HARNESS to an agentx-harness 56a0cf70 wheel, see scripts/compass/README.md"
+        WHY="the compass_harness tests would skip (${WHY##*$'\n'}); set COMPASS_AGENTX_HARNESS to an agentx-harness 7e1332c4 wheel, see scripts/compass/README.md"
         return 96
     }
     printf 'harness: %s\n' "$WHY"

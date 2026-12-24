@@ -229,8 +229,7 @@ else
     need=(MODEL TRACES HARNESS_PYTHON)
 fi
 for v in "${need[@]}"; do [[ -n ${!v-} ]] || bad "$v is not set"; done
-# The agentx scenario's defaults, as flags on the base scenario: the scenario
-# itself arrived in a later agentx-harness than the one compass-harness pins.
+# The agentx scenario's defaults, as flags on the base scenario.
 agentx_args=()
 if ((agentx)); then
     last=$(awk 'END {print NR - 1}' "$TRACES") || fail "traces: cannot read $TRACES"

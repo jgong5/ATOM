@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 # agentx-harness at the commit whose functions compass_harness fingerprints;
 # its distribution is named aiperf. compass-sim is ../compass (compass/pyproject.toml).
 dependencies = [
-    "aiperf @ https://github.com/SemiAnalysisAI/agentx-harness/archive/56a0cf70f4c0359454ee4bd15a17770b541a3e3e.tar.gz",
+    "aiperf @ https://github.com/SemiAnalysisAI/agentx-harness/archive/7e1332c40d30b5b801e6728ddfb62db893c0ad23.tar.gz",
     "compass-sim",
 ]
 

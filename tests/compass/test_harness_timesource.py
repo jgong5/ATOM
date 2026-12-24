@@ -29,7 +29,7 @@ def _missing() -> str | None:
 
 if _why := _missing():
     pytest.skip(
-        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        f"needs agentx-harness 7e1332c4 and compass-harness: {_why}",
         allow_module_level=True,
     )
 
@@ -44,7 +44,13 @@ from aiperf.timing import phase_orchestrator
 from aiperf.timing.config import CreditPhaseConfig
 from aiperf.timing.trajectory_source import TrajectorySource
 from compass_harness.scheduler import ClockPacedLoopScheduler
-from compass_harness.timesource import EPOCH_NS, ClockAsyncio, ClockTimer, sim_ns
+from compass_harness.timesource import (
+    EPOCH_NS,
+    ClockAsyncio,
+    ClockTimer,
+    SimTime,
+    sim_ns,
+)
 from compass_harness.traffic_lp import TrafficLP
 
 DURATION = 1800.0
@@ -108,7 +114,7 @@ def _runner(*, system_cap=None, **phase):
         config=config,
         conversation_source=source,
         phase_publisher=AsyncMock(),
-        credit_router=MagicMock(),
+        credit_router=MagicMock(clock=SimTime),
         concurrency_manager=MagicMock(),
         cancellation_policy=MagicMock(),
         callback_handler=MagicMock(),
@@ -293,7 +299,7 @@ def _one_credit_unreturned(runner) -> None:
     """One credit sent and never returned, so the grace wait times out and
     aiperf cancels it."""
     runner._credit_router = AsyncMock()
-    runner._concurrency_manager.release_stuck_slots.return_value = (0, 0)
+    runner._concurrency_manager.release_stuck_slots.return_value = (0, 0, 0)
     runner._lifecycle.start()
     runner._progress.increment_sent(TurnToSend("c", "x", 0, 2))
     runner._lifecycle.mark_sending_complete()
