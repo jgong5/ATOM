@@ -46,6 +46,8 @@ READINGS = json.loads(
     (ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json").read_text()
 )
 INF, ROOM, WAIT_S = math.inf, 7, 30.0
+#: A server's timeouts, whose defaults are equal.
+BOOTSTRAP_S, WAITING_S = 300, 200
 #: The time a KV message takes, and the LPs' other hops, exact in binary.
 HOP = 2.0**-12
 RUN = {
@@ -158,6 +160,8 @@ def sgl(monkeypatch, tmp_path):
         + "environ": {
             "envs": NS(
                 SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE=release,
+                SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=NS(get=lambda: BOOTSTRAP_S),
+                SGLANG_DISAGGREGATION_WAITING_TIMEOUT=NS(get=lambda: WAITING_S),
                 SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
             )
         },
@@ -448,6 +452,78 @@ def test_a_write_waits_for_its_decode_rank_s_link_alone(sgl, transfer):
     for room, side, end in ((0, d0, one), (1, d0, two), (2, d1, one)):
         for at in (side, p):
             assert at.times((room, Poll.Success))[0] == pytest.approx(end, rel=1e-12)
+
+
+def _until_failed(step):
+    """`step` until the ranks' least poll is ``Failed``: `side.failed` is then
+    when, with each rank's own reason."""
+
+    def part(side):
+        if hasattr(side, "failed"):
+            return INF
+        step(side)
+        if side.log[-1][1] == Poll.Failed:
+            reasons = []
+            for leg in side.legs:
+                with pytest.raises(KVTransferError) as raised:
+                    leg.failure_exception()
+                reasons.append(str(raised.value))
+            side.failed = side.rt.now, reasons
+        return side.managers[0].next_end()
+
+    return part
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_a_request_decode_never_asks_for_fails_at_the_bootstrap_timeout(transfer, tp):
+    p, _ = transfer(_until_failed(_send), lambda side: INF, tp=tp)
+    reason = f"Request {ROOM} timed out after 300.0s in KVPoll.Bootstrapping"
+    assert p.failed == (BOOTSTRAP_S, [reason] * tp)
+    assert not any(mgr.status or mgr.waits for mgr in p.managers)
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_a_request_prefill_never_gets_fails_at_the_waiting_timeout(sgl, transfer, tp):
+    asked = 8.0  # the receivers are ready from 0, and ask for the pages now
+
+    def receive(side):
+        if not side.log:
+            side.legs = [sgl.kv.Receiver(m, "addr", ROOM) for m in side.managers]
+            for leg in side.legs:
+                leg.init(0)
+        side.log.append((side.rt.now, min(leg.poll() for leg in side.legs)))
+        if side.rt.now == asked:
+            for leg in side.legs:
+                leg.send_metadata(range(PAGES), aux_index=2)
+
+    fail = _until_failed(receive)
+
+    def decode(side):
+        at = fail(side)
+        if hasattr(side, "failed") and not hasattr(side, "freed"):
+            assert all(leg.abort_notified for leg in side.legs)
+            if all(m.is_abort_release_safe(ROOM, tp) for m in side.managers):
+                side.freed = side.rt.now
+        return at if side.rt.now >= asked else asked
+
+    p, d = transfer(lambda side: None, decode, tp=tp)
+    reason = f"Request {ROOM} timed out after 200.0s in KVPoll.WaitingForInput"
+    assert d.failed == (asked + WAITING_S, [reason] * tp)
+    # Prefill fails it too, and its acknowledgement lets decode free the pages.
+    assert [mgr.status[ROOM] for mgr in p.managers] == [Poll.Failed] * tp
+    assert d.freed == asked + WAITING_S + 2 * HOP
+
+
+def test_a_request_decode_asks_for_as_it_times_out_is_sent(transfer):
+    asks = BOOTSTRAP_S - HOP  # its pages reach prefill at the timeout
+
+    def decode(side):
+        return _receive(side) if side.rt.now >= asks else asks
+
+    p, d = transfer(_send, decode)
+    assert not p.times(Poll.Failed)
+    assert p.times(Poll.WaitingForInput) == [BOOTSTRAP_S]
+    assert d.times(Poll.Success) == [pytest.approx(BOOTSTRAP_S + WRITE_S, rel=1e-12)]
 
 
 def _with(**fields):

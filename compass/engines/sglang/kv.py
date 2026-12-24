@@ -14,13 +14,16 @@ at that end with prefill's metadata row, which decode writes at the request's
 ``aux_index`` before it polls ``Success``. An aborted receive sends prefill an
 abort on ``kv_write_req``, and prefill acknowledges it once no write of the
 request is in flight, so decode holds the pages until then, as with Mooncake.
+A request whose other side does not come in time fails, after
+``SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT`` on prefill and
+``SGLANG_DISAGGREGATION_WAITING_TIMEOUT`` on decode, which then aborts it.
 
 TP rank 0 of each scheduler holds the channels. SGLang takes the least of the
 ranks' polls, and each rank reads its own metadata buffers and counts its own
 acknowledgements, so after each intake `Manager.settle` broadcasts what rank 0
-took and every rank applies it. A write's end is on rank 0's clock alone: its
-sender answers ``Success`` from then on, and the others' as soon as they have
-sent.
+took, and the requests its clock times out, and every rank applies it. A write's
+end is on rank 0's clock alone: its sender answers ``Success`` from then on, and
+the others' as soon as they have sent.
 """
 
 import ctypes
@@ -176,6 +179,14 @@ class Manager(BaseKVManager):
         )
         self._deferred_abort_ack_tracker, self._deferred_abort_generation = {}, 0
         self.prefill_info_table = {}
+        prefill = disaggregation_mode == DisaggregationMode.PREFILL
+        # How long a request may wait for the other side, and in which status.
+        self.timeout_s, self.waits_in = (
+            (envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT.get(), "Bootstrapping")
+            if prefill
+            else (envs.SGLANG_DISAGGREGATION_WAITING_TIMEOUT.get(), "WaitingForInput")
+        )
+        self.waits: dict[int, tuple[_Leg, float]] = {}  # each room's, and its start
         self.status: dict[int, int] = {}
         self.failures: dict[int, str] = {}
         # Prefill's: where each room's pages wait, (decode rank, aux_index,
@@ -185,11 +196,7 @@ class Manager(BaseKVManager):
         self.links: dict[int, list[Link]] = {}
         self.rank, self.peers = 0, {}  # this DP rank, and the socket to each peer
         if self.rt is not None:
-            here, there = (
-                ("P", "D")
-                if disaggregation_mode == DisaggregationMode.PREFILL
-                else ("D", "P")
-            )
+            here, there = ("P", "D") if prefill else ("D", "P")
             self._open(topology.schedulers(self.run, here), there)
         manager = self
 
@@ -257,6 +264,7 @@ class Manager(BaseKVManager):
     def forget(self, room: int) -> None:
         self.status.pop(room, None)
         self.asked.pop(room, None)
+        self.waits.pop(room, None)
 
     def tell(self, peer: int, *message, at: float = -math.inf) -> None:
         """Send DP rank `peer` of the other side `message`, to arrive at `at`,
@@ -286,24 +294,46 @@ class Manager(BaseKVManager):
         self.tell(peer, "done", room, their_aux, row, at=end)
         return start, end
 
+    def timeouts(self) -> dict[int, float]:
+        """When each room still waiting for the other side times out."""
+        status = getattr(KVPoll, self.waits_in)
+        return {
+            room: start + self.timeout_s
+            for room, (_, start) in self.waits.items()
+            if self.status.get(room) == status
+        }
+
     def next_end(self) -> float:
-        """When the next write ends, `math.inf` with none in flight."""
+        """When the next write ends or the next request times out, `math.inf`
+        with neither."""
         if self.rt is None:
             return math.inf
-        return min((e for e in self.ends.values() if e > self.rt.now), default=math.inf)
+        ends = [e for e in self.ends.values() if e > self.rt.now]
+        return min([*ends, *self.timeouts().values()], default=math.inf)
 
     def settle(self) -> None:
-        """Take the KV messages rank 0's clock has released, on every rank."""
+        """Take the KV messages rank 0's clock has released, then the timeouts it
+        has reached, on every rank."""
         messages = []
         if self.rt is not None:
             while self.inbox.poll(0):
                 messages.append(pickle.loads(self.inbox.recv()))
+            now = self.rt.now
+            messages += [
+                ("timeout", room, now - self.waits[room][1])
+                for room, at in self.timeouts().items()
+                if at <= now
+            ]
         if self.tp.world_size > 1:
             messages = broadcast_pyobj(
                 messages, self.tp.rank, self.tp.cpu_group, src=self.tp.ranks[0]
             )
         for kind, *message in messages:
             getattr(self, f"_on_{kind}")(*message)
+
+    def _on_timeout(self, room: int, waited: float) -> None:
+        if room in self.timeouts():  # the other side did not come in this pass
+            self.waits[room][0].time_out(waited)
 
     def _on_pages(self, room: int, peer: int, aux_index: int, prefix: int) -> None:
         self.asked[room] = peer, aux_index, prefix
@@ -331,16 +361,25 @@ class Manager(BaseKVManager):
 
 
 class _Leg:
-    """What a request's sender and receiver share: its status, and its end.
-
-    shortcut: no bootstrap or waiting timeout, so a request whose other side
-    never comes waits to the run's end; #5664 adds them.
-    """
+    """What a request's sender and receiver share: its status, and its end."""
 
     def __init__(self, mgr: Manager, bootstrap_room: int) -> None:
         self.kv_mgr, self.bootstrap_room = mgr, bootstrap_room
         self.conclude_state: int | None = None
         mgr.update(bootstrap_room, KVPoll.Bootstrapping)
+
+    def start_wait(self) -> None:
+        """Count the request's timeout from now, on rank 0's clock."""
+        rt = self.kv_mgr.rt
+        start = math.nan if rt is None else rt.now
+        self.kv_mgr.waits[self.bootstrap_room] = self, start
+
+    def time_out(self, waited: float) -> None:
+        self.kv_mgr.fail(
+            self.bootstrap_room,
+            f"Request {self.bootstrap_room} timed out after {waited:.1f}s in "
+            f"KVPoll.{self.kv_mgr.waits_in}",
+        )
 
     def poll(self) -> int:
         if self.conclude_state is None:
@@ -384,6 +423,7 @@ class Sender(_Leg, BaseKVSender):
         super().__init__(mgr, bootstrap_room)
         self.sent = 0
         self.start = self.end = math.inf
+        self.start_wait()
 
     def init(self, num_kv_indices: int, aux_index: int | None = None) -> None:
         self.pages, self.aux_index = num_kv_indices, aux_index
@@ -458,6 +498,11 @@ class Receiver(_Leg, BaseKVReceiver):
             aux_index,
             decode_prefix_len or 0,
         )
+        self.start_wait()
+
+    def time_out(self, waited: float) -> None:
+        super().time_out(waited)
+        self.ensure_abort_notified()
 
     def abort(self) -> None:
         super().abort()

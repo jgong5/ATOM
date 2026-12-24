@@ -278,8 +278,8 @@ tests and passes them without the later ones.
 | 2. The cost interface, the step roofline and device data | 6,800 | 5,800 |
 | 3. The memory model, the artifact store and `measure device` | 7,600 | 4,900 |
 | 4. The ATOM adapter | 16,800 | 36,800 |
-| 5. Serving end to end and `measure memory` | 7,800 | 21,600 |
-| **Total** | **49,900** | **73,900** |
+| 5. Serving end to end and `measure memory` | 7,900 | 21,600 |
+| **Total** | **50,000** | **73,900** |
 
 These are large pull requests, the fourth most of all. It does not split along a file
 boundary: the adapter's `run/` and `runner/` packages import each other.
@@ -429,7 +429,7 @@ pull request 4 too.
   providers state
 - `compass/tools/clock_scan.py`, and `compass/tools/drive/pp_probe.py`, the pipeline send
   measurement, with the `--pp` option of `measure device`
-- the edits of ATOM, against its main at `cb55b491b`: 330 lines added and 90 removed in 21
+- the edits of ATOM, against its main at `cb55b491b`: 335 lines added and 90 removed in 22
   files, listed below
 - tests: the simulated runner, the model walk, the roofline per model, pipeline
   parallelism, the event loop, the KV budget, and the clock on ATOM's topology
@@ -441,20 +441,21 @@ pull request 4 too.
 | `model_engine/scheduler.py` | A step's output can carry a predicted duration, for the step and for each data-parallel rank |
 | `model_engine/model_runner.py` | The device memory readings behind the KV budget become a method that a runner can override |
 | `model_engine/segment_tokenizer.py`, `model_engine/sequence.py` | Prompt ids stay one array to the sequence, with no Python integer built for each |
-| `config.py`, `model_engine/arg_utils.py` | A drafter's acceptance rate can be given per position |
+| `config.py`, `model_engine/arg_utils.py`, `benchmarks/results/metadata.py` | A drafter's acceptance rate can be given per position, and the result of such a run is marked synthetic |
 | `model_ops/linear.py` | Defers an import that a host with no GPU does not have |
 | in `kv_transfer/offload/`: `_offload_common.py`, `chunked_scheduler.py`, `kv_store/scheduler.py`, `mooncake_store/scheduler.py` | The modules import `monotonic` by name, so that the hooks can put the virtual clock in its place |
 
-Thirteen of ATOM's own tests are updated for these edits, all under `tests/`:
+Fourteen of ATOM's own tests are updated for these edits, all under `tests/`:
 `test_admission_host_overhead.py`, `test_arg_utils_spec.py`, `test_dp_sync_interval.py`,
 `test_engine_core_idle_wait.py`, `test_engine_loop_idle_accounting.py`,
 `test_mooncake_store_offload.py`, `test_offload_load_event_wait.py`, `test_pd_pp.py`,
 `test_pp_kv_status.py`, `test_prefix_block_hashes.py`, `test_process_env_rule.py`,
-`test_scheduler_metrics.py` and `test_segment_tokenizer.py`.
+`test_scheduler_metrics.py`, `test_segment_tokenizer.py` and `benchmarks/results/test_results.py`.
 
 Our branch edits more files under `atom/` that stage 1 runs without: the KV transfer code and
-the router in `atom/mesh/`, both of stage 2; `atom/benchmarks/results/metadata.py`, of stage 3;
-the capture hook of stage 4; and engine, model and kernel changes that are not part of Compass.
+the router in `atom/mesh/`, both of stage 2; the environment names that
+`atom/benchmarks/results/metadata.py` records, of stage 3; the capture hook of stage 4; and
+engine, model and kernel changes that are not part of Compass.
 
 This is the only pull request that edits ATOM's own source, and so the one that most needs
 ATOM's maintainers. Without a run file the hooks install nothing, and a real server keeps
