@@ -22,6 +22,9 @@ mapfile -d '' DEPLOY < <(pick DEPLOY); mapfile -d '' CENV < <(pick CLIENT_ENV); 
 [ ${#DEPLOY[@]} -gt 2 ] && [ ${#CLIENT[@]} -gt 2 ] || { echo "K2P: the launcher printed no command for $POINT"; exit 2; }
 [ -n "${K2_SETTING:-}" ] && unset COMPASS_SEND_FLOOR COMPASS_CA_TAR_CUT COMPASS_PP_QUIET
 export "${ALL[@]}"
+# K2's tree has no COMPASS_LP_PLACE; the tip places frames at every loop iteration by default (#4961) and refuses that
+# beside K2's COMPASS_LOOP_PLACE_ON_LOOP=1, so the tip's placement goes off, as on K2.
+export COMPASS_LP_PLACE=0
 [ -z "${K2_SETTING:-}" ] || for kv in $K; do export "$kv"; PE+=("$kv"); done
 export PREFILL_ENV="${PE[*]}" DECODE_ENV="${DE[*]}" PREFILL_KV_EXTRA="$(pick P_KV | tr -d '\0')" \
   DECODE_KV_EXTRA="$(pick D_KV | tr -d '\0')" MODEL=$IN/models/m31 TRACES=$IN/traces/cc.jsonl \
