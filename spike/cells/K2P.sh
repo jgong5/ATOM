@@ -7,7 +7,8 @@
 # Ruling on #5671 (option (b)). With K2_SETTING=1 the run's setting (spike/send_floor/queue.sh) alone sets
 # COMPASS_SEND_FLOOR, COMPASS_CA_TAR_CUT and COMPASS_PP_QUIET; else the launcher's (all three on) stand. The client's
 # wall, launch to return (warmup in, the deployment's startup out), goes to OUT/client_wall.json: the figure K2's sims
-# were timed by (#823's simulated minutes). POINT: a row of IN/k2pkg/cmds/points.tsv.
+# were timed by (#823's simulated minutes); then the client stops the deployment, as the launcher does. POINT: a row
+# of IN/k2pkg/cmds/points.tsv.
 PKG=$IN/k2pkg
 K=$(env | grep -E '^COMPASS_(SEND_FLOOR|CA_TAR_CUT|PP_QUIET)=')
 mapfile -t L < <(PRINT=1 PKG=$PKG T=$T MODEL=$IN/models/m31 TRACES=$IN/traces/cc.jsonl STORE=$IN/laws/K2 \
@@ -29,10 +30,11 @@ export COMPASS_LP_PLACE=0
 export PREFILL_ENV="${PE[*]}" DECODE_ENV="${DE[*]}" PREFILL_KV_EXTRA="$(pick P_KV | tr -d '\0')" \
   DECODE_KV_EXTRA="$(pick D_KV | tr -d '\0')" MODEL=$IN/models/m31 TRACES=$IN/traces/cc.jsonl \
   HARNESS_PYTHON=$IN/venv-sim/bin/python
-serve() {  # OUT
+serve() {  # OUT: the deployment, its pid in OUT.serve_pid for client() to stop
   local s=("${DEPLOY[@]}"); s[1]=$1
   printf '%q ' "${s[@]}" > "$1.server_cmd.txt"
-  "${s[@]}"
+  echo $BASHPID > "$1.serve_pid"
+  exec "${s[@]}"
 }
 client() {  # OUT (SMOKE_S: that many graded seconds instead)
   local c=("${CLIENT[@]}") i t0 rc; c[1]=$1
@@ -43,5 +45,6 @@ client() {  # OUT (SMOKE_S: that many graded seconds instead)
   python3 -I -c 'import json, sys, time; a = float(sys.argv[2]); b = time.time()
 json.dump({"start": a, "end": b, "client_wall_s": round(b - a, 1), "rc": int(sys.argv[3])}, open(sys.argv[1], "w"))' \
     "$1/client_wall.json" "$t0" "$rc"
+  kill -TERM "$(cat "$1.serve_pid")" 2>/dev/null  # the launcher's client words carry no --stop
   return $rc
 }
