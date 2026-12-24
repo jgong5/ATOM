@@ -414,6 +414,18 @@
    "mechanism_why": "a watcher thread that belongs to no LP: it reads no LP clock and sends on no channel, and its cadence decides only how soon after an early end the summary is written"
   },
   {
+   "id": "compass/core/recording.py::serve::authority.serving.acquire(timeout=LAST_REPLIES_S)::lock_acquire#0",
+   "file": "compass/core/recording.py",
+   "symbol": "serve",
+   "call": "authority.serving.acquire",
+   "expr": "authority.serving.acquire(timeout=LAST_REPLIES_S)",
+   "shape": "lock_acquire",
+   "peer": "thread",
+   "why": "the standalone clock authority waits, 10 wall seconds at most, for the thread that served the finish to send its last replies, so its process does not exit before them",
+   "mechanism": "K9",
+   "mechanism_why": "after the finish, outside the simulated window: the authority's main thread belongs to no LP, reads no LP clock and sends on no channel"
+  },
+  {
    "id": "compass/engines/atom/run/__init__.py::frontend_done::_early_end.join()::join#0",
    "file": "compass/engines/atom/run/__init__.py",
    "symbol": "frontend_done",
