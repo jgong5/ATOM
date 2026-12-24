@@ -164,6 +164,14 @@ def test_the_gpu_container_runs_the_excluded_file_and_fails_a_driver_run_skip(tr
     )
 
 
+def test_the_gpu_container_passes_a_skip_naming_only_a_driver(tree):
+    _gpu(tree)
+    (tree / "tests" / "test_arch.py").write_text(SKIP.format("no driver"))
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_arch.py"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "1 skipped" in out.stdout, out.stdout
+
+
 def test_a_slice_model_without_a_driver_is_the_cpu_container(tree):
     lst = _changed(tree, "tests/test_kernel.py", "tests/test_ok.py")
     out = _run(tree, COMPASS_CHANGED_FILES=lst, ATOM_COMPASS_SLICE_MODEL="/m")
@@ -429,6 +437,7 @@ def _inputs(tree):
         "tests/test_image.py": SKIP.format("ATOM_COMPASS_IMAGE_MODEL"),
         "tests/test_mesh.py": SKIP.format("atomesh on PATH"),
         "tests/test_driver.py": SKIP.format("ATOM_COMPASS_SLICE_MODEL"),
+        "tests/driver/test_path.py": SKIP.format("ATOM_COMPASS_SLICE_MODEL"),
         "tests/test_vram.py": SKIP.format("a driver"),
     }
     for name, text in files.items():
@@ -450,6 +459,7 @@ def _inputs(tree):
     [
         ("tests/test_inputs.py", 0, "PASSED"),
         ("tests/test_driver.py", 92, "tests/test_driver.py skipped with the inputs"),
+        ("tests/driver/test_path.py", 92, "test_path.py skipped with the inputs"),
         ("tests/test_mesh.py", 92, "tests/test_mesh.py skipped with the inputs"),
         ("tests/test_image.py", 98, "not run here: tests/test_image.py"),
         ("tests/test_slice.py", 98, "not run here: tests/test_slice.py"),

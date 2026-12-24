@@ -67,7 +67,8 @@ def test_each_invalid_list_is_refused_by_name(monkeypatch, argv, message):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="the forced-acceptance kernel is Triton"
+    not torch.cuda.is_available(),
+    reason="the forced-acceptance kernel is Triton, which needs a driver",
 )
 def test_a_forced_run_accepts_each_position_at_its_rate(monkeypatch):
     from atom.model_ops.rejection_sampler import RejectionSampler
