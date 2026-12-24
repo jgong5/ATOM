@@ -655,6 +655,14 @@ def _serve(sgl, run, server):
                 "load_balance_method": "round_robin",
             },
         ),
+        (
+            SINGLE | DP2 | {"load_balance_method": "total_tokens"},
+            {
+                "disaggregation_mode": "null",
+                "dp_size": 2,
+                "load_balance_method": "total_tokens",
+            },
+        ),
     ],
 )
 def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
@@ -706,6 +714,15 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
                 f"--load-balance-method {method}:",
             )
             for method in ("total_requests", "total_tokens")
+        ),
+        (
+            SINGLE | DP2 | {"load_balance_method": "total_tokens"},
+            {
+                "dp_size": 2,
+                "disaggregation_mode": "null",
+                "load_balance_method": "round_robin",
+            },
+            "--load-balance-method round_robin: .* is total_tokens",
         ),
         ({}, {"skip_server_warmup": False}, "with --skip-server-warmup"),
         ({"on_refusal": "mark"}, {}, "on_refusal abort"),

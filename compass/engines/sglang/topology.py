@@ -22,8 +22,10 @@ named ``-P`` or ``-D``, at its own DP width
 (`compass.core.clock.pd.DP_WIDTHS`), and each scheduler of one side has a KV
 channel to each of the other. The router sends a request to both servers.
 
-`check_dispatch` refuses a DP controller dispatch method whose inputs no
-channel of the table carries.
+A run file's ``load_balance_method`` names the DP controller's dispatch method.
+Under a load-aware one each rank's scheduler has a channel to the controller for
+the loads it publishes, quiet as the controller reads them only as it
+dispatches. `check_dispatch` refuses a server whose method is not the run's.
 """
 
 from compass.core.clock.channels import FRONTEND, TRAFFIC, ChannelTable, check_hops
@@ -34,11 +36,14 @@ from compass.core.clock.registry import LpRegistry
 
 DETOKENIZER = "detokenizer"
 CONTROLLER = "controller"
-#: The DP controller's ``--load-balance-method`` values a run holds. Round
-#: robin reads nothing but its own counter; ``total_requests`` and
-#: ``total_tokens`` pick a rank from the loads each scheduler publishes over
-#: shared memory, which no channel carries.
-DISPATCH_METHODS = ("round_robin",)
+#: The DP controller's ``--load-balance-method`` values that pick a rank from
+#: the loads each scheduler publishes.
+LOAD_AWARE = ("total_requests", "total_tokens")
+#: Every value a run file states, its default first: round robin reads nothing
+#: but its own counter.
+DISPATCH_METHODS = ("round_robin", *LOAD_AWARE)
+#: The kind, less its rank, of the channels that carry the loads.
+LOAD = "load#dp"
 #: The one value a prefill server's controller takes: a request goes to rank
 #: ``bootstrap_room % width``, which is where decode asks for its pages.
 FOLLOW_ROOM = "follow_bootstrap_room"
@@ -76,6 +81,11 @@ def schedulers(run: dict, side: str = "") -> list[str]:
     return [lp(name, side) for name in names]
 
 
+def load_aware(run: dict) -> bool:
+    """Whether the run's DP controller dispatches by the ranks' loads."""
+    return run.get("load_balance_method") in LOAD_AWARE
+
+
 def _server(run: dict, side: str = "") -> tuple[list[str], list]:
     """The LPs of one server and the channels between them."""
     ipc_s, out_s = hop(run, "ipc_s"), hop(run, "ipc_out_s")
@@ -93,6 +103,8 @@ def _server(run: dict, side: str = "") -> tuple[list[str], list]:
         rows.append((scheduler, detokenizer, f"output#dp{r}", out_s, "inline"))
         # Aborts, control replies and health-check answers skip the detokenizer.
         rows.append((scheduler, frontend, f"reply#dp{r}", out_s, "inline"))
+        if load_aware(run):
+            rows.append((scheduler, intake, f"{LOAD}{r}", ipc_s, "inline"))
     return lps + ranks, rows
 
 
@@ -136,6 +148,17 @@ def channel_table(run: dict) -> ChannelTable:
                 "one pipeline stage a server"
             )
     pd = ROUTER_S in run
+    method = run.get("load_balance_method", DISPATCH_METHODS[0])
+    if method not in DISPATCH_METHODS:
+        raise ValueError(
+            f"the run file's load_balance_method is {method}; the DP controller "
+            f"dispatches only by {', '.join(DISPATCH_METHODS)}"
+        )
+    if load_aware(run) and (pd or dp_width(run) == 1):
+        raise ValueError(
+            f"the run file's load_balance_method is {method}: only a run of one "
+            "server at data_parallel_size 2 or more dispatches by the ranks' loads"
+        )
     if not pd and (stated := [k for k in DP_WIDTHS.values() if k in run]):
         raise ValueError(
             f"the run file states {', '.join(stated)} and no router_s: only a "
@@ -155,18 +178,20 @@ def channel_table(run: dict) -> ChannelTable:
         registry.register(LpId(name))
     table = ChannelTable(registry)
     for src, dst, kind, lookahead_s, receive in rows:
-        table.declare(
-            f"{src}->{dst}:{kind}", LpId(src), LpId(dst), lookahead_s, receive
-        )
+        name = f"{src}->{dst}:{kind}"
+        table.declare(name, LpId(src), LpId(dst), lookahead_s, receive)
+        if kind.startswith(LOAD):
+            table.mark_quiet(name)
     if pd:
         table.mark_reactions(LpId(ROUTER), ROUTER_REACTIONS)
     check_hops(table)
     return table
 
 
-def check_dispatch(method: str, side: str = "") -> None:
+def check_dispatch(run: dict, method: str, side: str = "") -> None:
     """Refuse the dispatch method `method` of `side`'s DP controller unless it
-    is one of `DISPATCH_METHODS`, or on a prefill server `FOLLOW_ROOM`."""
+    is the run file's, or on a prefill server `FOLLOW_ROOM`."""
+    stated = run.get("load_balance_method", DISPATCH_METHODS[0])
     if side == "P":
         if method != FOLLOW_ROOM:
             raise ValueError(
@@ -174,12 +199,10 @@ def check_dispatch(method: str, side: str = "") -> None:
                 f"server's DP controller dispatches by {FOLLOW_ROOM}, the rank "
                 "decode asks for a request's pages"
             )
-    elif method not in DISPATCH_METHODS:
+    elif method != stated:
         raise ValueError(
-            f"--load-balance-method {method}: under a Compass run the DP "
-            f"controller dispatches only by {', '.join(DISPATCH_METHODS)}; the "
-            "load-aware methods read the loads the schedulers publish over "
-            "shared memory, which no channel carries"
+            f"--load-balance-method {method}: the run file's load_balance_method "
+            f"is {stated}, and the topology is the run file's"
         )
 
 
