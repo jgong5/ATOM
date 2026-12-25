@@ -15,7 +15,10 @@
 gfx942 tests/gpu/attentions/deepseek_v41/test_tbo.py
 # #4929: on nightly_202612151512 these compile a gfx950-only kernel and abort the process.
 gfx942 tests/gpu/models/deepseek_v41/test_index_fp4.py
+gfx942 tests/gpu/models/test_kimi_k3_mono_k1_lean_twin.py
+gfx942 tests/gpu/models/test_kimi_k3_mono_mla_post_kernel.py
 gfx942 tests/gpu/test_deepseek_v41_mono_contract.py
+gfx942 tests/gpu/test_mono_gemv_w8.py
 gfx942 tests/gpu/test_mono_head_sums4.py
 gfx942 tests/gpu/test_mono_lane_max.py
 gfx942 tests/gpu/test_qwen38_mono.py
