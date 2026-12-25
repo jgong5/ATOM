@@ -621,10 +621,10 @@ loaded in it and the reads that must stay real (the `DIAG_S` stall diagnostic).
 **The scan.** `compass/tools/clock_scan.py`, grown from `tests/compass/clock_source.py`,
 parses an engine's source tree and reports each real clock read that is outside the
 adapter's listed modules, or in a form the installer cannot reach (a default argument, a
-class attribute, an argument of a call such as `functools.partial`), and not
-on the adapter's allow-list with its reason. A calendar read counts when it is given no
-time, unless made through a listed module's `time`; `datetime.date.today` always counts.
-It prints `UNHOOKED_TIME_READS=<n>`;
+class attribute, an argument of a call such as `functools.partial`, a side of an `or`, an
+`and` or a conditional), and not on the adapter's allow-list with its reason. A calendar read
+counts when it is given no time, unless made through a listed module's `time`;
+`datetime.date.today` always counts. It prints `UNHOOKED_TIME_READS=<n>`;
 `tests/compass/test_clock_source_lint.py` keeps its checks over ATOM by calling it.
 *Rejected:* a runtime trap on real clock reads, which sees only the paths a run executes.
 
