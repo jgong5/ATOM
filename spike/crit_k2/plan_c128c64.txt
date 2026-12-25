@@ -1,0 +1,4 @@
+# jgong5/ATOM#5855: K2P c128 traced over a lane store warm for c128 (node5855.sh STORE_FROM), then c64 traced over the
+# same store (cold for c64's texts, as #5671's c64 ran)
+K2P c128 trace K2_c128_tr 21600
+K2P c64 trace K2_c64_tr 21600
