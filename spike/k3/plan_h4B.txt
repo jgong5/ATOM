@@ -1,0 +1,2 @@
+# rerun of k3h-c16-r2 (node 015 /tmp full), lane B
+Kimi-K3 c16 k3h-c16-r2b

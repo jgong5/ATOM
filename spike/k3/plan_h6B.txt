@@ -1,0 +1,3 @@
+# rerun of plan_h3B (job 467241 preempted), lane B, burst copy of plan_h5B
+Kimi-K3 c32 k3h-c32-r3c
+Kimi-K3 c1 k3h-c1-r3c
