@@ -15,14 +15,19 @@
 set -euo pipefail
 
 work=$(mktemp -d)
+label=compass_engine_tests=$(</proc/sys/kernel/random/uuid)
+rc=1 # Until both engines ran: a signal not trapped below comes to finish with $? 0.
 finish() {
-    rc=$?
+    rc=$(($? ? $? : rc))
     # `timeout` signals this script and then its process group, itself included.
-    trap '' TERM INT HUP
-    for engine in vllm sglang; do
-        # The container docker made for this run, never one found by its name.
-        [ ! -s "$work/$engine.cid" ] || docker rm -f "$(<"$work/$engine.cid")" || rc=$((rc ? rc : 1))
-    done
+    trap '' TERM INT HUP USR1 ALRM
+    # Docker still makes the container of a `docker run` stopped at its start.
+    # shortcut: 5 s, where docker takes under 0.3 s; raise it if a container is left.
+    [ "$rc" != 143 ] || sleep 5
+    # The containers docker made for this run, never one found by its name.
+    ids=$(docker ps -aq --filter "label=$label") || rc=$((rc ? rc : 1))
+    # shellcheck disable=SC2086 # one id a word
+    [ -z "$ids" ] || docker rm -f $ids || rc=$((rc ? rc : 1))
     # What a stopped test run still prints comes before the last line.
     wait
     rm -rf "$work"
@@ -30,7 +35,7 @@ finish() {
     exit "$rc"
 }
 trap finish EXIT
-trap 'echo; exit 143' TERM INT HUP
+trap 'echo; exit 143' TERM INT HUP USR1 ALRM
 [ $# -eq 0 ] || { echo "usage: $0" >&2; exit 2; }
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 root=$(cd "$here/../../.." && pwd)
@@ -43,7 +48,7 @@ done
 
 run_tests() {
     local name=compass_engine_tests_$1_$$
-    MVP_CONTAINER=$name MVP_RUN_ARGS="--cidfile $work/$1.cid -v $model:$model:ro" "$here/mvp_env.sh" "$1" || return 1
+    MVP_CONTAINER=$name MVP_RUN_ARGS="${MVP_RUN_ARGS:-} --label $label -v $model:$model:ro" "$here/mvp_env.sh" "$1" || return 1
     # In the background, since bash takes a signal only once a foreground command ends.
     docker exec -w "$root" -e COMPASS_TEST_QWEN3_8B="$model" "$name" \
         python3 -m pytest -p no:cacheprovider --color=no -ra "$root"/tests/compass/engines/test_"$1"_*.py |
@@ -52,8 +57,8 @@ run_tests() {
     # pytest exits 0 past a skip or an xfail, and names it in its last line.
     tail -n 1 "$work/$1.log" | grep -qE '^=+ [0-9]+ passed(, [0-9]+ warnings?)? in '
 }
-rc=0
+failed=0
 for engine in vllm sglang; do
-    run_tests "$engine" || { echo "engine_tests: $engine: not every test ran and passed" >&2; rc=1; }
+    run_tests "$engine" || { echo "engine_tests: $engine: not every test ran and passed" >&2; failed=1; }
 done
-exit $rc
+rc=$failed
