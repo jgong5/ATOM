@@ -58,7 +58,7 @@ pub struct ClockClient {
     steps: Vec<(f64, f64, usize)>,
     /// A grant has carried a ceiling: ask for messages ahead.
     ahead: bool,
-    /// The `+inf` grant, once one has come: the authority may be gone after it.
+    /// A stop's `+inf` grant that no request asked for, kept for the next one.
     end: Option<Value>,
 }
 
@@ -146,9 +146,10 @@ impl ClockClient {
                 .then_with(|| a.channel.cmp(&b.channel))
                 .then(a.seq.cmp(&b.seq))
         });
-        let time = time_in(&grant["G"])?;
-        self.end = (time == f64::INFINITY).then_some(grant);
-        Ok(Grant { time, released })
+        Ok(Grant {
+            time: time_in(&grant["G"])?,
+            released,
+        })
     }
 
     /// What `wait` comes to, unless the clock refuses the run or its connection
@@ -162,7 +163,8 @@ impl ClockClient {
         let mut first = [0];
         tokio::select! {
             biased;
-            // It takes no byte, so `wait` may end it at any point.
+            // It takes no byte, so `wait` may end it at any point. The authority
+            // may be gone after a stop.
             _ = self.stream.peek(&mut first), if self.end.is_none() => {}
             got = &mut wait => return Ok(got),
         }

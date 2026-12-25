@@ -522,9 +522,14 @@ impl Lp {
                     at = message.arrival;
                 }
                 determinism::set_now(message.arrival);
-                // A refusal stops the frontend it was to come from.
                 let taken = self.taken(&message.channel, message.seq);
-                let take = client.unless_refused(taken).await?;
+                let take = if grant.time == f64::INFINITY {
+                    // The run has ended, and the clock may be gone.
+                    taken.await
+                } else {
+                    // A refusal stops the frontend it was to come from.
+                    client.unless_refused(taken).await?
+                };
                 let (back, done) = oneshot::channel();
                 let _ = take.send(Turn {
                     arrival: message.arrival,
