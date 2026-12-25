@@ -65,6 +65,9 @@ set -uo pipefail
 # harness that captures output. Every normal run would need an override, and an
 # override set by habit lets `| tail` through with it.
 finish() {
+    [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
+    # A signal cuts a wait short, so wait again until none does.
+    [ -z "$STOP" ] || until wait; do :; done
     if [ "$1" -eq 0 ]; then
         printf 'GATE_CPU_RC=0 PASSED\n'
     else
@@ -72,6 +75,10 @@ finish() {
     fi
     exit "$1"
 }
+# On a SIGTERM to this shell alone the running tests end. On any SIGTERM no others
+# start. The trap only sets a flag, as gate_targeted.sh's does and says why.
+STOP=
+trap STOP=1 TERM
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 # pytest's -r is store-last-wins, so a caller's -rE silently replaces the -rfE
@@ -265,8 +272,10 @@ for e in tests/*; do
     [ "$e" = tests/compass/ ] || REST+=(--deselect="$e")
 done
 # others P LINE...: sets OTHERS to a --deselect for each unit, a file or a node
-# id, a LINE deals to a process other than P.
+# id, a LINE deals to a process other than P. After a SIGTERM it ends the gate, as
+# its caller starts pytest next.
 others() {
+    [ -z "$STOP" ] || finish 143
     local p=$1 a
     shift
     OTHERS=()
@@ -292,9 +301,10 @@ if [ "$CS" -gt 1 ]; then
         finish 94 "gate_units.py could not price $COMPASS_COMPILE_SUITE by $DURATIONS; pytest was not run"
     mapfile -t KPACK <<<"$PACKED"
 fi
+[ -z "$STOP" ] || finish 143
 # Through the wrapper, so pytest's cargo calls in atom/mesh wait for it.
 if [ "${#MESH_TEST[@]}" -gt 0 ]; then
-    (cd "$MESH" && "${MESH_TEST[@]}") >"$LOGS/mesh" 2>&1 &
+    (cd "$MESH" && exec "${MESH_TEST[@]}") >"$LOGS/mesh" 2>&1 &
     MESH_PID=$!
 fi
 PIDS=()
