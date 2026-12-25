@@ -337,7 +337,7 @@ flowchart TD
     G --> J["run file: the step law and the host entry, each with its key and its node"]
     H --> J
     J --> K["simulated vllm serve: a setting that differs from a key is refused by name"]
-    K --> L["mvp_compare.sh: a real serve on another node or card gets a warning naming both"]
+    K --> L["mvp_compare.sh: a real serve at another PTL state stops, one on another node or card gets a warning naming both"]
 ```
 
 ### 16. A vLLM decode step that reads KV, priced by both laws (D134)
@@ -976,10 +976,11 @@ The split is one run, with no spread. It ran one request at a time, so it holds 
 step and no decode step of several rows. It is also one node's:
 [#5900](https://github.com/jgong5/ATOM/pull/5900)'s real serves took 32.15 s to the first
 token of the 63,737-token prompt that took 23.86 s here, on another node of the same card
-model, for a cause not known. Its decode kernel time was read under the profiler and has no
-unprofiled check. Prefill kernels took 1.6 to 3.6 times their roofline price and
-decode's 1.3 times, for a cause not known. The step law measures the seconds and scales no
-roofline price.
+model. The cause is not proven. The nodes' PTL states are a candidate, which
+[#5901](https://github.com/jgong5/ATOM/issues/5901) looks into. The split's decode kernel
+time was read under the profiler and has no unprofiled check. Prefill kernels took 1.6 to
+3.6 times their roofline price and decode's 1.3 times, for a cause not known. The step law
+measures the seconds and scales no roofline price.
 
 **The host time is the eager mode's own work.** With `enforce_eager`, which the MVP's worker
 requires, vLLM launches a decode step's kernels one by one, near 500 a step. In #5874's
@@ -1088,40 +1089,65 @@ field.
 | Key | Step law | Host law |
 |---|---|---|
 | Model, dtype, KV cache dtype, block size, `enforce_eager` | yes | yes |
-| vLLM image digest, card model, partition and power state | yes | yes |
+| vLLM image digest, card model, ROCm stack, torch | yes | yes |
+| PTL state | yes | no |
 | TP width, attention backend, KV connector and its side | yes | yes |
 | vLLM's environment variables off their default | yes | yes |
 | Host CPU, executor class, `async_scheduling` and its depth, DP width | no | yes |
 
-The environment row covers all that vLLM's `envs.compile_factors()` returns, since a switch
+The card model, stack, torch and PTL state come from `keyed_platform(kind, platform)`, as
+`memory.key` takes them, so `matrix.py` puts PTL in the step law's key and not in the host
+law's ([ruling](https://github.com/jgong5/ATOM/issues/1434#issuecomment-6245078946)). The
+recorder and `mvp_compare.sh`, for its real serve, read PTL with `node._ptl`, which refuses
+cards that disagree. A simulated run states its machine's, and `mvp.sh` builds that at PTL
+`disabled`. V5 therefore serves on cards that read `disabled`: `vllm_laws.sh` checks them
+before it serves, and changes no card's state. `mvp_compare.sh` reads its cards before either
+run, and stops where they differ from the step law's.
+
+That machine's stack and torch are MI355X's, so `mvp.sh` states the run's in the laws, as it
+does in the memory readings. The image digest is what holds two stacks apart: `vllm_laws.sh`
+reads it with `docker inspect` and passes it to the recorder, and `mvp.sh` writes its own
+container's into the run file. Partition mode and power cap are not in the key. ATOM keys
+neither, and the same ruling found them equal on the hosts it compared.
+
+The host CPU tells two host laws apart and refuses no run. The simulated side takes it from
+the law, as `refuse_unfitted_host` does, and compares the row's other fields. DP width is not
+in the step law's key, since a dense model's DP ranks step alone.
+
+The environment variables are all that vLLM's `envs.compile_factors()` returns, since a switch
 such as `VLLM_ROCM_USE_SKINNY_GEMM` or `VLLM_BATCH_INVARIANT` changes the kernels within one
 image. A hand-picked part would silently miss a switch that a later vLLM adds. The rule is
 the memory readings' key's: a variable off its default is in the key, unless listed with a
 reason as unable to change what is measured. One function applies it from the list it is
 given, which [#5899](https://github.com/jgong5/ATOM/issues/5899) adds to
 `compass/engines/vllm/memory.py`. The laws pass it their own list, since a switch can change
-a kernel's time and leave memory alone.
+a kernel's time and leave memory alone. A setting in vLLM's config that is off its default and
+in no row is refused by name, by `memory.key`'s own check (`_moved`) with the laws' list.
 
 A KV connector is in the key because vLLM drops its ROCm attention backend under one. The
-image digest covers vLLM, torch and ROCm. `max_num_batched_tokens`, `max_num_seqs`,
-`long_prefill_token_threshold` and the scheduler's other limits change which steps are
-made, not what a given step costs. The law file records them, and the hull marks a step
-outside the measured range `EXTRAPOLATED`.
+image digest covers vLLM, torch and ROCm. `max_model_len`, `max_num_batched_tokens`,
+`max_num_seqs`, `long_prefill_token_threshold` and the scheduler's other limits change which
+steps are made, not what a given step costs. The law file records them, and the hull marks a
+step outside the measured range `EXTRAPOLATED`.
 
-**The node is stated, not keyed.** The record names the node its serve ran on (`host`, as a
-probe record does) and its cards' PCI buses, and both laws carry them into the run file. A
+**The node is stated, not keyed.** The record names the node its serve ran on (`host`) and its
+cards' PCI buses, and both laws carry them into the run file. `host` is the docker host's name,
+since `socket.gethostname()` in the container gives the container's id. `vllm_laws.sh` (V5)
+runs on the docker host and passes its `hostname` to V1's recorder, which does not start
+without it. `mvp_compare.sh` (V5) runs there too and compares its own `hostname`. A
 simulated serve prices by the laws whatever node it stands for, and its worker logs which
 node and cards they predict. `mvp_compare.sh`, which sets a real serve beside it, prints a
 warning naming both sides where the real one ran on another node or card: that difference is
 then no measure of the laws. No ratio carries a law from one node to another; the other node
 gets its own serve.
 
-This is a warning and not a refusal because ATOM's laws refuse nothing here. No key of theirs
-names a node or a card, a run predicts the host its laws timed from any machine (`09` D54), and
-`validate.cost` states the cards beside a residual (README, principle 12). A simulated run
-also has no node of its own to compare. ATOM's laws print no warning either, but the gap
-between the two nodes above, over a third, is too large to leave unsaid. If its cause turns
-out to be a setting, that setting joins both keys.
+This is a warning and not a refusal because no key of ATOM's laws names a node or a card. They
+refuse another card model, stack or torch, and the step law another PTL state. A run predicts
+the host its laws timed from any machine (`09` D54), and `validate.cost` states the cards
+beside a residual (README, principle 12). A simulated run also has no node of its own to
+compare. ATOM's laws print no warning either, but the gap between the two nodes above, over a
+third, is too large to leave unsaid. If #5901 finds that a setting causes it, that setting
+joins the key of each law whose time it moves. PTL is in the step law's already.
 
 *Rejected:* the node in the key. It would refuse every run that does not repeat the
 recording node's name, which a user can only copy from the law.
@@ -1159,20 +1185,28 @@ before the owner has reviewed the list, and W27 does not wait for them.
 
 | # | Task | File set | Code / test | Depends on |
 |---|---|---|---|---|
-| V1 | First the check of held steps, on one MI308X card. Then the recording worker, the engine core's stamps, the laws' key, the node and cards in the record, and one-token rows as decode | `compass/engines/vllm/{record,plugin,project}.py`, `HOOKS.md`, `tests/compass/engines/{test_vllm_record,test_vllm_walk}.py` | 315 / 150 | this design, #5899 |
+| V1 | First the check of held steps, on one MI308X card. Then the recording worker, the engine core's stamps, the laws' key with the platform read at the serve, the node and cards in the record, and one-token rows as decode | `compass/engines/vllm/{record,plugin,project}.py`, `HOOKS.md`, `tests/compass/engines/{test_vllm_record,test_vllm_walk}.py` | 330 / 155 | this design, #5899 |
 | V2 | The mixed vector and the eager decode vectors, in the law and its fit | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `tests/compass/test_step_linear_mixed.py` | 185 / 135 | this design |
 | V3 | Samples from V1's record, the host law's fit on them, and the node and cards in both laws | `compass/engines/vllm/fit.py`, `compass/pricing/step/step_linear_fit.py`, `tests/compass/engines/test_vllm_fit.py` | 235 / 120 | V1, V2 |
-| V4 | The adapter prices by both laws: keys checked, the laws' node and cards logged, the `host` entry read, `_charge`'s recurrence | `compass/engines/vllm/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_vllm_laws,test_vllm_runner}.py` | 155 / 155 | V1, V2 |
-| V5 | The recording serve and a real serve on one MI308X card, both laws fitted, `mvp_compare.sh` run under them with its node warning, and the gap split again | `scripts/compass/acceptance/{vllm_laws.sh,vllm_laws.py,mvp.sh,mvp_compare.sh,README.md}` | 280 / 0 | V3, V4, #5887 |
+| V4 | The adapter prices by both laws: keys checked, the laws' node and cards logged, each step's batch logged, the `host` entry read, `_charge`'s recurrence | `compass/engines/vllm/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_vllm_laws,test_vllm_runner}.py` | 160 / 160 | V1, V2 |
+| V5 | The recording serve and a real serve on one MI308X card, both laws fitted, `mvp_compare.sh` run under them with its node warning and PTL check, and the gap split again | `scripts/compass/acceptance/{vllm_laws.sh,vllm_laws.py,mvp.sh,mvp_compare.sh,mvp_serve.sh,README.md}` | 305 / 0 | V3, V4, #5887 |
 
 V5 takes the recording serve, then `mvp_compare.sh`'s real serve of #5874's conversation, on
 one card of one node, one after the other, both with #5874's server flags. #5874's own real
 serve is not compared with the laws. `vllm_laws.sh` runs the whole, `vllm_laws.py` sends the
 recording serve's requests and splits the gap, and `mvp.sh` takes the laws into its run file.
-V5 is done when, from these two serves:
+`warm`, `warmed` and `waited` move from `mvp_compare.sh`'s embedded script to `mvp_serve.sh`,
+so that `vllm_laws.sh` warms its serve by the same code.
+
+The split matches the two sides step by step. The simulated side's batches come from V4, whose
+worker logs `project.scheduled` once a step. The real side's come from vLLM's iteration log,
+which `MVP_SERVER_ARGS` turns on. vLLM prints an iteration once a later one runs, so
+`mvp_compare.sh` sends its real server one last request after aiperf. V5 is done when, from
+these two serves:
 
 - both laws are fitted, with their held-out errors and V3's elapsed-time check printed;
 - the node warning stays silent on this pair, and prints on it once the law's `host` is edited;
+- `mvp_compare.sh` runs on this pair, and stops naming `ptl` once the step law's is edited;
 - the gap over the turns both sides finish is split by phase into three rows, time inside
   matched steps, different batches, and time outside steps, which sum to it.
 
