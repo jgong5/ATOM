@@ -89,7 +89,8 @@ Start from the template under `scripts/compass/spaces/` nearest the ask; cell X'
   side, `per_concurrency` is refused;
 - a budget of GPUs and nodes in place of shapes and counts: a `*-budget-*.json` template, filled
   as [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) says, with
-  `mooncake_store` one entry a prefill world and `margins` only where the user widens one;
+  `mooncake_store` one entry a prefill world, or a prefill layout whose chunks its world's
+  entry does not state, and `margins` only where the user widens one;
 - `backend` as the user chose it: left out for step linear laws, `step_roofline` for the
   roofline.
 

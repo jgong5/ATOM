@@ -164,7 +164,8 @@ real-run command. Copy its server command into blocks by these rules.
   laws pricing the Store's lookups and copies. Every point of the candidate runs
   with that file, each deployment starting its own Store at a port it draws, so
   the block gives the Store no address. A budget space's `common` may name one
-  entry a prefill world ([A budget search](#a-budget-search-budget)).
+  entry a prefill world or a prefill layout
+  ([A budget search](#a-budget-search-budget)).
 - **ATOM's in-process LMCache tier**, on a configuration whose instances offload
   through it (`ATOM_KV_OFFLOAD=lmcache`), is the block's `lmcache_offload`: the
   absolute path of the file holding the `lmcache_offload` entry that `compass run
@@ -678,15 +679,18 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   `dimensions`, `exclude`, a block's `deployment`, `topology` or
   `per_concurrency`, a `workload.select` other than `agentx`, and more GPUs
   than the nodes of the machine's device hold. `slo` may be left out.
-- **A Store entry a prefill world.** `common.mooncake_store` takes one path,
-  or an object from a prefill world to an entry's absolute path, such as
-  `{"1": ..., "2": ..., "4": ...}`. A prefill layout's world is 1 under
-  attention DP, else its TP, times its PP; each pair takes its world's
-  entry, which `OUT/candidates.json` names, and a world the object leaves
-  out gives its pairs none, so their start is refused as the Store's
-  [trap](#traps) says. Refused by name: an empty object, a key not a world
-  from 1, a relative path, an entry whose `world` is not its key, and the
-  object anywhere but a budget space's `common`.
+- **A Store entry a prefill world or layout.** `common.mooncake_store` takes
+  one path, or an object from a prefill world or a prefill layout's name to
+  an entry's absolute path, such as `{"1": ..., "2": ..., "4": ...,
+  "TP4": ...}`. A prefill layout's world is 1 under attention DP, else its
+  TP, times its PP. Each pair takes its prefill layout's entry, else its
+  world's, which `OUT/candidates.json` names; with neither it has none, so
+  its start is refused as the Store's [trap](#traps) says. A layout whose
+  ranks plan other chunks than its world's entry states takes an entry of
+  its own: the layouts planning one chunk form share one. Refused by name:
+  an empty object, a key neither a world from 1 nor a prefill layout's name
+  `--layouts` lists, a relative path, an entry whose `world` is not its
+  key's, and the object anywhere but a budget space's `common`.
 - **The layouts.** Each side's widths in ATOM's words: TP 1, 2, 4 or 8,
   attention TP or DP, MoE TP or EP, PP 1, 2, 4 or 8, on the prefill side PCP
   1, 2, 4 or 8, DCP over TP's divisors, and `ATOM_M3_INDEXER_CP=1`, an
