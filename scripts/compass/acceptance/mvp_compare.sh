@@ -45,13 +45,13 @@ run_in() { docker exec -w / "$gpu" "$@"; }
 run_in python3 -m pip uninstall -q -y compass-harness compass-sim
 run_in python3 -c 'import importlib.util as u, sys; sys.exit(u.find_spec("compass") is not None or u.find_spec("compass_harness") is not None)' ||
     { echo "mvp_compare: $gpu still imports compass" >&2; exit 92; }
-# Both servers take 262144 tokens; past the positions its rope covers, a real
+# Both servers take mvp_context tokens; past the positions its rope covers, a real
 # forward reads outside the rotary cache and faults the GPU.
 run_in python3 -c 'import json, sys
 c = json.load(open(sys.argv[1] + "/config.json"))
 r = c.get("rope_scaling") or {}
-sys.exit(r.get("factor", 1) * r.get("original_max_position_embeddings", c["max_position_embeddings"]) < 262144)' "$model" ||
-    { echo "mvp_compare: the rope in $model/config.json covers fewer than 262144 positions" >&2; exit 2; }
+sys.exit(r.get("factor", 1) * r.get("original_max_position_embeddings", c["max_position_embeddings"]) < int(sys.argv[2]))' "$model" "$mvp_context" ||
+    { echo "mvp_compare: the rope in $model/config.json covers fewer than $mvp_context positions" >&2; exit 2; }
 
 MVP_CONTAINER=$name OUT=$out/sim "$here/mvp.sh" "$engine" "$config"
 sim=$out/sim/run1/artifacts/profile_export_aiperf.json
@@ -66,19 +66,36 @@ head -n "${SESSIONS:-1}" "$TRACES" |
 docker cp -q "$sim" "$gpu:$work/sim.json"
 
 # The real run, in the container: ROOT ENGINE DIR MODEL WORK WAIT_S
-# DURATION_S WIDTH...; mvp.sh's, without the authority and the worker.
+# DURATION_S DP WIDTH...; mvp.sh's, without the authority and the worker.
 serve=$(
     cat <<'EOF'
 set -u
 . "$1/scripts/compass/_lib.sh"
 . "$1/scripts/compass/acceptance/mvp_serve.sh"
-engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7
-shift 7
+engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7 dp=$8
+shift 8
 mkdir "$dir" && cd "$dir"
 port=$(compass_held_port)
 mvp_server "$engine" "$model" "$port" "$@" >server.log 2>&1 &
 server=$!
 trap 'kill -- -$server >>kill.log 2>&1' EXIT
+# warm ADDRESS MODEL RANKS SECONDS: sends the server at ADDRESS three requests for
+# each of its RANKS DP ranks, which take them in turn. SGLang builds one attention
+# kernel at the first prefill of many tokens and one at the first of a single
+# token, as the repeated prompt leaves. The Triton kernels that copy the indices of
+# a prefill's KV slots build once for slots at an even place in the free list and
+# once at an odd one, where 65 prompt tokens and 9 new ones, the last without a
+# slot, put the second prompt. No chat prompt starts with these. A chat request
+# takes top_k and top_p from the model's generation_config.json, and the first to
+# set them loads PyTorch's sort, clamp, min, max, bitwise and scatter kernels:
+# these are the values of Qwen3-8B, the one model served here.
+warm() {
+    local word
+    for word in warm heat heat; do
+        curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$3]" -H "Content-Type: application/json" \
+            -d "{\"model\": \"$2\", \"prompt\": \"$(printf "$word %.0s" {1..64})\", \"max_tokens\": 9, \"top_k\": 20, \"top_p\": 0.95}" || return
+    done
+}
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
 for ((i = 0; i < wait_s; i++)); do
     grep -q "Application startup complete" server.log && break
@@ -86,6 +103,8 @@ for ((i = 0; i < wait_s; i++)); do
     sleep 1
 done
 grep -q "Application startup complete" server.log || { echo "mvp_compare: no server in $dir after $i s" >&2; exit 1; }
+[ "$engine" = vllm ] || warm "127.0.0.1:$port" "$model" "$dp" "$wait_s" >warm.log 2>&1 ||
+    { echo "mvp_compare: the warm-up failed, see warm.log and server.log in $dir" >&2; exit 1; }
 # The services aiperf starts must be children of its CLI process, which the
 # default start method of Python 3.14 (forkserver) breaks; compass-harness sets
 # fork in a simulated run.
@@ -102,7 +121,7 @@ EOF
 )
 rc=0
 docker exec -w / -e HIP_VISIBLE_DEVICES="$GPUS" "$gpu" bash -c "$serve" serve "$root" \
-    "$engine" "$work/run" "$model" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" "${width[@]}" || rc=$?
+    "$engine" "$work/run" "$model" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" "$dp" "${width[@]}" || rc=$?
 docker cp -q "$gpu:$work/run" "$out/real"
 [ $rc = 0 ] || { echo "mvp_compare: the real run exited $rc, see $out/real" >&2; exit $rc; }
 

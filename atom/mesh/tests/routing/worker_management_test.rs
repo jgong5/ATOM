@@ -27,10 +27,7 @@ mod worker_management_tests {
 
         let ctx = AppTestContext::new_with_config(
             config,
-            vec![
-                TestWorkerConfig::healthy(19900),
-                TestWorkerConfig::healthy(19901),
-            ],
+            vec![TestWorkerConfig::healthy(0), TestWorkerConfig::healthy(0)],
         )
         .await;
 
@@ -60,10 +57,7 @@ mod worker_management_tests {
 
         let ctx = AppTestContext::new_with_config(
             config,
-            vec![
-                TestWorkerConfig::healthy(19902),
-                TestWorkerConfig::healthy(19903),
-            ],
+            vec![TestWorkerConfig::healthy(0), TestWorkerConfig::healthy(0)],
         )
         .await;
 
@@ -103,8 +97,7 @@ mod worker_management_tests {
     async fn test_requests_during_worker_changes() {
         let config = TestRouterConfig::round_robin(3902);
 
-        let ctx =
-            AppTestContext::new_with_config(config, vec![TestWorkerConfig::healthy(19904)]).await;
+        let ctx = AppTestContext::new_with_config(config, vec![TestWorkerConfig::healthy(0)]).await;
 
         let app = ctx.create_app().await;
 

@@ -25,7 +25,9 @@ channel to each of the other. The router sends a request to both servers.
 A run file's ``load_balance_method`` names the DP controller's dispatch method.
 Under a load-aware one each rank's scheduler has a channel to the controller for
 the loads it publishes, quiet as the controller reads them only as it
-dispatches. `check_dispatch` refuses a server whose method is not the run's.
+dispatches. Of a prefill-decode run, the method is the decode server's: a
+prefill server's controller reads no loads. `check_dispatch` refuses a server
+whose method is not its side's.
 """
 
 from compass.core.clock.channels import FRONTEND, TRAFFIC, ChannelTable, check_hops
@@ -81,9 +83,10 @@ def schedulers(run: dict, side: str = "") -> list[str]:
     return [lp(name, side) for name in names]
 
 
-def load_aware(run: dict) -> bool:
-    """Whether the run's DP controller dispatches by the ranks' loads."""
-    return run.get("load_balance_method") in LOAD_AWARE
+def load_aware(run: dict, side: str = "") -> bool:
+    """Whether `side`'s DP controller dispatches by its ranks' loads, as a
+    prefill server's never does."""
+    return side != "P" and run.get("load_balance_method") in LOAD_AWARE
 
 
 def _server(run: dict, side: str = "") -> tuple[list[str], list]:
@@ -103,7 +106,7 @@ def _server(run: dict, side: str = "") -> tuple[list[str], list]:
         rows.append((scheduler, detokenizer, f"output#dp{r}", out_s, "inline"))
         # Aborts, control replies and health-check answers skip the detokenizer.
         rows.append((scheduler, frontend, f"reply#dp{r}", out_s, "inline"))
-        if load_aware(run):
+        if load_aware(run, side):
             rows.append((scheduler, intake, f"{LOAD}{r}", ipc_s, "inline"))
     return lps + ranks, rows
 
@@ -154,10 +157,11 @@ def channel_table(run: dict) -> ChannelTable:
             f"the run file's load_balance_method is {method}; the DP controller "
             f"dispatches only by {', '.join(DISPATCH_METHODS)}"
         )
-    if load_aware(run) and (pd or dp_width(run) == 1):
+    if load_aware(run) and dp_width(run, "D" if pd else "") == 1:
         raise ValueError(
-            f"the run file's load_balance_method is {method}: only a run of one "
-            "server at data_parallel_size 2 or more dispatches by the ranks' loads"
+            f"the run file's load_balance_method is {method}, and its "
+            f"{DP_WIDTHS['D'] if pd else 'data_parallel_size'} is 1: a server of "
+            "one DP rank has no DP controller to dispatch by the ranks' loads"
         )
     if not pd and (stated := [k for k in DP_WIDTHS.values() if k in run]):
         raise ValueError(

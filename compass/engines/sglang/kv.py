@@ -109,6 +109,12 @@ def check(run: dict) -> None:
             "--disaggregation-enable-kv-checksum digests the KV pages, and a "
             "simulated run holds none"
         )
+    policy = disagg.disaggregation_decode_allocation_policy
+    if policy != "early":
+        raise ValueError(
+            f"--disaggregation-decode-allocation-policy {policy}: the SGLang "
+            "adapter times a transfer whose decode pages are allocated early"
+        )
     if os.environ.get(CALL_LAW):
         raise ValueError(
             f"{CALL_LAW} is set: the SGLang adapter prices a KV write whole, not "

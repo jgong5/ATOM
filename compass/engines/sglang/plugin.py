@@ -13,7 +13,8 @@ socket and step on the input rank 0 broadcasts each pass, so they join its LP
 and hold no clock. The schedulers build the simulated worker (`runner.Worker`);
 the scheduler and the controller idle on their LP's clock. Under a load-aware
 dispatch method the ranks' loads reach the controller over SGLang's ZMQ
-transport, on channels, in place of its shared memory. A server of a
+transport, on channels, in place of its shared memory; a prefill server, whose
+controller reads no loads, keeps the shared memory. A server of a
 prefill-decode run takes the LPs of its side from ``--disaggregation-mode``, and
 its transfer backend's classes are `kv`'s: each scheduler takes the KV messages
 the clock released after each intake, and idles no later than its next write's
@@ -141,9 +142,6 @@ def _install() -> None:
         _controller_loop,
     )
     if topology.load_aware(run):
-        from sglang.srt.environ import envs
-
-        envs.SGLANG_LOAD_SNAPSHOT_USE_ZMQ.set(True)
         replace(LOADS + "ZmqLoadSnapshotWriter.__init__", _load_writer)
         replace(LOADS + "ZmqShmLoadSnapshotReader.__init__", _load_reader)
         replace(LOADS + "ZmqShmLoadSnapshotReader._poll", _poll_loads)
@@ -179,12 +177,19 @@ def _side(run: dict) -> str:
 def _publish(run: dict):
     """SGLang's `publish`, which each process calls once its settings are
     resolved. The main process, whose role is ``tokenizer``, calls it before it
-    starts any other, so `check_server` refuses there."""
+    starts any other, so `check_server` refuses there, and there a load-aware
+    run picks the server's load transport, which the others inherit: by side, as
+    a prefill server's ZMQ loads would go to a socket on no channel."""
 
     def publish(orig, *args, role: str, **kwargs):
         context = orig(*args, role=role, **kwargs)
         if role == "tokenizer":
             check_server(run)
+            if topology.load_aware(run):
+                from sglang.srt.environ import envs
+
+                on_channels = topology.load_aware(run, _side(run))
+                envs.SGLANG_LOAD_SNAPSHOT_USE_ZMQ.set(on_channels)
         return context
 
     return publish
@@ -309,11 +314,12 @@ def _scheduler(run: dict, port_args):
         port_args.detokenizer_ipc_name: f"output#dp{r}",
         port_args.tokenizer_ipc_name: f"reply#dp{r}",
     }
-    if topology.load_aware(run):
+    side = _side(run)
+    if topology.load_aware(run, side):
         from sglang.srt.managers.load_snapshot import _zmq_addr_for
 
         endpoints[_zmq_addr_for(port_args)] = f"{topology.LOAD}{r}"
-    return LpId(topology.schedulers(run, _side(run))[r]), endpoints
+    return LpId(topology.schedulers(run, side)[r]), endpoints
 
 
 def _detokenizer(run: dict, port_args):
@@ -380,7 +386,8 @@ def _load_reader(self, endpoint, shm_path, dp_size) -> None:
 def _publish_load(orig, self, force: bool = False):
     """`Scheduler.publish_load_snapshot`, raising where SGLang only logs that the
     rank's writer could not be built or its load not sent: the controller would
-    go on dispatching without it."""
+    go on dispatching without it. A prefill server's controller reads no loads."""
+    from sglang.srt.managers.load_snapshot import should_use_zmq
     from sglang.srt.runtime_context import get_parallel
 
     load = orig(self, force)
@@ -388,6 +395,7 @@ def _publish_load(orig, self, force: bool = False):
     # A load SGLang holds back to a later step leaves the writer's count above 0.
     if (
         load is None
+        and should_use_zmq()
         and not get_parallel().tp_rank
         and (writer is None or not writer.publish_counter)
     ):

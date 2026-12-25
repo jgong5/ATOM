@@ -127,6 +127,7 @@ def sgl(monkeypatch, tmp_path):
             disaggregation_mode="prefill",
             disaggregation_transfer_backend="mooncake",
             disaggregation_enable_kv_checksum=False,
+            disaggregation_decode_allocation_policy="early",
         ),
         serving=NS(skip_server_warmup=True),
         spec=NS(speculative_algorithm=None),
@@ -138,6 +139,7 @@ def sgl(monkeypatch, tmp_path):
     classes = "KVARGS MANAGER SENDER RECEIVER BOOTSTRAP_SERVER"
     release, health = NS(get=lambda: True), []
     ctx.health = health  # the values the health endpoint's flag is set to
+    ctx.use_zmq = []  # the values the load transport's flag is set to
     modules = {
         disagg + "base.conn": {f"BaseKV{b}": type(b, (), {}) for b in bases}
         | {
@@ -163,6 +165,7 @@ def sgl(monkeypatch, tmp_path):
                 SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=NS(get=lambda: BOOTSTRAP_S),
                 SGLANG_DISAGGREGATION_WAITING_TIMEOUT=NS(get=lambda: WAITING_S),
                 SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
+                SGLANG_LOAD_SNAPSHOT_USE_ZMQ=NS(set=ctx.use_zmq.append),
             )
         },
         srt
@@ -737,13 +740,30 @@ def _serve(sgl, run, server):
         setattr(context, name, value)
 
 
+LOADS = DP2 | {"load_balance_method": "total_requests"}
+
+
 @pytest.mark.parametrize(
-    "run, server",
+    "run, server, use_zmq",
     [
-        (PD, {}),
-        (PD, {"disaggregation_mode": "decode"}),
-        (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}),
-        (SINGLE, {"disaggregation_mode": "null"}),
+        (PD, {}, []),
+        (PD, {"disaggregation_mode": "decode"}, []),
+        (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}, []),
+        (
+            PD | LOADS,
+            {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"},
+            [False],
+        ),
+        (
+            PD | LOADS,
+            {
+                "disaggregation_mode": "decode",
+                "dp_size": 2,
+                "load_balance_method": "total_requests",
+            },
+            [True],
+        ),
+        (SINGLE, {"disaggregation_mode": "null"}, []),
         (
             SINGLE | DP2,
             {
@@ -751,6 +771,7 @@ def _serve(sgl, run, server):
                 "dp_size": 2,
                 "load_balance_method": "round_robin",
             },
+            [],
         ),
         (
             SINGLE | DP2 | {"load_balance_method": "total_tokens"},
@@ -759,12 +780,17 @@ def _serve(sgl, run, server):
                 "dp_size": 2,
                 "load_balance_method": "total_tokens",
             },
+            [True],
         ),
     ],
 )
-def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
+def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zmq):
     _serve(sgl, run, server)
+    assert sgl.use_zmq == []
     assert _publish(registered) == ("server_args", "tokenizer")
+    # The main process alone sets it: every other inherits its environment.
+    assert _publish(registered, "scheduler") == ("server_args", "scheduler")
+    assert sgl.use_zmq == use_zmq
 
 
 @pytest.mark.parametrize(
@@ -799,6 +825,27 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
                 "load_balance_method": "follow_bootstrap_room",
             },
             "--load-balance-method follow_bootstrap_room:",
+        ),
+        *(
+            (
+                DP2 | {"load_balance_method": stated},
+                {
+                    "dp_size": 2,
+                    "disaggregation_mode": "decode",
+                    "load_balance_method": method,
+                },
+                f"--load-balance-method {method}: .* is {stated},",
+            )
+            for stated, method in (
+                ("round_robin", "total_requests"),
+                ("total_requests", "round_robin"),
+                ("total_requests", "total_tokens"),
+            )
+        ),
+        (
+            LOADS,
+            {"dp_size": 2, "load_balance_method": "total_requests"},
+            "--load-balance-method total_requests: .*by follow_bootstrap_room",
         ),
         *(
             (
@@ -837,6 +884,17 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server):
             for name in ("fake", "nixl")
         ),
         ({}, {"disaggregation_enable_kv_checksum": True}, "-enable-kv-checksum"),
+        *(
+            (
+                {},
+                {
+                    "disaggregation_mode": mode,
+                    "disaggregation_decode_allocation_policy": "prefill_complete",
+                },
+                "--disaggregation-decode-allocation-policy prefill_complete:",
+            )
+            for mode in ("prefill", "decode")
+        ),
         ({"kv_link": None}, {}, "states no kv_link"),
         (
             _with(nic_bandwidth_bytes_per_s=1e10),
@@ -954,6 +1012,24 @@ def test_each_server_takes_the_lps_of_its_side(sgl):
     assert names == ["scheduler-dp1-P", "detokenizer-P", "controller-P"]
 
 
+@pytest.mark.parametrize(
+    "mode, loads", [("prefill", {}), ("decode", {"ipc://load": "load#dp1"})]
+)
+def test_only_a_decode_rank_names_its_load_channel(sgl, monkeypatch, mode, loads):
+    snapshot = NS(_zmq_addr_for=lambda port_args: "ipc://load")
+    monkeypatch.setitem(sys.modules, "sglang.srt.managers.load_snapshot", snapshot)
+    _serve(sgl, LOADS, {"disaggregation_mode": mode, "dp_size": 2})
+    sgl.parallel.dp_rank = 1
+    ports = NS(
+        scheduler_input_ipc_name="request",
+        detokenizer_ipc_name="output",
+        tokenizer_ipc_name="reply",
+    )
+    _, endpoints = plugin._scheduler(sgl.run, ports)
+    kinds = {name: f"{name}#dp1" for name in ("request", "output", "reply")}
+    assert endpoints == kinds | loads
+
+
 def test_the_table_has_both_servers_behind_the_router():
     table = topology.channel_table(RUN | {"prefill_data_parallel_size": 2})
     names = {c.name for lp in table.registry for c in table.channels_from(lp)}
@@ -987,6 +1063,20 @@ def test_the_table_has_both_servers_behind_the_router():
     request = "router->frontend-P:http"
     assert table.reacts("traffic->router:http", request)
     assert not table.reacts("frontend-D->router:stream", request)
+
+
+@pytest.mark.parametrize("method", ["total_requests", "total_tokens"])
+def test_only_the_decode_ranks_have_load_channels(method):
+    widths = dict.fromkeys(topology.DP_WIDTHS.values(), 2)
+    base = topology.channel_table(RUN | widths)
+    table = topology.channel_table(RUN | widths | {"load_balance_method": method})
+    names, others = (
+        {c.name for lp in t.registry for c in t.channels_from(lp)}
+        for t in (table, base)
+    )
+    loads = {f"scheduler-dp{r}-D->controller-D:load#dp{r}" for r in (0, 1)}
+    assert names == others | loads
+    assert {name for name in names if table.quiet(name)} == loads
 
 
 @pytest.mark.parametrize(

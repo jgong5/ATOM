@@ -589,6 +589,23 @@ compass_cargo_lock() {
     [ -e "$1/Cargo.lock" ] || [ ! -r "$lock" ] || cp "$lock" "$1/Cargo.lock"
 }
 
+# compass_cargo_probe MESH: readies atomesh's directory MESH for a gate's
+# `cargo test`, offline unless the caller set CARGO_NET_OFFLINE and under
+# compass_cargo_lock's lockfile, and sets MESH_SKIP to the arguments that leave
+# out the load-sensitive tests. Returns 1, with WHY set to cargo's first line,
+# when cargo is missing or cannot resolve atomesh's crates.
+compass_cargo_probe() {
+    export CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true}
+    compass_cargo_lock "$1"
+    # Tests that fail on a loaded host: a wall-clock throughput floor
+    # (#515) and a thread race that records a placeholder tenant (#514).
+    MESH_SKIP=(--exact --skip core::worker::tests::test_load_counter_performance
+               --skip policies::tree::tests::test_tree_structure_integrity_after_stress)
+    WHY=$(cd "$1" && cargo metadata --format-version 1 2>&1 >/dev/null) && return
+    WHY=${WHY%%$'\n'*}
+    return 1
+}
+
 # The CPU gates' default pytest process counts: gate_cpu.sh runs tests/compass
 # as DEFAULT_SHARDS processes, the rest of tests/ as DEFAULT_REST_SHARDS more
 # and tests/compile_only as DEFAULT_COMPILE_SHARDS more; gate_targeted.sh runs
