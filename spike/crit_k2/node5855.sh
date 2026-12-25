@@ -1,0 +1,38 @@
+#!/bin/bash
+# node5855.sh STAGE LANE:CPUS:SIBS:PLAN...: on an AAC node under jgong5/ATOM#5855's CPU-only lease, pinned to its CPUs
+# (the Slurm job's CPU_IDs, ~/agent_team/s5758/aac/lease_cpus.py). First #5758's spike/send_floor/setup.sh lays out
+# stage.sh's STAGE as tree N (default s5855) under #4921's node layout, K2's laws re-keyed to it (k2laws.sh) and its
+# router built, pinned to the first lane's CPUs and siblings. Then each lane, side by side: the node's token-ids store
+# (tok5758, when present) copied to one of the lane's own (TOKSTORE), and spike/crit_k2/PLAN run by #5758's lane.sh in
+# container xingjche_5855_LANE on CPUS, its siblings SIBS idle, detached. Runs go to RUNS = B/runs_5855.
+# Run it from a node-local copy (never from a file that may change while it runs). Log L/node5855.log.
+set -u
+STAGE=$1; shift
+B=/media/NVME/var/tmp/$USER/spk/4921 S=/tmp/xingjche_spk L=/media/NVME/var/tmp/$USER/s5855
+export N=${N:-s5855} RUNSD=5855
+T=$B/tree/$N/ATOM
+mkdir -p $L $B/runs_5855
+log() { echo "$(date -u +%FT%TZ) $*" | tee -a $L/node5855.log; }
+[ -e $S ] || ln -s /media/NVME/var/tmp/$USER/spk $S
+[ -d $B/in ] || { log "no #4921 inputs at $B/in on $(hostname -s)"; exit 1; }
+first=${1#*:}; c0=${first%%:*}; rest=${first#*:}; s0=${rest%%:*}
+if ! { [ -x $B/build/atomesh_$N ] && [ -d $T ] && [ -e $B/in_$N/laws/done ]; }; then
+  tar -xOf $STAGE/tree.tar ATOM/spike/send_floor/setup.sh > $L/setup_$N.sh
+  log "setup $N from $STAGE on $c0,$s0"
+  N=$N LAWS=spike/send_floor/k2laws.sh K2PKG=$HOME/agent_team/k2in/perzhang_k2_m31_1p1d_inputs \
+    taskset -c $c0,$s0 bash $L/setup_$N.sh $STAGE > $L/setup_$N.out 2>&1
+  log "setup rc=$?: $(tail -2 $L/setup_$N.out | tr '\n' ' ')"
+  [ -x $B/build/atomesh_$N ] && [ -e $B/in_$N/laws/done ] || { log "setup incomplete"; exit 1; }
+fi
+cd /tmp
+for spec in "$@"; do
+  IFS=: read -r ln c s plan <<< "$spec"
+  tok=$B/tok5855_$ln; rm -rf $tok; mkdir -p $tok/cc.token_ids
+  [ -d $B/tok5758/cc.token_ids ] && cp -a $B/tok5758/cc.token_ids/. $tok/cc.token_ids/
+  grep -v '^#' $T/spike/crit_k2/$plan > $B/runs_5855/plan_$ln.txt
+  log "lane $ln on $c (siblings $s idle): $(tr '\n' ';' < $B/runs_5855/plan_$ln.txt); store $(find $tok -type f | wc -l) files"
+  TOKSTORE=$S/4921/tok5855_$ln/cc.token_ids setsid nohup bash $T/spike/send_floor/lane.sh xingjche_5855_$ln $c $s \
+    $S/4921/runs_5855/plan_$ln.txt > $L/lane_$ln.out 2>&1 < /dev/null &
+done
+sleep 30
+log "lanes started: $(podman ps --format '{{.Names}}' | grep xingjche_5855_ | tr '\n' ' ')"
