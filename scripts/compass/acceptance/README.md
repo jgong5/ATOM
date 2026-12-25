@@ -142,11 +142,14 @@ makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
 `compass_harness` are uninstalled from it, so neither the engine nor aiperf
 loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
-sides differ only in the worker, the clock and SGLang's warm-up. The metrics are the ones
+sides differ only in the worker, the clock and the real server's warm-up. Both send the
+same prompts and session ids (`_lib.sh`'s `COMPASS_REAL_AIPERF`). The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a
 failed request on either side, fails the run.
 
-Before aiperf starts, the real SGLang server is warmed; the real vLLM server is not.
+Before aiperf starts, the real server is warmed. vLLM's takes its pair's prompts and
+check, below; past 131072 tokens of context its decode still builds a kernel in a
+measured request. SGLang's is warmed in passes.
 A pass sends three short prompts, two of them the same, and one of over 8192 tokens,
 each once per DP rank. They build SGLang's attention kernels (about two minutes in a
 new container) and the Triton kernels that copy KV slot indices, and load the kernel

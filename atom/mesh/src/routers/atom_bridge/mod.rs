@@ -562,10 +562,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_encoder_rendered_chat_keeps_the_fields_its_typed_body_drops() {
+        let mut pool_config = crate::config::RouterConfig::default();
+        pool_config.prepare_pool.queue_timeout_ms = pool_config.prepare_pool.prepare_timeout_ms;
         let pool = crate::core::prepare_pool::PreparePoolRuntime::new(
-            crate::config::RouterConfig::default()
-                .resolved_prepare_pool()
-                .unwrap(),
+            pool_config.resolved_prepare_pool().unwrap(),
         )
         .unwrap();
         let app = Arc::new(
