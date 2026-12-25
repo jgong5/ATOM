@@ -6,56 +6,93 @@
 Each CRIT.json is crit.py's for a traced K2P run at cbc774a235 (the tip 9527c3c3b0 with #5813); POINT names it (c64,
 c128, c160). Each measure's saving is the on-path seconds it takes out of that run's critical path, an upper bound:
 the path may move to work no measure removes. A measure's seconds come from `crit.py`'s on-path segments
-(`path_rs`, by phase, role and whether the hop's call was silent) and sample buckets (`stacks`, the clock-owner's
-busy samples in on-path LP work):
+(`path_rs`, by phase, role and whether the hop's call was idle) and sample buckets (`stacks`, the clock owner's
+busy samples in on-path LP work). Drafted measures, each behind a drafted issue, disjoint by construction:
 
-  get_price     the P head pricing Store gets over every ended span (bucket store_get_price; #5758's c160 profile)
+  get_price     Store get pricing over every ended span (bucket store_get_price, every role; #5758's c160 profile)
   kv_project    the KV-transfer projection left after #5813 (bucket kv_projection, every role)
-  store_model   the P head's Store master (bucket store_model; #5814)
-  logging       log records written on a clock owner's thread (bucket logging; ATOM's own logs)
-  silent        idle hops whole (a silent call that answered an NER: no message in, no send before the next
-                request), less the four buckets above inside them: an LP woken to raise its clock and nothing else,
-                which skipping a provably empty poll, wider lookahead or a promise makes unneeded
-  ca            the authority's serve and queue on the other hops
-  transport     the socket hops of the other hops, and settle waits
-  clock_lp      the LP side of each other call (bucket clock)
-Disjoint by construction, so they add. Structural, each an alternative to some of the above, not added to them:
-  pp_merge      the P pipeline (head and stages) as one process: transport, ca, settle waits, clock_lp and the PP
-                sends (bucket pp_send) of every P-pipeline hop, and the stages' idle hops whole (no stage LP of its
-                own to wake); the head's idle polls stay
-  pd_overlap    the decode side (D engine, D frontend) beside the prefill side, after every measure above: what is
-                left of D's on-path hops, hidden behind what is left of the rest, at most the smaller (its own column,
-                added to every measure above)
-  concurrency   every LP beside the others, after every measure above: the window's wall floors at the busiest
-                role's LP work (on the path or not, less the hot spots and its idle calls' work) or the
-                authority's serve, whichever is larger
+  store_model   the Store master's model (bucket store_model, every role; #5814)
+  logging       log records written on a clock owner's thread (bucket logging, every role; ATOM's own logs)
+  silent        idle hops whole (a call that answered an NER, released nothing and sent nothing before the next
+                request), less the four buckets above inside them: an LP woken to raise its clock and nothing else
+  pp_out        PP merge's part outside the measures above: the P pipeline's (head's and stages') working hops'
+                authority, sockets and settle waits, and their LP side of each call (bucket clock) and inter-stage
+                handoff (bucket pp_handoff: `_ipc_send`, `_ipc_receive`, `_ipc_free`). The stage's forward call to its
+                worker stays: one process keeps it.
 
-Each point's client wall today (POINTS: #5758's timed runs at c4d0c03241, the tip without #5813; c64 #5671's at
-3a0ae0034e) is split into the window's phases and the fixed client time outside it. #5813 takes WU5813 / PR5813 of
-each phase (#5841's K2P c256: warmup -19%, window wall per simulated s -14%), then each measure its fraction of the
-phase's wall in the traced run of REF[point]. Outside the window, `startup` (aiperf loading and building its dataset
-before warmup, about 105 s, as long in the real) and `tail` (profiling complete to the client's return) are listed
-apart: they change the client, not the simulator.
+No fix is drafted for the rest of the authority, socket and clock work (spec_rest: every other role's working hops'
+authority, sockets, settle waits and bucket clock). It is listed apart, and a reach that takes it is speculative.
+
+Bounds beside the serial measures, not added to them:
+  pp_merge      PP merge whole: pp_out and the stages' idle hops whole (no stage LP of its own to wake). It shares
+                the stages' idle hops with `silent` and its working-hop authority, sockets and clock with spec's
+                step; the handoff bucket it shares with nothing. The head's idle polls stay.
+  pd_overlap    the decode side (D engine, D frontend) beside the prefill side, after a set of serial measures: the
+                decode side's working hops whole less what those measures already took from them, hidden behind
+                what is left of the rest, at most the smaller of the two
+  concurrency   every LP beside the others: the window's wall floors at the busiest role's LP work (on the path or
+                not, less the hot spots and its idle calls' work) or the authority's serve, whichever is larger
+
+Each point's client wall today (POINTS) is split into the window's phases and the fixed client time outside it.
+#5813 takes WU5813 / PR5813 of each phase (#5841's K2P c256: warmup -19%, window wall per simulated s -14%), then
+each measure its fraction of the phase's wall in the traced run of REF[point]. c64 has no timed run at c4d0c03241:
+its first step is the traced run itself. Every wall here, today's, the traces' and the reals', is aiperf 0.12's
+workload; WORKLOAD_016 carries each point's reach to aiperf 0.16's (the tip's harness, #5788) by its request and
+input counts against the 0.12 reals (#5758's re-measure, first order).
 """
 
 import json
 import sys
 
 PHASES = ("warmup", "profiling")
-#: point: real client minutes (#823, spike/send_floor/real_k2.tsv), today's client wall s, window s, warmup s, source
+#: point: real client minutes (#823, spike/send_floor/real_k2.tsv), today's client wall s, window s, warmup s, and
+#: today's run: its source, tree, node and CPUs, lane clock and store (#5824's table; c64 #5692's)
 POINTS = {
     "c64": (
         19.2,
         1001.8,
         None,
         None,
-        "today: #5671 at 3a0ae0034e, no timing settings",
+        (
+            "#5692 K2_c64_r1 at 3a0ae0034e without the timing settings, gpu-45 0-15, 4,559 MHz; its first step is "
+            "the traced run itself, the timing settings, #5703 and #5813 together"
+        ),
     ),
-    "c120": (18.9, 1534.1, 1386.1, 358.1, "#5758 K2_c120_cold at c4d0c03241"),
-    "c128": (24.3, 1540.9, 1396.9, 332.2, "#5758 K2_c128_warm at c4d0c03241"),
-    "c140": (25.2, 1777.6, 1635.8, 398.8, "#5758 K2_c140_warm at c4d0c03241"),
-    "c160": (26.1, 2087.4, 1947.0, 492.8, "#5758 K2_c160_warm at c4d0c03241"),
-    "c256": (39.1, 1751.7, 1610.9, 904.4, "#5758 K2_c256_warm at c4d0c03241"),
+    "c120": (
+        18.9,
+        1534.1,
+        1386.1,
+        358.1,
+        "#5824 K2_c120_cold at c4d0c03241, gpu-55 0-15, 5,000 MHz, an empty store (no warm run); c128's shares",
+    ),
+    "c128": (
+        24.3,
+        1510.8,
+        1369.3,
+        329.6,
+        "#5824 K2_c128_warm2 at c4d0c03241, gpu-44 0-15, 4,827 MHz, warm (+14 store files)",
+    ),
+    "c140": (
+        25.2,
+        1884.3,
+        1740.8,
+        452.0,
+        "#5824 K2_c140_warm2 at c4d0c03241, gpu-44 64-79, 4,310 MHz, warm (+83); c160's shares",
+    ),
+    "c160": (
+        26.1,
+        2027.1,
+        1882.0,
+        470.8,
+        "#5824 K2_c160_warm2 at c4d0c03241, gpu-44 0-15, 4,655 MHz, warm (+70)",
+    ),
+    "c256": (
+        39.1,
+        1751.7,
+        1610.9,
+        904.4,
+        "#5824 K2_c256_warm at c4d0c03241, gpu-55 0-15, 5,003 MHz, warm (+13); c160's shares",
+    ),
 }
 REF = {
     "c64": "c64",
@@ -66,15 +103,22 @@ REF = {
     "c256": "c160",
 }
 WU5813, PR5813 = 0.19, 0.14
+#: aiperf 0.16's workload against the 0.12 reals, % (#5758, issuecomment-8068433224): requests, input tokens
+WORKLOAD_016 = {
+    "c120": (5.6, 7.3),
+    "c128": (6.2, 8.8),
+    "c140": (6.6, 7.5),
+    "c160": (11.2, 14.9),
+    "c256": (-21.5, -9.6),
+}
 MEASURES = (
     "get_price",
     "kv_project",
     "store_model",
     "logging",
     "silent",
-    "ca",
-    "transport",
-    "clock_lp",
+    "pp_out",
+    "spec_rest",
 )
 HOT = {
     "get_price": "store_get_price",
@@ -84,45 +128,65 @@ HOT = {
 }
 PIPE = ("P head", "P stage 1", "P stage 2", "P stage 3")
 DSIDE = ("D engine", "D frontend")
+COMM = ("ca_serve", "ca_queue", "transport", "msg_wait")
+DRAFTED = (
+    ("#5813", ()),
+    ("+ hot spots", ("get_price", "kv_project", "store_model")),
+    ("+ logging", ("logging",)),
+    ("+ idle calls", ("silent",)),
+    ("+ PP merge", ("pp_out",)),
+)
 
 
 def savings(J):
-    """{phase: {measure: on-path seconds}} and the structural bounds, from one crit.py JSON."""
+    """{phase: {measure or part: on-path seconds}} from one crit.py JSON; `d_taken` holds, per measure, what it
+    takes from the decode side's working hops, and `d_whole` those hops whole."""
     out = {}
     for ph in PHASES:
-        m = dict.fromkeys(MEASURES + ("pp_merge",), 0.0)
+        m = dict.fromkeys(
+            MEASURES
+            + ("pp_comm", "pp_clock", "pp_handoff", "pp_stage_idle", "d_whole"),
+            0.0,
+        )
+        d_taken = dict.fromkeys(MEASURES, 0.0)
         for key, v in J["stacks"].items():
             parts = key.split("|")
             if len(parts) != 3 or parts[1] != ph:
                 continue
-            role, silent = parts[0], parts[2] == "True"
+            role, idle = parts[0], parts[2] == "True"
             b = v["buckets_s"]
             for name, bk in HOT.items():
                 m[name] += b.get(bk, 0.0)
-            if silent:
+                if role in DSIDE and not idle:
+                    d_taken[name] += b.get(bk, 0.0)
+            if idle:
                 m["silent"] -= sum(b.get(bk, 0.0) for bk in HOT.values())
+            elif role in PIPE:
+                m["pp_clock"] += b.get("clock", 0.0)
+                m["pp_handoff"] += b.get("pp_handoff", 0.0)
             else:
-                m["clock_lp"] += b.get("clock", 0.0)
-            if role in PIPE and not (silent and role != "P head"):
-                m["pp_merge"] += b.get("clock", 0.0) + b.get("pp_send", 0.0)
+                m["spec_rest"] += b.get("clock", 0.0)
+                if role in DSIDE:
+                    d_taken["spec_rest"] += b.get("clock", 0.0)
         for key, seg in J["path_rs"].items():
-            p, role, silent = key.split("|")
+            p, role, idle = key.split("|")
             if p != ph:
                 continue
-            comm = (
-                seg["ca_serve"] + seg["ca_queue"] + seg["transport"] + seg["msg_wait"]
-            )
-            if role in PIPE:  # one process: no socket or authority between its parts
-                m["pp_merge"] += comm
-                if (
-                    silent == "True" and role != "P head"
-                ):  # and no stage of its own to wake
-                    m["pp_merge"] += seg["lp_work"]
-            if silent == "True":
+            comm = sum(seg[x] for x in COMM)
+            if idle == "True":
                 m["silent"] += sum(seg.values())
-                continue
-            m["ca"] += seg["ca_serve"] + seg["ca_queue"]
-            m["transport"] += seg["transport"] + seg["msg_wait"]
+                if role in PIPE and role != "P head":
+                    m["pp_stage_idle"] += sum(seg.values())
+            elif role in PIPE:
+                m["pp_comm"] += comm
+            else:
+                m["spec_rest"] += comm
+                if role in DSIDE:
+                    d_taken["spec_rest"] += comm
+                    m["d_whole"] += sum(seg.values())
+        m["pp_out"] = m["pp_comm"] + m["pp_clock"] + m["pp_handoff"]
+        m["pp_merge"] = m["pp_out"] + m["pp_stage_idle"]
+        m["d_taken"] = d_taken
         wall = J["wall"][ph]
         hot = {r: 0.0 for r in J["lp_total"][ph]}
         for key, v in J["stacks"].items():
@@ -134,7 +198,7 @@ def savings(J):
                 and parts[0] in hot
             ):
                 hot[parts[0]] += sum(v["buckets_s"].get(bk, 0.0) for bk in HOT.values())
-        # with the silent calls skipped as well, an LP's floor is its LP work after its other calls
+        # with the idle calls skipped as well, an LP's floor is its LP work less the hot spots and its idle calls'
         quiet = J.get("lp_silent", {}).get(ph, {})
         busiest = max(
             (
@@ -145,20 +209,17 @@ def savings(J):
         )
         floor = max(busiest[1], J["ca"]["busy"][ph])
         m["concurrency"] = max(0.0, wall - floor)
-        # the decode side beside the prefill side: what is left of D's hops once its idle ones go, hidden behind
-        # what is left of everything else, at most the smaller of the two
-        d_left = sum(
-            sum(seg.values())
-            for key, seg in J["path_rs"].items()
-            if key.split("|")[0] == ph
-            and key.split("|")[1] in DSIDE
-            and key.split("|")[2] == "False"
-        )
-        rest = wall - sum(m[x] for x in MEASURES) - d_left
-        m["pd_overlap"] = max(0.0, min(d_left, rest))
         m["_floor"] = (busiest[0], busiest[1], J["ca"]["busy"][ph])
+        m["wall"] = wall
         out[ph] = m
     return out
+
+
+def pd_overlap(m, done):
+    """The decode side beside the prefill side after the serial measures `done`, for one phase's savings `m`."""
+    d_left = m["d_whole"] - sum(m["d_taken"][x] for x in done)
+    rest = m["wall"] - sum(m[x] for x in done) - d_left
+    return max(0.0, min(d_left, rest))
 
 
 def calls_table(name, J):
@@ -210,24 +271,47 @@ def main(argv):
     for k, J in runs.items():
         calls_table(k, J)
     print(
-        "Measures: on-path seconds taken out (upper bound) and share of the phase's wall, per traced run"
+        "\nMeasures: on-path seconds taken out (upper bound) and share of the phase's wall, per traced run"
     )
     print(
-        f"{'measure':13s}"
+        f"{'measure':14s}"
         + "".join(f"{k + ' ' + ph[:4]:>20s}" for k in runs for ph in PHASES)
     )
-    for m in MEASURES + ("pp_merge", "pd_overlap", "concurrency"):
+    serial = tuple(x for _, add in DRAFTED for x in add)
+    rows = [(x, lambda m, x=x: m[x]) for x in serial] + [
+        ("= drafted", lambda m: sum(m[x] for x in serial)),
+        ("spec_rest", lambda m: m["spec_rest"]),
+        ("pp_merge", lambda m: m["pp_merge"]),
+        ("  pp_comm", lambda m: m["pp_comm"]),
+        ("  pp_clock", lambda m: m["pp_clock"]),
+        ("  pp_handoff", lambda m: m["pp_handoff"]),
+        ("  pp_stage_idle", lambda m: m["pp_stage_idle"]),
+        ("pd_overlap", lambda m: pd_overlap(m, serial)),
+        ("  d_whole", lambda m: m["d_whole"]),
+        ("  d_taken", lambda m: sum(m["d_taken"][x] for x in serial)),
+        ("concurrency", lambda m: m["concurrency"]),
+    ]
+    for name, f in rows:
         print(
-            f"{m:13s}"
+            f"{name:14s}"
             + "".join(
-                f"{S[k][ph][m]:10.1f} {S[k][ph][m] / runs[k]['wall'][ph]:8.1%}"
+                f"{f(S[k][ph]):10.1f} {f(S[k][ph]) / runs[k]['wall'][ph]:8.1%}"
                 for k in runs
                 for ph in PHASES
             )
         )
     print(
-        f"{'wall':13s}"
+        f"{'wall':14s}"
         + "".join(f"{runs[k]['wall'][ph]:10.1f} {'':8s}" for k in runs for ph in PHASES)
+    )
+    print(
+        "  pd_overlap and d_taken after the drafted measures; with spec_rest as well, the decode side's working"
+        " hops lose "
+        + ", ".join(
+            f"{k} {sum(S[k][ph]['d_taken'][x] for x in serial + ('spec_rest',)):.1f} s {ph[:4]}"
+            for k in runs
+            for ph in PHASES
+        )
     )
     for k in runs:
         for ph in PHASES:
@@ -240,76 +324,106 @@ def main(argv):
             f"  {k}: client pre-window (start-up) {W['warmup'] - W['client_start']:.1f} s, "
             f"post-window (tail) {W['client_end'] - W['end']:.1f} s"
         )
-    steps = (
-        ("#5813", ()),
-        ("+ hot spots", ("get_price", "kv_project", "store_model")),
-        ("+ logging", ("logging",)),
-        ("+ idle calls", ("silent",)),
-        ("+ ca, transport, clock", ("ca", "transport", "clock_lp")),
-    )
-    print(
-        "\nReal over simulated per point, client wall (today, then each step added; ** = reaches 2)"
-    )
-    print(
-        f"{'point':6s}{'real s':>8s}{'target':>8s}{'today':>14s}"
-        + "".join(f"{n:>22s}" for n, _ in steps)
-        + f"{'+ P/D overlap':>22s}{'all overlap':>22s}{'ref':>6s}"
-    )
 
-    def project(p, real_min, wall, win, wu, src, ref):
-        if ref not in runs:
-            return
-        J, s = runs[ref], S[ref]
-        real = real_min * 60
-        if win is None:
-            # no timed run at c4d0c03241: start from the traced run itself (#5813 already in), its own phases
-            # and client time outside the window
+    def phases(p, wall, win, wu, ref):
+        """Fixed client seconds outside the window and each phase's seconds after #5813."""
+        J = runs[ref]
+        if win is None:  # the traced run itself: #5813 already in
             W = J["window"]
             fixed = (W["warmup"] - W["client_start"]) + (W["client_end"] - W["end"])
-            ph = dict(J["wall"])
-            ph.pop("window", None)
-            src += f"; projected from the traced {ref} run ({fixed + sum(ph.values()):.0f} s client wall)"
-        else:
-            fixed = wall - win
-            ph = {"warmup": wu * (1 - WU5813), "profiling": (win - wu) * (1 - PR5813)}
-        cells, done = [], set()
-        for name, add in steps:
-            done |= set(add)
-            proj = fixed + sum(
-                ph[x] * (1 - sum(s[x][m] for m in done) / J["wall"][x]) for x in PHASES
-            )
-            cells.append(
-                f"{proj:9.0f} {real / proj:5.2f}{'**' if real / proj >= 2 else '  '}   "
-            )
-        pd = fixed + sum(
+            return fixed, {x: J["wall"][x] for x in PHASES}
+        return wall - win, {
+            "warmup": wu * (1 - WU5813),
+            "profiling": (win - wu) * (1 - PR5813),
+        }
+
+    def proj(fixed, ph, s, done, pd=False):
+        return fixed + sum(
             ph[x]
-            * (1 - (sum(s[x][m] for m in done) + s[x]["pd_overlap"]) / J["wall"][x])
+            * (
+                1
+                - (sum(s[x][m] for m in done) + (pd_overlap(s[x], done) if pd else 0))
+                / s[x]["wall"]
+            )
             for x in PHASES
         )
-        cells.append(f"{pd:9.0f} {real / pd:5.2f}{'**' if real / pd >= 2 else '  '}   ")
-        conc = fixed + sum(
-            ph[x] * (1 - s[x]["concurrency"] / J["wall"][x]) for x in PHASES
-        )
-        cells.append(
-            f"{conc:9.0f} {real / conc:5.2f}{'**' if real / conc >= 2 else '  '}   "
-        )
-        print(
-            f"{p:6s}{real:8.0f}{real / 2:8.0f}{wall:9.0f} {real / wall:4.2f}"
-            + "".join(f"{c:>22s}" for c in cells)
-            + f"{ref:>6s}"
-        )
-        print(f"{'':6s}fixed outside the window {fixed:.0f} s; source: {src}")
 
-    for p, (real_min, wall, win, wu, src) in POINTS.items():
-        project(p, real_min, wall, win, wu, src, REF[p])
+    def cell(real, sim):
+        return f"{sim:6.0f} {real / sim:4.2f}{'*' if real / sim >= 2 else ' '}"
+
+    def table(title, points):
+        print(f"\n{title}")
+        print(
+            f"{'point':6s}{'real s':>7s}{'target':>7s}{'today':>13s}"
+            + "".join(f"{n:>13s}" for n, _ in DRAFTED)
+            + f"{'+ P/D':>13s}   {'aiperf 0.16':>11s}   {'spec s':>7s}{'+ spec':>13s}{'+ P/D':>13s}"
+        )
+        for p, (real_min, wall, win, wu, src), ref in points:
+            if ref not in runs:
+                continue
+            s, real = S[ref], real_min * 60
+            fixed, ph = phases(p, wall, win, wu, ref)
+            cells, done = [], ()
+            for _, add in DRAFTED:
+                done = done + tuple(add)
+                cells.append(cell(real, proj(fixed, ph, s, done)))
+            drafted = proj(fixed, ph, s, done)
+            pd = proj(fixed, ph, s, done, pd=True)
+            cells.append(cell(real, pd))
+            w = WORKLOAD_016.get(p)
+            r16 = (
+                f"{real / drafted / (1 + max(w) / 100):4.2f}-{real / drafted / (1 + min(w) / 100):4.2f}"
+                if w
+                else f"{'-':>9s}"
+            )
+            spec = done + ("spec_rest",)
+            spec_s = drafted - proj(fixed, ph, s, spec)
+            print(
+                f"{p:6s}{real:7.0f}{real / 2:7.0f}{wall:7.0f} {real / wall:4.2f} "
+                + "".join(cells)
+                + f"   {r16:>11s}   {spec_s:7.0f}"
+                + cell(real, proj(fixed, ph, s, spec))
+                + cell(real, proj(fixed, ph, s, spec, pd=True))
+            )
+            short = real / 2 - drafted
+            print(
+                f"{'':6s}fixed outside the window {fixed:.0f} s; after the drafted measures "
+                + (
+                    f"short of 2 by {-short:.0f} s"
+                    if short < 0
+                    else f"{short:.0f} s under the target"
+                )
+                + f"; source: {src}; shares: traced {ref}"
+            )
+
     print(
-        "\nThe same, from each traced run's own client wall (cbc774a235, untimed, trace on, 44 socket 1)"
+        "\nReal over simulated per point, client wall, aiperf 0.12's workload (today, then each drafted measure"
+        " added; * = reaches 2). '+ P/D': the decode side beside the prefill side after the drafted measures."
+        " 'aiperf 0.16': the drafted reach carried to 0.16's workload by its input and request counts. 'spec s':"
+        " the authority, socket and clock seconds no drafted fix takes out (speculative), then the reach with them"
     )
+    table(
+        "From each point's timed run",
+        [(p, v, REF[p]) for p, v in POINTS.items()],
+    )
+    own = []
     for p in runs:
         if p in POINTS:
             W = runs[p]["window"]
-            own = W["client_end"] - W["client_start"]
-            project(p, POINTS[p][0], own, None, None, "its own traced run", p)
+            own.append(
+                (
+                    p,
+                    (
+                        POINTS[p][0],
+                        W["client_end"] - W["client_start"],
+                        None,
+                        None,
+                        "its own traced run (cbc774a235, untimed, trace on, gpu-44 socket 1)",
+                    ),
+                    p,
+                )
+            )
+    table("From each traced run's own client wall (#5813 already in)", own)
 
 
 if __name__ == "__main__":
