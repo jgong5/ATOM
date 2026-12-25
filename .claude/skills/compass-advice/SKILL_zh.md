@@ -66,7 +66,8 @@
 - recipe 里某个值随并发变化时，每个并发一个候选：一侧多于一个实例时，`per_concurrency` 会被拒绝；
 - 给定 GPU 和节点预算、不列形状和实例数时：用 `*-budget-*.json` 模板，按
   [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 填写，`mooncake_store` 每个 prefill
-  world 一个 entry，`margins` 只在用户要放宽某个 margin 时写；
+  world 一个 entry，chunk 与其 world 的 entry 不符的 prefill layout 按名字另给一个 entry，
+  `margins` 只在用户要放宽某个 margin 时写；
 - `backend` 按用户的选择写：用 step linear law 就不写，用 roofline 写 `step_roofline`。
 
 ## 第 2 步：检查
