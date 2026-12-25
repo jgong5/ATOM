@@ -105,6 +105,7 @@ import bisect
 import functools
 import itertools
 import json
+import os
 import re
 import statistics
 from pathlib import Path
@@ -139,6 +140,13 @@ TIMES_SHARE = 0.25
 LIMIT = 0.05
 #: The leaves a `PriceList` keeps the signatures of; past it, it forgets them.
 SIGNED = 1 << 14
+#: WHAT-IF (#5075): a query the fit declines, or one past its own T's measured
+#: context, reads the nearest measured lines that hold it (`PriceList._across`);
+#: 0 refuses it.
+ACROSS_ENV = "COMPASS_PRICE_ACROSS"
+#: How far off the line through its two neighbours, as a factor, a point of a
+#: context line may lie before `_across` leaves it out.
+OUTLIER = 2.0
 #: The dimensions a bound states by place, as `op_graph.OpGraphBackend._bound`
 #: lays them out: (phase, T, B, G, context, last, real, largest, rows).
 BOUND = (None, "T", "B", "G", "context")
@@ -646,6 +654,33 @@ def interpolate(points: dict, at: tuple, dims):
     return a + (b - a) * w, ka
 
 
+def _on_line(xs, ys, x) -> float:
+    """The value at `x`, inside `xs`' range, linear between its neighbours."""
+    j = bisect.bisect_left(xs, x)
+    if xs[j] == x:
+        return ys[j]
+    w = (x - xs[j - 1]) / (xs[j] - xs[j - 1])
+    return ys[j - 1] + (ys[j] - ys[j - 1]) * w
+
+
+def _sound(line: dict) -> tuple[list, list]:
+    """A line's coordinates in order and their ns, less each point a factor of
+    over `OUTLIER` off the line through its two neighbours, worst first."""
+    xs = sorted(line)
+    ys = [line[x] for x in xs]
+    while len(xs) > 2:
+        off = []
+        for i in range(1, len(xs) - 1):
+            w = (xs[i] - xs[i - 1]) / (xs[i + 1] - xs[i - 1])
+            y = ys[i - 1] + (ys[i + 1] - ys[i - 1]) * w
+            off.append(max(y / ys[i], ys[i] / y) if y > 0 and ys[i] > 0 else 1.0)
+        worst = max(range(len(off)), key=off.__getitem__)
+        if off[worst] <= OUTLIER:
+            break
+        del xs[worst + 1], ys[worst + 1]
+    return xs, ys
+
+
 def held_out(params) -> list[dict]:
     """Each point priced along each dimension by the other points of its line,
     where it has a neighbour on both sides and they are not both one away (a
@@ -770,6 +805,7 @@ class PriceList(CostSource):
         self._table = functools.cache(self._table)
         self._index = functools.cache(self._index)
         self._brackets = functools.cache(self._brackets)
+        self._lines = functools.cache(self._lines)
         # By leaf object, which each entry holds so its id names it alone
         self._signed: dict[int, tuple] = {}
 
@@ -902,8 +938,11 @@ class PriceList(CostSource):
         try:
             got = [self._at(name, e) for e in ends]
         except Declined as why:
-            return str(why)
+            ns = self._across(name, at)
+            return str(why) if ns is None else (ns, False, False)
         other = next((k for _, k in got if k != got[0][1]), None)
+        if other is not None and (ns := self._across(name, at)) is not None:
+            return ns, False, False
         if other is not None:
             first = next(
                 p for p in itertools.zip_longest(got[0][1], other) if p[0] != p[1]
@@ -915,6 +954,47 @@ class PriceList(CostSource):
         measured = at in points and top is None
         validated = not measured and top is None and self._validated(name, at)
         return got[0][0], measured, validated
+
+    def _across(self, name: str, at: tuple) -> float | None:
+        """WHAT-IF (#5075): the ns at `at` where the family declines it, off
+        its measured lines over context (`_lines`) at `at`'s other coordinates:
+        its own T's (a decode's mean's) line where that holds `at`'s context,
+        else linear between the nearest one either side that does. Kernels are
+        not compared. None where no two lines hold it. A price off the points
+        around it is within a median 6-14% beside a gap the fit declined and a
+        median 0.2-5% at a T left out whole; a refusal's roofline reads 70-80%
+        low on these leaves."""
+        dims = self.params["families"][name]["dims"]
+        if os.environ.get(ACROSS_ENV, "1") == "0" or dims[-1:] != ["context"]:
+            return None
+        i = next((i for i, d in enumerate(dims) if d in ("T", "mean")), None)
+        *rest, x = at
+        t = 0 if i is None else rest.pop(i)
+        lines = self._lines(name).get(tuple(rest), [])
+        j = bisect.bisect_left(lines, t, key=lambda n: n[0])
+        holds = lambda n: n[1][0] <= x <= n[1][-1]  # noqa: E731
+        above = next((n for n in lines[j:] if holds(n)), None)
+        if above is not None and above[0] == t:
+            return _on_line(*above[1:], x)
+        below = next((n for n in reversed(lines[:j]) if holds(n)), None)
+        if above is None or below is None:
+            return None
+        a, b = _on_line(*below[1:], x), _on_line(*above[1:], x)
+        return a + (b - a) * (t - below[0]) / (above[0] - below[0])
+
+    def _lines(self, name: str) -> dict[tuple, list]:
+        """By a family's coordinates less its T (its mean) and its context, its
+        lines over context, (T, contexts, ns), by T (`_sound`)."""
+        dims = self.params["families"][name]["dims"]
+        i = next((i for i, d in enumerate(dims) if d in ("T", "mean")), None)
+        held: dict = {}
+        for (*rest, x), (ns, _) in self._table(name)[0].items():
+            t = 0 if i is None else rest.pop(i)
+            held.setdefault(tuple(rest), {}).setdefault(t, {})[x] = ns
+        return {
+            rest: [(t, *_sound(by[t])) for t in sorted(by)]
+            for rest, by in held.items()
+        }
 
     def _table(self, name: str) -> tuple[dict, list]:
         """A family's points by coordinates, and each dimension's values."""
