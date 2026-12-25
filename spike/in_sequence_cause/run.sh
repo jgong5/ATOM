@@ -4,7 +4,8 @@
 # MEASURE_OPS_FLAGS` (shapes, --context, --drafter), DeepSeek-V4.1-Flash with Cell A v2's arguments as #5608's units,
 # into X/OUT (OUT.jsonl the spike's records, OUT/ measure ops' own output), the VAR=VALUE pairs in its environment
 # (GPU_MAX_HW_QUEUES=1: every stream on one hardware queue, as serving's side stream on its launch queue). A
-# scratch store X/Sx5880 of SD9's op graphs and readings (hard links of N/s9/SD9, never written there). HIP's queue
+# scratch store X/Sx5880 of the op graphs and readings #5608's units ran on (hard links of N/l5608/Sx, SD9's
+# store with its decode graphs, never written there). HIP's queue
 # log (AMD_LOG_LEVEL=3, mask QUEUE|CODE, as #5608's units) to X/OUT.hip/log. Pinned to CPUS (pin.sh), memory on
 # NUMA node MEM, nice 10, the whole run under one timeout. Log X/logs/NAME.log, last line "run5880 done rc=<rc>";
 # outputs copied to ~/oplevel/dsv41/5880/.
@@ -22,9 +23,9 @@ echo "$(date -u +%FT%TZ) start $NAME ROCR=$ROCR cpus=$CPUS mem=$MEM tree $SHA ou
 taskset -cp "$CPUS" $$ > /dev/null; renice -n 10 -p $$ > /dev/null
 bash $L/pin.sh $(ps -o pgid= -p $$ | tr -d ' ') "$CPUS" $NAME $LOG "run5880 done" &
 if [ ! -d $X/Sx5880 ]; then
-    [ -d $N/s9/SD9/op_graph ] || { echo "no SD9 store"; echo "run5880 done rc=2"; exit 2; }
+    [ -d $N/l5608/Sx/op_graph ] || { echo "no #5608 store"; echo "run5880 done rc=2"; exit 2; }
     mkdir -p $X/Sx5880.tmp
-    for k in $N/s9/SD9/*; do
+    for k in $N/l5608/Sx/*; do
         case ${k##*/} in op_measurement | price_list) ;; *) nice -n 10 cp -al $k $X/Sx5880.tmp/ ;; esac
     done
     mv $X/Sx5880.tmp $X/Sx5880
