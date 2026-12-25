@@ -125,6 +125,20 @@ stop() {
     kill ${pid[router]:-}
 } >>kill.log 2>&1
 trap stop EXIT
+# SGLang copies a prefill's inputs by a Triton kernel built for each kind of token
+# count, batch size (1, a multiple of 16, neither) and KV slot offset (even, odd) at
+# its first use. Which ones a warm-up meets depends on how requests batch, so all are
+# built here, into the disk cache the servers read.
+[ "$engine" != sglang ] || HIP_VISIBLE_DEVICES=${gpus[0]} python3 -c 'from itertools import product
+import torch
+from sglang.kernels.ops.memory.small_copy import try_small_copy
+def zeros(n): return torch.zeros(n, dtype=torch.int64, device="cuda")
+for tokens, batch, slot in product((1, 64, 65), (1, 2, 16), (0, 1)):
+    sizes = [tokens] * 3 + [batch] * 2
+    srcs = [zeros(n) for n in sizes]
+    srcs[2] = zeros(slot + tokens)[slot:]
+    assert try_small_copy([zeros(n) for n in sizes], srcs), (tokens, batch, slot)' >small_copy.log 2>&1 ||
+    { echo "mvp_compare: building SGLang's input-copy kernels failed, see small_copy.log in $dir" >&2; exit 1; }
 for i in "${!servers[@]}"; do
     s=${servers[i]} side=()
     mvp_width "$engine" "${@:i+1:1}"

@@ -146,6 +146,12 @@ tokens, one of a single new token (a repeated prompt), and copies that start at 
 even and at an odd place of its list of free KV slots. After 20 passes without them
 the run fails.
 
+For SGLang, alone or as a pair, the script first builds the Triton kernels that copy a
+prefill's inputs, before the real servers start, which then load them from the disk
+cache. SGLang needs one for each kind of token count, batch size and KV slot offset, and
+which ones the prompts above meet depends on how requests batch. A failed build fails
+the run and leaves its output in `real/small_copy.log`.
+
 `MODEL` is Qwen3-8B's directory with its weights. Its `config.json` must state
 a rope that covers the servers' 262144 tokens, such as YaRN at factor 8 over
 32768 positions (`"rope_scaling": {"rope_type": "yarn", "factor": 8.0,
