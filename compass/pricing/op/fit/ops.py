@@ -760,17 +760,23 @@ def context_lines(f: dict) -> dict[tuple, list]:
     }
 
 
-def across(lines: list, t, x, skip=None) -> tuple[float, tuple] | None:
+def across(
+    lines: list, t, x, skip=None, own=True, cross=True
+) -> tuple[float, tuple] | None:
     """The ns at `t` and context `x` off `lines` (`context_lines`, at one set
-    of other coordinates), kernels not compared: `t`'s own line where it holds
-    `x`, else linear along T between the nearest line either side that holds
-    it; and the lines read. None where no two lines hold it, or none
-    outside them: the measured range. `skip` leaves a T's line out."""
+    of other coordinates), kernels not compared: with `own`, `t`'s own line
+    where it holds `x`; else, with `cross`, linear along T between the
+    nearest other line either side that holds it; and the lines read. None
+    where no two lines hold it, or none outside them: the measured range.
+    `skip` leaves a T's line out."""
     j = bisect.bisect_left(lines, t, key=lambda n: n[0])
-    holds = lambda n: n[0] != skip and n[1][0] <= x <= n[1][-1]
+    mine = lines[j] if j < len(lines) and lines[j][0] == t != skip else None
+    if own and mine and mine[1][0] <= x <= mine[1][-1]:
+        return _on_line(mine[1], mine[2], x), (mine,)
+    if not cross:
+        return None
+    holds = lambda n: n[0] not in (skip, t) and n[1][0] <= x <= n[1][-1]
     above = next((n for n in lines[j:] if holds(n)), None)
-    if above is not None and above[0] == t:
-        return _on_line(above[1], above[2], x), (above,)
     below = next((n for n in reversed(lines[:j]) if holds(n)), None)
     if above is None or below is None:
         return None
@@ -831,18 +837,41 @@ def path_checks(params) -> dict:
     """By path past a family's own points, each kind's reads with its points
     held out and whether the list answers on that path: ``across``, each line
     of a T (a decode's mean) held out whole and read off the others
-    (`across`); ``rows``, each gathered row count of a prefill fused_moe_
+    (`across`); ``own``, each point between two of its line's that launched
+    other kernels, or inside a gap the fit declined, read off its own line
+    less it; ``rows``, each gathered row count of a prefill fused_moe_
     class held out and read along the rest (`along_rows`). A kind answers on
     a path when its reads' mean absolute error is at most `PATH_MEAN` and
     their net error at most `PATH_NET`; each lists its points read, those no
     lines held, and both errors."""
-    pairs: dict = {"across": {}, "rows": {}}
+    pairs: dict = {"across": {}, "own": {}, "rows": {}}
     for f in params["families"].values():
         lines, i = context_lines(f), _line_dim(f["dims"])
-        for (*rest, x), ns, _ in f["points"] if lines else ():
+        raw = {}
+        for (*rest, x), ns, kernels in f["points"] if lines else ():
             t = 0 if i is None else rest.pop(i)
-            got = across(lines[tuple(rest)], t, x, skip=t)
-            pairs["across"].setdefault(f["op"], []).append(got and (got[0], ns))
+            raw.setdefault((tuple(rest), t), {})[x] = ns, kernels
+        gaps = [
+            (tuple(r), lo, hi)
+            for d, r, lo, hi, _ in f.get("declined", ())
+            if d == "context"
+        ]
+        for (rest, t), line in raw.items():
+            for x, (ns, _) in line.items():
+                got = across(lines[rest], t, x, skip=t)
+                pairs["across"].setdefault(f["op"], []).append(got and (got[0], ns))
+            at = (*rest[:i], t, *rest[i:]) if i is not None else rest
+            xs = sorted(line)
+            for lo, x, hi in zip(
+                xs, xs[1:], xs[2:]
+            ):  # where a same-kernel read declines
+                gap = any(r == at and a < x < b for r, a, b in gaps)
+                if line[lo][1] == line[hi][1] and not gap:
+                    continue
+                sx, sy, _ = _sound({y: line[y][0] for y in xs if y != x})
+                got = _on_line(sx, sy, x) if sx[0] < x < sx[-1] else None
+                read = None if got is None else (got, line[x][0])
+                pairs["own"].setdefault(f["op"], []).append(read)
     for line in moe_lines(params["families"]).values():
         for n, ns, _ in line:
             got = along_rows(line, n, skip=n)
@@ -855,9 +884,10 @@ def path_checks(params) -> dict:
 
 def _verdict(read: list) -> dict:
     """A kind's held-out reads, each (priced, measured) ns or None where no
-    line held it: their count, those unread, their mean absolute and net
-    errors, and whether they meet the bar."""
-    got = [r for r in read if r]
+    line held it: their count, those unread or reading 0 ns, which no
+    relative error holds, their mean absolute and net errors, and whether
+    they meet the bar."""
+    got = [r for r in read if r and r[1] > 0]
     if not got:
         return {"points": len(read), "unread": len(read), "answers": False}
     mean = statistics.mean(abs(p / m - 1) for p, m in got)
@@ -894,7 +924,11 @@ class PriceList(CostSource):
     bounds it may have run at (`op_graph._ran_at_each`) takes the answer they
     all give, and is declined, naming them, where they differ. It also
     declines inside a gap the fit declined, and prefill rows whose cached
-    tokens from that mean to their max cross into another kernel. It takes
+    tokens from that mean to their max cross into another kernel, unless the
+    leaf's kind reads past its family's own points (`path_checks`): a prefill
+    `fused_moe_` along its gathered rows, then any kind off its own context
+    line or the lines around it, each where its held-out reads meet the bar.
+    It takes
     each item of a bound only where its answer reads it, so a caller can
     tell which items an answer read (`op_graph._Read`). An answer
     between points is validated when every line it interpolates along holds
@@ -996,8 +1030,10 @@ class PriceList(CostSource):
         elif dims[-1:] == ["context"] and bound[5] != at["context"]:
             top = bound[5]
         got = self._lookup(name, tuple(at[d] for d in dims), top)
-        if isinstance(got, str) and (rows := self._rows(kind, shape, sig)):
-            got = rows
+        if (isinstance(got, str) or getattr(got, "detail", "")) and (
+            rows := self._rows(kind, shape, sig)
+        ):
+            got = rows  # along its gathered rows before across kernels
         if isinstance(got, str):
             return self.refuse(f"{kind}: {got}")
         return self._term(kind, *got, getattr(got, "detail", ""))
@@ -1045,15 +1081,17 @@ class PriceList(CostSource):
         """The ns at `at` where its family declines it, off its measured lines
         over context at `at`'s other coordinates (`context_lines`, `across`),
         kernels not compared; None where no two lines hold it, or for a list
-        whose reads of the family's kind on that path miss the bar."""
+        whose reads of the family's kind on that path miss the bar: its own
+        line's (``own``) and the lines around it (``across``) each."""
         f = self.params["families"][name]
-        lines = self._answers("across", f.get("op")) and self._lines(name)
+        own, cross = (self._answers(p, f.get("op")) for p in ("own", "across"))
+        lines = (own or cross) and self._lines(name)
         if not lines:
             return None
         i = _line_dim(f["dims"])
         *rest, x = at
         t = 0 if i is None else rest.pop(i)
-        got = across(lines.get(tuple(rest), []), t, x)
+        got = across(lines.get(tuple(rest), []), t, x, own=own, cross=cross)
         if got is None:
             return None
         ns, read = got

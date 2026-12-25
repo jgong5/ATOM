@@ -17,10 +17,11 @@ FAMILY = "family"
 OP = "op"
 
 
-def _list(points, dims=("T", "B", "context"), declined=(), answers=True):
+def _list(points, dims=("T", "B", "context"), declined=(), answers=True, own=None):
     """A price list of one family whose points are {coordinates: us}, each
     launching the kernel its value names when it is a pair; `answers` says
-    whether its kind reads across kernels, None for a list fitted before."""
+    whether its kind reads across kernels, None for a list fitted before, and
+    `own` whether off its own line, as `answers` by default."""
     held = []
     for c, v in points.items():
         us, kernel = v if isinstance(v, tuple) else (v, "k")
@@ -29,7 +30,11 @@ def _list(points, dims=("T", "B", "context"), declined=(), answers=True):
     family |= {"declined": [list(d) for d in declined], "brackets": []}
     params = {"free": {}, "families": {FAMILY: family}}
     if answers is not None:
-        params["paths"] = {"across": {OP: {"points": 9, "answers": answers}}}
+        own = answers if own is None else own
+        params["paths"] = {
+            path: {OP: {"points": 9, "answers": ok}}
+            for path, ok in (("across", answers), ("own", own))
+        }
     return ops.PriceList(params)
 
 
@@ -190,3 +195,32 @@ def test_fit_leaves_out_a_point_reading_0_ns_whose_leaf_dispatched_kernels():
     (family,) = params["families"].values()
     assert [c[0] for c, _, _ in family["points"]] == [1000, 4000]
     assert params["left_out"][-1]["shape"] == "prefill T=2000 B=1"
+
+
+@pytest.mark.parametrize(
+    ("answers", "own", "us"), [(True, True, 15.0), (True, False, 13.0)]
+)
+def test_an_own_line_read_off_the_bar_reads_the_lines_around_it(answers, own, us):
+    points = {(8, 1, 0): (10.0, "a"), (8, 1, 1000): (20.0, "b")}
+    points |= {(t, 1, c): t + c / 100 for t in (4, 12) for c in (0, 1000)}
+    got = _list(points, answers=answers, own=own)._lookup(FAMILY, (8, 1, 500), None)
+    assert _us(got) == pytest.approx(us)
+    barred = _list(points, answers=False, own=False)._lookup(FAMILY, (8, 1, 500), None)
+    assert isinstance(barred, str)
+
+
+def test_path_checks_hold_out_an_own_line_read_where_kernels_change_along_it():
+    line = [
+        [[8, 1, c], 1000.0 + c, ["a" if c < 2000 else "b"]]
+        for c in (0, 1000, 2000, 3000)
+    ]
+    family = {"op": OP, "dims": ["T", "B", "context"], "points": line}
+    got = ops.path_checks({"families": {FAMILY: family}})["own"][OP]
+    assert got["points"] == 2 and got["unread"] == 0 and got["mean_error"] == 0
+    assert got["answers"] is True
+
+
+def test_a_0_ns_reading_holds_no_relative_error_and_stops_no_fit():
+    zeros = [((t, 1, 0), 0.0) for t in (100, 200, 300)]
+    got = ops.path_checks({"families": {FAMILY: _family(zeros)}})["across"][OP]
+    assert got == {"points": 3, "unread": 3, "answers": False}
