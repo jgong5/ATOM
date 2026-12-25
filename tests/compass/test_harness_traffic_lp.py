@@ -85,7 +85,7 @@ from compass_harness.controller import CompassSystemController
 from compass_harness.router import CompassCreditRouter, send_rank
 from compass_harness.scheduler import ClockPacedLoopScheduler
 from compass_harness.strategy import ClockPhaseRunner
-from compass_harness.timesource import ClockTimer
+from compass_harness.timesource import ClockTimer, SimTime
 from compass_harness.traffic_lp import (
     CONN_POOL_ENV,
     HTTP,
@@ -2399,11 +2399,12 @@ def _router_bus(monkeypatch, publish) -> None:
     comms = SimpleNamespace(
         create_pub_client=lambda a: SimpleNamespace(publish=publish)
     )
-    monkeypatch.setattr(
-        StickyCreditRouter,
-        "__init__",
-        lambda s, clock, **kw: s.__dict__.update(comms=comms, _clock=clock),
-    )
+
+    def init(self, clock, **kw):
+        assert clock is SimTime  # aiperf's own clock reads wall time
+        self.comms = comms
+
+    monkeypatch.setattr(StickyCreditRouter, "__init__", init)
     monkeypatch.setattr(CompassCreditRouter, "exception", lambda self, msg: None)
 
 
