@@ -60,6 +60,9 @@ set -uo pipefail
 # The verdict line carries its reason, for the reasons given above finish() in
 # gate_cpu.sh: it is the only line every pipe keeps.
 finish() {
+    [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
+    # A process the signal killed leaves its last output line unended.
+    [ -z "$STOP" ] || echo
     if [ "$1" -eq 0 ]; then
         printf 'GATE_GPU_RC=0 PASSED\n'
     else
@@ -67,6 +70,10 @@ finish() {
     fi
     exit "$1"
 }
+# On a SIGTERM to this shell alone the running tests end. On any SIGTERM no others
+# start. The trap only sets a flag, as gate_targeted.sh's does and says why.
+STOP=
+trap STOP=1 TERM
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 ROOT=$(compass_tree_root) || finish $? "the tree to measure could not be resolved; nothing was run"
@@ -332,6 +339,7 @@ COUT=$(mktemp)
 COMPASS_N=0 C_FAILED=0 C_ERRORS=0
 # compass_tests WHAT PYTEST_ARGS...: one pytest run, named WHAT in its banner.
 compass_tests() {
+    [ -z "$STOP" ] || { rm -f "$COUT"; finish 143; }
     local what=$1 log rc
     shift
     printf '===== %s on HIP_VISIBLE_DEVICES=%s =====\n' "$what" "$GPUS"
@@ -393,6 +401,7 @@ printf 'expected: %s passed = %s baseline + (%s - %s) tests/compass, %s - (%s - 
     "$EXPECT_PASSED" "$BASE_PASSED" "$COMPASS_N" "$BASE_COMPASS_TESTS" "$SCOPE" "$SKIP_N" "${BASE_LEFT_OUT:-0}" "$TREE_N"
 printf '\n'
 
+[ -z "$STOP" ] || { rm -f "$COUT"; finish 143; }
 OUT=$(mktemp)
 # -rfE, after "$@" so it wins even if a -r form slips past the refusal above.
 HIP_VISIBLE_DEVICES=${GPUS%%,*} python -m pytest tests/ --ignore=tests/plugin --ignore=tests/compass \

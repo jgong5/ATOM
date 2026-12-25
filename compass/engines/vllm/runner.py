@@ -34,14 +34,13 @@ from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
-from compass.cost.artifacts.naming import RankCoords, Topology, member_name
 from compass.cost.deployment import Deployment
 from compass.cost.memory import graph_pool
-from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
+from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.vllm import kv, project, walk
+from compass.engines.vllm import kv, memory, project, walk
 from compass.engines.vllm.topology import width
 
 logger = logging.getLogger("compass")
@@ -49,9 +48,6 @@ logger = logging.getLogger("compass")
 #: The kernel module vLLM's attention backend imports where a KV connector is
 #: configured. Its import reads the device.
 UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
-
-#: The run file's carried memory readings, as ATOM's run reads them.
-READINGS = "memory_readings"
 
 
 @dataclass(slots=True)
@@ -144,14 +140,13 @@ class Worker(WorkerBase):
     def get_kv_cache_layer_configs(self):
         return get_kv_cache_layer_configs(self.vllm_config)
 
-    def member(self) -> str:
-        """The readings member of this worker's rank."""
-        pc = self.parallel_config
-        dp, tp = width(self.run, kv.side(self.run)), pc.tensor_parallel_size
-        coords = RankCoords(
-            Topology(dp=dp, tp=tp), dp=pc.data_parallel_index, tp=self.rank
+    def extensible_kv_cache_unsupported_reason(self) -> None:
+        """Refuse the extensible KV cache, which vLLM asks a worker about only
+        where it is on, and which it turns off itself where a reason is given."""
+        raise ValueError(
+            "the extensible KV cache is sized after warmup, which the vLLM worker "
+            "does not simulate; serve with --no-enable-extensible-kv-cache"
         )
-        return member_name("readings", coords, "json")
 
     def determine_available_memory(self) -> int:
         """`kv_cache_memory_bytes` where it is set, else vLLM's request less the
@@ -159,21 +154,14 @@ class Worker(WorkerBase):
         for graphs."""
         if self.cache_config.kv_cache_memory_bytes:
             return self.cache_config.kv_cache_memory_bytes
-        entries = self.run.get(READINGS) or []
-        if len(entries) != 1:
-            raise ValueError(
-                f"the run file carries {len(entries)} {READINGS} entries; the "
-                "vLLM worker sizes its KV cache from exactly one, its deployment's"
-            )
-        member = self.member()
-        memory = MemoryReadings.from_member(
-            entries[0]["members"].get(member), f"{READINGS}[0] {member}"
-        )
+        dp = width(self.run, kv.side(self.run))
+        coords = memory.rank_coords(self.vllm_config, dp, self.rank)
+        held = memory.readings(self.run, self.vllm_config, coords, self.model)
         readings = device_readings(
             self.machine,
-            memory=memory,
+            memory=held,
             tp_width=self.parallel_config.tensor_parallel_size,
-            model=ModelTerms.from_tree(self.model, activations=memory.activations()),
+            model=ModelTerms.from_tree(self.model, activations=held.activations()),
             cudagraph_overhead=graph_pool.reserves(enforce_eager=True),
         )
         logger.info("%s", readings)

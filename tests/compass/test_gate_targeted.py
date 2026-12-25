@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-from test_gate_cpu_mesh import BUILD, CARGO, TARGETS, TIMED
+from test_gate_cpu_mesh import BUILD, CARGO, GATE, GROUP, STOPS, TARGETS, TIMED
 from test_gate_gpu_driver_run import ROUTER
 from test_gate_gpu_verdict_through_pipe import _torch
 
@@ -854,7 +854,7 @@ PROBE = "true metadata --format-version 1"
 SKIPS = TARGETS[TARGETS.index(" -- ") :]
 
 
-def _mesh(tree, *changed, metadata=0, test=0):
+def _mesh(tree, *changed, metadata=0, test=0, stand_in=CARGO, session=False):
     """Run the gate for `changed` on `tree` with an atom/mesh and a stand-in
     cargo; the run and what the stand-in was called with."""
     for name in (LOADS, ROUTING, EXT_PROC):
@@ -862,10 +862,11 @@ def _mesh(tree, *changed, metadata=0, test=0):
         (tree / name).write_text("")
     cargo = tree.parent / "bin" / "cargo"
     cargo.parent.mkdir()
-    cargo.write_text(CARGO.format(metadata=metadata, test=test))
+    cargo.write_text(stand_in.format(metadata=metadata, test=test))
     cargo.chmod(0o755)
     out = _run(
         tree,
+        session=session,
         COMPASS_CHANGED_FILES=_changed(tree, *changed),
         PATH=os.pathsep.join(
             [str(cargo.parent), os.path.dirname(sys.executable), os.environ["PATH"]]
@@ -990,3 +991,14 @@ def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
     find.chmod(0o755)
     path = [str(tree), os.path.dirname(sys.executable), os.environ["PATH"]]
     _stopped(tree, "kill", PATH=os.pathsep.join(path))
+
+
+@pytest.mark.parametrize("to", [GROUP, GATE], ids=["group", "gate"])
+def test_a_sigterm_while_cargo_runs_prints_the_verdict_and_starts_no_test(tree, to):
+    (tree / "tests" / "test_ok.py").write_text("open('started', 'x').close()\n")
+    stand_in = STOPS.format(when="test", n=1, to=to)
+    out, pids = _mesh(tree, LOADS, "tests/test_ok.py", stand_in=stand_in, session=True)
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert out.stdout.splitlines()[-1].startswith("GATE_TARGETED_RC=143 NOT PASSED")
+    assert not (tree / "started").exists(), out.stdout
+    assert len(pids) == 1, pids

@@ -13,6 +13,7 @@ real crate, so it needs cargo, offline, and skips without it.
 
 import shutil
 from itertools import pairwise
+from pathlib import Path
 
 import pytest
 from test_gate_cpu_verdict_through_pipe import BLIND, _run, _tree
@@ -162,6 +163,55 @@ def test_cargo_test_runs_while_a_pytest_process_does(tmp_path):
     assert "pytest: rc=0" in out.stdout, out.stdout + out.stderr
     assert log.read_text().split() == ["start", "pytest", "end"], log.read_text()
     assert "== atom/mesh, cargo test: rc=0" in out.stdout, out.stdout
+
+
+# A stand-in that logs its process id and, once {n} are logged, signals {to}.
+STOPS = """#!/bin/sh
+[ "$1" = {when} ] || exit 0
+echo $$ >> "$0.log"
+for i in $(seq 300); do [ $(wc -l < "$0.log") -ge {n} ] && break; sleep 0.1; done
+sleep 1
+kill -s TERM {to}
+sleep 1
+"""
+GROUP = "0"
+GATE = "$(ps -o sid= $$)"  # a gate that leads its session
+SLOW = """import os, time
+def test_slow():
+    with open({log!r}, "a") as f:
+        f.write(f"{{os.getpid()}}\\n")
+    time.sleep({s})
+"""
+
+
+@pytest.mark.parametrize(
+    "when, n, to, s",
+    [("test", 3, GROUP, 6), ("test", 3, GATE, 0), ("metadata", 1, GATE, 0)],
+    ids=["group", "gate", "gate-before-pytest"],
+)
+def test_a_sigterm_ends_the_gate_on_its_verdict_with_nothing_left(
+    tmp_path, when, n, to, s
+):
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    (root / "atom" / "mesh").mkdir(parents=True)
+    (root / "atom" / "mesh" / "Cargo.toml").write_text("")
+    cargo = tmp_path / "bin" / "cargo"
+    cargo.parent.mkdir()
+    cargo.write_text(STOPS.format(when=when, n=n, to=to))
+    cargo.chmod(0o755)
+    log = cargo.with_suffix(".log")
+    # The gate runs test_ok.py in front and test_long.py, a shard, behind it.
+    (root / "tests" / "compass").mkdir()
+    (root / "tests" / "test_ok.py").write_text(SLOW.format(log=str(log), s=s))
+    long = root / "tests" / "compass" / "test_long.py"
+    long.write_text(SLOW.format(log=str(log), s=6))
+    out = _run(root, f"PATH={cargo.parent}:$PATH exec {{gate}}", session=True)
+    pids = log.read_text().split()
+    left = [pid for pid in pids if Path("/proc", pid).exists()]
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert out.stdout.splitlines()[-1].startswith("GATE_CPU_RC=143 NOT PASSED -- ")
+    assert out.stdout.count("GATE_CPU_RC=") == 1, out.stdout
+    assert len(pids) == n and not left, (pids, left)
 
 
 # A crate whose build script runs `cargo --version` from the crate's directory,

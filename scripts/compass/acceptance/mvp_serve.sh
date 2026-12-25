@@ -34,7 +34,7 @@ mvp_server() {
     shift 3
     if [ "$engine" = vllm ]; then
         VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 exec setsid vllm serve "$model" --host 127.0.0.1 --port "$port" \
-            --enforce-eager --max-model-len "$mvp_context" "$@"
+            --enforce-eager --no-enable-extensible-kv-cache --max-model-len "$mvp_context" "$@"
     else
         SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 exec setsid \
             python3 -m sglang.launch_server --model-path "$model" --host 127.0.0.1 --port "$port" \

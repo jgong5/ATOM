@@ -193,6 +193,7 @@ _STARTUP = "runs at startup, before the simulated window"
 _INTO_A_SET = "every member goes into a set or a dict lookup; no order survives"
 _INTS = "ints and bools, whose hash is unseeded, so every process reads one order"
 _ONE = "read only when the set holds one member"
+_JOINS = "waits for every future in it; no order survives"
 
 #: Ordered set reads in ATOM's core where the order cannot matter, by site:
 #: (file, the innermost def or class holding the reads) -> (reason, how many
@@ -213,20 +214,20 @@ _KEPT = (
      _REPLACED_TRANSFER, 1),
     ("atom/kv_transfer/disaggregation/pp_kv_aggregator.py", "ingest", _INTO_A_SET, 9),
     ("atom/kv_transfer/disaggregation/types.py", "__repr__", "log text", 7),
-    ("atom/kv_transfer/offload/_offload_common.py", "process_completions", _REPLACED_TRANSFER, 4),
-    ("atom/kv_transfer/offload/_offload_common.py", "wait_for_requests", _REPLACED_TRANSFER, 1),
+    ("atom/kv_transfer/offload/_offload_common.py", "wait_for_requests", _JOINS, 1),
     ("atom/kv_transfer/offload/chunked_scheduler.py", "build_connector_meta",
-     _REPLACED_TRANSFER, 1),
-    ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "get_finished", _REPLACED_TRANSFER, 4),
+     "drops each id's lookup answer; no order survives", 1),
+    ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "get_finished",
+     "DeepSeek-V4's offload layout, which a simulated run refuses", 4),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/connector.py", "_arm_joint_loads",
-     _REPLACED_TRANSFER, 1),
+     "files each park under its own key; no order survives", 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/connector.py", "get_finished",
-     _REPLACED_TRANSFER, 1),
+     _INTO_A_SET, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/connector.py", "_refresh_save_stall",
-     _REPLACED_TRANSFER, 2),
-    ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "drain", _REPLACED_TRANSFER, 1),
+     "stamps new saves with one time and drops settled ones; only the oldest is read", 2),
+    ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "drain", _JOINS, 1),
     ("atom/kv_transfer/offload/mp/scheduler.py", "_enforce_transfer_deadlines",
-     _REPLACED_TRANSFER, 1),
+     "stops the engine on any overdue transfer; which one is error text", 1),
     ("atom/model_engine/block_manager.py", "deallocate_partial", _INTS, 1),
     ("atom/model_engine/block_manager.py", "_adopt_shipped_chain", "all() over " + _INTS, 1),
     ("atom/model_engine/capabilities.py", "from_workers", _ONE, 1),
@@ -293,10 +294,8 @@ _KEPT = (
     ("atom/kv_transfer/disaggregation/pd_admission.py", "commit",
      "block ids into a dict of counts; " + _INTS, 1),
     ("atom/kv_transfer/offload/mooncake_store/async_lookup.py", "pump",
-     _REPLACED_TRANSFER, 1),
+     "files each answer under its own request id; no order survives", 1),
     ("atom/model_engine/early_load.py", "prune", _INTO_A_SET, 1),
-    ("atom/model_engine/state_offload.py", "take_touches",
-     "the state-cache offload tier, which a simulated run refuses", 1),
     ("atom/model_ops/fused_moe/sp_mega_moe.py", "_plan", _ONE, 1),
     ("atom/model_loader/weight_cache/client.py", "drop",
      "deletes each from a dict; " + _STARTUP, 1),

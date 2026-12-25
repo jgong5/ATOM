@@ -28,7 +28,7 @@ The authority starts first, over this adapter's topology:
 Then vLLM serves in the same environment, on the simulated worker:
 
     vllm serve Qwen/Qwen3-8B --worker-cls compass.engines.vllm.runner.Worker \
-        --enforce-eager
+        --enforce-eager --no-enable-extensible-kv-cache
 
 A trace longer than the model's context, 40960 tokens for Qwen3-8B, also
 takes `--max-model-len` with `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`.
@@ -53,8 +53,9 @@ renderer's tokenizer as the server starts serving. An empty input queue is an en
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
-sizes the KV cache from the run file's one `memory_readings` entry, its rank's
-member, by vLLM's own arithmetic: `gpu_memory_utilization` of the device's
+sizes the KV cache from its rank's member of the run file's `memory_readings` entry
+whose key is this deployment's ([Memory readings](#memory-readings)), by vLLM's own
+arithmetic: `gpu_memory_utilization` of the device's
 memory, less the readings' `peak_torch` and `non_torch`, or
 `--kv-cache-memory-bytes` where set. Each step is priced by the step roofline
 (`walk.py` reads the model's modules, `project.py` the scheduler output's rows);
@@ -69,7 +70,9 @@ its container's `/dev/shm` holds more than docker's 64 MiB default
 
 The worker serves an eager engine over one pipeline stage with no drafter,
 priced by the step roofline alone, one instance or a prefill and a decode one, and
-refuses any other: PP above 1, CUDA graphs, speculative decoding, a run file whose
+refuses any other: PP above 1, CUDA graphs, speculative decoding, the extensible KV cache
+(vLLM's default on ROCm, turned off by `--no-enable-extensible-kv-cache`), readings
+measured on another deployment, named by the fields that differ, a run file whose
 backend is priced from a profile, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
@@ -79,6 +82,44 @@ lockstep waves, which the topology does not declare), `--kv-offloading-size` (no
 offload is priced), the send floor, and a `host` entry the renderer's jobs would not
 charge: a list of them, a key other than `key` and `tokenizer`, or an `encode_batch` or
 `segment` term.
+
+## Memory readings
+
+    python -m compass.engines.vllm.measure --gpu 0 --out DIR -- MODEL \
+        --enforce-eager --no-enable-extensible-kv-cache
+
+starts `vllm serve` with the arguments after `--` on the rocm-smi GPUs `--gpu` lists,
+one a rank, stops it once it serves, and writes `DIR/readings.json`: the `key` and
+the `members`, one a rank, that a run file's `memory_readings` entry holds. A member
+splits the memory profile vLLM sized its KV cache from; its terms, with the model's
+weights and buffers, sum to what vLLM took off its request. The command refuses a GPU
+another process holds memory of, before the start or after it, a KV cache size vLLM did
+not profile (`--kv-cache-memory-bytes`, a startup plan, its ROCm fallback), and the
+extensible KV cache.
+
+The command and the simulated worker also refuse, by name, a start with any vLLM
+setting off its default that the key does not hold and that `READ_OR_IDLE` of
+`memory.py` does not list as leaving the profile alone: `--enable-prompt-embeds`,
+`--enable-lora`, a quantization or a compiled model without graphs, for example. A
+setting a later vLLM adds is refused until it is listed. The `VLLM_*` environment
+variables are not checked.
+
+The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
+batch and block settings and attention backend, the device, its PTL state and the ROCm,
+aiter, RCCL and torch versions. A run takes the entry whose key equals its own, so its
+`machine` names that stack too. Under a KV connector vLLM picks another attention
+backend: readings for a prefill or decode server are measured with
+`--attention-backend ROCM_AITER_UNIFIED_ATTN`.
+
+The command reads the cards through `rocm-smi`, which the pinned image does not ship;
+a start's container mounts the host's ROCm and links its `rocm-smi` on `PATH`.
+
+`scripts/compass/acceptance/mvp_vllm/` holds the readings `mvp.sh vllm` serves with, of
+Qwen3-8B at 262144 tokens on one MI308X a rank. Their `config.json`, sha256
+`98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803`, is the published one
+through
+
+    jq '.rope_scaling = {"rope_type":"yarn","factor":8.0,"original_max_position_embeddings":32768}'
 
 ## Prefill-decode
 
