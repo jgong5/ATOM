@@ -229,8 +229,7 @@ else
     need=(MODEL TRACES HARNESS_PYTHON)
 fi
 for v in "${need[@]}"; do [[ -n ${!v-} ]] || bad "$v is not set"; done
-# The agentx scenario's defaults, as flags on the base scenario: the scenario
-# itself arrived in a later agentx-harness than the one compass-harness pins.
+# The agentx scenario's defaults, as flags on the base scenario.
 agentx_args=()
 if ((agentx)); then
     last=$(awk 'END {print NR - 1}' "$TRACES") || fail "traces: cannot read $TRACES"
@@ -446,7 +445,8 @@ args=(--endpoint-type chat --custom-dataset-type weka_trace
 
 # Each request carries X-Session-ID, as the nightly's agentic cell sends it, or
 # in its place the Dynamo session header where the arm sets it, as ATOM's DP
-# submissions do, which workload.json then names. The raw records
+# submissions do, which workload.json then names. X-Session-Affinity is off:
+# atomesh keys a session on it too, and no graded cell sent it. The raw records
 # leave out each request's payload, its prompt, and are compressed once the
 # export is written. aiperf runs as a job, so that any exit of this script,
 # a SIGTERM's included, stops it. Its graceful stop is SIGINT, which a
@@ -461,6 +461,7 @@ default_int='import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL
 trap 'set +e; kill -TERM $(jobs -p) 2>/dev/null; wait' EXIT
 (cd "$OUT/client" && unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE &&
     AIPERF_DATASET_MMAP_BASE_PATH=$OUT/client AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=$session \
+    AIPERF_HTTP_X_SESSION_AFFINITY_FROM_CORRELATION_ID=false \
     AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec python3 -c "$default_int" "$HARNESS_PYTHON" "${aiperf[@]}" \
     profile --url "${url#http://}" --model "$MODEL" --tokenizer "$MODEL" \
     --input-file "$OUT/client/traces" --artifact-dir "$OUT/artifacts" "${scrape[@]}" \

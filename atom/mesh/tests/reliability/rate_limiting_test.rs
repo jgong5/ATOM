@@ -133,7 +133,9 @@ mod rate_limiting_tests {
     /// Test unlimited concurrent requests when set to 0
     #[tokio::test]
     async fn test_unlimited_concurrent_requests() {
-        let config = TestRouterConfig::with_concurrency(3402, 0); // Unlimited
+        let mut config = TestRouterConfig::with_concurrency(3402, 0); // Unlimited
+        // The router queues 10 requests per preparation thread, too few for 20 on one CPU
+        config.prepare_pool.queue_capacity = Some(20);
 
         let ctx =
             AppTestContext::new_with_config(config, vec![TestWorkerConfig::slow(19302, 10)]).await;

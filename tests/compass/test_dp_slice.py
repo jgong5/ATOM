@@ -41,6 +41,7 @@ from test_vertical_slice import (
 
 from atom.utils import CpuGpuBuffer
 from atom.utils.distributed import utils
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.core.carriers import tracestate_with
 from compass.core.clock import NER, LpId
@@ -283,7 +284,9 @@ def test_each_dp_rank_joins_the_engine_lp_as_its_own_member(monkeypatch, tmp_pat
         monkeypatch.setattr(torch.distributed, name, getattr(torch.distributed, name))
     joined = []
     monkeypatch.setattr(
-        compass_run, "connect", lambda lp, endpoint, member: joined.append((lp, member))
+        clock_transport,
+        "connect",
+        lambda lp, endpoint, member: joined.append((lp, member)),
     )
     with compass_run.engine(_deployment(dp=2, rank=1)):
         pass

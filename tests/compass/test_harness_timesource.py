@@ -29,7 +29,7 @@ def _missing() -> str | None:
 
 if _why := _missing():
     pytest.skip(
-        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        f"needs agentx-harness 7e1332c4 and compass-harness: {_why}",
         allow_module_level=True,
     )
 
@@ -38,13 +38,22 @@ from aiperf.plugin import plugins  # noqa: F401  plugin discovery, as in aiperf
 # isort: split
 import aiperf.cli_runner
 from aiperf.common.enums import CreditPhase
+from aiperf.common.models.record_models import ProfileMetricDurationCoverage
 from aiperf.credit.structs import TurnToSend
 from aiperf.plugin.enums import TimingMode
+from aiperf.records.records_manager import RecordsManager
 from aiperf.timing import phase_orchestrator
 from aiperf.timing.config import CreditPhaseConfig
 from aiperf.timing.trajectory_source import TrajectorySource
+from aiperf.workers.worker import Worker
 from compass_harness.scheduler import ClockPacedLoopScheduler
-from compass_harness.timesource import EPOCH_NS, ClockAsyncio, ClockTimer, sim_ns
+from compass_harness.timesource import (
+    EPOCH_NS,
+    ClockAsyncio,
+    ClockTimer,
+    SimTime,
+    sim_ns,
+)
 from compass_harness.traffic_lp import TrafficLP
 
 DURATION = 1800.0
@@ -108,7 +117,7 @@ def _runner(*, system_cap=None, **phase):
         config=config,
         conversation_source=source,
         phase_publisher=AsyncMock(),
-        credit_router=MagicMock(),
+        credit_router=MagicMock(clock=SimTime),
         concurrency_manager=MagicMock(),
         cancellation_policy=MagicMock(),
         callback_handler=MagicMock(),
@@ -293,7 +302,7 @@ def _one_credit_unreturned(runner) -> None:
     """One credit sent and never returned, so the grace wait times out and
     aiperf cancels it."""
     runner._credit_router = AsyncMock()
-    runner._concurrency_manager.release_stuck_slots.return_value = (0, 0)
+    runner._concurrency_manager.release_stuck_slots.return_value = (0, 0, 0)
     runner._lifecycle.start()
     runner._progress.increment_sent(TurnToSend("c", "x", 0, 2))
     runner._lifecycle.mark_sending_complete()
@@ -352,6 +361,42 @@ def test_the_accelerated_warmup_is_refused_by_name(tmp_path, monkeypatch):
         match=r"turn them off: accelerated warmup \(--agentic-cache-warmup-duration\)",
     ):
         asyncio.run(main())
+
+
+@pytest.mark.parametrize("last, failed", [(100.0, 1), (890.0, 0)])
+def test_a_phase_whose_content_stops_early_fails_aiperf_s_coverage_check(last, failed):
+    """aiperf's worker stamps the content of a 900 s phase, last at `last`, and
+    its records manager judges the phase on that stamp; no request finished."""
+    worker = MagicMock(_tracks_clock_offset=False, _prefill_concurrency_enabled=False)
+    worker.credit_return_push_client.send = AsyncMock()
+    credit = SimpleNamespace(phase=CreditPhase.PROFILING, phase_index=0)
+    context = SimpleNamespace(credit=credit)
+    on_content = Worker._make_content_callback(worker, context)
+    asyncio.run(on_content(0, SimpleNamespace(perf_ns=sim_ns(last))))
+
+    records = MagicMock()
+    records.run.cfg.scenario = "inferencex-agentx-mvp"
+    records.run.cfg.get_profiling_phases.return_value = [
+        SimpleNamespace(name="profiling", duration=900.0)
+    ]
+    records._iter_concrete_phase_stats.return_value = [
+        SimpleNamespace(
+            phase_name="profiling",
+            phase_index=0,
+            start_ns=EPOCH_NS,
+            requests_end_ns=sim_ns(900.0),
+            last_streaming_content_ns=context.last_streaming_content_ns,
+        )
+    ]
+    metrics = records._accumulators.get.return_value
+    metrics.profile_metric_duration_coverage = lambda ctx, **kw: (
+        ProfileMetricDurationCoverage(ttft_ratio=0, inter_token_latency_ratio=0, **kw)
+    )
+    (coverage,), errors = RecordsManager._validate_profile_metric_duration_coverage(
+        records, CreditPhase.PROFILING, False
+    )
+    assert coverage.streaming_content_ratio == pytest.approx(last / 900.0)
+    assert len(errors) == failed
 
 
 def test_the_benchmark_id_repeats_from_run_to_run():

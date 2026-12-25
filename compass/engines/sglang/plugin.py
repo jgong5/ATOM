@@ -274,18 +274,6 @@ def check_server(run: dict) -> None:
         kv.check(run)
 
 
-def _runtime(lp: LpId, endpoints: dict[str, str], run: dict) -> clock.LPRuntime:
-    """`lp`'s runtime, installed, with the channel kind of each socket address
-    in `endpoints`."""
-    from compass.core.clock_transport import connect
-
-    table, _ = compass.engines.topology(run)
-    rt = clock.LPRuntime(lp, table, connect(lp, run["clock_endpoint"]))
-    clock.install(rt)
-    rt.endpoints |= endpoints
-    return rt
-
-
 def _lp(run: dict, wiring, wired=lambda manager, rt: None):
     """A manager's constructor that installs its LP's runtime before it opens
     its sockets, and starts the run once they are open. `wiring(run,
@@ -297,7 +285,9 @@ def _lp(run: dict, wiring, wired=lambda manager, rt: None):
         named = wiring(run, port_args)
         if named is None:
             return orig(self, server_args, port_args, *args, **kwargs)
-        rt = _runtime(*named, run)
+        lp, endpoints = named
+        rt = compass.engines.runtime(lp, run)
+        rt.endpoints |= endpoints
         orig(self, server_args, port_args, *args, **kwargs)
         wired(self, rt)
         rt.start_run()
@@ -593,7 +583,8 @@ def _frontend(run: dict):
         side = _side(run)
         request = "request#dp0" if topology.dp_width(run, side) == 1 else "request"
         lp = LpId(topology.lp(FRONTEND.name, side))
-        rt = _runtime(lp, {port_args.scheduler_input_ipc_name: request}, run)
+        rt = compass.engines.runtime(lp, run)
+        rt.endpoints[port_args.scheduler_input_ipc_name] = request
         orig(self, server_args, port_args, *args, **kwargs)
         # The detokenizer's outputs and every DP rank's replies reach one socket.
         http = clock.channel_of(rt, "http")

@@ -358,9 +358,9 @@ Build the wheel once, where `pip` can fetch `hatchling`, and stage it beside the
 snapshot:
 
 ```
-git -C <agentx-harness> archive 56a0cf70 | tar -x -C <src>
-python3 -m pip wheel --no-deps -w <dir> <src>       # aiperf-0.12.0-py3-none-any.whl
-COMPASS_AGENTX_HARNESS=<dir>/aiperf-0.12.0-py3-none-any.whl scripts/compass/gate_cpu.sh
+git -C <agentx-harness> archive 7e1332c4 | tar -x -C <src>
+python3 -m pip wheel --no-deps -w <dir> <src>       # aiperf-0.16.0-py3-none-any.whl
+COMPASS_AGENTX_HARNESS=<dir>/aiperf-0.16.0-py3-none-any.whl scripts/compass/gate_cpu.sh
 ```
 
 `compass_harness` checks the installed `aiperf` source against its pinned
@@ -974,7 +974,7 @@ The header of the script lists its environment; `MODEL`, `TRACES` and
   named in the run summary's `uncharged_host_terms`. The channels' lookaheads
   are the `hops` that entry states, each prefill-decode side's from its own;
   a hop it lacks takes 2^-14 s and is named in `unmeasured_hops`.
-- `HARNESS_PYTHON` is a Python with agentx-harness 56a0cf70 and compass-harness
+- `HARNESS_PYTHON` is a Python with agentx-harness 7e1332c4 and compass-harness
   installed; the script puts this tree's `compass_harness` first on `PYTHONPATH`
   and refuses (exit 92) when it resolves elsewhere.
 - Each cell writes its aiperf memory-mapped dataset under `OUT_DIR`, so cells run

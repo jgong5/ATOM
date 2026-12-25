@@ -559,12 +559,12 @@ kv_transfer, decode), in place of OTLP spans. L1's reader is atom_profiling_skil
 
 - Basis. code: `compass_harness/compass_harness/timesource.py: sim_ns` and
   `compass/core/carriers.py: EPOCH_NS` stamp the records, and its import hook rebinds
-  `time` only in aiperf's phase lifecycle, credit issuer and agentic replay
-  (`timesource.py`'s docstring); `scripts/compass/one_real.py: AIPERF_LOG` is the log's
-  path; `compass/tools/report/prometheus.py` writes `DATA` and states `NOTES` and
-  `OVERALL_TTFT`; `compass/engines/atom/run/metrics.py: FAMILIES` holds TTFT, ITL, queue
-  time, KV transfer, decode batch size, context tokens and GPU forward;
-  `scripts/compass/deploy.sh` writes each instance's log. reference:
+  `time` only in aiperf's phase lifecycle and agentic replay, and the worker's
+  `process_clock` (`timesource.py`'s docstring); `scripts/compass/one_real.py:
+  AIPERF_LOG` is the log's path; `compass/tools/report/prometheus.py` writes `DATA`
+  and states `NOTES` and `OVERALL_TTFT`; `compass/engines/atom/run/metrics.py:
+  FAMILIES` holds TTFT, ITL, queue time, KV transfer, decode batch size, context tokens
+  and GPU forward; `scripts/compass/deploy.sh` writes each instance's log. reference:
   atom_profiling_skills `skills/l1-serving/SKILL.md` (Inputs, a past run) and its
   `recipes.md` (the panels its breakdown reads); atom_profiling_skills#244 ("Depends on
   jgong5/ATOM#5150, whose design states what L1 needs"). README scope table: the Atomesh

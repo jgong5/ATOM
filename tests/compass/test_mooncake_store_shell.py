@@ -53,6 +53,7 @@ from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import SequenceStatus
 from atom.utils import forward_context
 from atom.utils.distributed import utils as dist_utils
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.core.clock import ClockAuthority, LpId
 from compass.core.clock_transport import connect, serve
@@ -871,7 +872,7 @@ def test_a_dp_member_that_offloads_to_the_store_parks(
     }
     (tmp_path / "run.json").write_text(json.dumps(run))
     monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     call = AsyncIOProcManager.call_func
     with compass_run.engine(_config(kv, dp=2, rank=1)):
         pass
