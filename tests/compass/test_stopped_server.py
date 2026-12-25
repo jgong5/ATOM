@@ -37,9 +37,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_lmcache_mp_scenario as scenario
 import zmq
 from aiter_stub import stubbed_aiter
-from test_vertical_slice import _run_file
+from test_lmcache_lp import lmcache_port  # noqa: F401  the lmcache_port fixture
+from test_vertical_slice import CONSTANT, NEEDS_A_RUN, _run_file, server_command
 
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import SequenceStatus
@@ -591,6 +593,71 @@ def test_an_engine_that_swallowed_its_clock_error_leaves_with_that_error(
     assert left.value is first.value
 
 
+@NEEDS_A_RUN
+def test_an_lmcache_mp_server_whose_authority_dies_in_a_lookup_leaves(
+    tmp_path, monkeypatch, lmcache_port  # noqa: F811
+):
+    """The authority is gone once the engine asks it for time inside a tier
+    lookup. ATOM's scheduler logs the lookup's error and goes on, and the engine
+    still leaves with that error, before the frontend's shutdown would kill it."""
+    monkeypatch.setattr(scenario, "BURST_S", 0.0)
+    args = [*scenario.ATOM_ARGS, "--no-enable_prefix_caching"]
+    machine = json.loads(scenario.CRS005.read_text())
+    scenario._publish(tmp_path, machine, args, lmcache_port)
+    law = {"lookup_s": [scenario.STATION_S, 0.0], "request_s": scenario.STATION_S}
+    law |= {"server": scenario._server(lmcache_port), "lookup_thread": False}
+    machine = json.loads((tmp_path / "machine.json").read_text())
+    log, ended = tmp_path / "server.log", []
+    with held_ports(2) as (clock_port, port):
+        endpoint = f"tcp://127.0.0.1:{clock_port}"
+        at = {"clock_endpoint": endpoint, "step_stub": CONSTANT}
+        run_file = _run_file(tmp_path, **at, machine=machine, lmcache=law)
+        run = json.loads(run_file.read_text())
+        ca = compass_run._RecordingAuthority(run)
+        served, real = clock_transport.serve(ca, endpoint), ca.on_request
+
+        def on_request(lp, kind, t, sent, *args, **kwargs):
+            if not ended and any(":lookup#" in ch for ch, *_ in sent):
+                ended.append(time.monotonic())
+                served._server._closed_at.set()  # no LP hears of another's close
+                threading.Thread(target=served.close).start()
+            return [] if ended else real(lp, kind, t, sent, *args, **kwargs)
+
+        monkeypatch.setattr(ca, "on_request", on_request)
+        args += ["--host", "127.0.0.1", "--server-port", str(port)]
+        args += ["--compass-clock-endpoint", endpoint]
+        env = os.environ | scenario._offload(lmcache_port)
+        env |= {"PYTHONPATH": str(TREE), "AITER_LOG_LEVEL": "WARNING"}
+        env["ATOM_SHUTDOWN_TIMEOUT_S"] = "60"  # past the bound on the exit below
+        command = server_command(args, run_file)
+        with log.open("w") as sink:
+            to = {"stdout": sink, "stderr": subprocess.STDOUT}
+            server = subprocess.Popen(
+                command, cwd=TREE, env=env, **to, start_new_session=True
+            )
+        late = threading.Timer(300, served.close)
+        late.start()
+        try:
+            requests = scenario.bodies(scenario.MODEL, 3, scenario.PREFIX_WORDS)
+            with pytest.raises(clock_transport.MalformedMessage):
+                scenario.Workload(requests, run, port, server).run()
+            assert ended, log.read_text()[-4000:]
+            assert server.wait(30)
+            print(f"left {time.monotonic() - ended[0]:.2f} s after its authority")
+        finally:
+            late.cancel()
+            served.close()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(server.pid, signal.SIGKILL)
+            server.wait()
+    assert "async lookup failed for request 0" in log.read_text()
+    first = clock_transport.MalformedMessage(
+        "the clock closed the connection with no reply"
+    )
+    left = json.loads((tmp_path / "lp-engine.json").read_text())
+    assert left["refusals"] == [f"ended:engine raised {first!r}"]
+
+
 def test_a_loop_whose_callback_met_a_dead_authority_leaves_with_its_error(
     monkeypatch, tmp_path
 ):
@@ -797,21 +864,28 @@ def test_a_frontend_hands_in_what_a_stop_signal_after_the_run_s_end_cancelled(
     monkeypatch.setattr(clock, "_installed", None)
     frontend = LPRuntime(compass_run.FRONTEND, TABLE, None)
     after = {"signal": "SIGTERM", "cancelled": 2}
-    frontend.loop = SimpleNamespace(executor=SimpleNamespace(refusals=[]), after_end=after)
+    frontend.loop = SimpleNamespace(
+        executor=SimpleNamespace(refusals=[]), after_end=after
+    )
     compass_run._frontend_hand_in(run, frontend)
     compass_run._frontend_hand_in(run, frontend, 0)
     lp = compass_run.LP_FILE.format("frontend")
-    assert json.loads((tmp_path / lp).read_text()) == {"refusals": [], "teardown": after}
-    assert json.loads((tmp_path / compass_run.CLIENT_DIR.format(0) / lp).read_text()) == {
-        "refusals": []
+    assert json.loads((tmp_path / lp).read_text()) == {
+        "refusals": [],
+        "teardown": after,
     }
+    assert json.loads(
+        (tmp_path / compass_run.CLIENT_DIR.format(0) / lp).read_text()
+    ) == {"refusals": []}
 
 
 def test_an_lp_hands_in_the_frames_a_stop_cut_off_at_the_finish(monkeypatch, tmp_path):
     """The frames a stop's +inf grant left unreleased are named in the LP's
     hand-in at the finish (`CUT_OFF`), not at a client run's end."""
     run = {"bound_s": 100.0, "out_dir": str(tmp_path)}
-    store = LPRuntime(compass_run.ENGINE, TABLE, None)  # LP mooncake_store, as it hands in
+    store = LPRuntime(
+        compass_run.ENGINE, TABLE, None
+    )  # LP mooncake_store, as it hands in
     store.cut_off = [("engine-P-pp0->mooncake_store:transfer#dp0", 16036, 762.29)]
     monkeypatch.setattr(clock, "_installed", store)
     compass_run._hand_in(run, "mooncake_store", [])
