@@ -84,14 +84,24 @@ IDLE_LEAF = re.compile(
 UTC = timezone.utc
 #: Each busy clock-owner sample goes to the first bucket that matches: (name, frames anywhere in the stack, leaf
 #: file parts). The first three are the hot spots #5758's profiles name; "logging" is a log record written on the
-#: clock owner's thread; "pp_send" a pipeline stage's IPC handoff to the next; "stream_write" a decode frontend's write of
-#: one streamed chunk; "clock" is the LP side of a call.
+#: clock owner's thread; "pp_handoff" a pipeline stage's IPC handoff (taking its input's frame, freeing the slot,
+#: sending its output's); "pp_forward" the rest of a stage's forward call, to its worker and its clock work;
+#: "stream_write" a decode frontend's write of one streamed chunk; "clock" is the LP side of a call.
 BUCKETS = (
     ("store_get_price", ("transfer.py:spans_average", ":_get_price"), ()),
     ("kv_projection", (":first_done", ":project_ps", ":settle_ps", ":_next_stop"), ()),
     ("store_model", ("mooncake_store_server.py",), ()),
     ("logging", ("logging/__init__.py",), ()),
-    ("pp_send", ("runner/pp_send.py:_ipc_forward",), ()),
+    (
+        "pp_handoff",
+        (
+            "runner/pp_send.py:_ipc_send",
+            "runner/pp_send.py:_ipc_receive",
+            "runner/pp_send.py:_ipc_free",
+        ),
+        (),
+    ),
+    ("pp_forward", ("runner/pp_send.py:_ipc_forward",), ()),
     ("stream_write", ("fe_fastpaths.py:send_chunk_fast",), ()),
     ("tokenize", ("tokeniz", "token_ids"), ()),
     ("metrics", ("prometheus", "run/metrics.py"), ()),
@@ -553,9 +563,7 @@ def main(argv):
     # every call's LP work, on the path or not: a reply taken to the next request sent, less settle polls; the
     # busiest LP's is the wall's floor were every LP to run beside the others
     lp_total = {ph: collections.Counter() for ph in PHASES}
-    lp_silent = {
-        ph: collections.Counter() for ph in PHASES
-    }  # of it, after idle calls
+    lp_silent = {ph: collections.Counter() for ph in PHASES}  # of it, in idle calls
     for b in R:
         st = [x[0] for x in S[b]]
         for _, tgot, _, nrel, _ in R[b]:
@@ -577,7 +585,7 @@ def main(argv):
         print(
             f"\nLP work by role, on the path or not, {ph} ({wallph[ph]:.1f} wall s): "
             + ", ".join(
-                f"{r} {v:.1f} ({lp_silent[ph][r]:.1f} after idle calls)"
+                f"{r} {v:.1f} ({lp_silent[ph][r]:.1f} in idle calls)"
                 for r, v in lp_total[ph].most_common()
             )
         )

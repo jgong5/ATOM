@@ -1,3 +1,0 @@
-# jgong5/ATOM#5855 on mi355-gpu-44, after lanes A and B: K2P c128 with serve's --decode-lead (queue.sh's trace-lead), the
-# lookahead feature K2P's words leave off, over a lane store warm for c128
-K2P c128 trace-lead K2_c128_lead 21600
