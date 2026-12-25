@@ -159,3 +159,25 @@ def test_an_answer_across_kernels_is_an_unvalidated_estimate_naming_itself():
     term = ops.PriceList({"free": {}, "families": {}})._term("op", *got, got.detail)
     assert term.provenance.method is Method.ESTIMATED and not term.provenance.validated
     assert term.provenance.detail == got.detail
+
+
+def _scorer_point(t, width):
+    """`measure ops`' point of a prefill scorer at T `t` over a `width`-wide
+    logits plane."""
+    plane = {"shape": [t, width], "stride": [width, 1], "dtype": "torch.float32"}
+    q = {"shape": [t, 128], "stride": [128, 1], "dtype": "torch.float8_e4m3fn"}
+    args = {"max_model_len": width, "out_logits": plane | {"role": "metadata"}}
+    args["q_fp8"] = q | {"role": "activation"}
+    leaf = {"op": ops.WIDE_KINDS[1], "args": args, "out": []}
+    return {"shape": f"prefill T={t} B=1", "context": 0, "op": leaf["op"]} | {
+        "leaf": json.dumps(leaf, sort_keys=True, separators=(",", ":")),
+        "cold_ns": 10.0 * t,
+        "kernels": ["k"],
+    }
+
+
+def test_fit_keys_a_scorer_s_widths_in_one_family_over_t():
+    params = ops.fit([_scorer_point(t, t // 2) for t in (1000, 2000, 4000)])
+    assert params["widthless"] is True
+    (family,) = params["families"].values()
+    assert family["dims"][0] == "T" and len(family["points"]) == 3
