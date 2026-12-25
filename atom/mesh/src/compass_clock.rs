@@ -9,11 +9,14 @@
 //! carries a `ceiling`, each request asks for its messages `ahead`, and carries
 //! the `steps` the LP took on its own since the previous one ([`ClockClient::step`]).
 
-use std::{collections::HashMap, io::Read};
+use std::{
+    collections::HashMap,
+    io::{ErrorKind, Read},
+};
 
 use serde_json::{json, Value};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
 
@@ -78,7 +81,7 @@ impl ClockClient {
             ahead: false,
         };
         client.write(&json!({"kind": "BIND", "lp": lp})).await?;
-        let joined = client.reply("JOINED").await?;
+        let joined = Self::reply(&mut client.stream, "JOINED").await?;
         let seqs = joined["seqs"].as_object().into_iter().flatten();
         client.next_seq = seqs
             .map(|(ch, seq)| Ok((ch.clone(), seq_in(seq)?)))
@@ -127,7 +130,7 @@ impl ClockClient {
         frame.insert("t".into(), t);
         frame.insert("t_daemon".into(), t_daemon);
         self.write(&Value::Object(frame)).await?;
-        let grant = self.reply("GRANT").await?;
+        let grant = Self::reply(&mut self.stream, "GRANT").await?;
         self.ahead |= grant.get("ceiling").is_some();
         let mut released = Vec::new();
         for (channel, pairs) in grant["released"].as_object().into_iter().flatten() {
@@ -157,61 +160,49 @@ impl ClockClient {
         Ok(self.stream.write_all(&frame).await?)
     }
 
-    /// The next frame, which must be `kind`; a refusal is an error.
-    async fn reply(&mut self, kind: &str) -> Result<Value, ClockError> {
-        let mut body = frame(self.stream.read_u32().await?)?;
-        self.stream.read_exact(&mut body).await?;
-        message(&body, kind)
+    /// The next frame on `stream`, which must be `kind`; a refusal is an error.
+    async fn reply(stream: &mut (impl AsyncRead + Unpin), kind: &str) -> Result<Value, ClockError> {
+        let size = stream.read_u32().await?;
+        if size > LARGEST_FRAME {
+            return Err(ClockError::Malformed(format!("a {size}-byte frame")));
+        }
+        let mut body = vec![0; size as usize];
+        stream.read_exact(&mut body).await?;
+        // serde_json may read a 17-digit number as a neighbouring f64, and a time
+        // must come back exactly, so numbers are read as text.
+        let message: Value = serde_json::from_slice(&quote_numbers(&body)).map_err(|e| {
+            ClockError::Malformed(format!("{e}: {}", String::from_utf8_lossy(&body)))
+        })?;
+        match message["kind"].as_str() {
+            Some(k) if k == kind => Ok(message),
+            Some("REFUSED") => Err(ClockError::Refused {
+                error: message["error"].as_str().unwrap_or_default().to_owned(),
+                reason: message["reason"].as_str().unwrap_or_default().to_owned(),
+            }),
+            _ => Err(ClockError::Malformed(format!(
+                "expected {kind}, got {message}"
+            ))),
+        }
     }
 }
 
 /// The refusal among the replies that have reached `clock`, a handle on a
 /// connection no longer read elsewhere, or why it ended; None where it holds
 /// neither.
-pub fn refusal_held(mut clock: std::net::TcpStream) -> Option<ClockError> {
-    let mut next = || {
-        let mut size = [0; 4];
-        clock.read_exact(&mut size)?;
-        let mut body = frame(u32::from_be_bytes(size))?;
-        clock.read_exact(&mut body)?;
-        message(&body, "GRANT")
-    };
-    loop {
-        match next() {
+pub async fn refusal_held(mut clock: std::net::TcpStream) -> Option<ClockError> {
+    let mut held = Vec::new();
+    // The handle shares the connection's non-blocking mode.
+    let open = (clock.read_to_end(&mut held)).is_err_and(|e| e.kind() == ErrorKind::WouldBlock);
+    let mut held = &held[..];
+    while !(open && held.is_empty()) {
+        match ClockClient::reply(&mut held, "GRANT").await {
             // The run had ended already, with no refusal.
             Ok(grant) if grant["G"] == "+inf" => return None,
             Ok(_) => {}
-            // The handle shares the connection's non-blocking mode.
-            Err(ClockError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => return None,
             Err(error) => return Some(error),
         }
     }
-}
-
-/// The buffer for a frame's body of `size` bytes.
-fn frame(size: u32) -> Result<Vec<u8>, ClockError> {
-    if size > LARGEST_FRAME {
-        return Err(ClockError::Malformed(format!("a {size}-byte frame")));
-    }
-    Ok(vec![0; size as usize])
-}
-
-/// The message in a frame's `body`, which must be `kind`; a refusal is an error.
-fn message(body: &[u8], kind: &str) -> Result<Value, ClockError> {
-    // serde_json may read a 17-digit number as a neighbouring f64, and a time
-    // must come back exactly, so numbers are read as text.
-    let message: Value = serde_json::from_slice(&quote_numbers(body))
-        .map_err(|e| ClockError::Malformed(format!("{e}: {}", String::from_utf8_lossy(body))))?;
-    match message["kind"].as_str() {
-        Some(k) if k == kind => Ok(message),
-        Some("REFUSED") => Err(ClockError::Refused {
-            error: message["error"].as_str().unwrap_or_default().to_owned(),
-            reason: message["reason"].as_str().unwrap_or_default().to_owned(),
-        }),
-        _ => Err(ClockError::Malformed(format!(
-            "expected {kind}, got {message}"
-        ))),
-    }
+    None
 }
 
 fn time_out(t: f64) -> Result<Value, ClockError> {

@@ -443,7 +443,7 @@ pub fn start() {
                     // frontend has reached `clock` by this answer, or by the
                     // error of a clock that has gone.
                     let _ = ClockClient::bind(&endpoint, "router").await;
-                    refusal_held(clock).map_or_else(|| fail(why), Err)
+                    refusal_held(clock).await.map_or_else(|| fail(why), Err)
                 }
             }
         };
@@ -1226,7 +1226,7 @@ where
     drop(requests);
     tokio::spawn(async move {
         let (mut upstream, mut buf, mut guard) = (upstream.boxed(), Vec::new(), Some(guard));
-        let (mut done, mut cut) = (false, None);
+        let mut done = false;
         while let Some(event) = next_event(&mut upstream, &mut buf).await {
             let event = match event {
                 Ok(event) if event.ends_with(b"\n\n") => {
@@ -1237,33 +1237,35 @@ where
                     }
                 }
                 Err(error) => {
-                    cut = Some(error);
-                    break;
+                    let placed = request.filter(|r| lp.requests.lock().contains_key(r));
+                    match placed {
+                        // Its reply is whole, kept until its prefill ends ([`Join`]).
+                        Some(_) if done => {}
+                        Some(request) => {
+                            blame(format!(
+                                "request {request} failed in its decode's stream from {from}: {error:?}"
+                            ))
+                            .await
+                        }
+                        None => {
+                            // The client sees only a cut body; this names the cause.
+                            error!("router LP: request {request:?}'s stream from {from} failed: {error:?}");
+                            let _ = forward.send(Err(error));
+                        }
+                    }
+                    return;
                 }
                 Ok(rest) => rest,
             };
             let _ = forward.send(Ok(event.into()));
         }
         let placed = request.filter(|r| lp.requests.lock().contains_key(r));
-        match (placed, cut) {
-            // Its reply is whole, kept until its prefill ends ([`Join`]).
-            (Some(_), _) if done => {}
-            (Some(request), cut) => {
-                let why = cut.map_or_else(
-                    || "it ended with no stamped [DONE]".to_owned(),
-                    |error| format!("{error:?}"),
-                );
-                blame(format!(
-                    "request {request} failed in its decode's stream from {from}: {why}"
-                ))
-                .await
-            }
-            (None, Some(error)) => {
-                // The client sees only a cut body; this names the cause.
-                error!("router LP: request {request:?}'s stream from {from} failed: {error:?}");
-                let _ = forward.send(Err(error));
-            }
-            (None, None) => {}
+        if let (Some(request), false) = (placed, done) {
+            blame(format!(
+                "request {request} failed in its decode's stream from {from}: \
+                 it ended with no stamped [DONE]"
+            ))
+            .await
         }
     });
     let forwarded = tokio_stream::wrappers::UnboundedReceiverStream::new(forwarded);
