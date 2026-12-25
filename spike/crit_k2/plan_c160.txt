@@ -1,2 +1,0 @@
-# jgong5/ATOM#5855: K2P c160 with the timing settings, traced, over a lane store already warm for c160 (node5855.sh STORE_FROM)
-K2P c160 trace K2_c160_tr 21600

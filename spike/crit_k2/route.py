@@ -12,7 +12,8 @@ busy samples in on-path LP work):
   get_price     the P head pricing Store gets over every ended span (bucket store_get_price; #5758's c160 profile)
   kv_project    the KV-transfer projection left after #5813 (bucket kv_projection, every role)
   store_model   the P head's Store master (bucket store_model; #5814)
-  silent        silent hops whole (no message in, no send before the next request), less the three buckets above
+  logging       log records written on a clock owner's thread (bucket logging; ATOM's own logs)
+  silent        silent hops whole (no message in, no send before the next request), less the four buckets above
                 inside them: an LP woken to raise its clock and nothing else, which wider lookahead or a promise
                 makes unneeded (re-asks are a subset)
   ca            the authority's serve and queue on the other hops
@@ -64,6 +65,7 @@ MEASURES = (
     "get_price",
     "kv_project",
     "store_model",
+    "logging",
     "silent",
     "ca",
     "transport",
@@ -73,6 +75,7 @@ HOT = {
     "get_price": "store_get_price",
     "kv_project": "kv_projection",
     "store_model": "store_model",
+    "logging": "logging",
 }
 PIPE = ("P head", "P stage 1", "P stage 2", "P stage 3")
 
@@ -171,7 +174,7 @@ def main(argv):
         )
     steps = (
         ("#5813", ()),
-        ("+ hot spots", ("get_price", "kv_project", "store_model")),
+        ("+ hot spots", ("get_price", "kv_project", "store_model", "logging")),
         ("+ silent", ("silent",)),
         ("+ ca, transport, clock", ("ca", "transport", "clock_lp")),
     )

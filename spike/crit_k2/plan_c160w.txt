@@ -1,3 +1,0 @@
-# jgong5/ATOM#5855: K2P c160 with the timing settings, a warm-up run over the lane's token-ids store, then the traced run
-K2P c160 timing K2_c160_wu 21600
-K2P c160 trace K2_c160_tr 21600
