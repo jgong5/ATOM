@@ -63,6 +63,8 @@ set -uo pipefail
 # reason, as gate_cpu.sh's does: it is the only line every pipe keeps.
 finish() {
     [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
+    # A process the signal killed leaves its last output line unended.
+    [ -z "$STOP" ] || echo
     if [ "$1" -eq 0 ]; then
         printf 'GATE_TARGETED_RC=0 PASSED\n'
     else
@@ -311,7 +313,7 @@ print(os.path.expanduser(os.path.expandvars(path)))
             fi
         done
         for ((j = 1; j < JOBS; j++)); do
-            wait "${PIDS[j]}"
+            [ -n "$STOP" ] || wait "${PIDS[j]}"
             c=$?
             # A signal cuts either wait short, so wait again until none does.
             [ -z "$STOP" ] || until wait; do :; done

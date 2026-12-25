@@ -935,6 +935,10 @@ import sys
 import time
 
 
+def test_first():
+    pass
+
+
 def test_sends():
     open(f"ran.{{os.getpid()}}", "x").close()
     if "--junitxml={report}" in sys.argv:
@@ -958,7 +962,7 @@ def _stopped(tree, kill, report="own.xml", polls=0, **env):
     env["COMPASS_CHANGED_FILES"] = _changed(tree, *names)
     out = _run(tree, "--junitxml=own.xml", session=True, **env)
     assert out.returncode == 143, out.stdout + out.stderr
-    assert "GATE_TARGETED_RC=143 NOT PASSED" in out.stdout.splitlines()[-1]
+    assert out.stdout.splitlines()[-1].startswith("GATE_TARGETED_RC=143 NOT PASSED")
     assert not (tree / "started").exists(), out.stdout
 
 
@@ -967,13 +971,14 @@ def _stopped(tree, kill, report="own.xml", polls=0, **env):
 def test_a_sigterm_to_the_gate_alone_leaves_the_callers_reports(tree, report, polls):
     _stopped(tree, "kill", report, polls)
     for name in ("own.xml", "own.xml.shard2"):
-        assert len(list(ET.parse(tree / name).iter("testcase"))) == 1, name
+        assert len(list(ET.parse(tree / name).iter("testcase"))) == 2, name
     ran = [p.name[len("ran.") :] for p in tree.glob("ran.*")]
     assert len(ran) == 2 and not [p for p in ran if Path("/proc", p).exists()], ran
 
 
 def test_a_sigterm_to_the_gates_process_group_prints_the_verdict(tree):
-    _stopped(tree, "killpg")
+    # Process 2's output, printed last, then ends in a line cut short.
+    _stopped(tree, "killpg", "own.xml.shard2")
 
 
 def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
