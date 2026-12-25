@@ -55,6 +55,12 @@ def serve_side(run: dict, args) -> None:
     where they do not serve a side of the run `run`, or its link is not priced:
     here a refusal ends the server before it loads the model."""
     config = args.kv_transfer_config
+    # vLLM turns it into the KV connector after this check, whatever `config` names.
+    if args.kv_offloading_size is not None:
+        raise ValueError(
+            f"--kv-offloading-size {args.kv_offloading_size}: the vLLM adapter "
+            "prices no KV offload, so serve without it"
+        )
     if "router_s" not in run:
         if config is not None:
             raise ValueError(

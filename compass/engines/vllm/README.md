@@ -75,9 +75,10 @@ backend is priced from a profile, a run file that marks refused steps
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
 with a layer the step roofline does not match, named by its class. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
-lockstep waves, which the topology does not declare), the send floor, and a
-`host` entry the renderer's jobs would not charge: a list of them, a key other
-than `key` and `tokenizer`, or an `encode_batch` or `segment` term.
+lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
+offload is priced), the send floor, and a `host` entry the renderer's jobs would not
+charge: a list of them, a key other than `key` and `tokenizer`, or an `encode_batch` or
+`segment` term.
 
 ## Prefill-decode
 
