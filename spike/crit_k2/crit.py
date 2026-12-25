@@ -84,12 +84,15 @@ IDLE_LEAF = re.compile(
 UTC = timezone.utc
 #: Each busy clock-owner sample goes to the first bucket that matches: (name, frames anywhere in the stack, leaf
 #: file parts). The first three are the hot spots #5758's profiles name; "logging" is a log record written on the
-#: clock owner's thread; "clock" is the LP side of a call.
+#: clock owner's thread; "pp_send" a pipeline stage's IPC handoff to the next; "stream_write" a decode frontend's write of
+#: one streamed chunk; "clock" is the LP side of a call.
 BUCKETS = (
     ("store_get_price", ("transfer.py:spans_average", ":_get_price"), ()),
     ("kv_projection", (":first_done", ":project_ps", ":settle_ps", ":_next_stop"), ()),
     ("store_model", ("mooncake_store_server.py",), ()),
     ("logging", ("logging/__init__.py",), ()),
+    ("pp_send", ("runner/pp_send.py:_ipc_forward",), ()),
+    ("stream_write", ("fe_fastpaths.py:send_chunk_fast",), ()),
     ("tokenize", ("tokeniz", "token_ids"), ()),
     ("metrics", ("prometheus", "run/metrics.py"), ()),
     (

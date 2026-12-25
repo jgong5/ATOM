@@ -20,9 +20,9 @@ busy samples in on-path LP work):
   transport     the socket hops of the other hops, and settle waits
   clock_lp      the LP side of each other call (bucket clock)
 Disjoint by construction, so they add. Structural, each an alternative to some of the above, not added to them:
-  pp_merge      the P pipeline (head and stages) as one process: transport, ca, settle waits and clock_lp of every
-                P-pipeline hop, and the stages' silent hops whole (no stage LP of its own to wake); the head's
-                silent polls stay
+  pp_merge      the P pipeline (head and stages) as one process: transport, ca, settle waits, clock_lp and the PP
+                sends (bucket pp_send) of every P-pipeline hop, and the stages' idle hops whole (no stage LP of its
+                own to wake); the head's idle polls stay
   concurrency   every LP beside the others, after every measure above: the window's wall floors at the busiest
                 role's LP work (on the path or not, less the hot spots and its silent calls' work) or the
                 authority's serve, whichever is larger
@@ -100,7 +100,7 @@ def savings(J):
             else:
                 m["clock_lp"] += b.get("clock", 0.0)
             if role in PIPE and not (silent and role != "P head"):
-                m["pp_merge"] += b.get("clock", 0.0)
+                m["pp_merge"] += b.get("clock", 0.0) + b.get("pp_send", 0.0)
         for key, seg in J["path_rs"].items():
             p, role, silent = key.split("|")
             if p != ph:
