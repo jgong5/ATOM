@@ -63,6 +63,9 @@ set -uo pipefail
 # The verdict line is printed exactly once, on every path, and carries its
 # reason, as gate_cpu.sh's does: it is the only line every pipe keeps.
 finish() {
+    [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
+    # A process the signal killed leaves its last output line unended.
+    [ -z "$STOP" ] || echo
     if [ "$1" -eq 0 ]; then
         printf 'GATE_TARGETED_RC=0 PASSED\n'
     else
@@ -70,6 +73,11 @@ finish() {
     fi
     exit "$1"
 }
+# On a SIGTERM to this shell alone the running tests end and leave their reports.
+# On any SIGTERM no others start. The trap must not wait: it also runs while this
+# shell reads a pipe, whose writer ends only once it is read.
+STOP=
+trap STOP=1 TERM
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 for arg in "$@"; do
@@ -218,6 +226,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # run_tests --compile FILE...: one process that collects FILE... alone under
     # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only.
     run_tests() {
+        [ -z "$STOP" ] || return
         local rc desel xml a own= scope=(tests/ "${IGN[@]}") envs=()
         if [ "$1" = --alone ]; then
             shift
@@ -306,8 +315,10 @@ print(os.path.expanduser(os.path.expandvars(path)))
             fi
         done
         for ((j = 1; j < JOBS; j++)); do
-            wait "${PIDS[j]}"
+            [ -n "$STOP" ] || wait "${PIDS[j]}"
             c=$?
+            # A signal cuts either wait short, so wait again until none does.
+            [ -z "$STOP" ] || until wait; do :; done
             [ "$RC" -ne 0 ] || RC=$c
             printf '\n== process %s of %s\n' $((j + 1)) "$JOBS"
             cat "$LOGS/out$j"

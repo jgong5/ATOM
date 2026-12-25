@@ -73,7 +73,7 @@ from pathlib import Path
 
 from compass.core import switches
 
-logger = logging.getLogger("atom.compass.kv.fabric")
+logger = logging.getLogger(__name__)
 
 #: The run-file key of the entry; `deploy.sh run` writes it when a switch is on.
 ENTRY = "fabric"
@@ -124,7 +124,7 @@ class FabricRefusal(ValueError):
 
 def switch_on(name: str, environ=None) -> bool:
     """Whether the switch `name` is set to 1, read as every compass switch is
-    (`atom.compass.switches`), its refusal a `FabricRefusal`."""
+    (`compass.core.switches`), its refusal a `FabricRefusal`."""
     try:
         return switches.switch_on(name, environ)
     except ValueError as refused:

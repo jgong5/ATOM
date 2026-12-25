@@ -33,22 +33,22 @@ from test_kv_remote_prefill import (
 )
 from test_kv_simulated_connector import PEAKS, model_for
 
-from atom.compass import run as compass_run
-from atom.compass.kv import connector as connector_module
-from atom.compass.kv.connector import (
+from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+from atom.model_engine.sequence import Sequence, SequenceStatus
+from atom.sampling_params import SamplingParams
+from compass.core import runtime as clock
+from compass.core.runtime import LPRuntime
+from compass.cost.kv_transfer import Link
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv import connector as connector_module
+from compass.engines.atom.kv.connector import (
     TRANSFER_KEY,
     WRITE_DONE_KEY,
     WRITE_REQ_KEY,
     engine_id,
 )
-from atom.compass.kv.transfer import ChunkedSend, chunk_writes
-from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
-from atom.kv_transfer.disaggregation.types import KVConnectorOutput
-from atom.model_engine.sequence import Sequence, SequenceStatus
-from atom.sampling_params import SamplingParams
-from atom.utils import clock
-from atom.utils.clock import LPRuntime
-from compass.cost.kv_transfer import Link
+from compass.engines.atom.kv.transfer import ChunkedSend, chunk_writes
 from compass.engines.atom.topology import prefill_decode_table
 
 EARLY = prefill_decode_table(

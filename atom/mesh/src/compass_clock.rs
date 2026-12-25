@@ -9,7 +9,13 @@
 //! carries a `ceiling`, each request asks for its messages `ahead`, and carries
 //! the `steps` the LP took on its own since the previous one ([`ClockClient::step`]).
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use serde_json::{json, Value};
 use tokio::{
@@ -60,6 +66,8 @@ pub struct ClockClient {
     ahead: bool,
     /// A stop's `+inf` grant that no request asked for, kept for the next one.
     end: Option<Value>,
+    /// Set once a stop's grant is read, which an ordinary `+inf` grant is not.
+    pub stopped: Arc<AtomicBool>,
 }
 
 impl ClockClient {
@@ -75,6 +83,7 @@ impl ClockClient {
             steps: Vec::new(),
             ahead: false,
             end: None,
+            stopped: Default::default(),
         };
         client.write(&json!({"kind": "BIND", "lp": lp})).await?;
         let joined = client.reply("JOINED").await?;
@@ -193,7 +202,12 @@ impl ClockClient {
             ClockError::Malformed(format!("{e}: {}", String::from_utf8_lossy(&body)))
         })?;
         match message["kind"].as_str() {
-            Some(k) if k == kind => Ok(message),
+            Some(k) if k == kind => {
+                if message["stopped"] == true {
+                    self.stopped.store(true, Ordering::Relaxed);
+                }
+                Ok(message)
+            }
             Some("REFUSED") => Err(ClockError::Refused {
                 error: message["error"].as_str().unwrap_or_default().to_owned(),
                 reason: message["reason"].as_str().unwrap_or_default().to_owned(),
