@@ -2,8 +2,8 @@
 """Each agentic session's id from its trace and branch, the same in every run.
 
 aiperf mints a session's id, which it sends as X-Correlation-ID and, as the
-environment asks, X-Session-ID or X-Dynamo-Session-ID, with ``uuid.uuid4()``;
-ATOM's router breaks an equal load between DP ranks by it
+environment asks, X-Session-ID, X-Session-Affinity or X-Dynamo-Session-ID,
+with ``uuid.uuid4()``; ATOM's router breaks an equal load between DP ranks by it
 (``CoreManager._select_new_session_rank_locked``), so with random ids two runs
 of one workload could place a new session apart. In each module ``MODULES``
 names, every ``uuid4`` call mints a session id, and ``uuid`` is this module:

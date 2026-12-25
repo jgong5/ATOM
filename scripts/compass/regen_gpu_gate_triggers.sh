@@ -225,12 +225,8 @@ parsed() { # import text on stdin, as `kind<TAB>dotted` lines
                 print "sym\t" base "." a[j]; got = 1
             }
             if (!got) print "mod\t" base
-        }' | grep -vE $'^[a-z]+\tatom\\.compass(\\.|$)' | sort -u
+        }' | sort -u
 }
-# atom.compass is the shim atom/compass/moved.py keeps for Compass's old names:
-# Compass lives in compass/ and its tests in tests/compass run in the CPU gate,
-# so its references are no atom/ path and are dropped. Read as atom/ paths, the
-# 671 at df4a37f50 resolved to none and refused the derivation.
 
 refs() { # $1 = the import-keyword prefix regex. The difference between the two
          # call sites is entirely here, so get it wrong and the asymmetry that

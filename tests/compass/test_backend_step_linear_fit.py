@@ -16,8 +16,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from atom.compass.artifacts import Kind, keyed_platform, machine_platform
-from atom.compass.backends import (
+from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+from compass.cost.spec import MachineSpec
+from compass.pricing import (
     BatchView,
     CostRefused,
     Method,
@@ -25,9 +26,9 @@ from atom.compass.backends import (
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.step_labels import BUILDS, label
-from atom.compass.backends.step_linear import EAGER_DUMMY, EXTRAPOLATED
-from atom.compass.backends.step_linear_fit import (
+from compass.pricing.step.step_labels import BUILDS, label
+from compass.pricing.step.step_linear import EAGER_DUMMY, EXTRAPOLATED
+from compass.pricing.step.step_linear_fit import (
     WARM_FACTOR,
     _fit_form,
     _solve,
@@ -42,8 +43,7 @@ from atom.compass.backends.step_linear_fit import (
     main,
     mark_held_out,
 )
-from atom.compass.spec import MachineSpec
-from atom.compass.validate.cost import cost_accuracy
+from compass.tools.validate.cost import cost_accuracy
 
 PREFILL = {"step": 0.02, "tokens": 6e-5, "query_square": 2e-10, "query_cached": 3e-10}
 DECODE = {
@@ -316,7 +316,7 @@ def test_a_shared_decode_context_slope_is_opt_in_and_leaves_the_draft_and_prefil
     StepLinearBackend(StepLinearLaw(on)).price(_view([(1, 900, True)], 2))
     with pytest.raises(ValueError, match="already shares"):
         fit(labelled, {"form": "shared", "decode_shared_context": True})
-    from atom.compass.backends.step_linear_fit import env_options
+    from compass.pricing.step.step_linear_fit import env_options
 
     assert env_options({"COMPASS_FIT_DECODE_SHARED_CONTEXT": "1"}) == {
         "decode_shared_context": True
@@ -328,7 +328,7 @@ def test_decode_rows_are_opt_in_beside_the_shared_context_slope(tmp_path):
     # COMPASS_FIT_DECODE_ROWS=1 (with the shared context slope): a rung whose
     # rows vary also fits its own moe_tokens column; a rung of one row count,
     # and the context slope's sharing, as without it.
-    from atom.compass.backends.step_linear_fit import _row_rungs, env_options
+    from compass.pricing.step.step_linear_fit import _row_rungs, env_options
 
     assert _row_rungs(["1", "2", "4", "8", "16", "eager"]) == ["4", "8", "16"]
     records = [_record(tmp_path / "dp0.jsonl", _steps(0))]
@@ -386,7 +386,7 @@ def test_a_fit_at_the_pass_limit_ends_there_with_the_vector_it_reached(monkeypat
     the one recorded and below the start's, and runs no MAD round."""
     from scipy.optimize import nnls
 
-    from atom.compass.backends import step_linear_fit
+    from compass.pricing.step import step_linear_fit
 
     rng = np.random.default_rng(0)
     x = np.ones((60, 2, 3))
@@ -863,12 +863,13 @@ def test_the_host_key_reads_atom_outside_compass_and_the_real_runner_writes_it(
     from test_parity_record import ENV, _config, _drive, _Runner
 
     import atom
-    from atom.compass.run import host_key
+    from compass.engines.atom.run import host_key
 
-    tree = tmp_path / "atom"
-    (tree / "compass").mkdir(parents=True)
+    tree, sim = tmp_path / "atom", tmp_path / "compass" / "sim.py"
+    tree.mkdir()
+    sim.parent.mkdir()
     (tree / "engine.py").write_text("a = 1\n")
-    (tree / "compass" / "sim.py").write_text("b = 1\n")
+    sim.write_text("b = 1\n")
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text('{"hidden_size": 8}')
     monkeypatch.setattr(atom, "__file__", str(tree / "__init__.py"))
@@ -888,7 +889,7 @@ def test_the_host_key_reads_atom_outside_compass_and_the_real_runner_writes_it(
     key = host_key(config)
     assert key["host_cpu"] and key["model"].startswith("sha256:")
     assert key["engine"]["kv_cache_block_size"] == 16
-    (tree / "compass" / "sim.py").write_text("b = 2\n")
+    sim.write_text("b = 2\n")
     assert host_key(config) == key
     (tree / "engine.py").write_text("a = 2\n")
     assert host_key(config)["atom"] != key["atom"]
@@ -908,13 +909,10 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
     from pathlib import Path
 
     import atom
-    from atom.compass.run import host_key
+    from compass.engines.atom.run import host_key
 
     src, tree = Path(atom.__file__).parent, tmp_path / "atom"
-    (tree / "utils").mkdir(parents=True)
-    (tree / "model_engine").mkdir()
-    for name in ("clock", "compass_loop", "time_shim", "zmq_shim"):
-        shutil.copy(src / f"utils/{name}.py", tree / f"utils/{name}.py")
+    (tree / "model_engine").mkdir(parents=True)
     (tmp_path / "compass/core").mkdir(parents=True)
     for name in ("time_shim", "zmq_shim"):
         shutil.copy(
@@ -947,9 +945,6 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
             shutil.copy(src / name, tree / name)
 
     body = "\n    edited = 1\n"
-    assert edited("utils/clock.py", "\n", "\nedited = 1\n") == key
-    assert edited("utils/time_shim.py", "\n", "\nedited = 1\n") == key
-    assert edited("utils/zmq_shim.py", "\n", "\nedited = 1\n") == key
     core = "../compass/core/"
     socket = "class _Socket:\n"
     assert edited(core + "zmq_shim.py", socket, socket[:-1] + body) == key
@@ -959,7 +954,6 @@ def test_the_host_key_leaves_out_what_only_a_simulated_run_reaches(
     assert edited(core + "time_shim.py", read_time, read_time[:-1] + body) == key
     read_ns = "def read_monotonic_ns() -> int:\n"
     assert edited(core + "time_shim.py", read_ns, read_ns[:-1] + body) == key
-    assert edited("utils/compass_loop.py", "\n", "\nedited = 1\n") == key
     assert edited(core + "zmq_shim.py", "def __getattr__", "def _getattr") != key
     assert edited(core + "time_shim.py", "def read_monotonic", "def _read") != key
     assert edited("model_engine/scheduler.py", "\n", "\nedited = 1\n") != key
@@ -972,8 +966,8 @@ def test_the_host_key_hashes_clock_code_by_whether_a_real_run_reaches_it(
     from pathlib import Path
 
     import atom
-    from atom.compass.run import host_key
     from compass.core import runtime
+    from compass.engines.atom.run import host_key
 
     src, tree = Path(runtime.__file__), tmp_path / "atom"
     moved = tmp_path / "compass/core/runtime.py"
@@ -1016,7 +1010,7 @@ def test_the_host_key_hashes_clock_code_by_whether_a_real_run_reaches_it(
 
 def test_the_host_key_leaves_out_a_listed_files_module_docstring(tmp_path, monkeypatch):
     import atom
-    from atom.compass.run import host_key
+    from compass.engines.atom.run import host_key
 
     tree = tmp_path / "atom"
     (tree / "utils").mkdir(parents=True)
@@ -1056,9 +1050,9 @@ def test_a_run_refuses_host_laws_fitted_under_another_key(tmp_path, monkeypatch)
     from test_memory_readings import DOCUMENT, META_8B
     from test_run_step_grid import deployment, publish, run_file
 
-    from atom.compass import run as compass_run
-    from atom.compass.artifacts import Kind, keyed_platform, machine_platform
-    from atom.compass.spec import MachineSpec
+    from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+    from compass.cost.spec import MachineSpec
+    from compass.engines.atom import run as compass_run
 
     laws = {"decode": {"E": [1e-4, 0.0, 0.0]}}
     spec = machine_platform(MachineSpec.from_mapping(DOCUMENT))

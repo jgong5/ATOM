@@ -95,7 +95,8 @@ mvp_router() {
 
 # mvp_up WAIT_S READY NAME...: waits until the command READY succeeds. Fails,
 # naming it and its exit code, once a process of NAME... leaves (its pid is
-# pid[NAME], its log NAME.log here), and after WAIT_S seconds.
+# pid[NAME], its log NAME.log here), and after WAIT_S seconds, naming late, the
+# process READY waits for, where it sets that.
 mvp_up() {
     local wait_s=$1 ready=$2 i name gone=
     shift 2
@@ -111,7 +112,7 @@ mvp_up() {
         ! "$ready" || return 0
         sleep 1
     done
-    echo "mvp: not every one of $* in $PWD is up after $i s" >&2
+    echo "mvp: not every one of $* in $PWD is up after $i s${late:+: $late is not}" >&2
     return 1
 }
 
