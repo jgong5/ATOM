@@ -4091,7 +4091,7 @@ PROBE_FLUSH, PROBE_REST, PROBE_LOAD_MS = (
     "COMPASS_OPS_PROBE_REST",
     "COMPASS_OPS_PROBE_LOAD_MS",
 )
-_load: dict = {}
+_PROBE_LOAD: dict = {}
 
 
 def _probe_load():
@@ -4099,7 +4099,7 @@ def _probe_load():
     want = float(os.environ.get(PROBE_LOAD_MS, "0"))
     if want <= 0:
         return None
-    if "fn" not in _load:
+    if "fn" not in _PROBE_LOAD:
         a = torch.randn(8192, 8192, dtype=torch.bfloat16, device="cuda")
         b, c = torch.randn_like(a), torch.empty_like(a)
         start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
@@ -4116,8 +4116,8 @@ def _probe_load():
             for _ in range(n):
                 torch.matmul(a, b, out=c)
 
-        _load["fn"] = fn
-    return _load["fn"]
+        _PROBE_LOAD["fn"] = fn
+    return _PROBE_LOAD["fn"]
 
 
 def _release() -> None:
