@@ -26,7 +26,7 @@ if [ "$1" = in ]; then  # inside CT
   shift; cd /; export PYTHONPATH=$T
   case $1 in
   router)
-    cd $T/atom/mesh && { [ -f Cargo.lock ] || cp /app/ATOM/atom/mesh/Cargo.lock .; }
+    set -o pipefail; cd $T/atom/mesh && { [ -f Cargo.lock ] || cp /app/ATOM/atom/mesh/Cargo.lock .; }
     b() { CARGO_TARGET_DIR=/k768/build/target nice -n 19 /root/.cargo/bin/cargo build --release $1 -j 32 --bin atomesh 2>&1 | tail -3; }
     b --offline || b ""
     cp /k768/build/target/release/atomesh /k768/build/atomesh && /k768/build/atomesh --version-verbose | grep -i git ;;
@@ -48,8 +48,8 @@ if [ "$1" = in ]; then  # inside CT
   rekey)
     F=$O/fit S=$O/fit/S L=$D/lawsLF PM=df99a12c0326 DM=dc7ad7250479   # lawsLF's c768-record memory readings, P DEP2 and D DEP8
     SP=$(tok $F/prefill-steps.log) HP=$(tok $F/prefill-host.log) SD=$(tok $F/calD-steps.log) HD=$(tok $F/decode-host.log)
-    cp -a $L/platform_readings/*-aiter-977531f13-* $S/platform_readings/ 2>/dev/null || { mkdir -p $S/platform_readings; cp -a $L/platform_readings/*-aiter-977531f13-* $S/platform_readings/; }
-    mkdir -p $S/probe_record $S/memory_readings && cp -a $L/probe_record/*-aiter-977531f13-* $S/probe_record/ && cp -a $L/jit $S/ \
+    mkdir -p $S/platform_readings $S/probe_record $S/memory_readings && cp -a $L/jit $S/ \
+      && cp -a $L/platform_readings/*-aiter-977531f13-* $S/platform_readings/ && cp -a $L/probe_record/*-aiter-977531f13-* $S/probe_record/ \
       && cp -a $L/memory_readings/*-$PM $L/memory_readings/*-$DM $S/memory_readings/ || exit 1
     DIG=$(python3 -c 'from compass.engines.atom.run import atom_digest; print(atom_digest())')
     ENGINE_TERMS=$(python3 - $S "$SP $HP $PM" "$SD $HD $DM" <<'PY'
