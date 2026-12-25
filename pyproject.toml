@@ -101,6 +101,10 @@ known-first-party = ["atom.compass", "compass"]
 "atom/entrypoints/grpc/atom_grpc_pb2.py" = ["ALL"]
 "atom/entrypoints/grpc/atom_grpc_pb2_grpc.py" = ["ALL"]
 "atom/model_engine/zmq_protocol/engine_v1_pb2.py" = ["ALL"]
+# Perry's hub page tools, committed byte-identical to their delivery
+# (scripts/compass/hub/README.md) so that a later delivery diffs cleanly.
+"scripts/compass/hub/blk.py" = ["ALL"]
+"scripts/compass/hub/check_v2_equal.py" = ["ALL"]
 
 [tool.black]
 # The same exemption, for the same reason: the ruff ignores above do not bind
@@ -123,6 +127,7 @@ force-exclude = '''
 )/
 | atom/entrypoints/grpc/atom_grpc_pb2(_grpc)?\.py$
 | atom/model_engine/zmq_protocol/engine_v1_pb2\.py$
+| scripts/compass/hub/(blk|check_v2_equal)\.py$
 '''
 
 [tool.importlinter]
