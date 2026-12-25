@@ -2211,6 +2211,9 @@ def _label(
             moe_tokens=tokens,
             dp_rank=s["dp_rank"] if dp else None,
             group_dummies=dummy_ranks.get(s["step"], 0) if dp else 0,
+            # ATOM's DP dummy forwards are empty batches, outside `moe_tokens`,
+            # as a simulated run's views state them (`runner.projection`)
+            empty_dummies=bool(dp),
             group_max_tokens=peaks.get(s["step"]) if dp else None,
             group_rows=(sent or {}).get(s["step"]) if dp else None,
             group_needs_eager=s.get("group_needs_eager", False),
