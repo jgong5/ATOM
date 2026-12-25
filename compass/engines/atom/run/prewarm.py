@@ -74,7 +74,7 @@ def _env_refusal(dirs: list[str]) -> str | None:
     for d in dirs:
         stated = stated_engine(min((Path(d) / "steps").glob("dp*[0-9].jsonl")))
         if (env := stated.get("env")) is not None and env != here:
-            moved = sorted(k for k in {*env, *here} if env.get(k) != here.get(k))
+            moved = [k for k in sorted({*env, *here}) if env.get(k) != here.get(k)]
             return f"{d}'s engine ran under another performance environment: {moved}"
     return None
 

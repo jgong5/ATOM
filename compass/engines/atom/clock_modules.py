@@ -105,6 +105,11 @@ ALLOW_FILES: dict[str, str] = {
         "a recorded real server's gRPC Session stamps, which a simulated run "
         "never installs"
     ),
+    "compass/engines/atom/run/prewarm.py": (
+        "the wall seconds compass trace prewarm took to trace earlier runs' "
+        "shapes, for its own output; the command runs between simulated runs, "
+        "never inside one, and no simulated time reads them"
+    ),
     "compass/engines/atom/parity/runner.py": (
         "a real runner's step timestamps; a simulated run runs its own runner "
         "and never imports this module"
