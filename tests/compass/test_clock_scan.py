@@ -6,6 +6,7 @@ each kind, it prints exactly the reads `compass.core.hooks.install` leaves on
 the real clock, and their count."""
 
 import contextlib
+import gc
 import importlib
 import sys
 import time
@@ -601,10 +602,17 @@ def _crossed(length: int, indent: str = "") -> str:
 )
 def test_a_chain_of_names_each_bound_twice_scans_in_under_a_second(source, found):
     """Its paths double at each name, so the scan must follow them where they
-    meet; a parameter named `time` keeps the clock it spells to the chain's end."""
-    started = time.perf_counter()
-    reads = clock_scan.ClockScan().scan_source(source, "chain.py")
-    assert time.perf_counter() - started < 1.0
+    meet; a parameter named `time` keeps the clock it spells to the chain's end.
+    The collector is off while it scans: in a gate process, which collects all
+    of `tests/`, one full collection can take longer than the bound."""
+    gc.disable()
+    try:
+        wall, cpu = time.perf_counter(), time.process_time()
+        reads = clock_scan.ClockScan().scan_source(source, "chain.py")
+        wall, cpu = time.perf_counter() - wall, time.process_time() - cpu
+    finally:
+        gc.enable()
+    assert wall < 1.0, f"wall {wall:.2f} s, CPU {cpu:.2f} s, collector off"
     assert [read.call for read in reads] == found
 
 
