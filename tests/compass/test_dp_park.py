@@ -275,11 +275,17 @@ def delayer_parks(monkeypatch):
     compass_run.park_at_the_prefill_delayer()
 
 
+class _Rank0:
+    """Rank 0's handle on its DP group."""
+
+    def rank(self):
+        return 0
+
+
 def _schedule():
     """A DP rank's `schedule()` with nothing to schedule: rank 0's prefill
     delayer in a group of two decides, its all_reduce run."""
-    delayer = PrefillDelayer(2, SimpleNamespace(rank=lambda: 0), 8192)
-    delayer.should_allow_prefill(False, 0, prefill_budget=0)
+    PrefillDelayer(2, _Rank0(), 8192).should_allow_prefill(False, 0, prefill_budget=0)
 
 
 def test_beside_a_holding_member_a_peer_s_all_reduce_runs_at_its_clock(
