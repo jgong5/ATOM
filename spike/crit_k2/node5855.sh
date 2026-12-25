@@ -6,7 +6,8 @@
 # one of the lane's own (TOKSTORE): STORE_FROM's cc.token_ids (a store already warm for the lane's point, read only),
 # else the node's tok5758 when present; and spike/crit_k2/PLAN run by #5758's lane.sh in
 # container xingjche_5855_LANE on CPUS, its siblings SIBS idle, detached. Runs go to RUNS = B/runs_5855.
-# ATOMESH_FROM names a router build on the node to link as N's instead of building one (setup.sh then skips the build).
+# MESH_JOBS sets the router build's cargo jobs and SETUP_CPUS the CPUs setup runs on (both inherit them: rootless podman
+# has no cpuset controller here, so a `podman exec` keeps its caller's CPU list).
 # The store copy is hardlinks (`cp -al`): the store renames each file it writes into place, so the source's files are
 # only read. Run it from a node-local copy (never from a file that may change while it runs). Log L/node5855.log.
 set -u
@@ -19,14 +20,13 @@ log() { echo "$(date -u +%FT%TZ) $*" | tee -a $L/node5855.log; }
 [ -e $S ] || ln -s /media/NVME/var/tmp/$USER/spk $S
 [ -d $B/in ] || { log "no #4921 inputs at $B/in on $(hostname -s)"; exit 1; }
 first=${1#*:}; c0=${first%%:*}; rest=${first#*:}; s0=${rest%%:*}
-if [ -n "${ATOMESH_FROM:-}" ] && [ ! -e $B/build/atomesh_$N ]; then
-  ln -s "$ATOMESH_FROM" $B/build/atomesh_$N && log "router: atomesh_$N -> $ATOMESH_FROM ($($B/build/atomesh_$N --version 2>&1 | head -1))"
-fi
 if ! { [ -x $B/build/atomesh_$N ] && [ -d $T ] && [ -e $B/in_$N/laws/done ]; }; then
-  tar -xOf $STAGE/tree.tar ATOM/spike/send_floor/setup.sh > $L/setup_$N.sh
-  log "setup $N from $STAGE on $c0,$s0"
+  # the router's cargo build takes MESH_JOBS jobs (setup.sh: 16), the whole setup SETUP_CPUS (default the first lane's)
+  tar -xOf $STAGE/tree.tar ATOM/spike/send_floor/setup.sh | sed "s/ -j 16 / -j ${MESH_JOBS:-16} /" > $L/setup_$N.sh
+  sc=${SETUP_CPUS:-$c0,$s0}
+  log "setup $N from $STAGE on CPUs $sc, router build -j ${MESH_JOBS:-16}"
   N=$N LAWS=spike/send_floor/k2laws.sh K2PKG=$HOME/agent_team/k2in/perzhang_k2_m31_1p1d_inputs \
-    taskset -c $c0,$s0 bash $L/setup_$N.sh $STAGE > $L/setup_$N.out 2>&1
+    taskset -c $sc bash $L/setup_$N.sh $STAGE > $L/setup_$N.out 2>&1
   log "setup rc=$?: $(tail -2 $L/setup_$N.out | tr '\n' ' ')"
   [ -x $B/build/atomesh_$N ] && [ -e $B/in_$N/laws/done ] || { log "setup incomplete"; exit 1; }
 fi
