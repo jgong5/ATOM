@@ -1,0 +1,3 @@
+# #5758 round 2: K2P c160 at the tip plus #5703 with the timing settings, again, over a copy of mi355-gpu-55's store,
+# which holds c160's texts from round 1's run: warm, and round 1's c160 repeated.
+K2P c160 timing K2_c160_warm2 43200

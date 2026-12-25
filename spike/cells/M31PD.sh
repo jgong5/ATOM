@@ -18,8 +18,9 @@ export ATOM_KV_OFFLOAD_EXTRA_CONFIG='{"mooncake_store.master":"10.19.0.127:26051
 M=(--model "$MODEL" --trust-remote-code --kv-cache-dtype nvfp4 --index-cache-dtype nvfp4 --block-size 128
   --max-model-len 1048576 --gpu-memory-utilization 0.9 --method dspark --draft-model "$MODEL/dspark"
   --num-speculative-tokens 7 --spec-decode-acceptance-length 4.04 --timeout-keep-alive 900)
-serve() {  # OUT
-  "$T/scripts/compass/deploy.sh" "$1" run --wide-local-grants --select-serve --rare-full-gc --device mi355x \
+serve() {  # OUT; M31PD_RARE_FULL_GC=0 (queue.sh's no-rare-gc, jgong5/ATOM#5758) leaves --rare-full-gc out
+  local rare=(--rare-full-gc); [ "${M31PD_RARE_FULL_GC:-1}" = 0 ] && rare=()
+  "$T/scripts/compass/deploy.sh" "$1" run --wide-local-grants --select-serve "${rare[@]}" --device mi355x \
     --ptl disabled --store "$STORE" --step-linear "$STEP_P" --step-linear "$STEP_D" --host-laws "$HOST_P" \
     --host-laws "$HOST_D" --mooncake-store "$IN/m31pd/mooncake_store.json" --network "$IN/m31pd/pit2-link.json" \
     --prefill -- "${M[@]}" --tensor-parallel-size 1 --pipeline-parallel-size 4 --enforce-eager --max-num-seqs 128 \

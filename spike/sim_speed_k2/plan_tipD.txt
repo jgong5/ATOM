@@ -1,0 +1,3 @@
+# #5758 round 2: K2P c256 at the tip alone (6894453db2) with #5692's setting (default: the launcher's switches, no
+# token-ids store, GC threshold or --rare-full-gc), to split the 39 commits since #5692's tip from the settings.
+K2P c256 default K2_c256_tipdefault 43200

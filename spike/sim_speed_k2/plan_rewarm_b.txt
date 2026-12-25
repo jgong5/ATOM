@@ -1,0 +1,4 @@
+# #5758 round 2: K2P c128 and c140 at the tip plus #5703 with the timing settings, again, over a copy of mi355-gpu-55's
+# store, which holds their texts from round 1's runs: warm.
+K2P c128 timing K2_c128_warm2 43200
+K2P c140 timing K2_c140_warm2 43200

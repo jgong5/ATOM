@@ -1,0 +1,5 @@
+# #5758 round 2: M31PD c8 at the tip plus #5703, one staging: the tree's defaults (with --rare-full-gc), the same
+# without it, and the timing settings over a store an earlier M31PD timing run warmed (growth zero).
+M31PD c8 default M_c8_default2 10800
+M31PD c8 no-rare-gc M_c8_norgc 10800
+M31PD c8 timing M_c8_timing_w 10800
