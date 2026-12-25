@@ -13,6 +13,7 @@ over them as a module no other test sees. One test takes SGLang's own
 `PrefillDelayer`, and skips where SGLang is absent.
 """
 
+import contextlib
 import dataclasses
 import importlib.util
 import json
@@ -70,6 +71,7 @@ NAMED = {
 #: The SGLang modules `runner` imports.
 SGLANG = (
     "sglang.srt.configs.load_config",
+    "sglang.srt.environ",
     "sglang.srt.layers.logits_processor",
     "sglang.srt.managers.tp_worker",
     "sglang.srt.managers.utils",
@@ -362,6 +364,37 @@ def test_the_runner_refuses_what_it_does_not_simulate(
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
     with pytest.raises(ValueError, match="matches no layer"):
         _initialize(runner, monkeypatch, rt=False, tp_rank=1)
+
+
+def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
+    runner, monkeypatch
+):
+    fp32 = [False]
+
+    @contextlib.contextmanager
+    def override(value):
+        fp32.append(value)
+        yield
+        fp32.pop()
+
+    def build(config, *_):
+        # As SGLang's rotary embedding registers its table where it sees no GPU.
+        model, table = nn.Linear(2, 2), torch.empty(8, dtype=torch.float32)
+        model.register_buffer("table", table if fp32[-1] else table.to(config.dtype))
+        return model
+
+    switch = NS(SGLANG_ROPE_CACHE_FP32=NS(override=override))
+    monkeypatch.setattr(runner, "envs", switch)
+    monkeypatch.setattr(
+        runner, "set_default_torch_dtype", lambda dtype: contextlib.nullcontext()
+    )
+    monkeypatch.setattr(runner, "_initialize_model", build)
+    monkeypatch.setattr(runner, "_get_quantization_config", lambda *_: None)
+    r = runner.Runner()
+    r.model_config = NS(dtype=torch.bfloat16)
+    r.load_model()
+    assert (r.model.table.dtype, r.model.table.device.type) == (torch.float32, "meta")
+    assert fp32 == [False]
 
 
 @pytest.mark.parametrize("tp", [1, 2])

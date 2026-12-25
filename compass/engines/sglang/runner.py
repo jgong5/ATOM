@@ -20,6 +20,7 @@ from unittest import mock
 
 import torch
 from sglang.srt.configs.load_config import LoadConfig
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import tp_worker
 from sglang.srt.managers.utils import GenerationBatchResult
@@ -175,7 +176,10 @@ class Runner(model_runner.ModelRunner):
 
     def load_model(self):
         config = self.model_config
-        with set_default_torch_dtype(config.dtype), torch.device("meta"):
+        # On an AMD GPU SGLang keeps the rotary table FP32; with no GPU to see, this
+        # switch does, so the meta build holds the buffers the rank does.
+        rope = envs.SGLANG_ROPE_CACHE_FP32.override(True)
+        with rope, set_default_torch_dtype(config.dtype), torch.device("meta"):
             self.model = _initialize_model(
                 config, LoadConfig(), _get_quantization_config(config, LoadConfig())
             )
