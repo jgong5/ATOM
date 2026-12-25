@@ -369,11 +369,20 @@ def test_a_table_with_no_such_side_is_refused(run, match):
         compass.engines.topology({"engine": "vllm"} | run)
 
 
-def _args(role="kv_producer", dp=1, connector=kv.CONNECTOR, path=None, mode="READ"):
+def _args(
+    role="kv_producer",
+    dp=1,
+    connector=kv.CONNECTOR,
+    path=None,
+    mode="READ",
+    offload=None,
+):
     config = NS(
         kv_role=role, kv_connector=connector, kv_connector_module_path=path, mode=mode
     )
-    return NS(kv_transfer_config=config, data_parallel_size=dp)
+    return NS(
+        kv_transfer_config=config, data_parallel_size=dp, kv_offloading_size=offload
+    )
 
 
 def test_a_server_takes_its_side_from_its_role(monkeypatch):
@@ -388,13 +397,19 @@ def test_a_server_takes_its_side_from_its_role(monkeypatch):
 @pytest.mark.parametrize(
     "run, args, match",
     [
-        (_run(), NS(kv_transfer_config=None), "kv_role"),
+        (_run(), NS(kv_transfer_config=None, kv_offloading_size=None), "kv_role"),
         (_run(), _args("kv_both"), "kv_role"),
         (_run(), _args(connector="NixlConnector"), "kv_connector MoRIIO"),
         (_run(), _args(path="mine"), "no kv_connector_module_path"),
         (_run(2), _args(), "states 2: serve at its DP width"),
         ({}, _args(), "no router_s"),
         (_run(), _args(mode="WRITE"), "WRITE mode"),
+        (_run(), _args(offload=1.0), "--kv-offloading-size"),
+        (
+            {},
+            NS(kv_transfer_config=None, kv_offloading_size=0.0),
+            "--kv-offloading-size",
+        ),
     ],
 )
 def test_a_server_of_no_side_is_refused(run, args, match):

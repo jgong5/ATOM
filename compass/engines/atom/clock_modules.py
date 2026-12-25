@@ -396,7 +396,8 @@ _KEPT_REAL = (
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_wait_for_publication",
      "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_wait_for_session_publication",
-     "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
+     "time.monotonic", "K9", ("DeepSeek-V4's offload worker; a simulated run refuses its "
+     "layout (compass.engines.atom.kv.lmcache_offload.tier_config)"), 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/connector.py", "_refresh_save_stall",
      "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "oldest_store_age_s",

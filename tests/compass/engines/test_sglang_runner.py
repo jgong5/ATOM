@@ -9,12 +9,14 @@ KV pool from; and the step `runner.Worker` charges on its LP's clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
-over them as a module no other test sees.
+over them as a module no other test sees. One test takes SGLang's own
+`PrefillDelayer`, and skips where SGLang is absent.
 """
 
 import dataclasses
 import importlib.util
 import json
+import math
 import sys
 import time
 import types
@@ -29,6 +31,7 @@ from torch import nn
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.engines.sglang import plugin, project
+from compass.engines.sglang.clock_modules import CLOCK_MODULES
 from compass.engines.sglang.memory import free_bytes
 
 M = "sglang.srt.managers."
@@ -129,27 +132,82 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
     assert io_struct._USE_PICKLE_IPC is False
 
 
-def test_a_prefill_delay_starts_on_the_lp_clock_and_keeps_its_start(monkeypatch):
+@pytest.fixture
+def now():
+    at = [42.0]
+    clock.install(NS(read_clock=lambda: at[0]))
+    yield at
+    clock.install(None)
+
+
+def _hook(monkeypatch, state):
+    init = state.__init__
+    monkeypatch.setattr(
+        state, "__init__", lambda self, **f: plugin._delay_start(init, self, **f)
+    )
+
+
+def test_a_prefill_delay_starts_on_the_lp_clock_and_keeps_its_start(monkeypatch, now):
     @dataclasses.dataclass(frozen=True)
     class State:
         delayed_count: int = 0
         start_time: float = dataclasses.field(default_factory=time.perf_counter)
 
-    init = State.__init__
-    monkeypatch.setattr(
-        State, "__init__", lambda self, **f: plugin._delay_start(init, self, **f)
-    )
-    now = [42.0]
-    clock.install(NS(read_clock=lambda: now[0]))
-    try:
-        state = State()
-        now[0] = 43.0
-        assert dataclasses.replace(state, delayed_count=1) == State(
-            delayed_count=1, start_time=42.0
-        )
-    finally:
-        clock.install(None)
+    _hook(monkeypatch, State)
+    state = State()
+    now[0] = 43.0
     assert state.start_time == 42.0
+    assert dataclasses.replace(state, delayed_count=1) == State(
+        delayed_count=1, start_time=42.0
+    )
+
+
+def test_a_held_prefill_is_released_at_max_delay_ms_of_simulated_time(monkeypatch, now):
+    delayer = pytest.importorskip(M + "prefill_delayer")
+    monkeypatch.setattr(delayer, "time", time)
+    hooks._rebind(delayer, CLOCK_MODULES[delayer.__name__])
+    _hook(monkeypatch, delayer._State)
+    schedule = NS(
+        prefill_delayer_queue_min_ratio=0.5,
+        prefill_delayer_max_delay_ms=62.5,
+        prefill_max_requests=None,
+        disable_overlap_schedule=False,
+    )
+    parallel = NS(
+        num_dp_ranks=1,
+        attn_dp_enabled=False,
+        attn_cp_size=1,
+        attn_tp_size=1,
+        tp_group=NS(cpu_group=None),
+    )
+    monkeypatch.setattr(delayer, "get_schedule", lambda: schedule)
+    monkeypatch.setattr(delayer, "get_parallel", lambda: parallel)
+    monkeypatch.setattr(
+        delayer, "all_gather_single", lambda out, info, group: out.copy_(info)
+    )
+    delays = delayer.PrefillDelayer(sys.maxsize, token_usage_low_watermark=None)
+
+    def attempt():
+        # One request waits where the ratio asks for 5, with slots to spare.
+        out = delays._negotiate_should_allow_prefill(
+            True,
+            0.5,
+            running_batch=10,
+            max_prefill_bs=8,
+            max_running_requests=100,
+            waiting_queue_len=1,
+        )
+        return out.output_allow, out.output_reason, out.wait_seconds
+
+    assert attempt() == (True, "no_wait", 0.0)  # SGLang never holds the first
+    held = (False, "delay", 0.0)
+    assert attempt() == held
+    time.sleep(0.1)  # real time, longer than the delay
+    assert attempt() == held
+    now[0] = math.nextafter(42.0625, 0)
+    assert attempt() == held
+    now[0] = 42.0625
+    assert attempt() == (True, "wait_success", 0.0625)
 
 
 @pytest.mark.parametrize("method", ["round_robin", "total_requests", "total_tokens"])

@@ -212,8 +212,9 @@ _SHUTDOWN = (
     "comes after the run's +inf grant, where the run's clock times no wait"
 )
 _TIERING = (
-    "a tiered KV offload's job, which only a --kv-transfer-config spec_name makes; "
-    "a simulated run refuses that configuration (compass.engines.vllm.kv.serve_side)"
+    "a tiered KV offload's job, which only vLLM's OffloadingConnector makes; a "
+    "simulated run refuses it, from --kv-transfer-config or --kv-offloading-size "
+    "(compass.engines.vllm.kv.serve_side)"
 )
 # fmt: off
 _KEPT_REAL = (
