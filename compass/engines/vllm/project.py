@@ -63,6 +63,8 @@ def batch_view(so, lens: dict[str, int], graphs=((), ())) -> BatchView:
         graph_rows=size if pure else None,
         graph_tokens=None if pure else size,
         produces_output=any(sampled(so, lens)),
+        # `sample_tokens` runs the head after the graph, on `logits_indices`.
+        lm_head_unpadded=pure and size is not None,
     )
 
 

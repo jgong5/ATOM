@@ -303,8 +303,9 @@ def test_the_step_roofline_prices_a_step_at_its_graph():
         eager, all_eager = terms(real)
         assert padded == terms(full)[0]
         assert all(p > e for p, e in zip(padded, eager))
-        # Attention runs over the real rows.
-        assert all_padded["roofline.attention"] == all_eager["roofline.attention"]
+        # Attention runs over the real rows, and vLLM's LM head on those it samples.
+        for kind in ("roofline.attention", "roofline.lm_head"):
+            assert all_padded[kind] == all_eager[kind]
 
 
 @pytest.mark.parametrize("mode", project.MODES)

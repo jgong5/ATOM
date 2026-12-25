@@ -335,6 +335,9 @@ class BatchView:
     `graph_tokens` is the tokens of the graph a step with prefill rows replays,
     which it pads its own to; None for a step that replays none, or when the
     caller did not say. The step roofline alone reads it.
+    `lm_head_unpadded` says the LM head of a decode that replays `graph_rows`
+    runs outside the graph, on the rows it samples and on no pad row; False
+    where the graph holds the head. The step roofline alone reads it.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -366,6 +369,7 @@ class BatchView:
     recurrent_state: tuple[int, int, int, int] | None = None
     skips_attention: bool = False
     graph_tokens: int | None = None
+    lm_head_unpadded: bool = False
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
@@ -405,6 +409,8 @@ class BatchView:
                 f"{sum_tokens(rows)} it replays"
             )
         if self.graph_rows is None:
+            if self.lm_head_unpadded:
+                raise ValueError("an unpadded LM head on a step with no graph rows")
             return
         decode = self.decode
         if not decode:
