@@ -290,7 +290,7 @@ async fn run(which: String, clock_loop: &Handle) {
     );
     // `whole`'s decode stream has ended by now; its load waits for the turn. This
     // outlasts the second a failure waits before it ends the run.
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(loads(), [1, 2], "`whole` is at both and `early` at decode");
     let rest = json!({
         "frontend-P->router:relay": [[2, 1.75]],
