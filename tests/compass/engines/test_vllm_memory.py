@@ -557,6 +557,7 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
         "model_config.seed": 3,
         "model_config.enable_cumem_allocator": False,  # as vLLM resolves it
         "parallel_config._numa_bind_auto": True,
+        "compilation_config.custom_ops": ["all"],  # as vLLM resolves it when eager
         "compilation_config.static_forward_context": {"layers.0": MODEL},
     }
     assert taken([entry], config(tmp_path / "model", changed=changed)).values
