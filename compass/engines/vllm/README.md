@@ -112,8 +112,7 @@ refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed. With `--kv-cache-memory-bytes` the load settings pass too,
-`--load-format` for one: no profile is read, and the worker loads no weight.
+until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
 off its default, so a start that sets one, `VLLM_ROCM_USE_AITER=1` for example, is

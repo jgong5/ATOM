@@ -41,7 +41,6 @@ READ_OR_IDLE = {
     for config, names in {
         "": "device_config instance_id kv_events_config kv_transfer_config "
         "logging_config observability_config optimization_level performance_mode "
-        # The sampler's: no forward reads it, and it holds a few words a sequence.
         "reasoning_config "
         "scheduler_config shutdown_timeout structured_outputs_config watchdog_config",
         "model_config.": "dtype enforce_eager generation_config hf_token "
