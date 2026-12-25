@@ -70,6 +70,14 @@ WRITE_S = LINK["link_latency_s"] + sum(ITEM_LENS) * PAGES / (
 )
 
 
+#: SGLang's settings under which its prefill loop polls for a step's result.
+POLLS = (
+    "SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING",
+    "SGLANG_DISAGG_PREFILL_POLL_TRANSFERS_WHILE_WAITING",
+    "SGLANG_DISAGG_PREFILL_POLL_HICACHE_WHILE_WAITING",
+)
+
+
 class Poll:
     Failed, Bootstrapping, WaitingForInput, Transferring, Success = range(5)
 
@@ -166,6 +174,10 @@ def sgl(monkeypatch, tmp_path):
                 SGLANG_DISAGGREGATION_WAITING_TIMEOUT=NS(get=lambda: WAITING_S),
                 SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
                 SGLANG_LOAD_SNAPSHOT_USE_ZMQ=NS(set=ctx.use_zmq.append),
+                **{
+                    name: NS(get=lambda name=name: os.environ.get(name) == "1")
+                    for name in POLLS
+                },
             )
         },
         srt
@@ -927,6 +939,20 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
     _serve(sgl, PD, {})
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=f"{name} is set"):
+        _publish(registered)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("name", POLLS)
+def test_only_a_prefill_server_refuses_to_poll_while_a_step_runs(
+    sgl, registered, monkeypatch, name, mode
+):
+    _serve(sgl, PD, {"disaggregation_mode": mode})
+    monkeypatch.setenv(name, "1")
+    if mode == "decode":  # it never reads the setting
+        _publish(registered)
+        return
+    with pytest.raises(ValueError, match=f"{name} is on"):
         _publish(registered)
 
 
