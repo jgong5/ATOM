@@ -1,0 +1,3 @@
+# #5758 Ruling (Measurement 4): K2P c160 at the integration tip plus #5813's head with the timing settings, profiled
+# (procmon; py-spy of the busiest three and of the D side's TP workers), untimed.
+K2P c160 timing K2_c160_prof 43200
