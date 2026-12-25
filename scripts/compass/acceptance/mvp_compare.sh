@@ -153,75 +153,68 @@ if (($# == 2)); then
     routing() { curl -sf --max-time 10 "http://127.0.0.1:$port/v1/models" >>kill.log 2>&1; }
     mvp_up "$wait_s" routing router "${servers[@]}" || exit 1
 fi
-# warm ADDRESS MODEL RANKS SECONDS: sends the server at ADDRESS each prompt once for
+# warm ADDRESS MODEL RANKS SECONDS PASS: sends the server at ADDRESS each prompt once for
 # each of its RANKS DP ranks, which take them in turn. SGLang builds one attention
 # kernel at the first prefill of many tokens and one at the first of a single
-# token, as the repeated prompt leaves. Its Triton kernel that copies a prefill's
-# inputs builds once for each of: one prompt or a batch, new tokens a multiple of 16
-# or not, and KV slots from an even or an odd place in the free list. So SGLang's
-# prompts go in lists of three, one a word: a rank prefills one alone and the two that
-# arrive meanwhile as a batch. A list of 64 tokens and one of 66 keep the place's
-# parity; one prompt of 65 turns it, and the same two lists go again. The words of a
-# rank differ, or one would be a cached prefix of the next, and a flush first empties
-# the cache and puts the place at 0. No chat prompt starts with these.
-# A chat request takes top_k and top_p from the model's generation_config.json, and the
-# first to set them loads PyTorch's sort, clamp, min, max, bitwise and scatter kernels:
-# these are the values of Qwen3-8B, the one model served here.
+# token, as the repeated prompt leaves. The Triton kernels that copy the indices of
+# a prefill's KV slots build once for slots at an even place in the free list and
+# once at an odd one, where 65 prompt tokens and 9 new ones, the last without a
+# slot, put the second prompt. A prefill server has no new ones, and takes a prompt
+# twice where decode has two ranks, which leaves an even place: "warm" grows by 3
+# tokens a pass, so that a later pass copies new tokens from an odd one. No chat
+# prompt starts with these. A chat request takes top_k and top_p from the model's
+# generation_config.json, and the first to set them loads PyTorch's sort, clamp, min,
+# max, bitwise and scatter kernels: these are the values of Qwen3-8B, the one model
+# served here.
 # SGLang copies a prefill's inputs by another kernel once a chunk passes 8192 tokens.
 # vLLM's attention builds one kernel for prompts of 256 tokens or more, and past 512
 # tokens of context one for each count of segments, 8 to 128, it splits the context
 # into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
 # fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176.
 warm() {
-    local prompt prompts=("warm 64" "heat 64" "heat 64" "heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}) server word text list r calls=$3
-    if [ "$engine" = sglang ]; then
-        for server in "${ports[@]}"; do curl -sSf -m "$4" -X POST "http://127.0.0.1:$server/flush_cache?timeout=$4" || return; done
-        prompts=("a b c 63" "d e f 65" "m 64" "g h i 63" "j k l 65" "m 64" "heat 10200") calls=1
-    fi
+    local prompt prompts=("warm $((64 + 3 * $5))" "heat 64" "heat 64")
+    if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
     for prompt in "${prompts[@]}"; do
-        list=
-        for word in ${prompt% *}; do
-            text="\"$(printf "$word %.0s" $(seq "${prompt##* }"))\""
-            for ((r = 0; r < $3; r++)); do list+=",$text"; done
-        done
-        [ "$engine" != sglang ] || text="[${list#,}]"
-        curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$calls]" -H "Content-Type: application/json" \
-            -d "{\"model\": \"$2\", \"prompt\": $text, \"max_tokens\": 9, \"top_k\": 20, \"top_p\": 0.95}" || return
+        curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$3]" -H "Content-Type: application/json" \
+            -d "{\"model\": \"$2\", \"prompt\": \"$(printf "${prompt% *} %.0s" $(seq "${prompt#* }"))\", \"max_tokens\": 9, \"top_k\": 20, \"top_p\": 0.95}" || return
     done
 }
 # warmed: whether every rank took the prompts of warm: each rank of the one SGLang
-# server or its prefill, by its log, the long one, one again, and the eight builds of
-# the input copy; and each of both vLLM servers, by its count of prompt tokens, 47506
-# for all of warm's. An SGLang prefill takes them at random, not in turn: its rank comes
-# from the bootstrap room, which atomesh draws.
+# server or its prefill, by its log, the long one, one again, and new tokens from an
+# even and from an odd place of its free list; and each of both vLLM servers, by its
+# count of prompt tokens, in one pass: warm's come to 47506 at the first and to 3 more
+# at each later one. A sum over passes could hide a prompt a rank never took. An SGLang
+# prefill takes them at random, not in turn: its rank comes from the bootstrap room,
+# which atomesh draws.
 warmed() {
-    local i
+    local i rc=0
     if [ "$engine" = sglang ]; then
-        awk -v ranks="${dps[${servers[0]}]}" '{ rank = match($0, / DP[0-9]+/) ? substr($0, RSTART, RLENGTH) : "" }
-        /Cache flushed/ { place[rank] = 0 }
-        /Prefill batch/ {
-            match($0, /#new-seq: [0-9]+/)
-            batch = substr($0, RSTART + 10, RLENGTH - 10) > 1
+        awk -v ranks="${dps[${servers[0]}]}" -v decoded=$(($# == 1 ? 8 : 0)) '/Prefill batch/ {
+            rank = match($0, / DP[0-9]+/) ? substr($0, RSTART, RLENGTH) : ""
             match($0, /#new-token: [0-9]+/)
             new = substr($0, RSTART + 12, RLENGTH - 12) + 0
-            if (new > 1 && new <= 8192) copies[rank] += !built[rank, batch, new % 16 == 0, place[rank] % 2]++
-            place[rank] += new # and 8 for each prompt a single server decodes, which keep its parity
+            if (new > 1 && new <= 8192 && new % 16) at[rank, place[rank] % 2] = 1
+            place[rank] += new + decoded
             again[rank] += new == 1
             long[rank] += new > 8192
-        } END { for (rank in copies) n += copies[rank] == 8 && again[rank] && long[rank]; exit n < ranks }' "${servers[0]}.log"
+        } END { for (rank in place) n += ((rank, 0) in at) && ((rank, 1) in at) && again[rank] && long[rank]; exit n < ranks }' "${servers[0]}.log"
         return
     fi
     for i in "${!servers[@]}"; do
-        curl -sf -m 10 "http://127.0.0.1:${ports[i]}/metrics" |
-            awk -v ranks="${dps[${servers[i]}]}" '/^vllm:prompt_tokens_total/ { n += $2 >= 47506 } END { exit n < ranks }' || return
+        # Every server is read after every pass, so that a rank's last two lines are one pass apart.
+        curl -sf -m 10 --retry 5 "http://127.0.0.1:${ports[i]}/metrics" | grep '^vllm:prompt_tokens_total' >>"${servers[i]}.tokens" ||
+            { echo "mvp_compare: ${servers[i]} gave no count of prompt tokens, see its log in $dir" >&2; exit 1; }
+        awk -v ranks="${dps[${servers[i]}]}" '{ gain[$1] = $2 - last[$1]; last[$1] = $2; pass[$1]++ }
+            END { for (rank in gain) n += gain[rank] >= 47503 + 3 * pass[rank]; exit n < ranks }' "${servers[i]}.tokens" || rc=1
     done
+    return $rc
 }
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
 if [ "$engine" = sglang ] || (($# == 2)); then
     for ((i = 0; i < 20; i++)); do
-        warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" >>warm.log 2>&1 ||
+        warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
             { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
-        ! warmed || break
+        ! warmed "$@" || break
     done
     ((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
 fi
