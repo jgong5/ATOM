@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: MIT
+"""A target's decode pass timed in graph order, and its terms priced so.
+
+`measure ops --in-sequence` without `--drafter` times the target's decode
+pass at each rung alone and in graph order, in chunks, and stores one point
+of the pass by kind, naming its part (`bench.ops._passed`). `fit ops` keeps
+each kind's in-sequence over alone ratio by the rung apart from a drafter's,
+and a run built over that price list prices each listed target term of a
+decode at its kind's ratio at the rung of the target's graph
+(`op_graph.OpGraphBackend`). DeepSeek-V4.1-Flash's small target decode kinds
+run 1.55 to 2.38 times their points alone at c8 (#5608).
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from test_op_graph import by_name, listed
+from test_op_graph_block_drafter_width import GEMM, step
+from test_op_graph_drafter_in_sequence import (
+    COLLECTIVE,
+    MOE,
+    REGION,
+    ROWS,
+    RUNG,
+    passed,
+    points,
+    run,
+)
+
+from compass.engines.atom.bench.ops import SEQUENCE_CHUNK, _chunks, _passed, _sequence
+from compass.pricing import BatchView, CostRefused, RequestShape
+from compass.pricing.op.exchange import signature
+from compass.pricing.op.fit import ops as fit_ops
+
+
+def target(width, **kw):
+    """`passed`'s point of the target's decode pass at `width`."""
+    return passed(width, **kw) | {"part": "target"}
+
+
+def test_a_target_decode_prices_its_listed_terms_at_their_ratio_in_sequence():
+    alone = by_name(run(listed(*points())).price(step(ROWS, RUNG)))
+
+    cost = run(listed(*points(target(RUNG)))).price(step(ROWS, RUNG))
+
+    # The target's GEMM at the median 1200 ns over 1000 alone; every draft
+    # term as priced alone.
+    gemm = f"op.{GEMM}.price_list"
+    assert by_name(cost) == alone | {gemm: pytest.approx(1.2 * alone[gemm])}
+    [term] = [t for t in cost.terms if t.name == gemm]
+    assert term.provenance.detail.endswith("1.2000 times in sequence")
+
+
+def test_a_target_and_its_drafter_each_price_at_their_own_ratio():
+    alone = by_name(run(listed(*points())).price(step(ROWS, RUNG)))
+
+    both = points(passed(RUNG), target(RUNG, gemm=(1500.0,) * 3))
+    cost = by_name(run(listed(*both)).price(step(ROWS, RUNG)))
+
+    gemm, draft = f"op.{GEMM}.price_list", f"draft op.{GEMM}.price_list"
+    assert cost[gemm] == pytest.approx(1.5 * alone[gemm])
+    assert cost[draft] == pytest.approx(1.2 * alone[draft])
+
+
+def test_a_target_decode_at_a_rung_no_pass_was_timed_at_refuses():
+    backend = run(listed(*points(target(8))))
+
+    with pytest.raises(
+        CostRefused, match=r"target's decode pass in sequence at widths \[8\]"
+    ):
+        backend.price(step(ROWS, RUNG))
+
+
+def test_a_target_s_prefill_is_not_read_in_sequence():
+    prefill = BatchView((RequestShape(64, 64, False),), produces_output=True)
+    alone = by_name(run(listed(*points())).price(prefill))
+
+    assert by_name(run(listed(*points(target(8)))).price(prefill)) == alone
+
+
+def test_fit_ops_keeps_a_target_s_ratios_apart_from_its_drafter_s():
+    params = fit_ops.fit(points(passed(RUNG), target(RUNG, gemm=(1500.0,) * 3)))
+
+    assert params["in_sequence"] == {str(RUNG): {f"op.{GEMM}": 1.2}}
+    assert params["target_in_sequence"] == {str(RUNG): {f"op.{GEMM}": 1.5}}
+
+
+def test_a_target_s_pass_is_timed_by_chunk_and_names_its_part():
+    gemm, moe = signature(REGION["seq"][0]), signature(MOE)
+    side = signature(REGION["seq"][1]["par"][1])
+    second = signature(REGION["seq"][1]["par"][0]["seq"][1])
+    alone = {gemm: 10.0, moe: 50.0, second: 10.0, side: 20.0}
+    records = [{"leaf": s, "op": GEMM, "cold_ns": ns} for s, ns in alone.items()]
+    records.append({"leaf": signature(COLLECTIVE), "op": "x", "refused": "alone"})
+    asked = []
+
+    def in_sequence(units, chunk):
+        asked.append(chunk)
+        return [[12.0, 90.0, 11.0, 13.0]], [130.0]
+
+    stub = SimpleNamespace(kept=dict.fromkeys(alone), in_sequence=in_sequence)
+
+    point = _passed(stub, "decode B=2", 8192, _sequence(REGION), records, "target")
+
+    assert asked == [SEQUENCE_CHUNK]
+    assert (point["part"], point["pass_ns"]) == ("target", [130.0])
+    # Its key names its part, so a drafter's pass of the same units is another.
+    drafted = _passed(stub, "decode B=2", 8192, _sequence(REGION), records, "draft")
+    assert point["leaf"] != drafted["leaf"]
+
+
+def test_a_unit_in_a_chunk_is_timed_after_the_chunk_before_it():
+    units = list(range(5))
+
+    assert _chunks(units, 2) == [([], [0, 1]), ([0, 1], [2, 3]), ([2, 3], [4])]
+    assert _chunks(units) == [([], units)]

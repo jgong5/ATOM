@@ -149,19 +149,19 @@ def test_a_pass_in_sequence_splits_a_par_over_its_longest_branch_alone():
     )
     asked = []
 
-    def in_sequence(units):
-        asked.append(units)
-        return [[12.0, 90.0, 11.0, 13.0], [14.0, 84.0, 11.0, 13.0]]
+    def in_sequence(units, chunk):
+        asked.append((units, chunk))
+        return [[12.0, 90.0, 11.0, 13.0], [14.0, 84.0, 11.0, 13.0]], [126.0, 122.0]
 
     stub = SimpleNamespace(kept=dict.fromkeys(alone), in_sequence=in_sequence)
     units = _sequence(REGION)
 
-    point = _passed(stub, "decode B=2", 8192, units, records)
+    point = _passed(stub, "decode B=2", 8192, units, records, "draft")
 
-    # The collective, refused alone, is left out; the GEMM runs three times.
-    assert asked == [
-        [(first, 0), [[(moe, 0), (second, 0)], [(side, 0)]], (first, 1), (first, 2)]
-    ]
+    # The collective, refused alone, is left out; the GEMM runs three times;
+    # the drafter's pass is timed whole, after all the units before each.
+    timed = [(first, 0), [[(moe, 0), (second, 0)], [(side, 0)]], (first, 1), (first, 2)]
+    assert asked == [(timed, None)]
     # The region's 90 and 84 ns split 50:10 over its longer branch; the
     # shorter branch's GEMM is not the pass's.
     assert point["kinds"] == {
@@ -171,3 +171,9 @@ def test_a_pass_in_sequence_splits_a_par_over_its_longest_branch_alone():
     assert fit_ops.in_sequence([point]) == {
         "2": {f"op.{GEMM}": 51.5 / 40, f"op.{MOE['op']}": 72.5 / 50}
     }
+    # The region's part alone; the pass whole each round.
+    assert point["regions"] == {
+        f"op.{GEMM}": {"alone_ns": 10.0, "sequence_ns": [15.0, 14.0]},
+        f"op.{MOE['op']}": {"alone_ns": 50.0, "sequence_ns": [75.0, 70.0]},
+    }
+    assert (point["part"], point["pass_ns"]) == ("draft", [126.0, 122.0])

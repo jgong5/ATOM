@@ -89,7 +89,9 @@ which the `Par`'s roofline sums. A price list that holds a drafter's decode
 pass timed in graph order (`IN_SEQUENCE`, `fit.ops.in_sequence`) prices each
 listed draft term of a decode at its kind's in-sequence over alone ratio at
 the width of the drafter's graph, and refuses a decode whose drafter's graph
-runs at a width it does not hold.
+runs at a width it does not hold; one that holds the target's decode pass so
+timed does the same for each listed target term of a decode, at the rung of
+the target's graph.
 
 Terms. One per op kind, ``op.<kind>``, and ``par.resource_bound``, each
 the fold of its prices in run order. A term is `declared`, its note naming
@@ -164,8 +166,9 @@ DRAFT = "draft "
 #: The prefix of a block drafter's draft-KV pass's terms on a step that
 #: samples, and what its graph's structure adds to its drafter's.
 DRAFT_KV, KV = "draft_kv ", "kv"
-#: The op of a `measure ops --in-sequence` point: a drafter's decode pass
-#: timed in graph order, each of its kinds by the term it prices under.
+#: The op of a `measure ops --in-sequence` point: a decode pass, a target's or
+#: its drafter's, timed in graph order, each of its kinds by the term it
+#: prices under.
 IN_SEQUENCE = "compass.in_sequence"
 #: The leaves a backend keeps; past it, it forgets them all.
 KEPT = 1 << 16
@@ -541,9 +544,11 @@ class OpGraphBackend(CostBackend):
         block: bool = False,
         reach: dict | None = None,
         in_sequence: Mapping[int, Mapping[str, float]] | None = None,
+        target_in_sequence: Mapping[int, Mapping[str, float]] | None = None,
     ) -> None:
         self.machine = machine
         self.in_sequence = in_sequence or {}
+        self.target_in_sequence = target_in_sequence or {}
         self.graph = graph
         self.tp = tp
         self.ep = ep
@@ -638,6 +643,8 @@ class OpGraphBackend(CostBackend):
             cost = self._whole(plan, batch_view, bounds, (at, drafted_at))
         if self.in_sequence and drafted is not None and drafted_at.startswith("decode"):
             cost = self._in_sequence(cost, drafted_at, batch_view)
+        if self.target_in_sequence and region is not None and at.startswith("decode"):
+            cost = self._in_sequence(cost, at, batch_view, draft=False)
         if len(self._viewed) >= VIEWED:
             self._viewed.clear()
         self._viewed[batch_view, graph] = cost
@@ -722,21 +729,26 @@ class OpGraphBackend(CostBackend):
             {n: _term(n, ps, at[n.startswith(DRAFT)]) for n, ps in names.items()}
         )
 
-    def _in_sequence(self, cost: StepCost, at: str, view: BatchView) -> StepCost:
-        """`cost` with each listed draft term of a decode at its kind's in
-        sequence over alone ratio at the width of the drafter's graph, its B
-        at `at`, as `in_sequence` holds them: any other term, a kind the pass
-        did not time in sequence and a roofline's, keeps its price; refused
-        at a width `in_sequence` does not hold."""
+    def _in_sequence(
+        self, cost: StepCost, at: str, view: BatchView, draft: bool = True
+    ) -> StepCost:
+        """`cost` with each listed draft term of a decode, or with no `draft`
+        each listed target term, at its kind's in sequence over alone ratio at
+        the width of the drafter's graph, or the target's, its B at `at`, as
+        `in_sequence` or `target_in_sequence` holds them: any other term, a
+        kind the pass did not time in sequence and a roofline's, keeps its
+        price; refused at a width the ratios do not hold."""
+        held = self.in_sequence if draft else self.target_in_sequence
         width = int(at.split(" B=", 1)[1].split()[0])
-        if (ratios := self.in_sequence.get(width)) is None:
+        if (ratios := held.get(width)) is None:
+            whose = "the drafter's" if draft else "the target's"
             why = (
-                f"the price list holds the drafter's decode pass in sequence at "
-                f"widths {sorted(self.in_sequence)}, not at its graph's {width}"
+                f"the price list holds {whose} decode pass in sequence at "
+                f"widths {sorted(held)}, not at its graph's {width}"
             )
             raise CostRefused(view, [Refusal(SOURCE, why)])
         terms = []
-        for term in cost.draft_terms:
+        for term in cost.draft_terms if draft else cost.terms:
             kind = term.name.removeprefix(DRAFT).removesuffix(".price_list")
             ratio = ratios.get(kind) if term.name.endswith(".price_list") else None
             if ratio is not None and ratio <= 0:
@@ -752,7 +764,9 @@ class OpGraphBackend(CostBackend):
                     by_bound={b: s * ratio for b, s in term.by_bound.items()},
                 )
             terms.append(term)
-        return StepCost(cost.terms, cost.treatments, terms)
+        if draft:
+            return StepCost(cost.terms, cost.treatments, terms)
+        return StepCost(terms, cost.treatments, cost.draft_terms)
 
     def _shared(self, reads):
         """`reads`, as the one object of its value the backend holds."""
@@ -1234,4 +1248,5 @@ def build(entry, deployment) -> OpGraphBackend:
         block=d.block_drafter,
         reach=d.reach,
         in_sequence=d.price_list and d.price_list.in_sequence,
+        target_in_sequence=d.price_list and d.price_list.target_in_sequence,
     )

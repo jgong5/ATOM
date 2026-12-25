@@ -91,10 +91,12 @@ held-out point lists under `brackets` the neighbours it was priced from, and
 an answer between them is validated. Per phase and operator the report gives
 the median and largest error of the points that decline nothing.
 
-A drafter's decode pass timed in graph order (`measure ops --in-sequence`'s
-`IN_SEQUENCE` points) is no family: the params hold, by its width, each
-kind's in-sequence over alone ratio (`in_sequence`), which a run prices that
-drafter's listed terms at (`op_graph.OpGraphBackend`).
+A decode pass timed in graph order (`measure ops --in-sequence`'s
+`IN_SEQUENCE` points), a drafter's or its target's, is no family: the params
+hold, by its width, each kind's in-sequence over alone ratio (`in_sequence`),
+the drafter's under ``in_sequence`` and the target's under
+``target_in_sequence``, which a run prices that part's listed decode terms at
+(`op_graph.OpGraphBackend`).
 
 `PriceList` is that reader: a run's first source for each leaf of an
 `op_graph` (`backends.op_graph`).
@@ -573,20 +575,25 @@ def fit(points) -> dict:
         "split_rows": True,
         "families": families,
         "left_out": left_out,
-    } | ({"in_sequence": in_sequence(passes)} if passes else {})
+    } | {
+        name: in_sequence(held)
+        for name, part in (("in_sequence", "draft"), ("target_in_sequence", "target"))
+        if (held := [p for p in passes if p.get("part", "draft") == part])
+    }
 
 
 def in_sequence(passes) -> dict[str, dict[str, float]]:
-    """By the width of a drafter's decode pass, each kind's in-sequence over
-    alone ratio: of its ns in sequence, the median over the rounds, over its
-    ns alone, in the pass's `IN_SEQUENCE` point of `passes`, one a width; a
-    kind of no time alone has none."""
+    """By the width of a decode pass, a drafter's or its target's, each kind's
+    in-sequence over alone ratio: of its ns in sequence, the median over the
+    rounds, over its ns alone, in the pass's `IN_SEQUENCE` point of `passes`,
+    one a width; a kind of no time alone has none."""
     got: dict[str, dict[str, float]] = {}
     for p in passes:
         width = str(shape_counts(p["shape"])["B"])
         if width in got:
             raise ValueError(
-                f"two in-sequence points of a drafter's decode pass at {p['shape']}"
+                f"two in-sequence points of a {p.get('part', 'draft')} decode pass "
+                f"at {p['shape']}"
             )
         got[width] = {
             kind: statistics.median(k["sequence_ns"]) / k["alone_ns"]
@@ -738,10 +745,12 @@ class PriceList(CostSource):
 
     def __init__(self, params: dict) -> None:
         self.params = params
-        # by a drafter's decode width, each kind's in-sequence ratio (`in_sequence`)
-        self.in_sequence = {
-            int(w): ratios for w, ratios in params.get("in_sequence", {}).items()
-        }
+        # by a drafter's decode width, and a target's decode rung, each kind's
+        # in-sequence ratio (`in_sequence`)
+        self.in_sequence, self.target_in_sequence = (
+            {int(w): ratios for w, ratios in params.get(name, {}).items()}
+            for name in ("in_sequence", "target_in_sequence")
+        )
         # ponytail: bounded by entries, not bytes; a decode query changes every
         # step, so only the last steps' answers come back
         self._family = functools.lru_cache(maxsize=1 << 14)(self._family)
