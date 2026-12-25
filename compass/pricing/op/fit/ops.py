@@ -120,6 +120,7 @@ from compass.cost.cost import CostTerm
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostSource
 from compass.pricing.op.op_graph import (
+    IN_SEQUENCE,
     LISTED,
     PERMILLE,
     _ran_at_each,
@@ -351,6 +352,8 @@ def fit(points) -> dict:
         routed_rows,
     )
 
+    # a pass timed in graph order is reported, not priced
+    points = [p for p in points if p["op"] != IN_SEQUENCE]
     dependent = _dependent(points)
     groups: dict[str, list] = {}
     free_of, families, left_out = {}, {}, []

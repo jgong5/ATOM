@@ -148,6 +148,10 @@ NO_KERNEL = DRAFT + "op.none"
 #: The prefix of a block drafter's draft-KV pass's terms on a step that
 #: samples, and what its graph's structure adds to its drafter's.
 DRAFT_KV, KV = "draft_kv ", "kv"
+#: The op of a `measure ops --in-sequence` point: a decode or prefill pass timed
+#: in graph order, each of its kinds by the term it prices under. Measured and
+#: reported only: no price list reads it (`fit.ops.fit` leaves it out).
+IN_SEQUENCE = "compass.in_sequence"
 #: The leaves a backend keeps; past it, it forgets them all.
 KEPT = 1 << 16
 #: The graphs a backend keeps the prices of (`_Plan`), and the steps it keeps
