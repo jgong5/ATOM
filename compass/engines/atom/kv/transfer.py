@@ -849,8 +849,40 @@ class GetNicLaw:
         return cls(**out)
 
 
+@dataclass(frozen=True, slots=True)
+class Projection:
+    """`first_done` on a stage's `CALL_NIC_PS` fluid: its answer `at`, and how
+    long the stage may keep it. The stage's own passes since (`settle_ps` to its
+    clock) decide the calls the projection decided, in its order, so a
+    projection after them gives `at` again (`holds`) while nothing it read
+    reads otherwise: no write request started, no Store window joined and
+    nothing its fluid still reads forgotten, no forward launched by `read`, the
+    latest ask whose serial wait it read, the send pool's waiting as it was
+    (`writes`), and the clock before `until`. That is the end that set `at` (once decided, a later projection
+    does not see it) and the earliest push of a call it popped after a tied
+    one of a later write, as a pass pushes the calls waiting at its start in
+    job and write order and the projection in time order; ``-inf`` where it
+    priced a first slot's helper-host head, which reads the fluid as it stands
+    when the slot is asked."""
+
+    at: float
+    until: float
+    read: float
+    writes: bool
+
+    def holds(self, now: float, new: float, writes: bool) -> bool:
+        """Whether a projection at `now` gives `at` again: `new` the earliest
+        launch of a forward the stage took since (``inf`` for none, ``-inf`` once
+        a write request started, a Store window joined or the stage forgot what
+        its fluid still reads), `writes` whether write requests wait for the send
+        pool now. A write request that ended needs nothing: its end either set
+        `at`, and the clock is past `until`, or lies past `at`, and nothing reads
+        an ended write."""
+        return now < min(self.at, self.until) and self.read < new and writes == self.writes
+
+
 def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: NicPS, spans: Wire, cap: int,
-              first: tuple | None = None) -> float | None:
+              first: tuple | None = None) -> Projection | None:
     """`CALL_NIC_PS`: decide every call asked by `until` (before it, with
     `before`) of one stage's `SerialServe` jobs on the stage's fluid `nic`, in
     time order: a call asked is ready at its post (`SerialServe.call_start`: its
@@ -870,9 +902,15 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     its bytes stay with the write. The worker's wait, the long-gap count and the
     calls on the NIC at the post (``nsum``) are kept as `decide` keeps them. With `first` (`first_done`, ``until`` inf) it stops once nothing left
     can end before the earliest transfer (with `writes`, write) end past `after`
-    it has decided, and returns it (``inf`` for none); None otherwise."""
+    it has decided, and returns it (``inf`` for none) as a `Projection`, with what
+    deciding it read that the stage's later passes could read otherwise; None
+    otherwise."""
     ps = nic.law
     hold = ps.call_ps_issue_hold_s
+    # For a `Projection`: the latest ask whose serial wait was read, whether a first slot's helper-host head was
+    # priced, the earliest push of a call popped after a tied one of a later write, and the end that set `best`.
+    # Each heap entry carries the time of the event that pushed it (`at`; the first loop's, -inf).
+    read, heads, crossed, found, at, last, prev = -math.inf, False, math.inf, math.inf, -math.inf, None, None
 
     def tasks(t: float) -> int:
         live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
@@ -889,27 +927,31 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         return t < until if before else t <= until
 
     def ready(i: int, j: int) -> None:
+        nonlocal read, heads
         job = jobs[i]
         e = job.writes[j][0]
         wait = max(0.0, job.launched(e) - e) if job.serial[j] else 0.0
         t = job.call_start(j)
         if job.hh is not None and job.writes[j][2]:  # COMPASS_KV_HELPER_HOST: the first slot's host head at m(ask)
             t += job.hh.head(job.n, max(1, tasks(e) - sum(1 for f in nic.flows.values() if f[2] <= e)))
+            heads = True
+        if job.serial[j]:
+            read = max(read, e)
         nic.pend[(id(job), j)] = ["ready", t, wait, job, j]
-        heapq.heappush(heap, (t, 0, next(order), i, j))
+        heapq.heappush(heap, (t, 0, next(order), i, j, at))
 
     for i, job in enumerate(jobs):
         if job.done is None:
             for j, w in enumerate(job.writes):
                 p = nic.pend.get((id(job), j))
                 if p is not None:  # asked in an earlier pass, its post not reached then
-                    heapq.heappush(heap, (p[1], 0 if p[0] == "ready" else 1, next(order), i, j))
+                    heapq.heappush(heap, (p[1], 0 if p[0] == "ready" else 1, next(order), i, j, at))
                 elif asked(w) and not nic.busy(job, j):
                     ready(i, j)
     best = math.inf
 
     def end_call(seq: int, t: float) -> None:
-        nonlocal best
+        nonlocal best, found
         f = nic.flows.pop(seq)
         job, j = f[3], f[4]
         del nic.where[(id(job), j)]
@@ -941,7 +983,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
                 else:
                     done = math.inf
                 if after < done < best:
-                    best = done
+                    best, found = done, t
         elif asked(w):
             ready(index[id(job)], j)
 
@@ -955,6 +997,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             if te == math.inf or (first is None and not due(te)):
                 break  # the rest past until: undecided
             nic.advance(te)
+            at = te
             end_call(ne[1], te)
             # calls that end with it but for rounding (equal shares from equal starts) end there too
             for s in [s for s, f in nic.flows.items() if f[1] <= te and f[0] <= 1e-9 * f[5]]:
@@ -962,7 +1005,12 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             continue
         if first is None and not due(tq):
             break  # its ready time or post lies past until: posted by a later pass
-        t, kind, _, i, j = heapq.heappop(heap)
+        t, kind, _, i, j, pushed = heapq.heappop(heap)
+        # A later pass pushes the calls it finds waiting in (job, write) order, then the ones it readies in time
+        # order: a tied call popped after one of a later write orders otherwise once both wait at a pass's start.
+        if last == (t, kind) and (i, j) < prev:
+            crossed = min(crossed, pushed)
+        last, prev, at = (t, kind), (i, j), t
         job = jobs[i]
         w = job.writes[j]
         p = nic.pend[(id(job), j)]
@@ -971,7 +1019,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             if hold > 0:
                 nic.token = s + hold
             p[0], p[1] = "post", s
-            heapq.heappush(heap, (s, 1, next(order), i, j))
+            heapq.heappush(heap, (s, 1, next(order), i, j, at))
             continue
         # the post at t, as SerialServe.decide keeps its books (the worker's wait as read at the ask)
         del nic.pend[(id(job), j)]
@@ -1003,17 +1051,19 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             f[3].writes[f[4]][0] = end
         for (_, j), p in nic.pend.items():  # asked, not yet posted: the next ask is its ready time / post
             p[3].writes[j][0] = p[1]
-    return best if first is not None else None
+        return None
+    return Projection(best, -math.inf if heads else min(found, crossed), read, first[1])
 
 
 def first_done(jobs, after: float, law: CallLaw, gap: bool, spans: Wire, cap: int,
-               writes: bool = False, ps: NicPS | None = None) -> float:
+               writes: bool = False, ps: NicPS | None = None, seen: list | None = None) -> float:
     """``COMPASS_KV_NOTICE_AT_DONE=1`` (`connector.NOTICE_AT_DONE`): the earliest
     end past `after` of one of the `SerialServe` `jobs`' transfers -- with
     `writes`, of one of their writes -- were nothing new to come: their calls
     not yet decided decided as `settle_serial` decides them, on copies of the
     jobs and `spans`, which are left as they were. ``inf`` for none.
-    With `ps` (`CALL_NIC_PS`) on a copy of the stage's fluid, by `settle_ps`."""
+    With `ps` (`CALL_NIC_PS`) on a copy of the stage's fluid, by `settle_ps`,
+    its `Projection` appended to `seen` where given."""
     clones = []
     for job in jobs:
         c = copy.copy(job)
@@ -1025,7 +1075,10 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, spans: Wire, cap: in
         clones.append(c)
     if ps is not None:
         remap = {id(job): c for job, c in zip(jobs, clones)}
-        return settle_ps(clones, math.inf, False, law, gap, ps.clone(remap), spans.copy(), cap, first=(after, writes))
+        proj = settle_ps(clones, math.inf, False, law, gap, ps.clone(remap), spans.copy(), cap, first=(after, writes))
+        if seen is not None:
+            seen.append(proj)
+        return proj.at
     return settle_serial(clones, math.inf, False, law, gap, spans.copy(), cap, first=(after, writes))
 
 
