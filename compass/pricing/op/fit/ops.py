@@ -687,6 +687,28 @@ def _sound(line: dict) -> tuple[list, list]:
 PREFILL_CONTEXTS, PREFILL_AGREE = (0, 8192), 0.05
 
 
+#: A kind's in-sequence ratio is read only where its time alone is at least
+#: this share of its pass's, and the ratio lies in `IN_SEQUENCE_RANGE`: below
+#: it, its units' prefix differences are the graph's timing noise (lever (l)'s
+#: 58b3e12173, #5608).
+IN_SEQUENCE_SHARE, IN_SEQUENCE_RANGE = 1e-3, (0.5, 5.0)
+
+
+def _ratios(kinds, point) -> dict[str, float]:
+    """Each of `kinds`' in-sequence over alone ratio, of the median over the
+    rounds, where its time alone and the ratio clear `IN_SEQUENCE_SHARE` of
+    `point`'s pass alone and `IN_SEQUENCE_RANGE`."""
+    floor = IN_SEQUENCE_SHARE * sum(k["alone_ns"] for k in point["kinds"].values())
+    low, high = IN_SEQUENCE_RANGE
+    got = {}
+    for kind, k in kinds.items():
+        if k["alone_ns"] and k["alone_ns"] >= floor:
+            ratio = statistics.median(k["sequence_ns"]) / k["alone_ns"]
+            if low <= ratio <= high:
+                got[kind] = ratio
+    return got
+
+
 def prefill_in_sequence(passes) -> dict[str, list[list[float]]]:
     """By kind, ``[T, ratio at no cached context, ratio at 8192]`` for each T
     a target's prefill pass of `passes` (`measure ops --in-sequence` lines,
@@ -699,10 +721,8 @@ def prefill_in_sequence(passes) -> dict[str, list[list[float]]]:
     for p in passes:
         t = shape_counts(p["shape"])["T"]
         context = min(PREFILL_CONTEXTS, key=lambda c: abs(c - (p.get("context") or 0)))
-        for kind, k in p["kinds"].items():
-            if k["alone_ns"]:
-                ratio = statistics.median(k["sequence_ns"]) / k["alone_ns"]
-                at.setdefault(kind, {}).setdefault(t, {})[context] = ratio
+        for kind, ratio in _ratios(p["kinds"], p).items():
+            at.setdefault(kind, {}).setdefault(t, {})[context] = ratio
     got = {}
     for kind, by_t in at.items():
         rows = []
