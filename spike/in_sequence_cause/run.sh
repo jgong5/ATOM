@@ -2,8 +2,9 @@
 # run.sh NAME ROCR CPUS MEM SHA OUT EXPERIMENTS [VAR=VALUE...] -- MEASURE_OPS_FLAGS...: one #5880 spike run on an AAC
 # node, inside one agp lease of one card: tree 5880@SHA's cause.py EXPERIMENTS over `compass measure ops --in-sequence
 # MEASURE_OPS_FLAGS` (shapes, --context, --drafter), DeepSeek-V4.1-Flash with Cell A v2's arguments as #5608's units,
-# into X/OUT (OUT.jsonl the spike's records, OUT/ measure ops' own output), the VAR=VALUE pairs in its environment
-# (GPU_MAX_HW_QUEUES=1: every stream on one hardware queue, as serving's side stream on its launch queue). The
+# into X/OUT, X under the 5075 directory ctr.sh mounts (OUT.jsonl the spike's records, OUT/ measure ops' own output), the VAR=VALUE pairs in its environment
+# (SPIKE_HW_QUEUES=1: the measuring child's GPU_MAX_HW_QUEUES, every stream on one hardware queue, as serving's
+# side stream on its launch queue; set past the graph lookup, which keys the environment). KV pool at GMU (0.6). The
 # store #5608's units ran on, N/l5608/Sx: SD9's op graphs and readings, with the decode graphs its file-keyed lookup
 # finds (`lookup_by_files`), which the run publishes its points into. HIP's queue
 # log (AMD_LOG_LEVEL=3, mask QUEUE|CODE, as #5608's units) to X/OUT.hip/log. Pinned to CPUS (pin.sh), memory on
@@ -14,7 +15,7 @@ NAME=$1 ROCR=$2 CPUS=$3 MEM=$4 SHA=$5 OUT=$6 EXPS=$7; shift 7
 ENVX=()
 while [ "$1" != "--" ]; do ENVX+=(-e "$1"); shift; done
 shift
-N=/media/NVME/var/tmp/xingjche_qle/5075 H=/shared/amdgpu/home/xingjche_qle X=/media/NVME/var/tmp/xingjche_qle/5880
+N=/media/NVME/var/tmp/xingjche_qle/5075 H=/shared/amdgpu/home/xingjche_qle X=/media/NVME/var/tmp/xingjche_qle/5075/r5880
 T=$H/agent_team/trees/5880@$SHA/ATOM O=$H/oplevel/dsv41/5880 L=$T/spike/in_sequence_cause
 mkdir -p $X/logs $O
 LOG=$X/logs/$NAME.log
@@ -35,7 +36,7 @@ ARGS=(--model /models/dsv41 --trust-remote-code -tp 4 --enable-dp-attention --mo
     --block-size 16 --state-checkpoint-interval-tokens 8192 --level 3 --cudagraph-mode FULL
     --cudagraph-capture-sizes "[1,2,4,8,16,24,32,48,64]" --method dspark --num-speculative-tokens 5
     --dspark-config '{"confidence_schedule":false}' --spec-decode-acceptance-length 3.51
-    --enforce-eager --level 0 --max-model-len 1048576)
+    --enforce-eager --level 0 --max-model-len 1048576 --gpu-memory-utilization ${GMU:-0.6})
 rm -rf $X/$OUT $X/$OUT.hip $X/$OUT.jsonl && mkdir -p $X/$OUT $X/$OUT.hip
 SECONDS=0
 numactl --membind=$MEM podman exec -w / -e PYTHONPATH="$T" -e AITER_LOG_LEVEL=WARNING -e ATOM_MONO_ENABLE=1 \

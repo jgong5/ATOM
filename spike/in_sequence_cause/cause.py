@@ -44,6 +44,9 @@ def main(argv):
 def measured(*args, **kwargs):
     """`ops.measure` in the child, its graph-order step replaced (`passed`); the spike's records left out of
     what it publishes."""
+    if queues := os.environ.get("SPIKE_HW_QUEUES"):
+        # before HIP starts in this child; the parent keyed the graphs without it
+        os.environ["GPU_MAX_HW_QUEUES"] = queues
     from compass.engines.atom.bench import ops
 
     original = getattr(ops, "_spike_measure", ops.measure)
