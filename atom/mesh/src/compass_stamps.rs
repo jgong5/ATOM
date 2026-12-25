@@ -70,8 +70,8 @@ use parking_lot::Mutex;
 
 pub const STAMPS_ENV: &str = "ATOM_COMPASS_ROUTER_STAMPS";
 
-/// Stamp the decode entries (`ent`) of every k-th request only (default 1: all).
-/// One line per entry is ~40k lines/s at c512, ~15 GB an hour.
+/// Stamp the decode entries (`ent`) of every k-th request only (default 1: all): one
+/// line per decode output each request otherwise writes.
 pub const ENTRIES_ENV: &str = "ATOM_COMPASS_ROUTER_STAMPS_ENT_EVERY";
 
 /// The stamps' format, in the `start` line.
@@ -340,8 +340,9 @@ pub fn ids() -> Ids {
     Ids(current())
 }
 
-/// The task's request; None outside one.
+/// The task's request; None outside one, or when the router does not stamp.
 pub fn current() -> Option<Arc<Request>> {
+    STAMPS.get()?;
     REQUEST.try_with(Arc::clone).ok()
 }
 
@@ -556,14 +557,15 @@ impl Drop for Entry {
 }
 
 /// Stamp the end of the task's request from `span` (a wall span): `ev` and `B` the SSE
-/// events and bytes written for it; its decode is no longer watched.
+/// events and bytes written for it; none of its legs is watched any more.
 pub fn end(span: Option<Span>, fields: fmt::Arguments) {
     let (Some(span), Some(request)) = (span, current()) else {
         return;
     };
     let events = request.events.load(Ordering::Relaxed);
     let bytes = request.bytes.load(Ordering::Relaxed);
-    if let Some(leg) = leg("decode") {
+    let legs = request.legs.lock().clone();
+    for leg in legs {
         unwatch(leg.on.sid, leg.seq);
     }
     let ids = Ids(Some(request));

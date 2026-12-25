@@ -552,6 +552,8 @@ fn stamp_written(
     messages: &[Frames],
 ) -> u64 {
     use std::fmt::Write as _;
+    // `messages_of` splits the commands as `encode` does: one entry a message.
+    debug_assert_eq!(sent.len(), messages.len());
     let (inst, ses) = (&id.inst, id.ses);
     for (k, ((submit, seqs), message)) in sent.iter().zip(messages).enumerate() {
         let bytes: usize = message.frames.iter().map(Vec::len).sum();
