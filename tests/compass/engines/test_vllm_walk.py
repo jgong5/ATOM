@@ -232,8 +232,8 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
         StepRooflineBackend(MACHINE, walk.walk(tree)).price(far)
 
 
-def _engine(mode, cc=NS, **settings):
-    """A vLLM config of 100 requests whose graphs go up to 64 rows."""
+def _engine(mode, cc=NS, seqs=100, **settings):
+    """A vLLM config of `seqs` requests whose graphs go up to 64 rows."""
     sizes = {
         "cudagraph_mode": NS(name=mode),
         "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8, 16, 32, 100],
@@ -243,7 +243,7 @@ def _engine(mode, cc=NS, **settings):
     }
     return NS(
         compilation_config=cc(**sizes | settings),
-        scheduler_config=NS(max_num_seqs=100),
+        scheduler_config=NS(max_num_seqs=seqs),
         model_config=NS(max_model_len=4096),
         parallel_config=NS(tensor_parallel_size=1, data_parallel_size=1),
     )
@@ -279,6 +279,11 @@ def _step(rows, new=0, computed=0):
 def test_a_step_states_the_graph_it_replays(mode, step, graph_rows, graph_tokens):
     view = project.batch_view(*step, project.graph_sizes(_engine(mode)))
     assert (view.graph_rows, view.graph_tokens) == (graph_rows, graph_tokens)
+
+
+def test_the_widest_decode_graph_is_of_max_num_seqs():
+    graphs = project.graph_sizes(_engine("FULL_DECODE_ONLY", seqs=6))
+    assert project.batch_view(*_step(5), graphs).graph_rows == 6
 
 
 def test_the_step_roofline_prices_a_step_at_its_graph():

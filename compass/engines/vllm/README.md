@@ -107,14 +107,15 @@ extensible KV cache.
 The command and the simulated worker also refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the profile alone: `--enable-prompt-embeds`,
-`--enable-lora`, a quantization or a compiled model without graphs, for example. A
-setting a later vLLM adds is refused until it is listed. The `VLLM_*` environment
-variables are not checked.
+`--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
+until it is listed. Of the `VLLM_*` environment variables only
+`VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS` is checked, in the key.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
-aiter, RCCL and torch versions, and without `--enforce-eager` vLLM's compilation mode
-and the sizes of its graphs. A run takes the entry whose key equals its own, so its
+aiter, RCCL and torch versions, and without `--enforce-eager` vLLM's compilation mode,
+its compile settings off their defaults, the sizes of its graphs and whether it takes
+its estimate of their pool off the KV cache. A run takes the entry whose key equals its own, so its
 `machine` names that stack too. Under a KV connector vLLM picks another attention
 backend: readings for a prefill or decode server are measured with
 `--attention-backend ROCM_AITER_UNIFIED_ATTN`.

@@ -34,6 +34,7 @@ SPEC = MachineSpec.from_mapping(MACHINE)
 CAPACITY = int(SPEC.value("device.memory.capacity_bytes"))
 ACCEPTANCE = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
 UTIL = 0.92
+GRAPHS = "FULL_AND_PIECEWISE"
 
 
 class Model(nn.Linear):
@@ -112,6 +113,7 @@ def config(
             max_decode_cudagraph_capture_tokens=None,
             decode_cudagraph_capture_request_sizes=list(sizes),
             prefill_cudagraph_capture_token_sizes=list(sizes),
+            custom_ops=[],
             static_forward_context=None,
         ),
         kernel_config=settings(
@@ -255,26 +257,52 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(measuring, tmp_path, tp
 
 
 @pytest.mark.parametrize(
-    "start, fields",
+    "mode, start, fields",
     [
-        ({"layers": 8}, "model"),
-        ({"tokens": 8192}, "engine_config.max_num_batched_tokens"),
-        ({"tp": 2}, "tp"),
-        ({"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
+        (None, {"layers": 8}, "model"),
+        (None, {"tokens": 8192}, "engine_config.max_num_batched_tokens"),
+        (None, {"tp": 2}, "tp"),
+        (GRAPHS, {"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
+        (GRAPHS, {"estimate": "0"}, "engine_config.cudagraph_estimate"),
+        (
+            GRAPHS,
+            {"changed": {"compilation_config.mode": NS(name="NONE")}},
+            "engine_config.compilation_mode",
+        ),
+        (
+            GRAPHS,
+            {"changed": {"compilation_config.custom_ops": ["+rms_norm"]}},
+            "engine_config.compilation_settings",
+        ),
+        (
+            GRAPHS,
+            {"changed": {"kernel_config.ir_op_priority.rms_norm": ["native"]}},
+            "engine_config.compilation_settings",
+        ),
     ],
 )
 def test_readings_of_another_start_are_refused_by_field(
-    measuring, tmp_path, start, fields
+    measuring, monkeypatch, tmp_path, mode, start, fields
 ):
-    mode = {"mode": "FULL_AND_PIECEWISE"} if "sizes" in start else {}
-    entry = measured(measuring, tmp_path, **start, **mode)
+    with monkeypatch.context() as env:
+        if "estimate" in start:
+            env.setenv(memory.ESTIMATE, start["estimate"])
+        kwargs = {k: v for k, v in start.items() if k != "estimate"}
+        entry = measured(measuring, tmp_path, mode=mode, **kwargs)
     with pytest.raises(ArtifactRefusal, match=rf"differ in {re.escape(fields)}\b(?!,)"):
-        taken([entry], config(tmp_path / "model", **mode))
+        taken([entry], config(tmp_path / "model", mode=mode))
 
 
-@pytest.mark.parametrize(
-    "mode, graphs", [(None, 0), ("FULL_AND_PIECEWISE", 700_000_000)]
-)
+def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
+    entry = measured(measuring, tmp_path)
+    engine = json.loads(entry["key"]["engine_config"])
+    stated = {n: v for n, v in engine.items() if n.startswith(("comp", "cudagraph"))}
+    assert stated == {"cudagraph_mode": "NONE"}
+    monkeypatch.setenv(memory.ESTIMATE, "0")
+    assert taken([entry], config(tmp_path / "model")).values
+
+
+@pytest.mark.parametrize("mode, graphs", [(None, 0), (GRAPHS, 700_000_000)])
 def test_the_simulated_worker_sizes_the_cache_vllm_sized(
     measuring, runner, monkeypatch, tmp_path, mode, graphs  # noqa: F811
 ):
@@ -359,16 +387,13 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
 def test_a_start_with_graphs_is_measured_at_the_kernels_it_compiles(
     measuring, tmp_path
 ):
-    changed = {
-        "compilation_config.cudagraph_mode": NS(name="FULL"),
-        "compilation_config.mode": 2,
-        "kernel_config.ir_op_priority.rms_norm": ["native"],
-    }
-    entry = measured(measuring, tmp_path, changed=changed)
-    assert '"cudagraph_mode": "FULL"' in entry["key"]["engine_config"]
+    changed = {"kernel_config.ir_op_priority.rms_norm": ["native"]}
+    entry = measured(measuring, tmp_path, mode=GRAPHS, changed=changed)
+    engine = json.loads(entry["key"]["engine_config"])
+    assert engine["compilation_settings"] == changed
     changed["lora_config"] = NS(max_loras=1)
     with pytest.raises(ValueError, match="^lora_config: "):
-        measured(measuring, tmp_path, changed=changed)
+        measured(measuring, tmp_path, mode=GRAPHS, changed=changed)
 
 
 def test_the_simulated_worker_refuses_the_extensible_kv_cache(runner):  # noqa: F811
