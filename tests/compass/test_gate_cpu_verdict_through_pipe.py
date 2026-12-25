@@ -51,7 +51,7 @@ def _tree(root, stamped):
     return root
 
 
-def _run(root, command):
+def _run(root, command, session=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPASS_")}
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env["PATH"]
     # A checkout above the temp dir must not make the bare tree look like git.
@@ -60,6 +60,7 @@ def _run(root, command):
         [BASH, "-c", command.format(gate="scripts/compass/gate_cpu.sh")],
         cwd=root,
         env=env,
+        start_new_session=session,
         capture_output=True,
         text=True,
         check=False,
