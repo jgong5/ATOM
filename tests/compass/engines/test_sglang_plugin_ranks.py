@@ -83,10 +83,12 @@ def _run(dp: int, **more) -> dict:
 
 
 def _named(runtimes) -> dict[str, tuple[str, ...]]:
-    """The channels of each address the last installed runtime names, or {}."""
+    """The channels of each address the last installed runtime names, or {} if its
+    run has started or none is installed."""
     return {
         a: clock.socket_channels(rt, k)
         for rt in runtimes[-1:]
+        if not rt.started
         for a, k in rt.endpoints.items()
     }
 
