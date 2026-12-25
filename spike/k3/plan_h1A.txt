@@ -1,0 +1,3 @@
+# job4957h lane A, NUMA0 CPUs 64-94 even (16 cores, one thread each): repeat 2
+Kimi-K3 c128 k3h-c128-r2
+Kimi-K3 c8 k3h-c8-r2

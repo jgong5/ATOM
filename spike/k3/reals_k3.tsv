@@ -1,0 +1,8 @@
+# cell	point	graded real run dir(s), comma-separated (the valid reals of each point's grade, /shared_nfs/perzhang/kimi/dash_k3/grade_cC_LAW.json)
+Kimi-K3	c1	/shared_nfs/perzhang/kimi/data/k3-cellA/c1/real1,/shared_nfs/perzhang/kimi/data/k3-cellA/c1/real2
+Kimi-K3	c8	/shared_nfs/perzhang/kimi/data/k3-cellA/c8/real1,/shared_nfs/perzhang/kimi/data/k3-cellA/c8/real2
+Kimi-K3	c16	/shared_nfs/perzhang/kimi/data/k3-cellA/c16/real1,/shared_nfs/perzhang/kimi/data/k3-cellA/c16/real2
+Kimi-K3	c32	/shared_nfs/perzhang/kimi/data/k3-cellA/c32/real2,/shared_nfs/perzhang/kimi/data/k3-cellA/c32/real3
+Kimi-K3	c64	/shared_nfs/perzhang/kimi/data/k3-cellA/c64/real1,/shared_nfs/perzhang/kimi/data/k3-cellA/c64/real2,/shared_nfs/perzhang/kimi/data/k3-cellA/c64/real4
+Kimi-K3	c72	/shared_nfs/perzhang/kimi/data/k3-cellA/c72/real1,/shared_nfs/perzhang/kimi/data/k3-cellA/c72/real2
+Kimi-K3	c128	/shared_nfs/perzhang/kimi/data/k3-cellA/c128/real2,/shared_nfs/perzhang/kimi/data/k3-cellA/c128/real3

@@ -1,0 +1,3 @@
+# lane A, NUMA0 CPUs 64-94 even (16 cores, one thread each)
+Kimi-K3 c128 k3-c128
+Kimi-K3 c16 k3-c16

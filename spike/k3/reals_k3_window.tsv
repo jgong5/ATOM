@@ -1,0 +1,15 @@
+Kimi-K3	c1	/shared_nfs/perzhang/kimi/data/k3-cellA/c1/real1	window=3656.0	warmup=47.9	startup=1378	startup_from=server.log to server.json	start=2026-12-02T08:30:00Z	end=2026-12-02T09:30:56Z
+Kimi-K3	c1	/shared_nfs/perzhang/kimi/data/k3-cellA/c1/real2	window=3653.4	warmup=47.9	startup=235	startup_from=server.log to server.json	start=2026-12-02T12:48:29Z	end=2026-12-02T13:49:22Z
+Kimi-K3	c8	/shared_nfs/perzhang/kimi/data/k3-cellA/c8/real1	window=3780.2	warmup=165.2	startup=311	startup_from=server.log to server.json	start=2026-12-03T07:40:18Z	end=2026-12-03T08:43:18Z
+Kimi-K3	c8	/shared_nfs/perzhang/kimi/data/k3-cellA/c8/real2	window=3789.6	warmup=165.5	startup=320	startup_from=server.log to server.json	start=2026-12-03T08:58:04Z	end=2026-12-03T10:01:14Z
+Kimi-K3	c16	/shared_nfs/perzhang/kimi/data/k3-cellA/c16/real1	window=4168.7	warmup=538.6	startup=323	startup_from=server.log to server.json	start=2026-12-03T10:16:04Z	end=2026-12-03T11:25:32Z
+Kimi-K3	c16	/shared_nfs/perzhang/kimi/data/k3-cellA/c16/real2	window=4117.5	warmup=487.4	startup=328	startup_from=server.log to server.json	start=2026-12-03T11:40:30Z	end=2026-12-03T12:49:07Z
+Kimi-K3	c32	/shared_nfs/perzhang/kimi/data/k3-cellA/c32/real2	window=4412.2	warmup=782.1	startup=338	startup_from=server.log to server.json	start=2026-12-03T15:05:54Z	end=2026-12-03T16:19:26Z
+Kimi-K3	c32	/shared_nfs/perzhang/kimi/data/k3-cellA/c32/real3	window=4360.7	warmup=730.5	startup=328	startup_from=server.log to server.json	start=2026-12-03T16:34:29Z	end=2026-12-03T17:47:10Z
+Kimi-K3	c64	/shared_nfs/perzhang/kimi/data/k3-cellA/c64/real1	window=5199.1	warmup=1558.9	startup=375	startup_from=server.log to server.json	start=2026-12-03T18:45:30Z	end=2026-12-03T20:12:09Z
+Kimi-K3	c64	/shared_nfs/perzhang/kimi/data/k3-cellA/c64/real2	window=5180.8	warmup=1550.6	startup=404	startup_from=server.log to server.json	start=2026-12-03T20:28:45Z	end=2026-12-03T21:55:06Z
+Kimi-K3	c64	/shared_nfs/perzhang/kimi/data/k3-cellA/c64/real4	window=5111.8	warmup=1471.6	startup=411	startup_from=server.log to server.json	start=2026-12-03T23:54:43Z	end=2026-12-04T01:19:55Z
+Kimi-K3	c72	/shared_nfs/perzhang/kimi/data/k3-cellA/c72/real1	window=5319.0	warmup=1686.2	startup=2061	startup_from=server.log to server.json	start=2026-12-01T10:24:00Z	end=2026-12-01T11:52:39Z
+Kimi-K3	c72	/shared_nfs/perzhang/kimi/data/k3-cellA/c72/real2	window=5279.7	warmup=1649.5	startup=1959	startup_from=server.log to server.json	start=2026-12-01T12:29:19Z	end=2026-12-01T13:57:19Z
+Kimi-K3	c128	/shared_nfs/perzhang/kimi/data/k3-cellA/c128/real2	window=6671.5	warmup=2741.3	startup=481	startup_from=server.log to server.json	start=2026-12-04T04:36:30Z	end=2026-12-04T06:27:42Z
+Kimi-K3	c128	/shared_nfs/perzhang/kimi/data/k3-cellA/c128/real3	window=6724.5	warmup=2794.3	startup=494	startup_from=server.log to server.json	start=2026-12-04T06:46:23Z	end=2026-12-04T08:38:28Z

@@ -1,0 +1,6 @@
+# lane B, NUMA1 CPUs 182-212 even (16 cores, one thread each)
+Kimi-K3 c64 k3-c64
+Kimi-K3 c72 k3-c72
+Kimi-K3 c32 k3-c32
+Kimi-K3 c8 k3-c8
+Kimi-K3 c1 k3-c1
