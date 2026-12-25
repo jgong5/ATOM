@@ -119,8 +119,9 @@ first.
 
 A server refuses, before it starts its other processes, a list of `host` entries, a
 `host` key other than `key` and `tokenizer`, a `segment` or `decode_stream` kind, a
-`decode_batch` with other fields than its three, and a term whose `backend` is not
-`fast`. With a term stated it also refuses `--skip-tokenizer-init`,
+`decode_batch` with other fields than its three, a kind with no `fixed_s` or with a
+number that is not finite and at least 0 (`tokens_per_s` above 0), and a term whose
+`backend` is not `fast`. With a term stated it also refuses `--skip-tokenizer-init`,
 `--enable-dynamic-batch-tokenizer`, whose thread holds no LP's clock, and a
 `--tokenizer-backend` other than `huggingface`.
 

@@ -16,6 +16,7 @@ import contextlib
 import functools
 import importlib.util
 import itertools
+import math
 import os
 import sys
 import warnings
@@ -268,6 +269,16 @@ def _check(sgl, registered, host, server=None):  # noqa: F811 - the fixtures
         (_host(TERM | {"segment": {}}), {}, "states segment"),
         (_host(TERM | {"decode_stream": {"fixed_s": 0}}), {}, "states decode_stream"),
         (_host(TERM | {"decode_batch": {"fixed_s": 0}}), {}, "row_s, the seconds per"),
+        *(
+            (_host(TERM | {kind: TERM[kind] | bad}), {}, f"tokenizer.{kind} is")
+            for kind, bad in (
+                ("encode", {"fixed_s": -1e-6}),
+                ("encode_batch", {"tokens_per_s": 0}),
+                ("decode", {"fixed_s": None}),
+                ("decode_batch", {"row_s": math.nan}),
+            )
+        ),
+        (_host(TERM | {"decode": {}}), {}, "tokenizer.decode is"),
         (_host(TERM | {"backend": "slow"}), {}, "tokenizer.backend is 'slow'"),
         (HOST, {"skip_tokenizer_init": True}, "--skip-tokenizer-init"),
         (

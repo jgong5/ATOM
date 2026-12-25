@@ -8,7 +8,7 @@ import warnings
 
 from compass.cost.records import _file_digest
 from compass.cost.spec.rules import FingerprintMismatch
-from compass.pricing.step.ingress import stated
+from compass.pricing.step.ingress import _number, stated
 
 #: The ``tokenizer`` term's kinds that price a prompt's encode, which a server
 #: behind an encoding ingress does not do (`served`).
@@ -31,9 +31,10 @@ def stated_term(run: dict, kinds: tuple[str, ...], engine: str) -> dict | None:
     it states none, for the adapter of `engine`, which charges its `kinds`. A
     run file stating what that adapter would not charge is refused: a ``host``
     entry per engine config, a ``host`` key other than ``key`` and
-    ``tokenizer``, a term kind not of `kinds`, and one of `KIND_FIELDS` with
-    other fields than its own. A kind a stated term lacks is charged nothing,
-    and warned of."""
+    ``tokenizer``, a term kind not of `kinds`, one of `KIND_FIELDS` with other
+    fields than its own, and a kind with no ``fixed_s`` or whose price is no
+    duration: a number not finite or under 0, or a ``tokens_per_s`` of 0. A kind
+    a stated term lacks is charged nothing, and warned of."""
     host = run.get("host")
     if host is None:
         return None
@@ -57,14 +58,21 @@ def stated_term(run: dict, kinds: tuple[str, ...], engine: str) -> dict | None:
             f"the {engine} adapter does not charge: state only "
             f"{', '.join(sorted(terms))}"
         )
-    for kind, fields in KIND_FIELDS.items():
-        if kind not in term:
-            continue
-        rate = term[kind]
-        if not isinstance(rate, dict) or set(rate) != set(fields):
+    for kind in (k for k in kinds if k in term):
+        rate, own = term[kind], KIND_FIELDS.get(kind)
+        if not (
+            isinstance(rate, dict)
+            and "fixed_s" in rate
+            and (own is None or rate.keys() == own.keys())
+            and all(_number(v) for k, v in rate.items() if k != "tokens")
+            and rate.get("tokens_per_s", 1) > 0
+        ):
+            fields = own or {"fixed_s": "the seconds per call"}
             raise ValueError(
-                f"the run file's host tokenizer.{kind} is {rate!r}: state exactly "
+                f"the run file's host tokenizer.{kind} is {rate!r}: state "
+                + ("exactly " if own else "")
                 + "; ".join(f"{name}, {what}" for name, what in fields.items())
+                + ", each a finite number of at least 0 and tokens_per_s above 0"
             )
     if absent := [f"tokenizer.{k}" for k in kinds if k not in term]:
         warnings.warn(
