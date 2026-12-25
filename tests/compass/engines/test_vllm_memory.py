@@ -5,6 +5,8 @@
 into a member, the entry a simulated rank takes by its key, and what the
 measuring worker, loaded over stand-ins for vLLM's, refuses."""
 
+import dataclasses
+import functools
 import importlib.util
 import json
 import math
@@ -12,7 +14,9 @@ import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
+from typing import Any
 
+import pydantic
 import pytest
 import torch
 from test_vllm_runner import MACHINE, runner  # noqa: F401  (a fixture)
@@ -45,6 +49,25 @@ MODEL = Model()
 LOADED = 4096 * 4097 * 4 + 1024 * 4 + 2_000_000
 
 
+#: The fields of `config` that vLLM fills in and a start cannot set.
+FILLED = {"static_forward_context", "word_embeddings_untied_by_checkpoint"}
+
+
+def settings(**values):
+    """A config object of the kind vLLM's are, `values` its fields' defaults."""
+    fields = [
+        (
+            name,
+            Any,
+            dataclasses.field(
+                default_factory=lambda value=value: value, init=name not in FILLED
+            ),
+        )
+        for name, value in values.items()
+    ]
+    return pydantic.dataclasses.dataclass(dataclasses.make_dataclass("C", fields))()
+
+
 def config(
     directory,
     *,
@@ -55,26 +78,24 @@ def config(
     tokens=16384,
     mode=None,
     sizes=(1, 2),
+    changed=None,
 ):
-    """The vLLM config of a dense model of `layers` layers in `directory`; vLLM
-    states no DP width there. Eager without a graph `mode`."""
+    """The vLLM config of a dense model of `layers` layers in `directory`, with
+    the settings `changed` names off their defaults; vLLM states no DP width
+    there. Eager without a graph `mode`."""
     directory.mkdir(exist_ok=True)
     (directory / "config.json").write_text(json.dumps({"num_hidden_layers": layers}))
-    return NS(
-        model_config=NS(
-            model=str(directory),
-            dtype=torch.bfloat16,
-            max_model_len=4096,
-            enforce_eager=mode is None,
-        ),
-        cache_config=NS(
+    vllm_config = settings(
+        model_config=None,
+        cache_config=settings(
             block_size=16,
             cache_dtype="auto",
             enable_extensible_kv_cache=False,
+            gpu_memory_utilization=UTIL,
             kv_cache_memory_bytes=None,
             resolved_gpu_memory_utilization=UTIL,
         ),
-        parallel_config=NS(
+        parallel_config=settings(
             pipeline_parallel_size=1,
             prefill_context_parallel_size=1,
             tensor_parallel_size=tp,
@@ -83,16 +104,38 @@ def config(
             enable_expert_parallel=False,
             world_size=tp,
         ),
-        scheduler_config=NS(max_num_batched_tokens=tokens, max_num_seqs=128),
-        compilation_config=NS(
-            mode=NS(name="NONE" if mode is None else "O2"),
+        scheduler_config=settings(max_num_batched_tokens=tokens, max_num_seqs=128),
+        compilation_config=settings(
+            mode=NS(name="NONE" if mode is None else "VLLM_COMPILE"),
             cudagraph_mode=NS(name=mode or "NONE"),
             max_cudagraph_capture_size=max(sizes),
             max_decode_cudagraph_capture_tokens=None,
             decode_cudagraph_capture_request_sizes=list(sizes),
             prefill_cudagraph_capture_token_sizes=list(sizes),
+            static_forward_context=None,
         ),
+        kernel_config=settings(
+            ir_op_priority=settings(rms_norm=["vllm_c", "native"]),
+        ),
+        load_config=settings(load_format="auto"),
+        offload_config=settings(uva=settings(cpu_offload_gb=0)),
+        lora_config=None,
     )
+    vllm_config.model_config = settings(
+        model=str(directory),
+        dtype=torch.bfloat16,
+        max_model_len=4096,
+        enforce_eager=mode is None,
+        seed=0,
+        enable_prompt_embeds=False,
+        enable_cumem_allocator=None,
+        quantization=None,
+        word_embeddings_untied_by_checkpoint=False,
+    )
+    for name, value in (changed or {}).items():
+        *path, last = name.split(".")
+        setattr(functools.reduce(getattr, path, vllm_config), last, value)
+    return vllm_config
 
 
 class Sized:
@@ -275,6 +318,57 @@ def test_a_size_vllm_did_not_profile_is_refused(
     with pytest.raises(ValueError, match=message):
         measuring.Worker(vllm_config).determine_available_memory()
     assert not list(measuring.out.iterdir())
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("model_config.enable_prompt_embeds", True),
+        ("model_config.quantization", "fp8"),
+        ("model_config.word_embeddings_untied_by_checkpoint", True),
+        ("lora_config", NS(max_loras=1)),
+        ("load_config.load_format", "dummy"),
+        ("offload_config.uva.cpu_offload_gb", 2),
+        ("compilation_config.mode", 2),
+        ("kernel_config.ir_op_priority.rms_norm", ["native"]),
+    ],
+)
+def test_a_setting_the_key_does_not_state_is_refused_by_name(
+    measuring, tmp_path, name, value
+):
+    vllm_config = config(tmp_path / "model", changed={name: value})
+    with pytest.raises(ValueError, match=rf"^{re.escape(name)}: "):
+        measuring.Worker(vllm_config).determine_available_memory()
+    assert not list(measuring.out.iterdir())
+    entry = measured(measuring, tmp_path)
+    with pytest.raises(ValueError, match=rf"^{re.escape(name)}: "):
+        taken([entry], vllm_config)
+
+
+def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
+    entry = measured(measuring, tmp_path)
+    changed = {
+        "cache_config.gpu_memory_utilization": 0.5,
+        "model_config.seed": 3,
+        "model_config.enable_cumem_allocator": False,  # as vLLM resolves it
+        "compilation_config.static_forward_context": {"layers.0": MODEL},
+    }
+    assert taken([entry], config(tmp_path / "model", changed=changed)).values
+
+
+def test_a_start_with_graphs_is_measured_at_the_kernels_it_compiles(
+    measuring, tmp_path
+):
+    changed = {
+        "compilation_config.cudagraph_mode": NS(name="FULL"),
+        "compilation_config.mode": 2,
+        "kernel_config.ir_op_priority.rms_norm": ["native"],
+    }
+    entry = measured(measuring, tmp_path, changed=changed)
+    assert '"cudagraph_mode": "FULL"' in entry["key"]["engine_config"]
+    changed["lora_config"] = NS(max_loras=1)
+    with pytest.raises(ValueError, match="^lora_config: "):
+        measured(measuring, tmp_path, changed=changed)
 
 
 def test_the_simulated_worker_refuses_the_extensible_kv_cache(runner):  # noqa: F811

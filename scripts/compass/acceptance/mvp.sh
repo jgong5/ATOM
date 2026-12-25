@@ -139,10 +139,12 @@ spec = json.load(open(template))
 with tempfile.TemporaryDirectory() as empty:  # no store: the committed copy
     key, document, _, where = assumed_entry(ArtifactStore(empty), "MI355X", "disabled")
 machine = composed(datasheet(spec.pop("device")), key, document, source=where)
-# The readings stand for the run's machine, whatever stack they were measured on.
+# The readings stand for the run's device, whatever stack they were measured on.
 platform = keyed_platform(Kind.MEMORY_READINGS, machine_platform(machine))
 carried = [json.load(open(path)) | {"law": path} for path in readings]
 for held in carried:
+    if held["key"]["device"] != platform["device"]:
+        sys.exit(f"mvp: {held['law']} was measured on {held['key']['device']}, not {platform['device']}")
     held["key"] |= platform
 if engine != "vllm":
     # The readings are TP1's; each rank of a wider serve, or of a pair's servers,
@@ -209,7 +211,7 @@ for i in "${!servers[@]}"; do
     s=${servers[i]} side=()
     mvp_width "$engine" "${@:i+1:1}"
     (($# == 1)) || mvp_side "$engine" "$s" "${ports[i]}"
-    [ "$engine" != vllm ] || side+=(--worker-cls compass.engines.vllm.runner.Worker --no-enable-extensible-kv-cache)
+    [ "$engine" != vllm ] || side+=(--worker-cls compass.engines.vllm.runner.Worker)
     mvp_server "$engine" "$work/model" "${ports[i]}" "${side[@]}" "${width[@]}" >"$s.log" 2>&1 &
     pid[$s]=$!
 done

@@ -80,9 +80,7 @@ OUT_ENV = "ATOM_COMPASS_MEMORY_OUT"
 #: The command `--beside` names, which the start runs before the engine.
 BESIDE_ENV = "ATOM_COMPASS_MEMORY_BESIDE"
 RUNNER = "compass.engines.atom.drive.memory_runner.MemoryReadingModelRunner"
-RAPIDSERVE_RUNNER = (
-    "atom.compass.drive.rapidserve_memory_runner.MemoryReadingRapidServeModelRunner"
-)
+RAPIDSERVE_RUNNER = "compass.engines.atom.drive.rapidserve_memory_runner.MemoryReadingRapidServeModelRunner"
 #: ATOM's dummy weights flag; its parser reads `_` in a flag as `-`.
 LOAD_DUMMY = "--load-dummy"
 START_TIMEOUT_S = 3600

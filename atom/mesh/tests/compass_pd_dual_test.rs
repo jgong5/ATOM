@@ -376,8 +376,8 @@ fn a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn() {
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "the run failed:\n{stdout}\n{stderr}");
-        let line = stdout.lines().find_map(|l| l.strip_prefix("rooms: "));
-        Some(line.expect("the run prints its room ids").to_owned())
+        let line = stdout.lines().find_map(|l| l.split_once("rooms: "));
+        Some(line.expect("the run prints its room ids").1.to_owned())
     };
     if let Some(first) = rooms("all") {
         assert_eq!(rooms("ended"), Some(first), "one seed, the same room ids");

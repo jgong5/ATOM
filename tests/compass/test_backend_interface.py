@@ -9,10 +9,9 @@ only where the engine imports, which on this project means a machine with a
 driver, which is where a cheap test stops being run.
 
 The scan reads every module the package held before it moved into the
-layered `compass/` package, each at its new place, as the `atom.compass`
-alias's table names them, except those now under `compass.engines`, which are
-engine code; `compass.cost.fallback`, where the step fallback moved to from
-one of them; the step feature providers' interface and the launch features
+layered `compass/` package, each at its new place, except those now under
+`compass.engines`, which are engine code; `compass.cost.fallback`, where the
+step fallback moved to from one of them; the step feature providers' interface and the launch features
 read off a view alone; and the registry, the `Deployment` its
 builders read, the device time factor's wrapper it composes, and the step
 grid and stage-part loaders those builders import.
@@ -33,7 +32,7 @@ import pathlib
 
 import pytest
 
-from atom.compass.backends import (
+from compass.pricing import (
     BatchView,
     CostBackend,
     CostTerm,
@@ -43,29 +42,45 @@ from atom.compass.backends import (
     RequestShape,
     StepCost,
 )
-from atom.compass.moved import MOVED
 
 PACKAGE = pathlib.Path(__file__).resolve().parents[2]
-#: The backend package's modules, by their names under `compass`.
-BACKENDS = sorted(
-    {
-        new
-        for old, new in MOVED.items()
-        if (old == "atom.compass.backends" or old.startswith("atom.compass.backends."))
-        and not new.startswith("compass.engines.")
-    }
-    | {
-        "compass.cost.fallback",
-        "compass.cost.features",
-        "compass.cost.records",
-        "compass.cost.deployment",
-        "compass.cost.device_time_factor",
-        "compass.cost.registry",
-        "compass.pricing.step.launch",
-        "compass.pricing.step.stage_parts",
-        "compass.pricing.step.step_grid_load",
-    }
-)
+#: The backend package's modules.
+BACKENDS = [
+    "compass.cost.base",
+    "compass.cost.cost",
+    "compass.cost.deployment",
+    "compass.cost.device_time_factor",
+    "compass.cost.fallback",
+    "compass.cost.features",
+    "compass.cost.flydsl_signature",
+    "compass.cost.geometry",
+    "compass.cost.hull",
+    "compass.cost.json_file",
+    "compass.cost.provenance",
+    "compass.cost.records",
+    "compass.cost.registry",
+    "compass.cost.resolver",
+    "compass.cost.shape",
+    "compass.cost.work",
+    "compass.pricing",
+    "compass.pricing.op.op_graph",
+    "compass.pricing.op.op_work",
+    "compass.pricing.roofline.step_roofline",
+    "compass.pricing.step.accuracy",
+    "compass.pricing.step.copy_contention",
+    "compass.pricing.step.launch",
+    "compass.pricing.step.stage_parts",
+    "compass.pricing.step.step_grid",
+    "compass.pricing.step.step_grid_fit",
+    "compass.pricing.step.step_grid_load",
+    "compass.pricing.step.step_grid_plan",
+    "compass.pricing.step.step_grid_residual",
+    "compass.pricing.step.step_labels",
+    "compass.pricing.step.step_linear",
+    "compass.pricing.step.step_linear_fit",
+    "compass.pricing.step.step_linear_plan",
+    "compass.pricing.step.step_stub",
+]
 #: Imported by those modules and not read here: the artifact store and the
 #: node's GPUs and processes, under `compass.cost`, which the compass-layers and
 #: compass-no-atom contracts keep off the engine with no ignore line.

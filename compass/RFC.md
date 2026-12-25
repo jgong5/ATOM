@@ -351,12 +351,12 @@ The cut is an edit, not a copy. These are the edits the assignment assumes:
   The rest of our `tests/conftest.py` stays out of stage 1: the undo of the metrics samplers
   comes with the Metrics stage, and `driver_run_skips.py`, with the lines that call it, serves
   only the development branch's own test runs.
-- **Names.** Compass began inside ATOM, as `atom.compass` and a few modules under
-  `atom/utils/` such as `atom.utils.clock`. At the commit above, ATOM's hook calls and part
-  of Compass still use those names, through a temporary alias package and four small
-  modules. The development branch replaces every use with the `compass` name and deletes
-  the alias before the pull requests are cut. The descriptions of our own machines that some
-  tests read are renamed then too. No pull request brings an old name or an alias.
+- **Names.** Compass began inside ATOM, as a subpackage of `atom` and a few modules under
+  `atom/utils/`. At the commit above, ATOM's hook calls and part of Compass still use the
+  old names, through a temporary alias package and four small modules. The development
+  branch has since replaced every use with the `compass` name and deleted the alias. The
+  descriptions of our own machines that some tests read are renamed when the pull requests
+  are cut. No pull request brings an old name or an alias.
 
 The pull requests are cut from the development branch after this RFC is accepted, so their
 sizes will move with it. The [appendix](#appendix-the-test-files-of-each-pull-request) names
