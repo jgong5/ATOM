@@ -39,7 +39,7 @@
      for ((i = 0; i < 20; i++)); do
          warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
              { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
-@@ -232,6 +234,25 @@
+@@ -232,15 +234,44 @@
      done
      ((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
  fi
@@ -65,7 +65,12 @@
  # The services aiperf starts must be children of its CLI process, which the
  # default start method of Python 3.14 (forkserver) breaks; compass-harness sets
  # fork in a simulated run.
-@@ -241,6 +262,13 @@
+ mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c 'import multiprocessing, sys
+ multiprocessing.set_start_method("fork")
++import aiperf.cli_runner, uuid
+ from aiperf.cli import app
++# The benchmark id of a simulated run: it sets every prompt length.
++aiperf.cli_runner.uuid4 = lambda: uuid.UUID(int=0)
  sys.argv[0] = "aiperf"
  app()' >aiperf.log 2>&1
  rc=$?
@@ -79,7 +84,7 @@
  stop
  for s in "${!pid[@]}"; do
      waited "${pid[$s]}" "$wait_s" || { echo "mvp_compare: $s in $dir is up $wait_s s after it was stopped" >&2; exit 1; }
-@@ -249,7 +277,7 @@
+@@ -249,7 +280,7 @@
  EOF
  )
  rc=0

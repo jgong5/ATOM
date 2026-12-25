@@ -32,14 +32,17 @@ export MVP_CONTAINER=${MVP_CONTAINER:-compass_vllm_split} MVP_RUN_ARGS="-v $out:
 compare=$out/tree/scripts/compass/acceptance/mvp_compare.sh
 split() { docker exec -w / "${MVP_CONTAINER}_gpu" python3 -I "$out/tree/spike/split.py" "$out" "$@"; }
 
-OUT=$out/first MVP_SERVER_ARGS=--enable-logging-iteration-details "$compare" vllm tp1
+# The simulated side has no extensible KV cache, a default of ROCm vLLM.
+fixed=--no-enable-extensible-kv-cache
+OUT=$out/first MVP_SERVER_ARGS="$fixed --enable-logging-iteration-details" "$compare" vllm tp1
 
 # The simulated run of the first call serves the second, whose profile ends with the
 # last turn both sides finished.
 cp -r "$out/first/sim" "$out/second/sim"
+turns=$(split turns)
 p=--profiler-config
-OUT=$out/second READY='' TURNS=$(split turns) DURATION_S=$((4 * ${DURATION_S:-60})) WAIT_S=3000 \
-    MVP_SERVER_ARGS="$p.profiler=torch $p.torch_profiler_dir=/compass_profile $p.torch_profiler_with_stack=false
+OUT=$out/second READY='' TURNS=$turns DURATION_S=$((4 * ${DURATION_S:-60})) WAIT_S=3000 \
+    MVP_SERVER_ARGS="$fixed $p.profiler=torch $p.torch_profiler_dir=/compass_profile $p.torch_profiler_with_stack=false
         $p.torch_profiler_use_gzip=false $p.ignore_frontend=true" "$compare" vllm tp1
 docker exec "${MVP_CONTAINER}_gpu" sh -c 'gzip -c /compass_profile/*.json' >"$out/trace.json.gz"
 split
