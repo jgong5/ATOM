@@ -133,9 +133,10 @@ loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
 sides differ only in the worker, the clock and the real server's warm-up. aiperf marks
 each session's first turn with a digest of its benchmark id, which both sides fix, so
-that both send the same prompts. The metrics are the ones
-`compass.tools.validate.runs` grades; a stat missing from either export, or a
-failed request on either side, fails the run.
+that both send the same prompts. Both also draw each session's id, sent as
+`X-Correlation-ID`, from its trace and branch, so the ids are the same too.
+The metrics are the ones `compass.tools.validate.runs` grades; a stat missing
+from either export, or a failed request on either side, fails the run.
 
 Before aiperf starts, the real server is warmed: vLLM's with its pair's prompts and
 check, below, and SGLang's in passes.
@@ -200,10 +201,11 @@ run after 20:
   server's log. Nothing checks which decode rank took a prompt.
 - vLLM's pair takes the three short prompts and one for each kernel its attention
   builds by context length; a single server's attention, another one, builds one
-  kernel for all lengths. On every server, each DP rank's count of prompt tokens
-  must grow in one pass by the length of all the prompts together. The count names
-  no prompt: a rank that missed some and took others of the same total length twice
-  passes.
+  kernel for prefills of all lengths. Its decode kernel comes built, up to 131072
+  tokens of context: past that a decode builds one that the warm-up never reaches.
+  On every server, each DP rank's count of prompt tokens must grow in one pass by
+  the length of all the prompts together. The count names no prompt: a rank that
+  missed some and took others of the same total length twice passes.
 
 No chat prompt starts with a warm-up prompt, so none is a prefix hit of one.
 

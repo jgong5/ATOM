@@ -112,7 +112,7 @@ serve=$(
 set -u
 . "$1/scripts/compass/_lib.sh"
 . "$1/scripts/compass/acceptance/mvp_serve.sh"
-engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7
+root=$1 engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7
 IFS=, read -ra gpus <<<"$8"
 shift 8
 mkdir "$dir" && cd "$dir"
@@ -185,7 +185,9 @@ fi
 # tokens of context one for each count of segments, 8 to 128, it splits the context
 # into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
 # fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176. A
-# single vLLM server runs another attention, whose one kernel any of these builds.
+# single vLLM server runs another attention, whose one prefill kernel any of these builds.
+# Its decode kernel comes built, up to 131072 tokens of context: past that a decode builds
+# one that no prompt here reaches.
 warm() {
     local prompt prompts=("warm $((64 + 3 * $5))" "heat 64" "heat 64")
     if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
@@ -231,18 +233,8 @@ for ((i = 0; i < 20; i++)); do
     ! warmed "$@" || break
 done
 ((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
-# The services aiperf starts must be children of its CLI process, which the
-# default start method of Python 3.14 (forkserver) breaks; compass-harness sets
-# fork in a simulated run. aiperf marks each session's first turn with a digest of
-# its benchmark id: this one is compass_harness.timesource.fixed_uuid4's, so that both
-# sides send the same prompts.
-mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c 'import multiprocessing, sys, uuid
-multiprocessing.set_start_method("fork")
-import aiperf.cli_runner
-from aiperf.cli import app
-aiperf.cli_runner.uuid4 = lambda: uuid.UUID(int=0)
-sys.argv[0] = "aiperf"
-app()' >aiperf.log 2>&1
+mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c "$COMPASS_REAL_AIPERF" \
+    "$root/compass_harness/compass_harness/session_ids.py" >aiperf.log 2>&1
 rc=$?
 stop
 for s in "${!pid[@]}"; do
