@@ -682,6 +682,39 @@ def _sound(line: dict) -> tuple[list, list]:
     return xs, ys
 
 
+#: The cached contexts a prefill pass is timed at, and how far apart two of its
+#: ratios at one T may lie and still be read as one, their mean (#5608).
+PREFILL_CONTEXTS, PREFILL_AGREE = (0, 8192), 0.05
+
+
+def prefill_in_sequence(passes) -> dict[str, list[list[float]]]:
+    """By kind, ``[T, ratio at no cached context, ratio at 8192]`` for each T
+    a target's prefill pass of `passes` (`measure ops --in-sequence` lines,
+    op ``compass.in_sequence``) was timed at, in T order: each the kind's
+    in-sequence over alone ratio over the whole pass (median of its sequence
+    times over its alone time); the two contexts' as their mean where they
+    agree within `PREFILL_AGREE`, and one context's for both where the other
+    was not timed. Ported for P from 5075's 9513cdd28d (#5608)."""
+    at: dict[str, dict[int, dict[int, float]]] = {}
+    for p in passes:
+        t = shape_counts(p["shape"])["T"]
+        context = min(PREFILL_CONTEXTS, key=lambda c: abs(c - (p.get("context") or 0)))
+        for kind, k in p["kinds"].items():
+            if k["alone_ns"]:
+                ratio = statistics.median(k["sequence_ns"]) / k["alone_ns"]
+                at.setdefault(kind, {}).setdefault(t, {})[context] = ratio
+    got = {}
+    for kind, by_t in at.items():
+        rows = []
+        for t, r in sorted(by_t.items()):
+            low, high = (r.get(c, next(iter(r.values()))) for c in PREFILL_CONTEXTS)
+            if abs(low - high) <= PREFILL_AGREE:
+                low = high = (low + high) / 2
+            rows.append([t, low, high])
+        got[kind] = rows
+    return got
+
+
 def held_out(params) -> list[dict]:
     """Each point priced along each dimension by the other points of its line,
     where it has a neighbour on both sides and they are not both one away (a
@@ -809,6 +842,13 @@ class PriceList(CostSource):
         self._lines = functools.cache(self._lines)
         # By leaf object, which each entry holds so its id names it alone
         self._signed: dict[int, tuple] = {}
+        # by kind, a target prefill's ratios over T (`prefill_in_sequence`)
+        self.prefill_in_sequence = params.get("prefill_in_sequence", {})
+        if self.prefill_in_sequence and _insitu():
+            raise ValueError(
+                f"{INSITU} scales a prefill's prices by in-situ factors and this "
+                "list by its kinds' in-sequence ratios: a term would carry both"
+            )
 
     def price(self, request: tuple) -> CostTerm | Refusal:
         from compass.engines.atom.bench.ops import exchange_at, routed_rows

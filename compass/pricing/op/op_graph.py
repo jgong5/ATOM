@@ -527,6 +527,36 @@ def _ran_at_each(leaf: dict, bound: tuple) -> list:
     return each
 
 
+#: Listed prefill terms whose in-sequence ratio was 0 or less, kept at their
+#: listed price, by term name (`OpGraphBackend._prefill_in_sequence`).
+PREFILL_SKIPPED: Counter = Counter()
+
+
+def _say_prefill_skipped() -> None:
+    import sys
+
+    if PREFILL_SKIPPED:
+        total = sum(PREFILL_SKIPPED.values())
+        print(f"prefill in_sequence guard: {total} listed terms kept their price (ratio <= 0): {dict(PREFILL_SKIPPED)}",
+              file=sys.stderr, flush=True)
+
+
+import atexit as _atexit  # noqa: E402
+
+_atexit.register(_say_prefill_skipped)
+
+
+def _between(x: float, points: list) -> float:
+    """The value at `x` of the line through `points` (x, y) in x order,
+    clamped to its first and last y."""
+    if x <= points[0][0]:
+        return points[0][1]
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return points[-1][1]
+
+
 class OpGraphBackend(CostBackend):
     """A step as its shape's graph, one roofline per leaf, composed by its joins."""
 
@@ -584,6 +614,8 @@ class OpGraphBackend(CostBackend):
         # step (`_pass_views`).
         self._passes: dict[int, BatchView] = {}
         self.resolver = price_list and Resolver([price_list, _Roofline(self)])
+        # by kind, a target prefill's in-sequence ratios over T (#5608, `fit.ops.prefill_in_sequence`)
+        self.prefill_in_sequence = getattr(price_list, "prefill_in_sequence", None) or {}
 
     @property
     def granularity(self) -> Granularity:
@@ -648,10 +680,44 @@ class OpGraphBackend(CostBackend):
             said = f"the drafter's graph at {drafted_at} launches no kernel"
             none = CostTerm(NO_KERNEL, 0.0, Provenance(Method.ANALYTICAL, said, SOURCE))
             cost = StepCost(cost.terms, cost.treatments, [none])
+        if self.prefill_in_sequence and region is not None and at and at.startswith("prefill"):
+            cost = self._prefill_in_sequence(cost, at, batch_view)
         if len(self._viewed) >= VIEWED:
             self._viewed.clear()
         self._viewed[batch_view, graph] = cost
         return cost
+
+    def _prefill_in_sequence(self, cost: StepCost, at: str, view: BatchView) -> StepCost:
+        """`cost` with each listed target term of a prefill at its kind's in
+        sequence over alone ratio (`prefill_in_sequence`) at the step's T, as
+        `at` states it, linear between the Ts the passes were timed at and
+        clamped at the ends, at the timed context nearest the most any of the
+        step's rows holds cached: any other term keeps its price, and so does a
+        term whose ratio is 0 or less, counted (`PREFILL_SKIPPED`). Ported for
+        P from 5075's 9513cdd28d (#5608) with lever (k)'s guard."""
+        t = int(at.split(" T=", 1)[1].split()[0])
+        cached = max(
+            (r.context_tokens - r.query_tokens for r in view.requests if not r.decode),
+            default=0,
+        )
+        column = 1 + (cached >= 4096)  # [T, at no cached context, at 8192]
+        terms = []
+        for term in cost.terms:
+            rows = self.prefill_in_sequence.get(term.name.removesuffix(".price_list"))
+            if rows and term.name.endswith(".price_list"):
+                ratio = _between(t, [(r[0], r[column]) for r in rows])
+                if ratio <= 0:
+                    PREFILL_SKIPPED[term.name] += 1
+                else:
+                    detail = f"{term.provenance.detail}, {ratio:.4f} times in sequence"
+                    term = replace(
+                        term,
+                        seconds=term.seconds * ratio,
+                        provenance=replace(term.provenance, detail=detail),
+                        by_bound={b: x * ratio for b, x in term.by_bound.items()},
+                    )
+            terms.append(term)
+        return StepCost(terms, cost.treatments, cost.draft_terms)
 
     def _planned(self, plan: _Plan, view: BatchView, bounds: tuple) -> StepCost:
         """`plan`'s step at `view`, each part at its bound of `bounds`: every
