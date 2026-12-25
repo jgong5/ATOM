@@ -113,7 +113,7 @@ own `gh` login. Ownership is the assignee:
   offline engine startup, Compass on or off; elsewhere, the invocation a
   README, this file or CI documents. Code only tests reach, including code
   a test installs by monkeypatch or assignment (as `wrap_encode` /
-  `wrap_decode` in `atom/utils/compass_loop.py` were), is a violation. One
+  `wrap_decode` in `compass/core/loop.py` were), is a violation. One
   exception: a building-block PR may carry code its own head does not reach
   if its body names the issue whose PR wires that code into an entry
   point's path (`Wired by #N`). It is reviewed when ready; its review

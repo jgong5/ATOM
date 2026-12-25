@@ -24,7 +24,7 @@ from atom.model_engine.engine_utility import (
     WEIGHTS_STOPPED_CMD,
     EngineUtilityHandler,
 )
-from atom.utils import clock
+from compass.core import runtime as clock
 
 SOURCE = Path(__file__).resolve().parents[1] / "atom/model_engine/engine_core.py"
 

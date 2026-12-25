@@ -198,16 +198,16 @@ flowchart LR
 
 ### 9. Nothing stops working (A3)
 
-The move lands with `atom.compass` an alias: `import atom.compass.backends.step_linear`
-returns the module object `compass.pricing.step.step_linear`, so every test and
-`mock.patch("atom.compass....")` target still resolves (D124). The CPU gate runs on every
+The move landed with `atom.compass` an alias of the moved modules, so every test and
+`mock.patch` target on an old name resolved while the tasks rewrote the names (D124). The
+alias is gone: an old name raises `ModuleNotFoundError`. The CPU gate runs on every
 landing batch; the last task runs it on the tip against `68b7adb8f`.
 
 ```mermaid
 flowchart LR
-    A["import atom.compass.backends.step_linear"] --> B["the alias's finder, the move table"]
-    B --> C["compass.pricing.step.step_linear, the same module object"]
-    C --> D["mock.patch on the old name patches the moved module"]
+    A["the move, with atom.compass an alias"] --> B["each task rewrites the old names it touches"]
+    B --> C["the last old names rewritten, the alias deleted"]
+    C --> D["import atom.compass.run raises ModuleNotFoundError"]
     E["the last task: gate_cpu.sh on the tip and on 68b7adb8f"] --> F["GATE_CPU_RC=0, or only the expected failures"]
     D --> F
 ```
@@ -331,7 +331,7 @@ compass/
   engines/                L3  atom/  vllm/  sglang/
   tools/                  L4
   RFC.md
-atom/compass/__init__.py  the alias, nothing else beside design/
+atom/compass/design/      the design documents, nothing else
 compass_harness/          its own distribution, unchanged in place
 ```
 
@@ -341,7 +341,7 @@ L0 to L2 (torch, numpy, scipy, pyzmq, msgspec) and owns no console script. A toy
 layout installed as a wheel and as an editable install into a fresh virtualenv
 (container, 2026-12-14). ATOM's root `pyproject.toml` adds `compass` and `compass.*` to
 its `packages.find`, so `pip install -e .` and the `compass` console script
-(`atom.compass.cli:main`, resolved through the alias) are unchanged.
+(`compass.tools.cli:main`) are unchanged.
 *Rejected:* `atom` depending on a `compass` distribution: no index holds it, so the
 repository's own `pip install -e .` would fail to resolve.
 
@@ -395,7 +395,7 @@ performs the move with `git mv`, and rewrites:
   import rewrite #4810's second Ruling allows;
 - every repository path naming a moved file in a file outside `atom/compass/` (scanners,
   gate selection, gate trigger lists, tests reading data files, scripts and skills), by
-  the same table. A path has no alias, and without this the gate goes red at the move.
+  the same table. No alias serves a path, and without this the gate goes red at the move.
   The [Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180)
   (Q1) settles it: these rewrites are script-generated like the import rewrites, so they
   count no code line, and the reviewer reruns the script for them too.
@@ -403,14 +403,13 @@ performs the move with `git mv`, and rewrites:
 The reviewer reruns the script on the PR's base and compares the result with the PR byte
 for byte.
 
-**The alias.** `atom/compass/__init__.py` sets `sys.modules["atom.compass"]` to `compass`
-and installs a meta path finder holding the move's table: asked for an old dotted name,
-it imports the new module and returns that same object, so `import`, `importlib` and
-`mock.patch` on an old name reach the moved module, and `python -m atom.compass.<old>`
-runs the new file. A test holds all three. `atom/utils/clock.py`,
-`compass_loop.py`, `time_shim.py` and `zmq_shim.py` keep their names the same way when
-their tasks move them. Tests, scripts and the ATOM runtime keep `atom.compass` names
-until the task that touches them (#4810's second Ruling).
+**The alias served the migration and is gone.** From the move until every caller used a
+`compass` name, `atom.compass` was a `sys.modules` alias whose finder returned the moved
+module for an old one, and four `atom/utils` modules kept the clock's old names the same
+way, so tests, scripts and the ATOM runtime moved to the new names in the tasks that
+touched them (#4810's second Ruling). The owner ruled its deletion on 2026-12-21 (#5219):
+no module resolves under `atom.compass`, whose directory holds the design documents, and
+one name reaches each module.
 
 **What does not move.** `atom/compass/design/` stays, so the overlay's `design_entry`
 and every brief citing a design document keep their paths; no acceptance item needs it
@@ -1024,7 +1023,7 @@ calls into: the ATOM part when it reads anything ATOM-bound, else the tools part
 one of #4814's tasks adds counts as one the tree has: D126's recorder reads
 `detect/determinism.py`, the only such reader in this design; that module moves whole,
 because `compare_step_tables` parses the text `StepTable` writes. Tests and scripts are not
-readers; they follow the code they name (*Old names*, below).
+readers; they follow the code they name.
 
 **Cohesion settles the definitions free of ATOM** (agent-team `principles.md`, *High
 cohesion, low coupling*: what changes together lives together). One the ATOM part reads
@@ -1063,31 +1062,6 @@ in the JIT library), since A2 imports every `compass.cost` module with torch alo
 part: a definition that did would be ATOM-bound. The ATOM part imports its L1 part, the
 CLI and the L4 tools that run ATOM import the ATOM part, and no L3 module imports an L4
 part, which `compass-layers` checks.
-
-**Old names.** Each split task adds alias entries (D124): an old module name resolves to
-the part holding the module's entry point, its `__main__` block or the `main` the CLI
-dispatches to, so `python -m` and the CLI still run it by that name; a module with
-neither resolves to its ATOM part where there is one, else its tools part, else its L1
-part. Four exceptions. The first three ([Ruling on #5200](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)):
-`atom.compass.drive.gpu`, `atom.compass.drive.bundle` and `atom.compass.advice.check`
-resolve to their tools parts, because at their ATOM parts the finder would also map
-`compass.tools.drive.gpu`, `compass.tools.drive.bundle` and `compass.tools.advice.check`
-there, hiding those tools modules. Old-name imports of what those ATOM parts keep
-(`gpu`'s `quiet`, `bundle`'s `deploy`, `check`'s `check` and `serving`) break; W30
-rewrites the tests that made them to the ATOM part's new name.
-The fourth goes the other way ([Ruling on #5238](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)):
-`atom.compass.parity.blocked` resolves to its ATOM part, though its `__main__` is in the
-tools part, because at the tools part the finder would also map
-`compass.engines.atom.parity.blocked` there, hiding `Blocked` and `loaded`, which
-`parity/runner.py` imports. `python -m atom.compass.parity.blocked` no longer builds the
-library; the tree's scripts run `compass.tools.parity.blocked`. The old names are
-temporary: #5219 deletes the alias and `moved.py`, so a short-lived
-exception beats renaming either part. Where the part an old name resolves to imports the
-L1 definitions it reads at module level, an old
-`from atom.compass.<module> import <name>` of those still works. Any other moved
-definition, and a patch target on one, has no alias: the task rewrites those test and
-script lines to the new module, import lines and patch targets only, as #4810's second
-Ruling has tests and scripts change names in the task that touches their layer.
 
 **The parts at `e9e71dc48`**, in definition lines. These modules keep every definition:
 `bench/{engine,ragged,ranks,replay,routing,window}`, `detect/scenario`,
@@ -1514,7 +1488,7 @@ take an MI308X node.
 
 | # | Decision | Date |
 |---|---|---|
-| D124 | Compass becomes the top-level package `compass/` in five layers and its own distribution (`compass/pyproject.toml`, package dir `.`), ATOM's `pyproject.toml` also packaging it; one held move-only PR moves every file of `atom/compass` but `design/` to its layered path by a script-derived table, a tool module going to the ATOM adapter when it imports `atom` or an adapter module imports it, then split (D138); it rewrites the moved package's imports and the repository paths naming moved files (Ruling on #4816, Q1), and leaves `atom.compass` a `sys.modules` alias whose finder returns the moved module objects. | 2026-12-14 (#4815) |
+| D124 | Compass becomes the top-level package `compass/` in five layers and its own distribution (`compass/pyproject.toml`, package dir `.`), ATOM's `pyproject.toml` also packaging it; one held move-only PR moves every file of `atom/compass` but `design/` to its layered path by a script-derived table, a tool module going to the ATOM adapter when it imports `atom` or an adapter module imports it, then split (D138); it rewrites the moved package's imports and the repository paths naming moved files (Ruling on #4816, Q1), and left `atom.compass` a `sys.modules` alias whose finder returned the moved module objects. Revised: the alias served the migration and is deleted with its table; no old name resolves. | 2026-12-14 (#4815); revised 2026-12-21 ([#5219](https://github.com/jgong5/ATOM/issues/5219)) |
 | D125 | Layers L0 core, L1 cost, L2 pricing, L3 engines, L4 tools; `artifacts` in L1 (Ruling on #4816, Q2); contracts `compass-layers`, `compass-no-atom` (direct imports), `compass-pricing-independent`, `compass-engines-independent` (Ruling on #4816), `compass-tools-acyclic` and `compass-drive-not-validate` in `pyproject.toml`, run by a test the task gate selects for any change under `compass/`, landed after the move with shrinking ignore lists, each class of their lines owned by a task. | 2026-12-14 (#4815) |
 | D126 | L0 takes the LP runtime, the engine-neutral event loop, the shims and run-file reading; `LPRuntime.observe` gives three lifecycle events, and ATOM's metrics sampler is one observer; the recording authority and its step table move to L0, ATOM keeping its summaries in a subclass, and an MVP run's authority is the process `python -m compass.tools.authority`. | 2026-12-14 (#4815) |
 | D127 | Each LP's channel table and its members come from its engine's adapter, chosen by the run file's `engine`; `compass_harness` depends only on `compass`. | 2026-12-14 (#4815) |
@@ -1528,5 +1502,5 @@ take an MI308X node.
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |
 | D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |
-| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). Revised: `parity/busy.py`'s `floored` stays in ATOM's part, read by ATOM's feature provider. Revised: `bench/measure`'s `grid_plan`, `read_inputs`, `_read` and `AGAINST` leave for `pricing/step/fit/steps.py`, not `records`, since they read L2's step plan (D136). Revised: the old names `atom.compass.drive.gpu` and `.bundle` resolve to their tools parts, exceptions to the Old names rule until #5219 deletes the alias. Revised: the old name `atom.compass.parity.blocked` resolves to its ATOM part, a third exception, since at its tools part the finder would hide the ATOM part. Revised: `atom.compass.advice.check` resolves to its tools part, as `drive.gpu` does. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)); revised 2026-12-21 ([#4832](https://github.com/jgong5/ATOM/issues/4832), [Ruling](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)); revised 2026-12-21 ([#4868](https://github.com/jgong5/ATOM/issues/4868), [Ruling](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)); revised 2026-12-21 ([#4869](https://github.com/jgong5/ATOM/issues/4869)) |
+| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). Revised: `parity/busy.py`'s `floored` stays in ATOM's part, read by ATOM's feature provider. Revised: `bench/measure`'s `grid_plan`, `read_inputs`, `_read` and `AGAINST` leave for `pricing/step/fit/steps.py`, not `records`, since they read L2's step plan (D136). Revised: a split module's old name went with the alias, and with it the rule and its exceptions for the part it resolved to. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)); revised 2026-12-21 ([#4832](https://github.com/jgong5/ATOM/issues/4832), [Ruling](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)); revised 2026-12-21 ([#4868](https://github.com/jgong5/ATOM/issues/4868), [Ruling](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)); revised 2026-12-21 ([#4869](https://github.com/jgong5/ATOM/issues/4869)) |
 | D182 | P/D on the vLLM and SGLang adapters, one instance a side, each side TP1, TP2 or DP2 x TP1 with equal TP: vLLM's `MoRIIOConnector` READ under atomesh `--backend vllm --vllm-kv-connector moriio-read`, its `validate_decode_kv` past DP1, SGLang's `mooncake` under atomesh `sglang` with run-seeded room ids, the command lines the real run's; Compass stands in for the transfer engine only, through vLLM's connector registry with `MoRIIOConnectorScheduler` kept and the transfer group built in the worker's `initialize_from_config`, and through a REPLACE of SGLang's `get_kv_class` whose bootstrap server serves nothing and whose Manager fills `prefill_info_table` from the run file, each engine's abort of a transfer in flight kept (vLLM's release notice alone, Mooncake's deferred decode KV release); `prefill_decode_table`'s router and rank-pair half in L0 `compass/core/clock/pd.py`, the link model in L1 `compass/cost/kv_transfer.py` with ATOM's fitted laws left in the adapter and refused; #5408's Dual half an M4 task, the rest #5541. | 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling) |
