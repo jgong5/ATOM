@@ -131,31 +131,23 @@ makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
 `compass_harness` are uninstalled from it, so neither the engine nor aiperf
 loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
-sides differ only in the worker, the clock and the real side's warm-up. aiperf puts a
-digest of its benchmark id in each session's first turn; both sides fix the id, so a
-turn's prompt is the same on both. The metrics are the ones
+sides differ only in the worker, the clock and the real server's warm-up. aiperf marks
+each session's first turn with a digest of its benchmark id, which both sides fix, so
+that both send the same prompts. The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a
 failed request on either side, fails the run.
 
-The real server of either engine is warmed before aiperf starts, so that no kernel is
-built in a measured request. Passes repeat until the engine's own check holds, or fail
-the run after 20. No chat prompt starts with a warm-up prompt, so none is a prefix hit
-of one.
-
-For SGLang, a pass sends three short prompts, two of them the same, and one of over 8192
-tokens, each once per DP rank. They build SGLang's attention kernels (about two minutes in a
+Before aiperf starts, the real server is warmed: vLLM's with its pair's prompts and
+check, below, and SGLang's in passes.
+A pass sends three short prompts, two of them the same, and one of over 8192 tokens,
+each once per DP rank. They build SGLang's attention kernels (about two minutes in a
 new container) and the Triton kernels that copy KV slot indices, and load the kernel
 that copies the inputs of a prefill past 8192 tokens and the PyTorch kernels that
-sample with `top_k` and `top_p`: sort, clamp, min, max, bitwise and scatter. The check
-is that the server's log shows, for each DP rank, a prefill of over 8192 new
+sample with `top_k` and `top_p`: sort, clamp, min, max, bitwise and scatter. Passes
+repeat until the server's log shows, for each DP rank, a prefill of over 8192 new
 tokens, one of a single new token (a repeated prompt), and copies that start at an
-even and at an odd place of its list of free KV slots.
-
-For vLLM, a pass sends the three short prompts and one for each kernel the attention of
-a pair builds by context length. A single server runs another attention, which builds
-one kernel for all of them. The check is that each DP rank's count of prompt tokens grows
-in one pass by the length of all the prompts together. The count names no prompt: a rank
-that missed some and took others of the same total length twice passes.
+even and at an odd place of its list of free KV slots. After 20 passes without them
+the run fails.
 
 For SGLang, alone or as a pair, the script first builds the Triton kernels that copy a
 prefill's inputs, before the real servers start, which then load them from the disk
@@ -199,9 +191,21 @@ the other configs since it also takes the host's network and IPC,
 is reused as it is: remove it after a change to `MVP_RUN_ARGS` or to the
 engine's `compass` branch.
 
-The real pair is warmed as above, through atomesh, each prompt once per DP rank of the
-server that has more. SGLang's check reads the prefill server's log, and nothing checks
-which decode rank took a prompt. vLLM's holds on both servers.
+The real pair of either engine is warmed before aiperf starts, so that no kernel is
+built in a measured request. The passes go through atomesh, each prompt once per DP
+rank of the server that has more, and end by the engine's own check, or fail the
+run after 20:
+
+- SGLang's pair takes the prompts above, and the check above reads the prefill
+  server's log. Nothing checks which decode rank took a prompt.
+- vLLM's pair takes the three short prompts and one for each kernel its attention
+  builds by context length; a single server's attention, another one, builds one
+  kernel for all lengths. On every server, each DP rank's count of prompt tokens
+  must grow in one pass by the length of all the prompts together. The count names
+  no prompt: a rank that missed some and took others of the same total length twice
+  passes.
+
+No chat prompt starts with a warm-up prompt, so none is a prefix hit of one.
 
 A server or router that leaves before the pair is up fails the run, which names
 it and its exit code. One that hangs, as vLLM does on a port already taken,
