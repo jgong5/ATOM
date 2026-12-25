@@ -13,11 +13,8 @@
 
 # #2441: stalls at a device sync after a TBO forward.
 gfx942 tests/gpu/attentions/deepseek_v41/test_tbo.py
-# #2631: the V4 paged-decode kernel returns a different output on each call at head dim 96.
-gfx942 tests/gpu/model_ops/test_v4_fused_decode.py
-# #4929: on nightly_202612080903 these compile a gfx950-only kernel and abort the process.
+# #4929: on nightly_202612151512 these compile a gfx950-only kernel and abort the process.
 gfx942 tests/gpu/models/deepseek_v41/test_index_fp4.py
-gfx942 tests/gpu/models/glm52/kernels/test_glm5_tp4_index_fp8.py
 gfx942 tests/gpu/test_deepseek_v41_mono_contract.py
 gfx942 tests/gpu/test_mono_head_sums4.py
 gfx942 tests/gpu/test_mono_lane_max.py
@@ -30,9 +27,6 @@ gfx942 tests/model_ops/test_replayssm_launch_config.py
 gfx942 tests/test_weight_cache.py
 # #4942: on nightly_202612080903 this passes and fails at random between two runs.
 gfx942 tests/gpu/test_aiter_flydsl_gdn.py
-# #4984: upstream's copy reads the host's amd-smi and fails while other jobs hold
-# its cards; this tree's stubs it and passes.
-gfx942 tests/test_atomesh_spur_dispatch.py
 # #3940: on nightly_202611151511 these pass and fail at random between two runs.
 gfx950 tests/gpu/model_ops/test_indexer_opus.py
 gfx950 tests/test_atomesh_spur_dispatch.py
