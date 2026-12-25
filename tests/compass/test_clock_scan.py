@@ -589,14 +589,14 @@ def _crossed(length: int, indent: str = "") -> str:
 @pytest.mark.parametrize(
     "source, found",
     [
-        (_bound_twice(18) + "v18()\n", []),
+        (_bound_twice(20) + "v20()\n", []),
         (
-            _bound_twice(18)
-            + "def f(time):\n    time = v18\n    return time.monotonic()\n",
+            _bound_twice(20)
+            + "def f(time):\n    time = v20\n    return time.monotonic()\n",
             ["time.monotonic"],
         ),
-        (_crossed(18) + "a18()\n", []),
-        ("def f():\n" + _crossed(18, "    ") + "    return a18()\n", []),
+        (_crossed(20) + "a20()\n", []),
+        ("def f():\n" + _crossed(20, "    ") + "    return a20()\n", []),
     ],
     ids=["no_clock", "clock_spelled", "crossed", "crossed_in_a_def"],
 )
