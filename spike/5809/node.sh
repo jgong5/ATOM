@@ -5,6 +5,8 @@
 # head), the router (build/) and every output (out/), mounted at /k768. Steps, in order:
 #   stage CPUS TREE  inputs from ~/agent_team/k768 and the clone TREE to NV, traces checked, image pulled, CT started
 #   router           atomesh built in the tree's atom/mesh (a clean checkout, as router_binary asks)
+#   harness          the client's Python, /k768/hvenv: the agentx-harness 7e1332c4 wheel (aiperf 0.16.0, the
+#                    tip's compass_harness pin) and compass_harness, the rest from the image's two venvs
 #   fit              the four laws refit at the tree with the original fits' switches into out/fit/S, the decode
 #                    host law with the hand fix (fithostfix.py)
 #   rekey            S plus lawsLF's aiter 977531f13 platform readings, probe record, jit dir and both sides' memory
@@ -71,9 +73,16 @@ PY
     printf '# #5809: the k768_3P2D laws refit at %s (fits %s %s %s %s), re-keyed to ATOM digest %s\nSTEP_P=%s HOST_P=%s STEP_D=%s HOST_D=%s\nLAWS=%s\n' \
       "$(cat $T/.compass-commit 2>/dev/null || git -C $T rev-parse --short=10 HEAD)" $SP $HP $SD $HD ${DIG:0:12} $N1 $N3 $N2 $N4 $O/laws > $O/laws_tip.env
     cat $O/laws_tip.env ;;
+  harness)
+    H=/k768/hvenv SP=/k768/hvenv/lib/python3.12/site-packages; rm -rf $H /tmp/hsrc && /usr/bin/python3.12 -m venv --without-pip $H \
+      && cp -r $T/compass_harness /tmp/hsrc && /opt/venv/bin/python -m pip install -q --no-deps --no-build-isolation --no-index \
+      --target $SP /tmp/hsrc /k768/in/wheels/aiperf-0.16.0-py3-none-any.whl > /dev/null 2>&1 || exit 1
+    printf '/opt/agentx-venv/lib/python3.12/site-packages\n/opt/venv/lib/python3.12/site-packages\n' > $SP/zz_parents.pth
+    PYTHONPATH=$T/compass_harness:$T $H/bin/python -c 'import aiperf, compass_harness; print(aiperf.__file__, compass_harness.__file__)' ;;
   cell)  # TAG CPUS TOKEN_IDS
     mkdir -p $O/cells/$2.logs ${4:+$4} && echo "$3" > $O/cells/$2.logs/slot
-    TREE=$T MESH=/k768/build/atomesh LAWSF=$O/laws_tip.env SOUT=$O/cells TOKEN_IDS=$4 taskset -c $3 bash $S5/cell.sh $2 ;;
+    TREE=$T MESH=/k768/build/atomesh LAWSF=$O/laws_tip.env SOUT=$O/cells TOKEN_IDS=$4 HARNESS_PY=/k768/hvenv/bin/python \
+      taskset -c $3 bash $S5/cell.sh $2 ;;
   esac
   exit
 fi
@@ -95,6 +104,7 @@ stage)
     --entrypoint python3 $IMG -u /reaper.py > /dev/null || exit 1
   podman exec $CT bash -c "git config --global --add safe.directory '*'; nproc; cd /; PYTHONPATH=$T python3 -c 'import atom; print(atom.__file__)'" ;;
 router | fit | rekey) X $1 ;;
+harness) mkdir -p $NV/in/wheels && cp ~/agent_team/wheels/aiperf-0.16.0-py3-none-any.whl $NV/in/wheels/ && X harness ;;
 check) CHECK_ONLY=1 X cell check "$(cat $NV/cpus)" "" ;;
 fill) X cell fill "$(cat $NV/cpus)" $O/warm ;;
 pair)

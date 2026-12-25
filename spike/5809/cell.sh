@@ -7,10 +7,12 @@
 #   - decode at one API server (simD.sh ran API_N=4): a stated departure, the tip does not model more;
 #   - ATOM_TOKEN_GRAPH_SIZES=256,512,1024,2048,3072 on the prefill side, the buckets its records ran;
 #   - no COMPASS_IDLE_DP_GROUP_S (nothing reads it now: the step law prices the idle group's dummy step).
-# Env: TREE MESH LAWSF SOUT TOKEN_IDS, and DUR (900) NICE (0) CHECK_ONLY STACK.
+# Two more follow the tip: the client's Python HARNESS_PY holds the aiperf the tip's compass_harness pins (0.16.0,
+# the old cell's venv-sim held 0.12.0), and deploy.sh sizes the router's prepare queue itself.
+# Env: TREE MESH LAWSF SOUT TOKEN_IDS HARNESS_PY, and DUR (900) NICE (0) CHECK_ONLY STACK.
 set -u
 TAG=${1:?tag}; NP=3 P_TP=2 ND=2 D_TP=8 C=768 STORE_GIB=2048 DUR=${DUR:-900} NICE=${NICE:-0}
-SOUT=${SOUT:?}; L=$SOUT/$TAG.logs SIMO=$SOUT/$TAG
+SOUT=${SOUT:?}; L=$SOUT/$TAG.logs SIMO=$SOUT/$TAG; : "${HARNESS_PY:?}"
 export ATOM_COMPASS_TOKEN_IDS="${TOKEN_IDS:-}"
 [ -e "$SIMO" ] && { echo "cell: $TAG exists"; exit 1; }
 mkdir -p "$L"
@@ -83,7 +85,7 @@ until [ -s "$SIMO/server.json" ]; do
   sleep 10
 done
 log "deployment up"
-AIPERF_EXTRA_ARGS="$AIPERF_RECIPE_ARGS" OMP_NUM_THREADS=4 HARNESS_PYTHON="$SIM_PY" \
+AIPERF_EXTRA_ARGS="$AIPERF_RECIPE_ARGS" OMP_NUM_THREADS=4 HARNESS_PYTHON="$HARNESS_PY" \
   nice -n $NICE $T/scripts/compass/client.sh "$SIMO" --agentx --concurrency "$C" --duration "$DUR" --stop > "$L/client.log" 2>&1
 rc=$?
 log "client rc=$rc: $(grep -h 'client_run: wrote' "$L/client.log" | tail -1)"
