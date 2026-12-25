@@ -23,6 +23,9 @@ Disjoint by construction, so they add. Structural, each an alternative to some o
   pp_merge      the P pipeline (head and stages) as one process: transport, ca, settle waits, clock_lp and the PP
                 sends (bucket pp_send) of every P-pipeline hop, and the stages' idle hops whole (no stage LP of its
                 own to wake); the head's idle polls stay
+  pd_overlap    the decode side (D engine, D frontend) beside the prefill side, after every measure above: what is
+                left of D's on-path hops, hidden behind what is left of the rest, at most the smaller (its own column,
+                added to every measure above)
   concurrency   every LP beside the others, after every measure above: the window's wall floors at the busiest
                 role's LP work (on the path or not, less the hot spots and its idle calls' work) or the
                 authority's serve, whichever is larger
@@ -80,6 +83,7 @@ HOT = {
     "logging": "logging",
 }
 PIPE = ("P head", "P stage 1", "P stage 2", "P stage 3")
+DSIDE = ("D engine", "D frontend")
 
 
 def savings(J):
@@ -141,6 +145,17 @@ def savings(J):
         )
         floor = max(busiest[1], J["ca"]["busy"][ph])
         m["concurrency"] = max(0.0, wall - floor)
+        # the decode side beside the prefill side: what is left of D's hops once its idle ones go, hidden behind
+        # what is left of everything else, at most the smaller of the two
+        d_left = sum(
+            sum(seg.values())
+            for key, seg in J["path_rs"].items()
+            if key.split("|")[0] == ph
+            and key.split("|")[1] in DSIDE
+            and key.split("|")[2] == "False"
+        )
+        rest = wall - sum(m[x] for x in MEASURES) - d_left
+        m["pd_overlap"] = max(0.0, min(d_left, rest))
         m["_floor"] = (busiest[0], busiest[1], J["ca"]["busy"][ph])
         out[ph] = m
     return out
@@ -201,7 +216,7 @@ def main(argv):
         f"{'measure':13s}"
         + "".join(f"{k + ' ' + ph[:4]:>20s}" for k in runs for ph in PHASES)
     )
-    for m in MEASURES + ("pp_merge", "concurrency"):
+    for m in MEASURES + ("pp_merge", "pd_overlap", "concurrency"):
         print(
             f"{m:13s}"
             + "".join(
@@ -227,8 +242,9 @@ def main(argv):
         )
     steps = (
         ("#5813", ()),
-        ("+ hot spots", ("get_price", "kv_project", "store_model", "logging")),
-        ("+ silent", ("silent",)),
+        ("+ hot spots", ("get_price", "kv_project", "store_model")),
+        ("+ logging", ("logging",)),
+        ("+ idle calls", ("silent",)),
         ("+ ca, transport, clock", ("ca", "transport", "clock_lp")),
     )
     print(
@@ -237,7 +253,7 @@ def main(argv):
     print(
         f"{'point':6s}{'real s':>8s}{'target':>8s}{'today':>14s}"
         + "".join(f"{n:>22s}" for n, _ in steps)
-        + f"{'+ concurrency':>22s}{'ref':>6s}"
+        + f"{'+ P/D overlap':>22s}{'all overlap':>22s}{'ref':>6s}"
     )
     for p, (real_min, wall, win, wu, src) in POINTS.items():
         ref = REF[p]
@@ -265,6 +281,12 @@ def main(argv):
             cells.append(
                 f"{proj:9.0f} {real / proj:5.2f}{'**' if real / proj >= 2 else '  '}   "
             )
+        pd = fixed + sum(
+            ph[x]
+            * (1 - (sum(s[x][m] for m in done) + s[x]["pd_overlap"]) / J["wall"][x])
+            for x in PHASES
+        )
+        cells.append(f"{pd:9.0f} {real / pd:5.2f}{'**' if real / pd >= 2 else '  '}   ")
         conc = fixed + sum(
             ph[x] * (1 - s[x]["concurrency"] / J["wall"][x]) for x in PHASES
         )
