@@ -192,8 +192,7 @@ class Runner(model_runner.ModelRunner):
         p = get_parallel()
         memory = rank_readings(
             self.run,
-            dp=p.dp_size,
-            tp=p.tp_size,
+            self.server_args,
             dp_rank=p.dp_rank or 0,
             tp_rank=p.tp_rank,
         )

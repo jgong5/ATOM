@@ -25,12 +25,12 @@ from types import SimpleNamespace as NS
 
 import pytest
 import torch
-from test_sglang_memory import MEMBER, _readings
+from test_sglang_memory import _readings, entry, server_args
 from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
-from compass.engines.sglang import plugin, project
+from compass.engines.sglang import measure, plugin, project
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
 from compass.engines.sglang.memory import free_bytes
 
@@ -269,6 +269,20 @@ def test_a_target_only_another_plugin_registered_is_not_refused(monkeypatch, tmp
     assert registry._patched == {t for t, _ in REGISTERED}
 
 
+def test_a_measuring_start_hooks_the_pool_alone_and_refuses_it_dropped(monkeypatch):
+    target = "sglang.srt.model_executor.model_runner.ModelRunner.alloc_memory_pool"
+    registry = Registry([target])
+    modules = NS(HookRegistry=registry, HookType=NS(AROUND="around"))
+    monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", modules)
+    monkeypatch.setattr(hooks, "install", lambda modules: None)
+    monkeypatch.delenv(runfile.ENV, raising=False)
+    monkeypatch.setenv(plugin.MEASURE_ENV, "{}")
+    plugin.general()
+    assert registry.registered == [(target, measure.record, "around")]
+    with pytest.raises(SystemExit, match="alloc_memory_pool"):
+        registry.apply_hooks()
+
+
 def test_without_a_run_apply_hooks_is_sglangs_own(monkeypatch):
     registry = Registry([])
     monkeypatch.setitem(
@@ -375,9 +389,10 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
         received.extend([before, after])
         return NS(max_total_num_tokens=100, max_running_requests=4)
 
-    name = MEMBER.replace("tp0of1", f"tp0of{tp}")
     r = runner.Runner()
-    r.run = {"memory_readings": [{"members": {name: member}}]}
+    r.server_args = server_args(tp_size=tp)
+    carried = [entry(r.server_args, member)]
+    r.run = {"machine": MACHINE, "memory_readings": carried}
     r.machine = runner.MachineSpec.from_mapping(MACHINE)
     # The tree `_readings` takes its weights and buffers from.
     r.model = nn.Linear(4096, 4096, device="meta")

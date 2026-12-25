@@ -17,8 +17,9 @@ Where `SGLANG_PLUGINS` is set, it names `compass`, or SGLang skips the entries.
 Every process of the run, the authority and the SGLang server, reads:
 
 - `ATOM_COMPASS_RUN`: the run file. Its `engine` is `sglang`; its `machine` is
-  the machine spec; its `memory_readings` holds one entry, whose member for
-  each DP and TP rank sizes that rank's KV pool; its `data_parallel_size` is
+  the machine spec; its `memory_readings` holds the entry measured on this
+  deployment ("Memory readings"), whose member for each DP and TP rank sizes
+  that rank's KV pool; its `data_parallel_size` is
   the server's `--dp-size`; its `load_balance_method` is the server's
   `--load-balance-method` (of a prefill-decode run, the decode server's),
   `round_robin` where absent. A prefill-decode run states more
@@ -66,6 +67,29 @@ one it took from that rank. A second load a rank publishes at the same simulated
 time therefore changes nothing if the controller has already taken the first.
 SGLang only logs a load it cannot send or read, and goes on dispatching by the
 loads it has; under a run the server exits with an error.
+
+## Memory readings
+
+    python -m compass.engines.sglang.measure --gpu 0 --out DIR -- --model-path MODEL
+
+starts `sglang.launch_server` with the arguments after `--` on the rocm-smi GPUs
+`--gpu` lists, one a rank, stops it once it serves, and writes
+`DIR/readings.json`: the `key` and the `members`, one a rank, that a run file's
+`memory_readings` entry holds. A member holds what SGLang sizes its KV pool from:
+the device memory free before the model load and after it, each the least over the
+scheduler's ranks, the second less the model's own weights and buffers. SGLang runs
+no forward before it sizes the pool, so a member's forward terms are 0. The command
+refuses a GPU another process holds memory of, before the start or after it. SGLang's
+image has a working `rocm-smi`, so its container needs no mount for one.
+
+A serve takes the entry at its own key and refuses any other, naming each field that
+differs. The key states the digest of the model's `config.json`, the widths, the
+platform, and by name each server argument off its default, `--dtype` or
+`--load-format` for example. `IDLE` of `memory.py` lists the arguments that leave the
+readings alone, which the key does not state: `--mem-fraction-static` is one, so one
+entry serves every fraction. The servers of a prefill-decode run take the entries of
+their widths. The key states no environment variable: measure with the environment the
+run stands for, `PYTORCH_CUDA_ALLOC_CONF` and SGLang's own variables included.
 
 ## The simulated serve
 
