@@ -1043,7 +1043,7 @@ class PriceList(CostSource):
         kernels not compared; None where no two lines hold it, or for a list
         whose reads of the family's kind on that path miss the bar."""
         f = self.params["families"][name]
-        lines = self._answers("across", f["op"]) and self._lines(name)
+        lines = self._answers("across", f.get("op")) and self._lines(name)
         if not lines:
             return None
         i = _line_dim(f["dims"])
