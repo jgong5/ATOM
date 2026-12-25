@@ -151,8 +151,9 @@ is that the server's log shows, for each DP rank, a prefill of over 8192 new
 tokens, one of a single new token (a repeated prompt), and copies that start at an
 even and at an odd place of its list of free KV slots.
 
-For vLLM, a pass sends the three short prompts and one for each kernel its attention
-builds by context length. The check is that each DP rank's count of prompt tokens grows
+For vLLM, a pass sends the three short prompts and one for each kernel the attention of
+a pair builds by context length. A single server runs another attention, which builds
+one kernel for all of them. The check is that each DP rank's count of prompt tokens grows
 in one pass by the length of all the prompts together. The count names no prompt: a rank
 that missed some and took others of the same total length twice passes.
 

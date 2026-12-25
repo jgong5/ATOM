@@ -181,10 +181,11 @@ fi
 # max, bitwise and scatter kernels: these are the values of Qwen3-8B, the one model
 # served here.
 # SGLang copies a prefill's inputs by another kernel once a chunk passes 8192 tokens.
-# vLLM's attention builds one kernel for prompts of 256 tokens or more, and past 512
+# A vLLM pair's attention builds one kernel for prompts of 256 tokens or more, and past 512
 # tokens of context one for each count of segments, 8 to 128, it splits the context
 # into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
-# fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176.
+# fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176. A
+# single vLLM server runs another attention, whose one kernel any of these builds.
 warm() {
     local prompt prompts=("warm $((64 + 3 * $5))" "heat 64" "heat 64")
     if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
