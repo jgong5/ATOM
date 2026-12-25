@@ -12,11 +12,12 @@ another store. Its shapes are its steps', as the op-level backend prices them
 (`capture.population_shapes`). A shape the store holds a graph at, by the key
 a run's lookup reads (`forward.structure`, `capture.lookup`), is held; each
 other is traced as a run's lookup traces it lazily (`run._trace`): alone, in
-a tracer kept for the process's later shapes, its graphs published in the
-store. With `--jobs N`, N spawned processes trace at once, each its own
-tracer. A graph is keyed by the performance environment it was traced under,
-so this process's must be the one the runs' engine files state. A run after
-the pre-warm still traces lazily each shape the store does not hold.
+a spawned process that declares the runs' device and keeps its tracer for
+its later shapes, its graphs published in the store; `--jobs` processes at
+once, one by default. A graph is keyed by the performance environment it was
+traced under, so this process's must be the one the runs' engine files
+state. A run after the pre-warm still traces lazily each shape the store
+does not hold.
 
 Prints the shapes, how many the store held and how many were traced, and the
 wall seconds; exits 1, naming each, when a trace failed.
@@ -81,7 +82,7 @@ def missing(dirs: list[str], store: str, atom_args, arch: str) -> tuple[list, in
     from compass.pricing.op.capture import lookup, population_shapes
 
     config = _config(list(atom_args), arch)
-    spec = config.speculative_config
+    spec = getattr(config, "speculative_config", None)
     drafts = spec.num_speculative_tokens if spec else 0
     shapes = list(dict.fromkeys(population_shapes(dirs, config.enable_tbo, drafts)))
     held = ArtifactStore(store)
@@ -126,15 +127,15 @@ def main(argv: list[str]) -> None:
         flush=True,
     )
     jobs = [(run["store"], run["atom_args"], run["arch"], s) for s in shapes]
-    if args.jobs == 1:
-        failed = [why for why in map(_traced, jobs) if why]
-    else:
-        from compass.engines.atom.drive.on_arch import declare
+    from compass.engines.atom.drive.on_arch import declare
 
-        declare(run["arch"])  # every process spawned below declares it first
-        spawn = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(args.jobs, mp_context=spawn) as pool:
-            failed = [why for why in pool.map(_traced, jobs) if why]
+    # Each process declares the runs' device before aiter loads, as a run's
+    # lazy trace process does: this one has loaded it.
+    spawn = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(
+        args.jobs, mp_context=spawn, initializer=declare, initargs=(run["arch"],)
+    ) as pool:
+        failed = [why for why in pool.map(_traced, jobs) if why]
     print(
         f"traced {len(shapes) - len(failed)} in {time.monotonic() - began:.0f} s, "
         f"{len(failed)} failed",
