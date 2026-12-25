@@ -51,8 +51,10 @@ clock read off a listed module into an alias inside a def
 (`self._clock = time.time` in `__init__`), which keeps the real clock when the
 def ran before the run's clock was installed; and the clock bound as a value
 where the installer cannot reach it -- a parameter default
-(`def step(clock=time.monotonic)`), a class attribute and an argument of any
-call (`map(time.ctime, times)`, a dataclass's `field(default_factory=...)`).
+(`def step(clock=time.monotonic)`), a class attribute, an argument of any
+call (`map(time.ctime, times)`, a dataclass's `field(default_factory=...)`) and
+a value an `or`, an `and` or a conditional expression may give, wherever it
+stands (`clock or time.monotonic`).
 
 A calendar read counts only where it is given no time, the literal `None`
 included: given one, it converts it and reads no clock. One whose time may be
@@ -85,7 +87,7 @@ because a check whose limits are unstated gets read as a guarantee:
   and not in this one's text;
 * a name bound to the result of a call rather than to a name, since only a
   dotted name on the right of an assignment is followed;
-* a clock handed around as a value other than the three forms above: a walrus,
+* a clock handed around as a value other than the forms above: a walrus,
   a tuple unpacking, a dict entry read back by subscript, an item of a list
   passed to a call;
 * a def a listed module calls at import, whose reads run before the hook;
@@ -389,8 +391,9 @@ def _deferred(tree) -> set[int]:
 def _clock_values(tree):
     """The expressions that may stand for a clock read: every call's target,
     and the clock bound as a value where it is kept -- a parameter default, a
-    class attribute and an argument of a call -- each beside the arguments it
-    is called with where it stands, None where it is not called."""
+    class attribute, an argument of a call and what an `or`, an `and` or a
+    conditional may give -- each beside the arguments it is called with where
+    it stands, None where it is not called."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             yield node.func, node.args
@@ -406,6 +409,10 @@ def _clock_values(tree):
                     and statement.value
                 ):
                     yield statement.value, None
+        elif isinstance(node, ast.BoolOp):
+            yield from ((value, None) for value in node.values)
+        elif isinstance(node, ast.IfExp):
+            yield from ((value, None) for value in (node.body, node.orelse))
 
 
 def _given_time(call: str, args) -> bool:

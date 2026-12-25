@@ -538,6 +538,8 @@ def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkey
         ("time.localtime(0)", False),
         ("functools.partial(time.strftime, '%Y')", True),
         ("map(time.ctime, given)", True),
+        ("map(given or time.ctime, given)", True),
+        ("map(given if given else time.ctime, given)", True),
         ("dataclasses.field(default_factory=time.ctime)", True),
     ],
 )

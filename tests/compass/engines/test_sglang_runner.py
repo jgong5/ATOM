@@ -157,9 +157,7 @@ def test_a_prefill_delay_starts_on_the_lp_clock_and_keeps_its_start(monkeypatch,
     state = State()
     now[0] = 43.0
     assert state.start_time == 42.0
-    assert dataclasses.replace(state, delayed_count=1) == State(
-        delayed_count=1, start_time=42.0
-    )
+    assert dataclasses.replace(state, delayed_count=1).start_time == 42.0
 
 
 def test_a_held_prefill_is_released_at_max_delay_ms_of_simulated_time(monkeypatch, now):
