@@ -478,7 +478,8 @@ def add_store_windows(items) -> None:
         if nic is not None:
             for kind, start, end in items:
                 (nic.gets if kind == "get" else nic.puts).add(start, end)
-                stage._stop_new = -math.inf  # the projected stop reads the fluid (`transfer.Projection`)
+                if getattr(stage, "_notice", False):  # NOTICE_AT_DONE: the projected stop reads the fluid
+                    stage._stop_new = -math.inf
 
 
 def pd_state():
@@ -2175,8 +2176,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """`SERIAL_SLOTS`: a forward joins the stage's complete-view timeline."""
         self._serial_tl.add(*window)
         self._serial_l0 = window[0]
-        # NOTICE_AT_DONE: the earliest launch since the stop was projected (`transfer.Projection.holds`)
-        self._stop_new = min(getattr(self, "_stop_new", math.inf), window[0])
+        if getattr(self, "_notice", False):  # the earliest launch since the stop was projected (`Projection.holds`)
+            self._stop_new = min(self._stop_new, window[0])
 
     def serial_priced(self, reply) -> None:
         """`SERIAL_SLOTS`: this stage's forward is priced: it joins the stage's
@@ -2331,7 +2332,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             if serial is not None and getattr(self, "_hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the law, B per write
                 job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
             self._jobs.append((job, pair, transfer_id, blocks))
-            self._stop_new = -math.inf  # NOTICE_AT_DONE: a projected stop never saw it
+            if getattr(self, "_notice", False):  # a projected stop never saw it
+                self._stop_new = -math.inf
             logger.info(
                 "compass: KV send pool, stage %d: transfer %s arrived at %r, "
                 "started at %r simulated s, %d of %d tasks",
@@ -2476,6 +2478,6 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             floor = min(min((job.next_ask() for job, *_ in left), default=now), now) - SERVE_HORIZON_S
             self._wspans.forget_before(floor)
             if getattr(self, "_nic", None) is not None:
-                if floor > self._nic.tl:  # NOTICE_AT_DONE: the fluid runs on from tl, through what this forgets
+                if floor > self._nic.tl and getattr(self, "_notice", False):  # the fluid runs on from tl, through this
                     self._stop_new = -math.inf
                 self._nic.forget_before(floor)
