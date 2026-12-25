@@ -28,7 +28,7 @@ def _missing() -> str | None:
 
 if _why := _missing():
     pytest.skip(
-        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        f"needs agentx-harness 7e1332c4 and compass-harness: {_why}",
         allow_module_level=True,
     )
 
