@@ -146,7 +146,20 @@
 # the run's report failed. Exits 2 on bad arguments.
 #
 # Real, there is no run file or authority: each instance is one `compass
-# record --out`, which checks its node's GPUs before and after.
+# record --out`, which checks its node's GPUs before and after. Router args
+# carrying --atom-grpc-session make it a record over atomesh's gRPC Session:
+# each instance also serves ATOM's gRPC service (`compass record --grpc-port`,
+# added unless its flags name one) and writes its steps/grpc.stamps; the router
+# is given each instance's server.json `grpc_url` as its --prefill or
+# --decode, and an instance naming none exits 1 before the router starts,
+# naming it. The router writes its stamps (atom/mesh/src/compass_stamps.rs) to
+# ATOM_COMPASS_ROUTER_STAMPS, a file in a new directory on this node's disk
+# (`mktemp -d`, under TMPDIR), with ATOM_COMPASS_ROUTER_STAMPS_ENT_EVERY as
+# this script's environment sets it, else 32: one request's decode entries in
+# 32, which unsampled run to gigabytes an hour. Once the router has left, they
+# are copied to OUT/router.stamps. The router runs where this script does: run
+# it on the decode's node, the prefill instances --on theirs, for a recipe that
+# places the router beside the decode.
 # --on PREFIX, a command prefix, one word split on whitespace, such as `ssh
 # <host>` or `srun -w <host> ...`, starts the decode instance on another node,
 # and the KV link is then inter_node, else intra_node. --kv-over-network, among
@@ -296,7 +309,9 @@ for i in "${!sides[@]}"; do
     [[ $(quoted "atom_$i") == "$(quoted "atom_$first")" ]] || bad "${names[i]}'s ATOM arguments differ from ${names[first]}'s: every instance of a side takes the same"
 done
 declare -n prefill=atom_0 decode=atom_$NP
-ATOMESH=${ATOMESH:-atomesh} ROUTER_LP=
+ATOMESH=${ATOMESH:-atomesh} ROUTER_LP= GRPC=0
+# Real, a router on atomesh's gRPC Session reaches each instance's gRPC service.
+[[ $cmd != record || " ${router[*]} " != *" --atom-grpc-session "* ]] || GRPC=1
 # A simulated router chooses among a side's instances as LP `router`, as a
 # --dp-aware one chooses among DP ranks.
 [[ $cmd == record ]] || { [[ " ${router[*]} " != *" --dp-aware "* ]] && ((NP == 1 && ND == 1)); } || ROUTER_LP=$ATOMESH
@@ -585,6 +600,8 @@ instance() { # I: write instance I's command, OUT/<name>.sh, and run it
     kv+="}"
     if [[ $cmd == record ]]; then
         command=("$cmd" "${flags[@]}")
+        # Its gRPC service on a port the driver draws, unless its flags name one.
+        ((!GRPC)) || [[ " ${flags[*]} ${own[*]} " == *" --grpc-port"* ]] || command+=(--grpc-port)
         kv="{\"kv_role\":\"$role\",\"kv_connector\":\"mooncake\",\"handshake_port\":${KV_PORTS[i]}}"
         [[ -z ${KV_EXTRA:-} ]] || kv=$(python3 -c 'import json, sys
 print(json.dumps({**json.loads(sys.argv[2]), **json.loads(sys.argv[1])}))' "$kv" "$KV_EXTRA")
@@ -609,7 +626,8 @@ print(json.dumps({**extra, **kv}))' "$kv" "${!side_extra}" "$SIM_KV_KEYS" "$cmd"
     setsid "${prefix[@]}" bash "$OUT/$name.sh" >"$OUT/$name.log" 2>&1 &
     pids[i]=$!
 }
-# I: instance I's URL, once its server.json names it, while every instance runs
+# I [KEY]: instance I's URL, or server.json's KEY, empty if it names none, once
+# its server.json is written, while every instance runs
 # and none has failed at start: exited, or its engine raised (`engine_raised`,
 # _lib.sh's stopgap for #4873, read in the instance's server log).
 url() {
@@ -623,7 +641,7 @@ url() {
         ((SECONDS < deadline)) || fail "no ${names[$1]} instance after $WAIT_S s"
         sleep 1
     done
-    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["url"])' "$OUT/${names[$1]}/server.json"
+    python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$OUT/${names[$1]}/server.json" "${2:-url}"
 }
 for i in "${!sides[@]}"; do
     instance "$i"
@@ -635,6 +653,14 @@ for i in "${!sides[@]}"; do
 done
 urls=()
 for i in "${!sides[@]}"; do urls+=("$(url "$i")"); done
+# The router reaches each instance at its URL, or, on a gRPC record, its gRPC service's.
+workers=("${urls[@]}")
+if ((GRPC)); then
+    for i in "${!sides[@]}"; do
+        workers[i]=$(url "$i" grpc_url)
+        [[ -n ${workers[i]} ]] || fail "the ${names[i]} instance's server.json names no grpc_url, by which --atom-grpc-session reaches it"
+    done
+fi
 # Real, each --on instance's URL and prefix, whose node's clock is paired with
 # this one's; the pairing leaves out an instance on this node.
 clocked=() watch=
@@ -655,9 +681,16 @@ export NO_PROXY=$hosts${NO_PROXY:+,$NO_PROXY} no_proxy=$hosts${no_proxy:+,$no_pr
 ROUTER=("$ATOMESH" launch --host 127.0.0.1 --port "$ROUTER_PORT" --prometheus-port "$PROMETHEUS_PORT")
 [[ -z $RUN_FILE ]] || ROUTER+=("${COMPASS_SIM_ROUTER_BOUNDS[@]}")
 ROUTER+=(--pd-disaggregation)
-for i in "${!sides[@]}"; do ROUTER+=("--${sides[i]}" "${urls[i]}"); done
+for i in "${!sides[@]}"; do ROUTER+=("--${sides[i]}" "${workers[i]}"); done
 ROUTER+=("${router[@]}")
-router_env=()
+router_env=() STAMPS=
+# A gRPC record's router appends its stamps every 50 ms, to this node's disk
+# rather than OUT, which may be a network file system.
+if ((GRPC)); then
+    STAMPS=$(mktemp -d --tmpdir compass-router-stamps.XXXXXX) || fail "no directory for the router's stamps under ${TMPDIR:-/tmp}"
+    router_env+=(ATOM_COMPASS_ROUTER_STAMPS="$STAMPS/router.stamps"
+        ATOM_COMPASS_ROUTER_STAMPS_ENT_EVERY="${ATOM_COMPASS_ROUTER_STAMPS_ENT_EVERY:-32}")
+fi
 [[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="$ROUTER_SEED" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
 # The run file's router_queue entry, if any (COMPASS_ROUTER_QUEUE, drive/router_queue.py).
 if [[ -n $ROUTER_LP ]]; then
@@ -779,6 +812,13 @@ for pid in "${pids[@]}" $authority $R; do
     wait $pid || ((pid == R)) || { rc=1; ((at >= ${#pids[@]})) || await_remote $at $deadline; }
     ((++at))
 done
+# The router has left: its stamps, whole, into OUT.
+if [[ -n $STAMPS && ! -s $STAMPS/router.stamps ]]; then
+    echo "deploy: the router wrote no stamps into $STAMPS: an ATOMESH built without Compass's stamps writes none" >&2
+elif [[ -n $STAMPS ]]; then
+    cp "$STAMPS/router.stamps" "$OUT/router.stamps.part" && mv "$OUT/router.stamps.part" "$OUT/router.stamps" &&
+        rm -r "$STAMPS" || { echo "deploy: the router's stamps stay in $STAMPS" >&2; rc=1; }
+fi
 if [[ -n $watch ]]; then
     kill -TERM "$watch" 2>/dev/null || true
     wait "$watch" || true
