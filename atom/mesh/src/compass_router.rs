@@ -1253,7 +1253,7 @@ where
                             let _ = forward.send(Err(error));
                         }
                     }
-                    return;
+                    break;
                 }
                 Ok(rest) => rest,
             };
