@@ -106,10 +106,9 @@ def pytest_configure(config):
 
 
 def pytest_sessionstart(session):
-    """In a Compass gate, a SIGTERM ends the session as Ctrl-C does, so the
-    running test's teardown runs. The gate sends it again until this process
-    ends (scripts/compass/_lib.sh, compass_gate_stops); a later one changes
-    nothing."""
+    """In a Compass gate, a SIGTERM exits the running test, whose teardown runs,
+    and ends the session. The gate sends it again until this process ends
+    (scripts/compass/_lib.sh, compass_gate_stops); a later one changes nothing."""
     if "COMPASS_GATE_STOPS" not in os.environ:
         return
     pid = os.getpid()
@@ -119,10 +118,11 @@ def pytest_sessionstart(session):
             signal.signal(signum, signal.SIG_DFL)
             os.kill(os.getpid(), signum)
         elif not session.shouldstop:
-            # Stops the session even where the test catches the KeyboardInterrupt.
+            # Stops the session even where the test catches the exit.
             session.shouldstop = "SIGTERM"
             if not os.environ.get("PYTEST_CURRENT_TEST", "").endswith("(teardown)"):
-                raise KeyboardInterrupt("SIGTERM")
+                # Not a KeyboardInterrupt: unittest runs no cleanup past one.
+                raise SystemExit("SIGTERM")
 
     signal.signal(signal.SIGTERM, stop)
 

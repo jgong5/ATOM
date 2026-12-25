@@ -233,23 +233,25 @@ def test_after():
     Path("after").touch()
 """
 # Its teardown outlasts the gate's next SIGTERM, its thread the session.
-OWNS = """import subprocess, threading, time
+OWNS = """import subprocess, threading, time, unittest
 from pathlib import Path
 
 def late():
     time.sleep(40)
     Path("after").touch()
 
-def test_owns():
-    threading.Thread(target=late).start()
-    child = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    Path("owned").write_text(str(child.pid))
-    try:
-        time.sleep(50)
-    finally:
+class Owns(unittest.TestCase):
+    def end(self):
         time.sleep(3)
-        child.kill()
-        child.wait()
+        self.child.kill()
+        self.child.wait()
+
+    def test_owns(self):
+        threading.Thread(target=late).start()
+        self.child = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(self.end)
+        Path("owned").write_text(str(self.child.pid))
+        time.sleep(50)
 """
 
 
