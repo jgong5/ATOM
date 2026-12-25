@@ -59,7 +59,18 @@ def init_device(runner, monkeypatch):
         lambda *args, backend: started.append(backend),
     )
 
-    def init(*, run=(), no_run=False, tp=1, dp=1, pp=1, mode="NONE", drafter=None):
+    def init(
+        *,
+        run=(),
+        no_run=False,
+        tp=1,
+        dp=1,
+        pp=1,
+        pcp=1,
+        dcp=1,
+        mode="NONE",
+        drafter=None,
+    ):
         base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
         spec = {k: v for k, v in (base | dict(run)).items() if v is not None}
         monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
@@ -69,6 +80,8 @@ def init_device(runner, monkeypatch):
                 tensor_parallel_size=tp,
                 data_parallel_size=dp,
                 pipeline_parallel_size=pp,
+                prefill_context_parallel_size=pcp,
+                decode_context_parallel_size=dcp,
             ),
             speculative_config=drafter,
             compilation_config=NS(cudagraph_mode=NS(name=mode)),
@@ -85,6 +98,8 @@ def init_device(runner, monkeypatch):
     "case, error, match",
     [
         ({"pp": 2}, ValueError, "PP 2, speculative False"),
+        ({"pcp": 2}, ValueError, "PCP 2, DCP 1: "),
+        ({"dcp": 2}, ValueError, "PCP 1, DCP 2: "),
         ({"mode": "FULL"}, ValueError, "cudagraph_mode FULL: "),
         ({"drafter": NS()}, ValueError, "speculative True"),
         ({"no_run": True}, RuntimeError, "set ATOM_COMPASS_RUN"),

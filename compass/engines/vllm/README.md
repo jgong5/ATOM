@@ -74,7 +74,7 @@ size of the graph vLLM would replay: `project.batch_view` pads it as
 graph holds runs at its own. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 `FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
 
-The worker serves one pipeline stage with no drafter,
+The worker serves one pipeline stage with no context parallelism and no drafter,
 priced by the step roofline alone, one instance or a prefill and a decode one, and
 refuses any other: PP above 1, `cudagraph_mode` `FULL`, speculative decoding, the extensible KV cache
 (vLLM's default on ROCm, turned off by `--no-enable-extensible-kv-cache`), readings
