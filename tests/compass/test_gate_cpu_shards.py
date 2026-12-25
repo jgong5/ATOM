@@ -361,13 +361,16 @@ def test_a_split_file_that_binds_an_unpriced_test_is_priced_whole(
 )
 def test_gate_targeted_runs_a_split_file_s_tests_once(tmp_path, files, jobs, count):
     """In as many processes as COMPASS_GATE_JOBS, and at most as the units: the
-    groups of test_s.py's tests and the other files."""
+    groups of test_s.py's tests and test_t1.py. test_t2.py runs alone, in one more,
+    and every process writes a report of its own."""
     from test_gate_targeted import _changed
     from test_gate_targeted import _run as _targeted
     from test_gate_targeted import _tree as _targeted_tree
 
     root = _targeted_tree(tmp_path / "ATOM")
     ran, names = _split(root)
+    alone = root / "scripts" / "compass" / "cpu_gate_alone.txt"
+    alone.write_text("tests/compass/test_t2.py\n")
     lst = _changed(root, *(f"tests/compass/test_{n}.py" for n in files.split()))
     out = _targeted(
         root,
@@ -381,7 +384,7 @@ def test_gate_targeted_runs_a_split_file_s_tests_once(tmp_path, files, jobs, cou
     assert len(procs) == count and pids["f"] == pids["foo"], pids
     reports = list(tmp_path.glob("own.xml*"))
     cases = [c.get("name") for x in reports for c in ET.parse(x).iter("testcase")]
-    assert len(reports) == count, reports
+    assert len(reports) == count + ("t2" in files), reports
     assert sorted(cases) == sorted(f"test_{n}" for n in pids), cases
 
 
