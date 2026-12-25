@@ -855,10 +855,10 @@ class Projection:
     long the stage may keep it. The stage's own passes since (`settle_ps` to its
     clock) decide the calls the projection decided, in its order, so a
     projection after them gives `at` again (`holds`) while nothing it read
-    reads otherwise: no write request started and no Store window joined, no
-    forward launched by `read`, the latest ask whose serial wait it
-    read, the send pool's waiting as it was (`writes`), and the clock before
-    `until`. That is the end that set `at` (once decided, a later projection
+    reads otherwise: no write request started, no Store window joined and
+    nothing its fluid still reads forgotten, no forward launched by `read`, the
+    latest ask whose serial wait it read, the send pool's waiting as it was
+    (`writes`), and the clock before `until`. That is the end that set `at` (once decided, a later projection
     does not see it) and the earliest push of a call it popped after a tied
     one of a later write, as a pass pushes the calls waiting at its start in
     job and write order and the projection in time order; ``-inf`` where it
