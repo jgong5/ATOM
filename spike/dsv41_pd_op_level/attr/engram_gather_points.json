@@ -1,0 +1,35 @@
+{
+ "what": "DeepSeek-V4.1-Flash's Engram UVA gather leaf alone (atom.model_ops.engram.device.uva:UvaGather.__call__, kernel _uva_lookup_kernel), cold, one MI355X card, at Cell A's five prefill shapes (B 1); the cold ns of `compass measure ops`' point at each T",
+ "op": "atom.model_ops.engram.device.uva:UvaGather.__call__",
+ "kernels": [
+  "_uva_lookup_kernel"
+ ],
+ "T": [
+  2048,
+  8192,
+  16384,
+  24576,
+  32768
+ ],
+ "cold_ns": [
+  691592.9,
+  2760437.2,
+  5517834.7,
+  8255851.3,
+  10995148.7
+ ],
+ "copies": [
+  10,
+  3,
+  1,
+  1,
+  1
+ ],
+ "measured": {
+  "image": "docker.io/rocm/atom-dev:nightly_202612101503 (sha256:b1dba76e)",
+  "tree": "4acacfe332: 192fe11ef3 with #5566 cherry-picked, whose atom/ and capture code this branch's 6800da360b holds unchanged",
+  "node": "AAC mi355-gpu-43, agp lease A387c3a, 2026-12-25 06:10Z-06:11Z",
+  "store": "mi355-gpu-43:/media/NVME/var/tmp/xingjche_qle/5075/lm/S (25 graphs traced at the tree, Cell A's arguments)",
+  "argv": "compass measure ops --prefill 2048 1 --prefill 8192 1 --prefill 16384 1 --prefill 24576 1 --prefill 32768 1 --gpu 0 --llc-mib 256 --store /media/NVME/var/tmp/xingjche_qle/5075/lm/S --out /media/NVME/var/tmp/xingjche_qle/5075/lm/u -- --model /models/dsv41 --trust-remote-code -tp 4 --enable-dp-attention --moe-backend standard --all2all-backend high-throughput --kv_cache_dtype fp8 --index-cache-dtype fp8 --gpu-memory-utilization 0.85 --max-num-seqs 64 --max-num-batched-tokens 32768 --attn-prefill-chunk-size 65536 --enable_prefix_caching --block-size 16 --state-checkpoint-interval-tokens 8192 --level 3 --cudagraph-mode FULL --cudagraph-capture-sizes [1,2,4,8,16,24,32,48,64] --method dspark --num-speculative-tokens 5 --dspark-config {\"confidence_schedule\":false} --spec-decode-acceptance-length 3.51 --enforce-eager --level 0"
+ }
+}
