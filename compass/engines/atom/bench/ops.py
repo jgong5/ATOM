@@ -1400,19 +1400,8 @@ def _passed(stub, shape, context, units, points, part) -> dict:
     `points` `stub` timed last: the units less each launch of a leaf that
     refused, timed in sequence (`Stub.in_sequence`), the target's by chunk
     (`SEQUENCED`), by kind (`_kinds`), keyed by the digest of `units`."""
-    alone = {
-        r["leaf"]: (r["op"], r["cold_ns"])
-        for r in points
-        if "cold_ns" in r and r["leaf"] in stub.kept
-    }
-    timed = []
-    for unit in units:
-        if isinstance(unit, tuple):
-            timed += [unit] if unit[0] in alone else []
-        elif branches := [
-            b for b in ([x for x in b if x[0] in alone] for b in unit) if b
-        ]:
-            timed.append(branches)
+    alone = _alone(stub, points)
+    timed = _kept(units, alone)
     plan = SEQUENCED[shape.phase] if part == "target" else None
     rounds, whole = stub.in_sequence(timed, plan)
     digest = hashlib.sha256(json.dumps(units).encode()).hexdigest()
@@ -1437,6 +1426,30 @@ def _passed(stub, shape, context, units, points, part) -> dict:
         "regions": _kinds(timed, alone, rounds, regions=True),
         "protocol": PROTOCOL,
     }
+
+
+def _alone(stub, points) -> dict[str, tuple[str, float]]:
+    """By leaf of `points` whose calls `stub` kept, its op and ns alone; none
+    of a leaf that refused."""
+    return {
+        r["leaf"]: (r["op"], r["cold_ns"])
+        for r in points
+        if "cold_ns" in r and r["leaf"] in stub.kept
+    }
+
+
+def _kept(units, alone) -> list:
+    """`units` less each launch of a leaf with no time `alone`, a `Par` less
+    its branches' such launches, and a `Par` none of whose launches is left."""
+    timed = []
+    for unit in units:
+        if isinstance(unit, tuple):
+            timed += [unit] if unit[0] in alone else []
+        elif branches := [
+            b for b in ([x for x in b if x[0] in alone] for b in unit) if b
+        ]:
+            timed.append(branches)
+    return timed
 
 
 def _chunks(units, chunk=None) -> list[tuple[list, list]]:
