@@ -1,6 +1,6 @@
 #!/bin/bash
 # probe.sh T ROCR CPUS OUT VARIANT...: on an AAC pool node, inside one agp lease of one card, (e)'s alone-against-
-# in-situ probe: P's prefill graph at T 32768 B 1 (context 26496, every leaf) traced once, then every leaf measured by
+# in-situ probe: P's prefill graph at T 32768 B 1 traced once (a graph states no context), every leaf measured at context 26496, then every leaf measured by
 # `compass measure ops` once per VARIANT into a fresh op_measurement each, OUT/<variant>/ holding its ops.jsonl and
 # OUT/<variant>.clocks the card's sclk and power over its run (clocks.py). A VARIANT is NAME or NAME:K=V,K=V of
 # measure ops' probe switches (COMPASS_OPS_PROBE_FLUSH, _REST, _LOAD_MS). Tree T (a snapshot of 5384/p-compute), the
@@ -32,7 +32,7 @@ for m in re.finditer(r"GPU\[(\d+)\].*?Unique ID: (?:0x)?([0-9a-fA-F]+)", sys.std
 echo "$(date -u +%FT%TZ) container up, rocm-smi GPU $G"
 E=(-e AITER_LOG_LEVEL=WARNING -e ATOM_MONO_ENABLE=0 -e PYTHONPATH="$T")
 podman exec -w / "${E[@]}" "$NAME" nice -n 10 python3 -P "$B/trace_held.py" trace ops --model /models/dsv41 --tp 2 \
-    --arch gfx950 --store "$N/S" --prefill 32768 1 --context 26496 -- "${ARGS[@]}" > "$OUT/trace.log" 2>&1
+    --arch gfx950 --store "$N/S" --prefill 32768 1 -- "${ARGS[@]}" > "$OUT/trace.log" 2>&1
 echo "$(date -u +%FT%TZ) trace rc=$? $(tail -1 "$OUT/trace.log")"
 for v in "$@"; do
     name=${v%%:*} sw=() 
