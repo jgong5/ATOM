@@ -48,7 +48,10 @@ on the frontend LP's clock, at `renderer_num_workers` servers. Under the run
 file's `host` entry `tokenizer` term, each encode a job runs is charged the
 term's `encode` price over its ids and each decode its `decode` price, after
 the term's backend and `tokenizer.json` fingerprint are checked against the
-renderer's tokenizer as the server starts serving. An empty input queue is an engine LP's idle point.
+renderer's tokenizer as the server starts serving. The tokens an engine core
+returns are detokenized on the event loop itself, each charged the term's
+`decode_stream` ([Output detokenization](#output-detokenization)). An empty
+input queue is an engine LP's idle point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -86,9 +89,34 @@ where it asks for a GPU, named by its architectures with vLLM's message, and a m
 with a layer the step roofline does not match, named by its class. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
-offload is priced), the send floor, and a `host` entry the renderer's jobs would not
-charge: a list of them, a key other than `key` and `tokenizer`, or an `encode_batch` or
-`segment` term.
+offload is priced), the send floor, and a `host` entry it would not charge: a
+list of them, a key other than `key` and `tokenizer`, or an `encode_batch` or `segment`
+term, or a `decode_stream` that states anything but a finite `fixed_s` of at least 0.
+
+## Output detokenization
+
+    tokenizer: {..., decode_stream: {fixed_s: 2.0e-6}}  # a placeholder, not a measurement
+
+`decode_stream` is the seconds per output token vLLM's incremental detokenizer
+decodes. Each of its updates charges the frontend LP's clock `fixed_s` times the
+tokens it decodes. A stop token left out of the text, an update with no token and
+a request with `detokenize=False` charge nothing.
+
+No recorder fits `fixed_s`: time it on the host the entry's `key` names, with the
+model's tokenizer, and state it by hand. Time a loop over the ids of an output that
+calls `update([id], False)` on one detokenizer, and divide by the number of ids.
+`IncrementalDetokenizer.from_new_request(tokenizer, request)` of
+`vllm.v1.engine.detokenizer` makes it, fast or slow by the tokenizer, as in a serve,
+from an `EngineCoreRequest`.
+
+The `decode` price is of a whole decode call and never prices an output token. A
+kind a stated `tokenizer` term lacks, of `encode`, `decode` and `decode_stream`, is
+charged 0 s, and one warning before the server starts serving names it as
+`tokenizer.<kind>`.
+
+Not charged: the few tokens of the prompt's end a new request's detokenizer decodes
+once, and the token ids `LogprobsProcessor` decodes for a request that asks for
+`logprobs`.
 
 ## Memory readings
 
