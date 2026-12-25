@@ -2,8 +2,8 @@
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
     compass measure ops (--width W | --prefill T B [G])... [--context C] [--drafter]
-        [--in-sequence] [--region-units] [--cold-code] [--reach FILE]
-        --llc-mib M --gpu G --store S --out DIR
+        [--in-sequence] [--region-units] [--cold-code] [--one-queue]
+        [--reach FILE] --llc-mib M --gpu G --store S --out DIR
         -- <ATOM args>
     compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
         --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
@@ -276,6 +276,13 @@ launch, in each of `COLD_ROUNDS` rounds (`Stub.cold_code`, `_cold_arms`,
 `--in-sequence`'s is: by kind, that leaf, the kind's launches in the pass,
 its ns alone and each round's ns a launch (`_cold_coded`). Measured and
 reported only.
+
+`--one-queue` runs the measuring process under ``GPU_MAX_HW_QUEUES=1``
+(`_hardware_queues`), set past the graph lookup, which keys the environment,
+and before the process starts HIP: every stream on the launch stream's
+hardware queue, as a server's graph runs where HIP gave its side stream that
+queue. Its `--in-sequence` and `--region-units` points name ``queues`` 1, in
+their keys too, so each is a point apart from the pass's on four.
 
 `--plan` measures, in rounds, the points the steps of record directories call
 for (`record`'s or `trace steps`' output), under `--enable-tbo` a step its DP
@@ -1135,6 +1142,11 @@ def main(argv: list[str]) -> None:
             "GPU, a drafter's at decode widths: name one --gpu, and with "
             "--drafter no --prefill"
         )
+    if args.one_queue and not (args.in_sequence or args.region_units):
+        raise ValueError(
+            "--one-queue times a pass's streams on one hardware queue: name "
+            "--in-sequence or --region-units"
+        )
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser(prog=f"{PROG} --"))
     engine = engine.parse_args(argv[cut + 1 :])
     world = engine.tensor_parallel_size * engine.data_parallel_size
@@ -1203,10 +1215,12 @@ def main(argv: list[str]) -> None:
                     held.append(_stored(store, at, shape))
         print(f"{len(held)} points already in the store", flush=True)
         todo = [point for point in todo if point[2]]
-        if passes:  # its leaves' copies stay in the process that times it
-            results = _child(measure, config, todo, args.llc_mib << 20, 0, passes)
-        else:
-            results = _measured(config, todo, args.llc_mib << 20, len(args.gpu))
+        with _hardware_queues(args.one_queue):
+            if passes:  # its leaves' copies stay in the process that times it
+                llc = args.llc_mib << 20
+                results = _child(measure, config, todo, llc, 0, passes)
+            else:
+                results = _measured(config, todo, args.llc_mib << 20, len(args.gpu))
     publish(store, key, config, run, " ".join(command), results, out, held)
     refused = [
         f"{r['op']} at {r['shape']}: {r['refused']}" for r in results if "refused" in r
@@ -1214,6 +1228,18 @@ def main(argv: list[str]) -> None:
     print(f"{len(results) - len(refused)} of {len(results)} points measured")
     if refused:
         raise ValueError(f"{len(refused)} points refused:\n" + "\n".join(refused))
+
+
+def _hardware_queues(one: bool):
+    """With `one`, ``GPU_MAX_HW_QUEUES=1`` for the measuring processes started
+    in it; else nothing."""
+    return patch.dict(os.environ, {"GPU_MAX_HW_QUEUES": "1"} if one else {})
+
+
+def _one_queue() -> dict:
+    """``queues`` 1 where this process runs on one hardware queue
+    (`--one-queue`); else none, so a point on four is as it was."""
+    return {"queues": 1} if os.environ.get("GPU_MAX_HW_QUEUES") == "1" else {}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1265,6 +1291,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="each kind of each shape's pass outside its two-stream regions "
         "timed with its code out of L2 against held there",
+    )
+    p.add_argument(
+        "--one-queue",
+        action="store_true",
+        help="the measuring process under GPU_MAX_HW_QUEUES=1: every stream on "
+        "the launch stream's hardware queue",
     )
     p.add_argument(
         "--reach",
@@ -1519,12 +1551,14 @@ def _passed(stub, shape, context, units, points, part) -> dict:
     rounds, whole = stub.in_sequence(timed, plan)
     digest = hashlib.sha256(json.dumps(units).encode()).hexdigest()
     leaf = {"op": IN_SEQUENCE, "pass": f"sha256:{digest}"}
+    leaf |= ({"part": part} if part == "target" else {}) | _one_queue()
     return {
         "shape": str(shape),
         "context": context,
         "op": IN_SEQUENCE,
-        "leaf": json.dumps(leaf | ({"part": part} if part == "target" else {})),
+        "leaf": json.dumps(leaf),
         "part": part,
+        **_one_queue(),
         "units": len(timed),
         "pass_ns": whole,
         # each unit's kind, a `Par` as none, its ns alone and each round's in
@@ -1578,8 +1612,9 @@ def _region_point(stub, shape, context, units, points, held) -> dict:
         "shape": str(shape),
         "context": context,
         "op": REGION_UNITS,
-        "leaf": json.dumps(leaf),
+        "leaf": json.dumps(leaf | _one_queue()),
         "part": held["part"],
+        **_one_queue(),
         "region_units": stub.region_units(_kept(units, alone), alone),
         "protocol": PROTOCOL,
     }
