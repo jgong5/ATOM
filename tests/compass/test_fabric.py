@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The fabric terms (`atom.compass.kv.fabric`): the NIC model's processor
+"""The fabric terms (`compass.engines.atom.kv.fabric`): the NIC model's processor
 sharing, the Store owner model's windows, the CAL-anchor identities and the
 refusals of a run with no topology (wuhuikx/LLM-Booster#752).
 
@@ -13,9 +13,9 @@ import random
 
 import pytest
 
-from atom.compass.clock import LpId
-from atom.compass.kv import fabric
-from atom.compass.kv.fabric import (
+from compass.core.clock import LpId
+from compass.engines.atom.kv import fabric
+from compass.engines.atom.kv.fabric import (
     Fabric,
     FabricRefusal,
     Fluid,
@@ -654,7 +654,7 @@ def test_a_chunked_run_takes_no_term_that_prices_decodes_posts():
     link and decode posts none, so the NIC model, and the Store model where it
     moves anything (decode's egress), would price nothing: each is refused by
     name. The Store model on the CAL moves nothing and stays the identity."""
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     for doc, nic, store in ((CAL, True, False), (C2R2, False, True)):
         run = run_file(doc, nic, store)
@@ -671,7 +671,7 @@ def test_an_early_handoff_run_takes_no_term_that_prices_decodes_posts():
     """An early handoff's writes are chunked sends too (`kv_early_handoff`):
     the NIC model and the Store model's egress are refused as under
     ``kv_chunked``."""
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     for doc, nic, store in ((CAL, True, False), (C2R2, False, True)):
         run = {**run_file(doc, nic, store), compass_run.KV_EARLY_HANDOFF: True}
