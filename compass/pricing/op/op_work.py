@@ -290,6 +290,14 @@ def live_reach(table: dict | None) -> dict:
     ``decode`` routing is refused."""
     if table is None:
         return {}
+    if "routings" in table:  # #5431's form: each routing's decode bins of real rows
+        return {
+            (r["experts"], r["top_k"]): {
+                "bins": sorted((*b["rows"], b["live"] / b["uniform"]) for b in r["decode"]),
+                "uniform": set(r.get("uniform", ())),
+            }
+            for r in table["routings"]
+        }
     if not table.get("decode"):
         raise ValueError("the reach table lists no decode routing")
     return {
@@ -298,7 +306,7 @@ def live_reach(table: dict | None) -> dict:
     }
 
 
-def live_share(reach: dict | None, view, experts: int, k: int) -> float:
+def live_share(reach: dict | None, view, experts: int, k: int, real=None) -> float:
     """The share of uniform routing's activated experts `reach`
     (`live_reach`) states live routing over `experts` at top `k` reaches on a
     decode step at `view`'s rung, its width where it replayed none; 1 with no
@@ -307,7 +315,20 @@ def live_share(reach: dict | None, view, experts: int, k: int) -> float:
     if not reach or view.prefill:
         return 1.0
     rung = view.graph_rows or len(view.requests)
-    share = reach.get((experts, k), {}).get(rung)
+    held = reach.get((experts, k))
+    if isinstance(held, dict) and "bins" in held:  # by the step's `real` routed rows
+        if rung in held["uniform"]:
+            return 1.0
+        got = [r for lo, hi, r in held["bins"] if lo <= real <= hi]
+        if not got:
+            raise _Unpriced(
+                f"no bin of the reach table holds {real} real rows of routing over "
+                f"{experts} experts at top {k}"
+            )
+        return got[0]
+    if held is None and any(isinstance(v, dict) and "bins" in v for v in reach.values()):
+        return 1.0  # a routing #5431's table leaves out draws uniformly
+    share = (held or {}).get(rung)
     if share is None:
         raise _Unpriced(
             f"the reach table states no live share for routing over {experts} "
@@ -325,7 +346,7 @@ def _routing(view, tokens, k, experts, ranks, reach=None):
     them (`live_share`)."""
     real, distinct = routing_rows(view, tokens)
     groups = activated_experts(experts, k, distinct)
-    groups *= live_share(reach, view, experts, k)
+    groups *= live_share(reach, view, experts, k, real)
     if ranks == 1:
         return real * k, groups
     return max_rank_load(real, k, experts, ranks), groups / ranks
