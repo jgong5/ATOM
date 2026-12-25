@@ -500,8 +500,9 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     [
         ({}, [4, 8]),
         ({"backend": "disabled"}, ()),
-        ({"backend": "disabled", "tbo": True}, ()),
+        ({"backend": "disabled", "tbo": True}, None),
         ({"unpadded": True}, ()),
+        ({"unpadded": True, "tbo": True}, None),
         ({"tbo": True}, None),
     ],
 )

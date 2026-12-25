@@ -232,6 +232,7 @@ def check_server(run: dict) -> None:
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
     """
+    from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
         get_disagg,
         get_parallel,
@@ -267,6 +268,12 @@ def check_server(run: dict) -> None:
                 f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
                 "pipeline stage, with no attention DP and no drafter"
             )
+    if envs.SGLANG_RUST_SERVER.get():
+        raise ValueError(
+            "SGLANG_RUST_SERVER is on: its server takes requests inside the "
+            "schedulers, past the tokenizer and the sockets a run simulates: "
+            "start SGLang with it unset"
+        )
     side = _side(run)
     dp = topology.dp_width(run, side)
     if p.dp_size != dp:

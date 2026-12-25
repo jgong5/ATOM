@@ -70,8 +70,9 @@ loads it has; under a run the server exits with an error.
 ## The simulated serve
 
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
-`--pp-size` above 1, DP attention and speculative decoding, and runs only with
-the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
+`--pp-size` above 1, DP attention, speculative decoding, `SGLANG_RUST_SERVER`
+and `--enable-two-batch-overlap`, and runs only with the run file's
+`on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
@@ -80,7 +81,9 @@ picks each model's default attention backend, it scales `mem_fraction_static` by
 its own factor for `aiter` where the context is over 8192, and an operator's
 `--attention-backend` decides instead. Each step is priced by the step
 roofline over the walk (`walk.py`) of the rank's model, on its DP rank's LP
-clock, from the batch's projection (`project.py`). A rank's schedulers past TP
+clock, from the batch's projection (`project.py`). A decode is priced at the
+size of the CUDA graph it replays, the smallest captured one that holds the
+batch, or at its own size where it replays none. A rank's schedulers past TP
 rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is 0: only the
 output's length, which the scheduler and the client set, is simulated.
