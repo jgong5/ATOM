@@ -213,7 +213,7 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
 def test_a_start_with_flags_that_move_no_reading_takes_the_plain_entry(tmp_path):
     idle = [
         "",
-        "--reasoning-parser qwen3 --tool-call-parser qwen25 --chat-template chatml",
+        "--reasoning-parser qwen3 --tool-call-parser qwen --chat-template chatml",
         "--served-model-name qwen --log-level warning --schedule-policy lpm",
         "--disable-decode-cuda-graph",
         "--radix-eviction-policy lfu --base-gpu-id 1 --enable-metrics --random-seed 7",
