@@ -1001,8 +1001,9 @@ def test_a_stopped_gate_ends_a_process_whose_test_took_the_sigterm(tree):
     assert_stopped(tree, out, "GATE_TARGETED_RC")
 
 
-#: Of two processes that each run this, the first to see both up sends the gate's
-#: group a SIGTERM. Neither's teardown returns, and an alarm does not interrupt it.
+#: Of two processes that each run this, the first to see both up, or to wait 60 s for
+#: it, sends the gate's group a SIGTERM. Neither's teardown returns, and an alarm does
+#: not interrupt it.
 HANGS = """import os, signal, time
 from pathlib import Path
 
@@ -1017,7 +1018,9 @@ def hangs():
 
 def test_hangs(hangs):
     Path(f"up.{os.getpid()}").touch()
-    while len(list(Path().glob("up.*"))) < 2:
+    for _ in range(600):
+        if len(list(Path().glob("up.*"))) == 2:
+            break
         time.sleep(0.1)
     os.killpg(os.getpgrp(), signal.SIGTERM)
 """
