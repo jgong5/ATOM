@@ -434,6 +434,42 @@ def call_nic_store_on() -> bool:
     return switch_on(CALL_NIC_STORE)
 
 
+#: #5813 measurement only (never lands): every kept stop checked against a fresh projection, and why the rest projected.
+_CHECK = collections.Counter()
+
+
+def _check_stop(stage, now, state, proj, held) -> None:
+    c = _CHECK
+    c["calls"] += 1
+    if stage._stop_at is None or stage._stop_at <= now:
+        c["passed"] += 1
+    elif state == stage._stop_of:
+        c["same"] += 1
+    elif held:
+        c["held"] += 1
+        jobs = [job for job, *_ in stage._jobs if job.done is None]
+        fresh = (first_done(jobs, now, stage._call_law, stage._call_gap, stage._wspans, stage._pool_cap,
+                            writes=bool(stage._pool_waiting), ps=getattr(stage, "_nic", None)) if jobs else math.inf)
+        if fresh != stage._stop_at:
+            c["MISMATCH"] += 1
+            logger.warning("compass: #5813 check, stage %d: MISMATCH kept %r, fresh %r, now %r, %r",
+                           stage._stage, stage._stop_at, fresh, now, proj)
+    elif proj is None:
+        c["no_proj"] += 1
+    elif proj.until == -math.inf:
+        c["heads"] += 1
+    elif not now < proj.until:
+        c["until"] += 1
+    elif not proj.read < stage._stop_new:
+        c["new_input" if stage._stop_new == -math.inf else "new_forward"] += 1
+    elif proj.writes != bool(stage._pool_waiting):
+        c["writes"] += 1
+    else:
+        c["other"] += 1
+    if c["calls"] % 2000 == 0:
+        logger.warning("compass: #5813 check, stage %d at %r: %s", stage._stage, now, dict(c))
+
+
 def add_store_windows(items) -> None:
     """`CALL_NIC_STORE`: Store windows ``(kind, start, end)`` of the rank on this
     process's serving stages' NIC, onto their fluids."""
@@ -2187,11 +2223,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         on the fluid, the stage's own decisions since leave it as it was)."""
         now, state = self._rt.now, SimulatedKVConnectorScheduler._state(self)
         proj = getattr(self, "_stop_proj", None)
+        held = proj is not None and proj.holds(now, self._stop_new, bool(self._pool_waiting))
+        _check_stop(self, now, state, proj, held)
         if (
             self._stop_at is None
             or self._stop_at <= now
             or state != self._stop_of
-            and not (proj is not None and proj.holds(now, self._stop_new, bool(self._pool_waiting)))
+            and not held
         ):
             jobs = [job for job, *_ in self._jobs if job.done is None]
             seen: list = []
