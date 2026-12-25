@@ -3,7 +3,9 @@
 Every hook Compass holds in SGLang v1.0.0. The hooks reach SGLang through its
 plugin groups, a module global, SGLang's hook registry
 (`sglang.srt.plugins.hook_registry.HookRegistry`), which `plugin.general`
-registers with, or that registry's own `apply_hooks`, which it wraps.
+registers with, or that registry's own `apply_hooks`, which it wraps. The last row is
+the one change on the fork `jgong5/sglang` branch `compass`: it is for a run on real
+devices, and no hook needs it.
 
 | Hook | SGLang site | What it carries |
 |---|---|---|
@@ -32,3 +34,4 @@ registers with, or that registry's own `apply_hooks`, which it wraps.
 | `disaggregation.utils.get_kv_class` (around), where the run file states `router_s` | `srt/disaggregation/utils.py`, called by `prefill.py`, `decode.py` and the HTTP server's bootstrap | `kv.kv_class`: the simulated transfer's manager, sender, receiver and bootstrap server in the transfer backend's place |
 | `Scheduler.ingest_requests` (around), where the run file states `router_s` | `srt/managers/scheduler.py` | `kv.Manager.settle`: after each intake every TP rank applies the KV messages its rank 0's clock has released |
 | `TokenizerControlMixin.get_internal_state` (replace), where the run file states `router_s` | `srt/managers/tokenizer_control_mixin.py`, called by the HTTP server's `/server_info` | nothing: the router reads `/server_info` as it registers a server, before the run's first event, so the schedulers' live state is left out of the answer; `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION` is set False with it, so `/health` sends the scheduler no request either |
+| `CommonKVManager.prefill_dp_rank`, on the fork | `srt/disaggregation/common/conn.py`, read as `CommonKVSender` starts a request and as it registers one's rank | only upstream's `c817c9937` (sgl-project/sglang#55237), which v1.0.1 has: each DP rank of a dense prefill server gives its own rank, not 0, so a real server at `--dp-size` 2 serves the requests its second rank takes. A simulated run does not read it |

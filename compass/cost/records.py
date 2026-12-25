@@ -78,7 +78,7 @@ TRANSFERS = "transfers.jsonl"
 #: The file in a record directory with a line ``{key, rank, reqs, tokens}`` per
 #: request the frontend routed across DP ranks, in routing order: its whole
 #: prompt's digest, its rank, and each rank's in-flight requests and queued
-#: prefill tokens the router weighed (`atom.compass.run._record_routes`).
+#: prefill tokens the router weighed (`compass.engines.atom.run._record_routes`).
 ROUTES = "routes.jsonl"
 #: A deployment's sides, each its servers' directory in it.
 SIDES = ("prefill", "decode")

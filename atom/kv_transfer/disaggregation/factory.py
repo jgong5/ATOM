@@ -856,9 +856,9 @@ _register_pool(KVConnectorFactory)
 # disaggregation backends because the deployment it stands in for does.
 KVConnectorFactory.register(
     "compass",
-    worker_module="atom.compass.kv.connector",
+    worker_module="compass.engines.atom.kv.connector",
     worker_class="SimulatedKVConnector",
-    scheduler_module="atom.compass.kv.connector",
+    scheduler_module="compass.engines.atom.kv.connector",
     scheduler_class="SimulatedKVConnectorScheduler",
     # It prices the pages and draft rows the runner planned, whatever their
     # dtype, where Mooncake, which it stands in for, moves both.

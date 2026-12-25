@@ -20,7 +20,7 @@ than run its timers at ``+inf``. A clock call after it raises; the wrappers send
 shutdown frames unstamped (arrival ``None``), so only a direct `stamp_send` call
 returns a ``+inf`` arrival; and `close` raises if the owner leaves before it.
 
-A grant with a ceiling (`atom.compass.clock.Released`) lets the owner answer
+A grant with a ceiling (`compass.core.clock.Released`) lets the owner answer
 its own `advance_to` and `next_event` below it, as the authority would have
 answered them, without a call. Each such step goes with the next call, with
 how many of the call's logged sends were made before it. Once a grant has
@@ -29,7 +29,7 @@ ceiling ahead of time; the owner releases each in the step that reaches it.
 `ask_next_event`, whose caller waits on the connection, always asks.
 
 An owner whose grants carry the authority's essential horizon
-(`atom.compass.clock.Released.horizon`, handed to a downstream pipeline stage
+(`compass.core.clock.Released.horizon`, handed to a downstream pipeline stage
 under ``COMPASS_PP_QUIET`` and to an engine LP with no offering channel into it
 under ``COMPASS_NER_WIDE``) also answers its own `next_event` up to its ceiling
 less the cycle term while its sends since the call allow, as its `advance_to`,
@@ -185,7 +185,7 @@ class LPRuntime:
 
     #: An owner's own NER steps past its ceiling between two calls,
     #: at most: the call that reports them is one frame, which the clock's
-    #: stream takes up to `atom.compass.clock_transport.stream.LARGEST_FRAME`
+    #: stream takes up to `compass.core.clock_transport.stream.LARGEST_FRAME`
     #: (about 50 bytes a step); past them it asks, as the authority's own
     #: grant is the step's.
     QUIET_STEPS = 4096
@@ -303,7 +303,7 @@ class LPRuntime:
         self.offers: list = []
         # Whether a TAR a stop's ``+inf`` grant answers raises `RunEnded`, so
         # the owner leaves the step it was pricing at the run's end rather
-        # than finish it past that end: an engine's (`atom.compass.run.engine_loop`).
+        # than finish it past that end: an engine's (`compass.engines.atom.run.engine_loop`).
         self.unwinds = False
         # Whether the ``+inf`` grant was a stop's (`Released.stopped`): the run
         # ended where a signal found it, not at the finish, where every LP waits.
@@ -330,7 +330,7 @@ class LPRuntime:
         self.daemon_at = math.inf
         self.step_floor = None
         # A serving prefill stage under COMPASS_KV_NOTICE_AT_DONE=1
-        # (`atom.compass.kv.connector.NOTICE_AT_DONE`): `stop_fn()`, the next
+        # (`compass.engines.atom.kv.connector.NOTICE_AT_DONE`): `stop_fn()`, the next
         # time at which it decides its KV writes (``inf`` for none), where the
         # owner stops in any TAR or NER and calls `on_stop(now)`, as it does at
         # a grant that released a message on an offering channel to it, and
@@ -350,7 +350,7 @@ class LPRuntime:
     @property
     def idle_calls(self) -> int | None:
         """`calls` when the step loop last passed its idle point
-        (`atom.utils.clock.idle`), or None while the pass since took a released
+        (`compass.core.runtime.idle`), or None while the pass since took a released
         inline message and another still waits untaken. `idle` reads a pass
         that made no clock call as one that ran nothing, and waits for the
         LP's next event; a pass that took a message ran it, and the loop takes
