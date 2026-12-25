@@ -217,6 +217,14 @@ drivers refuse its queue pairs: leave such a driver out of `MVP_RUN_ARGS` for
 SGLang, and the log says `Found 0 HCAs`. Should the HIP copies fail,
 `MVP_RUN_ARGS="-e MC_FORCE_TCP=1"` sends everything by TCP.
 
+At `dp2` the real SGLang prefill server needs a fix that v1.0.0 lacks and v1.0.1
+has: without it, the requests its second DP rank takes fail with HTTP 500.
+`mvp_env.sh` installs it from the `compass` branch of `jgong5/sglang`, so a container
+made before that branch had it must be removed and made again. The other three
+layouts do not need it. At `dp1dp2` the prefill server also sees decode's GPUs,
+after its own, and uses only its own: HIP lets a process open the second GPU's KV
+pool only when it sees two GPUs.
+
 ## `roofline_nogpu.sh [--device D]`
 
 ```

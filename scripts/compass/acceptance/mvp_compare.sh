@@ -132,8 +132,13 @@ for i in "${!servers[@]}"; do
     # SGLang's default decode pool leaves an MI308X too little for the attention
     # workspace it sizes by requests times context: at TP2 it runs out of memory.
     [ "$engine $s" != "sglang decode" ] || side+=(--mem-fraction-static 0.75)
+    # HIP opens another process's memory only in a process that sees more GPUs than
+    # that memory's GPU index there, and SGLang's prefill opens decode's KV pools: a
+    # DP1 prefill of a DP2 decode sees decode's GPUs after its own, and computes on its own.
+    seen=$((dp * tp))
+    [ "$engine $s $*" != "sglang prefill tp1 dp2" ] || seen=${#gpus[@]}
     # The GPUs of the next server follow this one's.
-    mine=$(IFS=,; echo "${gpus[*]:0:dp * tp}") gpus=("${gpus[@]:dp * tp}")
+    mine=$(IFS=,; echo "${gpus[*]:0:seen}") gpus=("${gpus[@]:dp * tp}")
     # shellcheck disable=SC2086 # MVP_SERVER_ARGS is a word list
     HIP_VISIBLE_DEVICES=$mine mvp_server "$engine" "$model" "${ports[i]}" "${side[@]}" "${width[@]}" \
         $MVP_SERVER_ARGS >"$s.log" 2>&1 &
@@ -148,42 +153,49 @@ if (($# == 2)); then
     routing() { curl -sf --max-time 10 "http://127.0.0.1:$port/v1/models" >>kill.log 2>&1; }
     mvp_up "$wait_s" routing router "${servers[@]}" || exit 1
 fi
-# warm ADDRESS MODEL RANKS SECONDS: sends the server at ADDRESS each prompt once for
+# warm ADDRESS MODEL RANKS SECONDS PASS: sends the server at ADDRESS each prompt once for
 # each of its RANKS DP ranks, which take them in turn. SGLang builds one attention
 # kernel at the first prefill of many tokens and one at the first of a single
 # token, as the repeated prompt leaves. The Triton kernels that copy the indices of
 # a prefill's KV slots build once for slots at an even place in the free list and
 # once at an odd one, where 65 prompt tokens and 9 new ones, the last without a
-# slot, put the second prompt. No chat prompt starts with these. A chat request
-# takes top_k and top_p from the model's generation_config.json, and the first to
-# set them loads PyTorch's sort, clamp, min, max, bitwise and scatter kernels:
-# these are the values of Qwen3-8B, the one model served here.
+# slot, put the second prompt. A prefill server has no new ones, and takes a prompt
+# twice where decode has two ranks, which leaves an even place: "warm" grows by 3
+# tokens a pass, so that a later pass copies new tokens from an odd one. No chat
+# prompt starts with these. A chat request takes top_k and top_p from the model's
+# generation_config.json, and the first to set them loads PyTorch's sort, clamp, min,
+# max, bitwise and scatter kernels: these are the values of Qwen3-8B, the one model
+# served here.
 # SGLang copies a prefill's inputs by another kernel once a chunk passes 8192 tokens.
 # vLLM's attention builds one kernel for prompts of 256 tokens or more, and past 512
 # tokens of context one for each count of segments, 8 to 128, it splits the context
 # into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
 # fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176.
 warm() {
-    local prompt prompts=("warm 64" "heat 64" "heat 64")
+    local prompt prompts=("warm $((64 + 3 * $5))" "heat 64" "heat 64")
     if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
     for prompt in "${prompts[@]}"; do
         curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$3]" -H "Content-Type: application/json" \
             -d "{\"model\": \"$2\", \"prompt\": \"$(printf "${prompt% *} %.0s" $(seq "${prompt#* }"))\", \"max_tokens\": 9, \"top_k\": 20, \"top_p\": 0.95}" || return
     done
 }
-# warmed: whether every rank took the prompts of warm, whole and again: each rank of the
-# one SGLang server or its prefill, by its log, and each of both vLLM servers, by its
+# warmed: whether every rank took the prompts of warm: each rank of the one SGLang
+# server or its prefill, by its log, the long one, one again, and new tokens from an
+# even and from an odd place of its free list; and each of both vLLM servers, by its
 # count of prompt tokens, 47506 for all of warm's. An SGLang prefill takes them at random,
 # not in turn: its rank comes from the bootstrap room, which atomesh draws.
 warmed() {
     local i
     if [ "$engine" = sglang ]; then
-        awk -v ranks="${dps[${servers[0]}]}" '/Prefill batch/ {
+        awk -v ranks="${dps[${servers[0]}]}" -v decoded=$(($# == 1 ? 8 : 0)) '/Prefill batch/ {
             rank = match($0, / DP[0-9]+/) ? substr($0, RSTART, RLENGTH) : ""
-            whole[rank] += /#cached-token: 0,/
-            again[rank] += /#new-token: 1,/
-            long[rank] += /#new-token: [0-9][0-9][0-9][0-9][0-9]/
-        } END { for (rank in whole) n += whole[rank] >= 2 && again[rank] && long[rank]; exit n < ranks }' "${servers[0]}.log"
+            match($0, /#new-token: [0-9]+/)
+            new = substr($0, RSTART + 12, RLENGTH - 12) + 0
+            if (new > 1 && new <= 8192 && new % 16) at[rank, place[rank] % 2] = 1
+            place[rank] += new + decoded
+            again[rank] += new == 1
+            long[rank] += new > 8192
+        } END { for (rank in place) n += ((rank, 0) in at) && ((rank, 1) in at) && again[rank] && long[rank]; exit n < ranks }' "${servers[0]}.log"
         return
     fi
     for i in "${!servers[@]}"; do
@@ -194,9 +206,9 @@ warmed() {
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
 if [ "$engine" = sglang ] || (($# == 2)); then
     for ((i = 0; i < 20; i++)); do
-        warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" >>warm.log 2>&1 ||
+        warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
             { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
-        ! warmed || break
+        ! warmed "$@" || break
     done
     ((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
 fi
