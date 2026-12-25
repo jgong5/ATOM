@@ -356,7 +356,7 @@ def main(argv):
         print(
             f"{'point':6s}{'real s':>7s}{'target':>7s}{'today':>13s}"
             + "".join(f"{n:>13s}" for n, _ in DRAFTED)
-            + f"{'+ P/D':>13s}   {'aiperf 0.16':>11s}   {'spec s':>7s}{'+ spec':>13s}{'+ P/D':>13s}"
+            + f"{'+ P/D':>13s}   {'0.16 drafted':>12s} {'0.16 + P/D':>10s}   {'spec s':>7s}{'+ spec':>13s}{'+ P/D':>13s}"
         )
         for p, (real_min, wall, win, wu, src), ref in points:
             if ref not in runs:
@@ -371,17 +371,19 @@ def main(argv):
             pd = proj(fixed, ph, s, done, pd=True)
             cells.append(cell(real, pd))
             w = WORKLOAD_016.get(p)
-            r16 = (
-                f"{real / drafted / (1 + max(w) / 100):4.2f}-{real / drafted / (1 + min(w) / 100):4.2f}"
-                if w
-                else f"{'-':>9s}"
-            )
+
+            def at016(sim, w=w, real=real):
+                if not w:
+                    return f"{'-':>9s}"
+                return f"{real / sim / (1 + max(w) / 100):4.2f}-{real / sim / (1 + min(w) / 100):4.2f}"
+
+            r16 = f"{at016(drafted)} {at016(pd)}"
             spec = done + ("spec_rest",)
             spec_s = drafted - proj(fixed, ph, s, spec)
             print(
                 f"{p:6s}{real:7.0f}{real / 2:7.0f}{wall:7.0f} {real / wall:4.2f} "
                 + "".join(cells)
-                + f"   {r16:>11s}   {spec_s:7.0f}"
+                + f"   {r16:>22s}   {spec_s:7.0f}"
                 + cell(real, proj(fixed, ph, s, spec))
                 + cell(real, proj(fixed, ph, s, spec, pd=True))
             )
@@ -399,7 +401,7 @@ def main(argv):
     print(
         "\nReal over simulated per point, client wall, aiperf 0.12's workload (today, then each drafted measure"
         " added; * = reaches 2). '+ P/D': the decode side beside the prefill side after the drafted measures."
-        " 'aiperf 0.16': the drafted reach carried to 0.16's workload by its input and request counts. 'spec s':"
+        " '0.16': the drafted reach, and with P/D, carried to aiperf 0.16's workload by its input and request counts. 'spec s':"
         " the authority, socket and clock seconds no drafted fix takes out (speculative), then the reach with them"
     )
     table(
