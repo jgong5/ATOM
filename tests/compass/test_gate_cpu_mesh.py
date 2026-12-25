@@ -11,12 +11,13 @@ case's, wait for a pytest test to run. The last case builds a small
 real crate, so it needs cargo, offline, and skips without it.
 """
 
+import ast
 import shutil
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
-from test_gate_cpu_verdict_through_pipe import BLIND, _run, _tree
+from test_gate_cpu_verdict_through_pipe import BLIND, REPO, _run, _tree
 
 CARGO = """#!/bin/sh
 echo "$CARGO_NET_OFFLINE $*" >> "$0.log"
@@ -165,10 +166,11 @@ def test_cargo_test_runs_while_a_pytest_process_does(tmp_path):
     assert "== atom/mesh, cargo test: rc=0" in out.stdout, out.stdout
 
 
-# A stand-in that logs its process id and, once {n} are logged, signals {to}.
+# A stand-in that logs its process id, a `cargo test`'s always, and, called as
+# {when} once {n} are logged, signals {to}.
 STOPS = """#!/bin/sh
+case "$1" in {when} | test) echo $$ >> "$0.log" ;; esac
 [ "$1" = {when} ] || exit 0
-echo $$ >> "$0.log"
 for i in $(seq 300); do [ $(wc -l < "$0.log") -ge {n} ] && break; sleep 0.1; done
 sleep 1
 kill -s TERM {to}
@@ -212,6 +214,96 @@ def test_a_sigterm_ends_the_gate_on_its_verdict_with_nothing_left(
     assert out.stdout.splitlines()[-1].startswith("GATE_CPU_RC=143 NOT PASSED -- ")
     assert out.stdout.count("GATE_CPU_RC=") == 1, out.stdout
     assert len(pids) == n and not left, (pids, left)
+
+
+# Its code takes the SIGTERM the test sends its process group, and each later one.
+TAKES = """import os, signal, time
+from pathlib import Path
+
+def test_takes():
+    while not Path("owned").exists():
+        time.sleep(0.1)
+    took = []
+    signal.signal(signal.SIGTERM, lambda *_: took.append(1))
+    os.killpg(os.getpgrp(), signal.SIGTERM)
+    assert took
+
+def test_after():
+    time.sleep(5)
+    Path("after").touch()
+"""
+# Its teardown outlasts the gate's next SIGTERM, its thread the session.
+OWNS = """import subprocess, threading, time, unittest
+from pathlib import Path
+
+def late():
+    time.sleep(40)
+    Path("after").touch()
+
+class Owns(unittest.TestCase):
+    def end(self):
+        time.sleep(3)
+        self.child.kill()
+        self.child.wait()
+
+    def test_owns(self):
+        threading.Thread(target=late).start()
+        self.child = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(self.end)
+        Path("owned").write_text(str(self.child.pid))
+        time.sleep(50)
+"""
+
+
+def stoppable(root, takes, owns):
+    """Write the two files under `root`, and the suite's own SIGTERM hook."""
+    source = (REPO / "tests" / "conftest.py").read_text()
+    (hook,) = (
+        ast.get_source_segment(source, node)
+        for node in ast.parse(source).body
+        if getattr(node, "name", None) == "pytest_sessionstart"
+    )
+    (root / "tests" / "conftest.py").write_text(f"import os, signal\n\n{hook}\n")
+    (root / takes).write_text(TAKES)
+    (root / owns).write_text(OWNS)
+
+
+def assert_stopped(root, out, name):
+    """The gate `name` ended on its verdict with no test after `TAKES`'s first,
+    and with `OWNS`'s process and thread ended."""
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert out.stdout.splitlines()[-1].startswith(f"{name}=143 NOT PASSED"), out.stdout
+    assert not (root / "after").exists(), out.stdout
+    assert not Path("/proc", (root / "owned").read_text()).exists(), out.stdout
+
+
+def test_a_stopped_gate_ends_a_process_whose_test_took_the_sigterm(tmp_path):
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    (root / "tests" / "compass").mkdir()
+    stoppable(root, "tests/compass/test_takes.py", "tests/test_ok.py")
+    assert_stopped(root, _run(root, "exec {gate}", session=True), "GATE_CPU_RC")
+
+
+# The gate takes the SIGTERM as it is about to run `at`.
+@pytest.mark.parametrize(
+    "at, ran",
+    [("compass_own*.alone*", ["a"]), ("GPU_COLLECT=*", ["a", "b"])],
+    ids=["alone", "gpu-collection"],
+)
+def test_no_file_starts_after_a_sigterm(tmp_path, at, ran):
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    (root / "tests" / "gpu").mkdir()
+    for test in ("test_a.py", "test_b.py", "gpu/test_g.py"):
+        ran_file = f"open('ran.{test[-4]}', 'x')\ndef test_it(): pass\n"
+        (root / "tests" / test).write_text(ran_file)
+    (root / "scripts" / "compass" / "cpu_gate_alone.txt").write_text(
+        "tests/test_a.py\ntests/test_b.py\n"
+    )
+    env = tmp_path / "env.sh"
+    env.write_text(f"trap 'case $BASH_COMMAND in {at}) kill -TERM $$ ;; esac' DEBUG\n")
+    out = _run(root, f"BASH_ENV={env} exec {{gate}}", session=True)
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert sorted(p.suffix[1:] for p in root.glob("ran.*")) == ran, out.stdout
 
 
 # A crate whose build script runs `cargo --version` from the crate's directory,
