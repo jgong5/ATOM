@@ -82,15 +82,22 @@ def _run(dp: int, **more) -> dict:
     } | more
 
 
-def _construct(hook, manager):
+def _named(runtimes) -> dict[str, tuple[str, ...]]:
+    """The channels of each address the last installed runtime names, or {}."""
+    return {
+        a: clock.socket_channels(rt, k)
+        for rt in runtimes[-1:]
+        for a, k in rt.endpoints.items()
+    }
+
+
+def _construct(hook, manager, runtimes) -> dict[str, tuple[str, ...]]:
+    """What is `_named` inside the constructor, where SGLang opens its sockets."""
     calls = []
-    hook(lambda self, *a: calls.append(a), manager, None, PORTS)
-    return calls
-
-
-def _kinds(rt) -> dict[str, str]:
-    """Each endpoint's kind, resolved to the LP's one channel of that kind."""
-    return {kind: clock.channel_of(rt, kind) for kind in rt.endpoints.values()}
+    hook(lambda self, *a: calls.append((a, _named(runtimes))), manager, None, PORTS)
+    ((args, opened),) = calls
+    assert args == (None, PORTS)
+    return opened
 
 
 @pytest.mark.parametrize("dp", [1, 2])
@@ -99,35 +106,31 @@ def test_each_dp_rank_scheduler_installs_its_own_lp(sglang, runtimes, dp):
     sglang.dp_size = dp
     for r in range(dp):
         sglang.dp_rank = r if dp > 1 else None
-        assert _construct(hook, object()) == [(None, PORTS)]
-    assert [rt.me for rt in runtimes] == [
-        LpId("scheduler" if dp == 1 else f"scheduler-dp{r}") for r in range(dp)
-    ]
-    for r, rt in enumerate(runtimes):
-        lp = rt.me.name
-        assert rt.started
-        assert _kinds(rt) == {
-            f"request#dp{r}": f"{'frontend' if dp == 1 else 'controller'}->{lp}:request#dp{r}",
-            f"output#dp{r}": f"{lp}->detokenizer:output#dp{r}",
-            f"reply#dp{r}": f"{lp}->frontend:reply#dp{r}",
+        lp = "scheduler" if dp == 1 else f"scheduler-dp{r}"
+        sender = "frontend" if dp == 1 else "controller"
+        assert _construct(hook, object(), runtimes) == {
+            "ipc://request": (f"{sender}->{lp}:request#dp{r}",),
+            "ipc://output": (f"{lp}->detokenizer:output#dp{r}",),
+            "ipc://reply": (f"{lp}->frontend:reply#dp{r}",),
         }
+        assert len(runtimes) == r + 1
+        assert runtimes[r].me == LpId(lp) and runtimes[r].started
 
 
 def test_a_scheduler_past_tp_rank_0_joins_its_rank_0(sglang, runtimes):
     sglang.tp_rank = 1
     hook = plugin._lp(_run(1), plugin._scheduler)
-    assert _construct(hook, object()) == [(None, PORTS)]
+    assert _construct(hook, object(), runtimes) == {}
     assert runtimes == []
 
 
 def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
     controller = types.SimpleNamespace(workers=[Socket(), Socket()])
-    _construct(
-        plugin._lp(_run(2), plugin._controller, plugin._controller_wired), controller
-    )
+    hook = plugin._lp(_run(2), plugin._controller, plugin._controller_wired)
+    opened = _construct(hook, controller, runtimes)
     (rt,) = runtimes
     assert rt.me == LpId("controller") and rt.started
-    assert _kinds(rt) == {"request": "frontend->controller:request"}
+    assert opened == {"ipc://request": ("frontend->controller:request",)}
     assert [w.channels for w in controller.workers] == [
         {"controller->scheduler-dp0:request#dp0"},
         {"controller->scheduler-dp1:request#dp1"},
@@ -136,12 +139,9 @@ def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
 
 def test_the_detokenizer_takes_every_rank_s_outputs(sglang, runtimes):
     detokenizer = types.SimpleNamespace(recv_from_scheduler=Socket())
-    _construct(
-        plugin._lp(_run(2), plugin._detokenizer, plugin._detokenizer_wired),
-        detokenizer,
-    )
-    (rt,) = runtimes
-    assert _kinds(rt) == {"output": "detokenizer->frontend:output"}
+    hook = plugin._lp(_run(2), plugin._detokenizer, plugin._detokenizer_wired)
+    opened = _construct(hook, detokenizer, runtimes)
+    assert opened == {"ipc://reply": ("detokenizer->frontend:output",)}
     assert detokenizer.recv_from_scheduler.channels == {
         "scheduler-dp0->detokenizer:output#dp0",
         "scheduler-dp1->detokenizer:output#dp1",
@@ -179,14 +179,9 @@ def test_the_frontend_sends_its_requests_to_the_lp_that_takes_them(
     manager = types.SimpleNamespace(recv_from_detokenizer=Socket())
     opened = {}
 
-    def opens(*_):  # SGLang opens its request socket in the constructor
-        (rt,) = runtimes
-        opened.update(
-            {a: clock.socket_channels(rt, k) for a, k in rt.endpoints.items()}
-        )
-
     init = mock.create_autospec(
-        http_server.TokenizerManager.__init__, side_effect=opens
+        http_server.TokenizerManager.__init__,
+        side_effect=lambda *_: opened.update(_named(runtimes)),
     )
     plugin._frontend(_run(dp))(init, manager, None, PORTS)
     init.assert_called_once_with(manager, None, PORTS)
@@ -206,10 +201,8 @@ LOADS = {f"scheduler-dp{r}->controller:load#dp{r}" for r in (0, 1)}
 def test_a_load_aware_scheduler_names_the_address_of_its_loads(sglang, runtimes):
     sglang.dp_size, sglang.dp_rank = 2, 1
     run = _run(2, load_balance_method="total_requests")
-    _construct(plugin._lp(run, plugin._scheduler), object())
-    (rt,) = runtimes
-    assert rt.endpoints["ipc://load"] == "load#dp1"
-    assert _kinds(rt)["load#dp1"] == "scheduler-dp1->controller:load#dp1"
+    opened = _construct(plugin._lp(run, plugin._scheduler), object(), runtimes)
+    assert opened["ipc://load"] == ("scheduler-dp1->controller:load#dp1",)
 
 
 def test_a_rank_s_loads_reach_the_controller_on_its_channel(
