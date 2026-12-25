@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """SGLang's tokenizer on the clock: a run file's ``tokenizer`` term charges the
 API server's encodes and decodes to the frontend LP, once the app has started,
-and the detokenizer's decodes to its own.
+and the detokenizer's and the scheduler's decodes to their own.
 
 The CPU tests run the constructor hooks `plugin.general` registers, over
 stand-ins for SGLang's modules and a real fast tokenizer of one id a word. The
@@ -20,6 +20,7 @@ import math
 import os
 import sys
 import warnings
+from array import array
 from types import SimpleNamespace as NS
 from unittest import mock
 
@@ -45,6 +46,7 @@ from compass.pricing.step.tokenizer import fingerprint
 
 FRONTEND = plugin.MANAGERS + "tokenizer_manager.TokenizerManager.__init__"
 DETOKENIZER = plugin.MANAGERS + "detokenizer_manager.DetokenizerManager.__init__"
+SCHEDULER = plugin.MANAGERS + "scheduler.Scheduler.__init__"
 CHAT_JOB = min(plugin.REQUEST_JOBS)
 TERM = {
     "backend": "fast",
@@ -185,6 +187,19 @@ def test_one_row_is_priced_as_a_decode_however_it_is_passed(construct):
     assert _seconds(rt, tok.decode, 0) == pytest.approx(6e-4)
 
 
+def test_a_scheduler_s_decode_is_charged_once_by_tp_rank_0(
+    sgl, construct  # noqa: F811 - the fixture
+):
+    host = _host(TERM | {"decode": {"fixed_s": 1e-3}})
+    rt, tok = construct(SCHEDULER, host)
+    assert _seconds(rt, tok.decode, array("q", [0] * 3)) == pytest.approx(1e-3)
+    assert str(rt.me) == "scheduler"
+    clock.install(None)
+    sgl.parallel.tp_rank = 1
+    rt, tok = construct(SCHEDULER, host)
+    assert rt is None and "decode" not in vars(tok)
+
+
 def test_the_frontend_charges_each_call_once_the_app_has_started(construct):
     calls = []
     app = _app(lambda: calls.append(tok("x x")))
@@ -247,7 +262,7 @@ def test_a_split_that_cannot_be_set_is_refused(construct):
 def test_without_a_term_nothing_is_hooked(construct, host):
     app = _app()
     startup = app.router.lifespan_context
-    for target in (DETOKENIZER, FRONTEND):
+    for target in (DETOKENIZER, SCHEDULER, FRONTEND):
         _, tok = construct(target, host, app)
         assert "decode" not in vars(tok)
         assert not vars(tok._tokenizer).get("encode_batch")
@@ -436,3 +451,32 @@ def test_sglang_s_detokenizer_is_charged_for_a_batch(qwen3_8b, one_by_one, secon
     batch = NS(rids=["a", "b", "c"], finished_reasons=[None] * 3)
     assert manager._decode_batch_token_id_output(batch, [stream] * 3) == ["&"] * 3
     assert clock.installed().read_clock() == pytest.approx(seconds)
+
+
+@pytest.mark.parametrize(
+    "stop, finish_s, stream_s",
+    [({"stop": "zz"}, 1e-3, 1e-3), ({"stop_regex": "z+"}, 1e-3, 0), ({}, 0, 0)],
+)
+def test_sglang_s_stop_check_is_charged_a_decode_a_call(
+    qwen3_8b, monkeypatch, stop, finish_s, stream_s
+):
+    from sglang.srt import runtime_context
+    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.sampling.sampling_params import SamplingParams
+
+    rank = NS(tp_rank=0, dp_rank=None)
+    monkeypatch.setattr(runtime_context, "get_parallel", lambda: rank)
+    run = qwen3_8b.run
+    run["host"]["tokenizer"]["decode"] = {"fixed_s": 1e-3}
+    params = SamplingParams(max_new_tokens=64, **stop)
+    params.normalize(qwen3_8b.tok)
+    req = Req("r", "", array("q", [5]), params, vocab_size=len(qwen3_8b.tok))
+    manager = NS(tokenizer=qwen3_8b.tok)
+    wired = functools.partial(plugin._scheduler_wired, run)
+    plugin._lp(run, plugin._scheduler, wired)(lambda *_: None, manager, None, PORTS)
+    req.tokenizer = manager.tokenizer
+    req.output_ids.extend([5] * 8)
+    rt = clock.installed()
+    assert _seconds(rt, req.update_finish_state) == pytest.approx(finish_s)
+    assert _seconds(rt, req.check_match_stop_str_prefix) == pytest.approx(stream_s)
+    assert not req.finished()
