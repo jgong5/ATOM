@@ -66,9 +66,11 @@
 //! gone to decode ends the run, naming the failure: decode would wait on the
 //! clock for it. So does a chunked prefill leg's failure with no stamp while
 //! its request is at its decode too, and its decode leg's before or after its
-//! prefill's reply ([`chunked_leg_failed`]). A decode stream cut off before its
-//! request ends does too, on every dispatch ([`stream`]). A failure after its
-//! request ended or was cancelled ends no run.
+//! prefill's reply ([`chunked_leg_failed`]). A decode stream cut off, or ended
+//! with no stamped `[DONE]`, before its request ends does too, on every dispatch
+//! ([`stream`]). A failure after its request ended or was cancelled ends no run.
+//! A frontend that a clock refusal stops fails its requests too: each of these
+//! ends the run on that refusal instead, where there is one ([`blame`]).
 //!
 //! A dual dispatch sends both legs in the placing turn too, and a failure of
 //! either with no stamp ends the run as a chunked leg's does. Its streamed
@@ -103,7 +105,7 @@ use tokio::sync::{mpsc, oneshot, Notify};
 use tracing::{error, warn};
 
 use crate::{
-    compass_clock::{ClockClient, ClockError, ENDPOINT_ENV},
+    compass_clock::{refusal_held, ClockClient, ClockError, ENDPOINT_ENV},
     core::WorkerLoadGuard,
     determinism,
 };
@@ -291,6 +293,8 @@ struct Lp {
     client: reqwest::Client,
     /// The router's servers, under `QUEUE_ENV`.
     queue: Option<parking_lot::Mutex<Queue>>,
+    /// To the clock loop, why the run ends ([`blame`]).
+    failed: mpsc::UnboundedSender<String>,
 }
 
 /// Where a request is: the outbound channel it last went on, the worker's
@@ -383,6 +387,17 @@ pub(crate) fn fail(why: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
+/// End the run on `why`, a failure that a frontend stamped on no message,
+/// unless the clock has refused the run: that refusal stops the frontends, and
+/// their requests fail before the router reads its own. The clock loop looks
+/// for it ([`start`]); once the clock has ended the run, `why` it is.
+async fn blame(why: String) -> ! {
+    let failed = &LP.get().expect("a request fails under the clock").failed;
+    let _ = failed.send(why.clone());
+    failed.closed().await;
+    fail(why)
+}
+
 /// Bind LP `router` when the clock endpoint is set; call it before the
 /// policies are built.
 pub fn start() {
@@ -413,11 +428,24 @@ pub fn start() {
                 .unwrap_or_else(|e| fail(format!("{QUEUE_ENV} is not a queue spec: {e}")));
             parking_lot::Mutex::new(Queue::new(spec))
         });
-    let lp = LP.get_or_init(|| Lp::new(lookaheads, workers, queue));
+    let (failed, mut failures) = mpsc::unbounded_channel();
+    let lp = LP.get_or_init(|| Lp::new(lookaheads, workers, queue, failed));
     tokio::spawn(async move {
         let result = async {
             let client = ClockClient::bind(&endpoint, "router").await?;
-            lp.serve(client).await
+            let clock = client.handle.try_clone()?;
+            tokio::select! {
+                biased;
+                ended = lp.serve(client) => ended,
+                Some(why) = failures.recv() => {
+                    // The clock refuses a second bind under the lock it writes a
+                    // run's refusal to every LP under. So one that stopped a
+                    // frontend has reached `clock` by this answer, or by the
+                    // error of a clock that has gone.
+                    let _ = ClockClient::bind(&endpoint, "router").await;
+                    refusal_held(clock).map_or_else(|| fail(why), Err)
+                }
+            }
         };
         if let Err(error) = result.await {
             fail(error);
@@ -459,9 +487,11 @@ impl Lp {
         lookaheads: HashMap<String, f64>,
         workers: BTreeMap<String, String>,
         queue: Option<parking_lot::Mutex<Queue>>,
+        failed: mpsc::UnboundedSender<String>,
     ) -> Self {
         Self {
             queue,
+            failed,
             lookaheads,
             workers,
             waiting: Default::default(),
@@ -619,7 +649,7 @@ impl Lp {
                 .body(body);
             tokio::spawn(async move {
                 if let Err(error) = post.send().await {
-                    fail(format!("a cancel on {to} was not delivered: {error}"));
+                    blame(format!("a cancel on {to} was not delivered: {error}")).await;
                 }
             });
         }
@@ -652,10 +682,11 @@ impl Lp {
         };
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), 1 << 16).await;
-        fail(format!(
+        blame(format!(
             "request {seq} failed {status} after its relay went on {channel} as seq {relay}: {}",
             String::from_utf8_lossy(&body.unwrap_or_default())
         ))
+        .await
     }
 
     /// Hold the refusal `response` of the request with seq `seq`, stamped
@@ -752,10 +783,11 @@ pub async fn chunked_leg_failed(response: Response, leg: &str) -> Response {
     };
     let status = response.status();
     let body = axum::body::to_bytes(response.into_body(), 1 << 16).await;
-    fail(format!(
+    blame(format!(
         "request {seq} failed {status} in its {leg} while at {channel} as seq {at}: {}",
         String::from_utf8_lossy(&body.unwrap_or_default())
     ))
+    .await
 }
 
 /// The seq a cancel's body `{"compass_cancel": <seq>}` names; None for any other body.
@@ -1166,9 +1198,9 @@ fn event_stamp(event: &[u8], from: &str) -> Option<(usize, String)> {
 /// The decode stream, each event held until it is released and restamped for
 /// traffic. The terminal event drops `guard`, the decode load, before it
 /// counts as handled. A task of its own reads it to its end, so a client
-/// that hangs up loses only the forwarding. A stream cut off before its
-/// request ends ends the run, naming it. Without the clock: the stream as is,
-/// and the guard.
+/// that hangs up loses only the forwarding. A stream cut off, or ended with no
+/// stamped `[DONE]`, before its request ends ends the run, naming it. Without
+/// the clock: the stream as is, and the guard.
 pub fn stream<S, G>(
     upstream: S,
     guard: G,
@@ -1194,35 +1226,44 @@ where
     drop(requests);
     tokio::spawn(async move {
         let (mut upstream, mut buf, mut guard) = (upstream.boxed(), Vec::new(), Some(guard));
-        let mut done = false;
+        let (mut done, mut cut) = (false, None);
         while let Some(event) = next_event(&mut upstream, &mut buf).await {
             let event = match event {
                 Ok(event) if event.ends_with(b"\n\n") => {
-                    done |= terminal(&event);
+                    done |= terminal(&event) && event_stamp(&event, &from).is_some();
                     match lp.restamp(event, &mut guard, &from, request).await {
                         Some(event) => event,
                         None => continue,
                     }
                 }
                 Err(error) => {
-                    let placed = request.filter(|r| lp.requests.lock().contains_key(r));
-                    match placed {
-                        // Its reply is whole, kept until its prefill ends ([`Join`]).
-                        Some(_) if done => {}
-                        Some(request) => fail(format!(
-                            "request {request} failed in its decode's stream from {from}: {error:?}"
-                        )),
-                        None => {
-                            // The client sees only a cut body; this names the cause.
-                            error!("router LP: request {request:?}'s stream from {from} failed: {error:?}");
-                            let _ = forward.send(Err(error));
-                        }
-                    }
+                    cut = Some(error);
                     break;
                 }
                 Ok(rest) => rest,
             };
             let _ = forward.send(Ok(event.into()));
+        }
+        let placed = request.filter(|r| lp.requests.lock().contains_key(r));
+        match (placed, cut) {
+            // Its reply is whole, kept until its prefill ends ([`Join`]).
+            (Some(_), _) if done => {}
+            (Some(request), cut) => {
+                let why = cut.map_or_else(
+                    || "it ended with no stamped [DONE]".to_owned(),
+                    |error| format!("{error:?}"),
+                );
+                blame(format!(
+                    "request {request} failed in its decode's stream from {from}: {why}"
+                ))
+                .await
+            }
+            (None, Some(error)) => {
+                // The client sees only a cut body; this names the cause.
+                error!("router LP: request {request:?}'s stream from {from} failed: {error:?}");
+                let _ = forward.send(Err(error));
+            }
+            (None, None) => {}
         }
     });
     let forwarded = tokio_stream::wrappers::UnboundedReceiverStream::new(forwarded);
@@ -1510,7 +1551,8 @@ mod tests {
             }
             read
         });
-        let lp = Arc::new(Lp::new(HashMap::new(), BTreeMap::new(), None));
+        let (failed, _) = tokio::sync::mpsc::unbounded_channel();
+        let lp = Arc::new(Lp::new(HashMap::new(), BTreeMap::new(), None, failed));
         lp.timers.lock().push(Timer {
             due: 1.5,
             every: 10.0,

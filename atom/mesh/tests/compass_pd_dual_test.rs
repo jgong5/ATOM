@@ -11,9 +11,9 @@
 //! in a turn. The run is made twice with one seed, each in a process of its own
 //! (the router LP is one per process), and draws the same room ids. A leg that
 //! fails with no stamp, decode's even after its prefill's end, a prefill's
-//! stream that ends with no `[DONE]` or a decode's cut before its own ends the
-//! run, naming the request and the leg; `whole`'s decode is cut after its
-//! `[DONE]`, which ends nothing.
+//! stream that ends with no `[DONE]` or a decode's cut or ended before its own
+//! ends the run, naming the request and the leg; `whole`'s decode is cut after
+//! its `[DONE]`, which ends nothing.
 
 use std::{
     io,
@@ -52,13 +52,14 @@ use tokio::{
 use tower::ServiceExt;
 
 mod compass_frames;
-use compass_frames::{read_frame, write_frame};
+use compass_frames::{read_frame, refuse_bind, write_frame};
 
 const TEST: &str = "a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn";
 const LOST_TEST: &str = "a_dual_leg_failed_unstamped_ends_the_run_naming_it";
 /// In a child: `all`, or the prompt of the one request, which fails with no
 /// stamp: the leg that answers it 500, `late`, decode's 500 after prefill's
-/// `[DONE]`, or the leg whose stream is cut, `cut` or `decode_cut`.
+/// `[DONE]`, or the leg whose stream is cut, `cut` or `decode_cut`, or ends
+/// with no `[DONE]`, `decode_ended`.
 const RUN_ENV: &str = "COMPASS_DUAL_TEST_RUN";
 const REQUESTS: [&str; 5] = ["early", "cancelled", "p_refused", "d_refused", "whole"];
 /// The prompts of `early`, a batch: drawing a room id for each takes longer
@@ -110,7 +111,7 @@ async fn worker(
             ": compass a=2.0 s=3\ndata: [DONE]\n\n",
         ],
         (Some("cut"), true) => vec![": compass a=1.125 s=-\ndata: p\n\n"],
-        (Some("decode_cut"), false) => vec![": compass a=1.25 s=-\ndata: x\n\n"],
+        (Some("decode_cut" | "decode_ended"), false) => vec![": compass a=1.25 s=-\ndata: x\n\n"],
         (Some("late"), true) => vec![": compass a=1.5 s=0\ndata: [DONE]\n\n"],
         (Some("whole"), true) => vec![": compass a=1.75 s=2\ndata: [DONE]\n\n"],
         (Some("whole"), false) => vec![": compass a=1.4375 s=1\ndata: [DONE]\n\n"],
@@ -248,6 +249,7 @@ async fn run(which: String, clock_loop: &Handle) {
     }
     if which != "all" {
         // The failed leg ends the process first.
+        tokio::spawn(async move { refuse_bind(&mut clock.accept().await.unwrap().0).await });
         tokio::time::sleep(Duration::from_secs(10)).await;
         std::process::exit(0);
     }
@@ -395,6 +397,7 @@ fn a_dual_leg_failed_unstamped_ends_the_run_naming_it() {
         ("late", &late, "boom"),
         ("cut", &in_prefill, "no stamped [DONE]"),
         ("decode_cut", &stream, "UnexpectedEof"),
+        ("decode_ended", &stream, "no stamped [DONE]"),
     ] {
         let Some(out) = child(LOST_TEST, prompt) else {
             return;

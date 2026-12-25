@@ -9,7 +9,7 @@
 //! carries a `ceiling`, each request asks for its messages `ahead`, and carries
 //! the `steps` the LP took on its own since the previous one ([`ClockClient::step`]).
 
-use std::collections::HashMap;
+use std::{collections::HashMap, io::Read};
 
 use serde_json::{json, Value};
 use tokio::{
@@ -58,6 +58,8 @@ pub struct ClockClient {
     steps: Vec<(f64, f64, usize)>,
     /// A grant has carried a ceiling: ask for messages ahead.
     ahead: bool,
+    /// A second handle on the connection, for [`refusal_held`]: a turn owns the client.
+    pub handle: std::net::TcpStream,
 }
 
 impl ClockClient {
@@ -66,8 +68,10 @@ impl ClockClient {
         let address = endpoint.strip_prefix("tcp://").ok_or_else(|| {
             ClockError::Malformed(format!("{endpoint:?} is not tcp://<host>:<port>"))
         })?;
+        let stream = TcpStream::connect(address).await?.into_std()?;
         let mut client = Self {
-            stream: TcpStream::connect(address).await?,
+            handle: stream.try_clone()?,
+            stream: TcpStream::from_std(stream)?,
             next_seq: HashMap::new(),
             log: Vec::new(),
             steps: Vec::new(),
@@ -155,27 +159,58 @@ impl ClockClient {
 
     /// The next frame, which must be `kind`; a refusal is an error.
     async fn reply(&mut self, kind: &str) -> Result<Value, ClockError> {
-        let size = self.stream.read_u32().await?;
-        if size > LARGEST_FRAME {
-            return Err(ClockError::Malformed(format!("a {size}-byte frame")));
-        }
-        let mut body = vec![0; size as usize];
+        let mut body = frame(self.stream.read_u32().await?)?;
         self.stream.read_exact(&mut body).await?;
-        // serde_json may read a 17-digit number as a neighbouring f64, and a time
-        // must come back exactly, so numbers are read as text.
-        let message: Value = serde_json::from_slice(&quote_numbers(&body)).map_err(|e| {
-            ClockError::Malformed(format!("{e}: {}", String::from_utf8_lossy(&body)))
-        })?;
-        match message["kind"].as_str() {
-            Some(k) if k == kind => Ok(message),
-            Some("REFUSED") => Err(ClockError::Refused {
-                error: message["error"].as_str().unwrap_or_default().to_owned(),
-                reason: message["reason"].as_str().unwrap_or_default().to_owned(),
-            }),
-            _ => Err(ClockError::Malformed(format!(
-                "expected {kind}, got {message}"
-            ))),
+        message(&body, kind)
+    }
+}
+
+/// The refusal among the replies that have reached `clock`, a handle on a
+/// connection no longer read elsewhere, or why it ended; None where it holds
+/// neither.
+pub fn refusal_held(mut clock: std::net::TcpStream) -> Option<ClockError> {
+    let mut next = || {
+        let mut size = [0; 4];
+        clock.read_exact(&mut size)?;
+        let mut body = frame(u32::from_be_bytes(size))?;
+        clock.read_exact(&mut body)?;
+        message(&body, "GRANT")
+    };
+    loop {
+        match next() {
+            // The run had ended already, with no refusal.
+            Ok(grant) if grant["G"] == "+inf" => return None,
+            Ok(_) => {}
+            // The handle shares the connection's non-blocking mode.
+            Err(ClockError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => return None,
+            Err(error) => return Some(error),
         }
+    }
+}
+
+/// The buffer for a frame's body of `size` bytes.
+fn frame(size: u32) -> Result<Vec<u8>, ClockError> {
+    if size > LARGEST_FRAME {
+        return Err(ClockError::Malformed(format!("a {size}-byte frame")));
+    }
+    Ok(vec![0; size as usize])
+}
+
+/// The message in a frame's `body`, which must be `kind`; a refusal is an error.
+fn message(body: &[u8], kind: &str) -> Result<Value, ClockError> {
+    // serde_json may read a 17-digit number as a neighbouring f64, and a time
+    // must come back exactly, so numbers are read as text.
+    let message: Value = serde_json::from_slice(&quote_numbers(body))
+        .map_err(|e| ClockError::Malformed(format!("{e}: {}", String::from_utf8_lossy(body))))?;
+    match message["kind"].as_str() {
+        Some(k) if k == kind => Ok(message),
+        Some("REFUSED") => Err(ClockError::Refused {
+            error: message["error"].as_str().unwrap_or_default().to_owned(),
+            reason: message["reason"].as_str().unwrap_or_default().to_owned(),
+        }),
+        _ => Err(ClockError::Malformed(format!(
+            "expected {kind}, got {message}"
+        ))),
     }
 }
 
