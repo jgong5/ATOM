@@ -131,15 +131,14 @@ makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
 `compass_harness` are uninstalled from it, so neither the engine nor aiperf
 loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
-sides differ only in the worker, the clock and the real server's warm-up. aiperf marks
-each session's first turn with a digest of its benchmark id, which both sides fix, so
-that both send the same prompts. Both also draw each session's id, sent as
-`X-Correlation-ID`, from its trace and branch, so the ids are the same too.
-The metrics are the ones `compass.tools.validate.runs` grades; a stat missing
-from either export, or a failed request on either side, fails the run.
+sides differ only in the worker, the clock and the real server's warm-up. Both send the
+same prompts and session ids (`_lib.sh`'s `COMPASS_REAL_AIPERF`). The metrics are the ones
+`compass.tools.validate.runs` grades; a stat missing from either export, or a
+failed request on either side, fails the run.
 
-Before aiperf starts, the real server is warmed: vLLM's with its pair's prompts and
-check, below, and SGLang's in passes.
+Before aiperf starts, the real server is warmed. vLLM's takes its pair's prompts and
+check, below; past 131072 tokens of context its decode still builds a kernel in a
+measured request. SGLang's is warmed in passes.
 A pass sends three short prompts, two of them the same, and one of over 8192 tokens,
 each once per DP rank. They build SGLang's attention kernels (about two minutes in a
 new container) and the Triton kernels that copy KV slot indices, and load the kernel
@@ -200,12 +199,10 @@ run after 20:
 - SGLang's pair takes the prompts above, and the check above reads the prefill
   server's log. Nothing checks which decode rank took a prompt.
 - vLLM's pair takes the three short prompts and one for each kernel its attention
-  builds by context length; a single server's attention, another one, builds one
-  kernel for prefills of all lengths. Its decode kernel comes built, up to 131072
-  tokens of context: past that a decode builds one that the warm-up never reaches.
-  On every server, each DP rank's count of prompt tokens must grow in one pass by
-  the length of all the prompts together. The count names no prompt: a rank that
-  missed some and took others of the same total length twice passes.
+  builds by context length. On both servers, each DP rank's count of prompt tokens
+  must grow in one pass by the length of all the prompts together. The count names
+  no prompt: a rank that missed some and took others of the same total length twice
+  passes.
 
 No chat prompt starts with a warm-up prompt, so none is a prefix hit of one.
 

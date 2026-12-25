@@ -186,8 +186,6 @@ fi
 # into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
 # fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176. A
 # single vLLM server runs another attention, whose one prefill kernel any of these builds.
-# Its decode kernel comes built, up to 131072 tokens of context: past that a decode builds
-# one that no prompt here reaches.
 warm() {
     local prompt prompts=("warm $((64 + 3 * $5))" "heat 64" "heat 64")
     if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
