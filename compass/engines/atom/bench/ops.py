@@ -4055,7 +4055,15 @@ def _replay(fn, calls, flush=None) -> list[float]:
         return [0.0] * REPEATS
     start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
     times = []
+    # SPIKE #5384 (e), never for landing: the protocol's alternatives a probe
+    # times a point under (`_probe`): no flush (warm), another rest, and a
+    # load of bf16 GEMMs queued right before each timed replay
+    rest, load = float(os.environ.get(PROBE_REST, REST)), _probe_load()
+    if os.environ.get(PROBE_FLUSH) == "0":
+        flush = None
     for i in range(WARMUPS + REPEATS):
+        if load is not None:
+            load()
         if flush is not None:
             # read, not written, so the replay writes back no line of it; either
             # way it pushes the graph's kernel arguments, cached between
@@ -4070,8 +4078,46 @@ def _replay(fn, calls, flush=None) -> list[float]:
         ms = start.elapsed_time(end)
         if i >= WARMUPS:
             times.append(ms * 1e6 / len(calls))
-        time.sleep(ms * REST / 1e3)
+        time.sleep(ms * rest / 1e3)
     return times
+
+
+#: SPIKE #5384 (e): a probe's protocol switches (`_replay`). PROBE_FLUSH=0 times
+#: warm; PROBE_REST sets the rest after a replay; PROBE_LOAD_MS queues about that
+#: many ms of back-to-back bf16 GEMMs before each timed replay, so the replay
+#: starts at the clocks a card holds under load, as in situ.
+PROBE_FLUSH, PROBE_REST, PROBE_LOAD_MS = (
+    "COMPASS_OPS_PROBE_FLUSH",
+    "COMPASS_OPS_PROBE_REST",
+    "COMPASS_OPS_PROBE_LOAD_MS",
+)
+_load: dict = {}
+
+
+def _probe_load():
+    """The load PROBE_LOAD_MS asks for, a callable queuing it, or None."""
+    want = float(os.environ.get(PROBE_LOAD_MS, "0"))
+    if want <= 0:
+        return None
+    if "fn" not in _load:
+        a = torch.randn(8192, 8192, dtype=torch.bfloat16, device="cuda")
+        b, c = torch.randn_like(a), torch.empty_like(a)
+        start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+        for _ in range(3):
+            torch.matmul(a, b, out=c)
+        start.record()
+        for _ in range(10):
+            torch.matmul(a, b, out=c)
+        end.record()
+        end.synchronize()
+        n = max(1, round(want / (start.elapsed_time(end) / 10)))
+
+        def fn():
+            for _ in range(n):
+                torch.matmul(a, b, out=c)
+
+        _load["fn"] = fn
+    return _load["fn"]
 
 
 def _release() -> None:
