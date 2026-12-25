@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
-    compass measure ops (--width W | --prefill T B)... [--context C] [--drafter]
-        [--reach FILE] --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
+    compass measure ops (--width W | --prefill T B)... [--context C] [--drafter
+        [--in-sequence]] [--reach FILE] --llc-mib M --gpu G --store S --out DIR
+        -- <ATOM args>
     compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
         --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
     compass measure ops --coverage RECORD [--coverage RECORD]... --store S
@@ -233,6 +234,20 @@ drawn at one (`point_key`): a point of any other leaf answers at
 every layout, and one S holds is not measured again; one another run
 publishes to S while this one measures it is listed as S holds it, and named.
 
+`--in-sequence`, on one GPU at decode widths, times the leaves of each
+width's drafter decode pass alone, whether S holds them or not, then the pass
+in graph order in the process that timed them (`_passed`). A unit of the pass
+is a leaf's launch outside a `Par`, on the copy its point built for that
+occurrence, or a `Par` whole, its branches on two streams as ATOM's
+dual-stream MoE runs them; a leaf that refused, a collective on one rank, is
+left out. A unit's time in sequence is the graph of the units up to it less
+the graph of those before it, each replayed as a point is, behind one kernel
+that holds the replay's start, in each of `SEQUENCE_ROUNDS` rounds
+(`Stub.in_sequence`). The pass is one point of `op_graph.IN_SEQUENCE`, keyed
+by the digest of its units: by the term each kind prices under, its ns a pass
+alone and each round's in sequence, a `Par`'s split over its longest
+branch's launches pro rata to their times alone (`_kinds`).
+
 `--plan` measures, in rounds, the points the steps of record directories call
 for (`record`'s or `trace steps`' output), under `--enable-tbo` a step its DP
 group split as its two micro-batches, as `trace ops --population` traces it
@@ -304,6 +319,7 @@ import dataclasses
 import datetime
 import functools
 import gc
+import hashlib
 import importlib
 import inspect
 import itertools
@@ -361,7 +377,7 @@ from compass.pricing.op.exchange import (
     routed_rows,
     signature,
 )
-from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, KV, PERMILLE
+from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, IN_SEQUENCE, KV, PERMILLE
 
 PROG = "compass measure ops"
 #: aten's copies: each moves a host operand of any size by DMA, where another
@@ -971,6 +987,9 @@ JOURNAL = "COMPASS_OPS_JOURNAL"
 #: target's on a step that samples, a block drafter's draft-KV pass there
 #: (`KV`), and its work past the target's forward on a middle chunk.
 DRAFTED = ((True, True), (True, KV), (False, True))
+#: The rounds `--in-sequence` times a drafter's decode pass in graph order;
+#: `fit ops` reads each kind's median over them.
+SEQUENCE_ROUNDS = 5
 #: The variable `--plan` sets for its measuring processes past its first round
 #: when some step's decode rows are ragged: there a uniform decode point the KV
 #: pool cannot hold refuses, as a ragged one does, unless every leaf it times is
@@ -1010,6 +1029,11 @@ def main(argv: list[str]) -> None:
         raise ValueError("--drafter times a named shape's drafter graphs; name one")
     if args.context is None and any(s.phase == "decode" for s in shapes):
         raise ValueError("a decode shape needs --context, each row's tokens")
+    if args.in_sequence and (not args.drafter or args.prefill or len(args.gpu) > 1):
+        raise ValueError(
+            "--in-sequence times a drafter's decode passes on one GPU: name "
+            "--drafter, --width and one --gpu, and no --prefill"
+        )
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser(prog=f"{PROG} --"))
     engine = engine.parse_args(argv[cut + 1 :])
     world = engine.tensor_parallel_size * engine.data_parallel_size
@@ -1036,6 +1060,17 @@ def main(argv: list[str]) -> None:
         (s, args.context, leaves_at(store, config, s, drafter=args.drafter))
         for s in shapes
     ]
+    # by shape, the graph of the drafter's decode pass, whose leaves alone it times
+    passes = {
+        str(s): graph(store, config, s, None, True, True)
+        for s in shapes
+        if args.in_sequence
+    }
+    if passes:
+        todo = [
+            (s, c, {k: f[k] for k in leaves(passes[str(s)]["region"])})
+            for s, c, f in todo
+        ]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "engine.json").write_text(json.dumps(keyed(config)))
@@ -1053,12 +1088,15 @@ def main(argv: list[str]) -> None:
             for sig, (op, _) in list(found.items()):
                 drawn = at_reach(reach, shape, op)
                 at = key(shape, context, sig, exchange(op) is not None, drawn)
-                if store.directory_for(at).exists():
+                if store.directory_for(at).exists() and not args.in_sequence:
                     del found[sig]
                     held.append(_stored(store, at, shape))
         print(f"{len(held)} points already in the store", flush=True)
         todo = [point for point in todo if point[2]]
-        results = _measured(config, todo, args.llc_mib << 20, len(args.gpu))
+        if passes:  # its leaves' copies stay in the process that times it
+            results = _child(measure, config, todo, args.llc_mib << 20, 0, passes)
+        else:
+            results = _measured(config, todo, args.llc_mib << 20, len(args.gpu))
     publish(store, key, config, run, " ".join(command), results, out, held)
     refused = [
         f"{r['op']} at {r['shape']}: {r['refused']}" for r in results if "refused" in r
@@ -1098,6 +1136,12 @@ def _parser() -> argparse.ArgumentParser:
         "--drafter",
         action="store_true",
         help="each shape's drafter graphs alone",
+    )
+    p.add_argument(
+        "--in-sequence",
+        action="store_true",
+        help="with --drafter, each width's drafter decode pass also timed in "
+        "graph order",
     )
     p.add_argument(
         "--reach",
@@ -1278,11 +1322,13 @@ def _rings(op) -> list[tuple]:
     ]
 
 
-def measure(config, todo, llc: int, rank: int = 0) -> list[dict]:
+def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
     """Each point's record, shape by shape: its timing, or why it refused; at
     `rank` of `config`'s layout, over every rank's points (`ranks.union`);
     each also appended to the `JOURNAL` file as it is finished, when one is
-    named, suffixed `.<rank>` over several ranks."""
+    named, suffixed `.<rank>` over several ranks. With `passes`, by shape, the
+    graph of a drafter's decode pass: after each shape's points, its pass's
+    in-sequence point (`_passed`)."""
     from compass.engines.atom.bench import ranks
     from compass.engines.atom.bench.replay import ReplayRule
 
@@ -1295,10 +1341,91 @@ def measure(config, todo, llc: int, rank: int = 0) -> list[dict]:
         todo = ranks.union(todo, group)
         with torch.inference_mode():
             for shape, context, found in todo:
-                got += stub.point(rule, shape, context, found)
+                stub.sequenced = Counter()  # each leaf's launches in the pass
+                units = passes and _sequence(
+                    passes[str(shape)]["region"], stub.sequenced
+                )
+                points = stub.point(rule, shape, context, found)
+                got += points
+                if units:
+                    passed = _passed(stub, shape, context, units, points)
+                    got += _journal(journal, [passed])
         return got
     finally:
         runner.exit()
+
+
+def _sequence(region, seen=None, flat=False) -> list:
+    """`region`'s units in run order: a leaf's launch ``(signature, j)``, its
+    `j`-th in the region, or a `Par` as its branches, each its launches in
+    turn (`flat`: a `Par` inside one, as its branches' launches in turn);
+    `seen` counts each leaf's launches."""
+    seen = Counter() if seen is None else seen
+    if "op" in region:
+        sig = signature(region)
+        seen[sig] += 1
+        return [(sig, seen[sig] - 1)]
+    if "repeat" in region:
+        body = region["repeat"]
+        return [u for _ in range(region["count"]) for u in _sequence(body, seen, flat)]
+    if "seq" in region:
+        return [u for item in region["seq"] for u in _sequence(item, seen, flat)]
+    branches = [_sequence(b, seen, True) for b in region["par"]]
+    return [u for b in branches for u in b] if flat else [branches]
+
+
+def _passed(stub, shape, context, units, points) -> dict:
+    """The in-sequence point of the drafter decode pass of `units` (`_sequence`)
+    at `shape` and `context`, whose leaves' `points` `stub` timed last: the
+    units less each launch of a leaf that refused, timed in sequence
+    (`Stub.in_sequence`), by kind (`_kinds`), keyed by the digest of `units`."""
+    alone = {
+        r["leaf"]: (r["op"], r["cold_ns"])
+        for r in points
+        if "cold_ns" in r and r["leaf"] in stub.kept
+    }
+    timed = []
+    for unit in units:
+        if isinstance(unit, tuple):
+            timed += [unit] if unit[0] in alone else []
+        elif branches := [
+            b for b in ([x for x in b if x[0] in alone] for b in unit) if b
+        ]:
+            timed.append(branches)
+    rounds = stub.in_sequence(timed)
+    digest = hashlib.sha256(json.dumps(units).encode()).hexdigest()
+    return {
+        "shape": str(shape),
+        "context": context,
+        "op": IN_SEQUENCE,
+        "leaf": json.dumps({"op": IN_SEQUENCE, "pass": f"sha256:{digest}"}),
+        "units": len(timed),
+        "kinds": _kinds(timed, alone, rounds),
+        "protocol": PROTOCOL,
+    }
+
+
+def _kinds(units, alone, rounds) -> dict[str, dict]:
+    """By the term the op-level backend prices each kind of `units` under,
+    ``op.<kind>``, its ns a pass alone, by `alone` (each leaf's kind and ns),
+    and each round's in sequence, of `rounds`' (each unit's ns): a `Par`'s
+    split over its longest branch alone, pro rata to each launch's time alone,
+    and none of a unit of no time alone."""
+    got: dict[str, dict] = {}
+    for i, unit in enumerate(units):
+        branch = [unit]
+        if not isinstance(unit, tuple):
+            branch = max(unit, key=lambda b: sum(alone[s][1] for s, _ in b))
+        whole = sum(alone[s][1] for s, _ in branch)
+        for s, _ in branch:
+            kind, ns = alone[s]
+            at = got.setdefault(
+                f"op.{kind}", {"alone_ns": 0.0, "sequence_ns": [0.0] * len(rounds)}
+            )
+            at["alone_ns"] += ns
+            for r, each in enumerate(rounds):
+                at["sequence_ns"][r] += each[i] * ns / whole if whole else 0.0
+    return got
 
 
 def _runner(config, rank: int):
@@ -1490,6 +1617,11 @@ class Stub:
         self.sizes = {}  # by leaf, its bytes a call (`_plan`)
         # `once`: by leaf, the bytes of a buffer every copy launches
         self.written, self.unplanned, self.once = {}, {}, {}
+        # by leaf, its launches in a drafter decode pass timed in sequence
+        # (`measure`), and the leaf's call and a copy for each (`_time`)
+        self.sequenced, self.kept = Counter(), {}
+        # the pass's capture stream and its side stream (`in_sequence`)
+        self.streams = None
         self.modules = dict(runner.model.named_modules())
         self.contexts = runner.config.compilation_config.static_forward_context
         drafter = getattr(runner, "drafter", None)
@@ -2141,6 +2273,63 @@ class Stub:
         self.placed = []
         return got
 
+    def in_sequence(self, units) -> list[list[float]]:
+        """Each round's ns of each of `units` (`_sequence`), whose leaves'
+        calls `kept` holds, run in their order: the graph of the units up to
+        it less the graph of those before it, each replayed as a point is
+        (`_replay`) behind one kernel that holds the replay's start, a `Par`'s
+        branches on two streams as ATOM's dual-stream MoE runs them: torch's
+        pool streams taken one after the other, so on two hardware queues,
+        the same two for every pass. A branch on its capture stream's queue
+        runs after the other: one new side stream a pass shared the queue
+        at every fourth pass, its MoE regions 23 us longer each (#5684)."""
+        from atom.utils import forward_context
+
+        if self.streams is None:
+            self.streams = torch.cuda.Stream(), torch.cuda.Stream()
+        capture, side = self.streams
+        anchor = torch.zeros(1, device=self.runner.device)
+
+        def run(unit=None):
+            if unit is None:
+                anchor.zero_()
+            elif isinstance(unit, tuple):
+                fn, calls = self.kept[unit[0]]
+                kwargs, forward_context._forward_context = calls[unit[1] % len(calls)]
+                fn(**kwargs)
+            else:
+                main = torch.cuda.current_stream()
+                side.wait_stream(main)
+                for i, branch in enumerate(unit):
+                    with torch.cuda.stream(side if i else main):
+                        for launch in branch:
+                            run(launch)
+                main.wait_stream(side)
+
+        snap = next(iter(self.kept.values()))[1][0][1]
+
+        def total(prefix) -> float:
+            calls = [({"unit": u}, snap) for u in [None, *prefix]]
+            times = _replay(run, calls, self.flush, capture)
+            return statistics.median(times) * len(calls)
+
+        try:
+            # once eager on the capture stream, as `_replay` warms a call: each
+            # stream's scratch, Mega-MHC's among them, grown outside a capture
+            capture.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(capture):
+                for unit in units:
+                    run(unit)
+            torch.cuda.synchronize()
+            rounds = []
+            for _ in range(SEQUENCE_ROUNDS):
+                ends = [total(units[:i]) for i in range(len(units) + 1)]
+                rounds.append([b - a for a, b in itertools.pairwise(ends)])
+            return rounds
+        finally:
+            forward_context._forward_context = forward_context.ForwardContext()
+            self.sequenced, self.kept = Counter(), {}
+
     def _timed_leaf(self, shape, key, plan, taken) -> dict:
         """Leaf `key`'s call timed (`_time`) on the copies `plan` gives it, the
         metadata it binds and its later occurrences take, by name, and the
@@ -2512,6 +2701,8 @@ class Stub:
                     calls.append(self._reweigh(op, sig, calls[c % n], c))
             n = len(calls)
             cycle = [calls[i % n] for i in range(k)]
+            if sig in self.sequenced:  # its pass in sequence takes a copy a launch
+                self.kept[sig] = fn, cycle[: self.sequenced[sig]]
             cold, parts = _timed(fn, cycle, self.flush)
             # warm: call i on its cold call's occurrence's first copy (`QUERIED`),
             # on every rank where any has several copies: a collective's ranks,
@@ -3977,8 +4168,9 @@ def _timed(fn, calls, flush=None) -> tuple[list[float], dict | None]:
     return times, {name: statistics.median(t) for name, (_, t) in got.items()}
 
 
-def _replay(fn, calls, flush=None) -> list[float]:
-    """Each timed replay of one graph of `calls`, in ns per call, each started
+def _replay(fn, calls, flush=None, stream=None) -> list[float]:
+    """Each timed replay of one graph of `calls`, captured on `stream` when
+    given, else on torch's capture stream, in ns per call, each started
     on every rank together (`_together`) after one read of `flush` when
     given, outside the timed events, the capture refused on every rank
     when any rank's refused, and nothing it left read by a later one
@@ -3999,7 +4191,9 @@ def _replay(fn, calls, flush=None) -> list[float]:
     graph = torch.cuda.CUDAGraph()
     forward_context._forward_context = calls[0][1]
     with refused_together():
-        capture = torch.cuda.graph(graph, capture_error_mode="thread_local")
+        capture = torch.cuda.graph(
+            graph, stream=stream, capture_error_mode="thread_local"
+        )
         stream, current = capture.capture_stream, torch.cuda.current_stream()
         stream.wait_stream(current)
         with torch.cuda.stream(stream):

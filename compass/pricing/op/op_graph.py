@@ -86,7 +86,11 @@ a count of its width (`_ran_at_each`), then its roofline. `work` gives the
 leaf's work when called, which the roofline alone does: a leaf known to launch
 a kernel whose work reads the step has it worked out only where the list
 declines it. A leaf inside a `resource_bound` `Par` also carries its work,
-which the `Par`'s roofline sums.
+which the `Par`'s roofline sums. A price list that holds a drafter's decode
+pass timed in graph order (`IN_SEQUENCE`, `fit.ops.in_sequence`) prices each
+listed draft term of a decode at its kind's in-sequence over alone ratio at
+the width of the drafter's graph, and refuses a decode whose drafter's graph
+runs at a width it does not hold.
 
 Terms. One per op kind, ``op.<kind>``, and ``par.resource_bound``, each
 the fold of its prices in run order. A term is `declared`, its note naming
@@ -148,6 +152,9 @@ NO_KERNEL = DRAFT + "op.none"
 #: The prefix of a block drafter's draft-KV pass's terms on a step that
 #: samples, and what its graph's structure adds to its drafter's.
 DRAFT_KV, KV = "draft_kv ", "kv"
+#: The op of a `measure ops --in-sequence` point: a drafter's decode pass
+#: timed in graph order, each of its kinds by the term it prices under.
+IN_SEQUENCE = "compass.in_sequence"
 #: The leaves a backend keeps; past it, it forgets them all.
 KEPT = 1 << 16
 #: The graphs a backend keeps the prices of (`_Plan`), and the steps it keeps
@@ -525,8 +532,10 @@ class OpGraphBackend(CostBackend):
         price_list: CostSource | None = None,
         drafts: int = 0,
         block: bool = False,
+        in_sequence: Mapping[int, Mapping[str, float]] | None = None,
     ) -> None:
         self.machine = machine
+        self.in_sequence = in_sequence or {}
         self.graph = graph
         self.tp = tp
         self.ep = ep
@@ -619,6 +628,8 @@ class OpGraphBackend(CostBackend):
             cost = self._planned(plan, batch_view, bounds)
         else:
             cost = self._whole(plan, batch_view, bounds, (at, drafted_at))
+        if self.in_sequence and drafted is not None and drafted_at.startswith("decode"):
+            cost = self._in_sequence(cost, drafted_at, batch_view)
         if drafted is not None and not cost.draft_terms:
             said = f"the drafter's graph at {drafted_at} launches no kernel"
             none = CostTerm(NO_KERNEL, 0.0, Provenance(Method.ANALYTICAL, said, SOURCE))
@@ -706,6 +717,34 @@ class OpGraphBackend(CostBackend):
         return _cost(
             {n: _term(n, ps, at[n.startswith(DRAFT)]) for n, ps in names.items()}
         )
+
+    def _in_sequence(self, cost: StepCost, at: str, view: BatchView) -> StepCost:
+        """`cost` with each listed draft term of a decode at its kind's in
+        sequence over alone ratio at the width of the drafter's graph, its B
+        at `at`, as `in_sequence` holds them: any other term, a kind the pass
+        did not time in sequence and a roofline's, keeps its price; refused
+        at a width `in_sequence` does not hold."""
+        width = int(at.split(" B=", 1)[1].split()[0])
+        if (ratios := self.in_sequence.get(width)) is None:
+            why = (
+                f"the price list holds the drafter's decode pass in sequence at "
+                f"widths {sorted(self.in_sequence)}, not at its graph's {width}"
+            )
+            raise CostRefused(view, [Refusal(SOURCE, why)])
+        terms = []
+        for term in cost.draft_terms:
+            kind = term.name.removeprefix(DRAFT).removesuffix(".price_list")
+            ratio = ratios.get(kind) if term.name.endswith(".price_list") else None
+            if ratio is not None:
+                detail = f"{term.provenance.detail}, {ratio:.4f} times in sequence"
+                term = replace(
+                    term,
+                    seconds=term.seconds * ratio,
+                    provenance=replace(term.provenance, detail=detail),
+                    by_bound={b: s * ratio for b, s in term.by_bound.items()},
+                )
+            terms.append(term)
+        return StepCost(cost.terms, cost.treatments, terms)
 
     def _shared(self, reads):
         """`reads`, as the one object of its value the backend holds."""
@@ -1184,4 +1223,5 @@ def build(entry, deployment) -> OpGraphBackend:
         price_list=d.price_list,
         drafts=d.drafts,
         block=d.block_drafter,
+        in_sequence=d.price_list and d.price_list.in_sequence,
     )
