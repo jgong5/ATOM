@@ -566,7 +566,7 @@ def main(argv):
             w = ", ".join(
                 f"{k[7:]} {v}"
                 for k, v in sorted(c.items())
-                if k.startswith("silent_") and v
+                if k.startswith("silent_") and k != "silent_steps" and v
             )
             a = J["silent_advance"].get(f"{r}|{ph}")
             if a:
