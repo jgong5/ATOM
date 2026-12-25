@@ -28,8 +28,7 @@ mod power_of_two_tests {
         let config = TestRouterConfig::power_of_two(3600);
 
         let ctx =
-            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(19600, 2))
-                .await;
+            AppTestContext::new_with_config(config, TestWorkerConfig::healthy_workers(2)).await;
 
         let app = ctx.create_app().await;
         let num_requests = 20;
@@ -79,8 +78,8 @@ mod power_of_two_tests {
         let ctx = AppTestContext::new_with_config(
             config,
             vec![
-                TestWorkerConfig::slow(19602, 200), // Slow worker
-                TestWorkerConfig::healthy(19603),   // Fast worker
+                TestWorkerConfig::slow(0, 200), // Slow worker
+                TestWorkerConfig::healthy(0),   // Fast worker
             ],
         )
         .await;
@@ -166,8 +165,8 @@ mod power_of_two_tests {
         let ctx = AppTestContext::new_with_config(
             config,
             vec![
-                TestWorkerConfig::flaky(19604, 1.0), // Always fails
-                TestWorkerConfig::healthy(19605),    // Always succeeds
+                TestWorkerConfig::flaky(0, 1.0), // Always fails
+                TestWorkerConfig::healthy(0),    // Always succeeds
             ],
         )
         .await;

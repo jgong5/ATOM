@@ -33,6 +33,7 @@ from atom.metrics.request import RequestMetrics, StreamMetrics
 from atom.metrics.scheduler import SchedulerMetrics
 from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.utils.distributed import utils
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.run import metrics
@@ -134,7 +135,7 @@ def started(monkeypatch, tmp_path):
         (MediaLoader, "load_image"),
     ]:
         monkeypatch.setattr(cls, name, getattr(cls, name))
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     monkeypatch.setenv(compass_run.CLOCK_ENV, "tcp://127.0.0.1:1")
 
     def start(kind: str, side=None):

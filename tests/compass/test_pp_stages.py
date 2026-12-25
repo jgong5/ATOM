@@ -36,6 +36,7 @@ from test_dp_slice import (  # noqa: F401
 from test_vertical_slice import CONSTANT, MODEL, NEEDS_A_RUN, _run_file
 
 from atom.utils.distributed import utils
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.core.runtime import LPRuntime
@@ -475,7 +476,9 @@ def test_each_stage_is_an_engine_lp_of_its_own(monkeypatch, tmp_path):
     monkeypatch.setattr(compass_run, "_member", None)
     joined = []
     monkeypatch.setattr(
-        compass_run, "connect", lambda lp, endpoint, member: joined.append((lp, member))
+        clock_transport,
+        "connect",
+        lambda lp, endpoint, member: joined.append((lp, member)),
     )
     with compass_run.engine(_stage(1)):
         pass

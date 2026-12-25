@@ -18,6 +18,7 @@ import math
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -367,6 +368,49 @@ def test_a_stop_in_a_lookup_ends_the_step_with_the_reply_it_released(
     hand_in = json.loads(record.read_text())
     assert hand_in["refusals"] == [] and compass_run.ENDED_MID_STEP in hand_in
     assert engine.finish() == {"refusals": []}
+
+
+@pytest.mark.parametrize("sent_ahead", [False, True])
+def test_a_lookup_after_a_swallowed_clock_error_ends_with_that_error(
+    tmp_path, monkeypatch, factory, sent_ahead
+):
+    # The frontend holds the clock at 0, so only the close ends the first wait.
+    engine = Engine(tmp_path, monkeypatch, busy=1)
+    tier, rt, closed = engine.shell._inner._impl, engine.rt, []
+
+    def close():
+        closed.append(time.monotonic())
+        engine.served.close()
+
+    def hung(*_):  # not an `Exception`, which the lookup would swallow
+        pytest.fail("a lookup still waits after its 20 s bound")
+
+    closer = threading.Timer(0.5, close)
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.setitimer(signal.ITIMER_REAL, 20, 10)
+    try:
+        for sid in ("r1", "r2"):
+            assert not sent_ahead or tier._lookup_client.submit(list(TOKENS), sid)
+        closer.start()
+        lost = []
+        for sid in ("r1", "r2"):
+            seq = SimpleNamespace(
+                id=sid,
+                token_ids=TOKENS,
+                num_prompt_tokens=len(TOKENS),
+                num_cached_tokens=0,
+            )
+            assert tier._fresh_tier_lookup(seq, sid) is None
+            lost.append(rt._lost)
+        assert time.monotonic() - closed[0] < 1
+        with pytest.raises(type(lost[0])) as raised:
+            clock.idle(lambda: math.inf)
+        assert raised.value is lost[0] is lost[1]
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        engine.proc.kill()
+        closer.join()
 
 
 def test_a_native_state_rank_saves_on_its_channel_and_loads_with_its_restore(

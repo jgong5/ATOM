@@ -11,6 +11,7 @@ answer while the model builds and the run's summary reports.
 """
 
 import dataclasses
+import importlib
 import json
 import subprocess
 import sys
@@ -22,6 +23,9 @@ from test_memory_readings import DOCUMENT
 from test_weights_meta_build import CHIP_INFO, _probe
 
 import compass.engines
+from compass.core import clock_transport
+from compass.core import runtime as clock
+from compass.core.clock import LpId
 from compass.core.runfile import ENV
 from compass.engines import EngineAdapter, adapter
 from compass.engines.atom import features, run, topology
@@ -71,7 +75,8 @@ def test_an_adapter_missing_a_part_refuses_to_construct():
 
 
 #: Reads the topology of the run file in argv[1] in a fresh interpreter, and
-#: prints every ``atom`` module then loaded and whether ATOM's adapter is built.
+#: prints every ``atom`` module then loaded, and whether ATOM's adapter is built and
+#: an LP's runtime is loaded.
 READS = """
 import json, sys
 import compass.engines
@@ -79,6 +84,7 @@ compass.engines.topology(json.loads(sys.argv[1]))
 print(json.dumps([
     sorted(m for m in sys.modules if m.partition(".")[0] == "atom"),
     "ADAPTER" in vars(sys.modules["compass.engines.atom"]),
+    "compass.core.runtime" in sys.modules,
 ]))
 """
 
@@ -91,7 +97,37 @@ def test_reading_the_topology_builds_no_adapter_and_loads_no_atom_module():
         text=True,
         check=True,
     )
-    assert json.loads(out.stdout) == [[], False]
+    assert json.loads(out.stdout) == [[], False, False]
+
+
+@pytest.mark.parametrize(
+    "engine, lp", [("atom", "engine"), ("vllm", "engine"), ("sglang", "scheduler")]
+)
+def test_an_lps_runtime_is_connected_and_installed_with_its_engines_channels(
+    engine, lp, monkeypatch
+):
+    class Own(clock.LPRuntime):
+        pass
+
+    lp, endpoint, reached = LpId(lp), "tcp://127.0.0.1:1", []
+    run_file = CASES[0]["run"] | {"engine": engine, "clock_endpoint": endpoint}
+    module = importlib.import_module(f"compass.engines.{engine}.topology")
+    for name in ("connect", "connect_here"):
+        reach = lambda *args, name=name: reached.append((name, *args))
+        monkeypatch.setattr(clock_transport, name, reach)
+    monkeypatch.setattr(clock, "_installed", None)
+
+    for cls, given in [
+        (clock.LPRuntime, {}),
+        (Own, {"member": "dp1", "cls": Own, "here": True}),
+    ]:
+        rt = compass.engines.runtime(lp, run_file, **given)
+        assert clock.installed() is rt and type(rt) is cls and rt.me == lp
+        assert state(rt.table, None) == state(module.topology(run_file)[0], None)
+    assert reached == [
+        ("connect", lp, endpoint, None),
+        ("connect_here", lp, endpoint, "dp1"),
+    ]
 
 
 def _run_file(monkeypatch, tmp_path, machine, **stated) -> dict:

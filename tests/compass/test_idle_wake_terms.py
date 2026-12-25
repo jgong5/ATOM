@@ -35,6 +35,7 @@ from test_memory_readings import META_8B
 from test_run_lacking import checked, lacked, served
 from test_run_step_grid import deployment, publish, run_file
 
+from compass.core import clock_transport
 from compass.cost.cost import IDLE_GROUP_PERIOD
 from compass.engines.atom import run as compass_run
 
@@ -133,7 +134,7 @@ def test_an_offloading_member_waits_the_wake_its_host_laws_hold(
 ):
     waits = []
     monkeypatch.setattr(compass_run, "_wake_before_pull", waits.append)
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     laws = {"laws": {"prefill": {"E": [1e-3, 0.0, 0.0]}}}
     host = laws if wake is None else {**laws, compass_run.DP_WAKE: wake}
     path = tmp_path / "with_host.json"

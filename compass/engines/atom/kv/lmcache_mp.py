@@ -221,7 +221,10 @@ class LMCacheMPShell:
         """Take the replies released so far; report what the ranks gave at the
         previous call, then let ATOM's scheduler half read it."""
         self._take()
-        held = self._tp.aggregate([rank.get_finished() for rank in self._ranks])
+        outs = [rank.get_finished() for rank in self._ranks]
+        # With no rank reporting, no pending key reaches every rank: aggregating
+        # would rescan them all for nothing.
+        held = self._tp.aggregate(outs) if any(not o.is_empty() for o in outs) else None
         held, self._held = self._held, held
         if held is not None and not held.is_empty():
             from atom.kv_transfer.offload.mp.native_state_worker import (
@@ -414,9 +417,14 @@ def clocked_adapter(cls, config, **kwargs):
         _socket_class = Socket
 
     class Future(MessagingFuture):
+        def query(self):
+            if rt._lost is not None:  # the caller before this one may have swallowed it
+                raise rt._lost
+            return super().query()
+
         def wait(self, timeout=None):
             # After a stop the clock is at +inf, past every bound: no wait is left.
-            on_clock = rt.in_run or rt.stop_ended
+            on_clock = rt.in_run or rt.stop_ended or rt._lost is not None
             if not on_clock or threading.current_thread() is not rt.owner:
                 return super().wait(timeout)
             end = rt.now + (math.inf if timeout is None else timeout)

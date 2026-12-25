@@ -23,6 +23,7 @@ from test_vertical_slice import _run_file
 from atom.model_engine.engine_core import EngineCore
 from atom.model_engine.sequence import SequenceStatus, get_exit_sequence
 from atom.utils.distributed import utils
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.engines.atom import parity
 from compass.engines.atom import run as compass_run
@@ -107,7 +108,7 @@ def test_a_simulated_run_with_a_record_stamps_nothing(
     monkeypatch.setattr(compass_run, "_member", None)
     monkeypatch.setattr(clock, "_installed", None)
     monkeypatch.setattr(utils, "LP_OF_RANK", None, raising=False)
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     with compass_run.engine(_deployment()):
         q = clock.relay_queue(_deployment().parallel_config)
     inputs = queue.Queue()
