@@ -532,6 +532,13 @@ def test_a_dp_record_s_dummies_are_empty_where_its_stated_tokens_fall_below_the_
     view = _views(dp0)[0]
     assert (view.moe_tokens, view.group_dummies, view.empty_dummies) == (3, 1, True)
 
+    # An older line counting the dummy's row in its stated tokens, the group's
+    # 4, keeps that row: the dummy is not empty.
+    lines[0]["moe_tokens"] = 4
+    dp0.write_text("".join(json.dumps(s) + "\n" for s in lines))
+    view = _views(dp0)[0]
+    assert (view.moe_tokens, view.group_dummies, view.empty_dummies) == (4, 1, False)
+
     del lines[0]["moe_tokens"]
     dp0.write_text("".join(json.dumps(s) + "\n" for s in lines))
     view = _views(dp0)[0]
