@@ -23,8 +23,9 @@ Disjoint by construction, so they add. Structural, each an alternative to some o
   pp_merge      the P pipeline (head and stages) as one process: transport, ca, settle waits and clock_lp of every
                 P-pipeline hop, and the stages' silent hops whole (no stage LP of its own to wake); the head's
                 silent polls stay
-  concurrency   every LP beside the others: the window's wall floors at the busiest role's LP work (all of it, on
-                the path or not, less the three hot spots) or the authority's serve, whichever is larger
+  concurrency   every LP beside the others, after every measure above: the window's wall floors at the busiest
+                role's LP work (on the path or not, less the hot spots and its silent calls' work) or the
+                authority's serve, whichever is larger
 
 Each point's client wall today (POINTS: #5758's timed runs at c4d0c03241, the tip without #5813; c64 #5671's at
 3a0ae0034e) is split into the window's phases and the fixed client time outside it. #5813 takes WU5813 / PR5813 of
@@ -122,10 +123,20 @@ def savings(J):
         hot = {r: 0.0 for r in J["lp_total"][ph]}
         for key, v in J["stacks"].items():
             parts = key.split("|")
-            if len(parts) == 3 and parts[1] == ph and parts[0] in hot:
+            if (
+                len(parts) == 3
+                and parts[1] == ph
+                and parts[2] == "False"
+                and parts[0] in hot
+            ):
                 hot[parts[0]] += sum(v["buckets_s"].get(bk, 0.0) for bk in HOT.values())
+        # with the silent calls skipped as well, an LP's floor is its LP work after its other calls
+        quiet = J.get("lp_silent", {}).get(ph, {})
         busiest = max(
-            ((r, s - hot.get(r, 0.0)) for r, s in J["lp_total"][ph].items()),
+            (
+                (r, v - hot.get(r, 0.0) - quiet.get(r, 0.0))
+                for r, v in J["lp_total"][ph].items()
+            ),
             key=lambda x: x[1],
         )
         floor = max(busiest[1], J["ca"]["busy"][ph])

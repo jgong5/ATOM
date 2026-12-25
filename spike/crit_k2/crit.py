@@ -545,9 +545,12 @@ def main(argv):
     # every call's LP work, on the path or not: a reply taken to the next request sent, less settle polls; the
     # busiest LP's is the wall's floor were every LP to run beside the others
     lp_total = {ph: collections.Counter() for ph in PHASES}
+    lp_silent = {
+        ph: collections.Counter() for ph in PHASES
+    }  # of it, after silent calls
     for b in R:
         st = [x[0] for x in S[b]]
-        for _, tgot, *_ in R[b]:
+        for _, tgot, _, nrel, _ in R[b]:
             if not t0 <= tgot <= t1:
                 continue
             idx = bisect.bisect_right(st, tgot)
@@ -555,12 +558,19 @@ def main(argv):
                 continue
             ts = st[idx]
             w = sum(e - s0 for s0, e in polls(b, tgot, ts))
-            lp_total["profiling" if tgot > p0 else "warmup"][role(b)] += ts - tgot - w
+            ph = "profiling" if tgot > p0 else "warmup"
+            lp_total[ph][role(b)] += ts - tgot - w
+            if nrel == 0 and S[b][idx][4] == 0:
+                lp_silent[ph][role(b)] += ts - tgot - w
     J["lp_total"] = {ph: dict(v) for ph, v in lp_total.items()}
+    J["lp_silent"] = {ph: dict(v) for ph, v in lp_silent.items()}
     for ph in PHASES:
         print(
             f"\nLP work by role, on the path or not, {ph} ({wallph[ph]:.1f} wall s): "
-            + ", ".join(f"{r} {v:.1f}" for r, v in lp_total[ph].most_common())
+            + ", ".join(
+                f"{r} {v:.1f} ({lp_silent[ph][r]:.1f} after silent calls)"
+                for r, v in lp_total[ph].most_common()
+            )
         )
     J["silent_on_path"] = {
         ph: {r: v for r, v in d.items()} for ph, d in silent_on.items()
