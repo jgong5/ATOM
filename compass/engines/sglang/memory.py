@@ -19,38 +19,84 @@ from compass.cost.spec.machine import MachineSpec
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
-#: SGLang's arguments the key leaves out: another value reads the same free
+#: SGLang's arguments the key leaves out, by why another value reads the same free
 #: memory. Any other argument off its default is in the key, by its name.
 IDLE = frozenset(
-    {
+    name
+    for names in (
         # The key's other fields state them: config.json's digest and the widths.
-        "model_path",
-        "tp_size",
-        "dp_size",
+        "model_path tp_size dp_size",
         # SGLang's arithmetic over the readings takes them.
-        "mem_fraction_static",
-        "max_total_tokens",
-        "max_running_requests",
-        # The scheduler's limits, on a pool already sized.
-        "chunked_prefill_size",
-        "max_prefill_tokens",
+        "mem_fraction_static max_total_tokens max_running_requests",
         # The rotary table's rows, which the model's own buffers count.
         "context_length",
-        # The text and HTTP side, which holds no device memory.
-        "tokenizer_path",
-        "enable_tokenizer_batch_encode",
-        "disable_tokenizer_batch_decode",
-        "host",
-        "port",
-        "api_key",  # a secret, which an entry must not hold
-        "admin_api_key",
-        # After the pool is sized, or in the DP controller.
-        "skip_server_warmup",
-        "load_balance_method",
-        # A server of a pair opens its KV transfer after the pool is sized.
-        "disaggregation_mode",
-        "disaggregation_bootstrap_port",
-    }
+        # The scheduler and its prefix cache, which start once the pool is sized.
+        """chunked_prefill_size max_prefill_tokens prefill_max_requests
+        max_queued_requests schedule_policy schedule_conservativeness
+        shortest_prefill_aging_factor retraction_policy enable_mixed_chunk
+        disable_overlap_schedule scheduler_recv_interval num_continuous_decode_steps
+        prefill_decode_interval prefill_decode_interval_min_bs min_free_slots_delay
+        enable_priority_scheduling disable_priority_preemption
+        default_priority_value abort_on_priority_when_disabled
+        schedule_low_priority_values_first priority_scheduling_preemption_threshold
+        enable_prefill_delayer prefill_delayer_max_delay_passes
+        prefill_delayer_token_usage_low_watermark
+        prefill_delayer_forward_passes_buckets prefill_delayer_wait_seconds_buckets
+        prefill_delayer_queue_min_ratio prefill_delayer_max_delay_ms
+        disable_radix_cache radix_eviction_policy radix_eviction_policy_config
+        _radix_eviction_policy_explicitly_set grammar_backend""",
+        # The graphs, which are captured once the pool is sized.
+        """disable_decode_cuda_graph disable_prefill_cuda_graph
+        disable_cuda_graph_padding cuda_graph_backend_decode
+        cuda_graph_backend_prefill cuda_graph_bs_decode cuda_graph_bs_prefill
+        cuda_graph_max_bs_decode cuda_graph_max_bs_prefill
+        cuda_graph_max_seq_len_prefill cuda_graph_prefill_max_context
+        enable_profile_cuda_graph enable_cudagraph_gc""",
+        # The server's text and HTTP side, which holds no device memory.
+        """tokenizer_path tokenizer_mode tokenizer_backend skip_tokenizer_init
+        enable_tokenizer_batch_encode disable_tokenizer_batch_decode
+        enable_dynamic_batch_tokenizer dynamic_batch_tokenizer_batch_size
+        dynamic_batch_tokenizer_batch_timeout chat_template hf_chat_template_name
+        trust_request_chat_template default_chat_template_kwargs completion_template
+        reasoning_parser strip_thinking_cache enable_strict_thinking
+        tool_call_parser tool_server sampling_defaults preferred_sampling_params
+        allow_auto_truncate constrained_json_whitespace_pattern
+        constrained_json_disable_any_whitespace constrained_json_max_whitespace_cnt
+        stream_interval batch_notify_size stream_response_default_include_usage
+        incremental_streaming_output return_input_ids return_output_ids
+        enable_response_store file_storage_path asr_max_buffer_seconds
+        asr_max_concurrent_sessions served_model_name weight_version host port
+        fastapi_root_path ssl_keyfile ssl_certfile ssl_ca_certs enable_ssl_refresh
+        skip_server_warmup warmups""",
+        # Secrets of that side, which an entry must not hold.
+        "api_key admin_api_key ssl_keyfile_password",
+        # Logs, metrics and traces.
+        """log_level log_level_http log_requests log_requests_level log_requests_format
+        log_requests_target log_schedule_decisions
+        uvicorn_access_log_exclude_prefixes decode_log_interval
+        enable_request_time_stats_logging enable_cache_report crash_dump_folder
+        enable_metrics enable_mfu_metrics enable_metrics_for_all_schedulers
+        extra_metric_labels tokenizer_metrics_custom_labels_header
+        tokenizer_metrics_allowed_custom_labels bucket_time_to_first_token
+        bucket_inter_token_latency bucket_e2e_request_latency prompt_tokens_buckets
+        generation_tokens_buckets export_metrics_to_file export_metrics_to_file_dir
+        enable_forward_pass_metrics forward_pass_metrics_worker_id
+        forward_pass_metrics_ipc_name kv_events_config load_publish_endpoint
+        load_snapshot_publish_interval enable_trace trace_modules
+        otlp_traces_endpoint otlp_service_name""",
+        # The host's processes and the addresses they meet at.
+        """random_seed watchdog_timeout soft_watchdog_timeout sleep_on_idle numa_node
+        gc_threshold gc_freeze_on_idle_secs gc_warning_threshold_secs dist_init_addr
+        dist_timeout nccl_port gated_launch_port load_balance_method""",
+        # Which cards of the platform's one kind the ranks take, and where the
+        # weights' files are kept.
+        "base_gpu_id gpu_id_step download_dir",
+        # A pair's server opens its transfer engine before the first reading, and
+        # that holds no device memory; the pools are registered once they are sized.
+        """disaggregation_mode disaggregation_bootstrap_port num_reserved_decode_tokens
+        disaggregation_decode_polling_interval""",
+    )
+    for name in names.split()
 )
 
 

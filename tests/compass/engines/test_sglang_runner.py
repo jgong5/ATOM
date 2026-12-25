@@ -9,8 +9,8 @@ KV pool from; and the step `runner.Worker` charges on its LP's clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
-over them as a module no other test sees. Two tests take SGLang's own code, its
-`PrefillDelayer` and its argument resolution, and skip where SGLang is absent.
+over them as a module no other test sees. The tests over SGLang's own code, its
+`PrefillDelayer` and its arguments, skip where SGLang is absent.
 """
 
 import contextlib
@@ -93,6 +93,8 @@ SGLANG = (
 MACHINE = json.loads(
     (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
+#: The readings `mvp.sh sglang tp1` serves with, of a start with no other flag.
+TP1 = Path(__file__).parents[3] / "scripts/compass/acceptance/mvp_sglang/tp1.json"
 
 
 class Registry:
@@ -137,6 +139,28 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
         key: getattr(plugin, name) for key, name in NAMED.items()
     }
     assert io_struct._USE_PICKLE_IPC is False
+
+
+#: Prints the settings the key of a server started with each set of flags states, and
+#: the names in `memory.IDLE` that are none of SGLang's arguments.
+KEYS = """
+import sys
+import msgspec
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.server_args import ServerArgs, prepare_server_args
+from compass.core import runfile
+from compass.cost.artifacts import machine_platform
+from compass.cost.spec.machine import MachineSpec
+from compass.engines.sglang import memory
+platform = machine_platform(MachineSpec.from_mapping(runfile.spec()["machine"]))
+for flags in sys.argv[2:]:
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    args.resolve_once()
+    print("key", memory.key(args, platform).values["engine_config"])
+fields = {field.name for field in msgspec.structs.fields(ServerArgs)}
+print("unknown", *memory.IDLE - fields)
+"""
 
 
 #: Resolves a server's arguments, with an operator's backend and without, as
@@ -184,6 +208,32 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
         "resolved triton 0.75 512 cpu",
         "resolved triton 0.75 512 cpu",
     ]
+
+
+def test_a_start_with_flags_that_move_no_reading_takes_the_plain_entry(tmp_path):
+    idle = [
+        "",
+        "--reasoning-parser qwen3 --tool-call-parser qwen25 --chat-template chatml",
+        "--served-model-name qwen --log-level warning --schedule-policy lpm",
+        "--disable-decode-cuda-graph",
+        "--radix-eviction-policy lfu --base-gpu-id 1 --enable-metrics --random-seed 7",
+    ]
+    stated = {
+        "--dtype float16": {"dtype": "float16"},
+        "--load-format dummy": {"load_format": "dummy"},
+        "--revision main": {"revision": "main"},
+        "--attention-backend triton": {"attention_backend": "triton"},
+        "--trust-remote-code": {"trust_remote_code": True},
+    }
+    out = _under_a_run(tmp_path, KEYS, *idle, *stated)
+
+    plain = json.loads(TP1.read_text())["key"]["engine_config"]
+    keys = [x.removeprefix("key ") for x in out if x.startswith("key ")]
+    assert keys[: len(idle)] == [plain] * len(idle)
+    assert [json.loads(k) for k in keys[len(idle) :]] == [
+        {"engine": "sglang"} | setting for setting in stated.values()
+    ]
+    assert "unknown" in out  # each name `IDLE` holds is one of SGLang's
 
 
 #: Prints the decode graphs the runner prices at on a server with each set of

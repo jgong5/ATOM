@@ -44,6 +44,10 @@ class ServerArgs(msgspec.Struct, dict=True, kw_only=True):
     context_length: int | None = None
     mem_fraction_static: float | None = None
     max_running_requests: int | None = None
+    reasoning_parser: str | None = None
+    log_level: str = "info"
+    schedule_policy: str = "fcfs"
+    disable_decode_cuda_graph: bool = False
     tp_size: int = 1
     dp_size: int = 1
 
@@ -115,7 +119,13 @@ def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
     platform = machine_platform(SPEC)
     plain = memory.key(server_args(), platform)
     idle = server_args(
-        context_length=8192, mem_fraction_static=0.75, max_running_requests=4
+        context_length=8192,
+        mem_fraction_static=0.75,
+        max_running_requests=4,
+        reasoning_parser="qwen3",
+        log_level="warning",
+        schedule_policy="lpm",
+        disable_decode_cuda_graph=True,
     )
     stated = memory.key(server_args(dtype="float16"), platform).values
 
