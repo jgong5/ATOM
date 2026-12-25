@@ -115,7 +115,7 @@ import torch
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 
-from compass.cost.base import CostBackend
+from compass.cost.base import CostBackend, Granularity
 from compass.cost.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from compass.cost.memory.readings import PAGE_BOUND
 from compass.engines.atom.runner import shm_collectives
@@ -3443,6 +3443,40 @@ def phase_wait(terms: Any, group: Any, backend: Any) -> float:
     return sum(k * (most - s) for (k, _), most, s in zip(phases, longest, own))
 
 
+def exchange_wait(segments: Any, group: Any, view: Any) -> tuple[float, str | None]:
+    """The seconds this rank's op-level prefill step waits, beyond its own
+    price, where its DP group meets at each of its exchanges
+    (`cost.exchange_waits`, the lockstep Ruling); or 0 and why the group
+    refuses the step, every rank alike.
+
+    `segments` are the rank's (`StepCost.segments`, none for a refused step),
+    `group` the DP group of a step some rank prefills, or None, which waits on
+    nothing; `view` says whether the rank is a dummy.
+    Every rank's segments reach every rank in one `all_gather` on `group`, so
+    each prices the group as `run_accuracy` does. Every rank of the group
+    calls it at the same steps."""
+    from compass.cost.cost import SEGMENTS, GroupRefused, exchange_waits
+
+    if group is None:
+        return 0.0, None
+    row = np.zeros(SEGMENTS + 2)
+    stated = len(segments) if len(segments) <= SEGMENTS else 0
+    row[:2] = stated, bool(getattr(view, "dp_dummy", False))
+    row[2 : 2 + stated] = segments[:stated]
+    rows = shm_collectives.gathered(group, row, np.float64)
+    if rows is None:  # on gloo
+        t = torch.tensor(row, dtype=torch.float64)
+        got = [torch.empty_like(t) for _ in range(group.size())]
+        torch.distributed.all_gather(got, t, group)
+        rows = torch.stack(got).numpy()
+    each = {r: tuple(x[2 : 2 + int(x[0])]) for r, x in enumerate(rows)}
+    try:
+        waits = exchange_waits(each, {r for r, x in enumerate(rows) if x[1]})
+    except GroupRefused as why:
+        return 0.0, f"exchange waits: {why}"
+    return waits[group.rank()], None
+
+
 def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     """The engine's queue before `batch` (`step_labels.queue_depths`), which a
     `HostDeviceRecurrence` law's queue column prices; None when no law names
@@ -3624,7 +3658,7 @@ def _step_cost(runner: Any, backend: CostBackend, batch: Any, view: Any) -> Any:
     # ATOM builds the drafter on the last pipeline stage alone.
     drafts = pp == 1 or runner.config.parallel_config.pipeline_parallel_rank == pp - 1
     if not drafts:
-        cost = StepCost(cost.terms, cost.treatments)
+        cost = StepCost(cost.terms, cost.treatments, segments=cost.segments)
     spec = getattr(runner.config, "speculative_config", None)
     draftless = {EAGER_DP_DUMMY, IDLE_DP_GROUP, DP_DUMMY_NO_DRAFT}
     dummy = draftless & set(cost.treatments)
@@ -3874,9 +3908,17 @@ def _group_step_seconds(
     many = mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1
     group = dp_group() if many else None
     # A prefilling group's history attention, output tail and rest wait at
-    # different collectives (`phase_wait`).
+    # different collectives (`phase_wait`); an op-level one at each of its
+    # exchanges (`exchange_wait`).
     prefilling = many and not mode.running_tokens_are_unified
-    phase_s = phase_wait(terms[:target_terms], group if prefilling else None, backend)
+    if getattr(backend, "granularity", None) is Granularity.OP:
+        segments = () if refused else cost.segments
+        phase_s, why = exchange_wait(segments, group if prefilling else None, view)
+        if why:
+            refused = (f"{refused}; " if refused else "cost:") + why
+    else:
+        target = terms[:target_terms]
+        phase_s = phase_wait(target, group if prefilling else None, backend)
     device_s += phase_s
     copy_s, copy_bytes = 0.0, None
     if not refused:

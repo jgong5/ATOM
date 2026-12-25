@@ -126,6 +126,7 @@ class DeviceTimeFactorBackend(CostBackend):
             [scaled(t) for t in cost.terms],
             cost.treatments,
             [scaled(t) for t in cost.draft_terms],
+            [s * factor for s in cost.segments],
         )
 
     def describe(self) -> str:

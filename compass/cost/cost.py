@@ -162,21 +162,29 @@ class StepCost:
 
     `terms` are the target's device work; `draft_terms` a speculative
     drafter's, which runs after the target's. A name is used once across both.
+
+    `segments`, where the backend states them (an op-level step), are the
+    target's seconds in run order cut at its DP group's exchanges: before the
+    first, the first exchange's own, from it to the next, and so on past the
+    last, 2n + 1 for n exchanges (`exchange_waits`).
     """
 
     terms: tuple[CostTerm, ...]
     treatments: tuple[str, ...]
     draft_terms: tuple[CostTerm, ...]
+    segments: tuple[float, ...]
 
     def __init__(
         self,
         terms: Sequence[CostTerm],
         treatments: Sequence[str] = (),
         draft_terms: Sequence[CostTerm] = (),
+        segments: Sequence[float] = (),
     ) -> None:
         object.__setattr__(self, "terms", tuple(terms))
         object.__setattr__(self, "treatments", tuple(treatments))
         object.__setattr__(self, "draft_terms", tuple(draft_terms))
+        object.__setattr__(self, "segments", tuple(map(float, segments)))
         _every(self)
 
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -261,6 +269,46 @@ class StepCost:
 
 #: The treatment of a DP dummy forward that replays no graph beside a peer
 #: holding a request, priced 0 s.
+#: The most segments a rank's step states to its DP group (`exchange_waits`):
+#: a finishing V4.1-Flash prefill meets 80 exchanges, 161 segments.
+SEGMENTS = 512
+
+
+class GroupRefused(ValueError):
+    """A DP group step whose ranks' segments do not meet (`exchange_waits`)."""
+
+
+def exchange_waits(
+    segments: Mapping[int, Sequence[float]], idle: Iterable[int] = ()
+) -> dict[int, float]:
+    """By rank, what each rank of a DP group waits beyond its own seconds when
+    the group meets at each of its exchanges (lockstep Ruling, #5075): the sum
+    over segments of the largest rank's seconds, each exchange's own price
+    among them, less the rank's own sum. `segments` are each rank's
+    (`StepCost.segments`), `idle` the DP dummies.
+
+    The group meets the exchanges of its rank that meets the most of them, a
+    rank that finishes a prompt where one does. A rank whose graph skips the
+    finishing layers joins their exchanges with nothing to run; a dummy, whose
+    graph holds them, runs only as many as that rank. Ranks that meet more
+    than two numbers of exchanges, or a rank stating no segments, raise
+    `GroupRefused`."""
+    if any(not s or len(s) % 2 == 0 for s in segments.values()):
+        raise GroupRefused("a rank of the DP group states no segments")
+    met, idle = {rank: len(s) // 2 for rank, s in segments.items()}, set(idle)
+    busy = {met[rank] for rank in met if rank not in idle} or set(met.values())
+    if len(busy) > 2:
+        raise GroupRefused(
+            f"the DP group's ranks meet {sorted(met.values())} exchanges"
+        )
+    n = max(busy)
+    legs = [
+        (*s[: 2 * n + 1], *(0.0,) * (2 * n + 1 - len(s))) for s in segments.values()
+    ]
+    top = fold_seconds(max(leg) for leg in zip(*legs))
+    return {rank: top - fold_seconds(s) for rank, s in segments.items()}
+
+
 EAGER_DP_DUMMY = "eager DP dummy"
 #: The treatment of a decode that replays no graph while a DP peer prefills, 0 s.
 EAGER_DECODE_BESIDE_PREFILL = "eager decode beside prefill"

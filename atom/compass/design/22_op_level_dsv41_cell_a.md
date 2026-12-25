@@ -734,6 +734,33 @@ values from the pair's own nodes and records:
   (D159). Nor #5333's AAC link fit: another search's records, D at DEP8, another digest;
   the owner keeps them a reference, printed beside the pair's own.
 
+### D183. An op-level DP group's prefill step meets at each of its exchanges
+
+A step some rank of a DP group prefills is charged, on every rank, the sum over its
+segments of the largest rank's seconds. An op-level backend states a step's target
+seconds in run order, cut at the group's exchanges (`exchange.DP_GROUP`), each
+exchange's own price a segment (`StepCost.segments`, `op_graph._segments`). The runner
+gathers every rank's segments in one `all_gather` (`overrides.exchange_wait`) and
+`run_accuracy` reads the group's costs; both charge through `cost.exchange_waits`.
+
+- The group meets the exchanges of the rank that meets the most, a rank that finishes a
+  prompt where one does. A rank whose graph skips the finishing layers joins their
+  exchanges with nothing to run. A dummy, whose graph holds them, runs only as many as
+  that rank.
+- A rank stating no segments, or ranks meeting more than two numbers of exchanges,
+  refuse the step on every rank. No fallback, no fitted share, no op kind named but the
+  exchanges.
+- One rank, a decode every rank decodes in and a step-level backend price as before.
+  `COMPASS_PREFILL_PHASE_MAX` stays step-linear's.
+- Basis. [Ruling on #5075](https://github.com/jgong5/ATOM/issues/5075#issuecomment-8066451337),
+  rule 3' (a) without its fallback, after the 2026-12-22
+  [lockstep Ruling](https://github.com/jgong5/ATOM/issues/5075#issuecomment-7955777275).
+  In #5075's traced c128 window, over 45 four-rank prefill steps, the per-layer largest
+  exceeds the slowest rank's whole pass by 2.52%. Collectives are timed after a barrier,
+  so their prices hold no wait.
+- Rejected: rule 3's share k of the largest history attention, a fitted constant; and
+  falling back to it where a rank states no segments.
+
 ---
 
 ## Simpler alternative
@@ -841,3 +868,4 @@ brief holds:
 | D160 | A3 reads, off the cell's graded reals with no simulator run, e, h and f, the device, the four ruled host segments' and the frontend laws' priced less real seconds over one base, those samples' real seconds added; queueing is not in TTFT p90's base; met when \|e + h + f\| <= 10% per cell and metric, A4's error less e + h + f printed beside it, derived, a throughput's error taken on its reciprocal. | 2026-12-21 (#5225) |
 | D174 | A prefill-decode `--op-graph` run file names each side's price list the store holds, one entry per engine config; each process loads its own layout's or none, a side with none priced by the roofline and counted by coverage; `backend`'s digest is over every list (#5383). | 2026-12-22 (#5382) |
 | D175 | The 1P1D on AAC's two nodes prices KV on its own `inter_node` link, fitted on its calibration record's solo writes, the NIC rate by `rdma_link.py nic`, writes into a D rank sharing its NIC; the Store as LP `mooncake_store` from `fit_offload`; LP `fabric` off, its bench and topologies being pit2's; router hops stated, fitted on a FIX verdict. | 2026-12-22 (#5382) |
+| D183 | A step some rank of a DP group prefills is charged, on every rank, the sum over its segments, cut in run order at the group's exchanges, of the largest rank's seconds, in the runner and `run_accuracy` alike; a rank skipping the finishing layers joins their exchanges, a dummy runs only as many as the group's rank that meets the most; a rank stating none, or more than two numbers of exchanges, refuses (#5879). | 2026-12-25 (#5879) |

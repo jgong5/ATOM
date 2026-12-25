@@ -20,12 +20,13 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from compass.cost.cost import GROUPS
+from compass.cost.base import Granularity
+from compass.cost.cost import GROUPS, GroupRefused, exchange_waits
 from compass.cost.cost import group as method_group
 from compass.cost.deployment import Deployment
 from compass.cost.fallback import StepFallbackBackend
 from compass.cost.features import FeatureProvider, provider
-from compass.cost.provenance import Method
+from compass.cost.provenance import Method, Refusal
 from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.pricing.step import step_linear_fit
@@ -203,9 +204,23 @@ def run_accuracy(
             band = _band(key, max((r[1] for r in group.values()), key=lambda c: c[1]))
             _count(declined, band, seconds, refused.declined)
             continue
-        # Each rank with what it waits for its group at an eager prefill step, as
-        # a run charges it.
+        # Each rank with what it waits for its group at an eager prefill step,
+        # or at an op-level prefill step's exchanges, as a run charges it.
         waits = eager_waits({i: c.terms for i, c in costs.items()})
+        if (
+            len(costs) > 1
+            and backend.granularity is Granularity.OP
+            and any(v.group_prefills for v in mine.values())
+        ):
+            segments = {i: c.segments for i, c in costs.items()}
+            try:
+                waits = exchange_waits(segments, {i for i in mine if mine[i].dp_dummy})
+            except GroupRefused as why:
+                band = _band(
+                    key, max((r[1] for r in group.values()), key=lambda c: c[1])
+                )
+                _count(declined, band, seconds, [Refusal("exchange waits", str(why))])
+                continue
         prices = {i: c.target_seconds + waits[i] for i, c in costs.items()}
         top = step_linear_fit.priced_rank({i: (prices[i], group[i][1]) for i in costs})
         extrapolated += any(t.provenance.extrapolated for t in costs[top].terms)

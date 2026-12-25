@@ -927,6 +927,15 @@ the last layer. With the unfused layer 0, no two hash-routed layers are the same
 block: a prologue (Way 1) before a period-2 interleave (Way 2), in which a flat
 run-length scan finds nothing to group.
 
+### A DP group's step meets at its exchanges
+
+A rank's prices come in run order, so an op-level step states its target seconds cut
+at its DP group's exchanges, `StepCost.segments`: before the first exchange, the
+exchange's own price, up to the next, and so on past the last. A group that prefills
+then costs, on every rank, the sum over segments of the largest rank's seconds, as the
+lockstep Ruling on #5075 asks: the slowest rank changes between exchanges, so the
+slowest rank's own sum is short (`22` D183).
+
 ### Open issues
 
 - ~~Whether `resource_bound`'s `peak` should come from the device spec's derated compute or
