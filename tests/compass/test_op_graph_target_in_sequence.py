@@ -27,10 +27,15 @@ from test_op_graph_drafter_in_sequence import (
     run,
 )
 
-from compass.engines.atom.bench.ops import SEQUENCED, _chunks, _passed, _sequence
+from compass.engines.atom.bench.ops import (
+    SEQUENCED,
+    _chunks,
+    _passed,
+    _sequence,
+    signature,
+)
 from compass.engines.atom.capture.forward import decode, prefill
 from compass.pricing import BatchView, CostRefused, RequestShape
-from compass.pricing.op.exchange import signature
 from compass.pricing.op.fit import ops as fit_ops
 
 
