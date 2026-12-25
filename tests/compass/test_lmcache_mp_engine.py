@@ -428,7 +428,7 @@ def test_a_lookup_after_a_swallowed_clock_error_ends_with_that_error(
 def test_a_native_state_rank_saves_on_its_channel_and_loads_with_its_restore(
     tmp_path, monkeypatch, factory, caplog
 ):
-    caplog.set_level(logging.INFO, logger="atom")
+    caplog.set_level(logging.INFO, logger="compass")
     engine = Engine(tmp_path, monkeypatch, blocks=NATIVE_BLOCKS, image=IMAGE)
     shell, rt = engine.shell, engine.rt
     [rank] = shell._ranks
