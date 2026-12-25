@@ -5492,6 +5492,43 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
+   "id": "compass/engines/vllm/measure.py::main::subprocess.Popen( [\"vllm\", \"serve\", *args.serve, \"--worker-cls\", WORKER], stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
+   "file": "compass/engines/vllm/measure.py",
+   "symbol": "main",
+   "call": "subprocess.Popen",
+   "expr": "subprocess.Popen( [\"vllm\", \"serve\", *args.serve, \"--worker-cls\", WORKER], stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "the vLLM measuring command starts a real vllm serve in a process of its own session, to read each rank's memory as it starts",
+   "mechanism": "K9",
+   "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/engines/vllm/measure.py::main::server.wait(node.POLL_S)::event_wait#0",
+   "file": "compass/engines/vllm/measure.py",
+   "symbol": "main",
+   "call": "server.wait",
+   "expr": "server.wait(node.POLL_S)",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "the vLLM measuring command waits for the server it started to serve or exit, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, up to a wall bound past which it kills the server's session and refuses",
+   "mechanism": "K9",
+   "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/engines/vllm/measure.py::main::server.wait()::event_wait#0",
+   "file": "compass/engines/vllm/measure.py",
+   "symbol": "main",
+   "call": "server.wait",
+   "expr": "server.wait()",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "the vLLM measuring command reaps the server process once its session is killed",
+   "mechanism": "K9",
+   "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
+  },
+  {
    "id": "compass/tools/drive/measure_device.py::_child::subprocess.Popen( argv, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True )::thread_start#0",
    "file": "compass/tools/drive/measure_device.py",
    "symbol": "_child",
