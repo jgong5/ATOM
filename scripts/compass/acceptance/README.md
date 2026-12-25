@@ -164,7 +164,7 @@ for vLLM and for SGLang, each in its engine's image as `mvp_env.sh` starts it,
 which the CPU gate cannot do: no engine is installed there. The exit code is 0
 only when both engines ran and every test passed, with none skipped and at least
 one collected for each. A failure in one engine still runs the other. It
-removes the containers it started, also when TERM or INT stops it.
+removes the containers it started, also when TERM, INT or HUP stops it.
 
 Run it on a docker host, which needs no GPU, with access to github.com and PyPI
 and with both images or a registry to pull them from. `MODEL` holds `config.json`

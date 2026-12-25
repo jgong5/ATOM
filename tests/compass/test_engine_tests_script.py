@@ -23,7 +23,7 @@ import pytest
 ACCEPTANCE = "scripts/compass/acceptance"
 SCRIPT = Path(__file__).resolve().parents[2] / ACCEPTANCE / "engine_tests.sh"
 
-# `rm` first signals the script, as `timeout` does again through its group.
+# `rm` first signals the script, as `timeout` does again through its group, and HUP too.
 DOCKER = f"""#!/usr/bin/env bash
 set -e
 cd "$(dirname "$0")/../containers"
@@ -33,7 +33,7 @@ case "$1 $2" in
 "exec -w") # DIR -e VAR=VALUE NAME python3 ...
     [ -e "id_$6" ] && cd "$3" && export "$5" && shift 7 && exec "{sys.executable}" "$@" ;;
 "rm -f") # ID
-    kill -TERM $PPID && rm "$3" ;;
+    kill -TERM $PPID && kill -HUP $PPID && rm "$3" ;;
 esac
 """
 START = 'docker run -d --name "$MVP_CONTAINER" $MVP_RUN_ARGS\n'
@@ -41,6 +41,18 @@ PASSES = """
 import os
 def test_it():
     assert os.path.isfile(os.environ["COMPASS_TEST_QWEN3_8B"] + "/tokenizer.json")
+"""
+# pytest names a skip only in its last line, below the reason.
+SKIPS_BELOW_A_SUMMARY = """
+import pytest
+def test_no():
+    pytest.skip("no\\n=== 2 passed in 0.01s ===")
+"""
+# pytest prints that both tests passed, then the command exits with 3.
+PASSES_AND_EXITS_3 = """
+import atexit, os, sys
+def test_yes():
+    atexit.register(lambda: (sys.stdout.flush(), os._exit(3)))
 """
 
 
@@ -72,8 +84,9 @@ def run(tmp_path, stop=None):
     script = tmp_path / "tree" / ACCEPTANCE / "engine_tests.sh"
     with open(tmp_path / "log", "w") as log:
         proc = subprocess.Popen(
-            # A shell's background job, as a gate's pytest is, ignores SIGINT.
-            ["env", "--default-signal=INT", "bash", str(script)],
+            # A shell's background job, as a gate's pytest is, ignores SIGINT, and
+            # one under nohup SIGHUP.
+            ["env", "--default-signal=INT,HUP", "bash", str(script)],
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -116,11 +129,21 @@ def test_both_engines_passing_is_0(tmp_path):
     [
         {"tests": PASSES + "def test_no():\n    assert 0\n"},
         {"tests": PASSES + "import pytest\ndef test_no():\n    pytest.skip('no')\n"},
+        {"tests": PASSES + SKIPS_BELOW_A_SUMMARY},
+        {"tests": PASSES + PASSES_AND_EXITS_3},
         {"tests": ""},
         {"start": "exit 125\n"},
         {"start": START + "exit 1\n"},
     ],
-    ids=["failure", "skip", "none_collected", "no_image", "start_fails_late"],
+    ids=[
+        "failure",
+        "skip",
+        "skip_below_a_summary",
+        "exit_code",
+        "none_collected",
+        "no_image",
+        "start_fails_late",
+    ],
 )
 def test_one_engine_failing_is_not_0_and_the_other_runs(tmp_path, engine, case):
     planted(tmp_path, engine, **case)
@@ -140,7 +163,7 @@ def test_a_container_of_the_name_already_there_is_kept(tmp_path):
     assert kept.startswith("id_") and "vllm" in kept and other == "other"
 
 
-@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_a_stopped_run_is_not_0_and_removes_its_container(tmp_path, stop):
     # Runs until its container is removed, then pytest prints its summary.
     until_removed = f"""

@@ -18,7 +18,7 @@ work=$(mktemp -d)
 finish() {
     rc=$?
     # `timeout` signals this script and then its process group, itself included.
-    trap '' TERM INT
+    trap '' TERM INT HUP
     for engine in vllm sglang; do
         # The container docker made for this run, never one found by its name.
         [ ! -s "$work/$engine.cid" ] || docker rm -f "$(<"$work/$engine.cid")" || rc=$((rc ? rc : 1))
@@ -30,7 +30,7 @@ finish() {
     exit "$rc"
 }
 trap finish EXIT
-trap 'echo; exit 143' TERM INT
+trap 'echo; exit 143' TERM INT HUP
 [ $# -eq 0 ] || { echo "usage: $0" >&2; exit 2; }
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 root=$(cd "$here/../../.." && pwd)
@@ -50,7 +50,7 @@ run_tests() {
         tee "$work/$1.log" &
     wait $! || return 1
     # pytest exits 0 past a skip or an xfail, and names it in its last line.
-    grep -qE '^=+ [0-9]+ passed(, [0-9]+ warnings?)? in ' "$work/$1.log"
+    tail -n 1 "$work/$1.log" | grep -qE '^=+ [0-9]+ passed(, [0-9]+ warnings?)? in '
 }
 rc=0
 for engine in vllm sglang; do
