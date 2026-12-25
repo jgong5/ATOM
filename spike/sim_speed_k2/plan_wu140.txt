@@ -1,0 +1,3 @@
+# #5758 round 2: K2P c140 at the tip plus #5703 with the timing settings, untimed, over the lane's store: its warm-up
+# (as _pd_m3.sh, #5535), so the timed run after it (plan_t140.txt) reads its texts back.
+K2P c140 timing K2_c140_wu 43200
