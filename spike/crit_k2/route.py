@@ -255,10 +255,10 @@ def main(argv):
         + "".join(f"{n:>22s}" for n, _ in steps)
         + f"{'+ P/D overlap':>22s}{'all overlap':>22s}{'ref':>6s}"
     )
-    for p, (real_min, wall, win, wu, src) in POINTS.items():
-        ref = REF[p]
+
+    def project(p, real_min, wall, win, wu, src, ref):
         if ref not in runs:
-            continue
+            return
         J, s = runs[ref], S[ref]
         real = real_min * 60
         if win is None:
@@ -299,6 +299,17 @@ def main(argv):
             + f"{ref:>6s}"
         )
         print(f"{'':6s}fixed outside the window {fixed:.0f} s; source: {src}")
+
+    for p, (real_min, wall, win, wu, src) in POINTS.items():
+        project(p, real_min, wall, win, wu, src, REF[p])
+    print(
+        "\nThe same, from each traced run's own client wall (cbc774a235, untimed, trace on, 44 socket 1)"
+    )
+    for p in runs:
+        if p in POINTS:
+            W = runs[p]["window"]
+            own = W["client_end"] - W["client_start"]
+            project(p, POINTS[p][0], own, None, None, "its own traced run", p)
 
 
 if __name__ == "__main__":
