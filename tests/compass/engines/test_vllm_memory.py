@@ -176,13 +176,11 @@ class Sized:
 
 @pytest.fixture(autouse=True)
 def compile_factors(monkeypatch):
-    """vLLM's `compile_factors`, of one variable `memory` lists and one it does
-    not; like vLLM's, it leaves out one it cannot read."""
+    """vLLM's `compile_factors`, of one variable `memory` lists and one it does not."""
 
     def factors():
         defaults = {memory.ESTIMATE: "1", "VLLM_BATCH_INVARIANT": "0"}
-        read = {n: os.environ.get(n, default) for n, default in defaults.items()}
-        return {n: v == "1" for n, v in read.items() if v in ("0", "1")}
+        return {n: os.environ.get(n, v) == "1" for n, v in defaults.items()}
 
     monkeypatch.setitem(sys.modules, "vllm.envs", NS(compile_factors=factors))
 
@@ -282,11 +280,6 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(measuring, tmp_path, tp
             {"env": {"VLLM_BATCH_INVARIANT": "1"}},
             "engine_config.VLLM_BATCH_INVARIANT",
         ),
-        (
-            None,
-            {"env": {"VLLM_BATCH_INVARIANT": "on"}},
-            "engine_config.VLLM_BATCH_INVARIANT",
-        ),
         (GRAPHS, {"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
         (GRAPHS, {"env": {memory.ESTIMATE: "0"}}, "engine_config.cudagraph_estimate"),
         (
@@ -321,7 +314,8 @@ def test_readings_of_another_start_are_refused_by_field(
 def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     entry = measured(measuring, tmp_path)
     engine = json.loads(entry["key"]["engine_config"])
-    stated = {n: v for n, v in engine.items() if n.startswith(("comp", "cudagraph"))}
+    prefixes = ("comp", "cudagraph", "VLLM_")
+    stated = {n: v for n, v in engine.items() if n.startswith(prefixes)}
     assert stated == {"cudagraph_mode": "NONE"}
     monkeypatch.setenv(memory.ESTIMATE, "0")
     monkeypatch.setenv("VLLM_BATCH_INVARIANT", "0")  # its default

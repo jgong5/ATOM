@@ -147,9 +147,7 @@ def environment(idle) -> dict:
     now = compile_factors()
     with mock.patch.object(os, "environ", {}):
         default = compile_factors()
-    # vLLM leaves out a variable whose value it cannot read.
-    read = {name: now.get(name, "unreadable") for name in default}
-    return {n: v for n, v in read.items() if n not in idle and v != default[n]}
+    return {n: now[n] for n in default if n not in idle and now[n] != default[n]}
 
 
 def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
